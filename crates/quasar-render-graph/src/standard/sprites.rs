@@ -1,13 +1,14 @@
 //! Draws sprites. Those that come one after another and show the same
 //! picture, or frames of the same sheet, are drawn together.
-use super::objects::{Image, Pictures, Placed, draw, surface, unlit};
+use super::objects::{Placed, draw, surface, unlit};
+use super::pictures::{Image, Pictures};
 use super::{SceneView, SeeThrough, SpriteItem, StandardFrame, StandardPart, Step, StepContext};
+use quasar_assets::AssetFiles;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::{
     Mat4 as Mat, Material, Mesh as GpuMesh, MeshFacePolicy, SurfaceRenderState3D, Vertex,
 };
-use std::path::PathBuf;
 
 /// Draws a [`StandardFrame`]'s sprites.
 pub(super) struct Sprites {
@@ -78,7 +79,7 @@ pub(super) fn squares<'a>(
 }
 
 impl Sprites {
-    pub fn new(gpu: &Gpu, root: PathBuf) -> GraphicsResult<Self> {
+    pub fn new(gpu: &Gpu, files: AssetFiles) -> GraphicsResult<Self> {
         Ok(Self {
             surface: surface(gpu)?,
             sharp: gpu.device.create_sampler(&vulkanic_gal::SamplerDescriptor {
@@ -86,7 +87,7 @@ impl Sprites {
                 ..Default::default()
             }),
             white: Image::new(gpu, "sprite white", (1, 1), &[255; 4])?,
-            pictures: Pictures::new(root),
+            pictures: Pictures::new(files),
             sprites: Vec::new(),
             meshes: Vec::new(),
         })
@@ -109,11 +110,9 @@ impl Sprites {
             };
             self.sprites.push((at, item.clone()));
         }
-        for (picture, smooth) in self.pictures.all() {
-            if !smooth {
-                self.surface
-                    .set_texture_sampler(ctx.gpu, picture, &self.sharp, false)?;
-            }
+        for picture in self.pictures.sharp() {
+            self.surface
+                .set_texture_sampler(ctx.gpu, picture, &self.sharp, false)?;
         }
         Ok(())
     }

@@ -12,9 +12,10 @@ json = ["dep:serde_json", "dep:serde"]
 toml = ["dep:toml", "dep:serde"]
 storage = ["dep:quasar-storage"]
 # Content tables (`content` module); TOML sources also need `toml`.
-content = ["json"]
+content = ["json", "dep:quasar-assets"]
 
 [dependencies]
+quasar-assets = { workspace = true, optional = true }
 quasar-storage = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

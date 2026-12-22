@@ -136,7 +136,7 @@ fn files_say_what_grows_and_only_what_is_near_is_listed() {
     let mut app = App::new();
     app.add_plugins(ComponentsPlugin);
     app.add_plugins(TerrainPlugin);
-    app.insert_resource(AssetRoot(folder.path().to_owned()));
+    app.insert_resource(AssetRoot::folder(folder.path()));
     let foliage = |plants: &str| Foliage {
         plants: plants.into(),
         ..Foliage::default()

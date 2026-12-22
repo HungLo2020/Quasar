@@ -14,7 +14,7 @@ use quasar::core::noise::{hash2, unit_f32};
 use quasar::input::{Button, GamepadAxis, GamepadButton, MouseButton};
 use quasar::math::Vec3;
 use quasar::prelude::*;
-use quasar::scene::{DirAssets, Scene};
+use quasar::scene::{AssetFiles, Scene};
 use quasar::tilemap::Liquid;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -88,7 +88,7 @@ pub struct Delve;
 impl Plugin for Delve {
     fn build(&self, app: &mut App) {
         app.add_plugins(ComponentsPlugin)
-            .insert_resource(AssetRoot(assets()))
+            .insert_resource(AssetRoot::folder(assets()))
             .insert_resource(ItemKinds::read(&assets().join("items.json")).expect("the items"))
             .add_plugins((
                 PhysicsPlugin::two_d().with_gravity([0.0, -30.0, 0.0]),
@@ -134,7 +134,7 @@ pub fn app() -> Result<App, String> {
     let scene = Scene::from_text(&text).map_err(|e| format!("{path}: {e}"))?;
     let mut app = App::new();
     app.add_plugins(Delve);
-    quasar::scene::ecs::instantiate(app.world_mut(), &scene, &DirAssets(assets()))
+    quasar::scene::ecs::instantiate(app.world_mut(), &scene, &AssetFiles::folder(assets()))
         .map_err(|e| e.to_string())?;
     Ok(app)
 }

@@ -276,7 +276,7 @@ fn symlink_escapes_are_rejected() {
     assert!(
         AssetRoot::new(root.path())
             .unwrap()
-            .resolve("image.png")
+            .read("image.png")
             .is_err()
     );
     let map = parse_fixture(fixture());

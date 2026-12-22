@@ -57,8 +57,10 @@
 //! packs.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
+use quasar_assets::{AssetError, AssetErrorKind, AssetFiles};
 use serde_json::Value;
 
 use crate::content::{ContentError, ContentErrors, ContentFormat, ContentRegistry};
@@ -77,7 +79,8 @@ fn error(table: &str, record: Option<&str>, message: impl Into<String>) -> Conte
 pub struct Pack {
     /// The pack's name (from `pack.toml`, else the directory name).
     pub name: String,
-    root: Option<PathBuf>,
+    /// The files it is read from, and its folder in them.
+    from: Option<(AssetFiles, String)>,
     /// What `./` in its records stands for.
     place: Option<String>,
     files: BTreeMap<String, String>,
@@ -88,7 +91,7 @@ impl Pack {
     pub fn new(name: &str) -> Self {
         Self {
             name: name.to_owned(),
-            root: None,
+            from: None,
             place: None,
             files: BTreeMap::new(),
         }
@@ -107,23 +110,17 @@ impl Pack {
         self
     }
 
-    /// The folder it is read from, if it is.
-    pub fn root(&self) -> Option<&Path> {
-        self.root.as_deref()
-    }
-
-    /// The newest change to the files of a pack in a folder, and how many
-    /// there are: when either is another one, it is time to load again.
-    pub fn stamp(&self) -> (Option<std::time::SystemTime>, usize) {
-        let Some(root) = &self.root else {
-            return (None, self.files.len());
-        };
-        let files = data_files(root);
-        let times = files.iter().flatten().filter_map(|(_, path)| {
-            let data = std::fs::metadata(path).ok()?;
-            data.modified().ok()
-        });
-        (times.max(), files.iter().map(Vec::len).sum())
+    /// A number that is another one when a file of the pack changes, comes
+    /// or goes: then it is time to load again.
+    pub fn stamp(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        if let Some((files, folder)) = &self.from {
+            (files.id(), folder).hash(&mut hasher);
+            for (_, path) in data_files(files, folder).into_iter().flatten() {
+                (files.stamp(&path), path).hash(&mut hasher);
+            }
+        }
+        hasher.finish()
     }
 
     /// A pack read from a directory (re-read on every [`PackStack::load`]).
@@ -135,23 +132,30 @@ impl Pack {
             name: root
                 .file_name()
                 .map_or_else(|| "pack".into(), |n| n.to_string_lossy().into_owned()),
-            root: Some(root.to_path_buf()),
+            ..Self::in_files(&AssetFiles::folder(root), "")
+        }
+    }
+
+    /// A pack in a folder of a game's files, wherever those are: like
+    /// [`dir`](Self::dir), also for files that are packed.
+    pub fn in_files(files: &AssetFiles, folder: &str) -> Self {
+        let folder = folder.trim_matches('/');
+        Self {
+            name: folder.rsplit('/').next().unwrap_or_default().to_owned(),
+            from: Some((files.clone(), folder.to_owned())),
             place: None,
             files: BTreeMap::new(),
         }
     }
 
     fn read(&self) -> Result<(String, BTreeMap<String, String>), ContentError> {
-        let Some(root) = &self.root else {
+        let Some((from, folder)) = &self.from else {
             return Ok((self.name.clone(), self.files.clone()));
         };
+        let wrong = |e: AssetError| error(&self.name, None, e.to_string());
         let mut files = BTreeMap::new();
-        for (key, path) in data_files(root)
-            .map_err(|(path, e)| error(&self.name, None, format!("{}: {e}", path.display())))?
-        {
-            let text = std::fs::read_to_string(&path)
-                .map_err(|e| error(&self.name, None, format!("{}: {e}", path.display())))?;
-            files.insert(key, text);
+        for (key, path) in data_files(from, folder).map_err(wrong)? {
+            files.insert(key, from.read_text(&path).map_err(wrong)?);
         }
         let mut name = self.name.clone();
         for file in ["pack.toml", "pack.json"] {
@@ -167,36 +171,36 @@ impl Pack {
     }
 }
 
-/// The files that make up a pack, by their path in it.
-fn data_files(root: &Path) -> Result<Vec<(String, PathBuf)>, (PathBuf, std::io::Error)> {
-    let mut files = Vec::new();
-    let mut folders = vec![(String::new(), root.to_path_buf())];
-    while let Some((at, folder)) = folders.pop() {
-        let entries = std::fs::read_dir(&folder).map_err(|e| (folder, e))?;
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            // Links count as what they lead to.
-            let is_folder = entry.path().is_dir();
-            let is_data = match (at.as_str(), is_folder) {
-                ("", true) => matches!(name.as_str(), "data" | "tags"),
-                ("", false) => matches!(name.as_str(), "pack.toml" | "pack.json"),
-                // What editors leave behind.
-                _ => !name.starts_with('.') && !name.ends_with('~'),
-            };
-            let key = if at.is_empty() {
-                name
-            } else {
-                format!("{at}/{name}")
-            };
-            if is_data && is_folder {
-                folders.push((key, entry.path()));
-            } else if is_data {
-                files.push((key, entry.path()));
-            }
+/// The files that make up a pack: their path in it, and in the game's files.
+fn data_files(files: &AssetFiles, folder: &str) -> Result<Vec<(String, String)>, AssetError> {
+    let inside = |part: &str| [folder, part].map(|p| p.trim_matches('/')).join("/");
+    let whole = |part: &str| inside(part).trim_matches('/').to_owned();
+    let mut found = Vec::new();
+    for name in ["pack.toml", "pack.json"] {
+        if files.exists(&whole(name)) {
+            found.push(whole(name));
         }
     }
-    files.sort();
-    Ok(files)
+    for part in ["data", "tags"] {
+        let all = files.list(&whole(part), true)?;
+        found.extend(all.iter().map(|path| path.as_str().to_owned()));
+    }
+    if found.is_empty() && files.list(folder, true)?.is_empty() {
+        let message = format!("there is no pack in \"{folder}\"");
+        return Err(AssetError::new(AssetErrorKind::NotFound, message));
+    }
+    let start = whole("").len();
+    let mut found: Vec<_> = found
+        .into_iter()
+        .map(|path| (path[start..].trim_start_matches('/').to_owned(), path))
+        // What editors leave behind.
+        .filter(|(key, _)| {
+            !key.split('/')
+                .any(|n| n.starts_with('.') || n.ends_with('~'))
+        })
+        .collect();
+    found.sort();
+    Ok(found)
 }
 
 /// Gives the files of a pack their whole path.
@@ -296,7 +300,7 @@ pub struct PackLoad {
     /// Which pack each record came from, per table.
     pub origin: BTreeMap<String, BTreeMap<String, String>>,
     /// The files that say something about each record, per table, the one
-    /// that counts most last. Only packs in folders have files.
+    /// that counts most last. Only packs in folders on the disk have files.
     pub files: BTreeMap<String, BTreeMap<String, Vec<PathBuf>>>,
     /// The merged records per table, in merged order, as they are written.
     pub records: BTreeMap<String, Vec<Value>>,
@@ -375,7 +379,9 @@ impl PackStack {
         for (pack, files, of) in &packs {
             let place = &of.place.as_deref();
             for (path, text) in files {
-                let from = of.root.as_ref().map(|root| root.join(path));
+                let from = of.from.as_ref().and_then(|(files, folder)| {
+                    files.disk_path(format!("{folder}/{path}").trim_start_matches('/'))
+                });
                 let parts: Vec<&str> = path.split('/').collect();
                 let stem = |file: &str| file.rsplit_once('.').map_or(file, |(s, _)| s).to_owned();
                 match parts.as_slice() {

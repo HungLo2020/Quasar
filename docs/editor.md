@@ -737,7 +737,7 @@ editor, from `cli::Context::setup`). A plugin can add:
   recovery and outside changes* below). A kind can name the panel that
   opens with it (`with_panel`). With `live()` the scene shows its unsaved
   changes, for files that `quasar-systems` reads: it writes them to
-  `quasar_systems::drafts`;
+  `quasar_assets::drafts`;
 - **panels**: dock tabs (beside the Console) built from the editor's
   state, whose buttons and fields perform actions. `PanelItem` has texts,
   buttons, fields for numbers, words and colors, pictures (also moving

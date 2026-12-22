@@ -2,7 +2,7 @@
 //! clicking and typing) and by the command line from the same command list
 //! produce byte-identical scene files.
 use quasar_editor::{AssetBrowser, DataSchema, EditCommand, EditSession, EditorShell, ShellPart};
-use quasar_scene::{DirAssets, Scene};
+use quasar_scene::{AssetFiles, Scene};
 use quasar_ui::{MonospaceMeasure, Rect, Theme, UiInput, Vec2};
 use std::path::{Path, PathBuf};
 
@@ -31,7 +31,7 @@ impl Person {
         let session = EditSession::new(
             Scene::new("fixture"),
             schema(),
-            DirAssets(fixture().join("assets")),
+            AssetFiles::folder(fixture().join("assets")),
         )
         .unwrap();
         let mut shell = EditorShell::new(Theme::modern());
@@ -211,7 +211,9 @@ fn editor_and_command_line_write_identical_scene_files() {
 
     // The level is valid and flattens with its prefab.
     let scene = Scene::from_text(&String::from_utf8(cli).unwrap()).unwrap();
-    let flat = scene.flatten(&DirAssets(fixture().join("assets"))).unwrap();
+    let flat = scene
+        .flatten(&AssetFiles::folder(fixture().join("assets")))
+        .unwrap();
     assert!(flat.iter().any(|n| n.path == "crate/body"));
     assert_eq!(
         scene.get("lamp:Light.cookie"),

@@ -508,7 +508,7 @@ fn the_drawing_has_every_part_and_says_what_is_missing() {
     let dir = tempfile::tempdir().unwrap();
     png(&dir.path().join("heart.png"), 30, 20);
     let mut app = app();
-    app.insert_resource(AssetRoot(dir.path().to_owned()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     menu(&mut app, UiPanel::default());
     let w = app.world_mut();
     let heart = w

@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const CHANGED: [&str; 3] = ["VoxelWorld", "Terrain", "Foliage"];
 
 /// The scene as play mode gets it: components whose files have unsaved
-/// changes read those from copies in a temporary folder.
+/// changes read those from copies in a hidden folder of the asset files, which
+/// is gone when the game stops.
 pub struct PlayCopies {
     pub scene: Scene,
     /// The copies and the files they stand for.
@@ -21,6 +22,13 @@ pub struct PlayCopies {
 impl Drop for PlayCopies {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+        // The folder of all of them, unless another editor has some there.
+        if let Some(all) = self.dir.parent()
+            && std::fs::read_dir(all)
+                .is_ok_and(|mut left| left.all(|f| f.is_ok_and(|f| f.file_name() == ".gitignore")))
+        {
+            let _ = std::fs::remove_dir_all(all);
+        }
     }
 }
 
@@ -55,19 +63,20 @@ impl PlayCopies {
         let failed = |e: std::io::Error| format!("play: {e}");
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = format!(
-            "quasar-play-{}-{}",
+            ".quasar-play/{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let dir = std::env::temp_dir().join(name);
+        let dir = editor.assets_root().join(&name);
         std::fs::create_dir_all(&dir).map_err(failed)?;
+        // Should the editor be stopped by force, the copies stay out of Git.
+        std::fs::write(dir.with_file_name(".gitignore"), "*\n").map_err(failed)?;
         let mut files = Vec::new();
         for (i, file) in unsaved.into_iter().enumerate() {
             let Some(doc) = docs.get(&file) else { continue };
-            let name = file.rsplit('/').next().unwrap_or_default();
-            let copy = dir.join(format!("{i}-{name}"));
-            std::fs::write(&copy, doc.save()?).map_err(failed)?;
-            files.push((copy.to_string_lossy().into_owned(), file));
+            let copy = format!("{i}-{}", file.rsplit('/').next().unwrap_or_default());
+            std::fs::write(dir.join(&copy), doc.save()?).map_err(failed)?;
+            files.push((format!("{name}/{copy}"), file));
         }
         each(&mut scene, |component| {
             let own = component["changes"].as_str().map(clean_path);

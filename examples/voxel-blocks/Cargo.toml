@@ -25,6 +25,7 @@ desktop = [
 ]
 
 [dependencies]
+quasar-assets.workspace = true
 quasar-app = { workspace = true, optional = true }
 quasar-components.workspace = true
 quasar-config = { workspace = true, features = ["content", "toml"] }

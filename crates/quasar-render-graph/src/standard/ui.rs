@@ -1,9 +1,9 @@
 //! Draws the UI components (`UiPanel`, `UiLabel` and the others) in front of
 //! everything else.
-use super::models::RETRY;
-use crate::pipeline::read_picture;
+use super::pictures::{Problems, read_picture};
 use crate::runtime::Extracted;
 use crate::{FeatureContext, FeatureOutput, FeatureStats, RenderFeature};
+use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::AssetRoot;
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -19,8 +19,6 @@ use quasar_systems::ui::{
 use quasar_text::{AtlasConfig, GlyphCache, SharedLayout, TextEngine};
 use quasar_ui::PaintMatrix;
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::time::Instant;
 
 /// The order [`UiFeature`] has in the standard renderer's composer: in front
 /// of a game's own features, unless they are higher.
@@ -64,16 +62,16 @@ const PAGES: usize = 6;
 
 /// Draws a [`UiDrawing`].
 pub struct UiFeature {
-    root: PathBuf,
+    files: AssetFiles,
     state: RenderState2D,
     textures: Textures,
     words: Option<Words>,
     atlas: GpuTextAtlas,
-    images: HashMap<String, Result<(TextureId, f32, f32), Instant>>,
+    images: AssetCache<(TextureId, f32, f32)>,
     /// The top left of a round corner, by radius and width of the line
     /// (0 is filled), in pixels.
     corners: HashMap<(u32, u32), TextureId>,
-    problems: Vec<String>,
+    problems: Problems,
 }
 
 fn color(c: [f32; 4]) -> Color {
@@ -121,51 +119,32 @@ fn corner(radius: u32, line: u32) -> CoverageImage {
 }
 
 impl UiFeature {
-    pub fn new(gpu: &Gpu, root: PathBuf) -> GraphicsResult<Self> {
+    pub fn new(gpu: &Gpu, files: AssetFiles) -> GraphicsResult<Self> {
         Ok(Self {
-            root,
+            files,
             state: RenderState2D::new(gpu)?,
             textures: Textures::default(),
             words: None,
             atlas: GpuTextAtlas::new(),
-            images: HashMap::new(),
+            images: AssetCache::lasting(),
             corners: HashMap::new(),
-            problems: Vec::new(),
+            problems: Problems::default(),
         })
     }
 
-    fn problem(&mut self, message: String) {
-        if !self.problems.contains(&message) {
-            eprintln!("ui: {message}");
-            self.problems.push(message);
-        }
-    }
-
     fn load_image(&mut self, path: &str) {
-        match self.images.get(path) {
-            Some(Err(tried)) if tried.elapsed() >= RETRY => {}
-            Some(_) => return,
-            None => {}
-        }
-        let own = format!("{path}: ");
-        let file = self.root.join(path);
-        let image = read_picture(&file).and_then(|(w, h, rgba)| {
+        let old = self.images.peek(path).map(|(id, ..)| *id);
+        let found = self.images.get(&self.files, path, |files, path| {
+            let (w, h, rgba) = read_picture(files, path)?;
             let image = Image::new(w, h, rgba).map_err(|e| e.to_string())?;
-            Ok((image, w as f32, h as f32))
+            Ok((self.textures.insert(image), w as f32, h as f32))
         });
-        let image = match image {
-            Ok((image, w, h)) => {
-                self.problems.retain(|p| !p.starts_with(&own));
-                Ok((self.textures.insert(image), w, h))
+        if found.is_new {
+            self.problems.note(path, found.content);
+            if let Some(old) = old {
+                self.textures.remove(old);
             }
-            Err(e) => {
-                let full = format!("{}: ", file.display());
-                let reason = e.strip_prefix(&full).unwrap_or(&e).to_owned();
-                self.problem(own + &reason);
-                Err(Instant::now())
-            }
-        };
-        self.images.insert(path.to_owned(), image);
+        }
     }
 
     /// Makes the words ready to draw; one layout for each text.
@@ -180,7 +159,7 @@ impl UiFeature {
             match Words::new(drawing.font.clone()) {
                 Ok(words) => self.words = Some(words),
                 Err(e) => {
-                    self.problem(format!("font: {e}"));
+                    self.problems.add(format!("font: {e}"));
                     self.words = Words::new(UiFont::default()).ok();
                     if let Some(words) = &mut self.words {
                         words.font = drawing.font.clone();
@@ -265,7 +244,7 @@ impl UiFeature {
             canvas.set_mask(None);
             if let Some(mask) = &item.mask {
                 // Without its file nothing is hidden.
-                if let Some(Ok((texture, ..))) = self.images.get(&mask.image) {
+                if let Some((texture, ..)) = self.images.peek(&mask.image) {
                     let [x, y, width, height] = mask.area;
                     let part = Rect::new(x, y, width, height);
                     canvas.set_transform(transform(mask.matrix));
@@ -309,7 +288,7 @@ impl UiFeature {
                     slice,
                     scale,
                 } => {
-                    let Some(Ok((texture, w, h))) = self.images.get(image) else {
+                    let Some((texture, w, h)) = self.images.peek(image) else {
                         // Something is there, though its file is not.
                         self.draw_box(canvas, sharp(*rect), color([1.0, 0.0, 1.0, 0.5]), 0.0, 0);
                         continue;

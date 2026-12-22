@@ -16,6 +16,7 @@ ecs = ["dep:quasar-ecs", "dep:quasar-reflect"]
 tools = ["ecs", "dep:quasar-tools", "dep:quasar-runtime"]
 
 [dependencies]
+quasar-assets.workspace = true
 quasar-ecs = { workspace = true, optional = true }
 quasar-reflect = { workspace = true, optional = true }
 quasar-runtime = { workspace = true, optional = true }

@@ -5,12 +5,11 @@
 //! [`Shapes`] reads each model once, and again when its file changes.
 use crate::view::{Rgba, ViewCamera, ViewPaint};
 use crate::xform::{self, V3, Xform};
-use quasar_scene::{AssetResolver, DirAssets, Node, Scene, SceneError};
+use quasar_assets::{AssetCache, AssetFiles};
+use quasar_scene::{AssetResolver, Node, Scene, SceneError};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
 
 type Triangle = [V3; 3];
 
@@ -145,33 +144,32 @@ pub fn bounds(parts: &[Placed]) -> Option<(V3, V3)> {
     extent(parts.iter().flat_map(Placed::corners))
 }
 
-type Cached<T> = Mutex<BTreeMap<PathBuf, (Option<SystemTime>, Option<Arc<T>>)>>;
-
 /// The shapes of the nodes of a project (see the module docs).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Shapes {
-    models: Cached<Shape>,
-    prefabs: Cached<Scene>,
+    models: Mutex<AssetCache<Arc<Shape>>>,
+    prefabs: Mutex<AssetCache<Arc<Scene>>>,
 }
 
-/// What `read` made of the file, as long as the file stays the same.
-fn cached<T>(all: &Cached<T>, file: &Path, read: impl Fn(&Path) -> Option<T>) -> Option<Arc<T>> {
-    let changed = std::fs::metadata(file).and_then(|m| m.modified()).ok();
-    let mut all = all.lock().unwrap_or_else(|e| e.into_inner());
-    match all.get(file) {
-        Some((when, made)) if *when == changed => made.clone(),
-        _ => {
-            let made = read(file).map(Arc::new);
-            all.insert(file.to_owned(), (changed, made.clone()));
-            made
-        }
+impl std::fmt::Debug for Shapes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shapes").finish_non_exhaustive()
+    }
+}
+
+impl Shapes {
+    fn scene(&self, files: &AssetFiles, path: &str) -> Result<Arc<Scene>, String> {
+        let mut all = self.prefabs.lock().unwrap_or_else(|e| e.into_inner());
+        let read = |files: &AssetFiles, path: &str| files.scene(path).map(Arc::new);
+        let found = all.get(files, path, |f, p| read(f, p).map_err(|e| e.to_string()));
+        found.content.clone()
     }
 }
 
 /// The project's scenes, each read once.
 struct Prefabs<'a> {
     shapes: &'a Shapes,
-    files: DirAssets,
+    files: &'a AssetFiles,
 }
 
 impl AssetResolver for Prefabs<'_> {
@@ -179,11 +177,8 @@ impl AssetResolver for Prefabs<'_> {
         self.files.exists(path)
     }
     fn scene(&self, path: &str) -> Result<Scene, SceneError> {
-        cached(&self.shapes.prefabs, &self.files.0.join(path), |_| {
-            self.files.scene(path).ok()
-        })
-        .map(|scene| (*scene).clone())
-        .ok_or_else(|| SceneError::Corrupt(format!("{path} can't be read")))
+        let scene = self.shapes.scene(self.files, path);
+        scene.map(|s| (*s).clone()).map_err(SceneError::Corrupt)
     }
 }
 
@@ -191,7 +186,7 @@ impl Shapes {
     /// What has a shape of `node`, which stands at `at`: its mesh, sprite or
     /// text, and what is inside it if it is a prefab. Nothing for lights,
     /// cameras and other things without a shape.
-    pub fn of(&self, assets: &Path, node: &Node, at: &Xform) -> Vec<Placed> {
+    pub fn of(&self, assets: &AssetFiles, node: &Node, at: &Xform) -> Vec<Placed> {
         let mut out = Vec::new();
         self.own(assets, &node.components, at, &mut out);
         if let Some(instance) = &node.instance {
@@ -202,14 +197,14 @@ impl Shapes {
 
     fn prefab(
         &self,
-        assets: &Path,
+        assets: &AssetFiles,
         instance: &quasar_scene::Instance,
         at: &Xform,
         out: &mut Vec<Placed>,
     ) {
         let resolver = Prefabs {
             shapes: self,
-            files: DirAssets(assets.to_owned()),
+            files: assets,
         };
         // The scene's own expansion puts overrides and prefabs in prefabs in
         // their places.
@@ -237,7 +232,7 @@ impl Shapes {
 
     /// The height of the lowest point of a model or a scene file, in its own
     /// space; 0 if it has no shape.
-    pub fn lowest(&self, assets: &Path, file: &str) -> f32 {
+    pub fn lowest(&self, assets: &AssetFiles, file: &str) -> f32 {
         let mut node = Node::default();
         if file.ends_with(".scene.json") {
             node.instance = Some(quasar_scene::Instance {
@@ -252,25 +247,23 @@ impl Shapes {
     }
 
     /// Whether a picture of the scene shows something of `node`.
-    pub fn visible(&self, assets: &Path, node: &Node) -> bool {
+    pub fn visible(&self, assets: &AssetFiles, node: &Node) -> bool {
         let has = |node: &Node| {
             let mut all = node.components.iter();
             all.any(|(name, value)| crate::marks::seen(name, value))
         };
         has(node)
             || node.instance.as_ref().is_some_and(|instance| {
-                let inside = cached(&self.prefabs, &assets.join(&instance.scene), |_| {
-                    DirAssets(assets.to_owned()).scene(&instance.scene).ok()
-                });
+                let inside = self.scene(assets, &instance.scene);
                 // What prefabs in it show isn't looked at.
-                inside.is_some_and(|s| s.nodes.iter().any(|n| has(n) || n.instance.is_some()))
+                inside.is_ok_and(|s| s.nodes.iter().any(|n| has(n) || n.instance.is_some()))
             })
     }
 
     /// The shapes of one node's own components.
     fn own(
         &self,
-        assets: &Path,
+        assets: &AssetFiles,
         components: &BTreeMap<String, Value>,
         at: &Xform,
         out: &mut Vec<Placed>,
@@ -298,15 +291,18 @@ impl Shapes {
         }
     }
 
-    fn mesh(&self, assets: &Path, mesh: Option<&Value>) -> Option<Arc<Shape>> {
+    fn mesh(&self, assets: &AssetFiles, mesh: Option<&Value>) -> Option<Arc<Shape>> {
         let shape = mesh?.get("shape");
         if let Some(model) = shape.and_then(|s| s["model"].as_str()) {
             if model.is_empty() {
                 return None;
             }
-            return cached(&self.models, &assets.join(model), |file| {
-                Shape::new(crate::assets::model_triangles(file).ok()?)
+            let mut all = self.models.lock().unwrap_or_else(|e| e.into_inner());
+            let found = all.get(assets, model, |files, model| {
+                let shape = Shape::new(crate::assets::model_triangles(files, model)?);
+                shape.map(Arc::new).ok_or_else(|| "has no shape".into())
             });
+            return found.content.clone().ok();
         }
         Some(built_in(shape.and_then(Value::as_str).unwrap_or("cube")))
     }
@@ -400,7 +396,11 @@ mod tests {
             ..Xform::IDENTITY
         };
         let down = |shape: &str, x: f32| {
-            let parts = shapes.of(Path::new("."), &node(json!({ "shape": shape })), &at);
+            let parts = shapes.of(
+                &AssetFiles::from("."),
+                &node(json!({ "shape": shape })),
+                &at,
+            );
             parts[0].hit([x, 10.0, 0.1], [0.0, -1.0, 0.0])
         };
         let near = |a: Option<f32>, b: f32| (a.unwrap() - b).abs() < 0.05;
@@ -410,7 +410,11 @@ mod tests {
         assert!(near(down("sphere", 10.0), 8.0));
         // Beside the round ones, but in their box.
         let corner = |shape: &str| {
-            let parts = shapes.of(Path::new("."), &node(json!({ "shape": shape })), &at);
+            let parts = shapes.of(
+                &AssetFiles::from("."),
+                &node(json!({ "shape": shape })),
+                &at,
+            );
             parts[0].hit([10.9, 10.0, 0.9], [0.0, -1.0, 0.0])
         };
         assert!(corner("cube").is_some());
@@ -418,7 +422,7 @@ mod tests {
         assert_eq!(corner("cylinder"), None);
         assert_eq!(down("cube", 11.1), None);
         // Behind is not in front.
-        let parts = shapes.of(Path::new("."), &node(json!({})), &at);
+        let parts = shapes.of(&AssetFiles::from("."), &node(json!({})), &at);
         assert_eq!(parts[0].hit([10.0, 10.0, 0.0], [0.0, 1.0, 0.0]), None);
         let (low, high) = bounds(&parts).unwrap();
         assert_eq!((low, high), ([9.0, -2.0, -1.0], [11.0, 2.0, 1.0]));
@@ -436,6 +440,7 @@ mod tests {
             ]}"#,
         )
         .unwrap();
+        let assets = AssetFiles::folder(dir.path());
         let mut lamp = Node {
             id: "lamp".into(),
             instance: Some(quasar_scene::Instance {
@@ -449,7 +454,7 @@ mod tests {
             translation: [5.0, 0.0, 0.0],
             ..Xform::IDENTITY
         };
-        let parts = shapes.of(dir.path(), &lamp, &at);
+        let parts = shapes.of(&assets, &lamp, &at);
         assert_eq!(bounds(&parts).unwrap().0, [4.5, 1.5, -0.5]);
         assert_eq!(bounds(&parts).unwrap().1[1], 5.5);
         lamp.instance
@@ -457,7 +462,7 @@ mod tests {
             .unwrap()
             .overrides
             .insert("post:Transform.translation".into(), json!([0.0, 0.0, 0.0]));
-        let parts = shapes.of(dir.path(), &lamp, &at);
+        let parts = shapes.of(&assets, &lamp, &at);
         assert_eq!(bounds(&parts).unwrap().0[1], -0.5);
     }
 }

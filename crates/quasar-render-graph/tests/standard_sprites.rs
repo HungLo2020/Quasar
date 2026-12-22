@@ -1,11 +1,14 @@
 //! Sprites from a sheet, and how many are drawn at once.
 #![cfg(feature = "standard")]
+use quasar_assets::{AssetFiles, MemorySource};
 use quasar_components::render::{Animation, Camera, Sprite};
 use quasar_components::{AssetRoot, Transform};
-use quasar_frame::Image;
+use quasar_frame::{Gpu, Image, OffscreenTarget};
+use quasar_render_graph::runtime::{Extracted, RenderSetup};
 use quasar_render_graph::standard::{StandardRenderPlugin, screenshot};
 use quasar_runtime::prelude::*;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 const SIZE: (u32, u32) = (120, 80);
@@ -34,9 +37,9 @@ fn sheet(folder: &Path) {
     std::fs::write(folder.join("hero.sprites.json"), json).unwrap();
 }
 
-fn app(folder: &Path) -> App {
+fn app(files: AssetRoot) -> App {
     let mut app = App::new();
-    app.insert_resource(AssetRoot(folder.into()))
+    app.insert_resource(files)
         .add_plugins(StandardRenderPlugin::default());
     let camera = Camera {
         clear_color: [0.0, 0.0, 0.0, 1.0],
@@ -75,7 +78,7 @@ const BLACK: [u8; 3] = [0; 3];
 fn each_shows_its_frame() {
     let folder = tempfile::tempdir().unwrap();
     sheet(folder.path());
-    let mut app = app(folder.path());
+    let mut app = app(AssetRoot::folder(folder.path()));
     let w = app.world_mut();
     w.spawn((hero(0, true), Transform::from_xyz(-4.0, 0.0, 0.0)));
     w.spawn((hero(1, false), Transform::from_xyz(-1.0, 0.0, 0.0)));
@@ -111,7 +114,7 @@ fn each_shows_its_frame() {
 fn an_animation_moves_it() {
     let folder = tempfile::tempdir().unwrap();
     sheet(folder.path());
-    let mut app = app(folder.path());
+    let mut app = app(AssetRoot::folder(folder.path()));
     app.set_clock(Clock::new(20.0, 8));
     app.world_mut()
         .spawn((hero(0, false), Animation::new("turn"), Transform::IDENTITY));
@@ -131,7 +134,7 @@ fn many_from_one_sheet_are_one_draw() {
     use quasar_render_graph::runtime::{Extracted, RenderSetup};
     let folder = tempfile::tempdir().unwrap();
     sheet(folder.path());
-    let mut app = app(folder.path());
+    let mut app = app(AssetRoot::folder(folder.path()));
     let gpu = quasar_frame::Gpu::headless().unwrap();
     let setup = app.world().resource::<RenderSetup>().clone();
     let mut composer = setup.build(&gpu).unwrap();
@@ -139,6 +142,7 @@ fn many_from_one_sheet_are_one_draw() {
     let mut draws = |app: &mut App| {
         quasar_components::propagate_transforms(app.world_mut());
         app.world_mut().insert_resource(Extracted::default());
+        quasar_components::propagate_transforms(app.world_mut());
         app.world_mut().run_schedule(Extract);
         let snapshot = std::mem::take(&mut app.world_mut().resource_mut::<Extracted>().0);
         composer
@@ -152,4 +156,50 @@ fn many_from_one_sheet_are_one_draw() {
         app.world_mut().spawn((hero(i % 4, false), place));
     }
     assert_eq!(draws(&mut app) - empty, 1);
+}
+
+/// The files of a packed game: the sheet, and a picture of one color.
+fn packed(color: [u8; 4]) -> Arc<MemorySource> {
+    let folder = tempfile::tempdir().unwrap();
+    sheet(folder.path());
+    let one = Image::new(1, 1, color.to_vec()).unwrap();
+    one.write_png(folder.path().join("one.png")).unwrap();
+    let mut packed = MemorySource::new("packed");
+    for file in ["hero.png", "hero.sprites.json", "one.png"] {
+        let bytes = std::fs::read(folder.path().join(file)).unwrap();
+        packed.insert(file, bytes).unwrap();
+    }
+    Arc::new(packed)
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_packed_game_is_drawn_and_a_pack_changes_it_while_it_runs() {
+    let mut app = app(AssetRoot(AssetFiles::new(packed([255, 0, 0, 255]))));
+    let one = Sprite {
+        image: "one.png".into(),
+        ..hero(0, false)
+    };
+    for (sprite, x) in [(one, -3.0), (hero(1, false), 3.0)] {
+        app.world_mut()
+            .spawn((sprite, Transform::from_xyz(x, 0.0, 0.0)));
+    }
+    let gpu = Gpu::headless().unwrap();
+    let setup = app.world().resource::<RenderSetup>().clone();
+    let mut composer = setup.build(&gpu).unwrap();
+    let target = OffscreenTarget::new(&gpu, SIZE.0, SIZE.1).unwrap();
+    let mut colors = |app: &mut App| {
+        quasar_components::propagate_transforms(app.world_mut());
+        app.world_mut().run_schedule(Extract);
+        let snapshot = std::mem::take(&mut app.world_mut().resource_mut::<Extracted>().0);
+        let drawn = composer.render_offscreen(&gpu, &target, &snapshot.view());
+        let rgba = drawn.unwrap().rgba;
+        [at(&rgba, -3.0, 0.0), at(&rgba, 3.0, 0.0)]
+    };
+    assert_eq!(colors(&mut app), [RED, GREEN]);
+    let files = app.world().resource::<AssetRoot>().clone();
+    files.set(packed([0, 0, 255, 255]));
+    assert_eq!(colors(&mut app), [BLUE, GREEN]);
+    composer.release(&gpu).unwrap();
+    target.release(&gpu).unwrap();
 }

@@ -19,7 +19,7 @@
 //! # for _ in 0..4000 { wav.write_sample(1000i16).unwrap(); }
 //! # wav.finalize().unwrap();
 //! let mut app = App::new();
-//! # app.insert_resource(quasar_components::AssetRoot(dir.clone()));
+//! # app.insert_resource(quasar_components::AssetRoot::folder(dir.clone()));
 //! app.add_plugins(SoundPlugin);
 //! let beep = app.world_mut().spawn(Sound::new("beep.wav")).id();
 //! app.startup();
@@ -33,12 +33,12 @@
 
 pub use quasar_components::sound::*;
 
+use quasar_assets::{AssetCache, AssetFiles, ReadAhead};
 use quasar_audio::{
     AudioError, AudioResult, BusId, Clip, Listener, LoopMode, Mixer, MixerConfig, MultichannelMode,
     PlaybackConfig, SoundSource, SpatialConfig, SpatialGain, SpatialModel, SpatialModelKind,
     StreamSource, VoiceHandle, VoiceStatus, evaluate_spatial,
 };
-use quasar_components::assets::ReadAhead;
 use quasar_components::multiplayer::Elsewhere;
 use quasar_components::render::{Camera, Projection};
 use quasar_components::{
@@ -48,9 +48,8 @@ use quasar_ecs::prelude::*;
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::{App, Clock, Frame, FrameTime, Plugin, Shutdown, WindowState};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// Plays the game's [`Sound`]s, adds the [`Sounds`] and [`SoundSettings`]
 /// resources, and registers the components for scenes and the editor.
@@ -81,16 +80,19 @@ impl Plugin for SoundPlugin {
             .register_resource::<SoundSettings>()
             .with_default::<SoundSettings>();
         let mut ahead = app.world_mut().resource_mut::<Preloads>();
-        ahead.add(&["ogg", "wav", "mp3", "flac", "aac", "m4a"], |file| {
-            AHEAD.read(file, |f| load(f).ok());
-        });
+        ahead.add(
+            &["ogg", "wav", "mp3", "flac", "aac", "m4a"],
+            |files, path| {
+                AHEAD.read(files, path, |files, path| load(files, path).ok());
+            },
+        );
     }
 }
 
 /// Compressed files over this size are decoded while they play.
 const STREAMED: u64 = 256 * 1024;
-/// How long a missing file or sound card is left alone.
-const RETRY: Duration = Duration::from_secs(1);
+/// How long a missing sound card is left alone.
+const RETRY: Duration = Duration::from_secs(3);
 /// The part of [`Sound::reach`] around a sound where it is at its loudest.
 const NEAR: f32 = 0.05;
 
@@ -178,16 +180,27 @@ struct Voice {
 /// Sounds that a scene on its way will need.
 static AHEAD: ReadAhead<(SoundKind, f32)> = ReadAhead::new(256);
 
-fn load(file: &Path) -> Loaded {
-    let ending = file.extension().and_then(|e| e.to_str());
-    let compressed = !ending.is_some_and(|e| e.eq_ignore_ascii_case("wav"));
-    if compressed && std::fs::metadata(file).is_ok_and(|m| m.len() > STREAMED) {
-        StreamSource::from_path(file).map(|s| {
-            let rate = s.sample_rate() as f32;
-            (SoundKind::Stream(s), rate)
-        })
+fn load(files: &AssetFiles, path: &str) -> Loaded {
+    // A long one in a folder is read from there while it plays.
+    let is_wave = path.to_ascii_lowercase().ends_with(".wav");
+    let on_disk = files.disk_path(path).filter(|file| {
+        let long = std::fs::metadata(file).is_ok_and(|m| m.len() > STREAMED);
+        !is_wave && long && files.stamp(path).is_some()
+    });
+    let stream = |s: StreamSource| {
+        let rate = s.sample_rate() as f32;
+        (SoundKind::Stream(s), rate)
+    };
+    if let Some(file) = on_disk {
+        return StreamSource::from_path(file)
+            .map(stream)
+            .map_err(|e| e.to_string());
+    }
+    let bytes = files.read(path).map_err(|e| e.to_string())?;
+    if !is_wave && bytes.len() as u64 > STREAMED {
+        StreamSource::from_bytes(bytes, path).map(stream)
     } else {
-        Clip::load(file).map(|c| {
+        Clip::from_bytes(&bytes, None, path).map(|c| {
             let rate = c.sample_rate() as f32;
             (SoundKind::Clip(c), rate)
         })
@@ -204,12 +217,6 @@ enum SoundKind {
     Stream(StreamSource),
 }
 
-struct FileEntry {
-    changed: Option<SystemTime>,
-    checked: Instant,
-    loaded: Loaded,
-}
-
 /// What plays the game's sounds (a resource).
 #[derive(Resource, Default)]
 pub struct Sounds {
@@ -218,7 +225,7 @@ pub struct Sounds {
     #[cfg_attr(not(feature = "sound-device"), allow(dead_code))]
     tried: Option<Instant>,
     voices: HashMap<Entity, Voice>,
-    files: HashMap<String, FileEntry>,
+    files: AssetCache<(SoundKind, f32)>,
     groups: HashMap<String, (BusId, f32)>,
     master: Option<f32>,
     listener: Option<Listener>,
@@ -282,7 +289,7 @@ impl Sounds {
         if lost {
             self.start_over(Output::unheard());
         }
-        if self.tried.is_some_and(|t| t.elapsed() < RETRY * 3) {
+        if self.tried.is_some_and(|t| t.elapsed() < RETRY) {
             return;
         }
         self.tried = Some(Instant::now());
@@ -311,36 +318,12 @@ impl Sounds {
         self.listener = None;
     }
 
-    fn file(&mut self, root: &Path, path: &str) -> Loaded {
-        let full = root.join(path);
-        if let Some(entry) = self.files.get(path) {
-            let settled = entry.checked.elapsed() < RETRY;
-            if settled {
-                return entry.loaded.clone();
-            }
-        }
-        let meta = std::fs::metadata(&full);
-        let changed = meta.as_ref().ok().and_then(|m| m.modified().ok());
-        if let Some(entry) = self.files.get_mut(path)
-            && entry.changed == changed
-            && changed.is_some()
-        {
-            entry.checked = Instant::now();
-            return entry.loaded.clone();
-        }
-        let loaded = match AHEAD.take(&full) {
+    fn file(&mut self, files: &AssetFiles, path: &str) -> Loaded {
+        let read = |files: &AssetFiles, path: &str| match AHEAD.take(files, path) {
             Some(sound) => Ok(sound),
-            None => load(&full),
+            None => load(files, path),
         };
-        self.files.insert(
-            path.to_owned(),
-            FileEntry {
-                changed,
-                checked: Instant::now(),
-                loaded: loaded.clone(),
-            },
-        );
-        loaded
+        self.files.get(files, path, read).content.clone()
     }
 
     fn bus(&mut self, group: &str, settings: &SoundSettings) -> AudioResult<BusId> {
@@ -386,12 +369,12 @@ impl Sounds {
 
     fn start(
         &mut self,
-        root: &Path,
+        files: &AssetFiles,
         sound: &Sound,
         tuning: Tuning,
         settings: &SoundSettings,
     ) -> Result<Voice, Refused> {
-        let (kind, rate) = self.file(root, &sound.file).map_err(Refused::File)?;
+        let (kind, rate) = self.file(files, &sound.file).map_err(Refused::File)?;
         let source = match kind {
             SoundKind::Clip(clip) => SoundSource::Clip(clip),
             SoundKind::Stream(stream) => SoundSource::Stream(stream),

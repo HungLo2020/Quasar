@@ -1,4 +1,5 @@
 //! What grows on a terrain.
+use quasar_assets::AssetFiles;
 use quasar_math::Vec3;
 use quasar_terrain::*;
 use std::sync::Arc;
@@ -126,7 +127,11 @@ fn taken_and_planted_ones_are_kept_in_readable_files() {
     let which = plants.take_unsaved();
     plants.save(folder.path(), &which).unwrap();
     let mut again = Plants::new(plants.kinds().clone(), 3);
-    assert!(again.load(folder.path()).is_empty());
+    assert!(
+        again
+            .load(&AssetFiles::folder(folder.path()), "")
+            .is_empty()
+    );
     assert!(again.get(&land, gone.id).is_none());
     let added = again.get(&land, new).unwrap();
     assert!((added.at.x + 12.346).abs() < 1e-3 && added.size == 2.0);
@@ -197,6 +202,7 @@ fn changes_fit_in_one_file() {
         ..Brush::default()
     };
     land.apply(&soft, &Stroke::Raise(3.0)).unwrap();
+    let files = AssetFiles::folder(folder.path());
     let file = folder.path().join("maps/land.json");
     let which = land.take_unsaved();
     assert_eq!(which.len(), 2);
@@ -209,7 +215,7 @@ fn changes_fit_in_one_file() {
     std::fs::remove_file(&file).unwrap();
     which.iter().for_each(|at| save(&[*at].into()));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), whole);
-    let (back, problems) = Changes::load(&file, land.grounds());
+    let (back, problems) = Changes::load(&files, "maps/land.json", land.grounds());
     assert!(problems.is_empty() && back == *land.changes());
 
     let mut plants = Plants::new(Default::default(), 3);
@@ -217,7 +223,7 @@ fn changes_fit_in_one_file() {
     let file = folder.path().join("plants.json");
     plants.save(&file, &plants.clone().take_unsaved()).unwrap();
     let mut other = Plants::new(Default::default(), 3);
-    assert!(other.load(&file).is_empty());
+    assert!(other.load(&files, "plants.json").is_empty());
     let near = |p: &Plants| p.near(&land, quasar_math::Vec3::ZERO, 90.0, Some(3)).len();
     assert_eq!(near(&other), near(&plants));
     let mut third = Plants::new(Default::default(), 3);

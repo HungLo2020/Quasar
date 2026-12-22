@@ -243,7 +243,7 @@ fn make(editor: &Editor, of: &(Terrain, Option<Foliage>)) -> Result<Live, String
     app.add_plugins(quasar_systems::terrain::TerrainPlugin);
     let root = editor.assets_root();
     let world = app.world_mut();
-    world.insert_resource(AssetRoot(root.to_owned()));
+    world.insert_resource(AssetRoot(editor.assets().clone()));
     let mut bare = of.clone();
     (bare.0.changes, bare.0.saves) = Default::default();
     let entity = world.spawn(bare.0).id();
@@ -342,12 +342,14 @@ impl Live {
                 }
                 (None, Seen::File(_)) if !look => continue,
                 (None, _) => {
-                    let path = file.map(|f| editor.assets_root().join(f));
+                    let path = file.as_ref().map(|f| editor.assets_root().join(f));
                     let now = Seen::File(path.as_deref().and_then(modified));
                     if now == before {
                         continue;
                     }
-                    let (all, wrong) = path.map(|p| Squares::load(&p)).unwrap_or_default();
+                    let (all, wrong) = file
+                        .map(|f| Squares::load(editor.assets(), &f))
+                        .unwrap_or_default();
                     self.problems.extend(wrong);
                     self.read_all(part, &all);
                     self.seen[i] = now;
@@ -426,7 +428,7 @@ pub fn open(editor: &mut Editor, node: &str, part: Part) -> Result<String, Strin
             let file = (1..).map(free).find(|f| !root.join(f).exists());
             let file = file.expect("numbers don't run out");
             // What was in a folder so far comes along.
-            let squares = old.map(|folder| Squares::load(&root.join(folder)).0);
+            let squares = old.map(|folder| Squares::load(editor.assets(), &folder).0);
             write_new(&root.join(&file), &squares.unwrap_or_default())?;
             editor.edit(vec![EditCommand::SetField {
                 address: format!("{node}:{name}.changes"),

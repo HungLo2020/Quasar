@@ -31,8 +31,9 @@
 //! }
 //! # let _ = chop;
 //! ```
-use crate::files::Files;
-use crate::terrain::{RestoredLand, TerrainLand};
+use crate::files::text;
+use crate::terrain::{RestoredLand, TerrainLand, elsewhere};
+use quasar_assets::{AssetCache, AssetFiles, Seen};
 use quasar_components::{AssetRoot, GlobalTransform, InLevel};
 use quasar_ecs::prelude::*;
 use quasar_jobs::{JobError, JobHandle};
@@ -43,7 +44,7 @@ use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 pub use quasar_components::{Foliage, FoliageQuality, LoosePlant};
 pub use quasar_terrain::{Plant, PlantId, PlantKind, PlantKinds, PlantShape, PlantSquare, Plants};
@@ -66,7 +67,7 @@ const SQUARES: f32 = 4.0;
 pub struct TerrainPlants {
     plants: Plants,
     from: Foliage,
-    files: Vec<(PathBuf, Option<SystemTime>)>,
+    files: Seen,
     looked: Instant,
     since: Option<Instant>,
     problems: Vec<String>,
@@ -144,13 +145,15 @@ impl TerrainPlants {
 
     /// Writes everything that was changed into the folder
     /// [`Foliage::changes`], which is what a tool does that edits the scene.
-    pub fn write_changes(&mut self, root: &Path) -> Result<(), String> {
+    pub fn write_changes(&mut self, files: &AssetFiles) -> Result<(), String> {
         if self.from.changes.is_empty() {
             return Err("the foliage has no folder for its changes".into());
         }
-        let folder = root.join(&self.from.changes);
+        let folder = files
+            .disk_path(&self.from.changes)
+            .ok_or("the game's files are packed and can't be written")?;
         let written = self.write(&folder);
-        self.files = files_of(&self.from, root);
+        self.files.renew(files);
         written
     }
 
@@ -161,47 +164,48 @@ impl TerrainPlants {
     }
 }
 
-fn files_of(foliage: &Foliage, root: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
-    let mut files = Vec::new();
-    if !foliage.plants.is_empty() {
-        files.push(root.join(&foliage.plants));
-    }
-    if !foliage.changes.is_empty() {
-        files.push(root.join(&foliage.changes));
-        let folder = std::fs::read_dir(root.join(&foliage.changes));
-        files.extend(folder.into_iter().flatten().flatten().map(|f| f.path()));
-        files.sort_unstable();
-    }
-    let with_time = |f: PathBuf| {
-        let time = std::fs::metadata(&f).and_then(|m| m.modified()).ok();
-        (f, time)
-    };
-    files.into_iter().map(with_time).collect()
-}
-
 /// The files of plants that were read (a resource).
 #[derive(Resource, Default)]
-pub struct PlantFiles(Files<Arc<PlantKinds>>, Option<Arc<PlantKinds>>);
+pub struct PlantFiles(AssetCache<Arc<PlantKinds>>, Option<Arc<PlantKinds>>);
 
 impl PlantFiles {
     /// The kinds of a file, or the built-in ones without a name.
-    pub fn get(&mut self, root: &Path, name: &str) -> Option<Arc<PlantKinds>> {
+    pub fn get(&mut self, files: &AssetFiles, name: &str) -> Option<Arc<PlantKinds>> {
         if name.is_empty() {
             return Some(self.1.get_or_insert_default().clone());
         }
-        let read = |text: &str| {
+        let read = |_: &AssetFiles, text: &str| {
             let kinds = PlantKinds::from_json(text).map_err(|e| e.to_string())?;
             Ok(Arc::new(kinds))
         };
-        self.0.get(root, name, "foliage", read).cloned()
+        text(&mut self.0, files, name, "foliage", read).cloned()
     }
 }
 
-fn start(foliage: &Foliage, root: &Path, files: &mut PlantFiles) -> TerrainPlants {
+fn start(foliage: &Foliage, files: &AssetFiles, kinds: &mut PlantFiles) -> TerrainPlants {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    let ((plants, problems), seen) = files.watch(|files| read(foliage, files, kinds));
+    for problem in &problems {
+        eprintln!("foliage: {problem}");
+    }
+    TerrainPlants {
+        plants,
+        from: foliage.clone(),
+        files: seen,
+        looked: Instant::now(),
+        since: None,
+        problems,
+        changed: Vec::new(),
+        forgotten: 0,
+        id: NEXT.fetch_add(1, Ordering::Relaxed),
+    }
+}
+
+/// The plants, and what could not be used for them.
+fn read(foliage: &Foliage, files: &AssetFiles, kinds: &mut PlantFiles) -> (Plants, Vec<String>) {
     let mut problems = Vec::new();
-    let kinds = files.get(root, &foliage.plants).unwrap_or_else(|| {
+    let kinds = kinds.get(files, &foliage.plants).unwrap_or_else(|| {
         problems.push(format!("{} can't be used", foliage.plants));
         Arc::new(PlantKinds {
             format: 1,
@@ -210,26 +214,14 @@ fn start(foliage: &Foliage, root: &Path, files: &mut PlantFiles) -> TerrainPlant
     });
     let mut plants = Plants::new(kinds, foliage.seed);
     if !foliage.changes.is_empty() {
-        problems.extend(plants.load(&root.join(&foliage.changes)));
+        problems.extend(plants.load(files, &foliage.changes));
     }
     if !foliage.saves.is_empty() {
-        problems.extend(plants.load(Path::new(&foliage.saves)));
+        let (files, path) = elsewhere(&foliage.saves);
+        problems.extend(plants.load(&files, path));
     }
     set_amounts(&mut plants, foliage);
-    for problem in &problems {
-        eprintln!("foliage: {problem}");
-    }
-    TerrainPlants {
-        plants,
-        from: foliage.clone(),
-        files: files_of(foliage, root),
-        looked: Instant::now(),
-        since: None,
-        problems,
-        changed: Vec::new(),
-        forgotten: 0,
-        id: NEXT.fetch_add(1, Ordering::Relaxed),
-    }
+    (plants, problems)
 }
 
 fn set_amounts(plants: &mut Plants, foliage: &Foliage) {
@@ -286,10 +278,9 @@ pub(crate) fn grow(
         };
         let mut again = !same(&plants.from, foliage);
         if !again && plants.looked.elapsed() >= RECHECK {
-            let fresh = files_of(foliage, &root.0);
             let plants = plants.bypass_change_detection();
             plants.looked = Instant::now();
-            again = fresh != plants.files && !plants.plants.has_unsaved();
+            again = !plants.plants.has_unsaved() && !plants.files.is_current(&root);
         }
         if again {
             if let Err(e) = plants.save() {

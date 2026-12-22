@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 /// Adds the renderer, reading images and models from `assets`.
 pub fn add_renderer(app: &mut App, assets: PathBuf) {
-    app.insert_resource(AssetRoot(assets))
+    app.insert_resource(AssetRoot::folder(assets))
         .add_plugins(StandardRenderPlugin::default());
 }
 

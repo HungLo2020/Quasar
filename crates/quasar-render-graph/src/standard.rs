@@ -61,6 +61,7 @@ mod occlusion;
 mod pack;
 #[cfg(feature = "particles")]
 mod particles;
+mod pictures;
 mod probes;
 mod screen;
 mod shadows;
@@ -263,7 +264,7 @@ pub fn extract_standard(
             .filter(|(.., l)| here(l))
             .filter_map(|(e, s, g, _)| {
                 let (picture, area) = if s.image.ends_with(SHEET) {
-                    let sheet = sheets.get(&root.0, &s.image)?;
+                    let sheet = sheets.get(&root, &s.image)?;
                     let area = sheet.area(s.frame)?;
                     (sheet.image.clone(), area.map(|p| p as f32))
                 } else {
@@ -499,27 +500,24 @@ impl Plugin for StandardRenderPlugin {
             );
         app.add_plugins(quasar_systems::follow::FollowCameraPlugin);
         app.add_plugins(quasar_systems::sprites::SpritePlugin);
-        let root = app.world().resource::<AssetRoot>().0.clone();
-        let models = Models::new(root.clone());
+        let files = app.world().resource::<AssetRoot>().0.clone();
+        let models = Models::new(files.clone());
         app.insert_resource(models.clone())
             .add_systems(Frame, models::animate)
             .init_resource::<Preloads>();
         let mut ahead = app.world_mut().resource_mut::<Preloads>();
-        ahead.add(
-            crate::pipeline::PICTURES,
-            crate::pipeline::read_picture_ahead,
-        );
+        ahead.add(pictures::PICTURES, pictures::read_picture_ahead);
         let library = models.clone();
-        ahead.add(&["glb", "gltf"], move |file| library.read(file));
+        ahead.add(&["glb", "gltf"], move |_, path| library.read(path));
         let parts = StandardParts::of(app.world_mut());
         #[cfg(feature = "terrain")]
         {
-            terrain::install(app, &parts, &root);
+            terrain::install(app, &parts, &files);
             foliage::install(app, &parts, models.clone());
         }
         #[cfg(feature = "sky")]
         {
-            sky::install(app, &parts, &root);
+            sky::install(app, &parts, &files);
             app.configure_sets(
                 Extract,
                 StandardSystems.after(quasar_systems::sky::SkySystems),
@@ -528,23 +526,23 @@ impl Plugin for StandardRenderPlugin {
         #[cfg(feature = "water")]
         water::install(app, &parts);
         #[cfg(feature = "tilemap")]
-        tilemap::install(app, &parts, &root);
+        tilemap::install(app, &parts, &files);
         #[cfg(feature = "particles")]
-        particles::install(app, &parts, &root);
+        particles::install(app, &parts, &files);
         #[cfg(feature = "lights-2d")]
-        light2d::install(app, &parts, &root);
+        light2d::install(app, &parts, &files);
         needs_features(app);
-        let assets = root.clone();
+        let assets = files.clone();
         parts.add(OBJECTS_ORDER, "objects", move |gpu| {
             let part = objects::Objects::new(gpu, assets.clone(), models.clone())?;
             Ok(Box::new(part))
         });
         #[cfg(feature = "voxel")]
         {
-            let root = root.clone();
+            let files = files.clone();
             let drawing = VoxelDrawing::of(app.world_mut());
             parts.add(VOXELS_ORDER, "voxels", move |_gpu| {
-                let part = voxel::VoxelWorlds::new(root.clone(), drawing.clone());
+                let part = voxel::VoxelWorlds::new(files.clone(), drawing.clone());
                 Ok(Box::new(part))
             });
             app.add_plugins(quasar_systems::voxel::VoxelPlugin)
@@ -560,14 +558,14 @@ impl Plugin for StandardRenderPlugin {
             quasar_runtime::Render,
             picture_of_save.after(crate::runtime::render_frame),
         );
-        let assets = root.clone();
+        let assets = files.clone();
         parts.add(OBJECTS_ORDER + 1, "sprites", move |gpu| {
             Ok(Box::new(sprites::Sprites::new(gpu, assets.clone())?))
         });
         parts.add(SKY_ORDER - 10, occlusion::NAME, |_| {
             Ok(Box::new(occlusion::Occlusion::default()))
         });
-        let assets = root.clone();
+        let assets = files.clone();
         parts.add(LOOKS_ORDER - 10, "shader pack", move |_| {
             Ok(Box::new(pack::Pack::new(assets.clone())))
         });
@@ -577,7 +575,7 @@ impl Plugin for StandardRenderPlugin {
         app.insert_resource(RenderSetup::new(move |gpu| {
             let mut composer = Composer::new();
             composer.add(0, StandardFeature::new(parts.clone()));
-            composer.add(UI_ORDER, UiFeature::new(gpu, root.clone())?);
+            composer.add(UI_ORDER, UiFeature::new(gpu, files.clone())?);
             if let Some(extra) = &extra {
                 extra(gpu, &mut composer)?;
             }

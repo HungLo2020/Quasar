@@ -1,4 +1,5 @@
 //! The asset browser: files under an asset root, as the paths scenes use.
+use quasar_assets::{AssetFiles, AssetPath};
 use std::path::{Path, PathBuf};
 
 /// One asset file.
@@ -179,14 +180,16 @@ pub struct Clip {
     pub seconds: f64,
 }
 
-/// The triangles of the model (`.glb`, `.gltf`) at `path`, as they stand
+/// The triangles of the model (`.glb`, `.gltf`) at `path` in `files`, as they stand
 /// before any animation. Only shapes are read, no pictures.
-pub fn model_triangles(path: &Path) -> Result<Vec<[[f32; 3]; 3]>, String> {
+pub fn model_triangles(files: &AssetFiles, path: &str) -> Result<Vec<[[f32; 3]; 3]>, String> {
     use crate::xform::{Xform, read_n};
     use serde_json::Value;
     type Matrix = [f32; 16];
     let bad = || "a broken glTF model".to_owned();
-    let model = gltf_json(path)?;
+    let of = |e: quasar_assets::AssetError| e.message().to_owned();
+    let file = files.read(path).map_err(of)?;
+    let model = gltf_json(&file[..])?;
     let list = |name: &str| model[name].as_array().cloned().unwrap_or_default();
     let number = |v: &Value| v.as_u64().and_then(|v| usize::try_from(v).ok());
     let mut buffers = Vec::new();
@@ -194,7 +197,6 @@ pub fn model_triangles(path: &Path) -> Result<Vec<[[f32; 3]; 3]>, String> {
         buffers.push(match buffer["uri"].as_str() {
             // The second part of a `.glb`.
             None => {
-                let file = std::fs::read(path).map_err(|e| e.to_string())?;
                 let length = file.get(12..16).ok_or_else(bad)?;
                 let length = u32::from_le_bytes(length.try_into().expect("four")) as usize;
                 file.get(length + 28..).ok_or_else(bad)?.to_vec()
@@ -202,8 +204,11 @@ pub fn model_triangles(path: &Path) -> Result<Vec<[[f32; 3]; 3]>, String> {
             Some(uri) => match uri.split_once(";base64,") {
                 Some((_, data)) => base64(data).ok_or_else(bad)?,
                 None => {
-                    let file = path.with_file_name(uri.replace("%20", " "));
-                    std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?
+                    let path = AssetPath::parse(path).map_err(of)?;
+                    let part = path.resolve_relative(&uri.replace("%20", " "));
+                    let part = part.map_err(of)?;
+                    let read = files.read(part.as_str());
+                    read.map_err(|e| format!("{part}: {}", e.message()))?
                 }
             },
         });
@@ -331,22 +336,23 @@ fn base64(text: &str) -> Option<Vec<u8>> {
 }
 
 /// The JSON of a glTF model: all of a `.gltf`, the first part of a `.glb`.
-fn gltf_json(path: &Path) -> Result<serde_json::Value, String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut head = [0; 20];
-    let binary = file.read_exact(&mut head).is_ok() && head.starts_with(b"glTF");
-    let json = if binary {
-        let length = u32::from_le_bytes([head[12], head[13], head[14], head[15]]);
-        if &head[16..] != b"JSON" {
+fn gltf_json(mut file: impl std::io::Read) -> Result<serde_json::Value, String> {
+    use std::io::Read as _;
+    let mut json = Vec::new();
+    let mut read = |most: u64, json: &mut Vec<u8>| {
+        let read = (&mut file).take(most).read_to_end(json);
+        read.map_err(|e| e.to_string())
+    };
+    read(20, &mut json)?;
+    let mut most = u64::MAX;
+    if json.starts_with(b"glTF") {
+        if json.get(16..) != Some(b"JSON") {
             return Err("not a glTF 2.0 file".into());
         }
-        let mut json = Vec::new();
-        (file.take(length.into()).read_to_end(&mut json)).map_err(|e| e.to_string())?;
-        json
-    } else {
-        std::fs::read(path).map_err(|e| e.to_string())?
-    };
+        most = u32::from_le_bytes([json[12], json[13], json[14], json[15]]).into();
+        json.clear();
+    }
+    read(most, &mut json)?;
     serde_json::from_slice(&json).map_err(|e| format!("not a glTF model: {e}"))
 }
 
@@ -474,7 +480,7 @@ pub fn clips(path: &Path) -> Result<Vec<Clip>, String> {
         };
         return Ok(sheet(path)?.clips.into_iter().map(clip).collect());
     }
-    let model = gltf_json(path)?;
+    let model = gltf_json(std::fs::File::open(path).map_err(|e| e.to_string())?)?;
     let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
     let clip = |clip: &serde_json::Value| {
         let end = |sampler: &serde_json::Value| {
@@ -581,9 +587,8 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         // A binary model, against what the file says of itself.
         let kit = root.join("examples/nightwatch/assets/survival-kit");
-        let barrel = kit.join("barrel.glb");
-        let model = gltf_json(&barrel).unwrap();
-        let triangles = model_triangles(&barrel).unwrap();
+        let model = gltf_json(std::fs::File::open(kit.join("barrel.glb")).unwrap()).unwrap();
+        let triangles = model_triangles(&AssetFiles::folder(&kit), "barrel.glb").unwrap();
         let indices: u64 = model["meshes"][0]["primitives"]
             .as_array()
             .unwrap()
@@ -595,9 +600,10 @@ mod tests {
         let (low, high) = span(&triangles);
         assert!(low[1].abs() < 0.01 && high[1] > 0.1, "{low:?} {high:?}");
         // One in text, with its data inside.
-        let bar = root.join("crates/quasar-assets/tests/fixtures/skinned_bar.gltf");
-        let (low, high) = span(&model_triangles(&bar).unwrap());
+        let files = AssetFiles::folder(&root);
+        let bar = "crates/quasar-assets/tests/fixtures/skinned_bar.gltf";
+        let (low, high) = span(&model_triangles(&files, bar).unwrap());
         assert!(high[1] - low[1] > 0.5, "{low:?} {high:?}");
-        assert!(model_triangles(&root.join("README.md")).is_err());
+        assert!(model_triangles(&files, "README.md").is_err());
     }
 }

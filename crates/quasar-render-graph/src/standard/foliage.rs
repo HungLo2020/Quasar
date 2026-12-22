@@ -130,7 +130,7 @@ pub fn extract_foliage(
     let mut by_file: BTreeMap<&str, BTreeMap<usize, Vec<Plant>>> = BTreeMap::new();
     let loose = loose.iter().filter(|(.., l)| viewed.shows(Some(l)));
     for (entity, plant, at, _) in loose {
-        let Some(kinds) = files.get(&root.0, &plant.plants) else {
+        let Some(kinds) = files.get(&root, &plant.plants) else {
             continue;
         };
         let Some(kind) = kinds.find(&plant.kind) else {
@@ -154,7 +154,7 @@ pub fn extract_foliage(
         kinds.entry(kind).or_default().push(one);
     }
     for (file, by_kind) in by_file {
-        let Some(kinds) = files.get(&root.0, file) else {
+        let Some(kinds) = files.get(&root, file) else {
             continue;
         };
         let group = |(kind, plants): (usize, Vec<Plant>)| {

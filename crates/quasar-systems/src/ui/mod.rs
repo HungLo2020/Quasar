@@ -49,7 +49,9 @@ pub use font::{DEFAULT_FONT, LINE_HEIGHT, UiFont, layout as layout_text};
 pub use quasar_components::ui::*;
 pub use slots::{HeldStack, SlotAt};
 
+use crate::files::picture_size;
 use font::Measure;
+use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::{AssetRoot, InLevel, ViewedLevel};
 use quasar_ui::{
     Edges, NodeId, PaintMask, PaintTransform, Rect, Ui, UiBindings, UiEvent, UiInputEvent, UiKey,
@@ -66,17 +68,13 @@ use quasar_runtime::{
     App, FrameTime, Input, InputSchedule, Plugin, WindowRequests, WindowSize, WindowState,
 };
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
 use tree::{Kind, Spec};
 
 /// Space at the ends of a text box, in points.
 const TEXT_BOX_PADDING: f32 = 10.0;
 /// Height of an option in an open choice, in points.
 const ROW_HEIGHT: f32 = 34.0;
-/// How long a file is trusted before it is looked at again.
-const RECHECK: Duration = Duration::from_secs(1);
 
 /// Runs the UI components, adds the [`UiScreen`] and [`UiSettings`]
 /// resources and the [`UiAction`] message, and registers the components for
@@ -183,12 +181,6 @@ enum Press {
     Game,
 }
 
-struct ImageFile {
-    size: Vec2,
-    changed: Option<SystemTime>,
-    checked: Instant,
-}
-
 /// An entity of the UI on the screen ([`UiScreen::parts`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UiPart {
@@ -211,10 +203,12 @@ pub struct UiScreen {
     /// The node of each spec.
     nodes: Vec<NodeId>,
     font: UiFont,
-    /// The font file `font` came from, and when it was last looked at.
-    font_file: Option<(String, Option<SystemTime>, Instant)>,
+    /// The file `font` came from, and which making of it.
+    font_from: Option<(String, u64)>,
+    fonts: AssetCache<UiFont>,
     measure: Option<Measure>,
-    images: HashMap<String, ImageFile>,
+    /// The sizes of pictures.
+    images: AssetCache<Vec2>,
     size: [u32; 2],
     scale: f32,
     press: Option<Press>,
@@ -240,9 +234,10 @@ impl Default for UiScreen {
             specs: Vec::new(),
             nodes,
             font: UiFont::default(),
-            font_file: None,
+            font_from: None,
+            fonts: AssetCache::default(),
             measure: None,
-            images: HashMap::new(),
+            images: AssetCache::default(),
             size: [0, 0],
             scale: 1.0,
             press: None,
@@ -257,36 +252,6 @@ impl Default for UiScreen {
             problems: BTreeMap::new(),
         }
     }
-}
-
-/// A picture's width and height, from the start of its file.
-fn picture_size(path: &Path) -> Result<Vec2, String> {
-    #[cfg(feature = "pictures")]
-    if path.extension().is_none_or(|e| e != "png") {
-        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let size = quasar_pictures::size(std::io::BufReader::new(file));
-        let (width, height) = size.map_err(|e| e.to_string())?;
-        return Ok(Vec2::new(width as f32, height as f32));
-    }
-    png_size(path)
-}
-
-/// A PNG file's width and height.
-fn png_size(path: &Path) -> Result<Vec2, String> {
-    use std::io::Read;
-    let mut head = [0; 24];
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut head))
-        .map_err(|e| e.to_string())?;
-    if !head.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("not a PNG image".into());
-    }
-    let at = |i: usize| u32::from_be_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
-    Ok(Vec2::new(at(16) as f32, at(20) as f32))
-}
-
-fn modified(path: &Path) -> Option<SystemTime> {
-    path.metadata().and_then(|m| m.modified()).ok()
 }
 
 impl UiScreen {
@@ -411,46 +376,41 @@ impl UiScreen {
     }
 
     /// Loads the font again if it is another one now.
-    fn load_font(&mut self, settings: &UiSettings, root: &Path) -> bool {
-        let path = root.join(&settings.font);
-        if let Some((file, changed, checked)) = &mut self.font_file
-            && *file == settings.font
-        {
-            if file.is_empty() || checked.elapsed() < RECHECK {
-                return false;
-            }
-            *checked = Instant::now();
-            if modified(&path) == *changed {
-                return false;
-            }
+    fn load_font(&mut self, settings: &UiSettings, files: &AssetFiles) -> bool {
+        let name = &settings.font;
+        let read = |files: &AssetFiles, name: &str| {
+            let bytes = files.read(name).map_err(|e| e.to_string())?;
+            Ok(UiFont(Some(Arc::from(bytes))))
+        };
+        let (font, revision) = if name.is_empty() {
+            (Ok(UiFont::default()), 0)
+        } else {
+            let found = self.fonts.get(files, name, read);
+            (found.content.clone(), found.revision)
+        };
+        if self.font_from.as_ref() == Some(&(name.clone(), revision)) {
+            return false;
         }
-        if let Some((old, ..)) = self.font_file.take()
-            && !old.is_empty()
-        {
+        if let Some((old, _)) = self.font_from.replace((name.clone(), revision)) {
+            self.fonts.retain(|font| font == name);
             self.note(&old, None);
         }
-        let changed = modified(&path);
-        self.font_file = Some((settings.font.clone(), changed, Instant::now()));
-        self.font = UiFont::default();
-        if !settings.font.is_empty() {
-            let read = std::fs::read(&path).map_err(|e| e.to_string());
-            let font = read.map(|bytes| UiFont(Some(Arc::from(bytes))));
-            match font.and_then(|f| Ok((f.engine()?, f))) {
-                Ok((engine, font)) => {
-                    self.font = font;
-                    self.measure = Some(Measure::new(engine));
-                    return true;
-                }
-                Err(e) => self.note(&settings.font, Some(e)),
+        let (font, engine) = match font.and_then(|f| Ok((f.engine()?, f))) {
+            Ok((engine, font)) => (font, engine),
+            Err(e) => {
+                self.note(name, Some(e));
+                let font = UiFont::default();
+                let engine = font.engine().expect("Quasar's own font is valid");
+                (font, engine)
             }
-        }
-        let engine = self.font.engine().expect("Quasar's own font is valid");
+        };
+        self.font = font;
         self.measure = Some(Measure::new(engine));
         true
     }
 
     /// Reads the sizes of the pictures in `specs`; whether one changed.
-    fn load_images(&mut self, specs: &[Spec], root: &Path) -> bool {
+    fn load_images(&mut self, specs: &[Spec], files: &AssetFiles) -> bool {
         let mut any = false;
         for spec in specs {
             let Kind::Picture(UiPicture { image, .. }) = &spec.kind else {
@@ -459,27 +419,15 @@ impl UiScreen {
             if image.is_empty() {
                 continue;
             }
-            let path = root.join(image);
-            if let Some(file) = self.images.get_mut(image) {
-                if file.checked.elapsed() < RECHECK {
-                    continue;
-                }
-                file.checked = Instant::now();
-                if modified(&path) == file.changed {
-                    continue;
-                }
+            let read = |files: &AssetFiles, path: &str| {
+                picture_size(files, path).map(|[w, h]| Vec2::new(w as f32, h as f32))
+            };
+            let found = self.images.get(files, image, read);
+            if found.is_new {
+                let problem = found.content.as_ref().err().cloned();
+                self.note(image, problem);
+                any = true;
             }
-            let size = picture_size(&path);
-            self.note(image, size.as_ref().err().cloned());
-            any = true;
-            self.images.insert(
-                image.clone(),
-                ImageFile {
-                    size: size.unwrap_or(Vec2::new(64.0, 64.0)),
-                    changed: modified(&path),
-                    checked: Instant::now(),
-                },
-            );
         }
         any
     }
@@ -489,7 +437,7 @@ impl UiScreen {
         &mut self,
         entities: &UiEntities,
         settings: &UiSettings,
-        root: &Path,
+        files: &AssetFiles,
         size: [u32; 2],
     ) {
         let specs = tree::collect(entities);
@@ -497,8 +445,8 @@ impl UiScreen {
             self.size = size;
             return;
         }
-        let new_font = self.load_font(settings, root);
-        let new_images = self.load_images(&specs, root);
+        let new_font = self.load_font(settings, files);
+        let new_images = self.load_images(&specs, files);
         let fit = |axis: usize| {
             let fit = size[axis] as f32 / settings.size[axis];
             if fit.is_finite() { fit } else { 1.0 }
@@ -510,7 +458,10 @@ impl UiScreen {
         let measure = self.measure.as_ref().expect("the font was loaded");
         if new_font || new_images || specs != self.specs {
             let images = &self.images;
-            let image = |path: &str| images.get(path).map_or(Vec2::ZERO, |i| i.size);
+            let image = |path: &str| match path {
+                "" => Vec2::ZERO,
+                path => images.peek(path).copied().unwrap_or(Vec2::new(64.0, 64.0)),
+            };
             let (mut ui, nodes) = tree::build(&specs, measure, image);
             let menu = specs
                 .iter()

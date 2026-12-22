@@ -1,16 +1,17 @@
 //! The part `shader pack`: draws the scene through a [`ShaderPack`].
+use super::pictures::Problems;
 use super::{ShadowMap, StandardPart, Step, StepContext};
 use crate::FeatureContext;
-use crate::pipeline::{DataPipeline, OptionValue};
+use crate::pipeline::{DataPipeline, ImageData, OptionValue, PackFiles, PipelineDesc};
 use crate::runtime::Extracted;
+use quasar_assets::{AssetFiles, AssetPath, Seen};
 use quasar_components::{InLevel, PackValue, ShaderPack, ViewedLevel};
 use quasar_ecs::prelude::*;
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
+use quasar_frame::{Gpu, GraphicsResult, RenderTarget, error};
 use quasar_math::Mat4;
 use quasar_render_3d::Light;
 use quasar_runtime::Clock;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use vulkanic_gal::{
     LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp, TextureView,
 };
@@ -53,35 +54,54 @@ struct Loaded {
 
 /// Draws through the pack of a [`PackFrame`].
 pub(super) struct Pack {
-    root: PathBuf,
+    files: AssetFiles,
     file: String,
-    /// The last change to a file of the pack.
-    changed: Option<SystemTime>,
+    /// The files that it was read from.
+    seen: Option<Seen>,
     looked: Instant,
     loaded: Option<Loaded>,
     shadow: Option<ShadowMap>,
     normals: Option<TextureView>,
-    problems: Vec<String>,
+    problems: Problems,
 }
 
-/// When a file in the folder of `file` last changed.
-fn changed(file: &Path) -> Option<SystemTime> {
-    let files = std::fs::read_dir(file.parent()?).ok()?;
-    files
-        .filter_map(|f| f.ok()?.metadata().ok()?.modified().ok())
-        .max()
+/// The files of a pack, relative to the one that describes it.
+struct PackIn<'a>(&'a AssetFiles, AssetPath);
+
+impl PackIn<'_> {
+    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        let path = self.1.resolve_relative(path);
+        path.and_then(|path| self.0.read(path.as_str()))
+            .map_err(|e| e.message().to_owned())
+    }
+}
+
+impl PackFiles for PackIn<'_> {
+    fn shader(&self, path: &str) -> GraphicsResult<String> {
+        self.read(path)
+            .and_then(|text| String::from_utf8(text).map_err(|e| e.to_string()))
+            .map_err(|e| error(format!("read shader {path}: {e}")))
+    }
+    fn image(&self, path: &str) -> GraphicsResult<ImageData> {
+        self.read(path)
+            .and_then(|file| ImageData::decode(&file))
+            .map_err(|e| error(format!("{path}: {e}")))
+    }
 }
 
 impl Loaded {
-    fn new(gpu: &Gpu, path: &Path, file: &str) -> GraphicsResult<Self> {
+    fn new(gpu: &Gpu, files: &AssetFiles, file: &str) -> GraphicsResult<Self> {
+        let wrong = |e: quasar_assets::AssetError| error(e.message());
+        let desc = PipelineDesc::from_json(&files.read_text(file).map_err(wrong)?)?;
+        let pack = PackIn(files, AssetPath::parse(file).map_err(wrong)?);
         Ok(Self {
             set: ShaderPack::new(file),
-            pipeline: DataPipeline::load(gpu, path)?,
+            pipeline: DataPipeline::with_files(gpu, desc, &pack)?,
         })
     }
 
     /// Takes on the settings of `pack`.
-    fn set(&mut self, gpu: &Gpu, path: &Path, pack: &ShaderPack) -> GraphicsResult<()> {
+    fn set(&mut self, gpu: &Gpu, files: &AssetFiles, pack: &ShaderPack) -> GraphicsResult<()> {
         if self.set == *pack {
             return Ok(());
         }
@@ -97,7 +117,7 @@ impl Loaded {
                 .any(|k| !pack.options.contains_key(k));
         if gone {
             // Back to what the file says.
-            *self = Self::new(gpu, path, &pack.file)?;
+            *self = Self::new(gpu, files, &pack.file)?;
         }
         for (name, values) in &pack.buffers {
             if self.set.buffers.get(name) != Some(values) {
@@ -117,52 +137,46 @@ impl Loaded {
 }
 
 impl Pack {
-    pub fn new(root: PathBuf) -> Self {
+    pub fn new(files: AssetFiles) -> Self {
         Self {
-            root,
+            files,
             file: String::new(),
-            changed: None,
+            seen: None,
             looked: Instant::now(),
             loaded: None,
             shadow: None,
             normals: None,
-            problems: Vec::new(),
+            problems: Problems::default(),
         }
     }
 
     /// Makes `loaded` what `pack` asks for, or `None` if it can't be.
     fn update(&mut self, gpu: &Gpu, pack: &ShaderPack) {
-        let path = self.root.join(&pack.file);
         let other = self.file != pack.file;
         if other || self.looked.elapsed() > LOOK {
             self.looked = Instant::now();
-            let changed = changed(&path);
-            if other || changed != self.changed {
+            let current = |seen: &Seen| seen.is_current(&self.files);
+            if other || !self.seen.as_ref().is_some_and(current) {
                 self.file = pack.file.clone();
-                self.changed = changed;
                 self.problems.clear();
-                self.loaded = match Loaded::new(gpu, &path, &pack.file) {
+                let read = |files: &_| Loaded::new(gpu, files, &pack.file);
+                let (loaded, seen) = self.files.watch(read);
+                self.seen = Some(seen);
+                self.loaded = match loaded {
                     Ok(loaded) => Some(loaded),
                     Err(e) => {
-                        self.fail(format!("shader pack {}: {e}", pack.file));
+                        self.problems.add(format!("shader pack {}: {e}", pack.file));
                         None
                     }
                 };
             }
         }
         if let Some(loaded) = &mut self.loaded
-            && let Err(e) = loaded.set(gpu, &path, pack)
+            && let Err(e) = loaded.set(gpu, &self.files, pack)
         {
             // It goes on with the settings that work.
             loaded.set = pack.clone();
-            self.fail(format!("shader pack {}: {e}", pack.file));
-        }
-    }
-
-    fn fail(&mut self, problem: String) {
-        if !self.problems.contains(&problem) {
-            eprintln!("standard renderer: {problem}");
-            self.problems.push(problem);
+            self.problems.add(format!("shader pack {}: {e}", pack.file));
         }
     }
 

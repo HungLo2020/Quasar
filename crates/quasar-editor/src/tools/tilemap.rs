@@ -133,10 +133,10 @@ fn stored_bounds(map: &Map, layer: u32) -> Option<[i32; 4]> {
     b
 }
 
-/// The tileset image paths of `map`, resolved under `root`.
+/// Where the tileset images of `map` are on the disk.
 fn tileset_images(map: &Map, root: &AssetRoot) -> Vec<Option<PathBuf>> {
     let sets = map.tilesets.iter();
-    sets.map(|s| root.resolve(&s.image).ok()).collect()
+    sets.map(|s| root.disk_path(&s.image)).collect()
 }
 
 /// Splits a JSON Pointer into its unescaped parts.

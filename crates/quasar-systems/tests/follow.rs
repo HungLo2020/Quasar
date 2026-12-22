@@ -33,7 +33,7 @@ fn a_camera_follows_and_stays_in_the_level() {
     let dir = tempfile::tempdir().unwrap();
     write_map(dir.path());
     let mut app = App::new();
-    app.insert_resource(AssetRoot(dir.path().into()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     app.add_plugins((ComponentsPlugin, TileMapPlugin, FollowCameraPlugin));
     let world = app.world_mut();
     world.spawn((TileMap::new("level.tilemap.json"), Transform::IDENTITY));

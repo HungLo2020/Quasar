@@ -25,7 +25,7 @@ fn game(folder: &Path) -> (App, Entity) {
     std::fs::write(folder.join("hero.png"), png).unwrap();
     std::fs::write(folder.join("hero.sprites.json"), HERO).unwrap();
     let mut app = App::new();
-    app.insert_resource(AssetRoot(folder.into()))
+    app.insert_resource(AssetRoot::folder(folder))
         .init_resource::<Heard>()
         .add_plugins((ComponentsPlugin, SpritePlugin))
         .add_systems(

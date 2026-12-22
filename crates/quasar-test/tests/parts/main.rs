@@ -228,7 +228,7 @@ fn game(parts: Parts) -> Game {
     std::fs::write(folder.path().join("blocks.toml"), old::BLOCKS).unwrap();
     let mut app = App::new();
     let saves = SavesPlugin::new(folder.path().join("saves"));
-    app.insert_resource(AssetRoot(folder.path().to_owned()))
+    app.insert_resource(AssetRoot::folder(folder.path()))
         .add_plugins((
             ComponentsPlugin,
             ScenesPlugin::new(folder.path()),

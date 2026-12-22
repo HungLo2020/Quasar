@@ -29,7 +29,6 @@
 
 #[cfg(feature = "content")]
 pub mod content;
-pub mod drafts;
 #[cfg(feature = "terrain")]
 mod eye;
 #[cfg(any(

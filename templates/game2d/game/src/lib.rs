@@ -23,7 +23,7 @@
 //! `TileMap`, `Light2d` and `Ui...` components are drawn by Quasar's standard
 //! renderer (see [`render`]), in the game window and the editor alike.
 use quasar::prelude::*;
-use quasar::scene::{DirAssets, Scene};
+use quasar::scene::{AssetFiles, Scene};
 use std::path::Path;
 
 pub mod components;
@@ -81,7 +81,7 @@ pub fn assets_dir() -> std::path::PathBuf {
 pub fn app_with_scene(scene: &Scene, assets: &Path) -> Result<App, String> {
     let mut app = App::new();
     app.add_plugins(HelloGame);
-    quasar::scene::ecs::instantiate(app.world_mut(), scene, &DirAssets(assets.into()))
+    quasar::scene::ecs::instantiate(app.world_mut(), scene, &AssetFiles::folder(assets))
         .map_err(|e| e.to_string())?;
     Ok(app)
 }

@@ -1,9 +1,10 @@
 //! The built-in part `terrain`: landscapes.
 use super::bounced::Sorted;
 use super::material::average_light;
+use super::pictures::{Problems, read_picture};
 use super::{StandardPart, StandardParts, Step, StepContext, TERRAIN_ORDER};
-use crate::pipeline::read_picture;
 use crate::runtime::Extracted;
+use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::{GlobalTransform, InLevel, Terrain, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -16,9 +17,7 @@ use quasar_systems::terrain::{
     Drawn, Grounds, MAX_GROUNDS, TerrainLand, TerrainPlugin, TerrainSystems, TerrainView, Tile,
 };
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime};
 
 /// One [`Terrain`] to draw.
 #[derive(Clone)]
@@ -50,14 +49,14 @@ impl TerrainDrawing {
 }
 
 /// Draws the [`Terrain`]s of a game.
-pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
+pub(super) fn install(app: &mut App, parts: &StandardParts, files: &AssetFiles) {
     app.add_plugins(TerrainPlugin);
     app.add_systems(Extract, extract_terrains.after(TerrainSystems));
-    let root = root.to_owned();
+    let files = files.clone();
     let drawing = TerrainDrawing::default();
     app.insert_resource(drawing.clone());
     parts.add(TERRAIN_ORDER, "terrain", move |_| {
-        Ok(Box::new(Terrains::new(root.clone(), drawing.clone())))
+        Ok(Box::new(Terrains::new(files.clone(), drawing.clone())))
     });
 }
 
@@ -100,8 +99,8 @@ struct One {
     renderer: TerrainRenderer,
     grounds: Option<Arc<Grounds>>,
     /// The pictures' files, as they were when they were read.
-    files: Vec<Option<SystemTime>>,
-    looked: Instant,
+    /// Notes when the pictures of the grounds change.
+    pictures: AssetCache<()>,
     item: TerrainItem,
     /// The light that each ground gives back.
     lights: Vec<[f32; 3]>,
@@ -209,25 +208,21 @@ impl One {
     }
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
-}
-
 /// Draws a [`TerrainFrame`].
 pub(super) struct Terrains {
-    root: PathBuf,
+    files: AssetFiles,
     drawing: TerrainDrawing,
     terrains: Vec<One>,
-    problems: Vec<String>,
+    problems: Problems,
 }
 
 impl Terrains {
-    pub fn new(root: PathBuf, drawing: TerrainDrawing) -> Self {
+    pub fn new(files: AssetFiles, drawing: TerrainDrawing) -> Self {
         Self {
-            root,
+            files,
             drawing,
             terrains: Vec::new(),
-            problems: Vec::new(),
+            problems: Problems::default(),
         }
     }
 
@@ -240,8 +235,7 @@ impl Terrains {
                     entity: item.entity,
                     renderer: TerrainRenderer::new(ctx.gpu)?,
                     grounds: None,
-                    files: Vec::new(),
-                    looked: Instant::now(),
+                    pictures: AssetCache::default(),
                     item: item.clone(),
                     lights: Vec::new(),
                     near: HashMap::new(),
@@ -272,41 +266,24 @@ impl Terrains {
     /// Reads the pictures of the grounds, again when they change.
     fn pictures(&mut self, one: &mut One, gpu: &Gpu) -> GraphicsResult<()> {
         let grounds = &one.item.grounds;
-        let same = one
-            .grounds
-            .as_ref()
-            .is_some_and(|g| Arc::ptr_eq(g, grounds) || g == grounds);
-        if same && one.looked.elapsed() < super::models::RETRY {
+        let same = |g: &Arc<_>| Arc::ptr_eq(g, grounds) || g == grounds;
+        if !one.grounds.as_ref().is_some_and(same) {
+            one.pictures.clear();
+            one.grounds = Some(grounds.clone());
+        }
+        let mut pictures = Vec::new();
+        let read = one.pictures.get(&self.files, "", |files, _| {
+            pictures.extend(grounds.grounds.iter().map(|g| {
+                let path = Some(&g.picture).filter(|p| !p.is_empty())?;
+                let read = read_picture(files, path);
+                self.problems.note(path, &read);
+                read.ok()
+            }));
+            Ok(())
+        });
+        if !read.is_new {
             return Ok(());
         }
-        one.looked = Instant::now();
-        let path = |picture: &String| self.root.join(picture);
-        let files: Vec<_> = grounds
-            .grounds
-            .iter()
-            .map(|g| (!g.picture.is_empty()).then(|| modified(&path(&g.picture)))?)
-            .collect();
-        if same && files == one.files {
-            return Ok(());
-        }
-        self.problems.clear();
-        let pictures: Vec<_> = grounds
-            .grounds
-            .iter()
-            .map(|g| {
-                if g.picture.is_empty() {
-                    return None;
-                }
-                match read_picture(&path(&g.picture)) {
-                    Ok(picture) => Some(picture),
-                    Err(e) => {
-                        eprintln!("standard renderer: {e}");
-                        self.problems.push(e);
-                        None
-                    }
-                }
-            })
-            .collect();
         let pixels: Vec<_> = pictures
             .iter()
             .map(|p| {
@@ -325,7 +302,6 @@ impl Terrains {
             std::array::from_fn(|i| color[i] * light[i])
         });
         one.lights = lights.collect();
-        (one.grounds, one.files) = (Some(grounds.clone()), files);
         Ok(())
     }
 }

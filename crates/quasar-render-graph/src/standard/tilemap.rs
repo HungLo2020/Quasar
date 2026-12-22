@@ -3,8 +3,10 @@
 #[cfg(feature = "liquid")]
 mod liquid;
 
-use super::objects::{Image, Pictures, Placed, draw, surface, unlit};
+use super::objects::{Placed, draw, surface, unlit};
+use super::pictures::{Image, Pictures};
 use super::{OBJECTS_ORDER, SeeThrough, StandardPart, StandardParts, Step, StepContext, order};
+use quasar_assets::AssetFiles;
 use quasar_components::{
     DrawnTransforms, GlobalTransform, InLevel, MotionSystems, TileMap, ViewedLevel,
 };
@@ -18,7 +20,6 @@ use quasar_runtime::{App, Extract, FrameTime};
 use quasar_systems::tilemap::{Grid, TileGrid, TileMapPlugin, TileMapSystems};
 use quasar_tilemap::{CHUNK_SIZE, FLIP_X, FLIP_Y, TRANSPOSE, Tileset};
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
 
 /// A tile map to draw.
 #[derive(Clone, Debug)]
@@ -29,7 +30,7 @@ pub struct TileMapItem {
     /// Which [`TileGrid`] it is; another one after its file was read again.
     pub id: u64,
     /// Where its tilesets' pictures are found from, in the asset folder.
-    pub folder: PathBuf,
+    pub folder: String,
     /// Time since the game started, for animated tiles.
     pub elapsed_ms: u64,
     pub world: [[f32; 4]; 4],
@@ -40,15 +41,15 @@ pub struct TileMapItem {
 pub struct TileMapFrame(pub Vec<TileMapItem>);
 
 /// Draws the [`TileMap`]s of a game.
-pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
+pub(super) fn install(app: &mut App, parts: &StandardParts, files: &AssetFiles) {
     app.add_plugins(TileMapPlugin);
     app.add_systems(
         Extract,
         extract_tile_maps.after(MotionSystems).after(TileMapSystems),
     );
-    let root = root.to_owned();
+    let files = files.clone();
     parts.add(OBJECTS_ORDER - 10, "tile maps", move |gpu| {
-        Ok(Box::new(TileMaps::new(gpu, root.clone())?))
+        Ok(Box::new(TileMaps::new(gpu, files.clone())?))
     });
 }
 
@@ -178,7 +179,7 @@ fn corners(gid: u32, [left, top, right, bottom]: [f32; 4]) -> [[f32; 2]; 4] {
 }
 
 impl TileMaps {
-    pub fn new(gpu: &Gpu, root: PathBuf) -> GraphicsResult<Self> {
+    pub fn new(gpu: &Gpu, files: AssetFiles) -> GraphicsResult<Self> {
         Ok(Self {
             surface: surface(gpu)?,
             sharp: gpu.device.create_sampler(&vulkanic_gal::SamplerDescriptor {
@@ -189,7 +190,7 @@ impl TileMaps {
             chunks: HashMap::new(),
             #[cfg(feature = "liquid")]
             pools: HashMap::new(),
-            pictures: Pictures::new(root),
+            pictures: Pictures::new(files),
             shown: Vec::new(),
             frame: 0,
         })
@@ -280,11 +281,9 @@ impl TileMaps {
                 part.mesh.release(gpu)?;
             }
         }
-        for (picture, smooth) in self.pictures.all() {
-            if !smooth {
-                self.surface
-                    .set_texture_sampler(gpu, picture, &self.sharp, false)?;
-            }
+        for picture in self.pictures.sharp() {
+            self.surface
+                .set_texture_sampler(gpu, picture, &self.sharp, false)?;
         }
         Ok(())
     }
@@ -422,13 +421,11 @@ impl StandardPart for TileMaps {
 }
 
 fn path(item: &TileMapItem, set: &Tileset) -> String {
-    let path = item.folder.join(&set.image);
-    let path = path.to_string_lossy().replace('\\', "/");
     let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
+    for part in item.folder.split('/').chain(set.image.split(['/', '\\'])) {
         if part == ".." && parts.last().is_some_and(|p| *p != "..") {
             parts.pop();
-        } else if part != "." {
+        } else if !matches!(part, "" | ".") {
             parts.push(part);
         }
     }

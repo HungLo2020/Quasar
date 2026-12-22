@@ -619,7 +619,7 @@ fn everyone_digs_in_the_same_ground() {
     .unwrap();
     let make = |folder: &Path| {
         let mut app = game();
-        app.insert_resource(quasar_components::AssetRoot(folder.to_owned()))
+        app.insert_resource(quasar_components::AssetRoot::folder(folder))
             .add_plugins((VoxelPlugin, TileMapPlugin));
         let world: VoxelWorld = serde_json::from_value(json!({
             "blocks": "blocks.toml", "distance": 3, "bottom": 0, "height": 64
@@ -704,7 +704,7 @@ fn everyone_sees_the_same_ship() {
     .unwrap();
     let make = || {
         let mut app = game();
-        app.insert_resource(quasar_components::AssetRoot(folder.path().to_owned()))
+        app.insert_resource(quasar_components::AssetRoot::folder(folder.path()))
             .add_plugins((VoxelPlugin, PhysicsPlugin::three_d()));
         let mut physics = app.world_mut().resource_mut::<PhysicsSettings>();
         physics.gravity = Vec3::ZERO;

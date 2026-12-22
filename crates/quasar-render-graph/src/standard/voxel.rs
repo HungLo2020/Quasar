@@ -1,7 +1,8 @@
 //! The built-in part `voxels`: block worlds (feature `voxel`).
+use super::pictures::read_picture;
 use super::{SceneView, SeeThrough, StandardPart, Step, StepContext};
-use crate::pipeline::read_picture;
 use crate::runtime::Extracted;
+use quasar_assets::{AssetFiles, Seen};
 use quasar_components::{DrawnTransforms, GlobalTransform, InLevel, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -18,7 +19,6 @@ use quasar_voxel::{GridId, GridTransform};
 use quasar_voxel_view::{ChunkFrustum, FarConfig, TraversalPolicy, VisibilityGraph};
 use quasar_voxel_world::live::{EDGE, MeshReader, MeshUpdate, Tile, TileImage};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -201,6 +201,8 @@ struct Shared {
     submitted: Option<u64>,
     /// Pictures that did not load, and when that was.
     missing: Vec<String>,
+    /// The pictures.
+    seen: Seen,
     looked: Instant,
     /// Whether a world is made of these.
     used: bool,
@@ -262,7 +264,7 @@ impl TraversalPolicy for InView {
 
 /// Draws a [`VoxelFrame`].
 pub(super) struct VoxelWorlds {
-    root: PathBuf,
+    files: AssetFiles,
     drawing: VoxelDrawing,
     worlds: BTreeMap<Entity, Drawn>,
     shared: BTreeMap<u64, Shared>,
@@ -276,9 +278,9 @@ pub(super) struct VoxelWorlds {
 }
 
 impl VoxelWorlds {
-    pub fn new(root: PathBuf, drawing: VoxelDrawing) -> Self {
+    pub fn new(files: AssetFiles, drawing: VoxelDrawing) -> Self {
         Self {
-            root,
+            files,
             drawing,
             worlds: BTreeMap::new(),
             shared: BTreeMap::new(),
@@ -306,7 +308,7 @@ impl VoxelWorlds {
             return Ok(shared.id);
         }
         let id = self.name();
-        let shared = Shared::new(gpu, &self.root, id, blocks, cpu_culling)?;
+        let shared = Shared::new(gpu, &self.files, id, blocks, cpu_culling)?;
         self.shared.insert(id, shared);
         Ok(id)
     }
@@ -321,7 +323,7 @@ impl VoxelWorlds {
         let mut old = std::mem::take(&mut self.worlds);
         let mut problems = Vec::new();
         for shared in self.shared.values_mut() {
-            shared.update(ctx.gpu, &self.root)?;
+            shared.update(ctx.gpu, &self.files)?;
         }
         for item in &frame.worlds {
             problems.extend(item.problem.clone());
@@ -434,7 +436,7 @@ impl VoxelWorlds {
 /// The pictures of `blocks` in one texture, and what did not load.
 fn materials(
     gpu: &Gpu,
-    root: &Path,
+    files: &AssetFiles,
     blocks: &BlockSet,
 ) -> GraphicsResult<(VoxelMaterials, Vec<String>)> {
     let mut missing = Vec::new();
@@ -474,10 +476,10 @@ fn materials(
                     Err("a block's picture is not square".to_owned())
                 }
             }
-            TileImage::File(path) => match read_picture(&root.join(path)) {
+            TileImage::File(path) => match read_picture(files, path) {
                 Ok((w, h, _)) if w != h => Err(format!("{path}: {w} by {h} is not square")),
                 Ok((w, _, rgba)) => Ok((w, rgba)),
-                Err(e) => Err(e),
+                Err(e) => Err(format!("{path}: {e}")),
             },
         };
         pictures.push(read.unwrap_or_else(|e| {
@@ -511,12 +513,13 @@ fn materials(
 impl Shared {
     fn new(
         gpu: &Gpu,
-        root: &Path,
+        files: &AssetFiles,
         id: u64,
         blocks: &Arc<BlockSet>,
         cpu_culling: bool,
     ) -> GraphicsResult<Self> {
-        let (materials, missing) = materials(gpu, root, blocks)?;
+        let (read, seen) = files.watch(|files| materials(gpu, files, blocks));
+        let (materials, missing) = read?;
         let config = VoxelRendererConfig {
             cull: if cpu_culling {
                 CullMode::Cpu
@@ -537,22 +540,27 @@ impl Shared {
             voxels,
             submitted: None,
             missing,
+            seen,
             looked: Instant::now(),
             used: true,
         })
     }
 
     /// Once a frame, before its worlds.
-    fn update(&mut self, gpu: &Gpu, root: &Path) -> GraphicsResult<()> {
+    fn update(&mut self, gpu: &Gpu, files: &AssetFiles) -> GraphicsResult<()> {
         self.used = false;
         if let Some(submission) = self.submitted.take() {
             self.voxels.submitted(gpu, submission);
         }
         self.voxels.retire_completed(gpu);
-        if !self.missing.is_empty() && self.looked.elapsed() > RETRY {
-            self.looked = Instant::now();
-            let (materials, missing) = materials(gpu, root, &self.blocks)?;
-            self.missing = missing;
+        if self.missing.is_empty() || self.looked.elapsed() <= RETRY {
+            return Ok(());
+        }
+        self.looked = Instant::now();
+        if !self.seen.is_current(files) {
+            let (read, seen) = files.watch(|files| materials(gpu, files, &self.blocks));
+            let (materials, missing) = read?;
+            (self.missing, self.seen) = (missing, seen);
             self.voxels.set_materials(materials);
         }
         Ok(())

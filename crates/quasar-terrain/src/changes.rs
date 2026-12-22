@@ -1,6 +1,7 @@
 //! What was dug, piled up, painted and cut out, kept apart from the land it
 //! was done to.
 use crate::grounds::{Grounds, Layers, MAX_GROUNDS, TerrainError, problem, set_ground};
+use quasar_assets::AssetFiles;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -192,10 +193,10 @@ impl Changes {
     /// Reads all squares of a folder or a file of [`Squares`], which need
     /// not be there. Files that
     /// can't be used are left out and told about.
-    pub fn load(folder: &Path, grounds: &Grounds) -> (Self, Vec<String>) {
+    pub fn load(files: &AssetFiles, path: &str, grounds: &Grounds) -> (Self, Vec<String>) {
         let mut changes = Self::default();
         let mut problems = Vec::new();
-        for (at, name, text) in texts(folder) {
+        for (at, name, text) in texts(files, path) {
             let read = text.and_then(|text| changes.read_json(at, &text, grounds));
             if let Err(e) = read {
                 problems.push(format!("{name}: {e}"));
@@ -263,15 +264,19 @@ fn is_one_file(path: &Path) -> bool {
 type Text = ((i32, i32), String, Result<String, TerrainError>);
 
 /// The squares of a folder or a file.
-pub(crate) fn texts(path: &Path) -> Vec<Text> {
-    let read = |path: &Path| std::fs::read_to_string(path).map_err(|e| TerrainError(e.to_string()));
-    if is_one_file(path) {
-        if !path.exists() {
+pub(crate) fn texts(files: &AssetFiles, path: &str) -> Vec<Text> {
+    let read = |path: &str| {
+        files
+            .read_text(path)
+            .map_err(|e| TerrainError(e.to_string()))
+    };
+    if is_one_file(Path::new(path)) {
+        if !files.exists(path) {
             return Vec::new();
         }
-        let name = path.display().to_string();
+        let name = path;
         return match read(path).and_then(|t| Squares::from_json(&t)) {
-            Err(e) => vec![((0, 0), name, Err(e))],
+            Err(e) => vec![((0, 0), name.to_owned(), Err(e))],
             Ok(all) => {
                 let one = |(at, v): (&(i32, i32), &Value)| {
                     (*at, format!("{name}, {} {}", at.0, at.1), Ok(v.to_string()))
@@ -280,11 +285,11 @@ pub(crate) fn texts(path: &Path) -> Vec<Text> {
             }
         };
     }
-    let files = std::fs::read_dir(path).into_iter().flatten().flatten();
-    files
+    let all = files.list(path, false).unwrap_or_default();
+    all.iter()
         .filter_map(|file| {
-            let path = file.path();
-            Some((place_of(&path)?, path.display().to_string(), read(&path)))
+            let place = place_of(Path::new(file.as_str()))?;
+            Some((place, file.as_str().to_owned(), read(file)))
         })
         .collect()
 }
@@ -327,9 +332,9 @@ impl Squares {
 
     /// Reads a file, or a folder with a file for each square. What is not
     /// there has none. Also returns what could not be used.
-    pub fn load(path: &Path) -> (Self, Vec<String>) {
+    pub fn load(files: &AssetFiles, path: &str) -> (Self, Vec<String>) {
         let (mut all, mut problems) = (Self::default(), Vec::new());
-        for (at, name, text) in texts(path) {
+        for (at, name, text) in texts(files, path) {
             let read = text
                 .and_then(|t| serde_json::from_str(&t).map_err(|e| TerrainError(e.to_string())));
             match read {

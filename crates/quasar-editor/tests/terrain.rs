@@ -8,7 +8,7 @@ use quasar_editor::{ActionRequest, Editor, ViewMode};
 use quasar_math::Vec3;
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::App;
-use quasar_scene::{DirAssets, Scene};
+use quasar_scene::{AssetFiles, Scene};
 use quasar_systems::foliage::TerrainPlants;
 use quasar_systems::terrain::{TerrainGenerators, TerrainLand, TerrainPlugin};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ use std::sync::Arc;
 fn game(root: &Path) -> App {
     let mut app = App::new();
     app.add_plugins((ComponentsPlugin, TerrainPlugin));
-    app.insert_resource(AssetRoot(root.to_owned()));
+    app.insert_resource(AssetRoot::folder(root));
     let mut all = app.world_mut().resource_mut::<TerrainGenerators>();
     all.add("slope", |_: &Terrain| |x: f32, _: f32| x * 0.1);
     app
@@ -120,7 +120,7 @@ fn what_the_brushes_do_is_in_the_game() {
     p.act("doc.save", json!({"path": "lands/land.plants.json"}));
 
     let mut app = game(p.dir.path());
-    let assets = DirAssets(p.dir.path().to_owned());
+    let assets = AssetFiles::folder(p.dir.path());
     quasar_scene::ecs::instantiate(app.world_mut(), p.editor.scene(), &assets).unwrap();
     app.startup();
     app.run_ticks(2);

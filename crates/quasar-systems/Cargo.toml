@@ -17,7 +17,7 @@ vehicles = ["physics-3d", "quasar-physics/vehicles"]
 # What both have in common; does nothing alone.
 physics = [
     "dep:quasar-physics",
-    "dep:quasar-assets",
+    "quasar-assets/gltf",
     "dep:quasar-math",
     "dep:serde",
 ]
@@ -94,7 +94,7 @@ quasar-components.workspace = true
 quasar-ecs.workspace = true
 quasar-reflect.workspace = true
 quasar-runtime.workspace = true
-quasar-assets = { workspace = true, optional = true, features = ["gltf"] }
+quasar-assets.workspace = true
 quasar-audio = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
 quasar-config = { workspace = true, optional = true, features = ["content", "toml"] }

@@ -1,7 +1,8 @@
 # quasar-assets
 
 Validated virtual paths, mounts, typed loaders, dependency metadata and a
-bounded cache. The crate is headless; its core is synchronous, with optional
+bounded cache. [`AssetFiles`](../../docs/asset-management.md) is what all of Quasar reads a
+game's files through, and `AssetCache` keeps what was made of them. The crate is headless; its core is synchronous, with optional
 threaded loading and filesystem hot-reload features. It does not require an
 editor, build script, ECS, renderer, or a particular directory layout.
 

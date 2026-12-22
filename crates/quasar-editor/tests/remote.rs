@@ -2,7 +2,7 @@
 use quasar_editor::remote::{EditorExt, EditorHandle};
 use quasar_editor::{DataSchema, EditCommand, EditSession, Editor};
 use quasar_runtime::prelude::*;
-use quasar_scene::{DirAssets, Scene};
+use quasar_scene::{AssetFiles, Scene};
 use quasar_tools::{RemoteControl, ToolsPlugin, console::execute};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -73,7 +73,7 @@ fn remote_control_builds_the_fixture_level_like_the_command_line() {
         Scene::new("fixture"),
         DataSchema::from_json(&std::fs::read_to_string(fixture().join("schema.json")).unwrap())
             .unwrap(),
-        DirAssets(fixture().join("assets")),
+        AssetFiles::folder(fixture().join("assets")),
     )
     .unwrap();
     session.apply_all(commands).unwrap();

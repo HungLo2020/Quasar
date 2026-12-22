@@ -59,6 +59,8 @@ pub struct Settings {
     pub join: Option<String>,
     /// What other players see us as.
     pub name: String,
+    /// Where the game's own files are.
+    pub assets: PathBuf,
     /// Data pack directories layered over the base content, lowest first.
     pub packs: Vec<PathBuf>,
 }
@@ -98,6 +100,7 @@ impl Default for Settings {
             host: None,
             join: None,
             name: "Player".into(),
+            assets: crate::content::assets(),
             packs: Vec::new(),
         }
     }

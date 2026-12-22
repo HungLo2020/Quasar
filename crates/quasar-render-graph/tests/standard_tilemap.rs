@@ -64,7 +64,7 @@ fn write(folder: &Path) {
 fn app(folder: &Path) -> (App, Entity) {
     write(folder);
     let mut app = App::new();
-    app.insert_resource(AssetRoot(folder.into()));
+    app.insert_resource(AssetRoot::folder(folder));
     app.add_plugins(StandardRenderPlugin::default());
     let w = app.world_mut();
     w.spawn((

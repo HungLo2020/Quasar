@@ -11,9 +11,10 @@ const SIZE: (u32, u32) = (160, 120);
 
 fn app() -> App {
     let mut app = App::new();
-    app.insert_resource(AssetRoot(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/effects").into(),
-    ));
+    app.insert_resource(AssetRoot::folder(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/effects"
+    )));
     app.add_plugins(StandardRenderPlugin::default());
     app
 }

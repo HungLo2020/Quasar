@@ -3,9 +3,11 @@
 //! shapes like one of them.
 
 use super::facing::Facing;
-use super::objects::{Image, Pictures, Placed, draw, surface, unlit};
+use super::objects::{Placed, draw, surface, unlit};
+use super::pictures::{Image, Pictures};
 use super::{OBJECTS_ORDER, SceneView, SeeThrough, StandardPart, StandardParts, Step, StepContext};
 use crate::runtime::Extracted;
+use quasar_assets::AssetFiles;
 use quasar_components::{GlobalTransform, InLevel, MotionSystems, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -17,7 +19,6 @@ use quasar_runtime::{App, Extract};
 use quasar_systems::particles::{
     Particle, ParticleEffect, ParticlePlugin, ParticleState, ParticleSystems, Particles, size_of,
 };
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The particles of one effect, in the world.
@@ -34,7 +35,7 @@ pub struct ParticleItem {
 pub struct ParticleFrame(pub Vec<ParticleItem>);
 
 /// Draws the [`Particles`] of a game.
-pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
+pub(super) fn install(app: &mut App, parts: &StandardParts, files: &AssetFiles) {
     app.add_plugins(ParticlePlugin);
     app.add_systems(
         Extract,
@@ -42,9 +43,9 @@ pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
             .after(MotionSystems)
             .after(ParticleSystems),
     );
-    let root = root.to_owned();
+    let files = files.clone();
     parts.add(OBJECTS_ORDER + 10, "particles", move |gpu| {
-        Ok(Box::new(ParticlePart::new(gpu, root.clone())?))
+        Ok(Box::new(ParticlePart::new(gpu, files.clone())?))
     });
 }
 
@@ -145,11 +146,11 @@ pub(super) struct ParticlePart {
 }
 
 impl ParticlePart {
-    pub fn new(gpu: &Gpu, root: PathBuf) -> GraphicsResult<Self> {
+    pub fn new(gpu: &Gpu, files: AssetFiles) -> GraphicsResult<Self> {
         Ok(Self {
             surface: surface(gpu)?,
             dot: Image::new(gpu, "particle dot", (64, 64), &dot(64))?,
-            pictures: Pictures::new(root),
+            pictures: Pictures::new(files),
             effects: Vec::new(),
         })
     }

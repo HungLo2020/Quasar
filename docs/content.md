@@ -105,6 +105,10 @@ ContentPlugin::new()
     .with_folders_in("packs"); // every folder in it, by name
 ```
 
+Folders are in the game's own files. For a pack elsewhere on the disk, add it to them first:
+`files.add_folder("packs/mine", Arc::new(FileSource::new(path)?))`, then `with_folder("packs/mine")`
+([asset management](asset-management.md)).
+
 A pack on top has the same shape. It
 
 * **adds** with an id that is new;

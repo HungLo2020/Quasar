@@ -1,3 +1,4 @@
+use quasar_assets::AssetFiles;
 use quasar_scene::*;
 use serde_json::json;
 
@@ -293,7 +294,7 @@ fn files_resolve_relative_to_a_root_without_escaping_it() {
         crate_prefab().to_text(),
     )
     .unwrap();
-    let res = DirAssets(dir.clone());
+    let res = AssetFiles::folder(&dir);
     assert!(res.exists("prefabs/crate.scene.json"));
     assert!(!res.exists("../etc/passwd"));
     assert!(!res.exists("/etc/passwd"));

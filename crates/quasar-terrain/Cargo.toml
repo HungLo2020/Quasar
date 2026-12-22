@@ -8,6 +8,7 @@ publish.workspace = true
 description = "Large smooth landscapes: height pictures or generators, ground types by height and slope, sculpting, painting and holes, and the level of detail to draw them with. Draws nothing and knows no entities."
 
 [dependencies]
+quasar-assets.workspace = true
 png.workspace = true
 quasar-core.workspace = true
 quasar-math.workspace = true

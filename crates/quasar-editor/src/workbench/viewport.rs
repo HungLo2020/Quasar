@@ -239,7 +239,7 @@ impl Workbench {
                 let (w, h) = crate::assets::picture_size(&file).unwrap_or((1, 1));
                 -editor.pictures().size(w, h)[1] as f32 / 2.0
             }
-            _ => editor.shapes().lowest(editor.assets_root(), path),
+            _ => editor.shapes().lowest(editor.assets(), path),
         };
         at[1] -= low;
         Some(at.map(|v| (v * 1000.0).round() / 1000.0))

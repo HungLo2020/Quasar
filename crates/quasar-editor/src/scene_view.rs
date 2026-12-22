@@ -323,7 +323,7 @@ impl GameViewport {
         match quasar_scene::ecs::instantiate(
             world,
             scene,
-            &quasar_scene::DirAssets(self.assets.clone()),
+            &quasar_scene::AssetFiles::folder(&self.assets),
         ) {
             Ok(spawned) => {
                 for id in &editor.state().hidden {

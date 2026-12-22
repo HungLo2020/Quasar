@@ -13,14 +13,14 @@
 //! app.world_mut()
 //!     .spawn((Sky::default(), DayTime::new(7.0, 1200.0), Weather::new("rain")));
 //! ```
-use crate::files::Files;
+use crate::files::text;
+use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::sound::Sound;
 use quasar_components::{AssetRoot, InLevel, LevelCommands, Transform, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_math::Vec3;
 use quasar_runtime::{App, Clock, Extract, FrameTime, Plugin, PreTick};
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::time::Duration;
 
 pub use quasar_components::{
@@ -51,17 +51,19 @@ pub fn read_weather(json: &str) -> Result<BTreeMap<String, WeatherKind>, String>
 /// The weather files that were read (a resource).
 #[derive(Resource, Default)]
 pub struct WeatherFiles {
-    files: Files<BTreeMap<String, WeatherKind>>,
+    files: AssetCache<BTreeMap<String, WeatherKind>>,
 }
 
 impl WeatherFiles {
     /// The kind called `name`, of a file or built in; clear weather if there
     /// is no such kind.
-    pub fn kind(&mut self, root: &Path, file: &str, name: &str) -> WeatherKind {
+    pub fn kind(&mut self, files: &AssetFiles, file: &str, name: &str) -> WeatherKind {
         let own = if file.is_empty() {
             None
         } else {
-            let kinds = self.files.get(root, file, "weather", read_weather);
+            let kinds = text(&mut self.files, files, file, "weather", |_, t| {
+                read_weather(t)
+            });
             kinds.and_then(|k| k.get(name)).cloned()
         };
         own.or_else(|| WeatherKind::built_in(name))
@@ -617,7 +619,7 @@ mod tests {
         )
         .unwrap();
         let mut app = App::new();
-        app.insert_resource(AssetRoot(folder.path().into()))
+        app.insert_resource(AssetRoot::folder(folder.path()))
             .add_plugins(SkyPlugin);
         let weather = Weather {
             file: "w.json".into(),

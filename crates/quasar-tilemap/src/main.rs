@@ -133,7 +133,7 @@ fn usage(message: &str) -> Error {
 #[cfg(feature = "png")]
 fn validate_assets(map: &Map, root: &AssetRoot) -> Result<()> {
     for path in map.asset_paths() {
-        root.resolve(&path)?;
+        root.read(&path)?;
     }
     let mut textures = quasar_render_2d::Textures::default();
     render::LoadedTilesets::load(map, root, &mut textures)?;

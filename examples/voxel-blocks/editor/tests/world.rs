@@ -14,6 +14,19 @@ fn act(e: &mut Editor, action: &str, args: Value) -> Value {
         .unwrap_or_else(|err| panic!("{action} {args}: {err}"))
 }
 
+fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for file in std::fs::read_dir(from).unwrap() {
+        let (file, to) = (file.unwrap().path(), to.to_owned());
+        let to = to.join(file.file_name().unwrap());
+        if file.is_dir() {
+            copy_folder(&file, &to);
+        } else {
+            std::fs::copy(&file, &to).unwrap();
+        }
+    }
+}
+
 /// A copy of the project, so that nothing in the real one changes.
 struct Copy {
     dir: tempfile::TempDir,
@@ -28,8 +41,18 @@ impl Copy {
             std::fs::create_dir_all(to.parent().unwrap()).unwrap();
             std::fs::copy(from.join(file), to).unwrap();
         }
-        std::fs::create_dir_all(dir.path().join("assets")).unwrap();
+        copy_folder(&from.join("assets"), &dir.path().join("assets"));
         Self { dir }
+    }
+
+    /// The game as it is in the copy.
+    fn game(&self) -> VoxelBlocks {
+        let settings = Settings {
+            assets: self.dir.path().join("assets"),
+            scene: Some(self.scene()),
+            ..Settings::default()
+        };
+        VoxelBlocks::new(settings).unwrap()
     }
 
     fn scene(&self) -> PathBuf {
@@ -37,7 +60,7 @@ impl Copy {
     }
 
     fn editor(&self) -> (Editor, ViewportContent) {
-        let mut context = quasar::editor::game_context(VoxelBlocks::default()).unwrap();
+        let mut context = quasar::editor::game_context(self.game()).unwrap();
         context.project = Some(quasar::editor::project::Project::load(self.dir.path()).unwrap());
         let scene = quasar::editor::cli::load_or_new(&self.scene()).unwrap();
         let editor = context.editor(scene, Some(self.scene())).unwrap();
@@ -85,14 +108,7 @@ fn what_is_built_in_the_editor_is_in_the_game() {
 
     act(&mut e, "scene.save", json!({}));
     act(&mut e, "doc.save", json!({}));
-    let settings = Settings {
-        scene: Some(copy.scene()),
-        ..Settings::default()
-    };
-    let mut app = VoxelBlocks::new(settings).unwrap().unseen().app().unwrap();
-    app.insert_resource(quasar::components::AssetRoot(
-        copy.dir.path().join("assets"),
-    ));
+    let mut app = copy.game().unseen().app().unwrap();
     game::load(&mut app);
     let mut found = app.world_mut().query::<&Voxels>();
     let voxels = found.single(app.world()).unwrap();

@@ -150,13 +150,10 @@ fn draws_meshes_sprites_and_text() {
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn draws_gltf_models_from_the_asset_root() {
     let mut app = App::new();
-    app.insert_resource(AssetRoot(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../examples/nightwatch/assets"
-        )
-        .into(),
-    ));
+    app.insert_resource(AssetRoot::folder(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/nightwatch/assets"
+    )));
     app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     let w = app.world_mut();
     w.spawn((
@@ -204,7 +201,7 @@ fn a_missing_file_is_named_and_shows_up_once_it_is_there() {
     std::fs::create_dir_all(dir.join("Textures")).unwrap();
     std::fs::copy(kit.join("crate-medium.glb"), dir.join("crate.glb")).unwrap();
     let mut app = App::new();
-    app.insert_resource(AssetRoot(dir.clone()));
+    app.insert_resource(AssetRoot::folder(dir.clone()));
     app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     app.world_mut()
         .spawn((Transform::from_xyz(0.0, 0.6, 2.5), Camera::default()));
@@ -379,7 +376,7 @@ fn bar_folder() -> std::path::PathBuf {
 
 fn bar(animation: Option<Animation>) -> (App, Entity) {
     let mut app = App::new();
-    app.insert_resource(AssetRoot(bar_folder()));
+    app.insert_resource(AssetRoot::folder(bar_folder()));
     app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     let w = app.world_mut();
     w.spawn((

@@ -26,7 +26,7 @@ struct Window {
 
 impl Window {
     fn open(assets: &Path) -> Self {
-        let root = quasar_components::AssetRoot(assets.into());
+        let root = quasar_components::AssetRoot::folder(assets);
         let make: quasar_editor::play::AppFactory = Arc::new(move || {
             let mut app = App::new();
             app.insert_resource(root.clone());

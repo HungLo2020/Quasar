@@ -27,7 +27,7 @@ fn game() -> (tempfile::TempDir, App) {
     tone(dir.path(), "half.wav", 0.5, 0.5);
     tone(dir.path(), "long.wav", 5.0, 0.5);
     let mut app = App::new();
-    app.insert_resource(AssetRoot(dir.path().into()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     app.add_plugins((ComponentsPlugin, SoundPlugin));
     (dir, app)
 }

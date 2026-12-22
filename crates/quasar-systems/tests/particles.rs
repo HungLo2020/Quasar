@@ -167,7 +167,7 @@ fn files_hold_one_effect_or_several_and_are_read_again() {
     )
     .unwrap();
     let mut app = app();
-    app.insert_resource(AssetRoot(dir.path().into()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     let e = app
         .world_mut()
         .spawn(Particles::new("fire.particles.json"))

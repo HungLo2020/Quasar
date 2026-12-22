@@ -1,10 +1,8 @@
 //! The triangles of model files, for colliders that take their shape from
 //! what is drawn.
-use quasar_assets::{AssetServer, GltfLoader};
-use std::collections::HashMap;
-use std::path::Path;
+use quasar_assets::model::Model3D;
+use quasar_assets::{AssetCache, AssetFiles};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 /// A model's corners in its own space, three to a triangle through
 /// `triangles`.
@@ -14,35 +12,11 @@ pub(super) struct Hull {
     pub triangles: Vec<[u32; 3]>,
 }
 
-type Loaded = Result<Arc<Hull>, String>;
+/// Loaded models by path.
+pub(super) type Hulls = AssetCache<Arc<Hull>>;
 
-/// Loaded models by path, read again when the file changes.
-#[derive(Default)]
-pub(super) struct Hulls(HashMap<String, (Option<SystemTime>, Loaded)>);
-
-impl Hulls {
-    pub fn get(&mut self, root: &Path, path: &str) -> Loaded {
-        let changed = std::fs::metadata(root.join(path))
-            .and_then(|m| m.modified())
-            .ok();
-        match self.0.get(path) {
-            Some((at, hull)) if *at == changed => hull.clone(),
-            _ => {
-                let hull = load(root, path).map(Arc::new);
-                self.0.insert(path.to_owned(), (changed, hull.clone()));
-                hull
-            }
-        }
-    }
-}
-
-fn load(root: &Path, path: &str) -> Result<Hull, String> {
-    let mut server = AssetServer::new();
-    server.register(GltfLoader::lenient());
-    server.mount_file("", root).map_err(|e| e.to_string())?;
-    let model = server
-        .load::<GltfLoader>(path)
-        .map_err(|e| e.message().to_owned())?;
+pub(super) fn load(files: &AssetFiles, path: &str) -> Result<Arc<Hull>, String> {
+    let model = Model3D::read(files, path).map_err(|e| e.message().to_owned())?;
     let mut hull = Hull::default();
     for instance in &model.instances {
         let primitive = &model.primitives[instance.primitive];
@@ -65,5 +39,5 @@ fn load(root: &Path, path: &str) -> Result<Hull, String> {
     if hull.triangles.is_empty() {
         return Err("the model has no triangles".into());
     }
-    Ok(hull)
+    Ok(Arc::new(hull))
 }

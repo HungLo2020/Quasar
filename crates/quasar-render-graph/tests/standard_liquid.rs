@@ -50,7 +50,7 @@ fn write_map(folder: &Path) {
 
 fn app(folder: &Path) -> (App, Entity) {
     let mut app = App::new();
-    app.insert_resource(AssetRoot(folder.into()))
+    app.insert_resource(AssetRoot::folder(folder))
         .add_plugins(StandardRenderPlugin::default());
     let camera = Camera {
         clear_color: [0.0, 1.0, 0.0, 1.0],

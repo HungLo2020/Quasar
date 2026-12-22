@@ -7,13 +7,13 @@
 //! [`Particles::despawn`] works there too.
 pub use quasar_components::particles::{ParticleEffect, Particles};
 
-use crate::files::Files;
+use crate::files::text;
+use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::{AssetRoot, DrawnTransforms, GlobalTransform, MotionSystems, OriginAppExt};
 use quasar_core::Rng;
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, Quat, Vec3, Vec3A};
 use quasar_runtime::{App, Clock, Extract, FrameTime, Plugin, PostTick};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -293,7 +293,7 @@ type Effects = Arc<[Arc<ParticleEffect>]>;
 /// The effect files that were read (a resource).
 #[derive(Resource, Default)]
 pub struct ParticleFiles {
-    files: Files<Effects>,
+    files: AssetCache<Effects>,
 }
 
 /// Reads an effect file: one effect or a list of them.
@@ -308,9 +308,11 @@ pub fn read_effects(json: &str) -> Result<Vec<ParticleEffect>, String> {
 }
 
 impl ParticleFiles {
-    fn get(&mut self, root: &Path, name: &str) -> Option<Effects> {
-        let read = |json: &str| Ok(read_effects(json)?.into_iter().map(Arc::new).collect());
-        self.files.get(root, name, "particles", read).cloned()
+    fn get(&mut self, files: &AssetFiles, name: &str) -> Option<Effects> {
+        let read = |_: &AssetFiles, json: &str| {
+            Ok(read_effects(json)?.into_iter().map(Arc::new).collect())
+        };
+        text(&mut self.files, files, name, "particles", read).cloned()
     }
 
     /// Why files could not be used, by file.

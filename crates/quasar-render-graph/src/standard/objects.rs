@@ -2,8 +2,9 @@
 use super::bounced::{self, Sorted};
 use super::material::{self, Materials, as_light, average_light, tint_of};
 use super::models::{self, Models};
+use super::pictures::{Image, Pictures, Problems};
 use super::{SceneModel, SeeThrough, StandardFrame, StandardPart, Step, StepContext};
-use crate::pipeline::read_picture;
+use quasar_assets::AssetFiles;
 use quasar_components::MaterialFile;
 use quasar_components::render::Shape;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -15,84 +16,9 @@ use quasar_render_3d::{
     SurfaceRenderState3D, UploadedModel,
 };
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 use vulkanic_gal::CommandBuffer;
-
-/// A texture the feature uploaded.
-pub(super) struct Image {
-    _texture: vulkanic_gal::Texture,
-    pub view: vulkanic_gal::TextureView,
-    pub size: (u32, u32),
-}
-
-impl Image {
-    pub fn new(gpu: &Gpu, label: &str, size: (u32, u32), rgba: &[u8]) -> GraphicsResult<Self> {
-        let (texture, view) = quasar_frame::rgba8_texture(gpu, label, size.0, size.1, rgba)?;
-        Ok(Self {
-            _texture: texture,
-            view,
-            size,
-        })
-    }
-}
-
-/// Pictures read from the asset folder the first time they are drawn.
-pub(super) struct Pictures {
-    root: PathBuf,
-    /// By path, and whether they are smoothed.
-    pictures: HashMap<(String, bool), Result<Image, Instant>>,
-    pub problems: Vec<String>,
-}
-
-impl Pictures {
-    pub fn new(root: PathBuf) -> Self {
-        Self {
-            root,
-            pictures: HashMap::new(),
-            problems: Vec::new(),
-        }
-    }
-
-    /// Reads a picture unless it was. One that failed is tried again after
-    /// a while.
-    pub fn need(&mut self, gpu: &Gpu, path: &str, smooth: bool) {
-        let key = (path.to_owned(), smooth);
-        match self.pictures.get(&key) {
-            Some(Err(at)) if at.elapsed() >= models::RETRY => {}
-            Some(_) => return,
-            None => {}
-        }
-        let own = format!("{path}: ");
-        let loaded = read_picture(&self.root.join(path)).and_then(|(w, h, rgba)| {
-            Image::new(gpu, path, (w, h), &rgba).map_err(|e| own.clone() + &e.to_string())
-        });
-        self.problems.retain(|p| !p.starts_with(&own));
-        let picture = loaded.map_err(|e| {
-            if !self.pictures.contains_key(&key) {
-                eprintln!("standard renderer: {e}");
-            }
-            self.problems.push(own + &e);
-            Instant::now()
-        });
-        self.pictures.insert(key, picture);
-    }
-
-    pub fn get(&self, path: &str, smooth: bool) -> Option<&Image> {
-        self.pictures.get(&(path.to_owned(), smooth))?.as_ref().ok()
-    }
-
-    pub fn all(&self) -> impl Iterator<Item = (&vulkanic_gal::TextureView, bool)> {
-        self.pictures
-            .iter()
-            .filter_map(|((_, smooth), p)| Some((&p.as_ref().ok()?.view, *smooth)))
-    }
-
-    pub fn clear(&mut self) {
-        self.pictures.clear();
-    }
-}
 
 /// Text is rasterized at this many pixels per line.
 const TEXT_PX: f32 = 64.0;
@@ -181,7 +107,6 @@ impl Placed {
 
 /// Draws a [`StandardFrame`]'s meshes and texts.
 pub(super) struct Objects {
-    root: PathBuf,
     surface: SurfaceRenderState3D,
     solid: Vec<Placed>,
     see_through: Vec<(SeeThrough, Placed)>,
@@ -192,21 +117,19 @@ pub(super) struct Objects {
     /// Text: a double-sided quad.
     card: GpuMesh,
     white: Image,
-    images: HashMap<String, Option<Image>>,
+    pictures: Pictures,
     materials: Materials,
     /// Whether models have the materials of a scene with `Lighting3d`.
     realistic: bool,
     library: Models,
-    models: HashMap<String, Option<DrawnModel>>,
+    /// The models drawn so far, and when `library` was last asked for them.
+    models: HashMap<String, (Option<DrawnModel>, Instant)>,
     skinning: Option<SkinningPass>,
     texts: HashMap<String, Option<Image>>,
     fonts: Option<(quasar_text::TextEngine, quasar_text::GlyphRasterizer)>,
-    /// Files that did not load, and when: each is tried again every
-    /// second, so a file added or fixed later shows up.
-    failed: HashMap<String, Instant>,
-    /// Problems loading assets, printed once each.
-    own_problems: Vec<String>,
-    /// These, and those with materials.
+    /// Those with models and text.
+    own_problems: Problems,
+    /// These, and those with materials and pictures.
     problems: Vec<String>,
 }
 
@@ -231,6 +154,15 @@ struct DrawnModel {
     sorted: HashMap<usize, Sorted>,
     /// The light that its pictures give back on average.
     lights: HashMap<usize, [f32; 3]>,
+}
+
+impl DrawnModel {
+    fn release(mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        for crowd in self.crowds.values_mut() {
+            crowd.release(gpu)?;
+        }
+        self.uploaded.release(gpu)
+    }
 }
 
 /// One part of a model, for an entity.
@@ -363,16 +295,15 @@ impl DrawnModel {
 
 impl Objects {
     /// Shares its model files with the game's world.
-    pub fn new(gpu: &Gpu, root: PathBuf, library: Models) -> GraphicsResult<Self> {
+    pub fn new(gpu: &Gpu, files: AssetFiles, library: Models) -> GraphicsResult<Self> {
         let quad = MeshData::plane(0.5, 0.5, 1).transformed(Mat4::from_glam(
             GMat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
         ));
         let mut card = GpuMesh::upload(gpu, &quad.vertices, &quad.indices)?;
         card.set_face_policy(MeshFacePolicy::DoubleSided);
         Ok(Self {
-            materials: Materials::new(root.clone()),
+            materials: Materials::new(files.clone()),
             realistic: false,
-            root,
             surface: surface(gpu)?,
             solid: Vec::new(),
             see_through: Vec::new(),
@@ -381,55 +312,15 @@ impl Objects {
             bounces: Vec::new(),
             card,
             white: Image::new(gpu, "standard white", (1, 1), &[255; 4])?,
-            images: HashMap::new(),
+            pictures: Pictures::new(files),
             library,
             models: HashMap::new(),
             skinning: None,
             texts: HashMap::new(),
             fonts: None,
-            failed: HashMap::new(),
-            own_problems: Vec::new(),
+            own_problems: Problems::default(),
             problems: Vec::new(),
         })
-    }
-
-    fn problem(&mut self, message: String) {
-        if !self.own_problems.contains(&message) {
-            eprintln!("standard renderer: {message}");
-            self.own_problems.push(message);
-        }
-    }
-
-    /// Whether to load the file at `path`: not loaded yet, or it failed a
-    /// while ago.
-    fn due(&self, path: &str, seen: bool) -> bool {
-        !seen
-            || self
-                .failed
-                .get(path)
-                .is_some_and(|t| t.elapsed() >= models::RETRY)
-    }
-
-    /// Notes how loading `path` went, passing on what loaded.
-    fn loaded<T>(&mut self, path: &str, result: Result<T, String>) -> Option<T> {
-        let own = format!("{path}: ");
-        match result {
-            Ok(t) => {
-                if self.failed.remove(path).is_some() {
-                    self.own_problems.retain(|p| !p.starts_with(&own));
-                }
-                Some(t)
-            }
-            Err(e) => {
-                let message = own.clone() + &e;
-                if !self.own_problems.contains(&message) {
-                    self.own_problems.retain(|p| !p.starts_with(&own));
-                    self.problem(message);
-                }
-                self.failed.insert(path.to_owned(), Instant::now());
-                None
-            }
-        }
     }
 
     fn shape_key(shape: &Shape, tiles: [f32; 2]) -> String {
@@ -438,12 +329,9 @@ impl Objects {
 
     /// Forgets the models, whose materials depend on how the scene is lit.
     fn drop_models(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
-        for (_, model) in self.models.drain() {
-            if let Some(mut m) = model {
-                for (_, mut crowd) in m.crowds.drain() {
-                    crowd.release(gpu)?;
-                }
-                m.uploaded.release(gpu)?;
+        for (_, (model, _)) in self.models.drain() {
+            if let Some(model) = model {
+                model.release(gpu)?;
             }
         }
         Ok(())
@@ -467,39 +355,25 @@ impl Objects {
         Ok(())
     }
 
-    fn ensure_image(&mut self, gpu: &Gpu, path: &str) {
-        if path.is_empty() || !self.due(path, self.images.contains_key(path)) {
-            return;
-        }
-        let file = self.root.join(path);
-        let read = read_picture(&file).map_err(|e| {
-            let full = format!("{}: ", file.display());
-            e.strip_prefix(&full).unwrap_or(&e).to_owned()
-        });
-        let image = read.and_then(|(w, h, rgba)| {
-            let (texture, view) =
-                quasar_frame::rgba8_texture(gpu, path, w, h, &rgba).map_err(|e| e.to_string())?;
-            Ok(Image {
-                _texture: texture,
-                view,
-                size: (w, h),
-            })
-        });
-        let image = self.loaded(path, image);
-        self.images.insert(path.to_owned(), image);
-    }
-
-    fn ensure_model(&mut self, gpu: &Gpu, path: &str) {
-        if !self.due(path, self.models.contains_key(path)) {
-            return;
+    fn ensure_model(&mut self, gpu: &Gpu, path: &str) -> GraphicsResult<()> {
+        if let Some((_, asked)) = self.models.get_mut(path) {
+            if asked.elapsed() < models::RETRY {
+                return Ok(());
+            }
+            *asked = Instant::now();
         }
         let found = self.library.get(path);
-        if let (Ok(scene), Some(Some(drawn))) = (&found, self.models.get(path))
-            && Arc::ptr_eq(scene, &drawn.scene)
-        {
-            // It still lacks a picture.
-            self.failed.insert(path.to_owned(), Instant::now());
-            return;
+        let old = self
+            .models
+            .get_mut(path)
+            .and_then(|(model, _)| model.take());
+        if let Some(drawn) = old {
+            if found.as_ref().is_ok_and(|m| Arc::ptr_eq(m, &drawn.scene)) {
+                self.models
+                    .insert(path.to_owned(), (Some(drawn), Instant::now()));
+                return Ok(());
+            }
+            drawn.release(gpu)?;
         }
         let model = found.and_then(|scene| {
             let uploaded = UploadedModel::upload(
@@ -526,11 +400,14 @@ impl Objects {
                 lights: HashMap::new(),
             })
         });
-        let model = self.loaded(path, model);
-        if let Some(lacks) = model.as_ref().and_then(|m| m.scene.missing()) {
-            let _ = self.loaded::<()>(path, Err(lacks));
+        let lacks = model.as_ref().ok().and_then(|m| m.scene.missing());
+        match lacks {
+            Some(lacks) => self.own_problems.note::<()>(path, &Err(lacks)),
+            None => self.own_problems.note(path, &model),
         }
-        self.models.insert(path.to_owned(), model);
+        self.models
+            .insert(path.to_owned(), (model.ok(), Instant::now()));
+        Ok(())
     }
 
     fn ensure_text(&mut self, gpu: &Gpu, text: &str) {
@@ -541,22 +418,15 @@ impl Objects {
             match quasar_systems::ui::UiFont::default().engine() {
                 Ok(engine) => self.fonts = Some((engine, quasar_text::GlyphRasterizer::new())),
                 Err(e) => {
-                    self.problem(format!("text font: {e}"));
+                    self.own_problems.add(format!("text font: {e}"));
                     self.texts.insert(text.to_owned(), None);
                     return;
                 }
             }
         }
         let (engine, raster) = self.fonts.as_mut().expect("just made");
-        let image = rasterize_text(engine, raster, text).and_then(|(w, h, rgba)| {
-            quasar_frame::rgba8_texture(gpu, "text", w, h, &rgba)
-                .ok()
-                .map(|(texture, view)| Image {
-                    _texture: texture,
-                    view,
-                    size: (w, h),
-                })
-        });
+        let image = rasterize_text(engine, raster, text)
+            .and_then(|(w, h, rgba)| Image::new(gpu, "text", (w, h), &rgba).ok());
         // Keep the cache bounded for games with changing text.
         if self.texts.len() > 512 {
             self.texts.clear();
@@ -641,7 +511,7 @@ impl Objects {
                 _ => m.mesh.texture.clone(),
             };
             match (&m.mesh.shape, &look) {
-                (Shape::Model(path), _) => self.ensure_model(gpu, path),
+                (Shape::Model(path), _) => self.ensure_model(gpu, path)?,
                 (shape, None) => self.ensure_shape(gpu, shape, [1.0; 2])?,
                 (shape, Some(look)) => {
                     self.ensure_shape(gpu, shape, material::tiles(&look.material))?;
@@ -651,12 +521,12 @@ impl Objects {
                 self.materials
                     .load(gpu, &mut self.surface, &look.material, &texture);
             } else if !texture.is_empty() {
-                self.ensure_image(gpu, &texture);
+                self.pictures.need(gpu, &texture, true);
             }
             if bounces {
                 match &m.mesh.shape {
                     Shape::Model(path) => {
-                        if let Some(Some(model)) = self.models.get_mut(path)
+                        if let Some((Some(model), _)) = self.models.get_mut(path)
                             && model.sorted.is_empty()
                         {
                             model.sort();
@@ -685,7 +555,7 @@ impl Objects {
         let mut slots = Vec::with_capacity(frame.meshes.len());
         for m in &frame.meshes {
             let model = match &m.mesh.shape {
-                Shape::Model(path) => self.models.get(path).and_then(Option::as_ref),
+                Shape::Model(path) => self.models.get(path).and_then(|(model, _)| model.as_ref()),
                 _ => None,
             };
             let (Shape::Model(path), Some(model)) = (&m.mesh.shape, model) else {
@@ -708,10 +578,10 @@ impl Objects {
         self.own_problems
             .retain(|p| !p.contains(NO_CLIP) || unknown.contains(p));
         for message in unknown {
-            self.problem(message);
+            self.own_problems.add(message);
         }
         for (path, poses) in &poses {
-            let Some(Some(model)) = self.models.get_mut(*path) else {
+            let Some((Some(model), _)) = self.models.get_mut(*path) else {
                 continue;
             };
             if model.scene.data().skins.is_empty() {
@@ -727,9 +597,8 @@ impl Objects {
         }
 
         let texture = |path: &str| -> &vulkanic_gal::TextureView {
-            self.images
-                .get(path)
-                .and_then(Option::as_ref)
+            self.pictures
+                .get(path, true)
                 .map_or(&self.white.view, |i| &i.view)
         };
         let mut placed: Vec<Placed> = Vec::new();
@@ -740,7 +609,7 @@ impl Objects {
             let world = Mat4(m.world);
             match &m.mesh.shape {
                 Shape::Model(path) => {
-                    let Some(Some(model)) = self.models.get(path) else {
+                    let Some((Some(model), _)) = self.models.get(path) else {
                         continue;
                     };
                     let pose = &poses[path.as_str()][*slot];
@@ -969,7 +838,11 @@ impl StandardPart for Objects {
             Step::Prepare => {
                 let empty = StandardFrame::default();
                 self.arrange(ctx.snapshot.get().unwrap_or(&empty), ctx)?;
-                let all = || self.own_problems.iter().chain(&self.materials.problems);
+                let all = || {
+                    let own = self.own_problems.iter();
+                    own.chain(&*self.materials.problems)
+                        .chain(&*self.pictures.problems)
+                };
                 if !all().eq(&self.problems) {
                     self.problems = all().cloned().collect();
                 }
@@ -987,7 +860,7 @@ impl StandardPart for Objects {
     }
 
     fn is_loading(&self) -> bool {
-        let models = self.models.values().flatten();
+        let models = self.models.values().filter_map(|(m, _)| m.as_ref());
         models
             .flat_map(|m| m.sorted.values())
             .any(|s| s.get().is_none())
@@ -1028,7 +901,7 @@ impl StandardPart for Objects {
         self.card.release(gpu)?;
         self.drop_models(gpu)?;
         self.materials.clear();
-        self.images.clear();
+        self.pictures.clear();
         self.texts.clear();
         self.surface.release(gpu)
     }

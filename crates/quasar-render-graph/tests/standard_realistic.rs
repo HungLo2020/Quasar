@@ -67,7 +67,7 @@ fn colors_stay_what_they_were_chosen_to_be() {
     write(&folder, "gray.png", (1, 1), vec![90, 140, 200, 255]);
     let scene = |realistic: bool| {
         let mut app = App::new();
-        app.insert_resource(AssetRoot(folder.clone()));
+        app.insert_resource(AssetRoot::folder(folder.clone()));
         app.add_plugins(StandardRenderPlugin::default());
         let w = app.world_mut();
         w.spawn((
@@ -244,7 +244,7 @@ fn write_bricks(folder: &Path) {
 /// A corner of a room with a lamp, in both ways of drawing.
 fn room(folder: &Path, realistic: bool, floor: Material) -> App {
     let mut app = App::new();
-    app.insert_resource(AssetRoot(folder.to_owned()));
+    app.insert_resource(AssetRoot::folder(folder));
     app.add_plugins(StandardRenderPlugin::default());
     let w = app.world_mut();
     w.spawn((

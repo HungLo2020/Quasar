@@ -64,7 +64,7 @@ fn panels_pictures_and_bars_are_where_they_should_be() {
     let dir = tempfile::tempdir().unwrap();
     frame_png(&dir.path().join("frame.png"));
     let mut app = App::new();
-    app.insert_resource(AssetRoot(dir.path().to_owned()))
+    app.insert_resource(AssetRoot::folder(dir.path()))
         .add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     camera(&mut app);
     let w = app.world_mut();
@@ -128,7 +128,7 @@ fn a_round_map_turns_in_its_frame_under_an_inverting_mark() {
     let dir = tempfile::tempdir().unwrap();
     disc_png(&dir.path().join("disc.png"));
     let mut app = App::new();
-    app.insert_resource(AssetRoot(dir.path().to_owned()))
+    app.insert_resource(AssetRoot::folder(dir.path()))
         .add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     camera(&mut app);
     let w = app.world_mut();

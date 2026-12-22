@@ -40,7 +40,7 @@ fn game(blocks: &str, sun: bool) -> Game {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("blocks.toml"), blocks).unwrap();
     let mut app = App::new();
-    app.insert_resource(AssetRoot(dir.path().to_owned()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     app.add_plugins(StandardRenderPlugin::default());
     let world = app.world_mut();
     world.spawn((

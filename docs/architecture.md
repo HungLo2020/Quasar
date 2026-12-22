@@ -70,7 +70,7 @@ library, not a pattern to follow.
 | `quasar-ui` | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiTip`, `UiEffect`, `UiSlot`, `UiSlots`, `UiStacks` | Translated text, controls screen, docks, console | |
 | `quasar-replicate`, `quasar-net` | `Shared`, `Owner`, `Mine`, `Replica`, `PlayerId`, `EachPlayer`, `Elsewhere`, `SeenByOthers` | Byte streams, lockstep, lag compensation | What each player is told, and correcting one's own player |
 | `quasar-storage`, `quasar-world` | `Persistent`, `Resting`, `Rests`, `KeepsAwake` | | |
-| `quasar-assets` | Content lists, block pictures | Packs and mods for everything else | Most files are read without it |
+| `quasar-assets` | Everything with a file: `AssetRoot` is its `AssetFiles` | Typed loaders with handles and memory budgets, bundles, streaming | |
 
 These components are the entity side itself and have no library under them: `Transform`,
 `GlobalTransform`, `WorldPosition`, `Synced`, `MovingOrigin`, `Motion`, `Level`, `InLevel`, `Kind`,
@@ -266,6 +266,10 @@ Focus loss releases devices and clears stale action presses, motion and text. Th
 window layer releases/shows the cursor; pausing simulation remains game policy.
 
 ## Asset loading and caching
+
+A game's files are one `AssetFiles`: a folder, a packed file or a stack of packs. All systems, both renderers' parts
+and the editor read through it, and keep what they made of files in an `AssetCache`. No crate above `quasar-assets`
+opens an asset file by itself.
 
 `quasar-assets` is a headless, synchronous layer between filesystems/archives and
 games. `AssetPath` is validated and portable; `AssetServer` resolves the longest

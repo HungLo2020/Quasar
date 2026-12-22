@@ -20,11 +20,11 @@
 pub use quasar_components::render::{Animation, AnimationState, Sprite};
 pub use quasar_components::sprites::{AnimationEvent, SpriteClip, SpriteSheet};
 
-use crate::files::Files;
+use crate::files::{picture_size, text};
+use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::AssetRoot;
 use quasar_ecs::prelude::*;
 use quasar_runtime::{App, Clock, Extract, FrameTime, Plugin, PostTick};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -34,35 +34,20 @@ pub const SHEET: &str = ".sprites.json";
 /// The sheets that were read (a resource).
 #[derive(Resource, Default)]
 pub struct SpriteSheets {
-    files: Files<Arc<SpriteSheet>>,
-}
-
-/// The width and height of a PNG, from its first bytes.
-fn picture_size(path: &Path) -> Result<[u32; 2], String> {
-    use std::io::Read;
-    let mut head = [0; 24];
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut head))
-        .map_err(|e| e.to_string())?;
-    if !head.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("not a PNG".into());
-    }
-    let number = |i: usize| u32::from_be_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
-    Ok([number(16), number(20)])
+    files: AssetCache<Arc<SpriteSheet>>,
 }
 
 impl SpriteSheets {
-    /// The sheet in the file `name` of the asset folder `root`, or `None`
-    /// when it can't be used. A file that changes is read again.
-    pub fn get(&mut self, root: &Path, name: &str) -> Option<Arc<SpriteSheet>> {
-        let read = |json: &str| {
+    /// The sheet in the file `name`, or `None` when it can't be used. A file that changes is read again.
+    pub fn get(&mut self, files: &AssetFiles, name: &str) -> Option<Arc<SpriteSheet>> {
+        let read = |files: &AssetFiles, json: &str| {
             let mut sheet: SpriteSheet = serde_json::from_str(json).map_err(|e| e.to_string())?;
-            let size = picture_size(&root.join(&sheet.image))
-                .map_err(|e| format!("{}: {e}", sheet.image))?;
+            let size =
+                picture_size(files, &sheet.image).map_err(|e| format!("{}: {e}", sheet.image))?;
             sheet.fit(size)?;
             Ok(Arc::new(sheet))
         };
-        self.files.get(root, name, "sprites", read).cloned()
+        text(&mut self.files, files, name, "sprites", read).cloned()
     }
 
     /// Why sheets could not be used, by file.

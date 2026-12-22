@@ -64,8 +64,8 @@ scene components of `quasar-components` with no game code:
 
 A scene without lights or a `Sky` gets a default sun; without a camera, a default
 view. Things that move in ticks are drawn [smoothly in between](components.md#smooth-movement).
-Transparent draws are sorted back to front. Textures, models and
-fonts load from the `AssetRoot` resource (default `assets`). Problems (a
+Transparent draws are sorted back to front. Textures and
+models load from the `AssetRoot` resource: [the files of the game](asset-management.md). Problems (a
 missing file) are printed once each.
 
 Feature `window` presents the composed frame to the game's window
@@ -75,7 +75,7 @@ water, tile maps, particles, 2D light and blocks are drawn with
 [features of their own](components.md):
 
 ```rust
-app.insert_resource(AssetRoot("assets".into()))
+app.insert_resource(AssetRoot::folder("assets"))
     .add_plugins(StandardRenderPlugin::default());
 quasar::runtime::run_windowed(app, quasar::app::AppConfig::for_window(window));
 ```

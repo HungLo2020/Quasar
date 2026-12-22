@@ -2,8 +2,9 @@
 // `rapier` and the conversions between the components' numbers and its own,
 // then includes this file, so both work alike from one source.
 
-use super::models::{Hull, Hulls};
+use super::models::{self, Hull, Hulls};
 use super::{Pair, PhysicsSettings, Place, RayHit, close, data, global, is_ladder, step_length};
+use quasar_assets::AssetFiles;
 use quasar_components::multiplayer::{Mine, Replica};
 use quasar_physics::{StepConfig, WorldConfig};
 use quasar_components::physics::{
@@ -24,7 +25,6 @@ use rapier::geometry::{
 };
 use rapier::pipeline::{ActiveHooks, QueryFilter, QueryFilterFlags};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::Path;
 
 /// The entity a body or collider belongs to.
 pub(super) fn entity(user_data: u128) -> Option<Entity> {
@@ -222,7 +222,7 @@ impl Simulation {
         world: &mut World,
         settings: &PhysicsSettings,
         dt: f32,
-        root: &Path,
+        root: &AssetFiles,
         gone: &[Entity],
         problems: &mut Vec<String>,
     ) -> Vec<Pair> {
@@ -322,7 +322,7 @@ impl Simulation {
 
     /// Brings the world up to date with what the game changed since the
     /// last tick.
-    fn follow(&mut self, world: &mut World, root: &Path, gone: &[Entity]) {
+    fn follow(&mut self, world: &mut World, root: &AssetFiles, gone: &[Entity]) {
         let mut colliders = BTreeSet::new();
         let mut joints = BTreeSet::new();
         for e in gone {
@@ -656,7 +656,7 @@ impl Simulation {
 
     /// Makes or updates an entity's collider. Returns the bodies whose
     /// weight changed.
-    fn place_collider(&mut self, world: &World, e: Entity, root: &Path) -> Vec<Entity> {
+    fn place_collider(&mut self, world: &World, e: Entity, root: &AssetFiles) -> Vec<Entity> {
         let (Some(collider), Some(global)) =
             (world.get::<Collider>(e), world.get::<GlobalTransform>(e))
         else {
@@ -1500,7 +1500,7 @@ fn shape(
     source: &Source,
     scale: Vec3,
     hulls: &mut Hulls,
-    root: &Path,
+    root: &AssetFiles,
 ) -> Result<SharedShape, String> {
     let wide = if DIM == 2 {
         scale.x
@@ -1556,7 +1556,11 @@ fn shape(
             Some(Drawn::Mesh(Shape::Plane)) => cuboid(Vec3::new(scale.x, SHEET, scale.z)),
             Some(Drawn::Mesh(Shape::Quad)) => cuboid(Vec3::new(scale.x, scale.y, SHEET)),
             Some(Drawn::Mesh(Shape::Model(path))) => {
-                let hull = hulls.get(root, path).map_err(|e| format!("{path}: {e}"))?;
+                let hull = hulls
+                    .get(root, path, models::load)
+                    .content
+                    .clone()
+                    .map_err(|e| format!("{path}: {e}"))?;
                 model(&hull, scale, source.exact).map_err(|e| format!("{path}: {e}"))
             }
         },

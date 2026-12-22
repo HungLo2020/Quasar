@@ -1,13 +1,14 @@
 //! The built-in parts `sky` and `weather`: what is behind everything, and
 //! what falls out of it.
 use super::facing::Facing;
+use super::pictures::{Problems, read_picture};
 use super::{
     Backdrop, SKY_ORDER, SceneSky, SceneView, ShadowMap, StandardPart, StandardParts, Step,
     StepContext, WEATHER_ORDER,
 };
 use crate::RenderSnapshot;
-use crate::pipeline::read_picture;
 use crate::runtime::Extracted;
+use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::render::{Light, LightKind};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -19,8 +20,6 @@ use quasar_render_3d::{
 };
 use quasar_runtime::{App, Extract};
 use quasar_systems::sky::{SkyNow, SkyPlugin, SkySystems};
-use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime};
 use vulkanic_gal::{TextureFormat, TextureUsages, TextureView};
 
 /// The sky and weather of a frame (in the extracted snapshot).
@@ -28,12 +27,12 @@ use vulkanic_gal::{TextureFormat, TextureUsages, TextureView};
 pub struct SkyFrame(pub SkyNow);
 
 /// Draws the sky and the weather of a game.
-pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
+pub(super) fn install(app: &mut App, parts: &StandardParts, files: &AssetFiles) {
     app.add_plugins(SkyPlugin);
     app.add_systems(Extract, extract_sky.after(SkySystems));
-    let root = root.to_owned();
+    let files = files.clone();
     parts.add(SKY_ORDER, "sky", move |gpu| {
-        Ok(Box::new(SkyPart::new(gpu, root.clone())?))
+        Ok(Box::new(SkyPart::new(gpu, files.clone())?))
     });
     parts.add(WEATHER_ORDER, "weather", |gpu| {
         Ok(Box::new(WeatherPart::new(gpu)?))
@@ -131,55 +130,53 @@ pub(super) fn scene_of(sky: &SkyNow, fog: Option<&Fog>, realistic: bool) -> SkyS
 
 /// Draws the [`SkyFrame`] behind everything.
 pub(super) struct SkyPart {
-    root: PathBuf,
+    files: AssetFiles,
     renderer: SkyRenderer,
-    picture: (String, Option<SystemTime>),
-    looked: Instant,
-    problems: Vec<String>,
+    /// The one that `renderer` has, unless the sky has none.
+    picture: AssetCache<()>,
+    problems: Problems,
 }
 
 impl SkyPart {
-    pub fn new(gpu: &Gpu, root: PathBuf) -> GraphicsResult<Self> {
+    pub fn new(gpu: &Gpu, files: AssetFiles) -> GraphicsResult<Self> {
         Ok(Self {
-            root,
+            files,
             renderer: SkyRenderer::new(gpu)?,
-            picture: Default::default(),
-            looked: Instant::now(),
-            problems: Vec::new(),
+            picture: AssetCache::default(),
+            problems: Problems::default(),
         })
     }
 
     /// Reads the picture, again when it changes.
     fn read(&mut self, gpu: &Gpu, name: &str) -> GraphicsResult<()> {
-        if name == self.picture.0 && self.looked.elapsed() < super::models::RETRY {
-            return Ok(());
+        let mut other = false;
+        self.picture.retain(|path| {
+            other |= path != name;
+            path == name
+        });
+        if other {
+            self.problems.clear();
+            self.renderer.set_picture(gpu, None)?;
         }
-        self.looked = Instant::now();
-        let path = self.root.join(name);
-        let modified = || std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        let file = (name.to_owned(), (!name.is_empty()).then(modified).flatten());
-        if file == self.picture {
-            return Ok(());
-        }
-        self.picture = file;
-        self.problems.clear();
         if name.is_empty() {
-            return self.renderer.set_picture(gpu, None);
+            return Ok(());
         }
-        match read_picture(&path) {
-            Ok((w, h, rgba)) => self.renderer.set_picture(
-                gpu,
-                Some(Pixels {
-                    size: (w, h),
-                    rgba: &rgba,
-                }),
-            ),
-            Err(e) => {
-                eprintln!("standard renderer: {e}");
-                self.problems.push(e);
-                self.renderer.set_picture(gpu, None)
+        let found = self.picture.get(&self.files, name, |files, name| {
+            let (w, h, rgba) = read_picture(files, name)?;
+            let picture = Pixels {
+                size: (w, h),
+                rgba: &rgba,
+            };
+            let set = self.renderer.set_picture(gpu, Some(picture));
+            set.map_err(|e| e.to_string())
+        });
+        if found.is_new {
+            self.problems.note(name, found.content);
+            if found.content.is_err() {
+                self.renderer.set_picture(gpu, None)?;
             }
         }
+        Ok(())
     }
 }
 

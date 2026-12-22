@@ -14,7 +14,7 @@ use crate::schema::Schema;
 use crate::state::{EditorState, PlayMode, PlayView, ViewMode};
 use crate::xform::{self, TRANSFORM, Xform};
 use quasar_input::InputCommand;
-use quasar_scene::{DirAssets, Scene};
+use quasar_scene::{AssetFiles, Scene};
 use quasar_ui::dock::DockSide;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -143,6 +143,7 @@ pub struct Editor {
     state: EditorState,
     schema: SharedSchema,
     assets_root: PathBuf,
+    assets: AssetFiles,
     project_root: Option<PathBuf>,
     pictures: crate::project::Pictures,
     log: Vec<LogEntry>,
@@ -200,8 +201,9 @@ impl Editor {
         assets_root: impl Into<PathBuf>,
     ) -> Result<Self, String> {
         let assets_root = assets_root.into();
-        let session = EditSession::new(scene, schema.clone(), DirAssets(assets_root.clone()))
-            .map_err(|e| e.to_string())?;
+        let assets = AssetFiles::folder(&assets_root);
+        let session =
+            EditSession::new(scene, schema.clone(), assets.clone()).map_err(|e| e.to_string())?;
         let recovery = assets_root.join(".quasar-recovery");
         let mut state = EditorState::default();
         crate::flat::look_at(session.scene(), &mut state.camera);
@@ -210,6 +212,7 @@ impl Editor {
             state,
             schema,
             assets_root,
+            assets,
             project_root: None,
             pictures: Default::default(),
             log: Vec::new(),
@@ -420,12 +423,8 @@ impl Editor {
         }
         let text = crate::recovery::read(&dir, path.as_deref())?;
         let scene = Scene::from_text(&text).map_err(|e| format!("recovery copy: {e}"))?;
-        let mut session = EditSession::new(
-            scene,
-            self.schema.clone(),
-            DirAssets(self.assets_root.clone()),
-        )
-        .map_err(|e| format!("recovery copy: {e}"))?;
+        let mut session = EditSession::new(scene, self.schema.clone(), self.assets.clone())
+            .map_err(|e| format!("recovery copy: {e}"))?;
         session.mark_unsaved();
         self.session = session;
         self.before.clear();
@@ -708,6 +707,11 @@ impl Editor {
     /// The shapes of the scene's nodes.
     pub fn shapes(&self) -> &crate::shapes::Shapes {
         &self.shapes
+    }
+
+    /// The asset files, with what is not saved yet.
+    pub fn assets(&self) -> &AssetFiles {
+        &self.assets
     }
 
     pub fn assets_root(&self) -> &Path {
@@ -1189,12 +1193,9 @@ impl Editor {
             }
             A::ToolSet { tool, settings } => self.set_tool_settings(&tool, settings),
             A::SceneNew { name, path } => {
-                let session = EditSession::new(
-                    Scene::new(&name),
-                    self.schema.clone(),
-                    DirAssets(self.assets_root.clone()),
-                )
-                .map_err(|e| e.to_string())?;
+                let session =
+                    EditSession::new(Scene::new(&name), self.schema.clone(), self.assets.clone())
+                        .map_err(|e| e.to_string())?;
                 self.open_session(session, path.map(|p| self.resolve(&p)));
                 self.bump()
             }
@@ -1206,12 +1207,8 @@ impl Editor {
                     .map_err(|e| format!("{}: {e}", path.display()))?;
                 let scene =
                     Scene::from_text(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-                let session = EditSession::new(
-                    scene,
-                    self.schema.clone(),
-                    DirAssets(self.assets_root.clone()),
-                )
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+                let session = EditSession::new(scene, self.schema.clone(), self.assets.clone())
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
                 self.open_session(session, Some(path));
                 self.bump()
             }
@@ -1572,7 +1569,7 @@ impl Editor {
                 if kind == Placeable::Model {
                     let world = xform::world_transforms(self.scene());
                     let node = self.scene().node(&id).expect("just added");
-                    let parts = self.shapes().of(self.assets_root(), node, &world[&id]);
+                    let parts = self.shapes().of(self.assets(), node, &world[&id]);
                     if let Some((low, high)) = crate::shapes::bounds(&parts) {
                         let size = [0, 1, 2].map(|i| high[i] - low[i]);
                         let size = size.map(|v| (f64::from(v) * 100.0).round() / 100.0);

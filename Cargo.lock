@@ -3979,6 +3979,7 @@ dependencies = [
 name = "quasar-components"
 version = "0.2.76"
 dependencies = [
+ "quasar-assets",
  "quasar-core",
  "quasar-ecs",
  "quasar-math",
@@ -4010,6 +4011,7 @@ dependencies = [
 name = "quasar-config"
 version = "0.2.76"
 dependencies = [
+ "quasar-assets",
  "quasar-storage",
  "serde",
  "serde_json",
@@ -4373,6 +4375,7 @@ dependencies = [
 name = "quasar-scene"
 version = "0.2.76"
 dependencies = [
+ "quasar-assets",
  "quasar-ecs",
  "quasar-reflect",
  "quasar-runtime",
@@ -4477,6 +4480,7 @@ name = "quasar-terrain"
 version = "0.2.76"
 dependencies = [
  "png 0.17.16",
+ "quasar-assets",
  "quasar-core",
  "quasar-math",
  "serde",
@@ -4536,6 +4540,7 @@ name = "quasar-tilemap"
 version = "0.2.76"
 dependencies = [
  "png 0.17.16",
+ "quasar-assets",
  "quasar-liquid",
  "quasar-render-2d",
  "serde",
@@ -6125,6 +6130,7 @@ name = "voxel-blocks"
 version = "0.2.76"
 dependencies = [
  "quasar-app",
+ "quasar-assets",
  "quasar-components",
  "quasar-config",
  "quasar-core",

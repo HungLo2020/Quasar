@@ -7,7 +7,7 @@
 //! straightened in the XZ plane and keep the heights of the mesh vertices
 //! they bend around.
 //!
-//! Searches use [`astar`](crate::astar) over the triangle adjacency graph, so
+//! Searches use [`astar`] over the triangle adjacency graph, so
 //! they share its determinism, limits and cancellation.
 use crate::{Graph, NavError, NavResult, Neighbor, SearchOptions, SearchOutcome, astar};
 use quasar_core::FxHashMap;

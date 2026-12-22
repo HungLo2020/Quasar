@@ -36,7 +36,7 @@ fn game(world: VoxelWorld, at: Transform) -> Game {
     std::fs::write(dir.path().join("blocks.toml"), BLOCKS).unwrap();
     let mut app = App::new();
     app.set_time_source(TimeSource::Fixed(Duration::from_millis(50)));
-    app.insert_resource(AssetRoot(dir.path().to_owned()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     app.add_plugins((VoxelPlugin, PhysicsPlugin::three_d()));
     let world = app.world_mut().spawn((world, at)).id();
     app.world_mut().spawn(VoxelViewer::default());

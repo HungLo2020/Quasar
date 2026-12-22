@@ -1,7 +1,7 @@
 //! What meshes are made of: reads [`Material`]s and their pictures.
-use super::models::RETRY;
-use crate::pipeline::read_picture;
+use super::pictures::{Problems, read_picture};
 use quasar_assets::model::{MipColor, ModelImage, ModelSampler};
+use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::render::Mesh;
 use quasar_components::{Material, MaterialFile};
 use quasar_frame::Gpu;
@@ -10,8 +10,6 @@ use quasar_render_3d::{
     SurfaceRenderState3D, UploadedTexture, chosen_light, classic_shine, finish_image,
 };
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
 use vulkanic_gal::TextureView;
 
 /// Most bytes a picture takes with its smaller copies.
@@ -25,34 +23,18 @@ struct Picture {
     light: [f32; 3],
 }
 
-/// What was read, or when that failed.
-type Read<T> = Result<T, Instant>;
-
-fn due<T>(known: Option<&Read<T>>) -> bool {
-    match known {
-        None => true,
-        Some(Ok(_)) => false,
-        Some(Err(at)) => at.elapsed() >= RETRY,
-    }
-}
-
-struct File {
-    read: MaterialFile,
-    changed: Option<SystemTime>,
-    looked: Instant,
-}
-
 /// The materials of a part's meshes, read when they are first drawn. Files
 /// are read again when they change.
 pub(super) struct Materials {
-    root: PathBuf,
-    files: HashMap<String, File>,
-    /// By path, and whether they are bumps.
-    pictures: HashMap<(String, bool), Read<Picture>>,
-    /// Openness, roughness and metal, by their paths.
-    finishes: HashMap<[String; 3], Read<Picture>>,
-    /// What went wrong, by the file it was in.
-    pub problems: Vec<String>,
+    root: AssetFiles,
+    files: AssetCache<MaterialFile>,
+    /// What the files last said when they could be read.
+    good: HashMap<String, MaterialFile>,
+    /// Those for colors, and those that are bumps.
+    pictures: [AssetCache<Picture>; 2],
+    /// Openness, roughness and metal, by [`finish_key`].
+    finishes: AssetCache<Picture>,
+    pub problems: Problems,
 }
 
 fn upload(
@@ -101,32 +83,15 @@ fn within(v: f32, other: f32, least: f32, most: f32) -> f32 {
 }
 
 impl Materials {
-    pub fn new(root: PathBuf) -> Self {
+    pub fn new(root: AssetFiles) -> Self {
         Self {
             root,
-            files: HashMap::new(),
-            pictures: HashMap::new(),
-            finishes: HashMap::new(),
-            problems: Vec::new(),
+            files: AssetCache::default(),
+            good: HashMap::new(),
+            pictures: [AssetCache::lasting(), AssetCache::lasting()],
+            finishes: AssetCache::lasting(),
+            problems: Problems::default(),
         }
-    }
-
-    fn note<T>(&mut self, path: &str, result: Result<T, String>) -> Read<T> {
-        let own = format!("{path}: ");
-        let result = result.map_err(|e| {
-            let root = format!("{}: ", self.root.join(path).display());
-            let problem = own.clone() + e.strip_prefix(&root).unwrap_or(&e);
-            // Said once, not at each try.
-            if !self.problems.contains(&problem) {
-                eprintln!("standard renderer: {problem}");
-            }
-            problem
-        });
-        self.problems.retain(|p| !p.starts_with(&own));
-        result.map_err(|problem| {
-            self.problems.push(problem);
-            Instant::now()
-        })
     }
 
     /// The material `m` is, with what its file says.
@@ -137,39 +102,22 @@ impl Materials {
                 ..Default::default()
             };
         }
-        let known = self.files.get(&m.file);
-        if let Some(file) = known.filter(|f| f.looked.elapsed() < RETRY) {
-            return file.read.clone();
+        let found = self.files.get(&self.root, &m.file, |files, path| {
+            let text = files.read_text(path).map_err(|e| e.message().to_owned())?;
+            serde_json::from_str::<MaterialFile>(&text).map_err(|e| e.to_string())
+        });
+        if found.is_new {
+            self.problems.note(&m.file, found.content);
+            if let Ok(read) = found.content {
+                self.good.insert(m.file.clone(), read.clone());
+            }
         }
-        let path = self.root.join(&m.file);
-        let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        if let Some(file) = self.files.get_mut(&m.file)
-            && file.changed == changed
-            && changed.is_some()
-        {
-            file.looked = Instant::now();
-            return file.read.clone();
-        }
-        let read = std::fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|t| serde_json::from_str::<MaterialFile>(&t).map_err(|e| e.to_string()));
-        let read = match self.note(&m.file, read) {
-            Ok(read) => read,
-            // While someone writes it, as it was.
-            Err(_) => known_or_plain(self.files.get(&m.file)),
-        };
-        let file = File {
-            read: read.clone(),
-            changed,
-            looked: Instant::now(),
-        };
-        self.files.insert(m.file.clone(), file);
-        read
+        // While someone writes it, as it was.
+        self.good.get(&m.file).cloned().unwrap_or_default()
     }
 
     fn need(&mut self, gpu: &Gpu, surface: &mut SurfaceRenderState3D, path: &str, bumps: bool) {
-        let key = (path.to_owned(), bumps);
-        if path.is_empty() || !due(self.pictures.get(&key)) {
+        if path.is_empty() {
             return;
         }
         let color = if bumps {
@@ -177,16 +125,13 @@ impl Materials {
         } else {
             MipColor::Srgb
         };
-        let read = read_picture(&self.root.join(path)).and_then(|(width, height, rgba)| {
-            let image = ModelImage {
-                width,
-                height,
-                rgba,
-            };
-            upload(gpu, surface, &image, color)
+        let pictures = &mut self.pictures[usize::from(bumps)];
+        let found = pictures.get(&self.root, path, |files, path| {
+            upload(gpu, surface, &read_image(files, path)?, color)
         });
-        let read = self.note(path, read);
-        self.pictures.insert(key, read);
+        if found.is_new {
+            self.problems.note(path, found.content);
+        }
     }
 
     /// Reads the pictures `m` needs, with `texture` for its color.
@@ -200,48 +145,37 @@ impl Materials {
         self.need(gpu, surface, texture, false);
         self.need(gpu, surface, &m.glow_map, false);
         self.need(gpu, surface, &m.normal_map, true);
-        let key = finish_key(m);
-        if key.iter().all(String::is_empty) || !due(self.finishes.get(&key)) {
+        let Some(key) = finish_key(m) else {
             return;
-        }
-        let mut complete = true;
-        let mut images: Vec<(&str, ModelImage)> = Vec::new();
-        for path in key.iter().filter(|p| !p.is_empty()) {
-            if images.iter().any(|(p, _)| *p == path) {
-                continue;
-            }
-            let read = read_picture(&self.root.join(path));
-            match self.note(path, read) {
-                Ok((width, height, rgba)) => images.push((
-                    path,
-                    ModelImage {
-                        width,
-                        height,
-                        rgba,
-                    },
-                )),
-                Err(_) => complete = false,
-            }
-        }
-        let of = |path: &String| {
-            let mut images = images.iter();
-            images.find(|(p, _)| p == path).map(|(_, image)| image)
         };
-        let [occlusion, roughness, metal] = [&key[0], &key[1], &key[2]].map(of);
-        let read = match finish_image(occlusion, roughness, metal).filter(|_| complete) {
-            Some(image) => {
-                let name = key.iter().find(|p| !p.is_empty()).cloned();
-                let read = upload(gpu, surface, &image, MipColor::Linear);
-                self.note(&name.unwrap_or_default(), read)
+        self.finishes.get(&self.root, &key, |files, _| {
+            let paths = [&m.occlusion_map, &m.roughness_map, &m.metal_map];
+            // The same picture is often all three.
+            let mut images = HashMap::new();
+            for path in paths.into_iter().filter(|p| !p.is_empty()) {
+                images.entry(path).or_insert_with(|| {
+                    let read = read_image(files, path);
+                    self.problems.note(path, &read);
+                    read
+                });
             }
-            None => Err(Instant::now()),
-        };
-        self.finishes.insert(key, read);
+            if images.values().any(Result::is_err) {
+                return Err("one of its pictures can't be read".into());
+            }
+            let [occlusion, roughness, metal] =
+                paths.map(|path| images.get(path).and_then(|image| image.as_ref().ok()));
+            let first = paths.into_iter().find(|p| !p.is_empty());
+            let made = finish_image(occlusion, roughness, metal)
+                .ok_or_else(|| "has no size".to_owned())
+                .and_then(|image| upload(gpu, surface, &image, MipColor::Linear));
+            self.problems.note(first.map_or("", |p| p), &made);
+            made
+        });
     }
 
     fn picture(&self, path: &str, bumps: bool) -> Option<&TextureView> {
-        let picture = self.pictures.get(&(path.to_owned(), bumps))?.as_ref();
-        picture.ok().map(|p| p.texture.view())
+        let picture = self.pictures[usize::from(bumps)].peek(path)?;
+        Some(picture.texture.view())
     }
 
     /// The picture of a mesh's color, read by [`Self::load`].
@@ -252,16 +186,14 @@ impl Materials {
     /// The light that the picture at `path` gives back on average: all of it
     /// without one.
     pub fn light(&self, path: &str) -> [f32; 3] {
-        let picture = self.pictures.get(&(path.to_owned(), false));
-        let picture = picture.and_then(|p| p.as_ref().ok());
+        let picture = self.pictures[0].peek(path);
         picture.map_or([1.0; 3], |p| p.light)
     }
 
     /// Makes `to` of the material `m`. `color` is that of the mesh, as light
     /// if the scene is `realistic`.
     pub fn apply(&self, to: &mut SurfaceMaterial, m: &Material, color: [f32; 3], realistic: bool) {
-        let finish = self.finishes.get(&finish_key(m));
-        let finish = finish.and_then(|f| f.as_ref().ok());
+        let finish = finish_key(m).and_then(|key| self.finishes.peek(&key));
         let metal = within(m.metal, 0.0, 0.0, 1.0);
         let roughness = within(m.roughness, 0.6, 0.0, 1.0);
         let lit = &mut to.lit;
@@ -299,17 +231,24 @@ impl Materials {
 
     pub fn clear(&mut self) {
         self.files.clear();
-        self.pictures.clear();
+        self.pictures.iter_mut().for_each(AssetCache::clear);
         self.finishes.clear();
     }
 }
 
-fn known_or_plain(file: Option<&File>) -> MaterialFile {
-    file.map_or_else(MaterialFile::default, |f| f.read.clone())
+/// Names the pictures of how open, rough and metal `m` is, if it has any.
+fn finish_key(m: &Material) -> Option<String> {
+    let maps = [&m.occlusion_map, &m.roughness_map, &m.metal_map];
+    let any = maps.iter().any(|path| !path.is_empty());
+    any.then(|| maps.map(String::as_str).join("\n"))
 }
 
-fn finish_key(m: &Material) -> [String; 3] {
-    [&m.occlusion_map, &m.roughness_map, &m.metal_map].map(String::clone)
+fn read_image(files: &AssetFiles, path: &str) -> Result<ModelImage, String> {
+    read_picture(files, path).map(|(width, height, rgba)| ModelImage {
+        width,
+        height,
+        rgba,
+    })
 }
 
 /// How often the pictures of a material repeat, as numbers that make sense.
@@ -365,26 +304,20 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("oak.material.json");
         std::fs::write(&path, r#"{ "roughness": 0.9, "color": [1, 0.5, 0.2, 1] }"#).unwrap();
-        let mut materials = Materials::new(root.clone());
+        let mut materials = Materials::new(AssetFiles::folder(&root));
         let oak = Material::file("oak.material.json");
         let read = materials.resolve(&oak);
         assert_eq!((read.material.roughness, read.color[1]), (0.9, 0.5));
         // Half written: it stays as it was, and says so.
-        let later = SystemTime::now() + RETRY;
-        let write = |text: &str, at: SystemTime| {
+        let write = |text: &str| {
             std::fs::write(&path, text).unwrap();
-            let file = std::fs::File::options().write(true).open(&path).unwrap();
-            file.set_modified(at).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1100));
         };
-        write(r#"{ "roughness": "#, later);
-        let again = |m: &mut Materials| {
-            m.files.get_mut("oak.material.json").unwrap().looked = Instant::now() - RETRY;
-            m.resolve(&oak).material.roughness
-        };
-        assert_eq!(again(&mut materials), 0.9);
-        assert_eq!(materials.problems.len(), 1, "{:?}", materials.problems);
-        write(r#"{ "roughness": 0.3 }"#, later + RETRY);
-        assert_eq!(again(&mut materials), 0.3);
+        write(r#"{ "roughness": "#);
+        assert_eq!(materials.resolve(&oak).material.roughness, 0.9);
+        assert_eq!(materials.problems.len(), 1, "{:?}", &*materials.problems);
+        write(r#"{ "roughness": 0.3 }"#);
+        assert_eq!(materials.resolve(&oak).material.roughness, 0.3);
         assert!(materials.problems.is_empty());
         let _ = std::fs::remove_dir_all(root);
     }

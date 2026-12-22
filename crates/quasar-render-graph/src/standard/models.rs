@@ -3,15 +3,14 @@
 //! look like now?).
 use quasar_animation::model::{clip_from_model, node_bone_name};
 use quasar_animation::{BONE_SCALE_SUFFIX, Track, Value};
-use quasar_assets::Handle;
 use quasar_assets::model::{Model3D, trs_matrix};
+use quasar_assets::{AssetCache, AssetFiles, Handle, ReadAhead, Seen};
 use quasar_components::render::{Animation, AnimationState, Mesh, Shape};
 use quasar_ecs::prelude::*;
 use quasar_runtime::{Clock, FrameTime};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 /// How long a file that did not load is left alone.
 pub(super) const RETRY: Duration = Duration::from_secs(1);
@@ -256,106 +255,67 @@ impl SceneModel {
     }
 }
 
-struct Entry {
-    model: Result<Arc<SceneModel>, String>,
-    at: Instant,
-}
-
-impl Entry {
-    fn new(model: Result<Arc<SceneModel>, String>) -> Self {
-        Self {
-            model,
-            at: Instant::now(),
-        }
-    }
-}
-
-/// The models of the asset folder, by path (a resource). Each file is read
-/// once, when it is first needed; one that failed is tried again a second
-/// later at the earliest.
-#[derive(Resource, Clone, Default)]
+/// The models of the asset files, by path (a resource). Each is read when it
+/// is first needed, and again when one of its files changes.
+#[derive(Resource, Clone)]
 pub struct Models {
-    root: PathBuf,
-    entries: Arc<Mutex<HashMap<String, Entry>>>,
+    files: AssetFiles,
+    models: Arc<Mutex<AssetCache<Arc<SceneModel>>>>,
+    ahead: Arc<ReadAhead<Arc<SceneModel>>>,
 }
 
-/// A model in use: its full path, the file's time, and the model.
-type InUse = (PathBuf, Option<SystemTime>, Weak<SceneModel>);
+/// A model in use: its path, its files, and the model.
+type InUse = (String, Seen, Weak<SceneModel>);
 
 /// Models in use anywhere in this process, so an editor that rebuilds its
 /// preview world doesn't read them again.
 static SHARED: Mutex<Vec<InUse>> = Mutex::new(Vec::new());
 
 impl Models {
-    /// Reads models from the folder `root`.
-    pub fn new(root: PathBuf) -> Self {
+    /// Reads models from `files`.
+    pub fn new(files: AssetFiles) -> Self {
         Self {
-            root,
-            entries: Arc::default(),
+            files,
+            models: Arc::default(),
+            ahead: Arc::new(ReadAhead::new(256)),
         }
     }
 
-    /// The model at `path` in the asset folder, or why it did not load.
+    /// The model at `path`, or why it did not load.
     pub fn get(&self, path: &str) -> Result<Arc<SceneModel>, String> {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = entries.get_mut(path)
-            && (entry.at.elapsed() < RETRY || entry.model.is_ok())
-        {
-            let waits = entry.model.as_ref().is_ok_and(|m| m.missing().is_some());
-            if !waits || entry.at.elapsed() < RETRY {
-                return entry.model.clone();
+        let mut models = self.models.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = models.get(&self.files, path, |files, path| {
+            match self.ahead.take(files, path) {
+                Some(model) => Ok(model),
+                None => load(files, path),
             }
-            // Read again once one of the pictures it lacks is there.
-            entry.at = Instant::now();
-            let lacks = entry.model.iter().flat_map(|m| &m.data.missing_images);
-            if !lacks.clone().any(|(file, _)| self.root.join(file).exists()) {
-                return entry.model.clone();
-            }
-        }
-        let model = load(&self.root, path);
-        entries.insert(path.to_owned(), Entry::new(model.clone()));
-        model
+        });
+        found.content.clone()
     }
 
     /// Reads the file ahead, on any thread, without stopping others from
     /// getting theirs.
-    pub fn read(&self, file: &Path) {
-        let path = file.strip_prefix(&self.root).ok().and_then(Path::to_str);
-        let Some(path) = path else { return };
-        let lock = || self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        if lock().get(path).is_none_or(|e| e.model.is_err()) {
-            let model = load(&self.root, path);
-            lock().insert(path.to_owned(), Entry::new(model));
-        }
+    pub fn read(&self, path: &str) {
+        (self.ahead).read(&self.files, path, |files, path| load(files, path).ok());
     }
 }
 
-fn load(root: &Path, path: &str) -> Result<Arc<SceneModel>, String> {
-    let file = root.join(path);
-    let changed = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
-    {
-        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-        shared.retain(|(_, _, m)| m.strong_count() > 0);
-        let known = shared
-            .iter()
-            .find(|(f, t, _)| *f == file && *t == changed)
-            .and_then(|(_, _, m)| m.upgrade());
-        if let Some(model) = known {
-            return Ok(model);
-        }
+fn load(files: &AssetFiles, path: &str) -> Result<Arc<SceneModel>, String> {
+    let shared = || SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    shared().retain(|(.., model)| model.strong_count() > 0);
+    let known = shared()
+        .iter()
+        .filter(|(p, seen, _)| p == path && seen.is_current(files))
+        .find_map(|(_, seen, model)| Some((seen.clone(), model.upgrade()?)));
+    if let Some((seen, model)) = known {
+        files.note(&seen);
+        return Ok(model);
     }
-    let mut server = quasar_assets::AssetServer::new();
-    server.register(quasar_assets::GltfLoader::lenient());
-    server.mount_file("", root).map_err(|e| e.to_string())?;
-    let handle = server
-        .load::<quasar_assets::GltfLoader>(path)
-        .map_err(|e| e.message().to_owned())?;
-    let model = Arc::new(SceneModel::new(handle)?);
-    // One without its pictures is read again when they are there.
-    if model.missing().is_none() {
-        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-        shared.push((file, changed, Arc::downgrade(&model)));
-    }
+    let (handle, seen) = files.watch(|files| Model3D::read(files, path));
+    let model = Arc::new(SceneModel::new(
+        handle.map_err(|e| e.message().to_owned())?,
+    )?);
+    shared().push((path.to_owned(), seen, Arc::downgrade(&model)));
     Ok(model)
 }
 

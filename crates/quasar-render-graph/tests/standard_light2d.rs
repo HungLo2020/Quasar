@@ -53,7 +53,7 @@ fn write_map(folder: &Path, lava: bool) {
 /// Ten pixels to a unit; the map's top left is at 0, 0.
 fn app(folder: &Path, lighting: Option<Lighting2d>) -> App {
     let mut app = App::new();
-    app.insert_resource(AssetRoot(folder.into()))
+    app.insert_resource(AssetRoot::folder(folder))
         .add_plugins(StandardRenderPlugin::default());
     let camera = Camera {
         clear_color: [1.0; 4],

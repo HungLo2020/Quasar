@@ -23,7 +23,7 @@ use quasar_runtime::{
 #[cfg(feature = "gui")]
 use quasar_runtime::{DeviceEvents, NativeEvent, NativeEvents};
 use quasar_scene::ecs::SceneId;
-use quasar_scene::{DirAssets, Scene};
+use quasar_scene::{AssetFiles, Scene};
 use quasar_tools::RemoteControl;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -214,7 +214,7 @@ fn state_request(name: &str, how: StateChange) -> Value {
 impl PlayHost for GamePlay {
     fn start(&mut self, scene: &Scene) -> Result<(), String> {
         self.stop();
-        let (make, assets) = (self.make.clone(), DirAssets(self.assets.clone()));
+        let (make, assets) = (self.make.clone(), AssetFiles::folder(self.assets.clone()));
         let app = guarded(|| {
             let mut app = make();
             init_window_resources(&mut app);

@@ -376,7 +376,7 @@ const BLOCKS: &str = "[[block]]\nname = \"grass\"\ncolor = \"#50a040\"\n\
 fn big_game(folder: &Path) -> App {
     std::fs::write(folder.join("blocks.toml"), BLOCKS).unwrap();
     let mut app = game(SavesPlugin::new(folder.join("saves")));
-    app.insert_resource(AssetRoot(folder.into()))
+    app.insert_resource(AssetRoot::folder(folder))
         .add_plugins((VoxelPlugin, TileMapPlugin));
     let ground = VoxelWorld {
         blocks: "blocks.toml".into(),

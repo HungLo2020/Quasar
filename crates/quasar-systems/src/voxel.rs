@@ -28,7 +28,7 @@
 //! }
 //!
 //! let mut app = App::new();
-//! # app.insert_resource(quasar_components::AssetRoot(dir.clone()));
+//! # app.insert_resource(quasar_components::AssetRoot::folder(dir.clone()));
 //! app.add_plugins(VoxelPlugin).add_systems(FixedTick, build);
 //! let world = app.world_mut().spawn(VoxelWorld::new("blocks.toml")).id();
 //! app.world_mut().spawn(VoxelViewer::default());
@@ -87,6 +87,7 @@ pub use quasar_voxel_world::live::{
     VoxelsConfig,
 };
 
+use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::render::{Camera, PreviewEye};
 use quasar_components::{
     AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Transform, ViewedLevel,
@@ -101,10 +102,9 @@ use quasar_runtime::{
 use quasar_voxel::{ChannelId, Chunk, ChunkLayout, Cube16, Face, Schema, VoxelSource};
 use quasar_voxel_mesh::{Column, ColumnSampler};
 use quasar_voxel_world::live::{EDGE, Viewer};
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::{Duration, Instant, SystemTime};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// How long a file that is missing or has a mistake in it is left alone,
 /// and how often block files are looked at for changes.
@@ -252,26 +252,22 @@ impl VoxelTerrains {
 /// Block files that were read, so that all grids made of the same blocks
 /// share them, and with them their pictures on the GPU (a resource).
 #[derive(Resource, Default)]
-struct BlockFiles(Mutex<HashMap<PathBuf, (SystemTime, Weak<BlockSet>)>>);
+struct BlockFiles(Mutex<AssetCache<Arc<BlockSet>>>);
 
 impl BlockFiles {
-    fn read(files: Option<&Self>, path: &Path) -> Result<Arc<BlockSet>, String> {
-        let time = modified(path);
-        let mut known = files.map(|f| f.0.lock().unwrap_or_else(PoisonError::into_inner));
-        if let (Some(known), Some(time)) = (&known, time)
-            && let Some((of, set)) = known.get(path)
-            && *of == time
-            && let Some(set) = set.upgrade()
-        {
-            return Ok(set);
-        }
-        let text = std::fs::read_to_string(path);
-        let text = text.map_err(|e| format!("{}: {e}", path.display()))?;
-        let set = Arc::new(BlockSet::from_toml(&text)?);
-        if let (Some(known), Some(time)) = (&mut known, time) {
-            known.insert(path.to_owned(), (time, Arc::downgrade(&set)));
-        }
-        Ok(set)
+    /// The blocks in a file, and which reading of it they are.
+    fn read(&self, files: &AssetFiles, path: &str) -> (Result<Arc<BlockSet>, String>, u64) {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = known.get(files, path, |files, path| {
+            let text = files.read_text(path).map_err(|e| e.to_string())?;
+            BlockSet::from_toml(&text).map(Arc::new)
+        });
+        (found.content.clone(), found.revision)
+    }
+
+    /// Which reading of its block file a world would get, if it names one.
+    fn revision(&self, files: &AssetFiles, world: &VoxelWorld) -> Option<u64> {
+        (!world.blocks.is_empty()).then(|| self.read(files, &world.blocks).1)
     }
 }
 
@@ -308,12 +304,10 @@ pub(crate) fn begin_with(
     // All that is in the save, or was noted before.
     voxels.take_edited();
     voxels.keep_together();
-    let file = world.get_resource::<AssetRoot>();
-    let file = file
-        .filter(|_| !of.blocks.is_empty())
-        .map(|r| r.0.join(&of.blocks));
+    let files = world.get_resource::<BlockFiles>();
+    let blocks = files.zip(world.get_resource::<AssetRoot>());
     let started = Started {
-        blocks: file.as_deref().and_then(modified),
+        blocks: blocks.and_then(|(files, root)| files.revision(root, &of)),
         listed: listed_in(world).cloned(),
         looked: Instant::now(),
         from: of,
@@ -328,8 +322,8 @@ pub(crate) fn begin_with(
 #[derive(Component)]
 struct Started {
     from: VoxelWorld,
-    /// The block file as it was.
-    blocks: Option<SystemTime>,
+    /// Which reading of the block file it is.
+    blocks: Option<u64>,
     /// The blocks of the game's content as they were.
     listed: Option<Arc<BlockSet>>,
     looked: Instant,
@@ -364,9 +358,10 @@ pub fn has_same_blocks(a: &VoxelWorld, b: &VoxelWorld) -> bool {
 /// Makes the blocks of a [`VoxelWorld`] without an entity for them, for
 /// tools: with the terrains and the asset folder that `world` has.
 pub fn create(world: &World, of: &VoxelWorld) -> Result<Voxels, String> {
-    let (Some(root), Some(terrains)) = (
+    let (Some(root), Some(terrains), Some(files)) = (
         world.get_resource::<AssetRoot>(),
         world.get_resource::<VoxelTerrains>(),
+        world.get_resource::<BlockFiles>(),
     ) else {
         return Err("the game has no VoxelPlugin".into());
     };
@@ -375,7 +370,7 @@ pub fn create(world: &World, of: &VoxelWorld) -> Result<Voxels, String> {
         terrains,
         pool: world.get_resource(),
         listed: listed_in(world),
-        files: world.get_resource(),
+        files,
     };
     start(of, &parts, false)
 }
@@ -495,17 +490,13 @@ pub fn inspect_in(
     }))
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
-}
-
 /// What worlds are started with.
 struct Parts<'a> {
-    root: &'a Path,
+    root: &'a AssetFiles,
     terrains: &'a VoxelTerrains,
     pool: Option<&'a EngineJobs>,
     listed: Option<&'a Arc<BlockSet>>,
-    files: Option<&'a BlockFiles>,
+    files: &'a BlockFiles,
 }
 
 /// Starts a world.
@@ -517,16 +508,12 @@ fn start(world: &VoxelWorld, parts: &Parts, wait: bool) -> Result<Voxels, String
         listed,
         files,
     } = *parts;
-    let read = |file: &str| {
-        let path = root.join(file);
-        std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
-    };
     let of = |file: &str, e: String| format!("{file}: {e}");
     let blocks = match (world.blocks.is_empty(), listed) {
         (true, Some(listed)) => listed.clone(),
         (true, None) => Arc::new(BlockSet::new()),
         _ => {
-            let blocks = BlockFiles::read(files, &root.join(&world.blocks));
+            let (blocks, _) = files.read(root, &world.blocks);
             blocks.map_err(|e| of(&world.blocks, e))?
         }
     };
@@ -560,13 +547,10 @@ fn start(world: &VoxelWorld, parts: &Parts, wait: bool) -> Result<Voxels, String
             ..VoxelsConfig::default()
         },
     );
-    if !world.changes.is_empty() {
-        let text = match read(&world.changes) {
-            Ok(text) => text,
-            // Nothing was built yet.
-            Err(_) if !root.join(&world.changes).exists() => return Ok(voxels),
-            Err(e) => return Err(e),
-        };
+    // Without the file, nothing was built yet.
+    if !world.changes.is_empty() && root.exists(&world.changes) {
+        let text = root.read_text(&world.changes);
+        let text = text.map_err(|e| of(&world.changes, e.to_string()))?;
         VoxelChanges::from_json(&text)
             .and_then(|changes| voxels.apply_changes(&changes))
             .map_err(|e| of(&world.changes, e))?;
@@ -718,8 +702,6 @@ fn load(
         let viewers = &*seen
             .entry(*level)
             .or_insert_with(|| watching(&watchers, *level));
-        let file = (!world.blocks.is_empty()).then(|| root.0.join(&world.blocks));
-        let modified = || file.as_deref().and_then(modified);
         let mut old = None;
         // What was saved waits until the mistake is gone.
         if restored.is_some()
@@ -741,7 +723,7 @@ fn load(
             if fresh && !wait && started.looked.elapsed() > RETRY {
                 started.looked = Instant::now();
                 // It has a mistake in it, or was edited.
-                fresh = voxels.is_some() && modified() == started.blocks;
+                fresh = voxels.is_some() && files.revision(&root, world) == started.blocks;
             }
             if fresh {
                 if let Some(mut voxels) = voxels {
@@ -751,7 +733,7 @@ fn load(
             }
             old = voxels.map(|v| (v.changes(), started.from.changes == world.changes));
         }
-        let blocks = modified();
+        let blocks = files.revision(&root, world);
         let designed = match restored {
             None => world.clone(),
             Some(_) => VoxelWorld {
@@ -764,7 +746,7 @@ fn load(
             terrains: &terrains,
             pool: pool.as_deref(),
             listed,
-            files: Some(&files),
+            files: &files,
         };
         let made = start(&designed, &parts, wait);
         let made = made.and_then(|mut new| {

@@ -295,28 +295,10 @@ pub(crate) fn save(file: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| e.message)
 }
 
-/// Lets the game's systems read `content` in place of `file`.
-fn draft(file: &Path, content: Option<Vec<u8>>) {
-    #[cfg(any(
-        feature = "content",
-        feature = "gui",
-        feature = "terrain",
-        feature = "voxel"
-    ))]
-    quasar_systems::drafts::set(file, content);
-    #[cfg(not(any(
-        feature = "content",
-        feature = "gui",
-        feature = "terrain",
-        feature = "voxel"
-    )))]
-    let _ = (file, content);
-}
-
 impl Drop for Documents {
     fn drop(&mut self) {
         for open in self.open.values().filter(|o| o.live) {
-            draft(&open.file, None);
+            quasar_assets::drafts::set(&open.file, None);
         }
     }
 }
@@ -326,7 +308,7 @@ impl Documents {
     fn show(&self, path: &str) {
         if let Some(open) = self.open.get(path).filter(|o| o.live) {
             let unsaved = open.depth != open.saved;
-            draft(&open.file, unsaved.then(|| open.doc.save().ok()).flatten());
+            quasar_assets::drafts::set(&open.file, unsaved.then(|| open.doc.save().ok()).flatten());
         }
     }
 
@@ -528,7 +510,7 @@ impl Documents {
             .remove(&path)
             .ok_or_else(|| format!("'{path}' is not open"))?;
         if open.live {
-            draft(&open.file, None);
+            quasar_assets::drafts::set(&open.file, None);
         }
         // A copy an earlier editor left stays until it is recovered or
         // discarded; this editor's own copy goes with the changes.

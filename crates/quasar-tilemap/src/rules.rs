@@ -319,9 +319,7 @@ impl Autotile {
         if path.is_empty() {
             return Ok(None);
         }
-        let file = root.resolve(path)?;
-        let text = std::fs::read_to_string(&file)
-            .map_err(|e| error("autotile", format!("{path}: {e}")))?;
+        let text = root.read_text(path)?;
         let rules = TileRules::parse(&text)
             .map_err(|e| error("autotile", format!("{path}: {}", e.message)))?;
         rules.for_tilesets(&map.tilesets).map(Some)

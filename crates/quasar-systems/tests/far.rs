@@ -116,7 +116,7 @@ fn blocks_are_the_same_everywhere() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("blocks.toml"), BLOCKS).unwrap();
         let mut app = app();
-        app.insert_resource(AssetRoot(dir.path().to_owned()));
+        app.insert_resource(AssetRoot::folder(dir.path()));
         app.add_plugins(VoxelPlugin);
         let blocks = VoxelWorld {
             distance: 3,

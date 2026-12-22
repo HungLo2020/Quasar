@@ -51,7 +51,7 @@
 use crate::project::Project;
 use crate::{DataSchema, EditCommand, EditSession, OpenSchema, hierarchy, inspect};
 use quasar_reflect::TypeRegistry;
-use quasar_scene::{DirAssets, Scene};
+use quasar_scene::{AssetFiles, Scene};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -275,7 +275,7 @@ impl Context {
         scene: Scene,
         path: Option<&Path>,
     ) -> Result<EditSession, String> {
-        let assets = DirAssets(self.assets_root(args, path));
+        let assets = AssetFiles::folder(self.assets_root(args, path));
         match (&args.schema, &self.registry) {
             (Some(file), _) => {
                 EditSession::new(scene, DataSchema::from_json(&read(file)?)?, assets)
