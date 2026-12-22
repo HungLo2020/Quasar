@@ -1,6 +1,7 @@
 //! Where games ([`GamePaths`], the Basalt v1 layout) and installed programs
 //! ([`ProgramPaths`]) keep their files, and atomic JSON persistence.
 mod program;
+pub mod slots;
 pub use program::ProgramPaths;
 
 use serde::{Serialize, de::DeserializeOwned};

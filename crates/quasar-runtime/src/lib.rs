@@ -68,9 +68,9 @@ mod server;
 mod window;
 
 pub use app::{
-    App, AppExit, BetweenTicks, Extract, FixedTick, Frame, FrozenTick, Input as InputSchedule,
-    Plugin, Plugins, PostTick, PreFrame, PreTick, Render, Role, ScheduleMode, Shutdown, Startup,
-    Suspend, TickEnd,
+    AfterTick, App, AppExit, BetweenTicks, Extract, FixedTick, Frame, FrozenTick,
+    Input as InputSchedule, Plugin, Plugins, PostTick, PreFrame, PreTick, Render, Role,
+    ScheduleMode, Shutdown, Startup, Suspend, TickEnd,
 };
 pub use clock::{
     Backlog, Clock, ClockMode, FramePlanner, FrameTime, SprintReport, TickPlan, TickPlanner,
@@ -118,15 +118,15 @@ pub mod prelude {
         entity_seed,
     };
     pub use crate::{
-        ActionBindings, App, AppExit, Backlog, BetweenTicks, BetweenTicksWork, Clock, ClockMode,
-        EngineJobs, Extract, FixedRate, FixedTick, Frame, FramePlanner, FrameTime, FrozenTick,
-        HeadlessRun, Input, InputSchedule, JobsPlugin, ListenServer, ListenServerBuilder,
-        ListenServerPlugin, LoopStage, PacingContext, PacingDecision, PacingPolicy, Plugin,
-        PostTick, PreFrame, PreTick, Render, Role, ScheduleMode, ServerEvent, ServerHandle,
-        ServerIdle, ServerLoopStats, ServerPacing, ServerProgress, ServerRun, ServerStatus,
-        Shutdown, SprintReport, Startup, Suspend, TickDeadline, TickEnd, TickPlan, TickPlanner,
-        TimeSource, VirtualInput, WindowRequests, WindowSize, WindowState, run_headless,
-        run_server,
+        ActionBindings, AfterTick, App, AppExit, Backlog, BetweenTicks, BetweenTicksWork, Clock,
+        ClockMode, EngineJobs, Extract, FixedRate, FixedTick, Frame, FramePlanner, FrameTime,
+        FrozenTick, HeadlessRun, Input, InputSchedule, JobsPlugin, ListenServer,
+        ListenServerBuilder, ListenServerPlugin, LoopStage, PacingContext, PacingDecision,
+        PacingPolicy, Plugin, PostTick, PreFrame, PreTick, Render, Role, ScheduleMode, ServerEvent,
+        ServerHandle, ServerIdle, ServerLoopStats, ServerPacing, ServerProgress, ServerRun,
+        ServerStatus, Shutdown, SprintReport, Startup, Suspend, TickDeadline, TickEnd, TickPlan,
+        TickPlanner, TimeSource, VirtualInput, WindowRequests, WindowSize, WindowState,
+        run_headless, run_server,
     };
     #[cfg(feature = "desktop")]
     pub use crate::{

@@ -1,0 +1,721 @@
+//! Saving, quitting and loading, and things that sleep with their ground.
+use quasar_components::voxel::{VoxelViewer, VoxelWorld};
+use quasar_components::{
+    AssetRoot, ComponentsPlugin, GlobalTransform, InLevel, KeepsAwake, Level, Persistent, TileMap,
+    Transform,
+};
+use quasar_ecs::prelude::*;
+use quasar_math::{IVec3, Vec3};
+use quasar_reflect::ReflectExt;
+use quasar_runtime::{App, FixedTick, TimeSource, WindowState};
+use quasar_scene::Scene;
+use quasar_scene::ecs::SceneId;
+use quasar_systems::saves::{
+    GameLoaded, GameSaved, SaveFailed, Saves, SavesPlugin, Sleepers, load_now, save_now,
+};
+use quasar_systems::scenes::{Keep, SceneReady, Scenes, ScenesPlugin, open_now};
+use quasar_systems::tilemap::{TileGrid, TileMapPlugin};
+use quasar_systems::voxel::{VoxelPlugin, Voxels};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Health(u32);
+
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Locked;
+
+/// Who a horse is ridden by.
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Rider(GameUuid);
+
+#[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Quest {
+    step: u32,
+}
+
+fn place(x: f32) -> Value {
+    json!({"translation": [x, 0.0, 0.0]})
+}
+
+fn town() -> Scene {
+    Scene::builder("town")
+        .node("player", |n| {
+            n.component("Transform", place(0.0))
+                .component("Health", json!(10))
+                .component("Persistent", json!(null))
+        })
+        .node("hat", |n| {
+            n.parent("player").component("Transform", place(0.0))
+        })
+        .node("door", |n| {
+            n.component("Transform", place(5.0))
+                .component("Locked", json!(null))
+                .component("Persistent", json!(null))
+        })
+        .node("crate", |n| {
+            n.component("Transform", place(7.0))
+                .component("Persistent", json!(null))
+        })
+        .node("rat", |n| {
+            n.component("Transform", place(9.0))
+                .component("Persistent", json!(null))
+        })
+        .node("wall", |n| n.component("Transform", place(3.0)))
+        .build()
+}
+
+/// The game, as if it was just started.
+fn game(saves: SavesPlugin) -> App {
+    let mut app = App::new();
+    app.add_plugins((ComponentsPlugin::default(), ScenesPlugin::default()))
+        .register_component::<Health>()
+        .register_component::<Locked>()
+        .register_component::<Rider>()
+        .init_resource::<Quest>()
+        .add_plugins(saves.with_resource::<Quest>());
+    let mut scenes = app.world_mut().resource_mut::<Scenes>();
+    scenes.define("town", town());
+    scenes.define("cellar", Scene::builder("cellar").build());
+    app
+}
+
+fn saves(app: &mut App) -> Mut<'_, Saves> {
+    app.world_mut().resource_mut::<Saves>()
+}
+
+/// What every node and every named entity has.
+fn everything(app: &mut App) -> BTreeMap<String, Value> {
+    let world = app.world_mut();
+    let mut all = world.query::<(Entity, Option<&SceneId>, Option<&Name>)>();
+    let all: Vec<_> = all
+        .iter(world)
+        .filter_map(|(e, id, name)| {
+            let id = id.map(|i| i.0.clone());
+            Some((e, id.or_else(|| Some(name?.as_str().to_owned()))?))
+        })
+        .collect();
+    let name_of = |e: Entity| {
+        let found = all.iter().find(|(other, _)| *other == e);
+        found.map(|(_, n)| n.clone())
+    };
+    all.iter()
+        .map(|(e, name)| {
+            let components = quasar_reflect::reflect_entity(world, *e);
+            let on = world.get::<ChildOf>(*e).map(|c| name_of(c.parent()));
+            let value = json!({"has": components, "on": on.flatten()});
+            (name.clone(), value)
+        })
+        .collect()
+}
+
+fn node(app: &mut App, id: &str) -> Option<Entity> {
+    let world = app.world_mut();
+    let mut all = world.query::<(Entity, &SceneId)>();
+    all.iter(world).find(|(_, n)| n.0 == id).map(|(e, _)| e)
+}
+
+/// Changes about everything that can change in the town.
+fn play(app: &mut App) {
+    open_now(app.world_mut(), "town").unwrap();
+    let [player, door, the_crate, rat] =
+        ["player", "door", "crate", "rat"].map(|n| node(app, n).unwrap());
+    let world = app.world_mut();
+    world
+        .entity_mut(player)
+        .insert((Health(4), Transform::from_xyz(1.5, 0.25, -3.0)));
+    world.entity_mut(door).remove::<Locked>();
+    world
+        .entity_mut(the_crate)
+        .insert((ChildOf(player), Transform::from_xyz(0.0, 1.0, 0.0)));
+    world.despawn(rat);
+    world.resource_mut::<Quest>().step = 3;
+    let id = *world.get::<GameUuid>(player).unwrap();
+    let horse = world.spawn((
+        Persistent,
+        Name::new("horse"),
+        Transform::from_xyz(20.0, 0.0, 0.0),
+        Rider(id),
+    ));
+    let horse = horse.id();
+    world.spawn((
+        Name::new("saddle"),
+        Transform::from_xyz(0.0, 1.5, 0.0),
+        ChildOf(horse),
+    ));
+    world.spawn((Name::new("smoke"), Transform::IDENTITY));
+}
+
+#[test]
+fn everything_is_as_it_was() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = game(SavesPlugin::new(folder.path()));
+    play(&mut app);
+    saves(&mut app).start("a", "Anna");
+    app.run_ticks(20);
+    save_now(app.world_mut()).unwrap();
+    let mut before = everything(&mut app);
+    before.remove("smoke").unwrap();
+    drop(app);
+
+    let mut app = game(SavesPlugin::new(folder.path()));
+    app.run_ticks(1);
+    let list = saves(&mut app).list();
+    assert_eq!(list[0].info.name, "Anna");
+    assert_eq!(list[0].slot, "a");
+    // In a game that is played already, with a player of its own.
+    open_now(app.world_mut(), "town").unwrap();
+    app.world_mut()
+        .spawn((Persistent, Keep, Name::new("other")));
+    let music = app.world_mut().spawn((Keep, Name::new("music"))).id();
+    load_now(app.world_mut(), "a").unwrap();
+    app.world_mut().despawn(music);
+    assert_eq!(everything(&mut app), before);
+    assert_eq!(app.world().resource::<Quest>().step, 3);
+    let played = saves(&mut app).played();
+    assert_eq!(
+        played,
+        app.world()
+            .resource::<quasar_runtime::Clock>()
+            .step_duration()
+            * 20
+    );
+
+    // The horse still knows its rider.
+    let world = app.world_mut();
+    let rider = world.query::<&Rider>().single(world).unwrap().0;
+    let rider = world.resource::<Uuids>().get(rider).unwrap();
+    assert_eq!(world.get::<Health>(rider), Some(&Health(4)));
+    // IDs go on where they were.
+    let new = world.spawn(Persistent).id();
+    world.flush();
+    let ids: Vec<GameUuid> = world.query::<&GameUuid>().iter(world).copied().collect();
+    let distinct: BTreeSet<_> = ids.iter().collect();
+    assert_eq!(distinct.len(), ids.len());
+    assert!(world.get::<GameUuid>(new).is_some());
+}
+
+#[test]
+fn a_game_made_by_code_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = || {
+        let mut app = App::new();
+        app.add_plugins(ComponentsPlugin::default())
+            .register_component::<Health>()
+            .add_plugins(SavesPlugin::new(folder.path()));
+        app
+    };
+    let mut first = app();
+    let level = first.world_mut().spawn((Persistent, Level::new("moon")));
+    let level = level.id();
+    for i in 0..300 {
+        let rock = (
+            Persistent,
+            Health(i),
+            Transform::from_xyz(i as f32, 0.0, 0.0),
+        );
+        first.world_mut().spawn((rock, ChildOf(level)));
+    }
+    saves(&mut first).start("b", "B");
+    saves(&mut first).save();
+    first.run_ticks(1);
+    let mut second = app();
+    saves(&mut second).load("b");
+    second.run_ticks(2);
+    let world = second.world_mut();
+    let mut rocks = world.query::<(&Health, &InLevel)>();
+    let healths: BTreeSet<u32> = rocks.iter(world).map(|(h, _)| h.0).collect();
+    assert_eq!(healths.len(), 300);
+    let level = world.query_filtered::<Entity, With<Level>>().single(world);
+    let level = InLevel::new(level.unwrap());
+    assert!(rocks.iter(world).all(|(_, l)| *l == level));
+}
+
+#[test]
+fn a_save_of_an_older_version() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = game(SavesPlugin::new(folder.path()));
+    play(&mut app);
+    saves(&mut app).start("a", "Anna");
+    save_now(app.world_mut()).unwrap();
+    drop(app);
+
+    // Since then health is counted in tenths, the game has no locks, and a
+    // quest begins at 1.
+    let plugin = SavesPlugin::new(folder.path())
+        .with_version(2)
+        .upgrade_entities(1, |c| {
+            if let Some(h) = c.get_mut("Health") {
+                *h = json!(h.as_u64().unwrap() + 1);
+            }
+        })
+        .upgrade_entities(0, |c| {
+            if let Some(h) = c.get_mut("Health") {
+                *h = json!(h.as_u64().unwrap() * 10);
+            }
+            if let Some(old) = c.remove("Rider") {
+                c.insert("Tamer".into(), old);
+            }
+        })
+        .upgrade_resources(0, |r| r.get_mut("Quest").unwrap()["step"] = json!(4));
+    let mut app = game(plugin);
+    app.run_ticks(1);
+    saves(&mut app).load("a");
+    let mut loaded = Vec::new();
+    for _ in 0..3 {
+        app.run_ticks(1);
+        let messages = app.world().resource::<Messages<GameLoaded>>();
+        loaded.extend(messages.iter_current_update_messages().cloned());
+    }
+    let player = node(&mut app, "player").unwrap();
+    assert_eq!(app.world().get::<Health>(player), Some(&Health(41)));
+    assert_eq!(app.world().resource::<Quest>().step, 4);
+    // What the game doesn't know is left out, and it says so.
+    assert_eq!(loaded.len(), 1, "{loaded:?}");
+    assert!(loaded[0].problems[0].contains("Tamer"), "{loaded:?}");
+
+    // The game that wrote it can't read what this one writes.
+    save_now(app.world_mut()).unwrap();
+    let mut old = game(SavesPlugin::new(folder.path()));
+    let e = load_now(old.world_mut(), "a").unwrap_err();
+    assert!(e.contains("newer version"), "{e}");
+}
+
+#[test]
+fn autosave_copies_and_a_damaged_save() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = game(SavesPlugin::new(folder.path()).keeping(2));
+    app.set_clock(quasar_runtime::Clock::new(10.0, 8));
+    saves(&mut app).autosave = Some(Duration::from_secs(1));
+    app.run_ticks(15);
+    assert!(saves(&mut app).list().is_empty(), "no game is played");
+    app.world_mut()
+        .spawn((Persistent, Health(1), Name::new("it")));
+    saves(&mut app).start("a", "A");
+    app.add_systems(FixedTick, |mut all: Query<&mut Health>| {
+        all.iter_mut().for_each(|mut h| h.0 += 1);
+    });
+    app.run_ticks(35);
+    let slots = saves(&mut app).slots().clone();
+    let copies = slots.copies("a").unwrap();
+    assert_eq!(copies.iter().map(|c| c.copy).collect::<Vec<_>>(), [3, 2]);
+    assert!(copies[0].info.auto);
+    let health = |app: &mut App| {
+        let world = app.world_mut();
+        world.query::<&Health>().single(world).unwrap().0
+    };
+
+    std::fs::write(copies[0].path.join("world.json"), "{").unwrap();
+    load_now(app.world_mut(), "a").unwrap();
+    assert_eq!(health(&mut app), 21);
+    let loaded = app.world().resource::<Messages<GameLoaded>>();
+    assert!(
+        loaded
+            .iter_current_update_messages()
+            .next()
+            .unwrap()
+            .is_older
+    );
+    std::fs::write(copies[1].path.join("world.json"), "{").unwrap();
+    assert!(load_now(app.world_mut(), "a").is_err());
+    // It goes on as it was.
+    assert_eq!(health(&mut app), 21);
+    assert!(load_now(app.world_mut(), "nothing").is_err());
+    saves(&mut app).leave();
+    assert!(save_now(app.world_mut()).is_err());
+}
+
+/// Quitting right after asking for a save, which is still being written.
+#[test]
+fn quitting_waits_for_the_save() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = game(SavesPlugin::new(folder.path()));
+    saves(&mut app).background = Some(true);
+    for i in 0..3000 {
+        app.world_mut().spawn((Persistent, Health(i)));
+    }
+    saves(&mut app).start("a", "A");
+    saves(&mut app).save();
+    app.run_ticks(1);
+    app.shutdown();
+    assert!(!saves(&mut app).is_saving());
+    let mut app = game(SavesPlugin::new(folder.path()));
+    load_now(app.world_mut(), "a").unwrap();
+    let count = app.world_mut().query::<&Health>().iter(app.world()).count();
+    assert_eq!(count, 3000);
+}
+
+/// A disk that can't be written to: the game goes on, and the next save has
+/// everything.
+#[test]
+fn a_save_that_fails_loses_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let blocked = folder.path().join("saves");
+    std::fs::write(&blocked, "in the way").unwrap();
+    let mut app = game(SavesPlugin::new(&blocked));
+    app.world_mut().spawn((Persistent, Health(5)));
+    saves(&mut app).start("a", "A");
+    saves(&mut app).save();
+    app.run_ticks(1);
+    let failed = app.world().resource::<Messages<SaveFailed>>();
+    assert_eq!(failed.len(), 1);
+    std::fs::remove_file(&blocked).unwrap();
+    save_now(app.world_mut()).unwrap();
+    assert_eq!(app.world().resource::<Messages<GameSaved>>().len(), 1);
+    load_now(app.world_mut(), "a").unwrap();
+}
+
+const BLOCKS: &str = "[[block]]\nname = \"grass\"\ncolor = \"#50a040\"\n\
+    [[block]]\nname = \"stone\"\ncolor = \"#808080\"\n";
+
+/// A game with ground that loads around the viewers.
+fn big_game(folder: &Path) -> App {
+    std::fs::write(folder.join("blocks.toml"), BLOCKS).unwrap();
+    let mut app = game(SavesPlugin::new(folder.join("saves")));
+    app.insert_resource(AssetRoot(folder.into()))
+        .add_plugins((VoxelPlugin, TileMapPlugin));
+    let ground = VoxelWorld {
+        blocks: "blocks.toml".into(),
+        terrain: "flat".into(),
+        distance: 3,
+        bottom: -16,
+        height: 32,
+        ..VoxelWorld::default()
+    };
+    let land = Scene::builder("land")
+        .node("ground", |n| {
+            n.component("Transform", place(0.0))
+                .with("VoxelWorld", &ground)
+        })
+        .build();
+    app.world_mut()
+        .resource_mut::<Scenes>()
+        .define("land", land);
+    app
+}
+
+fn voxels(app: &mut App) -> Mut<'_, Voxels> {
+    let world = app.world_mut();
+    world.query::<&mut Voxels>().single_mut(world).unwrap()
+}
+
+#[test]
+fn blocks_and_tiles_come_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let map = json!({
+        "type": "map", "version": "1.10", "orientation": "orthogonal",
+        "renderorder": "right-down", "width": 4, "height": 4,
+        "tilewidth": 8, "tileheight": 8, "infinite": false,
+        "nextlayerid": 2, "nextobjectid": 1,
+        "layers": [{"type": "tilelayer", "id": 1, "name": "ground", "x": 0, "y": 0,
+            "width": 4, "height": 4, "opacity": 1, "visible": true, "data": vec![1; 16]}],
+        "tilesets": [{"firstgid": 1, "name": "t", "tilewidth": 8, "tileheight": 8,
+            "tilecount": 4, "columns": 2, "image": "t.png", "imagewidth": 16,
+            "imageheight": 16}],
+    });
+    std::fs::write(folder.path().join("map.tmj"), map.to_string()).unwrap();
+    let mut app = big_game(folder.path());
+    open_now(app.world_mut(), "land").unwrap();
+    let map = TileMap {
+        map: "map.tmj".into(),
+        ..TileMap::default()
+    };
+    app.world_mut()
+        .spawn((Persistent, Transform::IDENTITY, map));
+    let eye = app
+        .world_mut()
+        .spawn((VoxelViewer::default(), Transform::IDENTITY));
+    let eye = eye.id();
+    app.run_ticks(2);
+    let near = IVec3::new(3, 4, 3);
+    let far = IVec3::new(1000, 5, -700);
+    let set = |app: &mut App, cell, block| voxels(app).set(cell, block).unwrap();
+    set(&mut app, near, "stone");
+    set(&mut app, far, "stone");
+    let tiles = |app: &mut App, change: Option<u32>| {
+        let world = app.world_mut();
+        let mut grid = world.query::<&mut TileGrid>().single_mut(world).unwrap();
+        if let Some(gid) = change {
+            grid.set_tile(0, 2, 1, gid).unwrap();
+        }
+        grid.tile(0, 2, 1)
+    };
+    tiles(&mut app, Some(3));
+    saves(&mut app).start("a", "A");
+    save_now(app.world_mut()).unwrap();
+    let files = |app: &mut App| -> Vec<String> {
+        let saved = saves(app).slots().newest("a").unwrap().unwrap();
+        saved.info.files.keys().cloned().collect()
+    };
+    let all = [
+        "blocks/land~ground/0.0.json",
+        "blocks/land~ground/3.-3.json",
+        "tiles/1.json",
+        "world.json",
+    ];
+    assert_eq!(files(&mut app), all);
+
+    // Only what is new is written; the rest goes on from the last save.
+    set(&mut app, near, "air");
+    set(&mut app, near + IVec3::Y, "stone");
+    save_now(app.world_mut()).unwrap();
+    assert_eq!(files(&mut app), all);
+    drop(app);
+
+    let mut app = big_game(folder.path());
+    load_now(app.world_mut(), "a").unwrap();
+    app.world_mut()
+        .spawn((VoxelViewer::default(), Transform::IDENTITY));
+    app.run_ticks(2);
+    let _ = eye;
+    assert_eq!(voxels(&mut app).name(near), "air");
+    assert_eq!(voxels(&mut app).name(near + IVec3::Y), "stone");
+    assert_eq!(voxels(&mut app).name(far), "stone");
+    assert_eq!(tiles(&mut app, None), 3);
+
+    // Another world under the same names starts without all that.
+    open_now(app.world_mut(), "land").unwrap();
+    app.run_ticks(2);
+    assert_eq!(voxels(&mut app).name(near + IVec3::Y), "air");
+    saves(&mut app).start("b", "B");
+    save_now(app.world_mut()).unwrap();
+    let saved = saves(&mut app).slots().newest("b").unwrap().unwrap();
+    assert_eq!(saved.info.files.keys().collect::<Vec<_>>(), ["world.json"]);
+}
+
+/// Walks to and fro, at random but always the same.
+#[derive(Component, Clone, Debug, Serialize, Deserialize)]
+struct Cow {
+    number: u32,
+    random: u32,
+}
+
+fn walk(mut cows: Query<(&mut Cow, &mut Transform)>) {
+    for (mut cow, mut at) in &mut cows {
+        cow.random ^= cow.random << 13;
+        cow.random ^= cow.random >> 17;
+        cow.random ^= cow.random << 5;
+        let way = std::f32::consts::TAU * (cow.random >> 8) as f32 / (1 << 24) as f32;
+        at.translation += Vec3::new(way.cos(), 0.0, way.sin()) * 3.0;
+    }
+}
+
+/// The numbers of all cows that are awake.
+fn cows(app: &mut App) -> Vec<u32> {
+    let world = app.world_mut();
+    let mut all: Vec<u32> = world
+        .query::<&Cow>()
+        .iter(world)
+        .map(|c| c.number)
+        .collect();
+    all.sort_unstable();
+    all
+}
+
+fn pasture(folder: &Path) -> App {
+    let mut app = big_game(folder);
+    app.register_component::<Cow>().add_systems(FixedTick, walk);
+    app
+}
+
+/// Thousands of cows over ground that comes and goes, with saves and new
+/// starts in between: never one more, never one less.
+#[test]
+fn the_herd_stays_the_same() {
+    const COWS: u32 = 3000;
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = pasture(folder.path());
+    open_now(app.world_mut(), "land").unwrap();
+    for number in 0..COWS {
+        let at = Transform::from_xyz((number % 60) as f32 * 5.0, 1.0, (number / 60) as f32 * 5.0);
+        let cow = Cow {
+            number,
+            random: number + 1,
+        };
+        let cow = app.world_mut().spawn((Persistent, cow, at)).id();
+        if number % 10 == 0 {
+            let bell = (Name::new("bell"), Transform::IDENTITY, ChildOf(cow));
+            app.world_mut().spawn(bell);
+        }
+    }
+    let spawn_eye = |app: &mut App| {
+        let eye = (VoxelViewer::default(), Transform::IDENTITY);
+        app.world_mut().spawn(eye).id()
+    };
+    let mut eye = spawn_eye(&mut app);
+    saves(&mut app).start("a", "A");
+    let mut most = 0;
+    let mut woken = 0;
+    for tick in 0..600 {
+        let along = tick as f32 / 600.0 * std::f32::consts::TAU;
+        let at = Vec3::new(
+            150.0 - 150.0 * (2.0 * along).cos(),
+            0.0,
+            125.0 - 125.0 * along.cos(),
+        );
+        *app.world_mut().get_mut::<Transform>(eye).unwrap() = Transform::from_translation(at);
+        app.run_ticks(1);
+        let awake = cows(&mut app).len();
+        most = most.max(awake);
+        woken += usize::from(awake > 0);
+        if tick % 97 == 50 {
+            // While it is written, the world goes on.
+            saves(&mut app).background = Some(true);
+            saves(&mut app).save();
+        }
+        if tick % 150 == 149 {
+            saves(&mut app).background = None;
+            save_now(app.world_mut()).unwrap();
+            app = pasture(folder.path());
+            load_now(app.world_mut(), "a").unwrap();
+            assert!(cows(&mut app).is_empty(), "all sleep at first");
+            eye = spawn_eye(&mut app);
+        }
+    }
+    assert!(
+        woken > 500 && most > 200 && most < COWS as usize,
+        "{woken} {most}"
+    );
+    // Far away from everything, all sleep; then the whole land is there.
+    let far = Transform::from_xyz(90_000.0, 0.0, 0.0);
+    *app.world_mut().get_mut::<Transform>(eye).unwrap() = far;
+    app.run_ticks(2);
+    assert!(cows(&mut app).is_empty());
+    let world = app.world_mut();
+    let mut land = world.query::<&mut VoxelWorld>().single_mut(world).unwrap();
+    land.distance = 40;
+    let middle = Transform::from_xyz(150.0, 0.0, 125.0);
+    *app.world_mut().get_mut::<Transform>(eye).unwrap() = middle;
+    app.world_mut().resource_mut::<Sleepers>().wake_at_once = 1000;
+    app.run_ticks(8);
+    assert_eq!(app.world().resource::<Sleepers>().count(), 0);
+    let all: Vec<u32> = (0..COWS).collect();
+    assert!(cows(&mut app) == all, "{} cows", cows(&mut app).len());
+    let world = app.world_mut();
+    let mut bells = world.query::<(&Name, &ChildOf)>();
+    let bells = bells
+        .iter(world)
+        .filter(|(n, _)| n.as_str() == "bell")
+        .count();
+    assert_eq!(bells, COWS as usize / 10);
+}
+
+/// The rider goes on alone and finds the horse again.
+#[test]
+fn links_outlast_sleep() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = big_game(folder.path());
+    open_now(app.world_mut(), "land").unwrap();
+    let world = app.world_mut();
+    let rider = (Persistent, VoxelViewer::default(), Transform::IDENTITY);
+    let rider = world.spawn((rider, Name::new("rider"))).id();
+    let machine = world
+        .spawn((Persistent, KeepsAwake, Transform::IDENTITY))
+        .id();
+    world.flush();
+    let id = *world.get::<GameUuid>(rider).unwrap();
+    let horse = world
+        .spawn((Persistent, Rider(id), Transform::IDENTITY))
+        .id();
+    world.flush();
+    let horse_id = *world.get::<GameUuid>(horse).unwrap();
+    app.run_ticks(2);
+    let go = |app: &mut App, x: f32| {
+        let world = app.world_mut();
+        let mut eye = world.query_filtered::<&mut Transform, With<VoxelViewer>>();
+        eye.single_mut(world).unwrap().translation.x = x;
+        app.run_ticks(3);
+    };
+    go(&mut app, 1000.0);
+    assert!(app.world().get_entity(machine).is_ok());
+    let there = |app: &App| app.world().resource::<Uuids>().get(horse_id);
+    assert_eq!(there(&app), None);
+    assert!(app.world().resource::<Sleepers>().is_asleep(horse_id));
+    saves(&mut app).start("a", "A");
+    save_now(app.world_mut()).unwrap();
+    let mut app = big_game(folder.path());
+    load_now(app.world_mut(), "a").unwrap();
+    app.run_ticks(3);
+    assert_eq!(there(&app), None);
+    go(&mut app, 0.0);
+    let horse = there(&app).expect("awake again");
+    let rider = app.world().get::<Rider>(horse).unwrap().0;
+    let rider = app.world().resource::<Uuids>().get(rider).unwrap();
+    assert_eq!(app.world().get::<Name>(rider).unwrap().as_str(), "rider");
+}
+
+/// Without a block world, by distance.
+#[test]
+fn far_things_sleep_in_any_level() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = game(SavesPlugin::new(folder.path()));
+    app.world_mut().resource_mut::<Sleepers>().beyond = Some(100.0);
+    let level = app.world_mut().spawn(Level::new("sky & sea")).id();
+    let eye = (VoxelViewer::default(), Transform::IDENTITY, ChildOf(level));
+    let eye = app.world_mut().spawn(eye).id();
+    for i in 0..50 {
+        let at = Transform::from_xyz(i as f32 * 10.0, 0.0, 0.0);
+        app.world_mut()
+            .spawn((Persistent, Health(i), at, ChildOf(level)));
+    }
+    app.run_ticks(2);
+    let awake = |app: &mut App| app.world_mut().query::<&Health>().iter(app.world()).count();
+    let first = awake(&mut app);
+    assert!((9..15).contains(&first), "{first}");
+    assert_eq!(app.world().resource::<Sleepers>().count(), 50 - first);
+    saves(&mut app).start("a", "A");
+    save_now(app.world_mut()).unwrap();
+    app.world_mut()
+        .get_mut::<Transform>(eye)
+        .unwrap()
+        .translation
+        .x = 490.0;
+    app.run_ticks(3);
+    let world = app.world_mut();
+    let mut there = world.query::<(&Health, &GlobalTransform, &InLevel)>();
+    assert!(there.iter(world).all(|(h, at, l)| {
+        h.0 > 35 && at.translation().x == h.0 as f32 * 10.0 && *l == InLevel::new(level)
+    }));
+    let last = awake(&mut app);
+    assert!((9..15).contains(&last), "{last}");
+}
+
+/// In a window everything happens in the background, and the scenes are
+/// ready when what is near the player is awake.
+#[test]
+fn loading_while_the_game_goes_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = pasture(folder.path());
+    open_now(app.world_mut(), "land").unwrap();
+    app.world_mut()
+        .spawn((Persistent, VoxelViewer::default(), Transform::IDENTITY));
+    for number in 0..500 {
+        let at = Transform::from_xyz((number % 20) as f32, 1.0, (number / 20) as f32);
+        let cow = Cow { number, random: 1 };
+        app.world_mut().spawn((Persistent, cow, at));
+    }
+    app.run_ticks(2);
+    saves(&mut app).start("a", "A");
+    save_now(app.world_mut()).unwrap();
+
+    let mut app = pasture(folder.path());
+    app.insert_resource(TimeSource::Real)
+        .insert_resource(WindowState::default());
+    app.frame(Duration::from_millis(16));
+    saves(&mut app).load("a");
+    let start = Instant::now();
+    let mut ready = 0;
+    let mut seen = app.world().resource::<Messages<SceneReady>>().get_cursor();
+    while saves(&mut app).is_loading() {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        app.frame(Duration::from_millis(50));
+        let messages = app.world().resource::<Messages<SceneReady>>();
+        ready += seen.read(messages).count();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(ready > 0);
+    assert_eq!(cows(&mut app).len(), 500);
+}

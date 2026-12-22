@@ -6,6 +6,7 @@
 //! changes it while playing. Cloning one is cheap: copies share chunks until
 //! one of them is changed, so a renderer can hold on to last frame's.
 use crate::*;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -62,6 +63,23 @@ struct Info {
     solid: Vec<bool>,
     /// The end of the coordinates that may be edited, if the map ends.
     size: Option<[i32; 2]>,
+}
+
+/// `x`, `y`, how many tiles to the right, and what they are now.
+type Run = (i32, i32, i32, u32);
+
+/// The tiles that differ between two [`Grid`]s of one map: what was dug and
+/// built. It goes in a save as readable text, with a line of tiles in each
+/// entry.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GridChanges {
+    layers: BTreeMap<String, Vec<Run>>,
+}
+
+impl GridChanges {
+    pub fn is_empty(&self) -> bool {
+        self.layers.is_empty()
+    }
 }
 
 type Chunks = BTreeMap<(i32, i32), Arc<GridChunk>>;
@@ -250,6 +268,71 @@ impl Grid {
             chunks.remove(&at);
         }
         Ok(true)
+    }
+
+    /// What it takes to make this grid out of `before`, a grid of the same
+    /// map. Quick when `before` is what this one was cloned from.
+    pub fn changes_since(&self, before: &Grid) -> GridChanges {
+        let mut out = GridChanges::default();
+        for (number, layer) in self.info.layers.iter().enumerate() {
+            let (Some(now), Some(old)) = (self.chunks.get(number), before.chunks.get(number))
+            else {
+                continue;
+            };
+            if Arc::ptr_eq(now, old) {
+                continue;
+            }
+            let mut runs: Vec<Run> = Vec::new();
+            let none = [0; CELLS];
+            let mut places: Vec<_> = now.keys().chain(old.keys()).collect();
+            places.sort_unstable();
+            places.dedup();
+            for at in places {
+                let (a, b) = (now.get(at), old.get(at));
+                if matches!((a, b), (Some(a), Some(b)) if Arc::ptr_eq(a, b)) {
+                    continue;
+                }
+                let [a, b] = [a, b].map(|c| c.map_or(&none, |c| &*c.cells));
+                for (i, (new, was)) in a.iter().zip(b).enumerate() {
+                    if new == was {
+                        continue;
+                    }
+                    let i = i as i32;
+                    let x = at.0 * CHUNK_SIZE + i % CHUNK_SIZE;
+                    let y = at.1 * CHUNK_SIZE + i / CHUNK_SIZE;
+                    match runs.last_mut() {
+                        Some(run) if run.1 == y && run.0 + run.2 == x && run.3 == *new => {
+                            run.2 += 1;
+                        }
+                        _ => runs.push((x, y, 1, *new)),
+                    }
+                }
+            }
+            if !runs.is_empty() {
+                out.layers.insert(layer.name.clone(), runs);
+            }
+        }
+        out
+    }
+
+    /// Makes changes from [`changes_since`](Self::changes_since). What has
+    /// no place in the map any more is left out; returns how many tiles that
+    /// were.
+    pub fn apply_changes(&mut self, changes: &GridChanges) -> usize {
+        let mut lost = 0;
+        for (name, runs) in &changes.layers {
+            let layer = self.layer(name);
+            for &(x, y, count, gid) in runs {
+                for i in 0..count.max(0) {
+                    let place = layer.zip(x.checked_add(i));
+                    let set = place.map(|(layer, x)| self.set_tile(layer, x, y, gid));
+                    if !matches!(set, Some(Ok(_))) {
+                        lost += 1;
+                    }
+                }
+            }
+        }
+        lost
     }
 
     /// The tileset and the tile in it that a GID means.

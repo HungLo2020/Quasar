@@ -7,7 +7,7 @@ mod io;
 pub mod render;
 mod runtime;
 pub use format::*;
-pub use grid::{CHUNK_SIZE, Grid, GridChunk, GridLayer};
+pub use grid::{CHUNK_SIZE, Grid, GridChanges, GridChunk, GridLayer};
 pub use io::{AssetRoot, load, parse, to_tiled_json, write_bundle};
 pub use runtime::{Bounds, Cell, EditStats, QueryStats, Runtime, TileEdit};
 use std::fmt;

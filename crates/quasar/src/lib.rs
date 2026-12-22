@@ -177,6 +177,10 @@ pub mod prelude {
         JointKind, Physics, PhysicsPlugin, PhysicsSettings, PhysicsSystems, Touch, Touching,
         Velocity,
     };
+    #[cfg(feature = "saves")]
+    pub use quasar_systems::saves::{
+        GameLoaded, GameSaved, SaveFailed, Saves, SavesPlugin, Sleepers,
+    };
     #[cfg(feature = "scene")]
     pub use quasar_systems::scenes::{
         Keep, LoadingState, OfScene, SceneAppExt, SceneFailed, SceneReady, Scenes, ScenesPlugin,

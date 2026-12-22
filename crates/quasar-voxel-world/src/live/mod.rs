@@ -47,7 +47,7 @@ mod versions;
 mod voxels;
 
 pub use blocks::{BlockSet, Tile, TileImage};
-pub use changes::VoxelChanges;
+pub use changes::{VoxelChanges, VoxelSnapshot};
 pub use light::{Fall, VoxelLight};
 pub use mesh::{BlockMesher, MeshFeed, MeshInput, MeshReader, MeshUpdate, VoxelMesher};
 pub use quasar_voxel_view::Viewer;

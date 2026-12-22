@@ -248,6 +248,35 @@ pub fn extract_standard(
     out.insert(frame);
 }
 
+/// `Render`: gives a game that is being saved its picture.
+#[cfg(feature = "saves")]
+fn picture_of_save(
+    renderer: Option<NonSend<crate::runtime::Renderer>>,
+    saves: Option<ResMut<quasar_systems::saves::Saves>>,
+    mut requests: ResMut<crate::runtime::RenderRequests>,
+    mut last: ResMut<crate::runtime::LastFrame>,
+    mut asked: Local<bool>,
+) {
+    let (Some(renderer), Some(mut saves)) = (renderer, saves) else {
+        return;
+    };
+    if !renderer.takes_pictures() {
+        return;
+    }
+    let wanted = saves.bypass_change_detection().picture_wanted();
+    if *asked && requests.picture.is_none() {
+        *asked = false;
+        if let Some(Ok(png)) = last.picture.take().map(|p| p.encode_png()) {
+            saves.show(png);
+        }
+    } else if let Some(size) = wanted
+        && !*asked
+    {
+        *asked = true;
+        requests.picture = Some(size);
+    }
+}
+
 /// Most frames a screenshot takes to load everything.
 const LOADING_ROUNDS: usize = 1024;
 
@@ -413,6 +442,11 @@ impl Plugin for StandardRenderPlugin {
                         .after(quasar_systems::voxel::VoxelSystems::Mesh),
                 );
         }
+        #[cfg(feature = "saves")]
+        app.add_systems(
+            quasar_runtime::Render,
+            picture_of_save.after(crate::runtime::render_frame),
+        );
         let assets = root.clone();
         parts.add(OBJECTS_ORDER + 1, "sprites", move |gpu| {
             Ok(Box::new(sprites::Sprites::new(gpu, assets.clone())?))

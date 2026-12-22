@@ -95,6 +95,11 @@ pub struct RenderRequests {
     /// ([`FrameReport::gpu_frame_nanos`]). Not on a
     /// submit thread.
     pub gpu_times: bool,
+    /// Also draws the next frame in that size, without the on-screen UI, into
+    /// [`LastFrame::picture`]: for a list of saved games, or to share. It
+    /// takes a moment, and is off again after that frame. Not on a submit
+    /// thread.
+    pub picture: Option<(u32, u32)>,
 }
 
 /// Whether the game's window waits for the screen, which stops the picture
@@ -110,6 +115,8 @@ pub struct LastFrame {
     pub report: FrameReport,
     pub compose: ComposeReport,
     pub rgba: Option<Vec<u8>>,
+    /// What [`RenderRequests::picture`] asked for last.
+    pub picture: Option<quasar_frame::Image>,
     /// Frames finished so far.
     pub finished: u64,
 }
@@ -205,6 +212,33 @@ impl Renderer {
         })
     }
 
+    /// Whether it heeds [`RenderRequests::picture`].
+    pub fn takes_pictures(&self) -> bool {
+        !matches!(self.mode, Mode::Thread(_) | Mode::Stopped)
+    }
+
+    fn take_picture(
+        &mut self,
+        (width, height): (u32, u32),
+        snapshot: &OwnedSnapshot,
+    ) -> GraphicsResult<quasar_frame::Image> {
+        let (gpu, composer, size) = match &mut self.mode {
+            Mode::Inline(i) => {
+                let t = i.target.target();
+                (&i.gpu, &mut i.composer, (t.width, t.height))
+            }
+            #[cfg(feature = "window")]
+            Mode::Window(w) => (&w.gpu, &mut w.composer, w.surface.size()),
+            _ => return Err(quasar_frame::error("it takes no pictures")),
+        };
+        let target = OffscreenTarget::new(gpu, width, height)?;
+        composer.resize(gpu, width, height)?;
+        let drawn = composer.render_offscreen(gpu, &target, &snapshot.view());
+        composer.resize(gpu, size.0, size.1)?;
+        target.release(gpu)?;
+        quasar_frame::Image::new(width, height, drawn?.rgba)
+    }
+
     /// The composer of an inline renderer.
     pub fn composer_mut(&mut self) -> Option<&mut Composer> {
         match &mut self.mode {
@@ -262,6 +296,7 @@ pub fn render_frame(world: &mut World) {
     let RenderRequests {
         readback,
         gpu_times,
+        picture,
     } = *world.resource::<RenderRequests>();
     let Some(mut renderer) = world.remove_non_send::<Renderer>() else {
         return;
@@ -347,7 +382,7 @@ pub fn render_frame(world: &mut World) {
             }
         }
         Mode::Thread(thread) => {
-            if let Err(e) = thread.submit(snapshot, readback) {
+            if let Err(e) = thread.submit(std::mem::take(&mut snapshot), readback) {
                 error = Some(e);
             }
             while let Some(r) = thread.try_result() {
@@ -358,6 +393,18 @@ pub fn render_frame(world: &mut World) {
             }
         }
         Mode::Stopped => {}
+    }
+    if let Some(size) = picture
+        && error.is_none()
+        && renderer.takes_pictures()
+    {
+        #[cfg(feature = "standard")]
+        snapshot.remove::<quasar_systems::ui::UiDrawing>();
+        world.resource_mut::<RenderRequests>().picture = None;
+        match renderer.take_picture(size, &snapshot) {
+            Ok(image) => world.resource_mut::<LastFrame>().picture = Some(image),
+            Err(e) => error = Some(e),
+        }
     }
     world.insert_non_send(renderer);
     let mut last = world.resource_mut::<LastFrame>();

@@ -6,6 +6,7 @@
 //! This crate joins the two on `quasar-runtime`. Each part has a feature:
 //!
 //! - `physics-2d`, `physics-3d`: `physics::PhysicsPlugin`
+//! - `saves`: `saves::SavesPlugin`
 //! - `scenes`: `scenes::ScenesPlugin`
 //! - `sound` (heard with `sound-device`): `sound::SoundPlugin`
 //! - `navigation` (with a physics part): `navigation::NavigationPlugin`
@@ -35,6 +36,8 @@ pub mod navigation;
 pub mod particles;
 #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
 pub mod physics;
+#[cfg(feature = "saves")]
+pub mod saves;
 #[cfg(feature = "scenes")]
 pub mod scenes;
 #[cfg(feature = "sound")]

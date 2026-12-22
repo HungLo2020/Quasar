@@ -300,6 +300,8 @@ pub struct Voxels {
     versions: Versions,
     /// What [`record`](Self::record) saw change.
     record: Option<Vec<Change>>,
+    /// Chunks changed since [`take_edited`](Self::take_edited).
+    edited: BTreeSet<Key>,
 }
 
 /// Whether any cell may hold a block `wanted` says yes to.
@@ -399,6 +401,7 @@ impl Voxels {
             timings: VoxelTimings::default(),
             versions: Versions::default(),
             record: None,
+            edited: BTreeSet::new(),
         }
     }
 
@@ -896,6 +899,7 @@ impl Voxels {
         changed.dedup();
         for chunk in changed {
             self.versions.note(chunk, self.volume.chunk_count());
+            self.edited.insert(chunk);
         }
         let started = Instant::now();
         let mut dirty = result.dirty.clone();
@@ -911,6 +915,13 @@ impl Voxels {
             self.touch(key(chunk));
         }
         result
+    }
+
+    /// The chunks that were edited since this was last called, for a save
+    /// that only writes what is new.
+    pub fn take_edited(&mut self) -> Vec<IVec3> {
+        let edited = std::mem::take(&mut self.edited);
+        edited.into_iter().map(IVec3::from).collect()
     }
 
     /// `batch` without what is above or below the world.

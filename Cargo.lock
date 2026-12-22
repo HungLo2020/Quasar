@@ -4212,6 +4212,7 @@ dependencies = [
  "quasar-reflect",
  "quasar-runtime",
  "quasar-scene",
+ "quasar-storage",
  "quasar-text",
  "quasar-tilemap",
  "quasar-tools",

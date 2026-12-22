@@ -343,6 +343,7 @@ fn on_no_level(t: On<Remove<Level>>, mut sorting: Sorting) {
 type Awake = Or<(With<Camera>, With<VoxelViewer>, With<KeepsAwake>)>;
 
 /// Puts levels nobody is in to rest, and wakes those someone came to.
+#[allow(clippy::type_complexity)]
 fn rest(
     levels: Query<(Entity, &Level, Has<Rests>)>,
     awake: Query<

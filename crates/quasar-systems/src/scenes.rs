@@ -48,7 +48,9 @@ use quasar_components::sound::Sound;
 use quasar_components::ui::{
     UiBar, UiButton, UiChoice, UiLabel, UiPanel, UiPicture, UiSlider, UiSlots, UiTextBox, UiToggle,
 };
-use quasar_components::{AssetRoot, GlobalTransform, InLevel, Level, Preloads, Resting, Transform};
+use quasar_components::{
+    AssetRoot, GlobalTransform, InLevel, Level, Persistent, Preloads, Resting, Transform,
+};
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_ecs::states::{NextState, OnEnter, State, States};
@@ -138,6 +140,11 @@ pub struct Keep;
 #[component(immutable)]
 pub struct OfScene(pub Arc<str>);
 
+/// The components that a scene gave to an entity.
+#[derive(Component, Clone, Debug)]
+#[component(immutable)]
+pub(crate) struct Made(#[cfg_attr(not(feature = "saves"), expect(dead_code))] pub Vec<String>);
+
 /// A scene that was asked for is there (a message).
 #[derive(Message, Clone, Debug, PartialEq)]
 pub struct SceneReady {
@@ -174,12 +181,29 @@ struct Files {
     made: BTreeMap<String, Arc<Scene>>,
 }
 
+/// How a scene was opened, to do it again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Opened {
+    pub scene: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<Transform>,
+    /// Those opened first come first.
+    #[serde(skip)]
+    order: u64,
+}
+
 /// The game's scenes (a resource): which are open, which are on their way,
 /// and what to do next. What is asked for happens in that order.
 #[derive(Resource, Default)]
 pub struct Scenes {
     files: Files,
-    open: BTreeSet<String>,
+    open: BTreeMap<String, Opened>,
+    /// How many were ever opened.
+    count: u64,
     queue: VecDeque<Request>,
     /// How many of the queue are done since it was last empty.
     done: usize,
@@ -201,6 +225,10 @@ pub struct Request {
     level: Option<Level>,
     at: Option<Transform>,
     stage: Stage,
+    /// Appears at the same moment as the next one.
+    together: bool,
+    /// What was [`Persistent`] goes even when it has [`Keep`].
+    afresh: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -303,8 +331,22 @@ impl Scenes {
             level: None,
             at: None,
             stage: Stage::Asked,
+            together: false,
+            afresh: false,
         });
         self.queue.back_mut().expect("just added")
+    }
+
+    fn note(&mut self, request: &Request) {
+        self.count += 1;
+        let opened = Opened {
+            scene: request.scene.clone(),
+            name: request.name.clone(),
+            level: request.level.clone(),
+            at: request.at,
+            order: self.count,
+        };
+        self.open.insert(request.name.clone(), opened);
     }
 
     /// Gives a scene made by code a name to open it by, as if it were a
@@ -315,12 +357,37 @@ impl Scenes {
 
     /// The names of the scenes that are open, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.open.iter().map(String::as_str)
+        self.open.keys().map(String::as_str)
     }
 
     /// Whether the scene called `name` is open.
     pub fn is_open(&self, name: &str) -> bool {
-        self.open.contains(name)
+        self.open.contains_key(name)
+    }
+
+    /// Opens scenes as a save remembers them, all at the same moment.
+    #[cfg(feature = "saves")]
+    pub(crate) fn reopen(&mut self, scenes: &[Opened]) {
+        for (i, opened) in scenes.iter().enumerate() {
+            let request = if i == 0 {
+                self.open(&opened.scene)
+            } else {
+                self.add(&opened.scene)
+            };
+            request.name.clone_from(&opened.name);
+            request.level.clone_from(&opened.level);
+            request.at = opened.at;
+            request.together = i + 1 < scenes.len();
+            request.afresh = true;
+        }
+    }
+
+    /// What [`reopen`](Self::reopen) takes to have the same scenes again.
+    #[cfg(feature = "saves")]
+    pub(crate) fn opened(&self) -> Vec<Opened> {
+        let mut all: Vec<Opened> = self.open.values().cloned().collect();
+        all.sort_by_key(|o| o.order);
+        all
     }
 
     /// Whether there is anything still to come.
@@ -409,6 +476,8 @@ struct Read {
 }
 
 struct Node {
+    /// The names of its components.
+    made: Vec<String>,
     path: String,
     parent: Option<String>,
     name: String,
@@ -449,6 +518,7 @@ impl Reader {
         let mut files = BTreeSet::new();
         let mut nodes = Vec::new();
         for node in flat.map_err(|e| e.to_string())? {
+            let made = node.components.keys().cloned().collect();
             let mut components = Vec::new();
             for (name, value) in node.components {
                 if name != "Text" {
@@ -458,6 +528,7 @@ impl Reader {
                 components.push(ready.map_err(|e| format!("{}: {name}: {e}", node.path))?);
             }
             nodes.push(Node {
+                made,
                 path: node.path,
                 parent: node.parent,
                 name: node.name,
@@ -490,7 +561,7 @@ fn is_live(world: &World) -> bool {
 }
 
 /// Goes on with what was asked for.
-fn step(world: &mut World) {
+pub(crate) fn step(world: &mut World) {
     let mut scenes = world.resource_mut::<Scenes>();
     if scenes.queue.is_empty() {
         return;
@@ -509,47 +580,58 @@ fn step(world: &mut World) {
             pool.run_all();
         }
     }
-    while let Some(mut request) = queue.pop_front() {
-        if request.kind != Kind::Close && matches!(request.stage, Stage::Asked) {
-            request.stage = match reader.read(&request.scene) {
-                Ok(read) => Stage::Files(read, 0, Vec::new()),
-                Err(e) => Stage::Failed(e),
-            };
-        }
-        let name = request.name.clone();
-        let taken = request.kind == Kind::Add && world.resource::<Scenes>().is_open(&name);
-        match std::mem::replace(&mut request.stage, Stage::Asked) {
-            Stage::Asked => {
-                clear(world, Some(&name));
-                world.resource_mut::<Scenes>().open.remove(&name);
+    while let Some(first) = queue.front() {
+        if first.kind == Kind::Close {
+            let name = first.name.clone();
+            clear(world, Some(&name), false);
+            world.resource_mut::<Scenes>().open.remove(&name);
+        } else if let Stage::Settling(nodes) = &first.stage {
+            if !world.resource::<Scenes>().waits.is_empty() {
+                break;
             }
-            Stage::Files(_, _, left) if left.is_empty() && taken => {
-                fail(world, name, "it is open already".into());
-            }
-            Stage::Files(read, _, left) if left.is_empty() => {
-                if request.kind == Kind::Open {
-                    clear(world, None);
-                    world.resource_mut::<Scenes>().open.clear();
+            let (name, nodes) = (first.name.clone(), nodes.clone());
+            world.write_message(SceneReady { name, nodes });
+        } else {
+            // Those that appear together.
+            let count = 1 + queue.iter().take_while(|r| r.together).count();
+            let count = count.min(queue.len());
+            let mut all: Vec<Request> = queue.drain(..count).collect();
+            for request in &mut all {
+                if matches!(request.stage, Stage::Asked) && !background {
+                    request.stage = match reader.read(&request.scene) {
+                        Ok(read) => Stage::Files(read, 0, Vec::new()),
+                        Err(e) => Stage::Failed(e),
+                    };
                 }
-                let nodes = bring_in(world, &request, read);
-                request.stage = Stage::Settling(Arc::new(nodes));
-                let mut scenes = world.resource_mut::<Scenes>();
-                scenes.open.insert(name);
-                scenes.waits.clear();
-                // Others see it first, and may want to be waited for.
-                queue.push_front(request);
+            }
+            let is_done = |r: &Request| match &r.stage {
+                Stage::Files(_, _, left) => left.is_empty(),
+                stage => matches!(stage, Stage::Failed(_)),
+            };
+            if !all.iter().all(is_done) {
+                all.into_iter().rev().for_each(|r| queue.push_front(r));
                 break;
             }
-            Stage::Settling(nodes) if world.resource::<Scenes>().waits.is_empty() => {
-                world.write_message(SceneReady { name, nodes });
+            if all[0].kind == Kind::Add && world.resource::<Scenes>().is_open(&all[0].name) {
+                all[0].stage = Stage::Failed("it is open already".into());
             }
-            Stage::Failed(problem) => fail(world, name, problem),
-            busy => {
-                request.stage = busy;
-                queue.push_front(request);
-                break;
+            let failed = all.iter().position(|r| matches!(r.stage, Stage::Failed(_)));
+            if let Some(failed) = failed {
+                let request = all.swap_remove(failed);
+                if let Stage::Failed(problem) = request.stage {
+                    fail(world, request.name, problem);
+                }
+                world.resource_mut::<Scenes>().done += count;
+                continue;
             }
+            for request in &mut all {
+                appear(world, request);
+            }
+            all.into_iter().rev().for_each(|r| queue.push_front(r));
+            // Others see it first, and may want it to be waited for.
+            break;
         }
+        queue.pop_front();
         world.resource_mut::<Scenes>().done += 1;
     }
     let mut scenes = world.resource_mut::<Scenes>();
@@ -559,6 +641,26 @@ fn step(world: &mut World) {
     if scenes.queue.is_empty() {
         scenes.done = 0;
     }
+    #[cfg(feature = "saves")]
+    if scenes.is_settling() && world.contains_resource::<crate::saves::Saves>() {
+        crate::saves::go_on_loading(world);
+    }
+}
+
+/// Puts a scene that was read into the world.
+fn appear(world: &mut World, request: &mut Request) {
+    let Stage::Files(read, ..) = std::mem::replace(&mut request.stage, Stage::Asked) else {
+        return;
+    };
+    if request.kind == Kind::Open {
+        clear(world, None, request.afresh);
+        world.resource_mut::<Scenes>().open.clear();
+    }
+    let nodes = bring_in(world, request, read);
+    request.stage = Stage::Settling(Arc::new(nodes));
+    let mut scenes = world.resource_mut::<Scenes>();
+    scenes.waits.clear();
+    scenes.note(request);
 }
 
 fn fail(world: &mut World, name: String, problem: String) {
@@ -641,7 +743,7 @@ fn bring_in(world: &mut World, request: &Request, read: Read) -> BTreeMap<String
             stayed.insert(node.path);
             continue;
         }
-        let mut entity = world.spawn((SceneId(node.path.clone()), of.clone()));
+        let mut entity = world.spawn((SceneId(node.path.clone()), of.clone(), Made(node.made)));
         if !node.name.is_empty() {
             entity.insert(Name::new(node.name));
         }
@@ -678,22 +780,31 @@ type Goes = Or<(
 )>;
 
 /// Takes away one scene, or everything.
-fn clear(world: &mut World, only: Option<&str>) {
+///
+/// `afresh`: a save brings back what is [`Persistent`], so it goes whatever
+/// else is on it.
+pub(crate) fn clear(world: &mut World, only: Option<&str>, afresh: bool) {
     let mut found = world.query_filtered::<(Entity, Option<&OfScene>), (Goes, Allow<Resting>)>();
     let mut going: Vec<Entity> = found
         .iter(world)
         .filter(|(_, of)| only.is_none_or(|name| of.is_some_and(|of| &*of.0 == name)))
         .map(|(e, _)| e)
         .collect();
+    if afresh {
+        let mut saved = world.query_filtered::<Entity, (With<Persistent>, Allow<Resting>)>();
+        going.extend(saved.iter(world));
+    }
     // The same in every run.
     going.sort_by_key(|e| e.index());
     let mut found = world.query_filtered::<
-        (Entity, Has<Keep>, Has<OfScene>),
+        (Entity, Has<Keep>, Has<OfScene>, Has<Persistent>),
         (Or<(With<Keep>, With<OnlyIn>)>, Allow<Resting>),
     >();
     let mut staying: Vec<Entity> = found
         .iter(world)
-        .filter(|(_, keep, of_scene)| *keep || (only.is_none() && !of_scene))
+        .filter(|(_, keep, of_scene, persists)| {
+            !(afresh && *persists) && (*keep || (only.is_none() && !of_scene))
+        })
         .map(|(e, ..)| e)
         .collect();
     staying.sort_by_key(|e| e.index());
@@ -731,10 +842,32 @@ fn clear(world: &mut World, only: Option<&str>) {
             }
         }
     }
+    #[cfg(feature = "saves")]
+    forget_saves(world, only, &going);
     for entity in going {
         // Its parent may have taken it along.
         if let Ok(entity) = world.get_entity_mut(entity) {
             entity.despawn();
+        }
+    }
+}
+
+/// What goes is not to be saved, nor what slept beside it.
+#[cfg(feature = "saves")]
+fn forget_saves(world: &mut World, only: Option<&str>, going: &[Entity]) {
+    use crate::saves::{Saves, Sleepers};
+    let level = |e: &Entity| world.get::<Level>(*e).map(|l| l.name.clone());
+    let levels: Vec<String> = going.iter().filter_map(level).collect();
+    if let Some(mut sleepers) = world.get_resource_mut::<Sleepers>() {
+        match only {
+            None => sleepers.clear(),
+            Some(_) => levels.iter().for_each(|l| sleepers.forget(l)),
+        }
+    }
+    if let Some(mut saves) = world.get_resource_mut::<Saves>() {
+        match only {
+            None => saves.forget(),
+            Some(scene) => saves.forget_scene(scene),
         }
     }
 }
@@ -748,11 +881,11 @@ pub fn open_now(world: &mut World, scene: &str) -> Result<BTreeMap<String, Entit
     let read = Reader::of(world, scenes).read(scene)?;
     let mut request = Scenes::default();
     let request = request.ask(scene, Kind::Open);
-    clear(world, None);
+    clear(world, None, false);
     let nodes = bring_in(world, request, read);
     let mut scenes = world.resource_mut::<Scenes>();
     scenes.open.clear();
-    scenes.open.insert(scene.to_owned());
+    scenes.note(request);
     world.write_message(SceneReady {
         name: scene.to_owned(),
         nodes: Arc::new(nodes.clone()),
@@ -863,6 +996,7 @@ impl<S: States> Plugin for LoadingState<S> {
                        now: Option<Res<State<S>>>,
                        next: Option<ResMut<NextState<S>>>,
                        live: (Option<Res<WindowState>>, Option<Res<TimeSource>>),
+                       #[cfg(feature = "saves")] saves: Option<Res<crate::saves::Saves>>,
                        mut since: Local<Option<Instant>>| {
             let (Some(now), Some(mut next)) = (now, next) else {
                 return;
@@ -872,6 +1006,10 @@ impl<S: States> Plugin for LoadingState<S> {
                 return;
             }
             let since = *since.get_or_insert_with(Instant::now);
+            #[cfg(feature = "saves")]
+            if saves.is_some_and(|s| s.is_loading()) {
+                return;
+            }
             let live = live.0.is_some() && matches!(live.1.as_deref(), Some(TimeSource::Real));
             if scenes.has_failed() && !scenes.is_loading() {
                 next.set(of.otherwise.clone());
@@ -879,9 +1017,9 @@ impl<S: States> Plugin for LoadingState<S> {
                 next.set(of.then.clone());
             }
         };
-        app.add_systems(InputSchedule, go.clone().after(SceneSystems))
-            .add_systems(TickEnd, go.clone().after(SceneSystems))
-            .add_systems(FrozenTick, go.after(SceneSystems));
+        app.add_systems(InputSchedule, go.clone())
+            .add_systems(TickEnd, go.clone())
+            .add_systems(FrozenTick, go);
     }
 
     fn name(&self) -> &str {

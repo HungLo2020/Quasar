@@ -216,6 +216,13 @@ impl VoxelTerrains {
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
 pub struct VoxelProblem(pub String);
 
+/// What was built in a [`VoxelWorld`] when the game was saved, as the texts
+/// of [`VoxelChanges`]. The world starts with it, instead of with the changes
+/// it was designed with.
+#[cfg_attr(not(feature = "saves"), expect(dead_code))]
+#[derive(Component)]
+pub(crate) struct RestoredBlocks(pub Vec<String>);
+
 /// What a [`Voxels`] was started from.
 #[derive(Component)]
 struct Started {
@@ -500,6 +507,7 @@ type Found<'a> = (
     Option<&'a mut Voxels>,
     Option<&'a mut Started>,
     Option<&'a VoxelProblem>,
+    Option<&'a RestoredBlocks>,
 );
 
 /// What tells a game in real time from one that is stepped.
@@ -536,14 +544,14 @@ fn load(
         (_, loading) => loading == VoxelLoading::Wait,
     };
     let mut seen: BTreeMap<InLevel, Viewers> = BTreeMap::new();
-    for (entity, world, at, level, voxels, started, problem) in &mut worlds {
+    for (entity, world, at, level, voxels, started, problem, restored) in &mut worlds {
         let viewers = &*seen
             .entry(*level)
             .or_insert_with(|| watching(&watchers, *level));
         let file = (!world.blocks.is_empty()).then(|| root.0.join(&world.blocks));
         let modified = || file.as_deref().and_then(modified);
         let mut old = None;
-        if let Some(mut started) = started {
+        if let Some(mut started) = started.filter(|_| restored.is_none()) {
             let mut fresh = !started.is_other(world);
             if fresh && !wait && started.looked.elapsed() > RETRY {
                 started.looked = Instant::now();
@@ -559,19 +567,39 @@ fn load(
             old = voxels.map(|v| (v.changes(), started.from.changes == world.changes));
         }
         let blocks = modified();
-        let made = start(world, &root.0, &terrains, pool.as_deref(), wait).and_then(|mut new| {
+        let designed = match restored {
+            None => world.clone(),
+            Some(_) => VoxelWorld {
+                changes: String::new(),
+                ..world.clone()
+            },
+        };
+        let made = start(&designed, &root.0, &terrains, pool.as_deref(), wait);
+        let made = made.and_then(|mut new| {
             // What was built stays when the blocks or the ground change.
             if let Some((changes, true)) = old {
                 new.apply_changes(&changes)?;
             }
+            if let Some(restored) = restored {
+                for text in &restored.0 {
+                    let changes = VoxelChanges::from_json(text);
+                    if let Err(e) = changes.and_then(|c| new.apply_changes(&c)) {
+                        eprintln!("voxel world: what was saved: {e}");
+                    }
+                }
+                // All that is in the save.
+                new.take_edited();
+            }
             Ok(new)
         });
         let mut entity = commands.entity(entity);
-        entity.insert(Started {
-            from: world.clone(),
-            blocks,
-            looked: Instant::now(),
-        });
+        entity
+            .insert(Started {
+                from: world.clone(),
+                blocks,
+                looked: Instant::now(),
+            })
+            .remove::<RestoredBlocks>();
         match made {
             Ok(mut new) => {
                 step(&mut new, world, at, viewers, wait);
@@ -589,6 +617,7 @@ fn load(
 
 /// A new scene is ready when there is ground around the player.
 #[cfg(feature = "scenes")]
+#[allow(clippy::type_complexity)]
 fn hold_scene(
     scenes: Option<ResMut<crate::scenes::Scenes>>,
     worlds: Query<(

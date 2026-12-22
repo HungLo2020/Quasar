@@ -39,6 +39,11 @@ pub struct TickEnd;
 /// alives, chunk sending). The tick counter does not advance.
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FrozenTick;
+/// After every tick and every `FrozenTick`, when all else is done and the
+/// game's state has changed: for looking at the whole world as it now is, to
+/// save it.
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AfterTick;
 /// Background work between ticks of a server loop ([`run_server`](crate::run_server)):
 /// task queues, streaming, network handling. It runs repeatedly until the
 /// [`TickDeadline`](crate::TickDeadline) while systems report more work
@@ -308,6 +313,7 @@ impl App {
             PostTick.intern(),
             TickEnd.intern(),
             FrozenTick.intern(),
+            AfterTick.intern(),
             BetweenTicks.intern(),
             PreFrame.intern(),
             Frame.intern(),
@@ -718,6 +724,7 @@ impl App {
         self.world.run_schedule(PostTick);
         self.world.run_schedule(TickEnd);
         states::apply(&mut self.world);
+        self.world.run_schedule(AfterTick);
     }
 
     /// Runs the `FrozenTick` schedule once (the work that continues while the
@@ -726,6 +733,7 @@ impl App {
         self.startup();
         self.world.run_schedule(FrozenTick);
         states::apply(&mut self.world);
+        self.world.run_schedule(AfterTick);
     }
 
     /// Runs `n` fixed ticks.

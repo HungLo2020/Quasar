@@ -16,7 +16,7 @@
 //! }
 //! ```
 pub use quasar_components::TileMap;
-pub use quasar_tilemap::{Grid, GridLayer};
+pub use quasar_tilemap::{Grid, GridChanges, GridLayer};
 
 use quasar_components::{AssetRoot, GlobalTransform};
 use quasar_ecs::prelude::*;
@@ -41,6 +41,8 @@ const RECHECK: Duration = Duration::from_secs(1);
 #[derive(Component, Clone, Debug)]
 pub struct TileGrid {
     grid: Grid,
+    /// As it was loaded.
+    loaded: Grid,
     map: String,
     from: Source,
     /// Of this loading of the map.
@@ -67,6 +69,11 @@ fn next_id() -> u64 {
 }
 
 impl TileGrid {
+    /// How the tiles differ from the map's file.
+    pub fn changes(&self) -> GridChanges {
+        self.grid.changes_since(&self.loaded)
+    }
+
     /// Different each time a map is loaded, also when it is the same file.
     pub fn id(&self) -> u64 {
         self.id
@@ -94,6 +101,11 @@ impl TileGrid {
         Path::new(&self.map).parent().unwrap_or(Path::new(""))
     }
 }
+
+/// The tiles that were changed when the game was saved.
+#[cfg_attr(not(feature = "saves"), expect(dead_code))]
+#[derive(Component)]
+pub struct RestoredTiles(pub(crate) GridChanges);
 
 /// Which file, as it was when.
 #[derive(Clone, Debug, PartialEq)]
@@ -206,11 +218,13 @@ impl Plugin for TileMapPlugin {
 pub fn load_tile_maps(
     root: Res<AssetRoot>,
     mut files: ResMut<TileMapFiles>,
-    maps: Query<(Entity, &TileMap, Option<&TileGrid>)>,
+    maps: Query<(Entity, &TileMap, Option<&TileGrid>, Option<&RestoredTiles>)>,
     orphans: Query<Entity, (With<TileGrid>, Without<TileMap>)>,
     mut commands: Commands,
 ) {
-    for (entity, map, grid) in &maps {
+    for (entity, map, grid, restored) in &maps {
+        // One with other tiles on the way starts over.
+        let grid = grid.filter(|_| restored.is_none());
         let same = grid.is_some_and(|g| g.map == map.map);
         if map.map.is_empty() {
             if grid.is_some() {
@@ -225,8 +239,17 @@ pub fn load_tile_maps(
         match &file.grid {
             Ok(_) if same && grid.is_some_and(|g| g.from == file.source) => {}
             Ok(loaded) => {
+                let mut grid = loaded.clone();
+                if let Some(restored) = restored {
+                    let lost = grid.apply_changes(&restored.0);
+                    if lost > 0 {
+                        eprintln!("tile maps: {}: {lost} saved tiles have no place", map.map);
+                    }
+                    commands.entity(entity).remove::<RestoredTiles>();
+                }
                 commands.entity(entity).insert(TileGrid {
-                    grid: loaded.clone(),
+                    grid,
+                    loaded: loaded.clone(),
                     map: map.map.clone(),
                     from: file.source.clone(),
                     id: next_id(),

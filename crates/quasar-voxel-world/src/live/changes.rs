@@ -1,9 +1,12 @@
 //! What was changed in a world, as a readable file.
-use super::Voxels;
+use super::{BlockSet, Voxels};
 use quasar_math::{IVec3, UVec3};
-use quasar_voxel::{Change, ChannelId, ChunkLayout, Cube16, EditBatch, EditOp};
+use quasar_voxel::{
+    Change, ChannelId, Chunk, ChunkLayout, Cube16, EditBatch, EditOp, Schema, VoxelSource,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The file format version this module writes.
 const FORMAT: u32 = 1;
@@ -121,16 +124,21 @@ fn place(i: usize) -> UVec3 {
 
 /// Collects changes chunk by chunk.
 struct Writer<'a> {
-    voxels: &'a Voxels,
+    schema: &'a Schema,
+    blocks: &'a BlockSet,
+    /// The number of the channel with the blocks.
+    block: usize,
     changes: VoxelChanges,
     /// The blocks' places in the palette.
     numbers: BTreeMap<u32, i64>,
 }
 
 impl<'a> Writer<'a> {
-    fn new(voxels: &'a Voxels) -> Self {
+    fn new(schema: &'a Schema, blocks: &'a BlockSet, block: usize) -> Self {
         Self {
-            voxels,
+            schema,
+            blocks,
+            block,
             changes: VoxelChanges {
                 format: FORMAT,
                 ..VoxelChanges::default()
@@ -142,17 +150,19 @@ impl<'a> Writer<'a> {
     /// Adds what is `Some` in `cells` (see [`place`]), which is all taken.
     fn write(&mut self, chunk: IVec3, channel: usize, cells: &mut [Option<u32>]) {
         let Self {
-            voxels,
+            schema,
+            blocks,
+            block,
             changes,
             numbers,
         } = self;
-        let is_block = channel == voxels.channels().block.index();
+        let is_block = channel == *block;
         let corner = chunk * Cube16::EDGE as i32;
         let mut list = Vec::new();
         boxes(cells, |a, b, value| {
             let value = if is_block {
                 *numbers.entry(value).or_insert_with(|| {
-                    let name = voxels.blocks().name(value as u16);
+                    let name = blocks.name(value as u16);
                     changes.palette.push(name.to_owned());
                     changes.palette.len() as i64 - 1
                 })
@@ -165,23 +175,33 @@ impl<'a> Writer<'a> {
             list.push([x0, y0, z0, x1, y1, z1, value]);
         });
         if !list.is_empty() {
-            let name = &voxels.volume().schema().channels()[channel].name;
+            let name = &schema.channels()[channel].name;
             let all = changes.channels.entry(name.clone()).or_default();
             all.extend(list);
         }
     }
 }
 
-impl Voxels {
-    /// What was changed since the terrain was made, loaded or not.
+/// Changed chunks of a [`Voxels`] as they were at one moment, to work out
+/// their [`changes`](Self::changes) on another thread while the game goes on.
+pub struct VoxelSnapshot {
+    schema: Arc<Schema>,
+    source: Option<Arc<dyn VoxelSource<Cube16>>>,
+    blocks: Arc<BlockSet>,
+    block: usize,
+    chunks: Vec<(IVec3, Chunk<Cube16>)>,
+}
+
+impl VoxelSnapshot {
+    /// How the chunks differ from what the terrain source makes.
     pub fn changes(&self) -> VoxelChanges {
-        let mut out = Writer::new(self);
-        let schema = self.volume().schema().clone();
-        for chunk in self.volume().edited_chunks() {
-            let Some(now) = self.volume().chunk(chunk) else {
-                continue;
-            };
-            let terrain = self.volume().generate(chunk, 0);
+        let schema = &*self.schema;
+        let mut out = Writer::new(schema, &self.blocks, self.block);
+        for (at, now) in &self.chunks {
+            let mut terrain = Chunk::new(schema);
+            if let Some(source) = &self.source {
+                source.generate(schema, *at, 0, &mut terrain);
+            }
             for (index, def) in schema.channels().iter().enumerate() {
                 if def.derived {
                     continue;
@@ -194,21 +214,43 @@ impl Voxels {
                     if (at.x | at.y | at.z) & coarse != 0 {
                         continue;
                     }
-                    let value = now.get_raw_local(&schema, index, at);
-                    if value != terrain.get_raw_local(&schema, index, at) {
+                    let value = now.get_raw_local(schema, index, at);
+                    if value != terrain.get_raw_local(schema, index, at) {
                         *cell = Some(value);
                     }
                 }
-                out.write(chunk, index, &mut cells);
+                out.write(*at, index, &mut cells);
             }
         }
         out.changes
     }
+}
+
+impl Voxels {
+    /// What was changed since the terrain was made, loaded or not.
+    pub fn changes(&self) -> VoxelChanges {
+        self.snapshot(|_| true).changes()
+    }
+
+    /// The chunks that were ever changed and that `wanted` says yes to.
+    pub fn snapshot(&self, wanted: impl Fn(IVec3) -> bool) -> VoxelSnapshot {
+        let volume = self.volume();
+        let edited = volume.edited_chunks().into_iter().filter(|c| wanted(*c));
+        VoxelSnapshot {
+            schema: volume.schema().clone(),
+            source: volume.source().cloned(),
+            blocks: self.blocks().clone(),
+            block: self.channels().block.index(),
+            chunks: edited
+                .filter_map(|at| Some((at, volume.chunk(at)?.clone())))
+                .collect(),
+        }
+    }
 
     /// What puts `seen` back, given what changed in order.
     pub(super) fn undo_of(&self, seen: &[Change]) -> VoxelChanges {
-        let mut out = Writer::new(self);
         let schema = self.volume().schema().clone();
+        let mut out = Writer::new(&schema, self.blocks(), self.channels().block.index());
         let edge = IVec3::splat(Cube16::EDGE as i32);
         let mut chunks: BTreeMap<([i32; 3], u16), Vec<Option<u32>>> = BTreeMap::new();
         for change in seen {

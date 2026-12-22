@@ -82,10 +82,67 @@ impl NetworkIds {
     }
 }
 
-/// A 128-bit UUID as stored by the game.
+/// An ID that an entity keeps for good, in saves too: a UUID, or a number
+/// from [`Uuids::allocate`]. A component that means another entity (the
+/// rider's horse) holds its `GameUuid`; [`Uuids::get`] finds the entity while
+/// it is there.
+///
+/// In readable files it is a text of hexadecimal digits: `"1f"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct GameUuid(pub u128);
+
+#[cfg(feature = "serde")]
+mod serde_uuid {
+    use super::GameUuid;
+    use serde::de::{Error, Unexpected, Visitor};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    impl Serialize for GameUuid {
+        fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+            if to.is_human_readable() {
+                to.collect_str(&format_args!("{:x}", self.0))
+            } else {
+                to.serialize_u128(self.0)
+            }
+        }
+    }
+
+    struct Digits;
+
+    impl Visitor<'_> for Digits {
+        type Value = GameUuid;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an ID of hexadecimal digits")
+        }
+
+        fn visit_str<E: Error>(self, text: &str) -> Result<GameUuid, E> {
+            // UUIDs from elsewhere have dashes.
+            let digits = text.replace('-', "");
+            let id = u128::from_str_radix(&digits, 16);
+            id.map(GameUuid)
+                .map_err(|_| E::invalid_value(Unexpected::Str(text), &self))
+        }
+
+        fn visit_u64<E: Error>(self, id: u64) -> Result<GameUuid, E> {
+            Ok(GameUuid(id.into()))
+        }
+
+        fn visit_u128<E: Error>(self, id: u128) -> Result<GameUuid, E> {
+            Ok(GameUuid(id))
+        }
+    }
+
+    impl<'de> Deserialize<'de> for GameUuid {
+        fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+            if from.is_human_readable() {
+                from.deserialize_any(Digits)
+            } else {
+                from.deserialize_u128(Digits)
+            }
+        }
+    }
+}
 
 impl GameUuid {
     /// From Java's `(mostSignificantBits, leastSignificantBits)` pair.
@@ -102,11 +159,30 @@ impl GameUuid {
 /// Lookup map for [`GameUuid`].
 #[derive(Resource, Debug, Default)]
 pub struct Uuids {
+    /// The last one handed out, or a higher one that was seen.
+    last: u64,
     map: HashMap<u128, Entity>,
     duplicates: Vec<(GameUuid, Entity)>,
 }
 
 impl Uuids {
+    /// A new ID: 1, 2, 3 and so on, above all that were in use since this
+    /// was made. A game that saves keeps [`last`](Self::last) with the rest.
+    pub fn allocate(&mut self) -> GameUuid {
+        self.last += 1;
+        GameUuid(self.last.into())
+    }
+
+    /// The highest ID that was given out.
+    pub fn last(&self) -> u64 {
+        self.last
+    }
+
+    /// Gives no ID up to `last` out again.
+    pub fn skip_to(&mut self, last: u64) {
+        self.last = self.last.max(last);
+    }
+
     /// The live entity carrying `uuid`.
     pub fn get(&self, uuid: GameUuid) -> Option<Entity> {
         self.map.get(&uuid.0).copied()
@@ -181,6 +257,10 @@ fn add_uuid(mut world: DeferredWorld, ctx: HookContext) {
     let mut ids = world
         .get_resource_mut::<Uuids>()
         .expect("Uuids resource is missing: call world.init_resource::<Uuids>() first");
+    // Those that are UUIDs are never handed out.
+    if let Ok(id) = u64::try_from(id.0) {
+        ids.last = ids.last.max(id);
+    }
     match ids.map.get(&id.0) {
         Some(holder) if *holder != ctx.entity => ids.duplicates.push((id, ctx.entity)),
         _ => {
