@@ -366,13 +366,9 @@ impl<L: ChunkLayout> Chunk<L> {
         }
         T::from_raw(old)
     }
-    pub(crate) fn set_raw(
-        &mut self,
-        schema: &Schema,
-        channel: usize,
-        index: usize,
-        value: u32,
-    ) -> u32 {
+    /// Raw write by channel number and storage index; returns the previous
+    /// value. Like [`set`](Self::set), it does not mark edits.
+    pub fn set_raw(&mut self, schema: &Schema, channel: usize, index: usize, value: u32) -> u32 {
         let def = &schema.channels()[channel];
         let old = self.channels[channel].set_u32(def.stored_len::<L>(), index, value, def);
         if old != value {

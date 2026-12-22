@@ -84,6 +84,9 @@ radii.
 sections (with or without derived light). It is the crate's own format;
 games with an existing save format write their own `CellCodec`.
 
+Grids that move have a store, an index and messages of their own in `grids`:
+[Save and share moving grids](moving-grids.md).
+
 ## Conformance kit
 
 `conformance::sections::<L>(policy)` checks that chunks store what the

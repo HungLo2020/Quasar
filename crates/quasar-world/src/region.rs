@@ -30,7 +30,7 @@
 //! run is relocated the same way. [`CellStore::sync`] syncs open files.
 
 use crate::cell::Cell;
-use crate::store::{CellStore, StoreError};
+use crate::store::{CellStore, StoreError, sync_dir, write_atomic};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -252,6 +252,11 @@ impl RegionStore {
             .join(format!("c.{}.{}.{}.qcell", cell.x, cell.y, cell.z)))
     }
 
+    /// The header and the table, up to the first cell's data.
+    fn table_bytes(&self) -> u64 {
+        u64::from(self.table_sectors()) * u64::from(self.sector)
+    }
+
     fn table_sectors(&self) -> u32 {
         let bytes = HEADER + ENTRY * self.shape.cells() as u64;
         bytes.div_ceil(u64::from(self.sector)) as u32
@@ -268,6 +273,13 @@ impl RegionStore {
         if !self.open.contains_key(&key) {
             let path = self.region_path(level, r)?;
             let region = match OpenOptions::new().read(true).write(true).open(&path) {
+                // A crash while the file was being made. Nothing was in it yet:
+                // the table is synced before the first cell goes in.
+                Ok(file) if create && file.metadata()?.len() < self.table_bytes() => {
+                    drop(file);
+                    fs::remove_file(&path)?;
+                    self.create_region(&path)?
+                }
                 Ok(file) => self.read_region(file, &path)?,
                 Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
                     fs::create_dir_all(path.parent().expect("level dir"))?;
@@ -309,6 +321,9 @@ impl RegionStore {
         header.resize((table * self.sector) as usize, 0);
         file.write_all(&header)?;
         file.sync_all()?;
+        let level = path.parent().expect("level dir");
+        sync_dir(level)?;
+        sync_dir(&self.root)?;
         Ok(Region {
             file,
             entries: vec![Entry::default(); self.shape.cells()],
@@ -444,13 +459,8 @@ impl CellStore for RegionStore {
         if overflow {
             // Written atomically before the entry points at it.
             fs::create_dir_all(overflow_path.parent().expect("level dir"))?;
-            let tmp = overflow_path.with_extension("qcell.tmp");
-            {
-                let mut file = File::create(&tmp)?;
-                file.write_all(bytes)?;
-                file.sync_all()?;
-            }
-            fs::rename(&tmp, &overflow_path)?;
+            write_atomic(&overflow_path, bytes)?;
+            sync_dir(overflow_path.parent().expect("level dir"))?;
         }
         let sector = self.sector;
         let (r, index) = self.shape.locate(cell);
@@ -572,6 +582,31 @@ impl CellStore for RegionStore {
                 region.dirty = false;
             }
         }
+        Ok(())
+    }
+
+    fn clear(&mut self, level: &str) -> Result<(), StoreError> {
+        let dir = self.level_dir(level)?;
+        self.open.retain(|(l, _), _| l != level);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_str().unwrap_or_default();
+            // Only what this store wrote.
+            let ours = parse_region_name(name).is_some()
+                || (name.starts_with("c.")
+                    && (name.ends_with(".qcell") || name.ends_with(".qcell.tmp")));
+            if ours {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        // Stays if something else is in it.
+        let _ = fs::remove_dir(&dir);
         Ok(())
     }
 }

@@ -16,6 +16,9 @@ Voxel backend for Quasar's world model.
 * `structure`: named-block structures (prefabs) saved as JSON, which
   games stamp into their worlds, turned if they like, and the editor's
   voxel tools edit.
+* `grids`: saves moving grids (ships, vehicles) all or nothing, finds them by
+  scene and place, and shares them with other players:
+  [Save and share moving grids](../../docs/moving-grids.md).
 * `sculpt`: brushes that add, remove, paint and smooth blocks.
 * `live` (feature): a whole block world that runs. `Voxels` loads blocks
   around viewers, lights them, makes their geometry in the background and
