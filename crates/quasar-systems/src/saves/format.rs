@@ -145,6 +145,16 @@ fn same<T: PartialEq>(part: &SavePart, was: &T, now: Result<T, String>) -> Resul
     }
 }
 
+impl<F: SaveFormat> Checked<F> {
+    fn know(&self, part: &SavePart) -> Result<(), String> {
+        let file = self.0.file(part);
+        match self.0.part(&file).as_ref() == Some(part) {
+            true => Ok(()),
+            false => Err(format!("the save format doesn't know its own file {file}")),
+        }
+    }
+}
+
 impl<F: SaveFormat> SaveFormat for Checked<F> {
     fn file(&self, part: &SavePart) -> String {
         self.0.file(part)
@@ -153,10 +163,7 @@ impl<F: SaveFormat> SaveFormat for Checked<F> {
         self.0.part(file)
     }
     fn write(&self, part: &SavePart, text: String) -> Result<Vec<u8>, String> {
-        let file = self.0.file(part);
-        if self.0.part(&file).as_ref() != Some(part) {
-            return Err(format!("the save format doesn't know its own file {file}"));
-        }
+        self.know(part)?;
         let bytes = self.0.write(part, text.clone())?;
         // How it is laid out may change, what it says may not.
         let read = |text: &str| -> Result<Vec<serde_json::Value>, String> {
@@ -172,6 +179,7 @@ impl<F: SaveFormat> SaveFormat for Checked<F> {
     }
     #[cfg(feature = "voxel")]
     fn write_blocks(&self, part: &SavePart, blocks: &VoxelChanges) -> Result<Vec<u8>, String> {
+        self.know(part)?;
         let bytes = self.0.write_blocks(part, blocks)?;
         let now = self.0.read_blocks(part, bytes.clone());
         same(part, &true, now.map(|now| now.is_same(blocks)))?;
