@@ -348,6 +348,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         description: description.into(),
         args: json!({"type": "object", "properties": properties}),
         edits_scene: false,
+        trial: false,
     };
     editor.register_action(
         info(

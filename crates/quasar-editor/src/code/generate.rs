@@ -617,6 +617,7 @@ fn info(name: &str, description: &str, args: Value) -> ActionInfo {
         description: description.into(),
         args,
         edits_scene: false,
+        trial: false,
     }
 }
 

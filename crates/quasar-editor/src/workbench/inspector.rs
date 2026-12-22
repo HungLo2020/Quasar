@@ -145,7 +145,7 @@ pub(super) fn file_edit(editor: &Editor, row: &PropertyRow, path: &str) -> Optio
 
 impl Workbench {
     /// Shows `value` in the field at `path`, or writes it when it is `last`.
-    fn change_property(
+    pub(super) fn change_property(
         &mut self,
         editor: &mut Editor,
         path: &str,
@@ -154,10 +154,15 @@ impl Workbench {
     ) {
         // A field of a plugin's panel asks for its action.
         if let Some((request, key)) = self.parts.fields.get(path) {
-            let request = field_request(request, key, value).filter(|_| last);
-            if let Some(request) = request {
+            let Some(request) = field_request(request, key, value) else {
+                return;
+            };
+            if last {
                 self.perform(editor, request);
+            } else if let Err(e) = editor.try_out(Some(&request)) {
+                self.status = e;
             }
+            self.generation += 1;
             return;
         }
         let Some(command) = property_edit(editor, path, value) else {
@@ -256,6 +261,10 @@ impl Workbench {
             || self.parts.grids.iter().any(PropertyGrid::is_dragging);
         if !held && editor.session().is_trying() {
             let _ = editor.session_mut().try_out(None);
+        }
+        if !held && editor.documents().is_trying() {
+            let _ = editor.try_out(None);
+            self.generation += 1;
         }
     }
 
@@ -605,6 +614,10 @@ impl Fields<'_> {
         if component == "Animation" {
             clip_choices(editor, id, &mut rows);
         }
+        if component == "Material" && !value["file"].as_str().unwrap_or_default().is_empty() {
+            // The others don't count: the file says it all.
+            rows.retain(|row| row.path.ends_with(":Material.file"));
+        }
         for row in &mut rows {
             if component == xform::TRANSFORM && row.path.ends_with(".scale") {
                 let node = editor.scene().node(id);
@@ -859,7 +872,9 @@ pub(super) fn file_fits(address: &str, path: &str) -> bool {
     let ends = |ends: &[&str]| ends.iter().any(|end| low.ends_with(end));
     let sound = || ends(&[".ogg", ".wav", ".mp3", ".flac"]);
     match name {
-        "image" => is_picture(path) || low.ends_with(crate::assets::SHEET),
+        // A plugin's panel names the field alone; only a component's may be
+        // a sheet.
+        "image" => is_picture(path) || (component != name && low.ends_with(crate::assets::SHEET)),
         "texture" | "picture" => is_picture(path),
         "model" => ends(&[".glb", ".gltf"]),
         "font" => ends(&[".ttf", ".otf"]),

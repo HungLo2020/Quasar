@@ -138,6 +138,8 @@ fn run(mut foxes: Query<(&Velocity, &mut Animation)>) {
 the clip is. Without a name the first clip plays. The inspector shows the
 model's clips in a drop-down; `cargo editor` action `asset.clips {"path":
 "fox.glb"}` lists them.
+Press **Preview** there to [watch a clip](editor.md#animations-of-models) without playing
+the game.
 
 ## Sprite sheets
 

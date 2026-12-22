@@ -24,7 +24,7 @@ fn game(folder: &Path) -> App {
     let mut app = App::new();
     app.insert_resource(AssetRoot(folder.to_owned()))
         .add_plugins((
-            ComponentsPlugin::default(),
+            ComponentsPlugin,
             VoxelPlugin,
             SavesPlugin::new(folder.join("saves")),
         ));

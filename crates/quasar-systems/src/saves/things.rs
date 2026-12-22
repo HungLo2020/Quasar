@@ -166,7 +166,7 @@ struct Known {
 /// # use quasar_systems::saves::{Commit, SavesPlugin, Slots, ThingNews, ThingSaves};
 /// # let folder = tempfile::tempdir().unwrap();
 /// # let mut app = App::new();
-/// # app.add_plugins((ComponentsPlugin::default(), SavesPlugin::new(folder.path().join("saves"))));
+/// # app.add_plugins((ComponentsPlugin, SavesPlugin::new(folder.path().join("saves"))));
 /// # let world = app.world_mut();
 /// // The world that the player picked, with other files of the game in it.
 /// let slots = Slots::new(folder.path().join("worlds")).in_place(".quasar");

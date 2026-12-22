@@ -161,6 +161,14 @@ fn ready_made_things_stand_where_they_are_put() {
     act(&mut e, "node.add", add).unwrap();
     assert_eq!(world(&e, "hero"), [1.0, 0.0, 1.0]);
     assert_eq!(world(&e, "body2"), [1.0, 0.9, 1.0]);
+    // There is realistic light by now, where 1 is a candle.
+    act(&mut e, "node.add", json!({"kind": "lamp", "id": "bright"})).unwrap();
+    let bright = |id: &str| {
+        let light = e.scene().node(id).unwrap().components["Light"].clone();
+        light["intensity"].as_f64()
+    };
+    assert_eq!(bright("bright"), Some(10.0));
+    assert_ne!(bright("lamp"), Some(10.0));
     let unknown = act(&mut e, "node.add", json!({"kind": "dragon"})).unwrap_err();
     assert!(unknown.contains("cube, ball"), "{unknown}");
 }

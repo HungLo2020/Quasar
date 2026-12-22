@@ -6,6 +6,8 @@
 //! | `tools` | `sprites::SpritesPlugin` | sprite sheets (`.sprites.json`): the size of a frame, clips and their events |
 //! | `sound` | `sounds::SoundsPlugin` | listening to sound files while editing |
 //! | `tools` | `particles::ParticlesPlugin` | particle effects (`.particles.json`): what they look like and how they move |
+//! | `tools` | `materials::MaterialsPlugin` | materials that many things share (`.material.json`): color, metal, roughness, bumps, glow |
+//! | `tools` | `clips::ClipsPlugin` | watching the animations of models while editing |
 //! | `content` | `content::ContentPlugin` | the game's own tables (`quasar_systems::content`): lists them, places kinds |
 //! | `voxel` | `voxel::VoxelPlugin` | block worlds (`VoxelWorld`) and `quasar-voxel-world` structures (`.structure.json`): place, remove, fill, sculpt, copy, stamp |
 //! | `terrain` | `terrain::TerrainPlugin` | landscapes (`Terrain`) and what grows on them (`Foliage`): sculpt, paint, cut holes, sow, clear |
@@ -19,8 +21,12 @@ use crate::Editor;
 use crate::view::{Rgba, ViewCamera, ViewPaint};
 use serde_json::Value;
 
+#[cfg(feature = "tools")]
+pub mod clips;
 #[cfg(feature = "content")]
 pub mod content;
+#[cfg(feature = "tools")]
+pub mod materials;
 #[cfg(feature = "tools")]
 pub mod particles;
 #[cfg(any(feature = "voxel", feature = "terrain"))]
@@ -51,6 +57,12 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
     editor.add_plugin(sprites::SpritesPlugin)?;
     #[cfg(feature = "tools")]
     editor.add_plugin(particles::ParticlesPlugin)?;
+    #[cfg(feature = "tools")]
+    editor.add_plugin(clips::ClipsPlugin)?;
+    #[cfg(feature = "tools")]
+    if editor.schema().known("Material") {
+        editor.add_plugin(materials::MaterialsPlugin)?;
+    }
     #[cfg(feature = "sound")]
     editor.add_plugin(sounds::SoundsPlugin)?;
     #[cfg(feature = "tilemap")]

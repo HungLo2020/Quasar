@@ -332,6 +332,7 @@ fn title_of(action: &str) -> String {
         "asset.sheet" => return "Cut into frames".into(),
         "asset.rename" => return "Rename or move".into(),
         "particles.new" => return "New particle effect".into(),
+        "material.new" => return "New material".into(),
         "tilemap.new" => return "New tile map".into(),
         "tilemap.tileset.add" => return "Add tiles".into(),
         _ => {}

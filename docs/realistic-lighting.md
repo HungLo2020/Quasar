@@ -86,7 +86,7 @@ A `.material.json` in the asset folder is a material that many things share, wit
 Its `color` multiplies that of the mesh, its `texture` is for meshes that have none, and its `emissive` adds to theirs.
 Change the file, and everything made of it changes within a second, in the running game and in the editor. In the editor,
 drag the file from the assets onto an object, in the viewport or the scene tree, to make it of that. Dropped beside
-everything, it is a ball to look at.
+everything, it is a ball to look at. [The Material panel](editor.md#materials) makes and changes these files.
 
 ### Models
 
@@ -102,7 +102,8 @@ pictures, and nothing is mirrored.
 
 In a scene with `Lighting3d` a `Light` of the kind `point` or `spot` gets weaker with the square of the distance, and its
 `intensity` is how bright it is one unit away. A candle has around 1, a lamp for a room 5 to 20. `range` is where it ends:
-keep it as short as looks right, because long ranges cost more.
+keep it as short as looks right, because long ranges cost more. The editor adds lamps to such a scene with 10, and
+spotlights with 20.
 
 The camera's `ambient` is the soft light in a scene without a `Sky`. Make it dark indoors, so that lamps count.
 

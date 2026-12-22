@@ -9,6 +9,7 @@ use quasar_render_3d::{
     ColorSpace, EmissiveMap, FinishMap, LitMaterial, NormalMap, ShadingModel, SurfaceMaterial,
     SurfaceRenderState3D, UploadedTexture, chosen_light, classic_shine, finish_image,
 };
+use quasar_systems::drafts;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime};
@@ -39,6 +40,9 @@ fn due<T>(known: Option<&Read<T>>) -> bool {
 struct File {
     read: MaterialFile,
     changed: Option<SystemTime>,
+    /// The draft it was read from, and how often drafts had changed.
+    draft: u64,
+    drafts: u64,
     looked: Instant,
 }
 
@@ -137,20 +141,22 @@ impl Materials {
                 ..Default::default()
             };
         }
+        let drafts = drafts::changes();
         let known = self.files.get(&m.file);
-        if let Some(file) = known.filter(|f| f.looked.elapsed() < RETRY) {
+        if let Some(file) = known.filter(|f| f.drafts == drafts && f.looked.elapsed() < RETRY) {
             return file.read.clone();
         }
         let path = self.root.join(&m.file);
         let changed = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let draft = drafts::version(&path);
         if let Some(file) = self.files.get_mut(&m.file)
-            && file.changed == changed
-            && changed.is_some()
+            && (file.changed, file.draft) == (changed, draft)
+            && (changed.is_some() || draft > 0)
         {
-            file.looked = Instant::now();
+            (file.looked, file.drafts) = (Instant::now(), drafts);
             return file.read.clone();
         }
-        let read = std::fs::read_to_string(&path)
+        let read = drafts::read_to_string(&path)
             .map_err(|e| e.to_string())
             .and_then(|t| serde_json::from_str::<MaterialFile>(&t).map_err(|e| e.to_string()));
         let read = match self.note(&m.file, read) {
@@ -161,6 +167,8 @@ impl Materials {
         let file = File {
             read: read.clone(),
             changed,
+            draft,
+            drafts,
             looked: Instant::now(),
         };
         self.files.insert(m.file.clone(), file);
@@ -386,6 +394,11 @@ mod tests {
         write(r#"{ "roughness": 0.3 }"#, later + RETRY);
         assert_eq!(again(&mut materials), 0.3);
         assert!(materials.problems.is_empty());
+        // An editor's unsaved changes show at once.
+        drafts::set(&path, Some(br#"{ "roughness": 0.1 }"#.to_vec()));
+        assert_eq!(materials.resolve(&oak).material.roughness, 0.1);
+        drafts::set(&path, None);
+        assert_eq!(materials.resolve(&oak).material.roughness, 0.3);
         let _ = std::fs::remove_dir_all(root);
     }
 }
