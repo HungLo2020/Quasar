@@ -1,9 +1,12 @@
 //! Native gamepad smoke probe. Build with `--features gilrs`.
 //!
-//! Prints hotplug, button, stick and trigger changes for a few seconds. This is
+//! Prints hotplug, button, stick and trigger changes for a few seconds, and
+//! vibrates: the bottom face button (A) is a long deep rumble, the right one (B)
+//! a short buzz, the left one (X) ends it. This is
 //! intentionally headless and useful on CI/hardware where no window is needed.
 use quasar_input::{
-    Binding, Bindings, GamepadAxis, GamepadButton, GamepadHub, GilrsGamepads, PlayerId,
+    Binding, Bindings, Button, GamepadAxis, GamepadButton, GamepadHub, GilrsGamepads, PlayerId,
+    Vibration,
 };
 use std::{
     collections::HashSet,
@@ -53,11 +56,12 @@ fn main() {
         for (id, fingerprint) in new_devices {
             seen.insert(id);
             println!(
-                "CONNECTED id={} name={:?} vendor={:?} product={:?}",
+                "CONNECTED id={} name={:?} vendor={:?} product={:?} can_vibrate={}",
                 id.value(),
                 fingerprint.name,
                 fingerprint.vendor_id,
-                fingerprint.product_id
+                fingerprint.product_id,
+                backend.can_vibrate(id)
             );
             if hub.assignment(player).is_none() {
                 let _ = hub.assign(player, id);
@@ -77,6 +81,26 @@ fn main() {
                 println!("STATE {state}");
                 last_state = state;
             }
+        }
+        if let Some(input) = hub.player_mut(player) {
+            for (button, strong, weak, millis) in [
+                (GamepadButton::South, 1.0, 0.0, 1000),
+                (GamepadButton::East, 0.0, 1.0, 200),
+                (GamepadButton::West, 0.0, 0.0, 0),
+            ] {
+                if let Some(id) = input.gamepad()
+                    && input.input.button_pressed(Button::Gamepad(button))
+                {
+                    let vibration = Vibration {
+                        strong,
+                        weak,
+                        duration: Duration::from_millis(millis),
+                    };
+                    let played = backend.vibrate(id, vibration);
+                    println!("VIBRATE strong={strong} weak={weak} ms={millis} played={played}");
+                }
+            }
+            input.input.consume_edges();
         }
         std::thread::sleep(Duration::from_millis(10));
     }

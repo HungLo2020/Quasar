@@ -91,7 +91,8 @@ Losing focus releases held input and pauses an active human-controlled match.
 
 Controller support lives in `quasar-input`: pure gamepad types, hotplug/player
 routing, deadzones, calibration and combined keyboard/gamepad actions, plus an
-optional `gilrs` adapter. See
+optional `gilrs` adapter that also makes controllers vibrate. The `gamepads`
+feature of `quasar` connects them to a game made of components. See
 [the input guide](crates/quasar-input/README.md). Generic asset paths, mounts,
 typed loaders, dependency graphs and bounded caches live in
 [`quasar-assets`](crates/quasar-assets/README.md); neither crate requires a

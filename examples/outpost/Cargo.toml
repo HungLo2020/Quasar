@@ -7,6 +7,10 @@ license.workspace = true
 publish.workspace = true
 description = "A small 3D building game: gather, craft, and snap floors, walls and doors together"
 
+[features]
+# Plays with a controller. Needs libudev-dev to build on Linux.
+gamepads = ["quasar/gamepads"]
+
 [dependencies]
 quasar = { path = "../../crates/quasar", default-features = false, features = ["desktop", "multi_threaded", "components", "math", "scene", "input", "physics-3d", "building", "render", "png", "vulkan"] }
 serde.workspace = true

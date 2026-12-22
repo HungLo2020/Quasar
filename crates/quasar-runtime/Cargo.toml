@@ -13,6 +13,9 @@ default = ["desktop", "multi_threaded"]
 multi_threaded = ["quasar-ecs/multi_threaded"]
 # Owned winit loop through quasar-app's desktop runner.
 desktop = ["quasar-app/desktop", "dep:quasar-window"]
+# Controllers in the window's `Input`, and `Gamepads` to shake them. Needs
+# libudev-dev to build on Linux.
+gamepads = ["desktop", "quasar-input/gilrs"]
 
 [dependencies]
 quasar-app.workspace = true

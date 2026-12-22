@@ -134,6 +134,8 @@ mod desktop {
 
     struct Windowed {
         app: App,
+        #[cfg(feature = "gamepads")]
+        gamepads: Option<crate::gamepads::NativeGamepads>,
         bindings_generation: u64,
         code: Arc<AtomicI32>,
         error: Arc<Mutex<Option<String>>>,
@@ -229,9 +231,17 @@ mod desktop {
                 &mut self.app.world_mut().resource_mut::<Input>().0,
                 context.input,
             );
+            #[cfg(feature = "gamepads")]
+            if let Some(gamepads) = &mut self.gamepads {
+                gamepads.read(self.app.world_mut());
+            }
             VirtualInput::merge(self.app.world_mut());
             self.app.begin_frame(context.elapsed);
             self.app.end_frame_without_render();
+            #[cfg(feature = "gamepads")]
+            if let Some(gamepads) = &mut self.gamepads {
+                gamepads.vibrate(self.app.world_mut());
+            }
             std::mem::swap(
                 &mut self.app.world_mut().resource_mut::<Input>().0,
                 context.input,
@@ -344,6 +354,8 @@ mod desktop {
         let error = Arc::new(Mutex::new(None));
         let windowed = Windowed {
             app,
+            #[cfg(feature = "gamepads")]
+            gamepads: crate::gamepads::NativeGamepads::open(),
             bindings_generation: 0,
             code: code.clone(),
             error: error.clone(),

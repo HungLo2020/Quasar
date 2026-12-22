@@ -16,6 +16,7 @@ use quasar::scene::{DirAssets, Scene};
 use quasar::tilemap::Liquid;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// How far away the player can dig and place, in tiles.
 const REACH: f32 = 5.5;
@@ -542,6 +543,7 @@ fn hunt(
 fn hurt(
     mut players: Query<(&mut Transform, &mut Player, &mut CharacterState, &InLiquid)>,
     crawlers: Query<&Transform, (With<Crawler>, Without<Player>)>,
+    mut gamepads: ResMut<Gamepads>,
 ) {
     for (mut place, mut player, mut state, liquid) in &mut players {
         if player.safe > 0 {
@@ -559,6 +561,7 @@ fn hurt(
         player.safe = 60;
         player.hearts = player.hearts.saturating_sub(1);
         state.rise = 8.0;
+        gamepads.vibrate(Vibration::new(0.6, Duration::from_millis(250)));
         if player.hearts == 0 {
             player.hearts = HEARTS;
             place.translation = player.home;

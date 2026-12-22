@@ -18,6 +18,9 @@ cargo run -p outpost -- --ticks 90 --screenshot /tmp/outpost.png
 | Open a door or a chest | E | X |
 | Backpack, and making things | Tab, then Escape | Select, then Start |
 
+A controller needs the `gamepads` feature (`cargo run -p outpost --features gamepads`),
+and on Linux `libudev-dev` to build.
+
 Drag things between the backpack, a chest and the bar, or Shift+click them. Drag
 something out of the menu to throw it away.
 
