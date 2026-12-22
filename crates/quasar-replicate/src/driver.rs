@@ -1,0 +1,537 @@
+//! A [`StreamConnection`] on a thread of its own.
+use crate::stream::{StreamConfig, StreamConnection, StreamError, StreamStats};
+use crate::wait::{WaitStream, Waker};
+use std::collections::VecDeque;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Settings of a [`StreamDriver`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DriverConfig {
+    /// The thread's name.
+    pub name: String,
+    /// The connection's limits and idle timeout.
+    pub stream: StreamConfig,
+    /// Packets that may wait for the game. Past this the thread stops
+    /// decoding, and once its read buffer is full too, the transport slows
+    /// the other end down.
+    pub max_waiting: usize,
+    /// How long [`StreamDriver::close`] keeps trying to write what was
+    /// sent before it.
+    pub close_timeout: Duration,
+}
+
+impl Default for DriverConfig {
+    fn default() -> Self {
+        Self {
+            name: "quasar-connection".into(),
+            stream: StreamConfig::default(),
+            max_waiting: 4096,
+            close_timeout: Duration::from_secs(1),
+        }
+    }
+}
+
+/// Runs on the connection's thread.
+type Job<S, St> = Box<dyn FnOnce(&mut StreamConnection<S, St>) + Send>;
+
+enum Command<S: WaitStream, St> {
+    Send(Vec<u8>),
+    SendBuffered(Vec<u8>),
+    MarkFlush,
+    Run(Job<S, St>),
+    Close(String),
+}
+
+struct Queue<S: WaitStream, St> {
+    commands: Vec<Command<S, St>>,
+    /// Packets sent through the handle.
+    sent: u64,
+}
+
+struct Inbox<St, P> {
+    packets: VecDeque<(St, P)>,
+    /// The packet that could not be decoded, after `packets`.
+    error: Option<StreamError>,
+    /// The thread has stopped decoding until there is room.
+    stalled: bool,
+    closed: Option<String>,
+    written: u64,
+    stats: StreamStats,
+}
+
+struct Shared<S: WaitStream, St, P> {
+    queue: Mutex<Queue<S, St>>,
+    /// Whether `queue` has commands, to look at between packets.
+    waiting: AtomicBool,
+    inbox: Mutex<Inbox<St, P>>,
+    /// Something new in `inbox` for [`StreamDriver::wait`].
+    news: Condvar,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A [`StreamConnection`] that runs on a named thread of its own, and the
+/// handle to it. The thread reads, decodes and writes at once, however long
+/// the game's frame takes, and sleeps while there is nothing to do.
+///
+/// Received packets come out of [`next_packet`](Self::next_packet) in order.
+/// What the game sends or changes through the handle happens on the thread
+/// in the order of the calls. No call here waits for the network.
+///
+/// A packet that changes how the next one is read (compression or
+/// encryption starts here) has to be handled on the thread, before the
+/// next one is decoded: give [`spawn_with`](Self::spawn_with) a function
+/// that does it. The same function can do the heavy part of handling a
+/// packet, such as decoding a chunk.
+///
+/// Dropping the handle closes the connection like [`close`](Self::close),
+/// without waiting for it.
+pub struct StreamDriver<S: WaitStream, St, P = Vec<u8>> {
+    shared: Arc<Shared<S, St, P>>,
+    waker: Waker,
+    max_waiting: usize,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl<S, St> StreamDriver<S, St>
+where
+    S: WaitStream + 'static,
+    St: Copy + Send + 'static,
+{
+    /// Runs `connection` on a new thread. The handle gives out packets as
+    /// they are.
+    pub fn spawn(connection: StreamConnection<S, St>, config: DriverConfig) -> io::Result<Self> {
+        Self::spawn_with(connection, config, |_, _, packet| Some(packet))
+    }
+}
+
+impl<S, St, P> StreamDriver<S, St, P>
+where
+    S: WaitStream + 'static,
+    St: Copy + Send + 'static,
+    P: Send + 'static,
+{
+    /// Runs `connection` on a new thread, which calls
+    /// `handle(connection, stage, packet)` for each packet. The game gets
+    /// what it returns; `None` keeps the packet from the game.
+    ///
+    /// `handle` may change the connection (stage, ciphers, packet
+    /// transform), send and close: changes apply from exactly the next
+    /// packet.
+    pub fn spawn_with(
+        mut connection: StreamConnection<S, St>,
+        config: DriverConfig,
+        handle: impl FnMut(&mut StreamConnection<S, St>, St, Vec<u8>) -> Option<P> + Send + 'static,
+    ) -> io::Result<Self> {
+        let waker = connection.waker()?;
+        connection.restart_clock();
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue {
+                commands: Vec::new(),
+                sent: 0,
+            }),
+            waiting: AtomicBool::new(false),
+            inbox: Mutex::new(Inbox {
+                packets: VecDeque::new(),
+                error: None,
+                stalled: false,
+                closed: None,
+                written: 0,
+                stats: connection.stats(),
+            }),
+            news: Condvar::new(),
+        });
+        let max_waiting = config.max_waiting.max(1);
+        let thread = std::thread::Builder::new().name(config.name.clone());
+        let runner = Runner {
+            sent: 0,
+            unwritten: VecDeque::new(),
+            closing: None,
+            failed: false,
+            stalled: false,
+            started: Instant::now(),
+            shared: shared.clone(),
+            connection,
+            config,
+            handle,
+        };
+        let thread = thread.spawn(move || runner.run())?;
+        Ok(Self {
+            shared,
+            waker,
+            max_waiting,
+            thread: Some(thread),
+        })
+    }
+
+    fn command(&self, command: Command<S, St>) -> io::Result<u64> {
+        if lock(&self.shared.inbox).closed.is_some() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        let mut queue = lock(&self.shared.queue);
+        if matches!(command, Command::Send(_) | Command::SendBuffered(_)) {
+            queue.sent += 1;
+        }
+        queue.commands.push(command);
+        let sent = queue.sent;
+        self.shared.waiting.store(true, Ordering::Release);
+        drop(queue);
+        self.waker.wake();
+        Ok(sent)
+    }
+
+    /// Sends a packet, like [`StreamConnection::send`]. Returns its number
+    /// among those sent through this handle (1, 2, ...; see
+    /// [`written`](Self::written)). A packet that can't be encoded (too
+    /// large) closes the connection, since the thread can't answer here.
+    pub fn send(&self, packet: impl Into<Vec<u8>>) -> io::Result<u64> {
+        self.command(Command::Send(packet.into()))
+    }
+
+    /// Queues a packet behind the flush barrier, like
+    /// [`StreamConnection::send_buffered`].
+    pub fn send_buffered(&self, packet: impl Into<Vec<u8>>) -> io::Result<u64> {
+        self.command(Command::SendBuffered(packet.into()))
+    }
+
+    /// Makes everything queued so far writable
+    /// ([`StreamConnection::mark_flush`]).
+    pub fn mark_flush(&self) -> io::Result<()> {
+        self.command(Command::MarkFlush).map(drop)
+    }
+
+    /// Moves to `stage`; packets decoded from then on carry it.
+    pub fn set_stage(&self, stage: St) -> io::Result<()> {
+        self.run(move |connection| connection.set_stage(stage))
+    }
+
+    /// Runs `job` with the connection on its thread, after what was sent
+    /// before and ahead of what is sent later: changes the outgoing cipher
+    /// or the packet transform between two packets, sets socket options.
+    pub fn run(
+        &self,
+        job: impl FnOnce(&mut StreamConnection<S, St>) + Send + 'static,
+    ) -> io::Result<()> {
+        self.command(Command::Run(Box::new(job))).map(drop)
+    }
+
+    /// Closes the connection once everything flushed before this is
+    /// written, or [`DriverConfig::close_timeout`] passed. Packets that
+    /// arrive until then still come out.
+    pub fn close(&self, reason: impl Into<String>) {
+        // Closed already is fine.
+        let _ = self.command(Command::Close(reason.into()));
+    }
+
+    /// Closes the connection like [`close`](Self::close) and waits for the
+    /// thread to end, so that a goodbye is out before the game exits.
+    pub fn close_and_join(mut self, reason: impl Into<String>) {
+        self.close(reason);
+        if let Some(thread) = self.thread.take() {
+            // The packets nobody takes any more must not hold it up.
+            let _ = thread.join();
+        }
+    }
+
+    /// The next packet and the stage it was decoded in, or `None` if none
+    /// waits. A packet that can't be decoded closes the connection. Packets
+    /// from before a close still come out.
+    pub fn next_packet(&self) -> Option<(St, P)> {
+        self.try_next_packet().unwrap_or_else(|error| {
+            self.close(error.to_string());
+            None
+        })
+    }
+
+    /// Like [`next_packet`](Self::next_packet), but a packet that can't be
+    /// decoded comes back as its error, once, and the connection stays open
+    /// for sending: say why, then [`close`](Self::close). Nothing more is
+    /// received after it.
+    pub fn try_next_packet(&self) -> Result<Option<(St, P)>, StreamError> {
+        let mut inbox = lock(&self.shared.inbox);
+        let Some(packet) = inbox.packets.pop_front() else {
+            return inbox.error.take().map_or(Ok(None), Err);
+        };
+        // Half empty, so that it doesn't start and stop for every packet.
+        let resume = inbox.stalled && inbox.packets.len() <= self.max_waiting / 2;
+        if resume {
+            inbox.stalled = false;
+            drop(inbox);
+            self.waker.wake();
+        }
+        Ok(Some(packet))
+    }
+
+    /// Sleeps until [`next_packet`](Self::next_packet) has something, the
+    /// connection closed or `timeout` passed. Returns whether it was one of
+    /// the first two. For a game's own threads, not for its frame.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let quiet = |inbox: &mut Inbox<St, P>| {
+            inbox.packets.is_empty() && inbox.error.is_none() && inbox.closed.is_none()
+        };
+        let inbox = lock(&self.shared.inbox);
+        let result = self.shared.news.wait_timeout_while(inbox, timeout, quiet);
+        let (mut inbox, _) = result.unwrap_or_else(PoisonError::into_inner);
+        !quiet(&mut inbox)
+    }
+
+    /// Packets waiting for [`next_packet`](Self::next_packet).
+    pub fn waiting(&self) -> usize {
+        lock(&self.shared.inbox).packets.len()
+    }
+
+    /// Why the connection closed, once it has and every packet was taken.
+    pub fn closed(&self) -> Option<String> {
+        let inbox = lock(&self.shared.inbox);
+        if !inbox.packets.is_empty() || inbox.error.is_some() {
+            return None;
+        }
+        inbox.closed.clone()
+    }
+
+    /// Whether the connection is open or has packets left.
+    pub fn is_open(&self) -> bool {
+        self.closed().is_none()
+    }
+
+    /// Packets sent through this handle.
+    pub fn sent(&self) -> u64 {
+        lock(&self.shared.queue).sent
+    }
+
+    /// The highest number from [`send`](Self::send) whose packet the stream
+    /// has fully taken, like [`StreamConnection::written`].
+    pub fn written(&self) -> u64 {
+        lock(&self.shared.inbox).written
+    }
+
+    /// Traffic counters, as of the thread's last round.
+    pub fn stats(&self) -> StreamStats {
+        lock(&self.shared.inbox).stats
+    }
+}
+
+impl<S: WaitStream, St, P> Drop for StreamDriver<S, St, P> {
+    fn drop(&mut self) {
+        let mut queue = lock(&self.shared.queue);
+        queue
+            .commands
+            .push(Command::Close("the game dropped the connection".into()));
+        self.shared.waiting.store(true, Ordering::Release);
+        drop(queue);
+        self.waker.wake();
+    }
+}
+
+/// The thread's side.
+struct Runner<S: WaitStream, St, P, F> {
+    shared: Arc<Shared<S, St, P>>,
+    connection: StreamConnection<S, St>,
+    config: DriverConfig,
+    handle: F,
+    started: Instant,
+    /// Packets taken from the handle.
+    sent: u64,
+    /// (number in the connection, number in the handle) of packets not yet
+    /// written.
+    unwritten: VecDeque<(u64, u64)>,
+    /// Until when to write before closing, and the reason.
+    closing: Option<(Instant, String)>,
+    /// A packet could not be decoded: receive nothing more.
+    failed: bool,
+    /// Not decoding, as the game has enough packets to take.
+    stalled: bool,
+}
+
+/// Reports the end of the thread also when the game's function panics.
+struct Ending<S: WaitStream, St, P> {
+    shared: Arc<Shared<S, St, P>>,
+    reason: Option<String>,
+}
+
+impl<S: WaitStream, St, P> Drop for Ending<S, St, P> {
+    fn drop(&mut self) {
+        let reason = self.reason.take();
+        let reason = reason.unwrap_or_else(|| "the connection's thread panicked".into());
+        lock(&self.shared.inbox).closed = Some(reason);
+        self.shared.news.notify_all();
+        // Commands that came too late may hold things of the game's.
+        let commands = std::mem::take(&mut lock(&self.shared.queue).commands);
+        drop(commands);
+    }
+}
+
+impl<S, St, P, F> Runner<S, St, P, F>
+where
+    S: WaitStream,
+    St: Copy,
+    F: FnMut(&mut StreamConnection<S, St>, St, Vec<u8>) -> Option<P>,
+{
+    fn run(mut self) {
+        let mut ending = Ending {
+            shared: self.shared.clone(),
+            reason: None,
+        };
+        loop {
+            self.take_commands();
+            let now = self.now();
+            if self.stalled {
+                // Silence it asked for is no idle peer.
+                self.connection.heard(now);
+            }
+            self.connection.update(now, &self.config.stream);
+            let more = self.receive();
+            // What the game's function sent goes out now too.
+            self.connection.flush(now);
+            self.close_if_due();
+            self.publish();
+            if more {
+                continue;
+            }
+            if let Some(reason) = self.connection.closed() {
+                ending.reason = Some(reason.to_owned());
+                // Close the stream first: whoever sees the end may rely on
+                // it.
+                drop(self);
+                return;
+            }
+            let timeout = self.timeout();
+            if let Err(e) = self.connection.wait(&self.config.stream, timeout) {
+                self.connection.close(format!("io error: {e}"));
+            }
+        }
+    }
+
+    fn now(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    fn take_commands(&mut self) {
+        if !self.shared.waiting.load(Ordering::Acquire) {
+            return;
+        }
+        let commands = {
+            let mut queue = lock(&self.shared.queue);
+            self.shared.waiting.store(false, Ordering::Release);
+            std::mem::take(&mut queue.commands)
+        };
+        for command in commands {
+            if self.closing.is_some() {
+                // What comes after a close is not sent.
+                return;
+            }
+            let result = match command {
+                Command::Send(packet) => self.connection.send(&packet),
+                Command::SendBuffered(packet) => self.connection.send_buffered(&packet),
+                Command::MarkFlush => {
+                    self.connection.mark_flush();
+                    continue;
+                }
+                Command::Run(job) => {
+                    job(&mut self.connection);
+                    continue;
+                }
+                Command::Close(reason) => {
+                    let until = Instant::now() + self.config.close_timeout;
+                    self.closing = Some((until, reason));
+                    continue;
+                }
+            };
+            self.sent += 1;
+            match result {
+                Ok(number) => self.unwritten.push_back((number, self.sent)),
+                // Going on would leave a gap the other end can't see.
+                Err(e) => self.connection.close(format!("packet not sent: {e}")),
+            }
+        }
+    }
+
+    /// Hands packets to the game. Returns whether it stopped early, with
+    /// commands to look at first.
+    fn receive(&mut self) -> bool {
+        while !self.failed {
+            // After the end what was read is all there will be, so it needs
+            // no limit.
+            if self.connection.is_open() {
+                let mut inbox = lock(&self.shared.inbox);
+                if inbox.stalled || inbox.packets.len() >= self.config.max_waiting.max(1) {
+                    inbox.stalled = true;
+                    self.stalled = true;
+                    return false;
+                }
+                drop(inbox);
+                self.stalled = false;
+                if self.shared.waiting.load(Ordering::Acquire) {
+                    return true;
+                }
+            }
+            match self.connection.try_next_packet() {
+                Ok(Some((stage, packet))) => {
+                    let open = self.connection.is_open();
+                    let packet = (self.handle)(&mut self.connection, stage, packet);
+                    // The game's function closed it: nothing after that.
+                    self.failed = open && !self.connection.is_open();
+                    let Some(packet) = packet else {
+                        continue;
+                    };
+                    lock(&self.shared.inbox).packets.push_back((stage, packet));
+                    self.shared.news.notify_all();
+                }
+                Ok(None) => return false,
+                Err(error) => {
+                    self.failed = true;
+                    lock(&self.shared.inbox).error = Some(error);
+                    self.shared.news.notify_all();
+                }
+            }
+        }
+        false
+    }
+
+    fn close_if_due(&mut self) {
+        let Some((until, reason)) = &self.closing else {
+            return;
+        };
+        let connection = &mut self.connection;
+        let written = connection.sent() == connection.written() + connection.buffered();
+        if connection.is_open() && (written || Instant::now() >= *until) {
+            connection.close(reason.clone());
+            // What was read before still goes to the game.
+            self.receive();
+        }
+    }
+
+    fn publish(&mut self) {
+        let written = self.connection.written();
+        let mut done = None;
+        while let Some(&(number, ours)) = self.unwritten.front() {
+            if number > written {
+                break;
+            }
+            done = Some(ours);
+            self.unwritten.pop_front();
+        }
+        let mut inbox = lock(&self.shared.inbox);
+        inbox.stats = self.connection.stats();
+        if let Some(done) = done {
+            inbox.written = done;
+        }
+    }
+
+    /// How long nothing has to happen.
+    fn timeout(&self) -> Option<Duration> {
+        let elapsed = self.started.elapsed();
+        let idle = self.connection.idle_from(&self.config.stream);
+        let idle = idle.filter(|_| !self.stalled);
+        let idle = idle.map(|at| Duration::from_millis(at).saturating_sub(elapsed));
+        let closing = self.closing.as_ref();
+        let closing = closing.map(|(until, _)| until.saturating_duration_since(Instant::now()));
+        [idle, closing].into_iter().flatten().min()
+    }
+}
