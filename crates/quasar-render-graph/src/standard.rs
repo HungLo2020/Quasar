@@ -34,19 +34,25 @@ use quasar_render_3d::{Attenuation, LightCookie, Mat4};
 use quasar_runtime::{App, Extract, Frame, Plugin, WindowSize};
 use std::sync::Arc;
 
+mod looks;
 mod models;
 mod objects;
+mod particles;
 mod shadows;
 mod steps;
+mod tilemap;
 mod ui;
 #[cfg(feature = "voxel")]
 mod voxel;
 
+pub use looks::{LookFrame, extract_looks};
 pub use models::{Models, SceneModel};
+pub use particles::{ParticleFrame, ParticleItem, extract_particles};
 pub use steps::{
     SceneView, SeeThrough, ShadowMap, StandardFeature, StandardPart, StandardParts, Step,
     StepContext,
 };
+pub use tilemap::{TileMapFrame, TileMapItem, extract_tile_maps};
 pub use ui::{UI_ORDER, UiFeature, extract_ui};
 #[cfg(feature = "voxel")]
 pub use voxel::{VoxelFrame, VoxelItem, extract_voxels};
@@ -277,7 +283,9 @@ pub const OBJECTS_ORDER: i32 = 0;
 /// Where the part `voxels` (feature `voxel`) is among the
 /// [`StandardParts`].
 #[cfg(feature = "voxel")]
-pub const VOXELS_ORDER: i32 = -10;
+pub const VOXELS_ORDER: i32 = -20;
+/// Where Quasar's `looks` part is among the [`StandardParts`].
+pub const LOOKS_ORDER: i32 = 100;
 
 /// Draws the built-in components: registers them (through
 /// `ComponentsPlugin`), extracts them every frame and inserts a
@@ -313,7 +321,20 @@ impl Plugin for StandardRenderPlugin {
         let extra = self.extra.clone();
         app.add_plugins((RenderGraphPlugin, quasar_systems::ui::UiPlugin))
             .init_resource::<AssetRoot>()
-            .add_systems(Extract, (extract_standard.after(MotionSystems), extract_ui));
+            .add_systems(
+                Extract,
+                (
+                    extract_standard.after(MotionSystems),
+                    extract_tile_maps
+                        .after(MotionSystems)
+                        .after(quasar_systems::tilemap::TileMapSystems),
+                    extract_particles.after(quasar_systems::particles::ParticleSystems),
+                    extract_looks,
+                    extract_ui,
+                ),
+            );
+        quasar_systems::tilemap::TileMapPlugin::ensure(app);
+        quasar_systems::particles::ParticlePlugin::ensure(app);
         let root = app.world().resource::<AssetRoot>().0.clone();
         let models = Models::new(root.clone());
         app.insert_resource(models.clone())
@@ -338,6 +359,19 @@ impl Plugin for StandardRenderPlugin {
                         .after(quasar_systems::voxel::VoxelSystems::Mesh),
                 );
         }
+        // Of what is equally far on one layer, sprites are in front of tiles
+        // and particles in front of both.
+        parts.add(LOOKS_ORDER, "looks", |_| {
+            Ok(Box::new(looks::Looks::default()))
+        });
+        let assets = root.clone();
+        parts.add(OBJECTS_ORDER - 10, "tile maps", move |gpu| {
+            Ok(Box::new(tilemap::TileMaps::new(gpu, assets.clone())?))
+        });
+        let assets = root.clone();
+        parts.add(OBJECTS_ORDER + 10, "particles", move |gpu| {
+            Ok(Box::new(particles::ParticlePart::new(gpu, assets.clone())?))
+        });
         app.insert_resource(RenderSetup::new(move |gpu| {
             let mut composer = Composer::new();
             composer.add(0, StandardFeature::new(parts.clone()));
@@ -371,7 +405,21 @@ fn projection(p: Projection, aspect: f32) -> GMat4 {
     .map_or(GMat4::IDENTITY, Mat4::to_glam)
 }
 
+/// Where the frame is seen from.
+fn eye_of(snapshot: &crate::RenderSnapshot<'_>) -> Vec3 {
+    camera_view(snapshot, snapshot.get(), 1.0).eye
+}
+
 fn view_of(
+    snapshot: &crate::RenderSnapshot<'_>,
+    frame: Option<&StandardFrame>,
+    aspect: f32,
+) -> SceneView {
+    let view = camera_view(snapshot, frame, aspect);
+    looks::applied(looks::look_at(snapshot, view.eye), view)
+}
+
+fn camera_view(
     snapshot: &crate::RenderSnapshot<'_>,
     frame: Option<&StandardFrame>,
     aspect: f32,

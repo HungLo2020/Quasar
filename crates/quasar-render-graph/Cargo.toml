@@ -27,6 +27,7 @@ standard = [
     "dep:quasar-systems",
     "dep:quasar-ui",
     "dep:quasar-render-2d",
+    "dep:quasar-tilemap",
 ]
 # With `standard`: also draws `VoxelWorld`s, together with everything else.
 voxel = [
@@ -53,7 +54,8 @@ quasar-render-3d = { workspace = true, optional = true }
 quasar-assets = { workspace = true, optional = true }
 quasar-animation = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
-quasar-systems = { workspace = true, optional = true, features = ["ui"] }
+quasar-systems = { workspace = true, optional = true, features = ["ui", "tilemap", "particles"] }
+quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
 quasar-ui = { workspace = true, optional = true }
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "text"] }
 quasar-voxel = { workspace = true, optional = true }

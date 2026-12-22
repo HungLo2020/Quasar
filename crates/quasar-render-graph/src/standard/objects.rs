@@ -6,9 +6,9 @@ use quasar_components::render::Shape;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3};
 use quasar_render_3d::{
-    LitMaterial, MAX_INSTANCES, Mat4, Material, Mesh as GpuMesh, MeshData, MeshFacePolicy,
-    PassOptions, ShadingModel, ShadowCaster, SkinnedCrowd, SkinningPass, SubmissionConfig,
-    SurfaceDraw3D, SurfaceMaterial, SurfaceRenderState3D, UploadedModel,
+    BlendMode, LitMaterial, MAX_INSTANCES, Mat4, Material, Mesh as GpuMesh, MeshData,
+    MeshFacePolicy, PassOptions, ShadingModel, ShadowCaster, SkinnedCrowd, SkinningPass,
+    SubmissionConfig, SurfaceDraw3D, SurfaceMaterial, SurfaceRenderState3D, UploadedModel,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,10 +17,77 @@ use std::time::Instant;
 use vulkanic_gal::CommandBuffer;
 
 /// A texture the feature uploaded.
-struct Image {
+pub(super) struct Image {
     _texture: vulkanic_gal::Texture,
-    view: vulkanic_gal::TextureView,
+    pub view: vulkanic_gal::TextureView,
     size: (u32, u32),
+}
+
+impl Image {
+    pub fn new(gpu: &Gpu, label: &str, size: (u32, u32), rgba: &[u8]) -> GraphicsResult<Self> {
+        let (texture, view) = quasar_frame::rgba8_texture(gpu, label, size.0, size.1, rgba)?;
+        Ok(Self {
+            _texture: texture,
+            view,
+            size,
+        })
+    }
+}
+
+/// Pictures read from the asset folder the first time they are drawn.
+pub(super) struct Pictures {
+    root: PathBuf,
+    /// By path, and whether they are smoothed.
+    pictures: HashMap<(String, bool), Result<Image, Instant>>,
+    pub problems: Vec<String>,
+}
+
+impl Pictures {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            pictures: HashMap::new(),
+            problems: Vec::new(),
+        }
+    }
+
+    /// Reads a picture unless it was. One that failed is tried again after
+    /// a while.
+    pub fn need(&mut self, gpu: &Gpu, path: &str, smooth: bool) {
+        let key = (path.to_owned(), smooth);
+        match self.pictures.get(&key) {
+            Some(Err(at)) if at.elapsed() >= models::RETRY => {}
+            Some(_) => return,
+            None => {}
+        }
+        let own = format!("{path}: ");
+        let loaded = read_png(&self.root.join(path)).and_then(|(w, h, rgba)| {
+            Image::new(gpu, path, (w, h), &rgba).map_err(|e| own.clone() + &e.to_string())
+        });
+        self.problems.retain(|p| !p.starts_with(&own));
+        let picture = loaded.map_err(|e| {
+            if !self.pictures.contains_key(&key) {
+                eprintln!("standard renderer: {e}");
+            }
+            self.problems.push(own + &e);
+            Instant::now()
+        });
+        self.pictures.insert(key, picture);
+    }
+
+    pub fn get(&self, path: &str, smooth: bool) -> Option<&Image> {
+        self.pictures.get(&(path.to_owned(), smooth))?.as_ref().ok()
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = (&vulkanic_gal::TextureView, bool)> {
+        self.pictures
+            .iter()
+            .filter_map(|((_, smooth), p)| Some((&p.as_ref().ok()?.view, *smooth)))
+    }
+
+    pub fn clear(&mut self) {
+        self.pictures.clear();
+    }
 }
 
 /// Text is rasterized at this many pixels per line.
@@ -83,15 +150,15 @@ fn shape_data(shape: &Shape) -> Option<MeshData> {
 }
 
 /// One thing to draw this frame.
-struct Placed {
-    mesh: GpuMesh,
-    model: Mat4,
-    material: SurfaceMaterial,
-    casts_shadow: bool,
+pub(super) struct Placed {
+    pub mesh: GpuMesh,
+    pub model: Mat4,
+    pub material: SurfaceMaterial,
+    pub casts_shadow: bool,
 }
 
 impl Placed {
-    fn draw(&self) -> SurfaceDraw3D<'_> {
+    pub fn draw(&self) -> SurfaceDraw3D<'_> {
         SurfaceDraw3D {
             mesh: &self.mesh,
             model: self.model,
@@ -223,7 +290,6 @@ impl DrawnModel {
 impl Objects {
     /// Shares its model files with the game's world.
     pub fn new(gpu: &Gpu, root: PathBuf, library: Models) -> GraphicsResult<Self> {
-        let (texture, view) = quasar_frame::rgba8_texture(gpu, "standard white", 1, 1, &[255; 4])?;
         let quad = MeshData::plane(0.5, 0.5, 1).transformed(Mat4::from_glam(
             GMat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
         ));
@@ -231,25 +297,12 @@ impl Objects {
         card.set_face_policy(MeshFacePolicy::DoubleSided);
         Ok(Self {
             root,
-            surface: SurfaceRenderState3D::with_submission(
-                gpu,
-                super::MAX_LIGHTS,
-                16,
-                SubmissionConfig {
-                    instancing: true,
-                    frustum_culling: true,
-                    max_instances: MAX_INSTANCES,
-                },
-            )?,
+            surface: surface(gpu)?,
             solid: Vec::new(),
             see_through: Vec::new(),
             shapes: HashMap::new(),
             card,
-            white: Image {
-                _texture: texture,
-                view,
-                size: (1, 1),
-            },
+            white: Image::new(gpu, "standard white", (1, 1), &[255; 4])?,
             images: HashMap::new(),
             library,
             models: HashMap::new(),
@@ -400,8 +453,22 @@ impl Objects {
     }
 }
 
+/// The pass that draws a part's meshes.
+pub(super) fn surface(gpu: &Gpu) -> GraphicsResult<SurfaceRenderState3D> {
+    SurfaceRenderState3D::with_submission(
+        gpu,
+        super::MAX_LIGHTS,
+        16,
+        SubmissionConfig {
+            instancing: true,
+            frustum_culling: true,
+            max_instances: MAX_INSTANCES,
+        },
+    )
+}
+
 /// The material of something no light shines on.
-fn unlit(base: Material) -> SurfaceMaterial {
+pub(super) fn unlit(base: Material) -> SurfaceMaterial {
     let mut lit = LitMaterial::textured(&base.texture_view);
     lit.base = base;
     lit.shading = ShadingModel::Unlit;
@@ -599,8 +666,9 @@ impl Objects {
     }
 }
 
-/// Draws `draws` over what is in the frame's target.
-fn draw(
+/// Draws `draws` over what is in the frame's target. They are all light
+/// ([`BlendMode::Additive`]) or none is.
+pub(super) fn draw(
     surface: &mut SurfaceRenderState3D,
     draws: &[SurfaceDraw3D<'_>],
     ctx: &mut StepContext<'_>,
@@ -608,6 +676,15 @@ fn draw(
     if draws.is_empty() {
         return Ok(());
     }
+    let mut fog = ctx.fog();
+    if let Some(fog) = &mut fog
+        && draws[0].material.blend == Some(BlendMode::Additive)
+    {
+        // Fog hides light; it doesn't add its own to it.
+        fog.color = [0.0; 3];
+        fog.scattering = 0.0;
+    }
+    surface.set_fog(fog)?;
     let prepared = surface.prepare(
         ctx.gpu,
         ctx.target,

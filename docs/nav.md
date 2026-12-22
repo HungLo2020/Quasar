@@ -1,7 +1,9 @@
 # Navigation and pathfinding
 
 `quasar-nav` addresses Quasar issue **#34**. It provides general-purpose path
-and navigation queries, not an agent AI framework, ECS or steering system.
+and navigation queries, not an agent AI framework, ECS or steering system. For
+entities that walk to a target by themselves, use the
+[`Agent` component](components.md#finding-a-way), which is built on it.
 
 ## Architecture
 
@@ -25,6 +27,8 @@ coordinates, and steering. `quasar-nav` returns paths and reason codes.
 - A* accepts a heuristic closure; Dijkstra is A* with a zero heuristic.
 - 2D grids use an admissible octile heuristic; 3D/multi-dimensional grids use
   Chebyshev-max, which is admissible for the grid's step costs.
+- `astar_toward` returns the way to the place nearest the goal when there is
+  none to the goal itself, and `Toward::reached` says which it is.
 - The open set breaks ties by `f64` total, node order then insertion sequence,
   giving deterministic paths for the same graph, options and traversal order.
 - Negative/non-finite costs and invalid heuristics are ignored or replaced by

@@ -275,42 +275,106 @@ where
             best: vec![0.0; len],
             came_from: vec![0; len],
         };
-        search(graph, start, goal, heuristic, options, &mut state)
+        search(graph, start, Some(goal), heuristic, options, &mut state)
     } else {
         let mut state = HashState {
             best: FxHashMap::default(),
             came_from: FxHashMap::default(),
             closed: FxHashSet::default(),
         };
-        search(graph, start, goal, heuristic, options, &mut state)
+        search(graph, start, Some(goal), heuristic, options, &mut state)
     }
+    .0
 }
 
+/// A path that may stop short of the goal; see [`astar_toward`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Toward<N> {
+    pub path: Path<N>,
+    /// Whether it ends at the goal.
+    pub reached: bool,
+}
+
+/// Like [`astar`], but when the goal can't be reached (or `goal` is `None`)
+/// the path leads to the visited node that `heuristic` rates nearest to it.
+/// `None` only when cancelled.
+pub fn astar_toward<G, F>(
+    graph: &G,
+    start: G::Node,
+    goal: Option<G::Node>,
+    heuristic: F,
+    options: SearchOptions,
+) -> Option<Toward<G::Node>>
+where
+    G: Graph,
+    F: Fn(G::Node) -> f32,
+{
+    let mut state = HashState {
+        best: FxHashMap::default(),
+        came_from: FxHashMap::default(),
+        closed: FxHashSet::default(),
+    };
+    let (outcome, nearest) = search(graph, start, goal, heuristic, options, &mut state);
+    let visited = match outcome {
+        SearchOutcome::Found(path) => {
+            return Some(Toward {
+                path,
+                reached: true,
+            });
+        }
+        SearchOutcome::Cancelled { .. } => return None,
+        SearchOutcome::NotFound { visited } | SearchOutcome::LimitReached { visited } => visited,
+    };
+    let end = nearest.unwrap_or(start);
+    Some(Toward {
+        path: Path {
+            nodes: trace(&state, end),
+            cost: finite_or_zero(state.best(end)),
+            visited,
+        },
+        reached: false,
+    })
+}
+
+/// The nodes that lead to `end`, first to last.
+fn trace<N: Copy>(state: &impl SearchState<N>, end: N) -> Vec<N> {
+    let mut nodes = vec![end];
+    let mut current = end;
+    while let Some(previous) = state.came_from(current) {
+        nodes.push(previous);
+        current = previous;
+    }
+    nodes.reverse();
+    nodes
+}
+
+/// Also returns the closed node with the lowest heuristic.
 fn search<G, F, S>(
     graph: &G,
     start: G::Node,
-    goal: G::Node,
+    goal: Option<G::Node>,
     heuristic: F,
     options: SearchOptions,
     state: &mut S,
-) -> SearchOutcome<G::Node>
+) -> (SearchOutcome<G::Node>, Option<G::Node>)
 where
     G: Graph,
     F: Fn(G::Node) -> f32,
     S: SearchState<G::Node>,
 {
     if options.cancelled() {
-        return SearchOutcome::Cancelled { visited: 0 };
+        return (SearchOutcome::Cancelled { visited: 0 }, None);
     }
-    if start == goal {
-        return SearchOutcome::Found(Path {
+    if Some(start) == goal {
+        let path = Path {
             nodes: vec![start],
             cost: 0.0,
             visited: 1,
-        });
+        };
+        return (SearchOutcome::Found(path), Some(start));
     }
     if options.max_visited == 0 {
-        return SearchOutcome::LimitReached { visited: 0 };
+        return (SearchOutcome::LimitReached { visited: 0 }, None);
     }
     let heuristic = |node: G::Node| {
         let value = heuristic(node);
@@ -332,30 +396,32 @@ where
     let mut neighbors = Vec::new();
     let mut visited = 0usize;
     let mut pruned_by_cost = false;
+    let mut nearest: Option<(f64, G::Node)> = None;
     while let Some(entry) = open.pop() {
         if options.cancelled() {
-            return SearchOutcome::Cancelled { visited };
+            return (SearchOutcome::Cancelled { visited }, None);
         }
         if !state.close(entry.node) {
             continue;
         }
         visited += 1;
         if visited > options.max_visited {
-            return SearchOutcome::LimitReached { visited };
+            return (
+                SearchOutcome::LimitReached { visited },
+                nearest.map(|(_, node)| node),
+            );
         }
-        if entry.node == goal {
-            let mut nodes = vec![goal];
-            let mut current = goal;
-            while let Some(previous) = state.came_from(current) {
-                nodes.push(previous);
-                current = previous;
-            }
-            nodes.reverse();
-            return SearchOutcome::Found(Path {
-                nodes,
-                cost: finite_or_zero(state.best(goal)),
+        if Some(entry.node) == goal {
+            let path = Path {
+                nodes: trace(state, entry.node),
+                cost: finite_or_zero(state.best(entry.node)),
                 visited,
-            });
+            };
+            return (SearchOutcome::Found(path), Some(entry.node));
+        }
+        let left = entry.total - entry.cost;
+        if nearest.is_none_or(|(least, _)| left < least) {
+            nearest = Some((left, entry.node));
         }
         let current_cost = state.best(entry.node);
         neighbors.clear();
@@ -384,11 +450,12 @@ where
             }
         }
     }
-    if pruned_by_cost {
+    let outcome = if pruned_by_cost {
         SearchOutcome::LimitReached { visited }
     } else {
         SearchOutcome::NotFound { visited }
-    }
+    };
+    (outcome, nearest.map(|(_, node)| node))
 }
 
 fn finite_or_zero(value: f64) -> f64 {

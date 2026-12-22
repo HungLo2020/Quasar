@@ -61,7 +61,14 @@ struct Source {
 enum Drawn {
     Mesh(Shape),
     Sprite([f32; 2]),
+    /// The size of a tile, and which loading of the map.
+    #[cfg(feature = "tilemap")]
+    Tiles([f32; 2], u64),
 }
+
+/// Which chunks of which layers a tile map's collider was made from.
+#[cfg(feature = "tilemap")]
+type SeenTiles = BTreeMap<(usize, (i32, i32)), u64>;
 
 struct ColliderEntry {
     handle: ColliderHandle,
@@ -69,6 +76,8 @@ struct ColliderEntry {
     scale: Vec3,
     /// Where it is, from its body (or in the world).
     place: Place,
+    #[cfg(feature = "tilemap")]
+    tiles: SeenTiles,
 }
 
 struct JointEntry {
@@ -272,6 +281,18 @@ impl Simulation {
                 )>()
                 .iter(world),
         );
+        #[cfg(feature = "tilemap")]
+        colliders.extend(
+            world
+                .query_filtered::<Entity, (
+                    With<Collider>,
+                    Or<(
+                        Changed<quasar_components::TileMap>,
+                        Changed<crate::tilemap::TileGrid>,
+                    )>,
+                )>()
+                .iter(world),
+        );
         // Files that were missing may have arrived.
         colliders.extend(self.failed.keys());
         let mut weigh = BTreeSet::new();
@@ -456,6 +477,10 @@ impl Simulation {
         }
         let source = Source {
             drawn: match collider.shape {
+                #[cfg(feature = "tilemap")]
+                ColliderShape::Auto if world.get::<quasar_components::TileMap>(e).is_some() => {
+                    drawn_tiles(world, e)
+                }
                 ColliderShape::Auto => world
                     .get::<Mesh>(e)
                     .map(|m| Drawn::Mesh(m.shape.clone()))
@@ -483,6 +508,14 @@ impl Simulation {
                     }
                 }
             }
+            #[cfg(feature = "tilemap")]
+            if let (Some(grid), Some(Drawn::Tiles(..))) =
+                (world.get::<crate::tilemap::TileGrid>(e), &entry.source.drawn)
+                && let Some(c) = self.world.raw_mut().colliders.get_mut(entry.handle)
+            {
+                let dug = dig(grid, &mut entry.tiles, c);
+                return body.filter(|_| dug).into_iter().collect();
+            }
             return Vec::new();
         }
         let mut weigh: Vec<Entity> = body.into_iter().collect();
@@ -490,7 +523,20 @@ impl Simulation {
             self.world.remove_collider(old.handle);
             weigh.extend(old.source.body.filter(|b| self.bodies.contains_key(b)));
         }
-        let shape = match shape(&source, scale, &mut self.hulls, root) {
+        #[cfg(feature = "tilemap")]
+        let mut tiles = SeenTiles::new();
+        let made = match &source.drawn {
+            #[cfg(feature = "tilemap")]
+            Some(Drawn::Tiles(size, _)) => world
+                .get::<crate::tilemap::TileGrid>(e)
+                .ok_or_else(|| "its map is not loaded".to_owned())
+                .and_then(|grid| {
+                    tiles = seen(grid);
+                    solid(grid, *size, scale)
+                }),
+            _ => shape(&source, scale, &mut self.hulls, root),
+        };
+        let shape = match made {
             Ok(shape) => shape,
             Err(why) => {
                 self.failed
@@ -521,6 +567,8 @@ impl Simulation {
                 source,
                 scale,
                 place: now,
+                #[cfg(feature = "tilemap")]
+                tiles,
             },
         );
         weigh
@@ -1226,6 +1274,11 @@ fn offset_of(collider: &Collider, source: &Source, scale: Vec3) -> Pose {
     if source.drawn == Some(Drawn::Mesh(Shape::Plane)) {
         at.y -= SHEET / 2.0;
     }
+    // Tiles are as deep as they are wide, half of it in front.
+    #[cfg(feature = "tilemap")]
+    if let Some(Drawn::Tiles([wide, _], _)) = source.drawn {
+        at.z -= wide * scale.x / 2.0;
+    }
     Pose::from_translation(vector(at))
 }
 
@@ -1280,6 +1333,8 @@ fn shape(
             })
         }
         ColliderShape::Auto => match &source.drawn {
+            #[cfg(feature = "tilemap")]
+            Some(Drawn::Tiles(..)) => Err("its tiles are made elsewhere".into()),
             None => Err("its shape is `auto`, and it has no Mesh or Sprite to take it from".into()),
             Some(Drawn::Sprite(size)) => {
                 cuboid(Vec3::new(size[0] * scale.x, size[1] * scale.y, SHEET))
@@ -1295,6 +1350,90 @@ fn shape(
             }
         },
     }
+}
+
+/// The tiles of a map as something to collide with.
+#[cfg(feature = "tilemap")]
+fn drawn_tiles(world: &World, e: Entity) -> Option<Drawn> {
+    let map = world.get::<quasar_components::TileMap>(e)?;
+    let size = map.tile_size.abs();
+    // Without its grid, the map is missing or on its way.
+    let (shape, id) = world
+        .get::<crate::tilemap::TileGrid>(e)
+        .map_or((1.0, u64::MAX), |g| (g.shape(), g.id()));
+    Some(Drawn::Tiles([size, size * shape], id))
+}
+
+#[cfg(feature = "tilemap")]
+fn seen(grid: &quasar_tilemap::Grid) -> SeenTiles {
+    (0..grid.layers().len())
+        .flat_map(|l| grid.chunks(l).map(move |(at, c)| ((l, at), c.version())))
+        .collect()
+}
+
+/// The solid tiles in a chunk's area and whether each place is one.
+#[cfg(feature = "tilemap")]
+fn solid_tiles(
+    grid: &quasar_tilemap::Grid,
+    at: (i32, i32),
+) -> impl Iterator<Item = (rapier::parry::math::IVector, bool)> {
+    use quasar_tilemap::CHUNK_SIZE as SIZE;
+    let all = grid.solid_in_chunk(at).into_iter().enumerate();
+    all.map(move |(i, solid)| {
+        let i = i as i32;
+        (tile(at.0 * SIZE + i % SIZE, at.1 * SIZE + i / SIZE), solid)
+    })
+}
+
+/// The solid tiles of a map as one shape. Rapier knows which of their sides
+/// touch another tile, so nothing gets caught on the seams.
+#[cfg(feature = "tilemap")]
+fn solid(
+    grid: &quasar_tilemap::Grid,
+    size: [f32; 2],
+    scale: Vec3,
+) -> Result<SharedShape, String> {
+    let size = Vec3::new(size[0], size[1], size[0]) * Vec3::new(scale.x, scale.y, scale.x);
+    if !size.is_finite() || size.min_element() <= 1e-5 {
+        return Err("its size must be more than 0".into());
+    }
+    let chunks: BTreeSet<_> = seen(grid).into_keys().map(|(_, at)| at).collect();
+    let tiles: Vec<_> = chunks
+        .into_iter()
+        .flat_map(|at| solid_tiles(grid, at))
+        .filter_map(|(at, solid)| solid.then_some(at))
+        .collect();
+    Ok(SharedShape::voxels(vector(size), &tiles))
+}
+
+/// Brings a map's collider up to date with the tiles that changed. Returns
+/// whether any did.
+#[cfg(feature = "tilemap")]
+fn dig(
+    grid: &quasar_tilemap::Grid,
+    old: &mut SeenTiles,
+    collider: &mut rapier::geometry::Collider,
+) -> bool {
+    let now = seen(grid);
+    if now == *old {
+        return false;
+    }
+    let changed: BTreeSet<_> = now
+        .iter()
+        .filter(|(k, v)| old.get(k) != Some(v))
+        .chain(old.iter().filter(|(k, _)| !now.contains_key(k)))
+        .map(|((_, at), _)| *at)
+        .collect();
+    *old = now;
+    if let Some(voxels) = collider.shape_mut().as_voxels_mut() {
+        for (at, solid) in changed.into_iter().flat_map(|at| solid_tiles(grid, at)) {
+            let was = voxels.voxel_state(at).is_some_and(|s| !s.is_empty());
+            if was != solid {
+                voxels.set_voxel(at, solid);
+            }
+        }
+    }
+    true
 }
 
 /// Whether two joints are tied alike, so that one can become the other

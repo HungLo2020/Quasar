@@ -334,6 +334,7 @@ impl Drawn {
             voxel_light: true,
             sky_brightness: look.sky_brightness.max(0.0),
             min_light: look.darkness.clamp(0.0, 1.0),
+            fog: ctx.fog(),
             ..VoxelShading::default()
         };
         let shadows = ctx.shadows.filter(|_| look.shadows);

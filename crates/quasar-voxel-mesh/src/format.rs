@@ -65,6 +65,7 @@ pub fn canonical_corners(face: Face, origin: Vec3, w: f32, h: f32) -> [Vec3; 4] 
 /// tangent axes (quad size `w × h`). Matches [`crate::cube_quad`]: the image's
 /// top row sits at the top of side faces and no face is mirrored when seen
 /// from outside, so packed and model paths texture identically.
+#[inline]
 pub fn packed_uv(face: Face, du: f32, dv: f32, w: f32, h: f32) -> Vec2 {
     match face {
         Face::NegX => Vec2::new(dv, w - du),

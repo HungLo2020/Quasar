@@ -598,13 +598,15 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p quasar-brush -p quasar-bridge -p host-driven -p quasar-replicate -p quasar-script
                     cargo test --locked -p quasar-script --all-features
                     cargo test --locked -p quasar-systems --all-features
-                    for f in physics-2d physics-3d sound sound-device ui voxel; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
+                    for f in physics-2d physics-3d physics-2d,navigation physics-3d,navigation tilemap physics-2d,tilemap particles sound sound-device ui voxel; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
                     cargo test --locked -p quasar-editor --all-features
                     cargo test --locked -p quasar-memory --all-features
                     cargo run --locked --release -p quasar-memory --example memory_benchmark -- --quick
                     cargo run --locked --release -p quasar-world --example graph_benchmark -- --check
                     xvfb-run -a cargo test --locked -p quasar-editor --all-features --test gui --test golden -- --include-ignored --test-threads=1
                     xvfb-run -a cargo run --locked -p quasar-editor --features gui -- gui --scene /tmp/quasar-editor-smoke.scene.json --frames 30
+                    cargo test --locked -p island-chase -- --include-ignored --test-threads=1
+                    cargo clippy --locked -p island-chase --all-targets -- -D warnings
                     xvfb-run -a cargo test --locked -p quasar-render-graph --all-features -- --include-ignored --test-threads=1
                     cargo test --locked -p quasar-ecs --all-features
                     cargo test --locked -p quasar-scene
@@ -623,7 +625,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             ),
             named(
                 "Check the umbrella crate's features one at a time",
-                "for f in core math input window app jobs sim config storage assets diagnostics profile spatial physics physics-2d physics-3d animation nav text ui game-ui audio sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
+                "for f in core math input window app jobs sim config storage assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation animation nav text ui game-ui audio sound net gal frame render-2d render-3d tilemap voxel voxel-mesh voxel-view render-voxel tools reflect scene components systems world voxel-world brush bridge render-graph render replicate script editor editor-gui editor-tools memory test; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
             ),
             named(
                 "Run the engine fixture gates",

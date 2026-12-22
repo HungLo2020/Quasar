@@ -20,6 +20,10 @@ pub enum Placeable {
     Model,
     /// A picture (`.png`): a node with a `Sprite`.
     Picture,
+    /// A tile map (`.tmj`, `.tilemap.json`): a node with a `TileMap`.
+    TileMap,
+    /// Particle effects (`.particles.json`): a node with `Particles`.
+    Particles,
 }
 
 impl Placeable {
@@ -32,6 +36,10 @@ impl Placeable {
             Some(Self::Model)
         } else if path.ends_with(".png") {
             Some(Self::Picture)
+        } else if path.ends_with(".tmj") || path.ends_with(".tilemap.json") {
+            Some(Self::TileMap)
+        } else if path.ends_with(".particles.json") {
+            Some(Self::Particles)
         } else {
             None
         }

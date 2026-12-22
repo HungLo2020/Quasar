@@ -1793,6 +1793,10 @@ impl Workbench {
         self.code.paint_key(editor).hash(&mut h);
         // Animated tool drawing (such as animated tiles) changes with time.
         let now = crate::plugin::preview_ms();
+        // So do particles, which play in the scene that is being edited.
+        if moving(editor) {
+            (now / 33).hash(&mut h);
+        }
         for tool in &editor.plugins().tools {
             if let Some(period) = tool.animation.as_ref().and_then(|a| a(editor)) {
                 (now / u64::from(period.max(16))).hash(&mut h);
@@ -4608,6 +4612,15 @@ fn opens_code(request: &ActionRequest) -> bool {
     }
 }
 
+/// Whether something in the scene moves although nothing is played.
+fn moving(editor: &Editor) -> bool {
+    let hidden = &editor.state().hidden;
+    (editor.scene().nodes.iter())
+        .filter(|n| !hidden.contains(&n.id))
+        .filter_map(|n| n.components.get("Particles"))
+        .any(|p| p["playing"].as_bool() != Some(false))
+}
+
 /// Components Quasar defines (their code is not in the game, so the code
 /// actions cannot add fields to them).
 const BUILT_IN_COMPONENTS: &[&str] = &[
@@ -4618,6 +4631,9 @@ const BUILT_IN_COMPONENTS: &[&str] = &[
     "Camera",
     "Mesh",
     "Sprite",
+    "TileMap",
+    "Particles",
+    "Look",
     "Light",
     "Text",
     "Animation",
@@ -4627,6 +4643,8 @@ const BUILT_IN_COMPONENTS: &[&str] = &[
     "Collider",
     "Character",
     "Joint",
+    "Agent",
+    "AgentTarget",
     "Sound",
     "SoundListener",
     "UiPlace",

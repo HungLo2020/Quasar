@@ -1,0 +1,116 @@
+{
+  "format": 1,
+  "name": "island",
+  "nodes": [
+    {
+      "id": "map",
+      "components": {
+        "Transform": {},
+        "TileMap": {"map": "island.tmj"},
+        "Collider": {}
+      }
+    },
+    {
+      "id": "player",
+      "name": "player",
+      "components": {
+        "Transform": {"translation": [14.5, -16.5, 0]},
+        "Sprite": {"image": "sprites/wanderer.png", "layer": 2},
+        "Collider": {"shape": {"kind": "sphere", "radius": 0.35}},
+        "Character": {"gravity": 0},
+        "Player": {"speed": 6.0}
+      }
+    },
+    {
+      "id": "camera",
+      "parent": "player",
+      "components": {
+        "Transform": {"translation": [0, 0, 100]},
+        "Camera": {"projection": {"kind": "orthographic", "height": 16}, "clear_color": [0.07, 0.18, 0.17, 1]}
+      }
+    },
+    {
+      "id": "campfire",
+      "components": {
+        "Transform": {"translation": [13, -15.6, 0]},
+        "Particles": {"file": "effects/campfire.particles.json"}
+      }
+    },
+    {
+      "id": "beacon-1",
+      "components": {
+        "Transform": {"translation": [28.5, -18.5, 0]},
+        "Sprite": {"image": "sprites/beacon.png", "layer": 2},
+        "Collider": {"shape": {"kind": "box", "size": [0.8, 0.8, 1]}, "trigger": true},
+        "Beacon": {}
+      }
+    },
+    {
+      "id": "beacon-2",
+      "components": {
+        "Transform": {"translation": [96.5, -26.5, 0]},
+        "Sprite": {"image": "sprites/beacon.png", "layer": 2},
+        "Collider": {"shape": {"kind": "box", "size": [0.8, 0.8, 1]}, "trigger": true},
+        "Beacon": {}
+      }
+    },
+    {
+      "id": "beacon-3",
+      "components": {
+        "Transform": {"translation": [90.5, -78.5, 0]},
+        "Sprite": {"image": "sprites/beacon.png", "layer": 2},
+        "Collider": {"shape": {"kind": "box", "size": [0.8, 0.8, 1]}, "trigger": true},
+        "Beacon": {}
+      }
+    },
+    {
+      "id": "gate",
+      "name": "gate",
+      "components": {
+        "Transform": {"translation": [116.5, -82.5, 0]},
+        "Sprite": {"image": "sprites/gate-shut.png", "layer": 2},
+        "Collider": {"shape": {"kind": "box", "size": [0.8, 0.8, 1]}, "trigger": true}
+      }
+    },
+    {
+      "id": "warden",
+      "components": {
+        "Transform": {"translation": [47.5, -17.5, 0]},
+        "Sprite": {"image": "sprites/warden.png", "layer": 2},
+        "Collider": {"shape": {"kind": "sphere", "radius": 0.35}, "trigger": true},
+        "Agent": {"speed": 4.5, "radius": 0.4, "stop_distance": 0.3},
+        "Warden": {"sees": 24}
+      }
+    },
+    {
+      "id": "daylight",
+      "components": {
+        "Transform": {},
+        "Look": {"saturation": 1.05, "vignette": 0.25}
+      }
+    },
+    {
+      "id": "swamp",
+      "components": {
+        "Transform": {"translation": [95, -70, 0]},
+        "Look": {"area": [56, 40, 400], "blend": 8, "saturation": 0.5, "tint": [0.85, 1.0, 0.9], "exposure": 0.75, "vignette": 0.6}
+      }
+    },
+    {
+      "id": "hud",
+      "components": {
+        "UiPlace": {"anchor": "top_left", "offset": [16, 16]},
+        "UiPanel": {"color": [0.03, 0.08, 0.08, 0.8], "radius": 8, "padding": 10}
+      }
+    },
+    {
+      "id": "quest",
+      "name": "quest",
+      "parent": "hud",
+      "components": {
+        "UiPlace": {},
+        "UiLabel": {"text": "Beacons: 0 of 3", "size": 20}
+      }
+    }
+  ]
+}

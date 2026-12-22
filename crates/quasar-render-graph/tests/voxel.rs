@@ -162,7 +162,7 @@ fn walls_hide_what_is_behind_them_and_the_other_way_round() {
     // Turned off like any other part, and gone with its entity.
     let red = |p: Picture| p.count(|c| c == [255, 0, 0]);
     let parts = StandardParts::of(game.app.world_mut());
-    assert_eq!(parts.names(), ["voxels", "objects"]);
+    assert_eq!(parts.names()[0], "voxels");
     parts.set_enabled("voxels", false);
     assert_eq!(red(game.picture()), 0);
     parts.set_enabled("voxels", true);

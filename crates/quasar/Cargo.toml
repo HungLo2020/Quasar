@@ -23,7 +23,7 @@ gles = ["gal", "vulkanic-gal?/gles"]
 # 2D and 3D; a game that needs one builds faster with `physics-2d` or
 # `physics-3d`.
 # Everything (renderers with their default native backends).
-full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "text", "ui", "game-ui", "audio", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "components", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
+full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "navigation", "text", "ui", "game-ui", "audio", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "components", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
 core = ["dep:quasar-core"]
 math = ["dep:quasar-math"]
 input = ["dep:quasar-input"]
@@ -42,6 +42,8 @@ physics-2d = ["dep:quasar-physics", "quasar-physics/dynamics", "quasar-physics/e
 physics-3d = ["dep:quasar-physics", "quasar-physics/dynamics", "quasar-physics/events", "quasar-physics/dim3", "systems", "quasar-systems/physics-3d"]
 animation = ["dep:quasar-animation"]
 nav = ["dep:quasar-nav"]
+# The Agent component. Needs `physics-2d` or `physics-3d` too.
+navigation = ["nav", "systems", "quasar-systems/navigation"]
 text = ["dep:quasar-text"]
 ui = ["dep:quasar-ui"]
 # The on-screen UI components (`UiPanel`, `UiButton`...).
@@ -56,7 +58,7 @@ frame = ["dep:quasar-frame"]
 png = ["frame", "quasar-frame?/png"]
 render-2d = ["dep:quasar-render-2d"]
 render-3d = ["dep:quasar-render-3d"]
-tilemap = ["dep:quasar-tilemap"]
+tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap"]
 voxel = ["dep:quasar-voxel"]
 voxel-mesh = ["dep:quasar-voxel-mesh"]
 voxel-view = ["dep:quasar-voxel-view"]
@@ -66,7 +68,7 @@ reflect = ["dep:quasar-reflect", "quasar-reflect/tools", "tools"]
 scene = ["dep:quasar-scene", "quasar-scene/ecs", "quasar-scene/tools", "reflect"]
 components = ["dep:quasar-components", "reflect"]
 # What makes the components work; its parts are `physics-2d`, `physics-3d`,
-# `sound` and `game-ui`.
+# `navigation`, `sound`, `tilemap` and `game-ui`.
 systems = ["dep:quasar-systems", "components"]
 world = ["dep:quasar-world", "quasar-world/runtime", "components"]
 # Block worlds: the `VoxelWorld` component, what runs it, and with `render`

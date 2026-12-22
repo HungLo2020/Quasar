@@ -50,6 +50,9 @@ scene components of `quasar-components` with no game code:
 | `Mesh` | `shape`: `Cube`, `Sphere`, `Cylinder`, `Plane`, `Quad` or `Model("models/ship.glb")` (glTF under the asset root, with or without a skeleton); `color`, optional `texture` (PNG), `emissive`, `unlit`, `shadows` |
 | `Animation` | plays a clip of the entity's model, fading from the last one |
 | `Sprite` | a PNG `image` on a card of `size`, with `tint`, `layer` and flips |
+| `TileMap` | a [tile map](components.md#tile-maps), its layers among the sprites |
+| `Particles` | [smoke, sparks, magic](components.md#particles) |
+| `Look` | [fog, bloom and colours](components.md#fog-bloom-and-colors), for the scene or a part of it |
 | `Light` | `Directional`, `Point` or `Spot`, with `color`, `intensity`, `range` and `angle`; casts `shadows` |
 | `Text` | a line of text in the world, at `size` and `color` |
 | `UiPanel`, `UiButton`... | the [on-screen UI](components.md#on-screen-ui), in front of everything |
@@ -89,8 +92,9 @@ The standard renderer draws every frame in the same named steps:
 | `Post` | the finished picture: exposure, bloom, a colour look |
 
 The [UI](components.md#on-screen-ui) comes after them. What draws in these steps are
-`StandardPart`s. Quasar's own is called `objects` (meshes, models, sprites
-and text). A game or a plugin adds its own to the `StandardParts` resource:
+`StandardPart`s. Quasar's own are `tile maps` (order -10), `objects` (0:
+meshes, models, sprites and text), `particles` (10) and `looks` (100: fog, bloom
+and colours). A game or a plugin adds its own to the `StandardParts` resource:
 
 ```rust
 use quasar::render_graph::standard::{StandardPart, StandardParts, Step, StepContext};
@@ -120,6 +124,9 @@ StandardParts::of(app.world_mut()).add(10, "sky", |gpu| Ok(Box::new(Sky::new(gpu
 - `see_through` lists see-through things with their distance, and
   `draw_see_through` draws the ones it is asked for. That way a game's
   water and Quasar's sprites end up in the right order.
+- `ctx.look()` is the [`Look`](components.md#fog-bloom-and-colors) at the camera,
+  and `ctx.fog()` its fog: give it to what the part draws, so that it
+  disappears in the distance like everything else.
 - `scene_target` has the frame drawn into a target of the part's own, such
   as an HDR one, which it then draws to `ctx.output` in `Post`.
 - Adding a part under a name that is taken replaces that part, also

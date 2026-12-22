@@ -141,6 +141,15 @@ impl Plugin for PhysicsPlugin {
                 PostTick,
                 run.in_set(PhysicsSystems).before(propagate_transforms),
             );
+        #[cfg(feature = "tilemap")]
+        {
+            crate::tilemap::TileMapPlugin::ensure(app);
+            app.world_mut().add_observer(
+                |t: On<Remove<crate::tilemap::TileGrid>>, mut gone: ResMut<Gone>| {
+                    gone.0.push(t.entity);
+                },
+            );
+        }
         let world = app.world_mut();
         world.add_observer(|t: On<Remove<Body>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
         world
@@ -282,6 +291,16 @@ impl Physics {
         }
     }
 
+    /// Whether it is flat.
+    pub fn dimensions(&self) -> Dimensions {
+        match &self.simulation {
+            #[cfg(feature = "physics-2d")]
+            Simulation::Two(_) => Dimensions::Two,
+            #[cfg(feature = "physics-3d")]
+            Simulation::Three(_) => Dimensions::Three,
+        }
+    }
+
     /// The first thing a ray from `from` hits within `distance`.
     pub fn cast_ray(&self, from: Vec3, direction: Vec3, distance: f32) -> Option<RayHit> {
         self.cast_ray_where(from, direction, distance, |_| true)
@@ -371,7 +390,7 @@ impl Place {
 }
 
 /// The world transform right now, from the entity's parents' own.
-fn global(world: &World, entity: Entity) -> quasar_math::Affine3A {
+pub(crate) fn global(world: &World, entity: Entity) -> quasar_math::Affine3A {
     let own = world
         .get::<quasar_components::Transform>(entity)
         .copied()

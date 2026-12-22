@@ -59,8 +59,21 @@ for tile in range(32):
     if tile==30:rect(tile,2,10,12,4,(9,29,29,120))
     if tile==31:rect(tile,4,5,8,8,(105,133,112,255));rect(tile,6,7,4,4,(167,184,130,255))
 def chunk(kind,data):return struct.pack('!I',len(data))+kind+data+struct.pack('!I',zlib.crc32(kind+data)&0xffffffff)
-raw=b''.join(b'\0'+pixels[y*W*4:(y+1)*W*4]for y in range(H))
-(ROOT/'atlas.png').write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('!2I5B',W,H,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(raw,9))+chunk(b'IEND',b''))
+def picture(path,w,h,data):
+    raw=b''.join(b'\0'+data[y*w*4:(y+1)*w*4]for y in range(h))
+    path.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('!2I5B',w,h,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(raw,9))+chunk(b'IEND',b''))
+picture(ROOT/'atlas.png',W,H,pixels)
+# Single pictures for the components of examples/island-chase.
+def single(tile):
+    left,top=tile%8*16,tile//8*16
+    return bytearray(b''.join(pixels[((top+y)*W+left)*4:((top+y)*W+left+16)*4]for y in range(16)))
+(ROOT/'sprites').mkdir(exist_ok=True)
+for name,tile in [('wanderer',24),('beacon',16),('gate-shut',18),('gate-open',19)]:picture(ROOT/'sprites'/(name+'.png'),16,16,single(tile))
+warden=single(24)
+for at in range(0,len(warden),4):
+    # The wanderer in red and gray.
+    r,g,b,a=warden[at:at+4];light=(r+g+b)//3;warden[at:at+4]=bytes((min(255,light+70),light//2,light//2,a))
+picture(ROOT/'sprites/warden.png',16,16,warden)
 def prop(name,value,kind=None):return {'name':name,'type':kind or ('bool' if isinstance(value,bool) else 'string'),'value':value}
 cols,rows=128,96
 ground=[];obstacles=[0]*(cols*rows);canopy=[0]*(cols*rows);clouds=[0]*(cols*rows)
