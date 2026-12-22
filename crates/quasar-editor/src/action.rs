@@ -80,6 +80,32 @@ pub enum EditorAction {
         #[serde(default)]
         components: serde_json::Map<String, Value>,
     },
+    #[serde(rename = "node.add")]
+    NodeAdd {
+        kind: String,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        parent: Option<String>,
+        #[serde(default)]
+        at: Option<[f32; 3]>,
+    },
+    #[serde(rename = "node.kinds")]
+    NodeKinds {},
+    #[serde(rename = "node.rename")]
+    NodeRename { id: String, to: String },
+    #[serde(rename = "node.copy")]
+    NodeCopy {
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+    },
+    #[serde(rename = "node.paste")]
+    NodePaste {
+        #[serde(default)]
+        nodes: Option<Vec<quasar_scene::Node>>,
+        #[serde(default)]
+        parent: Option<String>,
+    },
     #[serde(rename = "node.delete")]
     NodeDelete {
         #[serde(default)]
@@ -95,6 +121,10 @@ pub enum EditorAction {
         #[serde(default)]
         ids: Option<Vec<String>>,
         parent: Option<String>,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default)]
+        keep_local: bool,
     },
     #[serde(rename = "transform.translate")]
     Translate {
@@ -446,6 +476,9 @@ impl EditorAction {
             self,
             Self::Edit(_)
                 | Self::NodeCreate { .. }
+                | Self::NodeAdd { .. }
+                | Self::NodeRename { .. }
+                | Self::NodePaste { .. }
                 | Self::NodeDelete { .. }
                 | Self::NodeDuplicate { .. }
                 | Self::NodeReparent { .. }
@@ -657,6 +690,8 @@ pub fn catalog() -> Vec<ActionInfo> {
         "add_node",
         "remove_node",
         "reparent",
+        "order",
+        "set_id",
         "rename",
         "set_component",
         "remove_component",
@@ -671,7 +706,7 @@ pub fn catalog() -> Vec<ActionInfo> {
             "edit",
             "Applies one scene edit command (the same JSON as command lists).",
             json!({"type": "object", "required": ["op"], "properties": {"op": {"enum": edit_ops}},
-                   "description": "An edit command: add_node {id, parent?, name?}, remove_node {id}, reparent {id, parent}, rename {id, name}, set_component {id, component, value}, remove_component {id, component}, set_field {address: 'node:Component.path', value}, set_instance {id, scene}, set_override {id, key, value}, set_metadata {key, value}, batch {commands}"}),
+                   "description": "An edit command: add_node {id, parent?, name?}, remove_node {id}, reparent {id, parent}, order {id, before?}, set_id {id, to}, rename {id, name}, set_component {id, component, value}, remove_component {id, component}, set_field {address: 'node:Component.path', value}, set_instance {id, scene}, set_override {id, key, value}, set_metadata {key, value}, batch {commands}"}),
             true,
         ),
         info(
@@ -740,6 +775,45 @@ pub fn catalog() -> Vec<ActionInfo> {
             true,
         ),
         info(
+            "node.add",
+            "Adds a ready-made thing (a `kind` of `node.kinds`: cube, lamp, crate, character...) and selects it. It stands on `at`, in the world.",
+            object(
+                json!({"kind": {"type": "string", "enum": crate::kinds::KINDS.iter().map(|k| k.id).collect::<Vec<_>>()}, "id": {"type": "string"}, "parent": {"type": "string"}, "at": vec3("x, y, z")}),
+                &["kind"],
+            ),
+            true,
+        ),
+        info(
+            "node.kinds",
+            "The ready-made things that `node.add` can add to this project's scenes.",
+            none.clone(),
+            false,
+        ),
+        info(
+            "node.rename",
+            "Gives a node another ID and answers with the components that still have the old one as text (`mentions`). Code that looks it up has to be changed too.",
+            object(
+                json!({"id": {"type": "string"}, "to": {"type": "string"}}),
+                &["id", "to"],
+            ),
+            true,
+        ),
+        info(
+            "node.copy",
+            "Copies nodes with everything under them, for `node.paste`, and answers with them. Their place is the one in the world.",
+            object(json!({"ids": ids()}), &[]),
+            false,
+        ),
+        info(
+            "node.paste",
+            "Adds what `node.copy` copied, or `nodes`, where it was in the world and under `parent` (or beside the selection), and selects it.",
+            object(
+                json!({"nodes": {"type": "array", "items": {"type": "object"}}, "parent": {"type": "string"}}),
+                &[],
+            ),
+            true,
+        ),
+        info(
             "node.delete",
             "Removes nodes and everything under them.",
             object(json!({"ids": ids()}), &[]),
@@ -747,15 +821,15 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "node.duplicate",
-            "Copies nodes with their subtrees next to the originals and selects the copies.",
+            "Copies nodes with everything under them, right after the originals, and selects the copies.",
             object(json!({"ids": ids()}), &[]),
             true,
         ),
         info(
             "node.reparent",
-            "Moves nodes under `parent` (null: to the top level).",
+            "Moves nodes under `parent` (null: to the top level), before the node `before` or last. They stay where they are in the world, unless `keep_local` leaves their Transform as it is.",
             object(
-                json!({"ids": ids(), "parent": {"type": ["string", "null"]}}),
+                json!({"ids": ids(), "parent": {"type": ["string", "null"]}, "before": {"type": "string"}, "keep_local": {"type": "boolean"}}),
                 &["parent"],
             ),
             true,

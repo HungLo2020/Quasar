@@ -111,6 +111,7 @@ impl UiRenderer {
             #[cfg(feature = "text-render2d")]
             let shaped = !matches!(node.widget, crate::Widget::RichText { .. })
                 && node.icon.is_none()
+                && node.rows.is_none()
                 && !ui.node_uses_sprites(node)
                 && self.text.as_mut().is_some_and(|text| {
                     let paint = crate::widget::Paint::new(

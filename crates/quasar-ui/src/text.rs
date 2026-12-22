@@ -481,7 +481,7 @@ mod gpu {
                         &layout,
                         x,
                         y,
-                        if node.enabled {
+                        if node.enabled || paint.text.a == 0 {
                             paint.text
                         } else {
                             theme.disabled
@@ -960,6 +960,7 @@ mod gpu {
                 Widget::Progress { label, .. } => {
                     vec![(ui.resolve_text(label).to_owned(), TextStyle::Small, small)]
                 }
+                Widget::List { .. } if node.rows.is_some() => self.painted_texts(ui, node, entry),
                 Widget::List { items, .. } => {
                     let room = entry.rect.width - ui.theme().padding * scale * 2.0;
                     let shown = |item| {

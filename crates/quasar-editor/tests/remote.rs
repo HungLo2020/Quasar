@@ -161,7 +161,7 @@ fn actions_state_and_log_through_remote_control() {
         "editor.do node.duplicate ids=room; editor.do transform.translate ids=room delta=[1,0,0]",
     );
     assert!(
-        out[0].as_ref().is_ok_and(|o| o.contains("room_copy")),
+        out[0].as_ref().is_ok_and(|o| o.contains("room2")),
         "{out:?}"
     );
     assert!(

@@ -34,6 +34,8 @@ use quasar_ui::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+mod add;
+mod tree;
 mod viewport;
 pub use viewport::FlyKeys;
 
@@ -317,7 +319,14 @@ enum Command {
     Float,
     /// Puts every floating panel back in the main window.
     DockAll,
-    AddNode,
+    /// Opens the list of things to add, to the scene or into the selection.
+    Add {
+        inside: bool,
+    },
+    Rename,
+    Copy,
+    Cut,
+    Paste,
     /// Opens the list of components the selected node can add.
     AddComponent,
     /// Opens the menu of the running game's states.
@@ -348,6 +357,12 @@ impl Command {
         match text {
             "ui:quit" => Some(Self::Quit),
             "ui:reset_layout" => Some(Self::ResetLayout),
+            "ui:add" => Some(Self::Add { inside: false }),
+            "ui:add:inside" => Some(Self::Add { inside: true }),
+            "ui:rename" => Some(Self::Rename),
+            "ui:copy" => Some(Self::Copy),
+            "ui:cut" => Some(Self::Cut),
+            "ui:paste" => Some(Self::Paste),
             "ui:maximize" => Some(Self::Maximize),
             "ui:float" => Some(Self::Float),
             "ui:dock_all" => Some(Self::DockAll),
@@ -404,6 +419,8 @@ enum Drag {
         start: [f32; 2],
         active: bool,
     },
+    /// A row of the scene tree, and with it the selection.
+    Rows(tree::RowDrag),
     /// A plugin tool gesture: pointer positions so far.
     Tool {
         points: Vec<[f32; 2]>,
@@ -437,7 +454,9 @@ struct Parts {
     viewport: Option<NodeId>,
     tree: Option<NodeId>,
     filter: Option<NodeId>,
-    new_node: Option<NodeId>,
+    rename_node: Option<NodeId>,
+    add_input: Option<NodeId>,
+    add_list: Option<NodeId>,
     name: Option<NodeId>,
     grids: Vec<PropertyGrid>,
     component_choice: Option<NodeId>,
@@ -473,9 +492,20 @@ pub struct Workbench {
     layout_source: Option<Value>,
     menubar: MenuBar,
     context: Option<ContextMenu>,
+    /// The floating window that the open menu or list is in, if it isn't
+    /// the main one.
+    popup_in: Option<u32>,
     tree: TreeState,
     tree_rows: Vec<TreeRow>,
     tree_scroll: usize,
+    /// The selection that the tree was last unfolded to show.
+    revealed: Vec<String>,
+    /// The mouse button is down, or came up in this frame.
+    pressed: bool,
+    /// The node whose new name is being typed.
+    renaming: Option<String>,
+    /// The list of things to add, while it is open.
+    adding: Option<add::Adding>,
     /// An action's arguments being filled in (a dialog).
     form: Option<crate::form::Form>,
     /// The action that was held back because it drops unsaved changes, and
@@ -625,9 +655,14 @@ impl Workbench {
             layout_source: None,
             menubar: MenuBar::default(),
             context: None,
+            popup_in: None,
             tree: TreeState::default(),
             tree_rows: Vec::new(),
             tree_scroll: 0,
+            revealed: Vec::new(),
+            pressed: false,
+            renaming: None,
+            adding: None,
             form: None,
             discard_asked: None,
             form_focus: 0,
@@ -724,7 +759,9 @@ impl Workbench {
                 [0, 0] => {}
                 edges => return edge_cursor(edges),
             },
-            Some(Drag::Asset { .. } | Drag::Box { .. } | Drag::Band { .. }) | None => {}
+            Some(Drag::Rows(drag)) if drag.active() => return CursorHint::Grabbing,
+            Some(Drag::Rows(_) | Drag::Asset { .. } | Drag::Box { .. } | Drag::Band { .. })
+            | None => {}
         }
         let Some(p) = self.last_pointer else {
             return CursorHint::Default;
@@ -930,6 +967,7 @@ impl Workbench {
         } else {
             input
         };
+        self.pressed = input.primary_down || input.primary_released;
         let field = self.ui.focused();
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
         self.leave_field(editor, field, input);
@@ -1496,7 +1534,7 @@ impl Workbench {
 
     /// The rectangle of a named part, for hosts and tests: `menu:Edit`,
     /// `button:Play`, `tab:Console`, `panel:Scene`, `field:ADDRESS`,
-    /// `input:filter`, `input:new_node`, `input:name`, `input:console`,
+    /// `input:filter`, `input:add`, `input:node_id`, `input:name`, `input:console`,
     /// `tree`, `assets`, `viewport`, `splitter:N`, `close:PANEL` (a tab's
     /// close button, shown on the active or hovered tab).
     pub fn part(&self, name: &str) -> Option<Rect> {
@@ -1607,6 +1645,22 @@ impl Workbench {
             self.generation += 1;
             return std::mem::take(&mut self.out);
         }
+        if self.renaming.is_some() {
+            // The field owns the keyboard.
+            if chord == "escape" {
+                self.end_rename(editor, None);
+            }
+            return std::mem::take(&mut self.out);
+        }
+        if self.adding.is_some() {
+            match chord.as_str() {
+                "escape" => self.close_add(),
+                "up" => self.step_add(editor, -1),
+                "down" => self.step_add(editor, 1),
+                _ => {}
+            }
+            return std::mem::take(&mut self.out);
+        }
         if self.form.is_some() {
             // The dialog owns the keyboard: Escape cancels, the rest types.
             if chord == "escape" {
@@ -1632,6 +1686,22 @@ impl Workbench {
         }
         if chord == "ctrl+m" {
             self.run(editor, Command::Maximize);
+            return std::mem::take(&mut self.out);
+        }
+        let own = match chord.as_str() {
+            "f2" => Some(Command::Rename),
+            "ctrl+c" => Some(Command::Copy),
+            "ctrl+x" => Some(Command::Cut),
+            "ctrl+v" => Some(Command::Paste),
+            "shift+a" | "ctrl+shift+a" => Some(Command::Add {
+                inside: chord == "ctrl+shift+a",
+            }),
+            _ => None,
+        };
+        if let Some(command) = own.filter(|_| !typing)
+            && !editor.state().shortcuts.contains_key(&chord)
+        {
+            self.run(editor, command);
             return std::mem::take(&mut self.out);
         }
         // Keys without Ctrl or Alt type text while a field has focus.
@@ -1885,6 +1955,8 @@ impl Workbench {
         }
         if keys.is_empty()
             || self.palette.is_some()
+            || self.adding.is_some()
+            || self.renaming.is_some()
             || self.form.is_some()
             || self.ui_field_focused()
         {
@@ -1909,6 +1981,8 @@ impl Workbench {
     pub fn game_takes_input(&self, editor: &Editor) -> bool {
         editor.state().play.takes_input()
             && self.palette.is_none()
+            && self.adding.is_none()
+            && self.renaming.is_none()
             && self.form.is_none()
             && self.menubar.open.is_none()
             && self.context.is_none()
@@ -2183,6 +2257,7 @@ impl Workbench {
         } else {
             input
         };
+        self.pressed = input.primary_down || input.primary_released;
         let field = self.ui.focused();
         let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
         self.leave_field(editor, field, input);
@@ -2385,6 +2460,7 @@ impl Workbench {
             Drag::Box {
                 start, additive, ..
             } => self.continue_box(editor, input.primary_down, start, p, additive),
+            Drag::Rows(drag) => self.continue_rows(editor, input.primary_down, p, drag),
             Drag::Asset {
                 index,
                 start,
@@ -2641,20 +2717,30 @@ impl Workbench {
                 id,
                 value: UiValue::UInt(row),
             } if Some(*id) == p.tree => {
-                if let Some(r) = self.tree_rows.get(*row as usize) {
-                    let mode = if modifiers.control || modifiers.shift {
-                        SelectMode::Toggle
-                    } else {
-                        SelectMode::Replace
-                    };
-                    let ids = vec![r.id.clone()];
+                // The arrow keys; a press comes as `PointerPressed`.
+                let row = self.tree_rows.get(*row as usize).map(|r| r.id.clone());
+                if let Some(id) = row.filter(|_| !self.pressed) {
+                    let ids = vec![id];
+                    let mode = SelectMode::Replace;
                     self.perform_action(editor, EditorAction::Select { ids, mode });
                 }
             }
-            UiEvent::DoubleClicked { id, .. } if Some(*id) == p.tree => {
-                if let Some(primary) = editor.state().primary() {
-                    self.tree.toggle(primary);
-                    self.generation += 1;
+            UiEvent::PointerPressed {
+                id,
+                button,
+                position,
+                ..
+            } if Some(*id) == p.tree => {
+                let origin = self.node_rect(*id).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+                let at = Vec2::new(origin.x + position.x, origin.y + position.y);
+                self.press_tree(editor, *button, at, modifiers);
+            }
+            UiEvent::DoubleClicked { id, button, .. }
+                if Some(*id) == p.tree && *button == PointerButton::Primary =>
+            {
+                // Looks at it.
+                if !modifiers.shift && !modifiers.control && editor.state().primary().is_some() {
+                    self.perform_action(editor, EditorAction::CameraFocus { ids: None });
                 }
             }
             UiEvent::DoubleClicked { id, .. } if p.asset_tiles.iter().any(|(n, _)| n == id) => {
@@ -2678,9 +2764,24 @@ impl Workbench {
                 let text = text.clone();
                 self.perform_action(editor, EditorAction::FilterSet { text });
             }
-            UiEvent::Submitted { id, .. } if Some(*id) == p.new_node => {
-                self.run(editor, Command::AddNode);
+            UiEvent::TextChanged { id, text } if Some(*id) == p.filter => {
+                let text = text.clone();
+                self.perform_action(editor, EditorAction::FilterSet { text });
             }
+            UiEvent::Submitted { id, text } if Some(*id) == p.rename_node => {
+                let text = text.clone();
+                self.end_rename(editor, Some(&text));
+            }
+            UiEvent::TextChanged { id, text } if Some(*id) == p.add_input => {
+                self.ui.set_edited(*id, false);
+                let text = text.clone();
+                self.type_add(&text);
+            }
+            UiEvent::Submitted { id, .. } if Some(*id) == p.add_input => self.submit_add(editor),
+            UiEvent::Changed {
+                id,
+                value: UiValue::UInt(row),
+            } if Some(*id) == p.add_list => self.choose_add(editor, *row as usize),
             UiEvent::Submitted { id, text } if Some(*id) == p.name => {
                 if let Some(node) = editor.state().primary().map(str::to_owned) {
                     let command = EditCommand::Rename {
@@ -2945,33 +3046,17 @@ impl Workbench {
                 self.perform(editor, request);
             }
             Command::Quit => self.out.quit = true,
-            Command::AddNode => {
-                let id = self.text_of(self.parts.new_node).trim().to_owned();
-                if let Some(input) = self.parts.new_node {
-                    self.ui.set_edited(input, false);
-                }
-                let parent = editor.state().primary().map(str::to_owned);
-                let mut args = json!({"components": {}});
-                // A transform, so the node shows in the viewport: the
-                // schema's default, or identity when any component goes.
-                let transform = editor.schema().default_value(xform::TRANSFORM).or_else(|| {
-                    editor
-                        .schema()
-                        .components()
-                        .is_empty()
-                        .then(|| Xform::IDENTITY.write(None))
-                });
-                if let Some(t) = transform {
-                    args["components"][xform::TRANSFORM] = t;
-                }
-                if !id.is_empty() {
-                    args["id"] = json!(id);
-                }
-                if let Some(parent) = parent {
-                    args["parent"] = json!(parent);
-                }
-                self.perform(editor, ActionRequest::new("node.create", args));
+            Command::Add { inside } => self.open_add(editor, inside),
+            Command::Rename => self.begin_rename(editor),
+            Command::Copy => {
+                self.copy_nodes(editor);
             }
+            Command::Cut => {
+                if self.copy_nodes(editor) {
+                    self.perform_action(editor, EditorAction::NodeDelete { ids: None });
+                }
+            }
+            Command::Paste => self.paste_nodes(editor),
             Command::AddComponent => {
                 let Some(id) = editor.state().primary().map(str::to_owned) else {
                     return;
@@ -3171,6 +3256,7 @@ impl Workbench {
             .min(self.rect.x + self.rect.width - width)
             .max(self.rect.x);
         self.context = Some(ContextMenu::new(items, Vec2::new(x, y)));
+        self.popup_in = self.current_float;
         self.generation += 1;
     }
 
@@ -3192,61 +3278,6 @@ impl Workbench {
             y += self.theme.row_height;
         }
         None
-    }
-
-    /// Opens the scene tree's context menu at `at` for the selection.
-    pub fn open_context_menu(&mut self, at: Vec2) {
-        let items = vec![
-            MenuItem::new("Add child node", "node.create components={}"),
-            MenuItem::new(
-                "Duplicate",
-                act_text(EditorAction::NodeDuplicate { ids: None }),
-            )
-            .shortcut("Ctrl+D"),
-            MenuItem::new("Delete", act_text(EditorAction::NodeDelete { ids: None }))
-                .shortcut("Del"),
-            MenuItem::new(
-                "Hide",
-                act_text(EditorAction::NodeHide {
-                    ids: None,
-                    hidden: true,
-                }),
-            )
-            .separated(),
-            MenuItem::new(
-                "Show",
-                act_text(EditorAction::NodeHide {
-                    ids: None,
-                    hidden: false,
-                }),
-            ),
-            MenuItem::new(
-                "Lock",
-                act_text(EditorAction::NodeLock {
-                    ids: None,
-                    locked: true,
-                }),
-            ),
-            MenuItem::new(
-                "Unlock",
-                act_text(EditorAction::NodeLock {
-                    ids: None,
-                    locked: false,
-                }),
-            ),
-            MenuItem::new("Focus", act_text(EditorAction::CameraFocus { ids: None }))
-                .shortcut("F")
-                .separated(),
-            MenuItem::new(
-                "Move to top level",
-                act_text(EditorAction::NodeReparent {
-                    ids: None,
-                    parent: None,
-                }),
-            ),
-        ];
-        self.context = Some(ContextMenu::new(items, at));
-        self.generation += 1;
     }
 
     fn text_of(&self, id: Option<NodeId>) -> String {
@@ -3301,8 +3332,10 @@ impl Workbench {
             .parts
             .console_list
             .is_none_or(|id| self.ui.list_at_end(id));
+        let rename = self.rename_rect();
         let old_parts = std::mem::take(&mut self.parts);
-        let old = self.build(editor, measure);
+        let in_popup = old_parts.add_input.or(old_parts.rename_node).is_some();
+        let old = self.build(editor, measure, rename);
         self.built = Some(key);
         self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
         // The person's click, drag or half-typed text goes on in the new
@@ -3329,7 +3362,8 @@ impl Workbench {
             let _ = self.ui.set_list_scroll(id, usize::MAX);
         }
         let focused = self.ui.focused();
-        if let Some(input) = self.parts.palette_input {
+        let popup = self.parts.palette_input.or(self.parts.add_input);
+        if let Some(input) = popup.or(self.parts.rename_node) {
             if focused != Some(input) {
                 self.ui.focus(Some(input));
             }
@@ -3347,11 +3381,15 @@ impl Workbench {
             .or(self.parts.form_inputs.first())
         {
             self.ui.focus(Some(*input));
+        } else if in_popup {
+            // The arrow keys and F2 go on working on the tree.
+            self.ui.focus(self.parts.tree);
         }
     }
 
     /// Builds the panels into a new [`Ui`] and returns the old one.
-    fn build(&mut self, editor: &Editor, measure: &dyn TextMeasure) -> Ui {
+    /// `rename`: where the field for a node's new name goes.
+    fn build(&mut self, editor: &Editor, measure: &dyn TextMeasure, rename: Option<Rect>) -> Ui {
         let old = std::mem::replace(&mut self.ui, Ui::new(self.theme.clone()));
         if let Some(shared) = &self.code.clipboard {
             self.ui
@@ -3713,6 +3751,7 @@ impl Workbench {
                     tree: &mut self.tree,
                     tree_rows: &mut self.tree_rows,
                     tree_scroll: self.tree_scroll,
+                    revealed: &mut self.revealed,
                     component_index: &mut self.component_index,
                     asset_index: &mut self.asset_index,
                     asset_items: &mut self.asset_items,
@@ -3725,6 +3764,26 @@ impl Workbench {
             );
         }
         self.dock.finish(ui, root, origin);
+        if let (Some(id), Some(at)) = (&self.renaming, rename) {
+            // Typing replaces the old name.
+            let mut field = text_input(id, "a new name");
+            if let Widget::TextInput { anchor, .. } = &mut field {
+                *anchor = 0;
+            }
+            let input = ui.add_root(
+                field,
+                LayoutItem {
+                    width: Length::Fixed(at.width / self.scale),
+                    height: Length::Fixed(at.height / self.scale),
+                    offset: Vec2::new(at.x / self.scale, at.y / self.scale),
+                    ..LayoutItem::auto()
+                },
+                Layer::Overlay,
+                false,
+            );
+            parts.rename_node = Some(input);
+            parts.named.push(("input:node_id".into(), input));
+        }
         for (name, node) in self.dock.part_nodes() {
             if name.starts_with("splitter:") {
                 parts.named.push((name, node));
@@ -3756,9 +3815,6 @@ impl Workbench {
                 label(&self.status, TextStyle::Small),
                 LayoutItem::fill(),
             ));
-            if let Some(context) = &self.context {
-                let _ = context.build(ui, row);
-            }
             if let Some(text) = &self.palette {
                 self.palette_items = palette_matches(&editor.actions(), text);
                 let shown = self.palette_items.len().min(14);
@@ -3818,6 +3874,18 @@ impl Workbench {
                 build_form(ui, form, rect, row, &mut parts, &mut cmd);
             } else if let Some(recovery) = editor.scene_recovery() {
                 build_recovery(ui, editor, recovery, rect, row, &mut parts, &mut cmd);
+            }
+        }
+        if self.popup_in == self.current_float {
+            if let Some(context) = &self.context {
+                let _ = context.build(ui, row);
+            }
+            if let Some(adding) = &self.adding {
+                let (input, list) = add::build(ui, editor, adding, rect, row);
+                parts.add_input = Some(input);
+                parts.add_list = Some(list);
+                parts.named.push(("input:add".into(), input));
+                parts.named.push(("add".into(), list));
             }
         }
         self.parts = parts;
@@ -4145,10 +4213,29 @@ fn menus(
             vec![
                 MenuItem::new("Undo", a(EditorAction::Undo {})).shortcut("Ctrl+Z"),
                 MenuItem::new("Redo", a(EditorAction::Redo {})).shortcut("Ctrl+Shift+Z"),
-                MenuItem::new("Duplicate", a(EditorAction::NodeDuplicate { ids: None }))
-                    .shortcut("Ctrl+D")
+                MenuItem::new("Add...", "ui:add")
+                    .shortcut("Shift+A")
+                    .icon("add")
                     .separated(),
-                MenuItem::new("Delete", a(EditorAction::NodeDelete { ids: None })).shortcut("Del"),
+                MenuItem::new("Add inside selection...", "ui:add:inside").shortcut("Ctrl+Shift+A"),
+                MenuItem::new("Cut", "ui:cut")
+                    .shortcut("Ctrl+X")
+                    .icon("cut")
+                    .separated(),
+                MenuItem::new("Copy", "ui:copy")
+                    .shortcut("Ctrl+C")
+                    .icon("copy"),
+                MenuItem::new("Paste", "ui:paste")
+                    .shortcut("Ctrl+V")
+                    .icon("paste"),
+                MenuItem::new("Duplicate", a(EditorAction::NodeDuplicate { ids: None }))
+                    .shortcut("Ctrl+D"),
+                MenuItem::new("Rename", "ui:rename")
+                    .shortcut("F2")
+                    .icon("edit"),
+                MenuItem::new("Delete", a(EditorAction::NodeDelete { ids: None }))
+                    .shortcut("Del")
+                    .icon("delete"),
                 MenuItem::new("Drop to floor", a(EditorAction::NodeDrop { ids: None }))
                     .shortcut("End")
                     .separated(),
@@ -4293,6 +4380,7 @@ struct PanelState<'a> {
     tree: &'a mut TreeState,
     tree_rows: &'a mut Vec<TreeRow>,
     tree_scroll: usize,
+    revealed: &'a mut Vec<String>,
     component_index: &'a mut usize,
     asset_index: &'a mut usize,
     asset_items: &'a mut Vec<AssetItem>,
@@ -4345,29 +4433,14 @@ fn build_panel(
                 })
                 .collect();
             s.tree.filter = state.filter.clone();
-            for id in &state.selection {
-                s.tree.reveal(&items, id);
+            if *s.revealed != state.selection {
+                for id in &state.selection {
+                    s.tree.reveal(&items, id);
+                }
+                s.revealed.clone_from(&state.selection);
             }
             *s.tree_rows = s.tree.rows(&items);
-            let text: Vec<UiText> = s
-                .tree_rows
-                .iter()
-                .map(|r| {
-                    let arrow = match (r.has_children, r.expanded) {
-                        (true, true) => "▾ ",
-                        (true, false) => "▸ ",
-                        _ => "   ",
-                    };
-                    let mut t = format!("{}{arrow}{}", "    ".repeat(r.depth), r.label);
-                    if state.hidden.contains(&r.id) {
-                        t.push_str("  (hidden)");
-                    }
-                    if state.locked.contains(&r.id) {
-                        t.push_str("  (locked)");
-                    }
-                    UiText::literal(t)
-                })
-                .collect();
+            let (text, looks) = tree::looks(editor, s.tree_rows, ui.theme());
             let selected = state
                 .primary()
                 .and_then(|p| s.tree_rows.iter().position(|r| r.id == p))
@@ -4383,18 +4456,15 @@ fn build_panel(
                 },
                 LayoutItem::fill(),
             ));
-            // Add a node: under the selection, with the id typed (or a
-            // fresh one).
-            let tools = add(ui, content, hstack(4.0, Edges::ZERO), line);
-            let hint = match state.primary() {
-                Some(p) => format!("New child of {p}…"),
-                None => "New node…".to_owned(),
-            };
-            parts.new_node = Some(add(ui, tools, text_input("", &hint), LayoutItem::fill()));
-            let a = cmd(parts, Command::AddNode);
-            let b = add(ui, tools, button("+ Node", a), fixed(70.0, row));
+            if let Some(tree) = parts.tree {
+                let _ = ui.set_list_rows(tree, looks);
+                let _ = ui.set_pointer_events(tree, true);
+            }
+            let a = cmd(parts, Command::Add { inside: false });
+            let b = add(ui, content, button("Add", a), line);
+            let _ = ui.set_icon(b, Some(quasar_ui::Icon::new("add").sized(14.0)));
             accent_button(ui, b);
-            parts.named.push(("button:+ Node".into(), b));
+            parts.named.push(("button:Add".into(), b));
         }
         INSPECTOR => build_inspector(
             ui,
@@ -4776,11 +4846,7 @@ fn build_panel(
             }
         },
     }
-    for (name, node) in [
-        ("input:filter", parts.filter),
-        ("input:new_node", parts.new_node),
-        ("input:name", parts.name),
-    ] {
+    for (name, node) in [("input:filter", parts.filter), ("input:name", parts.name)] {
         if let Some(node) = node
             && !parts.named.iter().any(|(n, _)| n == name)
         {
@@ -5679,6 +5745,10 @@ mod tests {
                 let action = match command {
                     Command::Act(r) | Command::ShowAct(_, r) => r.action,
                     Command::Form(action) => action,
+                    Command::Add { .. } => "node.add".into(),
+                    Command::Rename => "node.rename".into(),
+                    Command::Copy | Command::Cut => "node.copy".into(),
+                    Command::Paste => "node.paste".into(),
                     Command::Tab(_)
                     | Command::TogglePanel(_)
                     | Command::Maximize

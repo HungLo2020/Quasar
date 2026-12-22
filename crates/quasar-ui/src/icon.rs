@@ -113,7 +113,11 @@ impl Ui {
         let mut icons: Vec<_> = self
             .layout_entries()
             .iter()
-            .filter_map(|entry| self.nodes.get(&entry.id)?.icon.as_ref())
+            .filter_map(|entry| self.nodes.get(&entry.id))
+            .flat_map(|node| {
+                let rows = node.rows.iter().flat_map(|rows| rows.icons());
+                node.icon.iter().cloned().chain(rows)
+            })
             .map(|icon| IconImage::new(icon.name.as_str(), icon.pixels(self.scale)))
             .collect();
         icons.sort();
@@ -137,7 +141,7 @@ impl Ui {
 
     /// Paints the icon at `x`, centred vertically in `rect`, on whole pixels
     /// so that it stays sharp.
-    fn paint_icon(
+    pub(crate) fn paint_icon(
         &self,
         out: &mut Vec<PaintCommand>,
         icon: &Icon,

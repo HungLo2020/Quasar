@@ -600,6 +600,10 @@ struct Icons {
 }
 
 impl Icons {
+    fn set(&mut self) -> &mut quasar_icons::IconSet {
+        self.set.get_or_insert_with(quasar_icons::IconSet::builtin)
+    }
+
     fn get(
         &mut self,
         textures: &mut Textures,
@@ -1050,6 +1054,9 @@ impl WorkbenchView {
         }
         self.ui
             .prepare_text(&mut self.state, gpu, &mut self.textures, ui)?;
+        let set = self.icons.set();
+        self.ui
+            .prepare_icons(&mut self.state, gpu, &mut self.textures, ui, set)?;
         // The code editor's and terminal's cells.
         let rect_of = |node: Option<quasar_ui::NodeId>| {
             node.and_then(|n| {
@@ -1436,6 +1443,8 @@ fn shortcut_keys() -> &'static [(Key, String)] {
         names.push(("Delete".into(), "delete".into()));
         names.push(("Escape".into(), "escape".into()));
         names.push(("End".into(), "end".into()));
+        names.push(("ArrowUp".into(), "up".into()));
+        names.push(("ArrowDown".into(), "down".into()));
         for d in 0..=9 {
             names.push((format!("Numpad{d}"), format!("num{d}")));
         }
@@ -1859,12 +1868,6 @@ impl Application for WorkbenchApp {
                 context.timing.frame_elapsed.as_secs_f32(),
             );
             quit |= out.quit;
-            if input.secondary.pressed
-                && let (Some(p), Some(tree)) = (input.pointer, self.bench.part("tree"))
-                && tree.contains(p)
-            {
-                self.bench.open_context_menu(p);
-            }
             // The code editor or terminal takes the keys when it has the
             // keyboard; the workbench's own shortcuts get the rest.
             let keys = crate::keys::from_frame_input(context.input);
