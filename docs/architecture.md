@@ -275,6 +275,8 @@ caller and use bounded queues; they never run in the callback. CPAL streams are
 created and destroyed on one device-owner thread because some backends mark them
 `!Send`; the `AudioEngine` handle is `Send + Sync`. Device loss is reported, and
 `reopen` reconstructs the engine without pretending active voices survived.
+The silent output (`AudioEngine::silent`) runs the same mixer on that thread at a
+device's pace, without a device or a sound library.
 
 WAV and Ogg Vorbis are decoded (`hound`, `lewton`); Ogg can stream. Spatial
 models support listener transforms, inverse/linear/exponential attenuation,

@@ -289,6 +289,10 @@ and diff them. `Recording::compare` reports the first differing byte.
   looking them up through the payload, and pack small per-chunk facts (which
   faces have geometry, for example) into the payload's spare bits. Mark policy hooks and their helpers `#[inline]`
   if they live in another module than the call to the traversal.
+  Adding or removing a chunk costs the same small amount every time, and a
+  traversal does no upkeep, so streaming causes no long frames:
+  `streaming_walk_benchmark` moves such worlds slab by slab and reports the
+  longest step.
 - `StreamingPlanner` turns viewers and budgets into ordered generate, mesh
   and evict work.
 - `LodSelector` picks octree nodes for density volumes, with two-sided

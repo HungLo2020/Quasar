@@ -46,7 +46,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-ui` | Retained in-game menus/HUD: widget tree, stack/grid/absolute layout, DPI/safe areas, focus/modal scopes, text editing, word-wrapped labels, per-node styles, anchors, themes, localisation (string tables, fallback chains, formatting, pseudo-locale QA), a ready controls screen (rebind capture, conflicts, reset, persistence) and consumed-input reporting; optional input/render2d/config/text adapters | Optional quasar-input, quasar-render-2d, quasar-config, quasar-text |
 | `quasar-sim` | Optional fixed-step coordination, deterministic journals, snapshots, replay verification and divergence reports | quasar-core, optional quasar-jobs |
 | `quasar-net` | Peer-to-peer lockstep and rollback input synchronisation for `quasar-sim` games over UDP or an in-memory network, with redundant inputs, desync detection and confirmed-input journals | quasar-sim |
-| `quasar-audio` | WAV/Ogg decode, deterministic mixing, buses, spatial audio (pan laws, unspatialized stereo, per-speaker gains, HRTF), quad/5.1/7.1 output, gain ramps, a limiter, point/linear/cubic/Lagrange resampling, scheduling, streaming Ogg, offline WAV, deterministic per-play pitch/gain variation and output through PulseAudio/PipeWire or CPAL | Optional quasar-storage (settings) |
+| `quasar-audio` | WAV/Ogg decode, deterministic mixing, buses, spatial audio (pan laws, unspatialized stereo, per-speaker gains, HRTF), quad/5.1/7.1 output, gain ramps, a limiter, point/linear/cubic/Lagrange resampling, scheduling, streaming Ogg, offline WAV, deterministic per-play pitch/gain variation and output through PulseAudio/PipeWire, CPAL or a silent stand-in | Optional quasar-storage (settings) |
 | `vulkanic-gal` | Minimal re-export of unmodified upstream wgpu | None |
 | `quasar-render-2d` | Ordered instanced quads, sprites/atlases, per-quad blend modes (presets or custom factors), nearest/linear/sampler-parity filtering, bitmap text, optional shaped glyph-atlas pages, camera/transforms, fractional UI units, clipping, GPU readback, persistent software-framebuffer presentation | VulkanicGAL, quasar-core, quasar-frame; optional quasar-text |
 | `quasar-tilemap` | Versioned/Tiled maps, indexed tile/object queries, PNG atlases, animation, culled draw lists and CLI | Optional quasar-render-2d |
@@ -184,7 +184,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.49`, with workspace package versions set to `0.2.49`.
+release is `v0.2.50`, with workspace package versions set to `0.2.50`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain

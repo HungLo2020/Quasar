@@ -479,7 +479,6 @@ impl SoundSource {
     }
 }
 impl PreparedSource {
-    #[cfg(feature = "native")]
     pub(crate) fn validate_prepared(
         &self,
         config: &PlaybackConfig,
@@ -488,7 +487,6 @@ impl PreparedSource {
         validate_playback_values(config)?;
         validate_source_values(config, self.kind(), mixer_sample_rate)
     }
-    #[cfg(feature = "native")]
     fn kind(&self) -> SourceKind<'_> {
         match self {
             Self::Clip(clip) => SourceKind::Clip {
@@ -745,7 +743,6 @@ impl Mixer {
         Ok(())
     }
     /// Adds a bus with a caller-assigned identity (used by the native command bridge).
-    #[cfg(feature = "native")]
     pub(crate) fn add_bus(
         &mut self,
         id: BusId,
@@ -926,7 +923,6 @@ impl Mixer {
     /// Plays a source prepared on the control thread. The native command
     /// callback uses this path so streaming decoder threads are never spawned
     /// from the audio callback.
-    #[cfg(feature = "native")]
     pub(crate) fn play_prepared_at(
         &mut self,
         source: PreparedSource,

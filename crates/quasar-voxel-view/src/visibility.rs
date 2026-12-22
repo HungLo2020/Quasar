@@ -319,11 +319,16 @@ pub enum Reach {
 
 /// Connectivity masks for loaded chunks plus a reusable traversal.
 ///
-/// Chunks are nodes in dense arrays, each linked to its six face neighbours
-/// (links are kept up to date as chunks are added and removed), so a
-/// traversal walks from node to node like a hand-written section graph:
-/// no hashing, no coordinate arithmetic, and per-node traversal state in
-/// small arrays of its own. Results don't depend on where a chunk is stored.
+/// Chunks are nodes linked to their six face neighbours (links are kept up to
+/// date as chunks are added and removed), so a traversal walks from node to
+/// node like a hand-written section graph: no hashing, no coordinate
+/// arithmetic, and per-node traversal state in small arrays of its own.
+///
+/// Nodes are stored in bricks of 4 x 4 x 4 chunks, so neighbours sit in nearby
+/// memory whatever order the chunks were loaded in, and a node never moves:
+/// adding or removing a chunk costs the same small amount every time, and a
+/// traversal does no upkeep. A brick takes about 3.5 KB from its first chunk
+/// to its last, and is then reused.
 #[derive(Debug, Default)]
 pub struct VisibilityGraph {
     nodes: Nodes,
@@ -356,8 +361,8 @@ impl VisibilityGraph {
             .map(|n| self.nodes.state[n as usize].payload)
     }
     /// What the last traversal did with `chunk`: visited, refused by the
-    /// admit hook, or not reached. Valid until the next traversal or a
-    /// change to the graph's chunks.
+    /// admit hook, or not reached. Valid until the next traversal; chunks
+    /// added since then count as not reached.
     pub fn reach(&self, chunk: IVec3) -> Reach {
         if self.marks.0 == 0 {
             return Reach::No;
@@ -373,10 +378,7 @@ impl VisibilityGraph {
         }
     }
     pub fn remove(&mut self, chunk: IVec3) {
-        if self.nodes.remove(chunk) {
-            // Node indices moved: last traversal's marks no longer apply.
-            self.marks = (0, 0);
-        }
+        self.nodes.remove(chunk);
     }
     pub fn get(&self, chunk: IVec3) -> Option<Connectivity> {
         self.nodes
@@ -384,10 +386,10 @@ impl VisibilityGraph {
             .map(|n| Connectivity(self.nodes.state[n as usize].mask))
     }
     pub fn len(&self) -> usize {
-        self.nodes.chunk.len()
+        self.nodes.len
     }
     pub fn is_empty(&self) -> bool {
-        self.nodes.chunk.is_empty()
+        self.nodes.len == 0
     }
     /// Visible chunks in visit order. Chunks without a mask (not loaded) are
     /// not entered. `start` is the camera's chunk. [`TraversalPolicy::admit`]
@@ -446,26 +448,19 @@ impl VisibilityGraph {
     ) {
         self.queue.clear();
         let accumulate = policy.accumulate_entries();
-        self.nodes.relayout_if_needed();
         let (visited, rejected) = self.nodes.next_marks();
         self.marks = (visited, rejected);
-        let Nodes {
-            index,
-            chunk,
-            state,
-            links,
-            ..
-        } = &mut self.nodes;
+        let nodes = &mut self.nodes;
         let queue = &mut self.queue;
         // Breadth first: `queue` holds each node in visit order. Each node
         // carries a mark (queued this traversal, refused by the policy this
         // traversal, or neither) and, once queued, its queue index, entry
         // faces and travelled directions.
         for &(seed, entered) in seeds {
-            let Some(&n) = index.get(&seed) else {
+            let Some(n) = nodes.node(seed) else {
                 continue;
             };
-            let node = &mut state[n as usize];
+            let node = &mut nodes.state[n as usize];
             if node.mark == visited {
                 if accumulate {
                     node.entered |= entered;
@@ -485,6 +480,12 @@ impl VisibilityGraph {
             node.travelled = 0;
             queue.push(n);
         }
+        let Nodes {
+            chunk,
+            state,
+            links,
+            ..
+        } = nodes;
         // Per face in the policy's order: its index, bit and the bit of
         // the face a neighbour is entered by.
         let order = policy
@@ -591,10 +592,26 @@ struct NodeState {
     travelled: u8,
 }
 
-/// Chunks as dense nodes linked to their face neighbours.
+/// Chunks per brick.
+const BRICK: usize = 64;
+
+/// A brick's coordinates and `chunk`'s place in it.
+#[inline]
+fn brick_of(chunk: IVec3) -> (IVec3, u32) {
+    let place = (chunk.y & 3) << 4 | (chunk.z & 3) << 2 | (chunk.x & 3);
+    (chunk >> 2, place as u32)
+}
+
+/// Chunks as nodes linked to their face neighbours. Node `64 * b + place`
+/// belongs to brick `b`; places without a chunk have no links to them.
 #[derive(Debug, Default)]
 struct Nodes {
-    index: FxHashMap<IVec3, u32>,
+    /// Brick index per brick coordinates, for bricks with chunks.
+    bricks: FxHashMap<IVec3, u32>,
+    /// Per brick, the places that hold a chunk (bit per place).
+    held: Vec<u64>,
+    /// Bricks without chunks, to use again.
+    free: Vec<u32>,
     chunk: Vec<IVec3>,
     state: Vec<NodeState>,
     /// Neighbour node per face ([`Face::index`] order), or [`NO_NODE`].
@@ -602,53 +619,35 @@ struct Nodes {
     /// Traversal counter: marks `2 * epoch` (visited) and `2 * epoch + 1`
     /// (refused) belong to the current traversal.
     epoch: u32,
-    /// Nodes added or moved since the last [`Nodes::relayout`].
-    unsorted: usize,
+    /// Chunks stored.
+    len: usize,
 }
 
 impl Nodes {
     #[inline]
     fn node(&self, chunk: IVec3) -> Option<u32> {
-        self.index.get(&chunk).copied()
+        let (at, place) = brick_of(chunk);
+        self.held_node(*self.bricks.get(&at)?, place)
     }
 
-    /// Puts nodes back in spatial order (4 x 4 x 4 bricks) once enough
-    /// were added out of order, so a traversal's neighbours sit in nearby
-    /// memory however the chunks were loaded.
-    fn relayout_if_needed(&mut self) {
-        if self.unsorted <= self.chunk.len() / 4 + 64 {
-            return;
-        }
-        self.unsorted = 0;
-        let brick = |c: IVec3| {
-            (
-                c.y >> 2,
-                c.z >> 2,
-                c.x >> 2,
-                (c.y & 3) << 4 | (c.z & 3) << 2 | (c.x & 3),
-            )
-        };
-        let mut order: Vec<u32> = (0..self.chunk.len() as u32).collect();
-        order.sort_unstable_by_key(|&n| brick(self.chunk[n as usize]));
-        // `place[old]`: the node's new index.
-        let mut place = vec![0u32; order.len()];
-        for (new, &old) in order.iter().enumerate() {
-            place[old as usize] = new as u32;
-        }
-        let chunk: Vec<IVec3> = order.iter().map(|&n| self.chunk[n as usize]).collect();
-        let state: Vec<NodeState> = order.iter().map(|&n| self.state[n as usize]).collect();
-        let links: Vec<[u32; 6]> = order
-            .iter()
-            .map(|&n| {
-                self.links[n as usize].map(|m| if m == NO_NODE { m } else { place[m as usize] })
-            })
-            .collect();
-        for (new, c) in chunk.iter().enumerate() {
-            self.index.insert(*c, new as u32);
-        }
-        self.chunk = chunk;
-        self.state = state;
-        self.links = links;
+    /// The node at a brick's place, if there is a chunk.
+    #[inline]
+    fn held_node(&self, brick: u32, place: u32) -> Option<u32> {
+        (self.held[brick as usize] >> place & 1 != 0).then_some(brick * BRICK as u32 + place)
+    }
+
+    /// An empty brick for the brick coordinates `at`.
+    fn add_brick(&mut self, at: IVec3) -> u32 {
+        let brick = self.free.pop().unwrap_or_else(|| {
+            let nodes = self.chunk.len() + BRICK;
+            self.chunk.resize(nodes, IVec3::ZERO);
+            self.state.resize(nodes, NodeState::default());
+            self.links.resize(nodes, [NO_NODE; 6]);
+            self.held.push(0);
+            self.held.len() as u32 - 1
+        });
+        self.bricks.insert(at, brick);
+        brick
     }
 
     /// Starts a traversal: returns its (visited, refused) marks.
@@ -667,7 +666,13 @@ impl Nodes {
     /// Stores a mask; `payload` `None` keeps the chunk's payload (0 when
     /// new). A new chunk is linked to its loaded neighbours both ways.
     fn set(&mut self, c: IVec3, connectivity: Connectivity, payload: Option<u32>) {
-        if let Some(n) = self.node(c) {
+        let (at, place) = brick_of(c);
+        let brick = match self.bricks.get(&at) {
+            Some(&brick) => brick,
+            None => self.add_brick(at),
+        };
+        let n = brick * BRICK as u32 + place;
+        if self.held_node(brick, place).is_some() {
             let state = &mut self.state[n as usize];
             state.mask = connectivity.0;
             if let Some(payload) = payload {
@@ -675,33 +680,34 @@ impl Nodes {
             }
             return;
         }
-        let n = self.chunk.len() as u32;
         let mut near = [NO_NODE; 6];
         for face in Face::ALL {
-            if let Some(m) = self.node(c + face.normal()) {
+            let (next_at, next_place) = brick_of(c + face.normal());
+            let next = if next_at == at {
+                self.held_node(brick, next_place)
+            } else {
+                self.node(c + face.normal())
+            };
+            if let Some(m) = next {
                 near[face.index()] = m;
                 self.links[m as usize][face.opposite().index()] = n;
             }
         }
-        self.index.insert(c, n);
-        self.unsorted += 1;
-        self.chunk.push(c);
-        self.state.push(NodeState {
-            mark: 0,
-            queued: 0,
+        self.held[brick as usize] |= 1 << place;
+        self.len += 1;
+        self.chunk[n as usize] = c;
+        self.state[n as usize] = NodeState {
             payload: payload.unwrap_or(0),
             mask: connectivity.0,
-            entered: 0,
-            travelled: 0,
-        });
-        self.links.push(near);
+            ..NodeState::default()
+        };
+        self.links[n as usize] = near;
     }
 
-    /// Removes a chunk (unlinking its neighbours; the last node takes its
-    /// place). Returns whether it was there.
-    fn remove(&mut self, c: IVec3) -> bool {
-        let Some(n) = self.index.remove(&c) else {
-            return false;
+    /// Removes a chunk, if it is there, and unlinks its neighbours.
+    fn remove(&mut self, c: IVec3) {
+        let Some(n) = self.node(c) else {
+            return;
         };
         for face in Face::ALL {
             let m = self.links[n as usize][face.index()];
@@ -709,23 +715,15 @@ impl Nodes {
                 self.links[m as usize][face.opposite().index()] = NO_NODE;
             }
         }
-        let last = self.chunk.len() as u32 - 1;
-        if n != last {
-            // Point the moved node's neighbours and index at its new place.
-            for face in Face::ALL {
-                let m = self.links[last as usize][face.index()];
-                if m != NO_NODE {
-                    self.links[m as usize][face.opposite().index()] = n;
-                }
-            }
-            self.index.insert(self.chunk[last as usize], n);
-            self.unsorted += 1;
+        self.len -= 1;
+        let (at, place) = brick_of(c);
+        let brick = n / BRICK as u32;
+        let held = &mut self.held[brick as usize];
+        *held &= !(1 << place);
+        if *held == 0 {
+            self.bricks.remove(&at);
+            self.free.push(brick);
         }
-        let n = n as usize;
-        self.chunk.swap_remove(n);
-        self.state.swap_remove(n);
-        self.links.swap_remove(n);
-        true
     }
 }
 
