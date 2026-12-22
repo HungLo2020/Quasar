@@ -71,6 +71,12 @@ pub struct UiNode {
     /// Hovering this node also hovers the interactive nodes under it
     /// ([`Ui::set_hover_pass_through`]).
     pub hover_pass_through: bool,
+    /// Body text size in logical units, instead of the theme's
+    /// ([`Ui::set_text_size`]).
+    pub text_size: Option<f32>,
+    /// The size its contents need, in logical units, instead of what the
+    /// widget works out ([`Ui::set_content_size`]).
+    pub needs: Option<Vec2>,
 }
 
 impl UiNode {
@@ -110,6 +116,8 @@ impl UiNode {
             drop_target: None,
             paint_overflow: false,
             hover_pass_through: false,
+            text_size: None,
+            needs: None,
         }
     }
 }
@@ -823,7 +831,7 @@ impl Ui {
         let Widget::RichText { spans, style, .. } = &node.widget else {
             return RichLayout::default();
         };
-        let size = self.theme.size(*style) * scale;
+        let size = self.text_size(node, *style) * scale;
         layout_rich(
             spans,
             |text| self.resolve_text(text).to_owned(),
@@ -893,6 +901,42 @@ impl Ui {
         }
         self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?.style = style;
         Ok(())
+    }
+
+    /// Sets the size of a node's body text in logical units, or returns it to
+    /// the theme's. Its headings and small text grow in proportion. The
+    /// height of rows and paddings stays the theme's: give a control with
+    /// large text a larger [`LayoutItem`].
+    pub fn set_text_size(&mut self, id: NodeId, size: Option<f32>) -> UiResult<()> {
+        if size.is_some_and(|size| !size.is_finite() || size <= 0.0) {
+            return Err(UiError::InvalidValue);
+        }
+        self.nodes
+            .get_mut(&id)
+            .ok_or(UiError::UnknownNode)?
+            .text_size = size;
+        Ok(())
+    }
+
+    /// Says how large a node's contents are, in logical units, for a game
+    /// that draws the widget its own way. An [`Length::Auto`](crate::Length)
+    /// size is this, and so is the least room a parent sized by its contents
+    /// makes for it. `None` leaves it to the widget.
+    pub fn set_content_size(&mut self, id: NodeId, size: Option<Vec2>) -> UiResult<()> {
+        if size.is_some_and(|s| !s.finite()) {
+            return Err(UiError::InvalidValue);
+        }
+        self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?.needs = size;
+        Ok(())
+    }
+
+    /// The size of a node's text in `style`, in logical units.
+    pub(crate) fn text_size(&self, node: &UiNode, style: crate::TextStyle) -> f32 {
+        let size = self.theme.size(style);
+        match node.text_size {
+            Some(body) => size * (body / self.theme.font_size.max(f32::EPSILON)),
+            None => size,
+        }
     }
 
     /// Replaces a node's layout item (size, margin, offset, alignment, anchor).
@@ -1776,7 +1820,11 @@ impl Ui {
 
         if input.activate {
             if let Some(id) = self.focus {
-                self.activate(id, &mut frame);
+                // Enter opens a choice's list, as a click does.
+                self.set_open_select(Some(id));
+                if self.select_open.is_none() {
+                    self.activate(id, &mut frame);
+                }
                 frame.consumed = true;
                 frame.consumed_keyboard = true;
             }
@@ -2487,7 +2535,12 @@ impl Ui {
                 action,
                 ..
             } => {
-                let step = step.max(0.01) * direction as f32;
+                // Without steps, a key moves it a twentieth of the way.
+                let step = if *step > 0.0 {
+                    *step
+                } else {
+                    (*max - *min) / 20.0
+                } * direction as f32;
                 let next = (*value + step).clamp(*min, *max);
                 *value = next;
                 frame.events.push(UiEvent::Changed {
@@ -2615,7 +2668,7 @@ impl Ui {
         let Widget::TextInput { text, .. } = &node.widget else {
             return None;
         };
-        let size = self.theme.font_size * self.scale;
+        let size = self.text_size(node, crate::TextStyle::Body) * self.scale;
         let padding = self.theme.padding * self.scale;
         let x = pointer.x - (entry.rect.x + padding) + node.text_scroll;
         if let Some(index) = measure.caret_index(text, crate::TextStyle::Body, size, x) {
@@ -2650,7 +2703,7 @@ impl Ui {
         let Widget::TextInput { text, cursor, .. } = &node.widget else {
             return;
         };
-        let size = self.theme.font_size * self.scale;
+        let size = self.text_size(node, crate::TextStyle::Body) * self.scale;
         let caret = measure
             .caret_x(text, crate::TextStyle::Body, size, *cursor)
             .unwrap_or_else(|| {
@@ -2971,15 +3024,8 @@ impl LayoutPass<'_> {
             let cross_position = match align {
                 Align::Start | Align::Stretch => start,
                 Align::Center => start + (cross_area - cross_offset - cross_size) * 0.5,
-                Align::End => {
-                    area.x + area.width
-                        - cross_size
-                        - if vertical {
-                            margin.right
-                        } else {
-                            margin.bottom
-                        }
-                }
+                Align::End if vertical => area.x + area.width - cross_size - margin.right,
+                Align::End => area.y + area.height - cross_size - margin.bottom,
             };
             let rect = if vertical {
                 Rect::new(
@@ -3160,7 +3206,10 @@ impl LayoutPass<'_> {
         let Some(node) = self.ui.nodes.get(&id) else {
             return Vec2::ZERO;
         };
-        let font = self.ui.theme.font_size * self.scale;
+        if let Some(size) = node.needs {
+            return size * self.scale;
+        }
+        let font = self.ui.text_size(node, crate::TextStyle::Body) * self.scale;
         match &node.widget {
             Widget::Panel {
                 layout, padding, ..
@@ -3251,7 +3300,7 @@ impl LayoutPass<'_> {
                 wrap,
                 max_width,
             } => {
-                let size = self.ui.theme.size(*style) * self.scale;
+                let size = self.ui.text_size(node, *style) * self.scale;
                 let text = self.ui.resolve_text(text);
                 match wrap {
                     LabelWrap::None => self.measure.measure_style(text, *style, size),

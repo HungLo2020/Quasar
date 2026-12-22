@@ -1,0 +1,758 @@
+//! The UI components for games on Quasar's runtime: [`UiPlugin`] runs the
+//! entities that have a [`UiPanel`], [`UiButton`] or another component of
+//! [`quasar_components::ui`].
+//!
+//! Every frame, before the game's ticks, it lays them out for the window,
+//! gives them the mouse and keyboard, writes new values into the components
+//! and sends [`UiAction`]s. What the UI uses, the game does not see: a
+//! click on a button is taken out of the app's `Input`.
+//!
+//! The standard renderer of `quasar-render-graph` adds this plugin and draws
+//! the UI. A game with its own renderer adds the plugin and draws
+//! [`UiScreen::draw`].
+//!
+//! ```
+//! use quasar_ui::ecs::*;
+//! use quasar_runtime::prelude::*;
+//! use quasar_input::InputCommand;
+//! use std::time::Duration;
+//!
+//! let mut app = App::new();
+//! app.add_plugins(UiPlugin);
+//! let button = UiButton::new("Start", "start");
+//! app.world_mut().spawn((button, UiPlace::at(UiAnchor::Center)));
+//! #[derive(Resource, Default)]
+//! struct Started(bool);
+//! app.init_resource::<Started>();
+//! app.add_systems(Frame, |mut actions: MessageReader<UiAction>, mut started: ResMut<Started>| {
+//!     started.0 |= actions.read().any(|a| a.clicked("start"));
+//! });
+//! // A click in the middle of the screen, as a script or an AI plays it.
+//! app.init_resource::<VirtualInput>();
+//! for command in ["cursor 640 360", "click left"] {
+//!     let command: InputCommand = command.parse().unwrap();
+//!     app.world_mut().resource_mut::<VirtualInput>().apply(&command);
+//! }
+//! for _ in 0..3 {
+//!     VirtualInput::fill(app.world_mut());
+//!     app.frame(Duration::from_millis(16));
+//! }
+//! assert!(app.world().resource::<Started>().0);
+//! ```
+mod draw;
+mod font;
+mod tree;
+
+pub use draw::{UiDrawing, UiShape, UiShapeItem};
+pub use font::{DEFAULT_FONT, LINE_HEIGHT, UiFont, layout as layout_text};
+pub use quasar_components::ui::*;
+
+use crate::{
+    Edges, NodeId, Rect, Ui, UiBindings, UiEvent, UiInputEvent, UiKey, UiValue, Vec2, Widget,
+};
+use font::Measure;
+use quasar_components::AssetRoot;
+// What the `SystemParam` derive writes paths with.
+use quasar_ecs::__bevy as bevy_ecs;
+use quasar_ecs::prelude::*;
+use quasar_ecs::query::AnyOf;
+use quasar_ecs::system::SystemParam;
+use quasar_input::{Button, FrameInput, GamepadButton, Key, MouseButton};
+use quasar_reflect::TypeRegistry;
+use quasar_runtime::{
+    App, FrameTime, Input, InputSchedule, Plugin, WindowRequests, WindowSize, WindowState,
+};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+use tree::{Kind, Spec};
+
+/// Space at the ends of a text box, in points.
+const TEXT_BOX_PADDING: f32 = 10.0;
+/// Height of an option in an open choice, in points.
+const ROW_HEIGHT: f32 = 34.0;
+/// How long a file is trusted before it is looked at again.
+const RECHECK: Duration = Duration::from_secs(1);
+
+/// Runs the UI components, adds the [`UiScreen`] and [`UiSettings`]
+/// resources and the [`UiAction`] message, and registers the components for
+/// scenes and the editor.
+pub struct UiPlugin;
+
+/// The system that gives the UI its input, in `Input`. Systems in `Input`
+/// that read the mouse or keyboard run after it.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct UiSystems;
+
+impl Plugin for UiPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<TypeRegistry>()
+            .init_resource::<AssetRoot>()
+            .init_resource::<UiSettings>()
+            .init_resource::<UiScreen>()
+            .add_message::<UiAction>()
+            .add_systems(InputSchedule, respond.in_set(UiSystems));
+        let mut registry = app.world_mut().resource_mut::<TypeRegistry>();
+        macro_rules! register {
+            ($($c:ty),*) => {$(
+                registry.register_component::<$c>().with_default::<$c>();
+            )*};
+        }
+        register!(
+            UiPlace, UiPanel, UiLabel, UiButton, UiPicture, UiBar, UiSlider, UiToggle, UiTextBox,
+            UiChoice
+        );
+        registry
+            .register_resource::<UiSettings>()
+            .with_default::<UiSettings>();
+    }
+}
+
+type Parts = AnyOf<(
+    &'static UiPanel,
+    &'static UiLabel,
+    &'static UiButton,
+    &'static UiPicture,
+    &'static UiBar,
+    &'static UiSlider,
+    &'static UiToggle,
+    &'static UiTextBox,
+    &'static UiChoice,
+)>;
+
+/// Everything [`UiScreen`] shows (a system parameter).
+#[derive(SystemParam)]
+pub struct UiEntities<'w, 's> {
+    shown: Query<'w, 's, (Entity, Option<&'static UiPlace>, Parts)>,
+    places: Query<'w, 's, &'static UiPlace>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    children: Query<'w, 's, &'static Children>,
+}
+
+/// Values the UI writes back.
+type Values<'w, 's> = (
+    Query<'w, 's, &'static mut UiSlider>,
+    Query<'w, 's, &'static mut UiToggle>,
+    Query<'w, 's, &'static mut UiTextBox>,
+    Query<'w, 's, &'static mut UiChoice>,
+);
+
+/// Who the mouse buttons held now belong to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Press {
+    Ui,
+    Game,
+}
+
+struct ImageFile {
+    size: Vec2,
+    changed: Option<SystemTime>,
+    checked: Instant,
+}
+
+/// The UI as it is on the screen (a resource).
+#[derive(Resource)]
+pub struct UiScreen {
+    ui: Ui,
+    specs: Vec<Spec>,
+    /// The node of each spec.
+    nodes: Vec<NodeId>,
+    font: UiFont,
+    /// The font file `font` came from, and when it was last looked at.
+    font_file: Option<(String, Option<SystemTime>, Instant)>,
+    measure: Option<Measure>,
+    images: HashMap<String, ImageFile>,
+    size: [u32; 2],
+    scale: f32,
+    press: Option<Press>,
+    pointer_over: bool,
+    /// The keyboard was used last, not the mouse.
+    keys: bool,
+    want_focus: Option<Entity>,
+    typing: bool,
+    /// The cursor was let go of for a menu.
+    released_cursor: bool,
+    problems: BTreeMap<String, String>,
+}
+
+impl Default for UiScreen {
+    fn default() -> Self {
+        let (ui, nodes) = tree::build(&[], &crate::MonospaceMeasure, |_| Vec2::ZERO);
+        Self {
+            ui,
+            specs: Vec::new(),
+            nodes,
+            font: UiFont::default(),
+            font_file: None,
+            measure: None,
+            images: HashMap::new(),
+            size: [0, 0],
+            scale: 1.0,
+            press: None,
+            pointer_over: false,
+            keys: false,
+            want_focus: None,
+            typing: false,
+            released_cursor: false,
+            problems: BTreeMap::new(),
+        }
+    }
+}
+
+/// A PNG file's width and height.
+fn png_size(path: &Path) -> Result<Vec2, String> {
+    use std::io::Read;
+    let mut head = [0; 24];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .map_err(|e| e.to_string())?;
+    if !head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("not a PNG image".into());
+    }
+    let at = |i: usize| u32::from_be_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
+    Ok(Vec2::new(at(16) as f32, at(20) as f32))
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    path.metadata().and_then(|m| m.modified()).ok()
+}
+
+impl UiScreen {
+    /// Whether the mouse is over the UI, so what it does is not for the
+    /// game.
+    pub fn pointer_over(&self) -> bool {
+        self.pointer_over
+    }
+
+    /// Whether someone is typing in a text box.
+    pub fn typing(&self) -> bool {
+        self.typing
+    }
+
+    /// The open menu that has the input: a [`UiPanel`] with `menu` set.
+    pub fn menu(&self) -> Option<Entity> {
+        self.ui.modal().and_then(|id| self.entity(id))
+    }
+
+    /// The control the keyboard works.
+    pub fn focused(&self) -> Option<Entity> {
+        self.ui.focused().and_then(|id| self.entity(id))
+    }
+
+    /// Gives the keyboard to a control: a text box to type in, or something
+    /// in the open menu. It happens at the start of the next frame.
+    pub fn focus(&mut self, entity: Entity) {
+        self.want_focus = Some(entity);
+    }
+
+    /// Where an entity is on the screen, in pixels, if it is shown.
+    pub fn rect(&self, entity: Entity) -> Option<Rect> {
+        let id = self.node(entity)?;
+        let entry = self.ui.layout_entries().iter().find(|e| e.id == id)?;
+        Some(entry.rect)
+    }
+
+    /// The entity in front at a pixel of the screen.
+    pub fn at(&self, x: f32, y: f32) -> Option<Entity> {
+        let point = Vec2::new(x, y);
+        let entry = self.ui.layout_entries().iter().rev();
+        let entry = entry
+            .filter(|e| e.clip.contains(point))
+            .find(|e| e.rect.contains(point))?;
+        self.entity(entry.id)
+    }
+
+    /// Pixels to a point.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Cuts, copies and pastes text through `clipboard`, such as the
+    /// computer's. Without it, text can be moved between text boxes.
+    pub fn set_clipboard(&mut self, clipboard: Box<dyn crate::Clipboard>) {
+        self.ui.set_clipboard(clipboard);
+    }
+
+    /// What is wrong at the moment: files that do not load.
+    pub fn problems(&self) -> impl Iterator<Item = &str> {
+        self.problems.values().map(String::as_str)
+    }
+
+    fn entity(&self, id: NodeId) -> Option<Entity> {
+        let index = self.nodes.iter().position(|n| *n == id)?;
+        self.specs.get(index).map(|s| s.entity)
+    }
+
+    fn node(&self, entity: Entity) -> Option<NodeId> {
+        let index = self.specs.iter().position(|s| s.entity == entity)?;
+        self.nodes.get(index).copied()
+    }
+
+    fn note(&mut self, file: &str, problem: Option<String>) {
+        match problem {
+            Some(problem) => {
+                let message = format!("{file}: {problem}");
+                if self.problems.get(file) != Some(&message) {
+                    eprintln!("ui: {message}");
+                    self.problems.insert(file.to_owned(), message);
+                }
+            }
+            None => {
+                self.problems.remove(file);
+            }
+        }
+    }
+
+    /// Loads the font again if it is another one now.
+    fn load_font(&mut self, settings: &UiSettings, root: &Path) -> bool {
+        let path = root.join(&settings.font);
+        if let Some((file, changed, checked)) = &mut self.font_file
+            && *file == settings.font
+        {
+            if file.is_empty() || checked.elapsed() < RECHECK {
+                return false;
+            }
+            *checked = Instant::now();
+            if modified(&path) == *changed {
+                return false;
+            }
+        }
+        if let Some((old, ..)) = self.font_file.take()
+            && !old.is_empty()
+        {
+            self.note(&old, None);
+        }
+        let changed = modified(&path);
+        self.font_file = Some((settings.font.clone(), changed, Instant::now()));
+        self.font = UiFont::default();
+        if !settings.font.is_empty() {
+            let read = std::fs::read(&path).map_err(|e| e.to_string());
+            let font = read.map(|bytes| UiFont(Some(Arc::from(bytes))));
+            match font.and_then(|f| Ok((f.engine()?, f))) {
+                Ok((engine, font)) => {
+                    self.font = font;
+                    self.measure = Some(Measure::new(engine));
+                    return true;
+                }
+                Err(e) => self.note(&settings.font, Some(e)),
+            }
+        }
+        let engine = self.font.engine().expect("Quasar's own font is valid");
+        self.measure = Some(Measure::new(engine));
+        true
+    }
+
+    /// Reads the sizes of the pictures in `specs`; whether one changed.
+    fn load_images(&mut self, specs: &[Spec], root: &Path) -> bool {
+        let mut any = false;
+        for spec in specs {
+            let Kind::Picture(UiPicture { image, .. }) = &spec.kind else {
+                continue;
+            };
+            if image.is_empty() {
+                continue;
+            }
+            let path = root.join(image);
+            if let Some(file) = self.images.get_mut(image) {
+                if file.checked.elapsed() < RECHECK {
+                    continue;
+                }
+                file.checked = Instant::now();
+                if modified(&path) == file.changed {
+                    continue;
+                }
+            }
+            let size = png_size(&path);
+            self.note(image, size.as_ref().err().cloned());
+            any = true;
+            self.images.insert(
+                image.clone(),
+                ImageFile {
+                    size: size.unwrap_or(Vec2::new(64.0, 64.0)),
+                    changed: modified(&path),
+                    checked: Instant::now(),
+                },
+            );
+        }
+        any
+    }
+
+    /// Brings the tree up to date with the entities and lays it out.
+    fn update(
+        &mut self,
+        entities: &UiEntities,
+        settings: &UiSettings,
+        root: &Path,
+        size: [u32; 2],
+    ) {
+        let specs = tree::collect(entities);
+        if specs.is_empty() && self.specs.is_empty() {
+            self.size = size;
+            return;
+        }
+        let new_font = self.load_font(settings, root);
+        let new_images = self.load_images(&specs, root);
+        let fit = |axis: usize| {
+            let fit = size[axis] as f32 / settings.size[axis];
+            if fit.is_finite() { fit } else { 1.0 }
+        };
+        let scale = (fit(0).min(fit(1)) * settings.scale).clamp(0.01, 100.0);
+        let resized = size != self.size || scale != self.scale;
+        (self.size, self.scale) = (size, scale);
+        let viewport = Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
+        let measure = self.measure.as_ref().expect("the font was loaded");
+        if new_font || new_images || specs != self.specs {
+            let images = &self.images;
+            let image = |path: &str| images.get(path).map_or(Vec2::ZERO, |i| i.size);
+            let (mut ui, nodes) = tree::build(&specs, measure, image);
+            let menu = specs
+                .iter()
+                .rposition(|s| matches!(&s.kind, Kind::Panel(p) if p.menu));
+            ui.set_modal(menu.map(|i| nodes[i]));
+            ui.layout(viewport, scale, Edges::ZERO, measure);
+            ui.carry_from(&self.ui);
+            for (from, to) in self.same_panels(&specs, &nodes) {
+                let scroll = self.ui.node(from).map_or(Vec2::ZERO, |n| n.scroll);
+                let _ = ui.set_scroll(to, scroll);
+            }
+            std::mem::swap(&mut ui.clipboard, &mut self.ui.clipboard);
+            (self.ui, self.specs, self.nodes) = (ui, specs, nodes);
+            self.ui.layout(viewport, scale, Edges::ZERO, measure);
+        } else if resized {
+            self.ui.layout(viewport, scale, Edges::ZERO, measure);
+        }
+        // Outside menus the keyboard is the game's, except while typing.
+        if self.ui.modal().is_none() && !self.types() && self.ui.open_select().is_none() {
+            self.ui.focus(None);
+        }
+    }
+
+    /// Scrolled panels that are still there: their old and new nodes.
+    fn same_panels(&self, specs: &[Spec], nodes: &[NodeId]) -> Vec<(NodeId, NodeId)> {
+        let scrolls = |s: &Spec| matches!(&s.kind, Kind::Panel(p) if p.scroll);
+        let new = specs.iter().zip(nodes).filter(|(s, _)| scrolls(s));
+        new.filter_map(|(s, to)| Some((self.node(s.entity)?, *to)))
+            .collect()
+    }
+
+    /// Whether the focused control is a text box.
+    fn types(&self) -> bool {
+        let focused = self.ui.focused().and_then(|id| self.ui.node(id));
+        focused.is_some_and(|n| matches!(n.widget, Widget::TextInput { .. }))
+    }
+
+    /// Whether a click at `point` is for the UI: on a control, or on a panel
+    /// that can be seen.
+    fn solid_at(&self, point: Vec2) -> bool {
+        if self.ui.modal().is_some() || self.ui.open_select().is_some() {
+            return true;
+        }
+        self.ui.layout_entries().iter().any(|e| {
+            e.clip.contains(point)
+                && e.rect.contains(point)
+                && self.nodes.iter().position(|n| *n == e.id).is_some_and(|i| {
+                    match &self.specs[i].kind {
+                        Kind::Panel(p) => p.color[3] > 0.0,
+                        kind => kind.is_control(),
+                    }
+                })
+        })
+    }
+
+    /// Lays the UI out for a screen of `size` pixels, if it is not already,
+    /// and says what to draw. For renderers, in `Extract`.
+    pub fn draw(
+        &mut self,
+        entities: &UiEntities,
+        settings: &UiSettings,
+        root: &AssetRoot,
+        size: [u32; 2],
+    ) -> UiDrawing {
+        self.update(entities, settings, &root.0, size);
+        let mut drawing = UiDrawing {
+            size,
+            font: self.font.clone(),
+            shapes: Vec::new(),
+        };
+        let (Some(measure), false) = (&self.measure, self.specs.is_empty()) else {
+            return drawing;
+        };
+        let mark = self.keys || self.types();
+        let mut painter =
+            draw::Painter::new(&self.ui, measure, self.scale, settings.focus_color, mark);
+        let entries: HashMap<NodeId, _> =
+            self.ui.layout_entries().iter().map(|e| (e.id, e)).collect();
+        for (spec, id) in self.specs.iter().zip(&self.nodes) {
+            if let (Some(node), Some(entry)) = (self.ui.node(*id), entries.get(id)) {
+                painter.paint(spec, node, entry);
+            }
+        }
+        if let Some(id) = self.ui.open_select()
+            && let Some(i) = self.nodes.iter().position(|n| *n == id)
+            && let Some(node) = self.ui.node(id)
+        {
+            painter.choices(&self.specs[i], node, self.ui.last_pointer);
+        }
+        drawing.shapes = painter.shapes;
+        drawing
+    }
+
+    /// Gives the UI a frame's input and takes out what it used. Returns what
+    /// happened.
+    fn input(&mut self, input: &mut FrameInput, captured: bool, dt: f32) -> Vec<UiEvent> {
+        let menu = self.ui.modal().is_some();
+        let list = self.ui.open_select().is_some();
+        let before = self.ui.focused();
+        let typing = self.types();
+        let mut events = crate::events_from_frame_input(input, &UiBindings::default());
+        events.extend(gamepad_keys(input));
+        if captured {
+            events.insert(0, UiInputEvent::PointerLeft);
+        }
+        events.retain(|event| match event {
+            UiInputEvent::PointerMoved(_) | UiInputEvent::Button { .. } => {
+                self.keys &= captured;
+                !captured
+            }
+            UiInputEvent::Scroll(_) => !captured,
+            UiInputEvent::Key { key, .. } => {
+                let moves = matches!(
+                    key,
+                    UiKey::Up
+                        | UiKey::Down
+                        | UiKey::Left
+                        | UiKey::Right
+                        | UiKey::Next
+                        | UiKey::Previous
+                        | UiKey::Activate
+                );
+                if menu && !typing && !list && moves && !self.keys {
+                    // The first key shows which control the keyboard is on.
+                    self.keys = true;
+                    return false;
+                }
+                menu || typing || list
+            }
+            UiInputEvent::Text(_) | UiInputEvent::Preedit { .. } => typing,
+            _ => true,
+        });
+        // Up and down leave a closed choice; left and right change it.
+        let focused = before.and_then(|id| self.ui.node(id));
+        if !list && focused.is_some_and(|n| matches!(n.widget, Widget::Select { .. })) {
+            for event in &mut events {
+                if let UiInputEvent::Key { key, .. } = event {
+                    *key = match *key {
+                        UiKey::Up => UiKey::Previous,
+                        UiKey::Down => UiKey::Next,
+                        other => other,
+                    };
+                }
+            }
+        }
+        let viewport = Rect::new(0.0, 0.0, self.size[0] as f32, self.size[1] as f32);
+        let Some(measure) = &self.measure else {
+            return Vec::new();
+        };
+        let frame = (self.ui).apply_events(&events, viewport, self.scale, Edges::ZERO, measure, dt);
+        // A click elsewhere ends typing, and so does Enter outside a menu.
+        let clicked = events.iter().any(|e| {
+            matches!(e, UiInputEvent::Button { button, pressed: true }
+                if *button == crate::PointerButton::Primary)
+        });
+        let submitted = (frame.events.iter()).any(|e| matches!(e, UiEvent::Submitted { .. }));
+        if typing && self.ui.focused() == before && self.ui.modal().is_none() {
+            let inside = self.ui.last_pointer.is_some_and(|p| {
+                let mut entries = self.ui.layout_entries().iter();
+                entries.any(|e| Some(e.id) == before && e.rect.contains(p))
+            });
+            if clicked && !inside || submitted {
+                self.ui.focus(None);
+            }
+        }
+
+        self.pointer_over = !captured && self.ui.last_pointer.is_some_and(|p| self.solid_at(p));
+        let buttons = [
+            MouseButton::Left,
+            MouseButton::Right,
+            MouseButton::Middle,
+            MouseButton::Back,
+            MouseButton::Forward,
+        ];
+        let held = buttons.iter().any(|b| input.mouse_held(*b));
+        let pressed = buttons.iter().any(|b| input.mouse_pressed(*b));
+        if self.press.is_none() && (held || pressed) {
+            let ui = self.pointer_over || list;
+            self.press = Some(if ui { Press::Ui } else { Press::Game });
+        }
+        let ours = match self.press {
+            Some(press) => press == Press::Ui,
+            None => self.pointer_over,
+        };
+        if !held {
+            self.press = None;
+        }
+        // Escape and Start open and close menus, which is up to the game.
+        let leaves = [
+            Button::Key(Key::Escape),
+            Button::Gamepad(GamepadButton::Start),
+        ];
+        let leave = !typing
+            && !list
+            && (leaves.iter()).any(|b| {
+                input.button_held(*b) || input.button_pressed(*b) || input.button_released(*b)
+            });
+        if menu && !leave {
+            input.consume_all();
+        } else {
+            if ours || menu {
+                input.consume_pointer();
+                input.consume_scroll();
+            }
+            if menu {
+                input.consume_relative_motion();
+                input.consume_text();
+            }
+            if typing || list {
+                input.consume_keyboard();
+                input.consume_text();
+            }
+        }
+        frame.events
+    }
+}
+
+/// The gamepad's directions, A and B as the keys that work a menu.
+fn gamepad_keys(input: &FrameInput) -> Vec<UiInputEvent> {
+    [
+        (GamepadButton::DPadUp, UiKey::Up),
+        (GamepadButton::DPadDown, UiKey::Down),
+        (GamepadButton::DPadLeft, UiKey::Left),
+        (GamepadButton::DPadRight, UiKey::Right),
+        (GamepadButton::South, UiKey::Activate),
+        (GamepadButton::East, UiKey::Cancel),
+    ]
+    .into_iter()
+    .filter(|(button, _)| input.button_pressed(Button::Gamepad(*button)))
+    .map(|(_, key)| UiInputEvent::Key {
+        key,
+        modifiers: crate::Modifiers::NONE,
+    })
+    .collect()
+}
+
+/// The size of the screen in pixels: the window's, or without one the size
+/// the UI is made for.
+pub fn screen_size(window: Option<&WindowSize>, settings: &UiSettings) -> [u32; 2] {
+    match window {
+        Some(s) if s.width > 0 && s.height > 0 => [s.width, s.height],
+        _ if settings.size.iter().all(|s| *s >= 1.0) => settings.size.map(|s| s as u32),
+        _ => [1280, 720],
+    }
+}
+
+/// `Input`: see the [module docs](self).
+#[allow(clippy::too_many_arguments)]
+fn respond(
+    mut set: ParamSet<(UiEntities, Values)>,
+    mut screen: ResMut<UiScreen>,
+    settings: Res<UiSettings>,
+    root: Res<AssetRoot>,
+    time: Res<FrameTime>,
+    mut input: ResMut<Input>,
+    size: Option<Res<WindowSize>>,
+    window: Option<Res<WindowState>>,
+    mut requests: Option<ResMut<WindowRequests>>,
+    mut actions: MessageWriter<UiAction>,
+) {
+    let screen = &mut *screen;
+    let size = screen_size(size.as_deref(), &settings);
+    screen.update(&set.p0(), &settings, &root.0, size);
+    if let Some(node) = screen.want_focus.take().and_then(|e| screen.node(e)) {
+        screen.ui.focus(Some(node));
+        screen.keys = true;
+    }
+    let captured = window.is_some_and(|w| w.cursor_captured);
+    if screen.specs.is_empty() {
+        screen.pointer_over = false;
+        screen.press = None;
+    } else {
+        let dt = time.delta.as_secs_f32();
+        let events = screen.input(&mut input.0, captured, dt);
+        let (sliders, toggles, boxes, choices) = &mut set.p1();
+        for event in events {
+            let (entity, kind) = match event {
+                UiEvent::Pressed(action) => {
+                    let Some(entity) = Entity::try_from_bits(action.0) else {
+                        continue;
+                    };
+                    (entity, UiActionKind::Clicked)
+                }
+                UiEvent::Changed { id, value } => {
+                    let Some(entity) = screen.entity(id) else {
+                        continue;
+                    };
+                    match value {
+                        UiValue::Float(v) => {
+                            if let Ok(mut c) = sliders.get_mut(entity) {
+                                c.value = v;
+                            }
+                        }
+                        UiValue::Bool(v) => {
+                            if let Ok(mut c) = toggles.get_mut(entity) {
+                                c.on = v;
+                            }
+                        }
+                        UiValue::UInt(v) => {
+                            if let Ok(mut c) = choices.get_mut(entity) {
+                                c.chosen = v;
+                            }
+                        }
+                        UiValue::Text(_) => {}
+                    }
+                    (entity, UiActionKind::Changed)
+                }
+                UiEvent::TextChanged { id, text } => {
+                    let Some(entity) = screen.entity(id) else {
+                        continue;
+                    };
+                    // From here on the component has the text.
+                    screen.ui.set_edited(id, false);
+                    if let Ok(mut c) = boxes.get_mut(entity) {
+                        c.text = text;
+                    }
+                    (entity, UiActionKind::Changed)
+                }
+                UiEvent::Submitted { id, .. } => {
+                    let Some(entity) = screen.entity(id) else {
+                        continue;
+                    };
+                    (entity, UiActionKind::Submitted)
+                }
+                _ => continue,
+            };
+            let spec = screen.specs.iter().find(|s| s.entity == entity);
+            actions.write(UiAction {
+                entity,
+                action: spec.map_or("", |s| s.kind.action()).to_owned(),
+                kind,
+            });
+        }
+    }
+    let typing = screen.types();
+    if let Some(requests) = &mut requests {
+        if typing != screen.typing {
+            requests.ime_allowed = Some(typing);
+        }
+        // A menu needs the cursor; the game gets it back afterwards.
+        let menu = screen.ui.modal().is_some();
+        if menu && captured && !screen.released_cursor {
+            requests.cursor_capture = Some(false);
+            screen.released_cursor = true;
+        } else if !menu && screen.released_cursor {
+            requests.cursor_capture = Some(true);
+            screen.released_cursor = false;
+        }
+    }
+    screen.typing = typing;
+}

@@ -18,6 +18,8 @@
 //!   `quasar-physics`.
 //! * [`sound`]: what the game sounds like (`Sound`), played by the sound
 //!   plugin in `quasar-audio`.
+//! * [`ui`]: what is on the screen in front of the game (`UiPanel`, `UiLabel`,
+//!   `UiButton` and others), run by the UI plugin in `quasar-ui`.
 //! * [`assets`]: where the game's asset files are.
 //!
 //! [`ComponentsPlugin`] registers the types and adds transform propagation
@@ -32,6 +34,7 @@ pub mod save;
 pub mod sections;
 pub mod sound;
 pub mod transform;
+pub mod ui;
 
 pub use assets::AssetRoot;
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};

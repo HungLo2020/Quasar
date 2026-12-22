@@ -304,7 +304,7 @@ mod gpu {
                     ..
                 } = &node.widget
                 {
-                    let size = theme.size(*style) * scale;
+                    let size = ui.text_size(node, *style) * scale;
                     if let Some(layout) = self.measure.wrapped_layout(
                         ui.resolve_text(text),
                         *style,
@@ -317,7 +317,7 @@ mod gpu {
                 }
                 // Rich text draws one run per row segment; warm those runs.
                 if let Widget::RichText { style, wrap, .. } = &node.widget {
-                    let size = theme.size(*style) * scale;
+                    let size = ui.text_size(node, *style) * scale;
                     let limit = match wrap {
                         crate::LabelWrap::None => f32::INFINITY,
                         crate::LabelWrap::Word => entry.rect.width,
@@ -401,13 +401,13 @@ mod gpu {
             let scale = ui.scale();
             let rect = to_rect(entry.rect);
             let padding = theme.padding * scale;
-            let font = theme.font_size * scale;
-            let small = theme.small_size * scale;
+            let font = ui.text_size(node, TextStyle::Body) * scale;
+            let small = ui.text_size(node, TextStyle::Small) * scale;
             match &node.widget {
                 Widget::Label {
                     text, style, wrap, ..
                 } => {
-                    let size = theme.size(*style) * scale;
+                    let size = ui.text_size(node, *style) * scale;
                     let layout = match wrap {
                         crate::LabelWrap::None => self.layout(ui.resolve_text(text), *style, size),
                         crate::LabelWrap::Word => self.measure.wrapped_layout(
@@ -826,13 +826,13 @@ mod gpu {
             theme: &Theme,
             scale: f32,
         ) -> Vec<(String, TextStyle, f32)> {
-            let font = theme.font_size * scale;
-            let small = theme.small_size * scale;
+            let font = ui.text_size(node, TextStyle::Body) * scale;
+            let small = ui.text_size(node, TextStyle::Small) * scale;
             match &node.widget {
                 Widget::Label { text, style, .. } => vec![(
                     ui.resolve_text(text).to_owned(),
                     *style,
-                    theme.size(*style) * scale,
+                    ui.text_size(node, *style) * scale,
                 )],
                 Widget::Button { text, .. } => {
                     vec![(ui.resolve_text(text).to_owned(), TextStyle::Body, font)]

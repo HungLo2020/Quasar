@@ -1,0 +1,609 @@
+//! The UI components in a running app, used with the mouse and keyboard the
+//! way a player, a script or an AI does.
+use quasar_components::AssetRoot;
+use quasar_input::{Key, MouseButton};
+use quasar_runtime::prelude::*;
+use quasar_ui::Rect;
+use quasar_ui::ecs::*;
+use std::time::Duration;
+
+/// What the game saw.
+#[derive(Resource, Default)]
+struct Seen {
+    actions: Vec<(String, UiActionKind)>,
+    /// The same, read in ticks.
+    ticks: Vec<String>,
+    clicks: u32,
+    escapes: u32,
+    letters: u32,
+}
+
+fn app() -> App {
+    let mut app = App::new();
+    app.add_plugins(UiPlugin)
+        .init_resource::<VirtualInput>()
+        .init_resource::<Seen>()
+        .add_systems(
+            Frame,
+            |mut seen: ResMut<Seen>, mut actions: MessageReader<UiAction>, input: Res<Input>| {
+                for a in actions.read() {
+                    seen.actions.push((a.action.clone(), a.kind));
+                }
+                seen.clicks += u32::from(input.0.mouse_pressed(MouseButton::Left));
+                seen.escapes += u32::from(input.0.pressed(Key::Escape));
+                seen.letters += u32::from(input.0.pressed(Key::KeyW));
+            },
+        )
+        .add_systems(
+            FixedTick,
+            |mut seen: ResMut<Seen>, mut actions: MessageReader<UiAction>| {
+                for a in actions.read() {
+                    seen.ticks.push(a.action.clone());
+                }
+            },
+        );
+    app.startup();
+    app
+}
+
+/// Gives commands, separated by `;`, one frame each.
+fn play(app: &mut App, commands: &str) {
+    for command in commands.split(';') {
+        let mut input = app.world_mut().resource_mut::<VirtualInput>();
+        input.apply(&command.trim().parse().unwrap());
+        frame(app);
+    }
+    // Clicks and taps let go a frame later.
+    frame(app);
+}
+
+fn frame(app: &mut App) {
+    VirtualInput::fill(app.world_mut());
+    app.frame(Duration::from_millis(16));
+}
+
+fn click(app: &mut App, entity: Entity) {
+    let r = rect(app, entity);
+    let (x, y) = (r.x + r.width / 2.0, r.y + r.height / 2.0);
+    play(app, &format!("cursor {x} {y}; click left"));
+}
+
+fn rect(app: &mut App, entity: Entity) -> Rect {
+    frame(app);
+    let screen = app.world().resource::<UiScreen>();
+    screen.rect(entity).expect("it is on the screen")
+}
+
+fn seen(app: &App) -> &Seen {
+    app.world().resource::<Seen>()
+}
+
+fn get<C: Component + Clone>(app: &App, entity: Entity) -> C {
+    app.world().get::<C>(entity).unwrap().clone()
+}
+
+fn screen(app: &App) -> &UiScreen {
+    app.world().resource::<UiScreen>()
+}
+
+/// A menu with one of each control.
+struct Menu {
+    panel: Entity,
+    button: Entity,
+    slider: Entity,
+    toggle: Entity,
+    text: Entity,
+    choice: Entity,
+}
+
+fn menu(app: &mut App, panel: UiPanel) -> Menu {
+    let w = app.world_mut();
+    let panel = w.spawn((panel, UiPlace::at(UiAnchor::Center))).id();
+    let mut slider = UiSlider::new(20.0, 0.0, 100.0, "volume");
+    slider.step = 10.0;
+    let mut child = |bundle: UiChild| {
+        let e = match bundle {
+            UiChild::Button(c) => w.spawn(c),
+            UiChild::Slider(c) => w.spawn(c),
+            UiChild::Toggle(c) => w.spawn(c),
+            UiChild::Text(c) => w.spawn(c),
+            UiChild::Choice(c) => w.spawn(c),
+        }
+        .id();
+        w.entity_mut(panel).add_child(e);
+        e
+    };
+    Menu {
+        panel,
+        button: child(UiChild::Button(UiButton::new("Start", "start"))),
+        slider: child(UiChild::Slider(slider)),
+        toggle: child(UiChild::Toggle(UiToggle::new("Music", false, "music"))),
+        text: child(UiChild::Text(UiTextBox::new("Name", "name"))),
+        choice: child(UiChild::Choice(UiChoice::new(
+            ["Easy", "Normal", "Hard"],
+            1,
+            "level",
+        ))),
+    }
+}
+
+enum UiChild {
+    Button(UiButton),
+    Slider(UiSlider),
+    Toggle(UiToggle),
+    Text(UiTextBox),
+    Choice(UiChoice),
+}
+
+#[test]
+fn things_are_where_their_place_says() {
+    let mut app = app();
+    let w = app.world_mut();
+    let size = UiPlace::default().with_size(100.0, 50.0);
+    let mut at = |anchor, margin| {
+        let place = UiPlace {
+            anchor,
+            margin,
+            ..size
+        };
+        w.spawn((UiPicture::default(), place)).id()
+    };
+    let corner = at(UiAnchor::BottomRight, 10.0);
+    let middle = at(UiAnchor::Center, 0.0);
+    let moved = w
+        .spawn((UiPicture::default(), size.with_offset(5.0, 7.0)))
+        .id();
+    let all = w.spawn((UiPicture::default(), UiPlace::everywhere())).id();
+    assert_eq!(
+        rect(&mut app, corner),
+        Rect::new(1170.0, 660.0, 100.0, 50.0)
+    );
+    assert_eq!(rect(&mut app, middle), Rect::new(590.0, 335.0, 100.0, 50.0));
+    assert_eq!(rect(&mut app, moved), Rect::new(5.0, 7.0, 100.0, 50.0));
+    assert_eq!(rect(&mut app, all), Rect::new(0.0, 0.0, 1280.0, 720.0));
+
+    // A window of twice the size shows everything twice as large, and a
+    // wide one has more room at the sides.
+    app.insert_resource(WindowSize {
+        width: 2560,
+        height: 1440,
+        scale_factor: 1.0,
+    });
+    assert_eq!(
+        rect(&mut app, middle),
+        Rect::new(1180.0, 670.0, 200.0, 100.0)
+    );
+    app.insert_resource(WindowSize {
+        width: 2000,
+        height: 720,
+        scale_factor: 1.0,
+    });
+    assert_eq!(
+        rect(&mut app, corner),
+        Rect::new(1890.0, 660.0, 100.0, 50.0)
+    );
+}
+
+#[test]
+fn panels_place_what_is_in_them() {
+    let mut app = app();
+    let w = app.world_mut();
+    let panel = |layout, align| UiPanel {
+        layout,
+        align,
+        gap: 10.0,
+        padding: 20.0,
+        ..UiPanel::default()
+    };
+    let small = UiPlace::default().with_size(40.0, 20.0);
+    let column = w.spawn(panel(UiLayout::Column, UiAlign::End)).id();
+    let first = w.spawn((UiPicture::default(), small, ChildOf(column))).id();
+    // A group without a component of the UI changes nothing.
+    let group = w.spawn(ChildOf(column)).id();
+    let wide = small.with_size(100.0, 30.0);
+    let second = w.spawn((UiPicture::default(), wide, ChildOf(group))).id();
+    // Its order puts it on top.
+    let title = small.with_order(-1);
+    let title = w.spawn((UiPicture::default(), title, ChildOf(column))).id();
+    let right = UiPlace::at(UiAnchor::TopRight);
+    let row = w
+        .spawn((panel(UiLayout::Row, UiAlign::Stretch), right))
+        .id();
+    let tall = small.with_size(40.0, 60.0);
+    let tall = w.spawn((UiPicture::default(), tall, ChildOf(row))).id();
+    let bar = w.spawn((UiBar::default(), ChildOf(row))).id();
+
+    assert_eq!(rect(&mut app, column), Rect::new(0.0, 0.0, 140.0, 130.0));
+    assert_eq!(rect(&mut app, title), Rect::new(80.0, 20.0, 40.0, 20.0));
+    assert_eq!(rect(&mut app, first), Rect::new(80.0, 50.0, 40.0, 20.0));
+    assert_eq!(rect(&mut app, second), Rect::new(20.0, 80.0, 100.0, 30.0));
+    let r = rect(&mut app, row);
+    assert_eq!((r.right(), r.height), (1280.0, 100.0));
+    assert_eq!(rect(&mut app, bar).height, 60.0);
+    assert_eq!(rect(&mut app, bar).x, rect(&mut app, tall).right() + 10.0);
+    // What is stretched still has the room it needs.
+    let stretched = panel(UiLayout::Column, UiAlign::Stretch);
+    let stretched = app.world_mut().spawn(stretched).id();
+    let wide = UiToggle::new("A switch with quite a long name", true, "");
+    let wide = (wide, ChildOf(stretched));
+    let wide = app.world_mut().spawn(wide).id();
+    let r = rect(&mut app, stretched);
+    assert_eq!(rect(&mut app, wide).width, r.width - 40.0);
+    assert!(r.width > 360.0, "{r:?}");
+
+    // Hiding the panel, or a group in it, hides what is inside.
+    app.world_mut().entity_mut(group).insert(UiPlace {
+        hidden: true,
+        ..UiPlace::default()
+    });
+    frame(&mut app);
+    assert!(screen(&app).rect(second).is_none());
+    assert!(screen(&app).rect(first).is_some());
+    app.world_mut().entity_mut(column).insert(UiPlace {
+        hidden: true,
+        ..UiPlace::default()
+    });
+    frame(&mut app);
+    assert!(screen(&app).rect(first).is_none());
+}
+
+#[test]
+fn long_labels_go_on_in_the_next_line_of_their_panel() {
+    let mut app = app();
+    let w = app.world_mut();
+    let panel = (UiPanel::default(), UiPlace::default().with_size(200.0, 0.0));
+    let panel = w.spawn(panel).id();
+    let words = "The quick brown fox jumps over the lazy dog";
+    let label = w.spawn((UiLabel::new(words), ChildOf(panel))).id();
+    let one = w.spawn((UiLabel::new("One"), ChildOf(panel))).id();
+    let (r, one) = (rect(&mut app, label), rect(&mut app, one));
+    assert!(r.width <= 168.0, "{r:?}");
+    assert!(r.height >= one.height * 2.9, "{r:?} {one:?}");
+    assert!(rect(&mut app, panel).height > r.height + one.height);
+}
+
+#[test]
+fn controls_work_with_the_mouse_and_the_game_does_not_see_it() {
+    let mut app = app();
+    let m = menu(&mut app, UiPanel::default());
+    click(&mut app, m.button);
+    click(&mut app, m.toggle);
+    // Three quarters along the slider, then dragged past its end.
+    let r = rect(&mut app, m.slider);
+    let (x, y) = (r.x + r.width * 0.74, r.y + r.height / 2.0);
+    play(&mut app, &format!("cursor {x} {y}; mousedown left"));
+    assert_eq!(get::<UiSlider>(&app, m.slider).value, 70.0);
+    play(&mut app, "cursor 1270 700; mouseup left");
+    assert_eq!(get::<UiSlider>(&app, m.slider).value, 100.0);
+    assert!(get::<UiToggle>(&app, m.toggle).on);
+    // Opens the list, and chooses its last row.
+    click(&mut app, m.choice);
+    let r = rect(&mut app, m.choice);
+    let (x, y) = (r.x + 20.0, r.bottom() + 34.0 * 2.5);
+    play(&mut app, &format!("cursor {x} {y}; click left"));
+    assert_eq!(get::<UiChoice>(&app, m.choice).chosen, 2);
+
+    use UiActionKind::*;
+    let actions: Vec<_> = seen(&app)
+        .actions
+        .iter()
+        .map(|(a, k)| (a.as_str(), *k))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            ("start", Clicked),
+            ("music", Changed),
+            ("volume", Changed),
+            ("volume", Changed),
+            ("level", Changed),
+        ]
+    );
+    // Ticks are rarer than frames here, but miss nothing.
+    assert_eq!(seen(&app).ticks.len(), 5);
+    assert_eq!(seen(&app).clicks, 0);
+    // Nor a click on the panel itself, only one beside it.
+    let r = rect(&mut app, m.panel);
+    play(
+        &mut app,
+        &format!("cursor {} {}; click left", r.x + 4.0, r.y + 4.0),
+    );
+    assert_eq!(seen(&app).clicks, 0);
+    assert!(screen(&app).pointer_over());
+    play(&mut app, "cursor 10 10; click left");
+    assert_eq!(seen(&app).clicks, 1);
+    assert!(!screen(&app).pointer_over());
+}
+
+#[test]
+fn a_press_belongs_to_where_it_began() {
+    let mut app = app();
+    let m = menu(&mut app, UiPanel::default());
+    let r = rect(&mut app, m.button);
+    let (x, y) = (r.x + 10.0, r.y + 10.0);
+    // Pressed on the button and let go elsewhere: no click, for nobody.
+    play(
+        &mut app,
+        &format!("cursor {x} {y}; mousedown left; cursor 5 5"),
+    );
+    let held = app.world().resource::<Input>();
+    assert!(!held.0.mouse_held(MouseButton::Left));
+    play(&mut app, "mouseup left");
+    // Pressed in the game: the game keeps it over the button.
+    play(&mut app, &format!("mousedown left; cursor {x} {y}"));
+    let held = app.world().resource::<Input>();
+    assert!(held.0.mouse_held(MouseButton::Left));
+    play(&mut app, "mouseup left");
+    assert!(seen(&app).actions.is_empty(), "{:?}", seen(&app).actions);
+    assert_eq!(seen(&app).clicks, 1);
+}
+
+#[test]
+fn typing_goes_to_the_text_box_only() {
+    let mut app = app();
+    let m = menu(&mut app, UiPanel::default());
+    app.world_mut().get_mut::<UiTextBox>(m.text).unwrap().limit = 5;
+    play(&mut app, "press W; release W");
+    assert_eq!(seen(&app).letters, 1);
+    click(&mut app, m.text);
+    assert!(screen(&app).typing());
+    play(
+        &mut app,
+        "text Mat; press W; text w; release W; tap Backspace",
+    );
+    play(&mut app, "text t; tap ArrowLeft; text -; text too long");
+    assert_eq!(get::<UiTextBox>(&app, m.text).text, "Mat-t");
+    assert_eq!(seen(&app).letters, 1, "the game does not walk meanwhile");
+    // The game may change it while someone types.
+    app.world_mut().get_mut::<UiTextBox>(m.text).unwrap().text = "Max".into();
+    play(&mut app, "text !; tap Enter");
+    assert_eq!(get::<UiTextBox>(&app, m.text).text, "Max!");
+    let last = seen(&app).actions.last().unwrap();
+    assert_eq!(last, &("name".to_owned(), UiActionKind::Submitted));
+    // Enter ends it, and so do Escape and a click elsewhere.
+    assert!(!screen(&app).typing());
+    click(&mut app, m.text);
+    play(&mut app, "tap Escape");
+    assert!(!screen(&app).typing());
+    assert_eq!(seen(&app).escapes, 0);
+    click(&mut app, m.text);
+    play(&mut app, "cursor 5 5; click left");
+    assert!(!screen(&app).typing());
+    play(&mut app, "tap W");
+    assert_eq!(seen(&app).letters, 2);
+}
+
+#[test]
+fn a_menu_works_with_the_keyboard_and_a_gamepad() {
+    let mut app = app();
+    let hud = app
+        .world_mut()
+        .spawn(UiButton::new("In the game", "hud"))
+        .id();
+    // Without a menu, keys are the game's.
+    play(&mut app, "tap Enter; tap Tab; tap Enter; tap W");
+    assert!(seen(&app).actions.is_empty());
+    assert_eq!(seen(&app).letters, 1);
+
+    let m = menu(&mut app, UiPanel::menu());
+    frame(&mut app);
+    assert_eq!(screen(&app).menu(), Some(m.panel));
+    assert_eq!(screen(&app).focused(), Some(m.button));
+    // The first key only shows where the keyboard is.
+    play(&mut app, "tap ArrowDown");
+    assert_eq!(screen(&app).focused(), Some(m.button));
+    play(&mut app, "tap Enter; tap ArrowDown; tap ArrowRight");
+    assert_eq!(get::<UiSlider>(&app, m.slider).value, 30.0);
+    play(
+        &mut app,
+        "padpress d_pad_down; padrelease d_pad_down; padpress south",
+    );
+    assert!(get::<UiToggle>(&app, m.toggle).on);
+    // Past the text box to the choice: left and right change it, down goes on.
+    play(&mut app, "tap ArrowDown; tap ArrowDown; tap ArrowRight");
+    assert_eq!(get::<UiChoice>(&app, m.choice).chosen, 2);
+    // Enter opens its list, where up and down choose, and closes it again.
+    play(&mut app, "tap Enter");
+    assert_eq!(get::<UiChoice>(&app, m.choice).chosen, 2);
+    play(&mut app, "tap ArrowUp; tap Enter");
+    assert_eq!(get::<UiChoice>(&app, m.choice).chosen, 1);
+    play(&mut app, "tap ArrowUp");
+    assert_eq!(screen(&app).focused(), Some(m.text));
+    play(&mut app, "tap ArrowUp; tap W");
+    let clicked = ("start".to_owned(), UiActionKind::Clicked);
+    assert_eq!(seen(&app).actions[0], clicked);
+    assert_eq!(seen(&app).letters, 1, "the game does not see keys");
+    assert_eq!(seen(&app).escapes, 0);
+    play(&mut app, "tap Escape");
+    assert_eq!(seen(&app).escapes, 1, "but it can close the menu");
+
+    // Clicks beside the menu do nothing, not even on other buttons.
+    let before = seen(&app).actions.len();
+    click(&mut app, hud);
+    play(&mut app, "cursor 1200 700; click left");
+    assert_eq!(seen(&app).actions.len(), before);
+    assert_eq!(seen(&app).clicks, 0);
+    app.world_mut().entity_mut(m.panel).despawn();
+    click(&mut app, hud);
+    assert_eq!(seen(&app).actions.last().unwrap().0, "hud");
+}
+
+#[test]
+fn a_menu_gets_the_cursor_and_gives_it_back() {
+    let mut app = app();
+    init_window(&mut app);
+    let captured = |app: &mut App, on| {
+        app.world_mut()
+            .resource_mut::<WindowState>()
+            .cursor_captured = on;
+    };
+    let wish = |app: &mut App| {
+        let mut requests = app.world_mut().resource_mut::<WindowRequests>();
+        requests.cursor_capture.take()
+    };
+    captured(&mut app, true);
+    let button = app.world_mut().spawn(UiButton::new("a", "a")).id();
+    // The cursor of a first-person game is nowhere: no clicks on the HUD.
+    click(&mut app, button);
+    assert_eq!((seen(&app).actions.len(), seen(&app).clicks), (0, 1));
+    assert_eq!(wish(&mut app), None);
+    let m = menu(&mut app, UiPanel::menu());
+    frame(&mut app);
+    assert_eq!(wish(&mut app), Some(false));
+    captured(&mut app, false);
+    frame(&mut app);
+    assert_eq!(wish(&mut app), None);
+    app.world_mut().entity_mut(m.panel).despawn();
+    frame(&mut app);
+    assert_eq!(wish(&mut app), Some(true));
+}
+
+fn init_window(app: &mut App) {
+    quasar_runtime::init_window_resources(app);
+}
+
+#[test]
+fn a_panel_scrolls_and_clips_what_does_not_fit() {
+    let mut app = app();
+    let w = app.world_mut();
+    let list = UiPanel {
+        scroll: true,
+        padding: 0.0,
+        gap: 0.0,
+        ..UiPanel::default()
+    };
+    let list = w
+        .spawn((list, UiPlace::default().with_size(200.0, 100.0)))
+        .id();
+    let place = UiPlace::default().with_size(200.0, 50.0);
+    let rows: Vec<Entity> = (0..10)
+        .map(|i| {
+            let button = UiButton::new(format!("{i}"), format!("{i}"));
+            w.spawn((button, place, ChildOf(list))).id()
+        })
+        .collect();
+    assert_eq!(rect(&mut app, rows[9]).y, 450.0);
+    play(&mut app, "cursor 50 50; scroll 0 -100");
+    assert_eq!(rect(&mut app, rows[9]).y, 50.0);
+    // Changing the UI keeps the place.
+    app.world_mut().get_mut::<UiButton>(rows[9]).unwrap().text = "Last".into();
+    assert_eq!(rect(&mut app, rows[9]).y, 50.0);
+    click(&mut app, rows[9]);
+    assert_eq!(seen(&app).actions.last().unwrap().0, "9");
+    // What was scrolled away cannot be clicked where it would be.
+    play(&mut app, "cursor 50 130; click left");
+    assert_eq!(seen(&app).actions.len(), 1);
+}
+
+/// A 3 by 5 PNG file (its header; nothing reads the rest).
+fn png(path: &std::path::Path, width: u32, height: u32) {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    bytes.extend(width.to_be_bytes());
+    bytes.extend(height.to_be_bytes());
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn the_drawing_has_every_part_and_says_what_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    png(&dir.path().join("heart.png"), 30, 20);
+    let mut app = app();
+    app.insert_resource(AssetRoot(dir.path().to_owned()));
+    menu(&mut app, UiPanel::default());
+    let w = app.world_mut();
+    let heart = w
+        .spawn((UiPicture::new("heart.png"), UiPlace::at(UiAnchor::Top)))
+        .id();
+    w.spawn(UiPicture::new("nothing.png"));
+    w.resource_mut::<UiSettings>().font = "no.ttf".into();
+    let r = rect(&mut app, heart);
+    assert_eq!((r.width, r.height), (30.0, 20.0));
+    let problems: Vec<String> = screen(&app).problems().map(str::to_owned).collect();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+
+    app.add_systems(
+        Extract,
+        |mut screen: ResMut<UiScreen>,
+         entities: UiEntities,
+         settings: Res<UiSettings>,
+         root: Res<AssetRoot>,
+         mut commands: Commands| {
+            let drawing = screen.draw(&entities, &settings, &root, [640, 360]);
+            commands.insert_resource(Drawn(drawing));
+        },
+    );
+    frame(&mut app);
+    let drawing = &app.world().resource::<Drawn>().0;
+    // For the size asked for, not the window's.
+    assert_eq!(drawing.size, [640, 360]);
+    let text = |wanted: &str| {
+        let mut shapes = drawing.shapes.iter();
+        shapes.any(|s| matches!(&s.shape, UiShape::Text { text, .. } if text == wanted))
+    };
+    for wanted in ["Start", "Music", "Name", "Normal"] {
+        assert!(text(wanted), "{wanted} is missing");
+    }
+    assert!(!text("Easy"), "the list is closed");
+    let picture = (drawing.shapes.iter()).find_map(|s| match &s.shape {
+        UiShape::Picture { rect, image, .. } if image == "heart.png" => Some(*rect),
+        _ => None,
+    });
+    assert_eq!(picture, Some(Rect::new(312.5, 0.0, 15.0, 10.0)));
+}
+
+#[derive(Resource)]
+struct Drawn(UiDrawing);
+
+#[test]
+fn every_component_is_registered_with_a_default_that_loads() {
+    let app = app();
+    let registry = app.world().resource::<quasar_reflect::TypeRegistry>();
+    for name in [
+        "UiPlace",
+        "UiPanel",
+        "UiLabel",
+        "UiButton",
+        "UiPicture",
+        "UiBar",
+        "UiSlider",
+        "UiToggle",
+        "UiTextBox",
+        "UiChoice",
+        "UiSettings",
+    ] {
+        let r = registry.get(name).unwrap_or_else(|| panic!("{name}"));
+        let default = r.default_value().unwrap();
+        r.check(&default).unwrap();
+        // Hand-written files name only what differs.
+        r.check(&serde_json::json!({})).unwrap();
+    }
+}
+
+/// How long a large UI takes. Run with `--release --ignored --nocapture`.
+#[test]
+#[ignore = "timing"]
+fn cost() {
+    let mut app = app();
+    let w = app.world_mut();
+    for _ in 0..20 {
+        let panel = w.spawn(UiPanel::default()).id();
+        for i in 0..50 {
+            w.spawn((UiLabel::new(format!("Label {i}")), ChildOf(panel)));
+        }
+    }
+    frame(&mut app);
+    let time = |app: &mut App, what: &str, mut change: Box<dyn FnMut(&mut App, u32)>| {
+        let start = std::time::Instant::now();
+        for i in 0..100 {
+            change(app, i);
+            frame(app);
+        }
+        println!("{what}: {:?} a frame", start.elapsed() / 100);
+    };
+    time(&mut app, "1000 labels", Box::new(|_, _| {}));
+    let score = app.world_mut().spawn(UiLabel::new("0")).id();
+    let change = move |app: &mut App, i: u32| {
+        app.world_mut().get_mut::<UiLabel>(score).unwrap().text = i.to_string();
+    };
+    time(&mut app, "1000 labels, one changing", Box::new(change));
+}

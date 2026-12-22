@@ -1,6 +1,7 @@
 //! The standard renderer (feature `standard`): draws the built-in
 //! components of `quasar-components` ([`Camera`], [`Mesh`], [`Sprite`],
-//! [`Light`], [`Text`]) with no game code, and moves [`Animation`]s on.
+//! [`Light`], [`Text`] and the UI) with no game code, and moves
+//! [`Animation`]s on.
 //!
 //! [`StandardRenderPlugin`] adds an `Extract` system that copies them into
 //! a [`StandardFrame`] each frame, and a [`RenderSetup`] whose composer
@@ -20,7 +21,7 @@ use crate::{CameraOverride, Composer, FeatureContext, FeatureOutput, FeatureStat
 use quasar_components::render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
 };
-use quasar_components::{DrawnTransforms, GlobalTransform, MotionSystems};
+use quasar_components::{DrawnTransforms, GlobalTransform, MotionSystems, SmoothMotion};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3};
@@ -29,7 +30,7 @@ use quasar_render_3d::{
     Material, Mesh as GpuMesh, MeshData, MeshFacePolicy, PassOptions, ShadingModel, SkinnedCrowd,
     SkinningPass, SubmissionConfig, SurfaceDraw3D, SurfaceRenderState3D, UploadedModel,
 };
-use quasar_runtime::{App, Extract, Frame, Plugin};
+use quasar_runtime::{App, Extract, Frame, Plugin, WindowSize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,8 +39,10 @@ use vulkanic_gal::CommandBuffer;
 
 mod models;
 mod shadows;
+mod ui;
 
 pub use models::{Models, SceneModel};
+pub use ui::{UI_ORDER, UiFeature, extract_ui};
 
 pub use quasar_components::AssetRoot;
 
@@ -190,6 +193,42 @@ pub fn extract_standard(
     out.insert(frame);
 }
 
+/// Draws `app`'s game as it is now, as RGBA pixels, without a window: for
+/// tests, tools and `--screenshot` options.
+pub fn screenshot(app: &mut App, size: (u32, u32)) -> Result<Vec<u8>, String> {
+    let text = |e: quasar_frame::GraphicsError| e.to_string();
+    let world = app.world_mut();
+    let setup = world.get_resource::<RenderSetup>().cloned();
+    let setup = setup.ok_or("the game has no renderer")?;
+    let gpu = Gpu::headless().map_err(text)?;
+    let mut composer = setup.build(&gpu).map_err(text)?;
+    let target = quasar_frame::OffscreenTarget::new(&gpu, size.0, size.1).map_err(text)?;
+    // As it is, not on its way there; and the UI for this size.
+    let smooth = world.remove_resource::<SmoothMotion>();
+    let window = world.remove_resource::<WindowSize>();
+    world.insert_resource(SmoothMotion(false));
+    world.insert_resource(WindowSize {
+        width: size.0,
+        height: size.1,
+        scale_factor: 1.0,
+    });
+    quasar_components::propagate_transforms(world);
+    world.insert_resource(Extracted::default());
+    world.run_schedule(Extract);
+    let snapshot = std::mem::take(&mut world.resource_mut::<Extracted>().0);
+    world.remove_resource::<WindowSize>();
+    if let Some(window) = window {
+        world.insert_resource(window);
+    }
+    world.insert_resource(smooth.unwrap_or_default());
+    let report = composer.render_offscreen(&gpu, &target, &snapshot.view());
+    let report = report.map_err(text)?;
+    composer.release(&gpu).map_err(text)?;
+    target.release(&gpu).map_err(text)?;
+    gpu.wait().map_err(text)?;
+    Ok(report.rgba)
+}
+
 type FeatureFactory = Arc<dyn Fn(&Gpu, &mut Composer) -> GraphicsResult<()> + Send + Sync>;
 
 /// Draws the built-in components: registers them (through
@@ -224,9 +263,9 @@ impl Plugin for StandardRenderPlugin {
             app.add_plugins(quasar_components::ComponentsPlugin::default());
         }
         let extra = self.extra.clone();
-        app.add_plugins(RenderGraphPlugin)
+        app.add_plugins((RenderGraphPlugin, quasar_ui::ecs::UiPlugin))
             .init_resource::<AssetRoot>()
-            .add_systems(Extract, extract_standard.after(MotionSystems));
+            .add_systems(Extract, (extract_standard.after(MotionSystems), extract_ui));
         let root = app.world().resource::<AssetRoot>().0.clone();
         let models = Models::new(root.clone());
         app.insert_resource(models.clone())
@@ -237,6 +276,7 @@ impl Plugin for StandardRenderPlugin {
                 0,
                 StandardFeature::with_models(gpu, root.clone(), models.clone())?,
             );
+            composer.add(UI_ORDER, UiFeature::new(gpu, root.clone())?);
             if let Some(extra) = &extra {
                 extra(gpu, &mut composer)?;
             }
@@ -363,8 +403,6 @@ struct Image {
 
 use crate::pipeline::read_png;
 
-/// DejaVu Sans (Bitstream Vera licence, see `assets/fonts/DejaVu-LICENSE.txt`).
-const FONT: &[u8] = include_bytes!("../assets/fonts/DejaVuSans.ttf");
 /// Text is rasterized at this many pixels per line.
 const TEXT_PX: f32 = 64.0;
 
@@ -706,13 +744,7 @@ impl StandardFeature {
             return;
         }
         if self.fonts.is_none() {
-            let mut stack = quasar_text::FontStack::new();
-            stack.add_font(
-                quasar_text::FontData::new("DejaVuSans.ttf", FONT.to_vec())
-                    .with_license("Bitstream Vera / public-domain changes"),
-            );
-            stack.with_default_family("DejaVu Sans");
-            match stack.build("en-US") {
+            match quasar_ui::ecs::UiFont::default().engine() {
                 Ok(engine) => self.fonts = Some((engine, quasar_text::GlyphRasterizer::new())),
                 Err(e) => {
                     self.problem(format!("text font: {e}"));

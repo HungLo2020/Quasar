@@ -66,6 +66,25 @@ pub struct Shutdown;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Suspend;
 
+/// Whether messages move on this frame: not until a tick ran since they last
+/// did, so tick systems also see what was sent in a frame no tick was due in.
+/// With no ticks for two steps (a frozen clock, a game without them) they
+/// move on anyway.
+fn messages_due(
+    clock: Res<Clock>,
+    time: Res<FrameTime>,
+    mut tick: Local<u64>,
+    mut waited: Local<Duration>,
+) -> bool {
+    *waited += time.delta;
+    if clock.tick() == *tick && !clock.is_frozen() && *waited <= clock.step_duration() * 2 {
+        return false;
+    }
+    *tick = clock.tick();
+    *waited = Duration::ZERO;
+    true
+}
+
 /// How a schedule runs its systems.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleMode {
@@ -300,7 +319,7 @@ impl App {
         app.set_schedule_mode(Render, ScheduleMode::SingleThreaded);
         app.set_schedule_mode(TickEnd, ScheduleMode::Ordered);
         app.set_schedule_mode(PreFrame, ScheduleMode::Ordered);
-        app.add_systems(Input, message_update_system);
+        app.add_systems(Input, message_update_system.run_if(messages_due));
         app
     }
 
@@ -423,7 +442,8 @@ impl App {
     }
 
     /// Registers a message type, so `MessageWriter<T>`/`MessageReader<T>`
-    /// work and its buffers rotate once per frame.
+    /// work. Systems of any schedule can read a message sent in any other:
+    /// it is dropped once a whole frame with a tick has passed.
     pub fn add_message<T: Message>(&mut self) -> &mut Self {
         if !self.world.contains_resource::<Messages<T>>() {
             MessageRegistry::register_message::<T>(&mut self.world);

@@ -3875,13 +3875,17 @@ dependencies = [
  "quasar-components",
  "quasar-ecs",
  "quasar-frame",
+ "quasar-input",
  "quasar-math",
  "quasar-reflect",
+ "quasar-render-2d",
  "quasar-render-3d",
  "quasar-runtime",
  "quasar-text",
+ "quasar-ui",
  "serde",
  "serde_json",
+ "tempfile",
  "vulkanic-gal",
 ]
 
@@ -4023,13 +4027,18 @@ name = "quasar-ui"
 version = "0.2.42"
 dependencies = [
  "accesskit",
+ "quasar-components",
  "quasar-config",
+ "quasar-ecs",
  "quasar-frame",
  "quasar-input",
  "quasar-math",
+ "quasar-reflect",
  "quasar-render-2d",
+ "quasar-runtime",
  "quasar-text",
  "serde",
+ "serde_json",
  "tempfile",
  "vulkanic-gal",
 ]

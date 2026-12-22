@@ -284,9 +284,9 @@ impl Ui {
         let theme = &self.theme;
         let sprites = &theme.sprites;
         let scale = self.scale;
-        let font = theme.font_size * scale;
-        let small = theme.small_size * scale;
-        let heading = theme.heading_size * scale;
+        let font = self.text_size(node, TextStyle::Body) * scale;
+        let small = self.text_size(node, TextStyle::Small) * scale;
+        let heading = self.text_size(node, TextStyle::Heading) * scale;
         let padding = theme.padding * scale;
         let paint = Paint::new(theme, node.colors.as_ref(), node.style.as_ref());
         let rect = entry.rect;
@@ -816,7 +816,7 @@ impl Ui {
                 }
             }
             Widget::RichText { style, wrap, .. } => {
-                let size = theme.size(*style) * scale;
+                let size = self.text_size(node, *style) * scale;
                 let limit = match wrap {
                     crate::LabelWrap::None => f32::INFINITY,
                     crate::LabelWrap::Word => entry.rect.width,
@@ -981,15 +981,18 @@ impl Ui {
         let Some((id, rect, row)) = self.select_dropdown() else {
             return;
         };
-        let Some(Widget::Select {
+        let Some(node) = self.nodes.get(&id) else {
+            return;
+        };
+        let Widget::Select {
             options, selected, ..
-        }) = self.nodes.get(&id).map(|node| &node.widget)
+        } = &node.widget
         else {
             return;
         };
         let theme = &self.theme;
         let scale = self.scale;
-        let font = theme.font_size * scale;
+        let font = self.text_size(node, TextStyle::Body) * scale;
         let padding = theme.padding * scale;
         let pad = 4.0 * scale;
         out.push(PaintCommand::PushClip(self.viewport));
