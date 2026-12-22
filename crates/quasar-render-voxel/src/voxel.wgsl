@@ -9,8 +9,10 @@ struct Instance {
     scale: f32,
     grid: u32,
     flags: u32,
-    _pad0: u32,
-    _pad1: u32,
+    // Light per cell: the first word plus one (0: only baked light), and
+    // the cells along the chunk's edge.
+    light: u32,
+    light_edge: u32,
 };
 struct GridData {
     model: mat4x4<f32>,
@@ -46,6 +48,7 @@ override LAYER: f32 = 0.0;
 @group(0) @binding(8) var<storage, read> geometry: array<u32>;
 @group(0) @binding(9) var<uniform> frame: Frame;
 @group(0) @binding(10) var<storage, read> grids: array<GridData>;
+@group(0) @binding(11) var<storage, read> cell_lights: array<u32>;
 
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
@@ -63,6 +66,7 @@ struct VertexOutput {
     // Free for game vertex formats and fragment programs; zero by default.
     @location(11) custom: vec4<f32>,
     @location(12) @interpolate(flat) custom_flat: vec4<u32>,
+    @location(14) @interpolate(flat) instance: u32,
 };
 
 fn place(instance_index: u32, local: vec3<f32>, normal: vec3<f32>) -> VertexOutput {
@@ -85,7 +89,107 @@ fn place(instance_index: u32, local: vec3<f32>, normal: vec3<f32>) -> VertexOutp
     out.light = vec2<f32>(0.0, 1.0);
     out.custom = vec4<f32>(0.0);
     out.custom_flat = vec4<u32>(0u);
+    out.instance = instance_index;
     return out;
+}
+
+// The word of a cell (a LightBrick): 7 bits each of red, green, blue and sky
+// light, and a top bit where light doesn't get in. Cells run from -1 to edge.
+fn cell_light_word(first: u32, edge: i32, cell: vec3<i32>) -> u32 {
+    let c = clamp(cell + 1, vec3<i32>(0), vec3<i32>(edge + 1));
+    return cell_lights[first + u32(c.x + (c.y + c.z * (edge + 2)) * (edge + 2))];
+}
+
+fn unpack_cell_light(word: u32) -> vec4<f32> {
+    let v = vec4<u32>(word, word >> 7u, word >> 14u, word >> 21u) & vec4<u32>(127u);
+    return vec4<f32>(v) / 127.0;
+}
+
+// Whether the instance has light per cell.
+fn has_cell_light(instance_index: u32) -> bool {
+    return instances[instance_index].light != 0u;
+}
+
+// Red, green, blue and sky light (0..1) on a surface from the cells before
+// it: the average of the open ones around the point half a cell out along
+// the normal. On a face of a block that is the smooth light a mesher bakes.
+// `voxel` is a VertexOutput's `local`; `normal` is in world space.
+fn cell_light(instance_index: u32, voxel: vec3<f32>, normal: vec3<f32>) -> vec4<f32> {
+    let instance = instances[instance_index];
+    let first = instance.light - 1u;
+    let edge = i32(instance.light_edge);
+    let model = grids[instance.grid].model;
+    let n = normalize(normal * mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz));
+    let q = (voxel - instance.origin) / instance.scale + n * 0.5 - 0.5;
+    var base = floor(q + 0.001);
+    var f = max(q - base, vec3<f32>(0.0));
+    f = select(f, vec3<f32>(0.0), f < vec3<f32>(0.002));
+    let low = vec3<i32>(base);
+    // Which of the eight cells are open, and which is the nearest.
+    var words: array<u32, 8>;
+    for (var i = 0; i < 8; i++) {
+        words[i] = cell_light_word(first, edge, low + vec3<i32>(i & 1, (i >> 1u) & 1, i >> 2u));
+    }
+    let nearest = i32(f.x > 0.5) + 2 * i32(f.y > 0.5) + 4 * i32(f.z > 0.5);
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let far = vec3<f32>(f32(i & 1), f32((i >> 1u) & 1), f32(i >> 2u));
+        let w3 = mix(1.0 - f, f, far);
+        let w = w3.x * w3.y * w3.z;
+        if (w <= 0.0 || (words[i] >> 31u) != 0u) { continue; }
+        // Not round a corner between two walls.
+        let away = i ^ nearest;
+        if (away == 3 || away == 5 || away == 6) {
+            let a = away & -away;
+            if ((words[nearest ^ a] >> 31u) != 0u && (words[i ^ a] >> 31u) != 0u) { continue; }
+        }
+        sum += unpack_cell_light(words[i]) * w;
+        total += w;
+    }
+    if (total <= 0.0) {
+        // In the middle of solid cells: what a lamp there gives off.
+        return unpack_cell_light(words[nearest]);
+    }
+    return sum / total;
+}
+
+// A point just inside a quad from its corner at `corner`, with `opposite`
+// across from it (both a VertexOutput's `local`). The corner itself is as
+// near to the cells before the quad as to those beside it.
+fn inside_quad(corner: vec3<f32>, opposite: vec3<f32>) -> vec3<f32> {
+    let d = opposite - corner;
+    return corner + d * (0.004 / max(length(d), 0.004));
+}
+
+// Puts light per cell into a vertex, where its chunk has it, as it is at
+// `at` (in the space of `local`).
+fn with_cell_light(v: VertexOutput, at: vec3<f32>) -> VertexOutput {
+    var out = v;
+    if (has_cell_light(v.instance)) {
+        let light = cell_light(v.instance, at, v.normal);
+        out.light = vec2<f32>(max(light.r, max(light.g, light.b)), light.a);
+    }
+    return out;
+}
+
+// Red, green, blue and sky light (0..1) on the spot being drawn, from the
+// chunk's light per cell or baked into its geometry (white block light then).
+// `normal` is the side that is seen, in world space.
+fn surface_light(in: VertexOutput, normal: vec3<f32>) -> vec4<f32> {
+    if (has_cell_light(in.instance)) {
+        return cell_light(in.instance, in.local, normal);
+    }
+    return vec4<f32>(in.light.xxx, in.light.y);
+}
+
+// The color of block light where it outshines the sky, white elsewhere.
+fn light_hue(light: vec4<f32>) -> vec3<f32> {
+    let block = max(light.r, max(light.g, light.b));
+    var hue = vec3<f32>(1.0);
+    if (block > 0.001) { hue = light.rgb / block; }
+    let weight = clamp((block - light.a * frame.shading.z) * 3.0, 0.0, 1.0);
+    return mix(vec3<f32>(1.0), hue, weight);
 }
 
 fn unpack_tint(t: u32) -> vec4<f32> {
@@ -110,7 +214,9 @@ fn vertex_packed(vertex: u32, instance: u32) -> VertexOutput {
     out.material1 = v.material;
     out.ao = v.ao;
     out.light = v.light;
-    return out;
+    if (!has_cell_light(instance)) { return out; }
+    let across = qv_packed_quad_vertex(w0, geometry[quad * 3u + 1u], geometry[quad * 3u + 2u], (corner + 2u) % 4u);
+    return with_cell_light(out, inside_quad(out.local, place(instance, across.position, v.normal).local));
 }
 
 @vertex
@@ -129,7 +235,10 @@ fn vertex_model(vertex: u32, instance: u32) -> VertexOutput {
     out.ao = v.ao;
     out.light = v.light;
     out.tint = unpack_tint(geometry[base + 4u]);
-    return out;
+    if (!has_cell_light(instance)) { return out; }
+    let other = (vertex ^ 2u) * 5u;
+    let across = qv_model_vertex(geometry[other], geometry[other + 1u], geometry[other + 2u], geometry[other + 3u], geometry[other + 4u]);
+    return with_cell_light(out, inside_quad(out.local, place(instance, across.position, v.normal).local));
 }
 
 // Quads in the game's VoxelVertexFormat; `custom_vertex` is appended
@@ -141,7 +250,10 @@ fn vs_custom(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
 
 // Also called by pass programs' vertex wrappers (entry points can't be).
 fn vertex_custom(vertex: u32, instance: u32) -> VertexOutput {
-    return custom_vertex(vertex / 4u, vertex % 4u, instance);
+    let out = custom_vertex(vertex / 4u, vertex % 4u, instance);
+    if (!has_cell_light(instance)) { return out; }
+    let across = custom_vertex(vertex / 4u, (vertex + 2u) % 4u, instance);
+    return with_cell_light(out, inside_quad(out.local, across.local));
 }
 
 @vertex
@@ -161,7 +273,7 @@ fn vertex_smooth(vertex: u32, instance: u32) -> VertexOutput {
     out.ao = 1.0;
     out.light = vec2<f32>(0.0, 1.0);
     out.smooth_surface = 1u;
-    return out;
+    return with_cell_light(out, out.local);
 }
 
 fn sample_material(material: u32, uv: vec2<f32>) -> vec4<f32> {
@@ -241,14 +353,17 @@ fn shade(in: VertexOutput, front: bool) -> vec4<f32> {
     if ((record.flags & 1u) != 0u && albedo.a < record.cutoff) { discard; }
     let ao = mix(1.0 - frame.shading.x, 1.0, in.ao);
     var brightness = 1.0;
+    var hue = vec3<f32>(1.0);
     if (frame.shading.y > 0.5) {
-        let level = max(in.light.x, in.light.y * frame.shading.z);
+        let cells = surface_light(in, n);
+        let level = max(max(cells.r, max(cells.g, cells.b)), cells.a * frame.shading.z);
         var light = level * level;
         // Colours that stay undecoded are lit as the eye sees it.
         if (undecoded && !decodes_colors()) { light = encode_srgb(vec3<f32>(light)).x; }
         brightness = mix(frame.fog_range.z, 1.0, light);
+        hue = light_hue(cells);
     }
-    let base = albedo.rgb * ao * brightness;
+    let base = albedo.rgb * ao * brightness * hue;
     var result = lit_color(base, n, n, in.position, frame.shading.w, frame.specular, true);
     var glow = emission(in.material0, in.uv, in.local, n, in.smooth_surface == 1u);
     if (undecoded) { glow = chosen_color(glow); }

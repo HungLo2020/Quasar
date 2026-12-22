@@ -6,6 +6,8 @@
 //!   direction or none, blocks that stop light on some sides, optional
 //!   bounds and a reproducible update order, over `quasar-voxel`'s
 //!   propagator.
+//! * [`grid_light`]: light between grids: ships and other moving grids get
+//!   the light around them, and cast shadows and light in return.
 //! * [`generate`]: a staged generation pipeline (status pyramid) that runs
 //!   waves of tasks on the job pool with thread-count-independent results.
 //! * [`codec`]: a chunk-column codec for `quasar-world` stores.
@@ -20,7 +22,9 @@
 
 pub mod codec;
 pub mod conformance;
+mod covered;
 pub mod generate;
+pub mod grid_light;
 pub mod light;
 #[cfg(feature = "live")]
 pub mod live;
@@ -29,7 +33,9 @@ pub mod sculpt;
 pub mod structure;
 
 pub use codec::{Column, ColumnCodec};
+pub use covered::{CoveredCell, LightOverlay};
 pub use generate::{Pipeline, Stage, StageCtx};
+pub use grid_light::{GridLight, GridPlace, LightHost, LitGrid, light_grids};
 pub use light::{
     Bounds, LightChannels, LightConfig, LightEngine, LightKind, LightProperties, LightRules,
     LightStats, Sky,

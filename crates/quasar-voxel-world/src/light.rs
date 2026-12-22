@@ -22,15 +22,19 @@
 //! * [`LightConfig::bounds`] optionally limits light to a box.
 //! * [`LightConfig::order`] picks the queue discipline, so the update order is
 //!   reproducible and can match a reference.
+//! * [`LightEngine::covered`] holds what other grids, such as ships, put in
+//!   the way of this one's light, and their lamps. See
+//!   [`grid_light`](crate::grid_light).
 //!
 //! Only loaded chunks are touched. [`LightEngine::light_chunks`] lights new
 //! chunks from their emitters, the sky and their loaded neighbors;
 //! [`LightEngine::on_edit`] relights after blocks change.
 
+use crate::covered::LightOverlay;
 use quasar_math::IVec3;
 use quasar_voxel::{
-    ChannelId, ChunkLayout, Cursor, Face, PropagationRules, PropagationStats, Propagator,
-    QueueDiscipline, Up, Volume,
+    ChannelId, ChunkLayout, Cursor, Face, LightBrick, PropagationRules, PropagationStats,
+    Propagator, QueueDiscipline, Up, Volume,
 };
 
 /// Which light a property query is about.
@@ -183,12 +187,25 @@ pub struct LightRules<'a, P> {
     pub props: &'a P,
     pub block: ChannelId<u32>,
     pub kind: LightKind,
+    /// What else is in the cells; `None` for only the blocks.
+    pub covered: Option<&'a LightOverlay>,
 }
 
 impl<P: LightProperties> LightRules<'_, P> {
     fn opacity<L: ChunkLayout>(&self, volume: &Volume<L>, cursor: &mut Cursor, at: IVec3) -> u8 {
-        self.props
-            .opacity(volume.get_with(cursor, self.block, at), self.kind)
+        let own = self
+            .props
+            .opacity(volume.get_with(cursor, self.block, at), self.kind);
+        self.with_covered(at, own)
+    }
+
+    /// `opacity` of the block at `at`, or of what covers it if that is more.
+    #[inline]
+    fn with_covered(&self, at: IVec3, opacity: u8) -> u8 {
+        match self.covered.and_then(|c| c.get(at)) {
+            Some(covered) => opacity.max(covered.opacity(self.kind)),
+            None => opacity,
+        }
     }
 
     /// Whether a side blocks light crossing from `to - travel` into `to`.
@@ -232,7 +249,7 @@ impl<P: LightProperties> LightRules<'_, P> {
         if self.props.has_face_blocking() && self.props.blocks_face(block, sky.up.at(at)) {
             return 0;
         }
-        let opacity = self.props.opacity(block, LightKind::Sky);
+        let opacity = self.with_covered(at, self.props.opacity(block, LightKind::Sky));
         let max = self.config.max_level;
         if sky.keeps_full_strength && opacity == 0 {
             max
@@ -282,8 +299,10 @@ impl<L: ChunkLayout, P: LightProperties> PropagationRules<L> for LightRules<'_, 
                 if !self.config.inside(at) {
                     return 0;
                 }
+                let covered = self.covered.and_then(|c| c.get(at));
                 self.props
                     .emission(volume.get_with(cursor, self.block, at), channel)
+                    .max(covered.map_or(0, |c| c.emission(self.kind)))
                     .min(self.config.max_level)
             }
             LightKind::Sky => self.sky_entry(volume, cursor, at),
@@ -326,6 +345,9 @@ fn merge(into: &mut PropagationStats, from: PropagationStats) {
 #[derive(Debug)]
 pub struct LightEngine {
     pub config: LightConfig,
+    /// What other grids put in this one's cells. After a change, relight
+    /// the cells it returns with [`on_edit`](Self::on_edit).
+    pub covered: LightOverlay,
     propagator: Propagator,
 }
 
@@ -333,6 +355,7 @@ impl LightEngine {
     pub fn new(config: LightConfig) -> Self {
         Self {
             config,
+            covered: LightOverlay::new(),
             propagator: Propagator::new(config.order),
         }
     }
@@ -348,6 +371,7 @@ impl LightEngine {
             props,
             block: channels.block,
             kind,
+            covered: (!self.covered.is_empty()).then_some(&self.covered),
         }
     }
 
@@ -473,7 +497,47 @@ impl LightEngine {
         stats
     }
 
-    /// Relights after the blocks at `cells` changed.
+    /// The light in and around a chunk, for a renderer that lights geometry
+    /// without making it again (`VoxelRenderer::set_chunk_light`). `None` if
+    /// the chunk isn't loaded. Grids in this one have theirs from
+    /// [`GridLight::brick`](crate::GridLight::brick).
+    pub fn brick<L: ChunkLayout, P: LightProperties>(
+        &self,
+        volume: &Volume<L>,
+        channels: &LightChannels,
+        props: &P,
+        chunk: IVec3,
+    ) -> Option<LightBrick> {
+        if !volume.contains(chunk) {
+            return None;
+        }
+        let origin = L::origin(chunk);
+        let max = self.config.max_level;
+        let kinds = self.kinds(channels);
+        let mut cursor = Cursor::default();
+        Some(LightBrick::from_fn(L::EDGE as u32, |local| {
+            let at = origin + local;
+            let Some(block) = volume.get_loaded_with(&mut cursor, channels.block, at) else {
+                return LightBrick::BLOCKED;
+            };
+            let mut level = |c: &ChannelId<u8>| volume.get_with(&mut cursor, *c, at);
+            let white = channels.block_light.first().map_or(0, &mut level);
+            let color = |i: usize| channels.block_light.get(i);
+            let levels = [
+                white,
+                color(1).map_or(white, &mut level),
+                color(2).map_or(white, &mut level),
+                channels.sky_light.as_ref().map_or(0, &mut level),
+            ];
+            let blocked = kinds
+                .iter()
+                .all(|(kind, _)| props.opacity(block, *kind) >= max);
+            LightBrick::pack(levels, max, blocked)
+        }))
+    }
+
+    /// Relights after the blocks at `cells` changed, or what
+    /// [covers](Self::covered) them.
     pub fn on_edit<L: ChunkLayout, P: LightProperties>(
         &mut self,
         volume: &mut Volume<L>,

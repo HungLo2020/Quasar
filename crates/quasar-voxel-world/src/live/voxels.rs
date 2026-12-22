@@ -2,16 +2,18 @@ use super::light::{FULL, LightTable};
 use super::mesh::{MeshFeed, MeshInput, MeshUpdate, VoxelMesher};
 use super::versions::Versions;
 use super::{BlockMesher, BlockSet, VoxelChanges, VoxelLight};
-use crate::light::LightKind;
+use crate::covered::LightOverlay;
+use crate::grid_light::{GridLight, GridPlace, LightHost, LitGrid};
+use crate::light::{LightConfig, LightKind, LightProperties, Sky};
 use crate::sculpt::{Brush, Mode};
 use crate::structure::Structure;
 use quasar_jobs::{JobPool, JobPoolConfig};
 use quasar_math::{DVec3, IVec3, Vec3};
 use quasar_voxel::{
     AIR, BlockChannels, CellHit, Change, ChannelId, Chunk, ChunkLayout, Cube16, Cursor, EditBatch,
-    EditOp, EditOptions, EditResult, Face, FxHashMap, FxHasher, GenerationQueue, Orientation,
-    PlaceError, PropagationRules, Propagator, QueueDiscipline, RayHit, Schema, Snapshot, Storage,
-    StorageKind, TieBreak, Volume, VoxelSource, traverse,
+    EditOp, EditOptions, EditResult, Face, FxHashMap, FxHasher, GenerationQueue, GridId,
+    LightBrick, Orientation, PlaceError, PropagationRules, Propagator, QueueDiscipline, RayHit,
+    Schema, Snapshot, Storage, StorageKind, TieBreak, Volume, VoxelSource, traverse,
 };
 use quasar_voxel_mesh::{ColumnSampler, LayerSampler, MeshBuffers, RemeshQueue};
 use quasar_voxel_view::{StreamBudget, StreamPlan, StreamingPlanner, Viewer, chunk_connectivity};
@@ -246,6 +248,7 @@ pub enum ChunkState {
 }
 
 struct Light {
+    kind: LightKind,
     channel: ChannelId<u8>,
     rules: LightTable,
     sky: bool,
@@ -275,6 +278,8 @@ pub struct Voxels {
     mesher_channels: Vec<ChannelId<u8>>,
     /// The kinds of light, that from the sky first.
     lights: Vec<Light>,
+    /// What other grids put into the cells.
+    covered: LightOverlay,
     propagator: Propagator,
     viewers: Vec<Viewer>,
     planner: StreamingPlanner,
@@ -355,6 +360,7 @@ impl Voxels {
         if config.sky {
             lights.push(Light {
                 channel: channels.sky_light,
+                kind: LightKind::Sky,
                 rules: table(LightKind::Sky),
                 sky: true,
             });
@@ -362,6 +368,7 @@ impl Voxels {
         for (i, channel) in channels.block_light.iter().enumerate() {
             lights.push(Light {
                 channel: *channel,
+                kind: LightKind::Block(i),
                 rules: table(LightKind::Block(i)),
                 sky: false,
             });
@@ -371,6 +378,7 @@ impl Voxels {
         Self {
             volume,
             lights,
+            covered: LightOverlay::new(),
             channels,
             blocks: setup.blocks,
             layers: lowest..highest,
@@ -935,9 +943,12 @@ impl Voxels {
         let started = Instant::now();
         let mut dirty = result.dirty.clone();
         for light in &self.lights {
-            let stats =
-                self.propagator
-                    .update(&mut self.volume, light.channel, &cells, &light.rules);
+            let stats = self.propagator.update(
+                &mut self.volume,
+                light.channel,
+                &cells,
+                &light.rules.with(&self.covered),
+            );
             self.light_changes += stats.changed as u64;
             dirty.extend(stats.dirty);
         }
@@ -1261,13 +1272,13 @@ impl Voxels {
             let mut seeds = Vec::new();
             if light.sky {
                 self.seed_sky(light, cx, cz, &mut seeds);
-            } else if light.rules.has_emission() {
+            } else if self.may_shine(light) {
                 self.seed_blocks(light, cx, cz, &mut seeds);
             }
             self.spread(light, &seeds);
         }
         for light in &lights {
-            if !light.sky && !light.rules.has_emission() {
+            if !light.sky && !self.may_shine(light) {
                 continue;
             }
             let mut seeds = Vec::new();
@@ -1297,9 +1308,12 @@ impl Voxels {
             }
         }
         for light in &self.lights {
-            let stats =
-                self.propagator
-                    .update(&mut self.volume, light.channel, &cells, &light.rules);
+            let stats = self.propagator.update(
+                &mut self.volume,
+                light.channel,
+                &cells,
+                &light.rules.with(&self.covered),
+            );
             self.light_changes += stats.changed as u64;
             if self.drawn {
                 self.dirty.extend(stats.dirty.into_iter().map(key));
@@ -1307,13 +1321,21 @@ impl Voxels {
         }
     }
 
+    /// Whether there is anything that gives off this kind of light.
+    fn may_shine(&self, light: &Light) -> bool {
+        light.rules.has_emission() || !self.covered.is_empty()
+    }
+
     fn spread(&mut self, light: &Light, seeds: &[(IVec3, u8)]) {
         if seeds.is_empty() {
             return;
         }
-        let stats = self
-            .propagator
-            .add(&mut self.volume, light.channel, seeds, &light.rules);
+        let stats = self.propagator.add(
+            &mut self.volume,
+            light.channel,
+            seeds,
+            &light.rules.with(&self.covered),
+        );
         self.light_changes += stats.changed as u64;
         for chunk in stats.dirty {
             self.touch(key(chunk));
@@ -1329,6 +1351,9 @@ impl Voxels {
             let Some(chunk) = self.volume.chunk_mut(IVec3::new(cx, open - 1, cz)) else {
                 break;
             };
+            if self.covered.is_near(IVec3::new(cx, open - 1, cz) * EDGE) {
+                break;
+            }
             let block = chunk.storage(self.channels.block).uniform();
             if !block.is_some_and(|b| light.rules.is_clear(b)) {
                 break;
@@ -1342,7 +1367,10 @@ impl Voxels {
         let mut cursor = Cursor::default();
         if open == self.layers.end {
             for at in layer(top - 1) {
-                let level = light.rules.emission(&self.volume, &mut cursor, at);
+                let level = light
+                    .rules
+                    .with(&self.covered)
+                    .emission(&self.volume, &mut cursor, at);
                 if level > 0 {
                     seeds.push((at, level));
                 }
@@ -1358,10 +1386,13 @@ impl Voxels {
                 for i in 0..EDGE {
                     let at = border(cx, cz, face, y, i);
                     let to = (at + face.normal(), face);
-                    if light
-                        .rules
-                        .raises(&self.volume, light.channel, &mut cursors, to, FULL)
-                    {
+                    if light.rules.with(&self.covered).raises(
+                        &self.volume,
+                        light.channel,
+                        &mut cursors,
+                        to,
+                        FULL,
+                    ) {
                         seeds.push((at, FULL));
                     }
                 }
@@ -1378,13 +1409,18 @@ impl Voxels {
                 continue;
             };
             let blocks = chunk.storage(block);
-            if !may_hold(blocks, |b| light.rules.emission_of(b) > 0) {
+            let covered = self.covered.is_near(c * EDGE);
+            if !covered && !may_hold(blocks, |b| light.rules.emission_of(b) > 0) {
                 continue;
             }
             for i in 0..Cube16::VOLUME {
-                let level = light.rules.emission_of(blocks.get(i));
+                let at = c * EDGE + Cube16::local(i).as_ivec3();
+                let mut level = light.rules.emission_of(blocks.get(i));
+                if covered && let Some(other) = self.covered.get(at) {
+                    level = level.max(other.emission(light.kind).min(FULL));
+                }
                 if level > 0 {
-                    seeds.push((c * EDGE + Cube16::local(i).as_ivec3(), level));
+                    seeds.push((at, level));
                 }
             }
         }
@@ -1401,9 +1437,13 @@ impl Voxels {
                     let level = self.volume.get_with(&mut cursors[0], light.channel, from);
                     let to = (to, face.opposite());
                     if level > 1
-                        && light
-                            .rules
-                            .raises(&self.volume, light.channel, &mut cursors, to, level)
+                        && light.rules.with(&self.covered).raises(
+                            &self.volume,
+                            light.channel,
+                            &mut cursors,
+                            to,
+                            level,
+                        )
                     {
                         seeds.push((from, level));
                     }
@@ -1643,14 +1683,23 @@ impl Voxels {
                 for i in 0..EDGE * EDGE {
                     for y in self.height() {
                         let at = IVec3::new(cx * EDGE + i % EDGE, y, cz * EDGE + i / EDGE);
-                        let level = light.rules.emission(&volume, &mut cursor, at);
+                        let level =
+                            light
+                                .rules
+                                .with(&self.covered)
+                                .emission(&volume, &mut cursor, at);
                         if level > 0 {
                             seeds.push((at, level));
                         }
                     }
                 }
             }
-            propagator.add(&mut volume, light.channel, &seeds, &light.rules);
+            propagator.add(
+                &mut volume,
+                light.channel,
+                &seeds,
+                &light.rules.with(&self.covered),
+            );
         }
         volume
     }
@@ -1670,4 +1719,143 @@ fn border(cx: i32, cz: i32, face: Face, y: i32, i: i32) -> IVec3 {
 
 fn ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1e3
+}
+
+// ── Light between grids ────────────────────────────────────────────────
+
+impl Voxels {
+    /// The rules for a [`GridLight`] in or of this world.
+    pub fn light_config(&self) -> LightConfig {
+        LightConfig {
+            max_level: FULL,
+            block_channels: self.channels.block_light.len(),
+            sky: self.config.sky.then_some(Sky::ABOVE),
+            ..LightConfig::default()
+        }
+    }
+
+    /// This world as one of the grids in another, for
+    /// [`light_grids`](crate::light_grids).
+    pub fn lit<'a>(
+        &'a self,
+        id: GridId,
+        light: &'a mut GridLight<Cube16>,
+        place: GridPlace,
+    ) -> LitGrid<'a, Cube16, u16> {
+        LitGrid {
+            id,
+            light,
+            volume: &self.volume,
+            block: self.channels.block,
+            props: self,
+            place,
+        }
+    }
+
+    /// The light in and around a chunk, for a renderer that lights geometry
+    /// without making it again (`VoxelRenderer::set_chunk_light`). `None` if
+    /// the chunk isn't loaded.
+    pub fn light_brick(&self, chunk: IVec3) -> Option<LightBrick> {
+        self.is_lit(chunk * EDGE).then(|| {
+            LightBrick::from_fn(EDGE as u32, |local| {
+                let at = chunk * EDGE + local;
+                if !self.is_lit(at) {
+                    let open = at.y >= self.height().end && self.config.sky;
+                    let sky = if open { FULL } else { 0 };
+                    return LightBrick::pack([0, 0, 0, sky], FULL, !open);
+                }
+                let (light, block) = (Voxels::light(self, at), self.block(at));
+                let [r, g, b] = light.color;
+                let blocked = self.lights.iter().all(|l| l.rules.stops(block));
+                LightBrick::pack([r, g, b, light.sky], FULL, blocked)
+            })
+        })
+    }
+
+    /// Whether `cell` is in the world and has its light.
+    fn is_lit(&self, cell: IVec3) -> bool {
+        self.height().contains(&cell.y) && self.is_loaded(cell)
+    }
+
+    fn light_of(&self, kind: LightKind) -> Option<&Light> {
+        self.lights.iter().find(|l| l.kind == kind)
+    }
+}
+
+/// What the world's blocks do to light.
+impl LightProperties for Voxels {
+    fn opacity(&self, block: u32, light: LightKind) -> u8 {
+        let block = block as u16;
+        match self.light_of(light) {
+            Some(l) if l.rules.stops(block) => u8::MAX,
+            // Every step costs 1 anyway.
+            Some(l) => match l.rules.dims(block) {
+                1 => 0,
+                n => n,
+            },
+            None => 0,
+        }
+    }
+    fn emission(&self, block: u32, channel: usize) -> u8 {
+        let light = self.light_of(LightKind::Block(channel));
+        light.map_or(0, |l| l.rules.emission_of(block as u16))
+    }
+}
+
+/// Other grids can be in the world: ships, vehicles, falling pieces. They
+/// shade it, light it and get its light: see
+/// [`light_grids`](crate::light_grids).
+impl LightHost for Voxels {
+    type Layout = Cube16;
+    fn covered(&mut self) -> &mut LightOverlay {
+        &mut self.covered
+    }
+    fn relight(&mut self, cells: &[IVec3]) {
+        let started = Instant::now();
+        // Light elsewhere is worked out when it loads.
+        let here = |c: &&IVec3| self.is_lit(**c);
+        let cells: Vec<IVec3> = cells.iter().filter(here).copied().collect();
+        let mut dirty = Vec::new();
+        for light in &self.lights {
+            let rules = light.rules.with(&self.covered);
+            let stats = self
+                .propagator
+                .update(&mut self.volume, light.channel, &cells, &rules);
+            self.light_changes += stats.changed as u64;
+            dirty.extend(stats.dirty);
+        }
+        self.timings.light_ms += ms(started);
+        for chunk in dirty {
+            self.touch(key(chunk));
+        }
+    }
+    fn revision(&self, chunk: IVec3) -> Option<u64> {
+        let here = self.layers.contains(&chunk.y) && self.has_column(chunk.x, chunk.z);
+        // A chunk without blocks may not exist: nothing in it changes.
+        here.then(|| self.volume.chunk(chunk).map_or(0, |c| c.revision() + 1))
+    }
+    fn light(&mut self, cell: IVec3) -> Option<[u8; 4]> {
+        if !self.is_lit(cell) {
+            return None;
+        }
+        let light = Voxels::light(self, cell);
+        let [r, g, b] = light.color;
+        Some([r, g, b, light.sky])
+    }
+    fn stops_light(&mut self, cell: IVec3) -> [bool; 4] {
+        let block = self.block(cell);
+        let covered = self.covered.get(cell).unwrap_or_default();
+        std::array::from_fn(|i| {
+            let last = self.channels.block_light.len().saturating_sub(1);
+            let kind = match i {
+                3 => LightKind::Sky,
+                _ => LightKind::Block(i.min(last)),
+            };
+            let light = self.light_of(kind);
+            covered.opacity[i] >= FULL || light.is_some_and(|l| l.rules.stops(block))
+        })
+    }
+    fn outside(&self) -> [u8; 4] {
+        [0, 0, 0, if self.config.sky { FULL } else { 0 }]
+    }
 }

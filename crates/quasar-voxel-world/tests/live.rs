@@ -500,3 +500,86 @@ fn edits_are_undone_and_redone() {
         .filter(|i| other.block(IVec3::new(i % 12, 24 + i / 144, i / 12 % 12)) == door);
     assert_eq!(doors.count(), 3);
 }
+
+/// A block world with a hill and a room, and a ship made as another one.
+#[test]
+fn grids_in_a_world_light_and_shade_it_also_where_it_loads_later() {
+    use quasar_math::{DQuat, DVec3};
+    use quasar_voxel::{GridId, GridTransform};
+    use quasar_voxel_world::{GridLight, GridPlace, LightHost, light_grids};
+    let blocks = BlockSet::from_toml(
+        r##"
+        [[block]]
+        name = "stone"
+        color = "#888888"
+        [[block]]
+        name = "lamp"
+        color = "#ffcc88"
+        light = 14
+        "##,
+    )
+    .unwrap();
+    let blocks = Arc::new(blocks);
+    let world = || {
+        let mut voxels = Voxels::new(VoxelSetup::new(blocks.clone()), VoxelsConfig::default());
+        voxels.set_viewers(&[Viewer::new(Vec3::ZERO, 2)]);
+        voxels.settle();
+        voxels
+    };
+    let mut ship = world();
+    ship.fill(IVec3::ZERO, IVec3::new(8, 0, 3), "stone")
+        .unwrap();
+    ship.set(IVec3::new(2, 1, 1), "lamp").unwrap();
+    let mut land = world();
+    land.fill(IVec3::new(-20, 10, -20), IVec3::new(20, 10, 20), "stone")
+        .unwrap();
+    let mut light = GridLight::new(land.light_config());
+    let turn = DQuat::from_rotation_y(0.5);
+    let step = |land: &mut Voxels, light: &mut GridLight<_>, x: f64| {
+        let at = GridTransform::new(DVec3::new(x, 14.0, 1.0), turn);
+        let place = GridPlace::new(at, 1.0);
+        light_grids(
+            land,
+            GridPlace::default(),
+            &mut [ship.lit(GridId(1), light, place)],
+        );
+        (place.transform.position + turn * DVec3::new(2.5, 1.5, 1.5))
+            .floor()
+            .as_ivec3()
+    };
+    let same = |land: &Voxels| {
+        let reference = land.reference_light();
+        let channels = land.channels();
+        for c in reference.chunk_coords() {
+            for channel in channels.block_light.iter().chain([&channels.sky_light]) {
+                for i in 0..4096 {
+                    let get =
+                        |v: &quasar_voxel::Volume<_>| v.chunk(c).unwrap().get_index(*channel, i);
+                    assert_eq!(get(land.volume()), get(&reference), "{c}, {i}");
+                }
+            }
+        }
+    };
+    let lamp = step(&mut land, &mut light, 0.0);
+    assert_eq!(land.light(lamp).block, 14);
+    let deck = light.level(IVec3::new(5, 1, 1)).unwrap();
+    assert!(deck[0] > 10 && deck[3] == 15, "{deck:?}");
+    assert!(land.light(IVec3::new(2, 11, 1)).sky < 15);
+    same(&land);
+    // The columns around it go and come back with it in them.
+    land.set_viewers(&[Viewer::new(Vec3::new(4000.0, 0.0, 0.0), 2)]);
+    land.settle();
+    assert_eq!(LightHost::light(&mut land, lamp), None);
+    step(&mut land, &mut light, 0.0);
+    assert_eq!(light.level(IVec3::new(5, 1, 1)).unwrap()[3], 15);
+    land.set_viewers(&[Viewer::new(Vec3::ZERO, 2)]);
+    land.settle();
+    assert_eq!(land.light(lamp).block, 14);
+    same(&land);
+    let lamp_now = step(&mut land, &mut light, 6.0);
+    assert!(lamp_now != lamp && land.light(lamp_now).block == 14);
+    same(&land);
+    light.remove(GridId(1), &mut land);
+    assert_eq!(land.light(lamp_now).block, 0);
+    same(&land);
+}

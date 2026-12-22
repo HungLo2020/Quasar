@@ -28,19 +28,26 @@ fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
     out.material0 = geometry[base + 17u];
     out.material1 = out.material0;
     // Red, green, blue and sky light, 0..1.
-    let light = unpack4x8unorm(geometry[base + 18u + corner]);
+    var light = unpack4x8unorm(geometry[base + 18u + corner]);
+    let cells = has_cell_light(instance);
+    if (cells) {
+        let across = base + ((corner + 2u) % 4u) * 3u;
+        let opposite = place(instance, vec3<f32>(
+            bitcast<f32>(geometry[across]),
+            bitcast<f32>(geometry[across + 1u]),
+            bitcast<f32>(geometry[across + 2u]),
+        ), normal);
+        light = cell_light(instance, inside_quad(out.local, opposite.local), out.normal);
+    }
     let ao = unpack4x8unorm(geometry[base + 22u]);
     out.ao = ao[corner];
     let block = max(light.r, max(light.g, light.b));
     out.light = vec2<f32>(block, light.a);
-    var hue = vec3<f32>(1.0);
-    if (block > 0.001) {
-        hue = light.rgb / block;
-    }
-    // Coloured where the block light outshines the sky.
-    let weight = clamp((block - light.a * frame.shading.z) * 3.0, 0.0, 1.0);
     let tint = unpack_tint(geometry[base + 23u]);
-    out.tint = vec4<f32>(tint.rgb * mix(vec3<f32>(1.0), hue, weight), tint.a);
+    // Light per cell gets its color where it is drawn.
+    var hue = vec3<f32>(1.0);
+    if (!cells) { hue = light_hue(light); }
+    out.tint = vec4<f32>(tint.rgb * hue, tint.a);
     out.custom = light;
     return out;
 }
