@@ -475,7 +475,7 @@ agent alike:
 
 | Action | What it does |
 |---|---|
-| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, a picture (`.png`) a `Sprite` one unit tall in its own proportions (or as `pixels_per_unit` in `quasar.toml` says), a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a scene a prefab instance |
+| `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, a picture (`.png`) a `Sprite` one unit tall in its own proportions (or as `pixels_per_unit` in `quasar.toml` says), a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a material (`.material.json`) a ball made of it, a scene a prefab instance |
 | `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`), as an asset reference or as plain text (`Mesh.texture`) |
 | `asset.clips {path}` | the clips in a model or [sprite sheet](components.md#sprite-sheets), and how long each is |
 | `asset.sheet {path, width, height, margin?, spacing?}` | makes a sprite sheet of a picture: writes a `.sprites.json` beside it, with the size of a frame and one clip of all frames |

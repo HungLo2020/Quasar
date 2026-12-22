@@ -30,6 +30,8 @@ pub enum Placeable {
     TileMap,
     /// Particle effects (`.particles.json`): a node with `Particles`.
     Particles,
+    /// A material (`.material.json`): a ball with a `Material`.
+    Material,
 }
 
 impl Placeable {
@@ -48,6 +50,8 @@ impl Placeable {
             Some(Self::TileMap)
         } else if path.ends_with(".particles.json") {
             Some(Self::Particles)
+        } else if path.ends_with(".material.json") {
+            Some(Self::Material)
         } else {
             None
         }

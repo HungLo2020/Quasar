@@ -1088,11 +1088,25 @@ impl Workbench {
                 let h = self.theme.row_height * self.scale;
                 let row = ((p[1] - tree.y) / h).floor().max(0.0) as usize + self.tree_scroll();
                 let parent = self.tree_rows.get(row).map(|r| r.id.clone());
-                let action = EditorAction::AssetInstance {
-                    path: item.path,
-                    id: None,
-                    parent,
-                    at: None,
+                // On something that is drawn, a material is what it is made of.
+                let mesh = parent.as_deref().filter(|id| {
+                    let has = |n: &quasar_scene::Node| n.components.contains_key("Mesh");
+                    editor.scene().node(id).is_some_and(has)
+                });
+                let action = match mesh {
+                    Some(id) if Placeable::of(&item.path) == Some(Placeable::Material) => {
+                        EditorAction::Edit(EditCommand::SetComponent {
+                            id: id.to_owned(),
+                            component: "Material".into(),
+                            value: json!({"file": item.path}),
+                        })
+                    }
+                    _ => EditorAction::AssetInstance {
+                        path: item.path,
+                        id: None,
+                        parent,
+                        at: None,
+                    },
                 };
                 self.perform_action(editor, action);
             }
@@ -1129,7 +1143,7 @@ impl Workbench {
         let ok = Placeable::of(&item.path).is_some();
         if !ok {
             self.status = format!(
-                "{} can't be added to the scene (models, pictures, sprite sheets, tile maps, effects and scenes can)",
+                "{} can't be added to the scene (models, pictures, sprite sheets, tile maps, effects, materials and scenes can)",
                 item.path
             );
             self.generation += 1;

@@ -689,6 +689,7 @@ fn art_editor(dir: &std::path::Path) -> Editor {
     std::fs::write(dir.join("ship.glb"), "model").unwrap();
     std::fs::write(dir.join("sign.png"), png).unwrap();
     std::fs::write(dir.join("notes.txt"), "text").unwrap();
+    std::fs::write(dir.join("oak.material.json"), "{}").unwrap();
     Editor::new(Scene::new("level"), Arc::new(registry), dir).unwrap()
 }
 
@@ -730,6 +731,23 @@ fn models_and_pictures_are_placed_by_dragging() {
     );
     // The model's file now has a row of its own.
     assert!(p.bench.part("field:box:Mesh.shape.model").is_some());
+
+    // A material onto something in the tree makes it of that; elsewhere it
+    // is a ball to look at.
+    p.wait();
+    let (from, to) = (
+        p.at("asset:oak.material.json"),
+        p.bench.tree_row_point("box").unwrap(),
+    );
+    p.drag(from, to, PointerButton::Primary);
+    let oak = Some(json!("oak.material.json"));
+    assert_eq!(get(&p, "box:Material.file"), oak);
+    p.wait();
+    let from = p.at("asset:oak.material.json");
+    p.drag(from, view, PointerButton::Primary);
+    assert_eq!(get(&p, "oak:Material.file"), oak);
+    assert_eq!(get(&p, "oak:Mesh.shape"), Some(json!("sphere")));
+    assert_eq!(get(&p, "oak:Material.metal"), Some(json!(0.0)));
 
     // A file that is no art says so and changes nothing.
     let before = p.editor.scene().to_text();
