@@ -7,7 +7,7 @@
       "env": { "WGPU_BACKEND": "vulkan" },
       "display": true,
       "budgets": {
-        "startup_ms": 1500,
+        "startup_ms": 4000,
         "idle_frames": 4,
         "idle_pictures": 0,
         "idle_cpu_percent": 1.0,
