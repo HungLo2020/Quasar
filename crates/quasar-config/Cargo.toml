@@ -23,3 +23,7 @@ toml = { version = "0.9", optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[test]]
+name = "packs"
+required-features = ["content", "toml"]

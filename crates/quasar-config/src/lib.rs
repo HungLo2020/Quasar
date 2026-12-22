@@ -25,7 +25,7 @@
 
 #[cfg(feature = "json")]
 pub mod content;
-#[cfg(feature = "json")]
+#[cfg(feature = "content")]
 pub mod packs;
 
 use std::path::Path;

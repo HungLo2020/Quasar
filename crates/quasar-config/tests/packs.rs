@@ -1,5 +1,4 @@
 //! Data packs layered over base content (engine Phase 5).
-#![cfg(all(feature = "toml", feature = "json"))]
 use quasar_config::content::{ContentRecord, ContentRegistry, Validator};
 use quasar_config::packs::{Pack, PackStack};
 use serde::Deserialize;
