@@ -23,7 +23,7 @@ gles = ["gal", "vulkanic-gal?/gles"]
 # 2D and 3D; a game that needs one builds faster with `physics-2d` or
 # `physics-3d`.
 # Everything (renderers with their default native backends).
-full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "navigation", "text", "ui", "game-ui", "audio", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "components", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
+full = ["core", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "navigation", "text", "ui", "game-ui", "audio", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "components", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
 core = ["dep:quasar-core"]
 math = ["dep:quasar-math"]
 input = ["dep:quasar-input"]
@@ -36,6 +36,13 @@ storage = ["dep:quasar-storage"]
 desktop-services = ["dep:quasar-desktop"]
 icons = ["dep:quasar-icons", "quasar-ui?/icons"]
 pictures = ["dep:quasar-pictures", "quasar-ui?/pictures-gpu"]
+document = ["dep:quasar-document"]
+syntax = ["dep:quasar-syntax"]
+# Colours for about 200 more languages.
+syntax-grammars = ["syntax", "quasar-syntax/grammars"]
+lsp = ["dep:quasar-lsp"]
+terminal = ["dep:quasar-terminal"]
+process = ["dep:quasar-process"]
 assets = ["dep:quasar-assets"]
 diagnostics = ["dep:quasar-diagnostics"]
 profile = ["dep:quasar-profile"]
@@ -112,6 +119,11 @@ quasar-storage = { path = "../quasar-storage", optional = true }
 quasar-desktop = { path = "../quasar-desktop", optional = true }
 quasar-icons = { path = "../quasar-icons", optional = true }
 quasar-pictures = { path = "../quasar-pictures", optional = true }
+quasar-document = { path = "../quasar-document", optional = true }
+quasar-syntax = { path = "../quasar-syntax", optional = true }
+quasar-lsp = { path = "../quasar-lsp", optional = true }
+quasar-terminal = { path = "../quasar-terminal", optional = true }
+quasar-process = { path = "../quasar-process", optional = true }
 quasar-assets = { path = "../quasar-assets", optional = true }
 quasar-diagnostics = { path = "../quasar-diagnostics", optional = true }
 quasar-profile = { path = "../quasar-profile", optional = true }

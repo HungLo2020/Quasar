@@ -42,6 +42,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::path::{fnv1a64, fnv1a64_continue};
+use crate::source::in_folder;
 use crate::{AssetError, AssetErrorKind, AssetPath, AssetSource, StableId};
 
 /// The bundle magic.
@@ -723,6 +724,13 @@ impl AssetSource for BundleSource {
     }
     fn exists(&self, path: &AssetPath) -> bool {
         self.0.entries.contains_key(path)
+    }
+    fn list(
+        &self,
+        folder: Option<&AssetPath>,
+        recursive: bool,
+    ) -> Result<Vec<AssetPath>, AssetError> {
+        Ok(in_folder(self.0.entries.keys(), folder, recursive))
     }
 }
 

@@ -2,9 +2,19 @@
 
 A terminal without a window. It runs a shell or any program, understands what
 the program draws (colours, wide characters, full-screen programs such as
-`vim`, links between keys and escape codes), and keeps the screen and its
+`vim`), and keeps the screen and its
 history. An application draws the cells; a script or an AI agent reads the
 same terminal as text.
+
+## Using it
+
+```toml
+[dependencies]
+quasar-terminal = { git = "https://github.com/HungLo2020/Quasar" }
+```
+
+Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is
+the `terminal` feature (`quasar::terminal`).
 
 ```rust,no_run
 use quasar_terminal::{Key, Terminal, TerminalOptions};
@@ -60,3 +70,11 @@ gone, and ends the program a second later if it is still there.
 
 It runs on Linux, macOS and Windows 10 or later. Windows and macOS are only
 checked to compile so far.
+
+## Tests
+
+```sh
+cargo test -p quasar-terminal
+```
+
+All crates: [docs/crates.md](../../docs/crates.md).

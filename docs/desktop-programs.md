@@ -21,6 +21,7 @@ shows the pictures and the progress bar.
 | Icons on buttons and menus | [`quasar-icons`](#icons) |
 | Hundreds of covers or thumbnails | [`quasar-pictures`](#pictures-from-files) |
 | A progress bar and a cancel button | [Job progress](jobs.md#progress) |
+| A text or code editor, or a terminal | [Text editors and terminals](text-editors.md) |
 | The desktop's file picker | [`quasar_desktop::Picker`](#file-pickers) |
 
 ## Dark, light and the accent colour
