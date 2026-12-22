@@ -161,7 +161,11 @@ impl Ui {
             Some(grid) => grid,
             None => measure,
         };
-        for entry in self.layout.iter().filter(|entry| entry.in_view()) {
+        let bars = self.scroll_bars();
+        for (index, entry) in self.layout.iter().enumerate() {
+            if !entry.in_view() {
+                continue;
+            }
             let Some(node) = self.nodes.get(&entry.id) else {
                 continue;
             };
@@ -173,6 +177,9 @@ impl Ui {
             self.paint_widget(node, entry, measure, out);
             self.paint_style_border(node, entry, out);
             out.push(PaintCommand::PopClip);
+            for (_, bar) in bars.iter().filter(|(last, _)| *last == index) {
+                self.paint_scroll_bar(bar, out);
+            }
         }
         self.paint_overlays(measure, out);
     }

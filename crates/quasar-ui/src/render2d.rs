@@ -96,7 +96,11 @@ impl UiRenderer {
     ) {
         let mut commands = std::mem::take(&mut self.commands);
         self.clips.clear();
-        for entry in ui.layout_entries().iter().filter(|e| e.in_view()) {
+        let bars = ui.scroll_bars();
+        for (index, entry) in ui.layout_entries().iter().enumerate() {
+            if !entry.in_view() {
+                continue;
+            }
             let Some(node) = ui.node(entry.id) else {
                 continue;
             };
@@ -131,6 +135,12 @@ impl UiRenderer {
             canvas.set_clip(Some(to_rect(entry.clip)));
             ui.paint_style_border(node, entry, &mut commands);
             self.replay(canvas, &commands, &mut slot);
+            for (_, bar) in bars.iter().filter(|(last, _)| *last == index) {
+                commands.clear();
+                canvas.set_clip(None);
+                ui.paint_scroll_bar(bar, &mut commands);
+                self.replay(canvas, &commands, &mut slot);
+            }
         }
         canvas.set_clip(None);
         commands.clear();
