@@ -592,7 +592,12 @@ theme's selection colour under the text.
 In the paint list these are `PushTransform`, `PushMask` and `PushBlend`, each
 with its pop. A game with its own renderer keeps a stack of each. A
 `PaintMatrix` applies to every rectangle and position until its pop, except
-those of `PushClip`, which are on the screen already.
+those of `PushClip`, which are on the screen already. A game that paints its
+nodes itself, without the list, goes through `Ui::painted_nodes`: each comes with
+its transform, mask and clip.
+
+In scenes and with components, `UiEffect` does all of this:
+[components](components.md#turning-masks-and-blending).
 
 ## Auto layout with fixed sizes
 

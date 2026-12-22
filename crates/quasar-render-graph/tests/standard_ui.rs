@@ -112,6 +112,67 @@ fn panels_pictures_and_bars_are_where_they_should_be() {
     assert_eq!(pixel(&p, 160, 75), blue);
 }
 
+/// A white disc, and nothing around it.
+fn disc_png(path: &std::path::Path) {
+    let inside = |i: u32| (i % 64).abs_diff(32).pow(2) + (i / 64).abs_diff(32).pow(2) < 900;
+    let pixels: Vec<u8> = (0..64 * 64)
+        .flat_map(|i| [255, 255, 255, if inside(i) { 255 } else { 0 }])
+        .collect();
+    let image = quasar_frame::Image::new(64, 64, pixels).unwrap();
+    image.write_png(path).unwrap();
+}
+
+#[test]
+#[ignore = "needs a graphics device"]
+fn a_round_map_turns_in_its_frame_under_an_inverting_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    disc_png(&dir.path().join("disc.png"));
+    let mut app = App::new();
+    app.insert_resource(AssetRoot(dir.path().to_owned()))
+        .add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    camera(&mut app);
+    let w = app.world_mut();
+    let of = |color| UiPanel {
+        color,
+        layout: UiLayout::Free,
+        radius: 0.0,
+        padding: 0.0,
+        ..UiPanel::default()
+    };
+    let place = |x, y, width, height| {
+        UiPlace::default()
+            .with_offset(x, y)
+            .with_size(width, height)
+    };
+    let frame = (of([0.0; 4]), place(100.0, 100.0, 200.0, 200.0));
+    let frame = w.spawn((frame, UiEffect::masked("disc.png"))).id();
+    // Green, and red on its left half.
+    let map = (of([0.0, 1.0, 0.0, 1.0]), place(0.0, 0.0, 200.0, 200.0));
+    let map = w.spawn((map, UiEffect::turned(0.0))).id();
+    let left = (of([1.0, 0.0, 0.0, 1.0]), place(0.0, 0.0, 100.0, 200.0));
+    let left = w.spawn(left).id();
+    w.entity_mut(frame).add_child(map);
+    w.entity_mut(map).add_child(left);
+    let mark = (of([1.0; 4]), place(190.0, 190.0, 20.0, 20.0).with_order(1));
+    w.spawn((mark, UiEffect::blended(UiBlend::Invert)));
+
+    let (red, green, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
+    let p = draw(&mut app, (1280, 720), "map.png");
+    assert_eq!(pixel(&p, 140, 200), red);
+    assert_eq!(pixel(&p, 260, 200), green);
+    assert_eq!(pixel(&p, 104, 104), blue, "the frame is round");
+    assert_eq!(pixel(&p, 195, 200), [0, 255, 255], "the opposite of red");
+    assert_eq!(pixel(&p, 205, 200), [255, 0, 255], "the opposite of green");
+
+    // A quarter turn clockwise: what was on the left is above.
+    let w = app.world_mut();
+    w.get_mut::<UiEffect>(map).unwrap().angle = 90.0;
+    let p = draw(&mut app, (1280, 720), "map-turned.png");
+    assert_eq!(pixel(&p, 200, 140), red);
+    assert_eq!(pixel(&p, 200, 260), green);
+    assert_eq!(pixel(&p, 104, 104), blue, "the frame doesn't turn");
+}
+
 #[test]
 #[ignore = "needs a graphics device"]
 fn a_menu_with_every_control() {

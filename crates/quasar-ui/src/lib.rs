@@ -87,7 +87,7 @@ pub use list_rows::{ListRow, ListRowPart};
 pub use locale::{LocaleError, Localization, StringTable};
 pub use math::{Edges, Rect, Vec2};
 pub use paint::{PaintCommand, PaintSink};
-pub use paint_scope::{Blend, PaintMask, PaintMatrix, PaintTransform};
+pub use paint_scope::{Blend, PaintMask, PaintMatrix, PaintTransform, PaintedNode, PlacedMask};
 pub use picture::{Picture, PictureFit, PictureProgress, WantedPicture};
 pub use pointer::{
     ActiveTooltip, ButtonState, Clipboard, CursorHint, DoubleClick, DragPayload, DragState,

@@ -135,7 +135,60 @@ impl PaintMask {
     }
 }
 
+/// A [`PaintMask`] where a node with it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacedMask {
+    pub mask: PaintMask,
+    /// What it covers, before turning.
+    pub rect: Rect,
+    /// How it is turned.
+    pub matrix: Option<PaintMatrix>,
+}
+
+/// A node that shows, and what the nodes around it do to what it paints: for
+/// a game that paints its nodes itself ([`Ui::painted_nodes`]).
+pub struct PaintedNode<'a> {
+    pub node: &'a UiNode,
+    /// Its rectangle here is the one before turning.
+    pub entry: &'a LayoutEntry,
+    /// Turns and scales all of it; `None` leaves it as it is.
+    pub matrix: Option<PaintMatrix>,
+    pub mask: Option<PlacedMask>,
+    place: PaintPlace,
+}
+
+impl PaintedNode<'_> {
+    /// What it is cut off at, on the screen.
+    pub fn clip(&self) -> Rect {
+        self.place.clip()
+    }
+    /// Cuts it off at a part of itself as well: the clip for that, on the
+    /// screen.
+    pub fn clip_to(&self, rect: Rect) -> Rect {
+        self.place.clip_to(rect)
+    }
+}
+
 impl Ui {
+    /// The nodes that show, in drawing order, for a game that paints them
+    /// itself instead of using [`Ui::paint`] or a renderer. Each comes with
+    /// the [transform](Self::set_paint_transform) and
+    /// [mask](Self::set_mask) it is under.
+    pub fn painted_nodes(&self) -> impl Iterator<Item = PaintedNode<'_>> {
+        let mut scopes = PaintScopes::default();
+        self.layout_entries().iter().filter_map(move |entry| {
+            let node = self.node(entry.id).filter(|node| node.visible)?;
+            let place = scopes.enter(self, node, entry, &mut |_| {});
+            place.shows().then(|| PaintedNode {
+                node,
+                entry,
+                matrix: place.turned.map(|turned| turned.matrix),
+                mask: scopes.open.iter().rev().find_map(|open| open.mask),
+                place,
+            })
+        })
+    }
+
     /// Turns and scales what a node and its children paint, about a point of
     /// the node: a map that turns with the player, a compass needle, a gauge,
     /// a spinner. `None` puts it back. Layout doesn't change, so setting it
@@ -200,7 +253,7 @@ pub(crate) struct PaintScopes {
 struct Open {
     node: NodeId,
     turned: Option<Turned>,
-    masked: bool,
+    mask: Option<PlacedMask>,
 }
 
 #[derive(Clone, Copy)]
@@ -326,7 +379,11 @@ impl PaintScopes {
             self.open.push(Open {
                 node: node.id,
                 turned: turned.filter(|_| node.paint_transform.is_some()),
-                masked: node.mask.is_some(),
+                mask: node.mask.map(|mask| PlacedMask {
+                    mask,
+                    rect: entry.rect,
+                    matrix: turned.map(|turned| turned.matrix),
+                }),
             });
         }
         if turned.is_none() {
@@ -359,7 +416,7 @@ impl PaintScopes {
         let Some(last) = self.open.pop() else {
             return;
         };
-        if last.masked {
+        if last.mask.is_some() {
             out(PaintCommand::PopMask);
         }
         if last.turned.is_some() {
@@ -381,15 +438,5 @@ impl Ui {
             at = node.parent.and_then(|parent| self.node(parent));
         }
         false
-    }
-
-    /// The laid-out nodes that can be seen, in drawing order.
-    pub(crate) fn shown_entries(&self) -> impl Iterator<Item = (&LayoutEntry, &UiNode)> {
-        let mut scopes = PaintScopes::default();
-        self.layout_entries().iter().filter_map(move |entry| {
-            let node = self.node(entry.id).filter(|node| node.visible)?;
-            let place = scopes.enter(self, node, entry, &mut |_| {});
-            place.shows().then_some((entry, node))
-        })
     }
 }

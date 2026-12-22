@@ -2134,8 +2134,10 @@ impl Ui {
         let hold = self.number_hold.map(|hold| hold.wait);
         // A bar without a total moves about 30 times a second.
         let bar = self
-            .shown_entries()
-            .any(|(_, node)| matches!(node.widget, Widget::Progress { max, .. } if max <= 0.0))
+            .painted_nodes()
+            .any(
+                |painted| matches!(painted.node.widget, Widget::Progress { max, .. } if max <= 0.0),
+            )
             .then_some(1.0 / 30.0);
         [caret, tooltip, hold, bar]
             .into_iter()

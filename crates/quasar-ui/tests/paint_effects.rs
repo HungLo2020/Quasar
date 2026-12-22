@@ -235,6 +235,36 @@ fn masks_and_blends_enclose_what_they_are_for() {
     assert!(mask < turn && turn < blend && blend < turned_back && turned_back < unmasked);
 }
 
+#[test]
+fn a_game_that_paints_nodes_itself_gets_their_transform_mask_and_clip() {
+    let Map {
+        mut ui,
+        frame,
+        ground,
+        mark,
+    } = map();
+    let of = |ui: &Ui, id: NodeId| {
+        let mut nodes = ui.painted_nodes();
+        let node = nodes.find(|painted| painted.node.id == id);
+        node.map(|n| (n.matrix, n.mask, n.clip()))
+    };
+    let cut = Rect::new(30.0, 30.0, 40.0, 40.0);
+    assert_eq!(of(&ui, ground), Some((None, None, cut)));
+    assert!(of(&ui, mark).is_none(), "it is outside the frame");
+    ui.set_mask(frame, Some(PaintMask::new(7))).unwrap();
+    let eighth = PaintTransform::turned(FRAC_PI_2 / 2.0);
+    ui.set_paint_transform(ground, Some(eighth)).unwrap();
+    let (matrix, mask, clip) = of(&ui, ground).unwrap();
+    assert!(matrix.is_some());
+    assert_eq!(clip, cut);
+    let mask = mask.unwrap();
+    assert_eq!((mask.mask.image, mask.rect, mask.matrix), (7, cut, None));
+    // A mask of its own turns with it.
+    ui.set_mask(ground, Some(PaintMask::new(8))).unwrap();
+    let (matrix, mask, _) = of(&ui, ground).unwrap();
+    assert_eq!(mask.map(|m| (m.mask.image, m.matrix)), Some((8, matrix)));
+}
+
 fn text_field(theme: Theme) -> Ui {
     let mut ui = Ui::new(theme);
     let field = ui.add_root(

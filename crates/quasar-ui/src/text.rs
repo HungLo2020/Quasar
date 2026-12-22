@@ -289,7 +289,8 @@ mod gpu {
             ui: &Ui,
         ) -> GraphicsResult<()> {
             let scale = ui.scale();
-            for (entry, node) in ui.shown_entries() {
+            for painted in ui.painted_nodes() {
+                let (entry, node) = (painted.entry, painted.node);
                 for (text, style, size) in self.texts(ui, node, entry, scale) {
                     let format = self.measure.styles().format(style, size);
                     let mut engine = self.engine.borrow_mut();
