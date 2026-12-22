@@ -138,10 +138,11 @@ fn corner_of(map: DMat4, (x, y): (i32, i32), [wide, high]: [f32; 2], moved: DVec
     (map * DMat4::from_translation(corner + moved)).as_mat4()
 }
 
-/// Whether a box in the plane Z = 0 of `to_clip`'s space can be seen.
-fn in_view(to_clip: GMat4, min: [f32; 2], max: [f32; 2]) -> bool {
-    let flat = |[x, y]: [f32; 2]| Vec3::new(x, y, 0.0);
-    Frustum::new(to_clip).sees_box(flat(min), flat(max))
+/// Whether the box between two corners in the plane Z = 0 of `to_clip`'s
+/// space can be seen.
+fn in_view(to_clip: GMat4, a: [f32; 2], b: [f32; 2]) -> bool {
+    let [a, b] = [a, b].map(|[x, y]| Vec3::new(x, y, 0.0));
+    Frustum::new(to_clip).sees_box(a.min(b), a.max(b))
 }
 
 /// Where a tile is in its tileset's picture: left, top, right, bottom.
