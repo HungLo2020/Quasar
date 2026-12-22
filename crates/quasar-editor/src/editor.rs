@@ -2,6 +2,7 @@
 //! every action. The window, the command line, action scripts and remote
 //! control all drive an [`Editor`] through [`Editor::perform`].
 mod nodes;
+pub(crate) mod prefabs;
 
 use crate::Placeable;
 use crate::action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog};
@@ -154,6 +155,8 @@ pub struct Editor {
     /// Bumped when the shown scene is replaced (opened, or captured from
     /// the running game); see [`Editor::scene_key`].
     scene_epoch: u64,
+    /// The scenes that prefabs were opened from, the last one last.
+    before: Vec<prefabs::Before>,
     process_play: Option<Box<dyn PlayHost>>,
     /// Why the last play ended by itself, if it did.
     play_error: Option<String>,
@@ -216,6 +219,7 @@ impl Editor {
             screenshot: None,
             revision: 0,
             live: None,
+            before: Vec::new(),
             scene_epoch: 0,
             process_play: None,
             play_error: None,
@@ -412,6 +416,7 @@ impl Editor {
         .map_err(|e| format!("recovery copy: {e}"))?;
         session.mark_unsaved();
         self.session = session;
+        self.before.clear();
         self.scene_epoch += 1;
         self.state.selection.clear();
         self.scene_recovery = None;
@@ -1547,6 +1552,11 @@ impl Editor {
             | A::NodePaste { .. }
             | A::NodeDuplicate { .. }
             | A::NodeReparent { .. } => self.arrange(action),
+            A::PrefabSave { .. }
+            | A::PrefabOpen { .. }
+            | A::PrefabClose {}
+            | A::PrefabUnpack { .. }
+            | A::PrefabApply { .. } => self.prefab(action),
             A::Translate { ref ids, .. } | A::Rotate { ref ids, .. } | A::Scale { ref ids, .. } => {
                 self.transform_edit(ids.clone(), |_, _, x, parent| {
                     action.transform(x, parent);

@@ -1498,6 +1498,25 @@ fn colours_and_files_are_chosen_and_reset() {
         "{red}"
     );
     assert_eq!(red[3], json!(1.0));
+    // What is behind it stays as it is, also when the whole click comes at
+    // once.
+    let unlit = p.at("field:one:Mesh.unlit");
+    assert!(picker.contains(unlit));
+    p.click_at(unlit);
+    let both = ButtonState {
+        down: false,
+        pressed: true,
+        released: true,
+    };
+    p.frame(
+        UiInput {
+            pointer: Some(unlit),
+            ..UiInput::default()
+        }
+        .with_button(PointerButton::Primary, both),
+    );
+    p.frame(UiInput::default());
+    assert_eq!(get(&p, "one:Mesh.unlit"), None);
     // A click elsewhere closes it, and the button takes the colour back.
     p.click("viewport");
     assert!(!p.bench.picker_open());
@@ -1573,4 +1592,44 @@ fn components_are_copied_between_nodes() {
     assert_eq!(color, Some(json!([0.25, 0.8, 0.8, 1.0])));
     menu(&mut p, "Mesh", "Remove Mesh");
     assert!(p.editor.scene().get("two:Mesh").is_none());
+}
+
+#[test]
+fn a_prefab_is_changed_in_the_inspector_and_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = boxes(dir.path());
+    let level = json!({"path": dir.path().join("level.scene.json")});
+    p.editor
+        .perform(ActionRequest::new("scene.save", level))
+        .unwrap();
+    p.key("ctrl+z");
+    p.key("ctrl+shift+z");
+    // "Save as prefab" from the row's menu.
+    let row = p.bench.tree_row_point("one").unwrap();
+    p.press(row, PointerButton::Secondary);
+    p.release(row, PointerButton::Secondary);
+    let item = p.bench.menu_item_point("Save as prefab").unwrap();
+    p.click_at(item);
+    assert!(dir.path().join("prefabs/one.scene.json").is_file());
+    // The node inside is folded until it is clicked, and a change to it is
+    // a change to this one only.
+    assert!(p.bench.part("field:one/one:Mesh.color").is_none());
+    p.click("head:+one/one");
+    assert!(p.bench.part("reset:one/one:Mesh.color").is_none());
+    p.type_into("field:one/one:Mesh.color", "0.25");
+    let overrides = |p: &Person| {
+        let node = p.editor.scene().node("one").unwrap();
+        node.instance.as_ref().unwrap().overrides.clone()
+    };
+    let made = overrides(&p);
+    assert_eq!(made["one:Mesh.color"], json!([0.25, 0.8, 0.8, 1.0]));
+    p.click("reset:one/one:Mesh.color");
+    assert!(overrides(&p).is_empty());
+    // Open shows the prefab, and the button above the tree goes back.
+    p.click("button:prefab Open");
+    assert!(p.editor.scene_before().is_some());
+    p.click("button:Back");
+    assert!(p.editor.scene_before().is_none());
+    p.click("button:prefab Unpack");
+    assert!(p.editor.scene().node("one").unwrap().instance.is_none());
 }

@@ -291,7 +291,6 @@ impl RedrawGate {
     }
 }
 
-/// The status line after an action worked.
 /// The open scene's file, as short as the project allows.
 pub(crate) fn scene_name(editor: &Editor) -> String {
     let Some(path) = &editor.state().scene_path else {
@@ -302,7 +301,10 @@ pub(crate) fn scene_name(editor: &Editor) -> String {
     short.unwrap_or(path).display().to_string()
 }
 
-fn done_text(action: &str) -> String {
+/// The status line after an action worked, and answered `done`.
+fn done_text(action: &str, done: &Value) -> String {
+    let path = done["path"].as_str().unwrap_or_default();
+
     match action {
         "play" => "Playing on a copy of the scene: Stop (F8) puts it back".into(),
         "pause" => "Paused: F5 goes on, F7 runs one tick".into(),
@@ -314,6 +316,11 @@ fn done_text(action: &str) -> String {
         }
         "editor.reload" => "Building your code".into(),
         "scene.open" => "Opened".into(),
+        "prefab.save" => format!("Saved as {path}"),
+        "prefab.apply" => format!("Changed {path}, for all that use it"),
+        "prefab.open" => "Opened the prefab".into(),
+        "prefab.close" => "Back in the scene".into(),
+        "prefab.unpack" => "Unpacked: these are ordinary nodes now".into(),
         "undo" => "Undone".into(),
         "redo" => "Redone".into(),
         _ => format!("{action}: done"),
@@ -1789,7 +1796,7 @@ impl Workbench {
         match &result {
             // Moving panels is not news worth the status line.
             Ok(_) if request.action == "layout.set" => {}
-            Ok(_) => self.status = done_text(&request.action),
+            Ok(done) => self.status = done_text(&request.action, done),
             Err(e) => self.status = format!("{}: {e}", request.action),
         }
         if let Ok(done) = &result {
@@ -2240,9 +2247,9 @@ impl Workbench {
         let result = editor.perform(request.clone());
         let mut then = None;
         match &result {
-            Ok(_) => {
+            Ok(done) => {
                 self.form = None;
-                self.status = done_text(&request.action);
+                self.status = done_text(&request.action, done);
                 then = self.after_save.take();
             }
             Err(e) => {
@@ -4920,6 +4927,24 @@ fn menus(
                 MenuItem::new("Delete", a(EditorAction::NodeDelete { ids: None }))
                     .shortcut("Del")
                     .icon("delete"),
+                MenuItem::new(
+                    "Save as prefab",
+                    a(EditorAction::PrefabSave {
+                        id: None,
+                        path: None,
+                        replace: false,
+                    }),
+                )
+                .icon("package")
+                .separated(),
+                MenuItem::new(
+                    "Open prefab",
+                    a(EditorAction::PrefabOpen {
+                        id: None,
+                        path: None,
+                    }),
+                ),
+                MenuItem::new("Unpack prefab", a(EditorAction::PrefabUnpack { ids: None })),
                 MenuItem::new("Drop to floor", a(EditorAction::NodeDrop { ids: None }))
                     .shortcut("End")
                     .separated(),
@@ -5090,6 +5115,16 @@ fn build_panel(
             ));
         }
         SCENE => {
+            if let Some(before) = editor.scene_before() {
+                let name = before.file_name().unwrap_or_default().to_string_lossy();
+                let name = name.split('.').next().unwrap_or_default();
+                let a = cmd(parts, Command::Act(EditorAction::PrefabClose {}.into()));
+                let text = format!("Back to {name}");
+                let b = add(ui, content, button(&text, a), line);
+                let _ = ui.set_icon(b, Some(quasar_ui::Icon::new("arrow-left").sized(14.0)));
+                accent_button(ui, b);
+                parts.named.push(("button:Back".into(), b));
+            }
             parts.filter = Some(add(
                 ui,
                 content,

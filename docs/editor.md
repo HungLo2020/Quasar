@@ -386,6 +386,36 @@ for what the scene file leaves out.
 All of it is the `edit` action, so scripts and agents do the same:
 `edit {"op": "set_field", "address": "lamp:Light.intensity", "value": 3}`.
 
+### Prefabs
+
+A prefab is a scene that other scenes use as one node: make a crate once, put
+it down a hundred times, and change all of them in one place.
+
+- **Make one**: right-click a node and choose **Save as prefab**, or drag its
+  row onto the Assets panel, into the folder that it shows. The node and
+  everything in it go to `prefabs/ID.scene.json`, and an instance takes their
+  place. A plain group
+  saves just what is in it.
+- **Use it** by dragging the file from Assets into the view, or by copying the
+  node.
+- **Change one**: the inspector lists the nodes inside a prefab. Click one for
+  its fields. What you change there is for this instance only and gets an arrow
+  that takes it back.
+- **Change all**: **Apply** writes the changes of this instance into the
+  prefab. **Open** opens the prefab itself; **Back to ...** above the tree saves
+  it and returns to your scene.
+- **Unpack** makes ordinary nodes of it again.
+
+Undo brings the scene back, not the prefab's file.
+
+| Action | What it does |
+|---|---|
+| `prefab.save {id?, path?, replace?}` | makes a prefab of a node and what is in it; a `path` that ends in `/` is a folder; `replace` writes over a file |
+| `prefab.open {id?, path?}`, `prefab.close` | opens a prefab, and goes back to the scene before |
+| `prefab.apply {id?}` | writes the changes of one instance into the prefab |
+| `prefab.unpack {ids?}` | makes ordinary nodes of prefabs |
+| `edit {"op": "set_override", "id": "crate1", "key": "lid:Mesh.color", "value": [1, 0, 0, 1]}` | changes one instance (`null` takes it back) |
+
 ### The viewport
 
 - **Select**: click a thing where you see it, or the icon of a light, a camera,

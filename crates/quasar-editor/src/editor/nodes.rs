@@ -63,7 +63,7 @@ fn moved(node: &Node, from: &Xform, to: &Xform) -> Option<Value> {
 }
 
 /// IDs that are free, for many new nodes at once.
-struct Names<'a> {
+pub(super) struct Names<'a> {
     taken: HashSet<&'a str>,
     new: HashSet<String>,
     /// The number to go on from for each name.
@@ -71,7 +71,7 @@ struct Names<'a> {
 }
 
 impl<'a> Names<'a> {
-    fn new(scene: &'a Scene) -> Self {
+    pub(super) fn new(scene: &'a Scene) -> Self {
         Self {
             taken: scene.nodes.iter().map(|n| n.id.as_str()).collect(),
             new: HashSet::new(),
@@ -300,7 +300,7 @@ impl Editor {
 
     /// Commands that add `nodes` with free IDs, those without a parent
     /// among them under `parent`; and the IDs of these.
-    fn add_copies(
+    pub(super) fn add_copies(
         nodes: &[Node],
         parent: Option<&str>,
         names: &mut Names<'_>,

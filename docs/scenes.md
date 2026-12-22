@@ -35,7 +35,8 @@ feature spawns a scene into a `quasar-ecs` world and captures it back.
 * `{"$asset": "path"}` anywhere in a component is an asset reference.
 * `instance` expands another scene under the node. Override keys are
   `id:Component.field` for a node of that scene, or `inner/id:...` to reach
-  into a scene it instances in turn.
+  into a scene it instances in turn. `Scene::apply_overrides` writes them into
+  the scene that is instanced.
 * Unknown fields, on the document or on nodes, are kept and written back, so
   older tools do not drop data from newer ones.
 * `Scene::to_text` writes sorted keys with two-space indentation and a final

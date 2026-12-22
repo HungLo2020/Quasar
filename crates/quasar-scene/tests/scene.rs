@@ -257,6 +257,13 @@ fn nested_prefab_overrides_reach_through_instances() {
         .unwrap()
         .components["Health"];
     assert_eq!(health, &json!({"current": 1, "max": 10}));
+    // Written into the scene that is instanced, they are the same.
+    let mut stack = a.scenes["stack.scene.json"].clone();
+    let overrides = &root.node("pile").unwrap().instance.as_ref().unwrap();
+    stack.apply_overrides(&overrides.overrides);
+    let nodes = stack.flatten(&a).unwrap();
+    let inside = nodes.iter().find(|n| n.path == "bottom/box").unwrap();
+    assert_eq!(&inside.components["Health"], health);
 }
 
 #[test]
