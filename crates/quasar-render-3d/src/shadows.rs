@@ -337,7 +337,13 @@ impl ShadowRenderState3D {
         let vertex = checked(gpu, || {
             gpu.device.create_shader_module(ShaderModuleDescriptor {
                 label: Some("shadow vertex WGSL"),
-                source: ShaderSource::Wgsl(include_str!("shadow.vert.wgsl").into()),
+                source: ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("vertices.wgsl"),
+                        include_str!("shadow.vert.wgsl")
+                    )
+                    .into(),
+                ),
             })
         })?;
         let fragment = checked(gpu, || {

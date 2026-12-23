@@ -206,9 +206,15 @@ impl Core3D {
                 label: Some("3D vertex WGSL"),
                 source: ShaderSource::Wgsl(
                     if lit {
-                        include_str!("surface.vert.wgsl")
+                        concat!(
+                            include_str!("vertices.wgsl"),
+                            include_str!("surface.vert.wgsl")
+                        )
                     } else {
-                        include_str!("mesh.vert.wgsl")
+                        concat!(
+                            include_str!("vertices.wgsl"),
+                            include_str!("mesh.vert.wgsl")
+                        )
                     }
                     .into(),
                 ),
