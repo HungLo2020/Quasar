@@ -2,7 +2,7 @@
 use super::{BlockSet, EDGE, Fall, MeshInput, VoxelLight, VoxelMesher, VoxelSetup};
 use crate::light::LightKind;
 use quasar_math::{IVec3, UVec3};
-use quasar_voxel::{ChannelId, Chunk, Cube16, Schema, VoxelSource};
+use quasar_voxel::{ChannelId, Chunk, Cube16, Face, Schema, VoxelSource};
 use quasar_voxel_mesh::MeshBuffers;
 use std::fmt::{self, Debug};
 use std::sync::{Arc, Mutex};
@@ -187,6 +187,17 @@ impl<R: VoxelLight> VoxelLight for CheckedLight<R> {
         let expected = self.reference.emission(block, channel);
         self.found.compare(what, expected, level);
         level
+    }
+
+    fn blocks_face(&self, block: u16, face: Face) -> bool {
+        let shut = self.light.blocks_face(block, face);
+        let what = || {
+            let name = self.blocks.name(block);
+            format!("whether the {face:?} side of {name} stops light")
+        };
+        let expected = self.reference.blocks_face(block, face);
+        self.found.compare(what, expected, shut);
+        shut
     }
 }
 
