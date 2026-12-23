@@ -91,12 +91,6 @@ cargo clippy -p quasar-config --all-targets -- -D warnings
 - Environment and `--set` values are text until a getter reads them as something
   else; `deserialize` guesses their types.
 - Unknown file keys are preserved in memory but not written back automatically.
-- The server example currently installs its game-specific `--bind`,
-  `--max-players` and `--tick-rate` arguments as defaults before loading a file.
-  File values therefore override those explicit arguments. Consumers should
-  install defaults, load files, then apply explicit game CLI values with
-  `set_cli`, followed by `CommonArgs::apply_overrides`. The example still needs
-  that correction; the library's precedence handling is already available.
 
 ## Content tables
 

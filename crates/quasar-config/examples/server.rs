@@ -18,29 +18,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
         return Ok(());
     }
-    let mut bind = "127.0.0.1:25565".to_owned();
-    let mut max_players = 8_u32;
-    let mut tick_rate = 20_u32;
-    let mut args = common.remaining.iter();
-    while let Some(argument) = args.next() {
-        match argument.as_str() {
-            "--bind" => bind = args.next().cloned().ok_or("missing bind address")?,
-            "--max-players" => {
-                max_players = args.next().ok_or("missing max players")?.parse()?;
-            }
-            "--tick-rate" => {
-                tick_rate = args.next().ok_or("missing tick rate")?.parse()?;
-            }
-            other => return Err(format!("unknown argument: {other}").into()),
-        }
-    }
     let mut config = Config::new();
-    config.set_default("server.bind", bind)?;
-    config.set_default("server.max_players", max_players)?;
-    config.set_default("server.tick_rate", tick_rate)?;
+    config.set_default("server.bind", "127.0.0.1:25565")?;
+    config.set_default("server.max_players", 8_u32)?;
+    config.set_default("server.tick_rate", 20_u32)?;
     config.set_default("server.headless", true)?;
     if let Some(path) = &common.config {
         config.load_file(path)?;
+    }
+    let mut args = common.remaining.iter();
+    while let Some(argument) = args.next() {
+        let mut value = || args.next().ok_or(format!("{argument} needs a value"));
+        match argument.as_str() {
+            "--bind" => config.set_cli("server.bind", value()?.clone())?,
+            "--max-players" => config.set_cli("server.max_players", value()?.parse::<u32>()?)?,
+            "--tick-rate" => config.set_cli("server.tick_rate", value()?.parse::<u32>()?)?,
+            other => return Err(format!("unknown argument: {other}").into()),
+        }
     }
     if let Some(log_level) = &common.log_level {
         config.set_cli("server.log_level", log_level.clone())?;
