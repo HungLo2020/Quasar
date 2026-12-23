@@ -412,12 +412,13 @@ fn grids_light_and_shade_each_other_where_they_are() {
         renderer(&gpu, false, &out)
     };
     let plate = |c: IVec3| c.y == 8 && (0..16).contains(&c.x) && (0..16).contains(&c.z);
-    let ship = LightBrick::from_fn(16, |c| {
+    let ship_light = |c: IVec3| {
         let lamp = (12 - (c - IVec3::new(8, 7, 8)).abs().element_sum()).max(0) as u8;
         let below = c.y < 8 && c.x.clamp(0, 15) == c.x && c.z.clamp(0, 15) == c.z;
         let lamp = if c.y < 8 { lamp } else { 0 };
         LightBrick::pack([0, lamp, 0, if below { 5 } else { 15 }], 15, plate(c))
-    });
+    };
+    let ship = LightBrick::from_fn(16, ship_light);
     let key = ChunkKey::new(SHIP, IVec3::ZERO);
     let reach = LightReach {
         of: SHIP,
@@ -465,6 +466,18 @@ fn grids_light_and_shade_each_other_where_they_are() {
     assert_eq!(look(&mut renderer, spot), [0, 255, 0]);
     renderer.set_light_reaches(vec![only(GRID)]);
     assert!(near(look(&mut renderer, spot), under));
+    // The same light in a chunk of 32 cells, in a box whose first chunk has
+    // none.
+    let large = LightBrick::from_fn(32, ship_light);
+    renderer.set_chunk_light(&gpu, key, &large).unwrap();
+    renderer.set_light_reaches(vec![LightReach {
+        chunks: (IVec3::NEG_ONE, IVec3::ONE),
+        ..reach
+    }]);
+    let seen = look(&mut renderer, spot);
+    assert!(near(seen, under), "{seen:?} {under:?}");
+    renderer.set_chunk_light(&gpu, key, &ship).unwrap();
+    renderer.set_light_reaches(vec![only(GRID)]);
     // Where light from outside doesn't get in, lamps don't either.
     let shut = LightBrick::from_fn(16, |c| {
         let word = LightBrick::pack(day(c), 15, floor(c));

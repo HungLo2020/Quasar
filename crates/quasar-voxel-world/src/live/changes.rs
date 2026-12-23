@@ -1,8 +1,10 @@
 //! What was changed in a world, as a readable file.
 use super::{BlockSet, Voxels};
+use crate::structure::{MAX_FILL, cells_in};
 use quasar_math::{IVec3, UVec3};
 use quasar_voxel::{
-    Change, ChannelId, Chunk, ChunkLayout, Cube16, EditBatch, EditOp, Schema, VoxelSource,
+    Change, ChannelDef, ChannelId, Chunk, ChunkLayout, Cube16, EditBatch, EditOp, Orientation,
+    RawKind, Schema, StorageKind, VoxelSource,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -38,12 +40,22 @@ type Filled = [i64; 7];
 /// Here the box from (0, 5, 0) to (15, 5, 3) became stone and the cell
 /// (4, 6, 2) air. The other [channels](super::VoxelSetup::schema) are there
 /// when they differ, with plain numbers.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelChanges {
     format: u32,
     palette: Vec<String>,
     channels: BTreeMap<String, Vec<Filled>>,
+}
+
+impl Default for VoxelChanges {
+    fn default() -> Self {
+        Self {
+            format: FORMAT,
+            palette: Vec::new(),
+            channels: BTreeMap::new(),
+        }
+    }
 }
 
 impl VoxelChanges {
@@ -107,6 +119,7 @@ impl VoxelChanges {
     }
 
     /// Adds a box of a block. What is added later counts where two overlap.
+    /// A box may have up to [`MAX_FILL`] cells.
     pub fn add_blocks(&mut self, a: IVec3, b: IVec3, name: &str) {
         let number = self.palette.iter().position(|n| n == name);
         let number = number.unwrap_or_else(|| {
@@ -118,16 +131,17 @@ impl VoxelChanges {
 
     /// Adds a box to another channel than `block`.
     pub fn add_values(&mut self, channel: &str, a: IVec3, b: IVec3, value: u32) {
-        self.format = FORMAT;
         let (a, b) = (a.min(b), a.max(b));
         let list = self.channels.entry(channel.to_owned()).or_default();
         let [x0, y0, z0, x1, y1, z1] = [a.x, a.y, a.z, b.x, b.y, b.z].map(i64::from);
         list.push([x0, y0, z0, x1, y1, z1, i64::from(value)]);
     }
 
-    /// Whether both lead to the same, however it is cut into boxes.
+    /// Whether both lead to the same, however it is cut into boxes. Not if
+    /// one has a box that is [too large](Self::add_blocks).
     pub fn is_same(&self, other: &Self) -> bool {
-        self == other || self.cells() == other.cells()
+        let fits = |c: &Self| c.channels.values().flatten().all(|b| corners(b).is_some());
+        self == other || fits(self) && fits(other) && self.cells() == other.cells()
     }
 
     fn cells(&self) -> HashMap<(&str, IVec3), (u32, &str)> {
@@ -148,6 +162,29 @@ impl VoxelChanges {
             }
         }
         all
+    }
+}
+
+/// The corners of a box, unless it is none or has more than [`MAX_FILL`]
+/// cells.
+fn corners(b: &Filled) -> Option<(IVec3, IVec3)> {
+    let mut cells = [0i32; 6];
+    for (cell, v) in cells.iter_mut().zip(b) {
+        *cell = i32::try_from(*v).ok()?;
+    }
+    let [x0, y0, z0, x1, y1, z1] = cells;
+    let (min, max) = ([x0, y0, z0], [x1, y1, z1]);
+    let is_box = (0..3).all(|i| min[i] <= max[i]) && cells_in(min, max) <= MAX_FILL;
+    is_box.then(|| (min.into(), max.into()))
+}
+
+/// The highest value a channel can hold.
+fn highest(def: &ChannelDef) -> u32 {
+    match (def.kind, def.raw) {
+        (StorageKind::Nibble, _) => 15,
+        (_, RawKind::U8) => u8::MAX.into(),
+        (_, RawKind::U16) => u16::MAX.into(),
+        (_, RawKind::U32) => u32::MAX,
     }
 }
 
@@ -209,10 +246,7 @@ impl<'a> Writer<'a> {
             schema,
             blocks,
             block,
-            changes: VoxelChanges {
-                format: FORMAT,
-                ..VoxelChanges::default()
-            },
+            changes: VoxelChanges::default(),
             numbers: BTreeMap::new(),
         }
     }
@@ -401,22 +435,21 @@ impl Voxels {
                 .position(|c| c.name == *name && !c.derived)
                 .ok_or_else(|| format!("the world keeps nothing called \"{name}\""))?;
             let is_block = channel == self.channels().block.index();
+            let highest = if channel == self.channels().orientation.index() {
+                Orientation::COUNT as u32 - 1
+            } else {
+                highest(&schema.channels()[channel])
+            };
             for b in list {
-                let wrong = || format!("{name}: {b:?} is not a box of cells and a value");
-                let mut cells = [0i32; 6];
-                for (cell, v) in cells.iter_mut().zip(b) {
-                    *cell = i32::try_from(*v).map_err(|_| wrong())?;
-                }
-                let [x0, y0, z0, x1, y1, z1] = cells;
-                let (min, max) = (IVec3::new(x0, y0, z0), IVec3::new(x1, y1, z1));
-                if min.cmpgt(max).any() {
-                    return Err(wrong());
-                }
+                let wrong =
+                    || format!("{name}: {b:?} is not a box of up to {MAX_FILL} cells and a value");
+                let (min, max) = corners(b).ok_or_else(wrong)?;
                 let value = if is_block {
                     let number = usize::try_from(b[6]).ok().and_then(|i| palette.get(i));
                     u32::from(*number.ok_or_else(wrong)?)
                 } else {
-                    u32::try_from(b[6]).map_err(|_| wrong())?
+                    let value = u32::try_from(b[6]).ok().filter(|v| *v <= highest);
+                    value.ok_or_else(wrong)?
                 };
                 batch.ops.push(EditOp::Fill {
                     channel: channel as u16,

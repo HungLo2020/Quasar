@@ -110,3 +110,114 @@ fn chunks_drawn_one_by_one_look_like_all_at_once() {
     // In another order it is another picture, so the order is kept.
     assert_ne!(draw(&[solid, only(&[at(0), at(1)])]), whole);
 }
+
+const PANES: ChunkKey = ChunkKey {
+    grid: GRID,
+    chunk: IVec3::ZERO,
+    level: 0,
+};
+
+/// Two panes in one chunk that are seen from both sides, red at z 4 and green
+/// at z 8.
+fn two_panes(gpu: &Gpu) -> VoxelRenderer {
+    let half = |layer| MaterialDef::layer(layer).with_tint([1.0, 1.0, 1.0, 0.5]);
+    let materials = VoxelMaterials::new(
+        gpu,
+        1,
+        &[vec![255, 0, 0, 255], vec![0, 255, 0, 255]],
+        &[half(0), half(1)],
+        MaterialFilter::Nearest,
+    )
+    .unwrap();
+    let mut voxels = VoxelRenderer::new(gpu, materials, VoxelRendererConfig::default()).unwrap();
+    voxels.set_grid(GRID, GridTransform::default(), 1.0);
+    let mut mesh = MeshBuffers::default();
+    for (material, z) in [(0, 4.0), (1, 8.0)] {
+        let mut quad = pane(material, Layer::Translucent).layers[0].1.quads[0];
+        quad.positions.iter_mut().for_each(|p| p.z = z);
+        mesh.quad(Layer::Translucent, &quad);
+        quad.positions.reverse();
+        quad.normal = -quad.normal;
+        mesh.quad(Layer::Translucent, &quad);
+    }
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    voxels.upload(gpu, PANES, place, &mesh).unwrap();
+    voxels
+}
+
+/// Prepares what is seen from the front or the back.
+fn view(
+    gpu: &Gpu,
+    voxels: &mut VoxelRenderer,
+    target: &quasar_frame::RenderTarget,
+    front: bool,
+) -> vulkanic_gal::CommandBuffer {
+    let projection = quasar_math::perspective(1.0, 1.0, 0.1, 500.0).unwrap();
+    let (z, way) = if front {
+        (-12.0, Vec3::Z)
+    } else {
+        (24.0, Vec3::NEG_Z)
+    };
+    let eye = DVec3::new(8.0, 8.0, z);
+    let camera = VoxelCamera::looking(eye, way, Vec3::Y, projection).unwrap();
+    let shading = VoxelShading {
+        model: ShadingModel::Unlit,
+        ..VoxelShading::default()
+    };
+    let options = VoxelPassOptions::default();
+    let light = Lighting::default();
+    let prepared = voxels.prepare(gpu, target, &camera, light, None, &shading, &options);
+    prepared.unwrap().commands
+}
+
+/// Red and green in the middle of a picture.
+fn middle(rgba: &[u8]) -> [u8; 2] {
+    let at = (8 * 16 + 8) * 4;
+    [rgba[at], rgba[at + 1]]
+}
+
+fn seen(gpu: &Gpu, voxels: &mut VoxelRenderer, front: bool) -> [u8; 2] {
+    let target = OffscreenTarget::new(gpu, 16, 16).unwrap();
+    let image = target.render(gpu, |gpu, target| {
+        Ok(vec![view(gpu, voxels, target, front)])
+    });
+    middle(&image.unwrap().rgba)
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn views_prepared_together_each_keep_their_order() {
+    let gpu = Gpu::headless().unwrap();
+    let mut voxels = two_panes(&gpu);
+    let (front, back) = (
+        seen(&gpu, &mut voxels, true),
+        seen(&gpu, &mut voxels, false),
+    );
+    assert!(
+        front[0] > front[1] && back[1] > back[0],
+        "{front:?} {back:?}"
+    );
+    // The view from the back is prepared before the first one is submitted.
+    let target = OffscreenTarget::new(&gpu, 16, 16).unwrap();
+    let mut behind = None;
+    let image = target.render(&gpu, |gpu, target| {
+        let first = view(gpu, &mut voxels, target, true);
+        behind = Some(view(gpu, &mut voxels, target, false));
+        Ok(vec![first])
+    });
+    assert_eq!(middle(&image.unwrap().rgba), front);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn an_order_of_the_games_own_stays() {
+    let gpu = Gpu::headless().unwrap();
+    let mut voxels = two_panes(&gpu);
+    assert!(seen(&gpu, &mut voxels, true)[0] > 100);
+    // The far pane last, over the near one.
+    assert!(voxels.set_translucent_order(PANES, &[0, 1, 2, 3]).unwrap());
+    for _ in 0..2 {
+        let [red, green] = seen(&gpu, &mut voxels, true);
+        assert!(green > red, "{red} {green}");
+    }
+}

@@ -128,7 +128,7 @@ elsewhere, bring the ray into it with its `GlobalTransform` first.
 | `set`, `set_block`, `place`, `remove`, `fill` | change blocks; `set_block` takes a block's number instead of its name; `place` can turn them and puts down ones larger than a cell |
 | `sculpt` | a ball or box that adds, removes, paints or smooths, along a stroke |
 | `copy`, `stamp` | take a part out as a `Structure` and put it elsewhere, turned if you like |
-| `restore` | the ground as it was before anyone built there |
+| `restore` | the ground as it was before anyone built there; a block larger than a cell goes as a whole |
 | `edit` | any batch of changes, also of a game's own values |
 | `record` | does any of these and returns how to undo it |
 | `changes`, `apply_changes` | what differs from the terrain, to save and load |

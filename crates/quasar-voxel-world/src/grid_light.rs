@@ -167,9 +167,11 @@ impl Chunks {
 
 /// The light of one grid by itself: see [the module](self).
 ///
-/// It is kept in the grid's own cells, apart from the volume, for its chunks
-/// with blocks and those around them, which its lamps reach and its shade
-/// falls into.
+/// It is kept in the grid's own cells, apart from the volume, for the box
+/// around its chunks with blocks and one more chunk or so on each side, which
+/// its lamps reach and its shade falls into. The empty chunks in that box
+/// count too: a grid whose box has more than [`MAX_CHUNKS`](Self::MAX_CHUNKS)
+/// has no light of its own, see [`is_too_large`](Self::is_too_large).
 pub struct GridLight<L: ChunkLayout> {
     config: LightConfig,
     kinds: Vec<Kind>,
@@ -183,6 +185,7 @@ pub struct GridLight<L: ChunkLayout> {
     edited: Vec<IVec3>,
     tipped: bool,
     fresh: bool,
+    too_large: bool,
     propagator: Propagator,
     changed: BTreeSet<[i32; 3]>,
     layout: PhantomData<L>,
@@ -232,10 +235,22 @@ impl<L: ChunkLayout> GridLight<L> {
             edited: Vec::new(),
             tipped: false,
             fresh: false,
+            too_large: false,
             propagator: Propagator::new(config.order),
             changed: BTreeSet::new(),
             layout: PhantomData,
         }
+    }
+
+    /// The most chunks there can be in the box around a grid. Chunks of 16
+    /// cells take 32 KiB each, so this is 512 MiB.
+    pub const MAX_CHUNKS: u64 = 1 << 14;
+
+    /// Whether the grid reaches over more than
+    /// [`MAX_CHUNKS`](Self::MAX_CHUNKS). It has no light and no shade then,
+    /// as if it was not there, until it is smaller again.
+    pub fn is_too_large(&self) -> bool {
+        self.too_large
     }
 
     pub fn config(&self) -> &LightConfig {
@@ -270,6 +285,10 @@ impl<L: ChunkLayout> GridLight<L> {
     /// Returns whether [`spread`](Self::spread) has much to do, as for a
     /// ship that is new or tipped over. It doesn't need the volume and can
     /// run on another thread.
+    ///
+    /// Changed chunks are known by their [revision](quasar_voxel::Chunk::revision).
+    /// After a chunk was replaced by another one with
+    /// `Volume::insert_chunk`, begin again with a new `GridLight`.
     pub fn read<T: Value>(
         &mut self,
         volume: &Volume<L>,
@@ -360,6 +379,15 @@ impl<L: ChunkLayout> GridLight<L> {
             min: c.min - around,
             max: c.max + around,
         });
+        let (min, max) = (chunks.min.to_array(), chunks.max.to_array());
+        let size = max.iter().zip(min).map(|(b, a)| u64::from(b.abs_diff(a)));
+        let count = size.fold(1, u64::saturating_mul);
+        self.too_large = count > Self::MAX_CHUNKS;
+        let chunks = if self.too_large {
+            Chunks::default()
+        } else {
+            chunks
+        };
         if chunks == self.chunks {
             return false;
         }

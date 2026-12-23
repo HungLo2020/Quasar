@@ -498,7 +498,7 @@ owning geometry, instances and grid transforms; the pass brings the rest:
 - `order`: `None` culls against the pass's camera and draws translucent
   chunks back to front; `Some(keys)` draws exactly those chunks in that
   order, for packs and engines that sort themselves.
-  `VoxelRenderer::set_translucent_order(gpu, key, order)` fixes the order of
+  `VoxelRenderer::set_translucent_order(key, order)` fixes the order of
   one chunk's translucent quads until its next upload.
 - `sequence`: like `order`, across layers and variants. Each
   `DrawStep { chunk, layer, variant }` is drawn exactly where it stands in
