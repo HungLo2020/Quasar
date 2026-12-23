@@ -461,7 +461,7 @@ impl ShadowRenderState3D {
         let target = self.create_target(gpu)?;
         self.prepare_into(gpu, views, &target)
     }
-    /// Encode into an reusable target. Keep each producer and its
+    /// Encode into a reusable target. Keep each producer and its
     /// receivers together on the queue before another frame writes that target.
     pub fn prepare_into(
         &mut self,

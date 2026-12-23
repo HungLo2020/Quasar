@@ -172,6 +172,37 @@ impl EditBatch {
         self.ops.push(EditOp::Brush(brush));
         self
     }
+    /// Checks a batch from a file or another player before it is applied:
+    /// that `schema` has its channels, and that it looks at no more than
+    /// `most` cells.
+    pub fn check(&self, schema: &crate::chunk::Schema, most: u64) -> Result<(), &'static str> {
+        let channels = schema.channels().len();
+        let known = |channel: u16| usize::from(channel) < channels;
+        let mut cells = 0u64;
+        for op in &self.ops {
+            let (known, [min, max]) = match op {
+                EditOp::Set { channel, voxel, .. } => (known(*channel), [*voxel; 2]),
+                EditOp::Fill {
+                    channel, min, max, ..
+                } => (known(*channel), [*min, *max]),
+                EditOp::Brush(brush) => {
+                    let paints = brush.material.is_none_or(|(channel, _)| known(channel));
+                    let (min, max) = brush.shape.bounds(2.0);
+                    (known(brush.density) && paints, [min, max])
+                }
+            };
+            if !known {
+                return Err("an edit of a channel that there isn't");
+            }
+            let size = [0, 1, 2].map(|i| (i64::from(max[i]) - i64::from(min[i]) + 1).max(0) as u64);
+            let count = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
+            cells = cells.saturating_add(count);
+        }
+        if cells > most {
+            return Err("an edit of too many cells");
+        }
+        Ok(())
+    }
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
     }
@@ -537,5 +568,18 @@ mod tests {
         );
         assert_eq!(result.changed, 0);
         assert_eq!(volume.chunk_count(), 0);
+    }
+
+    #[test]
+    fn a_batch_from_elsewhere_can_be_checked_first() {
+        let mut schema = Schema::new();
+        let block = schema.channel("block", StorageKind::Paletted, 0u16);
+        let mut batch = EditBatch::new();
+        batch.fill(block, IVec3::ZERO, IVec3::new(9, 9, 9), 1u16);
+        assert!(batch.check(&schema, 1000).is_ok());
+        assert!(batch.check(&schema, 999).is_err());
+        assert!(batch.check(&Schema::new(), 1000).is_err());
+        batch.fill(block, IVec3::MIN, IVec3::MAX, 1u16);
+        assert!(batch.check(&schema, u64::MAX - 1).is_err());
     }
 }

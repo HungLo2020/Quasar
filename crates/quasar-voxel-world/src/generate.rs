@@ -91,19 +91,27 @@ impl Pipeline {
     }
 
     /// Asks for `cell` to finish `stages` stages (all of them with
-    /// `usize::MAX`), and for the neighbors that needs.
+    /// `usize::MAX`), and for the neighbors that needs. After a
+    /// [`forget`](Self::forget), ask again for the cells around it that
+    /// aren't complete.
     pub fn request(&mut self, cell: Cell, stages: usize) {
         let cell = self.neighborhood.flatten(cell);
         let stages = stages.min(self.stages.len());
         let mut pending = vec![(cell, stages)];
+        // What this call asked for, per cell. What was asked for earlier
+        // doesn't count: a neighbor may have been forgotten since.
+        let mut asked = BTreeMap::new();
         while let Some((cell, target)) = pending.pop() {
-            let current = self.wanted.get(&cell).copied().unwrap_or(0);
-            if target <= current {
+            let done = self.done(cell);
+            let asked = asked.entry(cell).or_insert(done);
+            if target <= *asked {
                 continue;
             }
-            self.wanted.insert(cell, target);
+            let from = std::mem::replace(asked, target);
+            let wanted = self.wanted.entry(cell).or_insert(0);
+            *wanted = target.max(*wanted);
             // Running stage s needs neighbors to have finished s stages.
-            for s in current.max(1)..target {
+            for s in from.max(1)..target {
                 let radius = self.stages[s].radius;
                 if radius == 0 {
                     continue;

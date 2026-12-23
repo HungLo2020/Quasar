@@ -156,14 +156,6 @@ impl Plugin for VoxelPlugin {
             .add_systems(TickEnd, hold_scene.after(VoxelSystems::Load))
             .add_systems(quasar_runtime::FrozenTick, hold_scene)
             .add_systems(Extract, hold_scene.after(VoxelSystems::Load));
-        app.world_mut()
-            .resource_mut::<TypeRegistry>()
-            .register_component::<VoxelWorld>()
-            .with_default::<VoxelWorld>()
-            .register_component::<VoxelViewer>()
-            .with_default::<VoxelViewer>()
-            .register_component::<VoxelOutline>()
-            .with_default::<VoxelOutline>();
         #[cfg(feature = "voxel-tools")]
         quasar_tools::RemoteExt::add_remote_query(app, "voxel.inspect", inspect);
     }
@@ -392,10 +384,14 @@ pub fn lend(world: &mut World, entity: Entity, voxels: Result<Voxels, String>) {
         return;
     };
     let listed = listed_in(world).cloned();
+    let files = world.get_resource::<BlockFiles>();
+    let blocks = files
+        .zip(world.get_resource::<AssetRoot>())
+        .and_then(|(files, root)| files.revision(&root.0, &from));
     let mut entity = world.entity_mut(entity);
     entity.insert(Started {
         from,
-        blocks: None,
+        blocks,
         listed,
         looked: Instant::now(),
     });

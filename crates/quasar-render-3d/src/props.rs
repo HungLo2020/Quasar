@@ -14,7 +14,7 @@
 //! Without `INDIRECT_FIRST_INSTANCE` and compute support (or with
 //! [`PropCull::Cpu`]) the CPU runs the same tests and issues direct draws,
 //! drawing the same image.
-use crate::MeshData;
+use crate::{ColorSpace, MeshData};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, error};
 use quasar_math::{Frustum, Mat4, Vec3};
 use std::time::Instant;
@@ -27,6 +27,8 @@ const CULL_BYTES: u64 = 6 * 16 + 16 + 16 + 16;
 const FRAME_BYTES: u64 = 64 + 5 * 16;
 /// Most LOD meshes per kind.
 pub const MAX_PROP_LODS: usize = 4;
+/// Visibility cells are numbered below this.
+pub const MAX_PROP_CELLS: u32 = 1 << 24;
 const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 
 /// A mesh added to a [`PropSet`].
@@ -68,7 +70,8 @@ pub struct PropInstance {
     /// Linear RGBA.
     pub color: [f32; 4],
     pub kind: PropKindId,
-    /// Visibility cell (`None`: always passes the cell test).
+    /// Visibility cell (`None`: always passes the cell test), below
+    /// [`MAX_PROP_CELLS`].
     pub cell: Option<u32>,
 }
 
@@ -104,6 +107,10 @@ pub struct PropShading {
     pub fog_color: [f32; 3],
     /// Exponential fog density per unit (0 = none).
     pub fog_density: f32,
+    /// What the target holds, as in [`Lighting::output_color_space`]:
+    /// [`ColorSpace::Srgb`] for one that is shown as it is and whose format
+    /// doesn't encode colors itself.
+    pub output_color_space: ColorSpace,
 }
 
 impl Default for PropShading {
@@ -115,6 +122,7 @@ impl Default for PropShading {
             ambient: [0.25; 3],
             fog_color: [0.0; 3],
             fog_density: 0.0,
+            output_color_space: ColorSpace::Linear,
         }
     }
 }
@@ -174,6 +182,8 @@ pub struct PropRenderer {
     gpu_cull: bool,
     meshes: Vec<MeshRange>,
     kinds: Vec<Vec<(PropMeshId, f32)>>,
+    /// Around all LOD meshes of each kind: center and radius.
+    kind_spheres: Vec<(Vec3, f32)>,
     kind_batches: Vec<u32>,
     batches: Vec<Batch>,
     vertices: Buffer,
@@ -195,6 +205,7 @@ pub struct PropRenderer {
     pipelines: Vec<(TextureFormat, RenderPipeline)>,
     depth: Option<(u32, u32, TextureView)>,
     cpu_slots: Vec<Vec<u32>>,
+    belt: util::StagingBelt,
 }
 
 fn f32s(out: &mut Vec<u8>, values: &[f32]) {
@@ -246,6 +257,7 @@ impl PropRenderer {
             vertex_count += mesh.vertices.len() as u32;
             index_count += mesh.indices.len() as u32;
         }
+        let mut kind_spheres = Vec::new();
         let mut kind_batches = Vec::new();
         let mut kind_bytes = Vec::new();
         let mut batch_count = 0u32;
@@ -256,6 +268,17 @@ impl PropRenderer {
             if lods.iter().any(|(m, _)| m.0 as usize >= meshes.len()) {
                 return Err(error("prop kind uses an unknown mesh"));
             }
+            let spheres = || {
+                lods.iter().map(|(mesh, _)| {
+                    let mesh = &meshes[mesh.0 as usize];
+                    (Vec3::from(mesh.centre), mesh.radius)
+                })
+            };
+            let low = spheres().map(|(c, r)| c - r).reduce(Vec3::min);
+            let high = spheres().map(|(c, r)| c + r).reduce(Vec3::max);
+            let center = (low.unwrap_or_default() + high.unwrap_or_default()) * 0.5;
+            let radius = spheres().map(|(c, r)| c.distance(center) + r);
+            kind_spheres.push((center, radius.fold(0.0, f32::max)));
             kind_batches.push(batch_count);
             u32s(&mut kind_bytes, &[lods.len() as u32, batch_count, 0, 0]);
             let mut distance = [0f32; 4];
@@ -368,6 +391,7 @@ impl PropRenderer {
             frame_uniform: uniform("prop frame", FRAME_BYTES),
             meshes,
             kinds: set.kinds.clone(),
+            kind_spheres,
             kind_batches,
             batches: Vec::new(),
             instances: None,
@@ -382,6 +406,7 @@ impl PropRenderer {
             pipelines: Vec::new(),
             depth: None,
             cpu_slots: Vec::new(),
+            belt: util::StagingBelt::new(gpu.device.clone(), 16 * 1024),
         })
     }
 
@@ -395,14 +420,16 @@ impl PropRenderer {
     }
 
     /// Replaces every instance (uploaded once, kept until the next call).
+    /// After an error, the ones from before stay.
     pub fn set_instances(&mut self, gpu: &Gpu, instances: &[PropInstance]) -> GraphicsResult<()> {
         let mut per_kind = vec![0u32; self.kinds.len()];
         let mut bytes = Vec::with_capacity(instances.len().max(1) * INSTANCE_BYTES);
-        self.placed.clear();
+        let mut placed = Vec::with_capacity(instances.len());
+        let mut cells = 0;
         for inst in instances {
             let kind = inst.kind.0 as usize;
-            let lods = self
-                .kinds
+            let (center, radius) = *self
+                .kind_spheres
                 .get(kind)
                 .ok_or_else(|| error("prop instance of an unknown kind"))?;
             per_kind[kind] += 1;
@@ -411,21 +438,15 @@ impl PropRenderer {
                 return Err(error("prop transform is not finite"));
             }
             let rows = [0, 1, 2].map(|r| [m[0][r], m[1][r], m[2][r], m[3][r]]);
-            // The LOD 0 mesh's sphere, transformed (radius by the largest
-            // axis scale).
-            let mesh = self.meshes[lods[0].0.0 as usize];
-            let c = mesh.centre;
-            let centre = rows.map(|r| r[0] * c[0] + r[1] * c[1] + r[2] * c[2] + r[3]);
+            let centre = inst.transform.transform_point3(center);
             let scale = (0..3)
                 .map(|col| (m[col][0].powi(2) + m[col][1].powi(2) + m[col][2].powi(2)).sqrt())
                 .fold(0.0, f32::max);
-            // Every LOD shares the LOD 0 bounds; take the largest radius.
-            let radius = lods
-                .iter()
-                .map(|(id, _)| self.meshes[id.0 as usize].radius)
-                .fold(0.0, f32::max)
-                * scale;
-            let sphere = [centre[0], centre[1], centre[2], radius];
+            let sphere = [centre.x, centre.y, centre.z, radius * scale];
+            if inst.cell.is_some_and(|cell| cell >= MAX_PROP_CELLS) {
+                return Err(error("a prop's cell has too high a number"));
+            }
+            cells = cells.max(inst.cell.map_or(0, |cell| cell + 1));
             let cell = inst.cell.unwrap_or(u32::MAX);
             for r in rows {
                 f32s(&mut bytes, &r);
@@ -433,7 +454,7 @@ impl PropRenderer {
             f32s(&mut bytes, &inst.color);
             f32s(&mut bytes, &sphere);
             u32s(&mut bytes, &[inst.kind.0, cell, 0, 0]);
-            self.placed.push(Placed {
+            placed.push(Placed {
                 sphere,
                 kind: inst.kind.0,
                 cell,
@@ -441,6 +462,18 @@ impl PropRenderer {
         }
         if bytes.is_empty() {
             bytes.resize(INSTANCE_BYTES, 0);
+        }
+        self.placed = placed;
+        // A bit for every cell that a prop is in.
+        let words = cells.div_ceil(32).max(1) as usize;
+        if words != self.cell_words {
+            self.cells = gpu.device.create_buffer(&BufferDescriptor {
+                label: Some("prop cells"),
+                size: words as u64 * 4,
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.cell_words = words;
         }
         // Batches: one per (kind, LOD), each with room for every instance of
         // its kind.
@@ -560,23 +593,14 @@ impl PropRenderer {
         Ok(view)
     }
 
-    fn cell_mask(&mut self, gpu: &Gpu, cells: Option<&[usize]>) -> Vec<u32> {
-        let Some(cells) = cells else {
-            return Vec::new();
-        };
-        let words = cells.iter().max().map_or(1, |m| m / 32 + 1);
-        let mut mask = vec![0u32; words];
-        for &c in cells {
-            mask[c / 32] |= 1 << (c % 32);
-        }
-        if words > self.cell_words {
-            self.cells = gpu.device.create_buffer(&BufferDescriptor {
-                label: Some("prop cells"),
-                size: words as u64 * 4,
-                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.cell_words = words;
+    /// A bit for each cell that is seen.
+    fn cell_mask(&self, seen: &[usize]) -> Vec<u32> {
+        let mut mask = vec![0u32; self.cell_words];
+        for &cell in seen {
+            // No prop is in a cell beyond the mask.
+            if let Some(word) = mask.get_mut(cell / 32) {
+                *word |= 1 << (cell % 32);
+            }
         }
         mask
     }
@@ -599,14 +623,21 @@ impl PropRenderer {
             return Err(error("set_instances before preparing props"));
         };
         let frustum = Frustum::new(view.view_projection);
-        let mask = self.cell_mask(gpu, view.visible_cells);
+        let mask = view.visible_cells.map(|seen| self.cell_mask(seen));
+        let mut encoder = gpu.encoder("props");
         let mut stats = PropStats {
             instances: self.placed.len(),
             batches: self.batches.len(),
             ..PropStats::default()
         };
-        let mut upload = |buffer: &Buffer, bytes: &[u8]| {
-            gpu.queue.write_buffer(buffer, 0, bytes);
+        // Through the encoder, so that several views of one frame each keep
+        // their own.
+        let belt = &mut self.belt;
+        let mut upload = |encoder: &mut CommandEncoder, buffer: &Buffer, at: u64, bytes: &[u8]| {
+            if let Some(size) = BufferSize::new(bytes.len() as u64) {
+                belt.write_buffer(encoder, buffer, at, size)
+                    .copy_from_slice(bytes);
+            }
             stats.upload_bytes += bytes.len();
         };
         // Frame uniform.
@@ -620,7 +651,7 @@ impl PropRenderer {
             &mut frame,
             &[l[0] / len, l[1] / len, l[2] / len, shading.light_intensity],
         );
-        let encode = if target.format.is_srgb() { 0.0 } else { 1.0 };
+        let encode = f32::from(shading.output_color_space == ColorSpace::Srgb);
         let c = shading.light_color;
         f32s(&mut frame, &[c[0], c[1], c[2], encode]);
         let a = shading.ambient;
@@ -628,15 +659,14 @@ impl PropRenderer {
         let f = shading.fog_color;
         f32s(&mut frame, &[f[0], f[1], f[2], shading.fog_density]);
         f32s(&mut frame, &[view.eye[0], view.eye[1], view.eye[2], 0.0]);
-        upload(&self.frame_uniform, &frame);
-        if !mask.is_empty() {
-            let mut bytes = Vec::with_capacity(mask.len() * 4);
-            u32s(&mut bytes, &mask);
-            upload(&self.cells, &bytes);
-        }
-        let mut encoder = gpu.encoder("props");
+        upload(&mut encoder, &self.frame_uniform, 0, &frame);
         if self.gpu_cull {
-            upload(&args, &self.base_args);
+            upload(&mut encoder, &args, 0, &self.base_args);
+            if let Some(mask) = &mask {
+                let mut bytes = Vec::with_capacity(mask.len() * 4);
+                u32s(&mut bytes, mask);
+                upload(&mut encoder, &self.cells, 0, &bytes);
+            }
             let mut cull = Vec::with_capacity(CULL_BYTES as usize);
             for p in frustum.planes() {
                 f32s(&mut cull, &p.to_array());
@@ -652,7 +682,7 @@ impl PropRenderer {
                 ],
             );
             f32s(&mut cull, &[view.lod_scale, 0.0, 0.0, 0.0]);
-            upload(&self.cull_uniform, &cull);
+            upload(&mut encoder, &self.cull_uniform, 0, &cull);
             let group = gpu.device.create_bind_group(&BindGroupDescriptor {
                 label: Some("prop cull"),
                 layout: self.cull_layout.as_ref().expect("cull layout"),
@@ -680,11 +710,9 @@ impl PropRenderer {
                 if !frustum.sees_sphere(Vec3::from_slice(&p.sphere), p.sphere[3]) {
                     continue;
                 }
-                if view.visible_cells.is_some()
+                if let Some(mask) = &mask
                     && p.cell != u32::MAX
-                    && mask
-                        .get(p.cell as usize / 32)
-                        .is_none_or(|w| w & (1 << (p.cell % 32)) == 0)
+                    && mask[p.cell as usize / 32] & (1 << (p.cell % 32)) == 0
                 {
                     continue;
                 }
@@ -698,17 +726,13 @@ impl PropRenderer {
             }
             let mut bytes = Vec::new();
             for (batch, slots) in self.batches.iter().zip(&self.cpu_slots) {
-                if slots.is_empty() {
-                    continue;
-                }
                 bytes.clear();
                 u32s(&mut bytes, slots);
-                gpu.queue
-                    .write_buffer(&visible, u64::from(batch.offset) * 4, &bytes);
-                stats.upload_bytes += bytes.len();
+                upload(&mut encoder, &visible, u64::from(batch.offset) * 4, &bytes);
             }
             stats.visible = Some(self.cpu_slots.iter().map(Vec::len).sum());
         }
+        self.belt.finish_and_recall_on_submit(&encoder);
         let pipeline = self.pipeline(gpu, target.format);
         let depth = match &target.depth {
             Some(view) => view.clone(),
