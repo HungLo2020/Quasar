@@ -40,7 +40,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-process` | Runs other programs: found safely, with live output, a time limit and cancelling, and stopped with everything they started | None |
 | `quasar-icons` | Named SVG icons, built in or a program's own, drawn at any pixel size | None |
 | `quasar-assets` | Validated virtual paths, mounts, stacked packs and mods (folders, zip files, hide rules), typed loaders (several named configurations per type), dependency graphs, schema checks, bounded cache, async worker, hot reload and glTF models with vertex colours and an opt-in node hierarchy, skins and animation channels | Optional quasar-storage (mounts from the game's folders), diagnostics and notify |
-| `quasar-diagnostics` | Explicit structured logs, spans, counters, bounded failure diagnostics and optional CPU frame timing | None |
+| `quasar-diagnostics` | Explicit structured logs, spans, counters and bounded failure diagnostics | None |
 | `quasar-app` | Optional Cargo-native winit/headless lifecycle runner with explicit frame/fixed-tick/input/render phases and suspend/resume hooks | quasar-core, quasar-input, optional quasar-window |
 | `quasar-jobs` | Optional bounded worker pool with progress reports, cancellation, dependencies, priorities, manual deterministic mode and metrics | None |
 | `quasar-memory` | Generational pools, epoch arenas, reusable scratch vectors, named memory budgets and an opt-in counting allocator, with measured guidance on when std wins ([docs/memory.md](docs/memory.md)) | None |

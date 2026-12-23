@@ -44,7 +44,7 @@ wiki page that explains how to use it.
 | [`quasar-terminal`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-terminal) | A shell or program in a terminal, as cells to draw and text to read | [Text editors](text-editors.md) |
 | [`quasar-process`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-process) | Runs other programs: found safely, with live output, a time limit and cancelling, and stopped with everything they started | [Desktop programs](desktop-programs.md#running-other-programs) |
 | [`quasar-assets`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-assets) | Virtual paths, mounts, stacked packs and mods, typed loaders, dependency graphs, cache, hot reload, glTF | [Asset management](asset-management.md) |
-| [`quasar-diagnostics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-diagnostics) | Structured logs, spans, counters and optional CPU frame timing | [Diagnostics](diagnostics.md) |
+| [`quasar-diagnostics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-diagnostics) | Structured logs, spans and counters | [Diagnostics](diagnostics.md) |
 | [`quasar-jobs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-jobs) | Bounded worker pool with progress, cancellation, dependencies, priorities and a deterministic mode | [Background jobs](jobs.md) |
 | [`quasar-memory`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-memory) | Generational pools, epoch arenas, scratch vectors, budgets, counting allocator | [Memory tools](memory.md) |
 | [`quasar-profile`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-profile) | Bounded CPU/GPU frame, upload and renderer profiling | [Graphics profiling](profiling.md) |

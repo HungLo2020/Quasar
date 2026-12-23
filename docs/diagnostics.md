@@ -10,7 +10,7 @@ runtime, background thread or mandatory third-party logging dependency.
   immutable configuration. Sessions, tests and multiple game systems can use
   different sinks without process-wide registration.
 - **No disabled-path formatting.** Callers check `is_enabled` or use an
-  `Option<Diagnostics>` hook. Disabled spans allocate no ids and call no clock.
+  `Option<Diagnostics>` hook. Disabled spans allocate nothing and call no clock.
 - **Bounded records.** `DiagnosticsConfig` limits fields, field/name characters
   and failure-chain depth before the sink sees a record. `MemorySink` has a
   fixed capacity and tracks dropped records.
@@ -19,8 +19,6 @@ runtime, background thread or mandatory third-party logging dependency.
   storage model.
 - **Explicit failure capture.** `Failure::from_error` copies a bounded
   `std::error::Error` source chain; no borrowed error is retained across threads.
-- **Optional timing.** `FrameTimer` is behind `timing`; it measures CPU frame
-  intervals only, not GPU/presentation timing.
 - **Feature-gated integrations.** Existing crates do not acquire diagnostics
   unless their `diagnostics` feature is enabled. Hook methods accept an explicit
   handle and remain absent from the default dependency graph.
@@ -52,7 +50,6 @@ nanoseconds from `SystemTime`, not a privacy-preserving monotonic clock.
   or network export is built in. Implement those in a `Sink` or the application.
 - Span propagation is explicit; there is no async task-local/thread-local context
   propagation.
-- Frame timing is CPU wall-clock, not a GPU or input-to-photon benchmark.
 - The crate has deterministic unit/integration tests but no published benchmark
   comparison with `tracing` or other logging runtimes.
 
@@ -60,8 +57,8 @@ nanoseconds from `SystemTime`, not a privacy-preserving monotonic clock.
 
 ```sh
 cargo test -p quasar-diagnostics
-cargo test -p quasar-diagnostics --features timing,serde
-cargo clippy -p quasar-diagnostics --all-targets --features timing,serde -- -D warnings
+cargo test -p quasar-diagnostics --features serde
+cargo clippy -p quasar-diagnostics --all-targets --features serde -- -D warnings
 cargo check -p quasar-input --features diagnostics
 cargo check -p quasar-window --features diagnostics
 cargo check -p quasar-audio --features diagnostics

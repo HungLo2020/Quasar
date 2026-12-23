@@ -99,10 +99,26 @@ fn spans_emit_duration_and_disabled_handles_are_noops() {
 
     let disabled = Diagnostics::disabled();
     assert!(!disabled.is_enabled(Level::Error));
-    let span = disabled.span("test", "ignored");
+    let span = disabled.span("test", NeverRead).field(NeverRead, 1_u64);
     assert!(span.id().is_none());
     span.finish();
     assert_eq!(sink.records().len(), 1);
+
+    let config = DiagnosticsConfig {
+        span_level: Level::Debug,
+        ..DiagnosticsConfig::default()
+    };
+    let without_spans = Diagnostics::with_config(sink.clone(), config);
+    drop(without_spans.span("test", NeverRead));
+    assert_eq!(sink.records().len(), 1);
+}
+
+/// A name that nobody may turn into a text.
+struct NeverRead;
+impl From<NeverRead> for String {
+    fn from(_: NeverRead) -> Self {
+        panic!("a disabled span allocates nothing")
+    }
 }
 
 #[test]
@@ -161,23 +177,6 @@ fn text_format_contains_structured_context() {
     assert!(text.contains("audio: underrun"));
     assert!(text.contains("frames=12"));
     assert!(text.contains("duration_ns=99"));
-}
-
-#[cfg(feature = "timing")]
-#[test]
-fn frame_timer_reports_bounded_cpu_samples() {
-    let mut timer = quasar_diagnostics::FrameTimer::new();
-    assert_eq!(timer.begin_frame(), None);
-    std::thread::sleep(std::time::Duration::from_millis(1));
-    let elapsed = timer.begin_frame().expect("second frame has a duration");
-    assert!(elapsed > 0);
-    let stats = timer.stats();
-    assert_eq!(stats.frames, 1);
-    assert_eq!(stats.last_nanos, elapsed);
-    assert_eq!(stats.min_nanos, elapsed);
-    assert_eq!(stats.max_nanos, elapsed);
-    timer.reset();
-    assert_eq!(timer.stats().frames, 0);
 }
 
 #[cfg(feature = "serde")]

@@ -104,7 +104,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             step("cargo check --locked -p delve --features gamepads"),
             step("cargo check --locked -p quasar-assets --features serde,storage"),
             step("cargo check --locked -p quasar-assets --features async,hot-reload"),
-            step("cargo check --locked -p quasar-diagnostics --features timing,serde"),
+            step("cargo check --locked -p quasar-diagnostics --features serde"),
             step("cargo test --locked -p quasar-input -p pong -p quasar-tilemap -p quasar-audio --no-default-features"),
             step("cargo test --locked -p quasar-audio --no-default-features --features settings --test settings"),
             step("cargo test --locked -p quasar-workspace-checks"),
@@ -148,7 +148,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-input --features gilrs,diagnostics
                     cargo test --locked -p quasar-assets --features serde,storage,diagnostics
                     cargo test --locked -p quasar-assets --features async,hot-reload,serde,storage,diagnostics,zip
-                    cargo test --locked -p quasar-diagnostics --features timing,serde
+                    cargo test --locked -p quasar-diagnostics --features serde
                     cargo test --locked -p quasar-app
                     cargo test --locked -p quasar-app --no-default-features
                     cargo test --locked -p quasar-jobs
@@ -231,7 +231,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo check --locked -p quasar-frame --features diagnostics
                     cargo clippy --locked -p quasar-input --all-targets --features gilrs,diagnostics -- -D warnings
                     cargo clippy --locked -p quasar-assets --all-targets --features async,hot-reload,serde,storage,diagnostics,zip -- -D warnings
-                    cargo clippy --locked -p quasar-diagnostics --all-targets --features timing,serde -- -D warnings
+                    cargo clippy --locked -p quasar-diagnostics --all-targets --features serde -- -D warnings
                     cargo clippy --locked -p quasar-app --all-targets -- -D warnings
                     cargo clippy --locked -p quasar-app --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-jobs --all-targets -- -D warnings

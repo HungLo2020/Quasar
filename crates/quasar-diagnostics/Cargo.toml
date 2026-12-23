@@ -8,9 +8,6 @@ publish.workspace = true
 
 [features]
 default = []
-# CPU frame timing uses process-local clocks only. Enabled explicitly so
-# disabled builds do not call the clock from frame loops.
-timing = []
 serde = ["dep:serde"]
 
 [dependencies]

@@ -239,8 +239,8 @@ MissileCommand/MicroMages audit and
 
 `quasar-diagnostics` is an explicit, independently usable observability layer.
 It has no global logger or runtime; callers own a `Diagnostics` handle and a
-`Sink`. Records are bounded structured data with optional spans, counters,
-failure chains and CPU frame timing behind a `timing` feature. Window, input,
+`Sink`. Records are bounded structured data with optional spans, counters
+and failure chains. Window, input,
 audio, frame and asset hooks are optional Cargo features and accept an explicit
 handle, so default builds do not compile the diagnostics crate or format records.
 See [diagnostics](diagnostics.md).

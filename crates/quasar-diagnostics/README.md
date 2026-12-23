@@ -1,8 +1,7 @@
 # quasar-diagnostics
 
-Explicit structured logs, spans, counters, failure chains and optional CPU frame
-timing. There is no global logger, background runtime, compulsory subscriber or
-dependency on a window/graphics stack.
+Explicit structured logs, spans, counters and failure chains. There is no global
+logger, background runtime, compulsory subscriber or dependency on a window/graphics stack.
 
 ```rust
 use quasar_diagnostics::{Diagnostics, Field, Level, MemorySink};
@@ -34,14 +33,12 @@ span.finish();
 - `Record` has a timestamp, level, target, name, structured `Field` values, span
   id, duration and optional `Failure` chain.
 - `Diagnostics::span` emits one duration record when dropped or `finish`ed.
-  Disabled spans do not allocate ids or call the clock.
+  Disabled spans allocate nothing and call no clock.
 - `Counter` and `Gauge` are atomic, independently shareable values. They are not
   globally registered.
 - `Level` implements `FromStr` for shared configuration/CLI filtering.
 - `DiagnosticsConfig` bounds level filtering, field count, field/name length and
   error-chain depth. `Failure::from_error` copies a bounded source chain.
-- With the `timing` feature, `FrameTimer` records last/min/max/total/EMA CPU frame
-  durations using `Instant`.
 
 No global state is installed. Attach a handle to an optional subsystem hook, or
 pass one explicitly to your own code. The `serde` feature makes records and
@@ -73,8 +70,6 @@ take the hook branch.
 - Timestamps are process wall-clock Unix nanoseconds. No thread, process,
   device, path or user data is collected implicitly; fields are exactly what the
   caller supplies.
-- `FrameTimer` is CPU wall-clock timing, not GPU timestamps, input latency or
-  presentation latency.
 - No performance parity claim is made with specialized tracing runtimes. The
   design favors explicit ownership and a small disabled path.
 
@@ -82,10 +77,10 @@ take the hook branch.
 
 ```sh
 cargo test -p quasar-diagnostics
-cargo test -p quasar-diagnostics --features timing,serde
-cargo clippy -p quasar-diagnostics --all-targets --features timing,serde -- -D warnings
+cargo test -p quasar-diagnostics --features serde
+cargo clippy -p quasar-diagnostics --all-targets --features serde -- -D warnings
 ```
 
 Tests cover filtering, truncation, bounded sinks/drops, span lifetimes, disabled
-paths, failure chains, cross-thread counters, text formatting, frame timing and
+paths, failure chains, cross-thread counters, text formatting and
 serde round-trips.
