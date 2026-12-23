@@ -76,9 +76,33 @@ struct Shown {
     seed: u64,
 }
 
-/// How long an entity with [`Particles::despawn`] has been there.
+/// How long an entity with [`Particles::despawn`] has let out particles, and
+/// for how long it was stopped since.
 #[derive(Component, Default)]
-struct Lasted(f32);
+struct Lasted {
+    played: f32,
+    stopped: Option<f32>,
+}
+
+impl Lasted {
+    fn pass(&mut self, playing: bool, dt: f32) {
+        match (playing, &mut self.stopped) {
+            (true, None) => self.played += dt,
+            // It starts over.
+            (true, Some(_)) => (self.played, self.stopped) = (dt, None),
+            // It has yet to begin.
+            (false, None) if self.played == 0.0 => {}
+            (false, stopped) => *stopped.get_or_insert(0.0) += dt,
+        }
+    }
+
+    /// Whether the last particle is gone.
+    fn is_over(&self, effect: &ParticleEffect) -> bool {
+        let stopped = self.stopped.is_some_and(|s| s > effect.longest_life());
+        let all = self.played + self.stopped.unwrap_or(0.0);
+        stopped || effect.length().is_some_and(|l| all > l)
+    }
+}
 
 /// Despawns what was only there for its particles.
 fn end_effects(
@@ -94,20 +118,20 @@ fn end_effects(
             continue;
         }
         let Some(mut lasted) = lasted else {
-            commands.entity(entity).insert(Lasted(dt));
+            let mut lasted = Lasted::default();
+            lasted.pass(particles.playing, dt);
+            commands.entity(entity).insert(lasted);
             continue;
         };
-        lasted.0 += dt;
-        let over = |effect: &ParticleEffect| {
-            // One that never ends does when it is stopped.
-            let stopped = !particles.playing && lasted.0 > effect.longest_life();
-            effect.length().map_or(stopped, |l| lasted.0 > l)
-        };
+        lasted.pass(particles.playing, dt);
+        if lasted.played == 0.0 {
+            continue;
+        }
         let done = if particles.file.is_empty() {
-            over(&particles.effect)
+            lasted.is_over(&particles.effect)
         } else {
             let effects = files.get(&root.0, &particles.file);
-            effects.is_none_or(|all| all.iter().all(|e| over(e)))
+            effects.is_none_or(|all| all.iter().all(|e| lasted.is_over(e)))
         };
         if done {
             commands.entity(entity).despawn();
