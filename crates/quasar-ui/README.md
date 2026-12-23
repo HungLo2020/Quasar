@@ -236,7 +236,8 @@ same input from a person, respecting modals and disabled widgets. Feature
   nodes, and built-in nodes opted in with `Ui::set_pointer_events`, report
   `PointerPressed`/`PointerReleased`/`DoubleClicked`/`Dragged`/`Scrolled`/
   `HoverEnter`/`HoverLeave` with node-local positions. `Ui::set_double_click`
-  tunes the double-click interval and distance.
+  tunes the double-click interval and distance, also for selecting words and
+  opening list rows.
   A press on such a node does not reach a button or field behind it.
 - `Ui::set_paint_transform` turns and scales a node with its children,
   `Ui::set_mask` shows them through a picture, `NodeStyle::with_blend` adds,

@@ -3977,7 +3977,7 @@ impl Workbench {
             let _ = self.ui.set_list_scroll(id, scroll);
         }
         if let (Some(tree), Some(row)) = (self.parts.tree, self.parts.show_row) {
-            let _ = self.ui.show_list_row(tree, row);
+            let _ = self.ui.scroll_list_to(tree, row);
         }
         if console_follow && let Some(id) = self.parts.console_list {
             let _ = self.ui.set_list_scroll(id, usize::MAX);

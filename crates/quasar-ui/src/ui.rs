@@ -253,7 +253,8 @@ impl FocusNavigator for DirectionalNavigator {
 }
 
 /// Where keyboard focus was when its node went away ([`Ui::remove`],
-/// [`Ui::clear`]), or where a game says it was ([`Ui::set_focus_anchor`]).
+/// [`Ui::clear`]) or a layout found it hidden or disabled, or where a game
+/// says it was ([`Ui::set_focus_anchor`]).
 ///
 /// While an anchor is set and nothing is focused:
 /// * the next arrow moves from `rect`: the built-in directional rule and a
@@ -291,6 +292,8 @@ pub struct Ui {
     pub(crate) next_id: u64,
     pub(crate) focus: Option<NodeId>,
     pub(crate) focus_initialized: bool,
+    /// The last layout took the focus away, which the next update reports.
+    pub(crate) focus_dropped: bool,
     pub(crate) focus_navigator: Option<std::sync::Arc<dyn FocusNavigator>>,
     pub(crate) modal: Option<NodeId>,
     pub(crate) pointer_capture: Option<NodeId>,
@@ -354,6 +357,7 @@ impl Ui {
             next_id: 1,
             focus: None,
             focus_initialized: false,
+            focus_dropped: false,
             focus_navigator: None,
             modal: None,
             pointer_capture: None,
@@ -530,20 +534,20 @@ impl Ui {
     /// [`set_focus_anchor`](Self::set_focus_anchor).
     pub fn focus_memory(&self) -> Option<FocusAnchor> {
         match self.focus {
-            Some(id) => Some(self.anchor_for(id)),
+            Some(id) => Some(self.anchor_for(id, &self.layout, &self.focus_order)),
             None => self.focus_anchor.clone(),
         }
     }
 
-    fn anchor_for(&self, id: NodeId) -> FocusAnchor {
+    /// The anchor of node `id` in a layout and its focus order.
+    fn anchor_for(&self, id: NodeId, layout: &[LayoutEntry], order: &[NodeId]) -> FocusAnchor {
         FocusAnchor {
-            rect: self
-                .layout
+            rect: layout
                 .iter()
                 .find(|entry| entry.id == id)
                 .map_or(Rect::ZERO, |entry| entry.rect),
             key: self.keys.get(&id).cloned(),
-            order: self.focus_order.iter().position(|o| *o == id),
+            order: order.iter().position(|o| *o == id),
         }
     }
 
@@ -577,9 +581,10 @@ impl Ui {
 
     /// Removes `id` and everything under it. Removing the focused node (or
     /// an ancestor) leaves a [`FocusAnchor`] where it was, so the keyboard
-    /// user's place survives a rebuild. Pointer captures, drags, open
-    /// selects, rebinds and the modal that pointed into the removed nodes
-    /// are dropped.
+    /// user's place survives a rebuild. Pointer captures, open selects,
+    /// rebinds and the modal that pointed into the removed nodes are dropped.
+    /// A drag from one of them ends with [`UiEvent::DragCancelled`] at the
+    /// next update.
     pub fn remove(&mut self, id: NodeId) -> UiResult<()> {
         let node = self.nodes.get(&id).ok_or(UiError::UnknownNode)?;
         match node.parent {
@@ -618,7 +623,7 @@ impl Ui {
         }
         let dead = |id: &NodeId| gone.contains(id);
         if let Some(focus) = self.focus.filter(dead) {
-            self.focus_anchor = Some(self.anchor_for(focus));
+            self.focus_anchor = Some(self.anchor_for(focus, &self.layout, &self.focus_order));
             self.focus = None;
             self.focus_initialized = true;
         }
@@ -660,15 +665,11 @@ impl Ui {
         if self.active_tooltip.as_ref().is_some_and(|t| dead(&t.node)) {
             self.active_tooltip = None;
         }
-        if self
-            .drag
-            .as_ref()
-            .is_some_and(|d| dead(&d.source) || d.over.is_some_and(|o| dead(&o)))
-        {
-            self.drag = None;
-        }
+        // A drag without its source is cancelled by the next update, which
+        // says so.
         if let Some(drag) = &mut self.drag {
             drag.path.retain(|id| !dead(id));
+            drag.over = drag.over.filter(|id| !dead(id));
         }
         if self.drag_candidate.is_some_and(|(id, _, _)| dead(&id)) {
             self.drag_candidate = None;
@@ -812,6 +813,8 @@ impl Ui {
                 node.scroll = from.scroll;
             }
             node.caret_epoch = from.caret_epoch;
+            node.preedit.clone_from(&from.preedit);
+            node.preedit_cursor = from.preedit_cursor;
         }
         if focus.is_some() {
             self.focus = focus;
@@ -1043,9 +1046,6 @@ impl Ui {
 
     pub fn set_visible(&mut self, id: NodeId, visible: bool) -> UiResult<()> {
         self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?.visible = visible;
-        if !visible && self.focus == Some(id) {
-            self.focus = None;
-        }
         Ok(())
     }
     pub fn set_enabled(&mut self, id: NodeId, enabled: bool) -> UiResult<()> {
@@ -1107,17 +1107,8 @@ impl Ui {
                 step,
                 ..
             } => {
-                if !value.is_finite() || !min.is_finite() || !max.is_finite() || *max < *min {
-                    return Err(UiError::InvalidValue);
-                }
-                let value = value.clamp(*min, *max);
-                let value = if *step > 0.0 {
-                    (*min + ((value - *min) / *step).round() * *step).clamp(*min, *max)
-                } else {
-                    value
-                };
-                *current = value;
-                Ok(value)
+                *current = slider_value(value, *min, *max, *step).ok_or(UiError::InvalidValue)?;
+                Ok(*current)
             }
             Widget::Progress {
                 value: current,
@@ -1265,7 +1256,18 @@ impl Ui {
         let any_button = crate::PointerButton::ALL
             .iter()
             .any(|button| input.button(*button).pressed);
-        if input.cancel || input.activate {
+        if !input.access.is_empty() {
+            for request in &input.access {
+                let closes = matches!(request, crate::AccessRequest::Click(_))
+                    && self.select_open == Some(request.target());
+                if closes || request.target() != id {
+                    self.select_open = None;
+                }
+                if !closes {
+                    self.access_request(request, frame);
+                }
+            }
+        } else if input.cancel || input.activate {
             self.select_open = None;
         } else if any_button {
             self.select_open = None;
@@ -1276,29 +1278,7 @@ impl Ui {
                 let pad = 4.0 * self.scale;
                 let index = ((pointer.y - rect.y - pad) / row).floor();
                 if index >= 0.0 {
-                    let index = index as usize;
-                    let mut chosen = None;
-                    if let Some(node) = self.nodes.get_mut(&id)
-                        && let Widget::Select {
-                            options,
-                            selected,
-                            action,
-                            ..
-                        } = &mut node.widget
-                        && index < options.len()
-                    {
-                        *selected = index;
-                        chosen = Some(*action);
-                    }
-                    if let Some(action) = chosen {
-                        frame.events.push(UiEvent::Changed {
-                            id,
-                            value: UiValue::UInt(index as u32),
-                        });
-                        if let Some(action) = action {
-                            frame.events.push(UiEvent::Pressed(action));
-                        }
-                    }
+                    self.choose(id, index as usize, frame);
                 }
             }
         } else if input.up || input.down {
@@ -1363,13 +1343,6 @@ impl Ui {
     }
 
     /// Whole rows a [`Widget::List`] shows at its last layout.
-    /// Scrolls a list as little as it takes to have `row` in view.
-    pub fn show_list_row(&mut self, id: NodeId, row: usize) -> UiResult<()> {
-        let rows = self.list_visible(id).unwrap_or(1).max(1);
-        let at = self.list_scroll(id).ok_or(UiError::UnknownNode)?;
-        self.set_list_scroll(id, at.clamp((row + 1).saturating_sub(rows), row))
-    }
-
     fn list_visible(&self, id: NodeId) -> Option<usize> {
         let entry = self.layout.iter().find(|entry| entry.id == id)?;
         Some(list_visible_rows(
@@ -1444,10 +1417,7 @@ impl Ui {
         measure: &dyn TextMeasure,
     ) {
         let scale = self.pixel_grid.map_or(scale, |grid| grid as f32);
-        let grid_measure = self.pixel_grid.map(|grid| crate::interact::GridMeasure {
-            inner: measure,
-            scale: grid as f32,
-        });
+        let grid_measure = self.on_grid(measure);
         let measure: &dyn TextMeasure = match &grid_measure {
             Some(grid) => grid,
             None => measure,
@@ -1498,7 +1468,7 @@ impl Ui {
             }
             (pass.entries, pass.content_sizes)
         };
-        self.layout = entries;
+        let old_layout = std::mem::replace(&mut self.layout, entries);
         for (id, content) in &content_sizes {
             if let Some(node) = self.nodes.get_mut(id) {
                 node.content_size = *content;
@@ -1519,7 +1489,7 @@ impl Ui {
         for id in areas {
             self.wrap_area(id, measure);
         }
-        self.focus_order = self
+        let focus_order = self
             .layout
             .iter()
             .filter_map(|entry| {
@@ -1528,6 +1498,13 @@ impl Ui {
                 })
             })
             .collect();
+        let old_order = std::mem::replace(&mut self.focus_order, focus_order);
+        // Keys must not reach a widget that is hidden or disabled.
+        if let Some(id) = self.focus.filter(|id| !self.focus_order.contains(id)) {
+            self.focus_anchor = Some(self.anchor_for(id, &old_layout, &old_order));
+            self.focus = None;
+            self.focus_dropped = true;
+        }
         // Keyed restore: a rebuilt node with the removed node's key.
         if self.focus.is_none()
             && let Some(key) = self.focus_anchor.as_ref().and_then(|a| a.key.as_deref())
@@ -1584,10 +1561,7 @@ impl Ui {
         self.last_modifiers = input.active_modifiers();
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let scale = self.pixel_grid.map_or(scale, |grid| grid as f32);
-        let grid_measure = self.pixel_grid.map(|grid| crate::interact::GridMeasure {
-            inner: measure_in,
-            scale: grid as f32,
-        });
+        let grid_measure = self.on_grid(measure_in);
         let measure: &dyn TextMeasure = match &grid_measure {
             Some(grid) => grid,
             None => measure_in,
@@ -1603,6 +1577,10 @@ impl Ui {
             modifiers: input.active_modifiers(),
             ..UiFrame::default()
         };
+        if std::mem::take(&mut self.focus_dropped) {
+            frame.events.push(UiEvent::FocusChanged(self.focus));
+        }
+        let focus_before = self.focus;
 
         if self.capturing.is_some() {
             frame.consumed = true;
@@ -1773,18 +1751,8 @@ impl Ui {
         }
         for node in self.nodes.values_mut() {
             node.state.hovered = hovered == Some(node.id) || also_hovered.contains(&node.id);
-            if !node.state.hovered {
-                node.state.hover_t =
-                    (node.state.hover_t - dt * self.theme.transition_rate).max(0.0);
-            }
         }
-        if let Some(id) = hovered {
-            for id in std::iter::once(id).chain(also_hovered) {
-                if let Some(node) = self.nodes.get_mut(&id) {
-                    node.state.hover_t =
-                        (node.state.hover_t + dt * self.theme.transition_rate).min(1.0);
-                }
-            }
+        if hovered.is_some() {
             frame.consumed_pointer = true;
         }
 
@@ -1793,11 +1761,6 @@ impl Ui {
             && self.reports_pointer(id)
             && let Some(node) = self.nodes.get_mut(&id)
         {
-            if !node.state.hovered {
-                // It faded above, before this hover was known.
-                node.state.hover_t =
-                    (node.state.hover_t + 2.0 * dt * self.theme.transition_rate).min(1.0);
-            }
             node.state.hovered = true;
         }
 
@@ -2024,11 +1987,7 @@ impl Ui {
             frame.consumed_keyboard = true;
         } else if input.activate {
             if let Some(id) = self.focus {
-                // Enter opens a choice's list, as a click does.
-                self.set_open_select(Some(id));
-                if self.select_open.is_none() {
-                    self.activate(id, &mut frame);
-                }
+                self.open_or_activate(id, &mut frame);
                 frame.consumed = true;
                 frame.consumed_keyboard = true;
             }
@@ -2068,7 +2027,8 @@ impl Ui {
                 Some(Widget::TextInput { .. } | Widget::TextArea { .. })
             )
         {
-            if !input.preedit.is_empty() {
+            // A composition ends when the focus moves.
+            if !input.preedit.is_empty() && self.focus == focus_before {
                 if let Some(node) = self.nodes.get_mut(&id) {
                     node.preedit.clone_from(&input.preedit);
                     node.preedit_cursor = input.preedit_cursor;
@@ -2206,8 +2166,17 @@ impl Ui {
 
     fn animate(&mut self, dt: f32) {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
-        let rate = (dt * self.theme.transition_rate).clamp(0.0, 1.0);
+        let rate = if self.theme.transition_rate > 0.0 {
+            (dt * self.theme.transition_rate).min(1.0)
+        } else {
+            1.0
+        };
         for node in self.nodes.values_mut() {
+            node.state.hover_t = if node.state.hovered {
+                (node.state.hover_t + rate).min(1.0)
+            } else {
+                (node.state.hover_t - rate).max(0.0)
+            };
             let focus_target = if self.focus == Some(node.id)
                 && (self.hover_policy == HoverPolicy::Independent
                     || !self.pointer_active
@@ -2451,112 +2420,48 @@ impl Ui {
         measure: &dyn TextMeasure,
         frame: &mut UiFrame,
     ) {
-        let widget = self.nodes.get(&id).map(|node| node.widget.clone());
-        match widget {
-            Some(Widget::Button {
-                action: Some(action),
-                ..
-            }) => frame.events.push(UiEvent::Pressed(action)),
-            Some(Widget::Checkbox {
-                label,
-                checked,
-                action,
-            }) => {
-                let checked = !checked;
-                if let Some(node) = self.nodes.get_mut(&id)
-                    && let Widget::Checkbox { checked: value, .. } = &mut node.widget
-                {
-                    *value = checked;
-                }
-                frame.events.push(UiEvent::Changed {
-                    id,
-                    value: UiValue::Bool(checked),
-                });
-                if let Some(action) = action {
-                    frame.events.push(UiEvent::Pressed(action));
-                }
-                let _ = label;
+        // The click counter already ran for this press.
+        let double = self
+            .last_click
+            .is_some_and(|click| click.id == id && click.clicks >= 2 && click.time == self.time);
+        match self.nodes.get(&id).map(|node| &node.widget) {
+            Some(Widget::Checkbox { .. } | Widget::Binding { .. } | Widget::Section { .. }) => {
+                self.activate(id, frame);
             }
             Some(Widget::Slider { .. }) => {
                 self.slider_drag = Some(id);
                 self.drag_slider(id, pointer, frame);
             }
-            Some(Widget::Select { ref options, .. }) => {
+            Some(Widget::Select { .. }) => {
                 // A click opens the option list (the arrow keys still step
                 // through the options without it).
-                if !options.is_empty() {
-                    self.select_open = Some(id);
+                self.set_open_select(Some(id));
+                if self.select_open.is_some() {
                     self.active_tooltip = None;
                     frame.consumed = true;
                 }
             }
-            Some(Widget::Tabs {
-                tabs,
-                selected,
-                action,
-            }) => {
+            Some(Widget::Tabs { tabs, selected, .. }) => {
                 if !tabs.is_empty()
                     && let Some(entry) = self.layout.iter().find(|entry| entry.id == id)
                 {
-                    let index = (((pointer.x - entry.rect.x) / entry.rect.width)
-                        * tabs.len() as f32)
-                        .floor() as usize;
+                    let part = (pointer.x - entry.rect.x) / entry.rect.width;
+                    let index = (part * tabs.len() as f32).floor() as usize;
                     let index = index.min(tabs.len() - 1);
-                    if index != selected {
-                        if let Widget::Tabs { selected, .. } =
-                            &mut self.nodes.get_mut(&id).unwrap().widget
-                        {
-                            *selected = index;
-                        }
-                        frame.events.push(UiEvent::Changed {
-                            id,
-                            value: UiValue::UInt(index as u32),
-                        });
-                        if let Some(action) = action {
-                            frame.events.push(UiEvent::Pressed(action));
-                        }
+                    if index != *selected {
+                        self.choose(id, index, frame);
                     }
                 }
             }
-            Some(Widget::List {
-                items,
-                selected,
-                action,
-                ..
-            }) => {
+            Some(Widget::List { .. }) => {
                 if let Some(index) = self.list_index_at(id, pointer) {
-                    if let Some(node) = self.nodes.get_mut(&id)
-                        && let Widget::List { selected, .. } = &mut node.widget
-                    {
-                        *selected = index.min(items.len().saturating_sub(1));
-                    }
-                    frame.events.push(UiEvent::Changed {
-                        id,
-                        value: UiValue::UInt(index as u32),
-                    });
-                    if let Some(action) = action {
-                        frame.events.push(UiEvent::Pressed(action));
-                    }
-                } else {
-                    let _ = selected;
+                    self.choose(id, index, frame);
                 }
             }
             Some(Widget::TextInput { .. }) => {
-                let position = self
-                    .text_position_at(id, pointer, measure)
-                    .unwrap_or_else(|| {
-                        self.nodes
-                            .get(&id)
-                            .and_then(|node| match &node.widget {
-                                Widget::TextInput { text, .. } => Some(text.chars().count()),
-                                _ => None,
-                            })
-                            .unwrap_or(0)
-                    });
-                // The click counter already ran for this press.
-                let double = self.last_click.is_some_and(|click| {
-                    click.id == id && click.clicks >= 2 && click.time == self.time
-                });
+                let Some(position) = self.text_position_at(id, pointer, measure) else {
+                    return;
+                };
                 let time = self.time;
                 if let Some(node) = self.nodes.get_mut(&id)
                     && let Widget::TextInput {
@@ -2582,23 +2487,14 @@ impl Ui {
                 self.ensure_text_visible(id, measure);
             }
             Some(Widget::NumberInput { .. }) => {
-                self.press_number(id, pointer, shift, measure, frame)
+                self.press_number(id, pointer, shift, double, measure, frame)
             }
             Some(Widget::TextArea { .. }) => {
-                let double = self.last_click.is_some_and(|click| {
-                    click.id == id && click.clicks >= 2 && click.time == self.time
-                });
                 self.press_area(id, pointer, shift, double, measure);
-            }
-            Some(Widget::Section { open, .. }) => self.change_section(id, !open, frame),
-            Some(Widget::Binding { action, .. }) => {
-                let _ = self.begin_rebind(id);
-                frame.events.push(UiEvent::RebindRequested { id, action });
-                frame.capturing = true;
             }
             Some(Widget::VirtualList { selected, .. }) => {
                 if let Some(row) = self.virtual_row_at(id, pointer)
-                    && selected != Some(row)
+                    && *selected != Some(row)
                 {
                     if let Some(node) = self.nodes.get_mut(&id)
                         && let Widget::VirtualList { selected, .. } = &mut node.widget
@@ -2638,7 +2534,7 @@ impl Ui {
         }
         match request {
             R::Focus(_) => {}
-            R::Click(_) => self.activate(id, frame),
+            R::Click(_) => self.open_or_activate(id, frame),
             R::Increment(_) => self.adjust_selection(id, 1, frame),
             R::Decrement(_) => self.adjust_selection(id, -1, frame),
             R::SetValue(_, value) => self.set_access_value(id, value, frame),
@@ -2656,21 +2552,11 @@ impl Ui {
             return;
         };
         let (changed, action) = match (&mut node.widget, value) {
-            (
-                Widget::Slider {
-                    value: v,
-                    min,
-                    max,
-                    action,
-                    ..
-                },
-                _,
-            ) => {
-                let Some(new) = value.as_f32().filter(|f| f.is_finite()) else {
-                    return;
-                };
-                *v = new.clamp(*min, *max);
-                (UiValue::Float(*v), *action)
+            (Widget::Slider { .. }, _) => {
+                if let Some(new) = value.as_f32() {
+                    self.slide_to(id, new, true, frame);
+                }
+                return;
             }
             (Widget::NumberInput { .. }, _) => {
                 if let Some(new) = value.as_f64() {
@@ -2700,36 +2586,11 @@ impl Ui {
                 (UiValue::Bool(*b), *action)
             }
             (
-                Widget::Select {
-                    options: items,
-                    selected,
-                    action,
-                    ..
-                },
-                UiValue::UInt(i),
-            )
-            | (
-                Widget::Tabs {
-                    tabs: items,
-                    selected,
-                    action,
-                },
-                UiValue::UInt(i),
-            )
-            | (
-                Widget::List {
-                    items,
-                    selected,
-                    action,
-                    ..
-                },
+                Widget::Select { .. } | Widget::Tabs { .. } | Widget::List { .. },
                 UiValue::UInt(i),
             ) => {
-                if *i as usize >= items.len() {
-                    return;
-                }
-                *selected = *i as usize;
-                (UiValue::UInt(*i), *action)
+                self.choose(id, *i as usize, frame);
+                return;
             }
             (Widget::VirtualList { rows, selected, .. }, UiValue::UInt(i)) => {
                 let row = (*i as i64).min(*rows as i64 - 1);
@@ -2779,6 +2640,15 @@ impl Ui {
         }
     }
 
+    /// What Enter does: opens a choice's list, as a click does, and activates
+    /// any other widget.
+    fn open_or_activate(&mut self, id: NodeId, frame: &mut UiFrame) {
+        self.set_open_select(Some(id));
+        if self.select_open.is_none() {
+            self.activate(id, frame);
+        }
+    }
+
     fn activate(&mut self, id: NodeId, frame: &mut UiFrame) {
         let widget = self.nodes.get(&id).map(|node| node.widget.clone());
         match widget {
@@ -2804,70 +2674,18 @@ impl Ui {
                 }
             }
             Some(Widget::Slider {
-                value,
-                min,
-                max,
-                step,
-                action,
-                ..
+                value, min, max, ..
             }) => {
-                let next = (value + step.max(0.01)).min(max);
-                let value = if next == value { min } else { next };
-                if let Some(node) = self.nodes.get_mut(&id)
-                    && let Widget::Slider { value: current, .. } = &mut node.widget
-                {
-                    *current = value;
-                }
-                frame.events.push(UiEvent::Changed {
-                    id,
-                    value: UiValue::Float(value),
-                });
-                if let Some(action) = action {
-                    frame.events.push(UiEvent::Pressed(action));
-                }
+                // From the end it starts over.
+                let next = if value >= max {
+                    min
+                } else {
+                    value + self.slider_key_step(id)
+                };
+                self.slide_to(id, next, false, frame);
             }
-            Some(Widget::Select {
-                selected,
-                options,
-                action,
-                ..
-            }) => {
-                let selected = (selected + 1) % options.len().max(1);
-                if let Some(node) = self.nodes.get_mut(&id)
-                    && let Widget::Select {
-                        selected: value, ..
-                    } = &mut node.widget
-                {
-                    *value = selected;
-                }
-                frame.events.push(UiEvent::Changed {
-                    id,
-                    value: UiValue::UInt(selected as u32),
-                });
-                if let Some(action) = action {
-                    frame.events.push(UiEvent::Pressed(action));
-                }
-            }
-            Some(Widget::Tabs {
-                selected,
-                tabs,
-                action,
-            }) => {
-                let selected = (selected + 1) % tabs.len().max(1);
-                if let Some(node) = self.nodes.get_mut(&id)
-                    && let Widget::Tabs {
-                        selected: value, ..
-                    } = &mut node.widget
-                {
-                    *value = selected;
-                }
-                frame.events.push(UiEvent::Changed {
-                    id,
-                    value: UiValue::UInt(selected as u32),
-                });
-                if let Some(action) = action {
-                    frame.events.push(UiEvent::Pressed(action));
-                }
+            Some(Widget::Tabs { selected, tabs, .. }) => {
+                self.choose(id, (selected + 1) % tabs.len().max(1), frame);
             }
             Some(Widget::List {
                 action: Some(action),
@@ -2902,131 +2720,118 @@ impl Ui {
             Some(Widget::Section { .. }) => return self.change_section(id, direction > 0, frame),
             _ => {}
         }
-        let Some(node) = self.nodes.get_mut(&id) else {
-            return;
+        let turn = |selected: usize, count: usize| {
+            (selected as i32 + direction).rem_euclid(count.max(1) as i32) as usize
         };
-        let key_step = node.slider.key_step;
-        match &mut node.widget {
-            Widget::Slider {
-                value,
-                min,
-                max,
-                step,
-                action,
-                ..
-            } => {
-                // Without steps, a key moves it a twentieth of the way.
-                let step = if let Some(step) = key_step {
-                    step
-                } else if *step > 0.0 {
-                    *step
-                } else {
-                    (*max - *min) / 20.0
-                } * direction as f32;
-                let next = (*value + step).clamp(*min, *max);
-                *value = next;
-                frame.events.push(UiEvent::Changed {
-                    id,
-                    value: UiValue::Float(next),
-                });
-                if let Some(action) = *action {
-                    frame.events.push(UiEvent::Pressed(action));
-                }
+        match self.nodes.get(&id).map(|node| &node.widget) {
+            Some(Widget::Slider { value, .. }) => {
+                let next = *value + self.slider_key_step(id) * direction as f32;
+                self.slide_to(id, next, false, frame);
             }
-            Widget::Select {
-                selected,
-                options,
-                action,
-                ..
-            } => {
-                if !options.is_empty() {
-                    *selected =
-                        (*selected as i32 + direction).rem_euclid(options.len() as i32) as usize;
-                    let value = *selected;
-                    frame.events.push(UiEvent::Changed {
-                        id,
-                        value: UiValue::UInt(value as u32),
-                    });
-                    if let Some(action) = *action {
-                        frame.events.push(UiEvent::Pressed(action));
-                    }
+            Some(
+                Widget::Select {
+                    selected, options, ..
                 }
-            }
-            Widget::Tabs {
-                selected,
-                tabs,
-                action,
-            } => {
-                if !tabs.is_empty() {
-                    *selected =
-                        (*selected as i32 + direction).rem_euclid(tabs.len() as i32) as usize;
-                    let value = *selected;
-                    frame.events.push(UiEvent::Changed {
-                        id,
-                        value: UiValue::UInt(value as u32),
-                    });
-                    if let Some(action) = *action {
-                        frame.events.push(UiEvent::Pressed(action));
-                    }
-                }
-            }
-            Widget::List {
-                selected,
-                items,
-                action,
-                ..
-            } if !items.is_empty() => {
-                *selected = (*selected as i32 + direction).rem_euclid(items.len() as i32) as usize;
-                frame.events.push(UiEvent::Changed {
-                    id,
-                    value: UiValue::UInt(*selected as u32),
-                });
-                if let Some(action) = *action {
-                    frame.events.push(UiEvent::Pressed(action));
-                }
-                let row = *selected;
+                | Widget::Tabs {
+                    selected,
+                    tabs: options,
+                    ..
+                },
+            ) => self.choose(id, turn(*selected, options.len()), frame),
+            Some(Widget::List {
+                selected, items, ..
+            }) => {
+                let row = turn(*selected, items.len());
+                self.choose(id, row, frame);
                 let _ = self.scroll_list_to(id, row);
             }
             _ => {}
         }
     }
 
-    fn drag_slider(&mut self, id: NodeId, pointer: Vec2, frame: &mut UiFrame) {
-        let Some(entry) = self.layout.iter().find(|entry| entry.id == id) else {
+    /// Chooses an option, tab or row that there is, and says so.
+    fn choose(&mut self, id: NodeId, index: usize, frame: &mut UiFrame) {
+        let Some(
+            Widget::Select {
+                options,
+                selected,
+                action,
+                ..
+            }
+            | Widget::Tabs {
+                tabs: options,
+                selected,
+                action,
+            }
+            | Widget::List {
+                items: options,
+                selected,
+                action,
+                ..
+            },
+        ) = self.nodes.get_mut(&id).map(|node| &mut node.widget)
+        else {
             return;
         };
+        if index >= options.len() {
+            return;
+        }
+        *selected = index;
+        frame.events.push(UiEvent::Changed {
+            id,
+            value: UiValue::UInt(index as u32),
+        });
+        frame.events.extend(action.map(UiEvent::Pressed));
+    }
+
+    /// How far an arrow key moves a slider.
+    fn slider_key_step(&self, id: NodeId) -> f32 {
         let Some(node) = self.nodes.get(&id) else {
-            return;
+            return 0.0;
         };
-        let t = self.slider_fraction_at(node, entry.rect, pointer.x);
-        let Some(node) = self.nodes.get_mut(&id) else {
-            return;
-        };
-        if let Widget::Slider {
-            value,
+        match (node.slider.key_step, &node.widget) {
+            (Some(step), _) => step,
+            (None, Widget::Slider { step, .. }) if *step > 0.0 => *step,
+            // Without steps, a twentieth of the way.
+            (None, Widget::Slider { min, max, .. }) => (*max - *min) / 20.0,
+            _ => 0.0,
+        }
+    }
+
+    /// Moves a slider within its limits, with `snap` to one of its steps, and
+    /// says so when it moved.
+    fn slide_to(&mut self, id: NodeId, value: f32, snap: bool, frame: &mut UiFrame) {
+        let Some(Widget::Slider {
+            value: current,
             min,
             max,
             step,
             action,
             ..
-        } = &mut node.widget
+        }) = self.nodes.get_mut(&id).map(|node| &mut node.widget)
+        else {
+            return;
+        };
+        let step = if snap { *step } else { 0.0 };
+        let next = slider_value(value, *min, *max, step);
+        let Some(next) = next.filter(|next| next != current) else {
+            return;
+        };
+        *current = next;
+        frame.events.push(UiEvent::Changed {
+            id,
+            value: UiValue::Float(next),
+        });
+        frame.events.extend(action.map(UiEvent::Pressed));
+    }
+
+    fn drag_slider(&mut self, id: NodeId, pointer: Vec2, frame: &mut UiFrame) {
+        if let Some(entry) = self.layout.iter().find(|entry| entry.id == id)
+            && let Some(node) = self.nodes.get(&id)
+            && let Widget::Slider { min, max, .. } = &node.widget
         {
-            let raw = *min + (*max - *min) * t;
-            let next = if *step > 0.0 {
-                (*min + ((raw - *min) / *step).round() * *step).clamp(*min, *max)
-            } else {
-                raw
-            };
-            if (*value - next).abs() > f32::EPSILON {
-                *value = next;
-                frame.events.push(UiEvent::Changed {
-                    id,
-                    value: UiValue::Float(next),
-                });
-                if let Some(action) = *action {
-                    frame.events.push(UiEvent::Pressed(action));
-                }
-            }
+            let part = self.slider_fraction_at(node, entry.rect, pointer.x);
+            self.slide_to(id, *min + (*max - *min) * part, true, frame);
         }
     }
 
@@ -3055,26 +2860,13 @@ impl Ui {
         let size = self.text_size(node, crate::TextStyle::Body) * self.scale;
         let padding = self.theme.padding * self.scale;
         let x = pointer.x - (entry.rect.x + padding) + node.text_scroll;
-        if let Some(index) = measure.caret_index(text, crate::TextStyle::Body, size, x) {
-            return Some(index);
-        }
-        let mut best = 0;
-        let mut best_distance = f32::MAX;
-        let mut width = 0.0;
-        for (index, ch) in text.chars().enumerate() {
-            let distance = (width - x).abs();
-            if distance < best_distance {
-                best_distance = distance;
-                best = index;
-            }
-            width += measure
-                .measure_style(&ch.to_string(), crate::TextStyle::Body, size)
-                .x;
-        }
-        if (width - x).abs() < best_distance {
-            best = text.chars().count();
-        }
-        Some(best)
+        Some(crate::line::index_at(
+            measure,
+            text,
+            crate::TextStyle::Body,
+            size,
+            x,
+        ))
     }
 
     fn ensure_text_visible(&mut self, id: NodeId, measure: &dyn TextMeasure) {
@@ -3088,14 +2880,7 @@ impl Ui {
             return;
         };
         let size = self.text_size(node, crate::TextStyle::Body) * self.scale;
-        let caret = measure
-            .caret_x(text, crate::TextStyle::Body, size, *cursor)
-            .unwrap_or_else(|| {
-                let prefix = &text[..crate::line::byte_index(text, *cursor)];
-                measure
-                    .measure_style(prefix, crate::TextStyle::Body, size)
-                    .x
-            });
+        let caret = crate::line::line_caret_x(measure, text, crate::TextStyle::Body, size, *cursor);
         let padding = self.theme.padding * self.scale;
         let inner = (entry.rect.width - padding * 2.0).max(1.0);
         let total = measure.measure_style(text, crate::TextStyle::Body, size).x;
@@ -4067,6 +3852,19 @@ fn direction_score(from: Rect, to: Rect, direction: FocusDirection) -> Option<(b
         return None;
     }
     Some((!across_overlap, gap.max(0.0), offset))
+}
+
+/// `value` on a slider: within its limits, and on one of its steps if `step`
+/// is above 0. `None` for a slider that has no range.
+fn slider_value(value: f32, min: f32, max: f32, step: f32) -> Option<f32> {
+    if !value.is_finite() || !min.is_finite() || !max.is_finite() || max < min {
+        return None;
+    }
+    let value = value.clamp(min, max);
+    if step > 0.0 {
+        return Some((min + ((value - min) / step).round() * step).clamp(min, max));
+    }
+    Some(value)
 }
 
 /// Whole rows of `row` height that fit in `height` (at least one).

@@ -122,7 +122,7 @@ fn the_tree_names_roles_values_and_states() {
     assert_eq!(
         tree.outline(),
         "label \"Settings\"\nslider \"Volume\" = \"0.5\" [focused]\ncheckbox \"VSync\" [unchecked]\n\
-         textbox \"Name\" = \"Ada\"\ncombobox \"Mode\" = \"Windowed\"\nbutton \"Options\"\nbutton \"Accept\"\n"
+         textbox \"Name\" = \"Ada\"\ncombobox \"Mode\" = \"Windowed\" [closed]\nbutton \"Options\"\nbutton \"Accept\"\n"
     );
     let options = tree.get(f.icon).unwrap();
     assert_eq!(options.description.as_deref(), Some("Opens the options"));
@@ -202,6 +202,33 @@ fn requests_act_like_input() {
     f.ui.set_enabled(f.ok, false).unwrap();
     let out = frame(&mut f.ui, vec![AccessRequest::Click(f.ok)]);
     assert!(out.events.is_empty());
+}
+
+#[test]
+fn a_click_on_a_choice_opens_its_options() {
+    let mut f = form();
+    let changed = |frame: &UiFrame| {
+        let is_change = |e: &&UiEvent| matches!(e, UiEvent::Changed { .. });
+        frame.events.iter().filter(is_change).count()
+    };
+    let expanded = |f: &Form| f.ui.access_tree().get(f.mode).unwrap().expanded;
+    assert_eq!(expanded(&f), Some(false));
+    let out = frame(&mut f.ui, vec![AccessRequest::Click(f.mode)]);
+    assert_eq!(changed(&out), 0);
+    assert_eq!(
+        (f.ui.open_select(), expanded(&f)),
+        (Some(f.mode), Some(true))
+    );
+    // Requests work while it is open, and a second click closes it.
+    let out = frame(&mut f.ui, vec![AccessRequest::Increment(f.mode)]);
+    assert_eq!(changed(&out), 1);
+    let out = frame(&mut f.ui, vec![AccessRequest::Click(f.mode)]);
+    assert_eq!((changed(&out), f.ui.open_select()), (0, None));
+    // Anything else closes it first.
+    frame(&mut f.ui, vec![AccessRequest::Click(f.mode)]);
+    let out = frame(&mut f.ui, vec![AccessRequest::Click(f.ok)]);
+    assert!(out.events.contains(&UiEvent::Pressed(ActionId(1))));
+    assert_eq!(f.ui.open_select(), None);
 }
 
 #[test]

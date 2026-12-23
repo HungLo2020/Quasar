@@ -515,3 +515,125 @@ fn a_node_that_takes_the_pointer_covers_what_is_behind() {
     ui.set_pointer_events(cover, true).unwrap();
     assert!(!click(&mut ui));
 }
+
+#[test]
+fn keys_do_not_reach_a_focused_widget_that_is_hidden_or_disabled() {
+    let field = |ui: &mut Ui, panel| {
+        let field = Widget::TextInput {
+            text: "name".into(),
+            placeholder: UiText::literal(""),
+            cursor: 4,
+            anchor: 4,
+            max_len: 32,
+            password: false,
+            action: None,
+        };
+        ui.add_child(panel, field, LayoutItem::auto()).unwrap()
+    };
+    for hide in [false, true] {
+        let (mut ui, a, _) = menu();
+        let panel = ui.node(a).unwrap().parent.unwrap();
+        let field = field(&mut ui, panel);
+        update(&mut ui, UiInput::default());
+        for id in [a, field] {
+            ui.set_visible(panel, true).unwrap();
+            ui.set_enabled(id, true).unwrap();
+            update(&mut ui, UiInput::default());
+            ui.focus(Some(id));
+            let place = center(&ui, id);
+            if hide {
+                ui.set_visible(panel, false).unwrap();
+            } else {
+                ui.set_enabled(id, false).unwrap();
+            }
+            let frame = update(
+                &mut ui,
+                UiInput {
+                    activate: true,
+                    text: "x".into(),
+                    ..UiInput::default()
+                },
+            );
+            assert_eq!(frame.events, [UiEvent::FocusChanged(None)], "hide {hide}");
+            assert_eq!(frame.focus, None);
+            let anchor = ui.focus_anchor().expect("where the focus was");
+            assert_eq!(anchor.rect.center(), place);
+        }
+    }
+}
+
+fn slider(min: f32, max: f32, step: f32) -> (Ui, NodeId) {
+    let mut ui = Ui::new(Theme::retro());
+    let slider = ui.add_root(
+        Widget::Slider {
+            label: UiText::literal("How many"),
+            value: min,
+            min,
+            max,
+            step,
+            action: None,
+        },
+        LayoutItem::size(Length::fixed(200.0), Length::fixed(30.0)),
+        Layer::Normal,
+        false,
+    );
+    update(&mut ui, UiInput::default());
+    (ui, slider)
+}
+
+fn values(frame: &UiFrame) -> Vec<f32> {
+    let value = |event: &UiEvent| match event {
+        UiEvent::Changed { value, .. } => value.as_f32(),
+        _ => None,
+    };
+    frame.events.iter().filter_map(value).collect()
+}
+
+/// Right, Enter, a press at the right end and a screen reader's value.
+fn slider_inputs(id: NodeId, value: f32) -> [UiInput; 4] {
+    [
+        UiInput {
+            right: true,
+            ..UiInput::default()
+        },
+        UiInput {
+            activate: true,
+            ..UiInput::default()
+        },
+        UiInput::default().with_pointer(199.0, 10.0).pressed(),
+        UiInput {
+            access: vec![quasar_ui::AccessRequest::SetValue(
+                id,
+                UiValue::Float(value),
+            )],
+            ..UiInput::default()
+        },
+    ]
+}
+
+#[test]
+fn a_slider_without_a_range_stays_as_it_is() {
+    for (max, step) in [(0.0, 1.0), (0.0, 0.0), (f32::NAN, 0.5)] {
+        let (mut ui, id) = slider(1.0, max, step);
+        for input in slider_inputs(id, 0.5) {
+            let frame = update(&mut ui, input);
+            assert_eq!(values(&frame), [0.0; 0], "max {max}, step {step}");
+        }
+    }
+}
+
+#[test]
+fn every_way_to_move_a_slider_lands_on_its_steps() {
+    let expected = [[1.0], [1.0], [10.0], [4.0]];
+    for (index, value) in expected.into_iter().enumerate() {
+        let (mut ui, id) = slider(0.0, 10.0, 1.0);
+        let input = slider_inputs(id, 3.7)[index].clone();
+        assert_eq!(values(&update(&mut ui, input)), value, "way {index}");
+    }
+    // Without steps Enter moves as far as an arrow key.
+    let (mut ui, id) = slider(0.0, 1000.0, 0.0);
+    let enter = slider_inputs(id, 0.0)[1].clone();
+    assert_eq!(values(&update(&mut ui, enter.clone())), [50.0]);
+    ui.set_value(id, 1000.0).unwrap();
+    assert_eq!(values(&update(&mut ui, enter)), [0.0], "and starts over");
+}

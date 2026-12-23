@@ -161,22 +161,24 @@ impl LineEditor {
     /// `time` seconds: places the cursor, extends the selection with
     /// `shift`, and selects the word on a double-click.
     pub fn press(&mut self, index: usize, shift: bool, time: f64) -> LineEdit {
-        let before = (self.cursor, self.anchor);
         let index = index.min(self.text.chars().count());
         let double = self.last_press.is_some_and(|(at, i)| {
             i == index && time - at >= 0.0 && time - at <= DOUBLE_CLICK_SECONDS
         });
-        if double && !shift {
-            let (start, end) = word_at_by(&self.text, index, self.rules.is_separator);
-            self.anchor = start;
-            self.cursor = end;
-            self.last_press = None;
+        let word = double && !shift;
+        self.last_press = (!word).then_some((time, index));
+        self.place(index, shift, word)
+    }
+    /// Puts the caret at `index`, or selects the word there.
+    pub(crate) fn place(&mut self, index: usize, shift: bool, word: bool) -> LineEdit {
+        let before = (self.cursor, self.anchor);
+        if word {
+            (self.anchor, self.cursor) = word_at_by(&self.text, index, self.rules.is_separator);
         } else {
-            self.cursor = index;
+            self.cursor = index.min(self.text.chars().count());
             if !shift {
-                self.anchor = index;
+                self.anchor = self.cursor;
             }
-            self.last_press = Some((time, index));
         }
         self.moved_from(before)
     }
@@ -524,8 +526,9 @@ pub fn word_at_by(text: &str, index: usize, is_separator: fn(char) -> bool) -> (
 }
 
 /// Two presses within this many seconds on the same character select a
-/// word.
-pub const DOUBLE_CLICK_SECONDS: f64 = 0.5;
+/// word ([`LineEditor::press`]). It is also the interval a [`crate::Ui`]
+/// starts with ([`crate::DoubleClick`]).
+pub const DOUBLE_CLICK_SECONDS: f64 = 0.4;
 
 /// The scroll that keeps a caret at `caret` inside `width`, starting from
 /// `scroll`, for text `total` wide.
@@ -571,7 +574,6 @@ pub(crate) fn edit_line(
     measure: &dyn TextMeasure,
     clipboard: Option<(&mut dyn Clipboard, bool)>,
 ) -> bool {
-    let original_len = text.len();
     let mut changed = false;
     let mut char_len = text.chars().count();
     let mut cursor = (*cursor_field).min(char_len);
@@ -625,6 +627,9 @@ pub(crate) fn edit_line(
     if input.left {
         cursor = if word {
             previous_word_by(text, cursor, sep)
+        } else if !shift && cursor != anchor {
+            // To the end of the selection.
+            cursor.min(anchor)
         } else {
             measure.previous_boundary(text, cursor)
         };
@@ -635,6 +640,8 @@ pub(crate) fn edit_line(
     if input.right {
         cursor = if word {
             next_word_by(text, cursor, sep)
+        } else if !shift && cursor != anchor {
+            cursor.max(anchor)
         } else {
             measure.next_boundary(text, cursor)
         };
@@ -684,29 +691,27 @@ pub(crate) fn edit_line(
         // Room left once the selection is replaced; input beyond it is
         // truncated (so a field limited to N holds exactly N characters).
         let room = max_len.saturating_sub(text.chars().count().saturating_sub(end - start));
-        if room > 0 || start != end {
-            let filtered: String = typed
-                .chars()
-                .filter(|ch| {
-                    if *ch == '\n' {
-                        rules.paste == PastePolicy::KeepLines
-                    } else {
-                        !ch.is_control() && filter.is_none_or(|accept| accept(*ch))
-                    }
-                })
-                .take(room)
-                .collect();
-            if !filtered.is_empty() || start != end {
-                text.replace_range(start_byte..end_byte, &filtered);
-                cursor = start + filtered.chars().count();
-                anchor = cursor;
-                changed = true;
-            }
+        let filtered: String = typed
+            .chars()
+            .filter(|ch| {
+                if *ch == '\n' {
+                    rules.paste == PastePolicy::KeepLines
+                } else {
+                    !ch.is_control() && filter.is_none_or(|accept| accept(*ch))
+                }
+            })
+            .take(room)
+            .collect();
+        if !filtered.is_empty() {
+            text.replace_range(start_byte..end_byte, &filtered);
+            cursor = start + filtered.chars().count();
+            anchor = cursor;
+            changed = true;
         }
     }
     *cursor_field = cursor.min(text.chars().count());
     *anchor_field = anchor.min(text.chars().count());
-    changed || text.len() != original_len
+    changed
 }
 
 #[cfg(test)]

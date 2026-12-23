@@ -149,7 +149,7 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
 | `Section` | A heading that opens and closes the panel under it (see [Sections](#sections)) → `Changed(Bool)` | yes |
 | `Progress` | Read-only bar. `Ui::set_progress(id, Some(0.4))` fills it; `None` shows that the total is unknown, with a part that moves to and fro | no |
 | `Image` | Texture id, optional source rect, size, tint (white icons in a player's colour); or a picture from a file with `Ui::set_picture` (see [Pictures from files](desktop-programs.md#pictures-from-files)) | no |
-| `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view; `Ui::list_scroll`, `set_list_scroll`, `show_list_row`, `scroll_list_to`, `list_at_end` | yes |
+| `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view; `Ui::list_scroll`, `set_list_scroll`, `scroll_list_to`, `list_at_end` | yes |
 | `VirtualList` | Many thousands of rows of a fixed height; paints only the rows in view (`Ui::visible_rows`, `scroll_to_row`) as slots the game fills | yes |
 | `RichText` | Words, key caps and inline images in wrapped rows (see [Rich text](#rich-text)) | no |
 | `Custom` | A cell the game paints itself (item slot, model preview, map) that still takes part in layout, clipping, hit tests and pointer events | when `focusable` |
@@ -194,7 +194,9 @@ geometry. For letters drawn on a sheet, `render2d` has `PictureText`
   place in the focus order or the one before it. The anchor clears once
   focus lands on a node or the pointer moves, presses or scrolls.
   Activation does nothing while anchored; a game that wants Enter to act on
-  the removed widget reads `Ui::focus_anchor()` itself. A game that builds a
+  the removed widget reads `Ui::focus_anchor()` itself. A focused widget that
+  is hidden or disabled, itself or through a parent, loses the focus in the same
+  way at the next layout, and the update says `FocusChanged(None)`. A game that builds a
   fresh `Ui` instead carries `old.focus_memory()` over with
   `new.set_focus_anchor(..)`.
 - `Ui::set_tooltip` shows more about a node under the pointer, and with
@@ -277,7 +279,8 @@ text that slides as something that moves.
   With `on_focus`, a click or Tab on the slider starts it too.
   `Ui::slider_editing` tells which one is edited. Its handle has the focused
   picture meanwhile, and before that the track has.
-- `key_step` is how far a key press moves the value. A drag still snaps to `step`.
+- `key_step` is how far a key press moves the value: Left, Right and Enter,
+  which starts over from the end. A drag and a screen reader snap to `step`.
 
 ### Reflowing grids
 

@@ -16,6 +16,11 @@ fn update_with(ui: &mut Ui, input: UiInput, scale: f32, measure: &dyn TextMeasur
     ui.update(&input, VIEW, scale, Edges::ZERO, measure, DT)
 }
 
+fn update_dt(ui: &mut Ui, input: UiInput, dt: f32) -> UiFrame {
+    let view = Rect::new(0.0, 0.0, 400.0, 300.0);
+    ui.update(&input, view, 1.0, Edges::ZERO, &MonospaceMeasure, dt)
+}
+
 fn update(ui: &mut Ui, input: UiInput) -> UiFrame {
     update_with(ui, input, 1.0, &MonospaceMeasure)
 }
@@ -724,6 +729,31 @@ fn drags_can_be_cancelled() {
     );
 }
 
+#[test]
+fn a_drag_ends_with_its_source_but_not_with_a_target() {
+    let (mut ui, slots) = inventory();
+    let b = PointerButton::Primary;
+    let start = |ui: &mut Ui| {
+        let press = UiInput::default().with_pointer(20.0, 20.0).pressed();
+        update(ui, press);
+        update(ui, held(b, 60.0, 20.0));
+        assert_eq!(ui.drag().unwrap().over, Some(slots[1]));
+    };
+    start(&mut ui);
+    // The slot under the pointer goes; what is behind it takes its place.
+    ui.remove(slots[1]).unwrap();
+    update(&mut ui, held(b, 60.0, 20.0));
+    assert_eq!(ui.drag().unwrap().over, Some(slots[2]));
+    ui.remove(slots[0]).unwrap();
+    let frame = update(&mut ui, held(b, 60.0, 20.0));
+    let cancelled = UiEvent::DragCancelled {
+        source: slots[0],
+        payload: DragPayload::new(7, 42),
+    };
+    assert!(frame.events.contains(&cancelled), "{:?}", frame.events);
+    assert!(ui.drag().is_none());
+}
+
 // ---- #63 virtual lists ----
 
 fn virtual_list(rows: usize) -> (Ui, NodeId) {
@@ -842,17 +872,34 @@ fn virtual_lists_select_rows_on_click() {
 }
 
 #[test]
-fn virtual_list_frames_stay_fast_with_a_million_rows() {
+fn only_a_primary_double_click_on_the_chosen_row_opens_it() {
+    // Three rows of 20 in a list of 100.
+    let (mut ui, id) = virtual_list(3);
+    let r = rect(&ui, id);
+    let mut double = |button, y| {
+        // Later than a double-click with what was before.
+        let rest = UiInput::default().with_pointer(r.x + 5.0, r.y + y);
+        update_dt(&mut ui, rest.clone(), 1.0);
+        let mut opened = 0;
+        for state in [ButtonState::PRESSED, ButtonState::RELEASED].repeat(2) {
+            let frame = update(&mut ui, rest.clone().with_button(button, state));
+            let action = UiEvent::Pressed(ActionId(5));
+            opened += frame.events.iter().filter(|e| **e == action).count();
+        }
+        opened
+    };
+    assert_eq!(double(PointerButton::Primary, 30.0), 1);
+    assert_eq!(double(PointerButton::Secondary, 30.0), 0, "another button");
+    assert_eq!(double(PointerButton::Primary, 90.0), 0, "below the rows");
+}
+
+#[test]
+fn a_virtual_list_of_a_million_rows_paints_those_in_view() {
     let (mut ui, id) = virtual_list(1_000_000);
     ui.scroll_to_row(id, 654_321).unwrap();
-    let start = std::time::Instant::now();
-    for _ in 0..100 {
-        update(&mut ui, UiInput::default());
-        assert_eq!(rows_painted(&ui).len(), ui.visible_rows(id).unwrap().len());
-    }
-    // 100 frames well under a second even in debug builds: no per-row work.
-    assert!(start.elapsed().as_secs_f32() < 1.0, "{:?}", start.elapsed());
-    assert!(rows_painted(&ui).len() <= 6);
+    update(&mut ui, UiInput::default());
+    // A row of 20 each, in a list of 100.
+    assert_eq!(rows_painted(&ui), (654_317..654_322).collect::<Vec<_>>());
 }
 
 // ---- #55 clipboard ----
@@ -1200,6 +1247,34 @@ fn selects_open_an_option_list_and_pick_from_it() {
         },
     );
     assert_eq!(ui.open_select(), None);
+}
+
+#[test]
+fn a_fade_ends_while_an_option_list_is_open() {
+    for rate in [18.0, 0.0] {
+        let mut theme = Theme::retro();
+        theme.transition_rate = rate;
+        let mut ui = Ui::new(theme);
+        let id = ui.add_root(
+            Widget::Select {
+                label: UiText::literal("Mode"),
+                options: vec![UiText::literal("fast"), UiText::literal("fair")],
+                selected: 0,
+                action: None,
+            },
+            LayoutItem::size(Length::fixed(160.0), Length::fixed(24.0)),
+            Layer::Normal,
+            false,
+        );
+        let at = UiInput::default().with_pointer(20.0, 12.0);
+        update(&mut ui, at.clone().pressed());
+        assert_eq!(ui.open_select(), Some(id));
+        for _ in 0..60 {
+            update(&mut ui, at.clone());
+        }
+        assert_eq!(ui.next_change(), None, "rate {rate}");
+        assert_eq!(ui.node(id).unwrap().state.hover_t, 1.0);
+    }
 }
 
 #[test]

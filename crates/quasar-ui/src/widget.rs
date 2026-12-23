@@ -1408,7 +1408,8 @@ pub enum UiEvent {
         button: PointerButton,
         path: Vec<NodeId>,
     },
-    /// Escape, focus loss or removal of the source ended the drag.
+    /// Escape or removal of the source ended the drag. When the window loses
+    /// focus the button counts as released: that is a [`UiEvent::Dropped`].
     DragCancelled {
         source: NodeId,
         payload: DragPayload,
