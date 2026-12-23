@@ -1,7 +1,7 @@
 //! Persistence: codecs turn cell data into bytes, stores keep the bytes.
 //!
-//! Codecs and stores are separate so a game can pair its own format (a
-//! Minecraft region/NBT codec, a compressed voxel codec) with any store, and
+//! Codecs and stores are separate so a game can pair its own format (an
+//! existing save format, a compressed voxel codec) with any store, and
 //! tests can use [`MemoryStore`]. Every listing is in cell order.
 
 use crate::cell::Cell;
@@ -91,19 +91,12 @@ pub trait CellStore {
     fn sync(&mut self) -> Result<(), StoreError> {
         Ok(())
     }
-    /// Removes every cell of a level. The default deletes them one by one.
-    fn clear(&mut self, level: &str) -> Result<(), StoreError> {
-        for cell in self.cells(level)? {
-            self.delete(level, cell)?;
-        }
-        Ok(())
-    }
 }
 
 /// Makes the names in a directory durable: files that were created, renamed
 /// or removed in it. File data has its own `sync_all`. Does nothing where
 /// directories can't be synced (Windows).
-pub fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     fs::File::open(dir)?.sync_all()?;
     let _ = dir;
@@ -112,7 +105,7 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 
 /// Writes a whole file so that a crash leaves the old one or the new one: a
 /// temporary file beside it, synced, then renamed over it.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);

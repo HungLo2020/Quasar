@@ -31,7 +31,6 @@
         "Floats": {"density": 0.95},
         "Light2d": {"color": [1.0, 0.86, 0.62], "intensity": 1.0, "range": 12},
         "Inventory": {
-          "size": 8,
           "stacks": [
             {"item": "pick", "count": 1},
             {"item": "dirt", "count": 20},
@@ -87,7 +86,7 @@
       "name": "hotbar",
       "components": {
         "UiPlace": {"anchor": "bottom", "offset": [0, -14]},
-        "UiSlots": {"inventory": "player", "count": 8, "columns": 8, "selected": 0}
+        "UiSlots": {"stacks": "player", "count": 8, "columns": 8, "selected": 0}
       }
     }
   ]

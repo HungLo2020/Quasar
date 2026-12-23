@@ -21,6 +21,7 @@
 //! Output encodes to compact GPU formats ([`PackedQuad`], [`ModelVertex`],
 //! [`PackedSmoothVertex`]) with matching WGSL decoders in [`WGSL_FORMATS`];
 //! translucent quads sort with a [`TranslucentSorter`].
+#[cfg(feature = "bevel")]
 mod bevel;
 mod culled;
 mod fluid;
@@ -34,6 +35,7 @@ mod queue;
 mod smooth;
 mod sort;
 
+#[cfg(feature = "bevel")]
 pub use bevel::{BevelExtractor, BevelInput, BevelOptions};
 pub use culled::{
     CatalogFaces, CatalogLayers, CatalogModels, CellContext, CellEmitter, CellInfo, CulledInput,

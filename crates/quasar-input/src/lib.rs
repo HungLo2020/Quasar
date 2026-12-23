@@ -33,7 +33,7 @@ pub use gamepad::{
     AxisCalibration, GamepadAxis, GamepadButton, GamepadConfig, GamepadError, GamepadEvent,
     GamepadEventKind, GamepadFingerprint, GamepadHub, GamepadId, GamepadInfo, GamepadPreferences,
     GamepadSet, GamepadState, PlayerGamepadPreference, PlayerId, PlayerInput, StickConfig,
-    TriggerConfig,
+    TriggerConfig, Vibration,
 };
 pub use key::Key;
 use serde::{Deserialize, Serialize};

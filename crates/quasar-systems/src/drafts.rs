@@ -4,7 +4,7 @@
 //! show a tile map as it is and not as it was.
 //!
 //! Tile maps, sprite sheets, particle effects and the other text files that
-//! the systems of this crate read know about drafts. A game has none.
+//! this crate and the standard renderer read know about drafts. A game has none.
 use std::collections::HashMap;
 use std::io::Result;
 use std::path::{Component, Path, PathBuf};
@@ -53,13 +53,12 @@ pub fn set(file: &Path, content: Option<Vec<u8>>) {
 
 /// How often drafts have changed; whoever read a file earlier than that
 /// looks again.
-pub(crate) fn changes() -> u64 {
+pub fn changes() -> u64 {
     CHANGES.load(Ordering::Acquire)
 }
 
 /// Which draft of `file` there is; 0 for none.
-#[cfg_attr(not(feature = "tilemap"), allow(dead_code))]
-pub(crate) fn version(file: &Path) -> u64 {
+pub fn version(file: &Path) -> u64 {
     if changes() == 0 {
         return 0;
     }
@@ -77,8 +76,7 @@ pub(crate) fn get(file: &Path) -> Option<Arc<[u8]>> {
 }
 
 /// What `file` holds: its draft, or what is on the disk.
-#[allow(dead_code)]
-pub(crate) fn read_to_string(file: &Path) -> Result<String> {
+pub fn read_to_string(file: &Path) -> Result<String> {
     match get(file) {
         Some(draft) => Ok(String::from_utf8_lossy(&draft).into_owned()),
         None => std::fs::read_to_string(file),

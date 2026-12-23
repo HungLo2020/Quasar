@@ -2,7 +2,8 @@
 #![cfg(feature = "standard")]
 
 use quasar_components::render::{
-    Animation, AnimationState, Camera, Light, LightKind, Mesh, Shape, Sprite, Text,
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewAnimations, Shape, Sprite,
+    Text,
 };
 use quasar_components::{ComponentsPlugin, Transform};
 use quasar_math::Quat;
@@ -12,7 +13,7 @@ use quasar_runtime::prelude::*;
 
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     let w = app.world_mut();
     // A camera at +Z looking at the origin.
     w.spawn((
@@ -157,7 +158,7 @@ fn draws_gltf_models_from_the_asset_root() {
         )
         .into(),
     ));
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     let w = app.world_mut();
     w.spawn((
         Transform::from_xyz(0.0, 0.6, 2.5),
@@ -205,7 +206,7 @@ fn a_missing_file_is_named_and_shows_up_once_it_is_there() {
     std::fs::copy(kit.join("crate-medium.glb"), dir.join("crate.glb")).unwrap();
     let mut app = App::new();
     app.insert_resource(AssetRoot(dir.clone()));
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     app.world_mut()
         .spawn((Transform::from_xyz(0.0, 0.6, 2.5), Camera::default()));
     app.world_mut().spawn((
@@ -279,7 +280,7 @@ fn shot(app: &mut App, name: &str, (w, h): (u32, u32)) -> Vec<u8> {
 /// A floor with a few things standing on it, seen from above.
 fn yard(light: Light, at: Transform) -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     let w = app.world_mut();
     w.spawn((
         Transform::from_xyz(0.0, 6.0, 9.0).with_rotation(Quat::from_rotation_x(-0.6)),
@@ -380,7 +381,7 @@ fn bar_folder() -> std::path::PathBuf {
 fn bar(animation: Option<Animation>) -> (App, Entity) {
     let mut app = App::new();
     app.insert_resource(AssetRoot(bar_folder()));
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     let w = app.world_mut();
     w.spawn((
         Transform::from_xyz(0.0, 1.0, 5.0),
@@ -403,6 +404,31 @@ fn bar(animation: Option<Animation>) -> (App, Entity) {
     }
     let bar = bar.id();
     (app, bar)
+}
+
+#[test]
+fn a_tool_watches_an_animation_that_is_not_played() {
+    let waiting = Animation {
+        playing: false,
+        looping: false,
+        ..Animation::new("bend")
+    };
+    let (mut app, e) = bar(Some(waiting));
+    let mut time = |watched: Option<f32>| {
+        let world = app.world_mut();
+        let watched = watched.map(|seconds| (e, seconds));
+        world.insert_resource(PreviewAnimations(watched.into_iter().collect()));
+        let snapshot = extract(&mut app);
+        let frame = snapshot.get::<StandardFrame>().unwrap();
+        let state = frame.meshes[0].animation.clone().unwrap();
+        (state.time, state.duration)
+    };
+    let (at, length) = time(Some(0.25));
+    assert_eq!(at, 0.25);
+    // It holds its end for a moment, and starts over.
+    assert_eq!(time(Some(length + 0.5)).0, length);
+    assert!((time(Some(length + 0.8)).0 - 0.1).abs() < 1e-3);
+    assert_eq!(time(None).0, 0.0);
 }
 
 #[test]

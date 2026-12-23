@@ -11,10 +11,6 @@
 //! * [`motion`]: what ticks move is drawn smoothly between them.
 //! * [`multiplayer`]: what everyone in a game sees (`Shared`), and whose it
 //!   is (`EachPlayer`, `Owner`), acted on by `quasar-systems`.
-//! * [`sections`]: spatial-section membership with range queries that visit
-//!   sections in key order and entities in insertion order.
-//! * [`replication`]: tracking ranges and intervals, synched data with dirty
-//!   tracking, and per-entity viewer sets, as data for `quasar-replicate`.
 //! * [`save`]: save and load of registered components for persistent
 //!   entities, keyed by stable game IDs.
 //! * [`render`]: what entities look like (`Camera`, `Mesh`, `Animation`, `Sprite`,
@@ -34,8 +30,6 @@
 //! * [`tilemap`]: maps made of tiles (`TileMap`), loaded and made solid by
 //!   `quasar-systems`.
 //! * [`terrain`]: large smooth landscapes (`Terrain`, `Foliage`), run by
-//!   `quasar-systems`.
-//! * [`values`]: worlds that change bit by bit (`WorldValues`), run by
 //!   `quasar-systems`.
 //! * [`sky`]: the sky, the time of day and the weather (`Sky`, `DayTime`,
 //!   `Weather`), run by `quasar-systems`.
@@ -58,9 +52,7 @@
 
 pub mod assets;
 pub mod behaviour;
-pub mod building;
 pub mod follow;
-pub mod items;
 pub mod kind;
 pub mod level;
 pub mod light2d;
@@ -74,9 +66,7 @@ pub mod particles;
 pub mod physics;
 pub mod position;
 pub mod render;
-pub mod replication;
 pub mod save;
-pub mod sections;
 pub mod sky;
 pub mod sound;
 pub mod sprites;
@@ -84,7 +74,6 @@ pub mod terrain;
 pub mod tilemap;
 pub mod transform;
 pub mod ui;
-pub mod values;
 pub mod vehicle;
 pub mod voxel;
 pub mod water;
@@ -93,9 +82,7 @@ pub use assets::{AssetRoot, Preloads};
 pub use behaviour::{
     BehaviourAppExt, BehaviourCost, BehaviourInfo, BehaviourSystems, Behaviours, Dice, Turn, Turns,
 };
-pub use building::{Piece, PieceKind, PieceKinds, Socket, Surface};
 pub use follow::FollowCamera;
-pub use items::{DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems};
 pub use kind::Kind;
 pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, ViewedLevel};
 pub use light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
@@ -110,18 +97,15 @@ pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
 pub use particles::{ParticleEffect, Particles};
 pub use position::{MovingOrigin, OriginAppExt, OriginMoved, Origins, WorldPosition};
 pub use render::{
-    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Shape,
-    Sprite, Text,
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewAnimations, PreviewEye,
+    Projection, Shape, Sprite, Text,
 };
-pub use replication::{DataValue, Replicated, SynchedData, TrackedBy};
-pub use save::{Persistent, SavedEntity, load_entities, save_entities};
-pub use sections::{SectionKey, SectionMember, Sectioned, Sections};
+pub use save::Persistent;
 pub use sky::{DayTime, Sky, SkyBody, SkyColors, Weather, WeatherKind, WeatherNow, Wind};
 pub use sprites::{AnimationEvent, SpriteClip, SpriteSheet};
 pub use terrain::{Foliage, FoliageQuality, LoosePlant, Terrain};
 pub use tilemap::{TileMap, TileViewer, TileWorld};
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
-pub use values::{StageReached, ValueMove, WorldValues};
 pub use vehicle::{ChaseCamera, Seat, Sitting, Vehicle, VehicleState, Wheel, WheelState};
 pub use voxel::{VoxelViewer, VoxelWorld};
 pub use water::{Water, WaterQuality};
@@ -131,25 +115,14 @@ use quasar_reflect::TypeRegistry;
 use quasar_runtime::{AfterTick, App, Extract, Plugin, PostTick, PreFrame, PreTick, TickEnd};
 
 /// Registers the shared components with the type registry, propagates
-/// transforms at the end of every tick and frame, draws movement smoothly
-/// between ticks ([`motion`]), and keeps
-/// [`Sectioned`] entities' section membership current after every tick.
-pub struct ComponentsPlugin {
-    /// Section edge length in world units (for example 16).
-    pub section_size: f64,
-}
-
-impl Default for ComponentsPlugin {
-    fn default() -> Self {
-        Self { section_size: 16.0 }
-    }
-}
+/// transforms at the end of every tick and frame, and draws movement smoothly
+/// between ticks ([`motion`]).
+pub struct ComponentsPlugin;
 
 impl Plugin for ComponentsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TypeRegistry>()
-            .insert_resource(Sections::new(self.section_size))
-            .add_systems(PostTick, (propagate_transforms, sections::update_sections))
+            .add_systems(PostTick, propagate_transforms)
             .init_resource::<SmoothMotion>()
             .init_resource::<DrawnTransforms>()
             .add_systems(PreTick, motion::before_tick)
@@ -170,8 +143,6 @@ impl Plugin for ComponentsPlugin {
             .with_default::<WorldPosition>()
             .register_component::<MovingOrigin>()
             .with_default::<MovingOrigin>()
-            .register_component::<Replicated>()
-            .register_component::<SynchedData>()
             .register_component::<Persistent>()
             .register_component::<OnlyIn>()
             .register_component::<Level>()
@@ -211,8 +182,6 @@ impl Plugin for ComponentsPlugin {
             .with_default::<LoosePlant>()
             .register_resource::<FoliageQuality>()
             .with_default::<FoliageQuality>()
-            .register_component::<WorldValues>()
-            .with_default::<WorldValues>()
             .register_component::<Sky>()
             .with_default::<Sky>()
             .register_component::<DayTime>()
@@ -229,10 +198,6 @@ impl Plugin for ComponentsPlugin {
             .with_default::<TileViewer>()
             .register_component::<Particles>()
             .with_default::<Particles>()
-            .register_component::<Piece>()
-            .with_default::<Piece>()
-            .register_component::<Inventory>()
-            .with_default::<Inventory>()
             .register_component::<Look>()
             .with_default::<Look>()
             .register_component::<ShaderPack>()

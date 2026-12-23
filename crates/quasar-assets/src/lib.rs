@@ -2,7 +2,7 @@
 //! a bounded cache.
 //!
 //! `quasar-assets` is synchronous and headless. It reads through an
-//! [`AssetSource`], so games can mount a Cargo checkout, a Basalt `app`
+//! [`AssetSource`], so games can mount a Cargo checkout, a finished game's `app`
 //! directory, a memory fixture, or an embedded archive without an editor,
 //! generated build step, or global registry. Assets do not need to live in Git.
 //!

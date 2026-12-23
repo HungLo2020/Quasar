@@ -118,6 +118,11 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
   panels, lists and virtual lists that hold more than fits show a scroll bar
   over their right edge, to drag or to click beside. `Ui::scroll_bar_at` tells
   whether a point is on one.
+- `Ui::set_scroll_bar` gives one of them a `ScrollBar` of its own: where it
+  stands (from the right edge, or beside a column in the middle), pictures for
+  the track and the thumb, the shortest thumb, and whether a press beside the
+  thumb brings it there (`jumps`) or only takes hold of it.
+  A game that paints its nodes itself finds them in `Ui::shown_scroll_bars`.
 - Panels with `scrollable` clamp `scroll` to the content extent and report
   `content_size`, measured without the current scroll, so the range is the
   same wherever the panel is scrolled; scrolling never grows unbounded memory.
@@ -134,7 +139,7 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
 | `Panel` | Stack/grid/absolute container; padding, clip, scroll | no |
 | `Label` | Literal/localized text; `Body`/`Heading`/`Small`/`Dim` | no |
 | `Button` | Keyboard activation or pointer release over original target → `Pressed(ActionId)` | yes |
-| `Slider` | Bounded/stepped float; drag and arrow keys → `Changed` | yes |
+| `Slider` | Bounded/stepped float; drag and arrow keys → `Changed` (see [Sliders](#sliders)) | yes |
 | `Checkbox` | Boolean toggle → `Changed(Bool)` | yes |
 | `Select` | One-of-many choice with a chevron; a click or Enter opens a drop-down of its options (mouse, arrows, Enter, Escape) → `Changed(UInt)`; `Ui::open_select`, `set_open_select`, `select_option_rect` | yes |
 | `Tabs` | One-of-many tab row → `Changed(UInt)` | yes |
@@ -191,6 +196,13 @@ geometry.
   the removed widget reads `Ui::focus_anchor()` itself. A game that builds a
   fresh `Ui` instead carries `old.focus_memory()` over with
   `new.set_focus_anchor(..)`.
+- `Ui::set_tooltip` shows more about a node under the pointer, and with
+  `Tooltip::on_focus` also about the one with the focus while keys or a
+  controller are used. It stays in the window: `TooltipPlacement` says beside
+  what. With `Tooltip::with_size` the game draws it, in the `rect` of
+  `Ui::active_tooltip`. For a tooltip that belongs to no node, such as one for a
+  slot in a grid that the game draws, `TooltipPlacement::place` gives the place
+  alone.
 - Selection feedback changes in the same update as navigation, without fading
   the previous focus border. Mouse movement selects hovered menu controls;
   keyboard/controller navigation suppresses hover until the mouse moves again
@@ -237,6 +249,34 @@ geometry.
 most `lines` lines and ends in "…" when text is left over. `List` rows shorten
 the same way. For text a game draws itself, `shorten_text` and `shorten_lines`
 return the cut text.
+
+### Text that is too long for its widget
+
+A button, tab, checkbox or slider paints its text over its edge when it has no
+room. `Ui::set_text_overflow` changes that for one node:
+
+- `TextOverflow::slide(margin)` slides the text to its end and back inside the
+  widget. For another movement, `TextOverflow::Slide` takes a function from
+  seconds and the length that doesn't fit to how far the text has moved.
+- `TextOverflow::Shorten { margin }` cuts it and ends it in "…".
+
+Text that fits looks the same as without either. `Ui::next_change` counts a
+text that slides as something that moves.
+
+### Sliders
+
+`ThemeSprites` has pictures for the track and the handle in every state
+(`slider_track`, `slider_handle`) and the size of the handle
+(`slider_handle_size`). `Ui::set_slider` gives one slider `SliderOptions`:
+
+- `centered` shows only the label, in the middle. The game words it, such as
+  "Music: 50%", and sets it again with `Ui::set_text` when the value changes.
+- `keys: SliderKeys::WhileEditing { on_focus }` lets Left and Right move the
+  focus until Enter or Space starts editing. The same keys, or moving on, end it.
+  With `on_focus`, a click or Tab on the slider starts it too.
+  `Ui::slider_editing` tells which one is edited. Its handle has the focused
+  picture meanwhile, and before that the track has.
+- `key_step` is how far a key press moves the value. A drag still snaps to `step`.
 
 ### Reflowing grids
 

@@ -28,7 +28,7 @@ Nothing the editor saves is binary or private to it:
 | File | Format |
 |---|---|
 | Scenes and prefabs (`.scene.json`) | JSON, one field per line, in a stable order |
-| Tile maps (`.tmj`, `.tilemap.json`), what was built in block worlds (`.world.json`), voxel structures (`.structure.json`), brush maps, animation clips (`.clip.json`) | JSON |
+| Tile maps (`.tmj`, `.tilemap.json`), what was built in block worlds (`.world.json`), voxel structures (`.structure.json`), animation clips (`.clip.json`) | JSON |
 | Project settings (`quasar.toml`) | TOML |
 | Code | Rust source |
 | Recovery copies and where you left off (`.quasar/`) | the same JSON; safe to delete, ignored by git |
@@ -736,13 +736,14 @@ editor, from `cli::Context::setup`). A plugin can add:
   `Ctrl+S` saves the scene and every changed document (see *Autosave,
   recovery and outside changes* below). A kind can name the panel that
   opens with it (`with_panel`). With `live()` the scene shows its unsaved
-  changes, for files that `quasar-systems` reads: it writes them to
+  changes, for files that `quasar-systems` or the standard renderer reads: it writes them to
   `quasar_systems::drafts`;
 - **panels**: dock tabs (beside the Console) built from the editor's
   state, whose buttons and fields perform actions. `PanelItem` has texts,
   buttons, fields for numbers, words and colors, pictures (also moving
   ones), rows, columns and grids, and a button that asks for the rest of an
-  action's arguments first;
+  action's arguments first. An action with `ActionInfo::with_trial` already
+  shows in the scene while a field for it is dragged;
 - **viewport tools**: toolbar buttons (`tool.select`) that turn one pointer
   gesture (press, drag, release, with Shift and Ctrl) into one action, and
   draw their document in the viewport; settings such as the brush tile go
@@ -755,12 +756,11 @@ A project's editor gets the ones it enables automatically.
 
 | Feature | Files | Actions | Tool |
 |---|---|---|---|
-| `tools` | `.sprites.json`, `.particles.json` | `sprites.*`, `particles.*` (see below) | the Sprites and Particles panels |
+| `tools` | `.sprites.json`, `.particles.json`, `.material.json` | `sprites.*`, `particles.*`, `material.*` (see below) | the Sprites, Particles and Material panels |
 | `sound` | sound files | `sound.play`, `sound.stop` | Listen |
 | `tilemap` | `.tmj` (Tiled), `.tilemap.json` | `tilemap.*` (see below) | the Tiles panel and brush |
 | `voxel` | a scene's [block worlds](block-worlds.md#in-the-editor) (`.world.json`) and `.structure.json` (`quasar_voxel_world::structure`) | `voxel.open`, `voxel.create`, `voxel.place`, `voxel.remove`, `voxel.fill`, `voxel.sculpt`, `voxel.restore`, `voxel.copy`, `voxel.stamp`, `voxel.inspect` | Voxel: click places against a face, Shift+click removes, drag fills a box, Ctrl+drag clears one. Sculpt: drag stamps a sphere or cube brush along the pointer (mode add, remove, paint or smooth; Shift removes, Ctrl smooths). Copy: drag over an area. Stamp: click to put it down |
 | `terrain` | the ground and plants of a scene's [landscapes](outdoor-worlds.md#in-the-editor) (`.terrain.json`, `.plants.json`) | `terrain.open`, `terrain.sculpt`, `terrain.plant`, `terrain.inspect` | Sculpt: drag raises, lowers, flattens, smooths, roughens, paints, cuts or fills; Shift does the opposite, Ctrl smooths. Plant: drag sows, Shift clears |
-| `brush` | `quasar-brush` maps (`.brush.json`, or `doc.open` with `kind: "brush-map"`) | `brush.create`, `brush.add`, `brush.move`, `brush.resize`, `brush.delete`, `brush.set`, `brush.insert` | drag adds a box, click selects, Shift+drag moves, Ctrl+click deletes |
 | `content` | the packs of the game ([content in files](content.md)) | `content.list`, `content.get`, `content.place` | a Content panel with all lists; Place puts a kind into the scene, Open file opens its file |
 | `animation` | `.clip.json` (`quasar-animation` clips) | `timeline.key`, `timeline.key.delete`, `timeline.key.move`, `timeline.duration`, `timeline.seek`, `timeline.sample` | a Timeline panel with a playhead and per-track keys |
 
@@ -784,7 +784,7 @@ The voxel tool draws a structure's blocks as solid, lit cubes (each block
 outlined) on the GPU, depth-tested against the game's renderer when the
 project has one. It draws every block with an open face; the set is kept
 up to date by each edit, and edits apply in place, so a structure of
-150,000 blocks (a full-height 48 x 384 x 48 region of a MattMC-sized world,
+150,000 blocks (a full-height 48 x 384 x 48 region of a tall world,
 see [measurements/voxel-stress.md](measurements/voxel-stress.md)) edits in
 well under a millisecond. A plugin tool does the same with
 `ViewPaint::Solid` (a world-space box): the boxes are instanced, 4,096 to a
@@ -792,7 +792,7 @@ GPU pass, with as many passes as needed. The rest of `ViewPaint` is drawn
 flat on top.
 
 Every edit is validated by the content's own crate (`Map::set_tiles`,
-`BrushMap::build`, `Clip::new`), so a refused edit leaves the file valid.
+`Clip::new`), so a refused edit leaves the file valid.
 The gates are content made only by actions from a script:
 `examples/voxel-blocks/tests/editor.rs` builds
 `assets/structures/hut.structure.json` from `tests/editor/hut.actions` and
@@ -821,6 +821,32 @@ and opens it in the **Sprites** panel. Later, double-click the sheet to open it 
 | `sprites.clip.add {name?, frames?, fps?}`, `.clip.set`, `.clip.remove` | the clips |
 | `sprites.frame.add {clip?, frame, at?}`, `.frame.remove`, `.frame.move`, `.frame.set {at, event?, seconds?}` | the frames of a clip |
 | `sprites.select {clip?, at?}`, `sprites.use {node?, clip?}` | selects, and shows it on a node |
+
+### Materials
+
+A material file (`.material.json`) is what many things are made of: change it, and all
+of them change. Right-click in Assets and choose **New material…**, and pick an example to
+start from: plastic, wood, stone, steel, gold and others. Or make an object look right in
+the inspector and press **Save as a file…** under its `Material`: its color, glow and
+picture move to the file too.
+
+Drag a material from Assets onto an object to make the object of it. Double-click it, or
+press **Edit material** in the inspector, to change it in the **Material** panel
+([what each field does](realistic-lighting.md#materials)). The scene follows while you
+drag a number or pick a color. An object that uses a file shows only that file in the
+inspector, because the other fields don't count then.
+
+| Action | What it does |
+|---|---|
+| `material.new {path, like?, node?}` | writes a new material from an example, or from what a node looks like, which then uses the file |
+| `material.set {path?, color?, metal?, roughness?, ...}` | changes any fields of a material |
+
+### Animations of models
+
+A model with clips gets an `Animation` when it is added. Choose the clip in the inspector,
+and press **Preview** there to see it move in the viewport. Change the clip, its speed or
+looping meanwhile, and press **Stop preview** when you have seen enough. The scene and the
+game don't change by it. For scripts: `animation.preview {node?, play?}`.
 
 ### Particle effects
 

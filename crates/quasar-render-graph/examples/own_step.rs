@@ -127,7 +127,7 @@ fn scene(mut commands: Commands) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let file = std::env::args().nth(1).unwrap_or("comic.png".into());
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()))
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()))
         .add_systems(Startup, scene);
     // The name of one of Quasar's own parts: this one takes its place.
     StandardParts::of(app.world_mut()).add(100, "looks", comic);

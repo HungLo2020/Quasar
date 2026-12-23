@@ -13,6 +13,9 @@ is no ECS, scene graph, object registry or required authored scene format.
 cargo run -p nightwatch
 ```
 
+The level is a map of brushes, rooms and doorways: [MAPS.md](MAPS.md) explains the
+file and the tool that edits it in Quasar's editor.
+
 Survive waves in an industrial courtyard. Zombies navigate around crates and
 barricades, chase the player and attack at close range. Aim for the head. Two
 weapons have distinct firing cadence, magazine capacities and reload times.

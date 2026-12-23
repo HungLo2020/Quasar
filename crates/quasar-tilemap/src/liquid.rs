@@ -23,6 +23,8 @@ pub struct LiquidChunk {
 }
 
 impl LiquidChunk {
+    pub(crate) const BYTES: usize = CELLS * size_of::<Liquid>();
+
     /// Row by row from the top left.
     pub fn cells(&self) -> &[Liquid] {
         &self.cells[..]
@@ -56,8 +58,7 @@ pub(crate) struct Kinds {
     stands: Vec<u8>,
 }
 
-/// The liquids that `map` names, whose file is in `root`.
-pub fn liquids_of(map: &Map, root: &AssetRoot) -> Result<Option<LiquidRules>> {
+fn liquids_of(map: &Map, root: &AssetRoot) -> Result<Option<LiquidRules>> {
     let Some(path) = property(&map.properties, LIQUIDS) else {
         return Ok(None);
     };
@@ -83,6 +84,15 @@ impl Info {
 }
 
 impl Grid {
+    /// The same grid with the liquids that `map` names, if it does; their
+    /// file is in `root`.
+    pub fn with_liquids_of(self, map: &Map, root: &AssetRoot) -> Result<Self> {
+        match liquids_of(map, root)? {
+            Some(rules) => self.with_liquids(rules),
+            None => Ok(self),
+        }
+    }
+
     /// The same grid with liquids. Tiles that stand for one become it.
     pub fn with_liquids(mut self, rules: LiquidRules) -> Result<Self> {
         let end = self.info.tilesets.last();
@@ -131,11 +141,6 @@ impl Grid {
         self.info.liquids.as_ref().map(|k| &*k.rules)
     }
 
-    /// The liquid that a tile stands for: 0 for none.
-    pub(crate) fn stands_for(&self, gid: u32) -> u8 {
-        self.info.kind_of(gid)
-    }
-
     /// The liquid there.
     pub fn liquid(&self, x: i32, y: i32) -> Liquid {
         let (at, cell) = split(x, y);
@@ -165,6 +170,11 @@ impl Grid {
             self.edited = true;
         }
         Ok(new)
+    }
+
+    /// Fills a place with a kind of liquid.
+    pub(crate) fn pour(&mut self, x: i32, y: i32, kind: u8) -> Result<bool> {
+        self.set_liquid(x, y, Liquid::new(kind, FULL))
     }
 
     fn put_liquid(&mut self, x: i32, y: i32, liquid: Liquid) {
@@ -392,6 +402,22 @@ impl TileChunk {
             .liquid
             .get_or_insert_with(|| Arc::new(LiquidChunk::empty()));
         Arc::make_mut(chunk).put(cell, liquid);
+    }
+
+    /// Fills a place with a kind of liquid.
+    pub(crate) fn pour(&mut self, x: i32, y: i32, kind: u8) {
+        self.set_liquid(x, y, Liquid::new(kind, FULL));
+    }
+
+    /// Puts the liquid of `over`, a chunk of the same place, over its own.
+    pub(crate) fn lay_liquid_over(&mut self, over: &TileChunk) {
+        let places: Vec<_> = self.places().collect();
+        for (x, y) in places {
+            let liquid = over.liquid(x, y);
+            if !liquid.is_none() {
+                self.set_liquid(x, y, liquid);
+            }
+        }
     }
 
     /// Its liquids by name, as rows for a file.

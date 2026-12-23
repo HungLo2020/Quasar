@@ -104,6 +104,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         description: description.into(),
         args: json!({"type": "object", "properties": {}}),
         edits_scene: false,
+        trial: false,
     };
     let list = |items: Vec<Unsaved>| serde_json::to_value(items).map_err(|e| e.to_string());
     editor.register_action(

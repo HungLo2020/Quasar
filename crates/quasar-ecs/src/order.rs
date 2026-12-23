@@ -2,9 +2,9 @@
 //!
 //! Archetype ECS storage (Bevy's, and every other library Quasar measured)
 //! compacts by swapping, so the order a query visits entities changes when
-//! others despawn. Parity simulations cannot allow that: Minecraft ticks
-//! entities in the order they joined the level, and the order of every random
-//! draw follows from it. [`EntityOrder<M>`] keeps that order explicitly.
+//! others despawn. A simulation that must repeat exactly cannot allow that:
+//! the order of every random draw follows from the order entities update in.
+//! [`EntityOrder<M>`] keeps that order explicitly.
 //!
 //! Add the [`InOrder<M>`] marker to an entity and it is appended to the
 //! `EntityOrder<M>` resource; remove the marker (or despawn the entity) and
@@ -207,9 +207,9 @@ impl<M: Send + Sync + 'static> Component for InOrder<M> {
 /// full world access: entity-major, so an entity sees every change made by
 /// the entities before it in the same pass.
 ///
-/// Matches the iteration rules of Minecraft's `EntityTickList`: entities
-/// added during the walk are not visited until the next walk, and entities
-/// removed during the walk are skipped if the walk has not reached them.
+/// Entities added during the walk are not visited until the next walk, and
+/// entities removed during the walk are skipped if the walk has not reached
+/// them.
 /// Returns the number of entities visited.
 pub fn run_in_order<M: Send + Sync + 'static>(
     world: &mut World,

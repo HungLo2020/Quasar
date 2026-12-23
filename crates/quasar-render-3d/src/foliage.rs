@@ -2,10 +2,9 @@
 use crate::foliage_shapes::{PlantMesh, WHITE};
 use crate::lit_group::LitGroup;
 use crate::picture_array::{Pixels, picture_array};
-use crate::terrain::in_view;
 use crate::{FULL_LIGHTING_WGSL, Fog, Lighting, LitCamera3D, ShadowBinding};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries};
-use quasar_math::{Mat4, Vec3};
+use quasar_math::{Frustum, Mat4, Vec3};
 use quasar_terrain::{MAX_PLANTS, Plant};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -335,7 +334,7 @@ impl FoliageRenderer {
 
     fn seen(&self, view: Mat4, eye: Vec3, shadows: bool) -> Vec<(&Group, Range<u32>)> {
         let eye = eye - self.place;
-        let local = view * Mat4::from_translation(self.place);
+        let seen = Frustum::new(view * Mat4::from_translation(self.place));
         let mut out: Vec<(f32, &Group, Range<u32>)> = Vec::new();
         for group in &self.groups {
             let kind = &self.kinds[group.kind];
@@ -346,7 +345,7 @@ impl FoliageRenderer {
             if gone || away >= far || (shadows && !kind.shadows) {
                 continue;
             }
-            if !in_view(local, group.min, group.max) {
+            if !seen.sees_box(group.min, group.max) {
                 continue;
             }
             let fine = away < far * FINE;

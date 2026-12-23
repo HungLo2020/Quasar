@@ -195,6 +195,83 @@ complete. If the computer goes off in the middle, the one before is still
 there, and `load` takes it by itself. Files that didn't change are shared
 between them.
 
+### Where saves go
+
+That is up to your game. `paths.save` is only the usual place. If each world has a
+folder of its own, choose it when the player picks the world:
+
+```rust
+saves.set_slots("worlds/north");     // leaves the game that is played
+saves.start("things", "North");      // worlds/north/things/000001/
+```
+
+A save can also stay in one place instead of getting a new folder every time:
+
+```rust
+saves.set_slots(Slots::new("worlds").in_place(".quasar"));
+saves.start("north", "North");       // worlds/north/world.json, …
+```
+
+Changed files are then written to the side, in `worlds/north/.quasar/`, and moved to
+their places once all of them are on the disk. If the computer goes off before that, the
+save before is still there. If it goes off later, the next look at the slot finishes the moves.
+
+| | Numbered folders | In place |
+| --- | --- | --- |
+| Stopped in the middle of a save | The one before is there | The one before, or the new one |
+| The disk damages a file | An older save is loaded | There is no older one |
+| Paths of the files | Change with each save | Stay the same |
+
+Your own files can be in the same folder, even inside a slot. Quasar only changes and deletes
+what it made: `slots().delete("north")` leaves the rest alone. In place, a save fails with an
+error if another file already has a name it needs. Keep nothing of yours in a numbered
+folder or in `.quasar`, because those are cleared away.
+
+With a [format](exact-games.md#a-save-format) you also choose the name and the bytes of each file.
+
+### Saving some things on their own
+
+What is `Persistent` is saved with the whole game. For the rest, your game decides what
+to save and when, with `ThingSaves` (in
+`quasar::systems::saves`): a ship when it is left alone, a car when it is parked.
+
+```rust
+let slots = Slots::new("worlds").in_place(".quasar");
+let mut things = ThingSaves::open(world, slots, "north")?;
+
+things.save(world, Commit::new().put(ship))?;  // with everything below it
+for news in things.update(world) { /* in every tick: saved, loaded, failed */ }
+
+for (id, place) in things.things() { /* place.level, place.at, place.reach */ }
+things.load(id);
+things.finish(world)?;                         // before the game ends
+```
+
+* `save` only takes note, so you may take the ship out of the world right after. The files
+  are written in the background. Of a voxel grid, only the parts that changed are written.
+* All of a `Commit` is saved, or nothing. When a ship breaks in two, `put` both halves in one.
+  `remove` takes a thing out of the save.
+* A full disk loses nothing: `update` says what is wrong and tries again.
+* A thing whose file is damaged doesn't stop the others. `problems` names it.
+* Nothing sleeps or wakes by itself here. Which things to load is for your game to say.
+* It needs the `SavesPlugin`, and takes its format, version and upgrades.
+
+**Your own files in the same save.** If a ship is built from the ground, both have to be on
+the disk or neither. When the ground is in files of your own, put that part of it in the commit:
+
+```rust
+Commit::new().put(ship).file("areas/3.-7", bytes)
+```
+
+1. Don't write that part to your own file yet.
+2. When `update` says `Saved`, write it there, and `remove_file` it in a later commit.
+3. Write it in the usual way again only once that commit is saved too.
+
+When a world is opened, go through `things.files()` first: those had not been copied, or not
+been removed. Copy them, then open your own files.
+
+### When your game changes
+
 **When your components change.** A new field takes its `#[serde(default)]`, and
 components that are gone are left out. For anything else, count up a version
 and say how to bring old entities along:
@@ -224,6 +301,8 @@ can be full of creatures, and only those near a player cost time. None gets lost
 is saved in between.
 
 * Players, cameras, viewers and what has a `KeepsAwake` never sleep.
+* A ship made of blocks sleeps with all of its blocks, once there is no ground
+  below any part of it.
 * In other levels nothing sleeps unless you set `Sleepers::beyond`, the
   distance.
 * A system that has to count all of something must keep the count itself:

@@ -10,7 +10,7 @@ directly.
 
 | Crate | Owns | Graphics? |
 |---|---|---|
-| `quasar-voxel` | chunks, channels, volumes, grids, scenes, block catalogs, edits, queries, propagation, connectivity, codecs, conformance harness | no |
+| `quasar-voxel` | chunks, channels, volumes, grids, scenes, block catalogs, edits, queries, propagation, connectivity, codecs | no |
 | `quasar-voxel-mesh` | culled-model, greedy and Surface Nets extraction, GPU formats + WGSL decoders, translucency sorters, remesh queue | no |
 | `quasar-voxel-view` | connectivity masks and visibility traversal, streaming planner, LOD selection, GPU range allocation, indirect draw lists | no |
 | `quasar-render-voxel` | wgpu pipelines, paged geometry arenas, GPU culling, materials, shadows, overlays | yes |
@@ -260,7 +260,7 @@ because it costs time per quad.
 
 **Parity.** To reproduce a reference mesher, implement its rules as policies
 for `CulledModelExtractor`. Then record both outputs with
-`quasar_voxel::conformance::Recording` and `quasar_voxel_mesh::record_mesh`,
+`quasar_test::recording::Recording` (feature `voxel`) and `quasar_voxel_mesh::record_mesh`,
 and diff them. `Recording::compare` reports the first differing byte.
 
 ## View
@@ -612,10 +612,9 @@ lit identically. `OverlayBox` draws selection outlines and ghost previews.
 
 ## Adapters
 
-- **Physics** (`quasar-physics`, feature `voxel`): `VoxelColliders` builds
-  merged-box compounds for cubic grids and trimeshes for density volumes, as
-  static colliders or as dynamic rigid bodies per grid. `apply_dirty`
-  rebuilds only the edited chunks.
+- **Physics** (`quasar-physics`, feature `voxel`): `VoxelGrid` is ground or a
+  ship of blocks to collide with, with rays and weight. `smooth_trimesh` makes
+  the shape of smooth ground. See [Voxel world](physics.md#voxel-world).
 - **Navigation** (`quasar-nav`, feature `voxel`): `walkable_grid` and
   `occupancy_grid` extract pathfinding grids. `sync_changes` updates them
   from edit events.
@@ -624,7 +623,7 @@ lit identically. `OverlayBox` draws selection outlines and ghost previews.
 
 ## Examples and benchmarks
 
-- `examples/voxel-blocks`: a block world with MattMC-like defaults.
+- `examples/voxel-blocks`: a block world in the classic style.
   `--showcase` shows the optional features on this page in one place:
   red, green and blue block light filtered by tinted glass and water
   (`LightRules` per colour channel over the propagator), drawn with fine
@@ -680,7 +679,7 @@ and reports voxel submissions.
 
 ## Bevelled blocks
 
-`BevelExtractor` (in `quasar-voxel-mesh`) meshes full-cube blocks with
+`BevelExtractor` (in `quasar-voxel-mesh`, feature `bevel`) meshes full-cube blocks with
 chamfered edges and chipped corners that follow the neighbourhood: only
 edges and corners whose adjoining faces are all open are cut, each lattice
 point's depth comes from a seeded hash and the largest bevel scale of the

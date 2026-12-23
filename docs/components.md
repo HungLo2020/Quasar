@@ -13,9 +13,26 @@ crate's features and add the plugins:
 quasar = { ..., features = ["render", "physics-3d", "sound", "input"] }
 ```
 
+What only some games have is a feature of its own, so the others don't carry it:
+
+| Feature | Components |
+|---|---|
+| `terrain` | `Terrain`, `Foliage`, `LoosePlant` |
+| `sky` | `Sky`, `DayTime`, `Weather` |
+| `water` | `Water` |
+| `tilemap` | `TileMap`, `TileWorld`, `TileViewer` |
+| `liquid` | water and lava in tile maps and blocks |
+| `particles` | `Particles` |
+| `vehicles` | `Vehicle`, `Wheel`, `Seat`, `ChaseCamera` |
+| `lights-2d` | `Lighting2d`, `Light2d`, `BlocksLight` |
+| `voxel-world` | `VoxelWorld` and what belongs to it |
+
+When a scene has one of them and the game was built without its feature, the game
+says so where it prints its problems.
+
 ```rust
 app.add_plugins((
-    ComponentsPlugin::default(),       // Transform, and smooth movement
+    ComponentsPlugin, // Transform, and smooth movement
     StandardRenderPlugin::default(),   // drawing and the on-screen UI
     PhysicsPlugin::three_d(),          // or two_d(), with physics-2d
     SoundPlugin,
@@ -46,13 +63,11 @@ feature reads it. The sound decoders for these formats come from
 | Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look`, `ShaderPack`, `FollowCamera` ([the standard renderer](render-graph.md#standard-renderer)) |
 | Realistic light | `Material`, `Lighting3d`, `BouncedLight`, `ReflectionProbe` ([guide](realistic-lighting.md)) |
 | Big 2D worlds | `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
-| Outdoor worlds | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats`, `WorldValues` ([guide](outdoor-worlds.md)) |
-| Block worlds | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
+| Outdoor worlds | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats` ([guide](outdoor-worlds.md)) |
+| Block worlds | `VoxelWorld`, `VoxelViewer`, `VoxelOutline`; `quasar::systems::physics::SolidBlocks` for ground that the game keeps itself |
 | Physics | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
 | Vehicles | `Vehicle`, `Wheel`, `Seat`, `Sitting`, `ChaseCamera` ([guide](vehicles.md)) |
-| Factories | `Factory`, `Machine`, `MachineState`, `Connects` ([guide](machines.md)) |
 | Finding a way | `Agent` |
-| Items and building | `Inventory`, `Piece` |
 | Places and saved games | `Level`, `Persistent`, `Keep`, `KeepsAwake`, `MovingOrigin`, `WorldPosition` ([guide](whole-games.md)) |
 | Objects from files, behaviours | `Kind`, which stands for a [file](content.md) with components; `Turn` and `Dice`, for [behaviours](behaviours.md) |
 | Friends who join | `Shared`, `EachPlayer`, `Owner`, `SeenByOthers` ([guide](multiplayer.md)) |
@@ -123,6 +138,8 @@ fn run(mut foxes: Query<(&Velocity, &mut Animation)>) {
 the clip is. Without a name the first clip plays. The inspector shows the
 model's clips in a drop-down; `cargo editor` action `asset.clips {"path":
 "fox.glb"}` lists them.
+Press **Preview** there to [watch a clip](editor.md#animations-of-models) without playing
+the game.
 
 ## Sprite sheets
 
@@ -350,10 +367,12 @@ are thinner than a pixel, such as wires far away, still flicker as they move.
 * A `Body` makes it move: `dynamic` falls and gets pushed, `kinematic` goes
   where its `Velocity` says (doors, moving platforms), `static` stays.
 * `Character` is for what a player or enemy walks with. Set `walk` to the speed
-  it should go and `jump` to jump; it climbs steps and slopes, rides platforms
+  it should go and `jump` to jump; it climbs steps and slopes, rides
+  platforms and ships, keeps their speed when it leaves them (`CharacterState::carried`)
   and pushes bodies. `CharacterState::on_ground` says whether it can jump.
 * `Force` keeps pushing. `Joint` ties a body to the entity it is under in the
-  scene: `hinge`, `slider`, `ball`, `rope`, `spring` or `fixed`.
+  scene: `hinge`, `slider`, `ball`, `rope`, `spring` or `fixed`. A long arm of
+  many tied bodies sags; `joint_steps` on one of the bodies makes it stiff.
 * With `trigger` a collider lets things through and only reports them.
   `layer` and `ignores` say what passes through what.
 * A `one_way` collider is a platform to jump up onto, and a `climb` one a ladder:
@@ -455,6 +474,10 @@ against an edge, a corner or the middle (`anchor`), moved from there by
 `offset`. What is below a `UiPanel` in the scene goes inside that panel, in a
 column, a row, a grid, or freely placed.
 
+A panel with `scroll` lets the mouse wheel move what does not fit in it. Its
+`scroll_bar` (a width in points) adds a bar at the right edge to drag, in
+`scroll_bar_color`.
+
 Sizes are in points. A 1280 by 720 window has one pixel to a point and the UI
 grows and shrinks with the window; change that with `UiSettings`.
 
@@ -498,6 +521,8 @@ To show something else, change the component: `label.text = "Score 10".into()`,
 * A panel with `menu` takes over while it is shown: arrow keys, Tab, Enter and
   a gamepad work its controls, the mouse cursor is let go, and the game gets no
   input except Escape and the gamepad's Start.
+* On a page of sliders, `UiSlider.edit_first` lets the arrow keys move on until
+  Enter or Space is pressed on one. `key_step` is how far a key press moves it.
 * A click on the UI does not reach the game. `UiScreen` tells what is going on:
   `pointer_over()`, `typing()`, `menu()`.
 * Systems in the `Input` schedule that read input themselves run `after(UiSystems)`.
@@ -519,21 +544,34 @@ scene file, and the code has only the rules.
 For debug tools and editors that build a UI in code each frame, use
 [`quasar-ui`](ui.md) itself.
 
-## Items and slots
+## Slots to drag from
 
-`Inventory` keeps stacks of items in slots: a backpack, a chest, a furnace. What
-an item is and does is up to the game, which calls it by a name.
+`UiSlots` shows rows of slots, each with a picture and a number: a backpack, a
+chest, a hand of cards. What is in them is up to the game. It fills `UiStacks` on
+the entity they belong to, and `UiSlots` names that entity:
 
 ```json
-{ "id": "player", "name": "player", "components": {
-    "Inventory": { "size": 24, "stacks": [{ "item": "wood", "count": 12 }] } } },
 { "id": "hotbar", "components": {
     "UiPlace": { "anchor": "bottom" },
-    "UiSlots": { "inventory": "player", "count": 8, "columns": 8, "selected": 0 } } }
+    "UiSlots": { "stacks": "player", "count": 8, "columns": 8, "selected": 0 } } }
 ```
 
-`UiSlots` shows the slots of the entity with that name, or of `entity` when code
-sets it (the chest just opened). They work by themselves, in a menu and outside:
+```rust
+fn show(mut bags: Query<(&Bag, &mut UiStacks), Changed<Bag>>) {
+    for (bag, mut shown) in &mut bags {
+        shown.0 = bag.slots.iter().map(|slot| slot.as_ref().map(|item| UiStack {
+            image: item.image.clone(),
+            count: item.count,
+            tip: UiTip::new(&item.name, &item.tip), // shown under the mouse
+            ..default()
+        })).collect();
+    }
+}
+```
+
+Run it at the end of `Frame`, so that the picture is never behind. When code opens
+a chest, it sets `UiSlots::entity` instead of the name. The slots work by
+themselves, in a menu and outside:
 
 | | Mouse | Keyboard, in a menu | Gamepad, in a menu |
 |---|---|---|---|
@@ -542,45 +580,33 @@ sets it (the chest just opened). They work by themselves, in a menu and outside:
 | Send it to the other slots on the screen | Shift+click | Shift+Enter | Y |
 | Let go | click where it was | Escape | B |
 
-What someone picked up stays in its slot until it is put down, so closing a menu
-or leaving the game loses nothing. Something dragged out of the UI sends a
-`DropItems`; a game that lets things be thrown away takes them out and puts them
-in the world.
+The UI never changes a stack. It sends a `UiStackMove`, and the game does what
+its rules allow:
 
-A JSON file says what items look like and how many fit in a slot:
-
-```json
-{
-  "wood": { "name": "Wood", "tip": "From trees.", "image": "items/wood.png", "stack": 50 },
-  "coal": { "name": "Coal", "image": "items/coal.png", "tags": ["fuel"] }
+```rust
+fn carry(mut moves: MessageReader<UiStackMove>, mut bags: Query<&mut Bag>) {
+    for wish in moves.read() {
+        // Up to `count` of slot `from`/`slot`, to any of `slots` of `to`.
+        // `to: None`: dragged out of the UI, to throw it away.
+    }
 }
+app.add_systems(InputSchedule, carry.after(UiSystems));
 ```
 
-```rust
-app.insert_resource(ItemKinds::read(assets.join("items.json"))?);
-```
+What someone picked up stays in its slot until it is put down, so closing a menu
+or leaving the game loses nothing. In a multiplayer game the client sends its
+moves to the host, which checks them.
 
-[`ItemKind`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-components/src/items.rs)
-explains every field; `area` takes a part of a bigger picture. In code, an
-inventory never loses or copies anything. What does not fit comes back:
+`UiSlot` is a single slot. Without `stacks` it is a button with a picture and a
+number, for recipes and shops. `UiTip` beside any part of the UI shows more about
+it while the mouse is there, or the keyboard is on it, and always stays on the
+screen.
 
-```rust
-let left = inventory.add(ItemStack::new("wood", 20), &kinds); // None: all of it fit
-if inventory.remove("wood", 6) { /* paid */ }
-```
-
-* `ItemStack::data` holds anything else about an item, such as wear. Only items
-  with the same data stack.
-* `only` limits a slot: `{"0": ["fuel"]}` takes items with that name or tag, and
-  an empty list is a slot to take from only.
-* `MoveItems` is the message the slots send. A script or an AI can send it too. In
-  a multiplayer game the client sends the same to its server, which checks it and
-  calls `MoveItems::apply`.
-
-`UiSlot` is a single slot. Without an `inventory` it is a button with a picture
-and a number, for recipes and shops. `UiTip` beside any part of the UI shows more
-about it while the mouse is there, or the keyboard is on it, and always stays on
-the screen.
+Two examples have items to copy from:
+[Outpost](https://github.com/HungLo2020/Quasar/blob/main/examples/outpost/src/items.rs)
+has inventories with stack limits, chests and slots that take only some things;
+[Delve](https://github.com/HungLo2020/Quasar/blob/main/examples/delve/src/items.rs)
+has eight slots in a hundred lines.
 
 ### Turning, masks and blending
 
@@ -599,72 +625,3 @@ it. `pivot` is the point it turns around: `[0.5, 1.0]` is the middle of its lowe
 edge, for a needle. `blend` is for it alone: `add` for glows, `multiply` to
 darken, `invert` to show on any background. The mouse finds a control where it
 would be without the effect. In a mask within a mask only the inner one counts.
-
-## Building
-
-`BuildPlugin` (feature `building`, with physics) lets players put pieces
-together: floors, walls, doors, machines. A JSON file says what there is:
-
-```json
-{
-  "floor": {
-    "scene": "pieces/floor.scene.json", "size": [4, 0.2, 4],
-    "sockets": [
-      { "at": [0, 0.2, 2], "turn": 0, "kind": "edge", "takes": ["foot"], "spin": 180 },
-      { "at": [0, 0, 2], "turn": 0, "kind": "side", "takes": ["side"] }
-    ]
-  },
-  "wall": {
-    "scene": "pieces/wall.scene.json", "size": [3.7, 3, 0.2], "needs_socket": true,
-    "sockets": [{ "kind": "foot" }]
-  }
-}
-```
-
-A piece is a scene file with its looks and `Collider`s, and `size` is the room it
-needs. Two pieces join where a socket of the new one is of a `kind` that a socket
-of the standing one `takes`; they meet there face to face. Here a wall goes on the
-edge of a floor and floors lie side by side. Make `size` a little smaller than the
-piece where neighbours may overlap, as walls do in a corner.
-
-```rust
-app.insert_resource(PieceKinds::read(assets.join("pieces.json"))?);
-
-fn click(input: Res<Input>, mut build: ResMut<BuildMode>, mut actions: MessageWriter<BuildAction>) {
-    build.piece = Some("wall".into()); // None stops building
-    if input.0.pressed(Key::KeyR) {
-        build.turn += 90.0;
-    }
-    if input.0.mouse_pressed(MouseButton::Left) {
-        actions.write(BuildAction::Place);
-    }
-}
-```
-
-While `piece` is set, a see-through preview shows where it would go, green where
-it fits and red where it doesn't. `ghost` in `BuildMode` has the place and what is
-wrong with it.
-
-* **Where:** at what the camera looks at, the mouse (`Aim::Mouse`), or any place a
-  script or an AI says (`Aim::At`). It joins a piece near there, or else goes on
-  the surface. `grid` keeps places on multiples of a size.
-* **What is wrong:** something is in the way, the floor is too steep (`slope`), it
-  goes on another kind of surface (`on`: floor, wall or ceiling), nothing holds it
-  up (`support`), or it has to join something (`needs_socket`).
-* **The game's own rules:** a system between `BuildSystems::Aim` and
-  `BuildSystems::Act` calls `build.refuse("Not enough wood")`.
-* **What it costs:** `Built` and `Unbuilt` say when a piece came or went.
-* `BuildAction::Remove` takes a piece away, such as `BuildMode::target`, the one
-  the player looks at. `Undo` takes back the last step, and `BuildMode::undo` says
-  what that would be.
-
-A built piece is an entity with a `Piece`, and its scene is below it. Pieces can
-also be placed in a scene file that way, and others will join them.
-
-It works the same in a 2D game, on X and Y. To build blocks or tiles, set `grid`
-to their size and `grid_offset` to where their middles are, and leave `scene`
-empty: the preview is a box, and `Built` says where the game puts its block.
-
-[Outpost](https://github.com/HungLo2020/Quasar/tree/main/examples/outpost) is a
-small game with all of this: take wood, make walls, and build a hut with a chest
-in it.

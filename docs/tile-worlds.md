@@ -13,7 +13,8 @@ cargo run -p delve
 ```
 
 It starts with a [`TileMap`](components.md#tile-maps) and the features
-`tilemap`, `physics-2d`, `navigation` and `render`.
+`tilemap`, `physics-2d`, `navigation` and `render`. Two more are for what some
+worlds have: `lights-2d` for light and darkness, and `liquid` for water and lava.
 
 ## Worlds without an end
 
@@ -107,6 +108,42 @@ One `Lighting2d` anywhere in the scene makes it dark where no light falls:
   darkened.
 * `pixel` and `levels` draw light in squares and steps, for pixel art.
   `brightest` limits what many lamps add up to.
+
+### Light without components
+
+The components only pass their settings on to `Lights2D`, in the module
+`lights` of `quasar-render-2d` (its feature `lights`, or `lights-2d` of
+`quasar`). A game that draws with a `Canvas` or with its own code calls it
+itself. It darkens the picture as it is so far, so draw the world first, then
+the light, then what stays bright, such as the score:
+
+```rust
+let mut tiles = GridLight::default(); // once, beside the `Lights2D`
+
+canvas.custom_pass(LIGHT); // between the world and the score
+
+renderer.present_with(&canvas, &textures, &mut |pass| {
+    let to_clip = pass.local_to_clip();
+    // Tiles of 16 pixels.
+    let into = Affine3A::from_scale(Vec3::new(1.0 / 16.0, 1.0 / 16.0, 1.0));
+    let scene = LightScene {
+        settings: LightSettings { ambient: [0.03; 3], ..Default::default() },
+        lamps: &[Lamp { at: player.extend(0.0), range: 130.0, ..Default::default() }],
+        tiles: tiles.see(&grid, to_clip, into, i32::MAX),
+        ..Default::default()
+    };
+    lights.draw(pass.gpu, pass.encoder, pass.target, to_clip, scene)?;
+    Ok(())
+})?;
+```
+
+* `GridLight` (feature `lights` of `quasar-tilemap`) reads the tiles of a `Grid`,
+  by the same properties as above. For tiles of your own, fill a `LightTiles` with
+  `read`, whenever a tile in view changed.
+* `blockers` are boxes that throw shadows, `flicker` is for torches, and `glows`
+  are shapes to keep bright that are already in the picture.
+* `Lights2D::draw` works with any render target and any matrix; the canvas is
+  only one way to call it.
 
 ## Water, lava and honey
 

@@ -134,8 +134,7 @@ impl LineEditor {
         self.rules = rules;
     }
     /// Counts edits and caret moves. Restart a caret blink when it changes
-    /// (Minecraft shows the caret for 300 ms from the last edit, then
-    /// blinks on a 600 ms cycle; see [`caret_blink_visible`]).
+    /// (see [`caret_blink_visible`]).
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -542,8 +541,8 @@ pub(crate) fn scroll_for_caret(scroll: f32, caret: f32, total: f32, width: f32) 
 }
 
 /// Whether a blinking caret shows `age` seconds after the last edit or
-/// caret move: on for the first half of each `period`. Minecraft's
-/// `EditBox` uses a 0.6 s period (300 ms on, 300 ms off).
+/// caret move: on for the first half of each `period`. A usual
+/// period is 0.6 to 1 s.
 pub fn caret_blink_visible(age: f64, period: f64) -> bool {
     if period.is_nan() || period <= 0.0 || !age.is_finite() || age < 0.0 {
         return true;

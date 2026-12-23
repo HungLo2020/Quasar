@@ -5,9 +5,8 @@
 //! A [`Grid`] is for a game that draws the map, collides with it and
 //! changes it while playing. Cloning one is cheap: copies share chunks until
 //! one of them is changed, so a renderer can hold on to last frame's.
-use crate::liquid::{Kinds, LiquidChunks};
+use crate::liquid::LiquidChunks;
 use crate::*;
-use quasar_liquid::{FULL, Liquid};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -75,7 +74,8 @@ pub(crate) struct Info {
     /// The end of the coordinates that may be edited, if the map ends.
     pub(crate) size: Option<[i32; 2]>,
     pub(crate) rules: Option<Autotile>,
-    pub(crate) liquids: Option<Kinds>,
+    #[cfg(feature = "liquid")]
+    pub(crate) liquids: Option<crate::liquid::Kinds>,
 }
 
 /// `x`, `y`, how many tiles to the right, and what they are now.
@@ -203,6 +203,7 @@ impl Grid {
                 climb,
                 size: (!map.infinite).then_some([map.width as i32, map.height as i32]),
                 rules: None,
+                #[cfg(feature = "liquid")]
                 liquids: None,
             }),
             chunks,
@@ -303,9 +304,9 @@ impl Grid {
         if gid & TRANSPOSE != 0 && self.info.tile_size[0] != self.info.tile_size[1] {
             return Err(error("tile", "only square tiles can be turned"));
         }
-        let liquid = self.stands_for(gid);
+        let liquid = self.info.kind_of(gid);
         if liquid != 0 {
-            return self.set_liquid(x, y, Liquid::new(liquid, FULL));
+            return self.pour(x, y, liquid);
         }
         let gid = if number == 0 { 0 } else { gid };
         let old = self.tile(layer, x, y);

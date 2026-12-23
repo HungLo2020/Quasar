@@ -9,8 +9,8 @@
 //! crystals, felling trees, and putting down machines and rafts.
 pub mod land;
 pub mod measure;
+pub mod values;
 
-use quasar::components::StageReached;
 use quasar::input::{Button, GamepadAxis, GamepadButton, MouseButton};
 use quasar::math::{Quat, Vec3};
 use quasar::prelude::*;
@@ -18,6 +18,7 @@ use quasar::terrain::TerrainShape;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use values::*;
 
 /// How far the hands reach.
 const REACH: f32 = 6.0;
@@ -62,9 +63,13 @@ pub struct TerraNova {
 impl Plugin for TerraNova {
     fn build(&self, app: &mut App) {
         let scenes = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes");
-        app.add_plugins((ComponentsPlugin::default(), ScenesPlugin::new(scenes)))
+        app.add_plugins((ComponentsPlugin, ScenesPlugin::new(scenes)))
             .insert_resource(AssetRoot(assets()))
             .add_plugins((PhysicsPlugin::three_d(), StandardRenderPlugin::default()))
+            .insert_resource(
+                ValueRules::read(&assets().join("planet.values.json")).expect("the values"),
+            )
+            .add_plugins(ValuesPlugin)
             .add_systems(Frame, (look, ride, drive, walk, act, hurry, tell).chain())
             .add_systems(FixedTick, (enliven, spin))
             .add_systems(TickEnd, arrive);

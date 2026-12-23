@@ -1,6 +1,6 @@
 //! Pointer buttons, modifier keys, double-click timing and the extra
 //! interaction types (tooltips, drag and drop, clipboard) used by [`crate::Ui`].
-use crate::{Color, NodeId, RichSpan, Vec2};
+use crate::{Color, NodeId, Rect, RichSpan, Vec2};
 
 /// The pointer shape that suits what is under the pointer, for hosts that
 /// can set one (`quasar_window::GameWindow::set_cursor_shape` has a shape
@@ -172,6 +172,10 @@ impl Default for DoubleClick {
 pub enum TooltipPlacement {
     /// Beside the pointer, offset by this many logical units, moving with it.
     FollowCursor { offset: Vec2 },
+    /// Like that, but near the bottom of the window it slides up beside the
+    /// pointer, instead of going above it. An `offset` with a negative `y`
+    /// starts it above the pointer.
+    BesideCursor { offset: Vec2 },
     /// Below the node, left-aligned, `gap` logical units away (above it when
     /// there is no room below).
     Below { gap: f32 },
@@ -187,6 +191,60 @@ impl Default for TooltipPlacement {
     }
 }
 
+impl TooltipPlacement {
+    /// Where a tooltip of this `size` goes, so that it stays in `viewport`
+    /// as far as it fits: for tooltips that belong to no node. All in
+    /// physical units, which are logical ones times `scale`. `anchor` is
+    /// what it is about.
+    pub fn place(
+        self,
+        pointer: Vec2,
+        anchor: Rect,
+        size: Vec2,
+        viewport: Rect,
+        scale: f32,
+    ) -> Rect {
+        let beside = |x: f32| {
+            let right = pointer.x + x * scale;
+            match right + size.x > viewport.right() {
+                true => pointer.x - x * scale - size.x,
+                false => right,
+            }
+        };
+        let (x, y) = match self {
+            Self::FollowCursor { offset } => {
+                // Flip to the other side of the cursor before clamping.
+                let below = pointer.y + offset.y * scale;
+                let y = match below + size.y > viewport.bottom() {
+                    true => pointer.y - offset.y * scale - size.y,
+                    false => below,
+                };
+                (beside(offset.x), y)
+            }
+            Self::BesideCursor { offset } => (beside(offset.x), pointer.y + offset.y * scale),
+            Self::Below { gap } => {
+                let below = anchor.bottom() + gap * scale;
+                let y = match below + size.y > viewport.bottom() {
+                    true => anchor.y - gap * scale - size.y,
+                    false => below,
+                };
+                (anchor.x, y)
+            }
+            Self::Right { gap } => {
+                let right = anchor.right() + gap * scale;
+                let x = match right + size.x > viewport.right() {
+                    true => anchor.x - gap * scale - size.x,
+                    false => right,
+                };
+                (x, anchor.y)
+            }
+        };
+        let x = x.min(viewport.right() - size.x).max(viewport.x);
+        let y = y.min(viewport.bottom() - size.y).max(viewport.y);
+        Rect::new(x, y, size.x, size.y)
+    }
+}
+
 /// A hover tooltip attached to a node with [`crate::Ui::set_tooltip`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tooltip {
@@ -195,8 +253,15 @@ pub struct Tooltip {
     /// Hover time before it appears, in seconds.
     pub delay: f32,
     pub placement: TooltipPlacement,
+    /// Where it appears for the widget with the focus, while keys or a
+    /// controller are used. `None`: only for the pointer.
+    pub on_focus: Option<TooltipPlacement>,
     /// Wrap width in logical units.
     pub max_width: Option<f32>,
+    /// The size of a tooltip that the game draws itself, in logical units:
+    /// in the `rect` of [`crate::Ui::active_tooltip`], after the UI. Then
+    /// `content` is only for screen readers.
+    pub size: Option<Vec2>,
 }
 
 impl Tooltip {
@@ -209,7 +274,9 @@ impl Tooltip {
             content,
             delay: 0.5,
             placement: TooltipPlacement::default(),
+            on_focus: None,
             max_width: Some(240.0),
+            size: None,
         }
     }
     pub fn with_delay(mut self, seconds: f32) -> Self {
@@ -218,6 +285,16 @@ impl Tooltip {
     }
     pub fn with_placement(mut self, placement: TooltipPlacement) -> Self {
         self.placement = placement;
+        self
+    }
+    /// Also for the widget with the focus, placed like this.
+    pub fn on_focus(mut self, placement: TooltipPlacement) -> Self {
+        self.on_focus = Some(placement);
+        self
+    }
+    /// Drawn by the game, with this [`size`](Self::size).
+    pub fn with_size(mut self, size: Vec2) -> Self {
+        self.size = Some(size);
         self
     }
 }
@@ -229,6 +306,8 @@ pub struct ActiveTooltip {
     /// The tooltip box, inside the viewport.
     pub rect: crate::Rect,
     pub content: Vec<RichSpan>,
+    /// Whether the game draws it ([`Tooltip::size`]).
+    pub is_own: bool,
     /// Wrap width of the content in physical units.
     pub wrap: f32,
 }

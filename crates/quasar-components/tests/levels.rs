@@ -1,13 +1,12 @@
 use quasar_components::level::{Rests, move_to_level, running_levels};
 use quasar_components::*;
 use quasar_ecs::query::Allow;
-use quasar_math::DVec3;
 use quasar_runtime::prelude::*;
 use std::time::Duration;
 
 fn game() -> App {
     let mut app = App::new();
-    app.add_plugins(ComponentsPlugin::default());
+    app.add_plugins(ComponentsPlugin);
     app
 }
 
@@ -174,28 +173,6 @@ fn the_camera_decides_what_is_seen() {
     let view = *app.world().resource::<ViewedLevel>();
     assert_eq!(view.level(), InLevel::new(level));
     assert!(view.shows(None) && !view.shows(Some(&InLevel::MAIN)));
-}
-
-#[test]
-fn each_level_has_its_own_sections() {
-    let mut app = game();
-    let world = app.world_mut();
-    let level = world.spawn(Level::default()).id();
-    let here = world.spawn((Sectioned, Transform::IDENTITY)).id();
-    let there = world
-        .spawn((Sectioned, Transform::IDENTITY, ChildOf(level)))
-        .id();
-    app.run_ticks(1);
-    let near = |app: &App, level| {
-        let all = app.world().resource::<Sections>();
-        all.query_in(level, DVec3::splat(-1.0), DVec3::splat(1.0))
-    };
-    assert_eq!(near(&app, InLevel::MAIN), [here]);
-    assert_eq!(near(&app, InLevel::new(level)), [there]);
-    move_to_level(app.world_mut(), there, InLevel::MAIN, Transform::IDENTITY);
-    app.run_ticks(1);
-    assert_eq!(near(&app, InLevel::MAIN), [here, there]);
-    assert_eq!(near(&app, InLevel::new(level)), []);
 }
 
 #[test]

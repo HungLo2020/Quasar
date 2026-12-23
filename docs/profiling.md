@@ -24,8 +24,7 @@ build system or editor.
 VulkanicGAL supplies no private SubmitProfile or synthetic resource/validation
 counters. Backend-internal measurements unavailable through upstream API remain
 unsupplied. Native allocator reports are optional and distinguish allocated from
-reserved bytes. User-provided scope timings remain supported in FrameSample;
-Quasar does not currently instrument per-pass GPU scopes automatically.
+reserved bytes. `FrameSample` also takes the GPU time of [each step](#gpu-time-of-each-step).
 
 ## Integration benchmark
 
@@ -60,7 +59,7 @@ same device/driver and compare distributions, not absolute numbers across hosts.
 - The Check workflow runs formatting and the ordinary workspace tests on Linux,
   plus selected compile checks on Windows/macOS. The Full checks workflow runs
   the ignored GPU tests and the native rendering/benchmark matrix on Mesa's
-  software Vulkan and GL on every push to `main` ([checks and
+  software Vulkan and GL for every commit on `main` ([checks and
   releases](releasing.md)); they also run locally through
   `tools/full_checks.py` or individual test commands. Software rendering proves
   correctness, not GPU performance.
@@ -115,8 +114,8 @@ compositor behavior, not simulation time.
 
 ## Limitations
 
-- GPU timestamps depend on Vulkan/backend support and timestamp validity; zero
-  scope samples mean unavailable, not zero GPU cost.
+- GPU timestamps depend on Vulkan/backend support and timestamp validity; no
+  steps or samples mean unavailable, not zero GPU cost.
 - CPU/GPU event timing is not input-to-photon or display latency.
 - No automatic cross-machine threshold calibration; thresholds must be tuned per
   device class and run in a stable performance environment.
@@ -138,3 +137,52 @@ timestamp queries (when `Gpu::gpu_timestamps_supported`), after which
 `FrameReport::gpu_frame_nanos` is filled for surface frames and for
 headless `OffscreenTarget::render` benchmarks alike. `OffscreenTarget`
 reuses one readback buffer across frames and copies rows whole.
+
+## GPU time of each step
+
+With GPU timing on, a frame also tells how long each of its steps took:
+shadows, solid things, bloom. In a game that Quasar draws:
+
+```rust
+app.world_mut().resource_mut::<RenderRequests>().gpu_times = true;
+
+fn show_times(last: Res<LastFrame>) {
+    let Some(steps) = last.compose.gpu_steps.as_ref().and_then(|s| s.get()) else {
+        return; // off, not supported, or the GPU is not done yet
+    };
+    for step in steps {
+        println!("{}: {:.2} ms", step.name, step.nanos as f64 / 1e6);
+    }
+}
+```
+
+The times arrive when the GPU is done, often some frames later. Keep the
+`gpu_steps` of a few frames and read them then, or give them to a
+`FrameProfiler`, which does so: set `FrameSample::gpu_steps`, and
+`ProfileSummary::gpu_steps` has the p50, p95 and p99 of each step.
+`voxel-blocks --benchmark` writes them to its file.
+
+| Step | What it is |
+|---|---|
+| `shadows` | meshes into the shadow maps |
+| `solid: objects`, `after solid: ambient occlusion`, ... | what one [part](render-graph.md#standard-renderer) draws in one `Step`, a game's own parts included |
+| `post: bloom`, `post: colors`, `post: smooth edges` | the `Look` of the scene |
+| `post: NAME` | a pass of a shader pack or another `DataPipeline` |
+| `surroundings`, `bounced light`, `reflections`, `screen reflections` | [realistic light](realistic-lighting.md) |
+| the name of a `RenderFeature` | everything a feature of the game's own `Composer` draws |
+
+Only steps that did something are listed, and steps of the same name are added
+up. `reflections` are sent to the GPU ahead of the rest of the frame, so the
+frame's own time doesn't include them.
+
+**Splitting a step.** A feature or a part can end steps of its own through
+`ctx.steps`: `end_in(&mut encoder, "name")` after each group of passes. It then
+does so for all of its work.
+
+**Without the composer.** `GpuSteps` in `quasar-frame` times any list of command
+buffers: `begin`, then `start` and `end` around each step, then `finish`.
+
+While timing is off, or on a GPU that can't time, nothing is recorded or
+allocated for it, and `gpu_steps` is `None`. While it is on, each step adds one
+timestamp. A GPU can work on two steps at once, so read the times as where the
+time goes, not as exact costs.

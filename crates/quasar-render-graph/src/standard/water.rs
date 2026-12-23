@@ -1,6 +1,6 @@
 //! The built-in part `water`: seas, lakes and rivers.
 use super::sky::{scene_of, sky_of};
-use super::{SceneView, SeeThrough, StandardPart, Step, StepContext};
+use super::{SceneView, SeeThrough, StandardPart, StandardParts, Step, StepContext, WATER_ORDER};
 use crate::runtime::Extracted;
 use crate::{FeatureContext, RenderSnapshot};
 use quasar_components::{
@@ -10,8 +10,9 @@ use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, texture_2d};
 use quasar_math::{DVec3, Vec3};
 use quasar_render_3d::{Fog, SkyScene, WaterArea, WaterPoint, WaterRenderer, WaterScene};
-use quasar_runtime::Clock;
-use quasar_systems::water::{WaterNow, WaterSurface};
+use quasar_runtime::{App, Clock, Extract};
+use quasar_systems::sky::SkySystems;
+use quasar_systems::water::{WaterNow, WaterPlugin, WaterSurface};
 use std::sync::Arc;
 use vulkanic_gal::*;
 
@@ -40,6 +41,15 @@ type River = (
     Arc<[quasar_systems::water::RiverPoint]>,
     Arc<[WaterPoint]>,
 );
+
+/// Draws the [`Water`] of a game.
+pub(super) fn install(app: &mut App, parts: &StandardParts) {
+    app.add_plugins(WaterPlugin);
+    app.add_systems(Extract, extract_water.after(SkySystems));
+    parts.add(WATER_ORDER, "water", |gpu| {
+        Ok(Box::new(WaterPart::new(gpu)?))
+    });
+}
 
 /// `Extract`: copies the [`Water`]s into a [`WaterFrame`], with their waves
 /// as they are between the last two ticks.

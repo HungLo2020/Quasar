@@ -5,9 +5,11 @@
 //! the tiles are, how they join up, what gives light, what can be climbed and
 //! how water and lava flow is in the files in `assets`. [`land`] makes the
 //! world. The code here has what is left: digging, placing, and the crawlers.
+pub mod items;
 pub mod land;
 pub mod measure;
 
+use items::*;
 use quasar::core::noise::{hash2, unit_f32};
 use quasar::input::{Button, GamepadAxis, GamepadButton, MouseButton};
 use quasar::math::Vec3;
@@ -16,6 +18,7 @@ use quasar::scene::{DirAssets, Scene};
 use quasar::tilemap::Liquid;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// How far away the player can dig and place, in tiles.
 const REACH: f32 = 5.5;
@@ -85,9 +88,9 @@ pub struct Delve;
 
 impl Plugin for Delve {
     fn build(&self, app: &mut App) {
-        app.add_plugins(ComponentsPlugin::default())
+        app.add_plugins(ComponentsPlugin)
             .insert_resource(AssetRoot(assets()))
-            .insert_resource(ItemKinds::read(assets().join("items.json")).expect("the items"))
+            .insert_resource(ItemKinds::read(&assets().join("items.json")).expect("the items"))
             .add_plugins((
                 PhysicsPlugin::two_d().with_gravity([0.0, -30.0, 0.0]),
                 NavigationPlugin,
@@ -96,7 +99,8 @@ impl Plugin for Delve {
             .init_resource::<Hands>()
             .init_resource::<Crawlers>()
             .add_systems(Startup, begin)
-            .add_systems(Frame, (walk, choose, aim, tell).chain())
+            .add_systems(InputSchedule, carry.after(UiSystems))
+            .add_systems(Frame, (walk, choose, aim, tell, show).chain())
             .add_systems(
                 FixedTick,
                 (
@@ -114,7 +118,9 @@ impl Plugin for Delve {
         world
             .resource_mut::<TypeRegistry>()
             .register_component::<Player>()
-            .with_default::<Player>();
+            .with_default::<Player>()
+            .register_component::<Inventory>()
+            .with_default::<Inventory>();
     }
 }
 
@@ -307,7 +313,6 @@ fn hit(
 /// or else the block behind it.
 fn dig(
     time: Res<Clock>,
-    kinds: Res<ItemKinds>,
     mut hands: ResMut<Hands>,
     mut maps: Query<&mut TileGrid>,
     mut players: Query<&mut Inventory, With<Player>>,
@@ -335,13 +340,12 @@ fn dig(
     }
     hands.dug = 0.0;
     let item = grid.property(gid, "item").and_then(|i| i.as_str());
-    let item = item.map(|i| ItemStack::new(i, 1));
+    let item = item.map(str::to_owned);
     if !grid.set_tile(layer, x, y, 0).unwrap_or(false) {
         return;
     }
     if let (Some(item), Some(mut items)) = (item, players.iter_mut().next()) {
-        // There is a slot for each of the eight items.
-        let _ = items.add(item, &kinds);
+        items.add(&item);
     }
 }
 
@@ -396,7 +400,7 @@ fn place(
         return;
     }
     if grid.set_tile(layer, x, y, gid).unwrap_or(false) {
-        items.take(player.slot, 1);
+        items.take(player.slot);
     }
 }
 
@@ -542,6 +546,7 @@ fn hunt(
 fn hurt(
     mut players: Query<(&mut Transform, &mut Player, &mut CharacterState, &InLiquid)>,
     crawlers: Query<&Transform, (With<Crawler>, Without<Player>)>,
+    mut gamepads: ResMut<Gamepads>,
 ) {
     for (mut place, mut player, mut state, liquid) in &mut players {
         if player.safe > 0 {
@@ -559,6 +564,7 @@ fn hurt(
         player.safe = 60;
         player.hearts = player.hearts.saturating_sub(1);
         state.rise = 8.0;
+        gamepads.vibrate(Vibration::new(0.6, Duration::from_millis(250)));
         if player.hearts == 0 {
             player.hearts = HEARTS;
             place.translation = player.home;

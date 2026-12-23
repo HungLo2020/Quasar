@@ -87,11 +87,11 @@ again: bindings are kept per texture until `Textures` changes.
 
 ## GUI drawing
 
-Built for Minecraft-style GUIs drawn pixel-identically:
+For GUIs that must match a reference pixel by pixel:
 
 - **Corner colours.** `Quad::corners` holds four colours (top-left, top-right,
   bottom-left, bottom-right) multiplied with the quad colour.
-  `vertical_gradient` (Minecraft's `fillGradient`), `gradient_rect` and
+  `vertical_gradient`, `gradient_rect` and
   `sprite_with_corners` set them. Quads are drawn as two triangles split along
   the top-left to bottom-right diagonal, on the GPU and in the reference alike.
 - **Blend modes per draw.** `Canvas::set_blend` captures a `BlendMode` per quad:
@@ -170,7 +170,7 @@ texture), from `gpu_inventory_screen_batching_numbers` (release build):
 
 | Draw order | Batches | Instance bytes | CPU prepare per frame |
 |---|---|---|---|
-| Minecraft order (item, then its count) | 352 | 364,512 | 0.94 ms |
+| Each item, then its count | 352 | 364,512 | 0.94 ms |
 | Items first, then counts | 173 | 364,512 | 0.76 ms |
 
 Each quad is 96 bytes of instance data; atlases upload once. A batch ends when
@@ -185,6 +185,13 @@ Both CPU and GPU apply transparent/excluded indices, alpha thresholds, read/writ
 masks and color-write suppression. `PixelState::discard_zero_alpha` drops only
 pixels whose alpha is exactly zero, as a shader's `if (color.a <= 0.0) discard;`
 does, where `alpha_min: 1` also drops alpha below half a level. See [retro rendering](../../docs/retro-rendering.md).
+
+Optional `lights` adds the module `lights`: `Lights2D` multiplies a picture with
+lamps, sharp shadows, and daylight and light that spread through tiles. In a
+canvas, call it in a custom pass between the world and what stays bright;
+`CustomPassContext` has the `gpu` and `local_to_clip()` for it. It is what the
+components `Lighting2d` and `Light2d` use. Guide:
+[Light without components](../../docs/tile-worlds.md#light-without-components).
 
 Optional `text` adds `GpuTextAtlas` and `quasar-text`; bitmap-only applications
 compile no font dependencies. Unchanged glyph atlas pages upload zero bytes.

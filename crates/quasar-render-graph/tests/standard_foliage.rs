@@ -1,5 +1,5 @@
 //! Plants in the standard renderer. Needs a GPU or a software one.
-#![cfg(feature = "standard")]
+#![cfg(all(feature = "standard", feature = "terrain"))]
 use quasar_components::render::Projection;
 use quasar_components::{Camera, DayTime, Foliage, LoosePlant, Sky, Transform};
 use quasar_ecs::prelude::*;

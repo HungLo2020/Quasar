@@ -1,7 +1,7 @@
 //! The built-in part `terrain`: landscapes.
 use super::bounced::Sorted;
 use super::material::average_light;
-use super::{StandardPart, Step, StepContext};
+use super::{StandardPart, StandardParts, Step, StepContext, TERRAIN_ORDER};
 use crate::pipeline::read_picture;
 use crate::runtime::Extracted;
 use quasar_components::{GlobalTransform, InLevel, Terrain, ViewedLevel};
@@ -11,7 +11,10 @@ use quasar_math::{Affine3A, Vec3};
 use quasar_render_3d::{
     BounceThing, Pixels, TerrainRenderer, TerrainScene, TerrainStats, chosen_light,
 };
-use quasar_systems::terrain::{Drawn, Grounds, MAX_GROUNDS, TerrainLand, TerrainView, Tile};
+use quasar_runtime::{App, Extract};
+use quasar_systems::terrain::{
+    Drawn, Grounds, MAX_GROUNDS, TerrainLand, TerrainPlugin, TerrainSystems, TerrainView, Tile,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -44,6 +47,18 @@ impl TerrainDrawing {
     pub fn stats(&self) -> TerrainStats {
         *self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// Draws the [`Terrain`]s of a game.
+pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
+    app.add_plugins(TerrainPlugin);
+    app.add_systems(Extract, extract_terrains.after(TerrainSystems));
+    let root = root.to_owned();
+    let drawing = TerrainDrawing::default();
+    app.insert_resource(drawing.clone());
+    parts.add(TERRAIN_ORDER, "terrain", move |_| {
+        Ok(Box::new(Terrains::new(root.clone(), drawing.clone())))
+    });
 }
 
 /// `Extract`: lists what is seen of the [`Terrain`]s in a [`TerrainFrame`].

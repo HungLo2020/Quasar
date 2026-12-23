@@ -1,5 +1,5 @@
 //! The standard renderer draws tile maps with no game code.
-#![cfg(feature = "standard")]
+#![cfg(all(feature = "standard", feature = "tilemap"))]
 use quasar_components::render::{Camera, Sprite};
 use quasar_components::{AssetRoot, TileMap, Transform};
 use quasar_render_graph::standard::{StandardRenderPlugin, screenshot};

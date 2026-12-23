@@ -149,7 +149,8 @@ More: [Particle effects](editor.md#particle-effects),
 3. **Add > Label**, and type the name of your game in its `text`. Set its
    `size` and its place on the screen.
 4. **Add > Menu**, and with it selected **Add > Button**, twice. A menu can be used with the
-   mouse, the arrow keys and a gamepad.
+   mouse, the arrow keys and a gamepad (which needs a
+   [feature](controller-input.md#in-a-game-made-of-components)).
 5. Give the first button the text `Play` and the action `open:main`. Give the
    other the text `Quit` and the action `quit`.
 

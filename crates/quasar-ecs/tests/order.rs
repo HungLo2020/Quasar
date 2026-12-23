@@ -151,8 +151,7 @@ fn network_ids_are_never_reused() {
 fn uuids_lookup_and_duplicates() {
     let mut world = World::new();
     world.init_resource::<Uuids>();
-    let u = GameUuid::from_java(-1, 42);
-    assert_eq!(u.to_java(), (-1, 42));
+    let u = GameUuid(42);
     let a = world.spawn(u).id();
     let b = world.spawn(u).id();
     let uuids = world.resource::<Uuids>();

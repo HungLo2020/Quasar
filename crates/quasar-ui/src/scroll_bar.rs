@@ -2,10 +2,71 @@
 //!
 //! A bar lies over the right edge of a scrollable panel, list or virtual list
 //! that holds more than fits, when [`Theme::scroll_bar`](crate::Theme) is
-//! above 0.
+//! above 0. [`Ui::set_scroll_bar`] gives one a bar of its own.
 use crate::paint::fill_rounded;
 use crate::ui::list_visible_rows;
-use crate::{Color, LayoutEntry, NodeId, PaintCommand, Rect, Ui, UiFrame, UiInput, Vec2, Widget};
+use crate::{
+    Color, LayoutEntry, NodeId, PaintCommand, Rect, SpriteSlice, SpriteStyle, Ui, UiError, UiFrame,
+    UiInput, UiResult, Vec2, Widget,
+};
+
+/// Where a [`ScrollBar`] is, from left to right, in logical units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScrollBarPlace {
+    /// Its right edge is this far from the right edge of the widget.
+    Right(f32),
+    /// Its left edge is this far to the right of the widget's middle: beside
+    /// rows that are in a column in the middle.
+    Middle(f32),
+}
+
+/// The scroll bar of one panel, list or virtual list
+/// ([`Ui::set_scroll_bar`]). All lengths are in logical units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollBar {
+    pub width: f32,
+    pub place: ScrollBarPlace,
+    /// The picture behind the thumb.
+    pub track: Option<SpriteSlice>,
+    /// The pictures of the thumb, over the whole width. Without any it is
+    /// drawn in the theme's colours.
+    pub thumb: SpriteStyle,
+    /// The least length of the thumb.
+    pub shortest: f32,
+    /// The thumb is always this much shorter than the track.
+    pub spare: f32,
+    /// Whether a press beside the thumb brings it there. Otherwise it only
+    /// takes hold of it.
+    pub jumps: bool,
+}
+
+impl ScrollBar {
+    /// One like those of [`Theme::scroll_bar`](crate::Theme::scroll_bar): at
+    /// the right edge, in the theme's colours.
+    pub const fn new(width: f32) -> Self {
+        Self {
+            width,
+            place: ScrollBarPlace::Right(0.0),
+            track: None,
+            thumb: SpriteStyle {
+                normal: None,
+                hovered: None,
+                pressed: None,
+                disabled: None,
+                focused: None,
+            },
+            shortest: width * 3.0,
+            spare: 0.0,
+            jumps: true,
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        let (ScrollBarPlace::Right(at) | ScrollBarPlace::Middle(at)) = self.place;
+        let lengths = [self.width, self.shortest, self.spare];
+        at.is_finite() && lengths.iter().all(|l| l.is_finite() && *l >= 0.0)
+    }
+}
 
 /// A bar in window coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,6 +77,22 @@ pub(crate) struct Bar {
     /// The scroll offset at the end: pixels, or rows in a list.
     end: f32,
     clip: Rect,
+    look: ScrollBar,
+}
+
+/// A scroll bar that shows, for a game that paints its nodes itself
+/// ([`Ui::shown_scroll_bars`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownScrollBar {
+    /// What it scrolls.
+    pub node: NodeId,
+    /// It is painted right after this one of the
+    /// [painted nodes](Ui::painted_nodes), the last that it lies over.
+    pub after: NodeId,
+    pub track: Rect,
+    pub thumb: Rect,
+    /// The pointer is on it or drags it.
+    pub is_active: bool,
 }
 
 /// The bar that is being dragged, and where on it the pointer took it.
@@ -26,13 +103,34 @@ pub(crate) struct Held {
 }
 
 impl Ui {
+    /// Gives a panel, list or virtual list a scroll bar of its own, instead
+    /// of that of the theme. A width of 0 is none at all, and `None` the
+    /// theme's again.
+    pub fn set_scroll_bar(&mut self, id: NodeId, bar: Option<ScrollBar>) -> UiResult<()> {
+        let node = self.node_mut(id)?;
+        let scrolls = matches!(
+            node.widget,
+            Widget::Panel { .. } | Widget::List { .. } | Widget::VirtualList { .. }
+        );
+        if !scrolls || bar.is_some_and(|bar| !bar.is_valid()) {
+            return Err(UiError::InvalidValue);
+        }
+        node.scroll_bar = bar;
+        self.own_scroll_bars |= bar.is_some();
+        Ok(())
+    }
+
+    fn has_scroll_bars(&self) -> bool {
+        self.own_scroll_bars || self.theme().scroll_bar > 0.0
+    }
+
     /// The panel or list whose scroll bar is at `point`.
     pub fn scroll_bar_at(&self, point: Vec2) -> Option<NodeId> {
         self.bar_at(point).map(|bar| bar.node)
     }
 
     fn bar_at(&self, point: Vec2) -> Option<Bar> {
-        if self.theme().scroll_bar <= 0.0 {
+        if !self.has_scroll_bars() {
             return None;
         }
         let on_top = self.layout_entries().iter().rev().find(|e| {
@@ -49,8 +147,10 @@ impl Ui {
 
     fn bar_of(&self, entry: &LayoutEntry) -> Option<Bar> {
         let scale = self.scale();
-        let width = self.theme().scroll_bar * scale;
         let node = self.node(entry.id)?;
+        let of_theme = || ScrollBar::new(self.theme().scroll_bar);
+        let look = node.scroll_bar.unwrap_or_else(of_theme);
+        let width = look.width * scale;
         let rect = entry.rect;
         // How much there is, how much is seen, and where that starts.
         let (all, seen, at) = match &node.widget {
@@ -78,8 +178,15 @@ impl Ui {
         if width <= 0.0 || end < 1.0 {
             return None;
         }
-        let track = Rect::new(rect.x + rect.width - width, rect.y, width, rect.height);
-        let height = (rect.height * seen / all).max(width * 3.0).min(rect.height);
+        let x = match look.place {
+            ScrollBarPlace::Right(gap) => rect.x + rect.width - gap * scale - width,
+            ScrollBarPlace::Middle(aside) => rect.x + rect.width * 0.5 + aside * scale,
+        };
+        let track = Rect::new(x, rect.y, width, rect.height);
+        let height = (rect.height * seen / all)
+            .max(look.shortest * scale)
+            .min(rect.height - look.spare * scale)
+            .max(0.0);
         let y = rect.y + (rect.height - height) * (at / end).clamp(0.0, 1.0);
         Some(Bar {
             node: entry.id,
@@ -87,13 +194,14 @@ impl Ui {
             thumb: Rect::new(track.x, y, width, height),
             end,
             clip: entry.clip,
+            look,
         })
     }
 
     /// The bars, each with the place in the layout of the last node that it
     /// lies over.
     pub(crate) fn scroll_bars(&self) -> Vec<(usize, Bar)> {
-        if self.theme().scroll_bar <= 0.0 {
+        if !self.has_scroll_bars() {
             return Vec::new();
         }
         let entries = self.layout_entries();
@@ -114,9 +222,51 @@ impl Ui {
         out
     }
 
+    /// The scroll bars that show, in window coordinates.
+    pub fn shown_scroll_bars(&self) -> Vec<ShownScrollBar> {
+        let bars = self.scroll_bars();
+        if bars.is_empty() {
+            return Vec::new();
+        }
+        // What is scrolled out of view isn't painted, so nothing can be
+        // painted after it.
+        let painted: Vec<NodeId> = self.painted_nodes().map(|p| p.node.id).collect();
+        let bars = bars.into_iter().filter_map(|(_, bar)| {
+            let from = painted.iter().position(|id| *id == bar.node)?;
+            let inside = painted[from..].iter();
+            let after = inside
+                .take_while(|id| self.is_descendant_or_self(**id, bar.node))
+                .last()?;
+            Some(ShownScrollBar {
+                node: bar.node,
+                after: *after,
+                track: bar.track,
+                thumb: bar.thumb,
+                is_active: self.is_held(&bar) || self.is_near(&bar),
+            })
+        });
+        bars.collect()
+    }
+
+    fn is_held(&self, bar: &Bar) -> bool {
+        self.scroll_held.is_some_and(|h| h.node == bar.node)
+    }
+
+    fn is_near(&self, bar: &Bar) -> bool {
+        self.last_pointer.is_some_and(|p| bar.track.contains(p))
+    }
+
     pub(crate) fn paint_scroll_bar(&self, bar: &Bar, out: &mut Vec<PaintCommand>) {
-        let held = self.scroll_held.is_some_and(|h| h.node == bar.node);
-        let near = self.last_pointer.is_some_and(|p| bar.track.contains(p));
+        let (held, near) = (self.is_held(bar), self.is_near(bar));
+        out.push(PaintCommand::PushClip(bar.clip));
+        if let Some(track) = bar.look.track {
+            out.push(PaintCommand::slice(bar.track, track, self.scale()));
+        }
+        if let Some(thumb) = bar.look.thumb.for_state(true, held, near, false) {
+            out.push(PaintCommand::slice(bar.thumb, thumb, self.scale()));
+            out.push(PaintCommand::PopClip);
+            return;
+        }
         let Color { r, g, b, .. } = self.theme().dim_text;
         let color = Color::rgba(r, g, b, if held || near { 190 } else { 95 });
         let gap = (bar.thumb.width * 0.2).floor();
@@ -126,7 +276,6 @@ impl Ui {
             bar.thumb.width - gap * 2.0,
             bar.thumb.height - gap * 2.0,
         );
-        out.push(PaintCommand::PushClip(bar.clip));
         fill_rounded(out, thumb, color, thumb.width * 0.5);
         out.push(PaintCommand::PopClip);
     }
@@ -139,7 +288,7 @@ impl Ui {
             && let Some(bar) = self.bar_at(point)
         {
             // Beside the thumb, its middle comes to the pointer.
-            let grip = if bar.thumb.contains(point) {
+            let grip = if bar.thumb.contains(point) || !bar.look.jumps {
                 point.y - bar.thumb.y
             } else {
                 bar.thumb.height / 2.0
@@ -282,6 +431,70 @@ mod tests {
         let (mut long, _) = ui(list(50));
         frame(&mut long, (195.0, 99.0), true, true);
         assert_eq!(long.list_scroll(node), Some(45));
+    }
+
+    #[test]
+    fn a_game_places_and_dresses_a_bar() {
+        let (mut ui, list) = ui(Widget::VirtualList {
+            rows: 50,
+            row_height: 20.0,
+            selected: None,
+            action: None,
+        });
+        ui.set_theme(Theme::modern());
+        let start = |ui: &Ui| ui.node(list).unwrap().scroll.y;
+        frame(&mut ui, (155.0, 50.0), false, false);
+        assert!(ui.scroll_bars().is_empty());
+        let slice = |image| SpriteSlice::whole(image);
+        let look = ScrollBar {
+            place: ScrollBarPlace::Middle(50.0),
+            track: Some(slice(1)),
+            thumb: SpriteStyle::uniform(slice(2)).with_pressed(slice(3)),
+            shortest: 32.0,
+            jumps: false,
+            ..ScrollBar::new(6.0)
+        };
+        ui.set_scroll_bar(list, Some(look)).unwrap();
+        assert_eq!(ui.scroll_bar_at(Vec2::new(149.0, 50.0)), None);
+        assert_eq!(ui.scroll_bar_at(Vec2::new(151.0, 50.0)), Some(list));
+        assert_eq!(ui.scroll_bar_at(Vec2::new(197.0, 50.0)), None);
+        let pictures = |ui: &Ui| {
+            let paint = ui.paint_list(&MonospaceMeasure);
+            let slices = paint.into_iter().filter_map(|c| match c {
+                PaintCommand::Sprite { rect, image, .. } => Some((image, rect)),
+                _ => None,
+            });
+            slices.collect::<Vec<_>>()
+        };
+        let track = Rect::new(150.0, 0.0, 6.0, 100.0);
+        let thumb = Rect::new(150.0, 0.0, 6.0, 32.0);
+        assert_eq!(pictures(&ui), [(1, track), (2, thumb)]);
+
+        // A press below the thumb moves nothing, and a drag goes on from there.
+        frame(&mut ui, (153.0, 60.0), true, true);
+        assert_eq!(start(&ui), 0.0);
+        assert_eq!(pictures(&ui)[1].0, 3);
+        frame(&mut ui, (153.0, 77.0), true, false);
+        assert!((start(&ui) - 900.0 / 4.0).abs() < 0.01, "{}", start(&ui));
+        frame(&mut ui, (153.0, 77.0), false, false);
+
+        // The thumb leaves some of the track free, however little is hidden.
+        let few = ScrollBar {
+            shortest: 200.0,
+            spare: 8.0,
+            place: ScrollBarPlace::Right(4.0),
+            ..look
+        };
+        ui.set_scroll_bar(list, Some(few)).unwrap();
+        let [(_, track), (_, thumb)] = pictures(&ui)[..] else {
+            panic!("a track and a thumb");
+        };
+        assert_eq!((track.x, thumb.height), (190.0, 92.0));
+
+        let bad = ScrollBar::new(f32::NAN);
+        assert!(ui.set_scroll_bar(list, Some(bad)).is_err());
+        ui.set_scroll_bar(list, None).unwrap();
+        assert!(ui.scroll_bars().is_empty());
     }
 
     #[test]

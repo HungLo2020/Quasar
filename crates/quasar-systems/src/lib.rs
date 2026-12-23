@@ -5,7 +5,6 @@
 //! (`quasar-physics`, `quasar-audio`, `quasar-ui`) know nothing of entities.
 //! This crate joins the two on `quasar-runtime`. Each part has a feature:
 //!
-//! - `check`: `check::SideBySide` and `check::CheckPlugin`
 //! - `content`: `content::ContentPlugin`
 //! - `multiplayer`: `multiplayer::MultiplayerPlugin`
 //! - `physics-2d`, `physics-3d`: `physics::PhysicsPlugin`
@@ -13,54 +12,37 @@
 //! - `scenes`: `scenes::ScenesPlugin`
 //! - `sound` (heard with `sound-device`): `sound::SoundPlugin`
 //! - `navigation` (with a physics part): `navigation::NavigationPlugin`
-//! - `building` (with a physics part): `building::BuildPlugin`
 //! - `particles`: `particles::ParticlePlugin`, which the standard renderer
 //!   adds by itself
-//! - `sprites`: `sprites::SpritePlugin`, which the standard renderer adds by
-//!   itself
-//! - `machines`: `machines::MachinesPlugin`, for factories that go on while
-//!   nobody is near.
-//! - `values`: `values::ValuesPlugin`, for worlds that change bit by bit.
+//! - `sprites`: `sprites::SpritePlugin`, and `follow::FollowCameraPlugin` for
+//!   2D cameras, which the standard renderer adds by itself
 //! - `sky`: `sky::SkyPlugin`, for days and weather, which the standard
 //!   renderer adds by itself
 //! - `terrain`: `terrain::TerrainPlugin` with [`foliage`], which the physics and render
 //!   plugins add by themselves
 //! - `tilemap`: `tilemap::TileMapPlugin`, which the physics and render plugins
-//!   add by themselves, and `follow::FollowCameraPlugin` for 2D cameras, which
-//!   the standard renderer adds
+//!   add by themselves
 //! - `ui`: `ui::UiPlugin`, drawn by `quasar-render-graph`'s standard renderer
 //! - `voxel`: `voxel::VoxelPlugin`
 //! - `water`: `water::WaterPlugin`, which the 3D physics and the render
 //!   plugin add by themselves
 
-#[cfg(all(
-    feature = "building",
-    any(feature = "physics-2d", feature = "physics-3d")
-))]
-pub mod building;
-#[cfg(feature = "check")]
-pub mod check;
 #[cfg(feature = "content")]
 pub mod content;
 pub mod drafts;
-#[cfg(any(feature = "terrain", feature = "values"))]
+#[cfg(feature = "terrain")]
 mod eye;
 #[cfg(any(
     feature = "particles",
     feature = "sprites",
-    feature = "building",
     feature = "sky",
-    feature = "values",
-    feature = "terrain",
-    feature = "machines"
+    feature = "terrain"
 ))]
 mod files;
 #[cfg(feature = "terrain")]
 pub mod foliage;
-#[cfg(feature = "tilemap")]
+#[cfg(any(feature = "sprites", feature = "tilemap"))]
 pub mod follow;
-#[cfg(feature = "machines")]
-pub mod machines;
 #[cfg(feature = "multiplayer")]
 pub mod multiplayer;
 #[cfg(all(
@@ -88,8 +70,6 @@ pub mod terrain;
 pub mod tilemap;
 #[cfg(feature = "ui")]
 pub mod ui;
-#[cfg(feature = "values")]
-pub mod values;
 #[cfg(feature = "voxel")]
 pub mod voxel;
 #[cfg(feature = "water")]

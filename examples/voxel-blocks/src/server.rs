@@ -1,4 +1,4 @@
-//! The MattMC-shaped server simulation on `quasar-runtime` (engine gate 1).
+//! The server simulation on `quasar-runtime` (engine gate 1).
 //!
 //! It is the same game as in the window, without a picture and 20 times a
 //! second. The player moves, then every creature has its turn: it does all
@@ -19,7 +19,7 @@ use quasar_runtime::prelude::*;
 use quasar_sim::StateHasher;
 use quasar_systems::voxel::VoxelLoading;
 
-/// Server tick rate (Minecraft's 20 Hz).
+/// Server ticks per second.
 pub const SERVER_HZ: f64 = 20.0;
 /// No more come up when there are so many.
 pub const MOST_MICE: usize = 48;

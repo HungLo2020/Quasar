@@ -201,7 +201,8 @@ impl Workbench {
         let mut files: Vec<String> = paths
             .filter(|path| inspector::file_fits(&row.path, path))
             .collect();
-        if matches!(&row.value, PropertyValue::Text(now) if !now.is_empty()) {
+        if matches!(&row.value, PropertyValue::Text(now) | PropertyValue::Asset(now) if !now.is_empty())
+        {
             files.insert(0, String::new());
         }
         if files.is_empty() {
@@ -267,6 +268,10 @@ impl Workbench {
                 return;
             }
             (What::File { row, .. }, Choice::File(path)) => {
+                if self.parts.fields.contains_key(&row.path) {
+                    self.change_property(editor, &row.path, &PropertyValue::Asset(path), true);
+                    return;
+                }
                 let Some(edit) = inspector::file_edit(editor, &row, &path) else {
                     return;
                 };

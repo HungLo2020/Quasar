@@ -64,6 +64,11 @@ pub struct Body {
     pub lock_turn: [bool; 3],
     /// Never passes through thin things however fast it goes (bullets).
     pub fast: bool,
+    /// Works out its [`Joint`]s this many times more in every tick, and those
+    /// of all it touches or is tied to. 0 is enough for doors and wheels. A
+    /// crane of many parts sags without: 8 to 32 on one part hold it, and
+    /// take longer only there.
+    pub joint_steps: u8,
 }
 
 impl Default for Body {
@@ -77,6 +82,7 @@ impl Default for Body {
             lock_move: [false; 3],
             lock_turn: [false; 3],
             fast: false,
+            joint_steps: 0,
         }
     }
 }
@@ -372,8 +378,16 @@ pub struct CharacterState {
     pub on_ground: bool,
     /// It holds on to a ladder.
     pub climbing: bool,
-    /// What it really moved, in world units a second.
+    /// What it really moved, in world units a second, without what carried
+    /// it.
     pub velocity: Vec3,
+    /// How fast the ground or ladder it is on takes it along: a lift, a ship,
+    /// a raft. In the air it goes on like that. Set it to throw a character.
+    pub carried: Vec3,
+    /// How far the ground turned under it, in degrees around the way up. It
+    /// doesn't turn by itself: add this to where it looks, if it should turn
+    /// along.
+    pub turned: f32,
     /// How fast it is rising (or falling, when negative). Set it to bounce
     /// or stop a fall.
     pub rise: f32,

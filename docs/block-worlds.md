@@ -21,7 +21,7 @@ quasar = { ..., features = ["render", "physics-3d", "input", "voxel-world"] }
 
 ```rust
 app.add_plugins((
-    ComponentsPlugin::default(),
+    ComponentsPlugin,
     StandardRenderPlugin::default(),
     PhysicsPlugin::three_d(),
     VoxelPlugin,
@@ -237,8 +237,53 @@ does. An edit builds the colliders and pictures of the chunks it changed again,
 and of no others. All worlds and grids with the same block file are drawn
 together, and moving one sends the graphics card one matrix.
 
+**Doors, cranes and rotors.** A grid under another one in the scene, with a
+`Body` and a [`Joint`](components.md#physics) of its own, is tied to it, and a
+grid without one above it is tied to the spot where it is. Heavy things at the
+end of light ones are what joints are worst at: make the arm heavy enough
+(`density`), use few long parts, and set `joint_steps` on one of the bodies.
+Eight equal parts of six blocks sag by 1.6 blocks at the end, and by 0.2 with 8
+steps.
+
+**Walking on it.** A `Character` rides a ship as it does any other body, however
+fast that flies or turns. It stays upright: a tilted deck is a slope to it. The
+ship turns under it, so a camera that should turn along adds
+`CharacterState::turned` to where it looks.
+
 **Far away.** Give it a `WorldPosition` and the game a `MovingOrigin`
 ([guide](whole-games.md#very-far-away)), and it is as steady there as at home.
+
+**Saving.** A ship that is `Persistent` is [saved](whole-games.md#saved-games) with
+its blocks, place, speed and everything below it: joined parts, chests, a cat.
+Give the game's own numbers for single blocks a channel of the block world's
+[schema](voxel.md), and they are saved with the blocks. It keeps its `GameUuid`
+for good, and so does each piece that breaks off.
+
+```rust
+commands.spawn((VoxelWorld::grid("blocks.toml"), Body::default(), Persistent));
+```
+
+* Its blocks have files of their own in the save, and only parts that changed
+  are written.
+* In a level with ground that loads around the player, it goes to
+  [sleep](whole-games.md#things-that-sleep) when there is no ground left below
+  any part of it, and wakes when some of that comes back. Its body never is
+  without its blocks.
+* If its blocks can't be read, it sleeps on and stays in the save, and
+  `Sleepers::problems` says why. All others are there.
+
+To save ships apart from the whole game, whenever you want, use
+[`ThingSaves`](whole-games.md#saving-some-things-on-their-own).
+
+**Friends** see a ship that is `Shared`: its blocks when they come near, then
+only what changes, and its place while it moves, smoothly. What breaks off is
+shared as well. A `reach` counts from the ship's own zero, so give a long ship
+a long one.
+
+**To another level** it goes with
+[`move_to_level`](whole-games.md#several-places-at-once), with everything below
+it, as fast as before. Whoever only stands on it is not below it: the game
+decides who comes along, and moves them too.
 
 **Light.** A ship is lit by the place where it is, as it moves and turns: dark
 in a cave, and dark in a closed hull until someone opens the door. Its lamps
@@ -300,6 +345,48 @@ a world is made of, and each part can be the game's own:
 What is left alone works as usual. `VoxelTerrains::always` changes a part for every
 terrain at once. To check your own part against another one, see
 [Swap a part, keep the game exact](exact-games.md).
+
+## Ground that the game keeps itself
+
+A game with a block store of its own doesn't have to move it into a `VoxelWorld`
+for things to collide with it. Ships, bodies and characters land on it with
+`SolidBlocks`:
+
+```rust
+use quasar::systems::physics::{BlockSource, Cell, Solid, SolidBlocks};
+
+impl BlockSource for MyChunks {
+    fn layers(&self) -> Range<i32> {
+        -4..20 // chunks, from the lowest to the highest
+    }
+    fn is_loaded(&self, chunk: IVec3) -> bool { /* … */ }
+    fn chunk(&self, chunk: IVec3) -> Solid {
+        // Solid::OPEN and Solid::FULL are quick answers for air and rock.
+        Solid::of(|at| self.shape_of(chunk, at))
+    }
+    fn cell(&self, cell: IVec3) -> Cell { /* … */ }
+}
+
+let ground = commands.spawn(SolidBlocks::new(my_chunks.clone())).id();
+```
+
+- Your store stays the only copy. Physics asks about chunks near something that
+  moves, and keeps what it made of them until nothing has been near for a while.
+- Chunks are 16 blocks along each side here, whatever yours are.
+- Call `SolidBlocks::changed` with each chunk in which blocks changed, and with
+  those that were loaded or are gone. It costs nothing where nothing is near.
+  What rested on the blocks wakes up.
+- `Cell::Full` is a whole block, `Cell::Part` a box in it, and `Cell::Parts`
+  several, such as a stair or a fence.
+- Things wait where `is_loaded` says no, as they do in a `VoxelWorld`.
+- The entity's transform places the ground, its scale is the size of a block, and
+  it is in the level that the entity is in.
+- `source` is behind an `Arc`, so a store that changes needs a lock inside. Hold
+  it for a whole `chunk`, not for each cell.
+
+This is only for physics: Quasar doesn't draw, light, save or share these blocks.
+Without components it is `VoxelGrid::over`, see
+[Voxel world](physics.md#voxel-world).
 
 ## How it is drawn
 

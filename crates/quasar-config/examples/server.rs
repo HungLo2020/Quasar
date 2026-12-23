@@ -1,4 +1,4 @@
-//! MattMC-like headless server using the same common arguments and Config.
+//! Headless server using the same common arguments and Config.
 use quasar_config::{CommonArgs, Config};
 use std::error::Error;
 

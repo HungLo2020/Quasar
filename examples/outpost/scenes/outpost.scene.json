@@ -797,7 +797,7 @@
       "name": "hotbar",
       "components": {
         "UiPlace": {"anchor": "bottom", "offset": [0, -14]},
-        "UiSlots": {"inventory": "player", "count": 8, "columns": 8, "selected": 0}
+        "UiSlots": {"stacks": "player", "count": 8, "columns": 8, "selected": 0}
       }
     },
     {
@@ -831,14 +831,14 @@
       "id": "backpack",
       "name": "backpack",
       "parent": "menu",
-      "components": {"UiPlace": {}, "UiSlots": {"inventory": "player", "first": 8, "columns": 8}}
+      "components": {"UiPlace": {}, "UiSlots": {"stacks": "player", "first": 8, "columns": 8}}
     },
     {
       "id": "belt",
       "parent": "menu",
       "components": {
         "UiPlace": {},
-        "UiSlots": {"inventory": "player", "count": 8, "columns": 8, "color": [0.3, 0.32, 0.4, 0.9]}
+        "UiSlots": {"stacks": "player", "count": 8, "columns": 8, "color": [0.3, 0.32, 0.4, 0.9]}
       }
     },
     {

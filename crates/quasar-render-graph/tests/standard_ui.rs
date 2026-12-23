@@ -10,7 +10,7 @@ use std::time::Duration;
 
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     app
 }
 
@@ -65,7 +65,7 @@ fn panels_pictures_and_bars_are_where_they_should_be() {
     frame_png(&dir.path().join("frame.png"));
     let mut app = App::new();
     app.insert_resource(AssetRoot(dir.path().to_owned()))
-        .add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+        .add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     camera(&mut app);
     let w = app.world_mut();
     let green = [0.0, 1.0, 0.0, 1.0];
@@ -129,7 +129,7 @@ fn a_round_map_turns_in_its_frame_under_an_inverting_mark() {
     disc_png(&dir.path().join("disc.png"));
     let mut app = App::new();
     app.insert_resource(AssetRoot(dir.path().to_owned()))
-        .add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+        .add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     camera(&mut app);
     let w = app.world_mut();
     let of = |color| UiPanel {

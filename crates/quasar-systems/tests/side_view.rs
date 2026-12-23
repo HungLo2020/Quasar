@@ -33,11 +33,7 @@ fn game(rows: &[&str]) -> (App, Entity) {
     std::fs::write(folder.path().join("m.tilemap.json"), map.to_string()).unwrap();
     let mut app = App::new();
     app.insert_resource(AssetRoot(folder.path().into()));
-    app.add_plugins((
-        ComponentsPlugin::default(),
-        PhysicsPlugin::two_d(),
-        NavigationPlugin,
-    ));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::two_d(), NavigationPlugin));
     // So that the tests don't depend on how busy the computer is.
     app.insert_resource(NavigationSettings {
         fixed_delay: 1,
@@ -299,11 +295,7 @@ fn it_finds_another_way_when_the_world_changes() {
 #[test]
 fn it_walks_over_plain_colliders_and_what_flies_goes_straight() {
     let mut app = App::new();
-    app.add_plugins((
-        ComponentsPlugin::default(),
-        PhysicsPlugin::two_d(),
-        NavigationPlugin,
-    ));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::two_d(), NavigationPlugin));
     app.insert_resource(NavigationSettings {
         fixed_delay: 1,
         ..Default::default()

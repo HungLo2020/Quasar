@@ -7,7 +7,7 @@ Python 3 and the Rust toolchain; run them from the repository root.
 
 | Script | What it does |
 |---|---|
-| `full_checks.py` | The full check matrix (feature permutations, native X11, GPU, demos, docs). GitHub Actions runs it on every push to main in parallel shards; `--list` shows the steps, `-s SECTION` runs one section. See [docs/releasing.md](../docs/releasing.md). |
+| `full_checks.py` | The full check matrix (feature permutations, native X11, GPU, demos, docs). GitHub Actions runs it for every commit on main, in parallel parts; `--list` shows the steps, `-s SECTION` runs one section. See [docs/releasing.md](../docs/releasing.md). |
 | `release.py` | Release automation used by the Full checks workflow: tags a green `Release Quasar X.Y.Z` commit and publishes its notes. |
 | `changelog.py` | Checks the changelog, prepares a release section and prints release notes. |
 | `check_budgets.py` | Checks example fixtures against their frame-time and memory budgets (`examples/*/budgets.json`). |

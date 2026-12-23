@@ -29,7 +29,7 @@ fn app() -> App {
     let mut app = App::new();
     app.set_time_source(TimeSource::Fixed(Duration::from_millis(50)));
     app.add_plugins((
-        ComponentsPlugin::default(),
+        ComponentsPlugin,
         PhysicsPlugin::three_d(),
         NavigationPlugin,
         ParticlePlugin,

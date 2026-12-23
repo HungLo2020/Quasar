@@ -14,7 +14,7 @@
 //! use std::time::Duration;
 //!
 //! let mut app = App::new();
-//! app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::two_d()));
+//! app.add_plugins((ComponentsPlugin, PhysicsPlugin::two_d()));
 //! app.world_mut().spawn((Collider::rectangle(20.0, 1.0), Transform::IDENTITY));
 //! let crate_ = app
 //!     .world_mut()
@@ -47,23 +47,24 @@ mod models;
 mod near;
 #[cfg(any(
     feature = "physics-2d",
-    not(all(feature = "voxel", feature = "terrain"))
+    not(all(feature = "voxel", feature = "terrain", feature = "vehicles"))
 ))]
 mod no_blocks;
-#[cfg(feature = "physics-3d")]
+#[cfg(feature = "vehicles")]
 mod seats;
 #[cfg(feature = "physics-3d")]
 mod three;
 #[cfg(feature = "physics-2d")]
 mod two;
-#[cfg(feature = "physics-3d")]
+#[cfg(feature = "vehicles")]
 mod vehicles;
 
+#[cfg(all(feature = "physics-3d", feature = "voxel"))]
+pub use blocks::{BlockSource, Cell, Solid, SolidBlocks};
 pub use quasar_components::physics::*;
 
 pub(crate) use crate::global;
 use quasar_components::level::running_levels;
-use quasar_components::vehicle::{ChaseCamera, Seat, Vehicle, Wheel};
 use quasar_components::{
     AssetRoot, GlobalTransform, InLevel, Level, OriginMoved, Resting, propagate_transforms,
 };
@@ -196,13 +197,13 @@ impl Plugin for PhysicsPlugin {
                 PostTick,
                 run.in_set(PhysicsSystems).before(propagate_transforms),
             );
-        #[cfg(feature = "physics-3d")]
+        #[cfg(feature = "vehicles")]
         if self.dimensions == Dimensions::Three {
             seats::add(app);
         }
         #[cfg(feature = "tilemap")]
         {
-            crate::tilemap::TileMapPlugin::ensure(app);
+            app.add_plugins(crate::tilemap::TileMapPlugin);
             app.world_mut().add_observer(
                 |t: On<Remove<crate::tilemap::TileGrid>>, mut gone: ResMut<Gone>| {
                     gone.0.push(t.entity);
@@ -210,9 +211,9 @@ impl Plugin for PhysicsPlugin {
             );
         }
         #[cfg(feature = "water")]
-        crate::water::WaterPlugin::ensure(app);
+        app.add_plugins(crate::water::WaterPlugin);
         #[cfg(feature = "terrain")]
-        crate::terrain::TerrainPlugin::ensure(app);
+        app.add_plugins(crate::terrain::TerrainPlugin);
         let world = app.world_mut();
         world.add_observer(
             |moved: On<OriginMoved>,
@@ -244,14 +245,6 @@ impl Plugin for PhysicsPlugin {
             .with_default::<Character>()
             .register_component::<Joint>()
             .with_default::<Joint>()
-            .register_component::<Vehicle>()
-            .with_default::<Vehicle>()
-            .register_component::<Wheel>()
-            .with_default::<Wheel>()
-            .register_component::<Seat>()
-            .with_default::<Seat>()
-            .register_component::<ChaseCamera>()
-            .with_default::<ChaseCamera>()
             .register_resource::<PhysicsSettings>()
             .with_default::<PhysicsSettings>();
     }

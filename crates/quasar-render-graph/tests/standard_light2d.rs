@@ -1,5 +1,5 @@
 //! Light and darkness in 2D scenes.
-#![cfg(feature = "standard")]
+#![cfg(all(feature = "standard", feature = "lights-2d"))]
 use quasar_components::render::{Camera, Sprite};
 use quasar_components::{
     AssetRoot, BlocksLight, Level, Light2d, LightWalls, Lighting2d, ParticleEffect, Particles,

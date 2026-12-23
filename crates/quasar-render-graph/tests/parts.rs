@@ -137,7 +137,7 @@ impl StandardPart for Cubes {
 /// An app with a black camera at +Z that looks at the origin.
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), StandardRenderPlugin::default()));
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
     app.world_mut().spawn((
         Transform::from_xyz(0.0, 0.0, 6.0),
         Camera {

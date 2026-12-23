@@ -141,7 +141,7 @@ pub enum LengthPrefix {
     /// Four bytes, big-endian.
     U32Be,
     /// An unsigned LEB128 VarInt of at most `max_bytes` bytes (Protocol
-    /// Buffers and Minecraft use this with 5 and 3 bytes).
+    /// Buffers use this with 5).
     VarInt { max_bytes: u8 },
 }
 

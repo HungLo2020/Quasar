@@ -4,8 +4,9 @@ use super::{ROW_HEIGHT, UiEntities};
 use quasar_components::ui::*;
 use quasar_ecs::prelude::*;
 use quasar_ui::{
-    ActionId, Align, Anchor, Edges, Layer, LayoutItem, Length, NodeId, PanelLayout, StackDirection,
-    TextMeasure, TextStyle, Theme, Ui, UiText, Vec2, Widget,
+    ActionId, Align, Anchor, Edges, Layer, LayoutItem, Length, NodeId, PanelLayout, ScrollBar,
+    SliderKeys, SliderOptions, StackDirection, TextMeasure, TextStyle, Theme, Ui, UiText, Vec2,
+    Widget,
 };
 use std::collections::HashMap;
 
@@ -27,7 +28,7 @@ pub enum Kind {
 /// What a slot looks like.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
-    /// The slot of an inventory it is, if it isn't a button.
+    /// The slot of some [`UiStacks`] it is, if it isn't a button.
     pub at: Option<SlotAt>,
     pub action: String,
     pub image: String,
@@ -62,36 +63,29 @@ fn slot(slot: &UiSlot, entities: &UiEntities) -> (Kind, Option<UiTip>) {
         radius: slot.radius,
         enabled: slot.enabled,
     };
-    if slot.entity.is_none() && slot.inventory.is_empty() {
+    if slot.entity.is_none() && slot.stacks.is_empty() {
         return (Kind::Slot(Box::new(shown)), None);
     }
     shown.count = 0;
     shown.image.clear();
     let mut tip = None;
-    let entity = slot
-        .entity
-        .or_else(|| entities.inventory_of(&slot.inventory));
-    let inventory = entity.and_then(|e| Some((e, entities.inventory(e)?)));
-    if let Some((entity, inventory)) = inventory
-        && slot.slot < inventory.size
+    let entity = slot.entity.or_else(|| entities.stacks_of(&slot.stacks));
+    let stacks = entity.and_then(|e| Some((e, entities.stacks(e)?)));
+    if let Some((entity, stacks)) = stacks
+        && (slot.slot as usize) < stacks.0.len()
     {
         shown.at = Some(SlotAt {
             entity,
             slot: slot.slot,
         });
-        if let Some(stack) = inventory.get(slot.slot) {
+        if let Some(stack) = stacks.get(slot.slot) {
             shown.count = stack.count;
-            let kinds = entities.kinds();
-            let name = kinds.name(&stack.item);
-            let kind = kinds.get(&stack.item);
-            if let Some(kind) = kind {
-                shown.image.clone_from(&kind.image);
-                (shown.area, shown.smooth) = (kind.area, kind.smooth);
-            }
+            shown.image.clone_from(&stack.image);
+            (shown.area, shown.smooth) = (stack.area, stack.smooth);
             if shown.image.is_empty() {
-                shown.letters = name.chars().take(3).collect();
+                shown.letters = stack.tip.title.chars().take(3).collect();
             }
-            tip = Some(UiTip::new(name, kind.map_or("", |k| &k.tip)));
+            tip = Some(stack.tip.clone());
         }
     }
     (Kind::Slot(Box::new(shown)), tip)
@@ -99,8 +93,8 @@ fn slot(slot: &UiSlot, entities: &UiEntities) -> (Kind, Option<UiTip>) {
 
 /// The slots of a [`UiSlots`], one after another.
 fn slots(all: &UiSlots, entities: &UiEntities) -> impl Iterator<Item = UiSlot> {
-    let entity = all.entity.or_else(|| entities.inventory_of(&all.inventory));
-    let size = entity.and_then(|e| Some(entities.inventory(e)?.size));
+    let entity = all.entity.or_else(|| entities.stacks_of(&all.stacks));
+    let size = entity.and_then(|e| Some(entities.stacks(e)?.0.len() as u32));
     let rest = size.map_or(all.count, |s| s.saturating_sub(all.first));
     let count = if all.count == 0 {
         rest
@@ -108,7 +102,7 @@ fn slots(all: &UiSlots, entities: &UiEntities) -> impl Iterator<Item = UiSlot> {
         rest.min(all.count)
     };
     let look = UiSlot {
-        inventory: all.inventory.clone(),
+        stacks: all.stacks.clone(),
         entity,
         color: all.color,
         select_color: all.select_color,
@@ -352,6 +346,18 @@ fn natural(kind: &Kind, measure: &dyn TextMeasure, image: impl Fn(&str) -> Vec2)
     })
 }
 
+fn slider_options(slider: &UiSlider) -> SliderOptions {
+    let step = slider.key_step;
+    SliderOptions {
+        keys: match slider.edit_first {
+            true => SliderKeys::WhileEditing { on_focus: false },
+            false => SliderKeys::Always,
+        },
+        key_step: (step.is_finite() && step > 0.0).then_some(step),
+        ..SliderOptions::default()
+    }
+}
+
 fn widget(entity: Entity, kind: &Kind) -> Widget {
     let plain = |text: &str| UiText::literal(text);
     match kind {
@@ -492,6 +498,14 @@ pub fn build(
         let _ = ui.set_enabled(id, spec.kind.enabled());
         let _ = ui.set_paint_overflow(id, true);
         let _ = ui.set_content_size(id, natural);
+        if let Kind::Panel(p) = &spec.kind
+            && p.scroll_bar > 0.0
+        {
+            let _ = ui.set_scroll_bar(id, Some(ScrollBar::new(p.scroll_bar)));
+        }
+        if let Kind::Slider(s) = &spec.kind {
+            let _ = ui.set_slider(id, slider_options(s));
+        }
         let size = match &spec.kind {
             Kind::Label(l) => Some(l.size),
             Kind::TextBox(t) => Some(t.size),

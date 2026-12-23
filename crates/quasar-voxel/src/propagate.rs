@@ -37,8 +37,8 @@ pub trait PropagationRules<L: ChunkLayout> {
     fn cost(&self, volume: &Volume<L>, cursor: &mut Cursor, to: IVec3, travel: Face) -> Option<u8>;
     /// Cost of moving into `to` from a cell at `level`. Defaults to
     /// [`cost`](Self::cost); override it when the cost depends on the level
-    /// being spread (Minecraft's sky light keeps 15 only while falling from
-    /// a full-sky cell).
+    /// being spread (sky light that keeps its full level only while falling
+    /// from a full-sky cell).
     fn cost_from(
         &self,
         volume: &Volume<L>,
@@ -177,7 +177,7 @@ pub enum Dependency {
     /// (`level < old`), whatever the rules say about the face between them.
     /// Removes too much rather than too little; the refill restores every
     /// cell that still has a source. This is the usual rule of incremental
-    /// light engines (Minecraft's included).
+    /// light engines.
     #[default]
     LevelBelow,
     /// Any lit neighbour at or below the cleared level (`level <= old`).
@@ -1451,7 +1451,7 @@ mod tests {
     }
 
     /// Rules where an opaque cell also blocks light leaving it (face
-    /// occlusion between the two cells), like Minecraft's block light.
+    /// occlusion between the two cells).
     struct Occluding(Light);
     impl PropagationRules<Cube16> for Occluding {
         fn cost(

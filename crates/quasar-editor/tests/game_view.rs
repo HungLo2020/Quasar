@@ -42,7 +42,7 @@ struct TestGame {
 
 impl Plugin for TestGame {
     fn build(&self, app: &mut App) {
-        app.add_plugins((ComponentsPlugin::default(), RenderGraphPlugin));
+        app.add_plugins((ComponentsPlugin, RenderGraphPlugin));
         app.world_mut()
             .resource_mut::<TypeRegistry>()
             .register_component::<Paint>();

@@ -7,8 +7,8 @@
 //! on the game state and the arguments before it), a number range or any
 //! word. [`CommandSet::parse`] validates a typed line and
 //! [`CommandSet::suggest`] lists completions for the word being typed plus
-//! the usage of every command the line still matches, in the style of
-//! Minecraft's chat commands. The game decides what a matched command does.
+//! the usage of every command the line still matches. The game decides what
+//! a matched command does.
 //!
 //! [`Console`] is the overlay state: a [`LineEditor`], scrolling log,
 //! history (Up/Down), Tab completion and suggestion selection. It builds

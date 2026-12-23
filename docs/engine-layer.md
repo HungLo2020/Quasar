@@ -26,11 +26,10 @@ games keep owning ordinary Cargo projects.
 | `quasar-test` | Parity harness: scripted input, lock-step bots, capture gates, golden images, verify mode | Phase 1 |
 | `quasar-tools` | Cvars, commands, console, remote-control API | Phase 1 |
 | `quasar` | Umbrella crate with a feature per subsystem | Phase 1 |
-| `quasar-reflect`, `quasar-scene`, `quasar-world` | Registration, scene documents, levels and streaming with voxel and brush backends | Phase 2 |
+| `quasar-reflect`, `quasar-scene`, `quasar-world` | Registration, scene documents, levels and streaming with a voxel backend | Phase 2 |
 | `quasar-render-graph` | Frame composer, extract step, submit thread | Phase 3 |
 | `quasar-replicate` | Transports, sessions, replication core, codecs, prediction | Phase 4 |
-| `quasar-systems` | Joins physics, pathfinding, building, tile maps, sprite sheets, particles, sound and UI to a game's entities ([Game components](components.md)) | After phase 7 |
-| `quasar-script` | Interface for hosted script VMs | Phase 5 |
+| `quasar-systems` | Joins physics, pathfinding, tile maps, sprite sheets, particles, sound and UI to a game's entities ([Game components](components.md)) | After phase 7 |
 | `quasar-editor` | Undoable scene commands shared by an editor shell on `quasar-ui`, a CLI and remote control | Phase 6 |
 | `quasar-memory` | Generational pools, epoch arenas, scratch vectors, memory budgets, counting allocator (a lower crate, usable alone) | Phase 7 |
 
@@ -123,11 +122,6 @@ through `quasar-sim`.
 * Any schedule can be replaced or wrapped; any built-in plugin left out.
 * Every lower crate stays usable without the runtime.
 
-### Transitional bridges (removed after migration)
-
-* Host-driven stepping.
-* Legacy adapters that let engine tools see a game's old storage.
-
 ## Decisions
 
 | # | Decision | Chosen |
@@ -138,7 +132,7 @@ through `quasar-sim`.
 | 4 | Parity bar during migration | Identical results in verify mode at every step. |
 | 5 | Networking model | One replication core with pluggable wire-protocol codecs. |
 | 6 | Scene format | A Rust builder API first, then a diff-friendly text format. |
-| 7 | Scripting | Rust for all game code, plus a hosted-VM interface for content scripts (Black Ops' GSC files, Minecraft data-pack functions). No built-in scripting language. |
+| 7 | Scripting | Rust for all game code. A game that has an interpreter of its own calls it from a system. |
 | 8 | Render integration level | wgpu level through `vulkanic-gal`; MattMC's `mattmc-gal` retires when its renderer migrates. |
 | 9 | First adopter | Black Ops for the runtime, MattMC for tools and the test harness, both in Phase 1. |
 | 10 | Reference fixtures | Grow `examples/voxel-blocks` (MattMC-shaped) and `examples/nightwatch` (Black Ops-shaped). See `docs/engine-fixtures.md`. |
@@ -164,8 +158,8 @@ allocator, peak RSS, wall time). `python3 tools/check_budgets.py` runs
 them and fails on any metric over budget or missing; it also checks that
 Voxel Blocks on 32 worker threads produces the same world hash as on the
 default count. `tools/full_checks.py` runs every budget (and checks that a
-shrunken budget fails); CI runs the memory budgets, except for runs that open
-a window (`"display": true`).
+shrunken budget fails); the Check workflow runs the memory budgets on pull
+requests, except for runs that open a window (`"display": true`).
 
 Migration epics: MattMC #117, Black Ops #118. A game moves a subsystem only
 after the matching fixture gate passes, behind a switch with verify mode.

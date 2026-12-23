@@ -10,8 +10,10 @@ description = "What makes quasar-components work in a game on quasar-runtime: ph
 [features]
 default = []
 # `Body`, `Collider`, `Character`, `Joint`...
-physics-2d = ["physics", "quasar-physics/dim2"]
-physics-3d = ["physics", "quasar-physics/dim3"]
+physics-2d = ["physics", "quasar-physics/dim2", "quasar-nav?/crowd2d"]
+physics-3d = ["physics", "quasar-physics/dim3", "quasar-nav?/crowd3d"]
+# `Vehicle`, `Wheel`, `Seat` and `ChaseCamera`.
+vehicles = ["physics-3d", "quasar-physics/vehicles"]
 # What both have in common; does nothing alone.
 physics = [
     "dep:quasar-physics",
@@ -35,15 +37,13 @@ tilemap = [
     "dep:quasar-world",
     "dep:serde_json",
 ]
+# Liquid that flows through the tiles of `tilemap`.
+liquid = ["quasar-tilemap?/liquid"]
 # `Terrain`: loads landscapes and makes what is seen of them; solid with 3D
 # physics.
 terrain = ["dep:quasar-terrain", "dep:quasar-math", "dep:quasar-jobs"]
 # `Sky`, `DayTime` and `Weather`.
 sky = ["dep:quasar-math", "dep:serde_json"]
-# `WorldValues`: worlds that change bit by bit.
-values = ["dep:quasar-math", "dep:serde", "dep:serde_json"]
-# `Factory` and `Machine`: machines that work whether or not somebody looks.
-machines = ["dep:quasar-machines", "dep:serde"]
 # `Water`: waves, and what floats on them with 3D physics.
 water = ["dep:quasar-math"]
 # `VoxelWorld`: blocks that load, light and mesh around the camera.
@@ -59,14 +59,11 @@ voxel = [
 # remote control.
 voxel-tools = ["voxel", "dep:quasar-scene", "dep:quasar-tools", "dep:serde_json"]
 # `Agent`: finds its way between the colliders. Needs one of the physics parts.
-navigation = ["dep:quasar-nav", "dep:quasar-jobs", "physics", "dep:quasar-core"]
+navigation = ["dep:quasar-nav", "dep:quasar-math", "physics"]
 # `Particles`: smoke, sparks and rain.
 particles = ["dep:quasar-core", "dep:quasar-math", "dep:serde_json"]
-# `BuildPlugin`: previews, snaps and places pieces. Needs one of the physics
-# parts.
-building = ["physics", "dep:quasar-scene", "dep:serde_json"]
-# `Sprite`s from a sheet, and their `Animation`.
-sprites = ["dep:serde_json"]
+# `Sprite`s from a sheet, their `Animation`, and `FollowCamera`.
+sprites = ["dep:quasar-math", "dep:serde_json"]
 
 # `Content`: objects, blocks and other lists from readable files.
 content = ["dep:quasar-config", "dep:serde", "dep:serde_json"]
@@ -92,9 +89,6 @@ save-tools = ["saves", "scene-tools"]
 multiplayer = ["saves", "dep:quasar-core", "dep:quasar-net", "dep:quasar-replicate", "dep:postcard"]
 # Hosting and joining from the console and remote control.
 multiplayer-tools = ["multiplayer", "scene-tools"]
-# `SideBySide` and `CheckPlugin`: compares a game with another version of it, or
-# with a recording, after every tick.
-check = ["scenes"]
 
 [dependencies]
 quasar-components.workspace = true
@@ -106,7 +100,6 @@ quasar-audio = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
 quasar-config = { workspace = true, optional = true, features = ["content", "toml"] }
 quasar-core = { workspace = true, optional = true }
-quasar-machines = { workspace = true, optional = true }
 quasar-jobs = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-physics = { workspace = true, optional = true, features = ["dynamics", "events"] }
@@ -141,10 +134,6 @@ name = "content"
 required-features = ["content-tools", "save-tools", "voxel"]
 
 [[test]]
-name = "building"
-required-features = ["building", "physics-2d", "physics-3d"]
-
-[[test]]
 name = "slots"
 required-features = ["ui"]
 
@@ -166,11 +155,7 @@ required-features = ["physics-3d", "voxel"]
 
 [[test]]
 name = "outdoors"
-required-features = ["physics-3d", "save-tools", "sky", "terrain", "values", "water"]
-
-[[test]]
-name = "values"
-required-features = ["values", "sky", "water", "terrain"]
+required-features = ["physics-3d", "save-tools", "sky", "terrain", "water"]
 
 [[test]]
 name = "foliage"
@@ -193,6 +178,10 @@ name = "scenes"
 required-features = ["scene-tools", "voxel"]
 
 [[test]]
+name = "things"
+required-features = ["saves", "voxel"]
+
+[[test]]
 name = "saves"
 required-features = ["save-tools", "tilemap", "voxel"]
 
@@ -206,12 +195,5 @@ required-features = ["multiplayer", "physics-3d", "tilemap", "voxel"]
 
 [[test]]
 name = "vehicles"
-required-features = ["physics-3d"]
+required-features = ["vehicles"]
 
-[[test]]
-name = "parts"
-required-features = ["check", "multiplayer", "voxel"]
-
-[[test]]
-name = "machines"
-required-features = ["machines", "saves"]

@@ -291,6 +291,7 @@ impl App {
         world.init_resource::<AppExit>();
         world.init_resource::<Role>();
         world.init_resource::<InputResource>();
+        world.init_resource::<crate::Gamepads>();
         world.insert_resource(TimeSource::Real);
         world.init_resource::<MessageRegistry>();
         world.init_resource::<Schedules>();

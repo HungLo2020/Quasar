@@ -2,6 +2,7 @@
 //! Renderers and applications can use the same upstream types without these helpers.
 mod pipeline_cache;
 mod spirv;
+mod timing;
 pub use spirv::split_combined_samplers;
 use std::{
     fmt,
@@ -10,6 +11,7 @@ use std::{
     task::{Context, Poll, Wake, Waker},
     time::Instant,
 };
+pub use timing::{GpuStep, GpuStepTimes, GpuSteps, GpuTiming, StepStart};
 use vulkanic_gal::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -451,84 +453,6 @@ pub fn rgba8_texture(
     let view = texture.create_view(&Default::default());
     Ok((texture, view))
 }
-/// Resolves asynchronously when the caller polls the native device. It belongs to one frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GpuTiming(std::sync::Arc<std::sync::OnceLock<Option<u64>>>);
-impl GpuTiming {
-    pub fn nanos(&self) -> Option<u64> {
-        self.0.get().copied().flatten()
-    }
-}
-struct TimestampReadback {
-    queries: QuerySet,
-    resolve: Buffer,
-    read: Buffer,
-    timing: GpuTiming,
-}
-impl TimestampReadback {
-    fn begin(gpu: &Gpu, commands: &mut Vec<CommandBuffer>) -> Option<Self> {
-        if !gpu.timestamps.load(std::sync::atomic::Ordering::Relaxed)
-            || !gpu
-                .device
-                .features()
-                .contains(Features::TIMESTAMP_QUERY | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
-        {
-            return None;
-        }
-        let queries = gpu.device.create_query_set(&QuerySetDescriptor {
-            label: Some("frame timestamps"),
-            ty: QueryType::Timestamp,
-            count: 2,
-        });
-        let resolve = gpu.device.create_buffer(&BufferDescriptor {
-            label: Some("timestamp resolve"),
-            size: 16,
-            usage: BufferUsages::QUERY_RESOLVE | BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let read = gpu.device.create_buffer(&BufferDescriptor {
-            label: Some("timestamp readback"),
-            size: 16,
-            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut first = gpu.encoder("frame timestamp start");
-        first.write_timestamp(&queries, 0);
-        commands.insert(0, first.finish());
-        let mut last = gpu.encoder("frame timestamp end");
-        last.write_timestamp(&queries, 1);
-        last.resolve_query_set(&queries, 0..2, &resolve, 0);
-        last.copy_buffer_to_buffer(&resolve, 0, &read, 0, 16);
-        commands.push(last.finish());
-        Some(Self {
-            queries,
-            resolve,
-            read,
-            timing: GpuTiming(Default::default()),
-        })
-    }
-    fn map(self, gpu: &Gpu) -> GpuTiming {
-        let timing = self.timing.clone();
-        let result = self.timing.0.clone();
-        let buffer = self.read.clone();
-        let period = gpu.queue.get_timestamp_period() as f64;
-        self.read.map_async(MapMode::Read, .., move |mapped| {
-            let nanos = mapped.ok().and_then(|()| {
-                let bytes = buffer.get_mapped_range(..).ok()?;
-                let start = u64::from_le_bytes(bytes[..8].try_into().ok()?);
-                let end = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
-                let elapsed = end.wrapping_sub(start) as f64 * period;
-                drop(bytes);
-                buffer.unmap();
-                Some(elapsed.min(u64::MAX as f64) as u64)
-            });
-            let _ = result.set(nanos);
-        });
-        // Native submitted work retains the query and resolve resources.
-        drop((self.queries, self.resolve));
-        timing
-    }
-}
 #[derive(Debug, Default, Clone)]
 pub struct FrameReport {
     pub prepare_nanos: u64,
@@ -558,11 +482,10 @@ pub fn record_and_submit(
 ) -> GraphicsResult<(SubmissionIndex, FrameReport)> {
     let started = Instant::now();
     let mut commands = prepare(gpu)?;
-    let timestamps = TimestampReadback::begin(gpu, &mut commands);
+    let gpu_timing = timing::time_frame(gpu, &mut commands);
     let prepare_nanos = nanos(started.elapsed());
     let submit = Instant::now();
     let index = gpu.queue.submit(commands);
-    let gpu_timing = timestamps.map(|t| t.map(gpu));
     Ok((
         index,
         FrameReport {
@@ -1062,11 +985,10 @@ impl FrameSurface {
         mut commands: Vec<CommandBuffer>,
         policy: CompletionPolicy,
     ) -> GraphicsResult<FrameReport> {
-        let timestamps = TimestampReadback::begin(gpu, &mut commands);
+        let gpu_timing = timing::time_frame(gpu, &mut commands);
         let started = Instant::now();
         let index = gpu.queue.submit(commands);
         let submit_nanos = nanos(started.elapsed());
-        let gpu_timing = timestamps.map(|t| t.map(gpu));
         let present = Instant::now();
         gpu.queue.present(frame.texture);
         let present_nanos = nanos(present.elapsed());

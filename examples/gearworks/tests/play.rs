@@ -1,4 +1,5 @@
 //! Builds with the mouse and the keys, and checks what comes off the belts.
+use gearworks::factory::*;
 use gearworks::measure::build;
 use quasar::prelude::*;
 use std::path::Path;

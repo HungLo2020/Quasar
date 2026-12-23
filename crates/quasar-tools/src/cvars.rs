@@ -351,7 +351,7 @@ impl Cvars {
     }
 
     /// Applies overrides from environment variables `<prefix><NAME>`
-    /// (cvar name upper-cased), for example `MATTMC_` + `render_distance`.
+    /// (cvar name upper-cased), for example `MY_GAME_` + `render_distance`.
     pub fn apply_env(&mut self, prefix: &str) -> Vec<CvarError> {
         let names: Vec<String> = self.vars.keys().cloned().collect();
         names

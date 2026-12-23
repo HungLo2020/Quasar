@@ -70,7 +70,7 @@ struct Game {
 fn game(root: &Path, world: TileWorld) -> Game {
     let mut app = App::new();
     app.insert_resource(AssetRoot(root.into()));
-    app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::two_d()));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::two_d()));
     app.world_mut()
         .resource_mut::<TileGenerators>()
         .add("hills", hills);

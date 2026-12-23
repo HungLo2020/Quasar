@@ -1,4 +1,4 @@
-//! A legacy-style game migrating onto Quasar one subsystem at a time.
+//! A game that keeps its own loop and storage and uses parts of Quasar.
 //!
 //! The game keeps its own loop ([`run`]) and its own storage: a 64-slot
 //! [`Gentities`] array reused lowest-free-slot first (Black Ops'
@@ -6,32 +6,22 @@
 //! old streaming code. Each loop iteration runs the legacy frame and then
 //! one runtime frame (`App::frame`).
 //!
-//! What has migrated: `quasar-world` streaming runs alongside in verify
-//! mode (a `StreamingSource` mirrors the player), and the remote-control
-//! API exposes both legacy stores (`legacy.*` queries) so the inspector,
-//! scripts and agents can read and edit them; `legacy.audit` checks the
-//! engine's streaming against the chunk table.
+//! [`Streaming`] lets `quasar-world` stream the same chunks around the player; [`streaming_matches`] compares the two, as one does
+//! while moving a game over to the engine's streaming.
 
-use quasar_bridge::{BridgeExt, LegacyStore, set_by_path};
-use quasar_components::{ComponentsPlugin, Transform};
 use quasar_runtime::prelude::*;
-use quasar_tools::RemoteControlPlugin;
-use quasar_world::{
-    Cell, LevelDesc, LevelId, Neighborhood, StreamConfig, StreamingSource, WorldPlugin,
-    WorldStreams,
-};
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use quasar_world::{Cell, Neighborhood, StreamConfig, Streamer, TicketId, TicketKind};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 pub const SLOTS: usize = 64;
 pub const CHUNK: f32 = 16.0;
 pub const VIEW: i32 = 2;
+const LOAD_LEVEL: u32 = 33;
 pub const FRAME: Duration = Duration::from_millis(50);
 
 /// One game entity record.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Gentity {
     pub classname: String,
     pub origin: [f32; 3],
@@ -62,43 +52,8 @@ impl Gentities {
     }
 }
 
-fn slot_key(key: &Value) -> Result<usize, String> {
-    key.as_u64()
-        .map(|k| k as usize)
-        .filter(|k| *k < SLOTS)
-        .ok_or_else(|| format!("slot must be 0..{SLOTS}"))
-}
-
-impl LegacyStore for Gentities {
-    const NAME: &'static str = "gentities";
-
-    fn keys(&self) -> Vec<Value> {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.is_some())
-            .map(|(i, _)| json!(i))
-            .collect()
-    }
-
-    fn record(&self, key: &Value) -> Option<Value> {
-        let slot = slot_key(key).ok()?;
-        self.slots[slot]
-            .as_ref()
-            .map(|e| serde_json::to_value(e).expect("gentity serializes"))
-    }
-
-    fn set_field(&mut self, key: &Value, path: &str, value: Value) -> Result<(), String> {
-        let slot = slot_key(key)?;
-        let e = self.slots[slot]
-            .as_mut()
-            .ok_or_else(|| format!("slot {slot} is free"))?;
-        set_by_path(e, path, value)
-    }
-}
-
 /// One loaded chunk in the game's old table.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChunkRecord {
     pub loaded_at: u64,
     pub seed: u32,
@@ -110,40 +65,34 @@ pub struct ChunkTable {
     pub chunks: BTreeMap<(i32, i32), ChunkRecord>,
 }
 
-fn column_key(key: &Value) -> Option<(i32, i32)> {
-    let a = key.as_array()?;
-    Some((a.first()?.as_i64()? as i32, a.get(1)?.as_i64()? as i32))
-}
-
-impl LegacyStore for ChunkTable {
-    const NAME: &'static str = "chunks";
-
-    fn keys(&self) -> Vec<Value> {
-        self.chunks.keys().map(|(x, z)| json!([x, z])).collect()
-    }
-
-    fn record(&self, key: &Value) -> Option<Value> {
-        let rec = self.chunks.get(&column_key(key)?)?;
-        Some(serde_json::to_value(rec).expect("chunk serializes"))
-    }
-
-    fn resident_cells(&self) -> Option<Vec<Cell>> {
-        Some(
-            self.chunks
-                .keys()
-                .map(|(x, z)| Cell::column(*x, *z))
-                .collect(),
-        )
-    }
+/// Whether the engine streams exactly the chunks that the game has loaded.
+pub fn streaming_matches(world: &World) -> bool {
+    let streamer = &world.resource::<Streaming>().streamer;
+    let streamed: BTreeSet<Cell> = streamer.resident().map(|(cell, _)| cell).collect();
+    let chunks = world.resource::<ChunkTable>().chunks.keys();
+    streamed == chunks.map(|(x, z)| Cell::column(*x, *z)).collect()
 }
 
 /// The game's own clock.
 #[derive(Resource, Debug, Default)]
 pub struct LegacyTime(pub u64);
 
-/// The ECS entity mirroring the player for engine streaming.
-#[derive(Component)]
-pub struct PlayerMirror;
+/// The engine's streaming, with a ticket where the player is.
+#[derive(Resource)]
+pub struct Streaming {
+    pub streamer: Streamer,
+    player: TicketId,
+}
+
+impl Default for Streaming {
+    fn default() -> Self {
+        let config = StreamConfig::new(Neighborhood::Columns, LOAD_LEVEL, 7);
+        let mut streamer = Streamer::new(config);
+        let start = Cell::column(0, 0);
+        let player = streamer.add_source(TicketKind::new("player"), start, VIEW as u32);
+        Self { streamer, player }
+    }
+}
 
 /// The legacy frame: the game's own update, before the runtime frame.
 pub fn legacy_frame(world: &mut World) {
@@ -203,62 +152,33 @@ pub fn legacy_frame(world: &mut World) {
     }
 }
 
-/// Copies the legacy player into the mirror's transform (the first
-/// migrated system; runs before ticks).
-fn mirror_player(ents: Res<Gentities>, mut mirror: Query<&mut Transform, With<PlayerMirror>>) {
-    let Some(p) = ents.slots[0].as_ref() else {
-        return;
-    };
-    for mut t in &mut mirror {
-        t.translation = p.origin.into();
+/// Keeps the ticket at the legacy player (the first migrated system).
+fn follow_player(ents: Res<Gentities>, clock: Res<Clock>, mut streaming: ResMut<Streaming>) {
+    let Streaming { streamer, player } = &mut *streaming;
+    if let Some(p) = ents.slots[0].as_ref() {
+        let cell = Cell::containing(p.origin.map(f64::from), CHUNK.into(), Neighborhood::Columns);
+        let level = streamer.config().source_level(VIEW as u32);
+        streamer.move_ticket(*player, cell, level);
     }
+    streamer.update(clock.tick());
 }
 
-/// Builds the runtime app the legacy loop drives. `remote` listens for
-/// tools on a local address.
-pub fn build_app(remote: Option<String>) -> App {
+/// Builds the runtime app the legacy loop drives.
+pub fn build_app() -> App {
     let mut app = App::new();
-    app.add_plugins((
-        ComponentsPlugin::default(),
-        WorldPlugin,
-        RemoteControlPlugin {
-            listen: remote,
-            stdio: false,
-        },
-    ))
-    .init_resource::<Gentities>()
-    .init_resource::<ChunkTable>()
-    .init_resource::<LegacyTime>()
-    .add_legacy_store::<Gentities>()
-    .add_legacy_store::<ChunkTable>()
-    .add_systems(PreTick, mirror_player);
-    let level = app.world_mut().resource_mut::<WorldStreams>().add_level(
-        LevelDesc::new("overworld", CHUNK as f64, Neighborhood::Columns),
-        StreamConfig {
-            neighborhood: Neighborhood::Columns,
-            max_level: 40,
-            load_level: 33,
-            budget: Default::default(),
-        },
-    );
+    app.init_resource::<Streaming>()
+        .init_resource::<Gentities>()
+        .init_resource::<ChunkTable>()
+        .init_resource::<LegacyTime>()
+        .add_systems(PreTick, follow_player);
     app.world_mut().resource_mut::<Gentities>().spawn(Gentity {
         classname: "player".into(),
         origin: [0.0, 0.0, 0.0],
         health: 100,
         spawned_at: 0,
     });
-    app.world_mut().spawn((
-        PlayerMirror,
-        Transform::default(),
-        StreamingSource {
-            level,
-            radius: VIEW as u32,
-        },
-    ));
     app
 }
-
-pub const OVERWORLD: LevelId = LevelId(0);
 
 /// The game's own loop: legacy frame, then one runtime frame.
 pub fn run(app: &mut App, frames: u64) {

@@ -1,4 +1,4 @@
-Quasar Pong 0.2.75
+Quasar Pong 0.2.80
 
 Run app/bin/pong directly. No launcher, terminal input, network, or asset
 extraction is needed. Q closes the game; --help lists controls and CLI options.
@@ -16,8 +16,8 @@ The archive contains only app/. Normal play writes display settings under
 <install>/data/config/display.json, controls under
 <install>/data/config/shared/controls.json, and records under
 <install>/data/save/records.json.
-BASALT_GAME_DIR, BASALT_APP_DIR, BASALT_SAVE_DIR, BASALT_CONFIG_DIR,
-BASALT_SHARED_CONFIG_DIR and BASALT_CACHE_DIR overrides are honored. Missing data
+GAME_DIR, GAME_APP_DIR, GAME_SAVE_DIR, GAME_CONFIG_DIR,
+GAME_SHARED_CONFIG_DIR and GAME_CACHE_DIR overrides are honored. Missing data
 is initialized; corrupt/unsupported settings, controls and records are left intact.
 --no-save skips loading and writing these files. --bindings FILE.json applies
 an explicit preset for one run; --write-default-bindings and --check-bindings

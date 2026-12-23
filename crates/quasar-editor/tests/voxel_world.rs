@@ -32,7 +32,7 @@ light = 12
 /// A game with a kind of terrain of its own: a floor of stone.
 fn game(root: &Path) -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), VoxelPlugin));
+    app.add_plugins((ComponentsPlugin, VoxelPlugin));
     app.insert_resource(AssetRoot(root.to_owned()));
     let mut terrains = app.world_mut().resource_mut::<VoxelTerrains>();
     terrains.add("floor", |_, setup| {

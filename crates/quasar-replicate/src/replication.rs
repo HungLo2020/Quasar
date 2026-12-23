@@ -12,7 +12,7 @@
 //! [`ReplicationClient::apply`] mirrors them into the client's world.
 //!
 //! The core produces [`Change`]s and a codec writes the bytes, so a game can
-//! keep its own wire protocol (MattMC's packets, for example) while the
+//! keep its own wire protocol while the
 //! engine decides what to send. [`QuasarCodec`] is the default.
 use quasar_ecs::ids::{NetworkId, NetworkIds};
 use quasar_ecs::prelude::*;

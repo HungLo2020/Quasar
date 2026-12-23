@@ -1,4 +1,4 @@
-//! Items in slots on the screen, moved with the mouse, keyboard and gamepad.
+//! Stacks in slots on the screen, moved with the mouse, keyboard and gamepad.
 use quasar_components::AssetRoot;
 use quasar_runtime::prelude::*;
 use quasar_systems::ui::*;
@@ -15,35 +15,96 @@ struct Game {
     bar_slots: Entity,
 }
 
+/// What was dragged out of the UI: the entity, the slot and how many.
 #[derive(Resource, Default)]
-struct Dropped(Vec<DropItems>);
+struct Dropped(Vec<(Entity, u32, u32)>);
 
-fn stack(item: &str, count: u32) -> ItemStack {
-    ItemStack::new(item, count)
+fn stack(item: &str, count: u32) -> UiStack {
+    let (image, area) = match item {
+        "axe" => ("axe.png", [0.0, 0.0, 16.0, 32.0]),
+        _ => ("", [0.0; 4]),
+    };
+    UiStack {
+        image: image.into(),
+        area,
+        count,
+        tip: UiTip::new(item, format!("All about {item}.")),
+        ..UiStack::default()
+    }
+}
+
+fn stacks<const N: usize>(size: usize, stacks: [UiStack; N]) -> UiStacks {
+    let mut all: Vec<_> = stacks.into_iter().map(Some).collect();
+    all.resize(size, None);
+    UiStacks(all)
+}
+
+fn limit(of: &UiStack) -> u32 {
+    match of.tip.title.as_str() {
+        "wood" => 20,
+        "axe" => 1,
+        _ => 99,
+    }
+}
+
+/// The rules of a game: the same goes together, up to a limit.
+fn carry(
+    mut moves: MessageReader<UiStackMove>,
+    mut all: Query<&mut UiStacks>,
+    mut dropped: ResMut<Dropped>,
+) {
+    for wish in moves.read() {
+        let Some(to) = wish.to else {
+            dropped.0.push((wish.from, wish.slot, wish.count));
+            continue;
+        };
+        let from = wish.slot as usize;
+        let mut left = wish.count;
+        for empty in [false, true] {
+            for slot in wish.slots.clone().map(|s| s as usize) {
+                let there = all.get(to).unwrap().0[slot].clone();
+                let Some(mut stack) = all.get(wish.from).unwrap().0[from].clone() else {
+                    continue;
+                };
+                if left == 0 || (to, slot) == (wish.from, from) || there.is_none() != empty {
+                    continue;
+                }
+                let same = there.as_ref().is_none_or(|t| t.tip == stack.tip);
+                let mut put = |of: Entity, slot: usize, stack: Option<UiStack>| {
+                    all.get_mut(of).unwrap().0[slot] = stack.filter(|s| s.count > 0);
+                };
+                if !same {
+                    if wish.swap && left >= stack.count {
+                        put(to, slot, Some(stack));
+                        put(wish.from, from, there);
+                        left = 0;
+                    }
+                    continue;
+                }
+                let count = there.map_or(0, |t| t.count);
+                let went = left.min(stack.count).min(limit(&stack) - count);
+                left -= went;
+                stack.count -= went;
+                put(wish.from, from, Some(stack.clone()));
+                stack.count = count + went;
+                put(to, slot, Some(stack));
+            }
+        }
+    }
 }
 
 /// A menu with a chest of 4 over a backpack of 6, whose last two slots are
 /// the hotbar.
 fn game(menu: bool) -> Game {
     let mut app = App::new();
-    let kinds = r#"{
-        "wood": {"name": "Wood", "tip": "It floats.", "stack": 20},
-        "axe": {"image": "axe.png", "area": [0, 0, 16, 32], "stack": 1}
-    }"#;
     app.add_plugins(UiPlugin)
-        .insert_resource(ItemKinds::from_json(kinds).unwrap())
         .init_resource::<VirtualInput>()
         .init_resource::<Dropped>()
-        .add_systems(
-            Frame,
-            |mut drops: MessageReader<DropItems>, mut dropped: ResMut<Dropped>| {
-                dropped.0.extend(drops.read().cloned());
-            },
-        );
+        .add_systems(Frame, carry);
     let world = app.world_mut();
-    let bag = Inventory::new(6).with([stack("wood", 15), stack("axe", 1), stack("ore", 7)]);
+    let bag = stacks(6, [stack("wood", 15), stack("axe", 1), stack("ore", 7)]);
     let bag = world.spawn((Name::new("bag"), bag)).id();
-    let chest = Inventory::new(4).with([stack("wood", 12)]);
+    let chest = stacks(4, [stack("wood", 12)]);
     let chest = world.spawn(chest).id();
     let panel = UiPanel {
         menu,
@@ -111,11 +172,11 @@ impl Game {
         self.screen().held().map_or(0, |h| h.count)
     }
 
-    /// What is in the slots of an inventory: "wood 15, axe 1, -".
+    /// What is in the slots of an entity: "wood 15, axe 1, -".
     fn list(&self, of: Entity) -> String {
-        let all = self.app.world().get::<Inventory>(of).unwrap();
-        let slots = (0..all.size).map(|i| match all.get(i) {
-            Some(s) => format!("{} {}", s.item, s.count),
+        let all = self.app.world().get::<UiStacks>(of).unwrap();
+        let slots = all.0.iter().map(|s| match s {
+            Some(s) => format!("{} {}", s.tip.title, s.count),
             None => "-".into(),
         });
         slots.collect::<Vec<_>>().join(", ")
@@ -256,11 +317,7 @@ fn dragged_out_is_for_the_game() {
     let bag = game.bag_slots;
     game.go(bag, 2);
     game.play("mousedown left; cursor 5 5; mouseup left");
-    let dropped = DropItems {
-        from: game.bag,
-        slot: 2,
-        count: 7,
-    };
+    let dropped = (game.bag, 2, 7);
     assert_eq!(game.app.world().resource::<Dropped>().0, [dropped]);
     // The game has not taken them, so they are still there.
     assert_eq!(game.list(game.bag), "wood 15, axe 1, ore 7, -, -, -");
@@ -281,8 +338,8 @@ fn what_is_gone_can_not_be_held() {
     let mut game = game(true);
     game.go(game.bag_slots, 0);
     game.play("click left");
-    let mut bag = game.app.world_mut().get_mut::<Inventory>(game.bag).unwrap();
-    assert!(bag.remove("wood", 10));
+    let mut bag = game.app.world_mut().get_mut::<UiStacks>(game.bag).unwrap();
+    bag.0[0] = Some(stack("wood", 5));
     game.frame();
     assert_eq!(game.held(), 5);
     game.app.world_mut().despawn(game.bag_slots);
@@ -295,11 +352,11 @@ fn tips_stay_on_the_screen() {
     let mut game = game(true);
     let (bag, bar) = (game.bag_slots, game.bar_slots);
     game.go(bag, 0);
-    assert_eq!(game.text("It floats."), None);
+    assert_eq!(game.text("All about wood."), None);
     for _ in 0..30 {
         game.frame();
     }
-    let tip = game.text("It floats.").expect("there is a tip");
+    let tip = game.text("All about wood.").expect("there is a tip");
     let (x, y) = game.place(bag, 0);
     assert!(tip.x > x && tip.y > y, "{tip:?}");
     // On to the next without a wait; an empty slot has none.
@@ -355,7 +412,7 @@ fn slots_are_drawn_with_what_is_left_in_them() {
 }
 
 #[test]
-fn a_slot_without_an_inventory_is_a_button() {
+fn a_slot_of_its_own_is_a_button() {
     #[derive(Resource, Default)]
     struct Crafted(u32);
     let mut game = game(true);
@@ -400,8 +457,12 @@ fn random_clicks_keep_the_total() {
             "cursor {x} {y}; {shift} ShiftLeft; {how} {button}"
         ));
         let world = game.app.world();
-        let all = [game.bag, game.chest].map(|e| world.get::<Inventory>(e).unwrap());
-        let total = |item| all[0].count(item) + all[1].count(item);
+        let all = [game.bag, game.chest].map(|e| world.get::<UiStacks>(e).unwrap());
+        let total = |item| {
+            let stacks = all.iter().flat_map(|s| s.0.iter().flatten());
+            let same = stacks.filter(|s| s.tip.title == item);
+            same.map(|s| s.count).sum::<u32>()
+        };
         assert_eq!([total("wood"), total("axe"), total("ore")], [27, 1, 7]);
         seen.insert(game.list(game.bag));
     }

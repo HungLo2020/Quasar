@@ -1074,7 +1074,8 @@ impl Voxels {
             return Vec::new();
         }
         let channels = self.channels.blocks();
-        let solid = |v: &Volume<Cube16>, at| v.get(channels.block, at) != AIR;
+        let mut cursor = Cursor::default();
+        let solid = |v: &Volume<Cube16>, at| v.get_with(&mut cursor, channels.block, at) != AIR;
         let catalog = &self.blocks.catalog;
         let holds = |v: &Volume<Cube16>, at, face| catalog.connected(v, channels, at, face);
         let pieces = loose_pieces(&self.volume, &cut, solid, holds);

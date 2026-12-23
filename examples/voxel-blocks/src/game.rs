@@ -165,7 +165,7 @@ impl Plugin for VoxelBlocks {
     fn build(&self, app: &mut App) {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
         app.set_clock(Clock::new(60.0, 8))
-            .add_plugins(ComponentsPlugin::default())
+            .add_plugins(ComponentsPlugin)
             .insert_resource(AssetRoot(folder.join("assets")))
             .add_plugins((VoxelPlugin, ScenesPlugin::new(folder.join("scenes"))));
         let mut packs = ContentPlugin::new().with_folder(content::BASE).watched();

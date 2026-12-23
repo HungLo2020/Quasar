@@ -28,6 +28,8 @@ What is a file and what is code:
   first factory with its belts and wires.
 * [src/lib.rs](src/lib.rs): building, and drawing machines, belts and what is on
   them.
+* [src/machines](src/machines/mod.rs): how machines, belts, power and pipes work,
+  without entities. [src/factory.rs](src/factory.rs) puts them into the game.
 
 ```sh
 cargo test -p gearworks                                  # builds with mouse and keys
@@ -37,5 +39,5 @@ cargo run --release -p gearworks -- --measure many       # with 50,000 machines
 `tools/check_budgets.py` runs the last one and holds it to
 [budgets.json](budgets.json).
 
-Guide: [Machines](../../docs/machines.md). All examples:
+How the machines work: [MACHINES.md](MACHINES.md). All examples:
 [docs/examples.md](../../docs/examples.md).

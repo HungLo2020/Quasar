@@ -161,6 +161,10 @@ pub struct Editor {
     /// Why the last play ended by itself, if it did.
     play_error: Option<String>,
     play_starting: bool,
+    /// See [`Editor::animated`].
+    animated: BTreeMap<String, std::time::Instant>,
+    /// See [`Editor::try_out`].
+    trying: bool,
     play_states: Vec<PlayStates>,
     /// Block worlds with unsaved changes, as the running game has them.
     #[cfg(any(feature = "voxel", feature = "terrain"))]
@@ -224,6 +228,8 @@ impl Editor {
             process_play: None,
             play_error: None,
             play_starting: false,
+            animated: BTreeMap::new(),
+            trying: false,
             play_states: Vec::new(),
             #[cfg(any(feature = "voxel", feature = "terrain"))]
             play_copies: None,
@@ -611,6 +617,10 @@ impl Editor {
                 .ok_or("no active document; doc.open one first")?,
         };
         let path = self.docs.open(&self.assets_root, &path, None)?;
+        if self.trying {
+            self.docs.try_out(&path, op)?;
+            return Ok(json!({"path": path}));
+        }
         self.docs.reconcile(self.session.undo_len());
         let undo = self.docs.apply(&path, op, true)?;
         if undo.is_null() {
@@ -625,6 +635,45 @@ impl Editor {
         self.session.clear_redo();
         self.revision += 1;
         Ok(json!({"path": path}))
+    }
+
+    /// The nodes whose model moves in the viewport while the scene is edited,
+    /// and since when.
+    pub fn animated(&self) -> &BTreeMap<String, std::time::Instant> {
+        &self.animated
+    }
+
+    /// Lets the model of `node` move in the viewport, from the start of its
+    /// clip, or rest again.
+    pub fn animate(&mut self, node: &str, play: bool) {
+        if play {
+            (self.animated).insert(node.to_owned(), std::time::Instant::now());
+        } else {
+            self.animated.remove(node);
+        }
+        self.revision += 1;
+    }
+
+    /// Shows what `request` would change in a document, for as long as a
+    /// field is dragged; only for actions with [`ActionInfo::trial`]. Trying
+    /// another, `None`, or performing any action takes it back.
+    pub fn try_out(&mut self, request: Option<&ActionRequest>) -> Result<(), String> {
+        let mut changed = self.docs.end_trial();
+        let mut result = Ok(());
+        if let Some(request) = request
+            && let Some((info, handler)) = self.plugin_actions.get(&request.action)
+            && info.trial
+        {
+            let handler = handler.clone();
+            self.trying = true;
+            result = handler(self, &request.args).map(drop);
+            self.trying = false;
+            changed = true;
+        }
+        if changed {
+            self.revision += 1;
+        }
+        result
     }
 
     fn undo_any(&mut self) -> Result<Value, String> {
@@ -885,6 +934,7 @@ impl Editor {
     pub fn perform(&mut self, request: ActionRequest) -> Result<Value, String> {
         let started = std::time::Instant::now();
         let selected = self.state.primary().map(str::to_owned);
+        self.docs.end_trial();
         let result = match request.builtin() {
             Ok(Some(action)) => self.builtin(action),
             Ok(None) => match self.plugin_actions.get(&request.action) {

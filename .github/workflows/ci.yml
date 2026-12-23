@@ -2,7 +2,9 @@ name: Check
 # The quick check on every push and pull request. The release gate is the
 # Full checks workflow (full-checks.yml: every tools/full_checks.py section,
 # GPU, native X11, demos, docs), which also tags releases once this workflow
-# and its own jobs pass (docs/releasing.md). Keeps no caches or artifacts.
+# and its own jobs pass (docs/releasing.md). A commit that passed on its branch
+# is not checked again on main. Saves no caches or artifacts; reads the one the
+# Full checks workflow keeps.
 on:
   push:
     branches: [main]
@@ -10,49 +12,91 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-# A newer push cancels an older run. A release commit gets its own group, because
-# a cancelled run on it would stop the release.
+  actions: read
+env:
+  # The same as in full-checks.yml, or its build cache does not fit.
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  RUST_BACKTRACE: "1"
+# A newer push cancels an older run. A release commit and a run started by hand
+# are grouped by commit, because a cancelled run would stop a release.
 concurrency:
-  group: check-${{ github.ref }}${{ startsWith(github.event.head_commit.message, 'Release Quasar ') && format('-{0}', github.sha) || '' }}
+  group: check-${{ github.ref }}${{ (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release Quasar ')) && format('-{0}', github.sha) || '' }}
   cancel-in-progress: true
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      checked: ${{ steps.checked.outputs.checked }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: checked
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release.py checked --workflow ci.yml
   linux:
+    needs: plan
+    if: needs.plan.outputs.checked != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lint, tests]
+    name: linux (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      # Smaller builds: the machine's disk is small.
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
-      - name: Free disk space
-        # The runner image's SDKs Quasar never uses; frees about 30 GB.
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
-          df -h /
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libasound2-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libvulkan-dev libudev-dev
-      - run: cargo fmt --all -- --check
-      # Every release needs its changelog: fails while the workspace version
-      # has no section in docs/changelog (tools/changelog.py).
-      - run: python3 tools/changelog.py self-test
-      - run: python3 tools/changelog.py check
-      - run: python3 tools/release.py self-test
-      - run: python3 tools/test_benchmark_runs.py
+      - &packages
+        name: Install build dependencies
+        uses: ./.github/actions/packages
+        with:
+          packages: pkg-config libxkbcommon-dev libasound2-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libvulkan-dev libudev-dev
+      - &cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: workspace
+          save-if: false
+      - if: matrix.part == 'lint'
+        # Every release needs its changelog: `changelog.py check` fails while
+        # the workspace version has no section in docs/changelog.
+        run: |
+          cargo fmt --all -- --check
+          python3 tools/changelog.py self-test
+          python3 tools/changelog.py check
+          python3 tools/release.py self-test
+          python3 tools/full_checks.py --self-test
+          python3 tools/test_benchmark_runs.py
+          python3 tools/check_budgets.py --self-test
       # Default lints on every crate and target; tools/full_checks.py adds the
       # per-feature clippy matrix.
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: matrix.part == 'lint'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # GPU tests report an environment gap and skip on the runner.
-      - run: cargo test --workspace --locked
-      # Fixture memory budgets (examples/*/budgets.json); time budgets run
-      # in tools/full_checks.py on known hardware.
-      - run: python3 tools/check_budgets.py --self-test
+      - if: matrix.part == 'tests'
+        run: cargo test --workspace --locked
+  budgets:
+    # Fixture memory budgets (examples/*/budgets.json). Full checks, which runs
+    # on everything but pull requests, holds the same runs to them and to the
+    # time budgets.
+    name: linux (memory budgets)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - *packages
+      - *cache
       - run: python3 tools/check_budgets.py --kind memory
   platforms:
+    needs: plan
+    if: needs.plan.outputs.checked != 'true'
     strategy:
       matrix:
         os: [windows-latest, macos-latest]
@@ -65,7 +109,7 @@ jobs:
       - run: cargo check --locked -p quasar-audio --all-features
 
       - run: cargo check --locked -p vulkanic-gal -p quasar-frame -p quasar-render-2d -p quasar-render-3d --all-targets --all-features
-      - run: cargo check --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-brush -p quasar-bridge -p quasar-render-graph -p quasar-replicate -p quasar-script -p quasar-systems -p quasar-editor -p quasar-memory --all-targets --all-features
+      - run: cargo check --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-render-graph -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory --all-targets --all-features
       # Every workspace package with default features, so new crates and
       # examples are covered without editing this list.
       - run: cargo check --locked --workspace --all-targets

@@ -5,19 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Quasar's shared world model: levels, cells, tickets with level-based distance propagation, deterministic streaming under load and memory budgets, and pluggable cell persistence. Optional runtime integration streams around ECS sources."
-
-[features]
-default = []
-# Streaming sources as ECS components and a plugin for quasar-runtime apps.
-runtime = ["dep:quasar-ecs", "dep:quasar-runtime", "dep:quasar-components"]
+description = "Quasar's shared world model: levels, cells, tickets with level-based distance propagation, deterministic streaming under load and memory budgets, and pluggable cell persistence."
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-quasar-ecs = { workspace = true, optional = true }
-quasar-runtime = { workspace = true, optional = true }
-quasar-components = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,23 +1,23 @@
 # World model and streaming (`quasar-world`)
 
-`quasar-world` is the shared world model of the engine layer: levels
-(dimensions, maps), cells, tickets, streaming and cell persistence. The core
-needs nothing from the engine layer; feature `runtime` adds ECS streaming
-sources and a plugin. The umbrella crate exposes it as feature `world`.
+`quasar-world` is the shared world model under block worlds, tile
+worlds and saves: cells, tickets, streaming and cell persistence. It needs
+nothing from the engine layer. The umbrella crate exposes it as feature `world`.
+With components, use [`VoxelViewer`](block-worlds.md) or
+[`TileViewer`](tile-worlds.md), which load the world around them.
 
 ## Levels and cells
 
-`Levels` is a runtime registry (`LevelDesc { name, cell_size, neighborhood }`),
-ids in registration order. A `Cell` is an integer coordinate; the
+A `LevelId` numbers a level (a dimension or map) in a store. A `Cell` is an integer coordinate; the
 neighborhood decides which axes it uses:
 
 | Neighborhood | Axes | Neighbors | Typical use |
 | --- | --- | --- | --- |
-| `Columns` | x, z | 8 | Minecraft chunk columns |
+| `Columns` | x, z | 8 | columns of blocks, all of their height |
 | `Plane` | x, y | 8 | 2D tile maps |
-| `Volume` | x, y, z | 26 | voxel sections, brush-world areas |
+| `Volume` | x, y, z | 26 | voxel sections, areas of a map |
 
-Steps are Chebyshev: diagonals cost one, as in Minecraft's chunk tracker.
+Steps are Chebyshev: diagonals cost one.
 
 ## Tickets and levels
 
@@ -91,8 +91,7 @@ the same plans (tested by comparing full plan sequences).
 `<root>/<level>/<x>.<y>.<z>.cell` atomically). `Persistence` combines them
 with `save`, `load`, `load_or(generate)` and `save_all` (cell order). Games
 with their own region formats or compressed voxel data supply their own codec
-or store. `CellStore::sync` flushes a store's open files to disk. `CellStore::clear` removes a
-whole level.
+or store. `CellStore::sync` flushes a store's open files to disk.
 
 `RegionStore` packs many cells into one region file
 (`<root>/<level>/r.<rx>.<ry>.<rz>.qreg`, 32 x 1 x 32 cells by default for
@@ -138,14 +137,3 @@ runs a `with_store` job, so `read_now(level, cell)` (a waiting write, else
 several prefetch threads read in parallel, each waiting at most for the
 one store operation running. `read_with(|store| ..)` runs any read-only
 closure the same way. Because of this, the store must be `Sync`.
-
-## Runtime integration
-
-With feature `runtime`, `WorldPlugin` adds the `WorldStreams` resource and
-runs `update_streaming` in `TickEnd`. A `StreamingSource { level, radius }`
-entity holds a ticket at the cell under its `GlobalTransform`; sources are
-processed in entity order, and removed or despawned sources drop their
-tickets. Game systems ordered after `update_streaming` read
-`WorldStreams::plan(level)`, load and unload cells, and call
-`streamer_mut(level).complete(..)`. Host-driven games call
-`WorldStreams::update(&sources)` themselves.

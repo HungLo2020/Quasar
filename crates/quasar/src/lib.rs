@@ -34,10 +34,6 @@ pub use quasar_app as app;
 pub use quasar_assets as assets;
 #[cfg(feature = "audio")]
 pub use quasar_audio as audio;
-#[cfg(feature = "bridge")]
-pub use quasar_bridge as bridge;
-#[cfg(feature = "brush")]
-pub use quasar_brush as brush;
 #[cfg(feature = "components")]
 pub use quasar_components as components;
 #[cfg(feature = "config")]
@@ -64,8 +60,6 @@ pub use quasar_jobs as jobs;
 pub use quasar_liquid as liquid;
 #[cfg(feature = "lsp")]
 pub use quasar_lsp as lsp;
-#[cfg(feature = "machines")]
-pub use quasar_machines as machines;
 #[cfg(feature = "math")]
 pub use quasar_math as math;
 #[cfg(feature = "memory")]
@@ -96,8 +90,6 @@ pub use quasar_render_voxel as render_voxel;
 pub use quasar_replicate as replicate;
 #[cfg(feature = "scene")]
 pub use quasar_scene as scene;
-#[cfg(feature = "script")]
-pub use quasar_script as script;
 #[cfg(feature = "sim")]
 pub use quasar_sim as sim;
 #[cfg(feature = "spatial")]
@@ -142,10 +134,6 @@ pub use vulkanic_gal as gal;
 /// The runtime prelude (which includes the ECS prelude), plus the tools and
 /// test harness when enabled.
 pub mod prelude {
-    #[cfg(feature = "components")]
-    pub use quasar_components::items::{
-        DropItems, Inventory, ItemKind, ItemKinds, ItemStack, MoveItems,
-    };
     #[cfg(feature = "render")]
     pub use quasar_components::light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
     #[cfg(feature = "render")]
@@ -168,7 +156,7 @@ pub mod prelude {
     pub use quasar_components::ui::{
         UiAction, UiActionKind, UiAlign, UiAnchor, UiBar, UiBlend, UiButton, UiChoice, UiEffect,
         UiLabel, UiLayout, UiPanel, UiPicture, UiPlace, UiSettings, UiSlider, UiSlot, UiSlots,
-        UiTextBox, UiTip, UiToggle,
+        UiStack, UiStackMove, UiStacks, UiTextBox, UiTip, UiToggle,
     };
     #[cfg(feature = "physics-3d")]
     pub use quasar_components::vehicle::{
@@ -179,11 +167,11 @@ pub mod prelude {
         AssetRoot, BehaviourAppExt, BehaviourSystems, Behaviours, ComponentsPlugin, Dice,
         DrawnTransforms, Floats, FollowCamera, GlobalTransform, InLevel, InLiquid, KeepsAwake,
         Kind, Level, LevelCommands, Levels, Motion, MovingOrigin, OriginAppExt, OriginMoved,
-        Origins, Persistent, Preloads, Resting, Sectioned, SmoothMotion, Transform, Turn, Turns,
-        ViewedLevel, WorldPosition,
+        Origins, Persistent, Preloads, Resting, SmoothMotion, Transform, Turn, Turns, ViewedLevel,
+        WorldPosition,
     };
     #[cfg(feature = "input")]
-    pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};
+    pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton, Vibration};
     #[cfg(feature = "math")]
     pub use quasar_math::{Quat, Vec2, Vec3};
     #[cfg(feature = "reflect")]
@@ -191,25 +179,11 @@ pub mod prelude {
     #[cfg(feature = "render")]
     pub use quasar_render_graph::standard::StandardRenderPlugin;
     pub use quasar_runtime::prelude::*;
-    #[cfg(all(
-        feature = "building",
-        any(feature = "physics-2d", feature = "physics-3d")
-    ))]
-    pub use quasar_systems::building::{
-        Aim, BuildAction, BuildMode, BuildPlugin, BuildSystems, Built, Piece, PieceKind,
-        PieceKinds, Unbuilt,
-    };
     #[cfg(feature = "content")]
     pub use quasar_systems::content::{Content, ContentPlugin};
     #[cfg(feature = "terrain")]
     pub use quasar_systems::foliage::{
         Foliage, FoliageQuality, FoliageView, LoosePlant, TerrainPlants,
-    };
-    #[cfg(feature = "machines")]
-    pub use quasar_systems::machines::{
-        BeltId, BeltKind, BeltTo, Connects, Doing, Factory, InFactory, Machine, MachineError,
-        MachineId, MachineKind, MachineRules, MachineState, MachineSystems, Machines,
-        MachinesPlugin, PipeTo,
     };
     #[cfg(feature = "multiplayer")]
     pub use quasar_systems::multiplayer::{
@@ -253,18 +227,16 @@ pub mod prelude {
     pub use quasar_systems::terrain::{
         Terrain, TerrainGenerators, TerrainLand, TerrainPlugin, TerrainView,
     };
+    #[cfg(all(feature = "liquid", feature = "systems", feature = "tilemap"))]
+    pub use quasar_systems::tilemap::{Liquid, LiquidReached, LiquidsMet, TileLiquids};
     #[cfg(all(feature = "systems", feature = "tilemap"))]
     pub use quasar_systems::tilemap::{
-        Liquid, LiquidReached, LiquidTouched, LiquidsMet, TileChunk, TileChunkLoaded,
-        TileChunkUnloaded, TileGenerator, TileGenerators, TileGrid, TileLiquids, TileMap,
-        TileMapFiles, TileMapPlugin, TileViewer, TileWorld, TileWorldState,
+        LiquidTouched, TileChunk, TileChunkLoaded, TileChunkUnloaded, TileGenerator,
+        TileGenerators, TileGrid, TileMap, TileMapFiles, TileMapPlugin, TileViewer, TileWorld,
+        TileWorldState,
     };
     #[cfg(feature = "game-ui")]
     pub use quasar_systems::ui::{UiPlugin, UiScreen, UiSystems};
-    #[cfg(feature = "values")]
-    pub use quasar_systems::values::{
-        StageReached, ValueMove, ValueRules, ValuesAt, ValuesPlugin, WorldValues,
-    };
     #[cfg(feature = "voxel-world")]
     pub use quasar_systems::voxel::{
         BlockSet, VoxelLoading, VoxelOutline, VoxelPlugin, VoxelProblem, VoxelSetup, VoxelSystems,
@@ -281,5 +253,5 @@ pub mod prelude {
         ConsoleExt, CvarFlags, Cvars, RemoteControlPlugin, RemoteExt, ToolsPlugin,
     };
     #[cfg(feature = "world")]
-    pub use quasar_world::{Cell, LevelDesc, LevelId, StreamingSource, WorldPlugin, WorldStreams};
+    pub use quasar_world::{Cell, LevelId};
 }

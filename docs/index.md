@@ -49,9 +49,8 @@ made on.
 [decision record](engine-layer.md),
 [reference fixtures](engine-fixtures.md), [world model](world.md),
 [scenes](scenes.md), [frame composer](render-graph.md),
-[networking](networking.md), [scripting](scripting.md),
-[console, cvars and remote control](tools.md), [editor](editor.md),
-[bridges](bridges.md)
+[networking](networking.md),
+[console, cvars and remote control](tools.md), [editor](editor.md)
 
 **Running a game:** [app runner](app-runner.md),
 [desktop programs](desktop-programs.md),
@@ -76,12 +75,12 @@ made on.
 [3D effects](effects-3d.md), [models](model-assets-3d.md),
 [text](text.md), [UI](ui.md), [graphics profiling](profiling.md)
 
-**Gameplay systems:** [outdoor worlds](outdoor-worlds.md), [big 2D worlds](tile-worlds.md), [physics](physics.md), [vehicles](vehicles.md), [machines](machines.md), [3D collision](collision-3d.md),
+**Gameplay systems:** [outdoor worlds](outdoor-worlds.md), [big 2D worlds](tile-worlds.md), [physics](physics.md), [vehicles](vehicles.md), [3D collision](collision-3d.md),
 [spatial indexing](spatial.md), [navigation](nav.md),
 [animation](animation.md)
 
-**Voxels:** [block worlds](block-worlds.md), [moving grids](moving-grids.md), [the crates](voxel.md), [specification](voxel-spec.md),
-[world-model backend](voxel-world.md), [brush backend](brush.md)
+**Voxels:** [block worlds](block-worlds.md), [the crates](voxel.md), [specification](voxel-spec.md),
+[world-model backend](voxel-world.md)
 
 ## Project records
 

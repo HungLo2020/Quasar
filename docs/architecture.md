@@ -6,6 +6,84 @@ The optional integrated engine layer (runtime, ECS, world, render graph,
 replication, tools) sits above every crate in this guide and never below it.
 See [the engine layer decision record](engine-layer.md).
 
+## Does it belong here?
+
+Quasar is a general engine. Before anything is built, also for an issue that a
+game ran into, answer two questions, and write the answers in the issue or the
+commit:
+
+1. **Does it belong in a general engine?** Building blocks that many kinds of
+   games share do: bodies, light, sound, paths, saves. The rules of one kind of
+   game don't: recipes, inventories, build modes, levels in one game's format.
+   Those go into the game, or into an example. If a game needs only a hook or a
+   setting to do it itself, the engine gets that and no more.
+2. **What is the smallest clean and fast form?** One implementation, under a
+   name that says what it does and not which game asked for it. What only some
+   games use is a feature that is off until they turn it on. Nothing is added
+   because it may be useful one day.
+
+If the answer to the first is no, it isn't built here, however small it is.
+The same questions decide whether something that is already here stays.
+
+## Two ways to use a feature, one implementation
+
+Quasar is modular and opinionated at the same time. The libraries (physics,
+voxels, navigation, sound and so on) do the work and never need entities. The
+[game components](components.md) are the recommended way to build a game:
+scenes, the editor, saves and multiplayer all work through them. Two rules keep
+those from becoming two engines:
+
+1. **A feature is written once, in a library, and the component calls it.** The
+   component holds settings, and its system copies values in and out, picks
+   what to run and when, and reports events. The rules, the maths and the
+   algorithm belong in the library, where a game without entities can call them
+   too.
+2. **What a library gains, its component gains in the same release.** This
+   covers features added for one game's issue. If the component should not have
+   it, the issue or the commit says why.
+
+For example, `quasar_physics::dim3::Vehicle` works out suspension, grip and
+steering. The `Vehicle` component in `quasar-components` holds its settings, and
+the physics systems in `quasar-systems` pass them on.
+
+Things that only make sense with entities, such as the scene tree, `Persistent`
+or replicated components, live in the engine layer alone. Code that only a
+library user needs, such as a raw Rapier handle, stays in the library alone.
+
+### Libraries and their components
+
+A new crate, or a new component in `quasar-components`, gets a place in this table; a test in
+`quasar-workspace-checks` fails without one. "Still in the component" is work to move into the
+library, not a pattern to follow.
+
+| Library | Components that use it | Only in the library | Still in the component |
+|---|---|---|---|
+| `quasar-physics` | `Body`, `Velocity`, `Force`, `Collider`, `Touching`, `Joint`, `Character`, `CharacterState`, `Vehicle`, `VehicleState`, `Wheel`, `WheelState`, `Seat`, `Sitting` | Raw Rapier handles, snapshots, smooth ground of voxels | |
+| `quasar-nav` | `Agent`, `AgentState` | Navigation meshes, flow fields | |
+| `quasar-animation` | `Animation`, `AnimationState` | State machines, blending by a value | |
+| `quasar-audio` | `Sound`, `SoundState`, `SoundListener` | Limiter, headphone sound, random variation | |
+| `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera` | Decals, volumetric fog, thousands of copies of a prop | `Particles`: a second simulation, on the processor. |
+| `quasar-render-2d` | `Lighting2d`, `Light2d`, `BlocksLight` | Canvas, palettes, masks | |
+| `quasar-terrain` | `Terrain`, `Foliage`, `LoosePlant` | | |
+| `quasar-tilemap` | `TileMap`, `TileWorld`, `TileViewer` | | |
+| `quasar-liquid` | `InLiquid`, `Floats`; liquid tiles | Liquid in blocks | `Water`: waves and rivers |
+| `quasar-voxel`, `quasar-voxel-mesh`, `quasar-voxel-view`, `quasar-voxel-world`, `quasar-render-voxel` | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` | Smooth ground, cut edges | Some rules for light |
+| `quasar-ui` | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiTip`, `UiEffect`, `UiSlot`, `UiSlots`, `UiStacks` | Translated text, controls screen, docks, console | |
+| `quasar-replicate`, `quasar-net` | `Shared`, `Owner`, `Mine`, `Replica`, `PlayerId`, `EachPlayer`, `Elsewhere`, `SeenByOthers` | Byte streams, lockstep, lag compensation | What each player is told, and correcting one's own player |
+| `quasar-storage`, `quasar-world` | `Persistent`, `Resting`, `Rests`, `KeepsAwake` | | |
+| `quasar-assets` | Content lists, block pictures | Packs and mods for everything else | Most files are read without it |
+
+These components are the entity side itself and have no library under them: `Transform`,
+`GlobalTransform`, `WorldPosition`, `Synced`, `MovingOrigin`, `Motion`, `Level`, `InLevel`, `Kind`,
+`Turn`, `Dice`, `FollowCamera`, `ChaseCamera`, `Sky`, `DayTime`, `Weather` and `WeatherNow`.
+
+These crates are tools that code calls, with nothing to put on an entity: `quasar-app`, `quasar-config`,
+`quasar-core`, `quasar-desktop`, `quasar-diagnostics`, `quasar-document`, `quasar-frame`,
+`quasar-icons`, `quasar-input`, `quasar-jobs`, `quasar-lsp`, `quasar-math`, `quasar-memory`,
+`quasar-pictures`, `quasar-process`, `quasar-profile`, `quasar-sim`,
+`quasar-spatial`, `quasar-syntax`, `quasar-terminal`, `quasar-text`, `quasar-text-view`,
+`quasar-window` and `vulkanic-gal`.
+
 ## Ownership
 
 Pong's `main.rs` selects desktop or headless execution. `lib.rs` contains only
@@ -80,9 +158,6 @@ games own decision-making and movement. See [navigation](nav.md).
 `quasar-liquid` moves liquids through any grid of cells. `quasar-tilemap` and
 `quasar-voxel` lend it theirs; it knows neither. See
 [big 2D worlds](tile-worlds.md#water-lava-and-honey).
-
-`quasar-machines` works factories without entities; the `Factory` component in
-`quasar-systems` holds one: [machines](machines.md).
 
 `quasar-terrain` holds smooth landscapes and what grows on them, and picks what to
 draw how finely. It draws nothing and knows no entities. See
@@ -204,8 +279,8 @@ values still in use. `Asset::dependencies` records graph edges used for
 `FileSource` canonicalizes and confines reads to its root (including symlinks),
 while `MemorySource` covers embedded/generated content and tests. Budgets limit
 entries and bytes and evict only unreferenced, non-dependency values. The core
-has no required dependencies; optional features add serde paths/IDs and Basalt
-path helpers. Asset files need not be in Git and no editor or build tool is
+has no required dependencies; optional features add serde paths/IDs and mounts
+from the game's folders. Asset files need not be in Git and no editor or build tool is
 involved. Optional `async`/`hot-reload` features add a bounded serial worker and
 `notify` watcher; typed reloads are explicit, cache revisions expose conflicts,
 and old `Handle` values remain valid. See [asset management](asset-management.md)
@@ -294,13 +369,14 @@ models support listener transforms, inverse/linear/exponential attenuation,
 stereo pan with a choice of pan law, unspatialized stereo sources, per-channel
 gains and a binaural render hook from a game-supplied `SpatialModel`, and
 point, linear or cubic resampling. `AudioSettings` is an optional
-schema-versioned adapter for Basalt-resolved paths; it does not hardcode a game
+schema-versioned adapter for the path it is given; it does not hardcode a game
 directory or own game-specific sound names.
 
-## Persistence and Basalt
+## Where files are kept
 
-`quasar-storage` resolves each Basalt location from its environment override.
-Without overrides, packaged `app/bin/<executable>` resolves its install root
+`GamePaths` of `quasar-storage` holds the folders of a portable game. A launcher
+can set `GAME_DIR`, `GAME_APP_DIR`, `GAME_SAVE_DIR`, `GAME_CONFIG_DIR`,
+`GAME_SHARED_CONFIG_DIR` and `GAME_CACHE_DIR`. Without them, packaged `app/bin/<executable>` resolves its install root
 from the executable rather than the current working directory. Applications
 can provide a development root; otherwise the executable directory is used.
 Only requested writes create directories.
@@ -327,7 +403,7 @@ initialization and never replace saved controls.
 
 Shader/pipeline cache behavior belongs to upstream wgpu and drivers. Quasar does
 not implement a Shaderc/SPIR-V disk cache or choose a hidden cache directory.
-Explicit application caches can use Basalt-resolved locations.
+Explicit application caches can use `GamePaths::cache`.
 
 ## Math types across crates
 
@@ -345,7 +421,7 @@ conversion, so games never copy fields by hand:
 | `quasar_render_3d::Mat4` ↔ `quasar_math::Mat4` | `From` both ways (`Mat4::from_glam`) |
 | `quasar_ui::Rect` / `Color` ↔ `quasar_render_2d::Rect` / `Color` | `From` both ways (`quasar-ui` feature `render2d`) |
 | `quasar_animation::Transform` ↔ glam / `quasar_components::Transform` | `to_glam`, `from_glam`, `From<Transform> for Mat4` (`quasar-animation` feature `math`) |
-| `quasar_spatial::Aabb3` / `Ray3` ↔ glam (and so `quasar_brush::Aabb`) | `from_vec3`, `min_vec3`, `max_vec3` (`quasar-spatial` feature `math`) |
+| `quasar_spatial::Aabb3` / `Ray3` ↔ glam | `from_vec3`, `min_vec3`, `max_vec3` (`quasar-spatial` feature `math`) |
 
 New crates follow the same rule; a new duplicate type needs a reason (crate
 independence or layout) and conversions in the same change.

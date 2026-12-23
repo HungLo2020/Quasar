@@ -1,4 +1,5 @@
 //! Liquid in the tiles of a map.
+#![cfg(feature = "liquid")]
 use quasar_liquid::{FULL, Flow, Layout, Liquid, Liquids};
 use quasar_tilemap::{Grid, LiquidRules, Map};
 

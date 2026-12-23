@@ -36,9 +36,8 @@ terrain = [
     "dep:quasar-components",
     "dep:quasar-math",
 ]
-brush = ["dep:quasar-brush"]
 animation = ["dep:quasar-animation", "quasar-animation/serde"]
-domain-tools = ["tilemap", "content", "voxel", "terrain", "brush", "animation"]
+domain-tools = ["tilemap", "content", "voxel", "terrain", "animation"]
 # Heap use in the Memory panel and the `stats` action: the
 # `quasar-editor` binary counts its allocations
 # (`quasar_memory::CountingAllocator`); see `stats::counting_probe`.
@@ -124,7 +123,6 @@ quasar-audio = { workspace = true, optional = true }
 quasar-terrain = { workspace = true, optional = true }
 quasar-voxel = { workspace = true, optional = true }
 quasar-voxel-world = { workspace = true, optional = true }
-quasar-brush = { workspace = true, optional = true }
 quasar-animation = { workspace = true, optional = true }
 quasar-terminal = { workspace = true, optional = true }
 
@@ -136,7 +134,7 @@ quasar-ecs.workspace = true
 quasar-runtime.workspace = true
 quasar-components.workspace = true
 tempfile.workspace = true
-quasar-render-graph = { workspace = true, features = ["standard"] }
+quasar-render-graph = { workspace = true, features = ["standard", "terrain", "water", "liquid", "lights-2d"] }
 quasar-math.workspace = true
 quasar-systems = { workspace = true, features = ["voxel-tools", "terrain"] }
 quasar-voxel.workspace = true

@@ -1,7 +1,10 @@
 //! The built-in parts `sky` and `weather`: what is behind everything, and
 //! what falls out of it.
-use super::particles::Facing;
-use super::{SceneSky, SceneView, ShadowMap, StandardPart, Step, StepContext};
+use super::facing::Facing;
+use super::{
+    Backdrop, SKY_ORDER, SceneSky, SceneView, ShadowMap, StandardPart, StandardParts, Step,
+    StepContext, WEATHER_ORDER,
+};
 use crate::RenderSnapshot;
 use crate::pipeline::read_picture;
 use crate::runtime::Extracted;
@@ -14,14 +17,28 @@ use quasar_math::glam::camera::rh::view::look_to_mat4 as look_to;
 use quasar_render_3d::{
     Falling, FallingKind, FallingRenderer, Fog, Pixels, RoofMap, SkyRenderer, SkyScene, SkySphere,
 };
-use quasar_systems::sky::SkyNow;
-use std::path::PathBuf;
+use quasar_runtime::{App, Extract};
+use quasar_systems::sky::{SkyNow, SkyPlugin, SkySystems};
+use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 use vulkanic_gal::{TextureFormat, TextureUsages, TextureView};
 
 /// The sky and weather of a frame (in the extracted snapshot).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SkyFrame(pub SkyNow);
+
+/// Draws the sky and the weather of a game.
+pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
+    app.add_plugins(SkyPlugin);
+    app.add_systems(Extract, extract_sky.after(SkySystems));
+    let root = root.to_owned();
+    parts.add(SKY_ORDER, "sky", move |gpu| {
+        Ok(Box::new(SkyPart::new(gpu, root.clone())?))
+    });
+    parts.add(WEATHER_ORDER, "weather", |gpu| {
+        Ok(Box::new(WeatherPart::new(gpu)?))
+    });
+}
 
 /// `Extract`: copies the sky into a [`SkyFrame`].
 pub fn extract_sky(mut out: ResMut<Extracted>, sky: Res<SkyNow>) {
@@ -36,6 +53,17 @@ pub(super) fn sky_of<'a>(snapshot: &'a RenderSnapshot<'_>) -> Option<&'a SkyNow>
         .get::<SkyFrame>()
         .map(|f| &f.0)
         .filter(|s| s.is_there)
+}
+
+/// What it does to the rest of the scene.
+pub(super) fn backdrop(snapshot: &RenderSnapshot<'_>) -> Option<Backdrop> {
+    let sky = sky_of(snapshot)?;
+    Some(Backdrop {
+        horizon: sky.horizon,
+        ambient: sky.ambient,
+        light: sky.light.map_or(0.0, |l| l.intensity),
+        haze: haze(sky),
+    })
 }
 
 /// The light it gives the scene, first of all lights.
@@ -56,7 +84,7 @@ pub(super) fn light_of_sky(sky: &SkyNow) -> Option<super::LightItem> {
 }
 
 /// The haze that hides what is far away.
-pub(super) fn haze(sky: &SkyNow) -> Option<Fog> {
+fn haze(sky: &SkyNow) -> Option<Fog> {
     (sky.sight > 0.0).then_some(Fog {
         color: sky.haze,
         start: sky.sight * 0.02,
@@ -294,7 +322,7 @@ impl StandardPart for WeatherPart {
                 Ok(())
             }
             Step::AfterSeeThrough if ctx.target.depth.is_some() => {
-                let facing = Facing::new(ctx.view.view_projection, ctx.view.forward);
+                let facing = Facing::new(ctx.view.view_projection);
                 for mut falling in falling(sky, ctx.view) {
                     let [r, g, b, a] = falling.color;
                     let [r, g, b] = ctx.light([r, g, b]);

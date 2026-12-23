@@ -1,8 +1,7 @@
 //! The rules of behaviours: who acts when, and what they see.
 use quasar_components::multiplayer::Replica;
 use quasar_components::{
-    BehaviourAppExt, Behaviours, ComponentsPlugin, Dice, Resting, Turn, Turns, load_entities,
-    save_entities,
+    BehaviourAppExt, Behaviours, ComponentsPlugin, Dice, Resting, Turn, Turns,
 };
 use quasar_components::{BehaviourSystems, Persistent};
 use quasar_ecs::prelude::*;
@@ -28,8 +27,7 @@ logs!(Eat eat, Sing sing, Walk walk);
 
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins(ComponentsPlugin::default())
-        .init_resource::<Log>();
+    app.add_plugins(ComponentsPlugin).init_resource::<Log>();
     app
 }
 
@@ -230,16 +228,26 @@ fn chance_is_the_same_in_every_run() {
 fn a_loaded_game_goes_on_as_if_nothing_had_happened() {
     let mut first = casino(7);
     first.run_ticks(40);
-    let file = serde_json::to_string(&save_entities(first.world_mut(), &[])).unwrap();
+    let world = first.world_mut();
+    let kept = world.query_filtered::<Entity, With<Persistent>>();
+    let kept: Vec<Entity> = { kept }.iter(world).collect();
+    let mut saved: Vec<_> = kept
+        .iter()
+        .map(|entity| quasar_reflect::reflect_entity(world, *entity))
+        .collect();
     let turns = quasar_reflect::reflect_resource(first.world(), "Turns").expect("it is registered");
     first.run_ticks(60);
 
     let mut second = app();
     second.add_behaviour::<Gambler, _>(gamble);
-    let mut saved: Vec<_> = serde_json::from_str(&file).unwrap();
     // The order in the file doesn't matter.
     saved.reverse();
-    load_entities(second.world_mut(), &saved).unwrap();
+    for components in saved {
+        let entity = second.world_mut().spawn(Persistent).id();
+        for (name, value) in components {
+            quasar_reflect::reflect_set(second.world_mut(), entity, &name, value).unwrap();
+        }
+    }
     quasar_reflect::reflect_set_resource(second.world_mut(), "Turns", turns).unwrap();
     second.run_ticks(60);
     assert_eq!(table(&mut first), table(&mut second));
@@ -312,7 +320,7 @@ fn a_behaviour_comes_from_a_file_by_name() {
 fn in_an_ordered_schedule_the_turns_come_where_the_first_behaviour_was_added() {
     let mut app = App::new();
     app.set_schedule_mode(FixedTick, ScheduleMode::Ordered)
-        .add_plugins(ComponentsPlugin::default())
+        .add_plugins(ComponentsPlugin)
         .init_resource::<Log>()
         .add_systems(FixedTick, |mut log: ResMut<Log>| log.0.push("dawn".into()))
         .add_behaviour::<Eat, _>(eat)

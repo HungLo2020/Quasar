@@ -18,7 +18,7 @@ fn game(root: &Path) -> App {
     let mut app = App::new();
     app.insert_resource(AssetRoot(root.join("assets")))
         .add_plugins((
-            ComponentsPlugin::default(),
+            ComponentsPlugin,
             ContentPlugin::new()
                 .with_folder("content")
                 .with_folders_in("packs"),

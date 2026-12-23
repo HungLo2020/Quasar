@@ -1,6 +1,6 @@
 # Host-driven
 
-A legacy-style game migrating onto Quasar one subsystem at a time.
+A game that keeps its own loop and storage and uses parts of Quasar.
 
 The game keeps its own loop (`run`) and its own storage: a 64-slot
 `Gentities` array reused lowest-free-slot first (Black Ops'
@@ -8,14 +8,11 @@ The game keeps its own loop (`run`) and its own storage: a 64-slot
 old streaming code. Each loop iteration runs the legacy frame and then
 one runtime frame (`App::frame`).
 
-What has migrated: `quasar-world` streaming runs alongside in verify
-mode (a `StreamingSource` mirrors the player), and the remote-control
-API exposes both legacy stores (`legacy.*` queries) so the inspector,
-scripts and agents can read and edit them; `legacy.audit` checks the
-engine's streaming against the chunk table.
+`Streaming` lets `quasar-world` stream the same chunks around the player, and `streaming_matches` compares the two. That is a safe
+way to move a game over: run both, compare, then drop the old code.
 
 ```sh
 cargo run -p host-driven
 ```
 
-Guide: [Bridges](../../docs/bridges.md). All examples: [docs/examples.md](../../docs/examples.md).
+All examples: [docs/examples.md](../../docs/examples.md).

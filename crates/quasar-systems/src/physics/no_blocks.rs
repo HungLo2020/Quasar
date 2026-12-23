@@ -1,5 +1,5 @@
-//! What [`super::blocks`] and [`super::lands`] are where there are none: in 2D,
-//! and without the features `voxel` and `terrain`.
+//! What [`super::blocks`], [`super::lands`] and vehicles are where there are none: in 2D,
+//! and without the features `voxel`, `terrain` and `vehicles`.
 use super::{BodyOf, RayHit};
 use quasar_components::InLevel;
 use quasar_ecs::prelude::*;
@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 #[cfg(feature = "physics-2d")]
 #[allow(dead_code)]
 pub(super) struct Mover {
-    pub entity: Entity,
+    pub id: Entity,
     pub center: Vec3,
     pub min: Vec3,
     pub max: Vec3,
@@ -95,11 +95,11 @@ impl Blocks {
 }
 
 /// There are no wheels in 2D.
-#[cfg(feature = "physics-2d")]
+#[cfg(any(feature = "physics-2d", not(feature = "vehicles")))]
 #[derive(Default)]
 pub(super) struct Vehicles;
 
-#[cfg(feature = "physics-2d")]
+#[cfg(any(feature = "physics-2d", not(feature = "vehicles")))]
 impl Vehicles {
     pub fn follow<H>(&mut self, _: &mut World, _: InLevel, _: impl Fn(Entity) -> Option<H>) {}
 

@@ -40,7 +40,7 @@ fn write_map(folder: &Path, floor: u32) {
 fn app(plugin: PhysicsPlugin, root: &Path) -> (App, Entity) {
     let mut app = App::new();
     app.insert_resource(AssetRoot(root.into()));
-    app.add_plugins((ComponentsPlugin::default(), plugin));
+    app.add_plugins((ComponentsPlugin, plugin));
     let map = app
         .world_mut()
         .spawn((

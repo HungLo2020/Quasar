@@ -27,7 +27,7 @@ Losing focus pauses an active match; resume explicitly after returning.
   --exercise-window      Exercise resize/fullscreen/filter/suspension during smoke run
   -h, --help             Show this help
 
-Controls normally load from data/config/shared/controls.json (Basalt overrides honored).
+Controls normally load from data/config/shared/controls.json (GAME_SHARED_CONFIG_DIR wins).
 Headless runs never read or write persistent game settings/records.
 An explicit --bindings preset is still validated, including in headless mode.
 Screens show the first configured binding per action; files contain all alternatives.

@@ -429,6 +429,23 @@ fn a_menu_works_with_the_keyboard_and_a_gamepad() {
 }
 
 #[test]
+fn arrows_pass_a_slider_that_is_edited_first() {
+    let mut app = app();
+    let m = menu(&mut app, UiPanel::menu());
+    let mut slider = app.world_mut().get_mut::<UiSlider>(m.slider).unwrap();
+    (slider.edit_first, slider.key_step) = (true, 25.0);
+    frame(&mut app);
+    play(&mut app, "tap ArrowDown; tap ArrowDown; tap ArrowRight");
+    assert_eq!(get::<UiSlider>(&app, m.slider).value, 20.0);
+    // The menu is built again after each change, and editing goes on.
+    app.world_mut().resource_mut::<UiScreen>().focus(m.slider);
+    play(&mut app, "tap Enter; tap ArrowRight; tap ArrowRight");
+    assert_eq!(get::<UiSlider>(&app, m.slider).value, 70.0);
+    play(&mut app, "tap Enter; tap ArrowRight");
+    assert_eq!(get::<UiSlider>(&app, m.slider).value, 70.0);
+}
+
+#[test]
 fn a_menu_gets_the_cursor_and_gives_it_back() {
     let mut app = app();
     init_window(&mut app);
@@ -493,6 +510,55 @@ fn a_panel_scrolls_and_clips_what_does_not_fit() {
     // What was scrolled away cannot be clicked where it would be.
     play(&mut app, "cursor 50 130; click left");
     assert_eq!(seen(&app).actions.len(), 1);
+}
+
+#[test]
+fn a_scroll_bar_shows_over_the_contents_and_can_be_dragged() {
+    let mut app = app();
+    let w = app.world_mut();
+    let color = [0.0, 0.5, 0.0, 1.0];
+    let list = UiPanel {
+        scroll: true,
+        scroll_bar: 8.0,
+        scroll_bar_color: color,
+        padding: 0.0,
+        gap: 0.0,
+        ..UiPanel::default()
+    };
+    let list = w
+        .spawn((list, UiPlace::default().with_size(200.0, 100.0)))
+        .id();
+    let place = UiPlace::default().with_size(200.0, 50.0);
+    let rows: Vec<Entity> = (0..10)
+        .map(|i| {
+            let button = UiButton::new(format!("{i}"), format!("{i}"));
+            w.spawn((button, place, ChildOf(list))).id()
+        })
+        .collect();
+    // It is the last thing drawn: 24 of 100 points, at the right edge.
+    let drawing = drawn(&mut app);
+    let UiShape::Box {
+        rect: thumb,
+        color: shown,
+        ..
+    } = drawing.shapes.last().unwrap().shape
+    else {
+        panic!("a bar");
+    };
+    let expected = Rect::new(192.0, 0.0, 8.0, 24.0);
+    assert_eq!((thumb, shown), (expected, color));
+    play(&mut app, "cursor 196 10; mousedown left");
+    play(&mut app, "cursor 196 86");
+    play(&mut app, "mouseup left");
+    assert_eq!(rect(&mut app, rows[9]).y, 50.0);
+    assert!(seen(&app).actions.is_empty());
+    // Without anything to scroll there is none.
+    for row in &rows[1..] {
+        app.world_mut().despawn(*row);
+    }
+    let drawing = drawn(&mut app);
+    let is_bar = |s: &UiShapeItem| matches!(s.shape, UiShape::Box { color: c, .. } if c == color);
+    assert!(!drawing.shapes.iter().any(is_bar));
 }
 
 /// A 3 by 5 PNG file (its header; nothing reads the rest).

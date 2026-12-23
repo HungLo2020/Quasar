@@ -11,11 +11,21 @@ pub const MAX_PACKET: usize = 1200;
 const HEADER: usize = 2 + 1 + 1 + 2 + 2 + 4;
 /// Frame channel byte: the message continues in the next fragment.
 const MORE: u8 = 0x80;
+/// Most reliable fragments on their way at once, and so the most the other
+/// side keeps until a missing one comes. Both sides must agree.
+const MAX_FLYING: usize = 4096;
+/// The send window begins here and never gets smaller, bytes.
+const SMALL_WINDOW: usize = 32 * 1024;
+/// Packets the receiver remembers, to acknowledge them and tell copies.
+const REMEMBERED: u16 = MAX_FLYING as u16;
+/// A packet with no acknowledgement for this long is forgotten, ms.
+const FORGET: u64 = 4000;
 
 /// A message channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Channel {
-    /// Delivered once, in order, resent until acknowledged; any size.
+    /// Delivered once, in order, resent until acknowledged; at most
+    /// [`EndpointConfig::max_message`](crate::EndpointConfig) bytes.
     Reliable,
     /// Delivered at most once, possibly out of order or not at all; at most
     /// [`FRAGMENT`] bytes.
@@ -39,33 +49,93 @@ pub struct LinkStats {
     pub send_rate: u64,
     /// Bytes received over the last full second.
     pub receive_rate: u64,
-    /// Reliable fragments waiting for acknowledgement.
+    /// Reliable fragments not yet acknowledged, those that wait to be sent
+    /// included.
     pub unacked: usize,
+    /// Most reliable bytes on their way at once, as the line allows now.
+    pub send_window: usize,
 }
 
 struct Pending {
-    id: u16,
     channel: u8,
     payload: Vec<u8>,
     sent_at: Option<u64>,
+    arrived: bool,
+}
+
+impl Pending {
+    /// Bytes in a packet, with the frame's header.
+    fn size(&self) -> usize {
+        5 + self.payload.len()
+    }
 }
 
 struct Sent {
-    seq: u16,
     at: u64,
     reliable: Vec<u16>,
+    arrived: bool,
+}
+
+/// The packets that came lately.
+struct Seen {
+    latest: u16,
+    bits: [u64; REMEMBERED as usize / 64],
+}
+
+impl Seen {
+    fn slot(seq: u16) -> (usize, u64) {
+        let bit = seq % REMEMBERED;
+        (usize::from(bit / 64), 1 << (bit % 64))
+    }
+    fn has(&self, seq: u16) -> bool {
+        let (word, bit) = Self::slot(seq);
+        self.latest.wrapping_sub(seq) < REMEMBERED && self.bits[word] & bit != 0
+    }
+    /// Notes `seq`; false if it came before.
+    fn add(&mut self, seq: u16) -> bool {
+        if newer(seq, self.latest) {
+            let ahead = seq.wrapping_sub(self.latest);
+            for k in 0..ahead.min(REMEMBERED) {
+                let (word, bit) = Self::slot(seq.wrapping_sub(k));
+                self.bits[word] &= !bit;
+            }
+            self.latest = seq;
+        }
+        if self.has(seq) {
+            return false;
+        }
+        if self.latest.wrapping_sub(seq) < REMEMBERED {
+            let (word, bit) = Self::slot(seq);
+            self.bits[word] |= bit;
+        }
+        true
+    }
 }
 
 /// Reliability state of one connection.
 pub(crate) struct Link {
     next_seq: u16,
-    remote_seq: Option<u16>,
-    remote_bits: u32,
-    acks_owed: bool,
-    next_reliable: u16,
+    seen: Seen,
+    /// Packets that came and are not acknowledged yet.
+    owed: Vec<u16>,
+    /// Fragment ID of the first of `pending`; the others follow it.
+    first_pending: u16,
     pending: VecDeque<Pending>,
     unreliable: VecDeque<Vec<u8>>,
+    /// The last packets, up to `next_seq`.
     sent: VecDeque<Sent>,
+    /// Most the send window may grow to.
+    max_window: usize,
+    /// Up to here the window doubles each round trip, then it grows slowly.
+    steady: usize,
+    /// More was waiting than the window let through.
+    held_back: bool,
+    /// Bytes lost since `lost_since`, which may be a little ahead.
+    lost: usize,
+    lost_since: u64,
+    max_message: usize,
+    /// A message was larger than `max_message`: the connection must end.
+    too_large: bool,
     expected: u16,
     out_of_order: BTreeMap<u16, (u8, Vec<u8>)>,
     assembling: Vec<u8>,
@@ -80,21 +150,35 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    pub fn new(now: u64, resend: bool) -> Self {
+    pub fn new(now: u64, resend: bool, send_window: usize, max_message: usize) -> Self {
+        let max_window = send_window.clamp(SMALL_WINDOW, MAX_FLYING * FRAGMENT);
         Self {
             next_seq: 0,
-            remote_seq: None,
-            remote_bits: 0,
-            acks_owed: false,
-            next_reliable: 0,
+            // Before the first packet, so acknowledging it says nothing.
+            seen: Seen {
+                latest: u16::MAX,
+                bits: [0; _],
+            },
+            owed: Vec::new(),
+            first_pending: 0,
             pending: VecDeque::new(),
             unreliable: VecDeque::new(),
             sent: VecDeque::new(),
+            max_window,
+            steady: max_window,
+            held_back: false,
+            lost: 0,
+            lost_since: now,
+            max_message,
+            too_large: false,
             expected: 0,
             out_of_order: BTreeMap::new(),
             assembling: Vec::new(),
             resend,
-            stats: LinkStats::default(),
+            stats: LinkStats {
+                send_window: SMALL_WINDOW,
+                ..LinkStats::default()
+            },
             window_start: now,
             window_sent: 0,
             window_received: 0,
@@ -106,6 +190,7 @@ impl Link {
     /// Queues an application message (`channel` is the frame's channel id).
     pub fn queue(&mut self, kind: Channel, channel: u8, payload: &[u8]) {
         match kind {
+            Channel::Reliable if payload.len() > self.max_message => self.too_large = true,
             Channel::Reliable => {
                 let mut chunks = payload.chunks(FRAGMENT).peekable();
                 if payload.is_empty() {
@@ -125,52 +210,108 @@ impl Link {
     }
 
     fn push_reliable(&mut self, channel: u8, payload: Vec<u8>) {
-        let id = self.next_reliable;
-        self.next_reliable = self.next_reliable.wrapping_add(1);
+        self.stats.unacked += 1;
         self.pending.push_back(Pending {
-            id,
             channel,
             payload,
             sent_at: None,
+            arrived: false,
         });
     }
 
     fn resend_after(&self) -> u64 {
+        if self.stats.rtt_ms == 0.0 {
+            return 250;
+        }
         ((self.stats.rtt_ms * 1.5) as u64).clamp(40, 1000)
+    }
+
+    /// The fragments to send now, as places in `pending`, last one first:
+    /// lost ones and new ones, as many as the window has room for.
+    fn due(&mut self, now: u64) -> Vec<usize> {
+        let resend_after = self.resend_after();
+        let lost = |p: &Pending, at: u64| self.resend && !p.arrived && now >= at + resend_after;
+        let (mut flying, mut gone) = (0, 0);
+        for p in &self.pending {
+            match p.sent_at {
+                None => break,
+                Some(at) if lost(p, at) => gone += p.size(),
+                Some(_) if p.arrived => {}
+                Some(_) => flying += p.size(),
+            }
+        }
+        if now >= self.lost_since + resend_after {
+            self.lost = 0;
+            self.lost_since = now;
+        }
+        if now >= self.lost_since {
+            self.lost += gone;
+        }
+        // A few lost packets are the line's nature; a tenth of them means
+        // that it is full.
+        if self.lost > self.stats.send_window / 10 {
+            self.stats.send_window = (self.stats.send_window / 2).max(SMALL_WINDOW);
+            self.steady = self.stats.send_window;
+            // Once for all that a full line drops together.
+            self.lost = 0;
+            self.lost_since = now + resend_after;
+        }
+        self.held_back = false;
+        let mut due = Vec::new();
+        // Oldest first, so a reliable stream never stalls behind newer data.
+        for (i, p) in self.pending.iter().enumerate().take(MAX_FLYING) {
+            if p.sent_at.is_some_and(|at| !lost(p, at)) {
+                continue;
+            }
+            flying += p.size();
+            if flying > self.stats.send_window {
+                self.held_back = true;
+                break;
+            }
+            due.push(i);
+        }
+        due.reverse();
+        due
+    }
+
+    /// The next acknowledgement: a packet, and which of the 32 before it
+    /// came. Without any owed, the latest again.
+    fn next_ack(&mut self) -> (u16, u32) {
+        let ack = self.owed.pop().unwrap_or(self.seen.latest);
+        while let Some(seq) = self.owed.last()
+            && (*seq == ack || (ack.wrapping_sub(*seq) <= 32 && self.seen.has(*seq)))
+        {
+            self.owed.pop();
+        }
+        let came = |k: &u16| self.seen.has(ack.wrapping_sub(k + 1));
+        let bits = (0..32).filter(came).fold(0, |bits, k| bits | 1 << k);
+        (ack, bits)
     }
 
     /// Builds the datagrams to send now (each starts with the data header;
     /// `flags` is left 0 for the endpoint to fill).
     pub fn flush(&mut self, now: u64, keepalive_ms: u64) -> Vec<Vec<u8>> {
         let mut packets = Vec::new();
-        let resend_after = self.resend_after();
-        // Oldest unacknowledged first, so a reliable stream never stalls
-        // behind newer data.
-        let mut due: Vec<usize> = self
-            .pending
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| match p.sent_at {
-                None => true,
-                Some(at) => self.resend && now >= at + resend_after,
-            })
-            .map(|(i, _)| i)
-            .collect();
-        due.reverse();
+        let mut due = self.due(now);
+        // Newest last, as `next_ack` takes them.
+        let latest = self.seen.latest;
+        self.owed
+            .sort_unstable_by_key(|seq| std::cmp::Reverse(latest.wrapping_sub(*seq)));
         loop {
             let mut body = Vec::with_capacity(MAX_PACKET);
             let mut reliable = Vec::new();
             while let Some(&i) = due.last() {
                 let p = &self.pending[i];
-                if HEADER + body.len() + 5 + p.payload.len() > MAX_PACKET {
+                if HEADER + body.len() + p.size() > MAX_PACKET {
                     break;
                 }
+                let id = self.first_pending.wrapping_add(i as u16);
                 let mut w = Writer(&mut body);
                 w.u8(p.channel);
-                w.u16(p.id);
+                w.u16(id);
                 w.u16(p.payload.len() as u16);
                 w.bytes(&p.payload);
-                reliable.push(p.id);
+                reliable.push(id);
                 if p.sent_at.is_some() {
                     self.stats.resent += 1;
                 }
@@ -188,39 +329,75 @@ impl Link {
                 w.bytes(&frame[1..]);
             }
             let idle = now >= self.last_sent + keepalive_ms;
-            if body.is_empty() && !self.acks_owed && !idle {
+            if body.is_empty() && self.owed.is_empty() && !idle {
                 break;
             }
             let seq = self.next_seq;
+            let (ack, ack_bits) = self.next_ack();
             self.next_seq = self.next_seq.wrapping_add(1);
             let mut packet = Vec::with_capacity(HEADER + body.len());
             let mut w = Writer(&mut packet);
             w.u16(seq);
-            w.u16(self.remote_seq.unwrap_or(0));
-            w.u32(if self.remote_seq.is_some() {
-                self.remote_bits
-            } else {
-                0
-            });
+            w.u16(ack);
+            w.u32(ack_bits);
             w.bytes(&body);
             self.sent.push_back(Sent {
-                seq,
                 at: now,
                 reliable,
+                arrived: false,
             });
-            while self.sent.len() > 512 {
-                self.sent.pop_front();
-            }
-            self.acks_owed = false;
             self.last_sent = now;
             self.count_sent(now, packet.len());
             packets.push(packet);
-            if due.is_empty() && self.unreliable.is_empty() {
+            if due.is_empty() && self.unreliable.is_empty() && self.owed.is_empty() {
                 break;
             }
         }
-        self.stats.unacked = self.pending.len();
+        self.forget_sent(now);
         packets
+    }
+
+    fn forget_sent(&mut self, now: u64) {
+        while let Some(s) = self.sent.front()
+            && (s.arrived || now > s.at + FORGET || self.sent.len() > MAX_FLYING)
+        {
+            let s = self.sent.pop_front().expect("front");
+            // A transport that is reliable itself has brought it.
+            if !self.resend && !s.arrived {
+                self.arrived(&s.reliable);
+            }
+        }
+    }
+
+    /// Notes that these fragments are with the other side.
+    fn arrived(&mut self, ids: &[u16]) {
+        let mut bytes = 0;
+        for id in ids {
+            let place = usize::from(id.wrapping_sub(self.first_pending));
+            if let Some(p) = self.pending.get_mut(place)
+                && p.sent_at.is_some()
+                && !p.arrived
+            {
+                bytes += p.size();
+                p.arrived = true;
+                p.payload = Vec::new();
+                self.stats.unacked -= 1;
+            }
+        }
+        while self.pending.front().is_some_and(|p| p.arrived) {
+            self.pending.pop_front();
+            self.first_pending = self.first_pending.wrapping_add(1);
+        }
+        // The line took all it was given, so try more.
+        if self.held_back {
+            let window = self.stats.send_window;
+            let more = if window < self.steady {
+                bytes
+            } else {
+                FRAGMENT * bytes / window
+            };
+            self.stats.send_window = (window + more).min(self.max_window);
+        }
     }
 
     fn count_sent(&mut self, now: u64, bytes: usize) {
@@ -247,76 +424,55 @@ impl Link {
         let seq = r.u16()?;
         let ack = r.u16()?;
         let ack_bits = r.u32()?;
+        // All of it is read before anything is noted: a damaged packet
+        // counts as lost.
+        let mut frames = Vec::new();
+        while !r.is_empty() {
+            let channel = r.u8()?;
+            let id = match channel & UNRELIABLE_BIT {
+                0 => Some(r.u16()?),
+                _ => None,
+            };
+            let len = usize::from(r.u16()?);
+            if len > FRAGMENT || id.is_some_and(|id| self.too_early(id)) {
+                return None;
+            }
+            frames.push((channel, id, r.take(len)?));
+        }
         self.roll_window(now);
         self.stats.packets_received += 1;
         self.stats.bytes_received += packet.len() as u64;
         self.window_received += packet.len() as u64;
         self.last_received = now;
-        // Record the remote sequence for our acks.
-        match self.remote_seq {
-            None => {
-                self.remote_seq = Some(seq);
-                self.remote_bits = 0;
-            }
-            Some(latest) if newer(seq, latest) => {
-                let shift = seq.wrapping_sub(latest) as u32;
-                self.remote_bits = if shift >= 32 {
-                    0
-                } else {
-                    (self.remote_bits << shift) | (1 << (shift - 1))
-                };
-                self.remote_seq = Some(seq);
-            }
-            Some(latest) => {
-                let back = latest.wrapping_sub(seq) as u32;
-                if back == 0 {
-                    // Duplicate of the latest packet.
-                } else if back <= 32 {
-                    self.remote_bits |= 1 << (back - 1);
-                }
-            }
-        }
-        self.acks_owed = true;
         // Their acks of our packets.
-        let mut acked = Vec::new();
-        self.sent.retain(|s| {
-            let back = ack.wrapping_sub(s.seq) as u32;
-            let hit =
-                s.seq == ack || ((1..=32).contains(&back) && ack_bits & (1 << (back - 1)) != 0);
-            if hit {
-                acked.push((s.at, s.reliable.clone()));
+        for back in 0..=32u16 {
+            if back == 0 || ack_bits & (1 << (back - 1)) != 0 {
+                self.acknowledged(ack.wrapping_sub(back), now);
             }
-            !hit
-        });
-        for (at, ids) in acked {
-            let sample = now.saturating_sub(at) as f64;
-            self.stats.rtt_ms = if self.stats.rtt_ms == 0.0 {
-                sample.max(0.001)
-            } else {
-                self.stats.rtt_ms * 0.875 + sample * 0.125
-            };
-            self.pending.retain(|p| !ids.contains(&p.id));
         }
-        self.stats.unacked = self.pending.len();
-        // Frames.
+        self.forget_sent(now);
+        self.owed.push(seq);
         let mut out = Vec::new();
-        while !r.is_empty() {
-            let channel = r.u8()?;
-            if channel & UNRELIABLE_BIT != 0 {
-                let len = r.u16()? as usize;
-                out.push((channel & 0x3f, r.take(len)?.to_vec()));
+        if !self.seen.add(seq) {
+            return Some(out);
+        }
+        for (channel, id, payload) in frames {
+            let Some(id) = id else {
+                out.push((channel & 0x3f, payload.to_vec()));
                 self.stats.delivered += 1;
                 continue;
-            }
-            let id = r.u16()?;
-            let len = r.u16()? as usize;
-            let payload = r.take(len)?.to_vec();
+            };
             if id == self.expected || newer(id, self.expected) {
-                self.out_of_order.entry(id).or_insert((channel, payload));
+                let frame = || (channel, payload.to_vec());
+                self.out_of_order.entry(id).or_insert_with(frame);
             }
         }
         while let Some((channel, payload)) = self.out_of_order.remove(&self.expected) {
             self.expected = self.expected.wrapping_add(1);
+            if self.assembling.len() + payload.len() > self.max_message {
+                self.too_large = true;
+                break;
+            }
             self.assembling.extend_from_slice(&payload);
             if channel & MORE == 0 {
                 out.push((channel & 0x3f, std::mem::take(&mut self.assembling)));
@@ -324,6 +480,41 @@ impl Link {
             }
         }
         Some(out)
+    }
+
+    /// Whether a fragment is further ahead than the other side may send.
+    fn too_early(&self, id: u16) -> bool {
+        newer(id, self.expected) && usize::from(id.wrapping_sub(self.expected)) >= MAX_FLYING
+    }
+
+    fn acknowledged(&mut self, seq: u16, now: u64) {
+        let back = usize::from(self.next_seq.wrapping_sub(seq));
+        let Some(place) = self.sent.len().checked_sub(back) else {
+            return;
+        };
+        let Some(s) = self.sent.get_mut(place).filter(|s| !s.arrived) else {
+            return;
+        };
+        s.arrived = true;
+        let reliable = std::mem::take(&mut s.reliable);
+        let sample = now.saturating_sub(s.at) as f64;
+        self.stats.rtt_ms = if self.stats.rtt_ms == 0.0 {
+            sample.max(0.001)
+        } else {
+            self.stats.rtt_ms * 0.875 + sample * 0.125
+        };
+        self.arrived(&reliable);
+    }
+
+    /// Why this connection has to end now, if it does.
+    pub fn ended(&self, now: u64, timeout_ms: u64) -> Option<&'static str> {
+        if self.too_large {
+            Some("message too large")
+        } else if now > self.last_received + timeout_ms {
+            Some("timed out")
+        } else {
+            None
+        }
     }
 }
 

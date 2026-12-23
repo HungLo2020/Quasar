@@ -341,15 +341,6 @@ struct GroundFiles(Files<Grounds>);
 /// Runs [`Terrain`]s. The physics and standard render plugins add it.
 pub struct TerrainPlugin;
 
-impl TerrainPlugin {
-    /// Adds it, unless the app has it already.
-    pub fn ensure(app: &mut App) {
-        if !app.world().contains_resource::<GroundFiles>() {
-            app.add_plugins(Self);
-        }
-    }
-}
-
 /// The systems that make and save lands, in `PreTick` and `Extract`, and
 /// find what is seen of them, in `Extract`.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]

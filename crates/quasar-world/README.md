@@ -2,7 +2,7 @@
 
 Quasar's shared world model.
 
-* `cell`: cells, neighborhoods and the level (dimension) registry.
+* `cell`: cells, neighborhoods and level (dimension) numbers.
 * `graph`: tickets and level-based distance propagation (player,
   forced and expiring tickets; games map levels to their own statuses),
   immediate or deferred with a work budget, plus an ordered write log
@@ -16,11 +16,8 @@ Quasar's shared world model.
 * `worker`: background IO for any store (coalesced or ordered writes,
   encoding on the worker, typed read-your-writes, peeking at waiting
   writes, parallel reads on the caller's threads, flush).
-* `runtime` (feature `runtime`): `runtime::WorldStreams`
-  and `runtime::StreamingSource` for quasar-runtime
-  apps.
 
-Everything except the `runtime` module works without the engine layer.
+It needs nothing from the engine layer. Block worlds, tile worlds and saves build on it.
 
 ## Using it
 

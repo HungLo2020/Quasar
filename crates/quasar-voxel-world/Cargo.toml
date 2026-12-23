@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Voxel backend for Quasar's world model: section policies, a configurable light engine (levels, colour channels, any sky direction, per-side blocking), a staged generation pipeline on the job pool, chunk-column codecs and a conformance kit."
+description = "Voxel backend for Quasar's world model: section policies, a configurable light engine (levels, colour channels, any sky direction, per-side blocking), a staged generation pipeline on the job pool and chunk-column codecs."
 
 [features]
 default = []
@@ -22,18 +22,14 @@ live = [
 quasar-ecs = { workspace = true, optional = true }
 quasar-jobs.workspace = true
 quasar-math.workspace = true
-quasar-voxel = { workspace = true, features = ["serde"] }
+quasar-voxel.workspace = true
 quasar-voxel-mesh = { workspace = true, optional = true, features = ["jobs"] }
 quasar-voxel-view = { workspace = true, optional = true }
 quasar-world.workspace = true
-postcard.workspace = true
 serde.workspace = true
-# Positions must come back exactly as they were saved.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde_json.workspace = true
 toml = { version = "0.9", optional = true }
 
 [dev-dependencies]
-quasar-ecs.workspace = true
-quasar-net.workspace = true
-quasar-replicate.workspace = true
+quasar-test = { workspace = true, features = ["voxel"] }
 tempfile.workspace = true

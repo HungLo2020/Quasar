@@ -12,7 +12,7 @@ const PLACE: Vec3 = Vec3::new(100.0, 10.0, 0.0);
 
 fn app(foliage: Foliage) -> (App, Entity) {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::three_d()));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::three_d()));
     let world = app.world_mut();
     let place = Transform::from_translation(PLACE);
     let entity = world.spawn((Terrain::default(), foliage, place)).id();
@@ -134,8 +134,8 @@ fn files_say_what_grows_and_only_what_is_near_is_listed() {
     ]}"#;
     std::fs::write(folder.path().join("plants.json"), text).unwrap();
     let mut app = App::new();
-    app.add_plugins(ComponentsPlugin::default());
-    TerrainPlugin::ensure(&mut app);
+    app.add_plugins(ComponentsPlugin);
+    app.add_plugins(TerrainPlugin);
     app.insert_resource(AssetRoot(folder.path().to_owned()));
     let foliage = |plants: &str| Foliage {
         plants: plants.into(),

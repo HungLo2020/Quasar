@@ -170,7 +170,7 @@ fn weight(look: &Look, place: &Affine3A, eye: Vec3) -> f32 {
 pub(super) fn look_at(snapshot: &RenderSnapshot<'_>, eye: Vec3) -> Option<SceneLook> {
     // A sky's haze is below all looks. One for the whole scene without a fog
     // of its own leaves it.
-    let haze = super::sky::sky_of(snapshot).and_then(super::sky::haze);
+    let haze = super::backdrop(snapshot).and_then(|sky| sky.haze);
     let mut mixed = haze.map(|fog| SceneLook {
         fog: Some(fog),
         ..nothing()
@@ -189,10 +189,12 @@ pub(super) fn look_at(snapshot: &RenderSnapshot<'_>, eye: Vec3) -> Option<SceneL
         }
     }
     // Under water one sees nothing else.
-    let light = super::sky::sky_of(snapshot).map_or([0.8; 3], |sky| {
-        let sun = sky.light.map_or(0.0, |l| l.intensity * 0.6);
+    #[cfg(feature = "water")]
+    let light = super::backdrop(snapshot).map_or([0.8; 3], |sky| {
+        let sun = sky.light * 0.6;
         sky.ambient.map(|c| c + sun)
     });
+    #[cfg(feature = "water")]
     if let Some(fog) = super::water::fog_at(snapshot, eye, light) {
         mixed.get_or_insert_with(nothing).fog = Some(fog);
     }
@@ -359,7 +361,21 @@ impl StandardPart for Looks {
             Some(chain) => chain,
             None => self.chain.insert(PostChain::new(ctx.gpu)?),
         };
-        ctx.submit(chain.prepare_scene(ctx.gpu, scene, ctx.output, &settings)?);
+        let (picture, size) = (scene.color_view(), scene.size());
+        let mut encoder = ctx.gpu.encoder("looks");
+        quasar_frame::validation_scope(ctx.gpu, || {
+            let (gpu, output) = (ctx.gpu, ctx.output);
+            chain.record_steps(
+                gpu,
+                &mut encoder,
+                picture,
+                size,
+                output,
+                &settings,
+                ctx.steps,
+            )
+        })??;
+        ctx.submit(encoder.finish());
         ctx.count(1, 0);
         Ok(())
     }

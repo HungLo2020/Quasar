@@ -82,6 +82,9 @@ fn unit_density() -> f32 {
     1.0
 }
 
+/// All bits of `BlockDef::mounts`.
+const ALL_FACES: u8 = 0x3f;
+
 /// The full cell, `[0, 0, 0]..[1, 1, 1]`.
 pub const UNIT_BOUNDS: [[f32; 3]; 2] = [[0.; 3], [1.; 3]];
 
@@ -138,7 +141,7 @@ impl BlockDef {
             name: name.to_owned(),
             footprint: vec![IVec3::ZERO],
             faces: [FaceShape::Full; 6],
-            mounts: 0x3f,
+            mounts: ALL_FACES,
             opaque: true,
             full_cube: true,
             layer: Layer::Opaque,
@@ -463,6 +466,16 @@ impl BlockCatalog {
         face: Face,
     ) -> bool {
         let b = a + face.normal();
+        let holds = |cell| {
+            let id = volume.get(ch.block, cell);
+            id != AIR
+                && self
+                    .get(id)
+                    .is_some_and(|def| def.mounts & ALL_FACES == ALL_FACES)
+        };
+        if holds(a) && holds(b) {
+            return true;
+        }
         let (Some(anchor_a), Some(anchor_b)) =
             (self.anchor_of(volume, ch, a), self.anchor_of(volume, ch, b))
         else {

@@ -1,5 +1,5 @@
 //! The compound: Nightwatch's courtyard as a brush map with cells and
-//! portals (the Black Ops-shaped map fixture for `quasar-brush`).
+//! portals (the Black Ops-shaped map fixture for [`brush`](crate::brush)).
 //!
 //! The courtyard (x and z within 15.5) is walled. A two-room bunker lies
 //! north of it and a shed east of it; doors are portals. The courtyard's
@@ -7,8 +7,8 @@
 //! are static props. `assets/maps/compound.json` is this map
 //! written out; a test keeps the two equal.
 
+use crate::brush::{Aabb, Brush, Cell, MapFile, Portal, Shape, StaticProp, contents};
 use crate::props::{Prop, courtyard};
-use quasar_brush::{Aabb, Brush, Cell, MapFile, Portal, Shape, StaticProp, contents};
 use quasar_math::{Quat, Vec3};
 use quasar_physics::dim3::Shape3;
 

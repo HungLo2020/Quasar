@@ -1,10 +1,11 @@
 //! Many block grids in one level: finding the block under a ray, and what
 //! happens when one comes apart.
 use super::{CellSpace, Started, VoxelSystems, VoxelWorld, Voxels};
-use quasar_components::multiplayer::Replica;
+use quasar_components::multiplayer::{Replica, Shared};
 use quasar_components::physics::{Body, Velocity};
 use quasar_components::{
-    GlobalTransform, InLevel, Level, OriginMoved, Transform, WorldPosition, propagate_transforms,
+    GlobalTransform, InLevel, Level, OriginMoved, Persistent, Transform, WorldPosition,
+    propagate_transforms,
 };
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, DVec3, IVec3, Vec3};
@@ -141,6 +142,13 @@ impl VoxelGrids {
             }
         }
         best
+    }
+
+    /// The box of cells with blocks of a whole one, as of the last tick:
+    /// its first corner and the one after its last cell.
+    #[cfg(feature = "saves")]
+    pub(crate) fn cells(&self, entity: Entity) -> Option<(DVec3, DVec3)> {
+        self.known.get(&entity)?.bounds
     }
 
     fn forget(&mut self, entity: Entity) {
@@ -313,6 +321,10 @@ fn spawn(world: &mut World, from: Entity, piece: Voxels, center: Option<Vec3>) -
     let position = world.get::<WorldPosition>(from).copied();
     let position = position.filter(|_| above(&from) == level);
     let body = body_of(world, from);
+    let mut whole = std::iter::successors(Some(from), above);
+    let saved = whole.any(|e| world.get::<Persistent>(e).is_some());
+    let mut whole = std::iter::successors(Some(from), above);
+    let shared = whole.find_map(|e| world.get::<Shared>(e).cloned());
     let settings = world.get::<VoxelWorld>(from).map(|w| VoxelWorld {
         changes: String::new(),
         whole: true,
@@ -353,6 +365,13 @@ fn spawn(world: &mut World, from: Entity, piece: Voxels, center: Option<Vec3>) -
     }
     if let Some(started) = started {
         new.insert(started);
+    }
+    // Who saves or shares the whole does so with its pieces.
+    if saved {
+        new.insert(Persistent);
+    }
+    if let Some(shared) = shared {
+        new.insert(shared);
     }
     let piece = new.id();
     world.trigger(VoxelSplit { from, piece });

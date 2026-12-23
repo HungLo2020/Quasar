@@ -45,7 +45,7 @@ fn ciphers(key: u8) -> (Box<dyn StreamCipher>, Box<dyn StreamCipher>) {
     )
 }
 
-/// Minecraft-style compression header: VarInt uncompressed length (0 when
+/// A game's own compression header: VarInt uncompressed length (0 when
 /// under the threshold), then the body (here run-length coded).
 struct Threshold(usize);
 impl PacketTransform for Threshold {

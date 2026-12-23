@@ -16,6 +16,11 @@
 //! Quasar's, in [`StandardParts`]. (Whole features after the frame go in
 //! the composer: [`StandardRenderPlugin::with_features`].)
 //!
+//! What only some games draw has a feature of its own: `terrain` (also plants),
+//! `sky` (also weather), `water`, `tilemap`, `particles`, `lights-2d` and
+//! `voxel`. A scene with something that this build cannot draw says which one
+//! it needs.
+//!
 //! Meshes and glTF models go through `quasar-render-3d`'s forward surface
 //! pipeline (directional, point and spot lights, with shadows), as do
 //! sprites and text.
@@ -25,7 +30,8 @@ use crate::runtime::{Extracted, RenderGraphPlugin, RenderSetup};
 use crate::{CameraOverride, Composer};
 use quasar_components::multiplayer::{Elsewhere, SeenByOthers};
 use quasar_components::render::{
-    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewAnimations, PreviewEye,
+    Projection, Sprite, Text,
 };
 use quasar_components::{
     BouncedLight, DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems,
@@ -36,12 +42,17 @@ use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4 as GMat4, Vec3};
 use quasar_render_3d::{Attenuation, LightCookie, Mat4};
 use quasar_runtime::{App, Extract, Frame, Plugin, WindowSize};
-use quasar_systems::sky::{SkyNow, SkyPlugin, SkySystems};
+#[cfg(feature = "sky")]
+use quasar_systems::sky::SkyNow;
 use quasar_systems::sprites::{SHEET, SpriteSheets};
 use std::sync::Arc;
 
 mod bounced;
+#[cfg(any(feature = "particles", feature = "sky"))]
+mod facing;
+#[cfg(feature = "terrain")]
 mod foliage;
+#[cfg(feature = "lights-2d")]
 mod light2d;
 mod looks;
 mod material;
@@ -49,34 +60,45 @@ mod models;
 mod objects;
 mod occlusion;
 mod pack;
+#[cfg(feature = "particles")]
 mod particles;
 mod probes;
 mod screen;
 mod shadows;
+#[cfg(feature = "sky")]
 mod sky;
 mod sprites;
 mod steps;
 mod surroundings;
+#[cfg(feature = "terrain")]
 mod terrain;
+#[cfg(feature = "tilemap")]
 mod tilemap;
 mod ui;
 #[cfg(feature = "voxel")]
 mod voxel;
+#[cfg(feature = "water")]
 mod water;
 
+#[cfg(feature = "terrain")]
 pub use foliage::{FoliageDrawing, FoliageFrame, FoliageItem, extract_foliage};
+#[cfg(feature = "lights-2d")]
 pub use light2d::{Light2dFrame, extract_lights_2d};
 pub use looks::{LookFrame, extract_looks};
 pub use models::{Models, SceneModel};
 pub use pack::{PackFrame, extract_pack};
+#[cfg(feature = "particles")]
 pub use particles::{ParticleFrame, ParticleItem, extract_particles};
 pub use probes::ProbeItem;
+#[cfg(feature = "sky")]
 pub use sky::{SkyFrame, extract_sky};
 pub use steps::{
     SceneSky, SceneView, SeeThrough, ShadowMap, StandardFeature, StandardPart, StandardParts, Step,
     StepContext,
 };
+#[cfg(feature = "terrain")]
 pub use terrain::{TerrainDrawing, TerrainFrame, TerrainItem, extract_terrains};
+#[cfg(feature = "tilemap")]
 pub use tilemap::{TileMapFrame, TileMapItem, extract_tile_maps};
 pub use ui::{UI_ORDER, UiFeature, extract_ui};
 #[cfg(feature = "voxel")]
@@ -85,6 +107,7 @@ pub use voxel::{
 };
 
 pub use quasar_components::AssetRoot;
+#[cfg(feature = "water")]
 pub use water::{WaterFrame, WaterItem, extract_water};
 
 /// The chosen game camera.
@@ -162,6 +185,10 @@ fn order(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> std::cmp::Ordering {
     a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
 }
 
+/// The system that makes the [`StandardFrame`].
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct StandardSystems;
+
 /// Not what only others see.
 type Shown = Or<(Without<SeenByOthers>, With<Elsewhere>)>;
 
@@ -191,7 +218,8 @@ pub fn extract_standard(
     probes: Query<(Entity, &ReflectionProbe, &GlobalTransform, &InLevel)>,
     root: Res<AssetRoot>,
     mut sheets: ResMut<SpriteSheets>,
-    sky: Res<SkyNow>,
+    #[cfg(feature = "sky")] sky: Option<Res<SkyNow>>,
+    (models, preview): (Option<Res<Models>>, Option<Res<PreviewAnimations>>),
 ) {
     // Only what is where the camera is.
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
@@ -222,7 +250,10 @@ pub fn extract_standard(
                 mesh: m.clone(),
                 world: cols(&at(e, g)),
                 animation: animation.map(|(a, state)| {
-                    if state.duration > 0.0 {
+                    let watched = preview.as_ref().and_then(|p| p.0.get(&e));
+                    if let (Some(seconds), Some(models)) = (watched, &models) {
+                        models::watched(models, m, a, *seconds)
+                    } else if state.duration > 0.0 {
                         state.clone()
                     } else {
                         // Not started (an editor's scene): its first pose.
@@ -301,7 +332,8 @@ pub fn extract_standard(
             .partial_cmp(&b.position)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    if let Some(sun) = sky::light_of_sky(&sky) {
+    #[cfg(feature = "sky")]
+    if let Some(sun) = sky.and_then(|sky| sky::light_of_sky(&sky)) {
         frame.lights.insert(0, sun);
     }
     out.insert(frame);
@@ -407,7 +439,9 @@ type FeatureFactory = Arc<dyn Fn(&Gpu, &mut Composer) -> GraphicsResult<()> + Se
 /// Most lights a frame is drawn with.
 const MAX_LIGHTS: usize = 32;
 
-/// Where Quasar's `objects` part is among the [`StandardParts`].
+/// Where Quasar's `objects` part is among the [`StandardParts`]. Of what is
+/// equally far on one layer, sprites are in front of tile maps and particles
+/// in front of both.
 pub const OBJECTS_ORDER: i32 = 0;
 
 /// Where Quasar's `lights 2d` part is among the [`StandardParts`]. What it
@@ -453,15 +487,7 @@ impl StandardRenderPlugin {
 
 impl Plugin for StandardRenderPlugin {
     fn build(&self, app: &mut App) {
-        if !app
-            .world()
-            .contains_resource::<quasar_reflect::TypeRegistry>()
-            || !app
-                .world()
-                .contains_resource::<quasar_components::Sections>()
-        {
-            app.add_plugins(quasar_components::ComponentsPlugin::default());
-        }
+        app.add_plugins(quasar_components::ComponentsPlugin);
         let extra = self.extra.clone();
         app.add_plugins((RenderGraphPlugin, quasar_systems::ui::UiPlugin))
             .init_resource::<AssetRoot>()
@@ -469,33 +495,15 @@ impl Plugin for StandardRenderPlugin {
                 Extract,
                 (
                     extract_standard
+                        .in_set(StandardSystems)
                         .after(MotionSystems)
-                        .after(SkySystems)
                         .after(quasar_systems::sprites::SpriteSystems),
-                    extract_sky.after(SkySystems),
-                    extract_water.after(SkySystems),
-                    extract_tile_maps
-                        .after(MotionSystems)
-                        .after(quasar_systems::tilemap::TileMapSystems),
-                    (extract_terrains, extract_foliage)
-                        .after(quasar_systems::terrain::TerrainSystems)
-                        .after(SkySystems),
-                    extract_particles
-                        .after(MotionSystems)
-                        .after(quasar_systems::particles::ParticleSystems),
-                    extract_lights_2d.after(MotionSystems),
                     (extract_looks, extract_pack).after(MotionSystems),
                     extract_ui,
                 ),
             );
-        quasar_systems::tilemap::TileMapPlugin::ensure(app);
-        quasar_systems::follow::FollowCameraPlugin::ensure(app);
-        quasar_systems::terrain::TerrainPlugin::ensure(app);
-        SkyPlugin::ensure(app);
-        quasar_systems::water::WaterPlugin::ensure(app);
-        quasar_systems::values::ValuesPlugin::ensure(app);
-        quasar_systems::particles::ParticlePlugin::ensure(app);
-        quasar_systems::sprites::SpritePlugin::ensure(app);
+        app.add_plugins(quasar_systems::follow::FollowCameraPlugin);
+        app.add_plugins(quasar_systems::sprites::SpritePlugin);
         let root = app.world().resource::<AssetRoot>().0.clone();
         let models = Models::new(root.clone());
         app.insert_resource(models.clone())
@@ -508,8 +516,29 @@ impl Plugin for StandardRenderPlugin {
         );
         let library = models.clone();
         ahead.add(&["glb", "gltf"], move |file| library.read(file));
-        let plant_models = models.clone();
         let parts = StandardParts::of(app.world_mut());
+        #[cfg(feature = "terrain")]
+        {
+            terrain::install(app, &parts, &root);
+            foliage::install(app, &parts, models.clone());
+        }
+        #[cfg(feature = "sky")]
+        {
+            sky::install(app, &parts, &root);
+            app.configure_sets(
+                Extract,
+                StandardSystems.after(quasar_systems::sky::SkySystems),
+            );
+        }
+        #[cfg(feature = "water")]
+        water::install(app, &parts);
+        #[cfg(feature = "tilemap")]
+        tilemap::install(app, &parts, &root);
+        #[cfg(feature = "particles")]
+        particles::install(app, &parts, &root);
+        #[cfg(feature = "lights-2d")]
+        light2d::install(app, &parts, &root);
+        needs_features(app);
         let assets = root.clone();
         parts.add(OBJECTS_ORDER, "objects", move |gpu| {
             let part = objects::Objects::new(gpu, assets.clone(), models.clone())?;
@@ -540,35 +569,8 @@ impl Plugin for StandardRenderPlugin {
         parts.add(OBJECTS_ORDER + 1, "sprites", move |gpu| {
             Ok(Box::new(sprites::Sprites::new(gpu, assets.clone())?))
         });
-        // Of what is equally far on one layer, sprites are in front of tiles
-        // and particles in front of both.
-        let assets = root.clone();
-        parts.add(SKY_ORDER, "sky", move |gpu| {
-            Ok(Box::new(sky::SkyPart::new(gpu, assets.clone())?))
-        });
         parts.add(SKY_ORDER - 10, occlusion::NAME, |_| {
             Ok(Box::new(occlusion::Occlusion::default()))
-        });
-        parts.add(WATER_ORDER, "water", |gpu| {
-            Ok(Box::new(water::WaterPart::new(gpu)?))
-        });
-        parts.add(WEATHER_ORDER, "weather", |gpu| {
-            Ok(Box::new(sky::WeatherPart::new(gpu)?))
-        });
-        let assets = root.clone();
-        let drawing = TerrainDrawing::default();
-        app.insert_resource(drawing.clone());
-        parts.add(TERRAIN_ORDER, "terrain", move |_| {
-            let part = terrain::Terrains::new(assets.clone(), drawing.clone());
-            Ok(Box::new(part))
-        });
-        let drawing = FoliageDrawing::default();
-        app.insert_resource(drawing.clone());
-        parts.add(FOLIAGE_ORDER, "foliage", move |_| {
-            Ok(Box::new(foliage::FoliagePart::new(
-                plant_models.clone(),
-                drawing.clone(),
-            )))
         });
         let assets = root.clone();
         parts.add(LOOKS_ORDER - 10, "shader pack", move |_| {
@@ -576,18 +578,6 @@ impl Plugin for StandardRenderPlugin {
         });
         parts.add(LOOKS_ORDER, "looks", |_| {
             Ok(Box::new(looks::Looks::default()))
-        });
-        let assets = root.clone();
-        parts.add(LIGHTS_2D_ORDER, "lights 2d", move |gpu| {
-            Ok(Box::new(light2d::Lights2d::new(gpu, assets.clone())?))
-        });
-        let assets = root.clone();
-        parts.add(OBJECTS_ORDER - 10, "tile maps", move |gpu| {
-            Ok(Box::new(tilemap::TileMaps::new(gpu, assets.clone())?))
-        });
-        let assets = root.clone();
-        parts.add(OBJECTS_ORDER + 10, "particles", move |gpu| {
-            Ok(Box::new(particles::ParticlePart::new(gpu, assets.clone())?))
         });
         app.insert_resource(RenderSetup::new(move |gpu| {
             let mut composer = Composer::new();
@@ -599,6 +589,56 @@ impl Plugin for StandardRenderPlugin {
             Ok(composer)
         }));
     }
+}
+
+/// What a sky does to the scene in front of it.
+#[cfg_attr(not(feature = "water"), allow(dead_code))]
+struct Backdrop {
+    horizon: [f32; 3],
+    ambient: [f32; 3],
+    /// How bright its sun or moon is.
+    light: f32,
+    haze: Option<quasar_render_3d::Fog>,
+}
+
+#[cfg(feature = "sky")]
+use sky::backdrop;
+
+#[cfg(not(feature = "sky"))]
+fn backdrop(_: &crate::RenderSnapshot<'_>) -> Option<Backdrop> {
+    None
+}
+
+/// Says it once when a scene has something that this build cannot draw.
+#[allow(unused_variables)]
+fn needs_features(app: &mut App) {
+    #[allow(unused_macros)]
+    macro_rules! needs {
+        ($feature:literal: $($component:ident),*) => {$(
+            app.world_mut().add_observer(
+                |_: On<Add<quasar_components::$component>>, mut said: Local<bool>| {
+                    if !std::mem::replace(&mut *said, true) {
+                        eprintln!(concat!(
+                            "standard renderer: a scene has a ", stringify!($component),
+                            ", which needs the feature `", $feature, "` of quasar"
+                        ));
+                    }
+                },
+            );
+        )*};
+    }
+    #[cfg(not(feature = "terrain"))]
+    needs!("terrain": Terrain, LoosePlant);
+    #[cfg(not(feature = "sky"))]
+    needs!("sky": Sky, Weather);
+    #[cfg(not(feature = "water"))]
+    needs!("water": Water);
+    #[cfg(not(feature = "tilemap"))]
+    needs!("tilemap": TileMap, TileWorld);
+    #[cfg(not(feature = "particles"))]
+    needs!("particles": Particles);
+    #[cfg(not(feature = "lights-2d"))]
+    needs!("lights-2d": Lighting2d);
 }
 
 fn projection(p: Projection, aspect: f32) -> GMat4 {
@@ -636,7 +676,7 @@ fn view_of(
     looks::applied(
         looks::look_at(snapshot, view.eye),
         view,
-        sky::sky_of(snapshot).is_some(),
+        backdrop(snapshot).is_some(),
     )
 }
 
@@ -648,7 +688,7 @@ fn camera_view(
     let camera = frame.and_then(|f| f.camera);
     let camera = camera.map_or_else(Camera::default, |c| c.camera);
     let (mut clear, mut ambient) = (camera.clear_color, camera.ambient);
-    if let Some(sky) = sky::sky_of(snapshot) {
+    if let Some(sky) = backdrop(snapshot) {
         let [r, g, b] = sky.horizon;
         (clear, ambient) = ([r, g, b, 1.0], sky.ambient);
     }

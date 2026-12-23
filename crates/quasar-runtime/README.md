@@ -35,6 +35,10 @@ the game from code (`InputCommand` lines such as `press KeyD`): remote
 control, the editor and tests use it. A key pressed between two ticks reaches
 exactly one tick.
 
+With the `gamepads` feature, controllers play the window's `Input` too, and the
+`Gamepads` resource makes the one in use vibrate. See
+[controller input](../../docs/controller-input.md#in-a-game-made-of-components).
+
 `game_dir("scenes/main.scene.json", project)` finds the game's files: beside
 the program in a finished build, else in the source project.
 `main_scene(include_str!("../../quasar.toml"))` is the scene a game starts

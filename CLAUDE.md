@@ -10,9 +10,18 @@
   [docs/releasing.md](docs/releasing.md).
 - Never cut a release (version bump, tag, the `update-and-push` skill) unless
   the project owner has said to.
+- Before building anything, also for an issue, answer: does this belong in a
+  general engine, or is it the rules of one kind of game? If it belongs, what is
+  the smallest clean and fast form? Write the answers in the issue or commit; if
+  it doesn't belong, don't build it here:
+  [docs/architecture.md](docs/architecture.md#does-it-belong-here).
+- A feature is written once, in a library that works without the ECS, and its
+  component only calls it. Anything added to a library, also for one game's
+  issue, reaches the component in the same release, or the commit says why not:
+  [docs/architecture.md](docs/architecture.md#two-ways-to-use-a-feature-one-implementation).
 - Stress-test voxel work with the existing `examples/voxel-blocks`
   (`budgets.json`, `tools/check_budgets.py`); don't add another block game.
-- Every push to `main` runs the Full checks workflow (the whole
-  `tools/full_checks.py` matrix on GitHub Actions). A release commit
+- Every commit on `main` passes the Full checks workflow (the whole
+  `tools/full_checks.py` matrix on GitHub Actions), on its branch or on `main`. A release commit
   (`Release Quasar X.Y.Z`) is tagged and published by that workflow, never by
   hand: [docs/releasing.md](docs/releasing.md).

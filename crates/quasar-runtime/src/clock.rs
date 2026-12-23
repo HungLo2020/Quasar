@@ -15,15 +15,14 @@ pub enum ClockMode {
 /// What happens to elapsed time that exceeds the catch-up cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Backlog {
-    /// Discard it (a server that fell behind skips ahead, as Minecraft does).
+    /// Discard it (a server that fell behind skips ahead).
     #[default]
     Drop,
     /// Keep it and run it in later frames.
     Keep,
     /// Discard the whole ticks past the cap but keep the fraction into the
     /// next tick, so [`Clock::interpolation`] and the next tick's phase stay
-    /// continuous with wall time after a stall (Minecraft's client timer
-    /// runs at most 10 ticks and keeps its partial tick this way).
+    /// continuous with wall time after a stall.
     DropWhole,
 }
 
@@ -180,7 +179,7 @@ impl Clock {
     }
 
     /// Runs `ticks` ticks as fast as the frame budget allows, ignoring the
-    /// tick rate and freeze (Minecraft's `/tick sprint`). When the sprint
+    /// tick rate and freeze. When the sprint
     /// ends the clock returns to the mode it had before, without replaying
     /// the time the sprint took, and [`last_sprint`](Self::last_sprint)
     /// reports the ticks run and the time taken.

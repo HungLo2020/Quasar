@@ -1,7 +1,6 @@
 //! The shapes of liquid in a chunk of a tile map.
-use quasar_render_3d::Vertex;
-use quasar_systems::tilemap::{Grid, Liquid};
-use quasar_tilemap::CHUNK_SIZE;
+use super::*;
+use quasar_systems::tilemap::Liquid;
 use std::collections::BTreeMap;
 
 /// How much of a tile the line on top of a liquid takes.
@@ -97,4 +96,136 @@ pub(super) fn shapes(grid: &Grid, at: (i32, i32), size: [f32; 2]) -> BTreeMap<u8
         }
     }
     out
+}
+
+/// The liquid in a chunk.
+pub(super) struct Pool {
+    grid: u64,
+    versions: [u64; 4],
+    /// Each with its color.
+    parts: Vec<(GpuMesh, [u8; 4])>,
+    seen: u64,
+}
+
+pub(super) type Pools = HashMap<(Entity, (i32, i32)), Pool>;
+
+impl TileMaps {
+    pub(super) fn release_liquids(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        for (_, pool) in self.pools.drain() {
+            for (mut mesh, _) in pool.parts {
+                mesh.release(gpu)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes the liquid of maps ready, in front of their layers.
+    pub(super) fn liquids(
+        &mut self,
+        maps: &[TileMapItem],
+        ctx: &StepContext<'_>,
+    ) -> GraphicsResult<()> {
+        for item in maps {
+            self.liquid(item, ctx)?;
+        }
+        let now = self.frame;
+        for (_, old) in self.pools.extract_if(|_, p| now - p.seen > KEEP) {
+            for (mut mesh, _) in old.parts {
+                mesh.release(ctx.gpu)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes the liquid of a map ready, in front of its layers.
+    fn liquid(&mut self, item: &TileMapItem, ctx: &StepContext<'_>) -> GraphicsResult<()> {
+        let world = GMat4::from_cols_array_2d(&item.world);
+        let [tw, th] = item.grid.tile_size();
+        let size = [
+            item.map.tile_size,
+            item.map.tile_size * th as f32 / tw as f32,
+        ];
+        let Some(rules) = item.grid.liquid_rules().filter(|_| world.is_finite()) else {
+            return Ok(());
+        };
+        let (gpu, exact) = (ctx.gpu, world.as_dmat4());
+        for (at, _) in item.grid.liquid_chunks() {
+            let model = corner_of(exact, at, size, DVec3::ZERO);
+            let most = [size[0], -size[1]].map(|v| v * CHUNK_SIZE as f32);
+            if !in_view(ctx.view.view_projection * model, [0.0, 0.0], most) {
+                continue;
+            }
+            let versions = versions(&item.grid, at);
+            let key = (item.entity, at);
+            if self
+                .pools
+                .get(&key)
+                .is_none_or(|p| (p.grid, p.versions) != (item.id, versions))
+            {
+                let mut parts = Vec::new();
+                for (kind, [body, surface]) in shapes(&item.grid, at, size) {
+                    let Some((_, look)) = rules.kind(kind) else {
+                        continue;
+                    };
+                    let color = look.color();
+                    let line = look.surface().unwrap_or(color);
+                    for (shape, color) in [(body, color), (surface, line)] {
+                        if shape.indices.is_empty() {
+                            continue;
+                        }
+                        let mut mesh = GpuMesh::upload(gpu, &shape.vertices, &shape.indices)?;
+                        mesh.set_face_policy(MeshFacePolicy::DoubleSided);
+                        parts.push((mesh, color));
+                    }
+                }
+                let new = Pool {
+                    grid: item.id,
+                    versions,
+                    parts,
+                    seen: self.frame,
+                };
+                if let Some(old) = self.pools.insert(key, new) {
+                    for (mut mesh, _) in old.parts {
+                        mesh.release(gpu)?;
+                    }
+                }
+            }
+            let Some(pool) = self.pools.get_mut(&key) else {
+                continue;
+            };
+            pool.seen = self.frame;
+            let order = SeeThrough {
+                layer: item
+                    .map
+                    .layer
+                    .saturating_add(item.grid.layers().len() as i32),
+                distance: ctx.view.distance(world.w_axis.truncate()),
+            };
+            for (mesh, color) in &pool.parts {
+                let tint = [0, 1, 2, 3].map(|i| {
+                    let own = if i == 3 {
+                        f32::from(color[3]) / 255.0
+                    } else {
+                        linear(color[i])
+                    };
+                    item.map.tint[i] * own
+                });
+                let material = Material {
+                    tint,
+                    transparent: true,
+                    depth_write: false,
+                    ..Material::textured(&self.white.view)
+                };
+                let placed = Placed {
+                    mesh: mesh.clone(),
+                    model: Mat4::from_glam(model),
+                    material: unlit(material),
+                    casts_shadow: false,
+                    closed: false,
+                };
+                self.shown.push((order, placed));
+            }
+        }
+        Ok(())
+    }
 }

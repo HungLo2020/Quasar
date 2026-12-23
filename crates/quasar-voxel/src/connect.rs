@@ -103,9 +103,65 @@ pub fn split_check<L: ChunkLayout>(
 /// One search of [`loose_pieces`].
 #[derive(Default)]
 struct Search {
-    cells: Vec<IVec3>,
-    /// The first of `cells` whose neighbours were not looked at yet.
-    next: usize,
+    /// Cells whose neighbours were looked at, and those still to look at.
+    seen: Vec<IVec3>,
+    open: VecDeque<IVec3>,
+}
+
+impl Search {
+    fn len(&self) -> usize {
+        self.seen.len() + self.open.len()
+    }
+
+    /// Takes over what another one found. The smaller moves to the larger, so
+    /// that many searches in one large piece don't copy it again and again.
+    fn join(&mut self, mut other: Self) {
+        if other.len() > self.len() {
+            std::mem::swap(self, &mut other);
+        }
+        self.seen.append(&mut other.seen);
+        self.open.append(&mut other.open);
+    }
+}
+
+/// Which search a cell belongs to, chunk by chunk.
+struct Found<L> {
+    pages: FxHashMap<IVec3, usize>,
+    /// The number of the search and one more, or 0.
+    cells: Vec<Vec<u32>>,
+    last: Option<(IVec3, usize)>,
+    layout: std::marker::PhantomData<L>,
+}
+
+impl<L: ChunkLayout> Found<L> {
+    fn new() -> Self {
+        Self {
+            pages: FxHashMap::default(),
+            cells: Vec::new(),
+            last: None,
+            layout: std::marker::PhantomData,
+        }
+    }
+
+    fn at(&mut self, cell: IVec3) -> &mut u32 {
+        let chunk = L::chunk_of(cell);
+        let page = match self.last {
+            Some((last, page)) if last == chunk => page,
+            _ => *self.pages.entry(chunk).or_insert_with(|| {
+                self.cells.push(vec![0; L::VOLUME]);
+                self.cells.len() - 1
+            }),
+        };
+        self.last = Some((chunk, page));
+        &mut self.cells[page][L::index_of(L::local_of(cell))]
+    }
+}
+
+/// Puts cells in order, by x, y and z.
+fn sort(cells: &mut [IVec3]) {
+    // One number is quicker to compare than three.
+    let bits = |v: i32| u128::from(v.cast_unsigned() ^ 1 << 31);
+    cells.sort_unstable_by_key(|c| bits(c.x) << 64 | bits(c.y) << 32 | bits(c.z));
 }
 
 /// The pieces that came off when the cells `changed`: each piece's cells in
@@ -125,23 +181,23 @@ pub fn loose_pieces<L: ChunkLayout>(
     let mut seeds: Vec<IVec3> = changed
         .iter()
         .flat_map(|c| Face::ALL.map(|f| *c + f.normal()).into_iter().chain([*c]))
+        .filter(|c| solid(volume, *c))
         .collect();
-    seeds.sort_unstable_by_key(key);
+    sort(&mut seeds);
     seeds.dedup();
-    seeds.retain(|c| solid(volume, *c));
     if seeds.len() < 2 {
         return Vec::new();
     }
     let mut searches: Vec<Option<Search>> = Vec::with_capacity(seeds.len());
     // Which search a cell belongs to. A search that met another one is part
     // of it from then on.
-    let mut found: FxHashMap<IVec3, usize> = FxHashMap::default();
+    let mut found = Found::<L>::new();
     let mut joined: Vec<usize> = (0..seeds.len()).collect();
     for (i, seed) in seeds.into_iter().enumerate() {
-        found.insert(seed, i);
+        *found.at(seed) = i as u32 + 1;
         searches.push(Some(Search {
-            cells: vec![seed],
-            next: 0,
+            seen: Vec::new(),
+            open: VecDeque::from([seed]),
         }));
     }
     let root = |joined: &mut Vec<usize>, mut i: usize| {
@@ -159,10 +215,10 @@ pub fn loose_pieces<L: ChunkLayout>(
             let Some(search) = &searches[i] else {
                 return false;
             };
-            let ends = search.next == search.cells.len();
+            let ends = search.open.is_empty();
             if ends && let Some(search) = searches[i].take() {
-                largest = largest.max(search.cells.len());
-                done.push(search.cells);
+                largest = largest.max(search.seen.len());
+                done.push(search.seen);
             }
             !ends
         });
@@ -170,7 +226,7 @@ pub fn loose_pieces<L: ChunkLayout>(
         let last = running.len() == 1
             && searches[running[0]]
                 .as_ref()
-                .is_some_and(|s| done.is_empty() || s.cells.len() > largest);
+                .is_some_and(|s| done.is_empty() || s.len() > largest);
         if running.is_empty() || last {
             break;
         }
@@ -178,35 +234,30 @@ pub fn loose_pieces<L: ChunkLayout>(
             let Some(search) = &mut searches[i] else {
                 continue;
             };
-            let Some(&cell) = search.cells.get(search.next) else {
+            let Some(cell) = search.open.pop_front() else {
                 continue;
             };
-            search.next += 1;
+            search.seen.push(cell);
             for face in Face::ALL {
                 let next = cell + face.normal();
                 if !solid(volume, next) || !connected(volume, cell, face) {
                     continue;
                 }
-                let of = found.get(&next).copied();
-                let Some(other) = of.map(|o| root(&mut joined, o)) else {
-                    found.insert(next, i);
+                let of = found.at(next);
+                if *of == 0 {
+                    *of = i as u32 + 1;
                     if let Some(search) = &mut searches[i] {
-                        search.cells.push(next);
+                        search.open.push_back(next);
                     }
                     continue;
-                };
+                }
+                let other = root(&mut joined, *of as usize - 1);
                 if other == i {
                     continue;
                 }
                 joined[other] = i;
                 if let (Some(met), Some(search)) = (searches[other].take(), &mut searches[i]) {
-                    // Those that were looked at go in front of the others.
-                    let ahead = search.cells.split_off(search.next);
-                    let (seen, open) = met.cells.split_at(met.next);
-                    search.cells.extend_from_slice(seen);
-                    search.next = search.cells.len();
-                    search.cells.extend(ahead);
-                    search.cells.extend_from_slice(open);
+                    search.join(met);
                 }
             }
         }
@@ -220,7 +271,7 @@ pub fn loose_pieces<L: ChunkLayout>(
         }
     }
     for piece in &mut done {
-        piece.sort_unstable_by_key(key);
+        sort(piece);
     }
     done.sort_by(|a, b| b.len().cmp(&a.len()).then(key(&a[0]).cmp(&key(&b[0]))));
     done
@@ -372,6 +423,28 @@ mod tests {
             }
         }
         assert!(split > 50, "{split}");
+    }
+
+    #[test]
+    fn many_holes_at_once_take_no_longer_than_looking_at_every_cell() {
+        let mut schema = Schema::new();
+        let block = schema.channel("block", StorageKind::Paletted, AIR);
+        let mut volume = Volume::<Cube16>::new(schema);
+        // A hull of rooms, all hollowed out in one go.
+        let size = IVec3::new(128, 32, 32);
+        let mut removed = Vec::new();
+        for i in 0..size.x * size.y * size.z {
+            let at = IVec3::new(i / 1024, i / 32 % 32, i % 32);
+            if (at % 8).min_element() == 0 {
+                volume.set(block, at, 1);
+            } else {
+                removed.push(at);
+            }
+        }
+        let start = std::time::Instant::now();
+        let solid = |v: &Volume<Cube16>, p: IVec3| v.get(block, p) != AIR;
+        assert!(loose_pieces(&volume, &removed, solid, |_, _, _| true).is_empty());
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 
     #[test]

@@ -23,11 +23,14 @@ gles = ["gal", "vulkanic-gal?/gles"]
 # 2D and 3D; a game that needs one builds faster with `physics-2d` or
 # `physics-3d`.
 # Everything (renderers with their default native backends).
-full = ["core", "check", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "jpeg", "webp", "gif", "bmp", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "diagnostics", "profile", "spatial", "physics", "animation", "nav", "navigation", "text", "text-view", "ui", "game-ui", "audio", "mp3", "flac", "aac", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "terrain", "sky", "water", "values", "machines", "liquid", "voxel", "voxel-mesh", "voxel-view", "render-voxel", "tools", "reflect", "scene", "saves", "multiplayer", "components", "content", "systems", "world", "voxel-world", "brush", "bridge", "render-graph", "render", "spirv", "replicate", "script", "editor", "editor-gui", "editor-tools", "memory", "test"]
+full = ["core", "check", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "jpeg", "webp", "gif", "bmp", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "diagnostics", "profile", "spatial", "physics", "vehicles", "animation", "nav", "navigation", "text", "text-view", "ui", "game-ui", "audio", "mp3", "flac", "aac", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "particles", "lights-2d", "terrain", "sky", "water", "liquid", "voxel", "voxel-mesh", "voxel-bevel", "voxel-view", "render-voxel", "tools", "reflect", "scene", "saves", "multiplayer", "components", "content", "systems", "world", "voxel-world", "render-graph", "render", "spirv", "replicate", "streams", "editor", "editor-gui", "editor-tools", "memory", "test"]
 core = ["dep:quasar-core"]
 math = ["dep:quasar-math"]
 input = ["dep:quasar-input"]
 window = ["dep:quasar-window"]
+# Controllers: they play a windowed game, and can vibrate (`Gamepads`). Not in
+# `full`: it needs libudev-dev to build on Linux.
+gamepads = ["desktop", "input", "quasar-runtime/gamepads"]
 app = ["dep:quasar-app"]
 jobs = ["dep:quasar-jobs"]
 sim = ["dep:quasar-sim"]
@@ -53,20 +56,21 @@ diagnostics = ["dep:quasar-diagnostics"]
 profile = ["dep:quasar-profile"]
 spatial = ["dep:quasar-spatial"]
 physics = ["physics-2d", "physics-3d"]
-physics-2d = ["dep:quasar-physics", "quasar-physics/dynamics", "quasar-physics/events", "quasar-physics/dim2", "systems", "quasar-systems/physics-2d"]
-physics-3d = ["dep:quasar-physics", "quasar-physics/dynamics", "quasar-physics/events", "quasar-physics/dim3", "systems", "quasar-systems/physics-3d"]
+physics-2d = ["dep:quasar-physics", "quasar-physics/dynamics", "quasar-physics/events", "quasar-physics/dim2", "systems", "quasar-systems/physics-2d", "quasar-nav?/crowd2d"]
+physics-3d = ["dep:quasar-physics", "quasar-physics/dynamics", "quasar-physics/events", "quasar-physics/dim3", "systems", "quasar-systems/physics-3d", "quasar-nav?/crowd3d"]
+# Cars and rovers, seats and a camera behind them.
+vehicles = ["physics-3d", "quasar-physics/vehicles", "quasar-systems/vehicles"]
 animation = ["dep:quasar-animation"]
 nav = ["dep:quasar-nav"]
-# Water and lava in blocks too, with `voxel`.
-liquid = ["dep:quasar-liquid", "quasar-voxel?/liquid"]
+# Flowing water and lava, also in blocks with `voxel` and in tiles with
+# `tilemap`.
+liquid = ["dep:quasar-liquid", "quasar-voxel?/liquid", "quasar-tilemap?/liquid", "quasar-systems?/liquid", "quasar-render-graph?/liquid"]
 # The Agent component. Needs `physics-2d` or `physics-3d` too.
 navigation = ["nav", "systems", "quasar-systems/navigation"]
 text = ["dep:quasar-text"]
 system-fonts = ["text", "quasar-text/system-fonts"]
 text-view = ["document", "text", "dep:quasar-text-view"]
 ui = ["dep:quasar-ui", "quasar-text-view?/ui"]
-# Pieces that preview, snap and are placed. Needs `physics-2d` or `physics-3d` too.
-building = ["systems", "scene", "quasar-systems/building"]
 # The on-screen UI components (`UiPanel`, `UiButton`...).
 game-ui = ["ui", "systems", "quasar-systems/ui"]
 audio = ["dep:quasar-audio"]
@@ -85,18 +89,21 @@ render-2d = ["dep:quasar-render-2d", "quasar-text-view?/render-2d"]
 render-3d = ["dep:quasar-render-3d"]
 # Sprite sheets and their animations. `render` includes it.
 sprites = ["systems", "quasar-systems/sprites"]
-tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap", "quasar-editor?/tilemap"]
+# Tile maps and tile worlds.
+tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap", "quasar-render-graph?/tilemap", "quasar-editor?/tilemap"]
+# Smoke, sparks and rain.
+particles = ["systems", "quasar-systems/particles", "quasar-render-graph?/particles"]
+# Light and darkness in 2D scenes: `render_2d::lights`, and with `render` the
+# components that use it.
+lights-2d = ["render-2d", "quasar-render-2d/lights", "quasar-tilemap?/lights", "quasar-render-graph?/lights-2d"]
 # Outdoor worlds: landscapes with plants, the sky with days and weather,
-# water, and values that change all of it. `render` includes them.
-terrain = ["dep:quasar-terrain", "systems", "quasar-systems/terrain"]
-sky = ["systems", "quasar-systems/sky"]
-water = ["systems", "quasar-systems/water"]
-values = ["systems", "quasar-systems/values"]
-# Factories: machines, belts, power and pipes that work whether or not
-# somebody looks.
-machines = ["systems", "quasar-systems/machines", "dep:quasar-machines"]
+# water.
+terrain = ["dep:quasar-terrain", "sky", "quasar-systems/terrain", "quasar-render-graph?/terrain"]
+sky = ["systems", "quasar-systems/sky", "quasar-render-graph?/sky"]
+water = ["sky", "quasar-systems/water", "quasar-render-graph?/water"]
 voxel = ["dep:quasar-voxel"]
 voxel-mesh = ["dep:quasar-voxel-mesh"]
+voxel-bevel = ["voxel-mesh", "quasar-voxel-mesh/bevel"]
 voxel-view = ["dep:quasar-voxel-view"]
 render-voxel = ["dep:quasar-render-voxel"]
 tools = ["dep:quasar-tools", "quasar-components?/tools"]
@@ -109,34 +116,34 @@ saves = ["scene", "storage", "quasar-systems/save-tools", "quasar-render-graph?/
 multiplayer = ["saves", "net", "replicate", "quasar-systems/multiplayer-tools"]
 # Compares a game with another version of it, or with a recording, after every
 # tick.
-check = ["scene", "quasar-systems/check"]
+check = ["scene", "test", "quasar-test/check"]
 components = ["dep:quasar-components", "reflect"]
 # Objects, blocks and other lists from readable files, and packs that
 # change them.
 content = ["systems", "config", "quasar-config/content", "quasar-systems/content-tools", "quasar-editor?/content"]
 # What makes the components work; its parts are `physics-2d`, `physics-3d`,
-# `navigation`, `building`, `sound`, `tilemap`, `sprites`, `terrain`, `sky`,
-# `water`, `values` and `game-ui`.
+# `navigation`, `sound`, `tilemap`, `sprites`, `particles`, `terrain`,
+# `sky`, `water` and `game-ui`.
 systems = ["dep:quasar-systems", "components"]
-world = ["dep:quasar-world", "quasar-world/runtime", "components"]
+world = ["dep:quasar-world"]
 # Block worlds: the `VoxelWorld` component, what runs it, and with `render`
 # what draws it.
-voxel-world = ["dep:quasar-voxel-world", "quasar-voxel-world/live", "math", "world", "voxel", "systems", "quasar-systems/voxel-tools", "quasar-render-graph?/voxel", "quasar-editor?/voxel"]
-brush = ["dep:quasar-brush", "world"]
-bridge = ["dep:quasar-bridge", "world", "tools"]
+voxel-world = ["dep:quasar-voxel-world", "quasar-voxel-world/live", "math", "world", "voxel", "systems", "quasar-systems/voxel-tools", "quasar-test?/voxel", "quasar-render-graph?/voxel", "quasar-editor?/voxel"]
 render-graph = ["dep:quasar-render-graph", "quasar-render-graph/runtime", "frame"]
 # The standard renderer: draws the built-in Camera, Mesh, Sprite, Light and
 # Text components and the on-screen UI in the game window and the editor's viewport.
-render = ["render-graph", "quasar-render-graph/standard", "quasar-render-graph/window", "components", "game-ui", "sprites", "terrain", "sky", "water", "values", "render-3d", "window", "app"]
+# `terrain`, `sky`, `water`, `tilemap`, `particles`, `lights-2d` and
+# `voxel-world` add what they are called.
+render = ["render-graph", "quasar-render-graph/standard", "quasar-render-graph/window", "components", "game-ui", "sprites", "render-3d", "window", "app"]
 # The renderers and `render_graph::passes` take SPIR-V programs.
 spirv = ["quasar-render-graph?/spirv", "quasar-render-3d?/spirv", "quasar-render-voxel?/spirv"]
 replicate = ["dep:quasar-replicate", "net"]
-script = ["dep:quasar-script", "quasar-script/runtime"]
+streams = ["replicate", "quasar-replicate/streams"]
 memory = ["dep:quasar-memory"]
 editor = ["dep:quasar-editor", "quasar-editor/tools", "scene", "tools", "ui"]
 # The windowed editor (for a project's editor binary).
 editor-gui = ["editor", "quasar-editor/gui"]
-# The editor's domain tools: tile map, voxel structure, brush map and
+# The editor's domain tools: tile map, voxel structure and
 # animation timeline plugins.
 editor-tools = ["editor", "quasar-editor/domain-tools"]
 test = ["dep:quasar-test"]
@@ -168,7 +175,6 @@ quasar-spatial = { path = "../quasar-spatial", optional = true }
 quasar-physics = { path = "../quasar-physics", default-features = false, optional = true }
 quasar-animation = { path = "../quasar-animation", optional = true }
 quasar-liquid = { path = "../quasar-liquid", optional = true }
-quasar-machines = { path = "../quasar-machines", optional = true }
 quasar-nav = { path = "../quasar-nav", optional = true }
 quasar-text = { path = "../quasar-text", optional = true }
 quasar-text-view = { path = "../quasar-text-view", optional = true }
@@ -192,11 +198,8 @@ quasar-components = { path = "../quasar-components", optional = true }
 quasar-world = { path = "../quasar-world", optional = true }
 quasar-render-graph = { path = "../quasar-render-graph", optional = true }
 quasar-replicate = { path = "../quasar-replicate", optional = true }
-quasar-script = { path = "../quasar-script", optional = true }
 quasar-systems = { path = "../quasar-systems", optional = true }
 quasar-editor = { path = "../quasar-editor", optional = true }
 quasar-memory = { path = "../quasar-memory", optional = true }
 quasar-voxel-world = { path = "../quasar-voxel-world", optional = true }
-quasar-brush = { path = "../quasar-brush", optional = true }
-quasar-bridge = { path = "../quasar-bridge", optional = true }
 quasar-test = { path = "../quasar-test", optional = true }

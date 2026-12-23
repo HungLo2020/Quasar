@@ -232,7 +232,7 @@ fn custom_passes_keep_order_clip_and_transform() {
     assert_eq!(pass.transform.point([1.0, 0.0]), [16.0, 22.0]);
 }
 
-/// Logical sprite positions and GUI scales Minecraft uses (1-4, and the
+/// Logical sprite positions and GUI scales a pixel-art GUI uses (1-4, and the
 /// fractional scales item and text scaling produce).
 #[cfg(feature = "gpu")]
 const SCALES: [f32; 9] = [1.0, 2.0, 3.0, 4.0, 1.5, 2.5, 0.5, 0.75, 1.25];
@@ -681,13 +681,13 @@ fn gpu_custom_passes_draw_between_quads_with_clip_and_masks() {
     assert_close(&pixels, &expected, 0, "custom passes");
 }
 
-/// A Minecraft-sized inventory screen at GUI scale 2 (854x480 window):
+/// A full inventory screen at GUI scale 2 (854x480 window):
 /// dimmed background, container panels, creative tabs, 180 item slots with
 /// counts (shadowed glyphs) and durability bars, recipe-book buttons, a
 /// long tooltip and chat lines. Textures: GUI sprite atlas, item/block
 /// atlas, font page and the built-in white texture. `grouped` draws every
 /// slot's item first and all counts after, which is valid when slots do
-/// not overlap; otherwise items and counts alternate, Minecraft's order.
+/// not overlap; otherwise items and counts alternate.
 fn inventory_screen(textures: &mut Textures, grouped: bool) -> Canvas {
     let gui = checker(textures, 256, 256);
     let items = checker(textures, 512, 512);
@@ -707,7 +707,7 @@ fn inventory_screen(textures: &mut Textures, grouped: bool) -> Canvas {
     };
     let text = |canvas: &mut Canvas, x: f32, y: f32, s: &str| {
         for (i, c) in s.bytes().enumerate() {
-            // Shadow, then the glyph (Minecraft's drawString with shadow).
+            // Shadow, then the glyph on top.
             glyph(
                 canvas,
                 x + i as f32 * 6.0 + 1.0,
@@ -942,7 +942,7 @@ fn gpu_inventory_screen_batching_numbers() {
             if grouped {
                 "items then counts"
             } else {
-                "Minecraft order"
+                "each item, then its count"
             },
             stats.quads,
             stats.batches,

@@ -36,13 +36,13 @@ cargo run --release -p voxel-drift -- --headless --walk --autoplay --ticks 600 -
   on a job pool, with `SmoothOptions::seam_faces` adding skirts where levels
   meet. The drill and filler are spherical `Brush` edits that remesh only the
   touched nodes. Full-resolution trimesh colliders come from
-  `VoxelColliders::rebuild_smooth`.
+  `smooth_trimesh`.
 - **Ships:** `Grid<Cube16>`s with a `BlockCatalog` of armor, a slope (custom
   wedge model whose side faces cull only against other slopes), a window
   (translucent), a two-cell thruster and a light. Blocks place against the
   targeted face with one of 24 `Orientation`s, and mount points decide what
-  holds together. Each ship is a Rapier dynamic body built from merged-box
-  colliders (`VoxelColliders::dynamic_body` and `rebuild_cubic`). Removing a
+  holds together. Each ship is a Rapier dynamic body with a
+  `VoxelGrid` on it, and weighs what its blocks weigh. Removing a
   block runs `split_check`. Every piece but the largest moves to a new grid
   (`Volume::extract_cells`) and a new body with the parent's velocity plus a
   push away from the cut.

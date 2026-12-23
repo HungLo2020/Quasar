@@ -43,8 +43,7 @@ impl Shape {
         }
     }
 
-    /// A MattMC-sized world (`--tall`): 384 blocks (24 chunks) tall like a
-    /// Minecraft 1.18+ world, a deep stone layer with caves and ore under
+    /// A tall world (`--tall`): 384 blocks (24 chunks), a deep stone layer with caves and ore under
     /// hills around y 64-105 and mountains up to about y 200.
     pub const fn tall() -> Self {
         Self {

@@ -76,17 +76,14 @@ pub struct Sunroom;
 impl Plugin for Sunroom {
     fn build(&self, app: &mut App) {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
-        app.add_plugins((
-            ComponentsPlugin::default(),
-            ScenesPlugin::new(folder.join("scenes")),
-        ))
-        .insert_resource(AssetRoot(assets()))
-        .init_resource::<Without>()
-        .add_plugins((PhysicsPlugin::three_d(), StandardRenderPlugin::default()))
-        .add_systems(
-            Frame,
-            (look, walk, switch, slide, compare, apply, tell).chain(),
-        );
+        app.add_plugins((ComponentsPlugin, ScenesPlugin::new(folder.join("scenes"))))
+            .insert_resource(AssetRoot(assets()))
+            .init_resource::<Without>()
+            .add_plugins((PhysicsPlugin::three_d(), StandardRenderPlugin::default()))
+            .add_systems(
+                Frame,
+                (look, walk, switch, slide, compare, apply, tell).chain(),
+            );
         app.world_mut()
             .resource_mut::<TypeRegistry>()
             .register_component::<Walker>()

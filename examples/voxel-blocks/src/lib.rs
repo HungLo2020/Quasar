@@ -1,6 +1,6 @@
-//! Voxel Blocks: a small block world on Quasar's voxel stack with
-//! MattMC-style defaults (16³ chunks, per-block models, AO, block and sky
-//! light, cutout and translucent layers, connectivity culling). With
+//! Voxel Blocks: a small block world on Quasar's voxel stack, in the classic
+//! style: 16³ chunks, per-block models, AO, block and sky light, cutout and
+//! translucent layers, connectivity culling. With
 //! `--showcase` it also shows coloured light, water, plant variants, biomes
 //! and a custom vertex format ([`showcase`]).
 //!

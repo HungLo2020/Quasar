@@ -13,8 +13,7 @@
 //! * [`order`]: insertion-ordered entity lists that never reorder when other
 //!   entities despawn, and an entity-major ordered walk
 //!   ([`order::run_in_order`]) where each entity's whole update runs before
-//!   the next entity's, as in Minecraft's `EntityTickList` or the IW engine's
-//!   `G_RunFrame`.
+//!   the next entity's.
 //! * [`ids`]: game IDs (sequential network IDs, UUIDs) that are never
 //!   recycled within a session, unlike ECS entity handles.
 //! * [`slots`]: fixed-capacity slot pools with stable slot numbers and

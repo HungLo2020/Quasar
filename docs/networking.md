@@ -67,7 +67,7 @@ peer-to-peer sessions above. It has two layers:
 - **Endpoints.** `Server` and `Client` run a connection handshake
   (connect, accept or deny), per-connection timeouts and a small link layer:
   sequence numbers with ack bitfields, reliable ordered channels with
-  fragmentation for messages over `MAX_PACKET`, unreliable channels, resend by
+  fragmentation for messages over `FRAGMENT` bytes, unreliable channels, resend by
   measured round-trip time, optional compression and encryption hooks, and
   `LinkStats` per connection. Connection stages (for example loading, then
   playing) travel on a control channel. Call `update(now_ms)` each frame; it
@@ -87,9 +87,44 @@ Transports: the quasar-net `MemoryNetwork` (seeded loss and latency),
 length-prefixed framing for games that want a stream socket. The tests in
 `crates/quasar-replicate/tests` cover a lossy simulated network, determinism,
 deny and timeout paths, UDP and TCP, late joins, interest changes and budget
-priority.
+priority, large messages over full and lossy lines, and damaged packets.
+
+### Large messages
+
+A reliable message can be as large as `EndpointConfig::max_message` (16 MB). It
+leaves in parts, no faster than the line takes them: a connection has at most
+`LinkStats::send_window` bytes on their way at once. That begins at 32 kB,
+grows while everything arrives, and halves when more than a tenth is lost,
+which is how a full line shows. `EndpointConfig::send_window` (1 MB) is where
+it stops growing; raise it (4 MB at most) for a fast line to far away.
+
+One message of 5 MB, on the simulated network with an update every 10 ms
+(`cargo test --release -p quasar-replicate --test large_messages -- --ignored
+--nocapture`):
+
+| Line | Takes | Sent for it |
+|---|---|---|
+| Same computer | 0.08 s | 5.1 MB |
+| 50 ms each way | 0.85 s | 5.1 MB |
+| 50 ms each way, 1% lost | 1.0 s | 5.2 MB |
+| 50 ms each way, 5% lost | 9.3 s | 5.5 MB |
+| 20 ms each way, 100 Mbit/s | 0.8 s | 5.5 MB |
+| 50 ms each way, 20 Mbit/s | 2.4 s | 5.9 MB |
+| 50 ms each way, 5 Mbit/s | 8.4 s | 5.4 MB |
+
+- Reliable messages arrive in order, so what is sent after a large message
+  waits for it. Send a world in pieces, nearest first, and wait with more while
+  `Server::backlog` is high. Unreliable messages never wait.
+- A message over `max_message`, sent or received, ends the connection with the
+  reason "message too large". Set it on both sides. It also limits what one
+  peer can make the other keep in memory: one unfinished message and 4 MB of
+  parts that came early.
+- A packet that can't be read counts as lost.
 
 ### Byte streams: a game's own protocol
+
+This needs the feature `streams` of `quasar` or `quasar-replicate`, and so does the TCP
+transport. The rest of the networking works without it.
 
 `Server` and `Client` speak Quasar's own wire format. A game that must speak
 an existing protocol byte for byte (its own established format, a
@@ -242,8 +277,7 @@ server endpoint and a client endpoint that is already connecting;
 The game code is the one it uses for a dedicated server and remote clients,
 and the server app sets `Role::Listen`.
 
-For a server on its own thread (`quasar_runtime::ListenServer`, as in
-Minecraft's integrated server), `ListenLink::threaded(name, config)` returns
+For a server on its own thread (`quasar_runtime::ListenServer`), `ListenLink::threaded(name, config)` returns
 a server and client endpoint on a perfect in-memory link with no shared
 pump: each side updates its own endpoint from its own loop and clock, and
 datagrams arrive as they are sent. `cargo test -p voxel-blocks --test
@@ -271,6 +305,3 @@ over localhost UDP (or between machines with `--local`, `--bind`,
 `--peer`). The crate tests cover lockstep and rollback over a 20%-loss,
 reordering, duplicating link, prediction limits, desync reporting, timeouts,
 malformed packets and real UDP sockets.
-
-Distributing a networked game through Basalt needs a Basalt rule that
-allows network access; that lives in Basalt, not in Quasar.

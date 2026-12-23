@@ -1,4 +1,4 @@
-//! Where games ([`GamePaths`], the Basalt v1 layout) and installed programs
+//! Where portable games ([`GamePaths`]) and installed programs
 //! ([`ProgramPaths`]) keep their files, and atomic JSON persistence.
 mod program;
 mod save;
@@ -16,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The folders of a portable game, which keeps everything in one place.
 #[derive(Debug, Clone)]
 pub struct GamePaths {
     pub root: PathBuf,
@@ -27,7 +28,9 @@ pub struct GamePaths {
 }
 
 impl GamePaths {
-    /// Basalt overrides win. Packaged `app/bin/<game>` resolves relative to the
+    /// A launcher can set `GAME_DIR` for the root, and `GAME_APP_DIR`,
+    /// `GAME_SAVE_DIR`, `GAME_CONFIG_DIR`, `GAME_SHARED_CONFIG_DIR` and
+    /// `GAME_CACHE_DIR` for single folders. Without them, packaged `app/bin/<game>` resolves relative to the
     /// executable, regardless of working directory. An optional development root
     /// lets checkouts keep their data outside Cargo's build directory.
     pub fn discover(development_root: Option<&Path>) -> io::Result<Self> {
@@ -51,22 +54,20 @@ impl GamePaths {
                     && app.file_name().is_some_and(|n| n == "app")
             })
             .and_then(Path::parent);
-        let root = env("BASALT_GAME_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                packaged_root
-                    .or(development_root)
-                    .unwrap_or(bin)
-                    .to_path_buf()
-            });
+        let root = env("GAME_DIR").map(PathBuf::from).unwrap_or_else(|| {
+            packaged_root
+                .or(development_root)
+                .unwrap_or(bin)
+                .to_path_buf()
+        });
         let location =
             |key: &str, fallback: PathBuf| env(key).map(PathBuf::from).unwrap_or(fallback);
-        let config = location("BASALT_CONFIG_DIR", root.join("data/config"));
+        let config = location("GAME_CONFIG_DIR", root.join("data/config"));
         Ok(Self {
-            app: location("BASALT_APP_DIR", root.join("app")),
-            save: location("BASALT_SAVE_DIR", root.join("data/save")),
-            shared_config: location("BASALT_SHARED_CONFIG_DIR", config.join("shared")),
-            cache: location("BASALT_CACHE_DIR", root.join("data/cache")),
+            app: location("GAME_APP_DIR", root.join("app")),
+            save: location("GAME_SAVE_DIR", root.join("data/save")),
+            shared_config: location("GAME_SHARED_CONFIG_DIR", config.join("shared")),
+            cache: location("GAME_CACHE_DIR", root.join("data/cache")),
             config,
             root,
         })
@@ -124,8 +125,8 @@ mod tests {
             Path::new("/dev/target/debug/pong"),
             Some(Path::new("/dev")),
             |key| match key {
-                "BASALT_GAME_DIR" => Some("/moved/Pong".into()),
-                "BASALT_CONFIG_DIR" => Some("/override/config".into()),
+                "GAME_DIR" => Some("/moved/Pong".into()),
+                "GAME_CONFIG_DIR" => Some("/override/config".into()),
                 _ => None,
             },
         )

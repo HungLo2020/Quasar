@@ -58,7 +58,8 @@ SavesPlugin::new("saves").with_format(OldFiles)
 ```
 
 `file` and `part` give the files other names. The other two, `write` and `read`, get
-everything else as text. Slots, older copies, `save.json` and the picture stay Quasar's: they are
+everything else as text. The game also chooses the
+[folder](whole-games.md#where-saves-go). Older copies, `save.json` and the picture stay Quasar's: they are
 what makes sure that a half-written save never replaces a good one.
 
 ### A network format
@@ -75,7 +76,7 @@ Put `Checked(…)` around a new format, for files (`saves::Checked`) and for mes
 ## Is it still the same?
 
 It needs the feature `check` of the `quasar` crate; the names are in
-`quasar::systems::check`.
+`quasar::test::check`.
 
 **Both versions in one test:**
 

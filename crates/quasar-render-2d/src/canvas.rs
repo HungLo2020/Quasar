@@ -19,7 +19,7 @@ pub struct Quad {
     /// bottom-right]` (in the quad's own axes), multiplied with `color`.
     /// `None` is white at every corner. Colours interpolate linearly across
     /// the two triangles the quad is drawn as, split along the top-left to
-    /// bottom-right diagonal (as Minecraft's quads are), on the GPU and in
+    /// bottom-right diagonal, on the GPU and in
     /// the reference renderer alike.
     pub corners: Option<[Color; 4]>,
     /// How the quad combines with what is already drawn.
@@ -159,8 +159,8 @@ pub enum BlendMode {
     /// `src * a + dst`, alpha the same (OpenGL `SRC_ALPHA, ONE`).
     Additive,
     /// `src * (1 - dst) + dst * (1 - src)`; alpha `src_a` (OpenGL
-    /// `ONE_MINUS_DST_COLOR, ONE_MINUS_SRC_COLOR, ONE, ZERO`: Minecraft's
-    /// crosshair and text caret).
+    /// `ONE_MINUS_DST_COLOR, ONE_MINUS_SRC_COLOR, ONE, ZERO`): a
+    /// crosshair or caret that shows on any background.
     Invert,
     /// `src * dst`; alpha keeps `dst_a` (`DST_COLOR, ZERO, ZERO, ONE`).
     /// Transparent texels should be white to leave `dst` unchanged.
@@ -523,8 +523,7 @@ impl Canvas {
             corners,
         );
     }
-    /// A vertical gradient from `top` to `bottom` (Minecraft's
-    /// `fillGradient`).
+    /// A vertical gradient from `top` to `bottom`.
     pub fn vertical_gradient(
         &mut self,
         rect: Rect,

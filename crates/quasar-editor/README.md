@@ -18,7 +18,7 @@ commands:
 Feature `gui` adds the windowed editor: the dockable
 `workbench::Workbench` (scene tree, viewport with gizmos, inspector,
 assets, console, history) where every gesture is one `EditorAction`,
-plus offscreen screenshots. Panels for sprite sheets and particle effects
+plus offscreen screenshots. Panels for sprite sheets, materials and particle effects
 come with `tools`, for tile maps with `tilemap`, and `sound` lets you listen to
 sound files ([all of them](../../docs/editor.md#plugins-and-domain-tools)).
 

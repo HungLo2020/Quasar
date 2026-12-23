@@ -4,5 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-quasar = { workspace = true, features = ["desktop", "multi_threaded", "components", "math", "scene", "tools", "input", "render", "tilemap", "physics-2d", "sound", "png", "vulkan"] }
+# `liquid`, `particles` and `lights-2d` can go if the game has none.
+quasar = { workspace = true, features = ["desktop", "multi_threaded", "components", "math", "scene", "tools", "input", "render", "tilemap", "liquid", "particles", "lights-2d", "physics-2d", "sound", "png", "vulkan"] }
 serde.workspace = true

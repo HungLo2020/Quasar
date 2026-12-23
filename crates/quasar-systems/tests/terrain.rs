@@ -9,7 +9,7 @@ use std::time::Duration;
 
 fn app(terrain: Terrain) -> (App, Entity) {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::three_d()));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::three_d()));
     let entity = app
         .world_mut()
         .spawn((terrain, Transform::from_xyz(100.0, 10.0, 0.0)))
@@ -137,7 +137,7 @@ fn files_make_it_and_mistakes_are_told() {
     .unwrap();
     let mut app = App::new();
     app.insert_resource(AssetRoot(folder.path().into()))
-        .add_plugins((ComponentsPlugin::default(), TerrainPlugin));
+        .add_plugins((ComponentsPlugin, TerrainPlugin));
     let mut terrain = Terrain::picture("h.png", [320.0, 320.0], 50.0);
     terrain.grounds = "g.json".into();
     terrain.amounts.insert("snow".into(), 0.0);

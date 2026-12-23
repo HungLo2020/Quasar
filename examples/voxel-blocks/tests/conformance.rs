@@ -1,8 +1,8 @@
 //! Phase 2 gate (voxel half): this fixture's block registry passes
 //! `quasar-voxel-world`'s light conformance kit.
 
+use quasar_test::conformance::{self, LightBlocks};
 use quasar_voxel::{BitPacking, PaletteGrowth, ThresholdPalette};
-use quasar_voxel_world::conformance::{self, LightBlocks};
 use quasar_voxel_world::{Bounds, LightConfig, SectionPolicy};
 use voxel_blocks::content::Content;
 

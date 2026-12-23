@@ -48,6 +48,10 @@ selected. Tilequest now loads its atlas through this service and builds preloade
 tilesets. `quasar-tilemap` separates `render-2d` (atlas submission only) and `png`
 (file loading, previews and PNG output); both remain enabled by default.
 
+A `Canvas` can also have [lamps, shadows and daylight](tile-worlds.md#light-without-components),
+with the feature `lights`. In pixel art, `LightSettings::pixel` and `levels` draw them in squares and
+steps.
+
 ## Indexed images, banks and animation
 
 `IndexedImage::new(width, height, indices)` validates one byte per pixel and

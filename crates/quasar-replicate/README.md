@@ -3,12 +3,12 @@
 Client/server networking for the Quasar engine layer.
 
 * Endpoints (`Server`, `Client`) over any `quasar_net::Transport`:
-  UDP, TCP (`TcpServerTransport`, `TcpClientTransport`) or the
+  UDP, TCP (`TcpServerTransport`, `TcpClientTransport`, feature `streams`) or the
   in-memory network with simulated latency, jitter, loss and duplication
   (`quasar_net::MemoryNetwork`). A handshake checks the protocol version;
   connections move through `Stage`s (login, configuration, play) in
-  order with their messages; channels are reliable-ordered (any size,
-  fragmented and resent) or unreliable. Compression and encryption hooks
+  order with their messages; channels are reliable-ordered (sent in
+  parts, no faster than the line takes them, and resent) or unreliable. Compression and encryption hooks
   wrap packet bodies; `LinkStats` reports round trip, resends and
   bandwidth.
 
@@ -27,7 +27,7 @@ Client/server networking for the Quasar engine layer.
 * Listen mode (`ListenLink`): server and local client in one process
   over an in-memory link, with the same code as a dedicated server.
 
-* Byte-stream connections (`stream`): the plumbing under a game's own
+* Byte-stream connections (`stream`, feature `streams`): the plumbing under a game's own
   wire protocol (game-defined framing, stages, stream ciphers and packet
   transforms, with no engine handshake or keepalive), for speaking an
   existing protocol byte for byte. Sends are numbered with write
@@ -35,7 +35,7 @@ Client/server networking for the Quasar engine layer.
   be read before framing, and `packet_link_pair` joins in-process ends
   without bytes, with simulated latency settable on a live link and per-packet delays the game picks.
 
-`StreamDriver` runs a byte-stream connection or a packet link on a thread of its own, which
+With `streams`, `StreamDriver` runs a byte-stream connection or a packet link on a thread of its own, which
 sleeps until there is something to read or send. `StreamConnection::wait` and
 its `waker` do the sleeping for a game's own loop. Nothing else creates
 threads: call `update(now_ms)` each tick.
@@ -47,6 +47,7 @@ threads: call `update(now_ms)` each tick.
 quasar-replicate = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `replicate` feature (`quasar::replicate`).
+Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `replicate` feature (`quasar::replicate`),
+and `streams` for the byte streams and TCP.
 
 Guide: [Networking](../../docs/networking.md). All crates: [docs/crates.md](../../docs/crates.md).

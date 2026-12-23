@@ -341,8 +341,9 @@ impl AssetServer {
     ) -> Result<(), AssetError> {
         self.mount(prefix, Arc::new(crate::FileSource::new(root)?))
     }
+    /// Mounts [`FileSource::from_game_paths`](crate::FileSource::from_game_paths).
     #[cfg(feature = "storage")]
-    pub fn mount_basalt(
+    pub fn mount_game_paths(
         &mut self,
         prefix: impl AsRef<str>,
         paths: &quasar_storage::GamePaths,
@@ -350,7 +351,7 @@ impl AssetServer {
     ) -> Result<(), AssetError> {
         self.mount(
             prefix,
-            Arc::new(crate::FileSource::from_basalt(paths, relative)?),
+            Arc::new(crate::FileSource::from_game_paths(paths, relative)?),
         )
     }
     pub fn unmount(&mut self, prefix: impl AsRef<str>) -> bool {

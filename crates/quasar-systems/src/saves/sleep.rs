@@ -1,5 +1,7 @@
 //! Things that sleep with their part of the world.
 use super::format::Format;
+#[cfg(feature = "voxel")]
+use super::grids::{self, Ready, SleepingGrids};
 use super::record::{self, Placer, Record};
 use crate::scenes::Scenes;
 use quasar_components::position::{Origins, catch_up};
@@ -29,6 +31,8 @@ const SLACK: f32 = 24.0;
 /// The name of a level; none for the main one.
 pub(super) type LevelName = Option<String>;
 type Cell = [i32; 2];
+/// The first and the last cell of a rectangle of the plan.
+pub(super) type Area = [Cell; 2];
 /// What is in a file, or why it can't be read.
 type Text = Result<String, String>;
 
@@ -88,6 +92,36 @@ pub(super) struct Sleeper {
     /// It fell asleep after that many saves were started.
     since: u64,
     line: Box<str>,
+    /// The block grids that are part of it. Most things have none.
+    ship: Option<Box<Ship>>,
+}
+
+/// The block grids of something that sleeps.
+struct Ship {
+    /// Their names in saves.
+    grids: Vec<String>,
+    /// The cells they reach over.
+    area: Option<Area>,
+}
+
+impl Sleeper {
+    /// How many others it counts for in [`Sleepers::wake_at_once`].
+    fn weight(&self) -> usize {
+        1 + self.ship.as_ref().map_or(0, |s| s.grids.len() * 15)
+    }
+
+    fn area(&self) -> Option<Area> {
+        self.ship.as_ref()?.area
+    }
+
+    #[cfg(feature = "voxel")]
+    fn grids(&self) -> &[String] {
+        self.ship.as_ref().map_or(&[], |s| &s.grids)
+    }
+}
+
+fn ship(grids: Vec<String>, area: Option<Area>) -> Option<Box<Ship>> {
+    (!grids.is_empty()).then(|| Box::new(Ship { grids, area }))
 }
 
 #[derive(Default)]
@@ -115,6 +149,9 @@ enum File {
 /// so in every level with a `VoxelWorld` or a `TileWorld`. For other levels,
 /// [`beyond`] says how far from all viewers things sleep.
 ///
+/// A ship or another [`whole`](VoxelWorld::whole) grid of blocks sleeps with
+/// all of its blocks, when the ground is gone everywhere below it.
+///
 /// What has a [`KeepsAwake`], a [`VoxelViewer`], a [`TileViewer`] or a
 /// [`Camera`] on or below it never sleeps: players, a machine that must go on.
 ///
@@ -125,7 +162,8 @@ pub struct Sleepers {
     /// from every [`VoxelViewer`], [`TileViewer`] and active [`Camera`] sleeps. Nothing does by
     /// default.
     pub beyond: Option<f32>,
-    /// At most this many things wake up in one tick.
+    /// At most this many things wake up in one tick. A block grid counts for
+    /// 16, because its blocks have to be put in place.
     pub wake_at_once: usize,
     regions: BTreeMap<Region, Kept>,
     /// Regions that differ from their file.
@@ -139,6 +177,12 @@ pub struct Sleepers {
     /// How many saves were started.
     saves: u64,
     count: usize,
+    /// The blocks of what sleeps.
+    #[cfg(feature = "voxel")]
+    pub(super) grids: SleepingGrids,
+    /// How far, at most, something that sleeps reaches from its cell.
+    pub(super) widest: f32,
+    problems: Vec<String>,
 }
 
 impl Default for Sleepers {
@@ -153,6 +197,10 @@ impl Default for Sleepers {
             awake: BTreeSet::new(),
             saves: 0,
             count: 0,
+            #[cfg(feature = "voxel")]
+            grids: SleepingGrids::default(),
+            widest: 0.0,
+            problems: Vec::new(),
         }
     }
 }
@@ -178,6 +226,17 @@ impl Sleepers {
         all.any(|c| c.iter().any(|s| s.id == Some(id)))
     }
 
+    /// What could not be read when it was to wake up, in this game: things
+    /// that are lost, and ships that sleep on.
+    pub fn problems(&self) -> &[String] {
+        &self.problems
+    }
+
+    #[cfg(feature = "voxel")]
+    pub(super) fn format(&self) -> &Format {
+        &self.format
+    }
+
     /// Forgets everything that sleeps.
     pub(crate) fn clear(&mut self) {
         let format = std::mem::take(&mut self.format);
@@ -192,6 +251,15 @@ impl Sleepers {
     /// Forgets what sleeps in a level that is gone.
     pub(crate) fn forget(&mut self, level: &str) {
         let of_it = |r: &Region| r.level.as_deref() == Some(level);
+        #[cfg(feature = "voxel")]
+        for (region, kept) in self.regions.iter_mut().filter(|(r, _)| of_it(r)) {
+            if let (false, Some(base)) = (matches!(kept.file, File::Read), &self.base) {
+                kept.take_in(self.format.text(base, &region.file()), &mut self.problems);
+            }
+            for grid in kept.cells.values().flatten().flat_map(Sleeper::grids) {
+                self.grids.remove(grid);
+            }
+        }
         self.regions.retain(|r, _| !of_it(r));
         self.changed.retain(|r| !of_it(r));
         self.awake.retain(|r| !of_it(r));
@@ -255,8 +323,11 @@ impl Sleepers {
     }
 
     /// The save that was started last is done, in the folder `base`.
-    pub(super) fn saved(&mut self, base: PathBuf) {
+    pub(super) fn saved(&mut self, base: PathBuf, files: &BTreeSet<String>) {
         self.base = Some(base);
+        #[cfg(feature = "voxel")]
+        self.grids.saved(files, self.saves);
+        let _ = files;
         for (region, kept) in &mut self.regions {
             match kept.file {
                 // Its file has what was asleep when the save was started.
@@ -282,6 +353,9 @@ impl Sleepers {
     }
 
     fn add(&mut self, level: &LevelName, cell: Cell, sleeper: Sleeper) {
+        if let Some(area) = sleeper.area() {
+            self.widest = self.widest.max(reach_of(cell, area));
+        }
         let region = Region::of(level, cell);
         let kept = self.regions.entry(region.clone()).or_default();
         kept.cells.entry(cell).or_default().push(sleeper);
@@ -349,6 +423,7 @@ impl Kept {
                 id: head.id,
                 since: 0,
                 line: line.into(),
+                ship: ship(head.grids, head.area),
             });
             count += 1;
         }
@@ -362,6 +437,16 @@ struct Head {
     #[serde(default)]
     id: Option<GameUuid>,
     cell: Cell,
+    #[serde(default)]
+    area: Option<Area>,
+    #[serde(default)]
+    grids: Vec<String>,
+}
+
+/// How far an area goes on from the middle of a cell.
+pub(super) fn reach_of(cell: Cell, [low, high]: Area) -> f32 {
+    let far = |i: usize| (cell[i] - low[i]).abs().max((high[i] - cell[i]).abs()) + 1;
+    (far(0).max(far(1)) as f64 * CELL * std::f64::consts::SQRT_2) as f32
 }
 
 pub(super) fn to_line(record: &Record) -> Box<str> {
@@ -412,7 +497,7 @@ impl Ground {
             use crate::voxel::Voxels;
             let mut voxels: HashMap<InLevel, Vec<(Entity, bool)>> = HashMap::new();
             let mut all = world.query::<(Entity, &InLevel, &VoxelWorld, Has<Voxels>)>();
-            // A ship is on the ground, and not ground itself.
+            // What moves is on the ground, and not ground itself.
             for (entity, level, ground, runs) in all.iter(world).filter(|(_, _, w, _)| !w.whole) {
                 voxels.entry(*level).or_default().push((entity, runs));
                 for viewer in viewers.get_mut(level).into_iter().flatten() {
@@ -476,6 +561,37 @@ impl Ground {
     pub fn cell_of(&self, level: InLevel, at: &GlobalTransform) -> Cell {
         let at = self.origins.to_world(level, at.translation());
         self.plan(level, at).map(|v| (v / CELL).floor() as i32)
+    }
+
+    /// The names of the block grids that are part of a thing, and the cells
+    /// they are in.
+    #[cfg(feature = "voxel")]
+    pub fn grids(
+        &self,
+        world: &World,
+        entity: Entity,
+        level: InLevel,
+    ) -> (Vec<String>, Option<Area>) {
+        let mut names = Vec::new();
+        let mut area: Option<Area> = None;
+        for (grid, name) in grids::grids_in(world, entity) {
+            names.push(name);
+            let Some(corners) = grids::corners(world, grid) else {
+                continue;
+            };
+            let at = crate::global(world, grid);
+            let (turn, from) = (at.matrix3.as_dmat3(), at.translation.as_dvec3());
+            for corner in corners {
+                let place = from + turn * corner + self.origins.of(level);
+                let cell = self.plan(level, place).map(|v| (v / CELL).floor() as i32);
+                let [low, high] = area.get_or_insert([cell, cell]);
+                for i in 0..2 {
+                    low[i] = low[i].min(cell[i]);
+                    high[i] = high[i].max(cell[i]);
+                }
+            }
+        }
+        (names, area)
     }
 
     /// Where a point is on the plan of a level.
@@ -586,11 +702,11 @@ impl Ground {
     }
 
     /// Whether things in a region may wake up soon.
-    fn is_near(&self, level: InLevel, region: &Region) -> bool {
+    fn is_near(&self, level: InLevel, region: &Region, widest: f32) -> bool {
         let more = self.beyond.unwrap_or(0.0);
         let viewers = self.viewers.get(&level).into_iter().flatten();
         viewers.into_iter().any(|(eye, sees)| {
-            region.distance(self.plan(level, *eye)) <= sees.max(more) + 4.0 * CELL as f32
+            region.distance(self.plan(level, *eye)) <= sees.max(more) + widest + 4.0 * CELL as f32
         })
     }
 }
@@ -644,15 +760,18 @@ pub(super) fn sleepless(world: &mut World) -> HashSet<Entity> {
             With<VoxelViewer>,
             With<TileViewer>,
             With<Camera>,
-            // The ground itself.
-            With<VoxelWorld>,
             With<TileMap>,
             With<Level>,
         )>,
         Allow<Resting>,
     )>();
     let mut found = HashSet::new();
-    for entity in all.iter(world) {
+    let mut entities: Vec<Entity> = all.iter(world).collect();
+    // The ground itself, but not a ship.
+    let mut blocks = world.query_filtered::<(Entity, &VoxelWorld), Allow<Resting>>();
+    let ground = blocks.iter(world).filter(|(_, w)| !w.whole);
+    entities.extend(ground.map(|(e, _)| e));
+    for entity in entities {
         let mut next = Some(entity);
         while let Some(entity) = next.filter(|e| found.insert(*e)) {
             next = world.get::<ChildOf>(entity).map(ChildOf::parent);
@@ -684,19 +803,20 @@ pub(super) fn sleep_and_wake(world: &mut World) {
         .iter()
         .map(|(level, name)| (name, *level))
         .collect();
+    let widest = world.resource::<Sleepers>().widest;
     let near = |region: &Region| {
         let level = level_of.get(&region.level);
-        level.is_some_and(|l| ground.is_near(*l, region))
+        level.is_some_and(|l| ground.is_near(*l, region, widest))
     };
     let mut sleepers = world.resource_mut::<Sleepers>();
     sleepers.read(near, background.then_some(&jobs), &mut problems);
 
     let mut left = sleepers.wake_at_once;
-    let mut waking: Vec<Sleeper> = Vec::new();
     let mut waiting = 0;
     let mut close = 0;
     let sleepers = world.resource::<Sleepers>();
-    let mut cells: Vec<(Region, Cell)> = Vec::new();
+    let mut cells: Vec<(Region, Cell, Vec<usize>)> = Vec::new();
+    let mut known: HashMap<(InLevel, Cell), bool> = HashMap::new();
     for (region, kept) in &sleepers.regions {
         if !near(region) {
             continue;
@@ -710,28 +830,77 @@ pub(super) fn sleep_and_wake(world: &mut World) {
             if ground.is_close(level, *cell) {
                 close += sleeping.len();
             }
-            if ground.is_awake(world, level, *cell, true) {
-                waiting += sleeping.len();
-                cells.push((region.clone(), *cell));
+            let here = ground.is_awake(world, level, *cell, true);
+            // Only ships reach into other cells.
+            if !here && sleeping.iter().all(|s| s.ship.is_none()) {
+                continue;
+            }
+            let mut is_due = |s: &Sleeper| {
+                let Some(area) = s.area() else { return here };
+                cells_of(area).any(|cell| {
+                    let known = known.entry((level, cell));
+                    *known.or_insert_with(|| ground.is_awake(world, level, cell, true))
+                })
+            };
+            let all = sleeping.iter().enumerate();
+            let due = all.filter(|(_, s)| is_due(s));
+            let due: Vec<usize> = due.map(|(i, _)| i).collect();
+            if !due.is_empty() {
+                waiting += due.len();
+                cells.push((region.clone(), *cell, due));
             }
         }
     }
+    let mut waking: Vec<(Region, Cell, Sleeper)> = Vec::new();
     let mut sleepers = world.resource_mut::<Sleepers>();
-    for (region, cell) in cells {
+    let sleepers = &mut *sleepers;
+    for (region, cell, mut due) in cells {
         if left == 0 {
             break;
         }
         let kept = sleepers.regions.get_mut(&region).expect("seen above");
         let sleeping = kept.cells.get_mut(&cell).expect("seen above");
-        let now = sleeping.len().min(left);
-        waking.extend(sleeping.drain(..now));
-        left -= now;
+        #[cfg(feature = "voxel")]
+        {
+            let mut lost = 0;
+            due.retain(|i| {
+                let from = sleepers.base.as_ref().map(|b| (b, &sleepers.format));
+                let jobs = background.then_some(&jobs);
+                let all = sleeping[*i].grids().iter();
+                let all = all.map(|g| sleepers.grids.ready(g, from, jobs, &mut problems));
+                let ready = all.max().unwrap_or(Ready::Yes);
+                lost += usize::from(ready == Ready::Never);
+                ready == Ready::Yes
+            });
+            waiting -= lost;
+            close = close.saturating_sub(lost);
+        }
+        // At least one goes, however large it is.
+        due.retain(|i| {
+            let fits = left > 0;
+            if fits {
+                left = left.saturating_sub(sleeping[*i].weight());
+            }
+            fits
+        });
+        if due.is_empty() {
+            continue;
+        }
+        waiting -= due.len();
+        sleepers.count -= due.len();
+        let mut due = due.into_iter().peekable();
+        let all = std::mem::take(sleeping).into_iter().enumerate();
+        for (i, sleeper) in all {
+            if due.next_if_eq(&i).is_some() {
+                waking.push((region.clone(), cell, sleeper));
+            } else {
+                sleeping.push(sleeper);
+            }
+        }
         if sleeping.is_empty() {
             kept.cells.remove(&cell);
         }
         sleepers.changed.insert(region);
-        sleepers.count -= now;
-        waiting -= now;
     }
     if let Some(mut scenes) = world.get_resource_mut::<Scenes>()
         && scenes.is_settling()
@@ -741,11 +910,16 @@ pub(super) fn sleep_and_wake(world: &mut World) {
         scenes.wait_for("things", 0, waiting.max(close) as u32);
     }
     if waking.is_empty() {
+        world
+            .resource_mut::<Sleepers>()
+            .problems
+            .append(&mut problems);
         return;
     }
     let upgrades = world.resource::<super::Setup>().upgrades.clone();
     let mut placer = Placer::without_nodes(world, &mut problems);
-    for sleeper in waking {
+    #[cfg_attr(not(feature = "voxel"), expect(unused_variables))]
+    for (region, cell, sleeper) in waking {
         if sleeper
             .id
             .is_some_and(|id| world.resource::<Uuids>().get(id).is_some())
@@ -757,17 +931,58 @@ pub(super) fn sleep_and_wake(world: &mut World) {
             Ok(mut record) => {
                 record.upgrade(&upgrades);
                 let (on, origin) = (record.on.clone(), record.origin);
+                record.grids.clear();
+                record.area = None;
                 let entity = placer.place(world, record);
+                #[cfg(feature = "voxel")]
+                if let Err(e) = give_blocks(world, entity) {
+                    eprintln!("saves: a grid sleeps on: {e}");
+                    placer.problems.push(e);
+                    world.despawn(entity);
+                    let mut sleepers = world.resource_mut::<Sleepers>();
+                    for grid in sleeper.grids() {
+                        sleepers.grids.is_damaged(grid);
+                    }
+                    let kept = sleepers.regions.entry(region).or_default();
+                    kept.cells.entry(cell).or_default().push(sleeper);
+                    sleepers.count += 1;
+                    continue;
+                }
+                #[cfg(feature = "voxel")]
+                for grid in sleeper.grids() {
+                    world.resource_mut::<Sleepers>().grids.remove(grid);
+                }
                 if let Some(on) = on {
                     placer.hang(world, entity, &on);
                 }
                 catch_up(world, entity, origin);
             }
-            Err(e) => eprintln!("saves: {e}: {}", sleeper.line),
+            Err(e) => {
+                eprintln!("saves: {e}: {}", sleeper.line);
+                placer.problems.push(e.to_string());
+            }
         }
     }
+    drop(placer);
+    let mut sleepers = world.resource_mut::<Sleepers>();
+    sleepers.problems.append(&mut problems);
     // Everyone may ask where they are.
     propagate_transforms(world);
+}
+
+/// The cells of an area.
+fn cells_of([low, high]: Area) -> impl Iterator<Item = Cell> {
+    (low[0]..=high[0]).flat_map(move |x| (low[1]..=high[1]).map(move |z| [x, z]))
+}
+
+/// Gives the grids of something that wakes up their blocks.
+#[cfg(feature = "voxel")]
+fn give_blocks(world: &mut World, entity: Entity) -> Result<(), String> {
+    for (grid, name) in grids::grids_in(world, entity) {
+        let saved = world.resource::<Sleepers>().grids.blocks(&name);
+        crate::voxel::begin_with(world, grid, &saved)?;
+    }
+    Ok(())
 }
 
 fn fall_asleep(world: &mut World, ground: &Ground) {
@@ -797,17 +1012,60 @@ fn fall_asleep(world: &mut World, ground: &Ground) {
     // In the order they were made, not that of the archetypes.
     tired.sort_by_key(|(e, ..)| world.get::<GameUuid>(*e).copied());
     let version = world.resource::<super::Setup>().upgrades.version;
+    #[cfg(feature = "voxel")]
+    grids::name_grids(world);
     for (entity, level, cell) in tired {
+        #[cfg(feature = "voxel")]
+        let (names, area) = ground.grids(world, entity, level);
+        // The other end of a ship may still have ground below it.
+        #[cfg(feature = "voxel")]
+        if area
+            .into_iter()
+            .flat_map(cells_of)
+            .any(|c| ground.is_awake(world, level, c, false))
+            || !keep_blocks(world, entity)
+        {
+            continue;
+        }
         let mut record = record::write_short(world, entity);
         record.cell = Some(cell);
+        #[cfg(feature = "voxel")]
+        {
+            (record.grids, record.area) = (names, area);
+        }
         record.version = version;
         let mut sleepers = world.resource_mut::<Sleepers>();
         let since = sleepers.saves;
-        let id = record.id;
-        let line = to_line(&record);
-        sleepers.add(ground.name(level), cell, Sleeper { id, since, line });
-        #[cfg(feature = "machines")]
-        crate::machines::falls_asleep(world, entity);
+        let sleeper = Sleeper {
+            id: record.id,
+            since,
+            line: to_line(&record),
+            ship: ship(record.grids, record.area),
+        };
+        sleepers.add(ground.name(level), cell, sleeper);
         world.despawn(entity);
     }
+}
+
+/// The blocks of something that falls asleep stay here until they are saved.
+/// Not if some of them are still to come: then it has to stay awake.
+#[cfg(feature = "voxel")]
+fn keep_blocks(world: &mut World, entity: Entity) -> bool {
+    use crate::voxel::Voxels;
+    let all = grids::grids_in(world, entity);
+    if all.iter().any(|(e, _)| world.get::<Voxels>(*e).is_none()) {
+        return false;
+    }
+    for (grid, name) in all {
+        let mut voxels = world.get_mut::<Voxels>(grid).expect("just seen");
+        let edited = voxels.take_edited();
+        let blocks = voxels.snapshot(|_| true);
+        let mut saves = world.resource_mut::<super::Saves>();
+        let built = saves.built.entry(name.clone()).or_default();
+        built.extend(edited.into_iter().map(grids::region_of));
+        let mut sleepers = world.resource_mut::<Sleepers>();
+        let since = sleepers.saves;
+        sleepers.grids.add(name, blocks, since);
+    }
+    true
 }

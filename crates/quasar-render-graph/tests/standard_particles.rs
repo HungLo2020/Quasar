@@ -1,5 +1,5 @@
 //! The standard renderer draws particle effects with no game code.
-#![cfg(feature = "standard")]
+#![cfg(all(feature = "standard", feature = "particles"))]
 use quasar_components::render::{Camera, Mesh, Shape, Sprite};
 use quasar_components::{AssetRoot, ParticleEffect, Particles, Transform};
 use quasar_math::{Quat, Vec3};

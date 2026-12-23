@@ -2,18 +2,22 @@
 //! squares that face the camera, sorted among sprites and see-through
 //! shapes like one of them.
 
+use super::facing::Facing;
 use super::objects::{Image, Pictures, Placed, draw, surface, unlit};
-use super::{SceneView, SeeThrough, StandardPart, Step, StepContext};
+use super::{OBJECTS_ORDER, SceneView, SeeThrough, StandardPart, StandardParts, Step, StepContext};
 use crate::runtime::Extracted;
-use quasar_components::{GlobalTransform, InLevel, ViewedLevel};
+use quasar_components::{GlobalTransform, InLevel, MotionSystems, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::{Mat4, Vec3, Vec4};
+use quasar_math::Vec3;
 use quasar_render_3d::{
     BlendMode, Mat4 as Mat, Material, Mesh as GpuMesh, MeshFacePolicy, SurfaceRenderState3D, Vertex,
 };
-use quasar_systems::particles::{Particle, ParticleEffect, ParticleState, Particles, size_of};
-use std::path::PathBuf;
+use quasar_runtime::{App, Extract};
+use quasar_systems::particles::{
+    Particle, ParticleEffect, ParticlePlugin, ParticleState, ParticleSystems, Particles, size_of,
+};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The particles of one effect, in the world.
@@ -28,6 +32,21 @@ pub struct ParticleItem {
 /// The particles drawn this frame (in the extracted snapshot).
 #[derive(Clone, Debug, Default)]
 pub struct ParticleFrame(pub Vec<ParticleItem>);
+
+/// Draws the [`Particles`] of a game.
+pub(super) fn install(app: &mut App, parts: &StandardParts, root: &Path) {
+    app.add_plugins(ParticlePlugin);
+    app.add_systems(
+        Extract,
+        extract_particles
+            .after(MotionSystems)
+            .after(ParticleSystems),
+    );
+    let root = root.to_owned();
+    parts.add(OBJECTS_ORDER + 10, "particles", move |gpu| {
+        Ok(Box::new(ParticlePart::new(gpu, root.clone())?))
+    });
+}
 
 /// `Extract`: copies the particles into a [`ParticleFrame`].
 pub fn extract_particles(
@@ -65,37 +84,14 @@ pub fn extract_particles(
     }
 }
 
-/// Which way is right and up on the screen, in the world.
-pub(super) struct Facing {
-    pub right: Vec3,
-    pub up: Vec3,
-    forward: Vec3,
-}
-
-impl Facing {
-    pub fn new(view_projection: Mat4, forward: Vec3) -> Self {
-        let back = view_projection.inverse();
-        let at = |x: f32, y: f32| {
-            let p = back * Vec4::new(x, y, 0.5, 1.0);
-            p.truncate() / p.w
-        };
-        let middle = at(0.0, 0.0);
-        Self {
-            right: (at(1.0, 0.0) - middle).normalize_or(Vec3::X),
-            up: (at(0.0, 1.0) - middle).normalize_or(Vec3::Y),
-            forward,
-        }
-    }
-}
-
 pub(super) type Shape = (Vec<Vertex>, Vec<[f32; 4]>, Vec<u32>);
 
-pub(super) fn squares(item: &ParticleItem, facing: &Facing, eye: Vec3) -> Shape {
+pub(super) fn squares(item: &ParticleItem, facing: &Facing, eye: Vec3, forward: Vec3) -> Shape {
     let effect = &item.effect;
     let mut order: Vec<u32> = (0..item.particles.len() as u32).collect();
     if !effect.glow && !effect.flat {
         // Light adds up in any order; the rest is seen through one another.
-        let far = |i: u32| (item.particles[i as usize].at - eye).dot(facing.forward);
+        let far = |i: u32| (item.particles[i as usize].at - eye).dot(forward);
         order.sort_by(|a, b| far(*b).total_cmp(&far(*a)));
     }
     let mut vertices = Vec::with_capacity(order.len() * 4);
@@ -110,12 +106,12 @@ pub(super) fn squares(item: &ParticleItem, facing: &Facing, eye: Vec3) -> Shape 
             continue;
         }
         // Along its way as it is seen, when it is stretched.
-        let seen = p.velocity - facing.forward * p.velocity.dot(facing.forward);
+        let seen = p.velocity - forward * p.velocity.dot(forward);
         let (right, up) = if effect.stretch > 0.0 && seen.length_squared() > 1e-12 {
             let up = seen.normalize();
             let long = size + seen.length() * effect.stretch;
             (
-                up.cross(facing.forward).normalize_or(facing.right) * size,
+                up.cross(forward).normalize_or(facing.right) * size,
                 up * long,
             )
         } else {
@@ -129,7 +125,7 @@ pub(super) fn squares(item: &ParticleItem, facing: &Facing, eye: Vec3) -> Shape 
         for (x, y) in [(-0.5, 0.5), (0.5, 0.5), (0.5, -0.5), (-0.5, -0.5)] {
             vertices.push(Vertex {
                 position: (p.at + right * x + up * y).to_array(),
-                normal: (-facing.forward).to_array(),
+                normal: (-forward).to_array(),
                 uv: [x + 0.5, 0.5 - y],
             });
             colors.push(color);
@@ -167,9 +163,10 @@ impl ParticlePart {
 
     /// Makes the meshes of this frame.
     fn arrange(&mut self, frame: &ParticleFrame, ctx: &StepContext<'_>) -> GraphicsResult<()> {
-        let facing = Facing::new(ctx.view.view_projection, ctx.view.forward);
+        let facing = Facing::new(ctx.view.view_projection);
         for item in &frame.0 {
-            let (vertices, mut colors, indices) = squares(item, &facing, ctx.view.eye);
+            let (vertices, mut colors, indices) =
+                squares(item, &facing, ctx.view.eye, ctx.view.forward);
             for color in &mut colors {
                 let [r, g, b, a] = *color;
                 let [r, g, b] = ctx.light([r, g, b]);
@@ -200,7 +197,7 @@ impl ParticlePart {
             };
             let placed = Placed {
                 mesh,
-                model: Mat::from_glam(Mat4::IDENTITY),
+                model: Mat::IDENTITY,
                 material,
                 casts_shadow: false,
                 closed: false,
@@ -286,7 +283,7 @@ mod tests {
     fn ahead() -> Facing {
         let view = quasar_math::look_to(Vec3::Z * 5.0, Vec3::NEG_Z, Vec3::Y).unwrap();
         let projection = quasar_math::perspective(1.0, 1.5, 0.1, 50.0).unwrap();
-        Facing::new(projection * view, Vec3::NEG_Z)
+        Facing::new(projection * view)
     }
 
     fn bounds((vertices, ..): &Shape) -> (Vec3, Vec3) {
@@ -306,7 +303,7 @@ mod tests {
             size: [0.5; 2],
             ..Default::default()
         };
-        let shape = squares(&item(effect, Vec3::X), &facing, Vec3::Z * 5.0);
+        let shape = squares(&item(effect, Vec3::X), &facing, Vec3::Z * 5.0, Vec3::NEG_Z);
         let (least, most) = bounds(&shape);
         assert!(
             least.abs_diff_eq(Vec3::new(0.75, 1.75, 0.0), 1e-3),
@@ -322,7 +319,12 @@ mod tests {
             stretch: 0.1,
             ..Default::default()
         };
-        let shape = squares(&item(effect, Vec3::X * 10.0), &ahead(), Vec3::Z * 5.0);
+        let shape = squares(
+            &item(effect, Vec3::X * 10.0),
+            &ahead(),
+            Vec3::Z * 5.0,
+            Vec3::NEG_Z,
+        );
         let (least, most) = bounds(&shape);
         assert!((most - least).abs_diff_eq(Vec3::new(1.2, 0.2, 0.0), 1e-3));
     }

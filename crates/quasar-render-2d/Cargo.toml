@@ -20,10 +20,13 @@ assets = ["dep:quasar-assets", "png"]
 # and WebP, GIF and BMP with its features.
 pictures = ["png", "dep:quasar-pictures"]
 text = ["dep:quasar-text", "gpu"]
+# Light and darkness: lamps, shadows, and daylight that falls into caves.
+lights = ["dep:quasar-math", "gpu"]
 
 [dependencies]
 quasar-assets = { workspace = true, optional = true }
 quasar-core.workspace = true
+quasar-math = { workspace = true, optional = true }
 quasar-pictures = { workspace = true, optional = true }
 quasar-text = { workspace = true, optional = true }
 quasar-frame = { workspace = true, optional = true }

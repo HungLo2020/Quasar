@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// A game with a kind of land of its own: a slope.
 fn game(root: &Path) -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), TerrainPlugin));
+    app.add_plugins((ComponentsPlugin, TerrainPlugin));
     app.insert_resource(AssetRoot(root.to_owned()));
     let mut all = app.world_mut().resource_mut::<TerrainGenerators>();
     all.add("slope", |_: &Terrain| |x: f32, _: f32| x * 0.1);

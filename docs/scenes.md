@@ -97,7 +97,7 @@ Scenes are for authored, hand-placed content. Bulk or generated world data
 belongs to the world backends.
 
 * **FPS map** (the shooter fixture, Black Ops): the brush geometry, BSP and
-  portals live in the brush backend's own map format. A scene holds what a
+  portals live in the game's own map format. A scene holds what a
   designer places on top: spawn points, triggers, script origins and props,
   with prefabs for repeated setups (a guard post with its cover and weapons).
   Entity slots in the 1,024-slot pool are assigned at spawn time, not stored.
@@ -105,7 +105,7 @@ belongs to the world backends.
   `quasar-tilemap`'s data; the scene holds the level's objects (player start,
   crystals, enemies, doors) and references the tilemap as an asset
   (`{"$asset": "levels/1.tmx"}`).
-* **Voxel world** (the voxel fixture, MattMC): a scene has the
+* **Voxel world** (the voxel fixture): a scene has the
   [`VoxelWorld`](block-worlds.md) component, which names the block file, the
   terrain and the file with what was built. The blocks themselves are never
   scene nodes. A game with its own chunk storage is free to bypass this and

@@ -20,7 +20,7 @@ impl Cell {
         Self { x, y, z }
     }
 
-    /// A chunk-column cell (Minecraft's `ChunkPos`): `y` is zero.
+    /// A chunk-column cell: `y` is zero.
     pub const fn column(x: i32, z: i32) -> Self {
         Self { x, y: 0, z }
     }
@@ -62,7 +62,7 @@ impl fmt::Display for Cell {
 }
 
 /// Which cells are adjacent. Steps are Chebyshev: diagonals count as one
-/// step, matching Minecraft's chunk ticket propagation.
+/// step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Neighborhood {
     /// Columns over `x` and `z` (8 neighbors), with `y` always zero.
@@ -122,73 +122,3 @@ impl Neighborhood {
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
 )]
 pub struct LevelId(pub u32);
-
-/// Describes one level.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LevelDesc {
-    /// Unique name, used for save paths (`overworld`, `the_nether`,
-    /// `mp_nuketown`).
-    pub name: String,
-    /// Cell edge length in world units.
-    pub cell_size: f64,
-    pub neighborhood: Neighborhood,
-}
-
-impl LevelDesc {
-    pub fn new(name: impl Into<String>, cell_size: f64, neighborhood: Neighborhood) -> Self {
-        Self {
-            name: name.into(),
-            cell_size,
-            neighborhood,
-        }
-    }
-}
-
-/// The registry of levels. Levels are runtime data: games add them while
-/// running, and ids follow registration order.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Levels {
-    levels: Vec<LevelDesc>,
-}
-
-impl Levels {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Registers a level, or returns the existing id if a level with the
-    /// same name exists (its description is left unchanged).
-    pub fn add(&mut self, desc: LevelDesc) -> LevelId {
-        if let Some(id) = self.id(&desc.name) {
-            return id;
-        }
-        self.levels.push(desc);
-        LevelId(self.levels.len() as u32 - 1)
-    }
-
-    pub fn id(&self, name: &str) -> Option<LevelId> {
-        self.levels
-            .iter()
-            .position(|l| l.name == name)
-            .map(|i| LevelId(i as u32))
-    }
-
-    pub fn get(&self, id: LevelId) -> Option<&LevelDesc> {
-        self.levels.get(id.0 as usize)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (LevelId, &LevelDesc)> {
-        self.levels
-            .iter()
-            .enumerate()
-            .map(|(i, l)| (LevelId(i as u32), l))
-    }
-
-    pub fn len(&self) -> usize {
-        self.levels.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.levels.is_empty()
-    }
-}

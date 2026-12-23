@@ -30,7 +30,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-core` | Fixed-step timing, shared viewport/scaling math and a seeded, splittable deterministic `Rng` | None |
 | `quasar-math` | Shared glam re-export (Vec/Quat/Mat4) with documented right-handed, Y-up, `[0,1]`-depth conventions plus look-at, projection, project/unproject/picking-ray, angle and model-forward (`yaw_rotation_for`, glTF +Z) helpers | None |
 | `quasar-config` | Typed TOML/JSON settings, env/CLI precedence, validation, migrations, common arguments and validated content tables with cross-table references and reload-safe registries | Optional quasar-storage |
-| `quasar-storage` | Basalt v1 paths, standard per-user program folders, atomic JSON persistence, save slots and safe saving of the user's files | None |
+| `quasar-storage` | Folders of a portable game, standard per-user program folders, atomic JSON persistence, save slots and safe saving of the user's files | None |
 | `quasar-desktop` | Dark/light, accent colour and fonts from the desktop, its own file pickers, and one running copy | None |
 | `quasar-pictures` | Many pictures from files, loaded and shrunk in the background within a memory limit | quasar-jobs |
 | `quasar-document` | A text editor without a window: text, undo, cursors, commands, search, folding, wrapping and encodings | None |
@@ -39,7 +39,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-terminal` | A shell or program in a terminal, as cells to draw and text to read | quasar-process |
 | `quasar-process` | Runs other programs: found safely, with live output, a time limit and cancelling, and stopped with everything they started | None |
 | `quasar-icons` | Named SVG icons, built in or a program's own, drawn at any pixel size | None |
-| `quasar-assets` | Validated virtual paths, mounts, stacked packs and mods (folders, zip files, hide rules), typed loaders (several named configurations per type), dependency graphs, schema checks, bounded cache, async worker, hot reload and glTF models with vertex colours and an opt-in node hierarchy, skins and animation channels | Optional quasar-storage (Basalt mounts), diagnostics and notify |
+| `quasar-assets` | Validated virtual paths, mounts, stacked packs and mods (folders, zip files, hide rules), typed loaders (several named configurations per type), dependency graphs, schema checks, bounded cache, async worker, hot reload and glTF models with vertex colours and an opt-in node hierarchy, skins and animation channels | Optional quasar-storage (mounts from the game's folders), diagnostics and notify |
 | `quasar-diagnostics` | Explicit structured logs, spans, counters, bounded failure diagnostics and optional CPU frame timing | None |
 | `quasar-app` | Optional Cargo-native winit/headless lifecycle runner with explicit frame/fixed-tick/input/render phases and suspend/resume hooks | quasar-core, quasar-input, optional quasar-window |
 | `quasar-jobs` | Optional bounded worker pool with progress reports, cancellation, dependencies, priorities, manual deterministic mode and metrics | None |
@@ -60,10 +60,9 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-tilemap` | Versioned/Tiled maps, indexed tile/object queries, tiles that pick their own edges, chunks of big worlds, liquids, PNG atlases, animation, culled draw lists and CLI | quasar-liquid; optional quasar-render-2d |
 | `quasar-liquid` | Water, lava and honey in any grid of cells, 2D or 3D: they fall, spread, level out and rest | quasar-core |
 | `quasar-terrain` | Smooth landscapes from a height picture or a function: kinds of ground, digging and painting, plants that grow by rules, and what to draw how finely | quasar-core, quasar-math |
-| `quasar-machines` | Factories: machines with recipes, belts, power, batteries and pipes, tens of thousands of them, the same whether or not somebody looks | none |
 | `quasar-render-3d` | Indexed meshes with optional vertex colours, transforms, legacy and opt-in per-pixel directional/point/spot lighting with world-space light clustering, distance fog, classic/unlit and normal-mapped materials, directional/spot shadows, CPU mesh primitives, picking/projection helpers, linear HDR scene targets, realistic metal and roughness with light from the sky, ambient occlusion and bounced light, sorted alpha/additive transparency (lit and normal-mapped), a bloom/tonemap/grade/vignette post chain, compute skinning and one-dispatch skinned crowds, GPU particles, record batches and indexed models drawn by game-written programs in the game's own vertex format, projected decals, screen-space outlines, optional instancing/frustum culling, model uploads and shared-GAL passes | VulkanicGAL |
 | `quasar-frame` | Optional recording transactions, target caching, acquire/present/cancel, completion polling and one-call offscreen renders with optional PNG output | VulkanicGAL |
-| `quasar-voxel` | Cubic voxel chunks (8³–64³) with runtime channel schemas (full or lower resolution, e.g. one biome per 4³), uniform/dense/paletted/nibble/sparse storage and exact palette policies, sourced volumes with edit deltas, `f64` grids and scenes, 24-orientation multi-cell block catalogs with partial-height (box) blocks, density brushes, DDA raycasts and sweeps, `f64` box clipping and box raycasts, fixed or per-position (planet) up, light-like propagation with game-defined links (over a volume channel or the game's own level storage), connectivity/splitting, deterministic codecs and a conformance harness | quasar-math, quasar-core; optional quasar-jobs |
+| `quasar-voxel` | Cubic voxel chunks (8³–64³) with runtime channel schemas (full or lower resolution, e.g. one biome per 4³), uniform/dense/paletted/nibble/sparse storage and exact palette policies, sourced volumes with edit deltas, `f64` grids and scenes, 24-orientation multi-cell block catalogs with partial-height (box) blocks, density brushes, DDA raycasts and sweeps, `f64` box clipping and box raycasts, fixed or per-position (planet) up, light-like propagation with game-defined links (over a volume channel or the game's own level storage), connectivity/splitting, deterministic codecs | quasar-math, quasar-core; optional quasar-jobs |
 | `quasar-voxel-mesh` | Policy-driven culled-model (position- and neighbour-aware models, per-cell emitters, per-vertex colours and game payloads, optional fractional and coloured shading), fluid surfaces, binary greedy and Surface Nets (with LOD seam skirts) extraction, heightfield and layered far-terrain meshers, 12/20/16-byte GPU formats with WGSL decoders, translucency sorters and a revision-aware remesh queue | quasar-voxel; optional quasar-jobs |
 | `quasar-voxel-view` | Chunk connectivity and dense-grid visibility traversal (cave culling with policy-chosen exits, entry accumulation and seeds), far-terrain tile selection with ready-gated swaps, streaming planner, LOD selection and downsampling, GPU range/page allocation with deferred frees and wgpu-layout indirect draw lists (no wgpu types) | quasar-voxel, quasar-spatial |
 | `quasar-render-voxel` | wgpu voxel renderer: paged arenas, vertex pulling, GPU frustum culling into multi-draw indirect, connectivity filters, sorted translucency, texture-array/triplanar materials, game-defined vertex formats (uploadable pre-encoded from meshing workers), face-direction groups skipped when they cannot face the camera, shader-pack geometry passes (`prepare_pass`), light per cell that changes without new geometry, render-3d lighting and shadow casting, outlines, and `HybridFrame` for ordering voxel and mesh passes on one scene | quasar-voxel-mesh, quasar-voxel-view, quasar-render-3d, quasar-frame |
@@ -85,13 +84,14 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `examples/physics-playground` | First-person Rapier 3D playground with character control, blocks, balls, triggers, raycasts, animated AI agents and navigation | quasar-app, input, physics, spatial, animation, nav, render-2d/3d, profile |
 | `examples/nightwatch` | First-person zombie survival: directional/spotlight shadows, normal maps, clustered per-pixel 3D lights/materials, night fog, animated weapons/enemies, obstacle navigation, shared GAL world/weapon/HUD passes and independent headless simulation | Selected rendering/input/nav/audio crates; optional app runner |
 | `examples/graveyard` | Walkable foggy night scene: height fog, lantern light scattering, drifting mist and a cookie flashlight | quasar-app, core, frame, input, render-3d, optional window |
-| `examples/voxel-blocks` | A block game made of scene files and Quasar's components, with a menu, saved worlds, a second dimension, and an editor of its own; its blocks and creatures are readable files that packs can change; MattMC-style defaults: streamed 16³ terrain, per-block models with AO, native half-height slabs, block and sky light, cutout/translucent layers, connectivity culling, first-person place/remove and a hotbar; friends can join and build along; also a 20 Hz server, data packs and the voxel stress test (`budgets.json`). `--showcase` turns on coloured light through a custom vertex format, flowing water, plant variants, coarse-channel biomes, layered far terrain and a rock arch made with the editor's sculpt brush | voxel crates, quasar-app, input, jobs, render-2d |
+| `examples/voxel-blocks` | A block game made of scene files and Quasar's components, with a menu, saved worlds, a second dimension, and an editor of its own; its blocks and creatures are readable files that packs can change; streamed 16³ terrain, per-block models with AO, native half-height slabs, block and sky light, cutout/translucent layers, connectivity culling, first-person place/remove and a hotbar; friends can join and build along; also a 20 Hz server, data packs and the voxel stress test (`budgets.json`). `--showcase` turns on coloured light through a custom vertex format, flowing water, plant variants, coarse-channel biomes, layered far terrain and a rock arch made with the editor's sculpt brush | voxel crates, quasar-app, input, jobs, render-2d |
 | `examples/voxel-drift` | Space Engineers-style scene: diggable smooth asteroid with LOD and seam skirts, ship grids of oriented/multi-cell/sloped blocks that split into drifting Rapier bodies; voxels and meshes composed on one HDR scene with mining particles, scorch decals and an outlined drone; a walkable cube planet with radial up, sky light from every side and glowing tunnels, and a lander whose lamp and shadow move over the ground (`G` / `--walk`) | voxel crates, quasar-physics (`voxel`), quasar-app, input, jobs, render-2d/3d |
 | `examples/app-stress` | Internal integration harness: frame/fixed phases, explicit input consumption, jobs/async assets, paused ticks, resize/fullscreen and deterministic headless hashes | quasar-app, input, jobs, render-2d, window |
 
 Controller support lives in `quasar-input`: pure gamepad types, hotplug/player
 routing, deadzones, calibration and combined keyboard/gamepad actions, plus an
-optional `gilrs` adapter. See
+optional `gilrs` adapter that also makes controllers vibrate. The `gamepads`
+feature of `quasar` connects them to a game made of components. See
 [the input guide](crates/quasar-input/README.md). Generic asset paths, mounts,
 typed loaders, dependency graphs and bounded caches live in
 [`quasar-assets`](crates/quasar-assets/README.md); neither crate requires a
@@ -109,7 +109,7 @@ graphics measurements in [profiling](docs/profiling.md), spatial indexing in
 collision in [3D collision](docs/collision-3d.md),
 animation in [animation](docs/animation.md), navigation in [nav](docs/nav.md),
 in-game menus/HUDs in [UI](docs/ui.md), fonts and shaped text in [text](docs/text.md),
-putting a world of blocks into a game in [block worlds](docs/block-worlds.md), big 2D worlds with light, water and ladders in [big 2D worlds](docs/tile-worlds.md), landscapes, sky, weather, water and plants in [outdoor worlds](docs/outdoor-worlds.md), cars and rovers in [vehicles](docs/vehicles.md), factories in [machines](docs/machines.md), voxel storage, meshing and rendering in [voxels](docs/voxel.md) (design: [voxel spec](docs/voxel-spec.md)),
+putting a world of blocks into a game in [block worlds](docs/block-worlds.md), big 2D worlds with light, water and ladders in [big 2D worlds](docs/tile-worlds.md), landscapes, sky, weather, water and plants in [outdoor worlds](docs/outdoor-worlds.md), cars and rovers in [vehicles](docs/vehicles.md), voxel storage, meshing and rendering in [voxels](docs/voxel.md) (design: [voxel spec](docs/voxel-spec.md)),
 and edge/focus behavior in [input hardening](docs/input-hardening.md). New
 human-editable configuration defaults to TOML with JSON compatibility; the
 [Starfall](examples/starfall/README.md) reference game demonstrates the combined
@@ -155,7 +155,7 @@ It is never required: a project made entirely in it is plain Rust, JSON and
 TOML that builds, runs and can be changed without it.
 Everything the window does is a named action that the command line, remote
 control, action scripts and an MCP server for AI agents can do too; play mode,
-an asset browser, domain tools (tile maps, sprite sheets, particle effects, block worlds and structures
+an asset browser, domain tools (tile maps, sprite sheets, materials, particle effects, block worlds and structures
 with sculpt, copy and stamp tools, brush maps,
 animation clips) and plugins are included. Play runs the code you just wrote,
 and projects share their builds, so another one like it opens in seconds. See [docs/editor.md](docs/editor.md),
@@ -181,18 +181,15 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-runtime` | App builder, plugins, standard schedules (`Startup`, `Input`, `PreTick`/`FixedTick`/`PostTick` per tick, `Frame`, `Extract`, `Render`), parallel and ordered executors, a clock with freeze/step/sprint, roles and headless/windowed/host-driven run modes |
 | `quasar-ecs-macros` | Derive macros behind `quasar-ecs` (`Component`, `Resource`, ...); use them through `quasar-ecs` or `quasar` |
 | `quasar-world` | Shared world model: levels, cells, tickets with immediate or budgeted deferred distance propagation, budgeted deterministic streaming and pluggable cell persistence with a background worker ([docs/world.md](docs/world.md)) |
-| `quasar-voxel-world` | Voxel backend for the world model: section policies, configurable light (levels, colour channels, a sky from any direction or none, blocks that stop light on some sides), light and shadows between the world and moving grids such as ships, a staged generation pipeline on the job pool, column codecs, a conformance kit ([docs/voxel-world.md](docs/voxel-world.md)), and whole block worlds that run: blocks from a file, loading, light, geometry, edits with undo ([docs/block-worlds.md](docs/block-worlds.md)) |
-| `quasar-brush` | Brush world backend: convex brushes with Quake/Call of Duty-style box traces, cells and portals, static props, region streaming and a JSON map format ([docs/brush.md](docs/brush.md)) |
-| `quasar-bridge` | Transitional bridges for games moving onto the engine layer one subsystem at a time (legacy storage adapters, remote queries, streaming audits); removed once MattMC and Black Ops have migrated ([docs/bridges.md](docs/bridges.md)) |
-| `quasar-test` | Parity harness: scripted input, lock-step stepping, capture gates, golden images with differing-pixel reports, saved-state diffs and verify mode (also without an ECS) |
+| `quasar-voxel-world` | Voxel backend for the world model: section policies, configurable light (levels, colour channels, a sky from any direction or none, blocks that stop light on some sides), light and shadows between the world and moving grids such as ships, a staged generation pipeline on the job pool, column codecs ([docs/voxel-world.md](docs/voxel-world.md)), and whole block worlds that run: blocks from a file, loading, light, geometry, edits with undo ([docs/block-worlds.md](docs/block-worlds.md)) |
+| `quasar-test` | Parity harness: scripted input, lock-step stepping, capture gates, golden images with differing-pixel reports, saved-state diffs and verify mode (also without an ECS); with `check` a comparison of a whole game with an older version, with `voxel` checks of a block game's storage and light |
 | `quasar-tools` | Typed cvars (flags, `+set`/env overrides), console commands and a JSON-lines remote-control API over a local socket ([docs/tools.md](docs/tools.md)) |
 | `quasar-reflect` | Opt-in type registry: read and write registered components and resources by name and field path (`Mob.position.1`) as JSON, for inspectors, saves, scenes and remote control (`reflect.*` queries) |
 | `quasar-scene` | Versioned scene documents: stable authoring IDs, hierarchy, components, asset references, prefabs with overrides, migrations, validation and deterministic JSON; `ecs` feature spawns and captures them ([docs/scenes.md](docs/scenes.md)) |
-| `quasar-components` | Shared engine components: transforms with hierarchy propagation, levels and moving origins, what entities look like, tile maps, block worlds, sprite sheets, particles, fog and colours, agents, items, building pieces, physics, sound and on-screen UI as data ([guide](docs/components.md)), small behaviours that act in an exact order ([docs/behaviours.md](docs/behaviours.md)), spatial sections with ordered range queries, replication data (tracking rules, synched data, viewers) and save/load of registered components |
+| `quasar-components` | Shared engine components: transforms with hierarchy propagation, levels and moving origins, what entities look like, tile maps, block worlds, sprite sheets, particles, fog and colours, agents, physics, sound and on-screen UI as data ([guide](docs/components.md)), small behaviours that act in an exact order ([docs/behaviours.md](docs/behaviours.md)), replication data (tracking rules, viewers) and save/load of registered components |
 | `quasar-render-graph` | Frame composer: features draw from an immutable snapshot, on the caller's thread or a submit thread; data-defined post pipelines (shader packs), post passes from a game's own SPIR-V ([docs/render-graph.md](docs/render-graph.md)) |
 | `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, ECS replication with interest and budgets, prediction, lag compensation, listen mode, byte-stream connections for a game's own protocol (polled, or on a thread of their own) and in-process packet links ([docs/networking.md](docs/networking.md)) |
 | `quasar-systems` | Goes from scene to scene, saves games, lets friends join, reads objects, blocks and other lists from files ([docs/content.md](docs/content.md)), compares two versions of a game ([docs/exact-games.md](docs/exact-games.md)), and makes the physics, pathfinding, tile map, particle, block world, sound and on-screen UI components work in a game, on top of `quasar-physics`, `quasar-nav`, `quasar-tilemap`, `quasar-voxel-world`, `quasar-audio` and `quasar-ui`, which stay usable without entities ([docs/components.md](docs/components.md)) |
-| `quasar-script` | Hosted script VMs: a trait for content-script interpreters run as a budgeted tick step, with GSC-style threads (wait, waittill, notify, endon), natives, reflected fields, console and debugger hooks ([docs/scripting.md](docs/scripting.md)) |
 | `quasar-editor` | Optional editor a game builds as its own binary (`cargo editor`): every change is a named, undoable action shared by the docked workbench window (scene tree, viewport with gizmos, inspector, assets, console, profiler; panels tear off into windows of their own), the command line, remote control and an MCP server for AI agents; play mode in process or as a separate process; plugins and domain tools ([docs/editor.md](docs/editor.md)) |
 | `quasar-workspace-checks` | Test-only: workspace-wide architecture checks (wgpu and bevy_ecs only behind their facades; every crate documented here and covered by `tools/full_checks.py`) |
 
@@ -216,7 +213,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.75`, with workspace package versions set to `0.2.75`.
+release is `v0.2.80`, with workspace package versions set to `0.2.80`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain
@@ -324,7 +321,7 @@ cargo run -p pong -- --bindings /tmp/pong-controls.json
 ```
 
 Normal desktop runs load `data/config/shared/controls.json`, honoring
-`BASALT_SHARED_CONFIG_DIR`. Missing controls initialize with defaults; invalid
+`GAME_SHARED_CONFIG_DIR`. Missing controls initialize with defaults; invalid
 or unsupported saved files are preserved while defaults are used. Explicit
 presets fail on errors and apply only to that run. `--no-save` skips stored
 controls; explicit presets are still honored. HUD hints show the first binding
@@ -381,7 +378,7 @@ success alone does not establish native graphics correctness.
 
 Every example and what it shows is listed in [docs/examples.md](docs/examples.md).
 [Pong](examples/pong/README.md), the default package, documents headless runs,
-input recording and replay, and Basalt packaging.
+input recording and replay, and packaging.
 
 See [architecture and extension guidance](docs/architecture.md) and
 [VulkanicGAL provenance](crates/vulkanic-gal/UPSTREAM.md).

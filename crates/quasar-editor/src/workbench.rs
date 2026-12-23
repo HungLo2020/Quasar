@@ -1382,7 +1382,15 @@ impl Workbench {
         let Some((address, value)) = field else {
             return;
         };
-        match asset_edit(editor, &address, &value, &item.path) {
+        if self.parts.fields.contains_key(&address)
+            && matches!(value, PropertyValue::Asset(_))
+            && inspector::file_fits(&address, &item.path)
+        {
+            self.change_property(editor, &address, &PropertyValue::Asset(item.path), true);
+            return;
+        }
+        let edit = Some(()).filter(|()| !self.parts.fields.contains_key(&address));
+        match edit.and_then(|()| asset_edit(editor, &address, &value, &item.path)) {
             Some((address, value)) => {
                 self.perform_action(
                     editor,
@@ -2270,7 +2278,7 @@ impl Workbench {
                     n => format!("Deleted {path}, which {n} places still use; a copy is in {to}"),
                 };
             }
-            "asset.sheet" | "tilemap.new" | "particles.new" => {
+            "asset.sheet" | "tilemap.new" | "particles.new" | "material.new" => {
                 self.assets_dirty = true;
                 // A new map is there to be painted.
                 let open = match request.action.as_str() {
@@ -5867,7 +5875,8 @@ fn plugin_items(
                     let more = (2..).map(|n| format!("{path}:{n}"));
                     path = more.into_iter().find(|p| !same(p)).unwrap_or_default();
                 }
-                let field = PropertyRow::new(&path, text, value.clone());
+                let mut field = PropertyRow::new(&path, text, value.clone());
+                field.file = matches!(value, PropertyValue::Asset(_));
                 if let Ok(grid) = PropertyGrid::build(ui, parent, vec![field], 110.0, row) {
                     parts.grids.push(grid);
                     parts.fields.insert(path, (request.clone(), key.clone()));
@@ -5886,6 +5895,7 @@ const NEW_ASSETS: &[(&str, &str, &str)] = &[
         "New particle effect…",
         "effect.particles.json",
     ),
+    ("material.new", "New material…", "new.material.json"),
 ];
 
 /// What the Assets panel shows for a file without a picture: `sprites` for
@@ -6032,6 +6042,11 @@ fn opens_code(request: &ActionRequest) -> bool {
 
 /// Whether something in the scene moves although nothing is played.
 fn moving(editor: &Editor) -> bool {
+    // One that was renamed or deleted is not watched any more.
+    let there = |id: &String| id.contains('/') || editor.scene().node(id).is_some();
+    if editor.animated().keys().any(there) {
+        return true;
+    }
     let hidden = crate::view::id_set(&editor.state().hidden);
     (editor.scene().nodes.iter())
         .filter(|n| !hidden.contains(n.id.as_str()))

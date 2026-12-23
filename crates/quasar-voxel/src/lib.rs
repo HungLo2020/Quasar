@@ -45,7 +45,6 @@
 mod catalog;
 mod chunk;
 pub mod codec;
-pub mod conformance;
 mod connect;
 mod dense;
 mod edit;

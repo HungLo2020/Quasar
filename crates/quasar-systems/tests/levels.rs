@@ -17,11 +17,7 @@ fn at(x: f32, y: f32, z: f32) -> Transform {
 
 fn game() -> App {
     let mut app = App::new();
-    app.add_plugins((
-        ComponentsPlugin::default(),
-        PhysicsPlugin::three_d(),
-        NavigationPlugin,
-    ));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::three_d(), NavigationPlugin));
     app
 }
 

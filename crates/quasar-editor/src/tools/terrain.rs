@@ -240,7 +240,7 @@ fn make(editor: &Editor, of: &(Terrain, Option<Foliage>)) -> Result<Live, String
         Some(game) => (game.0)(),
         None => App::new(),
     };
-    quasar_systems::terrain::TerrainPlugin::ensure(&mut app);
+    app.add_plugins(quasar_systems::terrain::TerrainPlugin);
     let root = editor.assets_root();
     let world = app.world_mut();
     world.insert_resource(AssetRoot(root.to_owned()));

@@ -14,7 +14,7 @@
 //!
 //! let mut app = App::new();
 //! // The files are `scenes/*.scene.json`.
-//! app.add_plugins((ComponentsPlugin::default(), ScenesPlugin::new("scenes")));
+//! app.add_plugins((ComponentsPlugin, ScenesPlugin::new("scenes")));
 //! # let transform = serde_json::json!({});
 //! # let cave = Scene::builder("cave").node("entrance", |n| n.component("Transform", transform)).build();
 //! // One made by code works as well.
@@ -1093,7 +1093,7 @@ fn show(world: &mut World, read: Read, only: &OnlyIn) {
 /// }
 ///
 /// let mut app = App::new();
-/// app.add_plugins((ComponentsPlugin::default(), ScenesPlugin::new("scenes")))
+/// app.add_plugins((ComponentsPlugin, ScenesPlugin::new("scenes")))
 ///     .init_state(Screen::Menu)
 ///     .add_state_scene(Screen::Menu, "menu")
 ///     .add_state_scene(Screen::Loading, "loading")

@@ -4,7 +4,7 @@ default-members = ["examples/pong"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.75"
+version = "0.2.80"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -27,7 +27,6 @@ quasar-ui = { path = "crates/quasar-ui", default-features = false }
 quasar-text = { path = "crates/quasar-text", default-features = false }
 quasar-nav = { path = "crates/quasar-nav", default-features = false }
 quasar-liquid = { path = "crates/quasar-liquid" }
-quasar-machines = { path = "crates/quasar-machines" }
 quasar-terrain = { path = "crates/quasar-terrain" }
 quasar-window = { path = "crates/quasar-window" }
 quasar-audio = { path = "crates/quasar-audio", default-features = false }
@@ -47,11 +46,8 @@ quasar-editor = { path = "crates/quasar-editor" }
 quasar-components = { path = "crates/quasar-components" }
 quasar-world = { path = "crates/quasar-world" }
 quasar-voxel-world = { path = "crates/quasar-voxel-world" }
-quasar-brush = { path = "crates/quasar-brush" }
-quasar-bridge = { path = "crates/quasar-bridge" }
 quasar-render-graph = { path = "crates/quasar-render-graph" }
 quasar-replicate = { path = "crates/quasar-replicate" }
-quasar-script = { path = "crates/quasar-script" }
 quasar-systems = { path = "crates/quasar-systems" }
 quasar = { path = "crates/quasar", default-features = false }
 quasar-math = { path = "crates/quasar-math" }

@@ -551,15 +551,6 @@ pub struct SkySystems;
 /// adds it; a server without one adds it itself.
 pub struct SkyPlugin;
 
-impl SkyPlugin {
-    /// Adds it, unless the app has it already.
-    pub fn ensure(app: &mut App) {
-        if !app.world().contains_resource::<SkyNow>() {
-            app.add_plugins(Self);
-        }
-    }
-}
-
 impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AssetRoot>()

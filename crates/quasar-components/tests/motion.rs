@@ -15,7 +15,7 @@ struct Walker;
 fn app() -> (App, Entity) {
     let mut app = App::new();
     app.set_clock(Clock::new(10.0, 10))
-        .add_plugins(ComponentsPlugin::default())
+        .add_plugins(ComponentsPlugin)
         .add_systems(FixedTick, |mut q: Query<&mut Transform, With<Walker>>| {
             for mut t in &mut q {
                 t.translation.x += 1.0;

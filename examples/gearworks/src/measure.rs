@@ -1,6 +1,7 @@
 //! `--measure many`: how long a tick takes with a great many machines, in
 //! real time and without a window. `budgets.json` says how long it may take.
 use crate::belt_between;
+use crate::factory::*;
 use quasar::math::Vec3;
 use quasar::prelude::*;
 use std::time::{Duration, Instant};

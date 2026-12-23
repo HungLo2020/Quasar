@@ -94,8 +94,7 @@ pub use quasar_voxel_world::live::{
 
 use quasar_components::render::{Camera, PreviewEye};
 use quasar_components::{
-    AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Sections, Transform,
-    ViewedLevel,
+    AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Transform, ViewedLevel,
 };
 use quasar_ecs::__bevy as bevy_ecs;
 use quasar_ecs::prelude::*;
@@ -134,9 +133,7 @@ pub enum VoxelSystems {
 
 impl Plugin for VoxelPlugin {
     fn build(&self, app: &mut App) {
-        if !app.world().contains_resource::<Sections>() {
-            app.add_plugins(ComponentsPlugin::default());
-        }
+        app.add_plugins(ComponentsPlugin);
         app.init_resource::<TypeRegistry>()
             .init_resource::<AssetRoot>()
             .init_resource::<VoxelTerrains>()
@@ -296,6 +293,44 @@ pub struct VoxelProblem(pub String);
 #[cfg_attr(not(feature = "saves"), allow(dead_code))]
 #[derive(Component)]
 pub(crate) struct RestoredBlocks(pub Vec<VoxelChanges>);
+
+/// Starts a [`whole`](VoxelWorld::whole) one at once with what was saved of
+/// it, so that its body never is without its blocks. On a mistake nothing
+/// happens to the entity.
+#[cfg(feature = "saves")]
+pub(crate) fn begin_with(
+    world: &mut World,
+    entity: Entity,
+    saved: &[VoxelChanges],
+) -> Result<(), String> {
+    let of = world.get::<VoxelWorld>(entity).cloned();
+    let of = of.ok_or("it has no VoxelWorld")?;
+    let designed = VoxelWorld {
+        changes: String::new(),
+        ..of.clone()
+    };
+    let mut voxels = create(world, &designed)?;
+    for changes in saved {
+        voxels.apply_changes(changes)?;
+    }
+    // All that is in the save, or was noted before.
+    voxels.take_edited();
+    voxels.keep_together();
+    let file = world.get_resource::<AssetRoot>();
+    let file = file
+        .filter(|_| !of.blocks.is_empty())
+        .map(|r| r.0.join(&of.blocks));
+    let started = Started {
+        blocks: file.as_deref().and_then(modified),
+        listed: listed_in(world).cloned(),
+        looked: Instant::now(),
+        from: of,
+    };
+    let mut entity = world.entity_mut(entity);
+    entity.remove::<(RestoredBlocks, VoxelProblem)>();
+    entity.insert((started, voxels));
+    Ok(())
+}
 
 /// What a [`Voxels`] was started from.
 #[derive(Component)]
@@ -694,6 +729,15 @@ fn load(
         let file = (!world.blocks.is_empty()).then(|| root.0.join(&world.blocks));
         let modified = || file.as_deref().and_then(modified);
         let mut old = None;
+        // What was saved waits until the mistake is gone.
+        if restored.is_some()
+            && let Some(started) = &started
+            && problem.is_some()
+            && !started.is_other(world)
+            && started.looked.elapsed() < RETRY
+        {
+            continue;
+        }
         if let Some(mut started) = started.filter(|_| restored.is_none()) {
             let mut fresh = !started.is_other(world);
             if world.blocks.is_empty() {
@@ -739,7 +783,12 @@ fn load(
             if let Some(restored) = restored {
                 for changes in &restored.0 {
                     if let Err(e) = new.apply_changes(changes) {
-                        eprintln!("voxel world: what was saved: {e}");
+                        let e = format!("what was saved: {e}");
+                        // A ship with a hole in it is worse than none.
+                        if world.whole {
+                            return Err(e);
+                        }
+                        eprintln!("voxel world: {e}");
                     }
                 }
                 // All that is in the save.
@@ -749,16 +798,15 @@ fn load(
             Ok(new)
         });
         let mut entity = commands.entity(entity);
-        entity
-            .insert(Started {
-                from: world.clone(),
-                blocks,
-                listed: listed.cloned(),
-                looked: Instant::now(),
-            })
-            .remove::<RestoredBlocks>();
+        entity.insert(Started {
+            from: world.clone(),
+            blocks,
+            listed: listed.cloned(),
+            looked: Instant::now(),
+        });
         match made {
             Ok(mut new) => {
+                entity.remove::<RestoredBlocks>();
                 step(&mut new, world, at, viewers, wait);
                 // Taken away first, so that it counts as `Added`: what a game
                 // knows about it is about another world now.

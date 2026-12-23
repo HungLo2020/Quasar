@@ -1,4 +1,4 @@
-//! Documents besides the scene: tile maps, voxel structures, brush maps,
+//! Documents besides the scene: tile maps, voxel structures,
 //! animation clips and anything else an [`crate::EditorPlugin`] edits.
 //!
 //! A plugin registers a [`DocumentKind`] (a file suffix and a loader). The
@@ -199,6 +199,8 @@ struct Open {
     conflict: bool,
     /// `depth` when this editor last wrote a recovery copy.
     autosaved: Option<i64>,
+    /// Takes back an operation that is only being tried.
+    trial: Option<Value>,
     /// A recovery copy left by an earlier editor, not yet recovered.
     recovery: Option<RecoveryInfo>,
 }
@@ -325,7 +327,7 @@ impl Documents {
     /// Shows the scene the document's unsaved changes, or its file again.
     fn show(&self, path: &str) {
         if let Some(open) = self.open.get(path).filter(|o| o.live) {
-            let unsaved = open.depth != open.saved;
+            let unsaved = open.depth != open.saved || open.trial.is_some();
             draft(&open.file, unsaved.then(|| open.doc.save().ok()).flatten());
         }
     }
@@ -442,6 +444,7 @@ impl Documents {
             Open {
                 kind: kind.name,
                 live: kind.live,
+                trial: None,
                 disk: Some(stamp_of(&file, &bytes)),
                 file,
                 doc,
@@ -468,6 +471,40 @@ impl Documents {
         open.depth += if forward { 1 } else { -1 };
         self.show(path);
         Ok(undo)
+    }
+
+    /// Applies `op` for as long as a field is dragged, in place of the last
+    /// one that was tried. It is no change to undo or save.
+    pub(crate) fn try_out(&mut self, path: &str, op: &Value) -> Result<(), String> {
+        self.end_trial();
+        let open = (self.open.get_mut(path)).ok_or_else(|| format!("'{path}' is not open"))?;
+        let undo = open.doc.apply(op)?;
+        if !undo.is_null() {
+            open.trial = Some(undo);
+            self.show(path);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_trying(&self) -> bool {
+        self.open.values().any(|o| o.trial.is_some())
+    }
+
+    /// Takes back what was only tried. Returns whether there was something.
+    pub(crate) fn end_trial(&mut self) -> bool {
+        let tried: Vec<String> = (self.open.iter())
+            .filter(|(_, o)| o.trial.is_some())
+            .map(|(p, _)| p.clone())
+            .collect();
+        for path in &tried {
+            if let Some(open) = self.open.get_mut(path)
+                && let Some(undo) = open.trial.take()
+            {
+                let _ = open.doc.apply(&undo);
+            }
+            self.show(path);
+        }
+        !tried.is_empty()
     }
 
     /// Writes `path` (or every changed document); returns the paths
@@ -632,6 +669,7 @@ impl Documents {
         let doc = (kind.load)(&open.file, bytes).map_err(|e| format!("{path}: {e}"))?;
         let open = self.open.get_mut(path).expect("checked");
         open.doc = doc;
+        open.trial = None;
         open.depth = 0;
         open.saved = if unsaved { -1 } else { 0 };
         open.autosaved = None;

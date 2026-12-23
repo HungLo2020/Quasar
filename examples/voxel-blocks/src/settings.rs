@@ -41,7 +41,7 @@ pub struct Settings {
     pub occlusion: bool,
     /// Bevelled stone and valley mist instead of the classic look.
     pub sculpted: bool,
-    /// A MattMC-sized world: 384 blocks tall with mountains (stress runs).
+    /// A tall world: 384 blocks tall with mountains (stress runs).
     pub tall: bool,
     /// Show off the optional voxel features: coloured light, water, plant
     /// variants, biomes, a custom vertex format and layered far terrain.
@@ -229,7 +229,7 @@ impl Settings {
 
     pub fn help() -> &'static str {
         "\
-Voxel Blocks - a block world on Quasar's voxel stack (MattMC-style defaults)
+Voxel Blocks - a block world on Quasar's voxel stack
 
 USAGE:
     voxel-blocks [OPTIONS]
@@ -262,7 +262,7 @@ OPTIONS:
                                headless meshes in the background like the window does)
     --no-occlusion             Draw every chunk (disable connectivity culling)
     --sculpted                 Bevelled, chipped stone and valley mist
-    --tall                     MattMC-sized world: 384 blocks tall, mountains (stress runs)
+    --tall                     A world 384 blocks tall, with mountains (stress runs)
     --showcase                 Show off optional voxel features: coloured light, water,
                                plant variants, biomes and layered far terrain (--far 3)
     --night                    A night sky, so lamps and coloured light show (N toggles)

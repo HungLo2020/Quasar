@@ -27,7 +27,7 @@ fn game(folder: &Path) -> (App, Entity) {
     let mut app = App::new();
     app.insert_resource(AssetRoot(folder.into()))
         .init_resource::<Heard>()
-        .add_plugins((ComponentsPlugin::default(), SpritePlugin))
+        .add_plugins((ComponentsPlugin, SpritePlugin))
         .add_systems(
             FixedTick,
             |mut events: MessageReader<AnimationEvent>, mut heard: ResMut<Heard>| {

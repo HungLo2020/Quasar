@@ -1,0 +1,828 @@
+//! Many agents that find their own way through a physics world, in 2D and 3D.
+//!
+//! A [`Crowd`] works out where an agent can walk from the colliders, so a
+//! level needs nothing extra for it: no baked map, no marked floors. When a
+//! wall is built or dug away, agents find another way. Searches run in the
+//! background and look only at the part of the level they pass through.
+//!
+//! It moves nothing itself: each tick it says how fast each agent should go,
+//! around walls and past the others.
+//!
+#![cfg_attr(feature = "crowd3d", doc = "```")]
+#![cfg_attr(not(feature = "crowd3d"), doc = "```ignore")]
+//! use quasar_jobs::JobPool;
+//! use quasar_math::Vec3;
+//! use quasar_nav::crowd::{Abilities, Agent, Crowd, CrowdSettings, Status, Thing};
+//! use quasar_physics::dim3::PhysicsWorld;
+//! use quasar_physics::rapier3d::prelude::*;
+//!
+//! let mut world = PhysicsWorld::default();
+//! let floor = ColliderBuilder::cuboid(10.0, 0.5, 10.0).translation(Vector::new(0.0, -0.5, 0.0));
+//! world.insert_collider(floor, None);
+//! // A wall between it and its goal.
+//! let wall = ColliderBuilder::cuboid(0.5, 1.5, 4.0).translation(Vector::new(0.0, 1.5, 0.0));
+//! world.insert_collider(wall, None);
+//!
+//! let jobs = JobPool::manual();
+//! let settings = CrowdSettings::default();
+//! let mut crowd = Crowd::<u32>::default();
+//! let mut guard = Agent {
+//!     id: 7,
+//!     at: Vec3::new(-5.0, 0.0, 0.0),
+//!     goal: Some(Vec3::new(5.0, 0.0, 0.0)),
+//!     can: Abilities::default(),
+//!     falls: None,
+//! };
+//! let dt = 1.0 / 20.0;
+//! for _ in 0..200 {
+//!     if crowd.is_due(&settings) {
+//!         crowd.look_3d(&world, &|_| Thing::Ground);
+//!     }
+//!     let told = crowd.update(&[guard], &settings, &jobs, dt).remove(0);
+//!     if told.status == Status::Arrived {
+//!         break;
+//!     }
+//!     // Or as the speed of a character or a body.
+//!     guard.at = crowd.place_after(&guard, told.velocity, dt);
+//! }
+//! assert!(guard.at.distance(Vec3::new(5.0, 0.0, 0.0)) < 1.0);
+//! ```
+
+mod avoid;
+mod map;
+#[cfg(feature = "crowd2d")]
+mod side;
+#[cfg(all(test, feature = "crowd2d"))]
+mod tests;
+#[cfg(feature = "crowd3d")]
+mod three;
+#[cfg(feature = "crowd2d")]
+mod two;
+#[cfg(feature = "crowd2d")]
+mod walker;
+
+use map::{Fit, Ground, Map, Route, flatten, raise};
+use quasar_jobs::{JobError, JobHandle, JobPool};
+use quasar_math::{Vec2, Vec3};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+/// Areas on the ground plane, least and most: X and Y in 2D, X and Z in 3D.
+pub type Areas = Vec<[[f32; 2]; 2]>;
+
+/// How a [`Crowd`] looks for ways.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdSettings {
+    /// How finely to look at the world, in world units. Smaller finds
+    /// narrower gaps and takes longer. 0 is half the agent's radius.
+    pub cell_size: f32,
+    /// How many ticks pass between looks at what was built or moved, and
+    /// between searches of one agent.
+    pub every_ticks: u32,
+    /// How many places one search may look at before it settles for the
+    /// nearest one it found.
+    pub search_limit: u32,
+    /// Use a way exactly this many ticks after looking for it, waiting for
+    /// it if need be, so that every run of a game goes the same. 0 uses it as
+    /// soon as it is there.
+    pub fixed_delay: u32,
+    /// How many seconds physics moves things at a time. Jumps in 2D are
+    /// played through with it before they are planned.
+    pub step: f32,
+}
+
+impl Default for CrowdSettings {
+    fn default() -> Self {
+        Self {
+            cell_size: 0.0,
+            every_ticks: 5,
+            search_limit: 200_000,
+            fixed_delay: 0,
+            step: 1.0 / 60.0,
+        }
+    }
+}
+
+/// How large an agent is and what it can do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Abilities {
+    /// World units a second.
+    pub speed: f32,
+    /// How much room it needs to each side.
+    pub radius: f32,
+    /// How much room it needs above the ground. Not used in 2D seen from
+    /// above.
+    pub height: f32,
+    /// The highest step it can walk up. Not used in 2D seen from above.
+    pub step_height: f32,
+    /// The steepest slope it can walk on, in degrees. Not used in 2D.
+    pub max_slope: f32,
+    /// How fast it takes off when it jumps, in world units a second; 0 never
+    /// jumps. Only used in 2D seen from the side, like the next two.
+    pub jump: f32,
+    /// The deepest it lets itself fall; 0 stays on its ledge.
+    pub max_drop: f32,
+    /// How fast it climbs ladders; 0 leaves them alone.
+    pub climb: f32,
+    /// It has arrived when this near its goal.
+    pub stop_distance: f32,
+    /// Go around other agents.
+    pub avoid: bool,
+}
+
+impl Default for Abilities {
+    fn default() -> Self {
+        Self {
+            speed: 3.0,
+            radius: 0.4,
+            height: 1.8,
+            step_height: 0.3,
+            max_slope: 45.0,
+            jump: 0.0,
+            max_drop: 10.0,
+            climb: 0.0,
+            stop_distance: 0.5,
+            avoid: true,
+        }
+    }
+}
+
+/// An agent as it is this tick.
+#[derive(Clone, Copy, Debug)]
+pub struct Agent<K> {
+    pub id: K,
+    /// Where its body is.
+    pub at: Vec3,
+    /// Where it wants to be.
+    pub goal: Option<Vec3>,
+    pub can: Abilities,
+    /// For one that falls in a 2D world, so it lives in a world seen from the
+    /// side. Without it, a 2D agent goes anywhere in X and Y. Not used in 3D.
+    pub falls: Option<Falls>,
+}
+
+/// An agent in a 2D world seen from the side.
+#[derive(Clone, Copy, Debug)]
+pub struct Falls {
+    /// How fast it falls faster, in world units a second, each second.
+    pub gravity: f32,
+    pub on_ground: bool,
+    /// It holds on to a ladder.
+    pub climbing: bool,
+}
+
+/// What an agent is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// It has no goal.
+    Idle,
+    /// It is looking for a way and has none yet.
+    Searching,
+    Moving,
+    Arrived,
+    /// There is no way to its goal. It goes as near as it can get.
+    Unreachable,
+}
+
+fn status(reached: Option<bool>, lost: bool, arrived: bool) -> Status {
+    match reached {
+        None if lost => Status::Unreachable,
+        None => Status::Searching,
+        Some(false) => Status::Unreachable,
+        Some(true) if arrived => Status::Arrived,
+        Some(true) => Status::Moving,
+    }
+}
+
+/// What an agent should do now.
+#[derive(Clone, Debug)]
+pub struct Told<K> {
+    pub id: K,
+    pub status: Status,
+    /// Where it is going.
+    pub goal: Vec3,
+    /// The corners of the way that is left, the next one first.
+    pub path: Vec<Vec3>,
+    /// How fast to go. Seen from the side, X is walking and Y is climbing.
+    pub velocity: Vec3,
+    /// Take off at this speed now, if it is above 0.
+    pub jump: f32,
+    /// Fall through the platform it is on.
+    pub drop: bool,
+    /// Whether to do it. Without a goal, only once, to stop it.
+    pub steers: bool,
+}
+
+impl<K> Told<K> {
+    fn idle(id: K, steers: bool) -> Self {
+        Self {
+            id,
+            status: Status::Idle,
+            goal: Vec3::ZERO,
+            path: Vec::new(),
+            velocity: Vec3::ZERO,
+            jump: 0.0,
+            drop: false,
+            steers,
+        }
+    }
+}
+
+/// What a collider or a body is to a [`Crowd`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Thing<K> {
+    /// One of the crowd. The others go around it.
+    Agent(K),
+    /// Something that walks, such as a player: it has moved on by the time an
+    /// agent gets there. Only asked of bodies.
+    Walker,
+    /// A sensor to climb, in 2D.
+    Ladder,
+    /// Anything else: ground and walls. What moves is left out until it rests.
+    Ground,
+}
+
+/// Tells a [`Crowd`] what is what in the physics world. A closure from
+/// `user_data` to a [`Thing`] will do.
+pub trait Scene<K> {
+    /// What a collider or a body with this `user_data` is.
+    fn what(&self, user_data: u128) -> Thing<K>;
+
+    /// Where a collider made of cells (Rapier's voxels) changed since the last
+    /// look, if that is known. Then the rest of it is not looked at again.
+    fn changed(&self, _user_data: u128) -> Option<Areas> {
+        None
+    }
+}
+
+impl<K, F: Fn(u128) -> Thing<K>> Scene<K> for F {
+    fn what(&self, user_data: u128) -> Thing<K> {
+        self(user_data)
+    }
+}
+
+enum Watch<K> {
+    #[cfg(feature = "crowd2d")]
+    Two(two::Watch<K>),
+    #[cfg(feature = "crowd3d")]
+    Three(three::Watch<K>),
+}
+
+/// Agents that find their own way, and what is known of where they can walk.
+/// `K` names an agent.
+pub struct Crowd<K> {
+    watch: Option<Watch<K>>,
+    ground: Option<Arc<dyn Ground>>,
+    /// By [`Fit::key`].
+    maps: HashMap<[u32; 6], Arc<Map>>,
+    /// Goes up when the world changes.
+    version: u64,
+    tick: u64,
+    walkers: BTreeMap<K, Walker>,
+    /// For agents in worlds seen from the side, by [`side::Able::key`].
+    #[cfg(feature = "crowd2d")]
+    sides: HashMap<[u32; 12], Arc<side::Side>>,
+    #[cfg(feature = "crowd2d")]
+    side_walkers: BTreeMap<K, walker::SideWalker>,
+    flat: bool,
+    step: f32,
+}
+
+impl<K> Default for Crowd<K> {
+    fn default() -> Self {
+        Self {
+            watch: None,
+            ground: None,
+            maps: HashMap::new(),
+            version: 0,
+            tick: 0,
+            walkers: BTreeMap::new(),
+            #[cfg(feature = "crowd2d")]
+            sides: HashMap::new(),
+            #[cfg(feature = "crowd2d")]
+            side_walkers: BTreeMap::new(),
+            flat: false,
+            step: CrowdSettings::default().step,
+        }
+    }
+}
+
+/// What an agent is up to.
+#[derive(Default)]
+struct Walker {
+    search: Option<Search>,
+    route: Option<Route>,
+    /// The corner of the route it is heading for.
+    next: usize,
+    /// Where the target was when the route was looked for.
+    goal: Vec3,
+    /// The world the route was found in.
+    version: u64,
+    /// When it last looked for a way.
+    asked: Option<u64>,
+    /// It is somewhere no way leads from.
+    lost: bool,
+    arrived: bool,
+    /// How high its origin is above the ground.
+    lift: Option<f32>,
+    velocity: Vec2,
+    /// The map it is on, by [`Fit::key`].
+    map: [u32; 6],
+    /// It was told to move, so it has to be told to stop.
+    driven: bool,
+}
+
+struct Search<R = Route> {
+    job: JobHandle<Option<R>>,
+    since: u64,
+    version: u64,
+    goal: Vec3,
+}
+
+/// An agent, and what fits it.
+struct Mover<K> {
+    id: K,
+    at: Vec3,
+    goal: Option<Vec3>,
+    can: Abilities,
+    fit: Fit,
+    #[cfg(feature = "crowd2d")]
+    falls: Option<Falls>,
+}
+
+impl<K: Copy + Ord> Crowd<K> {
+    /// The way an agent like this would take from one place to another: the
+    /// corners from start to end, and whether it gets there or only near.
+    /// `None` when it can't stand at `from`, or before the first look.
+    ///
+    /// This searches right now. An agent with a goal searches in the
+    /// background.
+    ///
+    /// `gravity` above 0 asks for the way on foot through a 2D world seen
+    /// from the side. The places are then those of its feet.
+    pub fn find_path(
+        &self,
+        can: &Abilities,
+        from: impl Into<Vec3>,
+        to: impl Into<Vec3>,
+        #[cfg_attr(not(feature = "crowd2d"), expect(unused_variables))] gravity: f32,
+    ) -> Option<(Vec<Vec3>, bool)> {
+        let settings = CrowdSettings {
+            step: self.step,
+            ..Default::default()
+        };
+        let fit = fit(can, [u32::MAX; 2]);
+        #[cfg(feature = "crowd2d")]
+        if self.flat && gravity > 0.0 {
+            let able = able(can, fit, gravity, settings.step);
+            let side = match self.sides.get(&able.key()) {
+                Some(side) => side.clone(),
+                None => {
+                    let ground = self.ground.clone()?;
+                    let strips = side::strips(&*ground, &fit, settings.cell_size);
+                    Arc::new(side::Side::new(ground, able, strips))
+                }
+            };
+            let (from, to) = (from.into().truncate(), to.into().truncate());
+            let route = side.route(from, to, false, settings.search_limit as usize)?;
+            let corners = route.legs.iter().map(|l| l.to);
+            let points = [route.start].into_iter().chain(corners);
+            return Some((points.map(|p| p.extend(0.0)).collect(), route.reached));
+        }
+        let map = match self.maps.get(&fit.key()) {
+            Some(map) => map.clone(),
+            None => Arc::new(Map::new(
+                self.ground.clone()?,
+                fit,
+                cell_size(&settings, &fit),
+                self.flat,
+            )),
+        };
+        let route = map.route(from.into(), to.into(), settings.search_limit as usize)?;
+        Some((route.points, route.reached))
+    }
+
+    /// All numbers got smaller by `by`. What is known of the ground is
+    /// looked at again; until then everyone goes on along their way.
+    pub fn shift(&mut self, by: Vec3) {
+        (self.watch, self.ground) = (None, None);
+        self.maps.clear();
+        self.version += 1;
+        for walker in self.walkers.values_mut() {
+            walker.search = None;
+            walker.goal -= by;
+            if let Some(route) = &mut walker.route {
+                route.points.iter_mut().for_each(|p| *p -= by);
+            }
+        }
+        #[cfg(feature = "crowd2d")]
+        {
+            self.sides.clear();
+            self.side_walkers.values_mut().for_each(|w| w.shift(by));
+        }
+    }
+
+    /// Whether it is time to look at the physics world again, before
+    /// [`update`](Self::update).
+    pub fn is_due(&self, settings: &CrowdSettings) -> bool {
+        self.ground.is_none() || (self.tick + 1).is_multiple_of(every(settings))
+    }
+
+    /// Looks for what was built, moved or dug away in a 2D world.
+    #[cfg(feature = "crowd2d")]
+    pub fn look_2d(&mut self, physics: &quasar_physics::dim2::PhysicsWorld, scene: &impl Scene<K>) {
+        if !matches!(self.watch, Some(Watch::Two(_))) {
+            self.watch = Some(Watch::Two(Default::default()));
+        }
+        self.flat = true;
+        let changed = match &mut self.watch {
+            Some(Watch::Two(watch)) => watch.look(physics, scene),
+            _ => None,
+        };
+        self.renew(changed);
+    }
+
+    /// Looks for what was built, moved or dug away in a 3D world.
+    #[cfg(feature = "crowd3d")]
+    pub fn look_3d(&mut self, physics: &quasar_physics::dim3::PhysicsWorld, scene: &impl Scene<K>) {
+        if !matches!(self.watch, Some(Watch::Three(_))) {
+            self.watch = Some(Watch::Three(Default::default()));
+        }
+        self.flat = false;
+        let changed = match &mut self.watch {
+            Some(Watch::Three(watch)) => watch.look(physics, scene),
+            _ => None,
+        };
+        self.renew(changed);
+    }
+
+    /// Brings the maps up to date with the ground.
+    fn renew(&mut self, changed: Option<(Arc<dyn Ground>, Areas)>) {
+        let Some((ground, areas)) = changed else {
+            return;
+        };
+        for map in self.maps.values_mut() {
+            *map = Arc::new(map.renewed(ground.clone(), &areas));
+        }
+        #[cfg(feature = "crowd2d")]
+        for side in self.sides.values_mut() {
+            *side = Arc::new(side.renewed(ground.clone(), &areas));
+        }
+        self.ground = Some(ground);
+        self.version += 1;
+    }
+
+    fn layers(&self, agent: K) -> [u32; 2] {
+        let layers = match &self.watch {
+            #[cfg(feature = "crowd2d")]
+            Some(Watch::Two(watch)) => watch.agents.get(&agent),
+            #[cfg(feature = "crowd3d")]
+            Some(Watch::Three(watch)) => watch.agents.get(&agent),
+            None => None,
+        };
+        layers.copied().unwrap_or([u32::MAX; 2])
+    }
+
+    fn map(&mut self, fit: Fit, settings: &CrowdSettings) -> Option<Arc<Map>> {
+        let ground = self.ground.as_ref()?;
+        let cell = cell_size(settings, &fit);
+        let map = self
+            .maps
+            .entry(fit.key())
+            .or_insert_with(|| Arc::new(Map::new(ground.clone(), fit, cell, self.flat)));
+        if map.cell != cell {
+            *map = Arc::new(Map::new(ground.clone(), fit, cell, self.flat));
+        }
+        Some(map.clone())
+    }
+
+    /// Runs one tick of `dt` seconds, with all agents that there are. Says
+    /// what each should do; not in their order.
+    pub fn update(
+        &mut self,
+        agents: &[Agent<K>],
+        settings: &CrowdSettings,
+        jobs: &JobPool,
+        dt: f32,
+    ) -> Vec<Told<K>> {
+        self.tick += 1;
+        self.step = settings.step;
+        let usable = agents.iter().filter(|a| a.at.is_finite());
+        let mut movers: Vec<Mover<K>> = usable
+            .map(|agent| Mover {
+                id: agent.id,
+                at: agent.at,
+                goal: agent.goal.filter(|g| g.is_finite()),
+                can: agent.can,
+                fit: fit(&agent.can, self.layers(agent.id)),
+                #[cfg(feature = "crowd2d")]
+                falls: agent.falls.filter(|f| self.flat && f.gravity > 0.0),
+            })
+            .collect();
+        movers.sort_unstable_by_key(|m| m.id);
+        if self.tick.is_multiple_of(every(settings)) {
+            // Sizes nobody has any more.
+            let used: Vec<_> = movers.iter().map(|m| m.fit.key()).collect();
+            self.maps.retain(|key, _| used.contains(key));
+        }
+        let mut told = Vec::with_capacity(movers.len());
+        #[cfg(feature = "crowd2d")]
+        {
+            let (side, rest) = movers.into_iter().partition(|m| m.falls.is_some());
+            self.walk_sides(side, settings, jobs, dt, &mut told);
+            movers = rest;
+        }
+        self.walkers
+            .retain(|id, _| movers.binary_search_by_key(id, |m| m.id).is_ok());
+        let mut plans: Vec<avoid::Plan> = Vec::with_capacity(movers.len());
+        let mut maps = Vec::with_capacity(movers.len());
+        for mover in &movers {
+            let Some(map) = self.map(mover.fit, settings) else {
+                return told;
+            };
+            let (tick, version, flat) = (self.tick, self.version, self.flat);
+            let walker = self.walkers.entry(mover.id).or_default();
+            walker.map = mover.fit.key();
+            walker.take_route(mover, tick, settings, flat, dt);
+            walker.look_for_route(mover, &map, tick, version, settings, jobs);
+            plans.push(walker.plan(mover, flat, dt));
+            maps.push(map);
+        }
+        let flat = self.flat;
+        let velocities = avoid::steer(&plans, |i, to| {
+            let at = movers[i].at;
+            maps[i].open(at, raise(flat, to.to_array(), at.y))
+        });
+        for (mover, (plan, velocity)) in movers.iter().zip(plans.iter().zip(&velocities)) {
+            let Some(walker) = self.walkers.get_mut(&mover.id) else {
+                continue;
+            };
+            walker.velocity = *velocity;
+            let steers = plan.active || walker.driven;
+            walker.driven = plan.active;
+            let velocity = raise(flat, velocity.to_array(), 0.0);
+            told.push(walker.told(mover, velocity, steers));
+        }
+        told
+    }
+
+    /// Where an agent is after going at `velocity` for `dt` seconds, for one
+    /// that nothing else moves. In 3D it stays on the ground.
+    pub fn place_after(&mut self, agent: &Agent<K>, velocity: Vec3, dt: f32) -> Vec3 {
+        let mut to = agent.at + velocity * dt;
+        let Some(walker) = self.walkers.get_mut(&agent.id) else {
+            return to;
+        };
+        if let Some(map) = self.maps.get(&walker.map).filter(|m| !m.flat)
+            && let Some(ground) = map.ground(to)
+        {
+            let at = agent.at;
+            let own = || at.y - map.ground(at).unwrap_or(at.y);
+            let lift = *walker.lift.get_or_insert_with(own);
+            // Steps are climbed, not jumped.
+            let most = (agent.can.speed.abs() * dt * 2.0).max(1e-3);
+            to.y += (ground + lift - to.y).clamp(-most, most);
+        }
+        to
+    }
+}
+
+fn every(settings: &CrowdSettings) -> u64 {
+    u64::from(settings.every_ticks.max(1))
+}
+
+fn cell_size(settings: &CrowdSettings, fit: &Fit) -> f32 {
+    if settings.cell_size.is_finite() && settings.cell_size > 0.0 {
+        settings.cell_size.max(fit.radius * 0.05)
+    } else {
+        fit.radius * 0.5
+    }
+}
+
+#[cfg(feature = "crowd2d")]
+fn able(can: &Abilities, fit: Fit, gravity: f32, step: f32) -> side::Able {
+    let or = |v: f32, other: f32| if v.is_finite() { v.max(0.0) } else { other };
+    side::Able {
+        fit,
+        speed: or(can.speed, 0.0),
+        jump: or(can.jump, 0.0),
+        gravity,
+        drop: or(can.max_drop, f32::MAX),
+        climb: or(can.climb, 0.0),
+        step,
+    }
+}
+
+fn fit(can: &Abilities, layers: [u32; 2]) -> Fit {
+    let or = |v: f32, other: f32| if v.is_finite() { v } else { other };
+    let radius = or(can.radius, 0.4).max(0.01);
+    Fit {
+        radius,
+        height: or(can.height, 1.8).max(radius * 0.1),
+        step: or(can.step_height, 0.3).max(0.0),
+        slope: or(can.max_slope, 45.0).clamp(0.0, 80.0).to_radians(),
+        layers,
+    }
+}
+
+/// How far `at` is from the line from `a` to `b`.
+fn off_line(at: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let along = b - a;
+    let part = ((at - a).dot(along) / along.length_squared().max(1e-12)).clamp(0.0, 1.0);
+    at.distance(a + along * part)
+}
+
+impl Walker {
+    /// Takes over the route that was looked for, if it is there.
+    fn take_route(
+        &mut self,
+        mover: &Mover<impl Copy>,
+        tick: u64,
+        settings: &CrowdSettings,
+        flat: bool,
+        dt: f32,
+    ) {
+        let Some(search) = &self.search else {
+            return;
+        };
+        let delay = u64::from(settings.fixed_delay);
+        let result = if delay == 0 {
+            search.job.try_take()
+        } else if tick - search.since >= delay {
+            Some(search.job.wait())
+        } else {
+            None
+        };
+        let Some(result) = result else {
+            return;
+        };
+        let Some(search) = self.search.take() else {
+            return;
+        };
+        let Some(goal) = mover.goal else {
+            return;
+        };
+        let route = result.ok().flatten();
+        self.goal = search.goal;
+        self.version = search.version;
+        self.lost = route.is_none();
+        self.next = 1;
+        // It may have been sent elsewhere since; then it looks again soon.
+        self.arrived &= goal.distance(search.goal) <= mover.can.stop_distance;
+        self.route = route;
+        let Some(route) = &self.route else {
+            return;
+        };
+        // It went on while the search ran: skip what is behind it.
+        let plane = |p: Vec3| Vec2::from_array(flatten(flat, p).0);
+        let at = plane(mover.at);
+        let gone = (tick - search.since + 1) as f32 * mover.can.speed.abs() * dt;
+        let (mut nearest, mut length) = (f32::MAX, 0.0);
+        for (i, pair) in route.points.windows(2).enumerate() {
+            let (a, b) = (plane(pair[0]), plane(pair[1]));
+            let off = off_line(at, a, b);
+            if off <= nearest + 1e-4 {
+                nearest = off;
+                self.next = i + 1;
+            }
+            length += a.distance(b);
+            if length > gone + mover.fit.radius * 2.0 {
+                break;
+            }
+        }
+    }
+
+    /// Starts looking for a way when it has none or needs another.
+    fn look_for_route(
+        &mut self,
+        mover: &Mover<impl Copy>,
+        map: &Arc<Map>,
+        tick: u64,
+        version: u64,
+        settings: &CrowdSettings,
+        jobs: &JobPool,
+    ) {
+        let Some(goal) = mover.goal else {
+            // Forget everything but that it may have to be stopped.
+            *self = Self {
+                driven: self.driven,
+                ..Self::default()
+            };
+            return;
+        };
+        if self.search.is_some() {
+            return;
+        }
+        let every = every(settings);
+        let since = self.asked.map_or(u64::MAX, |asked| tick - asked);
+        let moved = goal.distance(self.goal);
+        let wanted = match &self.route {
+            None => true,
+            Some(route) if self.arrived && route.reached => {
+                moved > map.cell && mover.at.distance(goal) > mover.can.stop_distance + map.cell
+            }
+            Some(route) => {
+                let far = mover.at.distance(goal) * 0.1;
+                let corner = route.points.get(self.next);
+                self.version != version
+                    || moved > map.cell.max(far)
+                    || corner.is_some_and(|c| since >= every && !map.open(mover.at, *c))
+            }
+        };
+        // Looking for what can't be reached takes longest.
+        let hopeless = self.lost || self.route.as_ref().is_some_and(|r| !r.reached);
+        let wait = if hopeless && self.version == version {
+            every * 4
+        } else {
+            every
+        };
+        if !wanted || since < wait {
+            return;
+        }
+        self.asked = Some(tick);
+        let (from, most, map) = (mover.at, settings.search_limit as usize, map.clone());
+        let job = jobs.spawn(move |_| Ok::<_, JobError>(map.route(from, goal, most)));
+        if jobs.is_manual() {
+            jobs.run_all();
+        }
+        // When the pool is full it tries again later.
+        self.search = job.ok().map(|job| Search {
+            job,
+            since: tick,
+            version,
+            goal,
+        });
+    }
+
+    /// Where it would go if it were alone.
+    fn plan(&mut self, mover: &Mover<impl Copy>, flat: bool, dt: f32) -> avoid::Plan {
+        let (at, height) = flatten(flat, mover.at);
+        let at = Vec2::from_array(at);
+        let mut plan = avoid::Plan {
+            at,
+            height,
+            tall: mover.fit.height,
+            radius: mover.fit.radius,
+            speed: mover.can.speed.max(0.0),
+            wanted: Vec2::ZERO,
+            before: self.velocity,
+            avoid: mover.can.avoid,
+            active: mover.goal.is_some(),
+        };
+        if !plan.speed.is_finite() {
+            plan.speed = 0.0;
+        }
+        let Some(route) = &self.route else {
+            return plan;
+        };
+        let point = |i: usize| Vec2::from_array(flatten(flat, route.points[i]).0);
+        let last = route.points.len() - 1;
+        let step = plan.speed * dt;
+        while self.next < last && at.distance(point(self.next)) <= step.max(plan.radius * 0.25) {
+            self.next += 1;
+        }
+        let mut left = at.distance(point(self.next));
+        for i in self.next..last {
+            left += point(i).distance(point(i + 1));
+        }
+        let stop = if route.reached {
+            mover.can.stop_distance.max(0.0)
+        } else {
+            0.0
+        };
+        // It has not arrived while it is on the floor above.
+        let away = left - stop.max(plan.radius * 0.02);
+        if self.arrived && away <= plan.radius * 0.5 {
+            return plan;
+        }
+        self.arrived = away <= 0.0;
+        if !self.arrived && dt > 0.0 {
+            let way = (point(self.next) - at).normalize_or_zero();
+            plan.wanted = way * plan.speed.min(away.max(plan.radius * 0.02) / dt);
+        }
+        plan
+    }
+
+    fn told<K: Copy>(&self, mover: &Mover<K>, velocity: Vec3, steers: bool) -> Told<K> {
+        let Some(goal) = mover.goal else {
+            return Told::idle(mover.id, steers);
+        };
+        Told {
+            id: mover.id,
+            status: status(
+                self.route.as_ref().map(|r| r.reached),
+                self.lost,
+                self.arrived,
+            ),
+            goal,
+            path: match &self.route {
+                Some(route) if !self.arrived => route.points[self.next..].to_vec(),
+                _ => Vec::new(),
+            },
+            velocity,
+            jump: 0.0,
+            drop: false,
+            steers,
+        }
+    }
+}

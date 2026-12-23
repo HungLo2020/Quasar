@@ -3,10 +3,10 @@
 //! A ticket asks for a cell to be kept at a *level*: lower is stronger. Each
 //! cell's level is the minimum over all tickets of `ticket level + steps`,
 //! where steps are Chebyshev distance through the neighborhood. Cells whose
-//! level would exceed [`DistanceGraph::max_level`] have no level. This is
-//! the shape of Minecraft's chunk ticket system (player tickets, forced
-//! chunks, portal tickets with timeouts), kept generic so any game can map
-//! level thresholds to its own load statuses.
+//! level would exceed [`DistanceGraph::max_level`] have no level. Tickets
+//! can stand for players, areas that always stay loaded, or a place someone is
+//! about to arrive at (with a timeout), and a game maps level thresholds to its
+//! own load statuses.
 //!
 //! Updates are incremental: adding a ticket lowers levels outward from it;
 //! removing one clears the cells that depended on it and re-propagates from
@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 
 /// A kind of ticket. Kinds with a lifetime expire that many ticks after they
-/// were added (Minecraft's portal and post-teleport tickets).
+/// were added, for example around a place someone teleports to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub struct TicketKind {
     pub name: &'static str,

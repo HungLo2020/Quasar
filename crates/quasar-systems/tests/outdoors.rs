@@ -1,9 +1,9 @@
-//! Landscapes, water, skies and values with levels, saved games and an
+//! Landscapes, water and skies with levels, saved games and an
 //! origin that moves.
 use quasar_components::physics::{Body, Collider};
 use quasar_components::{
     Camera, ComponentsPlugin, Floats, Foliage, InLevel, InLiquid, Level, MovingOrigin, Origins,
-    Transform, Water, Weather, Wind, WorldValues,
+    Transform, Water, Weather, Wind,
 };
 use quasar_ecs::system::SystemState;
 use quasar_math::{DVec3, Vec3};
@@ -15,7 +15,6 @@ use quasar_systems::saves::{Saves, SavesPlugin, load_now, save_now};
 use quasar_systems::scenes::{Scenes, ScenesPlugin, open_now};
 use quasar_systems::sky::{SkyNow, SkyPlugin};
 use quasar_systems::terrain::*;
-use quasar_systems::values::{ValuesAt, ValuesPlugin};
 use quasar_systems::water::Waters;
 use serde_json::json;
 use std::path::Path;
@@ -23,8 +22,8 @@ use std::time::Duration;
 
 fn app() -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::three_d()))
-        .add_plugins((SkyPlugin, ValuesPlugin));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::three_d()))
+        .add_plugins(SkyPlugin);
     app
 }
 
@@ -39,15 +38,10 @@ fn at(app: &App, e: Entity) -> Vec3 {
 }
 
 #[test]
-fn every_level_has_a_land_a_sea_a_sky_and_values_of_its_own() {
+fn every_level_has_a_land_a_sea_and_a_sky_of_its_own() {
     let mut app = app();
     let world = app.world_mut();
     let moon = world.spawn((Level::new("moon"), Transform::IDENTITY)).id();
-    let values = |heat: f64| {
-        let mut values = WorldValues::default();
-        values.set("heat", heat);
-        values
-    };
     let weather = |from: f32| Weather {
         wind_from: from,
         ..Weather::new("storm")
@@ -55,10 +49,10 @@ fn every_level_has_a_land_a_sea_a_sky_and_values_of_its_own() {
     // Land at 0 and a sea at 5 here; land at 20 and no sea there.
     world.spawn((Terrain::default(), Transform::IDENTITY));
     world.spawn((Water::sea(), Transform::from_xyz(0.0, 5.0, 0.0)));
-    world.spawn((weather(0.0), values(10.0)));
+    world.spawn(weather(0.0));
     let up = Transform::from_xyz(0.0, 20.0, 0.0);
     world.spawn((Terrain::default(), up, ChildOf(moon)));
-    world.spawn((weather(90.0), values(-100.0), ChildOf(moon)));
+    world.spawn((weather(90.0), ChildOf(moon)));
     let crate_ = || {
         (
             Body::default(),
@@ -93,10 +87,8 @@ fn every_level_has_a_land_a_sea_a_sky_and_values_of_its_own() {
     assert!(wind.level(InLevel::MAIN)[1] > 5.0 && wind.level(moon)[0] < -5.0);
     assert_eq!(wind.level(InLevel::new(camera)), [0.0; 2]);
 
-    let mut state: SystemState<(ValuesAt, Waters)> = SystemState::new(app.world_mut());
-    let (values, waters) = state.get(app.world()).unwrap();
-    assert_eq!(values.everywhere("heat"), 10.0);
-    assert_eq!(values.level(moon).at("heat", Vec3::ZERO), -100.0);
+    let mut state: SystemState<Waters> = SystemState::new(app.world_mut());
+    let waters = state.get(app.world()).unwrap();
     assert!(waters.depth(Vec3::ZERO) > 4.0);
     assert_eq!(waters.level(moon).depth(Vec3::ZERO), 0.0);
 
@@ -207,7 +199,6 @@ fn game(folder: &Path) -> App {
         .node("air", |n| {
             n.component("DayTime", json!({"hour": 6.0, "day_length": 240.0}))
                 .component("Weather", json!({}))
-                .component("WorldValues", json!({}))
                 .component("Persistent", json!(null))
         })
         .build();
@@ -241,11 +232,6 @@ fn what_was_dug_and_felled_is_in_the_saved_game() {
     let tree = plants.near(&land, Vec3::ZERO, 60.0, plants.kinds().find("tree"));
     let tree = tree[0];
     plants.remove(tree.id);
-    let mut values = app.world_mut().query::<&mut WorldValues>();
-    values
-        .single_mut(app.world_mut())
-        .unwrap()
-        .set("life", 0.25);
     run(&mut app, 2);
     save_now(app.world_mut()).unwrap();
 
@@ -275,12 +261,9 @@ fn what_was_dug_and_felled_is_in_the_saved_game() {
         let height = |x| land.height(x, 0.0).unwrap();
         assert_eq!((height(0.0), height(5000.0)), (-3.0, -4.0), "{again}");
         assert!(plants.get(land, tree.id).is_none());
-        let mut air = app
-            .world_mut()
-            .query::<(&quasar_components::DayTime, &WorldValues)>();
-        let (time, values) = air.single(app.world()).unwrap();
+        let mut air = app.world_mut().query::<&quasar_components::DayTime>();
+        let time = air.single(app.world()).unwrap();
         assert!((time.hour - hour).abs() < 0.1 && time.hour > 6.0);
-        assert_eq!(values.get("life"), 0.25);
         // Saved again right after loading, it is all still there.
         save_now(app.world_mut()).unwrap();
     }

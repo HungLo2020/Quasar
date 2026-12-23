@@ -6,7 +6,7 @@
 //! colour, kind and an optional visibility cell) upload once and stay on the
 //! GPU. Every frame a compute pass tests each instance's bounding sphere
 //! against the frustum and the visible-cell mask (from portal visibility,
-//! for example `quasar-brush`), picks its LOD by distance and appends it to
+//! for example rooms and doorways), picks its LOD by distance and appends it to
 //! that (kind, LOD) batch; one indirect draw per batch then draws the
 //! survivors. CPU work per frame is a few small uploads, whatever the
 //! instance count.
@@ -16,6 +16,7 @@
 //! drawing the same image.
 use crate::{Mat4, MeshData};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, error};
+use quasar_math::{Frustum, Vec3};
 use std::time::Instant;
 use vulkanic_gal::util::DeviceExt;
 use vulkanic_gal::*;
@@ -205,33 +206,6 @@ fn u32s(out: &mut Vec<u8>, values: &[u32]) {
     for v in values {
         out.extend_from_slice(&v.to_le_bytes());
     }
-}
-
-/// Frustum planes (`n·p + d >= 0` inside) of a `[0, 1]`-depth
-/// view-projection.
-fn planes(m: &Mat4) -> [[f32; 4]; 6] {
-    let row = |i: usize| [m.0[0][i], m.0[1][i], m.0[2][i], m.0[3][i]];
-    let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
-    let add = |a: [f32; 4], b: [f32; 4], s: f32| {
-        [
-            a[0] + s * b[0],
-            a[1] + s * b[1],
-            a[2] + s * b[2],
-            a[3] + s * b[3],
-        ]
-    };
-    [
-        add(r3, r0, 1.0),
-        add(r3, r0, -1.0),
-        add(r3, r1, 1.0),
-        add(r3, r1, -1.0),
-        r2,
-        add(r3, r2, -1.0),
-    ]
-    .map(|p| {
-        let len = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt().max(1e-20);
-        p.map(|v| v / len)
-    })
 }
 
 impl PropRenderer {
@@ -624,7 +598,7 @@ impl PropRenderer {
         ) else {
             return Err(error("set_instances before preparing props"));
         };
-        let planes = planes(&view.view_projection);
+        let frustum = Frustum::new(view.view_projection.to_glam());
         let mask = self.cell_mask(gpu, view.visible_cells);
         let mut stats = PropStats {
             instances: self.placed.len(),
@@ -664,8 +638,8 @@ impl PropRenderer {
         if self.gpu_cull {
             upload(&args, &self.base_args);
             let mut cull = Vec::with_capacity(CULL_BYTES as usize);
-            for p in planes {
-                f32s(&mut cull, &p);
+            for p in frustum.planes() {
+                f32s(&mut cull, &p.to_array());
             }
             f32s(&mut cull, &[view.eye[0], view.eye[1], view.eye[2], 0.0]);
             u32s(
@@ -703,7 +677,7 @@ impl PropRenderer {
                 slots.clear();
             }
             for (i, p) in self.placed.iter().enumerate() {
-                if !sphere_visible(&planes, p.sphere) {
+                if !frustum.sees_sphere(Vec3::from_slice(&p.sphere), p.sphere[3]) {
                     continue;
                 }
                 if view.visible_cells.is_some()
@@ -854,28 +828,5 @@ fn entry(binding: u32, buffer: &Buffer) -> BindGroupEntry<'_> {
     BindGroupEntry {
         binding,
         resource: buffer.as_entire_binding(),
-    }
-}
-
-fn sphere_visible(planes: &[[f32; 4]; 6], s: [f32; 4]) -> bool {
-    planes
-        .iter()
-        .all(|p| p[0] * s[0] + p[1] * s[1] + p[2] * s[2] + p[3] >= -s[3])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frustum_planes_contain_points_in_front_of_the_camera() {
-        let proj = Mat4::perspective(1.0, 1.0, 0.1, 100.0).unwrap();
-        let view = Mat4::look_at([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]).unwrap();
-        let p = planes(&(proj * view));
-        assert!(sphere_visible(&p, [0.0, 0.0, -10.0, 0.5]));
-        assert!(!sphere_visible(&p, [0.0, 0.0, 10.0, 0.5]));
-        assert!(!sphere_visible(&p, [0.0, 0.0, -150.0, 1.0]));
-        assert!(!sphere_visible(&p, [50.0, 0.0, -10.0, 1.0]));
-        assert!(sphere_visible(&p, [5.0, 0.0, -10.0, 1.0]));
     }
 }

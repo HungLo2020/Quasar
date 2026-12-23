@@ -1,5 +1,5 @@
 //! Liquid in tile maps, as it is drawn.
-#![cfg(feature = "standard")]
+#![cfg(all(feature = "standard", feature = "liquid"))]
 use quasar_components::render::Camera;
 use quasar_components::{AssetRoot, Lighting2d, TileMap, Transform};
 use quasar_frame::Image;

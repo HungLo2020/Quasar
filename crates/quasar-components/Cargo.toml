@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Shared engine components for Quasar's runtime: transforms with hierarchy propagation, spatial-section membership with ordered range queries, replication markers and synched data, and save/load of registered components."
+description = "Shared engine components for Quasar's runtime: transforms with hierarchy propagation, replication markers and synched data, and save/load of registered components."
 
 [features]
 # Asking a running game about its behaviours, for remote control.

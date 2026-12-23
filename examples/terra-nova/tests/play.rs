@@ -2,6 +2,7 @@
 use quasar::math::Vec3;
 use quasar::prelude::*;
 use std::path::Path;
+use terra_nova::values::*;
 use terra_nova::{MACHINE, Machine, Player, TerraNova, measure};
 
 struct Game(App);

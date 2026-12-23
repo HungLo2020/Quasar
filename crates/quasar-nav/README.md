@@ -1,8 +1,10 @@
 # quasar-nav
 
 Reusable A*/Dijkstra pathfinding over caller-owned graphs, 2D grids, 3D voxel
-grids, optional tilemap metadata and an optional `navmesh` adapter. It owns no
-agents, steering, ECS, renderer or global world.
+grids, optional tilemap metadata and an optional `navmesh` adapter. It knows no
+ECS, renderer or global world. With the feature `crowd2d` or `crowd3d`, a
+`Crowd` finds the way for agents in a `quasar-physics` world and steers them
+past each other, without a grid or a baked map.
 
 ```toml
 quasar-nav = { path = "crates/quasar-nav" }

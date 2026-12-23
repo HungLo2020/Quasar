@@ -1,5 +1,5 @@
 //! Liquid in tile maps, and what floats on it.
-#![cfg(all(feature = "tilemap", feature = "physics-2d"))]
+#![cfg(all(feature = "liquid", feature = "tilemap", feature = "physics-2d"))]
 use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
 use quasar_runtime::prelude::*;
 use quasar_systems::physics::*;
@@ -41,7 +41,7 @@ fn write_map(folder: &Path, rows: &[&str], infinite: bool) {
 fn game(root: &Path) -> App {
     let mut app = App::new();
     app.insert_resource(AssetRoot(root.into()));
-    app.add_plugins((ComponentsPlugin::default(), PhysicsPlugin::two_d()));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::two_d()));
     app
 }
 

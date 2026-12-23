@@ -24,13 +24,16 @@ cargo run --release -p terra-nova -- --life 0.6 --screenshot /tmp/nova.png
 | Drive, brake | W A S D, Space | left stick, A |
 | Let time fly | hold T | |
 
+A controller needs the `gamepads` feature (`cargo run -p terra-nova --features gamepads`),
+and on Linux `libudev-dev` to build.
+
 What is a file and what is code:
 
 * [scenes/planet.scene.json](scenes/planet.scene.json): the land without an end
   (`Terrain`, `Foliage`), the sky with a sun and two moons (`Sky`, `DayTime`,
   `Weather`), the sea (`Water`), and the player.
 * [assets/planet.values.json](assets/planet.values.json): what one number, `life`,
-  changes, and when. Edit it while the game runs.
+  changes, and when. [src/values.rs](src/values.rs) runs it.
 * [assets/grounds.json](assets/grounds.json) and [assets/plants.json](assets/plants.json):
   the kinds of ground and plants, and where they are.
   [generate.py](assets/generate.py) draws the pictures.

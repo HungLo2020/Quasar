@@ -16,7 +16,7 @@ use super::{bounced, occlusion};
 use crate::{FeatureContext, FeatureOutput, FeatureStats, RenderFeature, RenderSnapshot};
 use quasar_components::Lighting3d;
 use quasar_ecs::prelude::*;
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
+use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget};
 use quasar_math::{Mat4 as GMat4, Vec3};
 use quasar_render_3d::{
     AmbientOcclusion, BounceThing, ColorSpace, IndirectLight, Light, Lighting, LitCamera3D, Mat4,
@@ -58,6 +58,22 @@ pub enum Step {
     AfterSeeThrough,
     /// The finished picture, before the UI: exposure, bloom, a colour look.
     Post,
+}
+
+impl Step {
+    /// Its name in a frame's times ([`crate::ComposeReport::gpu_steps`]).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Prepare => "prepare",
+            Self::Shadows => "shadows",
+            Self::Reflections => "reflections",
+            Self::Solid => "solid",
+            Self::AfterSolid => "after solid",
+            Self::SeeThrough => "see-through",
+            Self::AfterSeeThrough => "after see-through",
+            Self::Post => "post",
+        }
+    }
 }
 
 /// The camera a frame is drawn with.
@@ -132,6 +148,10 @@ pub struct StepContext<'f> {
     /// Light from all around, from [`Step::Solid`] on, in a scene with
     /// `Lighting3d`.
     pub indirect: Option<&'f IndirectLight>,
+    /// Times the frame on the GPU. What a part draws in one [`Step`] is one
+    /// step there, unless the part ends steps of its own; then it does so
+    /// for all of its work.
+    pub steps: &'f GpuSteps,
     commands: &'f mut Vec<CommandBuffer>,
     stats: &'f mut FeatureStats,
 }
@@ -499,6 +519,19 @@ impl StandardFeature {
     }
 }
 
+/// Lets `part` draw, as a step of its own in the frame's times.
+fn timed(
+    part: &mut Box<dyn StandardPart>,
+    step: Step,
+    ctx: &mut StepContext<'_>,
+) -> GraphicsResult<()> {
+    let start = ctx.steps.start(ctx.commands);
+    part.draw(step, ctx)?;
+    let name = format_args!("{}: {}", step.name(), part.name());
+    ctx.steps.end(start, ctx.commands, name);
+    Ok(())
+}
+
 /// Clears the colour and depth of `target`.
 fn clear(gpu: &Gpu, target: &RenderTarget, color: [f32; 4]) -> CommandBuffer {
     let [r, g, b, a] = color.map(f64::from);
@@ -582,6 +615,7 @@ impl RenderFeature for StandardFeature {
         let scene = targets.last().expect("never empty").clone();
 
         let mut commands = Vec::new();
+        let steps = ctx.steps;
         let mut stats = FeatureStats::default();
         let mut normals: Option<TextureView> = None;
         let mut indirect: Option<IndirectLight> = None;
@@ -600,12 +634,13 @@ impl RenderFeature for StandardFeature {
                     target: $target,
                     output: $output,
                     commands: &mut commands,
+                    steps,
                     stats: &mut stats,
                 }
             };
         }
         for part in &mut parts {
-            part.draw(Step::Prepare, step!(&scene, &scene, None, &[]))?;
+            timed(part, Step::Prepare, step!(&scene, &scene, None, &[]))?;
         }
 
         normals = parts.iter().find_map(|p| p.normals());
@@ -627,7 +662,9 @@ impl RenderFeature for StandardFeature {
         let (around, work) = around.update(gpu, lit, sky, view.ambient, shade, rooms, ctx.frame)?;
         indirect = around;
         let changed = work.is_some();
+        let start = steps.start(&commands);
         commands.extend(work);
+        steps.end(start, &mut commands, "surroundings");
         let (light, work) = {
             let ctx = step!(&scene, &scene, None, &[]);
             let things = || parts.iter().flat_map(|p| p.bounces()).collect();
@@ -640,7 +677,9 @@ impl RenderFeature for StandardFeature {
             indirect.rooms = self.probes.rooms(ctx.snapshot, view.eye);
             indirect.screen = self.screen.before(ctx.snapshot, &scene);
         }
+        let start = steps.start(&commands);
         commands.extend(work);
+        steps.end(start, &mut commands, "bounced light");
 
         // Shadows: meshes through one pass, then parts with their own.
         let casters: Vec<ShadowCaster<'_>> =
@@ -656,11 +695,13 @@ impl RenderFeature for StandardFeature {
             stats.draws += prepared.stats.draws as u64;
             stats.upload_bytes += prepared.stats.uniform_upload_bytes as u64;
             binding = Some(prepared.binding().clone());
+            let start = steps.start(&commands);
             commands.push(prepared.commands);
+            steps.end(start, &mut commands, "shadows");
             drop(casters);
             let maps = self.shadows.maps(&plan);
             for part in parts.iter_mut().filter(|p| p.casts_shadows()) {
-                part.draw(Step::Shadows, step!(&scene, &scene, None, &maps))?;
+                timed(part, Step::Shadows, step!(&scene, &scene, None, &maps))?;
             }
         } else {
             drop(casters);
@@ -672,12 +713,14 @@ impl RenderFeature for StandardFeature {
             let casters: Vec<ShadowCaster<'_>> =
                 parts.iter().flat_map(|p| p.shadow_casters()).collect();
             let (work, draws) = state.prepare(gpu, map, &casters)?;
+            let start = steps.start(&commands);
             commands.extend(work);
+            steps.end(start, &mut commands, "shadows");
             stats.draws += draws;
         }
         if !own.is_empty() {
             for part in parts.iter_mut().filter(|p| p.casts_shadows()) {
-                part.draw(Step::Shadows, step!(&scene, &scene, None, &own))?;
+                timed(part, Step::Shadows, step!(&scene, &scene, None, &own))?;
             }
         }
 
@@ -699,6 +742,9 @@ impl RenderFeature for StandardFeature {
                 ambient_alpha: false,
                 ..indirect
             });
+            // All of it is one step.
+            let start = steps.start(&commands);
+            let untimed = GpuSteps::default();
             macro_rules! side {
                 ($shadows:expr, $maps:expr) => {
                     &mut StepContext {
@@ -714,6 +760,7 @@ impl RenderFeature for StandardFeature {
                         target: &side.target,
                         output: &side.target,
                         commands: &mut commands,
+                        steps: &untimed,
                         stats: &mut stats,
                     }
                 };
@@ -745,19 +792,24 @@ impl RenderFeature for StandardFeature {
             if let Some(renderer) = self.around.renderer() {
                 commands.extend(probes.drawn(gpu, renderer)?);
             }
+            steps.end(start, &mut commands, "reflections");
             // Parts draw again below, with what they write into the same
             // buffers before the work is done.
             gpu.queue.submit(commands.drain(..));
         }
+        let start = steps.start(&commands);
         commands.push(clear(gpu, &scene, color));
+        steps.end(start, &mut commands, "clear");
         for part in &mut parts {
-            part.draw(Step::Solid, step!(&scene, &scene, shadows, &[]))?;
+            timed(part, Step::Solid, step!(&scene, &scene, shadows, &[]))?;
         }
         for part in &mut parts {
-            part.draw(Step::AfterSolid, step!(&scene, &scene, shadows, &[]))?;
+            timed(part, Step::AfterSolid, step!(&scene, &scene, shadows, &[]))?;
         }
         let work = self.screen.after(gpu, &scene, view.view_projection)?;
+        let start = steps.start(&commands);
         commands.extend(work);
+        steps.end(start, &mut commands, "screen reflections");
 
         // See-through things of all parts, far to near.
         let mut things: Vec<(SeeThrough, (usize, usize))> = Vec::new();
@@ -772,11 +824,19 @@ impl RenderFeature for StandardFeature {
         for run in runs(&mut order, MAX_RUNS) {
             let part = order[run.start].0;
             let items: Vec<usize> = order[run].iter().map(|(_, i)| *i).collect();
-            parts[part].draw_see_through(&items, step!(&scene, &scene, shadows, &[]))?;
+            let start = steps.start(&commands);
+            let part = &mut parts[part];
+            part.draw_see_through(&items, step!(&scene, &scene, shadows, &[]))?;
+            let name = format_args!("{}: {}", Step::SeeThrough.name(), part.name());
+            steps.end(start, &mut commands, name);
         }
 
         for part in &mut parts {
-            part.draw(Step::AfterSeeThrough, step!(&scene, &scene, shadows, &[]))?;
+            timed(
+                part,
+                Step::AfterSeeThrough,
+                step!(&scene, &scene, shadows, &[]),
+            )?;
         }
         let mut current = targets.len() - 1;
         for (part, nested) in parts.iter_mut().zip(nested) {
@@ -785,7 +845,7 @@ impl RenderFeature for StandardFeature {
                 None => (current, current),
             };
             let ctx = step!(&targets[target], &targets[output], shadows, &[]);
-            part.draw(Step::Post, ctx)?;
+            timed(part, Step::Post, ctx)?;
             current = output;
         }
 

@@ -1,4 +1,5 @@
 //! Plays the game with the keys and the mouse.
+use delve::items::*;
 use delve::land::{Land, Shaft, Tile};
 use delve::{BLOCKS, Crawler, Crawlers, Player, THINGS};
 use quasar::math::Vec3;

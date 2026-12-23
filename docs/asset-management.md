@@ -8,8 +8,8 @@ runner.
 
 Existing Quasar modules already load domain-specific data:
 `quasar-tilemap::io` validates map-relative files with an `AssetRoot`;
-`quasar-audio` decodes bytes and paths; `quasar-storage` resolves Basalt
-directories. None provides generic virtual paths, mounts, typed handles, cache
+`quasar-audio` decodes bytes and paths; `quasar-storage` resolves the
+game's folders. None provides generic virtual paths, mounts, typed handles, cache
 budgets or dependency graphs. `quasar-assets` supplies that layer and leaves
 format-specific parsing in loaders. The tilemap's stricter map-relative
 `AssetRoot` remains intact to preserve its existing behavior and limits.
@@ -55,9 +55,9 @@ returned handle, and optionally set a budget. `dependencies`, `dependents` and
 drops only the cached assets that this changes. `unload` refuses live handles/dependents;
 `clear_cache` is always safe because live handles own their values.
 
-Cargo and Basalt are both ordinary directories. `mount_file` works from a Cargo
-checkout; with `storage`, `mount_basalt`/`FileSource::from_basalt` resolve the
-packaged `app/<relative>` directory and fall back to the Basalt root.
+A checkout and a finished game are both ordinary directories. `mount_file` works from a Cargo
+checkout; with `storage`, `mount_game_paths`/`FileSource::from_game_paths` resolve the
+packaged `app/<relative>` directory and fall back to the game's root folder.
 
 ## Async extension
 
@@ -83,7 +83,7 @@ colon, control/NUL), longest-prefix mounts, duplicate mounts, symlink escape
 rejection, file/memory reads, typed cache hits, entry-budget eviction, live
 handles after cache clear, busy/dependency unload failures, dependency ordering
 and cycles, schema mismatch, missing mounts/content/loaders, serde path
-validation and Basalt mounts.
+validation and mounts from the game's folders.
 
 ## Stable IDs
 
@@ -123,8 +123,8 @@ sorted by path. Properties:
 checksum, entry count and an optional `location` (for example a URL in a
 large-asset store), so big assets never have to live in Git. After a
 download, `Manifest::verify(dir)` reports missing, mismatched and corrupt
-bundles. For Basalt, ship the bundles and manifest in the app directory and
-mount them from `FileSource::from_basalt`'s root; no build step is needed.
+bundles. In a finished game, ship the bundles and manifest in the app directory and
+mount them from `FileSource::from_game_paths`'s root; no build step is needed.
 
 ## The `quasar-bundle` CLI
 

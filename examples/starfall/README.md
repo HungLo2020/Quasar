@@ -121,4 +121,4 @@ than estimated timings.
   an external source would be needed for hardware controllers.
 - Audio is best-effort; unavailable devices log a warning and gameplay continues.
 - The asset root is the crate checkout; packaging would replace it with a
-  Basalt-mounted path.
+  path in its `app` folder.

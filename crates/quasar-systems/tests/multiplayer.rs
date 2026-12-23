@@ -11,7 +11,7 @@ use quasar_runtime::{App, Clock, FixedTick, Role};
 use quasar_scene::Scene;
 use quasar_scene::ecs::SceneId;
 use quasar_systems::multiplayer::*;
-use quasar_systems::physics::PhysicsPlugin;
+use quasar_systems::physics::{Body, PhysicsPlugin, PhysicsSettings};
 use quasar_systems::saves::{Saves, SavesPlugin};
 use quasar_systems::scenes::{Scenes, ScenesPlugin};
 use quasar_systems::tilemap::{TileGrid, TileMapPlugin};
@@ -123,7 +123,7 @@ fn menu() -> Scene {
 fn game() -> App {
     let mut app = App::new();
     app.add_plugins((
-        ComponentsPlugin::default(),
+        ComponentsPlugin,
         ScenesPlugin::new("nowhere"),
         MultiplayerPlugin::default(),
     ));
@@ -693,20 +693,115 @@ fn everyone_digs_in_the_same_ground() {
     let _ = (InLevel::MAIN, std::any::type_name::<(TileMap, TileGrid)>());
 }
 
+/// A ship flies past with all its blocks, is built on and breaks in two.
+#[test]
+fn everyone_sees_the_same_ship() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(
+        folder.path().join("blocks.toml"),
+        "[[block]]\nname = \"stone\"\ncolor = \"#888888\"\n[[block]]\nname = \"wood\"\ncolor = \"#886644\"",
+    )
+    .unwrap();
+    let make = || {
+        let mut app = game();
+        app.insert_resource(quasar_components::AssetRoot(folder.path().to_owned()))
+            .add_plugins((VoxelPlugin, PhysicsPlugin::three_d()));
+        let mut physics = app.world_mut().resource_mut::<PhysicsSettings>();
+        physics.gravity = Vec3::ZERO;
+        let scene = Scene::builder("space")
+            .node("player", |n| {
+                n.component("Transform", at(0.0, 0.0, 0.0))
+                    .component("EachPlayer", json!({}))
+            })
+            .build();
+        app.world_mut()
+            .resource_mut::<Scenes>()
+            .define("space", scene);
+        app
+    };
+    let mut party = Party::new(BAD, open(make(), "space"));
+    let ship = (
+        VoxelWorld::grid("blocks.toml"),
+        Transform::from_xyz(-90.0, 5.0, 0.0),
+        Body::default(),
+        Velocity {
+            linear: Vec3::new(4.0, 0.0, 0.0),
+            angular: Vec3::ZERO,
+        },
+        Shared::default(),
+    );
+    let world = party.world(0);
+    let ship = world.spawn(ship).id();
+    quasar_systems::voxel::load_now(world);
+    let mut blocks = world.get_mut::<Voxels>(ship).unwrap();
+    blocks
+        .fill(IVec3::ZERO, IVec3::new(59, 1, 3), "stone")
+        .unwrap();
+    let ann = party.join("ann", make());
+    party.arrive();
+    party.run(60);
+    let grids = |party: &mut Party, i: usize| -> Vec<(Entity, Vec3)> {
+        let world = party.world(i);
+        let mut all = world.query::<(Entity, &Voxels, &Transform)>();
+        all.iter(world)
+            .map(|(e, _, at)| (e, at.translation))
+            .collect()
+    };
+    let theirs = grids(&mut party, ann);
+    assert_eq!(theirs.len(), 1);
+    let copy = theirs[0].0;
+    // Smoothly, wherever it is.
+    let mut before = theirs[0].1;
+    let mut far = 0.0f32;
+    for tick in 0..100 {
+        party.run(1);
+        if tick == 50 {
+            let world = party.world(0);
+            let mut blocks = world.get_mut::<Voxels>(ship).unwrap();
+            blocks.set(IVec3::new(10, 2, 0), "wood").unwrap();
+        }
+        let now = party.world(ann).get::<Transform>(copy).unwrap().translation;
+        assert!((now - before).length() < 0.4, "{before} to {now}");
+        far = far.max(now.x - before.x);
+        before = now;
+    }
+    assert!(far > 0.0);
+    let name = |party: &mut Party, i: usize, e: Entity, cell: [i32; 3]| {
+        let voxels = party.world(i).get::<Voxels>(e).unwrap();
+        voxels.name(cell.into()).to_owned()
+    };
+    assert_eq!(name(&mut party, ann, copy, [10, 2, 0]), "wood");
+    assert_eq!(name(&mut party, ann, copy, [59, 1, 3]), "stone");
+
+    // Cut in two.
+    let mut blocks = party.world(0).get_mut::<Voxels>(ship).unwrap();
+    blocks
+        .fill(IVec3::new(40, 0, 0), IVec3::new(40, 1, 3), "air")
+        .unwrap();
+    party.run(60);
+    assert_eq!(grids(&mut party, 0).len(), 2);
+    let theirs = grids(&mut party, ann);
+    assert_eq!(theirs.len(), 2);
+    let piece = theirs.iter().find(|(e, _)| *e != copy).unwrap().0;
+    assert_eq!(name(&mut party, ann, copy, [59, 1, 3]), "air");
+    assert_eq!(name(&mut party, ann, copy, [39, 1, 3]), "stone");
+    assert_eq!(name(&mut party, ann, piece, [59, 1, 3]), "stone");
+    assert_eq!(name(&mut party, ann, piece, [39, 1, 3]), "air");
+}
+
 /// Holes, hills and felled trees, those of before and those of now; and the
-/// hour and the values of the world.
-#[cfg(all(feature = "terrain", feature = "sky", feature = "values"))]
+/// hour.
+#[cfg(all(feature = "terrain", feature = "sky"))]
 #[test]
 fn everyone_is_on_the_same_land() {
-    use quasar_components::{DayTime, WorldValues};
+    use quasar_components::DayTime;
     use quasar_systems::foliage::TerrainPlants;
     use quasar_systems::physics::PhysicsPlugin;
     use quasar_systems::sky::SkyPlugin;
     use quasar_systems::terrain::{Brush, Stroke, TerrainLand};
-    use quasar_systems::values::ValuesPlugin;
     let make = || {
         let mut app = game();
-        app.add_plugins((PhysicsPlugin::three_d(), SkyPlugin, ValuesPlugin));
+        app.add_plugins((PhysicsPlugin::three_d(), SkyPlugin));
         let scene = Scene::builder("planet")
             .node("land", |n| {
                 n.component("Transform", at(0.0, 0.0, 0.0))
@@ -716,7 +811,6 @@ fn everyone_is_on_the_same_land() {
             })
             .node("air", |n| {
                 n.component("DayTime", json!({"hour": 6.0, "day_length": 240.0}))
-                    .component("WorldValues", json!({}))
                     .component("Shared", json!({}))
             })
             .node("player", |n| {
@@ -775,10 +869,9 @@ fn everyone_is_on_the_same_land() {
     assert!(plants(&mut party, 0).remove(first));
     let second = plants(&mut party, 0).add(tree, [-900.0, 8.0], 0.0, 1.0);
     let world = party.world(0);
-    let mut air = world.query::<(&mut DayTime, &mut WorldValues)>();
-    let (mut day, mut values) = air.single_mut(world).unwrap();
+    let mut air = world.query::<&mut DayTime>();
+    let mut day = air.single_mut(world).unwrap();
     day.hour = 15.0;
-    values.set("heat", 40.0);
     party.run(60);
     for i in [0, ann] {
         for (x, is) in [(0.0, -5.0), (900.0, 7.0), (5000.0, 0.0)] {
@@ -786,10 +879,9 @@ fn everyone_is_on_the_same_land() {
         }
         assert!(!has(&mut party, i, first) && has(&mut party, i, second.unwrap()));
         let world = party.world(i);
-        let mut air = world.query::<(&DayTime, &WorldValues)>();
-        let (day, values) = air.single(world).unwrap();
+        let mut air = world.query::<&DayTime>();
+        let day = air.single(world).unwrap();
         assert!((day.hour - 15.0).abs() < 0.5, "{} at {i}", day.hour);
-        assert_eq!(values.get("heat"), 40.0, "at {i}");
     }
 }
 

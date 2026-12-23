@@ -1,5 +1,5 @@
 //! The simulation in 3D.
-use quasar_physics::dim3::{ONE_WAY, PhysicsWorld, Pose};
+use quasar_physics::dim3::{ONE_WAY, PhysicsWorld, Pose, WalkLiquid, WalkState, Walker};
 use quasar_physics::rapier3d as rapier;
 use rapier::math::{AngVector, Rotation, Vector};
 
@@ -12,6 +12,9 @@ use super::near::{Mover, Style};
 use super::no_blocks::Blocks;
 #[cfg(not(feature = "terrain"))]
 use super::no_blocks::Blocks as Lands;
+#[cfg(not(feature = "vehicles"))]
+use super::no_blocks::Vehicles;
+#[cfg(feature = "vehicles")]
 use super::vehicles::Vehicles;
 
 const DIM: usize = 3;
@@ -114,4 +117,3 @@ fn tile(x: i32, y: i32) -> rapier::parry::math::IVector {
 }
 
 include!("simulation.rs");
-include!("large.rs");

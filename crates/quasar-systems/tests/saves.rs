@@ -12,7 +12,7 @@ use quasar_runtime::{App, FixedTick, TimeSource, WindowState};
 use quasar_scene::Scene;
 use quasar_scene::ecs::SceneId;
 use quasar_systems::saves::{
-    GameLoaded, GameSaved, SaveFailed, Saves, SavesPlugin, Sleepers, load_now, save_now,
+    GameLoaded, GameSaved, SaveFailed, Saves, SavesPlugin, Sleepers, Slots, load_now, save_now,
 };
 use quasar_systems::scenes::{Keep, SceneReady, Scenes, ScenesPlugin, open_now};
 use quasar_systems::tilemap::{TileGrid, TileMapPlugin};
@@ -72,7 +72,7 @@ fn town() -> Scene {
 /// The game, as if it was just started.
 fn game(saves: SavesPlugin) -> App {
     let mut app = App::new();
-    app.add_plugins((ComponentsPlugin::default(), ScenesPlugin::default()))
+    app.add_plugins((ComponentsPlugin, ScenesPlugin::default()))
         .register_component::<Health>()
         .register_component::<Locked>()
         .register_component::<Rider>()
@@ -204,7 +204,7 @@ fn a_game_made_by_code_alone() {
     let folder = tempfile::tempdir().unwrap();
     let app = || {
         let mut app = App::new();
-        app.add_plugins(ComponentsPlugin::default())
+        app.add_plugins(ComponentsPlugin)
             .register_component::<Health>()
             .add_plugins(SavesPlugin::new(folder.path()));
         app
@@ -327,6 +327,81 @@ fn autosave_copies_and_a_damaged_save() {
     assert!(load_now(app.world_mut(), "nothing").is_err());
     saves(&mut app).leave();
     assert!(save_now(app.world_mut()).is_err());
+}
+
+/// Two worlds that the game keeps in folders of its own, each with its saves
+/// in a folder inside.
+#[test]
+fn the_game_chooses_the_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = game(SavesPlugin::new(folder.path().join("unused")));
+    let health = |app: &mut App| {
+        let world = app.world_mut();
+        world.query::<&Health>().single(world).unwrap().0
+    };
+    let it = app.world_mut().spawn((Persistent, Health(1))).id();
+    for (world, now) in [("north", 1), ("south", 2)] {
+        let world = folder.path().join(world);
+        std::fs::create_dir(&world).unwrap();
+        std::fs::write(world.join("map.dat"), "the game's own").unwrap();
+        app.world_mut().get_mut::<Health>(it).unwrap().0 = now;
+        saves(&mut app).set_slots(&world);
+        assert_eq!(saves(&mut app).slot(), None);
+        saves(&mut app).start("things", "Things");
+        save_now(app.world_mut()).unwrap();
+        assert!(world.join("things/000001/world.json").exists());
+    }
+    for (world, was) in [("north", 1), ("south", 2)] {
+        let world = folder.path().join(world);
+        saves(&mut app).set_slots(&world);
+        assert_eq!(saves(&mut app).list().len(), 1);
+        load_now(app.world_mut(), "things").unwrap();
+        assert_eq!(health(&mut app), was);
+        saves(&mut app).leave();
+        saves(&mut app).slots().delete("things").unwrap();
+        assert_eq!(std::fs::read_dir(&world).unwrap().count(), 1);
+    }
+    assert!(!folder.path().join("unused").exists());
+}
+
+/// A world that is saved where it is, beside files of the game's own.
+#[test]
+fn a_big_world_in_place() {
+    let folder = tempfile::tempdir().unwrap();
+    let slots = Slots::new(folder.path()).in_place(".quasar");
+    let mut app = sea(folder.path());
+    open_now(app.world_mut(), "land").unwrap();
+    saves(&mut app).set_slots(slots.clone());
+    look_from(&mut app, 0.0);
+    saves(&mut app).start("a", "A");
+    saves(&mut app).picture = Some(b"a picture".to_vec());
+    let own = folder.path().join("a/level.dat");
+    std::fs::create_dir(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, "mine").unwrap();
+    launch(&mut app, "ann", 0.0);
+    save_now(app.world_mut()).unwrap();
+    // It is saved asleep, and wakes from the files.
+    look_from(&mut app, 3000.0);
+    assert!(ships(&mut app).is_empty());
+    save_now(app.world_mut()).unwrap();
+    save_now(app.world_mut()).unwrap();
+    look_from(&mut app, 0.0);
+    let ann = ships(&mut app)["ann"];
+    let mut blocks = app.world_mut().get_mut::<Voxels>(ann).unwrap();
+    blocks.set(IVec3::new(39, 3, 3), "grass").unwrap();
+    save_now(app.world_mut()).unwrap();
+
+    let mut app = sea(folder.path());
+    saves(&mut app).set_slots(slots);
+    load_now(app.world_mut(), "a").unwrap();
+    look_from(&mut app, 0.0);
+    let ann = ships(&mut app)["ann"];
+    assert_eq!(hull(&app, ann).name(IVec3::new(39, 2, 3)), "stone");
+    assert_eq!(hull(&app, ann).name(IVec3::new(39, 3, 3)), "grass");
+    let saves = saves(&mut app);
+    assert_eq!(saves.picture.as_deref(), Some(&b"a picture"[..]));
+    assert!(saves.list()[0].picture().is_some());
+    assert_eq!(std::fs::read(own).unwrap(), b"mine");
 }
 
 /// Quitting right after asking for a save, which is still being written.
@@ -679,6 +754,262 @@ fn the_herd_stays_the_same() {
         .filter(|(n, _)| n.as_str() == "bell")
         .count();
     assert_eq!(bells, COWS as usize / 10);
+}
+
+/// A ship is there with all its blocks, or asleep with all of them.
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Captain(String);
+
+fn sea(folder: &Path) -> App {
+    let mut app = big_game(folder);
+    app.register_component::<Captain>();
+    app
+}
+
+fn launch(app: &mut App, captain: &str, x: f32) -> Entity {
+    let ship = (
+        VoxelWorld::grid("blocks.toml"),
+        Transform::from_xyz(x, 9.0, 0.5),
+        Captain(captain.into()),
+        Persistent,
+    );
+    let ship = app.world_mut().spawn(ship).id();
+    quasar_systems::voxel::load_now(app.world_mut());
+    let mut blocks = app.world_mut().get_mut::<Voxels>(ship).unwrap();
+    blocks
+        .fill(IVec3::ZERO, IVec3::new(39, 2, 3), "stone")
+        .unwrap();
+    ship
+}
+
+/// The captains whose ships are awake, with the entity.
+fn ships(app: &mut App) -> BTreeMap<String, Entity> {
+    let world = app.world_mut();
+    let mut all = world.query::<(Entity, &Captain)>();
+    all.iter(world).map(|(e, c)| (c.0.clone(), e)).collect()
+}
+
+fn hull(app: &App, ship: Entity) -> &Voxels {
+    app.world()
+        .get::<Voxels>(ship)
+        .expect("a ship has its blocks")
+}
+
+fn look_from(app: &mut App, x: f32) {
+    let world = app.world_mut();
+    let mut eyes = world.query_filtered::<&mut Transform, With<VoxelViewer>>();
+    if let Ok(mut eye) = eyes.single_mut(world) {
+        eye.translation.x = x;
+    } else {
+        world.spawn((VoxelViewer::default(), Transform::from_xyz(x, 0.0, 0.0)));
+    }
+    app.run_ticks(3);
+}
+
+fn block_files(app: &mut App, slot: &str) -> BTreeSet<String> {
+    let saved = saves(app).slots().newest(slot).unwrap().unwrap();
+    let files = saved.info.files.into_keys();
+    files.filter(|f| f.starts_with("blocks/")).collect()
+}
+
+#[test]
+fn ships_sleep_with_their_blocks() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = sea(folder.path());
+    open_now(app.world_mut(), "land").unwrap();
+    look_from(&mut app, 0.0);
+    let ann = launch(&mut app, "ann", 0.0);
+    launch(&mut app, "bob", 1000.0);
+    let id = *app.world().get::<GameUuid>(ann).unwrap();
+    app.run_ticks(2);
+    // Nobody is near Bob's.
+    assert_eq!(ships(&mut app).into_keys().collect::<Vec<_>>(), ["ann"]);
+    assert_eq!(app.world().resource::<Sleepers>().count(), 1);
+
+    // From memory, before anything was saved.
+    look_from(&mut app, 1000.0);
+    let bob = ships(&mut app)["bob"];
+    assert_eq!(hull(&app, bob).name(IVec3::new(39, 2, 3)), "stone");
+    let mut blocks = app.world_mut().get_mut::<Voxels>(bob).unwrap();
+    blocks.set(IVec3::new(39, 3, 3), "grass").unwrap();
+    // All but its bow is out of sight.
+    look_from(&mut app, 1000.0 + 39.0 + 50.0);
+    assert_eq!(ships(&mut app).into_keys().collect::<Vec<_>>(), ["bob"]);
+    look_from(&mut app, 0.0);
+    saves(&mut app).start("a", "A");
+    save_now(app.world_mut()).unwrap();
+    let first = block_files(&mut app, "a");
+    // The ships reach over three columns of chunks, which share a file.
+    assert_eq!(first.len(), 2, "{first:?}");
+
+    // From the file of the last save.
+    look_from(&mut app, 1000.0);
+    let bob = ships(&mut app)["bob"];
+    assert_eq!(hull(&app, bob).name(IVec3::new(39, 3, 3)), "grass");
+    let mut blocks = app.world_mut().get_mut::<Voxels>(bob).unwrap();
+    blocks.remove(IVec3::new(39, 3, 3));
+    save_now(app.world_mut()).unwrap();
+    assert_eq!(block_files(&mut app, "a"), first);
+
+    // In the next run, wherever one looks.
+    let mut app = sea(folder.path());
+    load_now(app.world_mut(), "a").unwrap();
+    look_from(&mut app, 0.0);
+    let ann = ships(&mut app)["ann"];
+    assert_eq!(*app.world().get::<GameUuid>(ann).unwrap(), id);
+    assert_eq!(hull(&app, ann).name(IVec3::new(39, 2, 3)), "stone");
+    assert_eq!(
+        app.world().get::<Transform>(ann).unwrap().translation.x,
+        0.0
+    );
+    // Bob's stays where it is, in another slot too.
+    saves(&mut app).go_on_in("b", "B");
+    save_now(app.world_mut()).unwrap();
+    assert_eq!(block_files(&mut app, "b"), first);
+    // A ship that is gone leaves nothing behind.
+    app.world_mut().despawn(ann);
+    save_now(app.world_mut()).unwrap();
+    assert_eq!(block_files(&mut app, "b").len(), 1);
+
+    let mut app = sea(folder.path());
+    load_now(app.world_mut(), "b").unwrap();
+    look_from(&mut app, 0.0);
+    assert!(ships(&mut app).is_empty());
+    look_from(&mut app, 1000.0);
+    let bob = ships(&mut app)["bob"];
+    assert_eq!(hull(&app, bob).name(IVec3::new(39, 3, 3)), "air");
+    assert_eq!(hull(&app, bob).name(IVec3::new(0, 0, 0)), "stone");
+    assert!(app.world().resource::<Sleepers>().problems().is_empty());
+}
+
+/// A ship flies on over land that loads and unloads, with saves in the
+/// background, new starts and other blocks all the time.
+#[test]
+fn a_ship_on_a_long_way() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = sea(folder.path());
+    open_now(app.world_mut(), "land").unwrap();
+    look_from(&mut app, 0.0);
+    launch(&mut app, "ann", 0.0);
+    launch(&mut app, "bob", 300.0);
+    saves(&mut app).start("a", "A");
+    let mut marks: BTreeMap<String, Vec<i32>> = BTreeMap::new();
+    for round in 0..40 {
+        let x = [0.0, 300.0, 640.0, 300.0][round % 4];
+        look_from(&mut app, x);
+        // The land below a ship is made on other threads, and it sleeps
+        // until that is there.
+        let expected = usize::from(x < 600.0);
+        for _ in 0..500 {
+            if ships(&mut app).len() == expected {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            app.run_ticks(1);
+        }
+        let awake = ships(&mut app);
+        assert_eq!(awake.len(), expected, "{awake:?} from {x}");
+        for (name, ship) in awake {
+            let marks = marks.entry(name).or_default();
+            let blocks = app.world_mut().get_mut::<Voxels>(ship);
+            let mut blocks = blocks.expect("a ship has its blocks");
+            for mark in &*marks {
+                assert_eq!(blocks.name(IVec3::new(*mark, 5, 1)), "grass");
+            }
+            let cell = IVec3::new(round as i32, 5, 1);
+            assert_eq!(blocks.name(cell), "air");
+            blocks.set(cell, "grass").unwrap();
+            marks.push(cell.x);
+        }
+        if round % 3 == 1 {
+            saves(&mut app).background = Some(true);
+            saves(&mut app).save();
+        }
+        if round % 7 == 6 {
+            saves(&mut app).background = None;
+            save_now(app.world_mut()).unwrap();
+            app = sea(folder.path());
+            load_now(app.world_mut(), "a").unwrap();
+        }
+    }
+    assert_eq!(marks["ann"].len(), 10);
+    assert_eq!(marks["bob"].len(), 20);
+}
+
+/// What can't be read is left out and told, and it is not lost.
+#[test]
+fn a_damaged_ship_sleeps_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = sea(folder.path());
+    open_now(app.world_mut(), "land").unwrap();
+    look_from(&mut app, 0.0);
+    launch(&mut app, "ann", 0.0);
+    launch(&mut app, "bob", 50.0);
+    let bob = ships(&mut app)["bob"];
+    let mut blocks = app.world_mut().get_mut::<Voxels>(bob).unwrap();
+    blocks.set(IVec3::new(0, 7, 0), "grass").unwrap();
+    saves(&mut app).start("a", "A");
+    save_now(app.world_mut()).unwrap();
+
+    // The next version of the game has no grass.
+    let stone = "[[block]]\nname = \"stone\"\ncolor = \"#808080\"\n";
+    let mut app = sea(folder.path());
+    std::fs::write(folder.path().join("blocks.toml"), stone).unwrap();
+    load_now(app.world_mut(), "a").unwrap();
+    look_from(&mut app, 0.0);
+    assert_eq!(ships(&mut app).into_keys().collect::<Vec<_>>(), ["ann"]);
+    let sleepers = app.world().resource::<Sleepers>();
+    assert_eq!((sleepers.count(), sleepers.problems().len()), (1, 1));
+    assert!(sleepers.problems()[0].contains("grass"));
+    save_now(app.world_mut()).unwrap();
+
+    // The one after has it again.
+    let mut app = sea(folder.path());
+    load_now(app.world_mut(), "a").unwrap();
+    look_from(&mut app, 0.0);
+    let bob = ships(&mut app)["bob"];
+    assert_eq!(hull(&app, bob).name(IVec3::new(0, 7, 0)), "grass");
+}
+
+/// In a game without ground that loads, and as a part of something else.
+#[test]
+fn ships_of_a_small_game() {
+    let folder = tempfile::tempdir().unwrap();
+    let start = || {
+        let mut app = sea(folder.path());
+        let empty = Scene::builder("empty").build();
+        let mut scenes = app.world_mut().resource_mut::<Scenes>();
+        scenes.define("empty", empty);
+        app
+    };
+    let mut app = start();
+    open_now(app.world_mut(), "empty").unwrap();
+    let ann = launch(&mut app, "ann", 5000.0);
+    let turret = launch(&mut app, "turret", 0.0);
+    let mut part = app.world_mut().entity_mut(turret);
+    part.remove::<(Persistent, GameUuid)>().insert(ChildOf(ann));
+    app.run_ticks(2);
+    // It breaks in two, and both are kept.
+    let bow: Vec<IVec3> = (0..12).map(|i| IVec3::new(39, i % 3, i / 3)).collect();
+    let bow = quasar_systems::voxel::split_off(app.world_mut(), ann, &bow).unwrap();
+    app.world_mut().flush();
+    assert!(app.world().get::<Persistent>(bow).is_some());
+    assert_eq!(ships(&mut app).len(), 2);
+    saves(&mut app).start("a", "A");
+    save_now(app.world_mut()).unwrap();
+    assert_eq!(block_files(&mut app, "a").len(), 3);
+
+    let mut app = start();
+    load_now(app.world_mut(), "a").unwrap();
+    let (ann, turret) = (ships(&mut app)["ann"], ships(&mut app)["turret"]);
+    // Before the first tick, so that no body falls through anything.
+    assert_eq!(hull(&app, ann).name(IVec3::new(38, 0, 0)), "stone");
+    assert_eq!(hull(&app, ann).name(IVec3::new(39, 0, 0)), "air");
+    assert_eq!(hull(&app, turret).name(IVec3::new(39, 0, 0)), "stone");
+    let world = app.world_mut();
+    let mut all = world.query_filtered::<&Voxels, (Without<Captain>, With<Persistent>)>();
+    let bow = all.single(world).unwrap();
+    assert_eq!(bow.name(IVec3::new(39, 2, 3)), "stone");
 }
 
 /// A ship is no ground: beside it things sleep as they do without it.
