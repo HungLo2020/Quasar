@@ -335,6 +335,40 @@ pub trait SpatialModel: Send + Sync {
     }
 }
 
+/// Quieter with distance as one expects it in a game, and silent from this
+/// distance on: the model of the `Sound` component. A sound is at its loudest
+/// within a twentieth of it. The nearer it is there, the less it is to one
+/// side, and even one beside the listener is heard with both ears.
+///
+/// ```
+/// use quasar_audio::{Reach, SpatialConfig, SpatialModelKind};
+///
+/// let spatial = SpatialConfig {
+///     position: [3.0, 0.0, 0.0],
+///     model: SpatialModelKind::Custom(std::sync::Arc::new(Reach(40.0))),
+///     ..SpatialConfig::default()
+/// };
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reach(pub f32);
+
+impl SpatialModel for Reach {
+    fn evaluate(&self, listener: &Listener, emitter: [f32; 3]) -> SpatialGain {
+        /// The part of the reach where it is at its loudest.
+        const NEAR: f32 = 0.05;
+        let near = self.0 * NEAR;
+        let linear = SpatialModelKind::Linear {
+            min_distance: near,
+            max_distance: self.0,
+        };
+        let mut out = evaluate(listener, emitter, &linear, 1.0);
+        out.gain *= out.gain;
+        let distance = length(subtract(emitter, listener.position));
+        out.pan *= 0.8 * (distance / near.max(1e-6)).min(1.0);
+        out
+    }
+}
+
 /// Default evaluation for built-in models.
 pub fn evaluate(
     listener: &Listener,

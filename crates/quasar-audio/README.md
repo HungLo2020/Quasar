@@ -200,7 +200,8 @@ but not a gapless seek implementation, with the same one-frame seam caveat.
 Set a `Listener` position/forward/up and a `SpatialConfig` per voice. Built-in
 `None`, `Linear`, `Inverse` (default) and `Exponential` models produce gain and
 pan. `SpatialModelKind::Custom` accepts a `SpatialModel` implementation for a
-game's exact attenuation/positioning rules. Custom models run on the audio
+game's exact attenuation/positioning rules. `Reach(distance)` is one: the falloff
+of the `Sound` component. Custom models run on the audio
 thread and must not block, allocate or perform I/O; non-finite results are
 rejected to zero rather than poisoning the mix. The mixer asks a model once per
 voice and block (up to `MIX_BLOCK_FRAMES`, 1024 frames), not once per frame.

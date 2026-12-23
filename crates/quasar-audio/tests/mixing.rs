@@ -455,3 +455,22 @@ fn a_loud_mono_sound_is_not_cut_on_mono_output() {
     assert_eq!(mixer.render(2).unwrap(), [0.8, 0.8]);
     assert_eq!(mixer.diagnostics().clipped_frames, 0);
 }
+
+#[test]
+fn a_reach_ends_softly_and_wraps_around_who_is_near() {
+    use quasar_audio::{Listener, Reach, SpatialModel};
+    let at = |x: f32| Reach(20.0).evaluate(&Listener::default(), [x, 0.0, 0.0]);
+    let seen = [0.0, 0.5, 1.0, 10.5, 20.0, 50.0].map(|x| (at(x).gain, at(x).pan));
+    let wanted = [
+        (1.0, 0.0),
+        (1.0, 0.4),
+        (1.0, 0.8),
+        (0.25, 0.8),
+        (0.0, 0.8),
+        (0.0, 0.8),
+    ];
+    for (seen, wanted) in seen.iter().zip(wanted) {
+        let same = (seen.0 - wanted.0).abs() < 1e-5 && (seen.1 - wanted.1).abs() < 1e-5;
+        assert!(same, "{seen:?} {wanted:?}");
+    }
+}
