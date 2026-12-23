@@ -178,6 +178,14 @@ impl BlockSet {
     /// density = 2.5                   # weight for its size in a moving grid
     ///
     /// [[block]]
+    /// name = "stair"
+    /// texture = "blocks/stone.png"
+    /// boxes = [                       # several boxes in one block
+    ///     [[0, 0, 0], [1, 0.5, 1]],
+    ///     [[0.5, 0.5, 0], [1, 1, 1]],
+    /// ]
+    ///
+    /// [[block]]
     /// name = "flower"
     /// texture = "blocks/flower.png"
     /// shape = "cross"                 # two crossed pictures
@@ -247,17 +255,21 @@ impl BlockSet {
                 Draw::Blend => Layer::Translucent,
             })
             .with_emission(light.into_iter().max().unwrap_or(0));
-        match (r.height, r.bounds) {
-            (Some(_), Some(_)) => return Err("give a height or a box, not both".into()),
-            (Some(h), None) if h > 0.0 && h <= 1.0 => def = def.with_height(h),
-            (Some(_), None) => return Err("height must be over 0 and at most 1".into()),
-            (None, Some([min, max])) => {
-                if (0..3).any(|i| !(0.0 <= min[i] && min[i] < max[i] && max[i] <= 1.0)) {
-                    return Err("box must be [[min], [max]] within 0 and 1".into());
-                }
-                def = def.with_bounds(min, max);
+        let is_box = |[min, max]: &[[f32; 3]; 2]| {
+            (0..3).all(|i| 0.0 <= min[i] && min[i] < max[i] && max[i] <= 1.0)
+        };
+        match (r.height, r.bounds, r.boxes) {
+            (None, None, None) => {}
+            (Some(h), None, None) if h > 0.0 && h <= 1.0 => def = def.with_height(h),
+            (Some(_), None, None) => return Err("height must be over 0 and at most 1".into()),
+            (None, Some(b), None) if is_box(&b) => def = def.with_bounds(b[0], b[1]),
+            (None, None, Some(b)) if !b.is_empty() && b.iter().all(is_box) => {
+                def = def.with_boxes(b);
             }
-            (None, None) => {}
+            (None, Some(_), None) | (None, None, Some(_)) => {
+                return Err("a box must be [[min], [max]] within 0 and 1".into());
+            }
+            _ => return Err("give only one of height, box and boxes".into()),
         }
         if r.shape == Form::Cross {
             def.faces = [FaceShape::None; 6];
@@ -397,6 +409,7 @@ struct Record {
     height: Option<f32>,
     #[serde(rename = "box")]
     bounds: Option<[[f32; 3]; 2]>,
+    boxes: Option<Vec<[[f32; 3]; 2]>>,
     #[serde(default)]
     shape: Form,
     /// Whether things bump into it.
@@ -477,6 +490,14 @@ mod tests {
             ("name = \"a\"\ncolor = \"#fff000\"\nlight = 16", "0 to 15"),
             ("name = \"a\"\ncolor = \"#fff000\"\nheight = 2.0", "height"),
             ("name = \"a\"\ncolor = \"#fff000\"\ndensity = -1", "density"),
+            (
+                "name = \"a\"\ncolor = \"#fff000\"\nboxes = [[[0, 0, 0], [1, 2, 1]]]",
+                "within 0 and 1",
+            ),
+            (
+                "name = \"a\"\ncolor = \"#fff000\"\nheight = 0.5\nboxes = []",
+                "only one",
+            ),
             ("name = \"air\"\ncolor = \"#fff000\"", "already"),
         ] {
             let error = BlockSet::from_toml(&format!("[[block]]\n{text}")).unwrap_err();

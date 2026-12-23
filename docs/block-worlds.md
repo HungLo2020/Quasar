@@ -55,6 +55,11 @@ texture = "blocks/stone.png"
 height = 0.5                      # or box = [[0, 0, 0], [1, 0.5, 1]]
 
 [[block]]
+name = "stair"
+color = "#808080"
+boxes = [[[0, 0, 0], [1, 0.5, 1]], [[0.5, 0.5, 0], [1, 1, 1]]]
+
+[[block]]
 name = "flower"
 texture = "blocks/flower.png"
 shape = "cross"                   # two crossed pictures
@@ -113,8 +118,8 @@ elsewhere, bring the ray into it with its `GlobalTransform` first.
 | | |
 |---|---|
 | `block`, `name`, `orientation`, `light` | what is in a cell |
-| `raycast`, `is_blocked`, `solid_box` | what is in the way |
-| `set`, `place`, `remove`, `fill` | change blocks; `place` can turn them and puts down ones larger than a cell |
+| `raycast`, `is_blocked`, `solid_boxes` | what is in the way |
+| `set`, `set_block`, `place`, `remove`, `fill` | change blocks; `set_block` takes a block's number instead of its name; `place` can turn them and puts down ones larger than a cell |
 | `sculpt` | a ball or box that adds, removes, paints or smooths, along a stroke |
 | `copy`, `stamp` | take a part out as a `Structure` and put it elsewhere, turned if you like |
 | `restore` | the ground as it was before anyone built there |
@@ -123,6 +128,15 @@ elsewhere, bring the ray into it with its `GlobalTransform` first.
 | `changes`, `apply_changes` | what differs from the terrain, to save and load |
 
 What is not loaded can be changed all the same: it loads for that.
+
+To read many blocks that are near each other, keep a cursor. It is about twice
+as fast as `block`:
+
+```rust
+let (volume, blocks) = (world.volume(), world.channels().block);
+let mut cursor = Cursor::default();
+let stones = cells.filter(|cell| volume.get_with(&mut cursor, blocks, *cell) == stone).count();
+```
 
 `changes()` gives a file that people can read, one box of blocks to a line:
 
@@ -283,7 +297,12 @@ a long one.
 **To another level** it goes with
 [`move_to_level`](whole-games.md#several-places-at-once), with everything below
 it, as fast as before. Whoever only stands on it is not below it: the game
-decides who comes along, and moves them too.
+decides who comes along, and moves them too. Move all that belong together in
+one tick, such as ships that touch or are joined, and who rides on them: they go
+on as if nothing had happened. Nothing is built again, so five hollow ships of
+200x50x50 blocks take about 20 ms, which is what it takes to find out what they
+touch there. One that slept looks for half a second whether it still rests on
+something, and sleeps again.
 
 **Light.** A ship is lit by the place where it is, as it moves and turns: dark
 in a cave, and dark in a closed hull until someone opens the door. Its lamps
@@ -384,9 +403,44 @@ let ground = commands.spawn(SolidBlocks::new(my_chunks.clone())).id();
 - `source` is behind an `Arc`, so a store that changes needs a lock inside. Hold
   it for a whole `chunk`, not for each cell.
 
+One store can be the ground of several levels, each with a `SolidBlocks` over the
+same `Arc`. If the store is a `Voxels`, `solid_chunk` and `solid_cell` answer for
+it.
+
 This is only for physics: Quasar doesn't draw, light, save or share these blocks.
 Without components it is `VoxelGrid::over`, see
 [Voxel world](physics.md#voxel-world).
+
+## A world that the game loads itself
+
+A game may have its own way to load, generate and save, and still leave the rest
+to Quasar. Give it a `Voxels` that is loaded by hand, as a component or as a
+plain value:
+
+```rust
+use quasar::voxel::Chunk;
+use quasar::voxel_world::live::{BlockSet, VoxelSetup, Voxels, VoxelsConfig};
+
+let by_hand = VoxelsConfig { by_hand: true, bottom: -64, height: 384, ..VoxelsConfig::default() };
+let mut world = Voxels::new(VoxelSetup::new(BlockSet::from_toml(&blocks)?), by_hand);
+
+// On any thread: a chunk of 16³ blocks, by their numbers.
+let schema = world.volume().schema().clone();
+let mut chunk = Chunk::new(&schema);
+chunk.write_all(&schema, world.channels().block, &numbers);
+
+world.insert_column(3, -2, [(0, chunk)])?;   // with the layer of each chunk
+let chunks = world.remove_column(3, -2);     // to save them, or to throw them away
+```
+
+- Nothing loads by itself. What is not loaded can't be changed: `set_block`
+  returns the block that was there, or `None` in such a place.
+- Things that move wait at its edge, as they do in a `VoxelWorld`.
+- `Chunk::is_edited` tells which chunks changed since they were put in.
+- With `own_light` as well, Quasar works out no light. A server needs none. A
+  client writes its own with `write_light`, a chunk at a time.
+- A whole column goes in at once, since light and what is seen depend on what is
+  above. Without Quasar's light that takes a few millionths of a second.
 
 ## How it is drawn
 

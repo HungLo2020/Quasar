@@ -359,7 +359,7 @@ fn placing_and_bumping() {
         .find(|o| o.rotate(IVec3::Y) == IVec3::X)
         .unwrap();
     world.place(at, slab, turned).unwrap();
-    let [min, max] = world.solid_box(at).unwrap();
+    let [min, max] = world.solid_boxes(at).next().unwrap();
     assert!((max - min).abs_diff_eq(Vec3::new(0.5, 1.0, 1.0), 1e-5));
     assert_eq!(world.remove(at), Some(slab));
     assert!(!blocked(&world, 0.0));
@@ -595,4 +595,207 @@ fn pieces_take_everything_of_their_cells_along() {
         .fill(IVec3::new(4, 0, 0), IVec3::new(4, 3, 2), "air")
         .unwrap();
     assert_eq!(piece.split().len(), 1);
+}
+
+fn by_hand() -> VoxelsConfig {
+    VoxelsConfig {
+        by_hand: true,
+        ..config(true)
+    }
+}
+
+/// The chunks of a column as a game would have them.
+fn column_of(world: &Voxels, (x, z): (i32, i32)) -> Vec<(i32, Chunk<Cube16>)> {
+    let chunk = |y| world.volume().chunk(IVec3::new(x, y, z)).cloned();
+    let layers = world.layers();
+    layers.map(|y| (y, chunk(y).unwrap())).collect()
+}
+
+#[test]
+fn a_game_puts_columns_in_and_takes_them_out() {
+    let mut from = hills(true, config(true));
+    from.set_viewers(&[Viewer::new(Vec3::new(8.0, 0.0, 8.0), 3)]);
+    from.settle();
+    let mut world = hills(true, by_hand());
+    assert!(world.is_missing(0, 0) && world.is_settled());
+    let columns: Vec<_> = (0..25)
+        .map(|i| (i * 7 % 25 / 5 - 2, i * 7 % 5 - 2))
+        .collect();
+    for at in &columns {
+        world
+            .insert_column(at.0, at.1, column_of(&from, *at))
+            .unwrap();
+    }
+    check_light(&world, "put in");
+    let here = IVec3::new(3, 9, 5);
+    assert_eq!(world.block(here), from.block(here));
+    assert!(world.take_edited().is_empty() && world.changes().is_empty());
+
+    // A lamp that shines over the edge, and is gone when it comes back.
+    let at = IVec3::new(16, 26, 4);
+    let seen = world.version();
+    world.set(at, "lamp").unwrap();
+    assert_eq!(world.changed_since(seen).unwrap().count(), 1);
+    assert_eq!(world.light(at - IVec3::X).block, 13);
+    let taken = world.remove_column(1, 0);
+    let edited: Vec<i32> = taken
+        .iter()
+        .filter(|c| c.1.is_edited())
+        .map(|c| c.0)
+        .collect();
+    assert_eq!(edited, [at.y.div_euclid(EDGE)]);
+    assert!(!world.is_loaded(at) && world.take_edited().is_empty());
+    assert_eq!(
+        world.changed_since(seen).unwrap().count(),
+        world.layers().len()
+    );
+    world.insert_column(1, 0, column_of(&from, (1, 0))).unwrap();
+    check_light(&world, "without the lamp");
+    // Another one takes its place without taking it out first.
+    world.insert_column(1, 0, taken).unwrap();
+    assert_eq!(world.name(at), "lamp");
+    check_light(&world, "with the lamp");
+    world.insert_column(1, 0, []).unwrap();
+    assert_eq!(world.name(at), "air");
+    check_light(&world, "nothing there");
+
+    // What isn't loaded can't be changed, and nobody loads it.
+    let out = IVec3::new(16 * 9, 5, 0);
+    assert_eq!(world.set(out, "stone"), Ok(false));
+    assert_eq!(world.set_block(out, 1), Ok(None));
+    assert!(world.place(out, 1, Orientation::IDENTITY).is_err());
+    let half = world.fill(IVec3::new(47, 40, 0), IVec3::new(48, 40, 0), "stone");
+    assert_eq!(half, Ok(1));
+    world.set_viewers(&[Viewer::new(Vec3::X * 500.0, 2)]);
+    world.settle();
+    world.forget_strays();
+    assert_eq!(world.columns().len(), 25);
+    assert_eq!(world.stats().chunks, 25 * world.layers().len());
+    assert!(
+        world
+            .insert_column(0, 0, [(99, taken_chunk(&from))])
+            .is_err()
+    );
+    assert!(from.insert_column(0, 0, []).is_err());
+    assert!(from.remove_column(0, 0).is_empty() && from.has_column(0, 0));
+    for (x, z) in columns {
+        assert_eq!(world.remove_column(x, z).len(), world.layers().len());
+    }
+    assert_eq!(world.stats().chunks, 0);
+}
+
+fn taken_chunk(from: &Voxels) -> Chunk<Cube16> {
+    from.volume().chunk(IVec3::ZERO).unwrap().clone()
+}
+
+#[test]
+fn readers_see_columns_that_a_game_puts_in() {
+    let from = {
+        let mut from = hills(false, config(true));
+        from.set_viewers(&[Viewer::new(Vec3::ZERO, 3)]);
+        from.settle();
+        from
+    };
+    let mut world = hills(false, by_hand());
+    let reader = world.feed().subscribe();
+    for (x, z) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+        world.insert_column(x, z, column_of(&from, (x, z))).unwrap();
+    }
+    world.settle();
+    let shown = |updates: &[(IVec3, MeshUpdate)]| {
+        let shows =
+            |u: &&(IVec3, MeshUpdate)| matches!(&u.1, MeshUpdate::Show { mesh: Some(_), .. });
+        updates.iter().filter(shows).count()
+    };
+    let first = reader.take();
+    assert!(shown(&first) > 0);
+    world.remove_column(0, 0);
+    let gone = reader.take();
+    assert!(
+        gone.iter()
+            .all(|(c, u)| (c.x, c.z) == (0, 0) && matches!(u, MeshUpdate::Remove))
+    );
+    assert_eq!(gone.len(), world.layers().len());
+}
+
+#[test]
+fn a_game_lights_a_world_itself() {
+    let config = VoxelsConfig {
+        own_light: true,
+        ..by_hand()
+    };
+    let mut world = Voxels::new(VoxelSetup::new(blocks(false)), config);
+    let schema = world.volume().schema().clone();
+    let (block, sky) = (world.channels().block_light[0], world.channels().sky_light);
+    let mut chunk = Chunk::new(&schema);
+    chunk.write_all(&schema, world.channels().block, &[1u16; 4096]);
+    chunk.write_all(&schema, sky, &[9u8; 4096]);
+    world.insert_column(0, 0, [(1, chunk)]).unwrap();
+    for (x, z) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        world.insert_column(x, z, []).unwrap();
+    }
+    // Nobody else puts light in or takes it out.
+    let at = IVec3::new(4, 20, 4);
+    assert_eq!((world.light(at).sky, world.light(at + EDGE).sky), (9, 0));
+    world.set(at, "lamp").unwrap();
+    assert_eq!((world.light(at).sky, world.light(at).block), (9, 0));
+
+    let reader = world.feed().subscribe();
+    world.settle();
+    reader.take();
+    let version = world.version();
+    world.take_edited();
+    let mut batch = quasar_voxel::EditBatch::new();
+    batch.set(block, at, 14u8);
+    let (_, undo) = world.record(|w| w.edit(&batch));
+    assert_eq!(world.light(at).block, 14);
+    assert!(world.write_light(IVec3::Y, sky, &[3; 4096]));
+    assert!(!world.write_light(IVec3::new(5, 1, 0), sky, &[3; 4096]));
+    assert_eq!(world.light(at).sky, 3);
+    // It is drawn, but the blocks are what they were.
+    world.settle();
+    assert!(reader.take().iter().any(|(c, _)| *c == IVec3::Y));
+    assert_eq!(world.version(), version);
+    assert!(undo.is_empty() && world.take_edited().is_empty());
+}
+
+#[test]
+fn stairs_are_two_boxes() {
+    let stair = "[[block]]\nname = \"stair\"\ncolor = \"#888888\"\n\
+        boxes = [[[0, 0, 0], [1, 0.5, 1]], [[0.5, 0.5, 0], [1, 1, 1]]]\n";
+    let set = BlockSet::from_toml(&(BLOCKS.to_owned() + stair)).unwrap();
+    let id = set.find("stair").unwrap();
+    let def = set.catalog.get(id).unwrap();
+    assert!(def.is_partial() && !def.opaque && !def.full_cube);
+    let mut world = Voxels::new(VoxelSetup::new(set), config(true));
+    let reader = world.feed().subscribe();
+    world.set_viewers(&[Viewer::new(Vec3::ZERO, 2)]);
+    world.settle();
+    reader.take();
+    let at = IVec3::new(3, 2, 3);
+    assert_eq!(world.set_block(at, id), Ok(Some(0)));
+    assert_eq!(world.set_block(at, id), Ok(Some(id)));
+    assert!(world.set_block(at, 999).is_err());
+    let blocked = |world: &Voxels, x: f32, y: f32| {
+        let min = at.as_vec3() + Vec3::new(x, y, 0.4);
+        world.is_blocked(min, min + 0.2)
+    };
+    let low = [blocked(&world, 0.1, 0.1), blocked(&world, 0.1, 0.6)];
+    assert_eq!((low, blocked(&world, 0.7, 0.6)), ([true, false], true));
+    // Both boxes are drawn, with 6 sides each.
+    world.settle();
+    assert_eq!(world.stats().quads, 12);
+    // Stone hides the sides that lie on it: the bottom one, and the high one.
+    world.set(at - IVec3::Y, "stone").unwrap();
+    world.set(at + IVec3::X, "stone").unwrap();
+    world.settle();
+    assert_eq!(world.stats().quads, 12 - 3 + 2 * 6 - 2);
+
+    // Turned to the other side, it goes up to the west.
+    world.remove(at).unwrap();
+    let half =
+        |o: &Orientation| (o.rotate(IVec3::X), o.rotate(IVec3::Y)) == (IVec3::NEG_X, IVec3::Y);
+    let turn = Orientation::all().find(half).unwrap();
+    world.place(at, id, turn).unwrap();
+    assert!(blocked(&world, 0.1, 0.6) && !blocked(&world, 0.7, 0.6));
 }

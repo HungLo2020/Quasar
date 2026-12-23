@@ -1,5 +1,5 @@
 use super::VoxelMass;
-use crate::dim3::Mover;
+use crate::dim3::{Moved, Mover};
 use quasar_math::{Affine3A, DVec3, IVec3, Mat3, Quat, Vec3};
 use quasar_voxel::{CellHit, Face, TieBreak, moved_bounds, traverse};
 use rapier3d::dynamics::{MassProperties, RigidBody, RigidBodyHandle, RigidBodySet};
@@ -582,6 +582,21 @@ impl<K: Copy + Ord> VoxelGrid<K> {
                         None => collider.set_position(corner),
                     }
                 }
+            }
+        }
+    }
+
+    /// Its body went to another world, with these colliders. Nothing is made
+    /// anew there.
+    pub fn go_along(&mut self, moved: &Moved) {
+        if let Some((body, _)) = &mut self.body
+            && let Some(new) = moved.body(*body)
+        {
+            *body = new;
+        }
+        for chunk in self.chunks.values_mut() {
+            for slot in [&mut chunk.cubes, &mut chunk.parts] {
+                *slot = slot.and_then(|old| moved.collider(old));
             }
         }
     }

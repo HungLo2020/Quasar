@@ -8,13 +8,13 @@ use quasar_components::voxel::VoxelWorld;
 use quasar_components::{GlobalTransform, InLevel, Transform};
 use quasar_ecs::prelude::*;
 use quasar_math::{IVec3, Quat, Vec3};
-use quasar_physics::dim3::{PhysicsWorld, Pose};
+use quasar_physics::dim3::{Moved, PhysicsWorld, Pose};
 use quasar_physics::rapier3d::dynamics::{
     MassProperties, RigidBody, RigidBodyHandle, RigidBodySet,
 };
 use quasar_physics::rapier3d::geometry::{ColliderSet, SharedShape};
 use quasar_physics::voxel3::{Followed, VoxelGrid, VoxelMass, set_weight};
-use quasar_voxel::{AIR, ChunkLayout, Cube16, GridIndex};
+use quasar_voxel::{AIR, ChunkLayout, Cube16, GridIndex, Orientation};
 use quasar_voxel_world::live::{EDGE, MeshFeed, Voxels};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -75,6 +75,8 @@ fn cells(voxels: &Voxels, chunk: IVec3) -> Option<impl FnMut(IVec3) -> (Cell, f3
     let cells = cells.storage(voxels.channels().block);
     cells.decode_into(&mut blocks);
     let catalog = &voxels.blocks().catalog;
+    // Turned blocks of the same shape share their boxes.
+    let mut turned: Vec<((u16, Orientation), Cell)> = Vec::new();
     // Mostly it is the same block again.
     let mut last = (AIR, (Some(Cell::Open), 0.0));
     Some(move |at: IVec3| {
@@ -91,8 +93,14 @@ fn cells(voxels: &Voxels, chunk: IVec3) -> Option<impl FnMut(IVec3) -> (Cell, f3
         }
         let (cell, density) = &last.1;
         let cell = cell.clone().unwrap_or_else(|| {
-            let part = voxels.solid_box(chunk * EDGE + at);
-            part.map_or(Cell::Open, Cell::Part)
+            let at = chunk * EDGE + at;
+            let shape = (block, voxels.orientation(at));
+            if let Some((_, cell)) = turned.iter().find(|(s, _)| *s == shape) {
+                return cell.clone();
+            }
+            let cell = boxes_in(voxels, at);
+            turned.push((shape, cell.clone()));
+            cell
         });
         (cell, *density)
     })
@@ -109,12 +117,59 @@ fn all_alike(voxels: &Voxels, chunk: IVec3) -> Option<(Cell, f32)> {
     }
 }
 
-/// What is solid in a chunk of `voxels`.
-fn solid_of(voxels: &Voxels, chunk: IVec3) -> Solid {
+/// What is solid in a chunk of 16³ blocks of `voxels`. With [`solid_cell`],
+/// a [`BlockSource`] over blocks that several levels share is a few lines:
+///
+/// ```
+/// use quasar_math::IVec3;
+/// use quasar_systems::physics::{BlockSource, Cell, Solid, SolidBlocks, solid_cell, solid_chunk};
+/// use quasar_systems::voxel::Voxels;
+/// use std::sync::{Arc, RwLock};
+///
+/// struct Shared(RwLock<Voxels>);
+///
+/// impl BlockSource for Shared {
+///     fn layers(&self) -> std::ops::Range<i32> {
+///         self.0.read().unwrap().layers()
+///     }
+///     fn is_loaded(&self, chunk: IVec3) -> bool {
+///         !self.0.read().unwrap().is_missing(chunk.x, chunk.z)
+///     }
+///     fn chunk(&self, chunk: IVec3) -> Solid {
+///         solid_chunk(&self.0.read().unwrap(), chunk)
+///     }
+///     fn cell(&self, cell: IVec3) -> Cell {
+///         solid_cell(&self.0.read().unwrap(), cell)
+///     }
+/// }
+///
+/// /// Puts the same ground into another level.
+/// fn ground(shared: &Arc<Shared>) -> SolidBlocks {
+///     SolidBlocks::new(shared.clone())
+/// }
+/// ```
+pub fn solid_chunk(voxels: &Voxels, chunk: IVec3) -> Solid {
     match all_alike(voxels, chunk) {
         Some((Cell::Full, _)) => Solid::FULL,
         Some(_) => Solid::OPEN,
         None => cells(voxels, chunk).map_or(Solid::OPEN, |mut cells| Solid::of(|at| cells(at).0)),
+    }
+}
+
+/// How solid a cell of `voxels` is. Open where nothing is loaded.
+pub fn solid_cell(voxels: &Voxels, cell: IVec3) -> Cell {
+    match voxels.blocks().catalog.get(voxels.block(cell)) {
+        Some(def) if def.collision && def.is_partial() => boxes_in(voxels, cell),
+        Some(def) if def.collision => Cell::Full,
+        _ => Cell::Open,
+    }
+}
+
+fn boxes_in(voxels: &Voxels, cell: IVec3) -> Cell {
+    let boxes: Vec<_> = voxels.solid_boxes(cell).collect();
+    match boxes[..] {
+        [one] => Cell::Part(one),
+        _ => Cell::Parts(boxes.into()),
     }
 }
 
@@ -223,7 +278,7 @@ impl Terrain {
                 None => VoxelMass::default(),
             };
             let missing = voxels.is_missing(chunk.x, chunk.z);
-            let solid = solid_of(voxels, chunk);
+            let solid = solid_chunk(voxels, chunk);
             self.grid.set_chunk(chunk, solid, weight, missing);
         }
         true
@@ -420,6 +475,19 @@ impl Blocks {
         }
         (found.held, found.wake) = (follows.held, follows.wake);
         found
+    }
+
+    /// Hands over those on `body`, which went to another level.
+    pub fn hand_over(&mut self, to: &mut Self, body: Entity, moved: &Moved) {
+        for entity in self.on.remove(&Some(body)).into_iter().flatten() {
+            self.index.remove(entity);
+            if let Some(mut terrain) = self.all.remove(&entity) {
+                terrain.grid.go_along(moved);
+                to.index.set(entity, terrain.grid.around());
+                to.on.entry(Some(body)).or_default().insert(entity);
+                to.all.insert(entity, terrain);
+            }
+        }
     }
 
     /// Whether every block world knows which of its chunks something needs.

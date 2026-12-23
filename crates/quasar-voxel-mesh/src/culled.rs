@@ -400,17 +400,18 @@ impl ModelSource for CatalogModels<'_> {
     }
 }
 
-/// Box quads of a partial-height block (kept out of line so the cube path
+/// Box quads of a block that is less than its cell (kept out of line so the cube path
 /// stays as tight as before).
 #[cold]
 #[inline(never)]
 fn partial_box(def: &quasar_voxel::BlockDef, orientation: Orientation, out: &mut Vec<ModelQuad>) {
-    let [min, max] = def.bounds;
-    out.extend(
-        box_quads(Vec3::from(min), Vec3::from(max), def.materials)
-            .iter()
-            .map(|q| q.rotated(orientation)),
-    );
+    for [min, max] in def.all_boxes() {
+        out.extend(
+            box_quads(Vec3::from(*min), Vec3::from(*max), def.materials)
+                .iter()
+                .map(|q| q.rotated(orientation)),
+        );
+    }
 }
 
 /// A cell seen by policies.

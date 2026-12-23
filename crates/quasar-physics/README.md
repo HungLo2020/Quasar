@@ -56,6 +56,9 @@ See [3D collision architecture](../../docs/collision-3d.md) and Nightwatch for r
 steps, jumps, moving ground, one-way platforms, ladders, liquids and pushing. See
 [Walking characters](../../docs/physics.md#walking-characters).
 
+`dim2::move_bodies` and `dim3::move_bodies` take bodies to another world as they
+are: moving, joined, and with their finished shapes.
+
 ### Vehicles
 
 With `dim3`, `vehicle3::Vehicle` drives a rigid body of yours on wheels or tracks:

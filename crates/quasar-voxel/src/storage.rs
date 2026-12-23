@@ -297,6 +297,24 @@ impl PackedWords {
             }
         }
     }
+    /// Sets all entries, which are zero until then.
+    fn write(&mut self, values: &[u32]) {
+        let (mask, bits) = (self.mask(), u32::from(self.bits));
+        match self.packing {
+            BitPacking::NonSpanning => {
+                let runs = values.chunks(self.per_word as usize);
+                for (word, run) in self.words.iter_mut().zip(runs) {
+                    let entries = run.iter().rev();
+                    *word = entries.fold(0, |word, v| word << bits | u64::from(*v) & mask);
+                }
+            }
+            BitPacking::Spanning => {
+                for (i, value) in values.iter().enumerate() {
+                    self.set(i, *value);
+                }
+            }
+        }
+    }
     /// Decodes `len` entries in order, word by word (no per-entry division).
     pub fn for_each(&self, len: usize, mut visit: impl FnMut(usize, u32)) {
         let mask = self.mask();
@@ -354,6 +372,39 @@ impl<R: Raw> Paletted<R> {
         };
         result.rebuild_lookup();
         result
+    }
+    /// Stores `values`, of which at least two differ, in one go.
+    pub(crate) fn of(values: &[R], policy: &dyn PalettePolicy) -> Self {
+        // The slots of the values met so far, by a hash of the value.
+        const FREE: u32 = u32::MAX;
+        let size = (values.len() * 2).next_power_of_two();
+        let mut table = vec![FREE; size];
+        let mut palette: Vec<R> = Vec::new();
+        let mut last = (values[0], FREE);
+        let mut slots = Vec::with_capacity(values.len());
+        for value in values {
+            if *value != last.0 || last.1 == FREE {
+                let hash = value.to_u32().wrapping_mul(0x9E37_79B9) >> 7;
+                let mut at = hash as usize & (size - 1);
+                while table[at] != FREE && palette[table[at] as usize] != *value {
+                    at = (at + 1) & (size - 1);
+                }
+                if table[at] == FREE {
+                    table[at] = palette.len() as u32;
+                    palette.push(*value);
+                }
+                last = (*value, table[at]);
+            }
+            slots.push(last.1);
+        }
+        let layout = policy.layout(palette.len(), R::BITS);
+        let mut paletted = Self::with_layout(values.len(), palette, layout, policy.packing());
+        if paletted.direct {
+            slots.clear();
+            slots.extend(values.iter().map(|v| v.to_u32()));
+        }
+        paletted.packed.write(&slots);
+        paletted
     }
     fn rebuild_lookup(&mut self) {
         self.lookup = (!self.direct && self.palette.len() > LOOKUP_THRESHOLD).then(|| {
@@ -709,24 +760,7 @@ impl<R: Raw> Storage<R> {
         if kind != StorageKind::Paletted {
             return;
         }
-        let mut distinct: Vec<R> = Vec::new();
-        let mut seen = HashMap::new();
-        for value in &values {
-            seen.entry(*value).or_insert_with(|| {
-                distinct.push(*value);
-                distinct.len() - 1
-            });
-        }
-        let layout = policy.layout(distinct.len(), R::BITS);
-        let mut paletted = Paletted::with_layout(len, distinct, layout, policy.packing());
-        for (i, value) in values.iter().enumerate() {
-            let raw = if paletted.direct {
-                value.to_u32()
-            } else {
-                seen[value] as u32
-            };
-            paletted.packed.set(i, raw);
-        }
+        let paletted = Paletted::of(&values, policy);
         *self = Self::Paletted(Box::new(paletted));
     }
     /// Approximate heap bytes used.
@@ -782,6 +816,38 @@ mod tests {
         storage.compact(LEN, kind, policy);
         storage.decode_into(&mut decoded);
         assert_eq!(decoded, reference);
+    }
+
+    #[test]
+    fn values_stored_in_one_go_are_like_those_set_one_by_one() {
+        let threshold = |packing| ThresholdPalette {
+            min_bits: 4,
+            max_indexed_bits: 8,
+            direct_bits: 15,
+            packing,
+            growth: PaletteGrowth::KeepOrder,
+        };
+        let (apart, joined) = (
+            threshold(BitPacking::NonSpanning),
+            threshold(BitPacking::Spanning),
+        );
+        let policies: [&dyn PalettePolicy; 3] = [&FastPalette, &apart, &joined];
+        let mut rng = quasar_core::Rng::seed_from_u64(7);
+        for (policy, kinds) in policies
+            .into_iter()
+            .flat_map(|p| [2, 5, 16, 17, 256, 257, 3000].map(|kinds| (p, kinds)))
+        {
+            let mut values: Vec<u16> = (0..LEN)
+                .map(|_| 5 + 7 * rng.range_u32(0..kinds) as u16)
+                .collect();
+            values[1] = values[0] ^ 1;
+            let mut one_by_one = Storage::Uniform(values[0]);
+            for (i, v) in values.iter().enumerate() {
+                one_by_one.set(LEN, i, *v, StorageKind::Paletted, policy);
+            }
+            let at_once = Paletted::of(&values, policy);
+            assert_eq!(one_by_one, Storage::Paletted(Box::new(at_once)));
+        }
     }
 
     #[test]

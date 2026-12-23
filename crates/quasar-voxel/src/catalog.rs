@@ -11,7 +11,7 @@ use crate::edit::EditBatch;
 use crate::layout::{ChunkLayout, Face};
 use crate::orient::Orientation;
 use crate::volume::Volume;
-use quasar_math::IVec3;
+use quasar_math::{IVec3, Vec3};
 
 /// Block ID 0 is always empty space.
 pub const AIR: u16 = 0;
@@ -71,6 +71,11 @@ pub struct BlockDef {
     /// model source and culls by its derived face shapes.
     #[cfg_attr(feature = "serde", serde(default = "unit_bounds"))]
     pub bounds: [[f32; 3]; 2],
+    /// The boxes of a block that is more than one, such as a stair or a
+    /// fence ([`with_boxes`](BlockDef::with_boxes)). `bounds` goes around all
+    /// of them. Empty for any other block.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub boxes: Vec<[[f32; 3]; 2]>,
     /// How heavy it is for its size, where a grid has weight: 1 is like
     /// anything else without a density of its own.
     #[cfg_attr(feature = "serde", serde(default = "unit_density"))]
@@ -134,6 +139,34 @@ pub fn box_face_shape(min: [f32; 3], max: [f32; 3], face: Face) -> FaceShape {
     FaceShape::Shape(1024 + (hash % 64_000) as u16)
 }
 
+/// Whether `boxes` together cover the whole side of the cell at `face`.
+fn cover_side(boxes: &[[[f32; 3]; 2]], face: Face) -> bool {
+    let axis = face.axis();
+    let at_side = |[min, max]: &&[[f32; 3]; 2]| match face.is_positive() {
+        true => max[axis] >= 1.,
+        false => min[axis] <= 0.,
+    };
+    let there: Vec<_> = boxes.iter().filter(at_side).collect();
+    let across = [(axis + 1) % 3, (axis + 2) % 3];
+    // Between two edges next to each other, all is covered or nothing is.
+    let middles = across.map(|a| {
+        let mut edges = vec![0., 1.];
+        edges.extend(there.iter().flat_map(|b| [b[0][a], b[1][a]]));
+        edges.sort_by(f32::total_cmp);
+        edges.dedup();
+        let pairs = edges.windows(2).map(|e| (e[0] + e[1]) / 2.);
+        pairs.collect::<Vec<f32>>()
+    });
+    let [us, vs] = middles;
+    let mut spots = us.iter().flat_map(|u| vs.iter().map(move |v| [*u, *v]));
+    spots.all(|spot| {
+        let holds = |b: &&[[f32; 3]; 2]| {
+            (0..2).all(|i| b[0][across[i]] < spot[i] && spot[i] < b[1][across[i]])
+        };
+        there.iter().any(holds)
+    })
+}
+
 impl BlockDef {
     /// A solid unit cube with the same material on every face.
     pub fn cube(name: &str, material: u32) -> Self {
@@ -150,6 +183,7 @@ impl BlockDef {
             emission: 0,
             collision: true,
             bounds: UNIT_BOUNDS,
+            boxes: Vec::new(),
             density: 1.0,
         }
     }
@@ -170,14 +204,69 @@ impl BlockDef {
         let min = min.map(|v| v.clamp(0., 1.));
         let max: [f32; 3] = std::array::from_fn(|a| max[a].clamp(min[a], 1.));
         self.bounds = [min, max];
+        self.boxes = Vec::new();
         self.faces = Face::ALL.map(|face| box_face_shape(min, max, face));
         self.full_cube = self.bounds == UNIT_BOUNDS && self.footprint.len() == 1;
         self.opaque &= self.full_cube;
         self
     }
+    /// Makes the block of several boxes (local block space): stairs, fences.
+    /// Things collide with each of them, and without a
+    /// [model](Self::with_model) it looks like them.
+    pub fn with_boxes(self, boxes: impl IntoIterator<Item = [[f32; 3]; 2]>) -> Self {
+        let boxes = boxes.into_iter().map(|[min, max]| {
+            let min = min.map(|v| v.clamp(0., 1.));
+            [min, std::array::from_fn(|a| max[a].clamp(min[a], 1.))]
+        });
+        let boxes: Vec<[[f32; 3]; 2]> = boxes.collect();
+        let around = boxes.iter().copied().reduce(|[a, b], [min, max]| {
+            [
+                std::array::from_fn(|i| min[i].min(a[i])),
+                std::array::from_fn(|i| max[i].max(b[i])),
+            ]
+        });
+        let Some([min, max]) = around else {
+            return self;
+        };
+        let mut def = self.with_bounds(min, max);
+        if boxes.len() > 1 {
+            // Only a side that is covered all over hides what is next to it.
+            def.faces = Face::ALL.map(|face| match cover_side(&boxes, face) {
+                true => FaceShape::Full,
+                false => FaceShape::None,
+            });
+            def.boxes = boxes;
+            (def.full_cube, def.opaque) = (false, false);
+        }
+        def
+    }
+    /// The boxes the block takes up in its cell, one or more (local block
+    /// space).
+    pub fn all_boxes(&self) -> &[[[f32; 3]; 2]] {
+        match self.boxes.is_empty() {
+            true => std::slice::from_ref(&self.bounds),
+            false => &self.boxes,
+        }
+    }
+    /// [`all_boxes`](Self::all_boxes) of a block that is turned.
+    pub fn turned_boxes(&self, turn: Orientation) -> impl Iterator<Item = [Vec3; 2]> + '_ {
+        let matrix = turn.matrix();
+        self.all_boxes().iter().map(move |b| {
+            let [min, max] = b.map(Vec3::from_array);
+            if turn == Orientation::IDENTITY {
+                return [min, max];
+            }
+            let turned = |v: Vec3| {
+                let v = v - 0.5;
+                Vec3::from_array(matrix.map(|row| IVec3::from(row).as_vec3().dot(v))) + 0.5
+            };
+            let (a, b) = (turned(min), turned(max));
+            [a.min(b), a.max(b)]
+        })
+    }
     /// Whether the block occupies less than its whole cell.
     pub fn is_partial(&self) -> bool {
-        self.bounds != UNIT_BOUNDS
+        self.bounds != UNIT_BOUNDS || !self.boxes.is_empty()
     }
     /// The empty block.
     pub fn air() -> Self {
@@ -194,6 +283,7 @@ impl BlockDef {
             emission: 0,
             collision: false,
             bounds: UNIT_BOUNDS,
+            boxes: Vec::new(),
             density: 1.0,
         }
     }

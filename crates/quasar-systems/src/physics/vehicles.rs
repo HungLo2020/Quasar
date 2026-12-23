@@ -6,6 +6,7 @@ use quasar_components::vehicle::{Vehicle, VehicleState, Wheel, WheelState};
 use quasar_components::{Transform, multiplayer::Replica};
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
+use quasar_physics::dim3::Moved;
 use quasar_physics::rapier3d::dynamics::RigidBodyHandle;
 use quasar_physics::rapier3d::geometry::ColliderHandle;
 use quasar_physics::rapier3d::pipeline::{PhysicsWorld as Raw, QueryFilter};
@@ -63,6 +64,16 @@ fn controls(vehicle: &Vehicle, drives: &vehicle3::Vehicle) -> Controls {
 }
 
 impl Vehicles {
+    /// Hands over `entity`, which went to another level.
+    pub fn hand_over(&mut self, to: &mut Self, entity: Entity, moved: &Moved) {
+        if let Some(mut car) = self.all.remove(&entity)
+            && let Some(handle) = moved.body(car.handle)
+        {
+            car.handle = handle;
+            to.all.insert(entity, car);
+        }
+    }
+
     /// Looks what drives in this level.
     pub fn follow(
         &mut self,

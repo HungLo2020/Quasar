@@ -60,13 +60,15 @@ mod two;
 mod vehicles;
 
 #[cfg(all(feature = "physics-3d", feature = "voxel"))]
-pub use blocks::{BlockSource, Cell, Solid, SolidBlocks};
+pub use blocks::{BlockSource, Cell, Solid, SolidBlocks, solid_cell, solid_chunk};
 pub use quasar_components::physics::*;
 
 pub(crate) use crate::global;
 use quasar_components::level::running_levels;
+use quasar_components::multiplayer::{Mine, Replica};
+use quasar_components::render::{Mesh, Sprite};
 use quasar_components::{
-    AssetRoot, GlobalTransform, InLevel, Level, OriginMoved, Resting, propagate_transforms,
+    AssetRoot, GlobalTransform, InLevel, Level, OriginMoved, Resting, Sitting, propagate_transforms,
 };
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
@@ -253,6 +255,81 @@ impl Plugin for PhysicsPlugin {
 /// Entities that lost something physics keeps track of since the last tick.
 #[derive(Resource, Default)]
 struct Gone(Vec<Entity>);
+
+/// What the game changed in a level since the last tick.
+#[derive(Default)]
+struct Changes {
+    /// What lost something, or went to another level.
+    gone: Vec<Entity>,
+    /// Bodies, and whether each is a character.
+    bodies: Vec<(Entity, bool)>,
+    /// What has another parent.
+    parents: Vec<Entity>,
+    colliders: Vec<Entity>,
+    joints: Vec<Entity>,
+}
+
+impl Changes {
+    /// Looks once for all levels, so that many of them cost little.
+    fn find(world: &mut World) -> BTreeMap<InLevel, Self> {
+        let mut all: BTreeMap<InLevel, Self> = BTreeMap::new();
+        // What another computer moves is only in the way here.
+        type Moves = (
+            Or<(With<Body>, With<Character>)>,
+            Without<Sitting>,
+            Or<(
+                Added<Replica>,
+                Added<Mine>,
+                Changed<InLevel>,
+                Changed<Body>,
+                Added<Character>,
+                Changed<GlobalTransform>,
+            )>,
+        );
+        let mut found = world.query_filtered::<(Entity, &InLevel, Has<Character>), Moves>();
+        for (e, level, character) in found.iter(world) {
+            all.entry(*level).or_default().bodies.push((e, character));
+        }
+        let mut found = world.query_filtered::<(Entity, &InLevel), Changed<ChildOf>>();
+        for (e, level) in found.iter(world) {
+            all.entry(*level).or_default().parents.push(e);
+        }
+        type Shape = (
+            With<Collider>,
+            Or<(
+                Changed<InLevel>,
+                Changed<Collider>,
+                Changed<GlobalTransform>,
+                Changed<Mesh>,
+                Changed<Sprite>,
+            )>,
+        );
+        let mut found = world.query_filtered::<(Entity, &InLevel), Shape>();
+        for (e, level) in found.iter(world) {
+            all.entry(*level).or_default().colliders.push(e);
+        }
+        #[cfg(feature = "tilemap")]
+        {
+            type Map = (
+                With<Collider>,
+                Or<(
+                    Changed<quasar_components::TileMap>,
+                    Changed<crate::tilemap::TileGrid>,
+                )>,
+            );
+            let mut found = world.query_filtered::<(Entity, &InLevel), Map>();
+            for (e, level) in found.iter(world) {
+                all.entry(*level).or_default().colliders.push(e);
+            }
+        }
+        type Tie = (With<Joint>, Or<(Changed<Joint>, Changed<InLevel>)>);
+        let mut found = world.query_filtered::<(Entity, &InLevel), Tie>();
+        for (e, level) in found.iter(world) {
+            all.entry(*level).or_default().joints.push(e);
+        }
+        all
+    }
+}
 
 /// Two entities started or stopped touching (a message). [`Touching`] lists
 /// what touches an entity now.
@@ -506,15 +583,24 @@ fn run(world: &mut World) {
     propagate_transforms(world);
     let mut gone = std::mem::take(&mut world.resource_mut::<Gone>().0);
     // Those that went to another level are gone from the one they were in.
-    gone.extend(
-        world
-            .query_filtered::<Entity, (Changed<InLevel>, Allow<Resting>)>()
-            .iter(world),
-    );
+    let mut went = Vec::new();
+    let mut found = world.query_filtered::<(Entity, Ref<InLevel>, Has<Body>, Has<Character>), (
+        Changed<InLevel>,
+        Allow<Resting>,
+    )>();
+    for (entity, level, body, character) in found.iter(world) {
+        gone.push(entity);
+        if (body || character) && !level.is_added() {
+            went.push((entity, *level));
+        }
+    }
     let running = running_levels(world);
+    let mut changes = Changes::find(world);
     world.resource_scope(|world, mut physics: Mut<Physics>| {
         let physics = &mut *physics;
         let dimensions = physics.dimensions();
+        went.retain(|(_, level)| running.contains(level));
+        physics.hand_over(world, &went);
         physics.others.retain(|level, other| {
             let stays = level
                 .entity()
@@ -552,20 +638,89 @@ fn run(world: &mut World) {
                 gravity: own.and_then(|l| l.gravity).unwrap_or(settings.gravity),
                 ..settings
             };
-            one.tick(world, &settings, dt, &root);
+            let changes = changes.remove(&level).unwrap_or_default();
+            one.tick(world, &settings, dt, &root, changes);
         }
     });
 }
 
 impl Physics {
+    /// Takes bodies to the levels they went to, instead of making them anew
+    /// there: that would take long for big ships, and tear apart what is
+    /// tied together.
+    fn hand_over(&mut self, world: &World, went: &[(Entity, InLevel)]) {
+        let mut ways: BTreeMap<(InLevel, InLevel), Vec<Entity>> = BTreeMap::new();
+        for (entity, to) in went {
+            let has = |one: &Physics| each!(&one.simulation, s => s.has_body(*entity));
+            let from = match has(self) {
+                true => Some(InLevel::MAIN),
+                false => self.others.iter().find(|(_, p)| has(p)).map(|(l, _)| *l),
+            };
+            if let Some(from) = from.filter(|from| from != to) {
+                ways.entry((from, *to)).or_default().push(*entity);
+            }
+        }
+        let dimensions = self.dimensions();
+        for ((from, to), going) in ways {
+            let mut new = match to {
+                InLevel::MAIN => None,
+                _ => self.others.remove(&to),
+            };
+            if to != InLevel::MAIN && new.is_none() {
+                new = Some(Physics::new(dimensions, to));
+            }
+            // The other one of the two stays in its place.
+            let mut old = match (&new, from) {
+                (None, _) => self.others.remove(&from),
+                (Some(_), _) => None,
+            };
+            let ends = match (&mut old, &mut new) {
+                (Some(old), None) => Some((old, &mut *self)),
+                (None, Some(new)) => self.level_mut(from).map(|old| (old, new)),
+                _ => None,
+            };
+            if let Some((old, new)) = ends {
+                old.hand_over_to(new, to, world, &going);
+            }
+            self.others.extend(old.map(|p| (from, p)));
+            self.others.extend(new.map(|p| (to, p)));
+        }
+    }
+
+    fn hand_over_to(&mut self, new: &mut Self, to: InLevel, world: &World, going: &[Entity]) {
+        match (&mut self.simulation, &mut new.simulation) {
+            #[cfg(feature = "physics-2d")]
+            (Simulation::Two(old), Simulation::Two(new)) => old.hand_over(new, world, going),
+            #[cfg(feature = "physics-3d")]
+            (Simulation::Three(old), Simulation::Three(new)) => old.hand_over(new, world, going),
+            #[cfg(all(feature = "physics-2d", feature = "physics-3d"))]
+            _ => {}
+        }
+        // Those that went together never stopped touching.
+        let there = |e: &Entity| world.get::<InLevel>(*e) == Some(&to);
+        let both = |p: &Pair| p.colliders.iter().chain(&p.entities).all(there);
+        let (went, stay) = self.touching.drain(..).partition(both);
+        self.touching = stay;
+        new.touching.extend::<Vec<Pair>>(went);
+        new.touching.sort_unstable();
+    }
+
     /// Runs one tick of this level.
-    fn tick(&mut self, world: &mut World, settings: &PhysicsSettings, dt: f32, root: &Path) {
+    fn tick(
+        &mut self,
+        world: &mut World,
+        settings: &PhysicsSettings,
+        dt: f32,
+        root: &Path,
+        mut changes: Changes,
+    ) {
         let mut problems = Vec::new();
         let mut gone = std::mem::take(&mut self.gone);
         gone.sort_unstable();
         gone.dedup();
+        changes.gone = gone;
         let mut now = each!(&mut self.simulation, s => {
-            s.tick(world, settings, dt, root, &gone, &mut problems)
+            s.tick(world, settings, dt, root, &changes, &mut problems)
         });
         for problem in &problems {
             if !self.problems.contains(problem) {

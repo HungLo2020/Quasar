@@ -55,6 +55,15 @@ pub struct VoxelsConfig {
     /// and what is about loading mean nothing then, and neither does a
     /// terrain source.
     pub whole: bool,
+    /// The game itself puts in what is loaded and takes it out again:
+    /// [`Voxels::insert_column`] and [`Voxels::remove_column`]. Viewers load
+    /// nothing, there is no terrain source, and what is not loaded can't be
+    /// changed. Means nothing for a `whole` grid.
+    pub by_hand: bool,
+    /// The game works out the light itself, if it wants any, and writes it
+    /// to the light [channels](VoxelChannels): in the chunks it puts in,
+    /// with [`Voxels::edit`] or [`Voxels::write_light`].
+    pub own_light: bool,
     /// Columns of chunks to start loading in one step.
     pub loads_per_step: usize,
     /// Time one step may spend on lighting columns that finished loading
@@ -74,6 +83,8 @@ impl Default for VoxelsConfig {
             height: 128,
             sky: true,
             whole: false,
+            by_hand: false,
+            own_light: false,
             loads_per_step: 4,
             load_budget: Duration::from_millis(3),
             wait: false,
@@ -288,6 +299,8 @@ pub struct Voxels {
     /// The viewers' cells when there was nothing left to load.
     settled: Option<Vec<(IVec3, i32)>>,
     columns: Columns,
+    /// Taken out by hand, but their light is still in a column next to them.
+    left: Columns,
     /// In the order asked for.
     loading: Vec<Loading>,
     /// What the blocks of a [whole](VoxelsConfig::whole) grid do to sky
@@ -405,7 +418,7 @@ impl Voxels {
             schema: setup.schema.clone(),
         };
         let mut volume = Volume::new(setup.schema);
-        volume.set_source(setup.source.filter(|_| !config.whole));
+        volume.set_source(setup.source.filter(|_| !config.whole && !config.by_hand));
         Self {
             volume,
             lights,
@@ -429,6 +442,7 @@ impl Voxels {
             config,
             settled: None,
             columns: Columns::default(),
+            left: Columns::default(),
             loading: Vec::new(),
             generation: GenerationQueue::new(),
             pool,
@@ -560,9 +574,10 @@ impl Voxels {
 
     /// Whether there may be blocks in a column of chunks that are not known
     /// yet, because its terrain is not loaded. A world without a terrain
-    /// source knows everything there is.
+    /// source knows everything there is, unless it is loaded
+    /// [by hand](VoxelsConfig::by_hand).
     pub fn is_missing(&self, x: i32, z: i32) -> bool {
-        self.volume.source().is_some() && !self.has_column(x, z)
+        (self.volume.source().is_some() || self.config.by_hand) && !self.has_column(x, z)
     }
 
     /// A number that grows when blocks change, load or unload. See
@@ -605,24 +620,15 @@ impl Voxels {
         (loaded as u32, ((2 * r + 1) * (2 * r + 1)) as u32)
     }
 
-    /// The box things bump into in `cell`, within the cell (0 to 1).
-    pub fn solid_box(&self, cell: IVec3) -> Option<[Vec3; 2]> {
-        let block = self.block(cell);
-        let def = self.blocks.catalog.get(block)?;
-        if !def.collision {
-            return None;
-        }
-        let [min, max] = def.bounds.map(Vec3::from_array);
-        if !def.is_partial() {
-            return Some([min, max]);
-        }
-        let turn = self.orientation(cell).matrix();
-        let turned = |v: Vec3| {
-            let v = v - 0.5;
-            Vec3::from_array(turn.map(|row| IVec3::from(row).as_vec3().dot(v))) + 0.5
+    /// The boxes things bump into in `cell`, within the cell (0 to 1).
+    pub fn solid_boxes(&self, cell: IVec3) -> impl Iterator<Item = [Vec3; 2]> + '_ {
+        let def = self.blocks.catalog.get(self.block(cell));
+        let def = def.filter(|def| def.collision);
+        let turn = match def {
+            Some(def) if def.is_partial() => self.orientation(cell),
+            _ => Orientation::IDENTITY,
         };
-        let (a, b) = (turned(min), turned(max));
-        Some([a.min(b), a.max(b)])
+        def.into_iter().flat_map(move |def| def.turned_boxes(turn))
     }
 
     /// Whether a box in the world touches something solid. What is not
@@ -634,15 +640,13 @@ impl Voxels {
                 for x in lo.x..=hi.x {
                     let cell = IVec3::new(x, y, z);
                     let at = cell.as_vec3();
-                    let solid = if self.is_loaded(cell) {
-                        self.solid_box(cell)
-                    } else {
-                        Some([Vec3::ZERO, Vec3::ONE])
+                    let touches =
+                        |[a, b]: [Vec3; 2]| (at + a).cmplt(max).all() && (at + b).cmpgt(min).all();
+                    let hit = match self.is_loaded(cell) {
+                        true => self.solid_boxes(cell).any(touches),
+                        false => touches([Vec3::ZERO, Vec3::ONE]),
                     };
-                    if let Some([a, b]) = solid
-                        && (at + a).cmplt(max).all()
-                        && (at + b).cmpgt(min).all()
-                    {
+                    if hit {
                         return true;
                     }
                 }
@@ -725,24 +729,41 @@ impl Voxels {
     /// Replaces what is in `cell`, all of it if it is part of a larger
     /// block. `"air"` clears it. Returns whether anything changed.
     pub fn set(&mut self, cell: IVec3, name: &str) -> Result<bool, String> {
-        let block = self.number(name)?;
+        Ok(self.replace(cell, self.number(name)?)?.1)
+    }
+
+    /// [`set`](Self::set) with the block's number. Returns the number of the
+    /// block that was there, or `None` in a chunk that is not loaded in a
+    /// world loaded [by hand](VoxelsConfig::by_hand): nothing happens there.
+    pub fn set_block(&mut self, cell: IVec3, block: u16) -> Result<Option<u16>, String> {
+        let old = self.replace(cell, block)?.0;
+        let known = !self.config.by_hand || self.config.whole || self.is_loaded(cell);
+        Ok(known.then_some(old))
+    }
+
+    /// What was in a cell, and whether it is another block now.
+    fn replace(&mut self, cell: IVec3, block: u16) -> Result<(u16, bool), String> {
+        if usize::from(block) >= self.blocks.len() {
+            return Err(format!("there is no block number {block}"));
+        }
         self.load_box(cell, cell);
         if !self.height().contains(&cell.y) {
             return Err(format!("{cell} is outside the world"));
         }
         let channels = self.channels.blocks();
-        if self.block(cell) == block
+        let old = self.block(cell);
+        if old == block
             && self.volume.get(channels.orientation, cell) == 0
             && self.volume.get(channels.part, cell) == 0
         {
-            return Ok(false);
+            return Ok((old, false));
         }
         let mut batch = EditBatch::new();
         self.clear_into(&mut batch, cell);
         if block != AIR {
             batch.set(self.channels.block, cell, block);
         }
-        Ok(self.edit(&batch).changed > 0)
+        Ok((old, self.edit(&batch).changed > 0))
     }
 
     fn clear_into(&self, batch: &mut EditBatch, cell: IVec3) {
@@ -768,7 +789,9 @@ impl Voxels {
         let catalog = &self.blocks.catalog;
         let cells = catalog.check_place(&self.volume, channels, block, orientation, cell)?;
         let height = self.height();
-        if let Some(out) = cells.into_iter().find(|c| !height.contains(&c.y)) {
+        let is_out =
+            |c: &IVec3| !height.contains(&c.y) || self.config.by_hand && !self.is_loaded(*c);
+        if let Some(out) = cells.into_iter().find(is_out) {
             return Err(PlaceError::Occupied(out));
         }
         let mut batch = EditBatch::new();
@@ -975,12 +998,20 @@ impl Voxels {
     }
 
     /// Makes any change to the world's cells in one go, then updates light
-    /// and geometry around it. Cells above or below the world are left out.
+    /// and geometry around it. Cells above or below the world are left out,
+    /// and those not loaded in a world loaded [by hand](VoxelsConfig::by_hand).
     pub fn edit(&mut self, batch: &EditBatch) -> EditResult {
         let batch = self.within(batch);
-        let result = self.volume.apply(&batch, EditOptions::default());
+        let options = EditOptions {
+            loaded_only: self.config.by_hand && !self.config.whole,
+            ..EditOptions::default()
+        };
+        let result = self.volume.apply(&batch, options);
+        // Light that a game writes is no change to the blocks.
+        let schema = self.volume.schema().clone();
+        let lasts = |c: &&Change| !schema.channels()[usize::from(c.channel)].derived;
         if let Some(record) = &mut self.record {
-            record.extend(&result.changes);
+            record.extend(result.changes.iter().filter(lasts));
         }
         let block = self.channels.block.index();
         let mut cells: Vec<IVec3> = result
@@ -997,13 +1028,14 @@ impl Voxels {
             let taken = |c: &&Change| usize::from(c.channel) == block && c.old != u32::from(AIR);
             let taken = result.changes.iter().filter(taken);
             self.cut.extend(taken.map(|c| c.voxel));
-            if self.lights.iter().any(|l| l.rules.has_emission()) {
+            if !self.config.own_light && self.lights.iter().any(|l| l.rules.has_emission()) {
                 self.surround(&cells);
             }
         }
         let mut changed: Vec<Key> = result
             .changes
             .iter()
+            .filter(lasts)
             .map(|c| key(c.voxel.div_euclid(IVec3::splat(EDGE))))
             .collect();
         changed.sort_unstable();
@@ -1014,7 +1046,12 @@ impl Voxels {
         }
         let started = Instant::now();
         let mut dirty = result.dirty.clone();
-        for light in &self.lights {
+        let lights = &self.lights[..if self.config.own_light {
+            0
+        } else {
+            self.lights.len()
+        }];
+        for light in lights {
             let stats =
                 self.propagator
                     .update(&mut self.volume, light.channel, &cells, &light.rules);
@@ -1116,7 +1153,7 @@ impl Voxels {
         let (mut out, mut put) = (EditBatch::new(), EditBatch::new());
         for (channel, def) in schema.channels().iter().enumerate() {
             // Light is worked out on both sides.
-            if def.derived {
+            if def.derived && !self.config.own_light {
                 continue;
             }
             let empty = self.volume.default_raw(channel);
@@ -1213,7 +1250,7 @@ impl Voxels {
 
     /// Whether everything around the viewers is loaded.
     pub fn is_settled(&self) -> bool {
-        if self.config.whole {
+        if self.config.whole || self.config.by_hand {
             return true;
         }
         self.loading.is_empty() && self.settled.as_ref() == Some(&self.viewer_cells())
@@ -1253,7 +1290,7 @@ impl Voxels {
     /// the viewers are. Its light and geometry are left for when a viewer
     /// comes near. See [`forget_strays`](Self::forget_strays).
     pub fn load_box(&mut self, a: IVec3, b: IVec3) {
-        if self.config.whole {
+        if self.config.whole || self.config.by_hand {
             return;
         }
         let chunk = IVec3::splat(EDGE);
@@ -1279,7 +1316,7 @@ impl Voxels {
     /// Lets go of what [`load_box`](Self::load_box) loaded far from all
     /// viewers, except for what was changed.
     pub fn forget_strays(&mut self) {
-        if self.config.whole {
+        if self.config.whole || self.config.by_hand {
             return;
         }
         let mut kept = self.columns.clone();
@@ -1289,7 +1326,7 @@ impl Voxels {
     }
 
     fn load_step(&mut self, wait: bool) {
-        if self.config.whole {
+        if self.config.whole || self.config.by_hand {
             return;
         }
         if wait && !self.loading.is_empty() {
@@ -1319,19 +1356,7 @@ impl Voxels {
                 }
                 continue;
             }
-            self.columns.remove(&at);
-            self.near_done = false;
-            for y in self.layers.clone() {
-                let c = (at.0, y, at.1);
-                self.versions.note(c, self.volume.chunk_count());
-                self.remesh.forget(c);
-                self.dirty.remove(&c);
-                self.meshed.remove(&c);
-                if self.drawn {
-                    self.feed.send(c, &MeshUpdate::Remove);
-                }
-                self.apart.remove(&c);
-            }
+            self.drop_column(at);
         }
         let layers = self.layers.clone();
         let chunks = columns
@@ -1339,6 +1364,109 @@ impl Voxels {
             .flat_map(|c| layers.clone().map(move |y| c.with_y(y)));
         self.volume.evict_generated_at(chunks);
         self.timings.unload_ms += ms(started);
+    }
+
+    /// Forgets all that was made for a column, but not its chunks.
+    fn drop_column(&mut self, at: Column) {
+        self.columns.remove(&at);
+        self.near_done = false;
+        for y in self.layers.clone() {
+            let c = (at.0, y, at.1);
+            self.versions.note(c, self.volume.chunk_count());
+            self.remesh.forget(c);
+            self.dirty.remove(&c);
+            self.meshed.remove(&c);
+            if self.drawn {
+                self.feed.send(c, &MeshUpdate::Remove);
+            }
+            self.apart.remove(&c);
+        }
+    }
+
+    /// Puts in a column of chunks that the game has, in a world loaded
+    /// [by hand](VoxelsConfig::by_hand), in place of the one that may be
+    /// there. Each chunk comes with its layer (its height, in chunks). Layers
+    /// that are left out are empty.
+    ///
+    /// Make chunks with [`Chunk::new`] and the schema of the
+    /// [`volume`](Self::volume), on any thread, and write them with
+    /// [`Chunk::write_all`]. They count as not edited.
+    ///
+    /// ```
+    /// # use quasar_math::IVec3;
+    /// # use quasar_voxel::Chunk;
+    /// # use quasar_voxel_world::live::{BlockSet, VoxelSetup, Voxels, VoxelsConfig};
+    /// # let blocks = BlockSet::from_toml("[[block]]\nname = \"stone\"\ncolor = \"#888888\"").unwrap();
+    /// let by_hand = VoxelsConfig { by_hand: true, ..VoxelsConfig::default() };
+    /// let mut world = Voxels::new(VoxelSetup::new(blocks), by_hand);
+    /// let schema = world.volume().schema().clone();
+    /// let mut chunk = Chunk::new(&schema);
+    /// chunk.write_all(&schema, world.channels().block, &[1; 4096]);
+    /// world.insert_column(3, -2, [(0, chunk)]).unwrap();
+    /// assert_eq!(world.name(IVec3::new(48, 15, -32)), "stone");
+    ///
+    /// let chunks = world.remove_column(3, -2);
+    /// assert!(!world.has_column(3, -2) && !chunks[0].1.is_edited());
+    /// ```
+    pub fn insert_column(
+        &mut self,
+        x: i32,
+        z: i32,
+        chunks: impl IntoIterator<Item = (i32, Chunk<Cube16>)>,
+    ) -> Result<(), String> {
+        if self.config.whole || !self.config.by_hand {
+            return Err("this world isn't loaded by hand".into());
+        }
+        let chunks: Vec<_> = chunks.into_iter().collect();
+        if let Some((y, _)) = chunks.iter().find(|(y, _)| !self.layers.contains(y)) {
+            return Err(format!("layer {y} is above or below the world"));
+        }
+        self.remove_column(x, z);
+        let started = Instant::now();
+        for (y, mut chunk) in chunks {
+            if !self.config.own_light {
+                for light in &self.lights {
+                    chunk.fill(light.channel, 0);
+                }
+            }
+            chunk.clear_edited();
+            self.volume.insert_chunk(IVec3::new(x, y, z), chunk);
+        }
+        for y in self.layers.clone() {
+            self.volume.ensure_chunk(IVec3::new(x, y, z));
+        }
+        self.add_column(x, z);
+        self.timings.light_ms += ms(started);
+        Ok(())
+    }
+
+    /// Takes out a column of a world loaded [by hand](VoxelsConfig::by_hand)
+    /// and returns its chunks, from the lowest up, each with its layer.
+    /// [`Chunk::is_edited`] tells which were changed since they were put in.
+    /// Empty if there is no such column.
+    pub fn remove_column(&mut self, x: i32, z: i32) -> Vec<(i32, Chunk<Cube16>)> {
+        if self.config.whole || !self.config.by_hand || !self.columns.contains(&(x, z)) {
+            return Vec::new();
+        }
+        self.drop_column((x, z));
+        if !self.config.own_light {
+            // Its light stays next to it, until something else is put there.
+            if !self.neighbours(x, z).is_empty() {
+                self.left.insert((x, z));
+            }
+            for face in [Face::NegX, Face::PosX, Face::NegZ, Face::PosZ] {
+                let next = (x + face.normal().x, z + face.normal().z);
+                if self.left.contains(&next) && self.neighbours(next.0, next.1).is_empty() {
+                    self.left.remove(&next);
+                }
+            }
+        }
+        let layers = self.layers.clone();
+        let chunks = layers.filter_map(|y| {
+            self.edited.remove(&(x, y, z));
+            Some((y, self.volume.remove_chunk(IVec3::new(x, y, z))?))
+        });
+        chunks.collect()
     }
 
     fn load_now(&mut self, columns: &[IVec3]) {
@@ -1452,7 +1580,11 @@ impl Voxels {
         for y in self.layers.clone() {
             self.versions.note((cx, y, cz), self.volume.chunk_count());
         }
-        let mut kept: Option<Range<i32>> = None;
+        if self.config.own_light {
+            return self.touch_around(cx, cz);
+        }
+        let left = self.left.remove(&(cx, cz));
+        let mut kept: Option<Range<i32>> = left.then(|| self.layers.clone());
         for y in self.layers.clone() {
             // Kept from an earlier visit: its light may be out of date.
             if let Some(chunk) = self.volume.chunk_mut(IVec3::new(cx, y, cz))
@@ -1488,6 +1620,11 @@ impl Voxels {
             self.spread(light, &seeds);
         }
         self.lights = lights;
+        self.touch_around(cx, cz);
+    }
+
+    /// Notes that a column and those next to it have to be meshed again.
+    fn touch_around(&mut self, cx: i32, cz: i32) {
         for (dx, dz) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
             if self.columns.contains(&(cx + dx, cz + dz)) {
                 for y in self.layers.clone() {
@@ -1634,6 +1771,30 @@ impl Voxels {
                 self.columns.contains(&(cx + n.x, cz + n.z))
             })
             .collect()
+    }
+
+    /// Writes the light of a whole chunk at once, 4096 levels from 0 to 15 in
+    /// the order of [`Cube16`], where the game has
+    /// [its own](VoxelsConfig::own_light). Returns whether the chunk is
+    /// loaded; nothing is written if not.
+    pub fn write_light(&mut self, chunk: IVec3, channel: ChannelId<u8>, levels: &[u8]) -> bool {
+        let is_light = self.volume.schema().channels()[channel.index()].derived;
+        assert!(
+            self.config.own_light && is_light,
+            "only light of the game's own"
+        );
+        assert_eq!(levels.len(), Cube16::VOLUME, "a level for each cell");
+        let schema = self.volume.schema().clone();
+        let Some(written) = self.volume.chunk_mut(chunk) else {
+            return false;
+        };
+        written.write_all(&schema, channel, levels);
+        for near in box_cells(chunk - 1, chunk + 1) {
+            if self.volume.contains(near) {
+                self.touch(key(near));
+            }
+        }
+        true
     }
 
     // ── Geometry ───────────────────────────────────────────────────────

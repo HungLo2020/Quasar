@@ -15,10 +15,14 @@ use rapier::geometry::ColliderSet;
 use rapier::pipeline::ChannelEventCollector;
 #[cfg(feature = "dynamics")]
 use rapier::prelude::{ContactModificationContext, PhysicsHooks};
+#[cfg(feature = "dynamics")]
+use rapier::dynamics::{ImpulseJointHandle, RigidBody, RigidBodyHandle};
 use rapier::{
     geometry::{Collider, ColliderHandle},
     pipeline::{ActiveHooks, PhysicsWorld as RapierWorld, QueryFilter},
 };
+#[cfg(feature = "dynamics")]
+use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 #[cfg(feature = "events")]
 use std::sync::{Mutex, PoisonError};
@@ -338,6 +342,111 @@ impl AsMut<RapierWorld> for PhysicsWorld {
     fn as_mut(&mut self) -> &mut RapierWorld {
         &mut self.inner
     }
+}
+
+/// The new handles of what [`move_bodies`] moved.
+#[cfg(feature = "dynamics")]
+#[derive(Clone, Debug, Default)]
+pub struct Moved {
+    bodies: HashMap<RigidBodyHandle, RigidBodyHandle>,
+    colliders: HashMap<ColliderHandle, ColliderHandle>,
+    joints: HashMap<ImpulseJointHandle, ImpulseJointHandle>,
+}
+
+#[cfg(feature = "dynamics")]
+impl Moved {
+    /// The handle in the new world of a body that had this one in the old.
+    pub fn body(&self, old: RigidBodyHandle) -> Option<RigidBodyHandle> {
+        self.bodies.get(&old).copied()
+    }
+
+    pub fn collider(&self, old: ColliderHandle) -> Option<ColliderHandle> {
+        self.colliders.get(&old).copied()
+    }
+
+    pub fn joint(&self, old: ImpulseJointHandle) -> Option<ImpulseJointHandle> {
+        self.joints.get(&old).copied()
+    }
+}
+
+/// Moves bodies into another world as they are: with their speed and spin,
+/// their colliders, whose finished shapes come along, and the impulse joints
+/// between them. Joints to what stays are gone.
+///
+/// One that sleeps goes on sleeping. Call [`rest_again`] for one that may
+/// have lost what it rests on.
+///
+/// ```
+/// # #[cfg(feature = "dim2")] {
+/// use quasar_physics::dim2::move_bodies;
+/// use quasar_physics::rapier2d::prelude::*;
+///
+/// let (mut here, mut there) = (PhysicsWorld::default(), PhysicsWorld::default());
+/// let ball = RigidBodyBuilder::dynamic().linvel(Vector::new(3.0, 0.0));
+/// let (ball, shape) = here.insert(ball, ColliderBuilder::ball(0.5));
+/// let moved = move_bodies(&mut here, &mut there, &[ball]);
+/// let (ball, shape) = (moved.body(ball).unwrap(), moved.collider(shape).unwrap());
+/// assert_eq!(there.bodies[ball].linvel().x, 3.0);
+/// assert_eq!(there.colliders[shape].parent(), Some(ball));
+/// assert!(here.bodies.is_empty() && here.colliders.is_empty());
+/// # }
+/// ```
+#[cfg(feature = "dynamics")]
+pub fn move_bodies(
+    from: &mut RapierWorld,
+    to: &mut RapierWorld,
+    bodies: &[RigidBodyHandle],
+) -> Moved {
+    let mut moved = Moved::default();
+    let going: HashSet<RigidBodyHandle> = bodies.iter().copied().collect();
+    let joints: Vec<_> = from
+        .impulse_joints
+        .iter()
+        .filter(|(_, joint)| going.contains(&joint.body1()) && going.contains(&joint.body2()))
+        .map(|(handle, joint)| (handle, joint.clone()))
+        .collect();
+    for old in bodies {
+        let Some(body) = from.bodies.get(*old) else {
+            continue;
+        };
+        let colliders: Vec<_> = body
+            .colliders()
+            .iter()
+            .filter_map(|handle| Some((*handle, from.colliders.get(*handle)?.clone())))
+            .collect();
+        let Some(body) = from.remove_body(*old) else {
+            continue;
+        };
+        let new = to.insert_body(body);
+        moved.bodies.insert(*old, new);
+        for (handle, collider) in colliders {
+            let collider = to.insert_collider(collider, Some(new));
+            moved.colliders.insert(handle, collider);
+        }
+    }
+    for (old, joint) in joints {
+        let ends = [joint.body1(), joint.body2()].map(|body| moved.body(body));
+        let [Some(first), Some(second)] = ends else {
+            continue;
+        };
+        let new = to.impulse_joints.insert(first, second, joint.data, false);
+        if let Some(made) = to.impulse_joints.get_mut(new, false) {
+            // What it held with, so that it doesn't give way at first.
+            made.impulses = joint.impulses;
+        }
+        moved.joints.insert(old, new);
+    }
+    moved
+}
+
+/// Wakes a body that slept, but lets it sleep again after `seconds` without
+/// moving instead of the usual two: long enough to notice that nothing holds
+/// it up any more.
+#[cfg(feature = "dynamics")]
+pub fn rest_again(body: &mut RigidBody, seconds: f32) {
+    body.wake_up(true);
+    let activation = body.activation_mut();
+    activation.time_since_can_sleep = (activation.time_until_sleep - seconds).max(0.0);
 }
 
 /// Collider-only world for overlap, ray and shape queries.

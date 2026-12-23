@@ -3,15 +3,16 @@
 // then includes this file, so both work alike from one source.
 
 use super::models::{Hull, Hulls};
-use super::{Pair, PhysicsSettings, Place, RayHit, close, data, global, is_ladder, step_length};
-use quasar_components::multiplayer::{Mine, Replica};
+use super::{Changes, Pair, PhysicsSettings, Place, RayHit, close, data, global, is_ladder, step_length};
+use quasar_components::multiplayer::Replica;
 use quasar_physics::{StepConfig, WorldConfig};
 use quasar_components::physics::{
     Body, BodyKind, Character, CharacterState, Collider, ColliderShape, Force, Joint, JointKind,
     Velocity,
 };
 use quasar_components::render::{Mesh, Shape, Sprite};
-use quasar_components::{GlobalTransform, InLevel, Sitting, Transform};
+use quasar_components::{GlobalTransform, InLevel, Transform};
+use quasar_components::Sitting;
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
 use rapier::dynamics::{
@@ -148,10 +149,16 @@ pub(super) struct Simulation {
     held: BTreeSet<Entity>,
     /// Whether the level's origin ever moved.
     is_moved: bool,
+    /// Bodies that slept until they came from another level, in this tick.
+    came: Vec<Entity>,
 }
 
 /// How far from a moving origin things still move.
 const ROOM: f32 = 65_536.0;
+
+/// Seconds after which something that came asleep from another level sleeps
+/// again, unless it falls.
+const LOOKS: f32 = 0.5;
 
 impl Simulation {
     pub fn new(level: InLevel) -> Self {
@@ -211,6 +218,109 @@ impl Simulation {
         raw.detect_collisions(&(), &());
     }
 
+    /// Whether an entity has a body here.
+    pub fn has_body(&self, e: Entity) -> bool {
+        self.bodies.contains_key(&e)
+    }
+
+    /// Hands bodies over to the level they went to, as they are: with their
+    /// colliders, blocks and wheels, and the joints between them.
+    pub fn hand_over(&mut self, to: &mut Self, world: &World, going: &[Entity]) {
+        let known = going.iter().filter_map(|e| Some(self.bodies.get(e)?.handle));
+        let known: Vec<RigidBodyHandle> = known.collect();
+        let moved = move_bodies(self.world.raw_mut(), to.world.raw_mut(), &known);
+        for e in going {
+            let Some(mut entry) = self.bodies.remove(e) else {
+                continue;
+            };
+            let Some(handle) = moved.body(entry.handle) else {
+                continue;
+            };
+            entry.handle = handle;
+            let body = to.world.raw_mut().bodies.get_mut(handle);
+            if let (Some(body), Some(at)) = (body, world.get::<GlobalTransform>(*e)) {
+                let (_, turn, at) = at.0.to_scale_rotation_translation();
+                if at.is_finite() && turn.is_finite() {
+                    entry.place = Place { at, turn };
+                    body.set_position(pose(entry.place), false);
+                }
+                if body.is_sleeping() {
+                    to.came.push(*e);
+                }
+            }
+            to.bodies.insert(*e, entry);
+            if self.held.remove(e) {
+                to.held.insert(*e);
+            }
+            self.blocks.hand_over(&mut to.blocks, *e, &moved);
+            self.vehicles.hand_over(&mut to.vehicles, *e, &moved);
+        }
+        // Who rides along looks for what is below before the first step.
+        let raw = to.world.raw_mut();
+        raw.bodies
+            .propagate_modified_body_positions_to_colliders(&mut raw.colliders);
+        for body in known.iter().filter_map(|old| moved.body(*old)) {
+            let colliders = raw.bodies.get(body).map_or(&[][..], |b| b.colliders());
+            for (handle, collider) in colliders
+                .iter()
+                .filter_map(|h| Some((*h, raw.colliders.get(*h)?)))
+            {
+                let around = collider.compute_aabb();
+                raw.broad_phase
+                    .set_aabb(&raw.integration_parameters, handle, around);
+            }
+        }
+        let own = |entry: &ColliderEntry| moved.collider(entry.handle);
+        let colliders: Vec<(Entity, ColliderHandle)> = self
+            .colliders
+            .iter()
+            .filter_map(|(e, entry)| Some((*e, own(entry)?)))
+            .collect();
+        for (e, handle) in colliders {
+            let Some(mut entry) = self.colliders.remove(&e) else {
+                continue;
+            };
+            entry.handle = handle;
+            let mut handles = vec![handle];
+            #[cfg(feature = "tilemap")]
+            for extra in entry.extras.values_mut().flatten() {
+                if let Some(new) = moved.collider(*extra) {
+                    *extra = new;
+                    handles.push(new);
+                }
+            }
+            // The other level numbers its layers in its own way.
+            let groups = to.groups(&entry.source.collider);
+            for handle in handles {
+                if let Some(collider) = to.world.raw_mut().colliders.get_mut(handle)
+                    && collider.collision_groups() != InteractionGroups::none()
+                {
+                    collider.set_collision_groups(groups);
+                }
+            }
+            to.colliders.insert(e, entry);
+        }
+        let joints: Vec<(Entity, ImpulseJointHandle)> = self
+            .joints
+            .iter()
+            .filter_map(|(e, entry)| Some((*e, moved.joint(entry.handle)?)))
+            .collect();
+        for (e, handle) in joints {
+            if let Some(entry) = self.joints.remove(&e)
+                && let (Some(child), Some(parent)) =
+                    (moved.body(entry.child), moved.body(entry.parent))
+            {
+                let entry = JointEntry {
+                    handle,
+                    child,
+                    parent,
+                    ..entry
+                };
+                to.joints.insert(e, entry);
+            }
+        }
+    }
+
     /// Whether an entity is in this level.
     fn is_here(&self, world: &World, e: Entity) -> bool {
         world.get::<InLevel>(e).copied().unwrap_or_default() == self.level
@@ -223,10 +333,10 @@ impl Simulation {
         settings: &PhysicsSettings,
         dt: f32,
         root: &Path,
-        gone: &[Entity],
+        changes: &Changes,
         problems: &mut Vec<String>,
     ) -> Vec<Pair> {
-        self.follow(world, root, gone);
+        self.follow(world, root, changes);
         problems.extend(self.failed.values().cloned());
         let h = step_length(settings, dt);
         let steps = (dt / h).round() as u32;
@@ -256,6 +366,12 @@ impl Simulation {
         });
         self.follow_blocks(world, gravity, dt);
         let lifts = self.drive(world, gravity, dt);
+        for e in std::mem::take(&mut self.came) {
+            let body = self.bodies.get(&e).map(|b| b.handle);
+            if let Some(body) = body.and_then(|h| self.world.raw_mut().bodies.get_mut(h)) {
+                rest_again(body, LOOKS);
+            }
+        }
         let walkers: Vec<Entity> = self
             .bodies
             .iter()
@@ -322,10 +438,10 @@ impl Simulation {
 
     /// Brings the world up to date with what the game changed since the
     /// last tick.
-    fn follow(&mut self, world: &mut World, root: &Path, gone: &[Entity]) {
+    fn follow(&mut self, world: &World, root: &Path, changes: &Changes) {
         let mut colliders = BTreeSet::new();
         let mut joints = BTreeSet::new();
-        for e in gone {
+        for e in &changes.gone {
             let known = self.bodies.contains_key(e)
                 || self.colliders.contains_key(e)
                 || self.joints.contains_key(e)
@@ -385,67 +501,19 @@ impl Simulation {
             }
         }
 
-        let changed: Vec<(Entity, bool)> = world
-            .query_filtered::<(Entity, &InLevel, Has<Character>), (
-                Or<(With<Body>, With<Character>)>,
-                Without<Sitting>,
-                Or<(
-                    // What another computer moves is only in the way here.
-                    Added<Replica>,
-                    Added<Mine>,
-                    Changed<InLevel>,
-                    Changed<Body>,
-                    Added<Character>,
-                    Changed<GlobalTransform>,
-                )>,
-            )>()
-            .iter(world)
-            .filter(|(_, level, _)| **level == self.level)
-            .map(|(e, _, character)| (e, character))
-            .collect();
         // A post that got a body is an ordinary body from now on.
         self.posts
             .retain(|e| world.get::<Body>(*e).is_none() && world.get::<Character>(*e).is_none());
         let posts: Vec<_> = self.posts.iter().map(|e| (*e, false)).collect();
-        for (e, character) in changed.into_iter().chain(posts) {
+        for (e, character) in changes.bodies.iter().copied().chain(posts) {
             if self.place_body(world, e, character) {
                 below(world, e, &mut colliders, &mut joints);
             }
         }
-        let moved = world
-            .query_filtered::<Entity, Changed<ChildOf>>()
-            .iter(world)
-            .filter(|e| self.is_here(world, *e))
-            .collect::<Vec<_>>();
-        for e in moved {
-            below(world, e, &mut colliders, &mut joints);
+        for e in &changes.parents {
+            below(world, *e, &mut colliders, &mut joints);
         }
-        colliders.extend(
-            world
-                .query_filtered::<Entity, (
-                    With<Collider>,
-                    Or<(
-                        Changed<InLevel>,
-                        Changed<Collider>,
-                        Changed<GlobalTransform>,
-                        Changed<Mesh>,
-                        Changed<Sprite>,
-                    )>,
-                )>()
-                .iter(world),
-        );
-        #[cfg(feature = "tilemap")]
-        colliders.extend(
-            world
-                .query_filtered::<Entity, (
-                    With<Collider>,
-                    Or<(
-                        Changed<quasar_components::TileMap>,
-                        Changed<crate::tilemap::TileGrid>,
-                    )>,
-                )>()
-                .iter(world),
-        );
+        colliders.extend(&changes.colliders);
         // Files that were missing may have arrived.
         colliders.extend(self.failed.keys());
         colliders.retain(|e| self.is_here(world, *e) && !sits(world, *e));
@@ -456,11 +524,7 @@ impl Simulation {
         for body in weigh {
             self.weigh(world, body);
         }
-        joints.extend(
-            world
-                .query_filtered::<Entity, (With<Joint>, Or<(Changed<Joint>, Changed<InLevel>)>)>()
-                .iter(world),
-        );
+        joints.extend(&changes.joints);
         let lost = self
             .joints
             .iter()
@@ -1010,7 +1074,8 @@ impl Simulation {
                 && same_ties(&old.joint, &joint)
                 && raw.impulse_joints.contains(old.handle);
             if fits {
-                if let Some(live) = raw.impulse_joints.get_mut(old.handle, true) {
+                if old.joint != joint
+                    && let Some(live) = raw.impulse_joints.get_mut(old.handle, true) {
                     adjust(&mut live.data, &joint);
                 }
                 self.joints.insert(e, JointEntry { joint, ..old });

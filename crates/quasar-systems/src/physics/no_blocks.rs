@@ -61,6 +61,8 @@ impl Blocks {
         Followed::default()
     }
 
+    pub fn hand_over<M>(&mut self, _: &mut Self, _: Entity, _: &M) {}
+
     pub fn knows(&self, _: Entity) -> bool {
         true
     }
@@ -102,6 +104,8 @@ pub(super) struct Vehicles;
 #[cfg(any(feature = "physics-2d", not(feature = "vehicles")))]
 impl Vehicles {
     pub fn follow<H>(&mut self, _: &mut World, _: InLevel, _: impl Fn(Entity) -> Option<H>) {}
+
+    pub fn hand_over<M>(&mut self, _: &mut Self, _: Entity, _: &M) {}
 
     pub fn reach(&self, _: Entity) -> f32 {
         0.0

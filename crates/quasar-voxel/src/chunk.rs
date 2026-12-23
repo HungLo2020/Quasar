@@ -6,7 +6,7 @@
 //! orientation, fluid level, ...) and access them through typed
 //! [`ChannelId`] handles. Accessors are monomorphised per value type.
 use crate::layout::ChunkLayout;
-use crate::storage::{FastPalette, PalettePolicy, Raw, Storage, StorageKind, Value};
+use crate::storage::{FastPalette, PalettePolicy, Paletted, Raw, Storage, StorageKind, Value};
 use quasar_math::UVec3;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -396,16 +396,19 @@ impl<L: ChunkLayout> Chunk<L> {
             Storage::Uniform(first)
         } else {
             let raw: Vec<T::Raw> = values.iter().map(|v| v.to_raw()).collect();
-            let mut storage = match def.kind {
-                StorageKind::Dense => Storage::Dense(raw.clone().into_boxed_slice()),
-                _ => Storage::Uniform(first),
-            };
-            if def.kind != StorageKind::Dense {
-                for (i, v) in raw.iter().enumerate() {
-                    storage.set(len, i, *v, def.kind, &*def.policy);
+            match def.kind {
+                StorageKind::Dense => Storage::Dense(raw.into_boxed_slice()),
+                StorageKind::Paletted => {
+                    Storage::Paletted(Box::new(Paletted::of(&raw, &*def.policy)))
+                }
+                _ => {
+                    let mut storage = Storage::Uniform(first);
+                    for (i, v) in raw.iter().enumerate() {
+                        storage.set(len, i, *v, def.kind, &*def.policy);
+                    }
+                    storage
                 }
             }
-            storage
         };
         self.channels[id.index()] = <T::Raw as Raw>::wrap(storage);
         self.bump();

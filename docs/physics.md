@@ -178,6 +178,9 @@ way of keeping blocks:
   colliders. After `build`, `set_weight` gives the body the weight of its blocks:
   how much, where its middle is and how hard it is to turn. Call `settle` after
   each step, so that rays find it.
+- `dim3::move_bodies` takes bodies to another `PhysicsWorld` with their speed,
+  colliders and the joints between them, and `go_along` tells a ship's grid.
+  Nothing is built again.
 - `cast`, `is_near` and `is_in_box` see every block, also where there are no
   colliders.
 

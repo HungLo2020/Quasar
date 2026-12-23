@@ -1,7 +1,7 @@
 //! Bodies and characters in block worlds.
 use quasar_components::{
     AssetRoot, ComponentsPlugin, InLevel, Level, MovingOrigin, Origins, Transform, WorldPosition,
-    level::move_to_level,
+    level::move_to_level, position::set_origin,
 };
 use quasar_ecs::prelude::*;
 use quasar_math::{DVec3, IVec3, Quat, Vec3};
@@ -505,25 +505,21 @@ fn a_character_walks_up_stairs_of_several_boxes() {
     near(top, 3.9, 0.15);
 }
 
-/// Ground without end that costs nothing to keep.
-struct Plain;
+/// One block world as the ground of several levels.
+struct Shared(RwLock<Voxels>);
 
-impl BlockSource for Plain {
+impl BlockSource for Shared {
     fn layers(&self) -> std::ops::Range<i32> {
-        -1..1
+        self.0.read().unwrap().layers()
     }
-    fn is_loaded(&self, _: IVec3) -> bool {
-        true
+    fn is_loaded(&self, chunk: IVec3) -> bool {
+        !self.0.read().unwrap().is_missing(chunk.x, chunk.z)
     }
     fn chunk(&self, chunk: IVec3) -> Solid {
-        if chunk.y < 0 {
-            Solid::FULL
-        } else {
-            Solid::OPEN
-        }
+        solid_chunk(&self.0.read().unwrap(), chunk)
     }
     fn cell(&self, cell: IVec3) -> Cell {
-        if cell.y < 0 { Cell::Full } else { Cell::Open }
+        solid_cell(&self.0.read().unwrap(), cell)
     }
 }
 
@@ -535,9 +531,35 @@ fn far_groups_are_exact_with_a_level_for_each_over_the_same_ground() {
     app.set_time_source(TimeSource::Fixed(Duration::from_millis(50)));
     app.insert_resource(AssetRoot(dir.path().to_owned()));
     app.add_plugins((ComponentsPlugin, VoxelPlugin, PhysicsPlugin::three_d()));
-    let ground = Arc::new(Plain);
+    // One block world of the game's own, that every level asks.
+    let ground = Shared(RwLock::new({
+        let blocks = BlockSet::from_toml(BLOCKS).unwrap();
+        let by_hand = VoxelsConfig {
+            by_hand: true,
+            own_light: true,
+            bottom: -16,
+            height: 32,
+            ..VoxelsConfig::default()
+        };
+        Voxels::new(VoxelSetup::new(blocks), by_hand)
+    }));
+    let load = |ground: &Shared, around: DVec3| {
+        let mut ground = ground.0.write().unwrap();
+        let schema = ground.volume().schema().clone();
+        let mut chunk = quasar_voxel::Chunk::new(&schema);
+        chunk.write_all(&schema, ground.channels().block, &[1u16; 4096]);
+        let middle = (around / 16.0).floor().as_ivec3();
+        for (x, z) in (-3..=3).flat_map(|x| (-3..=3).map(move |z| (x, z))) {
+            let column = [(-1, chunk.clone())];
+            ground
+                .insert_column(middle.x + x, middle.z + z, column)
+                .unwrap();
+        }
+    };
+    let ground = Arc::new(ground);
     let places = [DVec3::ZERO, DVec3::new(29_000_000.25, 0.0, -1_000_000.0)];
     let groups = places.map(|at| {
+        load(&ground, at);
         let level = app.world_mut().spawn(Level::new("group")).id();
         let world = app.world_mut();
         world.spawn((
@@ -570,14 +592,20 @@ fn far_groups_are_exact_with_a_level_for_each_over_the_same_ground() {
     }
 
     // One flies off, and on into the level of a group near by.
+    load(&ground, places[1] + DVec3::X * 900.0);
+    let shapes = |app: &App, level: InLevel| -> Vec<*const ()> {
+        let physics = app.world().resource::<Physics>().level(level).unwrap();
+        let raw = physics.dim3().unwrap().raw();
+        let bodies = raw.bodies.iter().flat_map(|(_, body)| body.colliders());
+        bodies
+            .map(|c| Arc::as_ptr(&raw.colliders[*c].shared_shape().0).cast())
+            .collect()
+    };
     let near_by = app.world_mut().spawn(Level::new("group")).id();
     let start = places[1] + DVec3::X * 900.0;
     let world = app.world_mut();
-    world.spawn((
-        WorldPosition(start),
-        MovingOrigin::default(),
-        ChildOf(near_by),
-    ));
+    // Without anything to follow, the game says where a level's zero is.
+    set_origin(world, InLevel::new(near_by), start);
     let ship = groups[1].1;
     let speed = DVec3::new(20.0, 8.0, 0.0);
     world.entity_mut(ship).insert(Velocity {
@@ -591,12 +619,73 @@ fn far_groups_are_exact_with_a_level_for_each_over_the_same_ground() {
             let (to, at) = (InLevel::new(near_by), app.world().get::<Transform>(ship));
             let mut at = *at.unwrap();
             at.translation = app.world().resource::<Origins>().to_local(to, before);
+            let before = shapes(&app, groups[1].0);
             move_to_level(app.world_mut(), ship, to, at);
+            app.run_ticks(1);
+            // The finished shapes come along.
+            assert!(!before.is_empty() && shapes(&app, groups[1].0).is_empty());
+            assert_eq!(before, shapes(&app, to));
+        } else {
+            app.run_ticks(1);
         }
-        app.run_ticks(1);
         let (now, fall) = (place(&app, ship), 9.81 * 0.05 * f64::from(tick + 2));
         let off = now - before - (speed - DVec3::Y * fall) * 0.05;
         assert!(off.abs().max_element() < 0.02, "tick {tick}: {off}");
         before = now;
     }
+}
+
+#[test]
+fn things_stand_on_stairs_and_wait_for_columns_put_in_by_hand() {
+    let stair = "[[block]]\nname = \"stair\"\ncolor = \"#888888\"\n\
+        boxes = [[[0, 0, 0], [1, 0.5, 1]], [[0.5, 0.5, 0], [1, 1, 1]]]\n";
+    let blocks = BlockSet::from_toml(stair).unwrap();
+    let by_hand = VoxelsConfig {
+        by_hand: true,
+        own_light: true,
+        bottom: -16,
+        height: 32,
+        ..VoxelsConfig::default()
+    };
+    let mut voxels = Voxels::new(VoxelSetup::new(blocks), by_hand);
+    let schema = voxels.volume().schema().clone();
+    let floor = |of: &Voxels| {
+        let mut chunk = quasar_voxel::Chunk::new(&schema);
+        chunk.write_all(&schema, of.channels().block, &[1u16; 4096]);
+        [(-1, chunk)]
+    };
+    // The top of the floor goes up and down in steps, all to the east.
+    voxels.insert_column(0, 0, floor(&voxels)).unwrap();
+    let mut game = own(Own::floor());
+    game.app.world_mut().despawn(game.world);
+    game.world = game
+        .app
+        .world_mut()
+        .spawn((voxels, Transform::IDENTITY))
+        .id();
+    let cube = |game: &mut Game, x| {
+        let at = Transform::from_xyz(x, 3.0, 4.5);
+        let shape = Collider::cuboid(0.3, 0.3, 0.3);
+        game.app
+            .world_mut()
+            .spawn((Body::default(), shape, at))
+            .id()
+    };
+    let (low, high, waits) = (
+        cube(&mut game, 4.25),
+        cube(&mut game, 6.75),
+        cube(&mut game, 20.75),
+    );
+    game.app.run_ticks(60);
+    near(game.at(low).y, -0.35, 0.02);
+    near(game.at(high).y, 0.15, 0.02);
+    assert_eq!(game.at(waits).y, 3.0);
+    let mut voxels = game.blocks();
+    let more = floor(&voxels);
+    voxels.insert_column(1, 0, more).unwrap();
+    voxels.remove_column(0, 0);
+    game.app.run_ticks(60);
+    near(game.at(waits).y, 0.15, 0.02);
+    // Those over nothing wait where they are, for the ground to come back.
+    near(game.at(low).y, -0.35, 0.02);
 }

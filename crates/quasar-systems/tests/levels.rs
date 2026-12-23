@@ -319,3 +319,113 @@ fn only_the_level_of_the_camera_is_heard() {
     move_to_level(app.world_mut(), camera, InLevel::MAIN, Transform::IDENTITY);
     assert_eq!(peak(&mut app), 0.0);
 }
+
+/// Moves everything that `parts` names to `to`, `by` further.
+fn move_all(app: &mut App, parts: &[Entity], to: InLevel, by: Vec3) {
+    for part in parts {
+        let mut at = *app.world().get::<Transform>(*part).unwrap();
+        at.translation += by;
+        move_to_level(app.world_mut(), *part, to, at);
+    }
+}
+
+#[test]
+fn what_is_tied_together_goes_to_another_level_without_a_jolt() {
+    let by = Vec3::new(8.0, 0.0, -4.0);
+    let run = |moves: bool| {
+        let mut app = game();
+        // Another layer comes first in each, so they number them differently.
+        let there = level(&mut app, Level::new("there"));
+        spawn(&mut app, there, (Collider::default(), at(0.0, -50.0, 0.0)));
+        floor(&mut app, InLevel::MAIN, 0.0);
+        floor(&mut app, there, 0.0);
+        // Two that are stacked and slide, with one on a hinge, and a rider.
+        let push = Velocity {
+            linear: Vec3::X * 3.0,
+            angular: Vec3::ZERO,
+        };
+        let slides = Collider {
+            friction: 0.05,
+            ..Collider::cuboid(4.0, 1.0, 4.0)
+        };
+        let low = (Body::default(), slides, push, at(0.0, 0.5, 0.0));
+        let low = spawn(&mut app, InLevel::MAIN, low);
+        let high = (cube(), push, at(-1.0, 1.5, 0.0));
+        let high = spawn(&mut app, InLevel::MAIN, high);
+        let hinge = JointKind::Hinge {
+            axis: [0.0, 0.0, 1.0],
+            limits: [0.0; 2],
+        };
+        let swings = Joint {
+            joint: hinge,
+            anchor: [0.0, 1.0, 0.0],
+            ..Joint::default()
+        };
+        let swings = (cube(), swings, at(3.0, 1.0, 0.0), ChildOf(low));
+        let swings = app.world_mut().spawn(swings).id();
+        let rider = (
+            Character::default(),
+            Collider::capsule(0.3, 1.2),
+            at(1.0, 1.7, 1.0),
+        );
+        let rider = spawn(&mut app, InLevel::MAIN, rider);
+        app.run_ticks(20);
+        let mut touches = Messages::<Touch>::default();
+        std::mem::swap(
+            &mut touches,
+            &mut *app.world_mut().resource_mut::<Messages<Touch>>(),
+        );
+        if moves {
+            move_all(&mut app, &[low, high, rider], there, by);
+        }
+        let mut path = Vec::new();
+        for tick in 0..30 {
+            app.run_ticks(1);
+            if tick == 0 {
+                let told = app.world().resource::<Messages<Touch>>();
+                let told: Vec<Touch> = told.iter_current_update_messages().copied().collect();
+                let both = [low, high, rider];
+                let inner = |t: &Touch| t.entities.iter().all(|e| both.contains(e));
+                assert!(!told.iter().any(inner), "{told:?}");
+            }
+            for e in [low, high, swings, rider] {
+                let global = app.world().get::<quasar_components::GlobalTransform>(e);
+                path.push(global.unwrap().translation());
+            }
+        }
+        path
+    };
+    let (stays, goes) = (run(false), run(true));
+    for (i, (a, b)) in stays.into_iter().zip(goes).enumerate() {
+        let off = (b - by - a).abs().max_element();
+        assert!(off < 0.01, "tick {}, thing {}: {off}", i / 4, i % 4);
+    }
+}
+
+#[test]
+fn what_slept_sleeps_again_in_another_level_unless_it_falls() {
+    let mut app = game();
+    let there = level(&mut app, Level::new("there"));
+    floor(&mut app, InLevel::MAIN, 0.0);
+    floor(&mut app, there, 0.0);
+    let low = spawn(&mut app, InLevel::MAIN, (cube(), at(0.0, 0.5, 0.0)));
+    let high = spawn(&mut app, InLevel::MAIN, (cube(), at(0.0, 1.5, 0.0)));
+    let falls = spawn(&mut app, InLevel::MAIN, (cube(), at(9.0, 0.5, 0.0)));
+    app.run_ticks(200);
+    let awake = |app: &App, level: InLevel| {
+        let physics = app.world().resource::<Physics>().level(level).unwrap();
+        let raw = physics.dim3().unwrap().raw();
+        raw.bodies.iter().filter(|(_, b)| !b.is_sleeping()).count()
+    };
+    assert_eq!(awake(&app, InLevel::MAIN), 0);
+    let before = [low, high].map(|e| place(&app, e));
+    move_all(&mut app, &[low, high], there, Vec3::ZERO);
+    move_all(&mut app, &[falls], there, Vec3::Y * 9.0);
+    app.run_ticks(35);
+    assert_eq!(awake(&app, there), 1);
+    assert!(place(&app, falls).y < 8.5);
+    let moved = [low, high].map(|e| place(&app, e));
+    for (a, b) in before.into_iter().zip(moved) {
+        assert!(a.abs_diff_eq(b, 1e-3), "{a} {b}");
+    }
+}

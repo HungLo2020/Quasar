@@ -331,10 +331,15 @@ player, and zero follows them:
 * On a server with players far apart in one level, only what is near the first
   of them has fine numbers. Give each group that is far from the others a
   `Level` of its own, with its own `MovingOrigin`: a level has its own physics
-  and its own zero. They can share ground that the game keeps, by a
-  `SolidBlocks` over the same `BlockSource` in each. When groups meet,
-  `move_to_level` brings things over, to
-  `Origins::to_local(level, world_position.0)`, and they keep their speed.
+  and its own zero. They can share
+  [ground that the game keeps](block-worlds.md#ground-that-the-game-keeps-itself).
+  When groups meet, `move_to_level` brings things over, to
+  `Origins::to_local(level, world_position.0)`, and they keep their speed, their
+  joints and their finished shapes. Move what touches or is tied together in one
+  tick.
+* A server without players among its entities says itself where a level's zero
+  is: `position::set_origin(world, level, place)`, right after making the level or
+  at any other time. It stays there until the next call.
 
 Games that don't use it pay nothing.
 
