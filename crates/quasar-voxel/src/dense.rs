@@ -28,7 +28,7 @@ use crate::storage::{Raw, Value};
 use crate::volume::Volume;
 use quasar_math::IVec3;
 
-/// See the module docs.
+/// A copy of one channel in a box, for fast reads by position.
 #[derive(Clone, Debug)]
 pub struct DenseView<T: Value> {
     channel: ChannelId<T>,

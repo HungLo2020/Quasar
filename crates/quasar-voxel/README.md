@@ -11,9 +11,8 @@ visibility, streaming and rendering live in `quasar-voxel-mesh`,
 * **Layouts:** cubic chunks with a power-of-two edge fixed at compile
   time (`Cube16`, `Cube32`, ...), monomorphised index orders.
 * **Channels:** a `Schema` of typed per-voxel attributes, each stored
-  uniform, paletted (with a `PalettePolicy` for exact external formats,
-  including how a full palette grows),
-  dense, nibble-packed or sparse.
+  uniform, paletted (with a `PalettePolicy` for exact external formats), dense,
+  nibble-packed or sparse.
 * **Volumes and grids:** deterministic chunk maps with procedural
   `VoxelSource`s and edit deltas; `Grid`s place volumes in the world
   with `f64` transforms; a `Scene` holds many grids, and a `GridIndex` finds
@@ -25,9 +24,11 @@ visibility, streaming and rendering live in `quasar-voxel-mesh`,
 * **Queries:** DDA raycasts with tie-break policy, density hits,
   AABB overlap and sweep, `f64` per-axis box clipping and box raycasts
   against per-cell collision boxes.
-* **Propagation** (a fixpoint `update`, or `remove`/`pull_in` steps for
-  exact incremental rules, game-defined links between distant cells, tagged link targets and a game face order;
-  over a volume channel or the game's own `LevelField` storage) and **connectivity/splitting** with pluggable rules.
+* **Propagation:** light and other values that spread from cell to cell by
+  your rules, updated in place after an edit, in a volume or in storage of
+  your own (`LevelField`).
+* **Connectivity:** which pieces a structure falls into when cells are
+  removed.
 * **Up:** `Up` gives a fixed or per-position (planet) up direction to
   light, navigation and far terrain.
 * **`LightBrick`:** the light in and around the cells of a chunk, as a

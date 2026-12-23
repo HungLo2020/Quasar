@@ -20,7 +20,7 @@ impl VoxelSource<Cube16> for Hills {
 #[test]
 fn parallel_generation_matches_serial_generation() {
     let mut schema = Schema::new();
-    let block = schema.channel("block", StorageKind::Paletted, 0u16);
+    schema.channel("block", StorageKind::Paletted, 0u16);
     let schema = Arc::new(schema);
     let coords: Vec<IVec3> = (0..4)
         .flat_map(|x| (0..4).map(move |z| IVec3::new(x, 0, z)))
@@ -46,5 +46,16 @@ fn parallel_generation_matches_serial_generation() {
         parallel.edited_chunks().is_empty(),
         "generated chunks are not deltas"
     );
-    let _ = block;
+}
+
+#[test]
+fn more_chunks_than_the_pool_takes_at_once_are_all_made() {
+    let mut schema = Schema::new();
+    schema.channel("block", StorageKind::Paletted, 0u16);
+    let mut volume = Volume::<Cube16>::new(schema).with_source(Arc::new(Hills));
+    let pool = quasar_jobs::JobPool::new(quasar_jobs::JobPoolConfig::new(1, 2)).unwrap();
+    // Each chunk is asked for twice.
+    let coords: Vec<IVec3> = (0..64).map(|i| IVec3::new(i % 32, 0, 0)).collect();
+    assert_eq!(volume.ensure_chunks_parallel(&pool, &coords).unwrap(), 32);
+    assert_eq!(volume.chunk_count(), 32);
 }

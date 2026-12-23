@@ -5,7 +5,7 @@
 //! can move all but one into new grids with [`Volume::extract_cells`].
 //! [`loose_pieces`] does the same for grids of any size: it stops as soon as
 //! it knows what came off.
-use crate::layout::{ChunkLayout, Face};
+use crate::layout::{ChunkLayout, Face, sort_key};
 use crate::volume::FxHashMap;
 use crate::volume::Volume;
 use quasar_math::IVec3;
@@ -18,10 +18,6 @@ pub struct Components {
     pub groups: Vec<Vec<IVec3>>,
     /// The flood fill hit `max_cells` and stopped early.
     pub truncated: bool,
-}
-
-fn key(c: &IVec3) -> (i32, i32, i32) {
-    (c.x, c.y, c.z)
 }
 
 /// Floods from each seed over cells where `solid` holds, moving across a face
@@ -38,7 +34,7 @@ pub fn components<L: ChunkLayout>(
     let mut result = Components::default();
     let mut total = 0usize;
     let mut sorted_seeds = seeds.to_vec();
-    sorted_seeds.sort_by_key(key);
+    sorted_seeds.sort_by_key(sort_key);
     sorted_seeds.dedup();
     for seed in sorted_seeds {
         if visited.contains(&seed) || !solid(volume, seed) {
@@ -63,7 +59,7 @@ pub fn components<L: ChunkLayout>(
                 }
             }
         }
-        group.sort_by_key(key);
+        group.sort_by_key(sort_key);
         result.groups.push(group);
         if result.truncated {
             break;
@@ -72,7 +68,7 @@ pub fn components<L: ChunkLayout>(
     result.groups.sort_by(|a, b| {
         b.len()
             .cmp(&a.len())
-            .then_with(|| key(&a[0]).cmp(&key(&b[0])))
+            .then_with(|| sort_key(&a[0]).cmp(&sort_key(&b[0])))
     });
     result
 }
@@ -264,7 +260,7 @@ pub fn loose_pieces<L: ChunkLayout>(
     }
     if running.is_empty() {
         // They all ended, so the largest of them is the one that stays.
-        let first = |p: &Vec<IVec3>| p.iter().map(key).min();
+        let first = |p: &Vec<IVec3>| p.iter().map(sort_key).min();
         let by_size = |(_, p): &(usize, &Vec<IVec3>)| (p.len(), std::cmp::Reverse(first(p)));
         if let Some((stays, _)) = done.iter().enumerate().max_by_key(by_size) {
             done.swap_remove(stays);
@@ -273,7 +269,11 @@ pub fn loose_pieces<L: ChunkLayout>(
     for piece in &mut done {
         sort(piece);
     }
-    done.sort_by(|a, b| b.len().cmp(&a.len()).then(key(&a[0]).cmp(&key(&b[0]))));
+    done.sort_by(|a, b| {
+        b.len()
+            .cmp(&a.len())
+            .then(sort_key(&a[0]).cmp(&sort_key(&b[0])))
+    });
     done
 }
 
@@ -426,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn many_holes_at_once_take_no_longer_than_looking_at_every_cell() {
+    fn many_holes_at_once_look_at_each_cell_a_few_times_only() {
         let mut schema = Schema::new();
         let block = schema.channel("block", StorageKind::Paletted, AIR);
         let mut volume = Volume::<Cube16>::new(schema);
@@ -441,10 +441,14 @@ mod tests {
                 removed.push(at);
             }
         }
-        let start = std::time::Instant::now();
-        let solid = |v: &Volume<Cube16>, p: IVec3| v.get(block, p) != AIR;
+        let mut looked = 0;
+        let solid = |v: &Volume<Cube16>, p: IVec3| {
+            looked += 1;
+            v.get(block, p) != AIR
+        };
         assert!(loose_pieces(&volume, &removed, solid, |_, _, _| true).is_empty());
-        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        let cells = size.element_product();
+        assert!(looked < 12 * cells, "{looked} for {cells} cells");
     }
 
     #[test]

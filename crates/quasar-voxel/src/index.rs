@@ -25,7 +25,8 @@ pub struct GridIndex<K: Copy + Ord> {
 impl<K: Copy + Ord> Default for GridIndex<K> {
     fn default() -> Self {
         let config = GridConfig {
-            // A grid as large as a world is looked at every time.
+            // Larger grids are not sorted into cells: every search looks at
+            // them.
             max_cells_per_item: 512,
             ..GridConfig::default()
         };

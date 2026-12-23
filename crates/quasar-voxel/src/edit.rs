@@ -1,12 +1,13 @@
 //! Ordered edit batches, density brushes, change events and dirtiness.
 //!
-//! Edits are data ([`EditBatch`]) so they can be validated, replicated over
-//! the network, recorded for replay and applied deterministically. Applying a
+//! Edits are data ([`EditBatch`]) so they can be replicated over the network,
+//! recorded for replay and applied deterministically. Applying a
 //! batch returns every change in application order plus the sorted set of
 //! chunks whose padded snapshots are affected.
 use crate::chunk::ChannelId;
+use crate::dirty::DirtyChunks;
 use crate::layout::ChunkLayout;
-use crate::volume::Volume;
+use crate::volume::{Cursor, Volume};
 use quasar_math::{IVec3, Vec3};
 
 /// Density units per voxel. Density channels store signed distance to the
@@ -223,115 +224,128 @@ pub struct EditResult {
     pub changed: usize,
 }
 
-pub(crate) fn dirty_for<L: ChunkLayout>(voxel: IVec3, halo: u32, out: &mut Vec<IVec3>) {
-    let chunk = L::chunk_of(voxel);
-    let local = L::local_of(voxel).as_ivec3();
-    let h = halo as i32;
-    let n = L::EDGE as i32;
-    let range =
-        |v: i32| -> (i32, i32) { (if v < h { -1 } else { 0 }, if v >= n - h { 1 } else { 0 }) };
-    let (x0, x1) = range(local.x);
-    let (y0, y1) = range(local.y);
-    let (z0, z1) = range(local.z);
-    for dz in z0..=z1 {
-        for dy in y0..=y1 {
-            for dx in x0..=x1 {
-                out.push(chunk + IVec3::new(dx, dy, dz));
+/// Writes the cells of one batch and notes what changed.
+struct Writer<'a, L: ChunkLayout> {
+    volume: &'a mut Volume<L>,
+    options: EditOptions,
+    cursor: Cursor,
+    dirty: DirtyChunks,
+    result: EditResult,
+}
+
+impl<L: ChunkLayout> Writer<'_, L> {
+    /// Whether the cell can be edited; makes its chunk if that is allowed.
+    fn reach(&mut self, voxel: IVec3) -> bool {
+        let chunk = L::chunk_of(voxel);
+        if self.volume.contains_with(&mut self.cursor, chunk) {
+            return true;
+        }
+        if self.options.loaded_only {
+            return false;
+        }
+        self.volume.ensure_chunk(chunk)
+    }
+
+    fn write(&mut self, channel: u16, voxel: IVec3, value: u32) {
+        if !self.reach(voxel) {
+            return;
+        }
+        let def = &self.volume.schema().channels()[usize::from(channel)];
+        let (new, shift) = (def.stored(value), def.shift);
+        let index = usize::from(channel);
+        let old = self
+            .volume
+            .set_raw_with(&mut self.cursor, index, voxel, new)
+            .expect("the chunk is there");
+        if old == new {
+            return;
+        }
+        self.result.changed += 1;
+        if self.options.record_changes {
+            self.result.changes.push(Change {
+                channel,
+                voxel,
+                old,
+                new,
+            });
+        }
+        self.dirty.mark_block::<L>(voxel, shift, self.options.halo);
+    }
+
+    fn brush(&mut self, brush: &Brush) {
+        // As far as a surface still shapes the density around it.
+        let (min, max) = brush.shape.bounds(2.0);
+        for voxel in cells(min, max) {
+            let inside = brush.shape.inside_distance(voxel.as_vec3());
+            let shaped = quantize_density(inside);
+            let reaches = match brush.op {
+                BrushOp::Add | BrushOp::Subtract => shaped > -127,
+                BrushOp::Paint => inside >= 0.0,
+            };
+            // What the source makes there has to be known before it is
+            // changed.
+            if !reaches || !self.reach(voxel) {
+                continue;
+            }
+            let density = usize::from(brush.density);
+            let current = self.volume.get_raw_with(&mut self.cursor, density, voxel) as u8 as i8;
+            let next = match brush.op {
+                BrushOp::Add => current.max(shaped),
+                BrushOp::Subtract => current.min(shaped.saturating_neg()),
+                BrushOp::Paint => current,
+            };
+            if next != current {
+                self.write(brush.density, voxel, u32::from(next as u8));
+            }
+            if let Some((channel, material)) = brush.material {
+                let paint = match brush.op {
+                    BrushOp::Add => shaped > current,
+                    BrushOp::Paint => current >= 0,
+                    BrushOp::Subtract => false,
+                };
+                if paint {
+                    self.write(channel, voxel, material);
+                }
             }
         }
     }
 }
 
+/// The cells of a box, both corners included: X fastest, then Z, then Y.
+fn cells(min: IVec3, max: IVec3) -> impl Iterator<Item = IVec3> {
+    (min.y..=max.y).flat_map(move |y| {
+        (min.z..=max.z).flat_map(move |z| (min.x..=max.x).map(move |x| IVec3::new(x, y, z)))
+    })
+}
+
 impl<L: ChunkLayout> Volume<L> {
     /// Applies a batch in order. See [`EditResult`].
     pub fn apply(&mut self, batch: &EditBatch, options: EditOptions) -> EditResult {
-        let mut result = EditResult::default();
-        let mut dirty = Vec::new();
-        let mut write =
-            |volume: &mut Self, channel: u16, voxel: IVec3, value: u32, result: &mut EditResult| {
-                if options.loaded_only && !volume.contains(L::chunk_of(voxel)) {
-                    return;
-                }
-                let old = volume.set_raw(channel as usize, voxel, value);
-                if old != value {
-                    result.changed += 1;
-                    if options.record_changes {
-                        result.changes.push(Change {
-                            channel,
-                            voxel,
-                            old,
-                            new: value,
-                        });
-                    }
-                    dirty_for::<L>(voxel, options.halo, &mut dirty);
-                }
-            };
+        let mut writer = Writer {
+            volume: self,
+            options,
+            cursor: Cursor::default(),
+            dirty: DirtyChunks::default(),
+            result: EditResult::default(),
+        };
         for op in &batch.ops {
             match op {
                 EditOp::Set {
                     channel,
                     voxel,
                     value,
-                } => write(self, *channel, *voxel, *value, &mut result),
+                } => writer.write(*channel, *voxel, *value),
                 EditOp::Fill {
                     channel,
                     min,
                     max,
                     value,
-                } => {
-                    for y in min.y..=max.y {
-                        for z in min.z..=max.z {
-                            for x in min.x..=max.x {
-                                write(self, *channel, IVec3::new(x, y, z), *value, &mut result);
-                            }
-                        }
-                    }
-                }
-                EditOp::Brush(brush) => {
-                    let band = 127.0 / DENSITY_SCALE;
-                    let (min, max) = brush.shape.bounds(band.min(2.0));
-                    for y in min.y..=max.y {
-                        for z in min.z..=max.z {
-                            for x in min.x..=max.x {
-                                let voxel = IVec3::new(x, y, z);
-                                let inside = brush.shape.inside_distance(voxel.as_vec3());
-                                let current =
-                                    self.get_raw(brush.density as usize, voxel) as u8 as i8;
-                                let shaped = quantize_density(inside);
-                                let next = match brush.op {
-                                    BrushOp::Add => current.max(shaped),
-                                    BrushOp::Subtract => current.min(shaped.saturating_neg()),
-                                    BrushOp::Paint => current,
-                                };
-                                if next != current {
-                                    write(
-                                        self,
-                                        brush.density,
-                                        voxel,
-                                        next as u8 as u32,
-                                        &mut result,
-                                    );
-                                }
-                                if let Some((channel, material)) = brush.material {
-                                    let paint = match brush.op {
-                                        BrushOp::Add => shaped > current,
-                                        BrushOp::Paint => inside >= 0.0 && current >= 0,
-                                        BrushOp::Subtract => false,
-                                    };
-                                    if paint {
-                                        write(self, channel, voxel, material, &mut result);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                } => cells(*min, *max).for_each(|voxel| writer.write(*channel, voxel, *value)),
+                EditOp::Brush(brush) => writer.brush(brush),
             }
         }
-        dirty.sort_by_key(|c| (c.x, c.y, c.z));
-        dirty.dedup();
-        result.dirty = dirty;
-        result
+        writer.result.dirty = writer.dirty.take_sorted();
+        writer.result
     }
 }
 
@@ -379,7 +393,7 @@ mod tests {
             "corner of the fill"
         );
         let mut sorted = result.dirty.clone();
-        sorted.sort_by_key(|c| (c.x, c.y, c.z));
+        sorted.sort_by_key(crate::layout::sort_key);
         assert_eq!(sorted, result.dirty);
         // No-op edits change nothing.
         let again = volume.apply(&batch, EditOptions::default());
@@ -434,6 +448,77 @@ mod tests {
         };
         assert!(capsule.inside_distance(Vec3::new(2.0, 0.5, 0.0)) > 0.0);
         assert_eq!(quantize_density(100.0), 127);
+    }
+
+    /// Solid stone everywhere.
+    struct Stone(ChannelId<i8>);
+    impl crate::volume::VoxelSource<Cube16> for Stone {
+        fn generate(&self, _: &Schema, _: IVec3, _: u32, chunk: &mut crate::chunk::Chunk<Cube16>) {
+            chunk.fill(self.0, 127);
+        }
+    }
+
+    #[test]
+    fn brushes_change_what_the_source_makes() {
+        let mut schema = Schema::new();
+        let density = schema.channel("density", StorageKind::Dense, -127i8);
+        let material = schema.channel("material", StorageKind::Paletted, 0u8);
+        let sphere = BrushShape::Sphere {
+            center: Vec3::splat(8.0),
+            radius: 4.0,
+        };
+        let brushed = |op, loaded_only| {
+            let mut volume = Volume::<Cube16>::new(schema.clone())
+                .with_source(std::sync::Arc::new(Stone(density)));
+            let mut batch = EditBatch::new();
+            batch.brush(Brush::new(sphere, op, density).with_material(material, 3u8));
+            let options = EditOptions {
+                loaded_only,
+                ..Default::default()
+            };
+            let changed = volume.apply(&batch, options).changed;
+            (volume, changed)
+        };
+        let middle = IVec3::splat(8);
+        let (dug, _) = brushed(BrushOp::Subtract, false);
+        assert!(dug.get(density, middle) < 0, "a hole");
+        assert_eq!(dug.get(density, IVec3::new(8, 8, 15)), 127);
+        let (added, changed) = brushed(BrushOp::Add, false);
+        assert_eq!((added.get(density, middle), changed), (127, 0));
+        assert_eq!(added.get(density, IVec3::new(8, 8, 13)), 127, "no pit");
+        let (painted, _) = brushed(BrushOp::Paint, false);
+        assert_eq!(painted.get(material, middle), 3);
+        for op in [BrushOp::Add, BrushOp::Subtract, BrushOp::Paint] {
+            let (volume, changed) = brushed(op, true);
+            assert_eq!((volume.chunk_count(), changed), (0, 0), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn a_coarse_write_dirties_every_chunk_its_cell_touches() {
+        let mut schema = Schema::new();
+        let biome = schema.coarse_channel("biome", StorageKind::Paletted, 0u8, 2);
+        let mut volume = Volume::<Cube16>::new(schema);
+        let mut batch = EditBatch::new();
+        batch.set(biome, IVec3::new(2, 13, 5), 1);
+        let dirty = volume.apply(&batch, EditOptions::default()).dirty;
+        let expected = [(-1, 0), (-1, 1), (0, 0), (0, 1)].map(|(x, y)| IVec3::new(x, y, 0));
+        assert_eq!(dirty, expected);
+    }
+
+    #[test]
+    fn a_value_that_does_not_fit_counts_as_what_is_stored() {
+        let mut schema = Schema::new();
+        let light = schema.channel("light", StorageKind::Nibble, 0u8);
+        let mut volume = Volume::<Cube16>::new(schema);
+        let mut batch = EditBatch::new();
+        batch.set(light, IVec3::ONE, 16);
+        let result = volume.apply(&batch, EditOptions::default());
+        assert_eq!((result.changed, result.dirty.len()), (0, 0));
+        assert!(volume.edited_chunks().is_empty());
+        batch.set(light, IVec3::ONE, 23);
+        let result = volume.apply(&batch, EditOptions::default());
+        assert_eq!((result.changed, result.changes[0].new), (1, 7));
     }
 
     #[test]

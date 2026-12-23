@@ -55,13 +55,14 @@ pub const MOST_KINDS: usize = 63;
 /// How far to each side a cell levels with others at once.
 const REACH: usize = 16;
 
-/// Runs that are this level, and no more, are looked at every
-/// [`LATER`]-th round only. In a large lake that is most of them.
+/// Liquid whose surface differs by no more than this is leveled only every
+/// [`LATER`]-th round. In a large lake that is most of it.
 const NEARLY: u16 = FULL / 20;
 const LATER: u32 = 8;
 
-/// Places kept for [`Liquids::take_reached`], in case nobody asks.
-const MOST_REACHED: usize = 1 << 16;
+/// How many entries [`Liquids::take_reached`] and [`Liquids::take_meetings`]
+/// collect at most, for games that never call them.
+const MOST_EVENTS: usize = 1 << 16;
 
 /// The liquid in a cell, in 16 bits.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -356,7 +357,8 @@ impl Liquids {
         })
     }
 
-    /// Where different liquids met since this was last asked, in order.
+    /// Where different liquids met since this was last asked, in order. Up to
+    /// 65,536 of them are kept.
     pub fn take_meetings(&mut self) -> Vec<Meeting> {
         let mut met: Vec<_> = self.met.drain().collect();
         met.sort_unstable();
@@ -364,7 +366,7 @@ impl Liquids {
     }
 
     /// Where liquid came in ticks since this was last asked, to places that
-    /// had none. Some of it may have gone on since.
+    /// had none. Some of it may have gone on since. Up to 65,536 are kept.
     pub fn take_reached(&mut self) -> Vec<Cell> {
         std::mem::take(&mut self.reached)
     }
@@ -468,7 +470,7 @@ impl Liquids {
                 kind.since = 0;
                 kind.now = std::mem::take(&mut kind.next);
             }
-            // Those after it get their part too.
+            // An equal share of what is left, so that later kinds get theirs.
             let most = done.work + (work.saturating_sub(done.work)).div_ceil(count - i);
             while done.work < most {
                 let kind = &mut self.kinds[index];
@@ -494,7 +496,7 @@ impl Liquids {
         let before = space.liquid(at).amount();
         space.set_liquid(at, liquid);
         done.changed += 1;
-        if before == 0 && self.reached.len() < MOST_REACHED {
+        if before == 0 && self.reached.len() < MOST_EVENTS {
             self.reached.push(at);
         }
         let above = self.layout.above(at);
@@ -519,12 +521,14 @@ impl Liquids {
         }
         let there = space.liquid(to);
         if !there.is_none() && there.kind() != kind {
-            self.met.insert(Meeting {
-                at: from,
-                kind,
-                other_at: to,
-                other: there.kind(),
-            });
+            if self.met.len() < MOST_EVENTS {
+                self.met.insert(Meeting {
+                    at: from,
+                    kind,
+                    other_at: to,
+                    other: there.kind(),
+                });
+            }
             return None;
         }
         Some(there)
@@ -587,8 +591,8 @@ impl Liquids {
                 continue;
             };
             let more = own.min(FULL - there.amount());
-            // What falls past, as into a drain, is not filled from above fast
-            // enough.
+            // A cell with much less is one that liquid falls through, as into
+            // a drain. What comes from above doesn't fill it fast enough.
             let low = there.amount() + FULL / 4 < own;
             if more > 0 && (low || !self.deep(space, to, kind)) {
                 self.put(space, to, Liquid::new(kind, there.amount() + more), done);
@@ -645,10 +649,13 @@ impl Liquids {
         done: &mut Ticked,
     ) {
         let kind = index as u8 + 1;
+        if space.liquid(at).is_none() {
+            return; // all of it went along the other axis
+        }
         let mut run = std::mem::take(&mut self.run);
         run.clear();
         run.push((at, space.liquid(at).amount()));
-        // Where it was not looked further, because that is far enough.
+        // The last cells looked at, where the liquid goes on beyond REACH.
         let mut far = [None; 2];
         // The cells at both ends that have none yet, whether it would fall
         // there, and whether it would lie on more of the same.

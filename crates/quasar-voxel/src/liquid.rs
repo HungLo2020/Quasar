@@ -1,10 +1,10 @@
 //! Liquid in blocks (feature `liquid`): lets [`quasar_liquid`] move what is
 //! in a channel of a [`Volume`].
+use crate::dirty::DirtyChunks;
 use crate::{ChannelId, ChunkLayout, Cursor, Snapshot, Volume};
 use quasar_liquid::{Cell, Liquid, LiquidSpace};
 use quasar_math::IVec3;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 
 /// The liquid of a [`Volume`]: a 16-bit channel with
 /// [`Liquid::to_bits`] in it.
@@ -38,7 +38,7 @@ pub struct LiquidVoxels<'a, L: ChunkLayout, F> {
     channel: ChannelId<u16>,
     open: F,
     cursor: RefCell<Cursor>,
-    dirty: BTreeSet<[i32; 3]>,
+    dirty: DirtyChunks,
 }
 
 impl<'a, L: ChunkLayout, F: Fn(&Volume<L>, IVec3) -> bool> LiquidVoxels<'a, L, F> {
@@ -50,7 +50,7 @@ impl<'a, L: ChunkLayout, F: Fn(&Volume<L>, IVec3) -> bool> LiquidVoxels<'a, L, F
             channel,
             open,
             cursor: RefCell::default(),
-            dirty: BTreeSet::new(),
+            dirty: DirtyChunks::default(),
         }
     }
 
@@ -60,9 +60,10 @@ impl<'a, L: ChunkLayout, F: Fn(&Volume<L>, IVec3) -> bool> LiquidVoxels<'a, L, F
 
     /// The chunks to draw again: those where liquid moved, and those beside
     /// it.
-    pub fn into_dirty(self) -> Vec<IVec3> {
-        let all = self.dirty.into_iter().map(IVec3::from_array);
-        all.filter(|at| self.volume.contains(*at)).collect()
+    pub fn into_dirty(mut self) -> Vec<IVec3> {
+        let mut dirty = self.dirty.take_sorted();
+        dirty.retain(|at| self.volume.contains(*at));
+        dirty
     }
 }
 
@@ -78,19 +79,8 @@ impl<L: ChunkLayout, F: Fn(&Volume<L>, IVec3) -> bool> LiquidSpace for LiquidVox
         let cursor = self.cursor.get_mut();
         let old = (self.volume).set_loaded_with(cursor, self.channel, at, liquid.to_bits());
         if old.is_some_and(|old| old != liquid.to_bits()) {
-            let own = L::chunk_of(at);
             // The surface leans on that of all cells around it.
-            let least = L::chunk_of(at - IVec3::ONE);
-            let most = L::chunk_of(at + IVec3::ONE);
-            if least == own && most == own {
-                self.dirty.insert(own.to_array());
-                return;
-            }
-            for x in least.x..=most.x {
-                for y in least.y..=most.y {
-                    self.dirty.extend((least.z..=most.z).map(|z| [x, y, z]));
-                }
-            }
+            self.dirty.mark::<L>(at);
         }
     }
 

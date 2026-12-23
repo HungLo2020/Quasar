@@ -102,7 +102,7 @@ their own rules. Every subsystem therefore separates:
 | Translucency | quad order for a camera | `TranslucentSorter` |
 | Visibility | which chunks are visited and in what order | `ConnectivityPolicy`, `TraversalPolicy` |
 | Light-like propagation | resulting levels; observable update order | `PropagationRules`, `QueueDiscipline`; for light, `LightConfig` + `LightProperties` in `quasar-voxel-world` |
-| Raycast | which cell/face is hit, tie-breaking, sub-cell shapes | `CellHitTest`, `TieBreak` |
+| Raycast | which cell/face is hit, tie-breaking, sub-cell shapes | `traverse` callback, `TieBreak` |
 
 Rules that apply everywhere:
 
@@ -211,7 +211,7 @@ whole-row copies. Snapshot extraction order is deterministic.
 ### 4.7 Edits, revisions and dirtiness
 
 - `EditBatch`: set cells, place/remove catalog blocks, apply density brushes
-  (sphere/box/capsule, add/subtract/smooth/paint), fill regions.
+  (sphere/box/capsule, add/subtract/paint), fill regions.
 - Applying a batch bumps chunk revisions, records **dirty chunks plus the
   neighbours whose padded snapshots touch the edited cells**, and emits
   ordered change events (cell, old, new) for gameplay, nav and physics.
@@ -220,12 +220,12 @@ whole-row copies. Snapshot extraction order is deterministic.
 ### 4.8 Queries
 
 - **Raycast:** DDA (Amanatides–Woo) through chunks then cells, skipping
-  uniform-empty chunks, with a `CellHitTest` callback for sub-cell shapes and
+  uniform-empty chunks, with a callback (`traverse`) for sub-cell shapes and
   a `TieBreak` policy for edge/corner cases. Returns cell, face, distance and
   hit point. For density channels, hits refine to the zero crossing.
-- **Overlap and sweep:** AABB/sphere overlap and swept-AABB queries against
-  solid cells or catalog shapes.
-- **Region iteration:** ordered visits of cells or chunks in a box or sphere.
+- **Overlap and sweep:** AABB overlap and swept-AABB queries against solid
+  cells; moves clipped per axis against per-cell boxes.
+- **Region iteration:** ordered visits of cells or chunks in a box.
 
 ### 4.9 Propagation engine
 

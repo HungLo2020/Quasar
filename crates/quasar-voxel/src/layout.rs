@@ -121,6 +121,12 @@ impl FromIterator<Face> for FaceMask {
     }
 }
 
+/// The order in which cells and chunks are listed: by X, then Y, then Z.
+#[inline]
+pub(crate) fn sort_key(at: &IVec3) -> (i32, i32, i32) {
+    (at.x, at.y, at.z)
+}
+
 /// Order of cells inside a chunk's flat arrays. Names list axes from the
 /// fastest-varying to the slowest: `Xzy` is `x + z * edge + y * edge²`.
 pub trait IndexOrder: Copy + Default + Send + Sync + 'static {
