@@ -20,7 +20,7 @@ quasar-animation.workspace = true
 quasar-app.workspace = true
 quasar-core.workspace = true
 quasar-diagnostics = { workspace = true, features = ["timing"] }
-quasar-frame = { workspace = true, features = ["vulkan", "diagnostics"] }
+quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-input.workspace = true
 quasar-nav = { workspace = true, features = ["spatial"] }
 quasar-physics = { workspace = true, features = ["dim3", "dynamics", "events", "spatial"] }

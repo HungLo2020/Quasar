@@ -31,8 +31,9 @@
 //! # Targets
 //!
 //! Each target has a format, a size relative to the frame (`scale`) or a
-//! fixed `size`, a clear rule (cleared to `clear_color` before each pass
-//! that writes it, or `keep` its contents), optional `mipmaps` (the chain is
+//! fixed `size`, a clear rule (cleared to `clear_color` before each
+//! full-screen pass that writes it, or `keep` its contents; a compute pass
+//! leaves the texels it doesn't write as they were), optional `mipmaps` (the chain is
 //! rebuilt after each pass that writes it) and optional `ping_pong`: two
 //! copies, where a pass reads the latest copy and writes the other, and the
 //! engine flips them after the pass. A ping-pong target may be read by the
@@ -110,7 +111,8 @@ pub struct TargetDesc {
     /// A fixed size in texels instead of one relative to the frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[u32; 2]>,
-    /// Keep the contents when a pass writes it, instead of clearing.
+    /// Keep the contents when a full-screen pass writes it, instead of
+    /// clearing. Not with `ping_pong`: read the latest copy instead.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keep: bool,
     /// What a pass that writes it clears it to first (default black).
@@ -154,7 +156,7 @@ pub enum ShaderDesc {
 }
 
 /// How a compute pass is dispatched.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ComputeDesc {
     /// The shader's work-group size, as `QUASAR_WORKGROUP_X`/`_Y`
     /// (default 8 x 8).
@@ -164,6 +166,15 @@ pub struct ComputeDesc {
     /// one invocation per texel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groups: Option<[u32; 3]>,
+}
+
+impl Default for ComputeDesc {
+    fn default() -> Self {
+        Self {
+            workgroup: workgroup(),
+            groups: None,
+        }
+    }
 }
 
 fn workgroup() -> [u32; 2] {
@@ -481,6 +492,12 @@ impl PipelineDesc {
             {
                 return Err(error(format!("target {}: clear colour", t.name)));
             }
+            if t.ping_pong && t.keep {
+                return Err(error(format!(
+                    "target {}: keep doesn't go with ping_pong; read the target instead",
+                    t.name
+                )));
+            }
             if t.ping_pong {
                 readable.push(t.name.clone());
             }
@@ -497,8 +514,10 @@ impl PipelineDesc {
                 return Err(error(format!("option {}: not finite", o.name)));
             }
         }
-        if let Some(f) = &self.scene_format {
-            format(f)?;
+        if let Some(f) = &self.scene_format
+            && !filterable(format(f)?)
+        {
+            return Err(error(format!("scene_format {f}: things can't blend in it")));
         }
         let mut kinds = Vec::new();
         for program in &self.programs {
@@ -659,10 +678,6 @@ fn format(name: &str) -> GraphicsResult<TextureFormat> {
         "rgb10a2unorm" => TextureFormat::Rgb10a2Unorm,
         other => return Err(error(format!("unknown target format {other}"))),
     })
-}
-
-fn format_of(name: &str) -> GraphicsResult<TextureFormat> {
-    format(name)
 }
 
 /// The WGSL name of a storage texture format.
@@ -891,6 +906,9 @@ impl<F: Fn(&str) -> GraphicsResult<String>> PackFiles for ShaderFn<F> {
     }
 }
 
+/// The most memory that a picture may take: more than any texture needs.
+const PICTURE_BYTES: usize = 1024 * 1024 * 1024;
+
 /// A picture: its width, height and RGBA8 pixels.
 pub type Picture = (u32, u32, Vec<u8>);
 
@@ -899,9 +917,8 @@ pub type Picture = (u32, u32, Vec<u8>);
 pub fn decode_picture(bytes: &[u8]) -> Result<Picture, String> {
     #[cfg(feature = "pictures")]
     if !bytes.starts_with(b"\x89PNG") {
-        // More than any texture needs.
-        let limit = 1024 * 1024 * 1024;
-        let picture = quasar_pictures::decode(bytes, limit).map_err(|e| e.to_string())?;
+        let picture =
+            quasar_pictures::decode(bytes, PICTURE_BYTES as _).map_err(|e| e.to_string())?;
         return Ok((picture.width, picture.height, picture.rgba));
     }
     decode_png(bytes)
@@ -911,9 +928,13 @@ fn decode_png(bytes: &[u8]) -> Result<Picture, String> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let (width, height) = reader.info().size();
+    if (width as usize).saturating_mul(height as usize) > PICTURE_BYTES / 4 {
+        return Err(format!("{width} x {height} pixels are too many"));
+    }
     let mut buf = vec![0; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
-    let px = (info.width * info.height) as usize;
+    let px = info.width as usize * info.height as usize;
     let rgba = match info.color_type {
         png::ColorType::Rgba => buf[..px * 4].to_vec(),
         png::ColorType::Rgb => buf[..px * 3]
@@ -1017,6 +1038,64 @@ fn uniform_entry(binding: u32) -> BindGroupLayoutEntry {
     )
 }
 
+impl Pass {
+    /// Makes the pipeline that writes `formats`, unless it is there.
+    fn build(&mut self, gpu: &Gpu, formats: Vec<TextureFormat>) -> GraphicsResult<()> {
+        let module = self.module.as_ref().expect("compiled");
+        let wrong = |e| error(format!("pass {}: {e}", self.desc.name));
+        if self.desc.compute.is_some() {
+            if self.compute.is_none() {
+                let pipeline = quasar_frame::validation_scope(gpu, || {
+                    gpu.device
+                        .create_compute_pipeline(&ComputePipelineDescriptor {
+                            label: Some(&self.desc.name),
+                            layout: Some(&self.pipeline_layout),
+                            module,
+                            entry_point: Some("cs"),
+                            compilation_options: Default::default(),
+                            cache: None,
+                        })
+                });
+                self.compute = Some(pipeline.map_err(wrong)?);
+            }
+            return Ok(());
+        }
+        if self.render.iter().any(|(f, _)| *f == formats) {
+            return Ok(());
+        }
+        let targets: Vec<Option<ColorTargetState>> = formats
+            .iter()
+            .map(|format| Some((*format).into()))
+            .collect();
+        let pipeline = quasar_frame::validation_scope(gpu, || {
+            gpu.device
+                .create_render_pipeline(&RenderPipelineDescriptor {
+                    label: Some(&self.desc.name),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: VertexState {
+                        module,
+                        entry_point: Some("quasar_fullscreen"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(FragmentState {
+                        module,
+                        entry_point: Some("fs"),
+                        compilation_options: Default::default(),
+                        targets: &targets,
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+        });
+        self.render.push((formats, pipeline.map_err(wrong)?));
+        Ok(())
+    }
+}
+
 impl DataPipeline {
     /// Loads `path` (JSON); shader and image paths are relative to its
     /// folder.
@@ -1044,6 +1123,22 @@ impl DataPipeline {
         files: &dyn PackFiles,
     ) -> GraphicsResult<Self> {
         desc.validate()?;
+        let most = gpu.device.limits().max_compute_workgroups_per_dimension;
+        for pass in &desc.passes {
+            let groups = pass.compute.as_ref().and_then(|c| c.groups);
+            if groups.is_some_and(|g| g.iter().any(|n| *n > most)) {
+                return Err(error(format!(
+                    "pass {}: the device allows {most} work groups in a direction",
+                    pass.name
+                )));
+            }
+        }
+        // What the checks above don't know, such as too many inputs for the
+        // device, is an error of the pipeline too.
+        quasar_frame::validation_scope(gpu, || Self::build(gpu, desc, files))?
+    }
+
+    fn build(gpu: &Gpu, desc: PipelineDesc, files: &dyn PackFiles) -> GraphicsResult<Self> {
         let d = &gpu.device;
         let mut buffers = BTreeMap::new();
         for b in &desc.buffers {
@@ -1059,7 +1154,7 @@ impl DataPipeline {
         let mut images = BTreeMap::new();
         for image in &desc.images {
             let data = files.image(&image.path)?;
-            if data.rgba.len() != (data.width * data.height * 4) as usize {
+            if data.rgba.len() != data.width as usize * data.height as usize * 4 {
                 return Err(error(format!("image {}: wrong byte count", image.name)));
             }
             let texture = texture_2d(
@@ -1383,12 +1478,12 @@ impl DataPipeline {
         height: u32,
         frame_format: TextureFormat,
     ) -> GraphicsResult<RenderTarget> {
-        let format = match &self.desc.scene_format {
+        let color_format = match &self.desc.scene_format {
             Some(f) => format(f)?,
             None => frame_format,
         };
         if let Some(s) = &self.scene
-            && (s.width, s.height, s.format) == (width, height, format)
+            && (s.width, s.height, s.format) == (width, height, color_format)
         {
             return Ok(s.target.clone());
         }
@@ -1397,8 +1492,11 @@ impl DataPipeline {
             "pipeline scene",
             width,
             height,
-            format,
-            TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            color_format,
+            // Water copies what is behind it.
+            TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_SRC,
         )?;
         let depth = texture_2d(
             &gpu.device,
@@ -1411,7 +1509,7 @@ impl DataPipeline {
         let target = RenderTarget {
             color: color.create_view(&Default::default()),
             depth: Some(depth.create_view(&Default::default())),
-            format,
+            format: color_format,
             width,
             height,
         };
@@ -1423,7 +1521,7 @@ impl DataPipeline {
                     &g.name,
                     width,
                     height,
-                    format_of(&g.format)?,
+                    format(&g.format)?,
                     TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
                 )?
                 .create_view(&Default::default()),
@@ -1432,7 +1530,7 @@ impl DataPipeline {
         self.scene = Some(Scene {
             width,
             height,
-            format,
+            format: color_format,
             target: target.clone(),
             gbuffers,
         });
@@ -1445,7 +1543,7 @@ impl DataPipeline {
     pub fn gbuffer(&self, name: &str) -> Option<(TextureView, TextureFormat)> {
         let index = self.desc.gbuffers.iter().position(|g| g.name == name)?;
         let view = self.scene.as_ref()?.gbuffers.get(index)?.clone();
-        Some((view, format_of(&self.desc.gbuffers[index].format).ok()?))
+        Some((view, format(&self.desc.gbuffers[index].format).ok()?))
     }
 
     /// The pack's program for a draw kind (after
@@ -1555,8 +1653,8 @@ impl DataPipeline {
         if t.storage {
             usage |= TextureUsages::STORAGE_BINDING;
         }
-        let mut copies = Vec::new();
-        for _ in 0..if t.desc.ping_pong { 2 } else { 1 } {
+        let count = if t.desc.ping_pong { 2 } else { 1 };
+        let copy = |_| {
             let texture = gpu.device.create_texture(&TextureDescriptor {
                 label: Some(&t.desc.name),
                 size: Extent3d {
@@ -1571,21 +1669,20 @@ impl DataPipeline {
                 usage,
                 view_formats: &[],
             });
-            let view = texture.create_view(&Default::default());
-            let level_views = (0..levels)
-                .map(|level| {
-                    texture.create_view(&TextureViewDescriptor {
-                        base_mip_level: level,
-                        mip_level_count: Some(1),
-                        ..Default::default()
-                    })
+            let level = |level| {
+                texture.create_view(&TextureViewDescriptor {
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
                 })
-                .collect();
-            copies.push(Copy {
-                view,
-                levels: level_views,
-            });
-        }
+            };
+            Copy {
+                view: texture.create_view(&Default::default()),
+                levels: (0..levels).map(level).collect(),
+            }
+        };
+        let copies = quasar_frame::validation_scope(gpu, || (0..count).map(copy).collect())
+            .map_err(|e| error(format!("target {}: {e}", t.desc.name)))?;
         t.copies = Some((w, h, copies));
         t.current = 0;
         Ok(())
@@ -1667,6 +1764,37 @@ impl DataPipeline {
         Ok(())
     }
 
+    /// Makes what the enabled passes need to draw into `output`: their
+    /// targets and pipelines. [`run`](Self::run) does it too; call it first to
+    /// learn of mistakes in a pack before the scene is drawn.
+    pub fn prepare(&mut self, gpu: &Gpu, output: &RenderTarget) -> GraphicsResult<()> {
+        if self.options_dirty {
+            self.compile(gpu)?;
+        }
+        for index in 0..self.targets.len() {
+            self.ensure_target(gpu, index, output.width, output.height)?;
+        }
+        for p in 0..self.passes.len() {
+            if !self.pass_enabled(&self.passes[p]) {
+                continue;
+            }
+            let formats = self.formats(p, output);
+            self.passes[p].build(gpu, formats)?;
+        }
+        Ok(())
+    }
+
+    /// The formats of what pass `p` writes.
+    fn formats(&self, p: usize, output: &RenderTarget) -> Vec<TextureFormat> {
+        let written = self.passes[p].desc.written().into_iter();
+        written
+            .map(|name| match name {
+                "output" => output.format,
+                name => self.targets[self.target_index(name)].format,
+            })
+            .collect()
+    }
+
     /// Runs every enabled pass, reading the scene drawn into
     /// [`scene_target`](Self::scene_target) and writing `output`.
     pub fn run(&mut self, gpu: &Gpu, output: &RenderTarget) -> GraphicsResult<CommandBuffer> {
@@ -1687,12 +1815,7 @@ impl DataPipeline {
             .filter(|s| (s.width, s.height) == (width, height))
             .map(|s| (s.target.clone(), s.gbuffers.clone()))
             .ok_or_else(|| error("draw into scene_target at the output size before run"))?;
-        if self.options_dirty {
-            self.compile(gpu)?;
-        }
-        for index in 0..self.targets.len() {
-            self.ensure_target(gpu, index, width, height)?;
-        }
+        self.prepare(gpu, output)?;
         self.write_inputs(gpu, width, height)?;
         let mut encoder = gpu.encoder("data pipeline");
         for p in 0..self.passes.len() {
@@ -1719,11 +1842,11 @@ impl DataPipeline {
                     name => self.read_view(self.target_index(name)),
                 });
             }
-            // What it writes: (target index or None for the frame, view, format).
+            // What it writes: (target index or None for the frame, view).
             let mut writes = Vec::new();
             for name in self.passes[p].desc.written() {
                 if name == "output" {
-                    writes.push((None, output.color.clone(), output.format));
+                    writes.push((None, output.color.clone()));
                 } else {
                     let index = self.target_index(name);
                     let t = &self.targets[index];
@@ -1731,7 +1854,6 @@ impl DataPipeline {
                     writes.push((
                         Some(index),
                         t.copies.as_ref().expect("allocated").2[copy].levels[0].clone(),
-                        t.format,
                     ));
                 }
             }
@@ -1770,7 +1892,7 @@ impl DataPipeline {
                 binding += 1;
             }
             if pass.desc.compute.is_some() {
-                for (_, view, _) in &writes {
+                for (_, view) in &writes {
                     entries.push(BindGroupEntry {
                         binding,
                         resource: BindingResource::TextureView(view),
@@ -1799,78 +1921,22 @@ impl DataPipeline {
                         1,
                     ]
                 });
-                let pass = &mut self.passes[p];
-                if pass.compute.is_none() {
-                    let pipeline = quasar_frame::validation_scope(gpu, || {
-                        gpu.device
-                            .create_compute_pipeline(&ComputePipelineDescriptor {
-                                label: Some(&pass.desc.name),
-                                layout: Some(&pass.pipeline_layout),
-                                module: pass.module.as_ref().expect("compiled"),
-                                entry_point: Some("cs"),
-                                compilation_options: Default::default(),
-                                cache: None,
-                            })
-                    })
-                    .map_err(|e| error(format!("pass {}: {e}", pass.desc.name)))?;
-                    pass.compute = Some(pipeline);
-                }
+                let pass = &self.passes[p];
                 let mut cp = encoder.begin_compute_pass(&ComputePassDescriptor {
                     label: Some(&pass.desc.name),
                     timestamp_writes: None,
                 });
-                cp.set_pipeline(pass.compute.as_ref().expect("made above"));
+                cp.set_pipeline(pass.compute.as_ref().expect("prepared"));
                 cp.set_bind_group(0, &group, &[]);
                 cp.dispatch_workgroups(groups[0], groups[1], groups[2]);
             } else {
-                let formats: Vec<TextureFormat> = writes.iter().map(|w| w.2).collect();
-                let pass = &mut self.passes[p];
-                let pipeline = match pass.render.iter().find(|(f, _)| *f == formats) {
-                    Some((_, pipeline)) => pipeline.clone(),
-                    None => {
-                        let module = pass.module.as_ref().expect("compiled");
-                        let targets: Vec<Option<ColorTargetState>> = formats
-                            .iter()
-                            .map(|format| {
-                                Some(ColorTargetState {
-                                    format: *format,
-                                    blend: None,
-                                    write_mask: ColorWrites::ALL,
-                                })
-                            })
-                            .collect();
-                        let pipeline = quasar_frame::validation_scope(gpu, || {
-                            gpu.device
-                                .create_render_pipeline(&RenderPipelineDescriptor {
-                                    label: Some(&pass.desc.name),
-                                    layout: Some(&pass.pipeline_layout),
-                                    vertex: VertexState {
-                                        module,
-                                        entry_point: Some("quasar_fullscreen"),
-                                        compilation_options: Default::default(),
-                                        buffers: &[],
-                                    },
-                                    primitive: PrimitiveState::default(),
-                                    depth_stencil: None,
-                                    multisample: Default::default(),
-                                    fragment: Some(FragmentState {
-                                        module,
-                                        entry_point: Some("fs"),
-                                        compilation_options: Default::default(),
-                                        targets: &targets,
-                                    }),
-                                    multiview_mask: None,
-                                    cache: None,
-                                })
-                        })
-                        .map_err(|e| error(format!("pass {}: {e}", pass.desc.name)))?;
-                        pass.render.push((formats, pipeline.clone()));
-                        pipeline
-                    }
-                };
+                let formats = self.formats(p, output);
+                let pass = &self.passes[p];
+                let made = pass.render.iter().find(|(f, _)| *f == formats);
+                let (_, pipeline) = made.expect("prepared");
                 let attachments: Vec<Option<RenderPassColorAttachment>> = writes
                     .iter()
-                    .map(|(index, view, _)| {
+                    .map(|(index, view)| {
                         let load = match index.map(|i| &self.targets[i].desc) {
                             Some(t) if t.keep => LoadOp::Load,
                             Some(t) => {
@@ -1897,19 +1963,19 @@ impl DataPipeline {
                     })
                     .collect();
                 let mut rp = encoder.begin_render_pass(&RenderPassDescriptor {
-                    label: Some(&self.passes[p].desc.name),
+                    label: Some(&pass.desc.name),
                     color_attachments: &attachments,
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                rp.set_pipeline(&pipeline);
+                rp.set_pipeline(pipeline);
                 rp.set_bind_group(0, &group, &[]);
                 rp.draw(0..3, 0..1);
             }
             // Flip ping-pong targets and rebuild mip chains.
-            for (index, _, _) in &writes {
+            for (index, _) in &writes {
                 let Some(index) = *index else { continue };
                 if self.targets[index].desc.ping_pong {
                     self.targets[index].current = 1 - self.targets[index].current;
@@ -1947,7 +2013,7 @@ impl PostProcess for DataPipeline {
         }
         let commands = self.run_steps(ctx.gpu, ctx.target, ctx.steps)?;
         Ok(FeatureOutput::new(vec![commands]).with_stats(FeatureStats {
-            draws: self.passes.len() as u64,
+            draws: self.enabled_passes().len() as u64,
             upload_bytes: INPUTS_BYTES,
         }))
     }
@@ -2007,11 +2073,11 @@ mod tests {
             ),
             (
                 ok.replace(r#""inputs":["scene","half"]"#, r#""inputs":["later"]"#),
-                "input",
+                "input later is not",
             ),
             (
                 ok.replace(r#""output":"output""#, r#""output":"half""#),
-                "last pass",
+                "only the last pass writes output",
             ),
             (
                 ok.replace(r#""buffers":["params"]"#, r#""buffers":["x"]"#),
@@ -2023,7 +2089,8 @@ mod tests {
             ),
             (ok.replace(r#""format":1"#, r#""format":2"#), "format"),
         ] {
-            assert!(desc(&bad).validate().is_err(), "{why}");
+            let e = desc(&bad).validate().unwrap_err().to_string();
+            assert!(e.contains(why), "{why:?} is not in {e:?}");
         }
     }
 
@@ -2043,9 +2110,9 @@ mod tests {
         for (bad, why) in [
             (
                 ok.replace(r#""shadow":{"size":512},"#, ""),
-                "shadow without a map",
+                "input shadow is not",
             ),
-            (ok.replace(r#""size":512"#, r#""size":16"#), "shadow size"),
+            (ok.replace(r#""size":512"#, r#""size":16"#), "shadow: size"),
             (
                 ok.replace(r#"{"name":"normal"}"#, r#"{"name":"depth"}"#),
                 "reserved",
@@ -2059,10 +2126,11 @@ mod tests {
             ),
             (
                 ok.replace(r#""gbuffers":[{"name":"normal"}],"#, ""),
-                "unknown gbuffer",
+                "input normal is not",
             ),
         ] {
-            assert!(desc(&bad).validate().is_err(), "{why}");
+            let e = desc(&bad).validate().unwrap_err().to_string();
+            assert!(e.contains(why), "{why:?} is not in {e:?}");
         }
     }
 
@@ -2088,10 +2156,9 @@ mod tests {
         let a = m.project_point3(p);
         let b = shadow_view_projection(&shadow, camera + DVec3::new(0.01, 0.0, 0.0), sun)
             .project_point3(p);
-        let texels = |v: DVec3| ((v.x / texel).round(), (v.y / texel).round());
-        let moved = (texels(a).0 - texels(b).0).abs() + (texels(a).1 - texels(b).1).abs();
-        assert!(moved <= 1.0, "shadow texels jump by {moved}");
-        assert!((a - b).truncate().length() < 1e-6 || moved == 1.0);
+        let moved = (a - b).truncate() / texel;
+        assert!(moved.length() < 1.5, "shadow texels jump by {moved}");
+        assert!((moved - moved.round()).length() < 1e-6, "{moved}");
         // A straight-down sun does not degenerate.
         assert!(shadow_view_projection(&shadow, camera, DVec3::Y).is_finite());
     }
@@ -2115,7 +2182,7 @@ mod tests {
         for (bad, why) in [
             (
                 ok.replace(r#""ping_pong":true"#, r#""keep":true"#),
-                "reads own output",
+                "reads its own output",
             ),
             (
                 ok.replace(r#""outputs":["acc","d"]"#, r#""outputs":["acc","acc"]"#),
@@ -2123,15 +2190,15 @@ mod tests {
             ),
             (
                 ok.replace(r#""output":"c""#, r#""output":"c","outputs":["d"]"#),
-                "both",
+                "either output or outputs",
             ),
             (
                 ok.replace(r#""format":"rgba32float""#, r#""format":"rg16float""#),
-                "storable",
+                "compute can't write",
             ),
             (
                 ok.replace(r#""workgroup":[16,16]"#, r#""workgroup":[32,32]"#),
-                "workgroup",
+                "work group size",
             ),
             (
                 ok.replace(r#""quality >= 2""#, r#""speed >= 2""#),
@@ -2139,27 +2206,35 @@ mod tests {
             ),
             (
                 ok.replace(r#""quality >= 2""#, r#""quality >= x""#),
-                "number",
+                "is not a number",
             ),
             (
                 ok.replace(r#""outputs":["normal"]"#, r#""outputs":["d"]"#),
-                "program output",
+                "is not a G-buffer",
             ),
             (
                 ok.replace(r#""inputs":["noise"]"#, r#""inputs":["d"]"#),
-                "later target",
+                "input d is not",
             ),
-            (ok.replace(r#""size":[16,16]"#, r#""size":[0,16]"#), "size"),
+            (
+                ok.replace(r#""size":[16,16]"#, r#""size":[0,16]"#),
+                "size must be",
+            ),
             (
                 ok.replace(r#"{"name":"f","#, r#"{"name":"f","condition":"bloom","#),
-                "last pass",
+                "can't be conditional",
+            ),
+            (
+                ok.replace(r#""ping_pong":true"#, r#""ping_pong":true,"keep":true"#),
+                "keep doesn't go",
             ),
             (
                 ok.replace(r#""name":"quality""#, r#""name":"noise""#),
                 "duplicate",
             ),
         ] {
-            assert!(desc(&bad).validate().is_err(), "{why}");
+            let e = desc(&bad).validate().unwrap_err().to_string();
+            assert!(e.contains(why), "{why:?} is not in {e:?}");
         }
         let c = parse_condition("!bloom").unwrap();
         assert!(!c.holds(OptionValue::Bool(true)) && c.holds(OptionValue::Bool(false)));
@@ -2169,6 +2244,23 @@ mod tests {
             option_constants(&d.options),
             "const bloom: bool = true;\nconst quality: f32 = 2.0;\n"
         );
+    }
+
+    #[test]
+    fn a_compute_pass_made_in_code_is_as_one_from_a_file() {
+        let read: ComputeDesc = serde_json::from_str("{}").unwrap();
+        assert_eq!(read, ComputeDesc::default());
+    }
+
+    #[test]
+    fn a_picture_that_says_it_is_huge_is_an_error() {
+        let mut file = Vec::new();
+        let mut writer = png::Encoder::new(&mut file, 60_000, 60_000)
+            .write_header()
+            .unwrap();
+        writer.write_chunk(png::chunk::IDAT, &[]).unwrap();
+        drop(writer);
+        assert!(decode_picture(&file).unwrap_err().contains("too many"));
     }
 
     #[test]

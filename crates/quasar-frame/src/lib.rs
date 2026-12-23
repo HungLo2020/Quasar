@@ -904,6 +904,10 @@ impl FrameSurface {
         };
         self.reconfigure(gpu)
     }
+    /// Whether it waits for the screen.
+    pub fn vsync(&self) -> bool {
+        self.config.present_mode == PresentMode::AutoVsync
+    }
     pub fn render(
         &mut self,
         gpu: &Gpu,

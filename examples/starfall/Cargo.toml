@@ -27,7 +27,7 @@ quasar-core.workspace = true
 quasar-ecs.workspace = true
 quasar-runtime.workspace = true
 quasar-diagnostics = { workspace = true, features = ["timing"] }
-quasar-frame = { workspace = true, features = ["vulkan", "diagnostics"] }
+quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-input.workspace = true
 quasar-jobs = { workspace = true, features = ["diagnostics"] }
 quasar-profile = { workspace = true, features = ["json", "frame"] }

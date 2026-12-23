@@ -447,3 +447,38 @@ fn geometry_programs_come_with_their_gbuffers() {
     assert!(pipeline.geometry_program("entities").is_none());
     assert_eq!(pipeline.program_kinds(), ["terrain_solid"]);
 }
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn mistakes_in_a_pack_show_before_anything_is_drawn() {
+    let gpu = Gpu::headless().unwrap();
+    let load = |_: &str| -> GraphicsResult<String> { unreachable!("no files") };
+    let pack = |first: &str| {
+        let text = format!(
+            r#"{{"format":1,"name":"p","targets":[{{"name":"t"}}],"passes":[{first},
+            {{"name":"last","inputs":["scene"],"output":"output","shader":{{"source":
+            "@fragment fn fs(in: QuasarVertex) -> @location(0) vec4<f32> {{ return textureSample(scene, quasar_sampler, in.uv); }}"}}}}]}}"#
+        );
+        DataPipeline::new(&gpu, PipelineDesc::from_json(&text).unwrap(), load)
+    };
+    let many = r#"{"name":"many","compute":{"groups":[70000,1,1]},"output":"t","shader":{"source":
+        "@compute @workgroup_size(1) fn cs() {}"}}"#;
+    let e = pack(many).err().expect("too many").to_string();
+    assert!(e.contains("work groups"), "{e}");
+    let target = OffscreenTarget::new(&gpu, 8, 8).unwrap();
+    for (stage, shader) in [
+        ("without fs", r#""shader":{"source":"fn nothing() {}"}"#),
+        (
+            "another kind of output",
+            r#""shader":{"source":"@fragment fn fs(in: QuasarVertex) -> @location(0) vec4<u32> { return vec4<u32>(1u); }"}"#,
+        ),
+        (
+            "without cs",
+            r#""compute":{},"shader":{"source":"fn nothing() {}"}"#,
+        ),
+    ] {
+        let mut pipeline = pack(&format!(r#"{{"name":"bad","output":"t",{shader}}}"#)).unwrap();
+        let e = pipeline.prepare(&gpu, target.target()).expect_err(stage);
+        assert!(e.to_string().contains("pass bad"), "{stage}: {e}");
+    }
+}
