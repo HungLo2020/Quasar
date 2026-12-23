@@ -283,10 +283,15 @@ order of others. When the result depends on the order, use
     });
     ```
 
+    In a game with several [levels](whole-games.md) it lists the entities of
+    all of them. `LevelOrders` keeps a list for each level.
+
 - **`GameUuid`** is an ID that stays the same in saves, unlike `Entity`. Get a
   new one from the `Uuids` resource, which also finds the entity that has it.
 - **`NetworkId`** is a small number that isn't used again within a session, from
-  `NetworkIds`.
+  `NetworkIds`. `NetworkIds::reserve` gives a block of neighbouring numbers, for
+  a thing made of parts or for another thread. If two entities have the same
+  number, a lookup finds the first, and the other once that is gone.
 - **States** are described in [Scenes, levels and saves](whole-games.md#states).
 
 Quasar's own derive macros replace Bevy's, so a game doesn't need `bevy_ecs` in

@@ -6,6 +6,7 @@
 //! * [`kind`]: entities that are made from a file by name (`Kind`).
 //! * [`level`]: several places at once (`Level`), such as dimensions and
 //!   houses, whose things never meet.
+//! * [`level_order`]: the entities of each level in the order they came to it.
 //! * [`behaviour`]: small things that objects do, one entity after the
 //!   other, in an exact order.
 //! * [`motion`]: what ticks move is drawn smoothly between them.
@@ -83,6 +84,7 @@ pub mod behaviour;
 pub mod follow;
 pub mod kind;
 pub mod level;
+pub mod level_order;
 pub mod light2d;
 pub mod liquid;
 pub mod look;

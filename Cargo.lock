@@ -3978,6 +3978,7 @@ version = "0.2.95"
 dependencies = [
  "bevy_ecs",
  "bevy_tasks",
+ "quasar-core",
  "quasar-ecs-macros",
  "serde",
 ]

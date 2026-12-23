@@ -178,3 +178,66 @@ fn an_order_cleared_in_the_middle_of_a_walk_ends_it() {
     assert_eq!(world.resource::<EntityOrder<Ticking>>().len(), 1);
     assert_eq!(run_in_order::<Ticking>(&mut world, |_, _| ()), 1);
 }
+
+#[test]
+fn places_stay_the_same_while_an_order_is_walked() {
+    let mut world = World::new();
+    world.init_resource::<EntityOrder<Ticking>>();
+    let all: Vec<Entity> = (0..300)
+        .map(|_| world.spawn(InOrder::<Ticking>::new()).id())
+        .collect();
+    let mut at = 0;
+    run_in_order::<Ticking>(&mut world, |world, entity| {
+        if at == 0 {
+            // So many that the gaps would be closed otherwise.
+            all[1..250].iter().for_each(|e| _ = world.despawn(*e));
+        }
+        let order = world.resource::<EntityOrder<Ticking>>();
+        let place = order.position(entity).unwrap();
+        assert_eq!((all[place], order.get(place)), (entity, Some(entity)));
+        assert_eq!((order.get(100), order.position(all[100])), (None, None));
+        at += 1;
+    });
+    assert_eq!(at, 51);
+    let order = world.resource::<EntityOrder<Ticking>>();
+    assert_eq!(order.position(all[250]), Some(1));
+}
+
+#[test]
+fn a_block_of_ids_is_given_out_once() {
+    let mut ids = NetworkIds::default();
+    assert_eq!(ids.allocate(), NetworkId(1));
+    assert_eq!(ids.reserve(8), 2..10);
+    assert_eq!(ids.reserve(0), 10..10);
+    assert_eq!(ids.allocate(), NetworkId(10));
+}
+
+#[test]
+fn the_next_holder_of_an_id_takes_over() {
+    let mut world = World::new();
+    world.init_resource::<NetworkIds>();
+    world.init_resource::<Uuids>();
+    let both = (NetworkId(7), GameUuid(1 << 100));
+    let holds = |world: &World| {
+        let (ids, uuids) = (world.resource::<NetworkIds>(), world.resource::<Uuids>());
+        let holder = ids.get(both.0);
+        assert_eq!(uuids.get(both.1), holder);
+        assert_eq!(uuids.duplicates().len(), ids.duplicates().len());
+        (holder, ids.duplicates().len())
+    };
+    let [a, b, c, d] = [(); 4].map(|()| world.spawn(both).id());
+    world.spawn((NetworkId(8), GameUuid(8)));
+    assert_eq!(holds(&world), (Some(a), 3));
+    // One that waits leaves.
+    world.despawn(c);
+    assert_eq!(holds(&world), (Some(a), 2));
+    world.despawn(a);
+    assert_eq!(holds(&world), (Some(b), 1));
+    // Another ID is as good as leaving.
+    world.entity_mut(b).insert((NetworkId(9), GameUuid(9)));
+    assert_eq!(holds(&world), (Some(d), 0));
+    assert_eq!(world.resource::<NetworkIds>().get(NetworkId(9)), Some(b));
+    world.entity_mut(d).remove::<(NetworkId, GameUuid)>();
+    assert_eq!(holds(&world), (None, 0));
+    assert_eq!(world.resource::<NetworkIds>().len(), 2);
+}

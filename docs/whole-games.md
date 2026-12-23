@@ -219,6 +219,10 @@ The entity's children and its velocity move with it.
   unless they use the filter `Allow<Resting>`.
 - Every entity has an `InLevel`. A system that compares the positions of two
   entities should also check that they are in the same level.
+- To go through the entities of one level in the order they came to it, mark them
+  with `InOrder<M>`, call `LevelOrders::<M>::start(world)` once and then
+  `run_in_order_of::<M>(world, level, ..)`. Both are in
+  `quasar::components::level_order`.
 
 ## Sleeping entities
 
