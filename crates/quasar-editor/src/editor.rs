@@ -9,9 +9,11 @@ use crate::action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog
 use crate::command::{EditCommand, EditSession};
 use crate::docs::{Document, DocumentKind, Documents, Step};
 use crate::plugin::{EditorPlugin, InspectorBuild, Panel, PanelItem, Plugins, ViewportTool};
+use crate::recovery::{RecoveryInfo, SCENE, Slot};
 use crate::refs;
 use crate::schema::Schema;
 use crate::state::{EditorState, PlayMode, PlayView, ViewMode};
+use crate::watched::{Found, Watched, in_conflict};
 use crate::xform::{self, TRANSFORM, Xform};
 use quasar_input::InputCommand;
 use quasar_scene::{AssetFiles, Scene};
@@ -180,11 +182,9 @@ pub struct Editor {
     /// State kept by built-in subsystems and plugins, one value per type
     /// (the code editor's open files, terminals).
     extensions: BTreeMap<std::any::TypeId, Box<dyn std::any::Any + Send>>,
-    /// The session revision the last scene recovery copy holds.
-    scene_autosaved: Option<u64>,
-    /// A scene recovery copy an earlier editor left, not yet taken or
-    /// discarded (see [`crate::recovery`]).
-    scene_recovery: Option<crate::recovery::SceneRecovery>,
+    /// The file at `state.scene_path`; see [`Editor::scene_file`].
+    scene_file: Option<Watched>,
+    scene_copy: Slot,
 }
 
 impl std::fmt::Debug for Editor {
@@ -247,8 +247,8 @@ impl Editor {
             shapes: Default::default(),
             copied: Vec::new(),
             extensions: BTreeMap::new(),
-            scene_autosaved: None,
-            scene_recovery: None,
+            scene_file: None,
+            scene_copy: Slot::default(),
         })
     }
 
@@ -321,10 +321,11 @@ impl Editor {
         self.docs.set_recovery_dir(dir);
     }
 
-    /// Checks open documents' files for changes made outside the editor
-    /// (see [`crate::docs`]); returns what changed.
+    /// Checks the files of the scene and of open documents for changes made
+    /// outside the editor (see [`crate::docs`]); returns what changed.
     pub fn check_documents(&mut self) -> Vec<crate::docs::DiskChange> {
-        let changes = self.docs.check_disk();
+        let mut changes = self.docs.check_disk();
+        changes.extend(self.check_scene());
         if !changes.is_empty() {
             self.revision += 1;
         }
@@ -345,6 +346,7 @@ impl Editor {
     /// changes (see [`crate::recovery`]); returns what was written (`scene`
     /// for the scene, documents by path).
     pub fn autosave(&mut self) -> Result<Vec<String>, String> {
+        self.docs.end_trial();
         let mut written = Vec::new();
         if self.autosave_scene()? {
             written.push("scene".to_owned());
@@ -353,56 +355,71 @@ impl Editor {
         Ok(written)
     }
 
+    /// The name the scene's recovery copy is kept under.
+    fn scene_key_path(&self) -> Option<String> {
+        let path = self.state.scene_path.as_ref();
+        path.map(|p| p.display().to_string())
+    }
+
+    /// For an editor without a window that ends: keeps what is not saved for
+    /// the next start, code files too. Returns what was kept.
+    pub fn keep_unsaved(&mut self) -> Result<Vec<String>, String> {
+        self.autosave()?;
+        crate::session::keep_code(self)?;
+        Ok(self
+            .unsaved()
+            .iter()
+            .map(crate::unsaved::Unsaved::title)
+            .collect())
+    }
+
     /// Writes a recovery copy of the scene if it changed since the last
     /// one. Never while an earlier editor's copy waits to be recovered or
     /// discarded (it would be lost).
     pub fn autosave_scene(&mut self) -> Result<bool, String> {
-        let revision = self.session.revision();
-        if !self.session.is_dirty()
-            || self.scene_autosaved == Some(revision)
-            || self.scene_recovery.is_some()
-        {
-            return Ok(false);
-        }
-        let Some(dir) = self.docs.recovery_dir().map(Path::to_path_buf) else {
+        // A value that is only being dragged is not kept.
+        let _ = self.session.try_out(None);
+        let base = self.scene_file().and_then(|f| f.base().cloned());
+        let path = self.scene_key_path();
+        let Some(store) = self.docs.copies().filter(|_| self.session.is_dirty()) else {
             return Ok(false);
         };
-        let scene = self.scene();
-        crate::recovery::write(
-            &dir,
-            self.state.scene_path.as_deref(),
-            &scene.to_text(),
-            scene.nodes.len(),
-        )?;
-        self.scene_autosaved = Some(revision);
-        Ok(true)
+        let scene = self.session.scene();
+        self.scene_copy.write(store, self.session.revision(), || {
+            let info = RecoveryInfo {
+                nodes: scene.nodes.len(),
+                ..RecoveryInfo::new(path, SCENE, base)
+            };
+            Ok((info, scene.to_text().into_bytes()))
+        })
     }
 
     /// The recovery copy an editor that stopped without saving left for
     /// this scene, until it is recovered or discarded (`scene.recover`).
-    pub fn scene_recovery(&self) -> Option<&crate::recovery::SceneRecovery> {
-        self.scene_recovery.as_ref()
+    pub fn scene_recovery(&self) -> Option<&RecoveryInfo> {
+        self.scene_copy.waiting.as_ref()
     }
 
     /// Looks for a recovery copy of the open scene (the editor does when a
-    /// scene opens; call it after changing the recovery folder).
+    /// scene opens; call it after changing the recovery folder). One that is
+    /// the same as the open scene is not offered.
     pub fn check_scene_recovery(&mut self) {
-        self.scene_recovery = self
-            .docs
-            .recovery_dir()
-            .and_then(|dir| crate::recovery::find(dir, self.state.scene_path.as_deref()));
+        let path = self.scene_key_path();
+        let waiting = self.docs.copies().and_then(|store| {
+            let found = store.find(SCENE, path.as_deref())?;
+            let copy = store.read(SCENE, path.as_deref()).ok()?;
+            (copy != self.session.scene().to_text().as_bytes()).then_some(found)
+        });
+        self.scene_copy = Slot::new(waiting);
     }
 
     /// Deletes this editor's recovery copy of the scene (the scene was
     /// saved, or closed on purpose). A copy an earlier editor left and
     /// nobody has looked at yet stays.
     pub fn drop_scene_copy(&mut self) {
-        if self.scene_recovery.is_none()
-            && let Some(dir) = self.docs.recovery_dir()
-        {
-            crate::recovery::remove(dir, self.state.scene_path.as_deref());
-        }
-        self.scene_autosaved = None;
+        let path = self.scene_key_path();
+        self.scene_copy
+            .remove(self.docs.copies(), SCENE, path.as_deref());
     }
 
     /// Deletes the recovery copies of the scene and of every changed
@@ -413,32 +430,81 @@ impl Editor {
     }
 
     fn recover_scene(&mut self, discard: bool) -> Result<Value, String> {
-        let Some(info) = self.scene_recovery.clone() else {
+        let Some(info) = self.scene_copy.waiting.clone() else {
             return Err("there is no recovery copy of this scene".into());
         };
-        let dir = self
-            .docs
-            .recovery_dir()
-            .map(Path::to_path_buf)
-            .ok_or("recovery copies are turned off")?;
-        let path = self.state.scene_path.clone();
         if discard {
-            crate::recovery::remove(&dir, path.as_deref());
-            self.scene_recovery = None;
+            self.scene_copy.waiting = None;
+            self.drop_scene_copy();
             return self.bump();
         }
-        let text = crate::recovery::read(&dir, path.as_deref())?;
-        let scene = Scene::from_text(&text).map_err(|e| format!("recovery copy: {e}"))?;
-        let mut session = EditSession::new(scene, self.schema.clone(), self.assets.clone())
+        let store = self.docs.copies().ok_or("recovery copies are turned off")?;
+        let bytes = store.read(SCENE, info.path.as_deref())?;
+        let session = self
+            .read_scene(&bytes)
             .map_err(|e| format!("recovery copy: {e}"))?;
-        session.mark_unsaved();
-        self.session = session;
+        self.replace_session(session);
+        self.session.mark_unsaved();
         self.before.clear();
-        self.scene_epoch += 1;
         self.state.selection.clear();
-        self.scene_recovery = None;
+        self.scene_copy.waiting = None;
+        // The file may have changed after these changes were made to it.
+        if let Some(file) = self.scene_file() {
+            file.changes_of(info.base);
+        }
         self.bump()?;
         Ok(json!({"nodes": info.nodes, "written": info.written}))
+    }
+
+    /// The scene's file as the editor last read or wrote it. A host can set
+    /// `scene_path` itself, so the file is looked at when that is another one.
+    pub(crate) fn scene_file(&mut self) -> Option<&mut Watched> {
+        let path = self.state.scene_path.as_deref();
+        if self.scene_file.as_ref().map(Watched::path) != path {
+            self.scene_file = path.and_then(|p| Watched::new(p).ok());
+        }
+        self.scene_file.as_mut()
+    }
+
+    /// Whether another program changed the scene's file under unsaved
+    /// changes: `scene.save` refuses until one of the two is chosen.
+    pub fn scene_conflict(&self) -> bool {
+        self.scene_file.as_ref().is_some_and(Watched::conflict)
+    }
+
+    fn read_scene(&self, bytes: &[u8]) -> Result<EditSession, String> {
+        let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+        let scene = Scene::from_text(text).map_err(|e| e.to_string())?;
+        EditSession::new(scene, self.schema.clone(), self.assets.clone()).map_err(|e| e.to_string())
+    }
+
+    /// Notices a scene file that another program changed. With nothing
+    /// unsaved the scene is read again.
+    fn check_scene(&mut self) -> Option<crate::docs::DiskChange> {
+        use crate::docs::DiskChange;
+        if self.state.play.mode != PlayMode::Stopped || self.session.is_trying() {
+            return None;
+        }
+        let unsaved = self.session.is_dirty();
+        let file = self.scene_file()?;
+        let found = file.poll(unsaved)?;
+        let path = file.path().to_owned();
+        let name = self.scene_name(&path);
+        match found {
+            Found::Conflict => Some(DiskChange::Conflict(name)),
+            Found::Missing => Some(DiskChange::Missing(name)),
+            Found::Newer => {
+                // One that is still being written is read next time.
+                let bytes = std::fs::read(&path).ok()?;
+                let session = self.read_scene(&bytes).ok()?;
+                self.replace_session(session);
+                self.scene_file()?.read(&bytes);
+                let count = self.scene().nodes.len();
+                self.state
+                    .retain_nodes(&xform::Finder::new(self.session.scene(), count));
+                Some(DiskChange::Reloaded(name))
+            }
+        }
     }
 
     /// Appends every performed action to `path` (JSON lines), so what a
@@ -621,14 +687,14 @@ impl Editor {
             return Ok(json!({"path": path}));
         }
         self.docs.reconcile(self.session.undo_len());
-        let undo = self.docs.apply(&path, op, true)?;
-        if undo.is_null() {
+        let Some((undo, states)) = self.docs.apply(&path, op)? else {
             return Ok(json!({"path": path}));
-        }
+        };
         self.docs.undo.push(Step::Doc {
             path: path.clone(),
             op: op.clone(),
             undo,
+            states,
         });
         self.docs.redo.clear();
         self.session.clear_redo();
@@ -677,51 +743,52 @@ impl Editor {
 
     fn undo_any(&mut self) -> Result<Value, String> {
         self.docs.reconcile(self.session.undo_len());
-        match self.docs.undo.pop() {
-            Some(Step::Doc { path, op, undo }) => {
-                let redo = self.docs.apply(&path, &undo, false);
-                let redo = match redo {
-                    Ok(r) => r,
-                    Err(e) => {
-                        self.docs.undo.push(Step::Doc { path, op, undo });
-                        return Err(e);
-                    }
-                };
-                let _ = redo;
-                self.docs.redo.push(Step::Doc {
-                    path: path.clone(),
-                    op,
-                    undo: undo.clone(),
-                });
+        let step = self.docs.undo.pop();
+        let done = match &step {
+            Some(Step::Doc {
+                path, undo, states, ..
+            }) => self.docs.step(path, undo, states.0).map(|_| {
                 self.revision += 1;
-                Ok(json!({"document": path, "op": undo}))
+                json!({"document": path, "op": undo})
+            }),
+            Some(Step::Scene) | None => self.session.undo().map_err(|e| e.to_string()).map(json_of),
+        };
+        match done {
+            Ok(done) => {
+                self.docs.redo.push(step.unwrap_or(Step::Scene));
+                Ok(done)
             }
-            Some(Step::Scene) | None => {
-                let c = self.session.undo().map_err(|e| e.to_string())?;
-                self.docs.redo.push(Step::Scene);
-                serde_json::to_value(c).map_err(|e| e.to_string())
+            Err(e) => {
+                self.docs.undo.extend(step);
+                Err(e)
             }
         }
     }
 
     fn redo_any(&mut self) -> Result<Value, String> {
         self.docs.reconcile(self.session.undo_len());
-        match self.docs.redo.pop() {
-            Some(Step::Doc { path, op, .. }) => {
-                let undo = self.docs.apply(&path, &op, true)?;
-                self.docs.undo.push(Step::Doc {
-                    path: path.clone(),
-                    op: op.clone(),
-                    undo,
-                });
+        let mut step = self.docs.redo.pop();
+        let done = match &mut step {
+            Some(Step::Doc {
+                path,
+                op,
+                undo,
+                states,
+            }) => self.docs.step(path, op, states.1).map(|back| {
+                *undo = back;
                 self.revision += 1;
-                Ok(json!({"document": path, "op": op}))
+                json!({"document": path, "op": op})
+            }),
+            Some(Step::Scene) | None => self.session.redo().map_err(|e| e.to_string()).map(json_of),
+        };
+        match done {
+            Ok(done) => {
+                self.docs.undo.push(step.unwrap_or(Step::Scene));
+                Ok(done)
             }
-            Some(Step::Scene) | None => {
-                let c = self.session.redo().map_err(|e| e.to_string())?;
-                // The scene step is back on the undo list.
-                self.docs.undo.push(Step::Scene);
-                serde_json::to_value(c).map_err(|e| e.to_string())
+            Err(e) => {
+                self.docs.redo.extend(step);
+                Err(e)
             }
         }
     }
@@ -939,6 +1006,9 @@ impl Editor {
         let started = std::time::Instant::now();
         let selected = self.state.primary().map(str::to_owned);
         self.docs.end_trial();
+        let _ = self.session.try_out(None);
+        // Before the scene changes: what the changes are made to.
+        self.scene_file();
         let result = match request.builtin() {
             Ok(Some(action)) => self.builtin(action),
             Ok(None) => match self.plugin_actions.get(&request.action) {
@@ -1055,6 +1125,136 @@ impl Editor {
         out.dedup();
         out.retain(|f| std::fs::canonicalize(f).ok() != open || open.is_none());
         out
+    }
+
+    /// The references to `asset` in the project's other scenes and in the
+    /// asset files that name pictures ([`refs::NAMING`]), by file.
+    fn references_in_files(&self, asset: &str) -> Vec<(PathBuf, Vec<refs::Reference>)> {
+        let read = |f: &PathBuf| std::fs::read_to_string(f).unwrap_or_default();
+        let scenes = self.scene_files().into_iter().map(|f| {
+            let scene = Scene::from_text(&read(&f));
+            let found = scene.map(|scene| refs::references(&scene, asset));
+            (f, found.unwrap_or_default())
+        });
+        let others = refs::files_ending(&self.assets_root, &refs::NAMING);
+        let others = others.into_iter().map(|f| {
+            let found = refs::references_in_file(&read(&f), asset);
+            (f, found)
+        });
+        scenes
+            .chain(others)
+            .filter(|(_, found)| !found.is_empty())
+            .collect()
+    }
+
+    /// Where `file` is once the asset `from` is called `to`, if it is there.
+    fn moved(&self, file: &Path, from: &str, to: &str) -> Option<PathBuf> {
+        let inside = file.strip_prefix(&self.assets_root).ok()?.to_str()?;
+        let moved = refs::renamed(&inside.replace('\\', "/"), from, to)?;
+        Some(self.assets_root.join(moved))
+    }
+
+    fn rename_asset(&mut self, from: &str, to: &str) -> Result<Value, String> {
+        let (from, to) = (refs::clean_asset_path(from)?, refs::clean_asset_path(to)?);
+        if refs::renamed(&to, &from, &from).is_some() {
+            return Err(format!("cannot move '{from}' into itself"));
+        }
+        let (src, dst) = (self.assets_root.join(&from), self.assets_root.join(&to));
+        if !src.exists() {
+            return Err(format!("no asset '{from}'"));
+        }
+        if dst.exists() {
+            return Err(format!("'{to}' already exists"));
+        }
+        // Read every other file first, so a bad one stops the rename before
+        // anything moves.
+        let read = |file: &Path| {
+            std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))
+        };
+        let mut rewrites = Vec::new();
+        for file in self.scene_files() {
+            let Ok(mut scene) = Scene::from_text(&read(&file)?) else {
+                continue;
+            };
+            let n = refs::rename_in_scene(&mut scene, &from, &to);
+            if n > 0 {
+                rewrites.push((file, scene.to_text(), n));
+            }
+        }
+        for file in refs::files_ending(&self.assets_root, &refs::NAMING) {
+            let Some((text, n)) = refs::rename_in_file(&read(&file)?, &from, &to) else {
+                continue;
+            };
+            let name = file.strip_prefix(&self.assets_root).unwrap_or(&file);
+            let name = name.to_string_lossy().replace('\\', "/");
+            if self.docs.is_dirty(&name) {
+                return Err(format!(
+                    "'{name}' names '{from}' and has unsaved changes: doc.save it first"
+                ));
+            }
+            rewrites.push((file, text, n));
+        }
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&src, &dst).map_err(|e| format!("rename {from}: {e}"))?;
+        // What is open moves with its file.
+        self.docs.renamed(&self.assets_root, &from, &to);
+        if let Some(document) = &mut self.state.document
+            && let Some(new) = refs::renamed(document, &from, &to)
+        {
+            *document = new;
+        }
+        for i in 0..self.before.len() {
+            if let Some(new) = self.moved(&self.before[i].scene, &from, &to) {
+                self.before[i].scene = new;
+            }
+        }
+        if let Some(path) = &self.state.scene_path
+            && let Some(new) = self.moved(path, &from, &to)
+        {
+            let old = self.scene_key_path();
+            if let Some(file) = &mut self.scene_file {
+                file.rename(&new);
+            }
+            self.state.scene_path = Some(new);
+            let new = self.scene_key_path();
+            self.scene_copy
+                .rename(self.docs.copies(), SCENE, old.as_deref(), new.as_deref());
+        }
+        let mut failed = Vec::new();
+        let (mut files, mut references) = (0, 0);
+        for (file, text, n) in rewrites {
+            // A file inside the renamed folder has moved with it.
+            let file = self.moved(&file, &from, &to).unwrap_or(file);
+            match crate::docs::save(&file, text.as_bytes()) {
+                Ok(()) => {
+                    files += 1;
+                    references += n;
+                }
+                Err(e) => failed.push(e),
+            }
+        }
+        // Open documents among them show what was written.
+        self.docs.check_disk();
+        let commands = refs::rename_commands(self.scene(), &from, &to);
+        references += commands.len();
+        failed.extend(self.edit(commands).err());
+        if !failed.is_empty() {
+            return Err(format!(
+                "'{from}' is '{to}' now, but these still use the old name: {}",
+                failed.join("; ")
+            ));
+        }
+        Ok(json!({"from": from, "to": to, "files": files, "references": references}))
+    }
+
+    /// A file as `path` arguments take it, and as people know it.
+    fn scene_name(&self, file: &Path) -> String {
+        let root = self.project_root.as_deref();
+        let inside = root.and_then(|root| file.strip_prefix(root).ok());
+        let name = inside.unwrap_or(file).to_string_lossy();
+        name.replace('\\', "/")
     }
 
     fn display_path(&self, file: &Path) -> String {
@@ -1242,44 +1442,47 @@ impl Editor {
                 self.bump()
             }
             A::ToolSet { tool, settings } => self.set_tool_settings(&tool, settings),
-            A::SceneNew { name, path } => {
+            A::SceneNew {
+                name,
+                path,
+                discard,
+                replace,
+            } => {
+                self.may_leave(discard)?;
+                let path = path.map(|p| self.resolve(&p));
+                if let Some(path) = path.as_ref().filter(|p| !replace && p.exists()) {
+                    return Err(self.taken(path));
+                }
                 let session =
                     EditSession::new(Scene::new(&name), self.schema.clone(), self.assets.clone())
                         .map_err(|e| e.to_string())?;
-                self.open_session(session, path.map(|p| self.resolve(&p)));
+                self.open_session(session, path);
                 self.bump()
             }
             A::SceneAutosave {} => Ok(json!(self.autosave_scene()?)),
             A::SceneRecover { discard } => self.recover_scene(discard),
-            A::SceneOpen { path } => {
+            A::SceneOpen { path, discard } => {
+                self.may_leave(discard)?;
                 let path = self.resolve(&path);
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-                let scene =
-                    Scene::from_text(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-                let session = EditSession::new(scene, self.schema.clone(), self.assets.clone())
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+                let bytes = std::fs::read(&path).map_err(|e| failed(&e))?;
+                let session = self.read_scene(&bytes).map_err(|e| failed(&e))?;
                 self.open_session(session, Some(path));
-                self.bump()
-            }
-            A::SceneSave { path } => {
-                let path = path
-                    .map(|p| self.resolve(&p))
-                    .or_else(|| self.state.scene_path.clone())
-                    .ok_or("the scene has no file yet; give a path")?;
-                crate::docs::save(&path, self.scene().to_text().as_bytes())?;
-                // Saved: this editor's copy (under the old name too, if
-                // the scene had none) and any offered copy are moot.
-                self.scene_recovery = None;
-                self.drop_scene_copy();
-                if let Some(dir) = self.docs.recovery_dir() {
-                    crate::recovery::remove(dir, Some(&path));
+                if let Some(file) = self.scene_file() {
+                    file.read(&bytes);
                 }
-                self.session.mark_saved();
-                self.state.scene_path = Some(path.clone());
                 self.revision += 1;
-                Ok(Value::String(path.display().to_string()))
+                let problems: Vec<String> = self.session.problems().collect();
+                Ok(match problems.is_empty() {
+                    true => Value::Null,
+                    false => json!({ "problems": problems }),
+                })
             }
+            A::SceneSave {
+                path,
+                force,
+                replace,
+            } => self.save_scene(path, force, replace),
             A::Select { ids, mode } => {
                 let ids = self.ids(Some(ids))?;
                 let sel = &mut self.state.selection;
@@ -1363,18 +1566,11 @@ impl Editor {
             A::AssetReferences { path } => {
                 let path = refs::clean_asset_path(&path)?;
                 let open = refs::references(self.scene(), &path);
-                let mut files = Vec::new();
-                for file in self.scene_files() {
-                    let Ok(scene) =
-                        Scene::from_text(&std::fs::read_to_string(&file).unwrap_or_default())
-                    else {
-                        continue;
-                    };
-                    let found = refs::references(&scene, &path);
-                    if !found.is_empty() {
-                        files.push(json!({"file": self.display_path(&file), "references": found}));
-                    }
-                }
+                let files: Vec<Value> = self
+                    .references_in_files(&path)
+                    .into_iter()
+                    .map(|(file, found)| json!({"file": self.display_path(&file), "references": found}))
+                    .collect();
                 Ok(json!({"open": open, "files": files}))
             }
             A::AssetDelete { path } => {
@@ -1386,12 +1582,9 @@ impl Editor {
                 if self.state.scene_path.as_deref() == Some(file.as_path()) {
                     return Err(format!("'{path}' is the open scene"));
                 }
+                let files = self.references_in_files(&path);
                 let uses = refs::references(self.scene(), &path).len()
-                    + (self.scene_files().iter())
-                        .filter_map(|f| std::fs::read_to_string(f).ok())
-                        .filter_map(|text| Scene::from_text(&text).ok())
-                        .map(|scene| refs::references(&scene, &path).len())
-                        .sum::<usize>();
+                    + files.iter().map(|(_, found)| found.len()).sum::<usize>();
                 let root = self.project_root().unwrap_or(&self.assets_root).to_owned();
                 let trash = root.join(".quasar").join("trash");
                 std::fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
@@ -1407,55 +1600,7 @@ impl Editor {
                 let to = format!(".quasar/trash/{name}");
                 Ok(json!({"path": path, "moved_to": to, "uses": uses}))
             }
-            A::AssetRename { from, to } => {
-                let (from, to) = (refs::clean_asset_path(&from)?, refs::clean_asset_path(&to)?);
-                if refs::renamed(&to, &from, &from).is_some() {
-                    return Err(format!("cannot move '{from}' into itself"));
-                }
-                let (src, dst) = (self.assets_root.join(&from), self.assets_root.join(&to));
-                if !src.exists() {
-                    return Err(format!("no asset '{from}'"));
-                }
-                if dst.exists() {
-                    return Err(format!("'{to}' already exists"));
-                }
-                // Read every other scene first, so a bad file stops the
-                // rename before anything moves.
-                let mut rewrites = Vec::new();
-                for file in self.scene_files() {
-                    let text = std::fs::read_to_string(&file)
-                        .map_err(|e| format!("{}: {e}", file.display()))?;
-                    let Ok(mut scene) = Scene::from_text(&text) else {
-                        continue;
-                    };
-                    let n = refs::rename_in_scene(&mut scene, &from, &to);
-                    if n > 0 {
-                        // A scene inside the renamed folder moves with it.
-                        let target = file
-                            .strip_prefix(&self.assets_root)
-                            .ok()
-                            .and_then(|rel| rel.to_str())
-                            .and_then(|rel| refs::renamed(&rel.replace('\\', "/"), &from, &to))
-                            .map(|rel| self.assets_root.join(rel))
-                            .unwrap_or_else(|| file.clone());
-                        rewrites.push((file, target, scene, n));
-                    }
-                }
-                if let Some(parent) = dst.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                std::fs::rename(&src, &dst).map_err(|e| format!("rename {from}: {e}"))?;
-                let mut references: usize = 0;
-                let files = rewrites.len();
-                for (_, target, scene, n) in rewrites {
-                    crate::docs::save(&target, scene.to_text().as_bytes())?;
-                    references += n;
-                }
-                let commands = refs::rename_commands(self.scene(), &from, &to);
-                references += commands.len();
-                self.edit(commands)?;
-                Ok(json!({"from": from, "to": to, "files": files, "references": references}))
-            }
+            A::AssetRename { from, to } => self.rename_asset(&from, &to),
             A::AssetInstance {
                 path,
                 id,
@@ -2058,6 +2203,72 @@ impl Editor {
         }
     }
 
+    /// Whether the open scene may be put away.
+    fn may_leave(&self, discard: bool) -> Result<(), String> {
+        if self.session.is_dirty() && !discard {
+            return Err(
+                "the scene has unsaved changes: scene.save first, or pass discard=true to drop them"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn taken(&self, path: &Path) -> String {
+        let path = self.scene_name(path);
+        format!(
+            "there is a file '{path}' already: pass replace=true to put this scene in its place"
+        )
+    }
+
+    fn save_scene(
+        &mut self,
+        path: Option<String>,
+        force: bool,
+        replace: bool,
+    ) -> Result<Value, String> {
+        let own = self.state.scene_path.clone();
+        let path = path
+            .map(|p| self.resolve(&p))
+            .or_else(|| own.clone())
+            .ok_or("the scene has no file yet; give a path")?;
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+        let same = own.is_some_and(|own| own == path || real(&own) == real(&path));
+        let text = self.scene().to_text();
+        if same {
+            let name = self.scene_name(&path);
+            let file = self.scene_file();
+            let file = file.ok_or_else(|| format!("'{name}' can't be read"))?;
+            file.save(text.as_bytes(), force).map_err(|e| {
+                use quasar_storage::SaveProblem as P;
+                match e.problem {
+                    P::Removed => format!(
+                        "'{name}' is gone from disk: scene.save force=true writes it again"
+                    ),
+                    _ if in_conflict(&e) => format!(
+                        "'{name}' changed on disk since the editor read it: scene.open path='{name}' discard=true takes the file's version, scene.save force=true keeps yours"
+                    ),
+                    _ => e.message,
+                }
+            })?;
+            self.drop_scene_copy();
+        } else {
+            if path.exists() && !replace {
+                return Err(self.taken(&path));
+            }
+            let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+            let mut file = Watched::new(&path).map_err(|e| failed(&e))?;
+            file.save(text.as_bytes(), replace).map_err(|e| e.message)?;
+            self.drop_scene_copy();
+            self.state.scene_path = Some(path.clone());
+            self.scene_file = Some(file);
+            self.check_scene_recovery();
+        }
+        self.session.mark_saved();
+        self.revision += 1;
+        Ok(Value::String(path.display().to_string()))
+    }
+
     fn play_host_mut(&mut self) -> Result<&mut Box<dyn PlayHost>, String> {
         if self.state.play.process {
             return self
@@ -2076,14 +2287,26 @@ impl Editor {
         self.set_windowed(self.windowed);
     }
 
+    /// Edits another scene, or other contents of the same one.
+    fn replace_session(&mut self, session: EditSession) {
+        // Each session counts from zero, `revision` goes on.
+        self.revision += self.session.revision();
+        self.session = session;
+        self.scene_epoch += 1;
+        self.docs.forget_scene_steps();
+    }
+
     fn open_session(&mut self, session: EditSession, path: Option<PathBuf>) {
         self.drop_scene_copy();
         if path.is_none() || path != self.state.scene_path {
             crate::flat::look_at(session.scene(), &mut self.state.camera);
         }
-        self.session = session;
-        self.scene_epoch += 1;
+        self.replace_session(session);
+        self.before.clear();
         self.state.scene_path = path;
+        // Read again also when it is the same one.
+        self.scene_file = None;
+        self.scene_file();
         self.check_scene_recovery();
         self.state.selection.clear();
         self.state.hidden.clear();
@@ -2113,7 +2336,14 @@ impl Editor {
             if let Some(why) = &self.play_error {
                 o.insert("play_error".into(), json!(why));
             }
-            if let Some(r) = &self.scene_recovery {
+            let problems: Vec<String> = self.session.problems().collect();
+            if !problems.is_empty() {
+                o.insert("problems".into(), json!(problems));
+            }
+            if self.scene_conflict() {
+                o.insert("conflict".into(), Value::Bool(true));
+            }
+            if let Some(r) = self.scene_recovery() {
                 o.insert(
                     "recovery".into(),
                     json!({"written": r.written, "nodes": r.nodes, "age": r.age()}),
@@ -2132,6 +2362,10 @@ impl Editor {
         }
         v
     }
+}
+
+fn json_of(command: EditCommand) -> Value {
+    serde_json::to_value(command).unwrap_or_default()
 }
 
 /// Edit commands that copy every component value that differs between

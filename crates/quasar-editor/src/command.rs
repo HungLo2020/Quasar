@@ -1,7 +1,7 @@
 //! Edit commands and the undoable editing session.
 use crate::schema::Schema;
 use crate::xform::Finder;
-use quasar_scene::{AssetResolver, Instance, Node, Scene, SceneError, asset_refs};
+use quasar_scene::{AssetResolver, Instance, Node, Problem, Scene, SceneError, asset_refs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -245,6 +245,11 @@ enum Restore {
 /// undo and redo. The scene stays valid (IDs, parents, components known to
 /// the schema and deserializable, asset references and prefabs resolvable)
 /// after every accepted command.
+///
+/// Files can go missing under it all the same: a deleted prefab, another
+/// branch in version control. Such a scene still opens and can be edited;
+/// [`problems`](Self::problems) lists what is wrong with its assets, and only
+/// a command that adds another problem is refused.
 pub struct EditSession {
     scene: Scene,
     schema: Box<dyn Schema + Send + Sync>,
@@ -267,6 +272,19 @@ pub struct EditSession {
     /// A command that is only tried: how to take it back, and the revision
     /// before it.
     trial: Option<(Restore, u64)>,
+    /// What is wrong with the assets the scene uses, as last looked at.
+    problems: Vec<Problem>,
+}
+
+/// What a problem is about, whichever node has it: a copy of a node with a
+/// missing asset is not a new problem.
+fn subject(problem: &Problem) -> String {
+    match problem {
+        Problem::BrokenAsset { path, .. } => path.clone(),
+        Problem::BrokenInstance { scene, .. } => scene.clone(),
+        Problem::BadOverride { key, .. } => format!("override {key}"),
+        other => other.to_string(),
+    }
 }
 
 impl fmt::Debug for EditSession {
@@ -281,13 +299,14 @@ impl fmt::Debug for EditSession {
 }
 
 impl EditSession {
-    /// Starts editing `scene`, which must already be valid.
+    /// Starts editing `scene`, which must already be valid but for the
+    /// assets it uses (see [`problems`](Self::problems)).
     pub fn new(
         scene: Scene,
         schema: impl Schema + Send + Sync + 'static,
         assets: impl AssetResolver + Send + Sync + 'static,
     ) -> Result<Self, EditError> {
-        let session = Self {
+        let mut session = Self {
             scene,
             schema: Box::new(schema),
             assets: Box::new(assets),
@@ -301,14 +320,33 @@ impl EditSession {
             near: 0,
             ids: None,
             trial: None,
+            problems: Vec::new(),
         };
-        session.validate()?;
+        let nodes = session.scene.nodes.iter();
+        let alone = nodes.map(|n| Node {
+            id: n.id.clone(),
+            parent: n.parent.clone(),
+            ..Node::default()
+        });
+        let alone = Scene {
+            nodes: alone.collect(),
+            ..Scene::new("")
+        };
+        session.accept(alone.validate_with(session.assets.as_ref(), |_| true))?;
+        session.problems = session.find_problems()?;
         for node in &session.scene.nodes {
             for (component, value) in &node.components {
                 session.check_component(component, value)?;
             }
         }
         Ok(session)
+    }
+
+    /// What is wrong with the assets the scene uses, such as a prefab that
+    /// was deleted: as it was when the scene opened, or when an edit was last
+    /// refused.
+    pub fn problems(&self) -> impl Iterator<Item = String> {
+        self.problems.iter().map(ToString::to_string)
     }
 
     /// The scene as edited so far.
@@ -378,7 +416,7 @@ impl EditSession {
         self.end_trial();
         let before = self.revision;
         if let Some(command) = command {
-            let restore = self.apply_inner(command)?;
+            let restore = self.apply_checked(command)?;
             self.revision += 1;
             self.trial = Some((restore, before));
         }
@@ -403,7 +441,7 @@ impl EditSession {
     /// Applies one command, or refuses it and changes nothing.
     pub fn apply(&mut self, command: EditCommand) -> Result<(), EditError> {
         self.end_trial();
-        let restore = self.apply_inner(&command)?;
+        let restore = self.apply_checked(&command)?;
         self.undo.push((command, restore));
         self.redo.clear();
         self.revision += 1;
@@ -434,13 +472,18 @@ impl EditSession {
         Ok(command)
     }
 
-    /// Redoes the last undone command.
+    /// Redoes the last undone command. When a file it needs is gone, it is
+    /// refused and can be redone later.
     pub fn redo(&mut self) -> Result<EditCommand, EditError> {
         self.end_trial();
         let command = self.redo.pop().ok_or(EditError::NothingTo("redo"))?;
-        let restore = self
-            .apply_inner(&command)
-            .expect("a redone command applies as it did before");
+        let restore = match self.apply_checked(&command) {
+            Ok(restore) => restore,
+            Err(e) => {
+                self.redo.push(command);
+                return Err(e);
+            }
+        };
         self.undo.push((command.clone(), restore));
         self.revision += 1;
         Ok(command)
@@ -531,29 +574,61 @@ impl EditSession {
             })?;
         let mut refs = Vec::new();
         asset_refs(value, &mut refs);
-        if let Some(missing) = refs.iter().find(|p| !self.assets.exists(p)) {
-            return Err(EditError::Invalid(format!("missing asset '{missing}'")));
+        let known = |path: &String| self.problems.iter().any(|p| subject(p) == *path);
+        let missing = refs.iter().find(|p| !self.assets.exists(p) && !known(p));
+        match missing {
+            Some(missing) => Err(EditError::Invalid(format!("missing asset '{missing}'"))),
+            None => Ok(()),
         }
-        Ok(())
+    }
+
+    /// Everything wrong with the scene.
+    fn find_problems(&self) -> Result<Vec<Problem>, EditError> {
+        let known = |name: &str| self.schema.known(name);
+        match self.scene.validate_with(self.assets.as_ref(), known) {
+            Ok(()) => Ok(Vec::new()),
+            Err(SceneError::Invalid(problems)) => Ok(problems),
+            Err(e) => Err(EditError::Invalid(e.to_string())),
+        }
+    }
+
+    /// Lets the problems pass that the scene has already.
+    fn accept(&self, checked: Result<(), SceneError>) -> Result<(), EditError> {
+        let mut problems = match checked {
+            Ok(()) => return Ok(()),
+            Err(SceneError::Invalid(problems)) => problems,
+            Err(e) => return Err(EditError::Invalid(e.to_string())),
+        };
+        let known: HashSet<String> = self.problems.iter().map(subject).collect();
+        problems.retain(|p| !known.contains(&subject(p)));
+        if problems.is_empty() {
+            return Ok(());
+        }
+        let text: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        Err(EditError::Invalid(text.join("; ")))
+    }
+
+    /// Applies a command, or refuses it and changes nothing. A scene that was
+    /// broken by a file that has gone since can still be edited.
+    fn apply_checked(&mut self, command: &EditCommand) -> Result<Restore, EditError> {
+        let refused = match self.apply_inner(command) {
+            Err(e @ EditError::Invalid(_)) => e,
+            done => return done,
+        };
+        let now = self.find_problems()?;
+        if now == self.problems {
+            return Err(refused);
+        }
+        self.problems = now;
+        self.apply_inner(command)
     }
 
     fn validate(&self) -> Result<(), EditError> {
         if self.deferring {
             return Ok(());
         }
-        let schema = &self.schema;
-        self.scene
-            .validate_with(self.assets.as_ref(), |name| schema.known(name))
-            .map_err(|e| match e {
-                SceneError::Invalid(problems) => EditError::Invalid(
-                    problems
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                ),
-                other => EditError::Invalid(other.to_string()),
-            })
+        let known = |name: &str| self.schema.known(name);
+        self.accept(self.scene.validate_with(self.assets.as_ref(), known))
     }
 
     /// Checks one node as [`Self::validate`] would (its id, components,
@@ -563,19 +638,8 @@ impl EditSession {
         let mut node = self.scene.nodes[index].clone();
         node.parent = None;
         probe.nodes.push(node);
-        let schema = &self.schema;
-        probe
-            .validate_with(self.assets.as_ref(), |name| schema.known(name))
-            .map_err(|e| match e {
-                SceneError::Invalid(problems) => EditError::Invalid(
-                    problems
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                ),
-                other => EditError::Invalid(other.to_string()),
-            })
+        let known = |name: &str| self.schema.known(name);
+        self.accept(probe.validate_with(self.assets.as_ref(), known))
     }
 
     /// Edits one node through `edit`, validating the result; the node is
@@ -588,7 +652,7 @@ impl EditSession {
         let index = self.index(id)?;
         let old = self.scene.nodes[index].clone();
         let result = edit(&mut self.scene.nodes[index]).and_then(|()| {
-            // The scene was valid before, so an edit that keeps the node's
+            // The scene was checked before, so an edit that keeps the node's
             // place in the hierarchy can only make that node invalid:
             // check it alone (a 10,000-node scene stays under a
             // millisecond per edit).
@@ -863,10 +927,8 @@ impl EditSession {
                     return Err(bad());
                 }
                 let updated = self.scene.nodes[index].components[component].clone();
-                let result = self
-                    .check_component(component, &updated)
-                    .and_then(|()| self.validate());
-                match result {
+                // The rest of the scene is as it was, and valid.
+                match self.check_component(component, &updated) {
                     Ok(()) => Ok(Restore::Node(index, old)),
                     Err(e) => {
                         self.scene.nodes[index] = old;

@@ -7,6 +7,10 @@
 //! `Sprite.image`), and a prefab instance's `scene` path. The `Text`
 //! component's words are never taken for a path. Paths are relative to the asset root, with `/`
 //! separators. Renaming a folder renames every path under it.
+//!
+//! Sprite sheets, materials and particle effects ([`NAMING`]) name pictures
+//! the same way. Other files that name assets, such as tile maps and a game's
+//! own data, are not looked at.
 use crate::command::EditCommand;
 use quasar_scene::Scene;
 use serde::Serialize;
@@ -182,10 +186,56 @@ pub fn rename_commands(scene: &Scene, from: &str, to: &str) -> Vec<EditCommand> 
     out
 }
 
+/// The ends of the asset files, besides scenes, whose references are found
+/// and renamed.
+pub const NAMING: [&str; 3] = [".sprites.json", ".material.json", ".particles.json"];
+
+/// Every reference to `asset` in the text of an asset file ([`NAMING`]).
+pub fn references_in_file(text: &str, asset: &str) -> Vec<Reference> {
+    let mut out = Vec::new();
+    if let Ok(value) = serde_json::from_str(text) {
+        find(&value, asset, "", "", &mut out);
+    }
+    for reference in &mut out {
+        reference.place = reference.place.trim_start_matches('.').to_owned();
+    }
+    out
+}
+
+/// The text of an asset file ([`NAMING`]) with its references renamed, and
+/// how many there were; `None` without any. The rest of the text stays as the
+/// person wrote it.
+pub fn rename_in_file(text: &str, from: &str, to: &str) -> Option<(String, usize)> {
+    let mut value: Value = serde_json::from_str(text).ok()?;
+    let n = rewrite_value(&mut value, from, to);
+    if n == 0 {
+        return None;
+    }
+    let quoted = |path: &str| Value::from(path).to_string();
+    let mut renamed_text = text.to_owned();
+    for old in references_in_file(text, from) {
+        if let Some(new) = renamed(&old.path, from, to) {
+            renamed_text = renamed_text.replace(&quoted(&old.path), &quoted(&new));
+        }
+    }
+    // A path can be spelled with escapes.
+    let same = serde_json::from_str(&renamed_text).is_ok_and(|v: Value| v == value);
+    let text = match same {
+        true => renamed_text,
+        false => format!("{value:#}\n"),
+    };
+    Some((text, n))
+}
+
 /// Scene files (`*.scene.json`) under `root`, skipping hidden folders,
 /// `target` and `node_modules`; sorted.
 pub fn scene_files(root: &Path) -> Vec<PathBuf> {
-    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    files_ending(root, &[".scene.json"])
+}
+
+/// The files under `root` with one of these ends, as [`scene_files`].
+pub(crate) fn files_ending(root: &Path, ends: &[&str]) -> Vec<PathBuf> {
+    fn walk(dir: &Path, ends: &[&str], depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(read) = std::fs::read_dir(dir) else {
             return;
         };
@@ -197,15 +247,15 @@ pub fn scene_files(root: &Path) -> Vec<PathBuf> {
             }
             if path.is_dir() {
                 if depth < 32 && name != "target" && name != "node_modules" {
-                    walk(&path, depth + 1, out);
+                    walk(&path, ends, depth + 1, out);
                 }
-            } else if name.ends_with(".scene.json") {
+            } else if ends.iter().any(|end| name.ends_with(end)) {
                 out.push(path);
             }
         }
     }
     let mut out = Vec::new();
-    walk(root, 0, &mut out);
+    walk(root, ends, 0, &mut out);
     out.sort();
     out
 }
@@ -257,5 +307,22 @@ mod tests {
         assert!(is_words("sign:Text.text") && is_words("Text") && !is_words("a:Mesh.texture"));
         assert!(clean_asset_path("../x").is_err());
         assert_eq!(clean_asset_path("/a/b.png/").unwrap(), "a/b.png");
+    }
+
+    #[test]
+    fn asset_files_keep_their_text_but_for_the_path() {
+        let text = "{ \"image\": \"a/hero.png\",\n  \"frame\": [16, 16] }\n";
+        let found = references_in_file(text, "a");
+        assert_eq!((found[0].place.as_str(), found.len()), ("image", 1));
+        let (now, n) = rename_in_file(text, "a", "b/c").unwrap();
+        assert_eq!((now, n), (text.replace("a/hero", "b/c/hero"), 1));
+        assert_eq!(rename_in_file(text, "b", "c"), None);
+        let escaped = r#"{"image": "a\/hero.png"}"#;
+        assert!(
+            rename_in_file(escaped, "a", "b")
+                .unwrap()
+                .0
+                .contains("b/hero.png")
+        );
     }
 }

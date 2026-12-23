@@ -10,6 +10,7 @@
 //! the documents' unsaved work is in the recovery copies. [`crate::reload`] uses the same data, with unsaved
 //! changes, to continue in a rebuilt editor.
 use crate::Editor;
+use quasar_storage::FileVersion;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,9 @@ pub struct Session {
     /// The scene's text when it had unsaved changes (after a reload).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unsaved_scene: Option<String>,
+    /// What the scene's file held when those changes were made to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene_base: Option<FileVersion>,
     /// Documents whose unsaved changes are in their recovery copies (after
     /// a reload).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -48,6 +52,10 @@ pub struct OpenFile {
     /// Its text when that is not saved, up to [`MAX_UNSAVED`] bytes.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub unsaved: Option<String>,
+    /// What the file held when the text was changed; `None` when there was
+    /// no file.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub base: Option<FileVersion>,
 }
 
 /// The largest unsaved code file the session keeps.
@@ -109,6 +117,7 @@ impl Session {
         state.document = None;
         state.level = None;
         self.unsaved_scene = None;
+        self.scene_base = None;
         self.documents.clear();
         self.play = false;
         self
@@ -119,6 +128,7 @@ impl Session {
 pub fn of(editor: &mut Editor) -> Session {
     let unsaved = editor.session().is_dirty();
     let unsaved_scene = unsaved.then(|| editor.scene().to_text());
+    let scene_base = editor.scene_file().and_then(|f| f.base().cloned());
     let state = editor.state().clone();
     let window = window(editor);
     let documents = editor.documents();
@@ -132,20 +142,21 @@ pub fn of(editor: &mut Editor) -> Session {
         .iter()
         .map(|f| {
             let p = f.cursor();
+            let unsaved = f.is_dirty().then(|| f.text());
+            let unsaved = unsaved.filter(|t| t.len() <= MAX_UNSAVED);
             OpenFile {
                 path: ws.relative(&f.path),
                 line: p.line + 1,
                 col: p.col + 1,
-                unsaved: Some(f)
-                    .filter(|f| f.is_dirty())
-                    .map(|f| f.text())
-                    .filter(|t| t.len() <= MAX_UNSAVED),
+                base: f.base().filter(|_| unsaved.is_some()),
+                unsaved,
             }
         })
         .collect();
     let active = ws.active.map(|i| ws.relative(&ws.files[i].path));
     Session {
         state,
+        scene_base: scene_base.filter(|_| unsaved),
         unsaved_scene,
         documents,
         play: false,
@@ -176,6 +187,7 @@ pub fn close(editor: &mut Editor) {
     let mut session = of(editor).for_later();
     for f in &mut session.code {
         f.unsaved = None;
+        f.base = None;
     }
     let _ = session.save(&file(&root));
 }
@@ -198,8 +210,29 @@ pub fn restore_file(editor: &mut Editor, f: &OpenFile) -> Result<(), String> {
         && open.set_text(text)
     {
         open.go_to(crate::code::Pos::new(line - 1, col - 1));
+        open.changes_of(f.base.clone());
     }
     Ok(())
+}
+
+/// Keeps the unsaved code of an editor without a window for the next start,
+/// beside what the last window left in the session file. Returns the files.
+pub fn keep_code(editor: &mut Editor) -> Result<Vec<String>, String> {
+    let Some(root) = editor.project_root().map(Path::to_path_buf) else {
+        return Ok(Vec::new());
+    };
+    let mut unsaved = of(editor).code;
+    unsaved.retain(|f| f.unsaved.is_some());
+    let names: Vec<String> = unsaved.iter().map(|f| f.path.clone()).collect();
+    if names.is_empty() {
+        return Ok(names);
+    }
+    let path = file(&root);
+    let mut session = Session::load(&path).unwrap_or_default();
+    session.code.retain(|f| !names.contains(&f.path));
+    session.code.extend(unsaved);
+    session.save(&path)?;
+    Ok(names)
 }
 
 /// The project's session, when its scene is still there.
@@ -272,6 +305,7 @@ mod tests {
                 line: 3,
                 col: 1,
                 unsaved: None,
+                base: None,
             }],
             active: Some("lib.rs".into()),
             ..Default::default()
@@ -316,6 +350,7 @@ mod tests {
             line: 1,
             col: 4,
             unsaved: Some("fn b() {}\n".into()),
+            base: Some(FileVersion::of(b"fn a() {}\n")),
         };
         restore_file(&mut editor, &file).unwrap();
         keep(&mut editor, None);

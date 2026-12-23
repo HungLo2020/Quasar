@@ -64,6 +64,13 @@ pub struct Form {
 /// Arguments the window sets itself, never asked in a form.
 const HIDDEN: &[&str] = &["open", "reload", "wait"];
 
+/// The same for one action: the window has dialogs that ask.
+const ASKED: &[(&str, &str)] = &[
+    ("scene.new", "discard"),
+    ("scene.open", "discard"),
+    ("scene.save", "force"),
+];
+
 /// Arguments that many actions have, in the order people expect them in.
 const ORDER: &[&str] = &[
     "image",
@@ -93,7 +100,7 @@ impl Form {
             (at(&required), at(ORDER))
         });
         for key in keys {
-            if HIDDEN.contains(&key.as_str()) {
+            if HIDDEN.contains(&key.as_str()) || ASKED.contains(&(action, key.as_str())) {
                 continue;
             }
             let p = &props[key];

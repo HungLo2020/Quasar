@@ -694,10 +694,10 @@ agent alike:
 | Action | What it does |
 |---|---|
 | `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, with an `Animation` when it has clips, and the answer says how big it is (`size`); a picture (`.png`) a `Sprite` one unit tall in its own proportions (or as `pixels_per_unit` in `quasar.toml` says), a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a sound a `Sound`, a material (`.material.json`) a ball made of it, a scene a prefab instance |
-| `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`), as an asset reference or as plain text (`Mesh.texture`) |
+| `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`), as an asset reference or as plain text (`Mesh.texture`), and the sprite sheets, materials and particle effects that name it |
 | `asset.clips {path}` | the clips in a model or [sprite sheet](components.md#sprite-sheets), and how long each is |
 | `asset.sheet {path, width, height, margin?, spacing?}` | makes a sprite sheet of a picture: writes a `.sprites.json` beside it, with the size of a frame and one clip of all frames |
-| `asset.rename {from, to}` | renames a file or folder on disk and rewrites every reference to it: other scene files are rewritten on disk, and the open scene changes as one undoable edit. It refuses a missing source, an existing target and a folder moved into itself |
+| `asset.rename {from, to}` | renames a file or folder on disk and rewrites every reference to it: other scene files, sprite sheets, materials and particle effects are rewritten on disk, and the open scene changes as one undoable edit. What is open from there stays open under its new name. It refuses a missing source, an existing target and a folder moved into itself |
 | `asset.delete {path}` | moves a file out of the asset folder to `.quasar/trash` and says how many places still use it |
 
 The game's own renderer draws the tiles of models, prefabs, materials, sprite
@@ -938,18 +938,29 @@ cut), the copy is still there next time:
 - **The scene** opens as it was saved and a dialog offers the copy, saying
   how old it is and how many nodes it holds: **Restore** (`scene.recover`)
   loads it as unsaved changes, **Discard** (`scene.recover {discard: true}`)
-  deletes it. Agents see the offer under `recovery` in `editor.state`. While
-  it waits, autosave leaves the old copy alone.
-- **A document** reopens as it was saved and offers the copy: **Recover
-  them** (or `doc.recover {path}`) loads it as unsaved changes, **Discard**
-  (`doc.recover {path, discard: true}`) deletes it.
+  deletes it. Agents see the offer under `recovery` in `editor.state`.
+- **A document** of any kind reopens as it was saved, with the same dialog
+  (`doc.recover {path}`, `doc.recover {path, discard: true}`).
 
-About once a second the window checks open documents' files
-(`doc.check` does it at once). A file changed by another program reloads
-when the document has no unsaved changes. Under unsaved changes it is a
-conflict: the status bar says so, `doc.save` refuses to overwrite the other
-program's change, and the panel offers **Take the file's** (`doc.reload`)
-or **Keep mine** (`doc.save {force: true}`).
+While a copy waits for the answer, autosave and saving leave it alone. If the
+file was saved after the copy was made, restoring it is a conflict like the
+one below.
+
+About once a second the window checks the files of the open scene and
+documents (`doc.check` does it at once). A file changed by another program
+reloads when there are no unsaved changes. Under unsaved changes it is a
+conflict: the status bar says so, saving refuses to overwrite the other
+program's change, and a dialog asks which version to keep: **Take the
+file's** (`doc.reload`, or `scene.open {path, discard: true}`) or **Keep
+mine** (`doc.save` or `scene.save` with `force: true`).
+
+No action drops or replaces work without being told to: `scene.open` and
+`scene.new` refuse while the scene has unsaved changes unless `discard` is
+true, and `scene.save` and `scene.new` with the `path` of another file that
+exists refuse unless `replace` is true.
+
+A scene that names missing files still opens. `scene.open` and `editor.state` list what is wrong
+under `problems`, and edits are refused only for a problem they add.
 
 ### Screen readers
 
