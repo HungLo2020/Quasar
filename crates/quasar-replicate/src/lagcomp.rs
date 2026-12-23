@@ -112,10 +112,12 @@ impl<K: Copy + PartialEq> HitboxHistory<K> {
             .map(|(_, b)| b.as_slice())
     }
 
-    /// `time` (in ticks) clamped to the recorded window.
+    /// `time` (in ticks) clamped to the recorded window. `None` before the
+    /// first record, and for a time that is no number: it may come from a
+    /// client.
     pub fn clamp(&self, time: f64) -> Option<f64> {
         let (lo, hi) = self.window()?;
-        Some(time.clamp(lo as f64, hi as f64))
+        (!time.is_nan()).then(|| time.clamp(lo as f64, hi as f64))
     }
 
     /// The boxes at `time` (in ticks, fractional), clamped to the window and
@@ -129,23 +131,22 @@ impl<K: Copy + PartialEq> HitboxHistory<K> {
             return Some(a.clone());
         };
         let f = ((time - *t0 as f64) / (*t1 - *t0) as f64) as f32;
-        let near = if f < 0.5 { a } else { b };
-        Some(
-            near.iter()
-                .map(|n| {
-                    let pa = a.iter().find(|x| x.key == n.key);
-                    let pb = b.iter().find(|x| x.key == n.key);
-                    match (pa, pb) {
-                        (Some(pa), Some(pb)) => Hitbox {
-                            key: n.key,
-                            min: pa.min.lerp(pb.min, f),
-                            max: pa.max.lerp(pb.max, f),
-                        },
-                        _ => *n,
-                    }
-                })
-                .collect(),
-        )
+        let is_first = f < 0.5;
+        let (near, other) = if is_first { (a, b) } else { (b, a) };
+        let between = |(i, n): (usize, &Hitbox<K>)| {
+            // Mostly the boxes come in the same order in every tick.
+            let same = other.get(i).filter(|o| o.key == n.key);
+            let Some(o) = same.or_else(|| other.iter().find(|o| o.key == n.key)) else {
+                return *n;
+            };
+            let (from, to) = if is_first { (n, o) } else { (o, n) };
+            Hitbox {
+                key: n.key,
+                min: from.min.lerp(to.min, f),
+                max: from.max.lerp(to.max, f),
+            }
+        };
+        Some(near.iter().enumerate().map(between).collect())
     }
 
     /// The nearest box hit by a ray at `time`, skipping `ignore` (usually
@@ -158,7 +159,7 @@ impl<K: Copy + PartialEq> HitboxHistory<K> {
         max_distance: f32,
         ignore: Option<K>,
     ) -> Option<RewindHit<K>> {
-        let dir = dir.try_normalize()?;
+        let dir = dir.try_normalize().filter(|_| origin.is_finite())?;
         let clamped = self.clamp(time)?;
         self.at(clamped)?
             .iter()

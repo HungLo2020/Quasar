@@ -40,12 +40,14 @@ input.
 
 Datagrams carry every input the receiver has not acknowledged, so loss,
 duplication and reordering need no separate reliability layer. Each packet
-also carries the state hashes of recent confirmed frames; a mismatch raises
-`NetEvent::Desync` with the first differing tick. `Session::journal`
+also carries the state hashes of recent confirmed frames; each frame that
+differs raises one `NetEvent::Desync`, the first one first. `Session::journal`
 returns the confirmed frames (inputs plus hashes) as a `quasar_sim::Journal`
-for replay and divergence reports.
+for replay and divergence reports. It keeps all of them: for a session that
+runs for days, set `SessionConfig::keep_journal` to `false`.
 
-A peer silent for `SessionConfig::timeout` is reported once as
+A datagram that can't be sent, because the network is down for a moment, counts
+as lost. A peer silent for `SessionConfig::timeout` is reported once as
 `Disconnected`, and as `Reconnected` when it is heard again. No threads are
 created: all I/O happens inside `advance` and `poll` (call `poll` while
 paused to keep peers informed).
@@ -57,7 +59,8 @@ paused to keep peers informed).
 - `MemoryNetwork`: in-process endpoints with seeded latency, jitter, loss
   and duplication. Tests use it to prove that peers agree over bad links.
 
-Implement `Transport` for other carriers (relays, platform sockets).
+Implement `Transport` for other carriers (relays, platform sockets). An error from
+its `send` means that this datagram is lost, nothing more.
 
 ## Client and server (quasar-replicate)
 
@@ -66,12 +69,16 @@ peer-to-peer sessions above. The components of [Playing together](multiplayer.md
 built from these parts, and a game without entities uses the same ones:
 
 - **Endpoints.** `Server` and `Client` run a connection handshake
-  (connect, accept or deny), per-connection timeouts and a small link layer:
+  (connect, a cookie that proves the address, accept or deny), per-connection
+  timeouts and a small link layer:
   sequence numbers with ack bitfields, reliable ordered channels with
   fragmentation for messages over `FRAGMENT` bytes, unreliable channels, resend by
   measured round-trip time, optional compression and encryption hooks, and
   `LinkStats` per connection. Connection stages (for example loading, then
-  playing) travel on a control channel. Call `update(now_ms)` each frame; it
+  playing) travel on a control channel; only the server changes them. A
+  client that crashed and comes back from the same address gets a new
+  connection, and a network that is down for less than `timeout_ms` ends
+  none. Call `update(now_ms)` each frame; it
   returns `Event`s. No threads are created.
 - **[Things that move](#things-that-move)**, [one's own
   player](#ones-own-player) and [hits](#hits-where-the-shooter-saw-them).
@@ -81,7 +88,7 @@ Transports: the quasar-net `MemoryNetwork` (seeded loss and latency),
 length-prefixed framing for games that want a stream socket. The tests in
 `crates/quasar-replicate/tests` cover a lossy simulated network, determinism,
 deny and timeout paths, UDP and TCP, prediction and rewound hits, large
-messages over full and lossy lines, and damaged packets.
+messages over full and lossy lines, damaged packets and hostile peers.
 
 ### Things that move
 
@@ -92,7 +99,8 @@ as the line takes and `add` that; the rest comes again next time.
 
 Where things moved to goes into `Moves`: the host's tick, the last input it used of this
 player, and a `Moved` for each thing with its number and place. `write` makes packets
-of a size that fits, `read` reads one. Send them unreliably. `Moves::is_due` says what
+of a size that fits, `read` reads one; what has a place that is no number is left out.
+Send them unreliably. `Moves::is_due` says what
 to put in: what moved within the last ticks, and everything else now and then.
 
 At the player, one `HostClock` hears the tick of every packet, and a `Following` for each
@@ -148,6 +156,10 @@ One message of 5 MB, on the simulated network with an update every 10 ms
   reason "message too large". Set it on both sides. It also limits what one
   peer can make the other keep in memory: one unfinished message and 4 MB of
   parts that came early.
+- Reliable messages that wait for a peer may take `EndpointConfig::max_backlog`
+  (64 MB) of memory. More ends the connection with "doesn't keep up".
+- An unreliable message over `FRAGMENT` (1000 bytes) is not sent, and counted in
+  `LinkStats::refused`.
 - A packet that can't be read counts as lost.
 
 ### Byte streams: a game's own protocol
@@ -165,6 +177,8 @@ a time in arrival order. The game supplies what defines its protocol:
 
 - `Framing`: how the byte stream splits into packets. `LengthPrefixed` has
   `u32_le` and VarInt (`varint`) length prefixes with the game's size cap.
+  `StreamConfig::max_read_buffer` has to be larger than that cap: a packet that
+  doesn't fit is an error.
 - `StreamCipher`s, one per direction, over the whole byte stream (length
   prefixes included), switched on mid-connection (`set_ciphers`). Bytes
   already read but not yet decoded are deciphered with the new cipher, so a
@@ -304,7 +318,8 @@ that is left out is a correction.
 Others are seen a little in the past, so a shot that hits on the screen would miss at the server.
 `HitboxHistory<K>` keeps a few ticks of hitboxes there.
 `raycast(seen, ...)` checks a shot against the boxes at the fractional tick the shooter was
-looking at, interpolated between recorded ticks and clamped to the window.
+looking at, interpolated between recorded ticks and clamped to the window. A time or
+an origin that is no number hits nothing.
 `InputLine::seen` is that tick for the input in use. With the components it is
 [`Multiplayer::seen_by`](multiplayer.md#shots).
 

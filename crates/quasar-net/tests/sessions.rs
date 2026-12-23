@@ -1,6 +1,8 @@
 //! Lockstep and rollback over lossy links, desync detection, timeouts and UDP.
 use quasar_net::*;
 use quasar_sim::{Simulation, SimulationConfig, StateHash, Tick};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// Order-sensitive state so any input or ordering difference shows up.
@@ -228,6 +230,157 @@ fn desyncs_name_the_first_differing_tick() {
         assert_eq!(first.0, Tick::new(57), "peer {index}");
         assert_eq!(first.1, 1 - index as u8);
     }
+}
+
+#[test]
+fn a_frame_that_differs_is_reported_once() {
+    for conditions in [LinkConditions::default(), lossy()] {
+        let mut games = vec![Game::default(); 2];
+        games[1].noise_at = Some(57);
+        let mode = SyncMode::Rollback { max_prediction: 8 };
+        let (network, mut sessions) = sessions(mode, 2, 2, conditions, games);
+        let mut ticks = Vec::new();
+        for frame in 1..=400 {
+            for (player, session) in sessions.iter_mut().enumerate() {
+                session.advance(input(player as u8, frame)).unwrap();
+                for event in session.take_events() {
+                    let NetEvent::Desync { tick, .. } = event else {
+                        panic!("{event:?}");
+                    };
+                    if player == 0 {
+                        ticks.push(tick.value());
+                    }
+                }
+            }
+            network.step();
+        }
+        assert_eq!(ticks[0], 57);
+        assert!(ticks.len() > 50, "every later one differs too");
+        assert!(ticks.is_sorted_by(|a, b| a < b), "{ticks:?}");
+    }
+}
+
+/// Packets from a peer's own address that no session would send.
+#[test]
+fn packets_that_are_wrong_inside_change_nothing() {
+    let network = MemoryNetwork::new(LinkConditions::default(), 1);
+    let mut peer = network.endpoint();
+    let config = SessionConfig::new(2, 0, SyncMode::Lockstep, SimulationConfig::new(1, 0, "x"));
+    let end = network.endpoint();
+    let to = end.address();
+    let mut session = Session::new(config, Game::default(), end, vec![(1, 0)]).unwrap();
+    let packet = |ack: u64, first: u64, inputs: &[u16], hashes: &[(u64, u64)]| {
+        let mut out = b"QN\x01\x01".to_vec();
+        let mut w = Writer(&mut out);
+        w.u64(ack);
+        w.u64(first);
+        w.u16(inputs.len() as u16);
+        inputs.iter().for_each(|i| w.u16(*i));
+        w.u8(hashes.len() as u8);
+        for (frame, hash) in hashes {
+            w.u64(*frame);
+            w.u64(*hash);
+        }
+        out
+    };
+    // Cut short anywhere, it is nothing.
+    let whole = packet(0, 3, &[7, 7], &[(1, 1)]);
+    for len in 0..whole.len() {
+        peer.send(&to, &whole[..len]).unwrap();
+    }
+    peer.send(&to, &packet(0, u64::MAX, &[7, 7], &[])).unwrap();
+    session.poll().unwrap();
+    let rejected = whole.len() as u64 + 1;
+    assert_eq!(session.stats().packets_rejected, rejected);
+    assert_eq!(session.stats().packets_received, 0);
+    // These can be read, but are about frames that nobody is near.
+    let far: Vec<_> = (0..255).map(|i| ((1 << 40) + i, 1)).collect();
+    for first in [1 << 40, u64::MAX - 2, 3 + 600] {
+        peer.send(&to, &packet(u64::MAX, first, &[7, 7], &far))
+            .unwrap();
+    }
+    peer.send(&to, &packet(0, 0, &[9; 3], &[(0, 1); 255]))
+        .unwrap();
+    for frame in 1..=20 {
+        session.advance(frame).unwrap();
+    }
+    assert_eq!(session.stats().packets_rejected, rejected);
+    // The input delay has 2 frames; there is no input for the third.
+    assert_eq!(session.current_tick(), Tick::new(2));
+    assert_eq!(session.take_events(), []);
+    // The real ones still count.
+    peer.send(&to, &packet(2, 3, &[7; 500], &[])).unwrap();
+    for frame in 21..=40 {
+        session.advance(frame).unwrap();
+    }
+    assert_eq!(session.current_tick(), Tick::new(22));
+    let journal = session.journal();
+    assert_eq!(journal.records()[2].input[1], 7);
+}
+
+/// Sends nothing for a while, as when the Wi-Fi changes.
+struct Flaky {
+    end: MemoryTransport,
+    is_down: Rc<Cell<bool>>,
+}
+
+impl Transport for Flaky {
+    type Addr = usize;
+    fn send(&mut self, to: &usize, bytes: &[u8]) -> std::io::Result<()> {
+        if self.is_down.get() {
+            return Err(std::io::ErrorKind::NetworkUnreachable.into());
+        }
+        self.end.send(to, bytes)
+    }
+    fn recv(&mut self) -> std::io::Result<Option<(usize, Vec<u8>)>> {
+        self.end.recv()
+    }
+}
+
+#[test]
+fn a_network_that_is_down_for_a_moment_ends_nothing() {
+    let network = MemoryNetwork::new(LinkConditions::default(), 1);
+    let is_down = Rc::new(Cell::new(false));
+    let mut sessions: Vec<_> = (0..2u8)
+        .map(|local| {
+            let end = Flaky {
+                end: network.endpoint(),
+                is_down: is_down.clone(),
+            };
+            let id = SimulationConfig::new(1, 0, "x");
+            let mut config = SessionConfig::new(2, local, SyncMode::Lockstep, id);
+            config.keep_journal = local == 0;
+            let peers = vec![(1 - local, usize::from(1 - local))];
+            Session::new(config, Game::default(), end, peers).unwrap()
+        })
+        .collect();
+    for frame in 1..=60 {
+        is_down.set((20..30).contains(&frame));
+        for session in &mut sessions {
+            session.advance(5).unwrap();
+        }
+        network.step();
+    }
+    assert!(sessions[0].confirmed_tick().value() > 40);
+    assert!(sessions[0].stats().waits > 5);
+    assert!(sessions[0].journal().len() > 40);
+    assert!(sessions[1].journal().is_empty(), "it was told not to");
+}
+
+#[test]
+fn without_jitter_datagrams_keep_their_order() {
+    let conditions = LinkConditions {
+        latency: 1,
+        ..LinkConditions::default()
+    };
+    let network = MemoryNetwork::new(conditions, 1);
+    let (mut a, mut b) = (network.endpoint(), network.endpoint());
+    (0..5u8).for_each(|i| a.send(&1, &[i]).unwrap());
+    network.step();
+    let came: Vec<u8> = std::iter::from_fn(|| b.recv().unwrap())
+        .map(|(_, bytes)| bytes[0])
+        .collect();
+    assert_eq!(came, [0, 1, 2, 3, 4]);
 }
 
 #[test]

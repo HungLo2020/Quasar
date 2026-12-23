@@ -1,5 +1,5 @@
 //! Who is told of what.
-use quasar_core::FxHashSet;
+use quasar_core::FxHashMap;
 use std::hash::Hash;
 
 /// What one player knows of. Things come into it when they are near enough
@@ -19,7 +19,11 @@ use std::hash::Hash;
 /// # assert!(player.has(&1) && news.gone.is_empty());
 /// ```
 #[derive(Clone, Debug)]
-pub struct Known<K>(FxHashSet<K>);
+pub struct Known<K> {
+    /// Each with the number of the last look that found it near.
+    near: FxHashMap<K, u32>,
+    looks: u32,
+}
 
 /// What [`Known::look`] found.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,7 +41,10 @@ const STAYS: f64 = 1.1;
 
 impl<K> Default for Known<K> {
     fn default() -> Self {
-        Self(FxHashSet::default())
+        Self {
+            near: FxHashMap::default(),
+            looks: 0,
+        }
     }
 }
 
@@ -49,21 +56,22 @@ impl<K: Copy + Eq + Hash> Known<K> {
         things: impl IntoIterator<Item = T>,
         about: impl Fn(&T) -> (K, f64, f64),
     ) -> Look<K, T> {
-        let mut near = FxHashSet::with_capacity_and_hasher(self.0.len(), Default::default());
+        self.looks = self.looks.wrapping_add(1);
+        let now = self.looks;
         let mut new = Vec::new();
         for thing in things {
             let (key, away, reach) = about(&thing);
-            if self.0.contains(&key) {
+            if let Some(last) = self.near.get_mut(&key) {
                 if away <= reach * STAYS {
-                    near.insert(key);
+                    *last = now;
                 }
             } else if away <= reach {
                 new.push((away, thing));
             }
         }
         new.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let gone = self.0.difference(&near).copied().collect();
-        self.0 = near;
+        let gone = self.near.extract_if(|_, last| *last != now);
+        let gone = gone.map(|(key, _)| key).collect();
         Look {
             gone,
             new: new.into_iter().map(|(_, thing)| thing).collect(),
@@ -71,19 +79,19 @@ impl<K: Copy + Eq + Hash> Known<K> {
     }
 
     pub fn add(&mut self, key: K) {
-        self.0.insert(key);
+        self.near.insert(key, self.looks);
     }
 
     pub fn has(&self, key: &K) -> bool {
-        self.0.contains(key)
+        self.near.contains_key(key)
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.near.clear();
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &K> {
-        self.0.iter()
+        self.near.keys()
     }
 }
 

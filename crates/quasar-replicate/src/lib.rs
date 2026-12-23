@@ -54,7 +54,6 @@ pub mod stream;
 mod tcp;
 #[cfg(feature = "streams")]
 mod wait;
-mod wire;
 
 #[cfg(feature = "streams")]
 pub use connection::Connection;
@@ -74,7 +73,9 @@ pub use prediction::{
     Correction, InputLine, Prediction, PredictionModel, PredictionStats, Reconcile,
     SmoothPrediction,
 };
-pub use quasar_net::{LinkConditions, MemoryNetwork, MemoryTransport, Transport, UdpTransport};
+pub use quasar_net::{
+    LinkConditions, MemoryNetwork, MemoryTransport, Reader, Transport, UdpTransport, Writer,
+};
 #[cfg(feature = "streams")]
 pub use stream::{
     ByteStream, Frame, Framing, LengthPrefix, LengthPrefixed, MemoryConnector, MemoryListener,
@@ -86,4 +87,3 @@ pub use stream::{
 pub use tcp::{TcpClientTransport, TcpServerTransport};
 #[cfg(feature = "streams")]
 pub use wait::{Teller, WaitStream, Waiter, Waker, Woken};
-pub use wire::{Reader, Writer};

@@ -3,7 +3,7 @@
 //! and the game's own stages, over memory streams and TCP.
 use quasar_replicate::stream::{read_varint, write_varint};
 use quasar_replicate::*;
-use std::io;
+use std::io::{self, Write};
 use std::net::TcpListener;
 use std::time::Duration;
 
@@ -227,7 +227,6 @@ fn bad_frames_idle_peers_and_full_write_buffers_close_connections() {
     let quiet = server.listener().connect();
     server.update(0).unwrap();
     let ids = server.connections();
-    use std::io::Write;
     raw.write_all(&[0xff, 0xff, 0xff, 0x7f]).unwrap(); // a length over the cap
     server.update(10).unwrap();
     assert_eq!(server.receive(), None);
@@ -281,7 +280,6 @@ fn bad_frames_idle_peers_and_full_write_buffers_close_connections() {
 #[test]
 fn the_read_buffer_limit_applies_backpressure() {
     let (mut ours, theirs) = memory_stream_pair();
-    use std::io::Write;
     ours.write_all(&[0u8; 100_000]).unwrap();
     let config = StreamConfig {
         max_read_buffer: 20_000,
@@ -378,7 +376,6 @@ fn sends_are_numbered_and_reported_once_fully_written() {
 #[test]
 fn errors_come_back_typed_and_raw_bytes_can_be_read_first() {
     let (mut peer, ours) = memory_stream_pair();
-    use std::io::Write;
     let mut conn = StreamConnection::new(ours, framing(), State::Handshake);
     let config = StreamConfig {
         idle_timeout_ms: None,
@@ -452,7 +449,6 @@ fn a_stream_server_can_report_bad_packets_without_closing() {
     let mut client = server.listener().connect();
     server.update(0).unwrap();
     let id = server.connections()[0];
-    use std::io::Write;
     client.write_all(&[0xff, 0xff, 0xff, 0x7f]).unwrap();
     server.update(1).unwrap();
     let (got, stage, result) = server.receive_checked().unwrap();
@@ -714,4 +710,70 @@ fn taking_a_burst_scales_with_its_size() {
     let (small, large) = (best(64, 390), best(1, 64 * 390));
     println!("64 bursts of 390 packets: {small:?}, one of 24,960: {large:?}");
     assert!(large < small * 6, "{small:?} against {large:?}");
+}
+
+#[test]
+fn a_packet_that_never_fits_the_read_buffer_is_an_error() {
+    let config = StreamConfig {
+        max_read_buffer: 40_000,
+        ..StreamConfig::default()
+    };
+    let (mut peer, ours) = memory_stream_pair();
+    let mut conn = StreamConnection::new(ours, LengthPrefixed::u32_le(1 << 20), ());
+    peer.write_all(&100_000u32.to_le_bytes()).unwrap();
+    peer.write_all(&[0; 20_000]).unwrap();
+    conn.update(0, &config);
+    // It may still come.
+    assert!(conn.try_next_packet().unwrap().is_none());
+    peer.write_all(&[0; 80_000]).unwrap();
+    conn.update(0, &config);
+    let error = conn.try_next_packet().unwrap_err();
+    assert_eq!(error.kind, StreamErrorKind::Framing);
+    assert!(error.to_string().contains("read buffer"), "{error}");
+    assert!(conn.next_packet().is_none() && !conn.is_open());
+}
+
+#[test]
+fn a_varint_ends_after_five_bytes_whatever_the_limit() {
+    let mut framing = LengthPrefixed {
+        prefix: LengthPrefix::VarInt { max_bytes: 9 },
+        max_packet: 10,
+    };
+    assert!(framing.decode(&[0x80; 4]).unwrap().is_none());
+    assert!(framing.decode(&[0x80; 9]).is_err());
+}
+
+/// Gives what it is told to: streams, and errors.
+struct Doors(Vec<io::Result<MemoryStream>>);
+
+impl StreamListener for Doors {
+    type Stream = MemoryStream;
+    type Addr = ();
+    fn accept(&mut self) -> io::Result<Option<(MemoryStream, ())>> {
+        self.0.pop().transpose().map(|s| s.map(|s| (s, ())))
+    }
+}
+
+#[test]
+fn everyone_gets_a_turn_while_nobody_else_can_connect() {
+    let config = StreamConfig::default();
+    let (mut ends, streams): (Vec<_>, Vec<_>) = (0..3).map(|_| memory_stream_pair()).unzip();
+    let mut doors = vec![Err(io::ErrorKind::QuotaExceeded.into())];
+    doors.extend(streams.into_iter().rev().map(Ok));
+    let mut server = StreamServer::new(Doors(doors), config, || LengthPrefixed::u32_le(9), ());
+    for (i, end) in ends.iter_mut().enumerate() {
+        for k in 0..3u8 {
+            // The second one says something that is none.
+            let len = if (i, k) == (1, 1) { 200 } else { 2u32 };
+            end.write_all(&len.to_le_bytes()).unwrap();
+            end.write_all(&[i as u8, k]).unwrap();
+        }
+    }
+    assert!(server.update(0).is_err());
+    let came: Vec<_> = std::iter::from_fn(|| server.receive())
+        .map(|(_, (), packet)| [packet[0], packet[1]])
+        .collect();
+    let order = [[0, 0], [1, 0], [2, 0], [0, 1], [2, 1], [0, 2], [2, 2]];
+    assert_eq!(came, order);
+    assert_eq!(server.connections().len(), 2);
 }

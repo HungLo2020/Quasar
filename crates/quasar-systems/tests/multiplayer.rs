@@ -19,6 +19,8 @@ use quasar_systems::voxel::{VoxelPlugin, Voxels};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Steering {
@@ -121,12 +123,12 @@ fn menu() -> Scene {
 }
 
 fn game() -> App {
+    game_with(MultiplayerPlugin::default())
+}
+
+fn game_with(multiplayer: MultiplayerPlugin) -> App {
     let mut app = App::new();
-    app.add_plugins((
-        ComponentsPlugin,
-        ScenesPlugin::new("nowhere"),
-        MultiplayerPlugin::default(),
-    ));
+    app.add_plugins((ComponentsPlugin, ScenesPlugin::new("nowhere"), multiplayer));
     app.register_component::<Steering>()
         .register_component::<Health>()
         .register_component::<Secret>()
@@ -432,17 +434,13 @@ fn what_the_host_changes_arrives_and_what_it_hides_does_not() {
     assert!(!healths.iter(world).any(|h| h.0 == 9 || h.0 == 4));
 }
 
+fn say(world: &mut World, text: &str) {
+    let ask = |In(text): In<String>, mut ask: Ask<Say>| ask.send(Say { text });
+    world.run_system_cached_with(ask, text.to_owned()).unwrap();
+}
+
 #[test]
 fn asking_and_telling() {
-    let say = |world: &mut World, text: &str| {
-        let text = text.to_owned();
-        world
-            .run_system_cached_with(
-                |In(text): In<String>, mut ask: Ask<Say>| ask.send(Say { text }),
-                text,
-            )
-            .unwrap();
-    };
     // Alone it works as well.
     let mut alone = open(game(), "town");
     say(alone.world_mut(), "hello?");
@@ -467,6 +465,23 @@ fn asking_and_telling() {
     all.push(heard(1, "and me"));
     for i in [0, ann] {
         assert_eq!(party.world(i).resource::<Log>().0, all);
+    }
+
+    // On the way to another scene as well.
+    party.world(0).resource_mut::<Scenes>().open("menu");
+    for text in ["wait", "for", "me"] {
+        say(party.world(ann), text);
+        say(party.world(0), text);
+        party.run(2);
+    }
+    party.run(60);
+    for i in [0, ann] {
+        let log = &party.world(i).resource::<Log>().0[all.len()..];
+        for by in [1, 2] {
+            let theirs = log.iter().filter(|h| h.by.0 == by);
+            let theirs: Vec<_> = theirs.map(|h| h.text.as_str()).collect();
+            assert_eq!(theirs, ["wait", "for", "me"], "of {by} at {i}");
+        }
     }
 }
 
@@ -545,6 +560,364 @@ fn a_computer_where_nobody_plays() {
     party.run(30);
     assert!(party.place(0, 2).x > 3.0);
     assert_eq!(find_player(party.world(ann), 1), None);
+}
+
+#[test]
+fn a_server_has_a_place_for_one_more() {
+    let network = MemoryNetwork::new(LinkConditions::default(), 1);
+    let host = |without_me: bool| {
+        let mut app = game();
+        let mut m = app.world_mut().resource_mut::<Multiplayer>();
+        m.settings.most = 2;
+        m.host_on(AnyTransport::new(network.endpoint()));
+        if without_me {
+            m.without_me();
+        }
+        app
+    };
+    for (without_me, guests) in [(false, 1), (true, 2)] {
+        let host = host(without_me);
+        let at = if without_me { 4 } else { 0 };
+        let mut party = Party {
+            network: network.clone(),
+            apps: vec![host],
+        };
+        for _ in 0..3 {
+            let line = AnyTransport::new(network.endpoint());
+            let mut app = game();
+            let mut m = app.world_mut().resource_mut::<Multiplayer>();
+            m.join_on(line, AnyAddr::Number(at));
+            party.apps.push(app);
+        }
+        party.run(60);
+        let is_in = |a: &&App| a.world().resource::<Multiplayer>().is_joined();
+        assert_eq!(party.apps.iter().filter(is_in).count(), guests);
+    }
+}
+
+#[test]
+fn names_are_told_apart_and_everyone_keeps_their_own() {
+    let mut party = Party::new(LinkConditions::default(), open(game(), "town"));
+    // Nobody chose a name.
+    let guests = [party.join("Player", game()), party.join("Player", game())];
+    party.arrive();
+    party.run(5);
+    let m = party.world(guests[1]).resource::<Multiplayer>();
+    let mut names: Vec<_> = m.players().values().cloned().collect();
+    names.sort();
+    assert_eq!(names, ["Player", "Player 2", "host"]);
+    for (player, health) in [(2, 22), (3, 33)] {
+        let there = party.player(0, player);
+        party.world(0).get_mut::<Health>(there).unwrap().0 = health;
+    }
+    for guest in guests {
+        party.world(guest).resource_mut::<Multiplayer>().leave();
+    }
+    party.run(5);
+    party.join("Player", game());
+    party.run(5);
+    party.join("Player", game());
+    party.arrive();
+    party.run(5);
+    for (player, health) in [(4, 22), (5, 33)] {
+        let there = party.player(0, player);
+        let has = party.world(0).get::<Health>(there);
+        assert_eq!(has, Some(&Health(health)), "player {player}");
+    }
+}
+
+/// More than fit in a packet, that never stand still.
+fn restless(world: &mut World) -> Vec<Entity> {
+    let one = |i: u32| {
+        let at = Transform::from_xyz(i as f32, 0.0, 50.0);
+        (Shared::default(), Health(1000 + i), at)
+    };
+    world.spawn_batch((0..100).map(one)).collect()
+}
+
+fn shake(mut all: Query<(&mut Transform, &Health), With<Shared>>, clock: Res<Clock>) {
+    for (mut at, health) in &mut all {
+        if health.0 >= 1000 && at.translation.is_finite() {
+            at.translation.y = (clock.tick() % 7) as f32;
+        }
+    }
+}
+
+#[test]
+fn our_own_player_is_put_right_in_a_crowd() {
+    let mut host = game();
+    host.add_systems(FixedTick, shake.run_if(decides));
+    let mut party = Party::new(LinkConditions::default(), open(host, "town"));
+    restless(party.world(0));
+    let ann = party.join("ann", game());
+    party.arrive();
+    // Some of these come before the player, whatever the order.
+    restless(party.world(0));
+    party.run(30);
+    // A little, and then to another place.
+    for (by, jumps) in [(1.0, false), (90.0, true)] {
+        let there = party.player(0, 2);
+        let world = party.world(0);
+        let mut at = world.get_mut::<Transform>(there).unwrap();
+        at.translation.z += by;
+        let end = at.translation;
+        if jumps && let Some(mut motion) = world.get_mut::<quasar_components::Motion>(there) {
+            motion.jump();
+        }
+        party.run(90);
+        let here = party.place(ann, 2);
+        assert!((here - end).length() < 0.01, "{here} is not {end}");
+    }
+}
+
+#[test]
+fn what_is_nowhere_harms_nothing_else() {
+    let mut host = game();
+    host.add_systems(FixedTick, shake.run_if(decides));
+    let mut party = Party::new(LinkConditions::default(), open(host, "town"));
+    let all = restless(party.world(0));
+    let ann = party.join("ann", game());
+    let bob = party.join("bob", game());
+    party.arrive();
+    party.run(30);
+    // Two bodies blew up, and Ann's game says that she walks nowhere.
+    let mut at = party.world(0).get_mut::<Transform>(all[0]).unwrap();
+    at.rotation.x = f32::NAN;
+    let mut at = party.world(0).get_mut::<Transform>(all[1]).unwrap();
+    at.translation.x = f32::NAN;
+    party.press(ann, f32::NAN, 0.0);
+    party.run(30);
+    assert!(party.place(0, 2).x.is_nan());
+    let places = |party: &mut Party| -> Vec<(u32, Vec3)> {
+        let world = party.world(bob);
+        let mut all = world.query_filtered::<(&Health, &Transform), With<Replica>>();
+        let all = all.iter(world).filter(|(h, _)| h.0 >= 1000);
+        all.map(|(h, at)| (h.0, at.translation)).collect()
+    };
+    let before = places(&mut party);
+    party.run(3);
+    let after = places(&mut party);
+    // One that is at no distance is not near.
+    assert_eq!(after.len(), 99);
+    for ((id, was), (_, is)) in before.iter().zip(&after) {
+        assert!(is.is_finite());
+        assert_eq!(was != is, *id != 1000, "{id}: {was} to {is}");
+    }
+}
+
+/// Changes what the host says, or counts it, and what a player did.
+#[derive(Clone, Default)]
+struct Tampers {
+    with: Option<fn(&mut Value)>,
+    inputs: Option<fn(&mut wire::Inputs)>,
+    resources: Arc<AtomicUsize>,
+}
+
+impl std::fmt::Debug for Tampers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Tampers")
+    }
+}
+
+impl wire::NetFormat for Tampers {
+    fn write_from_host(&self, message: &wire::FromHost) -> Vec<u8> {
+        if matches!(message, wire::FromHost::Resource { .. }) {
+            self.resources.fetch_add(1, Ordering::Relaxed);
+        }
+        let mut value = serde_json::to_value(message).unwrap();
+        let things = value.pointer_mut("/Things/things");
+        if let (Some(with), Some(Value::Array(things))) = (self.with, things) {
+            things.iter_mut().for_each(with);
+        }
+        serde_json::to_vec(&value).unwrap()
+    }
+    fn write_inputs(&self, inputs: &wire::Inputs) -> Vec<u8> {
+        let mut inputs = inputs.clone();
+        if let Some(change) = self.inputs {
+            change(&mut inputs);
+        }
+        inputs.write(wire::PACKET)
+    }
+}
+
+fn hosts_with(format: Tampers) -> Party {
+    let host = game_with(MultiplayerPlugin {
+        format: Arc::new(format),
+        ..MultiplayerPlugin::default()
+    });
+    Party::new(LinkConditions::default(), open(host, "town"))
+}
+
+/// A host that lies is left, and nothing worse.
+#[test]
+fn a_host_that_says_nonsense_is_left() {
+    let lies: [fn(&mut Value); 5] = [
+        |thing| {
+            if let Some(ids) = thing.pointer_mut("/Here/ids") {
+                *ids = json!([]);
+            }
+        },
+        // The door is its own handle.
+        |thing| {
+            if let Some(Value::Array(ids)) = thing.pointer_mut("/Here/ids")
+                && ids.len() == 2
+            {
+                ids[1] = ids[0].clone();
+            }
+        },
+        |thing| {
+            if let Some(Value::Array(ids)) = thing.pointer_mut("/Here/ids") {
+                ids.push(json!(77));
+            }
+        },
+        // It hangs on itself.
+        |thing| {
+            if let Some(Value::Object(here)) = thing.get_mut("Here") {
+                here["on"] = here["ids"][0].clone();
+            }
+        },
+        |thing| *thing = json!({"Set": ["door", 5]}),
+    ];
+    for (i, lie) in lies.into_iter().enumerate() {
+        let mut party = hosts_with(Tampers {
+            with: Some(lie),
+            ..Tampers::default()
+        });
+        let ann = party.join("ann", game());
+        party.run(60);
+        let m = party.world(ann).resource::<Multiplayer>();
+        assert!(m.is_alone(), "lie {i}");
+        assert_eq!(m.problem(), Some("misunderstood the host"), "lie {i}");
+        assert_eq!(party.world(0).resource::<Multiplayer>().players().len(), 1);
+    }
+}
+
+/// So does a player who lies: only their own player is theirs.
+#[test]
+fn a_player_who_sends_nonsense_moves_nobody_else() {
+    let lies: [fn(&mut wire::Inputs); 5] = [
+        // For everything there is.
+        |inputs| {
+            let all = |(_, kind, what): (_, u8, Vec<u8>)| {
+                (0..40).map(move |id| (NetworkId(id), kind, what.clone()))
+            };
+            for tick in &mut inputs.ticks {
+                *tick = std::mem::take(tick).into_iter().flat_map(all).collect();
+            }
+        },
+        |inputs| inputs.first = u32::MAX - inputs.ticks.len() as u32,
+        |inputs| inputs.ticks.iter_mut().flatten().for_each(|i| i.1 = 200),
+        |inputs| {
+            inputs
+                .ticks
+                .iter_mut()
+                .flatten()
+                .for_each(|i| i.2 = vec![9])
+        },
+        |inputs| inputs.seen = -1e300,
+    ];
+    for (i, lie) in lies.into_iter().enumerate() {
+        let mut party = Party::new(LinkConditions::default(), open(game(), "town"));
+        let liar = game_with(MultiplayerPlugin {
+            format: Arc::new(Tampers {
+                inputs: Some(lie),
+                ..Tampers::default()
+            }),
+            ..MultiplayerPlugin::default()
+        });
+        let ann = party.join("ann", liar);
+        let bob = party.join("bob", game());
+        party.arrive();
+        let at = [1, 3].map(|p| party.place(0, p));
+        party.press(ann, 1.0, 0.0);
+        party.run(30);
+        assert_eq!([1, 3].map(|p| party.place(0, p)), at, "lie {i}");
+        party.press(bob, 0.0, 1.0);
+        party.run(30);
+        assert!(party.place(0, 3).z > 2.0, "lie {i}");
+    }
+}
+
+#[test]
+fn what_is_shared_can_change_places_in_one_tick() {
+    let mut party = Party::new(LinkConditions::default(), open(game(), "town"));
+    let one = |health| (Health(health), Transform::default());
+    let world = party.world(0);
+    let first = world.spawn((one(100), Shared::default())).id();
+    let second = world.spawn(one(101)).id();
+    let part = world.spawn((one(102), ChildOf(first))).id();
+    let ann = party.join("ann", game());
+    party.arrive();
+    party.run(5);
+    // Health, and that of what it hangs on.
+    let seen = |party: &mut Party| -> Vec<(u32, u32)> {
+        let world = party.world(ann);
+        let mut all = world.query::<(&Health, Option<&ChildOf>)>();
+        let health = |e: Entity| world.get::<Health>(e).map_or(0, |h| h.0);
+        let all = all
+            .iter(world)
+            .map(|(h, on)| (h.0, on.map_or(0, |on| health(on.parent()))));
+        let mut all: Vec<_> = all.filter(|(h, _)| *h >= 100).collect();
+        all.sort_unstable();
+        all
+    };
+    assert_eq!(seen(&mut party), [(100, 0), (102, 100)]);
+    let world = party.world(0);
+    world.entity_mut(first).remove::<Shared>();
+    world.entity_mut(second).insert(Shared::default());
+    party.run(5);
+    assert_eq!(seen(&mut party), [(101, 0)]);
+    party.world(0).entity_mut(part).insert(ChildOf(second));
+    party.run(5);
+    assert_eq!(seen(&mut party), [(101, 0), (102, 101)]);
+    let world = party.world(0);
+    world.entity_mut(part).despawn();
+    world.spawn((one(103), ChildOf(second)));
+    party.run(5);
+    assert_eq!(seen(&mut party), [(101, 0), (103, 101)]);
+    party.world(0).entity_mut(second).despawn();
+    party.run(5);
+    assert_eq!(seen(&mut party), []);
+}
+
+#[test]
+fn a_shared_resource_is_sent_once_while_the_world_loads() {
+    let format = Tampers::default();
+    let count = format.resources.clone();
+    let mut party = hosts_with(format);
+    let one = |i| (Shared::default(), Health(i), Transform::default());
+    party.world(0).spawn_batch((0..2000).map(one));
+    let ann = party.join("ann", game());
+    let mut ticks = 0;
+    let is_joining = |party: &mut Party| {
+        let m = party.world(ann).resource::<Multiplayer>();
+        m.is_joining()
+    };
+    while is_joining(&mut party) {
+        party.run(1);
+        ticks += 1;
+        assert!(ticks < 600);
+    }
+    assert!(ticks > 10, "it takes a while: {ticks}");
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+    // Looked at, but the same; and then another one.
+    party.world(0).resource_mut::<Score>().0 = 0;
+    party.run(5);
+    party.world(0).resource_mut::<Score>().0 = 8;
+    party.run(5);
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+    assert_eq!(party.world(ann).resource::<Score>().0, 8);
+}
+
+#[test]
+#[should_panic(expected = "bytes in a packet")]
+fn an_input_that_is_too_large_is_found_while_testing() {
+    use wire::NetFormat;
+    let inputs = wire::Inputs {
+        ticks: vec![vec![(NetworkId(1), 0, vec![0; 2000])]],
+        ..wire::Inputs::default()
+    };
+    wire::Checked(wire::UsualMessages).write_inputs(&inputs);
 }
 
 #[test]

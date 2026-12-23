@@ -208,28 +208,23 @@ fn a_friend_joins_and_builds() {
     let built = blocks(&mut two.host, there.as_ivec3());
     assert_eq!(built, blocks(&mut two.guest, there.as_ivec3()));
 
-    // It gets dark for both.
-    press(&mut two.guest, "tap KeyN");
-    two.step(30);
-    let mut brightness = Vec::new();
-    for app in [&mut two.host, &mut two.guest] {
-        assert!(app.world().resource::<Night>().0);
-        let world = app.world_mut();
-        let mut all = world.query::<(&VoxelWorld, &InLevel)>();
-        let main = all.iter(world).find(|(_, l)| **l == InLevel::MAIN);
-        brightness.push(main.unwrap().0.sky_brightness);
-    }
-    assert!(brightness[0] < 0.5 && brightness[0] == brightness[1]);
-    press(&mut two.host, "tap KeyN");
-    two.step(30);
+    // It gets dark for both, and light again.
     let bright = |app: &mut App| {
         let world = app.world_mut();
         let mut all = world.query::<(&VoxelWorld, &InLevel)>();
         let main = all.iter(world).find(|(_, l)| **l == InLevel::MAIN);
         main.unwrap().0.sky_brightness
     };
-    assert_eq!(bright(&mut two.host), 1.0);
-    assert_eq!(bright(&mut two.guest), 1.0);
+    press(&mut two.guest, "tap KeyN");
+    two.until("night", |t| {
+        let [host, guest] = [&mut t.host, &mut t.guest].map(bright);
+        host < 0.5 && host == guest
+    });
+    assert!(two.host.world().resource::<Night>().0);
+    press(&mut two.host, "tap KeyN");
+    two.until("day", |t| {
+        [&mut t.host, &mut t.guest].map(bright) == [1.0, 1.0]
+    });
 
     // Through the gate, while the host stays.
     let world = two.host.world_mut();

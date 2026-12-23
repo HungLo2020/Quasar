@@ -1,9 +1,9 @@
 //! Playing with a friend by name instead of an address: through the store
 //! where players have an account.
 //!
-//! A [`Platform`] is what Quasar needs of such a store. `quasar-steam` has
-//! the one for Steam, and [`PretendStore`] is for trying out menus and for
-//! tests. Without any the game runs as always.
+//! A [`Platform`] is what Quasar needs of such a store. None is built in yet:
+//! [`PretendStore`] is for trying out menus and for tests. Without any the
+//! game runs as always.
 //!
 //! ```
 //! use quasar_runtime::prelude::*;

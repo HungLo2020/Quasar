@@ -196,6 +196,8 @@ pub struct SmoothPrediction {
     /// Where it was after each of our ticks that the host has yet to see.
     been: VecDeque<(u32, DVec3)>,
     jumps: Option<u8>,
+    /// Up to this tick mistakes were made good.
+    corrected: Option<u32>,
 }
 
 /// What [`SmoothPrediction::correct`] wants done.
@@ -227,7 +229,8 @@ impl SmoothPrediction {
     }
 
     /// The host has it at `place`, after our input of the tick `used`.
-    /// `jumps` is its [`Moved::jumps`](crate::Moved::jumps).
+    /// `jumps` is its [`Moved::jumps`](crate::Moved::jumps). What is told
+    /// twice, or late, changes nothing.
     pub fn correct(&mut self, used: u32, place: DVec3, jumps: u8) -> Option<Correction> {
         while self.been.front().is_some_and(|(tick, _)| *tick < used) {
             self.been.pop_front();
@@ -235,6 +238,10 @@ impl SmoothPrediction {
         let (_, was) = self.been.front().filter(|(tick, _)| *tick == used)?;
         let off = place - *was;
         let jumped = self.jumps.replace(jumps).is_some_and(|j| j != jumps);
+        if !jumped && self.corrected == Some(used) {
+            return None;
+        }
+        self.corrected = Some(used);
         if jumped || off.length() > FAR {
             self.been.clear();
             Some(Correction::There)
@@ -408,6 +415,8 @@ mod tests {
             off -= step;
         }
         assert!(off.z < 0.42 && off.z > 0.4, "{off}");
+        assert_eq!(own.correct(6, at(6) + DVec3::Z, 0), None, "told again");
+        assert_eq!(own.correct(5, at(5) + DVec3::Z, 0), None, "told late");
         assert_eq!(own.correct(6, at(6), 1), Some(Correction::There));
         assert_eq!(own.correct(7, at(7), 1), None, "it starts over");
         own.note(11, at(11));
