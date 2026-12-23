@@ -227,10 +227,15 @@ fn what_was_dug_is_there_when_the_terrain_comes_back() {
 fn the_land_is_seen_from_the_camera_of_this_player() {
     let (mut app, entity) = app(Terrain::default());
     let world = app.world_mut();
-    let camera = |y: f32| (Camera::default(), Transform::from_xyz(100.0, y, 0.0));
-    world.spawn((camera(500.0), Elsewhere));
-    world.spawn(camera(15.0));
-    world.spawn((camera(300.0), Elsewhere));
+    let camera = |order, y| {
+        let camera = Camera {
+            order,
+            ..Camera::default()
+        };
+        (camera, Transform::from_xyz(100.0, y, 0.0))
+    };
+    world.spawn(camera(0, 15.0));
+    world.spawn((camera(-1, 300.0), Elsewhere));
     run(&mut app, 1);
     app.world_mut().run_schedule(Extract);
     let view = app.world().get::<TerrainView>(entity).unwrap();
