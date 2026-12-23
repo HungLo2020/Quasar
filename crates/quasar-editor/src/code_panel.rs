@@ -175,6 +175,10 @@ impl Default for CodePanels {
     }
 }
 
+fn add(ui: &mut Ui, parent: NodeId, widget: Widget, item: LayoutItem) -> NodeId {
+    ui.add_child(parent, widget, item).expect("parent exists")
+}
+
 fn hstack(gap: f32) -> Widget {
     Widget::Panel {
         layout: PanelLayout::Stack {
@@ -563,9 +567,6 @@ impl CodePanels {
         row: f32,
     ) {
         let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
-        let add = |ui: &mut Ui, parent: NodeId, widget: Widget, item: LayoutItem| {
-            ui.add_child(parent, widget, item).expect("parent exists")
-        };
         let Some(ws) = editor.extension::<CodeWorkspace>() else {
             add(
                 ui,
@@ -846,69 +847,7 @@ impl CodePanels {
         // Find, go to line and rename bars.
         if let Some(f) = ws.active_file() {
             if ws.find_open {
-                let bar = add(ui, main, hstack(3.0), line);
-                let q = f.find.search.query.clone();
-                self.field(ui, bar, &q, "find", Length::Fixed(220.0), Field::Find, row);
-                let n = f.find_matches().map_or(0, |m| m.len());
-                let count = format!("{n} found");
-                add(
-                    ui,
-                    bar,
-                    Widget::Label {
-                        text: UiText::literal(count.clone()),
-                        style: TextStyle::Small,
-                        wrap: Default::default(),
-                        max_width: None,
-                    },
-                    LayoutItem::size(Length::Fixed(w(&count)), Length::Fixed(row)),
-                );
-                for (text, request) in [
-                    ("▲", find_request(ws, f, json!({"backward": true}))),
-                    ("▼", find_request(ws, f, json!({}))),
-                ] {
-                    let a = cmd(request);
-                    add(
-                        ui,
-                        bar,
-                        button(text, a),
-                        LayoutItem::size(Length::Fixed(24.0), Length::Fixed(row)),
-                    );
-                }
-                if f.replacing {
-                    let r = f.find.replace.clone();
-                    self.field(
-                        ui,
-                        bar,
-                        &r,
-                        "replace",
-                        Length::Fixed(180.0),
-                        Field::Replace,
-                        row,
-                    );
-                    for (text, all) in [("Replace", false), ("All", true)] {
-                        let more = json!({"replace": r, "all": all});
-                        let a = cmd(find_request(ws, f, more));
-                        add(
-                            ui,
-                            bar,
-                            button(text, a),
-                            LayoutItem::size(Length::Fixed(w(text)), Length::Fixed(row)),
-                        );
-                    }
-                }
-                let a = cmd(req("code.panel", json!({"find": false})));
-                add(
-                    ui,
-                    bar,
-                    Widget::Spacer,
-                    LayoutItem::size(Length::Fill, Length::Fixed(row)),
-                );
-                add(
-                    ui,
-                    bar,
-                    button("×", a),
-                    LayoutItem::size(Length::Fixed(22.0), Length::Fixed(row)),
-                );
+                self.find_bar(ui, main, ws, f, cmd, row);
             }
             if ws.goto_open {
                 let bar = add(ui, main, hstack(3.0), line);
@@ -950,6 +889,85 @@ impl CodePanels {
         }
     }
 
+    fn find_bar(
+        &mut self,
+        ui: &mut Ui,
+        main: NodeId,
+        ws: &CodeWorkspace,
+        f: &CodeEditor,
+        cmd: &mut dyn FnMut(ActionRequest) -> ActionId,
+        row: f32,
+    ) {
+        let bar = add(
+            ui,
+            main,
+            hstack(3.0),
+            LayoutItem::size(Length::Fill, Length::Fixed(row)),
+        );
+        let q = f.find.search.query.clone();
+        self.field(ui, bar, &q, "find", Length::Fixed(220.0), Field::Find, row);
+        let n = f.find_matches().map_or(0, |m| m.len());
+        let count = format!("{n} found");
+        add(
+            ui,
+            bar,
+            Widget::Label {
+                text: UiText::literal(count.clone()),
+                style: TextStyle::Small,
+                wrap: Default::default(),
+                max_width: None,
+            },
+            LayoutItem::size(Length::Fixed(w(&count)), Length::Fixed(row)),
+        );
+        for (text, request) in [
+            ("▲", find_request(ws, f, json!({"backward": true}))),
+            ("▼", find_request(ws, f, json!({}))),
+        ] {
+            let a = cmd(request);
+            add(
+                ui,
+                bar,
+                button(text, a),
+                LayoutItem::size(Length::Fixed(24.0), Length::Fixed(row)),
+            );
+        }
+        if f.replacing {
+            let r = f.find.replace.clone();
+            self.field(
+                ui,
+                bar,
+                &r,
+                "replace",
+                Length::Fixed(180.0),
+                Field::Replace,
+                row,
+            );
+            for (text, all) in [("Replace", false), ("All", true)] {
+                let more = json!({"replace": r, "all": all});
+                let a = cmd(find_request(ws, f, more));
+                add(
+                    ui,
+                    bar,
+                    button(text, a),
+                    LayoutItem::size(Length::Fixed(w(text)), Length::Fixed(row)),
+                );
+            }
+        }
+        let a = cmd(req("code.panel", json!({"find": false})));
+        add(
+            ui,
+            bar,
+            Widget::Spacer,
+            LayoutItem::size(Length::Fill, Length::Fixed(row)),
+        );
+        add(
+            ui,
+            bar,
+            button("×", a),
+            LayoutItem::size(Length::Fixed(22.0), Length::Fixed(row)),
+        );
+    }
+
     #[allow(unused_variables)]
     fn build_terminal(
         &mut self,
@@ -959,9 +977,6 @@ impl CodePanels {
         cmd: &mut dyn FnMut(ActionRequest) -> ActionId,
         row: f32,
     ) {
-        let add = |ui: &mut Ui, parent: NodeId, widget: Widget, item: LayoutItem| {
-            ui.add_child(parent, widget, item).expect("parent exists")
-        };
         let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
         #[cfg(not(feature = "terminal"))]
         {
