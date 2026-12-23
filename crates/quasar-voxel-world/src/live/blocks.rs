@@ -186,6 +186,12 @@ impl BlockSet {
     /// ]
     ///
     /// [[block]]
+    /// name = "fence"
+    /// texture = "blocks/planks.png"
+    /// box = [[0, 0, 0.4], [1, 1, 0.6]]
+    /// solid_boxes = [[[0, 0, 0.4], [1, 1.5, 0.6]]]    # too high to jump over
+    ///
+    /// [[block]]
     /// name = "flower"
     /// texture = "blocks/flower.png"
     /// shape = "cross"                 # two crossed pictures
@@ -270,6 +276,18 @@ impl BlockSet {
                 return Err("a box must be [[min], [max]] within 0 and 1".into());
             }
             _ => return Err("give only one of height, box and boxes".into()),
+        }
+        if let Some(solid) = r.solid_boxes {
+            let fits = |[min, max]: &[[f32; 3]; 2]| {
+                let most = [1.0, 2.0, 1.0];
+                (0..3).all(|i| 0.0 <= min[i] && min[i] < max[i] && max[i] <= most[i])
+            };
+            if solid.is_empty() || !solid.iter().all(fits) {
+                return Err(
+                    "a solid box must be [[min], [max]] within 0 and 1, and at most 2 high".into(),
+                );
+            }
+            def = def.with_solid_boxes(solid);
         }
         if r.shape == Form::Cross {
             def.faces = [FaceShape::None; 6];
@@ -410,6 +428,7 @@ struct Record {
     #[serde(rename = "box")]
     bounds: Option<[[f32; 3]; 2]>,
     boxes: Option<Vec<[[f32; 3]; 2]>>,
+    solid_boxes: Option<Vec<[[f32; 3]; 2]>>,
     #[serde(default)]
     shape: Form,
     /// Whether things bump into it.
@@ -493,6 +512,10 @@ mod tests {
             (
                 "name = \"a\"\ncolor = \"#fff000\"\nboxes = [[[0, 0, 0], [1, 2, 1]]]",
                 "within 0 and 1",
+            ),
+            (
+                "name = \"a\"\ncolor = \"#fff000\"\nsolid_boxes = [[[0, 0, 0], [1, 2.5, 1]]]",
+                "at most 2 high",
             ),
             (
                 "name = \"a\"\ncolor = \"#fff000\"\nheight = 0.5\nboxes = []",

@@ -28,7 +28,9 @@ pub enum Cell {
     #[default]
     Open,
     Full,
-    /// Only between two corners, each from 0 to 1.
+    /// Only between two corners, each from 0 to 1. It may reach up into the
+    /// cell above, to a height of 2, such as a fence that is too high to jump
+    /// over (see [`BlockSource::has_tall_cells`]).
     Part([Vec3; 2]),
     /// In several boxes like that, such as a stair or a fence. Cells of the
     /// same shape can share one list.
@@ -66,6 +68,11 @@ pub trait BlockSource: Send + Sync {
     /// How solid one cell is, anywhere. [`Cell::Open`] where nothing is
     /// loaded.
     fn cell(&self, cell: IVec3) -> Cell;
+    /// Whether any [`Cell::Part`] reaches up into the cell above. Then rays
+    /// and searches also ask about the cell below each that they pass.
+    fn has_tall_cells(&self) -> bool {
+        false
+    }
 }
 
 /// What is solid in a chunk.
@@ -85,6 +92,8 @@ struct Cells {
     full: [u64; 64],
     /// The boxes in cells that are only partly solid, by cell.
     parts: Vec<Part>,
+    /// Whether any of those reaches up into the cell above.
+    tall: bool,
 }
 
 /// A box in a cell.
@@ -122,6 +131,7 @@ impl Solid {
         let mut solid = Cells {
             full: [0; 64],
             parts: Vec::new(),
+            tall: false,
         };
         for i in 0..(EDGE * EDGE * EDGE) as usize {
             match cell(local(i)) {
@@ -132,6 +142,7 @@ impl Solid {
                     .extend(other.boxes().iter().map(|part| (i as u16, *part))),
             }
         }
+        solid.tall = solid.parts.iter().any(|(_, [_, max])| max.y > 1.0);
         if solid.full.iter().all(|w| *w == u64::MAX) {
             Self::FULL
         } else if solid.parts.is_empty() && solid.full.iter().all(|w| *w == 0) {
@@ -143,6 +154,11 @@ impl Solid {
 
     fn is_open(&self) -> bool {
         matches!(self.0, Inner::Open)
+    }
+
+    /// Whether something reaches up out of its cell.
+    fn is_tall(&self) -> bool {
+        matches!(&self.0, Inner::Cells(cells) if cells.tall)
     }
 
     fn is_full(&self, local: IVec3) -> bool {
@@ -448,14 +464,34 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         self.scale
     }
 
-    /// Whether `check` says yes to a solid box in a cell, from 0 to 1.
+    /// Whether `check` says yes to what is solid in a cell, in boxes from 0
+    /// to 1, also of the one below that reaches up into it.
     fn any(&self, cell: IVec3, check: &mut impl FnMut([Vec3; 2]) -> bool) -> bool {
         let (chunk, local) = split(cell);
-        match (self.solids.get(&chunk), &self.source) {
-            (Some(solid), _) => solid.any(local, check),
-            (None, Some(source)) => source.cell(cell).boxes().iter().any(|b| check(*b)),
+        let solid = self.solids.get(&chunk);
+        let (under, local_under) = match local.y {
+            0 => (self.solids.get(&(chunk - IVec3::Y)), local.with_y(EDGE - 1)),
+            _ => (solid, local - IVec3::Y),
+        };
+        let mut own = |[a, b]: [Vec3; 2]| a.y < 1.0 && check([a, b.with_y(b.y.min(1.0))]);
+        let found = match (solid, &self.source) {
+            (Some(solid), _) => solid.any(local, &mut own),
+            (None, Some(source)) => source.cell(cell).boxes().iter().any(|b| own(*b)),
             (None, None) => false,
-        }
+        };
+        let mut high = |[a, b]: [Vec3; 2]| {
+            b.y > 1.0 && check([a.with_y((a.y - 1.0).max(0.0)), b.with_y(b.y - 1.0)])
+        };
+        found
+            || match (under, &self.source) {
+                (Some(solid), _) => solid.is_tall() && solid.any(local_under, &mut high),
+                (None, Some(source)) if source.has_tall_cells() => source
+                    .cell(cell - IVec3::Y)
+                    .boxes()
+                    .iter()
+                    .any(|b| high(*b)),
+                _ => false,
+            }
     }
 
     fn is_full(&self, cell: IVec3) -> bool {
@@ -495,7 +531,8 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         let keep = !solid.is_open() || self.source.is_some();
         let old = self.solids.get(&chunk);
         let other = difference(old.unwrap_or(&Solid::OPEN), &solid);
-        if old.is_some() != keep {
+        let was_tall = old.is_some_and(Solid::is_tall);
+        if old.is_some() != keep || was_tall != solid.is_tall() {
             self.bounds = None;
         }
         match keep {
@@ -631,10 +668,11 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         let bounds = *self.bounds.get_or_insert_with(|| {
             let each = solids.keys().map(|c| (*c, *c));
             let around = each.reduce(|(lo, hi), (c, _)| (lo.min(c), hi.max(c)));
+            let is_tall = solids.values().any(Solid::is_tall);
             around.map(|(lo, hi)| {
                 (
                     (lo * EDGE).as_dvec3(),
-                    ((hi + IVec3::ONE) * EDGE).as_dvec3(),
+                    ((hi + IVec3::ONE) * EDGE + IVec3::Y * i32::from(is_tall)).as_dvec3(),
                 )
             })
         });
@@ -1088,11 +1126,13 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         let cells = [center - around, center + around].map(|v| (v / self.scale).floor());
         let check = |chunk: IVec3, solid: &Solid| {
             let corner = (chunk * EDGE - self.base).as_vec3();
-            if solid.is_open() || !touches(corner, corner + edge) {
+            let up = Vec3::Y * f32::from(u8::from(solid.is_tall()));
+            if solid.is_open() || !touches(corner, corner + edge + up) {
                 return false;
             }
             let last = edge - 1.0;
-            let [lo, hi] = cells.map(|c| (c - corner).clamp(Vec3::ZERO, last).as_ivec3());
+            let [lo, hi] = [cells[0] - up, cells[1]];
+            let [lo, hi] = [lo, hi].map(|c| (c - corner).clamp(Vec3::ZERO, last).as_ivec3());
             (lo.y..=hi.y).any(|y| {
                 (lo.z..=hi.z).any(|z| {
                     (lo.x..=hi.x).any(|x| {
@@ -1108,7 +1148,8 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         };
         let far = Vec3::splat((SEARCHED * EDGE) as f32);
         let middle = (center / self.scale).floor();
-        let [lo, hi] = cells
+        let down = Vec3::Y * f32::from(u8::from(source.has_tall_cells()));
+        let [lo, hi] = [cells[0] - down, cells[1]]
             .map(|c| c.clamp(middle - far, middle + far).as_ivec3())
             .map(|c| split(self.base.saturating_add(c)).0);
         let layers = source.layers();

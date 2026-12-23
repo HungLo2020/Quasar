@@ -408,7 +408,7 @@ impl BlockSource for Own {
 }
 
 /// A game with ground of its own. Its `world` is that ground.
-fn own(blocks: Arc<Own>) -> Game {
+fn own(blocks: Arc<dyn BlockSource>) -> Game {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("blocks.toml"), BLOCKS).unwrap();
     let mut app = App::new();
@@ -520,6 +520,9 @@ impl BlockSource for Shared {
     }
     fn cell(&self, cell: IVec3) -> Cell {
         solid_cell(&self.0.read().unwrap(), cell)
+    }
+    fn has_tall_cells(&self) -> bool {
+        true
     }
 }
 
@@ -688,4 +691,63 @@ fn things_stand_on_stairs_and_wait_for_columns_put_in_by_hand() {
     near(game.at(waits).y, 0.15, 0.02);
     // Those over nothing wait where they are, for the ground to come back.
     near(game.at(low).y, -0.35, 0.02);
+}
+
+#[test]
+fn a_fence_is_solid_higher_than_its_block() {
+    let fence = "[[block]]\nname = \"fence\"\ncolor = \"#888888\"\n\
+        box = [[0, 0, 0.4], [1, 1, 0.6]]\nsolid_boxes = [[[0, 0, 0.4], [1, 1.5, 0.6]]]\n";
+    let fenced = || {
+        let blocks = BlockSet::from_toml(fence).unwrap();
+        let by_hand = VoxelsConfig {
+            by_hand: true,
+            bottom: -16,
+            height: 32,
+            ..VoxelsConfig::default()
+        };
+        let mut voxels = Voxels::new(VoxelSetup::new(blocks), by_hand);
+        voxels.insert_column(0, 0, []).unwrap();
+        // In the highest row of its chunk, so that it reaches into the next.
+        for x in 0..16 {
+            voxels.set(IVec3::new(x, -1, 4), "fence").unwrap();
+        }
+        voxels
+    };
+    let voxels = fenced();
+    let blocked = |y: f32| {
+        let low = Vec3::new(3.2, y, 4.45);
+        voxels.is_blocked(low, low + 0.1)
+    };
+    assert_eq!((blocked(0.35), blocked(0.55)), (true, false));
+
+    // As a world of Quasar's, and as one that physics asks.
+    for is_own in [true, false] {
+        let mut game = own(Arc::new(Shared(RwLock::new(fenced()))));
+        if is_own {
+            let world = game.app.world_mut();
+            world.despawn(game.world);
+            world.spawn((fenced(), Transform::IDENTITY));
+        }
+        let shape = Collider::cuboid(0.6, 0.6, 0.6);
+        let at = Transform::from_xyz(5.5, 2.0, 4.5);
+        let body = Body {
+            lock_turn: [true; 3],
+            ..Body::default()
+        };
+        let cube = game.app.world_mut().spawn((body, shape, at)).id();
+        game.app.run_ticks(60);
+        near(game.at(cube).y, 0.8, 0.02);
+        let physics = game.app.world().resource::<Physics>();
+        // The second one passes where physics has made nothing.
+        for (x, y, hits) in [(3.5, 0.4, true), (12.5, 0.4, true), (12.5, 0.6, false)] {
+            let hit = physics.cast_ray(Vec3::new(x, y, 1.0), Vec3::Z, 9.0);
+            assert_eq!(hit.map(|h| h.normal), hits.then_some(Vec3::NEG_Z));
+            if let Some(hit) = hit {
+                near(hit.distance, 3.4, 1e-3);
+            }
+        }
+        let low = physics.within(Vec3::new(12.5, 0.55, 4.5), 0.1);
+        let high = physics.within(Vec3::new(12.5, 0.65, 4.5), 0.1);
+        assert_eq!((low.len(), high.len()), (1, 0), "{is_own}");
+    }
 }

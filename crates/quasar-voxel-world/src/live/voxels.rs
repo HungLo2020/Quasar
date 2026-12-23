@@ -620,22 +620,25 @@ impl Voxels {
         (loaded as u32, ((2 * r + 1) * (2 * r + 1)) as u32)
     }
 
-    /// The boxes things bump into in `cell`, within the cell (0 to 1).
+    /// The boxes things bump into in `cell`, from 0 to 1 within the cell. A
+    /// block that is [solid higher than its cell](BlockDef::with_solid_boxes)
+    /// reaches up to 2.
     pub fn solid_boxes(&self, cell: IVec3) -> impl Iterator<Item = [Vec3; 2]> + '_ {
         let def = self.blocks.catalog.get(self.block(cell));
         let def = def.filter(|def| def.collision);
         let turn = match def {
-            Some(def) if def.is_partial() => self.orientation(cell),
+            Some(def) if !def.is_solid_cube() => self.orientation(cell),
             _ => Orientation::IDENTITY,
         };
-        def.into_iter().flat_map(move |def| def.turned_boxes(turn))
+        def.into_iter().flat_map(move |def| def.solid_boxes(turn))
     }
 
     /// Whether a box in the world touches something solid. What is not
     /// loaded counts as solid, so nothing falls out of the world.
     pub fn is_blocked(&self, min: Vec3, max: Vec3) -> bool {
         let (lo, hi) = (min.floor().as_ivec3(), max.floor().as_ivec3());
-        for y in lo.y..=hi.y {
+        // One lower as well: a fence reaches up into the cell above.
+        for y in lo.y - 1..=hi.y {
             for z in lo.z..=hi.z {
                 for x in lo.x..=hi.x {
                     let cell = IVec3::new(x, y, z);

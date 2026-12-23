@@ -76,6 +76,11 @@ pub struct BlockDef {
     /// of them. Empty for any other block.
     #[cfg_attr(feature = "serde", serde(default))]
     pub boxes: Vec<[[f32; 3]; 2]>,
+    /// Where it is solid, if that is not where it looks to be
+    /// ([`with_solid_boxes`](BlockDef::with_solid_boxes)). Empty for any
+    /// other block.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub solid: Vec<[[f32; 3]; 2]>,
     /// How heavy it is for its size, where a grid has weight: 1 is like
     /// anything else without a density of its own.
     #[cfg_attr(feature = "serde", serde(default = "unit_density"))]
@@ -184,6 +189,7 @@ impl BlockDef {
             collision: true,
             bounds: UNIT_BOUNDS,
             boxes: Vec::new(),
+            solid: Vec::new(),
             density: 1.0,
         }
     }
@@ -240,6 +246,18 @@ impl BlockDef {
         }
         def
     }
+    /// Makes the block solid in other places than it looks: a fence that is
+    /// too high to jump over, or a model with a simple shape. The boxes may
+    /// reach up into the cell above, to a height of 2.
+    pub fn with_solid_boxes(mut self, boxes: impl IntoIterator<Item = [[f32; 3]; 2]>) -> Self {
+        let most = [1., 2., 1.];
+        let boxes = boxes.into_iter().map(|[min, max]| {
+            let min: [f32; 3] = std::array::from_fn(|a| min[a].clamp(0., most[a]));
+            [min, std::array::from_fn(|a| max[a].clamp(min[a], most[a]))]
+        });
+        self.solid = boxes.collect();
+        self
+    }
     /// The boxes the block takes up in its cell, one or more (local block
     /// space).
     pub fn all_boxes(&self) -> &[[[f32; 3]; 2]] {
@@ -248,21 +266,32 @@ impl BlockDef {
             false => &self.boxes,
         }
     }
-    /// [`all_boxes`](Self::all_boxes) of a block that is turned.
-    pub fn turned_boxes(&self, turn: Orientation) -> impl Iterator<Item = [Vec3; 2]> + '_ {
+    /// The boxes where a turned block is solid, whether or not it
+    /// [collides](Self::collision) at all.
+    pub fn solid_boxes(&self, turn: Orientation) -> impl Iterator<Item = [Vec3; 2]> + '_ {
         let matrix = turn.matrix();
-        self.all_boxes().iter().map(move |b| {
+        let boxes = match self.solid.is_empty() {
+            true => self.all_boxes(),
+            false => &self.solid,
+        };
+        boxes.iter().map(move |b| {
             let [min, max] = b.map(Vec3::from_array);
             if turn == Orientation::IDENTITY {
                 return [min, max];
             }
             let turned = |v: Vec3| {
                 let v = v - 0.5;
-                Vec3::from_array(matrix.map(|row| IVec3::from(row).as_vec3().dot(v))) + 0.5
+                let v = Vec3::from_array(matrix.map(|row| IVec3::from(row).as_vec3().dot(v)));
+                // Only upwards may it leave its cell.
+                (v + 0.5).clamp(Vec3::ZERO, Vec3::new(1.0, 2.0, 1.0))
             };
             let (a, b) = (turned(min), turned(max));
             [a.min(b), a.max(b)]
         })
+    }
+    /// Whether it is solid in its whole cell and nowhere else.
+    pub fn is_solid_cube(&self) -> bool {
+        self.solid.is_empty() && !self.is_partial()
     }
     /// Whether the block occupies less than its whole cell.
     pub fn is_partial(&self) -> bool {
@@ -284,6 +313,7 @@ impl BlockDef {
             collision: false,
             bounds: UNIT_BOUNDS,
             boxes: Vec::new(),
+            solid: Vec::new(),
             density: 1.0,
         }
     }

@@ -60,6 +60,12 @@ color = "#808080"
 boxes = [[[0, 0, 0], [1, 0.5, 1]], [[0.5, 0.5, 0], [1, 1, 1]]]
 
 [[block]]
+name = "fence"
+color = "#806040"
+box = [[0, 0, 0.4], [1, 1, 0.6]]
+solid_boxes = [[[0, 0, 0.4], [1, 1.5, 0.6]]]   # too high to jump over
+
+[[block]]
 name = "flower"
 texture = "blocks/flower.png"
 shape = "cross"                   # two crossed pictures
@@ -396,7 +402,9 @@ let ground = commands.spawn(SolidBlocks::new(my_chunks.clone())).id();
   those that were loaded or are gone. It costs nothing where nothing is near.
   What rested on the blocks wakes up.
 - `Cell::Full` is a whole block, `Cell::Part` a box in it, and `Cell::Parts`
-  several, such as a stair or a fence.
+  several, such as a stair or a fence. A box may reach up into the cell above, to
+  a height of 2. Then return `true` from `has_tall_cells`, so that rays look
+  there too.
 - Things wait where `is_loaded` says no, as they do in a `VoxelWorld`.
 - The entity's transform places the ground, its scale is the size of a block, and
   it is in the level that the entity is in.

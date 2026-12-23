@@ -87,7 +87,7 @@ fn cells(voxels: &Voxels, chunk: IVec3) -> Option<impl FnMut(IVec3) -> (Cell, f3
                 block,
                 match def {
                     None => (Some(Cell::Open), 0.0),
-                    Some(def) => ((!def.is_partial()).then_some(Cell::Full), def.density),
+                    Some(def) => (def.is_solid_cube().then_some(Cell::Full), def.density),
                 },
             );
         }
@@ -111,7 +111,7 @@ fn all_alike(voxels: &Voxels, chunk: IVec3) -> Option<(Cell, f32)> {
     let cells = voxels.volume().chunk(chunk)?;
     let block = cells.storage(voxels.channels().block).uniform()?;
     match voxels.blocks().catalog.get(block) {
-        Some(def) if def.collision && def.is_partial() => None,
+        Some(def) if def.collision && !def.is_solid_cube() => None,
         Some(def) if def.collision => Some((Cell::Full, def.density)),
         _ => Some((Cell::Open, 0.0)),
     }
@@ -159,7 +159,7 @@ pub fn solid_chunk(voxels: &Voxels, chunk: IVec3) -> Solid {
 /// How solid a cell of `voxels` is. Open where nothing is loaded.
 pub fn solid_cell(voxels: &Voxels, cell: IVec3) -> Cell {
     match voxels.blocks().catalog.get(voxels.block(cell)) {
-        Some(def) if def.collision && def.is_partial() => boxes_in(voxels, cell),
+        Some(def) if def.collision && !def.is_solid_cube() => boxes_in(voxels, cell),
         Some(def) if def.collision => Cell::Full,
         _ => Cell::Open,
     }
