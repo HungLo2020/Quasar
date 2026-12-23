@@ -6,6 +6,11 @@ pub const BONE_TRANSLATION_SUFFIX: &str = "translation";
 pub const BONE_ROTATION_SUFFIX: &str = "rotation";
 pub const BONE_SCALE_SUFFIX: &str = "scale";
 
+/// The property that moves the bone `name`, such as `bone.arm.rotation`.
+pub(crate) fn bone_property(name: &str, suffix: &str) -> String {
+    format!("bone.{name}.{suffix}")
+}
+
 /// Local bone transform. Rotation is `[x, y, z, w]`; scale defaults to one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -117,6 +122,8 @@ impl Bone {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skeleton {
     bones: Vec<Bone>,
+    /// The properties that move each bone: translation, rotation and scale.
+    properties: Vec<[String; 3]>,
 }
 
 impl Skeleton {
@@ -131,7 +138,16 @@ impl Skeleton {
                 return Err(AnimationError::InvalidSkeleton);
             }
         }
-        Ok(Self { bones })
+        let suffixes = [
+            BONE_TRANSLATION_SUFFIX,
+            BONE_ROTATION_SUFFIX,
+            BONE_SCALE_SUFFIX,
+        ];
+        let properties = bones
+            .iter()
+            .map(|bone| suffixes.map(|suffix| bone_property(&bone.name, suffix)))
+            .collect();
+        Ok(Self { bones, properties })
     }
 
     pub fn bones(&self) -> &[Bone] {
@@ -152,19 +168,11 @@ impl Skeleton {
         let bones = self
             .bones
             .iter()
-            .map(|bone| {
-                let prefix = format!("bone.{}.", bone.name);
-                Transform {
-                    translation: pose
-                        .vec3(&(prefix.clone() + BONE_TRANSLATION_SUFFIX))
-                        .unwrap_or(bone.rest.translation),
-                    rotation: pose
-                        .quat(&(prefix.clone() + BONE_ROTATION_SUFFIX))
-                        .unwrap_or(bone.rest.rotation),
-                    scale: pose
-                        .vec3(&(prefix + BONE_SCALE_SUFFIX))
-                        .unwrap_or(bone.rest.scale),
-                }
+            .zip(&self.properties)
+            .map(|(bone, [translation, rotation, scale])| Transform {
+                translation: pose.vec3(translation).unwrap_or(bone.rest.translation),
+                rotation: pose.quat(rotation).unwrap_or(bone.rest.rotation),
+                scale: pose.vec3(scale).unwrap_or(bone.rest.scale),
             })
             .collect();
         SkeletonPose { bones }

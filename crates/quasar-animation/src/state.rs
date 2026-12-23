@@ -179,7 +179,7 @@ impl Condition {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Transition {
-    /// `None` means "from the current state".
+    /// `None` means from any state.
     pub from: Option<String>,
     pub to: String,
     /// Crossfade duration. Zero switches immediately.
@@ -228,19 +228,68 @@ struct StateDefinition {
     speed: f32,
 }
 
-struct Fade {
-    from: Player,
-    elapsed: f32,
-    duration: f32,
+/// Which state a set of [`Transition`]s is in, without the clips it plays.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CurrentState {
+    /// Its name; empty before the first [`enter`](Self::enter).
+    pub state: String,
+    /// Seconds in it.
+    pub time: f32,
+    /// Seconds it fades in.
+    fade: f32,
+}
+
+impl CurrentState {
+    /// Goes to `state`, which fades in for `fade` seconds.
+    pub fn enter(&mut self, state: &str, fade: f32) {
+        state.clone_into(&mut self.state);
+        self.time = 0.0;
+        self.fade = fade.max(0.0);
+    }
+
+    /// Moves on by `seconds` and gives the transition that leads out of the
+    /// state now; none before it has faded in. To take it, call
+    /// [`enter`](Self::enter) and [`Parameters::used`].
+    pub fn advance<'t>(
+        &mut self,
+        seconds: f32,
+        transitions: &'t [Transition],
+        parameters: &Parameters,
+    ) -> Option<&'t Transition> {
+        self.time += seconds;
+        if self.is_fading() {
+            return None;
+        }
+        parameters.choose(transitions, &self.state, self.time)
+    }
+
+    pub fn is_fading(&self) -> bool {
+        self.time < self.fade
+    }
+
+    /// How much of the state shows over the one before it, from 0 to 1.
+    pub fn weight(&self) -> f32 {
+        if !self.is_fading() {
+            return 1.0;
+        }
+        let t = self.time / self.fade;
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// What a layer plays.
+struct Playing {
+    now: CurrentState,
+    player: Player,
+    /// Plays on while the state fades in.
+    before: Option<Player>,
 }
 
 struct Layer {
     name: String,
     states: BTreeMap<String, StateDefinition>,
     transitions: Vec<Transition>,
-    current: Option<String>,
-    player: Option<Player>,
-    fade: Option<Fade>,
+    playing: Option<Playing>,
     weight: f32,
 }
 
@@ -250,29 +299,29 @@ impl Layer {
             name,
             states: BTreeMap::new(),
             transitions: Vec::new(),
-            current: None,
-            player: None,
-            fade: None,
+            playing: None,
             weight: 1.0,
         }
     }
 
+    fn start(&mut self, name: &str) -> AnimationResult<()> {
+        let mut now = CurrentState::default();
+        now.enter(name, 0.0);
+        self.playing = Some(Playing {
+            now,
+            player: player(&self.states, name)?,
+            before: None,
+        });
+        Ok(())
+    }
+}
+
+impl Playing {
     fn pose(&self) -> Pose {
-        let Some(player) = &self.player else {
-            return Pose::new();
-        };
-        let target = player.sample();
-        if let Some(fade) = &self.fade {
-            let duration = fade.duration;
-            let t = if duration <= f32::EPSILON {
-                1.0
-            } else {
-                (fade.elapsed / duration).clamp(0.0, 1.0)
-            };
-            let t = t * t * (3.0 - 2.0 * t);
-            fade.from.sample().blend(&target, t)
-        } else {
-            target
+        let pose = self.player.sample();
+        match &self.before {
+            Some(before) => before.sample().blend(&pose, self.now.weight()),
+            None => pose,
         }
     }
 }
@@ -337,26 +386,17 @@ impl StateMachine {
                 speed,
             },
         );
-        if layer.current.is_none() {
-            layer.current = Some(name.clone());
-            layer.player = Some(make_player(layer, &name)?);
+        if layer.playing.is_none() {
+            layer.start(&name)?;
         }
         Ok(())
     }
 
     pub fn set_initial(&mut self, layer: usize, state: impl Into<String>) -> AnimationResult<()> {
-        let state = state.into();
-        let layer = self
-            .layers
+        self.layers
             .get_mut(layer)
-            .ok_or(AnimationError::InvalidLayer)?;
-        if !layer.states.contains_key(&state) {
-            return Err(AnimationError::UnknownState);
-        }
-        layer.player = Some(make_player(layer, &state)?);
-        layer.current = Some(state);
-        layer.fade = None;
-        Ok(())
+            .ok_or(AnimationError::InvalidLayer)?
+            .start(&state.into())
     }
 
     pub fn add_transition(&mut self, layer: usize, transition: Transition) -> AnimationResult<()> {
@@ -411,17 +451,20 @@ impl StateMachine {
     }
 
     pub fn current_state(&self, layer: usize) -> Option<&str> {
-        self.layers.get(layer)?.current.as_deref()
+        Some(&self.layers.get(layer)?.playing.as_ref()?.now.state)
     }
 
+    /// Seconds since the layer went to its state, whatever the length and
+    /// speed of the clip.
     pub fn state_time(&self, layer: usize) -> Option<f32> {
-        self.layers.get(layer)?.player.as_ref().map(Player::time)
+        Some(self.layers.get(layer)?.playing.as_ref()?.now.time)
     }
 
     pub fn is_fading(&self, layer: usize) -> bool {
         self.layers
             .get(layer)
-            .is_some_and(|layer| layer.fade.is_some())
+            .and_then(|layer| layer.playing.as_ref())
+            .is_some_and(|playing| playing.before.is_some())
     }
 
     pub fn update(&mut self, delta_seconds: f32) -> AnimationResult<Playback> {
@@ -429,54 +472,30 @@ impl StateMachine {
         if delta_seconds < 0.0 {
             return Err(AnimationError::InvalidDuration);
         }
-        let parameters = &self.parameters;
         let mut result = Playback::default();
-        let mut used: Vec<Transition> = Vec::new();
+        let mut used = Vec::new();
         for layer in &mut self.layers {
-            let Some(player) = &mut layer.player else {
+            let Some(playing) = &mut layer.playing else {
                 continue;
             };
-            let mut layer_playback = player.advance(delta_seconds)?;
-            if let Some(fade) = &mut layer.fade {
-                let from_playback = fade.from.advance(delta_seconds)?;
-                merge_playback(&mut layer_playback, from_playback);
-                fade.elapsed += delta_seconds;
-                if fade.elapsed >= fade.duration {
-                    layer.fade = None;
-                }
+            merge_playback(&mut result, playing.player.advance(delta_seconds)?);
+            if let Some(before) = &mut playing.before {
+                merge_playback(&mut result, before.advance(delta_seconds)?);
             }
-            if layer.fade.is_none()
-                && let Some(current) = &layer.current
-            {
-                let state_time = layer.player.as_ref().map_or(0.0, Player::time);
-                let selected = parameters.choose(&layer.transitions, current, state_time);
-                if let Some(transition) = selected.cloned() {
-                    let target = layer
-                        .states
-                        .get(&transition.to)
-                        .ok_or(AnimationError::UnknownState)?;
-                    let mut target_player = Player::new(target.clip.clone(), target.loop_mode);
-                    target_player.set_speed(target.speed)?;
-                    let old_player = layer.player.take();
-                    layer.player = Some(target_player);
-                    layer.current = Some(transition.to.clone());
-                    if transition.duration > 0.0 {
-                        if let Some(old_player) = old_player {
-                            layer.fade = Some(Fade {
-                                from: old_player,
-                                elapsed: 0.0,
-                                duration: transition.duration,
-                            });
-                        }
-                    } else {
-                        layer.fade = None;
-                    }
-                    used.push(transition);
-                }
+            let now = &mut playing.now;
+            let next = now.advance(delta_seconds, &layer.transitions, &self.parameters);
+            if !now.is_fading() {
+                playing.before = None;
             }
-            merge_playback(&mut result, layer_playback);
+            if let Some(next) = next {
+                now.enter(&next.to, next.duration);
+                let before =
+                    std::mem::replace(&mut playing.player, player(&layer.states, &next.to)?);
+                playing.before = (next.duration > 0.0).then_some(before);
+                used.push(next);
+            }
         }
-        for transition in &used {
+        for transition in used {
             self.parameters.used(transition);
         }
         Ok(result)
@@ -487,10 +506,10 @@ impl StateMachine {
         let mut pose = Pose::new();
         let mut total_weight = 0.0f32;
         for layer in &self.layers {
-            if layer.weight <= 0.0 || layer.player.is_none() {
+            let Some(playing) = layer.playing.as_ref().filter(|_| layer.weight > 0.0) else {
                 continue;
-            }
-            let layer_pose = layer.pose();
+            };
+            let layer_pose = playing.pose();
             if total_weight <= f32::EPSILON {
                 pose = layer_pose;
                 total_weight = layer.weight;
@@ -509,10 +528,11 @@ impl StateMachine {
     }
 }
 
-fn make_player(layer: &Layer, name: &str) -> AnimationResult<Player> {
-    let state = layer.states.get(name).ok_or(AnimationError::UnknownState)?;
+fn player(states: &BTreeMap<String, StateDefinition>, name: &str) -> AnimationResult<Player> {
+    let state = states.get(name).ok_or(AnimationError::UnknownState)?;
     let mut player = Player::new(state.clip.clone(), state.loop_mode);
     player.set_speed(state.speed)?;
+    player.reset();
     Ok(player)
 }
 
@@ -521,10 +541,4 @@ fn merge_playback(target: &mut Playback, source: Playback) {
     target.wraps = target.wraps.saturating_add(source.wraps);
     target.skipped_loops = target.skipped_loops.saturating_add(source.skipped_loops);
     target.truncated |= source.truncated;
-    target.events.sort_by(|left, right| {
-        left.time
-            .total_cmp(&right.time)
-            .then_with(|| left.clip.cmp(&right.clip))
-            .then_with(|| left.marker.cmp(&right.marker))
-    });
 }

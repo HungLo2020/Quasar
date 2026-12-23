@@ -1,5 +1,6 @@
 use crate::error::finite;
 use crate::{AnimationError, AnimationResult, Pose, Value};
+use std::ops::{Bound, RangeBounds};
 use std::sync::Arc;
 
 /// Interpolation between adjacent keyframes.
@@ -26,11 +27,33 @@ impl Keyframe {
 
 /// A named property channel.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "TrackFile")
+)]
 pub struct Track {
     property: Arc<str>,
     interpolation: Interpolation,
     keyframes: Vec<Keyframe>,
+}
+
+/// What a file says about a [`Track`], before it is checked.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct TrackFile {
+    property: String,
+    interpolation: Interpolation,
+    keyframes: Vec<Keyframe>,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<TrackFile> for Track {
+    type Error = AnimationError;
+
+    fn try_from(file: TrackFile) -> AnimationResult<Self> {
+        Self::new(file.property, file.interpolation, file.keyframes)
+    }
 }
 
 impl Track {
@@ -140,12 +163,35 @@ impl Marker {
 
 /// Immutable animation timeline shared by players and state definitions.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "ClipFile")
+)]
 pub struct Clip {
     name: String,
     duration: f32,
     tracks: Vec<Track>,
     markers: Vec<Marker>,
+}
+
+/// What a file says about a [`Clip`], before it is checked.
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+struct ClipFile {
+    name: String,
+    duration: f32,
+    tracks: Vec<Track>,
+    markers: Vec<Marker>,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<ClipFile> for Clip {
+    type Error = AnimationError;
+
+    fn try_from(file: ClipFile) -> AnimationResult<Self> {
+        Self::new(file.name, file.duration, file.tracks, file.markers)
+    }
 }
 
 impl Clip {
@@ -296,8 +342,7 @@ impl Player {
     pub fn replace_clip(&mut self, clip: Arc<Clip>, loop_mode: LoopMode) {
         self.clip = clip;
         self.loop_mode = loop_mode;
-        self.time = 0.0;
-        self.direction = 1.0;
+        self.rewind();
     }
 
     pub fn time(&self) -> f32 {
@@ -336,10 +381,18 @@ impl Player {
         self.playing = false;
     }
 
+    /// Plays from the start: the end of the clip when the speed is negative.
     pub fn reset(&mut self) {
-        self.time = 0.0;
-        self.direction = if self.speed < 0.0 { -1.0 } else { 1.0 };
+        self.rewind();
         self.playing = true;
+    }
+
+    fn rewind(&mut self) {
+        (self.time, self.direction) = if self.speed < 0.0 {
+            (self.clip.duration, -1.0)
+        } else {
+            (0.0, 1.0)
+        };
     }
 
     pub fn seek(&mut self, time: f32) -> AnimationResult<()> {
@@ -390,14 +443,14 @@ impl Player {
         let delta = delta_seconds * self.speed;
         if delta > 0.0 {
             let next = (self.time + delta).min(self.clip.duration);
-            collect_forward(&self.clip, self.time, next, false, true, playback);
+            collect(&self.clip, after(self.time, next), false, playback);
             self.time = next;
             if next >= self.clip.duration {
                 self.playing = false;
             }
         } else {
             let next = (self.time + delta).max(0.0);
-            collect_backward(&self.clip, next, self.time, true, false, playback);
+            collect(&self.clip, next..self.time, true, playback);
             self.time = next;
             if next <= 0.0 {
                 self.playing = false;
@@ -412,10 +465,10 @@ impl Player {
             let total = f64::from(self.time) + f64::from(delta);
             let duration_f = f64::from(duration);
             if total < duration_f {
-                collect_forward(&self.clip, self.time, total as f32, false, true, playback);
+                collect(&self.clip, after(self.time, total as f32), false, playback);
                 self.time = total as f32;
             } else {
-                collect_forward(&self.clip, self.time, duration, false, true, playback);
+                collect(&self.clip, after(self.time, duration), false, playback);
                 let remaining = total - duration_f;
                 let wraps_f = (remaining / duration_f).floor();
                 let wraps = if wraps_f >= u64::MAX as f64 {
@@ -424,7 +477,7 @@ impl Player {
                     wraps_f as u64 + 1
                 };
                 let partial = (remaining % duration_f) as f32;
-                collect_forward(&self.clip, 0.0, partial, true, true, playback);
+                collect(&self.clip, 0.0..=partial, false, playback);
                 playback.wraps = wraps;
                 playback.skipped_loops = wraps.saturating_sub(1);
                 self.time = partial;
@@ -433,10 +486,10 @@ impl Player {
             let total = f64::from(self.time) + f64::from(delta);
             let duration_f = f64::from(duration);
             if total >= 0.0 {
-                collect_backward(&self.clip, total as f32, self.time, true, false, playback);
+                collect(&self.clip, total as f32..self.time, true, playback);
                 self.time = total as f32;
             } else {
-                collect_backward(&self.clip, 0.0, self.time, true, false, playback);
+                collect(&self.clip, 0.0..self.time, true, playback);
                 let remaining = -total;
                 let wraps_f = (remaining / duration_f).floor();
                 let wraps = if wraps_f >= u64::MAX as f64 {
@@ -446,7 +499,7 @@ impl Player {
                 };
                 let traveled = (remaining % duration_f) as f32;
                 let partial = (duration - traveled).max(0.0);
-                collect_backward(&self.clip, partial, duration, true, true, playback);
+                collect(&self.clip, partial..=duration, true, playback);
                 playback.wraps = wraps;
                 playback.skipped_loops = wraps.saturating_sub(1);
                 self.time = partial;
@@ -470,12 +523,10 @@ impl Player {
             if forward {
                 let available = (duration - self.time).max(0.0);
                 let step = remaining.min(available);
-                collect_forward(
+                collect(
                     &self.clip,
-                    self.time,
-                    self.time + step,
+                    after(self.time, self.time + step),
                     false,
-                    true,
                     playback,
                 );
                 self.time += step;
@@ -487,14 +538,7 @@ impl Player {
                 }
             } else {
                 let step = remaining.min(self.time);
-                collect_backward(
-                    &self.clip,
-                    self.time - step,
-                    self.time,
-                    true,
-                    false,
-                    playback,
-                );
+                collect(&self.clip, self.time - step..self.time, true, playback);
                 self.time -= step;
                 remaining -= step;
                 if self.time <= 0.0 {
@@ -510,66 +554,22 @@ impl Player {
     }
 }
 
-fn collect_forward(
-    clip: &Clip,
-    from: f32,
-    to: f32,
-    include_from: bool,
-    include_to: bool,
-    playback: &mut Playback,
-) {
-    if to < from {
-        return;
-    }
-    for marker in &clip.markers {
-        let after_start = if include_from {
-            marker.time >= from
-        } else {
-            marker.time > from
-        };
-        let before_end = if include_to {
-            marker.time <= to
-        } else {
-            marker.time < to
-        };
-        if after_start && before_end {
-            playback.events.push(PlaybackEvent {
-                clip: clip.name.clone(),
-                marker: marker.name.clone(),
-                time: marker.time,
-            });
-        }
+/// Adds the markers within `range` in the order they are passed.
+fn collect(clip: &Clip, range: impl RangeBounds<f32>, backwards: bool, playback: &mut Playback) {
+    let markers = clip.markers.iter().filter(|m| range.contains(&m.time));
+    let event = |marker: &Marker| PlaybackEvent {
+        clip: clip.name.clone(),
+        marker: marker.name.clone(),
+        time: marker.time,
+    };
+    if backwards {
+        playback.events.extend(markers.rev().map(event));
+    } else {
+        playback.events.extend(markers.map(event));
     }
 }
 
-fn collect_backward(
-    clip: &Clip,
-    from: f32,
-    to: f32,
-    include_from: bool,
-    include_to: bool,
-    playback: &mut Playback,
-) {
-    if from > to {
-        return;
-    }
-    for marker in &clip.markers {
-        let after_start = if include_from {
-            marker.time >= from
-        } else {
-            marker.time > from
-        };
-        let before_end = if include_to {
-            marker.time <= to
-        } else {
-            marker.time < to
-        };
-        if after_start && before_end {
-            playback.events.push(PlaybackEvent {
-                clip: clip.name.clone(),
-                marker: marker.name.clone(),
-                time: marker.time,
-            });
-        }
-    }
+/// The times passed when playing from `from`, which was reached before.
+fn after(from: f32, to: f32) -> (Bound<f32>, Bound<f32>) {
+    (Bound::Excluded(from), Bound::Included(to))
 }

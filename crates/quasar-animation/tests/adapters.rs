@@ -139,3 +139,24 @@ fn clips_and_transitions_round_trip_stably() {
     let decoded: quasar_animation::Pose = serde_json::from_str(&encoded).unwrap();
     assert_eq!(pose, decoded);
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn files_with_impossible_clips_do_not_load() {
+    let track = |keyframes: &str| {
+        format!(r#"{{"property":"x","interpolation":"Linear","keyframes":{keyframes}}}"#)
+    };
+    let good = track(r#"[{"time":0,"value":{"Float":1}},{"time":1,"value":{"Float":2}}]"#);
+    let unsorted = track(r#"[{"time":1,"value":{"Float":1}},{"time":0,"value":{"Float":2}}]"#);
+    assert!(serde_json::from_str::<Track>(&good).is_ok());
+    for bad in [track("[]"), unsorted] {
+        assert!(serde_json::from_str::<Track>(&bad).is_err(), "{bad}");
+    }
+    let clip = |duration: f32| {
+        format!(r#"{{"name":"a","duration":{duration},"tracks":[{good}],"markers":[]}}"#)
+    };
+    assert!(serde_json::from_str::<Clip>(&clip(1.0)).is_ok());
+    for shorter_than_its_keys in [0.0, 0.5] {
+        assert!(serde_json::from_str::<Clip>(&clip(shorter_than_its_keys)).is_err());
+    }
+}

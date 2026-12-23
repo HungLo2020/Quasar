@@ -51,17 +51,17 @@ present on only one side. `StateMachine` uses a smoothstep crossfade between the
 outgoing and incoming state clips, then normalizes layer weights for final
 composition. Transitions are ordered and evaluated after advancing the current
 state. Trigger parameters are automatically cleared after a transition uses one.
-Conditions support booleans, numeric comparisons, triggers, state time, and
-`All`/`Any` composition.
+Conditions support booleans, numeric comparisons, triggers, the seconds since the
+state was entered, and `All`/`Any` composition. A state with a negative speed starts
+at its clip's end.
 
 A transition to the current state is ignored to avoid restarting clips every
-tick. If a transition occurs during an existing crossfade, the current state
-machine snaps to the active state and starts the next transition (one fade at a
-time, bounded memory).
+tick. The next transition is taken only when the crossfade is over.
 
-The rules alone, without clips, are `Transition`, `Condition` and `Parameters::choose`. The
-component [`Animator`](components.md#choosing-animations-by-rules) uses them to choose what
-an `Animation` plays.
+The rules alone, without clips, are `Transition`, `Condition`, `Parameters` and
+`CurrentState`, which keeps the state, its time and its fade. The component
+[`Animator`](components.md#choosing-animations-by-rules) uses them to choose what an
+`Animation` plays.
 
 ## Sprite and skeletal adapters
 

@@ -6,8 +6,8 @@ global clock.
 
 ```toml
 quasar-animation = { path = "crates/quasar-animation" }
-# Optional adapters
-# quasar-animation = { ..., features = ["serde", "sprite"} }
+# With optional features:
+# quasar-animation = { path = "crates/quasar-animation", features = ["serde", "sprite", "model", "math"] }
 ```
 
 ## Core model
@@ -22,11 +22,16 @@ quasar-animation = { path = "crates/quasar-animation" }
 - `Pose`: property map; `blend` preserves disjoint properties.
 - `StateMachine`: layered states, ordered transitions, bool/float/trigger
   conditions, crossfades, state-time conditions and per-layer weights.
+- `CurrentState`: the state, its time and its fade alone, for a game that plays
+  the clips itself.
 - `Skeleton`/`Bone`/`Transform`: renderer-independent skeletal pose adapter.
 - Optional `sprite` feature: convert a `sprite.frame` step track to
   `quasar-render-2d::AnimationClip`.
 - Optional `serde` feature: serializable clips, values, markers, transitions,
-  conditions and parameter values.
+  conditions and parameter values. A file with an impossible clip or track
+  does not load.
+- Optional `model` feature: clips, skeletons and joint matrices from glTF models.
+- Optional `math` feature: `Transform` to and from quasar-math types.
 
 ## Example
 
@@ -51,21 +56,24 @@ assert_eq!(player.sample().f32("scale"), Some(1.25));
 ## Event semantics
 
 For forward playback, markers in `(from, to]` are emitted. Backward playback
-uses `[to, from)`. At a loop/ping-pong boundary, the destination boundary marker
-is included. A huge looped advance skips enumerating every repeated cycle:
-`Playback::wraps` reports how many boundaries were crossed and
-`skipped_loops` reports cycles whose markers were not individually emitted.
-Ping-pong caps segment expansion at 1024 and sets `truncated` if a larger delta
-was supplied. This keeps memory/event output bounded; use bounded caller ticks
-when every event matters.
+uses `[to, from)`. Events come in the order they are passed; while a state fades
+in, its events come before those of the state before it. At a loop/ping-pong
+boundary, the destination boundary marker is included. A huge looped advance
+skips enumerating every repeated cycle: `Playback::wraps` reports how many
+boundaries were crossed and `skipped_loops` reports cycles whose markers were
+not individually emitted. Ping-pong caps segment expansion at 1024 and sets
+`truncated` if a larger delta was supplied. This keeps memory/event output
+bounded; use bounded caller ticks when every event matters.
 
 ## State machines
 
 States are named clips per layer. Transitions are evaluated in insertion order
 and have an optional source (`None` = any), target, crossfade duration and
-condition. Trigger parameters are cleared when a transition using them fires.
-A transition to the current state is ignored. Crossfade poses blend the outgoing
-and incoming players; layered poses are normalized by layer weight.
+condition. Trigger parameters are cleared when a transition using them fires. A
+transition to the current state is ignored. `StateTimeGreater` counts seconds
+since the state was entered, whatever the clip's length, speed and loop mode. A
+state with a negative speed starts at its clip's end. Crossfade poses blend the
+outgoing and incoming players; layered poses are normalized by layer weight.
 
 ```rust
 # use std::sync::Arc;
@@ -114,7 +122,7 @@ cargo clippy -p quasar-animation --all-targets --all-features -- -D warnings
 
 - Playback uses `f32`; cross-platform bitwise equality is not claimed.
 - No motion matching, IK, animation compression or authoring UI.
-- Skeletal support is a CPU pose adapter; Quasar's 3D renderer does not yet
-  expose GPU skinning.
+- Skeletons are posed on the CPU; `quasar-render-3d`'s `SkinningPass` moves the
+  vertices on the GPU.
 - State machines own clips per state and are not ECS components.
 - Sprite conversion handles one `sprite.frame` step track.

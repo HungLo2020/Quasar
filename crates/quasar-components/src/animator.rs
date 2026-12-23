@@ -1,5 +1,7 @@
 //! Choosing an entity's [`Animation`] by rules.
-pub use quasar_animation::{Compare, Condition, ParameterValue, Parameters, Transition};
+pub use quasar_animation::{
+    Compare, Condition, CurrentState, ParameterValue, Parameters, Transition,
+};
 
 use crate::render::Animation;
 use quasar_ecs::prelude::*;
@@ -147,15 +149,17 @@ impl Animator {
     }
 }
 
-/// Where an [`Animator`] is. Written every tick.
+/// Where an [`Animator`] is: its `state`, and the `time` in seconds since it
+/// went there. Written every tick.
 #[derive(Component, Clone, Debug, Default, PartialEq)]
-pub struct AnimatorState {
-    /// The state it is in; empty before the first tick.
-    pub state: String,
-    /// Seconds in it.
-    pub time: f32,
-    /// Seconds the state fades in.
-    fade: f32,
+pub struct AnimatorState(CurrentState);
+
+impl std::ops::Deref for AnimatorState {
+    type Target = CurrentState;
+
+    fn deref(&self) -> &CurrentState {
+        &self.0
+    }
 }
 
 impl AnimatorState {
@@ -166,27 +170,20 @@ impl AnimatorState {
         animator: &'a mut Animator,
         seconds: f32,
     ) -> Option<(&'a AnimatorClip, f32)> {
-        self.time += seconds;
-        let (state, fade) = if !animator.states.contains_key(&self.state) {
-            let first = animator.states.keys().next();
-            let start = Some(&animator.start).filter(|s| animator.states.contains_key(*s));
-            (start.or(first)?.clone(), 0.0)
-        } else if self.time < self.fade {
-            return None;
+        let states = &animator.states;
+        let (name, fade) = if !states.contains_key(&self.0.state) {
+            let start = Some(&animator.start).filter(|start| states.contains_key(*start));
+            (start.or(states.keys().next())?, 0.0)
         } else {
             let (transitions, parameters) = (&animator.transitions, &mut animator.parameters);
-            let next = parameters.choose(transitions, &self.state, self.time)?;
-            if !animator.states.contains_key(&next.to) {
+            let next = self.0.advance(seconds, transitions, parameters)?;
+            if !states.contains_key(&next.to) {
                 return None;
             }
             parameters.used(next);
-            (next.to.clone(), next.duration.max(0.0))
+            (&next.to, next.duration.max(0.0))
         };
-        *self = Self {
-            state,
-            time: 0.0,
-            fade,
-        };
-        animator.states.get(&self.state).map(|clip| (clip, fade))
+        self.0.enter(name, fade);
+        states.get(name).map(|clip| (clip, fade))
     }
 }
