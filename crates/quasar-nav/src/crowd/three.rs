@@ -21,10 +21,33 @@ fn still(a: &Pose, b: &Pose) -> bool {
         && a.rotation.dot(b.rotation).abs() > 1.0 - 1e-6
 }
 
-impl Ground for Parts {
+/// Everything that can be stood on or bumped into.
+pub(super) struct Standing {
+    parts: Parts,
+    #[cfg(feature = "terrain")]
+    lands: super::land::Lands,
+}
+
+impl<K: Copy + Ord> Watch<K> {
+    pub fn standing(
+        &self,
+        #[cfg(feature = "terrain")] lands: super::land::Lands,
+    ) -> Arc<dyn Ground> {
+        Arc::new(Standing {
+            parts: self.parts(),
+            #[cfg(feature = "terrain")]
+            lands,
+        })
+    }
+}
+
+impl Ground for Standing {
     fn tile(&self, fit: &Fit, cell: f32, at: (i32, i32)) -> Tile {
         let (least, most) = super::map::bounds(at, cell, fit.radius);
+        #[cfg(feature = "terrain")]
+        let lands = self.lands.near(fit, least, most);
         let near: Vec<(&Part, Aabb)> = self
+            .parts
             .in_area(fit, least, most)
             .map(|p| (p, p.shape.compute_aabb(&p.pose)))
             .collect();
@@ -42,6 +65,8 @@ impl Ground for Parts {
                     surfaces(part, aabb, [x, z], cell, flattest, &mut tops);
                 }
             }
+            #[cfg(feature = "terrain")]
+            tops.extend(lands.iter().filter_map(|land| land.top([x, z])));
             tops.sort_unstable_by(f32::total_cmp);
             // Of tops less than a step apart it stands on the highest.
             let mut above = f32::MAX;
@@ -56,6 +81,10 @@ impl Ground for Parts {
             let least = [x - fit.radius, z - fit.radius];
             let most = [x + fit.radius, z + fit.radius];
             floors.extend(tops.iter().copied().filter(|top| {
+                #[cfg(feature = "terrain")]
+                if lands.iter().any(|land| land.blocks([x, z], *top)) {
+                    return false;
+                }
                 let pose = Pose::from_translation(Vector::new(x, top + up, z));
                 !near.iter().any(|(p, aabb)| {
                     p.touches(least, most)

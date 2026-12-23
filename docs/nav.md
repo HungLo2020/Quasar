@@ -83,8 +83,22 @@ worlds](tile-worlds.md) for an example.
 When a collider or a solid tile appears or disappears, agents replan within a
 few ticks. Moving bodies don't block the path until they come to rest.
 
-An `Agent` can't plan across a [`Terrain`](outdoor-worlds.md) yet. It works on
-floors, tiles and blocks.
+### Landscapes
+
+With the features `terrain` and `physics-3d`, agents walk across a
+[`Terrain`](outdoor-worlds.md) of any size. They go around steep slopes, holes,
+trunks and what you build on the land, and replan after digging and felling. No
+setup is needed.
+
+- A target place needs its real height. Ask `TerrainLand::height` for it.
+- `max_slope` decides what is too steep. Give a `Character` a `max_slope` a few
+  degrees above it.
+- Only plants with a `trunk` block the way.
+- Water is not an obstacle. Keep targets on dry land.
+- A very long path is found in parts: the agent sets off with the first and
+  finds the next while it walks. It can be led into a deep dead end that way.
+- Without `Terrain::solid`, agents don't see the ground. Without
+  `Foliage::solid`, they don't see the trunks.
 
 ### Settings
 
@@ -223,6 +237,12 @@ for order in crowd.update(&[guard], &settings, &jobs, dt) {
 
 For a 2D side view, set `Agent::falls`.
 
+With the feature `terrain`, `Crowd::put_land` gives the crowd a
+[`Land` and its `Plants`](outdoor-worlds.md#terrain-and-plants-without-components),
+so they need no colliders. Put it again after a change, with the areas that
+changed. If the land has colliders too, answer `Thing::Land` for them in the
+closure.
+
 ### Grids from other data
 
 | Feature | |
@@ -235,7 +255,7 @@ For a 2D side view, set `Agent::falls`.
 | `jobs` | `spawn_grid_path` runs a grid search on a [job pool](jobs.md) |
 
 In the `quasar` crate the features `physics-2d` and `physics-3d` turn on the
-crowd. For the others, depend on `quasar-nav` directly.
+crowd, and `terrain` with `physics-3d` its landscapes. For the others, depend on `quasar-nav` directly.
 
 ## Limits
 

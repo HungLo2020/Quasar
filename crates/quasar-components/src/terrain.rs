@@ -48,7 +48,7 @@ pub struct Terrain {
     /// How far away it is still drawn finely: 2 is twice as far as 1, and
     /// draws about four times as much.
     pub detail: f32,
-    /// Whether bodies and characters collide with it.
+    /// Whether bodies and characters collide with it, and agents walk on it.
     pub solid: bool,
     /// Whether it casts shadows. They fall on it either way.
     pub shadows: bool,
@@ -117,7 +117,7 @@ pub struct Foliage {
     /// The folder that changes made while playing are saved in, laid over
     /// the others. Empty: they last until the game ends.
     pub saves: String,
-    /// Whether one bumps into trunks.
+    /// Whether one bumps into trunks, and agents go around them.
     pub solid: bool,
 }
 

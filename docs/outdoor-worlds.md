@@ -110,8 +110,8 @@ hole) and `Fill`. Rendering and collision update by themselves. Physics raycasts
 hit terrain and trunks like any other collider.
 
 A terrain has one height per point. For caves, arches and tunnels, place models
-over a hole or use [voxels](voxel.md). An `Agent` can't find paths across
-terrain yet; see [Pathfinding](nav.md) for what it can use.
+over a hole or use [voxels](voxel.md). An `Agent` finds its
+way across a terrain by itself; see [Pathfinding](nav.md#landscapes).
 
 ## Vegetation
 

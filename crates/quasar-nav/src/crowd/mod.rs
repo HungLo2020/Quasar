@@ -49,6 +49,8 @@
 //! ```
 
 mod avoid;
+#[cfg(feature = "terrain")]
+mod land;
 mod map;
 #[cfg(feature = "crowd2d")]
 mod side;
@@ -61,6 +63,8 @@ mod two;
 #[cfg(feature = "crowd2d")]
 mod walker;
 
+#[cfg(feature = "terrain")]
+pub use land::Landscape;
 use map::{Fit, Ground, Map, Route, flatten, raise};
 use quasar_jobs::{JobError, JobHandle, JobPool};
 use quasar_math::{Vec2, Vec3};
@@ -240,6 +244,9 @@ pub enum Thing<K> {
     Ladder,
     /// Anything else: ground and walls. What moves is left out until it rests.
     Ground,
+    /// A part of a landscape that the crowd knows as a whole from
+    /// `Crowd::put_land`, or anything else that agents need not mind.
+    Land,
 }
 
 /// Tells a [`Crowd`] what is what in the physics world. A closure from
@@ -273,6 +280,11 @@ enum Watch<K> {
 pub struct Crowd<K> {
     watch: Option<Watch<K>>,
     ground: Option<Arc<dyn Ground>>,
+    #[cfg(feature = "terrain")]
+    lands: land::Lands,
+    /// Where landscapes changed since the last look.
+    #[cfg(feature = "terrain")]
+    reshaped: Areas,
     /// By [`Fit::key`].
     maps: HashMap<[u32; 6], Arc<Map>>,
     /// Goes up when the world changes.
@@ -297,6 +309,10 @@ impl<K> Default for Crowd<K> {
         Self {
             watch: None,
             ground: None,
+            #[cfg(feature = "terrain")]
+            lands: Default::default(),
+            #[cfg(feature = "terrain")]
+            reshaped: Areas::new(),
             maps: HashMap::new(),
             version: 0,
             tick: 0,
@@ -411,9 +427,12 @@ impl<K: Copy + Ord> Crowd<K> {
     }
 
     /// All numbers got smaller by `by`. What is known of the ground is
-    /// looked at again; until then everyone goes on along their way.
+    /// looked at again, and landscapes have to be put again; until then
+    /// everyone goes on along their way.
     pub fn shift(&mut self, by: Vec3) {
         (self.watch, self.ground) = (None, None);
+        #[cfg(feature = "terrain")]
+        self.lands.clear();
         self.maps.clear();
         self.version += 1;
         for walker in self.walkers.values_mut() {
@@ -443,11 +462,12 @@ impl<K: Copy + Ord> Crowd<K> {
             self.watch = Some(Watch::Two(Default::default()));
         }
         self.flat = true;
-        let changed = match &mut self.watch {
-            Some(Watch::Two(watch)) => watch.look(physics, scene),
-            _ => None,
-        };
-        self.renew(changed);
+        if let Some(Watch::Two(watch)) = &mut self.watch
+            && let Some(changed) = watch.look(physics, scene)
+        {
+            let ground = Arc::new(watch.parts());
+            self.renew(ground, &changed);
+        }
     }
 
     /// Looks for what was built, moved or dug away in a 3D world.
@@ -457,24 +477,51 @@ impl<K: Copy + Ord> Crowd<K> {
             self.watch = Some(Watch::Three(Default::default()));
         }
         self.flat = false;
-        let changed = match &mut self.watch {
-            Some(Watch::Three(watch)) => watch.look(physics, scene),
-            _ => None,
+        let Some(Watch::Three(watch)) = &mut self.watch else {
+            return;
         };
-        self.renew(changed);
+        let changed = watch.look(physics, scene);
+        #[cfg(feature = "terrain")]
+        let changed = match std::mem::take(&mut self.reshaped) {
+            reshaped if reshaped.is_empty() => changed,
+            mut reshaped => {
+                reshaped.extend(changed.into_iter().flatten());
+                Some(reshaped)
+            }
+        };
+        if let Some(changed) = changed {
+            let ground = watch.standing(
+                #[cfg(feature = "terrain")]
+                self.lands.clone(),
+            );
+            self.renew(ground, &changed);
+        }
+    }
+
+    /// Takes in a landscape for agents in 3D, or a new state of the one with
+    /// this `id`. `changed` says where it is not as it was before; without
+    /// it, everything is looked at again. Agents know of it after the next
+    /// [`look_3d`](Self::look_3d), which has to leave out its colliders: they
+    /// are [`Thing::Land`].
+    #[cfg(feature = "terrain")]
+    pub fn put_land(&mut self, id: u64, land: Landscape, changed: Option<Areas>) {
+        self.reshaped.extend(self.lands.put(id, land, changed));
+    }
+
+    /// Takes a landscape away.
+    #[cfg(feature = "terrain")]
+    pub fn remove_land(&mut self, id: u64) {
+        self.reshaped.extend(self.lands.remove(id));
     }
 
     /// Brings the maps up to date with the ground.
-    fn renew(&mut self, changed: Option<(Arc<dyn Ground>, Areas)>) {
-        let Some((ground, areas)) = changed else {
-            return;
-        };
+    fn renew(&mut self, ground: Arc<dyn Ground>, areas: &Areas) {
         for map in self.maps.values_mut() {
-            *map = Arc::new(map.renewed(ground.clone(), &areas));
+            *map = Arc::new(map.renewed(ground.clone(), areas));
         }
         #[cfg(feature = "crowd2d")]
         for side in self.sides.values_mut() {
-            *side = Arc::new(side.renewed(ground.clone(), &areas));
+            *side = Arc::new(side.renewed(ground.clone(), areas));
         }
         #[cfg(feature = "crowd2d")]
         {
@@ -740,8 +787,20 @@ impl Walker {
                     || corner.is_some_and(|c| since >= every && !map.open(mover.at, *c))
             }
         };
+        // Soon enough that it need not stand and wait where its way ends.
+        let ends = self.route.as_ref().is_some_and(|route| {
+            let left = mover.at.distance(route.points[self.next]);
+            route.goes_on
+                && self.next + 1 == route.points.len()
+                && left < mover.can.speed.abs() * 0.5 + mover.fit.radius
+        });
+        let wanted = wanted || ends;
         // Looking for what can't be reached takes longest.
-        let hopeless = self.lost || self.route.as_ref().is_some_and(|r| !r.reached);
+        let hopeless = self.lost
+            || self
+                .route
+                .as_ref()
+                .is_some_and(|r| !r.reached && !r.goes_on);
         let wait = if hopeless && self.version == version {
             every * 4
         } else {
@@ -827,9 +886,11 @@ impl Walker {
         Told {
             id: mover.id,
             status: status(
-                self.route.as_ref().map(|r| r.reached),
+                self.route.as_ref().map(|r| r.reached || r.goes_on),
                 self.lost,
-                self.arrived && !self.is_left(mover, goal, cell),
+                self.arrived
+                    && self.route.as_ref().is_none_or(|r| !r.goes_on)
+                    && !self.is_left(mover, goal, cell),
             ),
             goal,
             path: match &self.route {
