@@ -263,7 +263,10 @@ pub(super) fn field_request(
     if !request.args.is_object() {
         request.args = json!({});
     }
-    request.args[key] = value;
+    // `settings.radius` is in an object among the arguments.
+    let keys: Vec<&str> = key.split('.').collect();
+    let place = keys.iter().fold(&mut request.args, |at, key| &mut at[*key]);
+    *place = value;
     Some(request)
 }
 

@@ -185,7 +185,8 @@ once, place a hundred of them, and change them all in one place.
 - **Change one instance** in the inspector, which lists the nodes inside the
   prefab. Those changes are stored in your scene, and an arrow resets them.
 - **Change all instances** with **Open**, which opens the prefab as a scene; the
-  **Back to** button above the tree saves it and returns. Or change one instance
+  **Back to** button above the tree saves it and returns. While it is open by
+  itself, a prefab without a sun or a camera is shown in daylight. Or change one instance
   and press **Apply** to write its changes into the prefab.
 - **Unpack** turns an instance into ordinary nodes.
 - **Place one from code** with
@@ -196,7 +197,8 @@ Undo restores the scene but not the prefab's file.
 ## The viewport
 
 The viewport draws the scene with your game's own renderer, so it looks as it
-does in the game. The grid, icons for lights, cameras and sounds, and the
+does in the game. A component that the game no longer has is left out: the
+editor lists it when the scene opens and keeps its values until you remove it. The grid, icons for lights, cameras and sounds, and the
 gizmo are drawn on top. Particles and sprite animations play while you edit.
 
 | Do this | To |

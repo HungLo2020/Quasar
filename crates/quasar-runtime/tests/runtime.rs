@@ -71,11 +71,19 @@ fn freeze_step_and_sprint() {
     let mut app = App::new();
     app.world_mut().resource_mut::<Clock>().freeze();
     app.frame(Duration::from_secs(1));
+    let shown = |app: &App| {
+        app.world()
+            .resource::<Clock>()
+            .shown(Duration::from_secs(1))
+    };
     assert_eq!(app.world().resource::<Clock>().tick(), 0);
+    assert_eq!(shown(&app), Duration::ZERO);
     app.world_mut().resource_mut::<Clock>().step(2);
     app.frame(Duration::ZERO);
     assert_eq!(app.world().resource::<Clock>().tick(), 2);
+    assert_eq!(shown(&app), Duration::from_millis(100));
     app.world_mut().resource_mut::<Clock>().unfreeze();
+    assert_eq!(shown(&app), Duration::from_secs(1));
     app.world_mut().resource_mut::<Clock>().sprint(500);
     // Budget large enough that the sprint completes in one frame.
     app.world_mut()

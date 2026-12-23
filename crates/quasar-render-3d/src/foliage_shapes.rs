@@ -1,6 +1,6 @@
 //! What plants are made of.
 use crate::picture_array::Pixels;
-use quasar_math::{Mat4, Quat, Vec2, Vec3};
+use quasar_math::{Mat4, Quat, Vec2, Vec3, Vec4};
 use quasar_terrain::PlantShape;
 
 /// Which parts of a shape have a color of their own for each plant.
@@ -31,6 +31,9 @@ pub struct PlantMesh {
 pub struct PlantPart<'a> {
     /// Position, normal and place in the picture of each point.
     pub points: &'a [([f32; 3], [f32; 3], [f32; 2])],
+    /// What the color of each point is multiplied with, if there is as much of
+    /// it as of `points`.
+    pub colors: Option<&'a [[f32; 4]]>,
     pub indices: &'a [u32],
     /// Linear; an alpha below 0.5 is a hole.
     pub color: [f32; 4],
@@ -62,14 +65,16 @@ impl PlantMesh {
             let first = out.points.len() as u32;
             let turned = part.place.inverse().transpose();
             let layer = part.picture.map_or(0, |p| p as u32 + 1);
+            let colors = part.colors.filter(|c| c.len() == part.points.len());
             out.points
-                .extend(part.points.iter().map(|(at, normal, uv)| {
+                .extend(part.points.iter().enumerate().map(|(i, (at, normal, uv))| {
+                    let color = Vec4::from(part.color);
                     Point {
                         at: part.place.transform_point3((*at).into()),
                         normal: turned
                             .transform_vector3((*normal).into())
                             .normalize_or(Vec3::Y),
-                        color: part.color,
+                        color: colors.map_or(color, |c| color * Vec4::from(c[i])).into(),
                         uv: (*uv).into(),
                         sway: 0.0,
                         look: FLIP | (layer << LAYER),

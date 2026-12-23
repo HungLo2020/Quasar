@@ -26,7 +26,8 @@ A save contains:
 - the resources named with `with_resource`
 
 Everything else is read from the scene files again on loading. When you update a
-scene in a new version of the game, old saves get the update too. Put
+scene in a new version of the game, old saves get the update too, also what is new
+in it with `Persistent`. Put
 `Persistent` (`"Persistent": null` in a scene file) on whatever the player can
 change: the player character, a chest, a door that can be open.
 

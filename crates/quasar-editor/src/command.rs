@@ -283,6 +283,7 @@ fn subject(problem: &Problem) -> String {
         Problem::BrokenAsset { path, .. } => path.clone(),
         Problem::BrokenInstance { scene, .. } => scene.clone(),
         Problem::BadOverride { key, .. } => format!("override {key}"),
+        Problem::UnknownComponent { name, .. } => format!("component {name}"),
         other => other.to_string(),
     }
 }
@@ -342,8 +343,8 @@ impl EditSession {
         Ok(session)
     }
 
-    /// What is wrong with the assets the scene uses, such as a prefab that
-    /// was deleted: as it was when the scene opened, or when an edit was last
+    /// What is wrong with what the scene uses, such as a prefab that was
+    /// deleted or a component that the game no longer has: as it was when the scene opened, or when an edit was last
     /// refused.
     pub fn problems(&self) -> impl Iterator<Item = String> {
         self.problems.iter().map(ToString::to_string)
@@ -563,8 +564,14 @@ impl EditSession {
     }
 
     fn check_component(&self, component: &str, value: &Value) -> Result<(), EditError> {
+        let known = |what: &str| self.problems.iter().any(|p| subject(p) == what);
         if !self.schema.known(component) {
-            return Err(EditError::UnknownComponent(component.to_owned()));
+            // One the scene has already stays as it is written, until the
+            // game has it again or someone removes it.
+            return match known(&format!("component {component}")) {
+                true => Ok(()),
+                false => Err(EditError::UnknownComponent(component.to_owned())),
+            };
         }
         self.schema
             .check(component, value)
@@ -574,7 +581,6 @@ impl EditSession {
             })?;
         let mut refs = Vec::new();
         asset_refs(value, &mut refs);
-        let known = |path: &String| self.problems.iter().any(|p| subject(p) == *path);
         let missing = refs.iter().find(|p| !self.assets.exists(p) && !known(p));
         match missing {
             Some(missing) => Err(EditError::Invalid(format!("missing asset '{missing}'"))),

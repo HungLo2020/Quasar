@@ -17,9 +17,11 @@ use crate::flat::{FlatKind, FlatPart, FlatSize, FlatView, around};
 use crate::ui_view::{UiMove, UiPart, UiView};
 use crate::view::ViewCamera;
 use crate::xform::Xform;
-use quasar_components::render::{Camera, PreviewAnimations, PreviewEye, Projection, Sprite, Text};
+use quasar_components::render::{
+    Camera, Light, LightKind, PreviewAnimations, PreviewEye, Projection, Sprite, Text,
+};
 use quasar_components::ui::UiPlace;
-use quasar_components::{GlobalTransform, InLevel, TileMap, Transform, ViewedLevel};
+use quasar_components::{GlobalTransform, InLevel, Sky, TileMap, Transform, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::{Affine3A, Mat4, Quat, Vec3};
@@ -321,11 +323,25 @@ impl GameViewport {
         let mut app = (self.make)();
         let world = app.world_mut();
         world.init_resource::<Extracted>();
-        match quasar_scene::ecs::instantiate(
-            world,
-            scene,
-            &quasar_scene::AssetFiles::folder(&self.assets),
-        ) {
+        let assets = quasar_scene::AssetFiles::folder(&self.assets);
+        let mut left_out = Vec::new();
+        let spawned = scene.flatten(&assets).and_then(|mut nodes| {
+            // Components that the game no longer has are left out.
+            if let Some(types) = world.get_resource::<quasar_reflect::TypeRegistry>() {
+                for node in &mut nodes {
+                    let path = &node.path;
+                    node.components.retain(|name, _| {
+                        let known = types.get(name).is_some();
+                        if !known {
+                            left_out.push(format!("'{name}' of {path}"));
+                        }
+                        known
+                    });
+                }
+            }
+            quasar_scene::ecs::spawn(world, &nodes)
+        });
+        match spawned {
             Ok(spawned) => {
                 for id in &editor.state().hidden {
                     // It may have gone with a hidden parent.
@@ -335,8 +351,18 @@ impl GameViewport {
                         e.despawn();
                     }
                 }
+                let file = editor.state().scene_path.as_deref();
+                if file.is_some_and(|file| file.starts_with(editor.assets_root())) {
+                    light_prefab(world);
+                }
                 self.entities = spawned.entities.into_iter().collect();
-                self.problem = None;
+                self.problem = left_out.first().map(|first| {
+                    let more = match left_out.len() - 1 {
+                        0 => String::new(),
+                        n => format!(" and {n} more"),
+                    };
+                    format!("the game has no component {first}{more}: shown without")
+                });
                 self.app = Some(app);
             }
             Err(e) => {
@@ -699,6 +725,29 @@ impl ViewportRenderer for GameViewport {
     }
 }
 
+/// Gives a prefab that is open by itself a sun to be seen in, as it will
+/// stand in some scene that has one. One with its own sun, sky or camera is
+/// shown as it is.
+fn light_prefab(world: &mut World) {
+    let sun = |light: &Light| light.kind == LightKind::Directional;
+    let lit = world.query::<&Light>().iter(world).any(sun)
+        || world.query::<&Sky>().iter(world).next().is_some()
+        || world.query::<&Camera>().iter(world).next().is_some();
+    if !lit {
+        let down = Quat::from_rotation_y(0.5) * Quat::from_rotation_x(-0.8);
+        world.spawn((
+            Light {
+                intensity: 1.5,
+                ..Default::default()
+            },
+            Transform {
+                rotation: down,
+                ..Default::default()
+            },
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,5 +791,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_prefab_gets_a_sun_only_without_its_own_light() {
+        let suns = |world: &mut World| {
+            light_prefab(world);
+            world.query::<&Light>().iter(world).count()
+        };
+        let lamp = Light {
+            kind: LightKind::Point,
+            ..Default::default()
+        };
+        let mut world = World::new();
+        assert_eq!(suns(&mut world), 1);
+        assert_eq!(suns(&mut world), 1);
+        let mut world = World::new();
+        world.spawn(lamp);
+        assert_eq!(suns(&mut world), 2);
+        let mut world = World::new();
+        world.spawn(Camera::default());
+        assert_eq!(suns(&mut world), 0);
     }
 }

@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 ///    folder below the project's root.
 /// 3. The working directory.
 ///
-/// When none has it, this is the program's folder, so an error names the
-/// place a player can fix.
+/// When none has it, this is `project` as long as that folder exists: a
+/// project whose first scene was not made yet, or was renamed. For a player
+/// it is the program's folder, so an error names the place they can fix.
 ///
 /// ```
 /// let root = quasar_runtime::game_dir("Cargo.toml", env!("CARGO_MANIFEST_DIR"));
@@ -92,6 +93,7 @@ fn find(marker: &Path, program: Option<&Path>, project: &Path, here: Option<&Pat
         .into_iter()
         .flatten()
         .find(|dir| dir.join(marker).exists())
+        .or(Some(project).filter(|dir| dir.is_dir()))
         .or(program)
         .unwrap_or(project)
         .to_path_buf()
@@ -114,6 +116,8 @@ mod tests {
         let get = || find(marker, Some(&dist), &project, Some(&here));
         // Nothing anywhere: errors name the program's folder.
         assert_eq!(get(), dist);
+        std::fs::create_dir_all(&project).unwrap();
+        assert_eq!(get(), project);
         add(&here);
         assert_eq!(get(), here);
         add(&project);

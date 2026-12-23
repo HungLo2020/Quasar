@@ -436,10 +436,10 @@ pub(super) fn animate(
     mut entities: Query<(&Mesh, &Animation, &mut AnimationState)>,
 ) {
     let Some(models) = models else { return };
-    if clock.is_frozen() {
+    let seconds = clock.shown(time.delta).as_secs_f32();
+    if seconds == 0.0 {
         return;
     }
-    let seconds = time.delta.as_secs_f32();
     for (mesh, animation, mut state) in &mut entities {
         let Shape::Model(path) = &mesh.shape else {
             continue;

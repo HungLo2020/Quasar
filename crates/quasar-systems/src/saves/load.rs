@@ -296,7 +296,7 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
         }
         catch_up(world, entity, origin);
     }
-    placer.finish(world);
+    placer.finish(world, data.nodes.as_ref());
     propagate_transforms(world);
     // Until `sleep_and_wake` had a look.
     if let Some(mut scenes) = world.get_resource_mut::<Scenes>()

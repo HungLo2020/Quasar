@@ -82,7 +82,8 @@ pub enum PanelItem {
         on: bool,
     },
     /// An input. A change performs `request` with the new value as its
-    /// argument `key` (a choice is given by name).
+    /// argument `key` (a choice is given by name). `settings.radius` is the
+    /// `radius` in the argument `settings`.
     Field {
         label: String,
         value: PropertyValue,

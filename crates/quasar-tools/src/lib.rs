@@ -17,6 +17,8 @@ pub mod remote;
 pub use console::{CommandFn, CommandOutput, Console, ConsoleCommands, ConsoleExt};
 pub use cvars::{Cvar, CvarChanged, CvarError, CvarFlags, CvarValue, Cvars};
 pub use remote::{RemoteControl, RemoteControlPlugin, RemoteExt, RemoteQueryFn};
+/// What remote queries take and answer.
+pub use serde_json::{Value, json};
 
 use quasar_runtime::prelude::*;
 

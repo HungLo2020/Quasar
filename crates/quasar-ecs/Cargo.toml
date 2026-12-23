@@ -16,8 +16,9 @@ reflect = ["bevy_ecs/bevy_reflect"]
 serde = ["dep:serde", "bevy_ecs/serialize"]
 
 [dependencies]
-# Pinned exactly: a Bevy upgrade is a deliberate Quasar release.
-bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std", "async_executor"] }
+# Pinned exactly: a Bevy upgrade is a deliberate Quasar release. `debug` keeps
+# the names of systems and components, without which its errors say nothing.
+bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std", "async_executor", "debug"] }
 bevy_tasks = { version = "=0.20.1", default-features = false, features = ["async_executor", "futures-lite"] }
 quasar-ecs-macros.workspace = true
 serde = { workspace = true, optional = true }

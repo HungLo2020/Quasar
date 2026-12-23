@@ -141,6 +141,17 @@ impl Clock {
         self.ticks_this_frame
     }
 
+    /// How much of the game went by in a frame that took `delta`, for what
+    /// moves between ticks, such as animations: nothing while the clock is
+    /// frozen, except for the ticks of a [`step`](Self::step).
+    pub fn shown(&self, delta: Duration) -> Duration {
+        if self.is_frozen() {
+            self.step * self.ticks_this_frame
+        } else {
+            delta
+        }
+    }
+
     /// Frozen ticks scheduled in the current frame: while the clock is
     /// frozen, each step of elapsed time runs the `FrozenTick` schedule once
     /// (connection upkeep and other work that must not stop) instead of a

@@ -211,12 +211,20 @@ pub struct Opened {
     order: u64,
 }
 
+/// Of each scene, by the name it is open under, the nodes in its file that
+/// are [`Persistent`] or below one that is.
+#[cfg(feature = "saves")]
+pub(crate) type PersistentNodes = BTreeMap<String, BTreeSet<String>>;
+
 /// The game's scenes (a resource): which are open, which are on their way,
 /// and what to do next. What is asked for happens in that order.
 #[derive(Resource, Default)]
 pub struct Scenes {
     files: Files,
     open: BTreeMap<String, Opened>,
+    /// The nodes of each scene that a save has, as of its file.
+    #[cfg(feature = "saves")]
+    persistent: PersistentNodes,
     /// How many were ever opened.
     count: u64,
     /// How often [`reopen`](Self::reopen) was called.
@@ -449,6 +457,15 @@ impl Scenes {
         let mut all: Vec<Opened> = self.open.values().cloned().collect();
         all.sort_by_key(|o| o.order);
         all
+    }
+
+    /// Which nodes of the open scenes a save has, unless they are gone.
+    #[cfg(feature = "saves")]
+    pub(crate) fn persistent(&self) -> PersistentNodes {
+        let open = |(name, _): &(&String, _)| self.open.contains_key(*name);
+        let all = self.persistent.iter().filter(open);
+        all.map(|(name, nodes)| (name.clone(), nodes.clone()))
+            .collect()
     }
 
     /// The file of the open scene called `name`.
@@ -829,6 +846,18 @@ fn bring_in(world: &mut World, request: &Request, read: Read) -> BTreeMap<String
     let origins = world.get_resource::<Origins>();
     let origin = origins.map_or(DVec3::ZERO, |o| o.of(InLevel::MAIN));
     let far = root.is_none() && origin != DVec3::ZERO;
+    #[cfg(feature = "saves")]
+    {
+        let mut persistent = BTreeSet::new();
+        for node in &read.nodes {
+            let is_below = (node.parent.as_ref()).is_some_and(|p| persistent.contains(p));
+            if is_below || node.made.iter().any(|c| c == "Persistent") {
+                persistent.insert(node.path.clone());
+            }
+        }
+        let mut scenes = world.resource_mut::<Scenes>();
+        scenes.persistent.insert(request.name.clone(), persistent);
+    }
     let mut nodes = BTreeMap::new();
     let mut open = Vec::new();
     let mut stayed = HashSet::new();

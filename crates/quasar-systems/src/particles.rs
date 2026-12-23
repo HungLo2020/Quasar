@@ -163,21 +163,18 @@ fn move_particles(
     // A scene in the editor is shown but never played. There, effects run
     // by themselves, over and over.
     let preview = time.frame == 0;
-    let passed = if preview {
+    let dt = if preview {
         let now = Instant::now();
         shown
             .at
             .replace(now)
             .map_or(0.0, |at| (now - at).as_secs_f32())
     } else {
-        time.elapsed.saturating_sub(shown.elapsed).as_secs_f32()
-    };
+        let passed = time.elapsed.saturating_sub(shown.elapsed);
+        clock.shown(passed).as_secs_f32()
+    }
+    .min(LONGEST);
     shown.elapsed = time.elapsed;
-    let dt = if clock.is_frozen() && !preview {
-        0.0
-    } else {
-        passed.min(LONGEST)
-    };
     for (entity, particles, place, state) in &mut entities {
         let now = drawn.as_ref().map_or(*place, |d| d.get(entity, place)).0;
         let effects: Effects = if particles.file.is_empty() {

@@ -205,7 +205,16 @@ pub fn quat_to_euler_degrees(q: Q) -> V3 {
         return [rx, ry.to_degrees(), 0.0];
     }
     let rz = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z));
-    [rx.to_degrees(), ry.to_degrees(), rz.to_degrees()]
+    let angles = [rx.to_degrees(), ry.to_degrees(), rz.to_degrees()];
+    // Half a turn about Y is also one about X and Z: show the smaller angles.
+    let half = |a: f32| if a > 0.0 { a - 180.0 } else { a + 180.0 };
+    let other = [half(angles[0]), half(-angles[1]), half(angles[2])];
+    let sum = |e: V3| e.iter().map(|a| a.abs()).sum::<f32>();
+    if sum(other) + 0.01 < sum(angles) {
+        other
+    } else {
+        angles
+    }
 }
 
 /// The rotation of Euler angles in degrees (see [`quat_to_euler_degrees`]).
@@ -366,6 +375,15 @@ mod tests {
                 assert!(off < 0.3, "[{x}, {y}, {z}] shows as {shown:?}, {off} off");
                 assert!(shown[0].abs() <= 180.0, "{shown:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_turn_about_y_shows_as_one() {
+        for y in [180.0, 120.0, -100.0, 30.0] {
+            let shown = super::quat_to_euler_degrees(super::quat_from_euler_degrees([0.0, y, 0.0]));
+            assert!(shown[0].abs() + shown[2].abs() < 0.1, "{y}: {shown:?}");
+            assert!((shown[1].abs() - f32::abs(y)).abs() < 0.1, "{y}: {shown:?}");
         }
     }
 

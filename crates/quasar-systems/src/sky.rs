@@ -194,13 +194,9 @@ fn look_up(
     weathers: Query<(Entity, &InLevel, &Weather, &WeatherNow, Has<Changing>)>,
     viewed: Option<Res<ViewedLevel>>,
 ) {
-    let passed = time.elapsed.saturating_sub(moved.elapsed).as_secs_f64();
+    let passed = time.elapsed.saturating_sub(moved.elapsed);
     moved.elapsed = time.elapsed;
-    let dt = if clock.is_frozen() {
-        0.0
-    } else {
-        passed.min(1.0)
-    };
+    let dt = clock.shown(passed).as_secs_f64().min(1.0);
     moved.time += dt;
     let level = viewed.map_or(InLevel::MAIN, |v| v.level());
     let weather = weathers.iter().filter(|(_, l, ..)| **l == level);

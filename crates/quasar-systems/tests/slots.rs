@@ -334,6 +334,19 @@ fn dragged_out_is_for_the_game() {
 }
 
 #[test]
+fn slots_beside_a_menu_do_not_throw_things_away() {
+    let mut game = game(true);
+    let slots = game.app.world().get::<UiSlots>(game.bag_slots).unwrap();
+    let hotbar = (UiPlace::at(UiAnchor::BottomLeft), slots.clone());
+    let hotbar = game.app.world_mut().spawn(hotbar).id();
+    game.frame();
+    game.drag("left", (game.bag_slots, 2), (hotbar, 0));
+    assert_eq!(game.held(), 0);
+    assert!(game.app.world().resource::<Dropped>().0.is_empty());
+    assert_eq!(game.list(game.bag), "wood 15, axe 1, ore 7, -, -, -");
+}
+
+#[test]
 fn what_is_gone_can_not_be_held() {
     let mut game = game(true);
     game.go(game.bag_slots, 0);

@@ -1,6 +1,6 @@
 //! Entities as text and back.
 use super::{ThingPlace, Upgrades};
-use crate::scenes::{Made, OfScene};
+use crate::scenes::{Made, OfScene, PersistentNodes};
 use quasar_components::{
     EachPlayer, GlobalTransform, InLevel, Kind, Level, Origins, Persistent, Resting, Transform,
     level::{first_called, level_name},
@@ -447,8 +447,15 @@ impl<'a> Placer<'a> {
     }
 
     /// Takes away the nodes that were to be saved and had no record: they
-    /// were gone.
-    pub fn finish(self, world: &mut World) {
+    /// were gone. `had` are the nodes there were when the game was saved;
+    /// others are new in the scene, and stay.
+    pub fn finish(self, world: &mut World, had: Option<&PersistentNodes>) {
+        let is_new = |world: &World, entity: Entity| {
+            let (Some(had), Some(node)) = (had, node_of(world, entity)) else {
+                return false;
+            };
+            !had.get(&node.scene).is_some_and(|n| n.contains(&node.node))
+        };
         let mut saved = world.query_filtered::<Entity, (With<Persistent>, With<SceneId>)>();
         let mut left: Vec<Entity> = saved.iter(world).collect();
         left.sort_by_key(|e| e.index());
@@ -456,7 +463,8 @@ impl<'a> Placer<'a> {
         while let Some(entity) = left.pop() {
             if self.used.contains(&entity) {
                 left.extend(world.get::<Children>(entity).into_iter().flatten());
-            } else if world.get::<Level>(entity).is_none()
+            } else if !is_new(world, entity)
+                && world.get::<Level>(entity).is_none()
                 && world.get::<EachPlayer>(entity).is_none()
             {
                 gone.push(entity);

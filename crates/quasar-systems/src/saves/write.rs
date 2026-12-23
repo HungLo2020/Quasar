@@ -307,6 +307,7 @@ pub(super) fn start_saving(world: &mut World, auto: bool) {
         version,
         last_id: world.resource::<Uuids>().last(),
         scenes: scenes.map_or(Vec::new(), Scenes::opened),
+        nodes: scenes.map(Scenes::persistent),
         block_worlds: {
             let all = block_worlds.keys().filter(|name| !waking.contains(*name));
             all.cloned().collect()

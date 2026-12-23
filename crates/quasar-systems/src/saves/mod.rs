@@ -86,7 +86,7 @@ pub use things::{Commit, ThingNews, ThingPlace, ThingSaves};
 
 #[cfg(feature = "multiplayer")]
 use crate::multiplayer::Remembered;
-use crate::scenes::{self, Opened, Scenes};
+use crate::scenes::{self, Opened, PersistentNodes, Scenes};
 use format::{Folder, Format};
 pub(crate) use load::go_on_loading;
 use load::{LoadStage, Loading, read};
@@ -390,6 +390,11 @@ struct WorldFile {
     /// The highest ID that was given to an entity.
     last_id: u64,
     scenes: Vec<Opened>,
+    /// Which nodes the scenes had for `entities`. Those that are not there
+    /// were gone, and others are new in the scenes since. Older saves don't
+    /// say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nodes: Option<PersistentNodes>,
     /// The names of the block worlds that `blocks` is about. The other
     /// names there are of grids that are part of what is in `things`.
     block_worlds: Vec<String>,

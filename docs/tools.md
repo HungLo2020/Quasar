@@ -189,11 +189,15 @@ Queries read and change the game's data, and return JSON. Add your own for what 
 should be able to ask:
 
 ```rust
+use quasar::tools::json;
+
 app.add_remote_query("bots", |world, _args| {
     let mut bots = world.query_filtered::<(), With<Character>>();
-    Ok(bots.iter(world).count().into())
+    Ok(json!({ "count": bots.iter(world).count() }))
 });
 ```
+
+`json!` is `quasar::tools::json!`, so a game needs no `serde_json` of its own for this.
 
 A script asks for it with `{"cmd":"query","name":"bots"}`. Quasar's plugins add these:
 

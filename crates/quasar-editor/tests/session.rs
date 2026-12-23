@@ -313,3 +313,33 @@ fn a_tried_command_leaves_no_trace() {
     s.undo().unwrap();
     assert_eq!(now(&s), 1);
 }
+
+#[test]
+fn a_component_the_game_no_longer_has_is_kept_and_listed() {
+    let old = |id: &str| quasar_scene::Node {
+        id: id.into(),
+        components: [("Mana".to_owned(), json!({"full": 3}))].into(),
+        ..Default::default()
+    };
+    let mut scene = Scene::new("level");
+    scene.nodes = vec![old("a"), old("b")];
+    let mut s = EditSession::new(scene, registry(), NoAssets).unwrap();
+    let problems: Vec<String> = s.problems().collect();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems[0].contains("unknown component 'Mana'"));
+    // The rest can be edited, and the old value stays as it was.
+    s.apply(EditCommand::SetComponent {
+        id: "a".into(),
+        component: "Health".into(),
+        value: json!({"current": 1, "max": 2}),
+    })
+    .unwrap();
+    assert_eq!(s.scene().nodes[0].components["Mana"], json!({"full": 3}));
+    s.apply(EditCommand::RemoveComponent {
+        id: "a".into(),
+        component: "Mana".into(),
+    })
+    .unwrap();
+    s.undo().unwrap();
+    assert!(s.scene().nodes[0].components.contains_key("Mana"));
+}

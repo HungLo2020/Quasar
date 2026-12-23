@@ -286,6 +286,41 @@ fn a_save_of_an_older_version() {
 }
 
 #[test]
+fn a_scene_that_has_more_since_then() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = game(SavesPlugin::new(folder.path()));
+    play(&mut app);
+    saves(&mut app).start("a", "Anna");
+    save_now(app.world_mut()).unwrap();
+
+    // The next version of the game has a well, and a scarf for the player.
+    let mut app = game(SavesPlugin::new(folder.path()));
+    let mut town = town();
+    let mut add = |id: &str, parent: Option<&str>, components: Value| {
+        let node = json!({"id": id, "parent": parent, "components": components});
+        town.nodes.push(serde_json::from_value(node).unwrap());
+    };
+    add("well", None, json!({"Transform": {}, "Persistent": null}));
+    add("bucket", Some("well"), json!({"Transform": {}}));
+    add("scarf", Some("player"), json!({"Transform": {}}));
+    let mut scenes = app.world_mut().resource_mut::<Scenes>();
+    scenes.define("town", town);
+    load_now(app.world_mut(), "a").unwrap();
+    for new in ["well", "bucket", "scarf"] {
+        assert!(node(&mut app, new).is_some(), "{new}");
+    }
+    assert!(node(&mut app, "rat").is_none(), "that one was gone");
+
+    // Once saved, they can go too.
+    let well = node(&mut app, "well").unwrap();
+    app.world_mut().despawn(well);
+    save_now(app.world_mut()).unwrap();
+    load_now(app.world_mut(), "a").unwrap();
+    assert!(node(&mut app, "well").is_none());
+    assert!(node(&mut app, "scarf").is_some());
+}
+
+#[test]
 fn autosave_copies_and_a_damaged_save() {
     let folder = tempfile::tempdir().unwrap();
     let mut app = game(SavesPlugin::new(folder.path()).keeping(2));

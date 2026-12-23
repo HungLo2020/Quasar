@@ -35,6 +35,7 @@ use quasar_runtime::prelude::PreTick;
 use quasar_systems::foliage::TerrainPlants;
 use quasar_systems::terrain::TerrainLand;
 use quasar_terrain::{Brush, Changes, Land, PlantKinds, Plants, Squares, Stroke};
+use quasar_ui::property::PropertyValue;
 use serde_json::{Map, Value, json};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
@@ -921,9 +922,22 @@ fn choices(tool: &str, key: &str, all: &[(String, Value)], now: &Value) -> Vec<P
     let button = |(label, value): &(String, Value)| {
         set_button(tool, label.clone(), value == now, json!({ key: value }))
     };
-    all.chunks(4)
-        .map(|row| PanelItem::Row(row.iter().map(button).collect()))
-        .collect()
+    vec![PanelItem::Grid {
+        min_width: 84.0,
+        items: all.iter().map(button).collect(),
+    }]
+}
+
+/// A number among the settings of a tool.
+fn number(tool: &str, label: &str, key: &str, value: f32) -> PanelItem {
+    let value = PropertyValue::Number {
+        // As short as it was typed.
+        value: value.to_string().parse().unwrap_or_default(),
+        speed: 0.05,
+        integer: false,
+    };
+    let request = ActionRequest::new("tool.set", json!({"tool": tool, "settings": {}}));
+    PanelItem::field(label, value, request, format!("settings.{key}"))
 }
 
 fn panel(editor: &Editor) -> Vec<PanelItem> {
@@ -950,16 +964,10 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
     let named = |names: &[String]| -> Vec<(String, Value)> {
         names.iter().map(|n| (n.clone(), json!(n))).collect()
     };
-    let numbers = |of: &str, all: &[f64]| -> Vec<(String, Value)> {
-        all.iter()
-            .map(|n| (format!("{of} {n}"), json!(n)))
-            .collect()
-    };
     let words = |all: &[&str]| -> Vec<(String, Value)> {
         all.iter().map(|m| ((*m).to_owned(), json!(m))).collect()
     };
     let args = &Value::Null;
-    let radii = numbers("r", &[2.0, 4.0, 8.0, 16.0, 32.0, 64.0]);
     let at =
         |set: &Settings<'_>, key: &str, standard: Value| set.get(key).cloned().unwrap_or(standard);
 
@@ -971,19 +979,23 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
     items.push(tool_button(editor, SCULPT, "Use the landscape brush"));
     let mode = at(&set, "mode", json!("raise"));
     items.extend(choices(SCULPT, "mode", &words(&MODES), &mode));
-    let now = json!(f64::from(set.radius()));
-    items.extend(choices(SCULPT, "radius", &radii, &now));
-    let now = json!(f64::from(set.number("strength", 1.0)));
-    let forces = numbers("force", &[0.25, 0.5, 1.0, 4.0]);
-    items.extend(choices(SCULPT, "strength", &forces, &now));
+    items.push(PanelItem::Grid {
+        min_width: 220.0,
+        items: vec![
+            number(SCULPT, "Radius", "radius", set.radius()),
+            number(SCULPT, "Strength", "strength", set.number("strength", 1.0)),
+            number(SCULPT, "Soft edge", "soft", set.number("soft", 0.7)),
+        ],
+    });
     if mode == "paint" {
         items.push(PanelItem::text("Paint with"));
         let last = grounds.last().cloned();
         let now = at(&set, "ground", json!(last));
         items.extend(choices(SCULPT, "ground", &named(&grounds), &now));
     }
-    items.push(PanelItem::text("Drag. Shift does the opposite, Ctrl"));
-    items.push(PanelItem::text("smooths."));
+    items.push(PanelItem::text(
+        "Drag. Shift does the opposite, Ctrl smooths.",
+    ));
 
     let Some(kinds) = kinds else {
         items.push(PanelItem::text("Give it a Foliage to plant things."));
@@ -999,8 +1011,7 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
     items.extend(choices(PLANT, "mode", &words(&PLANT_MODES), &mode));
     let kind = at(&set, "kind", Value::Null);
     items.extend(choices(PLANT, "kind", &named(&kinds), &kind));
-    let now = json!(f64::from(set.radius()));
-    items.extend(choices(PLANT, "radius", &radii, &now));
+    items.push(number(PLANT, "Radius", "radius", set.radius()));
     items.push(PanelItem::text("Drag. Shift clears."));
     items
 }

@@ -163,7 +163,8 @@ in a text box.
 `focus(entity)` moves the keyboard focus.
 
 If your own system in `InputSchedule` reads input, run it `.after(UiSystems)` so
-that it doesn't see what the UI has used.
+that it doesn't see what the UI has used. Run it `.before(UiSystems)` to see
+everything, such as the I that closes the inventory it opened.
 
 ## Item slots
 
@@ -215,6 +216,9 @@ fn move_items(mut moves: MessageReader<UiStackMove>, mut bags: Query<&mut Bag>) 
 
 app.add_systems(InputSchedule, move_items.after(UiSystems));
 ```
+
+While a menu is open, only the slots in it work. To let players move things to
+their hotbar, put a second `UiSlots` for it in the menu.
 
 If `m.swap` is true, the stack may trade places with what is already there. A stack
 stays in its slot until it is put down, so closing a menu halfway loses nothing. In

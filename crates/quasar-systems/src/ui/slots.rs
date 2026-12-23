@@ -101,13 +101,16 @@ impl UiScreen {
         }
     }
 
-    /// The parts at a point, front to back.
+    /// The parts at a point that get input, front to back.
     fn under(&self, point: Vec2) -> impl Iterator<Item = usize> + '_ {
+        self.all_under(point).filter(|i| self.reachable(*i))
+    }
+
+    fn all_under(&self, point: Vec2) -> impl Iterator<Item = usize> + '_ {
         let entries = self.ui.layout_entries().iter().rev();
         entries
             .filter(move |e| e.clip.contains(point) && e.rect.contains(point))
             .filter_map(|e| self.nodes.iter().position(|n| *n == e.id))
-            .filter(|i| self.reachable(*i))
     }
 
     fn hit(&self, point: Vec2) -> Hit {
@@ -117,6 +120,12 @@ impl UiScreen {
                 Kind::Panel(p) if p.color[3] <= 0.0 => {}
                 _ => return Hit::Ui,
             }
+        }
+        // Whoever aims at a slot beside the menu doesn't want to throw
+        // things away.
+        let slot = |i: usize| matches!(self.specs[i].kind, Kind::Slot(_));
+        if self.all_under(point).any(slot) {
+            return Hit::Ui;
         }
         Hit::Nothing
     }

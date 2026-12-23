@@ -273,6 +273,7 @@ fn plant_of(model: &SceneModel, pictures: &mut Vec<(u32, u32, Vec<u8>)>) -> Plan
             }
             PlantPart {
                 points,
+                colors: primitive.colors.as_deref(),
                 indices: &primitive.indices,
                 color,
                 picture,
