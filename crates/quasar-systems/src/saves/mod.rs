@@ -66,12 +66,14 @@
 mod format;
 #[cfg(feature = "voxel")]
 mod grids;
+mod names;
 pub(crate) mod record;
 mod sleep;
 mod things;
 
 pub use format::{Checked, ReadableFiles, SaveFormat, SavePart};
 pub use quasar_components::Persistent;
+use quasar_storage::slots::NewCopy;
 pub use quasar_storage::slots::{PICTURE, SaveInfo, Saved, Slots};
 pub use record::{Above, Components, Node, Record};
 pub use sleep::Sleepers;
@@ -80,7 +82,8 @@ pub use things::{Commit, ThingNews, ThingPlace, ThingSaves};
 #[cfg(feature = "multiplayer")]
 use crate::multiplayer::Remembered;
 use crate::scenes::{self, Opened, Scenes};
-use format::Format;
+use format::{Folder, Format};
+use names::file_name;
 #[cfg(any(feature = "voxel", feature = "tilemap", feature = "terrain"))]
 use quasar_components::Resting;
 use quasar_components::position::{OriginSystems, catch_up, set_origin};
@@ -364,7 +367,7 @@ pub struct Saves {
     writing: Option<Writing>,
     loading: Option<Loading>,
     /// The folder of the last save, and the files in it.
-    base: Option<(PathBuf, BTreeSet<String>)>,
+    base: Option<(Folder, BTreeSet<String>)>,
     /// Parts of block worlds that differ from the last save, by the name of
     /// the world.
     built: BTreeMap<String, BTreeSet<[i32; 2]>>,
@@ -397,6 +400,9 @@ struct Writing {
 struct Done {
     path: PathBuf,
     files: BTreeSet<String>,
+    /// Regions whose file could not be read, and is that of the save before.
+    unread: BTreeSet<Region>,
+    problems: Vec<String>,
 }
 
 struct Loading {
@@ -415,17 +421,15 @@ enum LoadStage {
 /// A save that was read.
 struct Found {
     saved: Saved,
+    folder: Folder,
     /// Its files, by the names that Quasar has for them.
     files: BTreeSet<String>,
     is_older: bool,
     data: WorldFile,
     blocks: BTreeMap<String, Vec<Built>>,
     tiles: BTreeMap<String, SavedTiles>,
-    lands: Vec<LandFile>,
+    lands: BTreeMap<String, SavedLands>,
 }
-
-/// A file with changed ground (or else plants), and the terrain's name.
-type LandFile = (String, bool, String);
 
 /// What was built in a part of a block world.
 #[cfg(feature = "voxel")]
@@ -434,18 +438,58 @@ type Built = quasar_voxel_world::live::VoxelChanges;
 type Built = ();
 
 #[cfg(feature = "voxel")]
-fn read_built(format: &Format, folder: &std::path::Path, name: &str) -> Result<Built, String> {
+fn read_built(format: &Format, folder: &Folder, name: &str) -> Result<Built, String> {
     let (part, bytes) = format.bytes(folder, name)?;
     let built = format.0.read_blocks(&part, bytes);
     built.map_err(|e| format!("{}: {e}", format.0.file(&part)))
 }
 #[cfg(not(feature = "voxel"))]
-fn read_built(_: &Format, _: &std::path::Path, _: &str) -> Result<Built, String> {
+fn read_built(_: &Format, _: &Folder, _: &str) -> Result<Built, String> {
     Ok(())
 }
 
 /// The changes of a map, and the texts of the parts of a big tile world.
-type SavedTiles = (Option<String>, Vec<String>);
+#[cfg(feature = "tilemap")]
+type SavedTiles = (Option<crate::tilemap::GridChanges>, Vec<String>);
+#[cfg(not(feature = "tilemap"))]
+type SavedTiles = ();
+
+/// Adds the file with a whole map, or with a part of one.
+#[cfg(feature = "tilemap")]
+fn read_tiles(tiles: &mut SavedTiles, text: String, is_whole: bool) -> serde_json::Result<()> {
+    if is_whole {
+        tiles.0 = Some(serde_json::from_str(&text)?);
+    } else {
+        // What it says is for the map, which is not there yet.
+        serde_json::from_str::<serde::de::IgnoredAny>(&text)?;
+        tiles.1.push(text);
+    }
+    Ok(())
+}
+#[cfg(not(feature = "tilemap"))]
+fn read_tiles(_: &mut SavedTiles, _: String, _: bool) -> serde_json::Result<()> {
+    Ok(())
+}
+
+/// The changed ground and plants of a landscape.
+#[cfg(feature = "terrain")]
+type SavedLands = crate::terrain::RestoredLand;
+#[cfg(not(feature = "terrain"))]
+type SavedLands = ();
+
+#[cfg(feature = "terrain")]
+fn read_land(land: &mut SavedLands, text: &str, is_ground: bool) -> Result<(), String> {
+    let list = match is_ground {
+        true => &mut land.land,
+        false => &mut land.plants,
+    };
+    list.push(quasar_terrain::Squares::from_json(text).map_err(|e| e.to_string())?);
+    Ok(())
+}
+#[cfg(not(feature = "terrain"))]
+fn read_land(_: &mut SavedLands, _: &str, _: bool) -> Result<(), String> {
+    Ok(())
+}
 
 /// `world.json`.
 #[derive(Default, Serialize, Deserialize)]
@@ -702,31 +746,6 @@ fn end(world: &mut World) {
     }
 }
 
-/// `name` as a part of a file's name, different for every name.
-fn file_name(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-            out.push(c);
-        } else {
-            out.push_str(&format!("%{:x}.", u32::from(c)));
-        }
-    }
-    out
-}
-
-/// The name that [`file_name`] made this of.
-fn from_file_name(file: &str) -> Option<String> {
-    let mut parts = file.split('%');
-    let mut out = parts.next()?.to_owned();
-    for part in parts {
-        let (code, rest) = part.split_once('.')?;
-        out.push(char::from_u32(u32::from_str_radix(code, 16).ok()?)?);
-        out.push_str(rest);
-    }
-    Some(out)
-}
-
 fn count_time(clock: Res<Clock>, mut saves: ResMut<Saves>) {
     if saves.slot.is_none() || saves.loading.is_some() {
         return;
@@ -905,6 +924,137 @@ impl Content {
     }
 }
 
+/// The file of a region, when it is written.
+struct RegionFile {
+    region: Region,
+    /// What sleeps there and is in memory, one on each line.
+    asleep: String,
+    /// The file of the last save with the rest, which was not read yet.
+    old: Option<Folder>,
+    awake: Vec<Record>,
+}
+
+/// A save with all that goes into it.
+struct NewSave {
+    slots: Slots,
+    slot: String,
+    info: SaveInfo,
+    copies: usize,
+    format: Format,
+    picture: Option<Vec<u8>>,
+    /// The last save.
+    base: Option<Folder>,
+    /// Files of it that are as they were.
+    same: BTreeSet<String>,
+    things: Vec<RegionFile>,
+    files: Vec<NewFile>,
+    world: WorldFile,
+}
+
+impl NewSave {
+    fn write(mut self) -> Result<Done, String> {
+        let wrong = |e: io::Error| e.to_string();
+        let base = self.base.as_ref().map(|b| b.path.as_path());
+        let mut copy = self.slots.begin(&self.slot, base).map_err(wrong)?;
+        let mut done = Done {
+            path: PathBuf::new(),
+            files: BTreeSet::new(),
+            unread: BTreeSet::new(),
+            problems: Vec::new(),
+        };
+        for file in std::mem::take(&mut self.things) {
+            self.write_region(&mut copy, file, &mut done)?;
+        }
+        let world = serde_json::to_string_pretty(&self.world);
+        let world = world.map(|t| t + "\n").map_err(|e| e.to_string());
+        let world = Content::text(move || world);
+        let files = std::mem::take(&mut self.files);
+        for (name, content) in files.into_iter().chain([(SavePart::World.file(), world)]) {
+            let (part, file) = self.format.file(&name)?;
+            // What is empty needs no file.
+            if let Some(bytes) = content.bytes(&part, &*self.format.0)? {
+                copy.write(&file, &bytes).map_err(wrong)?;
+                done.files.insert(name);
+            }
+        }
+        if let Some(base) = &self.base {
+            for name in std::mem::take(&mut self.same) {
+                self.take_over(&mut copy, base, &name).map_err(wrong)?;
+                done.files.insert(name);
+            }
+        }
+        if let Some(picture) = &self.picture {
+            copy.write(PICTURE, picture).map_err(wrong)?;
+        }
+        done.path = copy.finish(self.info, self.copies).map_err(wrong)?;
+        Ok(done)
+    }
+
+    /// Takes over a file of the save in `from`, as it is.
+    fn take_over(&self, copy: &mut NewCopy, from: &Folder, name: &str) -> io::Result<()> {
+        let (_, file) = self.format.file(name).map_err(io::Error::other)?;
+        let is_last = self.base.as_ref().is_some_and(|b| b.path == from.path);
+        match from.old_name(name) {
+            None if is_last => copy.reuse(&file),
+            old => copy.write(&file, &std::fs::read(from.path.join(old.unwrap_or(&file)))?),
+        }
+    }
+
+    fn write_region(
+        &mut self,
+        copy: &mut NewCopy,
+        file: RegionFile,
+        done: &mut Done,
+    ) -> Result<(), String> {
+        let wrong = |e: io::Error| e.to_string();
+        let RegionFile {
+            region,
+            asleep: mut text,
+            old,
+            awake,
+        } = file;
+        let name = region.file();
+        if let Some(old) = &old {
+            match self.format.text(old, &name) {
+                Ok(more) => text.push_str(&more),
+                Err(e) => {
+                    eprintln!("saves: {e}");
+                    done.problems.push(e);
+                    match self.take_over(copy, old, &name) {
+                        // Perhaps it can be read again one day. What is not in
+                        // it is saved as if it were nowhere in the world.
+                        Ok(()) => {
+                            let asleep = text.lines().map(serde_json::from_str::<Record>);
+                            let asleep = asleep.collect::<Result<Vec<_>, _>>();
+                            let asleep = asleep.map_err(|e| e.to_string())?;
+                            for mut record in asleep.into_iter().chain(awake) {
+                                self.world.block_worlds.append(&mut record.grids);
+                                self.world.entities.push(record);
+                            }
+                            done.files.insert(name);
+                            done.unread.insert(region);
+                            return Ok(());
+                        }
+                        // It is gone.
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(wrong(e)),
+                    }
+                }
+            }
+        }
+        for record in awake {
+            text.push_str(&sleep::to_line(&record));
+            text.push('\n');
+        }
+        let (part, file) = self.format.file(&name)?;
+        if let Some(bytes) = Content::text(|| Ok(text)).bytes(&part, &*self.format.0)? {
+            copy.write(&file, &bytes).map_err(wrong)?;
+            done.files.insert(name);
+        }
+        Ok(())
+    }
+}
+
 /// Takes note of everything, and has it written.
 fn start_saving(world: &mut World, auto: bool) {
     let version = world.resource::<Setup>().upgrades.version;
@@ -957,21 +1107,16 @@ fn start_saving(world: &mut World, auto: bool) {
     }
     let mut sleepers = world.resource_mut::<Sleepers>();
     let things = sleepers.save(awake.keys().cloned().collect());
-    for region in &things {
-        let (mut text, more) = sleepers.lines(region);
-        let awake = awake.remove(region).unwrap_or_default();
-        let content = move || {
-            if let Some(more) = more {
-                text.push_str(&more()?);
-            }
-            for record in awake {
-                text.push_str(&sleep::to_line(&record));
-                text.push('\n');
-            }
-            Ok(text)
-        };
-        files.push((region.file(), Content::text(content)));
-    }
+    let region_file = |region: &Region| {
+        let (asleep, old) = sleepers.lines(region);
+        RegionFile {
+            region: region.clone(),
+            asleep,
+            old,
+            awake: awake.remove(region).unwrap_or_default(),
+        }
+    };
+    let region_files = things.iter().map(region_file).collect();
     let rest = sleepers.regions().filter(|r| !things.contains(r));
     same.extend(rest.map(Region::file));
 
@@ -1014,11 +1159,6 @@ fn start_saving(world: &mut World, auto: bool) {
         players,
         entities,
     };
-    let content = move || {
-        let text = serde_json::to_string_pretty(&data);
-        text.map(|t| t + "\n").map_err(|e| e.to_string())
-    };
-    files.push((SavePart::World.file(), Content::text(content)));
 
     same.retain(|f| had(world, f));
     let Setup { copies, format, .. } = world.resource::<Setup>().clone();
@@ -1032,35 +1172,22 @@ fn start_saving(world: &mut World, auto: bool) {
         details: saves.details.clone(),
         ..SaveInfo::new(&saves.name)
     };
-    let picture = saves.picture.clone();
-    let slots = saves.slots.clone();
-    let base = saves.base.as_ref().map(|(path, _)| path.clone());
-    let to = slot.clone();
-    let write = move || -> Result<Done, String> {
-        let wrong = |e: io::Error| e.to_string();
-        let mut copy = slots.begin(&to, base.as_deref()).map_err(wrong)?;
-        let mut all = BTreeSet::new();
-        for (name, content) in files {
-            let (part, file) = format.file(&name)?;
-            // What is empty needs no file.
-            if let Some(bytes) = content.bytes(&part, &*format.0)? {
-                copy.write(&file, &bytes).map_err(wrong)?;
-                all.insert(name);
-            }
-        }
-        for name in same {
-            copy.reuse(&format.file(&name)?.1).map_err(wrong)?;
-            all.insert(name);
-        }
-        if let Some(picture) = picture {
-            copy.write(PICTURE, &picture).map_err(wrong)?;
-        }
-        let path = copy.finish(info, copies).map_err(wrong)?;
-        Ok(Done { path, files: all })
+    let new = NewSave {
+        slots: saves.slots.clone(),
+        slot: slot.clone(),
+        info,
+        copies,
+        format,
+        picture: saves.picture.clone(),
+        base: saves.base.as_ref().map(|(folder, _)| folder.clone()),
+        same,
+        things: region_files,
+        files,
+        world: data,
     };
     let job = world
         .resource::<EngineJobs>()
-        .spawn(move |_| Ok::<_, io::Error>(write()));
+        .spawn(move |_| Ok::<_, io::Error>(new.write()));
     match job {
         Ok(job) => {
             let writing = Writing {
@@ -1134,10 +1261,11 @@ fn written(world: &mut World, writing: Writing, done: Result<Done, String>) {
                 for scene in &writing.closed {
                     forget_files(&mut done.files, scene);
                 }
-                world
-                    .resource_mut::<Sleepers>()
-                    .saved(done.path.clone(), &done.files);
-                world.resource_mut::<Saves>().base = Some((done.path, done.files));
+                let folder = Folder::from(done.path);
+                let mut sleepers = world.resource_mut::<Sleepers>();
+                sleepers.note(done.problems);
+                sleepers.saved(folder.clone(), &done.files, done.unread);
+                world.resource_mut::<Saves>().base = Some((folder, done.files));
             }
             world.write_message(GameSaved { slot, auto });
         }
@@ -1479,9 +1607,8 @@ fn read_copy(saved: Saved, is_older: bool, setup: &Setup) -> Result<Found, Wrong
     let Setup {
         upgrades, format, ..
     } = setup;
-    let files = saved.info.files.keys();
-    let files: BTreeSet<String> = files.filter_map(|f| format.name(f)).collect();
-    let read = |name: &str| format.text(&saved.path, name);
+    let (folder, files) = format.open(saved.path.clone(), saved.info.files.keys());
+    let read = |name: &str| format.text(&folder, name);
     let text = read("world.json")?;
     let mut data: WorldFile =
         serde_json::from_str(&text).map_err(|e| format!("world.json: {e}"))?;
@@ -1496,11 +1623,12 @@ fn read_copy(saved: Saved, is_older: bool, setup: &Setup) -> Result<Found, Wrong
     #[cfg(feature = "multiplayer")]
     data.players.each_record(|r| r.upgrade(upgrades));
     let mut blocks: BTreeMap<String, Vec<Built>> = BTreeMap::new();
-    for world in &data.block_worlds {
+    for world in &mut data.block_worlds {
+        *world = names::renamed(world);
         blocks.insert(world.clone(), Vec::new());
     }
     let mut tiles: BTreeMap<String, SavedTiles> = BTreeMap::new();
-    let mut lands: Vec<LandFile> = Vec::new();
+    let mut lands: BTreeMap<String, SavedLands> = BTreeMap::new();
     for file in &files {
         let mut parts = file.split('/');
         match (parts.next(), parts.next()) {
@@ -1509,27 +1637,25 @@ fn read_copy(saved: Saved, is_older: bool, setup: &Setup) -> Result<Found, Wrong
                 let Some(built) = blocks.get_mut(world) else {
                     continue;
                 };
-                built.push(read_built(format, &saved.path, file)?);
+                built.push(read_built(format, &folder, file)?);
             }
             (Some("tiles"), Some(map)) => {
                 let whole = parts.next().is_none();
                 let map = map.trim_end_matches(".json").to_owned();
-                let (all, chunks) = tiles.entry(map).or_default();
-                let text = read(file)?;
-                if whole {
-                    *all = Some(text);
-                } else {
-                    chunks.push(text);
-                }
+                let read = read_tiles(tiles.entry(map).or_default(), read(file)?, whole);
+                read.map_err(|e| format!("{file}: {e}"))?;
             }
             (Some(what @ ("land" | "plants")), Some(terrain)) => {
-                lands.push((terrain.to_owned(), what == "land", read(file)?));
+                let land = lands.entry(terrain.to_owned()).or_default();
+                let read = read_land(land, &read(file)?, what == "land");
+                read.map_err(|e| format!("{file}: {e}"))?;
             }
             _ => {}
         }
     }
     Ok(Found {
         saved,
+        folder,
         files,
         is_older,
         data,
@@ -1608,6 +1734,7 @@ pub(crate) fn go_on_loading(world: &mut World) {
 fn put_back(world: &mut World, found: Found) -> GameLoaded {
     let Found {
         saved,
+        folder,
         files,
         is_older,
         data,
@@ -1616,11 +1743,10 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
         lands,
     } = found;
     let mut problems = Vec::new();
-    let base = saved.path.clone();
     let picture = saved.picture().and_then(|p| std::fs::read(p).ok());
     let mut sleepers = world.resource_mut::<Sleepers>();
     sleepers.start(
-        base.clone(),
+        folder.clone(),
         files.iter().filter_map(|f| Region::from_file(f)),
     );
     sleepers.widest = data.widest;
@@ -1639,7 +1765,7 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
     saves.picture = picture;
     saves.played = Duration::try_from_secs_f64(saved.info.played).unwrap_or_default();
     saves.since_save = Duration::ZERO;
-    saves.base = Some((base, files));
+    saves.base = Some((folder, files));
 
     #[cfg(feature = "multiplayer")]
     crate::multiplayer::remember(world, data.players);
@@ -1717,6 +1843,10 @@ fn restore_blocks(
     let entities = by_name::<VoxelWorld>(world);
     for (name, changes) in blocks {
         let Some(entity) = entities.get(&name).copied() else {
+            // A world that nobody changed is no loss.
+            if !changes.is_empty() {
+                problems.push(names::homeless("blocks", &name));
+            }
             continue;
         };
         // A body never is without its blocks.
@@ -1743,17 +1873,14 @@ fn restore_tiles(
     let entities = by_name::<TileMap>(world);
     for (name, (all, chunks)) in tiles {
         let Some(entity) = entities.get(&name) else {
+            problems.push(names::homeless("tiles", &name));
             continue;
         };
         if !chunks.is_empty() {
             world.entity_mut(*entity).insert(RestoredChunks(chunks));
         }
-        match all.map(|text| serde_json::from_str(&text)) {
-            Some(Ok(changes)) => {
-                world.entity_mut(*entity).insert(RestoredTiles(changes));
-            }
-            Some(Err(e)) => problems.push(format!("tiles/{name}.json: {e}")),
-            None => {}
+        if let Some(changes) = all {
+            world.entity_mut(*entity).insert(RestoredTiles(changes));
         }
     }
 }
@@ -1762,32 +1889,24 @@ fn restore_tiles(
 fn restore_tiles(_: &mut World, _: BTreeMap<String, SavedTiles>, _: &mut Vec<String>) {}
 
 #[cfg(feature = "terrain")]
-fn restore_lands(world: &mut World, lands: Vec<LandFile>, problems: &mut Vec<String>) {
-    use crate::terrain::RestoredLand;
+fn restore_lands(
+    world: &mut World,
+    lands: BTreeMap<String, SavedLands>,
+    problems: &mut Vec<String>,
+) {
     let entities = by_name::<quasar_components::Terrain>(world);
-    let mut restored: BTreeMap<Entity, RestoredLand> = BTreeMap::new();
-    for (name, is_ground, text) in lands {
-        let Some(entity) = entities.get(&name) else {
-            continue;
-        };
-        let of = restored.entry(*entity).or_default();
-        let list = if is_ground {
-            &mut of.land
-        } else {
-            &mut of.plants
-        };
-        match quasar_terrain::Squares::from_json(&text) {
-            Ok(squares) => list.push(squares),
-            Err(e) => problems.push(format!("the ground of {name}: {e}")),
+    for (name, land) in lands {
+        match entities.get(&name) {
+            Some(entity) => {
+                world.entity_mut(*entity).insert(land);
+            }
+            None => problems.push(names::homeless("ground and plants", &name)),
         }
-    }
-    for (entity, restored) in restored {
-        world.entity_mut(entity).insert(restored);
     }
 }
 
 #[cfg(not(feature = "terrain"))]
-fn restore_lands(_: &mut World, _: Vec<LandFile>, _: &mut Vec<String>) {}
+fn restore_lands(_: &mut World, _: BTreeMap<String, SavedLands>, _: &mut Vec<String>) {}
 
 /// [`Saves::save`] at once, waiting until it is on the disk: before the game
 /// ends, for tests and tools.

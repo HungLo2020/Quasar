@@ -180,7 +180,8 @@ done. `save_now` and `load_now` (in
 A picture of the game is saved with it, for the list. `saves.details` takes a few words of
 your own for that list, such as the day.
 
-A save is a folder of text you can read:
+A save is a folder of text you can read. In names of files, `%43_` stands for a capital `C`, so
+that `Cave` and `cave` are two files on every system:
 
 ```text
 saves/first/000007/
@@ -193,7 +194,9 @@ saves/first/000007/
 
 Each save is a new folder beside the ones before, and only counts when it is
 complete. If the computer goes off in the middle, the one before is still
-there, and `load` takes it by itself. Files that didn't change are shared
+there, and `load` takes it by itself. If a single file with things far away can't be read when
+somebody comes near, it stays in the save as it is and the rest of the game goes on;
+`Sleepers::problems` says so. Files that didn't change are shared
 between them.
 
 ### Where saves go
@@ -288,6 +291,9 @@ SavesPlugin::new(folder).with_version(2).upgrade_entities(1, |components| {
 ```
 
 A save of a newer version of the game is refused, not damaged.
+
+**When a node gets another name,** what was built on it finds no place any more:
+`GameLoaded::problems` says so, and it is left out of the next save.
 
 **Links between entities.** An `Entity` is another one after loading. Remember a
 `GameUuid` instead, which every `Persistent` entity has, and ask `Uuids` for the

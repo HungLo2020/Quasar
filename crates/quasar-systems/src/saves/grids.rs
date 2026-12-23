@@ -1,6 +1,6 @@
 //! The blocks of ships and other whole grids that sleep: here until they are
 //! saved, and in the files of the last save after that.
-use super::format::Format;
+use super::format::{Folder, Format};
 use super::{Content, NewFile};
 use crate::voxel::{VoxelChanges, VoxelGrids, VoxelWorld, Voxels};
 use quasar_components::{Level, Persistent, Resting};
@@ -11,7 +11,6 @@ use quasar_math::{DVec3, IVec3};
 use quasar_runtime::EngineJobs;
 use quasar_voxel_world::live::VoxelSnapshot;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
 type Saved = Result<Vec<VoxelChanges>, String>;
 
@@ -102,7 +101,7 @@ impl SleepingGrids {
     pub fn ready(
         &mut self,
         name: &str,
-        from: Option<(&PathBuf, &Format)>,
+        from: Option<(&Folder, &Format)>,
         jobs: Option<&EngineJobs>,
         problems: &mut Vec<String>,
     ) -> Ready {
@@ -172,7 +171,7 @@ impl SleepingGrids {
         &self,
         mut built: impl FnMut(&str) -> BTreeSet<[i32; 2]>,
         last: Option<&BTreeSet<String>>,
-        from: Option<(&PathBuf, &Format)>,
+        from: Option<(&Folder, &Format)>,
         files: &mut Vec<NewFile>,
         same: &mut BTreeSet<String>,
     ) -> BTreeMap<String, BTreeSet<[i32; 2]>> {

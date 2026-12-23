@@ -8,7 +8,7 @@ use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_math::{IVec3, Vec3};
 use quasar_reflect::ReflectExt;
-use quasar_runtime::{App, FixedTick, TimeSource, WindowState};
+use quasar_runtime::{App, EngineJobs, FixedTick, TimeSource, WindowState};
 use quasar_scene::Scene;
 use quasar_scene::ecs::SceneId;
 use quasar_systems::saves::{
@@ -529,6 +529,7 @@ fn loading_while_another_scene_settles() {
 fn another_scene_calls_off_a_load() {
     let folder = tempfile::tempdir().unwrap();
     let mut app = with_a_moved_rock(folder.path());
+    app.insert_resource(EngineJobs::manual());
     app.world_mut().resource_mut::<Scenes>().background = Some(true);
     saves(&mut app).load("a");
     app.run_ticks(1);
@@ -604,6 +605,19 @@ fn big_game(folder: &Path) -> App {
         .resource_mut::<Scenes>()
         .define("land", land);
     app
+}
+
+/// What is said about the load once its scenes are ready.
+fn loaded(app: &mut App) -> GameLoaded {
+    let mut seen = app.world().resource::<Messages<GameLoaded>>().get_cursor();
+    for _ in 0..20 {
+        let messages = app.world().resource::<Messages<GameLoaded>>();
+        if let Some(loaded) = seen.read(messages).next() {
+            return loaded.clone();
+        }
+        app.run_ticks(1);
+    }
+    panic!("nothing was loaded");
 }
 
 fn voxels(app: &mut App) -> Mut<'_, Voxels> {
@@ -685,6 +699,18 @@ fn blocks_and_tiles_come_back() {
     assert_eq!(voxels(&mut app).name(far), "stone");
     assert_eq!(tiles(&mut app, None), 3);
 
+    // Tiles that make no sense are damage too: there is an older copy.
+    save_now(app.world_mut()).unwrap();
+    let copies = saves(&mut app).slots().copies("a").unwrap();
+    let file = copies[0].path.join("tiles/1.json");
+    let length = std::fs::metadata(&file).unwrap().len();
+    // Not in the older copy, which shares the file.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, "x".repeat(length as usize)).unwrap();
+    let mut other = big_game(folder.path());
+    load_now(other.world_mut(), "a").unwrap();
+    assert!(loaded(&mut other).is_older);
+
     // Another world under the same names starts without all that.
     open_now(app.world_mut(), "land").unwrap();
     app.run_ticks(2);
@@ -711,8 +737,13 @@ fn a_world_that_is_opened_again_during_a_save_is_new() {
         voxels(&mut app).set(cell, "stone").unwrap();
         saves(&mut app).start("a", "A");
         saves(&mut app).background = Some(true);
+        // It is written when this says so.
+        let writer = EngineJobs::manual();
+        let threads = app.world().resource::<EngineJobs>().clone();
+        app.insert_resource(writer.clone());
         saves(&mut app).save();
         app.run_ticks(1);
+        app.insert_resource(threads);
         let mut scenes = app.world_mut().resource_mut::<Scenes>();
         if closes_only_one {
             scenes.close("land");
@@ -721,9 +752,10 @@ fn a_world_that_is_opened_again_during_a_save_is_new() {
             scenes.open("land");
         }
         assert!(saves(&mut app).is_saving());
-        while saves(&mut app).is_saving() {
-            app.run_ticks(1);
-        }
+        app.run_ticks(2);
+        assert!(saves(&mut app).is_saving());
+        writer.run_all();
+        app.run_ticks(1);
         assert_eq!(block_files(&mut app, "a").len(), 1);
         saves(&mut app).background = None;
         app.run_ticks(3);
@@ -731,6 +763,181 @@ fn a_world_that_is_opened_again_during_a_save_is_new() {
         save_now(app.world_mut()).unwrap();
         assert!(block_files(&mut app, "a").is_empty());
     }
+}
+
+/// The scene `Town` with some ground, and two levels that only the size of a
+/// letter tells apart.
+fn game_with_capitals(folder: &Path, slots: &Slots, ground: &str) -> App {
+    let mut app = big_game(folder);
+    saves(&mut app).set_slots(slots.clone());
+    app.world_mut().resource_mut::<Sleepers>().beyond = Some(100.0);
+    let blocks = VoxelWorld {
+        blocks: "blocks.toml".into(),
+        terrain: "flat".into(),
+        distance: 2,
+        bottom: -16,
+        height: 32,
+        ..VoxelWorld::default()
+    };
+    let town = Scene::builder("Town")
+        .node(ground, |n| {
+            n.component("Transform", place(0.0))
+                .with("VoxelWorld", &blocks)
+        })
+        .node("upper", |n| {
+            n.component("Transform", place(0.0))
+                .with("Level", &Level::new("The Cave"))
+        })
+        .node("lower", |n| {
+            n.component("Transform", place(0.0))
+                .with("Level", &Level::new("the cave"))
+        })
+        .build();
+    let mut scenes = app.world_mut().resource_mut::<Scenes>();
+    scenes.define("Town", town);
+    app
+}
+
+/// A save with blocks in the ground, and something asleep in both levels.
+fn save_with_capitals(folder: &Path, slots: &Slots, ground: &str) -> App {
+    let mut app = game_with_capitals(folder, slots, ground);
+    app.world_mut().resource_mut::<Scenes>().open("Town");
+    app.run_ticks(2);
+    look_from(&mut app, 0.0);
+    voxels(&mut app).set(IVec3::new(3, 4, 3), "stone").unwrap();
+    for (level, health) in [("upper", 5), ("lower", 6)] {
+        let level = node(&mut app, level).unwrap();
+        let at = Transform::from_xyz(300.0, 0.0, 0.0);
+        app.world_mut()
+            .spawn((Persistent, Health(health), at, ChildOf(level)));
+    }
+    app.run_ticks(2);
+    assert!(healths(&mut app).is_empty());
+    saves(&mut app).start("a", "A");
+    save_now(app.world_mut()).unwrap();
+    app
+}
+
+fn files_of(app: &mut App) -> Vec<String> {
+    let saved = saves(app).slots().newest("a").unwrap().unwrap();
+    saved.info.files.into_keys().collect()
+}
+
+/// Goes to both levels.
+fn sees_everything(app: &mut App) {
+    app.run_ticks(2);
+    look_from(app, 0.0);
+    assert_eq!(voxels(app).name(IVec3::new(3, 4, 3)), "stone");
+    let world = app.world_mut();
+    let mut eyes = world.query_filtered::<Entity, With<VoxelViewer>>();
+    let eye = eyes.single(world).unwrap();
+    for (level, health) in [("upper", 5), ("lower", 6)] {
+        let level = node(app, level).unwrap();
+        let mut eye = app.world_mut().entity_mut(eye);
+        eye.insert((ChildOf(level), Transform::from_xyz(300.0, 0.0, 0.0)));
+        app.run_ticks(3);
+        assert_eq!(healths(app), [health]);
+    }
+    app.world_mut().despawn(eye);
+    look_from(app, 0.0);
+}
+
+/// Names that are one file on Windows and macOS, and one that is too long for
+/// a file anywhere.
+#[test]
+fn every_name_is_good_for_a_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let slots = Slots::new(folder.path().join("saves"));
+    let ground = "\u{6d1e}".repeat(100);
+    let mut app = save_with_capitals(folder.path(), &slots, &ground);
+    let files = files_of(&mut app);
+    let small: BTreeSet<String> = files.iter().map(|f| f.to_lowercase()).collect();
+    assert_eq!(small.len(), files.len());
+    assert_eq!(files.len(), 4, "{files:?}");
+    assert!(files.iter().all(|f| f.len() < 200), "{files:?}");
+    let mut app = game_with_capitals(folder.path(), &slots, &ground);
+    load_now(app.world_mut(), "a").unwrap();
+    sees_everything(&mut app);
+}
+
+/// Up to 0.2.83 capitals were left as they are, and other characters written
+/// with a dot at the end.
+#[test]
+fn saves_with_older_file_names_still_load() {
+    let names = [
+        ("%54_own~%47_round", "Town~Ground"),
+        ("level-%54_he%20_%43_ave", "level-The%20.Cave"),
+        ("level-the%20_cave", "level-the%20.cave"),
+    ];
+    for in_place in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let mut slots = Slots::new(folder.path().join("saves"));
+        if in_place {
+            slots = slots.in_place(".quasar");
+        }
+        let mut app = save_with_capitals(folder.path(), &slots, "Ground");
+        let saved = slots.newest("a").unwrap().unwrap().path;
+        for (now, old) in names {
+            for part in ["blocks", "things"] {
+                if saved.join(part).join(now).exists() {
+                    std::fs::rename(saved.join(part).join(now), saved.join(part).join(old))
+                        .unwrap();
+                }
+            }
+            let info = if in_place {
+                ".quasar/save.json"
+            } else {
+                "save.json"
+            };
+            for file in [info, "world.json"] {
+                let text = std::fs::read_to_string(saved.join(file)).unwrap();
+                assert!(file != info || text.contains(now), "{text}");
+                std::fs::write(saved.join(file), text.replace(now, old)).unwrap();
+            }
+        }
+        // The names in `world.json` are shorter now.
+        let info = saved.join(if in_place {
+            ".quasar/save.json"
+        } else {
+            "save.json"
+        });
+        let mut value: Value =
+            serde_json::from_str(&std::fs::read_to_string(&info).unwrap()).unwrap();
+        let length = std::fs::metadata(saved.join("world.json")).unwrap().len();
+        value["files"]["world.json"] = length.into();
+        std::fs::write(&info, value.to_string()).unwrap();
+        let old = files_of(&mut app);
+        assert!(old.iter().any(|f| f.contains("Town~Ground")), "{old:?}");
+
+        for _ in 0..2 {
+            let mut app = game_with_capitals(folder.path(), &slots, "Ground");
+            load_now(app.world_mut(), "a").unwrap();
+            app.run_ticks(2);
+            // Before anybody was there, and after.
+            save_now(app.world_mut()).unwrap();
+            let files = files_of(&mut app);
+            assert_eq!(files.len(), old.len());
+            assert!(files.iter().all(|f| *f == f.to_lowercase()), "{files:?}");
+            sees_everything(&mut app);
+            save_now(app.world_mut()).unwrap();
+            assert!(!saves(&mut app).slots().is_damaged("a").unwrap());
+        }
+        if in_place {
+            assert!(!saved.join("blocks/Town~Ground").exists());
+        }
+    }
+}
+
+/// A node has another name in the next version of the game.
+#[test]
+fn what_was_built_on_a_node_that_is_gone_is_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let slots = Slots::new(folder.path().join("saves"));
+    save_with_capitals(folder.path(), &slots, "Ground");
+    let mut app = game_with_capitals(folder.path(), &slots, "Terrain");
+    load_now(app.world_mut(), "a").unwrap();
+    let problems = loaded(&mut app).problems;
+    assert!(problems[0].contains("Ground"), "{problems:?}");
 }
 
 /// A level that rests has blocks too, whether it ran or not.
@@ -1283,6 +1490,126 @@ fn far_things_sleep_in_any_level() {
     }));
     let last = awake(&mut app);
     assert!((9..15).contains(&last), "{last}");
+}
+
+/// A game in which only what is near `x` is awake.
+fn far_game(slots: impl Into<Slots>, x: f32) -> App {
+    let mut app = game(SavesPlugin::new(slots));
+    app.world_mut().resource_mut::<Sleepers>().beyond = Some(100.0);
+    look_from(&mut app, x);
+    app
+}
+
+/// The health of everything that is awake.
+fn healths(app: &mut App) -> Vec<u32> {
+    let world = app.world_mut();
+    let mut all: Vec<u32> = world.query::<&Health>().iter(world).map(|h| h.0).collect();
+    all.sort_unstable();
+    all
+}
+
+fn drop_at(app: &mut App, x: f32, health: u32) {
+    let at = Transform::from_xyz(x, 0.0, 1.0);
+    app.world_mut().spawn((Persistent, Health(health), at));
+}
+
+const FAR: f32 = 5000.0;
+const FAR_FILE: &str = "things/main/19.0.jsonl";
+
+fn far_file(app: &mut App) -> std::path::PathBuf {
+    let saved = saves(app).slots().newest("a").unwrap().unwrap();
+    saved.path.join(FAR_FILE)
+}
+
+/// It stays in the save as it is, and nothing else suffers.
+#[test]
+fn things_whose_file_cannot_be_read_are_not_lost() {
+    for in_place in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let mut slots = Slots::new(folder.path());
+        if in_place {
+            slots = slots.in_place(".quasar");
+        }
+        let mut app = far_game(slots.clone(), 0.0);
+        drop_at(&mut app, 0.0, 1);
+        drop_at(&mut app, FAR, 2);
+        app.run_ticks(2);
+        assert_eq!(healths(&mut app), [1]);
+        saves(&mut app).start("a", "A");
+        save_now(app.world_mut()).unwrap();
+
+        let mut app = far_game(slots.clone(), 0.0);
+        load_now(app.world_mut(), "a").unwrap();
+        let good = std::fs::read(far_file(&mut app)).unwrap();
+        // As long as before, but no text.
+        let bad = vec![0xff; good.len()];
+        std::fs::write(far_file(&mut app), &bad).unwrap();
+        // Something falls asleep there before anybody looks at the file.
+        drop_at(&mut app, FAR, 3);
+        app.run_ticks(2);
+        save_now(app.world_mut()).unwrap();
+        assert_eq!(std::fs::read(far_file(&mut app)).unwrap(), bad);
+        look_from(&mut app, FAR);
+        assert_eq!(healths(&mut app), [3], "it doesn't wait for the others");
+        assert!(!app.world().resource::<Sleepers>().problems().is_empty());
+        drop_at(&mut app, FAR, 4);
+        app.run_ticks(1);
+        save_now(app.world_mut()).unwrap();
+        assert_eq!(std::fs::read(far_file(&mut app)).unwrap(), bad);
+
+        // Nobody could read it, but what is new is there.
+        let mut app = far_game(slots.clone(), FAR);
+        load_now(app.world_mut(), "a").unwrap();
+        look_from(&mut app, FAR);
+        assert_eq!(healths(&mut app), [3, 4]);
+
+        // The disk is well again.
+        std::fs::write(far_file(&mut app), &good).unwrap();
+        look_from(&mut app, 0.0);
+        look_from(&mut app, FAR);
+        assert_eq!(healths(&mut app), [2, 3, 4]);
+        save_now(app.world_mut()).unwrap();
+        look_from(&mut app, 0.0);
+        save_now(app.world_mut()).unwrap();
+        let mut app = far_game(slots, FAR);
+        load_now(app.world_mut(), "a").unwrap();
+        look_from(&mut app, FAR);
+        assert_eq!(healths(&mut app), [2, 3, 4]);
+        look_from(&mut app, 0.0);
+        assert_eq!(healths(&mut app), [1]);
+    }
+}
+
+/// Lines that this version of the game can't read stay in the save.
+#[test]
+fn unknown_lines_are_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let slots = Slots::new(folder.path()).in_place(".quasar");
+    let mut app = far_game(slots.clone(), 0.0);
+    drop_at(&mut app, FAR, 2);
+    app.run_ticks(2);
+    saves(&mut app).start("a", "A");
+    save_now(app.world_mut()).unwrap();
+    let unknown = [
+        "nonsense",
+        r#"{"cell": [312, 0], "id": 77, "components": 5}"#,
+    ];
+    let text = std::fs::read_to_string(far_file(&mut app)).unwrap();
+    std::fs::write(far_file(&mut app), text + &unknown.join("\n")).unwrap();
+
+    let mut app = far_game(slots, 0.0);
+    load_now(app.world_mut(), "a").unwrap();
+    for _ in 0..3 {
+        look_from(&mut app, FAR);
+        assert_eq!(healths(&mut app), [2]);
+        save_now(app.world_mut()).unwrap();
+        look_from(&mut app, 0.0);
+        save_now(app.world_mut()).unwrap();
+        let text = std::fs::read_to_string(far_file(&mut app)).unwrap();
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(unknown.iter().all(|line| text.contains(line)), "{text}");
+    }
+    assert!(!app.world().resource::<Sleepers>().problems().is_empty());
 }
 
 /// In a window everything happens in the background, and the scenes are
