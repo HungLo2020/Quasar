@@ -16,9 +16,9 @@ grid.insert(8, Aabb::new([20.0, 0.0], [22.0, 2.0])?);
 
 assert_eq!(grid.query(Aabb::point([1.0, 1.0])?), vec![7]);
 assert_eq!(grid.query_radius([3.0, 1.0], 3.0), vec![7]);
-assert_eq!(grid.nearest([3.0, 1.0], 10.0)?.id, 7);
+assert_eq!(grid.nearest([3.0, 1.0], 10.0).unwrap().id, 7);
 let ray = Ray::new([-5.0, 1.0], [1.0, 0.0])?;
-assert_eq!(grid.first_ray(&ray, 20.0)?.id, 7);
+assert_eq!(grid.first_ray(&ray, 20.0).unwrap().id, 7);
 # Ok::<(), quasar_spatial::SpatialError>(())
 ```
 
@@ -48,35 +48,15 @@ assert_eq!(grid.first_ray(&ray, 20.0)?.id, 7);
 - Results never expose `HashMap` iteration order.
 - An AABB that would cover more than `max_cells_per_item` cells is stored in
   the large-item list, so insertion cannot exhaust memory.
-- Ray queries use a generalized DDA over grid cells, not a scan of the whole
-  index. Degenerate, non-finite and zero-direction inputs are rejected or
+- Ray queries use a generalized DDA over grid cells. A ray that crosses more
+  cells than there are items tests every item instead. Degenerate, non-finite and zero-direction inputs are rejected or
   return no results.
-
-## Measured baseline
-
-`cargo run --release -p quasar-spatial --example spatial_benchmark` on the
-development host (AMD/Intel CPU, rustc 1.94, release profile), 20,000 2D boxes,
-cell size 8:
-
-| Operation | Samples | Mean | p50 | p99 | Max |
-|---|---:|---:|---:|---:|---:|
-| Build | 20,000 inserts | 13.7 ms total | — | — | — |
-| AABB query | 2,000 | 17.5 µs | 8.9 µs | 15.5 µs | 27.8 µs |
-| First ray | 2,000 | 8.2 µs | 8.2 µs | 14.3 µs | 24.1 µs |
-| Brute-force AABB | 200 | 73.1 µs | — | — | — |
-| Moving update | 5,000 | 1.3 µs | 1.1 µs | 2.4 µs | — |
-
-Approximate retained memory after build: 4.16 MB (`GridMemory`), 56k occupied
-cells, 63k references. These are single-host observations, not portable
-guarantees. The example prints the raw values so other machines can reproduce
-them.
 
 ## Verification
 
 ```sh
 cargo test -p quasar-spatial
 cargo clippy -p quasar-spatial --all-targets -- -D warnings
-cargo run --release -p quasar-spatial --example spatial_benchmark
 ```
 
 Tests compare randomized inserts, moving updates, removals, AABB/radius/nearest
