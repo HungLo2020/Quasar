@@ -166,6 +166,34 @@ impl Registration {
         (self.normalize)(value)
     }
 
+    /// The paths of the fields of `value` that the type doesn't have and so
+    /// ignores, such as a misspelled one. Empty when `value` isn't one of
+    /// the type at all, which [`Registration::check`] reports.
+    pub fn unknown_fields(&self, value: &Value) -> Vec<String> {
+        let Ok(known) = self.normalize(value) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        only_in(value, &known, "", &mut found);
+        // A type may read a field that it doesn't write (another name for a
+        // field, a default left out). It is unknown only if anything can be
+        // in it and makes no difference.
+        found.retain(|path| {
+            let parts: Vec<&str> = path.split('.').collect();
+            [Value::from("?"), Value::Array(vec![Value::Null; 7])]
+                .into_iter()
+                .all(|anything| {
+                    let mut value = value.clone();
+                    let Ok(field) = field_mut(&mut value, &parts, path) else {
+                        return false;
+                    };
+                    *field = anything;
+                    self.normalize(&value).as_ref() == Ok(&known)
+                })
+        });
+        found
+    }
+
     /// The paths of the fields of `value` (`shape`, `shape.size`), as the
     /// Rust type declares them. A [`Value`] has them in order of the
     /// alphabet.
@@ -210,13 +238,49 @@ pub fn short_name(type_name: &str) -> String {
     out
 }
 
+/// Reads a `T`. A type without fields is `null` to serde; `{}` is one too.
+fn from_value<T: DeserializeOwned>(value: &Value) -> Result<T, String> {
+    let read = T::deserialize(value);
+    match value {
+        Value::Object(fields) if fields.is_empty() => {
+            read.or_else(|e| T::deserialize(&Value::Null).map_err(|_| e))
+        }
+        _ => read,
+    }
+    .map_err(|e| e.to_string())
+}
+
 fn round_trip<T: Serialize + DeserializeOwned>(value: &Value) -> Result<Value, String> {
-    let t = T::deserialize(value).map_err(|e| e.to_string())?;
+    let t: T = from_value(value)?;
     serde_json::to_value(t).map_err(|e| e.to_string())
 }
 
+/// The paths of what is in the objects of `value` and not in `known`.
+fn only_in(value: &Value, known: &Value, path: &str, found: &mut Vec<String>) {
+    let inner = |part: &str| match path {
+        "" => part.to_owned(),
+        _ => format!("{path}.{part}"),
+    };
+    match (value, known) {
+        (Value::Object(value), Value::Object(known)) => {
+            for (name, value) in value {
+                match known.get(name) {
+                    Some(known) => only_in(value, known, &inner(name), found),
+                    None => found.push(inner(name)),
+                }
+            }
+        }
+        (Value::Array(value), Value::Array(known)) => {
+            for (i, (value, known)) in value.iter().zip(known).enumerate() {
+                only_in(value, known, &inner(&i.to_string()), found);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn fields_in_order<T: Serialize + DeserializeOwned>(value: &Value) -> Result<Vec<String>, String> {
-    let t = T::deserialize(value).map_err(|e| e.to_string())?;
+    let t: T = from_value(value)?;
     let text = serde_json::to_string(&t).map_err(|e| e.to_string())?;
     order::paths(&text)
 }
@@ -227,6 +291,11 @@ fn no_default() -> Option<Value> {
 
 impl TypeRegistry {
     /// Registers component `C` under its short type name.
+    ///
+    /// # Panics
+    ///
+    /// When another type has that name: see
+    /// [`register_component_as`](Self::register_component_as).
     pub fn register_component<C>(&mut self) -> &mut Self
     where
         C: Component + Serialize + DeserializeOwned,
@@ -250,7 +319,7 @@ impl TypeRegistry {
             },
             set: |world, entity, value| {
                 let entity = entity.ok_or("no entity")?;
-                let c: C = serde_json::from_value(value).map_err(|e| e.to_string())?;
+                let c: C = from_value(&value)?;
                 let mut e = world
                     .get_entity_mut(entity)
                     .map_err(|_| "no such entity".to_owned())?;
@@ -264,15 +333,11 @@ impl TypeRegistry {
                     .is_some()
             },
             default: no_default,
-            check: |value| {
-                <C as serde::Deserialize>::deserialize(value)
-                    .map(drop)
-                    .map_err(|e| e.to_string())
-            },
+            check: |value| from_value::<C>(value).map(drop),
             normalize: round_trip::<C>,
             order: fields_in_order::<C>,
             prepare: |value| {
-                let c: C = serde_json::from_value(value).map_err(|e| e.to_string())?;
+                let c: C = from_value(&value)?;
                 Ok(Box::new(move |e| {
                     e.insert(c);
                 }))
@@ -303,17 +368,13 @@ impl TypeRegistry {
                 Some(serde_json::to_value(r).map_err(|e| e.to_string()))
             },
             set: |world, _, value| {
-                let r: R = serde_json::from_value(value).map_err(|e| e.to_string())?;
+                let r: R = from_value(&value)?;
                 world.insert_resource(r);
                 Ok(())
             },
             remove: |world, _| world.remove_resource::<R>().is_some(),
             default: no_default,
-            check: |value| {
-                <R as serde::Deserialize>::deserialize(value)
-                    .map(drop)
-                    .map_err(|e| e.to_string())
-            },
+            check: |value| from_value::<R>(value).map(drop),
             normalize: round_trip::<R>,
             order: fields_in_order::<R>,
             prepare: |_| Err("it is a resource".to_owned()),
@@ -332,8 +393,15 @@ impl TypeRegistry {
 
     fn insert(&mut self, mut registration: Registration) -> &mut Self {
         // Several plugins may register the same type; its default stays.
-        let known = self.types.get(&registration.name);
-        if let Some(known) = known.filter(|known| known.type_id == registration.type_id) {
+        if let Some(known) = self.types.get(&registration.name) {
+            assert!(
+                known.type_id == registration.type_id,
+                "both {} and {} are called \"{}\": register one of them under \
+                 another name, with TypeRegistry::register_component_as",
+                known.type_name,
+                registration.type_name,
+                registration.name,
+            );
             registration.default = known.default;
         }
         self.types.insert(registration.name.clone(), registration);

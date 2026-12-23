@@ -30,9 +30,11 @@
 //!
 //! Requests are handled at the start of a frame (in the `Input` schedule),
 //! so the world is never observed mid-tick. Bind to `127.0.0.1` only: the
-//! API has no authentication.
+//! API has no authentication. A connection that sends a line which is not a
+//! JSON object is closed, so a web page cannot reach the game by posting to
+//! its address.
 
-use crate::console::{ConsoleCommands, execute};
+use crate::console::{ConsoleCommands, execute, flush_cvar_changes};
 use crate::cvars::Cvars;
 use quasar_ecs::states::{self, Ask, StateKinds};
 use quasar_runtime::prelude::*;
@@ -48,8 +50,18 @@ use std::time::{Duration, Instant};
 pub type RemoteQueryFn = Arc<dyn Fn(&mut World, &Value) -> Result<Value, String> + Send + Sync>;
 
 struct Request {
-    line: String,
+    message: Value,
     reply: Sender<String>,
+}
+
+/// Reads one line as a request; an error is the answer to send instead.
+fn parse(line: &str) -> Result<Value, String> {
+    match serde_json::from_str(line) {
+        Ok(message @ Value::Object(_)) => Ok(message),
+        Ok(_) => Err("a request is a JSON object"),
+        Err(_) => Err("invalid JSON"),
+    }
+    .map_err(|e| answer(&Value::Null, Err(e.into())))
 }
 
 /// The remote-control endpoint (a resource).
@@ -101,8 +113,15 @@ impl RemoteControl {
                             if line.trim().is_empty() {
                                 continue;
                             }
+                            let message = match parse(&line) {
+                                Ok(message) => message,
+                                Err(answer) => {
+                                    let _ = writeln!(writer, "{answer}");
+                                    return;
+                                }
+                            };
                             let (reply, wait) = channel();
-                            if tx.send(Request { line, reply }).is_err() {
+                            if tx.send(Request { message, reply }).is_err() {
                                 return;
                             }
                             let Ok(answer) = wait.recv() else { return };
@@ -123,11 +142,17 @@ impl RemoteControl {
             let stdin = std::io::stdin();
             for line in stdin.lock().lines() {
                 let Ok(line) = line else { break };
-                let (reply, wait) = channel();
-                if tx.send(Request { line, reply }).is_err() {
-                    return;
-                }
-                let Ok(answer) = wait.recv() else { return };
+                let answer = match parse(&line) {
+                    Ok(message) => {
+                        let (reply, wait) = channel();
+                        if tx.send(Request { message, reply }).is_err() {
+                            return;
+                        }
+                        let Ok(answer) = wait.recv() else { return };
+                        answer
+                    }
+                    Err(answer) => answer,
+                };
                 let mut out = std::io::stdout().lock();
                 let _ = writeln!(out, "{answer}");
                 let _ = out.flush();
@@ -139,12 +164,12 @@ impl RemoteControl {
     /// handling the socket uses; `step` answers immediately with the target
     /// tick instead of waiting). Useful for in-process tools and tests.
     pub fn handle_now(world: &mut World, line: &str) -> String {
-        let (reply, wait) = channel();
-        let request = Request {
-            line: line.to_owned(),
-            reply,
+        let message = match parse(line) {
+            Ok(message) => message,
+            Err(answer) => return answer,
         };
-        handle(world, request, true);
+        let (reply, wait) = channel();
+        handle(world, Request { message, reply }, true);
         wait.recv().unwrap_or_default()
     }
 }
@@ -157,13 +182,7 @@ fn answer(id: &Value, result: Result<Value, String>) -> String {
 }
 
 fn handle(world: &mut World, request: Request, immediate_steps: bool) {
-    let parsed: Result<Value, _> = serde_json::from_str(&request.line);
-    let Ok(msg) = parsed else {
-        let _ = request
-            .reply
-            .send(answer(&Value::Null, Err("invalid JSON".into())));
-        return;
-    };
+    let msg = request.message;
     let id = msg.get("id").cloned().unwrap_or(Value::Null);
     let cmd = msg.get("cmd").and_then(Value::as_str).unwrap_or("");
     let str_field = |k: &str| msg.get(k).and_then(Value::as_str).map(str::to_owned);
@@ -195,11 +214,12 @@ fn handle(world: &mut World, request: Request, immediate_steps: bool) {
                 Some(v) => v.to_string(),
                 None => String::new(),
             };
-            let out = execute(world, &format!("set \"{name}\" \"{value}\""));
-            match out.into_iter().next() {
-                Some(Err(e)) => Err(e),
-                _ => Ok(Value::Null),
-            }
+            let result = match world.get_resource_mut::<Cvars>() {
+                Some(mut cvars) => cvars.set(&name, &value).map_err(|e| e.to_string()),
+                None => Err(format!("unknown cvar '{name}'")),
+            };
+            flush_cvar_changes(world);
+            result.map(|()| Value::Null)
         }
         "cvars" => Ok(world.get_resource::<Cvars>().map_or(json!({}), |c| {
             Value::Object(
@@ -347,8 +367,11 @@ pub struct RemoteControlPlugin {
 
 impl Plugin for RemoteControlPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(crate::ToolsPlugin);
-        let mut remote = RemoteControl::default();
+        // Plugins added earlier may have registered queries already.
+        app.add_plugins(crate::ToolsPlugin)
+            .init_resource::<RemoteControl>()
+            .add_systems(InputSchedule, serve_requests);
+        let mut remote = app.world_mut().resource_mut::<RemoteControl>();
         if let Some(addr) = &self.listen {
             remote
                 .listen(addr)
@@ -357,8 +380,6 @@ impl Plugin for RemoteControlPlugin {
         if self.stdio {
             remote.serve_stdio();
         }
-        app.insert_resource(remote)
-            .add_systems(InputSchedule, serve_requests);
     }
 }
 
@@ -378,9 +399,7 @@ impl RemoteExt for App {
         name: &str,
         f: impl Fn(&mut World, &Value) -> Result<Value, String> + Send + Sync + 'static,
     ) -> &mut Self {
-        if !self.world().contains_resource::<RemoteControl>() {
-            self.insert_resource(RemoteControl::default());
-        }
+        self.init_resource::<RemoteControl>();
         self.world_mut()
             .resource_mut::<RemoteControl>()
             .queries

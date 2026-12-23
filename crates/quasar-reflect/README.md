@@ -13,6 +13,10 @@ how game types already persist, so no extra derive is needed and games
 never see `bevy_reflect` (its derive cannot be re-exported behind the
 facade, and the tools only need values, not dynamic method calls).
 
+Two types with the same name can't both be registered under it: give one of
+them another with `register_component_as`. A type without fields is `null` or
+`{}`.
+
 Paths are `Type` or `Type.field.0.inner`: a registered name, then object
 keys and array indices separated by dots.
 
@@ -33,7 +37,8 @@ assert_eq!(reflect_get(&world, e, "Health.current").unwrap(), 9);
 ```
 
 `Registration::check` says whether a value fits a type, and `normalize` fills
-in every field the value leaves out. `field_order` lists a value's fields as the
+in every field the value leaves out. `unknown_fields` lists the fields of a
+value that the type doesn't have. `field_order` lists a value's fields as the
 Rust type declares them, which a JSON object does not keep.
 
 ## Using it

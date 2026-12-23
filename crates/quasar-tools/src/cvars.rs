@@ -162,6 +162,8 @@ pub enum CvarError {
     ReadOnly(String),
     /// Cheat-protected and cheats are off.
     Cheat(String),
+    /// A command-line override without a value.
+    NoValue(String),
 }
 
 impl fmt::Display for CvarError {
@@ -171,6 +173,7 @@ impl fmt::Display for CvarError {
             Self::Type { name, expected } => write!(f, "'{name}' expects a {expected}"),
             Self::ReadOnly(n) => write!(f, "'{n}' is read-only"),
             Self::Cheat(n) => write!(f, "'{n}' is cheat-protected (set sv_cheats 1)"),
+            Self::NoValue(n) => write!(f, "'{n}' needs a value"),
         }
     }
 }
@@ -304,14 +307,14 @@ impl Cvars {
         Ok(())
     }
 
-    /// Resets `name` to its default.
+    /// Resets `name` to its default, respecting flags.
     pub fn reset(&mut self, name: &str) -> Result<(), CvarError> {
         let text = self
             .get(name)
             .ok_or_else(|| CvarError::Unknown(name.to_owned()))?
             .default
             .to_string();
-        self.force(name, &text)
+        self.set(name, &text)
     }
 
     /// Cvars in name order.
@@ -320,32 +323,29 @@ impl Cvars {
     }
 
     /// Applies overrides from command-line arguments: `+set name value`
-    /// (Quake/IW style) and `--cvar name=value`. Unknown names are returned
-    /// so the game can report them. Overrides ignore read-only flags.
+    /// and `--cvar name=value`. Unknown names and overrides without a value
+    /// are returned so the game can report them. Overrides ignore read-only
+    /// flags.
     pub fn apply_args<S: AsRef<str>>(&mut self, args: &[S]) -> Vec<CvarError> {
         let mut errors = Vec::new();
         let mut i = 0;
         while i < args.len() {
             let arg = args[i].as_ref();
-            if arg == "+set" && i + 2 < args.len() {
-                if let Err(e) = self.force(args[i + 1].as_ref(), args[i + 2].as_ref()) {
-                    errors.push(e);
+            let next = args.get(i + 1).map(AsRef::as_ref);
+            let (pair, used) = match arg {
+                "+set" => (next.zip(args.get(i + 2).map(AsRef::as_ref)), 3),
+                "--cvar" => (next.and_then(|pair| pair.split_once('=')), 2),
+                _ => {
+                    i += 1;
+                    continue;
                 }
-                i += 3;
-                continue;
-            }
-            if arg == "--cvar"
-                && let Some(pair) = args.get(i + 1)
-            {
-                if let Some((n, v)) = pair.as_ref().split_once('=')
-                    && let Err(e) = self.force(n, v)
-                {
-                    errors.push(e);
-                }
-                i += 2;
-                continue;
-            }
-            i += 1;
+            };
+            let result = match pair {
+                Some((name, value)) => self.force(name, value),
+                None => Err(CvarError::NoValue(next.unwrap_or(arg).to_owned())),
+            };
+            errors.extend(result.err());
+            i += used;
         }
         errors
     }

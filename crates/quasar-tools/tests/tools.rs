@@ -40,12 +40,66 @@ fn cvars_types_flags_and_overrides() {
     assert_eq!(c.string("build").as_deref(), Some("release"));
     assert_eq!(c.float("scale"), Some(2.5));
     assert_eq!(errs, vec![CvarError::Unknown("nope".into())]);
+    assert_eq!(
+        c.apply_args(&["--cvar", "scale", "+set", "fov"]),
+        [
+            CvarError::NoValue("scale".into()),
+            CvarError::NoValue("fov".into())
+        ]
+    );
+    assert_eq!(c.reset("build"), Err(CvarError::ReadOnly("build".into())));
     c.reset("fov").unwrap();
     assert_eq!(c.int("fov"), Some(70));
-    // SAFETY-free: unique variable name for this test process.
-    unsafe { std::env::set_var("TESTGAME_SCALE", "4") };
-    assert!(c.apply_env("TESTGAME_").is_empty());
-    assert_eq!(c.float("scale"), Some(4.0));
+    // Cargo sets CARGO_PKG_NAME for every test.
+    c.register("pkg_name", "", CvarFlags::NONE, "Package");
+    assert!(c.apply_env("CARGO_").is_empty());
+    assert_eq!(c.string("pkg_name").as_deref(), Some("quasar-tools"));
+}
+
+#[test]
+fn queries_registered_before_the_remote_control_answer() {
+    let mut app = App::new();
+    app.add_remote_query("early", |_, _| Ok(json!("here")))
+        .add_plugins(RemoteControlPlugin::default());
+    let line = json!({"cmd": "query", "name": "early"}).to_string();
+    let answer: Value =
+        serde_json::from_str(&RemoteControl::handle_now(app.world_mut(), &line)).unwrap();
+    assert_eq!(answer["result"], "here", "{answer}");
+}
+
+#[test]
+fn a_cvar_set_from_outside_takes_quotes_as_text() {
+    let mut app = App::new();
+    app.add_plugins(ToolsPlugin)
+        .add_cvar("motd", "", CvarFlags::NONE, "Message of the day");
+    let text = r#"say "hi"; quit"#;
+    let line = json!({"cmd": "set", "name": "motd", "value": text}).to_string();
+    RemoteControl::handle_now(app.world_mut(), &line);
+    let cvars = app.world().resource::<Cvars>();
+    assert_eq!(cvars.string("motd").as_deref(), Some(text));
+    assert_eq!(app.exit_requested(), None);
+}
+
+/// What a browser sends when a web page posts to the address.
+#[test]
+fn a_web_request_runs_nothing() {
+    let mut remote = RemoteControl::default();
+    let address = remote.listen("127.0.0.1:0").unwrap();
+    let mut stream = TcpStream::connect(address).unwrap();
+    let body = r#"{"cmd":"quit"}"#;
+    write!(stream, "POST / HTTP/1.1\r\nHost: x\r\n\r\n{body}\n").unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    // One error, then the end of the connection.
+    let mut lines = BufReader::new(stream).lines();
+    assert!(lines.next().unwrap().unwrap().contains("invalid JSON"));
+    assert!(!matches!(lines.next(), Some(Ok(_))));
+
+    let mut app = App::new();
+    app.add_plugins(ToolsPlugin).insert_resource(remote);
+    remote::serve_requests(app.world_mut());
+    assert_eq!(app.exit_requested(), None);
 }
 
 #[test]

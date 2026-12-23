@@ -63,7 +63,7 @@ use quasar_runtime::{
     App, EngineJobs, FrameTime, FrozenTick, InputSchedule, JobsPlugin, Plugin, TickDeadline,
     TickEnd, TimeSource, WindowState,
 };
-use quasar_scene::ecs::SceneId;
+use quasar_scene::ecs::{SceneId, unknown_fields};
 use quasar_scene::{Migrations, Scene};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -571,10 +571,13 @@ impl Reader {
                 Arc::new(scene.map_err(|e| e.to_string())?)
             }
         };
-        let flat = made.flatten(&self.assets);
+        let flat = made.flatten(&self.assets).map_err(|e| e.to_string())?;
+        for problem in unknown_fields(&self.types, &flat) {
+            eprintln!("scene {scene}: {problem}");
+        }
         let mut files = BTreeSet::new();
         let mut nodes = Vec::new();
-        for node in flat.map_err(|e| e.to_string())? {
+        for node in flat {
             let made = node.components.keys().cloned().collect();
             let mut components = Vec::new();
             for (name, value) in node.components {

@@ -18,7 +18,7 @@ feature spawns a scene into a `quasar-ecs` world and captures it back.
     {"id": "player", "name": "Player",
      "components": {"Transform": {"translation": [0, 1, 0]},
                     "Model": {"mesh": {"$asset": "models/player.glb"}}}},
-    {"id": "camera", "parent": "player", "components": {"Camera": {"fov": 70}}},
+    {"id": "camera", "parent": "player", "components": {"Camera": {"order": 1}}},
     {"id": "crate1", "instance": {"scene": "prefabs/crate.scene.json",
                                   "overrides": {"box:Health.max": 50}}}
   ]
@@ -32,6 +32,9 @@ feature spawns a scene into a `quasar-ecs` world and captures it back.
   `parent` names another node of the same document.
 * Components are keyed by the name a game registered with `quasar-reflect`
   (for example `Health`), and hold that type's serde JSON.
+  A component without fields is `null` or `{}`. A field that the type doesn't
+  have is ignored; a game that loads the scene says so on standard error
+  (`ecs::unknown_fields` lists them).
 * `{"$asset": "path"}` anywhere in a component is an asset reference.
 * `instance` expands another scene under the node. Override keys are
   `id:Component.field` for a node of that scene, or `inner/id:...` to reach

@@ -30,7 +30,7 @@ use serde_json::json;
 
 let scene = Scene::builder("level")
     .node("player", |n| n.component("Transform", json!({"translation": [0, 1, 0]})))
-    .node("camera", |n| n.parent("player").component("Camera", json!({"fov": 70})))
+    .node("camera", |n| n.parent("player").component("Camera", json!({"order": 1})))
     .build();
 let text = scene.to_text();
 let back = Scene::from_text(&text).unwrap();

@@ -27,7 +27,7 @@
 //!
 //! let scene = Scene::builder("level")
 //!     .node("player", |n| n.component("Transform", json!({"translation": [0, 1, 0]})))
-//!     .node("camera", |n| n.parent("player").component("Camera", json!({"fov": 70})))
+//!     .node("camera", |n| n.parent("player").component("Camera", json!({"order": 1})))
 //!     .build();
 //! let text = scene.to_text();
 //! let back = Scene::from_text(&text).unwrap();
@@ -43,8 +43,10 @@ pub mod remote;
 pub use quasar_assets::AssetFiles;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::rc::Rc;
 
 /// A node's authoring ID: unique within its document, stable across edits.
 pub type AuthoringId = String;
@@ -171,11 +173,14 @@ pub enum Problem {
     },
     /// Prefabs include each other.
     InstanceCycle(Vec<String>),
-    /// An override names no node or field of the instance.
+    /// An override names no node or component of the instance.
     BadOverride { node: AuthoringId, key: String },
     /// A component name is not known to the caller (see
     /// [`Scene::validate_with`]).
     UnknownComponent { node: AuthoringId, name: String },
+    /// A component has a field that its type ignores, such as a misspelled
+    /// one (see [`ecs::unknown_fields`]).
+    UnknownField { node: AuthoringId, field: String },
 }
 
 impl fmt::Display for Problem {
@@ -200,6 +205,9 @@ impl fmt::Display for Problem {
             Self::UnknownComponent { node, name } => {
                 write!(f, "node '{node}' has unknown component '{name}'")
             }
+            Self::UnknownField { node, field } => {
+                write!(f, "node '{node}' has '{field}', which its type doesn't know")
+            }
         }
     }
 }
@@ -210,6 +218,32 @@ pub trait AssetResolver {
     fn exists(&self, path: &str) -> bool;
     /// Loads a scene asset (for prefabs).
     fn scene(&self, path: &str) -> Result<Scene, SceneError>;
+}
+
+/// The prefabs of one call, each read once.
+struct Prefabs<'a> {
+    assets: &'a dyn AssetResolver,
+    read: RefCell<BTreeMap<String, Result<Rc<Scene>, SceneError>>>,
+}
+
+impl<'a> Prefabs<'a> {
+    fn new(assets: &'a dyn AssetResolver) -> Self {
+        Self {
+            assets,
+            read: RefCell::default(),
+        }
+    }
+
+    fn scene(&self, path: &str) -> Result<Rc<Scene>, SceneError> {
+        if let Some(known) = self.read.borrow().get(path) {
+            return known.clone();
+        }
+        let scene = self.assets.scene(path).map(Rc::new);
+        self.read
+            .borrow_mut()
+            .insert(path.to_owned(), scene.clone());
+        scene
+    }
 }
 
 /// A resolver that knows no assets.
@@ -493,30 +527,7 @@ impl Scene {
         let Some(node) = self.node_mut(id) else {
             return false;
         };
-        let mut parts = path.split('.');
-        let Some(component) = parts.next() else {
-            return false;
-        };
-        let fields: Vec<&str> = parts.collect();
-        let mut value = node
-            .components
-            .entry(component.to_owned())
-            .or_insert(Value::Null);
-        for f in fields {
-            if value.is_null() {
-                *value = Value::Object(Map::new());
-            }
-            value = match value {
-                Value::Object(m) => m.entry(f.to_owned()).or_insert(Value::Null),
-                Value::Array(a) => match f.parse::<usize>().ok().and_then(|i| a.get_mut(i)) {
-                    Some(v) => v,
-                    None => return false,
-                },
-                _ => return false,
-            };
-        }
-        *value = new;
-        true
+        apply_override(&mut node.components, path, new)
     }
 
     /// Checks IDs, parents, cycles, asset references and prefabs (loaded
@@ -532,8 +543,16 @@ impl Scene {
         assets: &dyn AssetResolver,
         known: impl Fn(&str) -> bool,
     ) -> Result<(), SceneError> {
+        self.validate_from(&Prefabs::new(assets), &known)
+    }
+
+    fn validate_from(
+        &self,
+        prefabs: &Prefabs,
+        known: &dyn Fn(&str) -> bool,
+    ) -> Result<(), SceneError> {
         let mut problems = Vec::new();
-        self.check(assets, &known, &mut Vec::new(), &mut problems);
+        self.check(prefabs, known, &mut Vec::new(), &mut problems);
         if problems.is_empty() {
             Ok(())
         } else {
@@ -543,7 +562,7 @@ impl Scene {
 
     fn check(
         &self,
-        assets: &dyn AssetResolver,
+        prefabs: &Prefabs,
         known: &dyn Fn(&str) -> bool,
         stack: &mut Vec<String>,
         problems: &mut Vec<Problem>,
@@ -572,25 +591,27 @@ impl Scene {
                 });
             }
         }
-        // Each cycle once, starting from its smallest ID.
-        let mut reported = BTreeSet::new();
-        for node in &self.nodes {
-            let mut chain = vec![node.id.as_str()];
-            let mut at = node.parent.as_deref();
-            while let Some(p) = at {
-                if let Some(i) = chain.iter().position(|c| *c == p) {
-                    let mut cycle: Vec<&str> = chain[i..].to_vec();
-                    let min = cycle.iter().enumerate().min_by_key(|(_, c)| **c).unwrap().0;
-                    cycle.rotate_left(min);
-                    if reported.insert(cycle.clone()) {
+        // Each cycle once, starting from its smallest ID. A walk up ends
+        // where an earlier one was.
+        let mut walked: BTreeMap<&str, usize> = BTreeMap::new();
+        for (walk, node) in self.nodes.iter().enumerate() {
+            let mut chain = Vec::new();
+            let mut at = Some((node.id.as_str(), node.parent.as_deref()));
+            while let Some((id, parent)) = at {
+                if let Some(earlier) = walked.insert(id, walk) {
+                    if earlier == walk {
+                        let from = chain.iter().position(|c| *c == id).unwrap();
+                        let mut cycle: Vec<&str> = chain[from..].to_vec();
+                        let min = cycle.iter().enumerate().min_by_key(|(_, c)| **c).unwrap().0;
+                        cycle.rotate_left(min);
                         let mut ids: Vec<String> = cycle.iter().map(|s| s.to_string()).collect();
                         ids.push(ids[0].clone());
                         problems.push(Problem::ParentCycle(ids));
                     }
                     break;
                 }
-                chain.push(p);
-                at = parents.get(p).copied().flatten();
+                chain.push(id);
+                at = parent.map(|p| (p, parents.get(p).copied().flatten()));
             }
         }
         for node in &self.nodes {
@@ -604,7 +625,7 @@ impl Scene {
                 let mut refs = Vec::new();
                 asset_refs(value, &mut refs);
                 for path in refs {
-                    if !assets.exists(&path) {
+                    if !prefabs.assets.exists(&path) {
                         problems.push(Problem::BrokenAsset {
                             node: node.id.clone(),
                             path,
@@ -621,7 +642,7 @@ impl Scene {
                 problems.push(Problem::InstanceCycle(cycle));
                 continue;
             }
-            let prefab = match assets.scene(&instance.scene) {
+            let prefab = match prefabs.scene(&instance.scene) {
                 Ok(p) => p,
                 Err(e) => {
                     problems.push(Problem::BrokenInstance {
@@ -633,10 +654,10 @@ impl Scene {
                 }
             };
             stack.push(instance.scene.clone());
-            prefab.check(assets, known, stack, problems);
+            prefab.check(prefabs, known, stack, problems);
             stack.pop();
             for key in instance.overrides.keys() {
-                if !override_target_exists(&prefab, key, assets) {
+                if !override_target_exists(&prefab, key, prefabs) {
                     problems.push(Problem::BadOverride {
                         node: node.id.clone(),
                         key: key.clone(),
@@ -649,15 +670,16 @@ impl Scene {
     /// Expands prefabs (applying overrides) into nodes with path IDs, parents
     /// before children, siblings in document order.
     pub fn flatten(&self, assets: &dyn AssetResolver) -> Result<Vec<FlatNode>, SceneError> {
-        self.validate(assets)?;
+        let prefabs = Prefabs::new(assets);
+        self.validate_from(&prefabs, &|_| true)?;
         let mut out = Vec::new();
-        self.flatten_into(assets, "", None, &BTreeMap::new(), &mut out)?;
+        self.flatten_into(&prefabs, "", None, &BTreeMap::new(), &mut out)?;
         Ok(out)
     }
 
     fn flatten_into(
         &self,
-        assets: &dyn AssetResolver,
+        prefabs: &Prefabs,
         prefix: &str,
         root_parent: Option<&str>,
         overrides: &BTreeMap<String, Value>,
@@ -693,7 +715,7 @@ impl Scene {
             let own_path = flat.path.clone();
             out.push(flat);
             if let Some(instance) = &node.instance {
-                let prefab = assets.scene(&instance.scene)?;
+                let prefab = prefabs.scene(&instance.scene)?;
                 // Overrides for this instance: its own, then the enclosing
                 // ones addressed through it (outer wins).
                 let mut inner = instance.overrides.clone();
@@ -703,7 +725,7 @@ impl Scene {
                         inner.insert(rest.to_owned(), value.clone());
                     }
                 }
-                prefab.flatten_into(assets, &own_path, Some(&own_path), &inner, out)?;
+                prefab.flatten_into(prefabs, &own_path, Some(&own_path), &inner, out)?;
             }
         }
         Ok(())
@@ -725,7 +747,9 @@ impl Scene {
                 continue;
             };
             match (rest, &mut node.instance) {
-                (None, _) => apply_override(&mut node.components, field, value.clone()),
+                (None, _) => {
+                    apply_override(&mut node.components, field, value.clone());
+                }
                 (Some(rest), Some(inner)) => {
                     let key = format!("{rest}:{field}");
                     inner.overrides.insert(key, value.clone());
@@ -738,33 +762,35 @@ impl Scene {
     /// Nodes with parents before children, otherwise in document order.
     fn ordered(&self) -> Vec<&Node> {
         let mut out: Vec<&Node> = Vec::with_capacity(self.nodes.len());
+        let nodes: BTreeMap<&str, &Node> = self.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
         let mut placed = BTreeSet::new();
         fn place<'a>(
-            scene: &'a Scene,
+            nodes: &BTreeMap<&'a str, &'a Node>,
             node: &'a Node,
             placed: &mut BTreeSet<&'a str>,
             out: &mut Vec<&'a Node>,
         ) {
-            if placed.contains(node.id.as_str()) {
+            if !placed.insert(node.id.as_str()) {
                 return;
             }
-            placed.insert(node.id.as_str());
-            if let Some(parent) = node.parent.as_deref().and_then(|p| scene.node(p)) {
-                place(scene, parent, placed, out);
+            if let Some(parent) = node.parent.as_deref().and_then(|p| nodes.get(p)) {
+                place(nodes, parent, placed, out);
             }
             out.push(node);
         }
         for node in &self.nodes {
-            place(self, node, &mut placed, &mut out);
+            place(&nodes, node, &mut placed, &mut out);
         }
         out
     }
 }
 
-fn apply_override(components: &mut BTreeMap<String, Value>, field: &str, new: Value) {
+/// Writes `Component.field`, making what is missing on the way; `false` if
+/// the path runs through something without fields.
+fn apply_override(components: &mut BTreeMap<String, Value>, field: &str, new: Value) -> bool {
     let mut parts = field.split('.');
     let Some(component) = parts.next() else {
-        return;
+        return false;
     };
     let mut value = components
         .entry(component.to_owned())
@@ -777,17 +803,18 @@ fn apply_override(components: &mut BTreeMap<String, Value>, field: &str, new: Va
             Value::Object(m) => m.entry(p.to_owned()).or_insert(Value::Null),
             Value::Array(a) => match p.parse::<usize>().ok().and_then(|i| a.get_mut(i)) {
                 Some(v) => v,
-                None => return,
+                None => return false,
             },
-            _ => return,
+            _ => return false,
         };
     }
     *value = new;
+    true
 }
 
 /// Whether `child/path:Component.field` names a node (and an existing
 /// component) inside `prefab`, following nested instances.
-fn override_target_exists(prefab: &Scene, key: &str, assets: &dyn AssetResolver) -> bool {
+fn override_target_exists(prefab: &Scene, key: &str, prefabs: &Prefabs) -> bool {
     let Some((target, field)) = key.split_once(':') else {
         return false;
     };
@@ -799,9 +826,9 @@ fn override_target_exists(prefab: &Scene, key: &str, assets: &dyn AssetResolver)
         Some((head, rest)) => prefab
             .node(head)
             .and_then(|n| n.instance.as_ref())
-            .and_then(|i| assets.scene(&i.scene).ok())
+            .and_then(|i| prefabs.scene(&i.scene).ok())
             .is_some_and(|inner| {
-                override_target_exists(&inner, &format!("{rest}:{field}"), assets)
+                override_target_exists(&inner, &format!("{rest}:{field}"), prefabs)
             }),
     }
 }
