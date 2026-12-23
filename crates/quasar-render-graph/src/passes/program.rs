@@ -15,6 +15,10 @@ pub(super) enum Resource {
         multisampled: bool,
         kind: TextureKind,
     },
+    Image {
+        dimension: TextureViewDimension,
+        access: StorageTextureAccess,
+    },
     Sampler,
     Uniform {
         size: u32,
@@ -181,6 +185,14 @@ fn resource(module: &ir::Module, variable: &ir::GlobalVariable) -> GraphicsResul
                 class,
             },
         ) => {
+            let dimension = match (dim, arrayed) {
+                (ir::ImageDimension::D1, _) => TextureViewDimension::D1,
+                (ir::ImageDimension::D2, false) => TextureViewDimension::D2,
+                (ir::ImageDimension::D2, true) => TextureViewDimension::D2Array,
+                (ir::ImageDimension::D3, _) => TextureViewDimension::D3,
+                (ir::ImageDimension::Cube, false) => TextureViewDimension::Cube,
+                (ir::ImageDimension::Cube, true) => TextureViewDimension::CubeArray,
+            };
             let (kind, multisampled) = match class {
                 ir::ImageClass::Depth { multi } => (TextureKind::Depth, *multi),
                 ir::ImageClass::Sampled { kind, multi } => (
@@ -191,22 +203,35 @@ fn resource(module: &ir::Module, variable: &ir::GlobalVariable) -> GraphicsResul
                     },
                     *multi,
                 ),
-                _ => return Err(error("passes can't use storage or external textures")),
+                ir::ImageClass::Storage { access, .. } => {
+                    return Ok(Resource::Image {
+                        dimension,
+                        access: storage_access(*access)?,
+                    });
+                }
+                ir::ImageClass::External => {
+                    return Err(error("passes can't use external textures"));
+                }
             };
             Resource::Texture {
-                dimension: match (dim, arrayed) {
-                    (ir::ImageDimension::D1, _) => TextureViewDimension::D1,
-                    (ir::ImageDimension::D2, false) => TextureViewDimension::D2,
-                    (ir::ImageDimension::D2, true) => TextureViewDimension::D2Array,
-                    (ir::ImageDimension::D3, _) => TextureViewDimension::D3,
-                    (ir::ImageDimension::Cube, false) => TextureViewDimension::Cube,
-                    (ir::ImageDimension::Cube, true) => TextureViewDimension::CubeArray,
-                },
+                dimension,
                 multisampled,
                 kind,
             }
         }
         _ => return Err(error("passes can't use arrays of resources")),
+    })
+}
+
+fn storage_access(access: ir::StorageAccess) -> GraphicsResult<StorageTextureAccess> {
+    if access.contains(ir::StorageAccess::ATOMIC) {
+        return Err(error("passes can't use atomic storage textures"));
+    }
+    let writes = access.contains(ir::StorageAccess::STORE);
+    Ok(match (access.contains(ir::StorageAccess::LOAD), writes) {
+        (true, true) => StorageTextureAccess::ReadWrite,
+        (true, false) => StorageTextureAccess::ReadOnly,
+        _ => StorageTextureAccess::WriteOnly,
     })
 }
 

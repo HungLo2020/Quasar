@@ -219,13 +219,27 @@ fn mistakes_name_the_pass_and_the_binding() {
         &|d| pass(d, &|p| p.step.clears[0].name = "scene".into()),
         "does not write",
     );
-    fails(&|d| pass(d, &|p| p.fragment.entry = "fs".into()), "`main`");
+    fails(
+        &|d| {
+            pass(d, &|p| {
+                p.program = PassProgram::Fragment(PassShader {
+                    entry: "fs".into(),
+                    ..composite()
+                })
+            })
+        },
+        "`main`",
+    );
     fails(
         &|d| pass(d, &|p| p.outputs[0].name = "scene".into()),
         "reads the texture it writes",
     );
     fails(
-        &|d| pass(d, &|p| p.fragment.code = ShaderCode::SpirV(vec![1, 2])),
+        &|d| {
+            pass(d, &|p| {
+                p.program = PassProgram::Fragment(PassShader::spirv(vec![1, 2]))
+            })
+        },
         "SPIR-V",
     );
 

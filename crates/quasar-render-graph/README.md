@@ -31,7 +31,7 @@ quasar-render-graph = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
 The `pipeline` module runs shader packs written in JSON and WGSL. The `passes`
-module runs full-screen passes with shaders you already have.
+module runs full-screen and compute passes with shaders you already have.
 
 | Feature | Adds |
 |---|---|

@@ -161,6 +161,10 @@ pub enum BindingSource {
     },
     /// A sampler on its own.
     Sampler(PassSampler),
+    /// A target or an external as a storage texture (GLSL's `image2D` and
+    /// `image3D`), its first mip level. Whether the pass reads it, writes it
+    /// or both is what the shader declares.
+    Image { name: String, side: Side },
     /// A buffer of [`GamePassesDesc::buffers`] or
     /// [`GamePassesDesc::buffer_externals`], as a uniform or a storage block.
     Buffer(String),
@@ -212,6 +216,8 @@ pub struct PassStep {
     pub mips: Vec<String>,
     /// Ping-pong targets that swap sides after the pass.
     pub flips: Vec<String>,
+    /// Work groups that a compute pass runs. The others don't use it.
+    pub groups: [u32; 3],
 }
 
 impl Default for PassStep {
@@ -221,18 +227,29 @@ impl Default for PassStep {
             clears: Vec::new(),
             mips: Vec::new(),
             flips: Vec::new(),
+            groups: [1; 3],
         }
     }
 }
 
-/// One pass: a program, what it reads and what it draws into.
+/// What a pass runs.
+#[derive(Clone, Debug)]
+pub enum PassProgram {
+    /// Draws into the pass's outputs.
+    Fragment(PassShader),
+    /// Runs [`PassStep::groups`] work groups. It has no outputs and no
+    /// vertices: it writes storage textures and storage buffers.
+    Compute(PassShader),
+}
+
+/// One pass: a program, what it reads and what it writes.
 #[derive(Clone, Debug)]
 pub struct GamePass {
     pub name: String,
     /// `None` draws one triangle over everything, with the texture coordinate
     /// (`0, 0` at the first row) at location 0.
     pub vertex: Option<PassShader>,
-    pub fragment: PassShader,
+    pub program: PassProgram,
     pub bindings: Vec<PassBinding>,
     /// In location order.
     pub outputs: Vec<PassOutput>,
@@ -245,11 +262,21 @@ pub struct GamePass {
 }
 
 impl GamePass {
+    /// A pass that draws with a fragment program.
     pub fn new(name: impl Into<String>, fragment: PassShader) -> Self {
+        Self::with_program(name, PassProgram::Fragment(fragment))
+    }
+    /// A pass that runs `groups` work groups of a compute program.
+    pub fn compute(name: impl Into<String>, shader: PassShader, groups: [u32; 3]) -> Self {
+        let mut pass = Self::with_program(name, PassProgram::Compute(shader));
+        pass.step.groups = groups;
+        pass
+    }
+    fn with_program(name: impl Into<String>, program: PassProgram) -> Self {
         Self {
             name: name.into(),
             vertex: None,
-            fragment,
+            program,
             bindings: Vec::new(),
             outputs: Vec::new(),
             vertices: 3,
@@ -289,6 +316,12 @@ impl GamePass {
                 sampler,
             },
         )
+    }
+    /// Binds one side of a target, or an external (its [`Side::Front`]), as a
+    /// storage texture.
+    pub fn image(self, group: u32, binding: u32, name: impl Into<String>, side: Side) -> Self {
+        let name = name.into();
+        self.bind(group, binding, BindingSource::Image { name, side })
     }
     pub fn sampler(self, group: u32, binding: u32, sampler: PassSampler) -> Self {
         self.bind(group, binding, BindingSource::Sampler(sampler))
@@ -339,6 +372,9 @@ pub enum TargetSize {
     /// Of the size given to [`GamePasses::run`](super::GamePasses::run).
     Scale(f32),
     Fixed(u32, u32),
+    /// A 3D texture: width, height and depth. Passes write it as a storage
+    /// texture, they can't draw into it.
+    Volume(u32, u32, u32),
 }
 
 /// A texture that the passes own.
@@ -372,6 +408,11 @@ impl PassTarget {
         self.size = TargetSize::Fixed(width, height);
         self
     }
+    /// Makes it a 3D texture.
+    pub fn volume(mut self, width: u32, height: u32, depth: u32) -> Self {
+        self.size = TargetSize::Volume(width, height, depth);
+        self
+    }
     pub fn ping_pong(mut self) -> Self {
         self.ping_pong = true;
         self
@@ -400,7 +441,8 @@ impl PassExternal {
     }
 }
 
-/// Bytes that shaders read: a uniform or storage block.
+/// Bytes that shaders use: a uniform or storage block. What a shader writes
+/// into a storage block stays there from run to run. New buffers hold zeros.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PassBuffer {
     pub name: String,
