@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// What particles look like and how they move. Pairs of numbers are a least
 /// and a most; each particle gets something in between.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ParticleEffect {
     /// How many a second.
     pub rate: f32,
