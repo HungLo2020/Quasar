@@ -85,6 +85,7 @@ pub mod ui_view;
 pub mod unsaved;
 pub mod view;
 mod watched;
+mod widgets;
 pub mod workbench;
 pub mod xform;
 

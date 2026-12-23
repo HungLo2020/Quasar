@@ -11,9 +11,10 @@
 use crate::newproject::{
     self, BuildEvent, EditorBuild, NewProject, QuasarSource, RecentProjects, StartedEditor, Starter,
 };
+use crate::widgets::{accent_button, add, button, fixed, hstack, label, text_input, vstack};
 use quasar_ui::{
-    ActionId, Edges, Layer, LayoutItem, Length, NodeId, NodeStyle, PanelLayout, Rect,
-    StackDirection, TextMeasure, TextStyle, Ui, UiEvent, UiInput, UiText, Widget,
+    ActionId, Edges, Layer, LayoutItem, Length, NodeId, NodeStyle, Rect, TextMeasure, TextStyle,
+    Ui, UiEvent, UiInput, UiText, Widget,
 };
 use std::path::{Path, PathBuf};
 
@@ -88,49 +89,8 @@ pub struct Launcher {
     built: Option<(u64, [u32; 4])>,
 }
 
-fn panel(direction: StackDirection, gap: f32, padding: Edges) -> Widget {
-    Widget::Panel {
-        layout: PanelLayout::Stack { direction, gap },
-        padding,
-        clip: true,
-        scrollable: false,
-    }
-}
-
-fn label(text: &str, style: TextStyle) -> Widget {
-    Widget::Label {
-        text: UiText::literal(text),
-        style,
-        wrap: quasar_ui::LabelWrap::None,
-        max_width: None,
-    }
-}
-
-fn button(text: &str, action: ActionId) -> Widget {
-    Widget::Button {
-        text: UiText::literal(text),
-        action: Some(action),
-    }
-}
-
-fn input(text: &str, placeholder: &str) -> Widget {
-    Widget::TextInput {
-        text: text.to_owned(),
-        placeholder: UiText::literal(placeholder),
-        cursor: text.chars().count(),
-        anchor: text.chars().count(),
-        max_len: 4096,
-        password: false,
-        action: None,
-    }
-}
-
 fn row(h: f32) -> LayoutItem {
     LayoutItem::size(Length::Fill, Length::Fixed(h))
-}
-
-fn sized(w: f32, h: f32) -> LayoutItem {
-    LayoutItem::size(Length::Fixed(w), Length::Fixed(h))
 }
 
 /// `~/x` with the home folder.
@@ -580,29 +540,25 @@ impl Launcher {
 
     /// Builds the window's content; the one from before.
     fn build_ui(&mut self) -> Ui {
-        use StackDirection::{Horizontal, Vertical};
         let theme = crate::workbench::editor_theme();
         let r = theme.row_height.max(28.0);
         let mut ui = Ui::new(theme.clone());
         let mut parts = Parts::default();
         let root = ui.add_root(
-            panel(Vertical, 14.0, Edges::all(20.0)),
+            vstack(14.0, Edges::all(20.0)),
             LayoutItem::fill(),
             Layer::Normal,
             false,
         );
         let _ = ui.set_style(root, Some(NodeStyle::filled(theme.background)));
-        let add = |ui: &mut Ui, parent: NodeId, w: Widget, item: LayoutItem| {
-            ui.add_child(parent, w, item).expect("launcher parent")
-        };
         // A panel only for its layout.
         let group = |ui: &mut Ui, parent: NodeId, gap: f32, item: LayoutItem| {
-            let node = add(ui, parent, panel(Horizontal, gap, Edges::ZERO), item);
+            let node = add(ui, parent, hstack(gap, Edges::ZERO), item);
             let _ = ui.set_style(node, Some(NodeStyle::transparent()));
             node
         };
         let card = |ui: &mut Ui, parent: NodeId, item: LayoutItem| {
-            let node = add(ui, parent, panel(Vertical, 8.0, Edges::all(16.0)), item);
+            let node = add(ui, parent, vstack(8.0, Edges::all(16.0)), item);
             let _ = ui.set_style(node, Some(NodeStyle::filled(theme.panel).with_radius(8.0)));
             node
         };
@@ -672,20 +628,20 @@ impl Launcher {
             parts.list = Some(add(&mut ui, left, list, LayoutItem::fill()));
             let buttons = group(&mut ui, left, 8.0, row(r));
             let open = button("Open", OPEN_SELECTED);
-            let open = add(&mut ui, buttons, open, sized(120.0, r));
-            crate::workbench::accent_button(&mut ui, open);
+            let open = add(&mut ui, buttons, open, fixed(120.0, r));
+            accent_button(&mut ui, open);
             add(
                 &mut ui,
                 buttons,
                 button("Remove from list", REMOVE),
-                sized(150.0, r),
+                fixed(150.0, r),
             );
         }
         let open = group(&mut ui, left, 8.0, row(r));
         parts.open_path = Some(add(
             &mut ui,
             open,
-            input(
+            text_input(
                 &self.open_path,
                 "A project's folder, e.g. ~/games/space-game",
             ),
@@ -695,7 +651,7 @@ impl Launcher {
             &mut ui,
             open,
             button("Open folder", OPEN_FOLDER),
-            sized(120.0, r),
+            fixed(120.0, r),
         );
         // A new project.
         let right = card(
@@ -719,7 +675,7 @@ impl Launcher {
                 LayoutItem::size(Length::Fill, Length::Fixed(r)),
             );
             if kind == self.kind {
-                crate::workbench::accent_button(&mut ui, node);
+                accent_button(&mut ui, node);
             }
         }
         add(
@@ -730,7 +686,7 @@ impl Launcher {
         );
         let field = |ui: &mut Ui, title: &str, text: &str, hint: &str| {
             add(ui, right, label(title, TextStyle::Small), row(18.0));
-            Some(add(ui, right, input(text, hint), row(r)))
+            Some(add(ui, right, text_input(text, hint), row(r)))
         };
         parts.name = field(&mut ui, "Name", &self.name, "Space Game");
         let hint = "~/games/ and the name";
@@ -742,7 +698,7 @@ impl Launcher {
         parts.plan = Some(add(&mut ui, right, label("", TextStyle::Small), row(18.0)));
         let create = button("Create and open", CREATE);
         let create = add(&mut ui, right, create, row(r + 4.0));
-        crate::workbench::accent_button(&mut ui, create);
+        accent_button(&mut ui, create);
         // How it is going, and what Cargo says.
         let status_row = group(&mut ui, root, 8.0, row(r));
         let status = add(
@@ -765,13 +721,13 @@ impl Launcher {
         }
         if self.build.is_some() {
             let cancel = button("Cancel", CANCEL);
-            add(&mut ui, status_row, cancel, sized(90.0, r));
+            add(&mut ui, status_row, cancel, fixed(90.0, r));
         }
         if self.is_busy() || self.failed && !self.log.is_empty() {
             let log = add(
                 &mut ui,
                 root,
-                panel(Vertical, 0.0, Edges::all(8.0)),
+                vstack(0.0, Edges::all(8.0)),
                 row(LOG_LINES as f32 * 17.0 + 16.0),
             );
             let _ = ui.set_style(
