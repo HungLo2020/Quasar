@@ -158,7 +158,7 @@ impl Session {
                 )?;
                 quasar_render_2d::reference::rasterize(&canvas, &self.art.textures)?
             };
-            quasar_tilemap::render::write_png(path, tilequest::WIDTH, tilequest::HEIGHT, &rgba)?;
+            quasar_render_2d::write_png(path, tilequest::WIDTH, tilequest::HEIGHT, &rgba)?;
         }
         println!(
             "ticks={} beacons={}/{} phase={:?} stored_cells={}",

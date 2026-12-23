@@ -373,8 +373,11 @@ impl Autotile {
         let mut gid = terrain.table[mask as usize];
         if mask != 255 && !terrain.beside.is_empty() {
             let mut apart = (0..8).filter(|bit| mask >> bit & 1 == 0);
-            let first = apart.next().and_then(|bit| others[bit]).flatten();
-            let blends = first.and_then(|k| terrain.beside.iter().find(|(other, _)| *other == k));
+            // The first one beside it that there are tiles for.
+            let blends = apart.clone().find_map(|bit| {
+                let kind = others[bit].flatten()?;
+                terrain.beside.iter().find(|(other, _)| *other == kind)
+            });
             if let Some((other, table)) = blends {
                 if apart.all(|bit| others[bit] == Some(Some(*other))) {
                     gid = table[mask as usize];

@@ -306,7 +306,7 @@ fn previews_decode_png_and_check_declared_atlas_dimensions() {
     for p in pixels.as_chunks_mut::<4>().0.iter_mut() {
         p.copy_from_slice(&[200, 100, 50, 255]);
     }
-    quasar_tilemap::render::write_png(root.path().join("atlas.png"), 4, 2, &pixels).unwrap();
+    quasar_render_2d::write_png(root.path().join("atlas.png"), 4, 2, &pixels).unwrap();
     let runtime = Runtime::new(map.clone()).unwrap();
     let (image, stats) = quasar_tilemap::render::preview(
         &runtime,
@@ -581,66 +581,6 @@ fn preloaded_tilesets_share_identity_without_io_and_validate_all_declarations() 
 }
 
 #[test]
-#[ignore = "release CPU performance comparison; run explicitly with --nocapture"]
-fn benchmark_live_edits_versus_legacy_clone_validate_rebuild() {
-    use std::{hint::black_box, time::Instant};
-    for size in [100u32, 1000, 2048] {
-        let mut map = parse_fixture(fixture());
-        map.width = size;
-        map.height = size;
-        map.layers.truncate(1);
-        map.layers[0].content = LayerContent::Tiles {
-            chunks: vec![Chunk {
-                x: 0,
-                y: 0,
-                width: size,
-                height: size,
-                cells: vec![1; (size * size) as usize],
-            }],
-        };
-        let mut runtime = Runtime::new(map.clone()).unwrap();
-        let edits: Vec<_> = (0..1000)
-            .map(|i| TileEdit {
-                layer: 1,
-                x: i % (size as i32),
-                y: i / (size as i32),
-                gid: 2,
-            })
-            .collect();
-        let start = Instant::now();
-        for e in &edits {
-            let stats = runtime.set_tiles(std::slice::from_ref(e)).unwrap();
-            assert_eq!(stats.indexed_spans, 0);
-            black_box(stats);
-        }
-        std::hint::black_box(runtime.map());
-        let live = start.elapsed();
-        let start = Instant::now();
-        // Exact old one-cell path: full validation, clone, mutate, full validation,
-        // followed by Runtime::new (another validation and index rebuild).
-        for e in edits.iter().take(10) {
-            map.validate().unwrap();
-            let mut candidate = map.clone();
-            let LayerContent::Tiles { chunks } = &mut candidate.layers[0].content else {
-                unreachable!()
-            };
-            chunks[0].cells[(e.y as u32 * size + e.x as u32) as usize] = e.gid;
-            candidate.validate().unwrap();
-            let compiled = black_box(Runtime::new(candidate).unwrap());
-            map = compiled.into_map();
-        }
-        let legacy = start.elapsed();
-        println!(
-            "cells={} live_ns_per_edit={} legacy_ns_per_edit={} speedup={:.1}",
-            size * size,
-            live.as_nanos() / 1000,
-            legacy.as_nanos() / 10,
-            legacy.as_secs_f64() / 10. / (live.as_secs_f64() / 1000.)
-        );
-    }
-}
-
-#[test]
 fn live_edit_budgets_reject_complete_batch_before_any_write() {
     let mut map = parse_fixture(fixture());
     map.infinite = true;
@@ -716,4 +656,58 @@ fn editing_far_edge_of_valid_infinite_chunk_preserves_origin_bound_semantics() {
     assert_eq!(runtime.tile(1, 1_000_001, 1_000_001).unwrap().gid, 1);
     assert!(runtime.set_tile(1, 1_000_002, 1_000_001, 2).is_err());
     runtime.map().validate().unwrap();
+}
+
+#[test]
+fn painting_an_endless_map_fills_chunks() {
+    let mut map = parse_fixture(fixture());
+    map.infinite = true;
+    map.layers[0].content = LayerContent::Tiles { chunks: vec![] };
+    let edit = |x, y, gid| TileEdit {
+        layer: 1,
+        x,
+        y,
+        gid,
+    };
+    let chunks = |map: &Map| match &map.layers[0].content {
+        LayerContent::Tiles { chunks } => chunks.len(),
+        _ => unreachable!(),
+    };
+    map.set_tiles(&[edit(500, 500, 0)]).unwrap();
+    assert_eq!(chunks(&map), 0, "nothing was taken away there");
+    for x in -40..40 {
+        map.set_tiles(&[edit(x, 3, 2)]).unwrap();
+    }
+    assert_eq!(chunks(&map), 4);
+    assert!((-40..40).all(|x| map.tile(1, x, 3) == 2) && map.tile(1, 40, 3) == 0);
+    map.validate().unwrap();
+}
+
+#[test]
+fn new_chunks_stay_inside_a_map_that_ends_and_off_others() {
+    let mut map = parse_fixture(fixture());
+    let (width, height) = (map.width as i32, map.height as i32);
+    let one = |x, y| Chunk {
+        x,
+        y,
+        width: 1,
+        height: 1,
+        cells: vec![1],
+    };
+    map.layers[0].content = LayerContent::Tiles { chunks: vec![] };
+    let edit = |x, y| TileEdit {
+        layer: 1,
+        x,
+        y,
+        gid: 2,
+    };
+    map.set_tiles(&[edit(width - 1, height - 1)]).unwrap();
+    assert_eq!(map.tile(1, width - 1, height - 1), 2);
+    map.validate().unwrap();
+    map.layers[0].content = LayerContent::Tiles {
+        chunks: vec![one(0, 0)],
+    };
+    map.set_tiles(&[edit(1, 0), edit(0, 0)]).unwrap();
+    assert_eq!([0, 1].map(|x| map.tile(1, x, 0)), [2, 2]);
+    map.validate().unwrap();
 }

@@ -60,16 +60,8 @@ impl Runtime {
                 let mut index: BTreeMap<i32, BTreeMap<i32, Span>> = BTreeMap::new();
                 for (i, c) in chunks.iter().enumerate() {
                     stored_cells += c.cells.len();
-                    for row in 0..c.height {
-                        index.entry(c.y + row as i32).or_default().insert(
-                            c.x,
-                            Span {
-                                x: c.x,
-                                end: c.x + c.width as i32,
-                                chunk: i,
-                                row,
-                            },
-                        );
+                    for (y, span) in spans_of(c, i) {
+                        index.entry(y).or_default().insert(span.x, span);
                     }
                 }
                 rows.insert(layer.id, index);
@@ -304,19 +296,69 @@ pub struct TileEdit {
     pub y: i32,
     pub gid: u32,
 }
-/// Structural work performed, independent of map size. No existing cell buffers are cloned.
+/// Work done by an edit, whatever the size of the map.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct EditStats {
+    /// Stored cells that became different.
     pub changed_cells: usize,
+    /// Cells that are stored from now on: whole chunks where there was none.
     pub inserted_cells: usize,
     pub indexed_spans: usize,
 }
+/// Cells along each side of the chunks that are made for new tiles.
+const NEW_CHUNK: i32 = CHUNK_SIZE;
 struct Planned {
     layer: usize,
-    x: i32,
-    y: i32,
+    chunk: usize,
+    cell: usize,
     gid: u32,
-    cell: Option<(usize, usize)>,
+}
+#[derive(Default)]
+struct Plan {
+    /// Cells that are stored already.
+    cells: Vec<Planned>,
+    /// By layer: chunks for tiles where nothing is stored.
+    chunks: Vec<(usize, Chunk)>,
+}
+/// The chunks for new tiles (`y`, `x` and GID) of one square of a layer: one
+/// for the whole square, or one for each tile if a stored chunk is in the way.
+fn new_chunks(
+    map: &Map,
+    stored: &[Chunk],
+    square: (i32, i32),
+    tiles: &[(i32, i32, u32)],
+) -> Vec<Chunk> {
+    let (mut left, mut top) = (square.0 * NEW_CHUNK, square.1 * NEW_CHUNK);
+    let (mut right, mut bottom) = (left + NEW_CHUNK, top + NEW_CHUNK);
+    if !map.infinite {
+        (left, top) = (left.max(0), top.max(0));
+        (right, bottom) = (right.min(map.width as i32), bottom.min(map.height as i32));
+    }
+    let taken = stored.iter().any(|c| {
+        i64::from(c.x) < i64::from(right)
+            && i64::from(c.y) < i64::from(bottom)
+            && i64::from(c.x) + i64::from(c.width) > i64::from(left)
+            && i64::from(c.y) + i64::from(c.height) > i64::from(top)
+    });
+    let chunk = |x, y, width: i32, height: i32| Chunk {
+        x,
+        y,
+        width: width as u32,
+        height: height as u32,
+        cells: vec![0; (width * height) as usize],
+    };
+    if taken {
+        let one = |&(y, x, gid)| Chunk {
+            cells: vec![gid],
+            ..chunk(x, y, 1, 1)
+        };
+        return tiles.iter().map(one).collect();
+    }
+    let mut whole = chunk(left, top, right - left, bottom - top);
+    for &(y, x, gid) in tiles {
+        whole.cells[((y - top) * (right - left) + x - left) as usize] = gid;
+    }
+    vec![whole]
 }
 fn plan_edits(
     map: &Map,
@@ -324,7 +366,7 @@ fn plan_edits(
     stored: usize,
     edits: &[TileEdit],
     mut locate: impl FnMut(u32, i32, i32) -> Option<(usize, u32, i32)>,
-) -> Result<Vec<Planned>> {
+) -> Result<Plan> {
     if edits.len() > MAX_CELLS {
         return Err(error("bounds", "edit batch exceeds cell budget"));
     }
@@ -354,75 +396,78 @@ fn plan_edits(
         if cell.is_none() && (e.x.abs_diff(0) > 1_000_000 || e.y.abs_diff(0) > 1_000_000) {
             return Err(error("bounds", "new cell exceeds chunk origin bounds"));
         }
-        unique.insert(
-            (layer, e.y, e.x),
-            Planned {
+        unique.insert((layer, e.y, e.x), (e.gid, cell));
+    }
+    let mut plan = Plan::default();
+    let mut new = BTreeMap::<_, Vec<_>>::new();
+    for ((layer, y, x), (gid, cell)) in unique {
+        if let Some((chunk, cell)) = cell {
+            plan.cells.push(Planned {
                 layer,
-                x: e.x,
-                y: e.y,
-                gid: e.gid,
+                chunk,
                 cell,
-            },
-        );
-    }
-    let mut added = BTreeMap::<usize, usize>::new();
-    for p in unique.values().filter(|p| p.cell.is_none()) {
-        *added.entry(p.layer).or_default() += 1;
-    }
-    if stored + added.values().sum::<usize>() > MAX_CELLS {
-        return Err(error("bounds", "map exceeds stored cell budget"));
-    }
-    for (l, n) in added {
-        let LayerContent::Tiles { chunks } = &map.layers[l].content else {
-            unreachable!()
-        };
-        if chunks.len() + n > 65536 {
-            return Err(error("bounds", "too many chunks"));
+                gid,
+            });
+        } else if gid & GID_MASK != 0 {
+            let square = (x.div_euclid(NEW_CHUNK), y.div_euclid(NEW_CHUNK));
+            new.entry((layer, square)).or_default().push((y, x, gid));
         }
     }
-    Ok(unique.into_values().collect())
+    let mut stored = stored;
+    let mut counts = BTreeMap::<usize, usize>::new();
+    for ((layer, square), tiles) in new {
+        let LayerContent::Tiles { chunks } = &map.layers[layer].content else {
+            unreachable!()
+        };
+        let made = new_chunks(map, chunks, square, &tiles);
+        stored += made.iter().map(|c| c.cells.len()).sum::<usize>();
+        if stored > MAX_CELLS {
+            return Err(error("bounds", "map exceeds stored cell budget"));
+        }
+        let count = counts.entry(layer).or_insert(chunks.len());
+        *count += made.len();
+        if *count > 65536 {
+            return Err(error("bounds", "too many chunks"));
+        }
+        plan.chunks.extend(made.into_iter().map(|c| (layer, c)));
+    }
+    Ok(plan)
 }
 fn apply_plan(
     map: &mut Map,
     rows: &mut BTreeMap<u32, BTreeMap<i32, BTreeMap<i32, Span>>>,
-    plan: Vec<Planned>,
+    plan: Plan,
 ) -> EditStats {
     let mut stats = EditStats::default();
-    for p in plan {
-        let layer = &mut map.layers[p.layer];
+    for p in plan.cells {
+        let LayerContent::Tiles { chunks } = &mut map.layers[p.layer].content else {
+            unreachable!()
+        };
+        let old = std::mem::replace(&mut chunks[p.chunk].cells[p.cell], p.gid);
+        stats.changed_cells += usize::from(old != p.gid);
+    }
+    for (layer, chunk) in plan.chunks {
+        let layer = &mut map.layers[layer];
         let LayerContent::Tiles { chunks } = &mut layer.content else {
             unreachable!()
         };
-        if let Some((c, i)) = p.cell {
-            stats.changed_cells += usize::from(chunks[c].cells[i] != p.gid);
-            chunks[c].cells[i] = p.gid;
-        } else {
-            let c = chunks.len();
-            chunks.push(Chunk {
-                x: p.x,
-                y: p.y,
-                width: 1,
-                height: 1,
-                cells: vec![p.gid],
-            });
-            rows.entry(layer.id)
-                .or_default()
-                .entry(p.y)
-                .or_default()
-                .insert(
-                    p.x,
-                    Span {
-                        x: p.x,
-                        end: p.x + 1,
-                        chunk: c,
-                        row: 0,
-                    },
-                );
-            stats.inserted_cells += 1;
+        let index = rows.entry(layer.id).or_default();
+        for (y, span) in spans_of(&chunk, chunks.len()) {
+            index.entry(y).or_default().insert(span.x, span);
             stats.indexed_spans += 1;
         }
+        stats.inserted_cells += chunk.cells.len();
+        chunks.push(chunk);
     }
     stats
+}
+/// The rows of a chunk for the index.
+fn spans_of(chunk: &Chunk, number: usize) -> impl Iterator<Item = (i32, Span)> + use<> {
+    let (x, y, end) = (chunk.x, chunk.y, chunk.x + chunk.width as i32);
+    (0..chunk.height).map(move |row| {
+        let chunk = number;
+        (y + row as i32, Span { x, end, chunk, row })
+    })
 }
 /// Validates an editable public Map once, then commits a batch without cloning it.
 pub(crate) fn edit_map(map: &mut Map, edits: &[TileEdit]) -> Result<EditStats> {

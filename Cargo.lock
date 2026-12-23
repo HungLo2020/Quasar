@@ -4635,7 +4635,6 @@ dependencies = [
 name = "quasar-tilemap"
 version = "0.2.83"
 dependencies = [
- "png 0.17.16",
  "quasar-assets",
  "quasar-liquid",
  "quasar-math",

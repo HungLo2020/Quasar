@@ -202,7 +202,6 @@ cargo check --locked --workspace --all-targets --all-features
 cargo clippy --locked -p quasar-render-2d -p quasar-tilemap -p tilequest -p quasar-composition --all-targets --all-features -- -D warnings
 cargo test --locked -p quasar-render-2d --all-features -p quasar-composition -p tilequest --lib -- --include-ignored --test-threads=1
 WGPU_BACKEND=vulkan cargo test --locked -p quasar-render-2d --all-features --lib -- --include-ignored --test-threads=1
-cargo test --locked -p quasar-tilemap --release benchmark_live_edits -- --ignored --nocapture
 python3 tools/verify_tilemap.py
 python3 tools/benchmark_tilemap.py --output /tmp/quasar-map-benchmark.json
 cargo run --locked -p tilequest --no-default-features --example retro -- /tmp/quasar-retro.png

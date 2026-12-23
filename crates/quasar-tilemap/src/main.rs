@@ -55,7 +55,6 @@ fn parse_args() -> Result<Options> {
             "--output" => o.output = Some(argument(&mut a)?.into()),
             "--assets" => o.assets = true,
             "--tiled" => o.tiled = true,
-            "--json" => {}
             "--size" => {
                 o.size = [
                     argument(&mut a)?.parse().map_err(|e| invalid(&e))?,
@@ -160,7 +159,12 @@ fn render_command(o: &Options, runtime: &Runtime, root: &AssetRoot, load_ms: f64
             .as_ref()
             .ok_or_else(|| usage("preview needs --output"))?;
         let (pixels, stats) = render::preview(runtime, root, view, o.time)?;
-        render::write_png(output, view.width, view.height, &pixels)?;
+        quasar_render_2d::write_png(output, view.width, view.height, &pixels).map_err(|e| {
+            Error {
+                code: "png",
+                message: e.to_string(),
+            }
+        })?;
         return Ok(json!({"ok":true,"output":output,"stats":stats}));
     }
     if o.iterations == 0 || o.iterations > 100_000 {

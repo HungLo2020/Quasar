@@ -234,23 +234,6 @@ pub fn preview(
         .map_err(|e| error("render", e.to_string()))?;
     Ok((pixels, stats))
 }
-#[cfg(feature = "png")]
-pub fn write_png(
-    path: impl AsRef<std::path::Path>,
-    width: u32,
-    height: u32,
-    pixels: &[u8],
-) -> Result<()> {
-    let file = std::fs::File::create(path).map_err(|e| error("io", e.to_string()))?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder
-        .write_header()
-        .and_then(|mut writer| writer.write_image_data(pixels))
-        .map_err(|e| error("png", e.to_string()))
-}
-
 fn tileset_atlas(
     set: &Tileset,
     id: quasar_render_2d::TextureId,

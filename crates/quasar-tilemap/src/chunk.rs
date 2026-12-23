@@ -88,6 +88,7 @@ impl TileChunk {
         let gid = if gid & GID_MASK == 0 { 0 } else { gid };
         let stands = self.info.kind_of(gid);
         if stands != 0 {
+            self.set(layer, x, y, 0);
             self.pour(x, y, stands);
             return;
         }
@@ -155,6 +156,7 @@ impl TileChunk {
     }
 
     /// Puts the tiles and the liquid that `map` has here over the chunk's own.
+    /// Where the map has liquid, no solid tile of the chunk stays.
     pub fn lay_over(&mut self, map: &Grid) {
         let over = map.chunk(self.at);
         let places: Vec<_> = self.places().collect();
@@ -233,8 +235,9 @@ impl TileChunk {
                     chunk.filled += u32::from(*cell != 0);
                 }
             }
-            let own = self.info.layers.iter().position(|l| l.name == *name);
-            if let Some(own) = own.filter(|&l| self.info.layers[l].objects.is_none()) {
+            let mut own = self.info.layers.iter();
+            let own = own.position(|l| l.name == *name && l.objects.is_none());
+            if let Some(own) = own {
                 layers[own] = Some(Arc::new(chunk));
             }
         }
