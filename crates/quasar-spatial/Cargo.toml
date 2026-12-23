@@ -16,7 +16,3 @@ quasar-math = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest = "1"
-
-[[example]]
-name = "spatial_benchmark"
-path = "examples/spatial_benchmark.rs"

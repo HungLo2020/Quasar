@@ -67,9 +67,7 @@ same device/driver and compare distributions, not absolute numbers across hosts.
   limits in live Nightwatch runs; native validation verifies a threshold failure
   writes its artifact, releases resources and exits unsuccessfully. Other example
   integrations that use `FrameProfiler` directly still emit measurements without
-  applying those limits. The
-  stored composition fixture test checks metric shape and statistical
-  consistency, not a new run's performance against the historical artifact.
+  applying those limits.
 - CI does not claim GPU performance from compile-only runs or compare
   thresholds across different GPUs/drivers.
 

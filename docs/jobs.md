@@ -24,8 +24,10 @@ data-parallel algorithms are a better fit.
 ## Architecture
 
 - `JobPool` owns a bounded worker set and a shared scheduler state.
-- `State` holds waiting/ready/running jobs, a priority/FIFO ready heap, counters
-  and dependency edges.
+- `State` holds waiting/ready/running jobs, an ordered ready set, counters and
+  dependency edges.
+- Closures and results are dropped, and watchers and diagnostics sinks called,
+  with the pool unlocked, so they may use the pool.
 - `JobPriority` is ordered high-to-low; equal priorities use submission sequence.
 - `JobHandle<T>` receives one erased typed result, exposes status/cancellation and
   can be used as a `JobDependency`.
@@ -41,7 +43,8 @@ data-parallel algorithms are a better fit.
 A dependency token is obtained from a submitted handle. The scheduler keeps a
 count of unresolved dependencies; a job becomes ready when all dependencies
 complete successfully. Any failed/cancelled dependency marks the dependent as
-`DependencyFailed` and propagates to its dependents. Dependency tokens carry the
+`DependencyFailed` and propagates to its dependents. When the whole pool is
+cancelled or shut down, each queued job gets that error itself instead. Dependency tokens carry the
 owning pool identity, so a token from another pool is rejected.
 
 ### Progress
@@ -101,38 +104,21 @@ cancellation and detaches workers; this avoids a self-join deadlock when a task
 holds the last `Arc<JobPool>`. Call `shutdown()` explicitly for deterministic
 teardown. A permanently blocked task can still delay that explicit shutdown.
 
-## Benchmarks
-
-Run:
-
-```sh
-cargo run --release -p quasar-jobs --example job_benchmark
-```
-
-The sampled workload is 2,000 tasks, each performing 40,000 deterministic
-multiply/add operations. A local Linux x86_64 run on an Intel i7-10750H
-(rustc 1.94.0) produced:
-
-| Workers | Wall time | Throughput | Average queue delay | Max queue delay |
-|---:|---:|---:|---:|---:|
-| 1 | 12.73 ms | 157,176 tasks/s | 5,745 µs | 11,001 µs |
-| 2 | 6.50 ms | 307,652 tasks/s | 2,622 µs | 5,348 µs |
-| 4 | 3.55 ms | 563,234 tasks/s | 652 µs | 1,129 µs |
-| 8 | 3.91 ms | 511,780 tasks/s | 1.9 µs | 21.3 µs |
-| Manual | 11.33 ms | 176,483 tasks/s | n/a | n/a |
-
-These are single-host observations, not portable guarantees. The 8-worker run
-shows scheduler/CPU contention; 4 workers was the best point in this sample.
-Queue delay includes time between submission and task start. Run the benchmark
-multiple times before making capacity decisions.
+## Memory
 
 Memory use is dominated by the outstanding-job bound. Each outstanding job keeps
 one closure, one result slot and dependency metadata; choose `max_outstanding`
 from the largest acceptable burst, not from the total lifetime number of jobs.
-The standalone benchmark process peaked at about **5.1 MiB RSS** (Linux
-`/usr/bin/time -v`, excluding compiler processes), so the pool's own scheduling
-state is small relative to task payloads. This is not an allocator-level
-measurement.
+
+## One engine pool
+
+ECS systems run on the executor's own worker pool
+(`quasar_runtime::init_worker_pool`), because Bevy's parallel executor
+schedules onto `bevy_tasks`. All other engine background work (assets,
+streaming, generation, meshing, lighting) shares one `quasar-jobs` pool, the
+runtime's `EngineJobs` resource (`JobsPlugin`), so subsystems do not start
+threads of their own. Systems use it with `jobs.scope(...)` and borrow straight
+from resources and queries.
 
 ## Read-only game audit
 
@@ -174,7 +160,6 @@ measurement.
 - Tests for cancellation, failures, deadlocks/shutdown, dependency order, bounds,
   concurrent submission, threaded dependency chains, nested submission/wait
   rejection, self-join avoidance, stress and property-based ordering.
-- Benchmarks documenting throughput, scaling and queue latency.
 
 ## Limitations
 

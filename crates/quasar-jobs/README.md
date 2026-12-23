@@ -9,10 +9,10 @@ quasar-jobs = { path = "../Quasar/crates/quasar-jobs" }
 ```
 
 ```rust
-use quasar_jobs::{JobPool, JobPoolConfig, JobPriority};
+use quasar_jobs::{JobPool, JobPoolConfig};
 
 let pool = JobPool::new(JobPoolConfig::new(4, 256))?;
-let decode = pool.spawn(|| {
+let decode = pool.spawn(|_| {
     // Move caller-owned data into the task.
     Ok::<_, std::io::Error>(vec![1_u8, 2, 3])
 })?;
@@ -30,15 +30,21 @@ pool.shutdown()?;
   jobs on the caller thread in priority/submission order.
 - `max_outstanding` bounds queued + running jobs. `spawn` returns
   `QueueFull`; `spawn_wait` waits for capacity (except on manual pools).
-  Same-pool nested blocking submission, nested handle waits and worker
-  self-shutdown return `NestedBlocking` instead of deadlocking.
+  A job that blocks on its own pool (waiting for capacity, waiting for another
+  job, shutting the pool down) gets `NestedBlocking` instead of a deadlock, on
+  whichever thread it runs.
+- `scope` runs tasks that borrow from the caller's stack and returns their results
+  in spawn order. While it waits, the calling thread runs those tasks itself, and
+  never other jobs of the pool.
 - Higher `JobPriority` values run first; equal priorities preserve submission
   order.
 - Dependencies may be attached while outstanding. Completed-success
   dependencies are satisfied; failed/cancelled dependencies fail dependents.
   Dependency tokens cannot cross pool boundaries.
 - Cancellation is cooperative for running jobs through `JobContext`; queued jobs
-  finish immediately as `Cancelled`.
+  finish immediately as `Cancelled`. Cancelling or shutting down the whole pool
+  gives every queued job the same error, also one that depends on another.
+- Once a job's status says it is finished, its result can be taken.
 - A job reports progress through its `JobContext`: `step` and `step_of` begin one,
   `advance` counts. `JobHandle::progress` reads it and `on_update` calls back at a
   limited rate. `uncancellable` holds a cancel back for work that must not stop
@@ -68,15 +74,13 @@ cargo test -p quasar-jobs
 cargo test -p quasar-jobs --features diagnostics
 cargo clippy -p quasar-jobs --all-targets -- -D warnings
 cargo clippy -p quasar-jobs --all-targets --features diagnostics -- -D warnings
-cargo run --release -p quasar-jobs --example job_benchmark
 ```
 
 Tests cover dependency order, priority/FIFO order, queue bounds, blocking
 submission, queued/running cancellation, panic and error propagation,
 graceful/cancelling shutdown, cross-pool dependency rejection, concurrent and
 chained submission, nested wait/submission rejection, self-join avoidance,
-stress, result-taking, metrics and a property test over priority ordering. The benchmark reports
-throughput and submission-to-start queue latency.
+stress, result-taking, metrics and a property test over priority ordering.
 
 ## Limitations
 

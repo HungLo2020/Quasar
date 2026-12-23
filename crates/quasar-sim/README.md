@@ -69,7 +69,6 @@ cargo test -p quasar-sim --features serde,jobs
 cargo clippy -p quasar-sim --all-targets -- -D warnings
 cargo clippy -p quasar-sim --all-targets --features serde,jobs -- -D warnings
 cargo run -p quasar-sim --example replay
-cargo run --release -p quasar-sim --example sim_benchmark
 ```
 
 Tests cover exact record/replay, empty and exhausted journals, first-tick

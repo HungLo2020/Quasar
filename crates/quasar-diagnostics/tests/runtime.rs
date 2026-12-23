@@ -47,7 +47,7 @@ fn structured_records_filter_levels_and_bound_fields() {
         DiagnosticsConfig {
             min_level: Level::Warn,
             max_fields: 2,
-            max_field_chars: 4,
+            max_field_bytes: 4,
             ..DiagnosticsConfig::default()
         },
     );
@@ -57,7 +57,7 @@ fn structured_records_filter_levels_and_bound_fields() {
         "test",
         "visible",
         [
-            Field::new("one", "abcdef"),
+            Field::new("one", "abcé"),
             Field::new("two", 2_u64),
             Field::new("three", true),
         ],
@@ -66,7 +66,7 @@ fn structured_records_filter_levels_and_bound_fields() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].name, "visible");
     assert_eq!(records[0].fields.len(), 2);
-    assert_eq!(records[0].fields[0].value.to_string(), "abcd");
+    assert_eq!(records[0].fields[0].value.to_string(), "abc");
     assert_eq!(records[0].fields[1].key, "two");
 }
 

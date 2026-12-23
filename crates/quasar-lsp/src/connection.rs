@@ -300,7 +300,7 @@ impl Drop for Connection {
             let id = child.id();
             let reap = move || {
                 let until = Instant::now() + GRACE;
-                while Instant::now() < until && !matches!(child.try_wait(), Ok(Some(_))) {
+                while Instant::now() < until && !quasar_process::has_ended(&mut child) {
                     thread::sleep(Duration::from_millis(20));
                 }
                 quasar_process::stop(&mut child, Duration::from_millis(100));

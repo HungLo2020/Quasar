@@ -28,7 +28,8 @@ SpatialGrid<N, T: Copy + Ord>
   `max_cells_per_item` cells is kept in a linear large-item list. A query region
   covering more than `max_query_cells` cells falls back to a linear entry scan.
   Correctness is preserved; only the cost model changes.
-- **Ray traversal is a generalized DDA** over the grid, not a full-index scan.
+- **Ray traversal is a generalized DDA** over the grid. A ray that crosses more
+  cells than there are items tests every item instead, whatever its length.
   Zero direction components are handled by the slab test and traversal.
 - **Frustums are half-space lists.** AABB tests are conservative: a false
   negative is not possible, but boxes just outside a corner may be reported.
@@ -73,31 +74,11 @@ size.
 
 ## Performance
 
-Measured with `cargo run --release -p quasar-spatial --example spatial_benchmark`
-on the development host: 20,000 boxes, cell size 8, 2,000 queries, 2,000 rays and
-5,000 moving updates.
-
-| Operation | Mean | p50 | p99 | Max |
-|---|---:|---:|---:|---:|
-| AABB query | 8.7 µs | 3.9 µs | 8.2 µs | 28.6 µs |
-| Ray (all hits) | 4.4 µs | 4.2 µs | 9.3 µs | — |
-| Brute-force query | 83.4 µs | — | — | — |
-| Moving update | 0.97 µs | 0.72 µs | 2.2 µs | — |
-
-Measured on a 4-core cloud host (December 2026). On the same host the
-previous layout, which kept only ids in each cell and looked every candidate
-up in the ordered entry map, measured 16.5 µs mean / 8.2 µs p50 per query,
-7.6 µs per ray and 1.5 µs per update. Cells now store each item's bounds
-beside its id, use a fast integer hash (`quasar_core::FxHashMap`), and
-queries collect into the caller's vector and sort once. An `update` that stays
-inside the same cells rewrites the stored bounds in place.
-
-The build took 15–17 ms and retains approximately 6.2 MB by `GridMemory`
-accounting (bounds are duplicated into each covered cell). Results depend on
-object size distribution, query size, cache state and hardware. The example is
-a reproducible local probe, not a cross-machine benchmark suite. Memory
-accounting excludes allocator metadata and hash-map overhead, so treat it as a
-lower-bound estimate.
+Cells store each item's bounds beside its id and use a fast integer hash
+(`quasar_core::FxHashMap`), and queries collect into the caller's vector and sort
+once. An `update` that stays inside the same cells rewrites the stored bounds in
+place. Bounds are duplicated into each covered cell. `GridMemory` excludes
+allocator metadata and hash-map overhead, so treat it as a lower-bound estimate.
 
 ## Integration points
 
@@ -123,7 +104,6 @@ lower-bound estimate.
 - [x] Optional `quasar-physics` integration without a reverse dependency.
 - [x] Property-based brute-force oracle tests for randomized edge cases and
   moving objects.
-- [x] Build/update/query/ray/memory benchmark example.
 - [x] Headless API tests and ordinary Cargo usage.
 - [x] Independent crate with no mandatory runner, editor, Qt, ECS or GPU.
 

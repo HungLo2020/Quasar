@@ -1,5 +1,7 @@
-use quasar_jobs::{JobErrorKind, JobPool, JobPoolConfig};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use quasar_jobs::{JobErrorKind, JobPool, JobPoolConfig, JobStatus};
+use std::convert::Infallible;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 
 fn pool(workers: usize) -> JobPool {
@@ -147,4 +149,75 @@ fn a_full_pool_runs_tasks_inline() {
         })
         .unwrap();
     assert_eq!(out, (0..50).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_cancelled_scope_returns_after_its_tasks_are_dropped() {
+    struct SlowToDrop<'a> {
+        dropping: mpsc::Sender<()>,
+        dropped: &'a AtomicBool,
+    }
+    impl Drop for SlowToDrop<'_> {
+        fn drop(&mut self) {
+            self.dropping.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+    let pool = JobPool::manual();
+    let dropped = AtomicBool::new(false);
+    let (dropping, starts_dropping) = mpsc::channel();
+    std::thread::scope(|threads| {
+        let result = pool.scope(|s| {
+            let held = SlowToDrop {
+                dropping,
+                dropped: &dropped,
+            };
+            s.spawn(move || {
+                let _held = &held;
+            });
+            threads.spawn(|| pool.cancel_all());
+            starts_dropping.recv().unwrap();
+        });
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the scope returned while a task still held its borrows"
+        );
+        assert_eq!(result.unwrap_err().kind(), JobErrorKind::Cancelled);
+    });
+}
+
+#[test]
+fn a_scope_runs_only_its_own_tasks_on_the_caller() {
+    let pool = JobPool::manual();
+    let other = pool.spawn(|_| Ok::<_, Infallible>(())).unwrap();
+    let out = pool
+        .scope(|s| {
+            for i in 0..3 {
+                s.spawn(move || i);
+            }
+        })
+        .unwrap();
+    assert_eq!(out, [0, 1, 2]);
+    assert_eq!(other.status(), JobStatus::Queued);
+    assert_eq!(pool.run_all(), 1);
+}
+
+#[test]
+fn a_scope_finishes_while_every_worker_is_busy() {
+    let pool = pool(1);
+    let (release, released) = mpsc::channel::<()>();
+    let (started, starts) = mpsc::channel();
+    let busy = pool
+        .spawn(move |_| {
+            started.send(()).unwrap();
+            released.recv().unwrap();
+            Ok::<_, Infallible>(())
+        })
+        .unwrap();
+    starts.recv().unwrap();
+    let out = pool.scope(|s| (0..8).for_each(|i| s.spawn(move || i)));
+    assert_eq!(out.unwrap(), (0..8).collect::<Vec<_>>());
+    release.send(()).unwrap();
+    busy.wait().unwrap();
 }

@@ -8,6 +8,9 @@ Running other programs safely.
   process group of its own.
 - `stop` ends it together with everything it started. It is asked first, then
   made to.
+- `has_ended` tells whether it has ended, and leaves it so that `stop` still
+  reaches what it started. After `wait`, or a `try_wait` that found its end,
+  `stop` does nothing.
 - `find_program` finds a program on the search path. Relative folders on the path
   are skipped, so opening a stranger's project never runs a program from it.
 
