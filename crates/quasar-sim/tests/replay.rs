@@ -186,10 +186,13 @@ fn restoring_an_ahead_snapshot_is_rejected() {
 #[test]
 fn tampered_snapshot_hashes_are_rejected() {
     let mut recorder = recorded([1, 2]);
-    let snapshot = Snapshot::new(Tick::new(2), StateHash::new(999), config(), (3, 2));
+    let snapshot = Snapshot::new(Tick::new(2), StateHash::new(999), config(), (9, 2));
     let error = recorder.restore(&snapshot).unwrap_err();
     assert!(matches!(error, SnapshotError::HashMismatch { .. }));
     assert!(error.to_string().contains("snapshot hash mismatch"));
+    // The simulation goes on as if nothing had been restored.
+    recorder.tick(3).unwrap();
+    assert_eq!(recorder.journal(), recorded([1, 2, 3]).journal());
 }
 
 #[test]
