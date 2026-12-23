@@ -278,7 +278,7 @@ Packs can also have:
 | `"size": [w, h]` on a target | A fixed size instead of `scale` |
 | `"keep": true`, `"clear_color"` | Keep a target's contents between frames, or clear it to a color |
 | `"mipmaps": true` | Build mipmaps after each write |
-| `"ping_pong": true` | Two copies, so a pass can read last frame's result |
+| `"ping_pong": true` | Two copies, so a pass can read last frame's result. Can't be combined with `keep` |
 | `"images": [{"name": "noise", "path": "noise.png"}]` | Images from the pack |
 | `"outputs": ["a", "b"]` on a pass | Write several targets at once |
 | `"compute": {"workgroup": [8, 8]}` on a pass | A compute shader with a function `cs` |

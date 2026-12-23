@@ -300,7 +300,8 @@ And a material conversion for the look you want:
 `SkinnedMesh` holds a mesh with joints. Compute a pose with
 [`quasar-animation`](animation.md), give the joint matrices to
 `SkinningPass::prepare` and submit its commands before the draws. The skinned
-mesh then draws like any other. For many characters that share a mesh, use
+mesh then draws like any other. To use an encoder of your own, call `record` for
+each mesh and `finish` once after the last. For many characters that share a mesh, use
 `SkinnedCrowd` with `prepare_crowds`. A skeleton can have 1024 joints.
 
 ## Realistic light
@@ -338,7 +339,8 @@ list are merged, so sort them by mesh and material. `max_instances` can be up to
 
 For thousands of plants, stones or props, use `PropRenderer`. It keeps instances
 in a `PropSet` on the GPU, culls them there and picks from up to four
-levels of detail.
+levels of detail. `PropShading::output_color_space` works as described under
+[Color spaces](#color-spaces).
 
 Terrain, foliage, sky, weather and water have renderers here as well; see
 [Outdoor worlds](outdoor-worlds.md).

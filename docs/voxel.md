@@ -176,7 +176,8 @@ surface. With a material channel, `with_material` also paints.
 
 `quasar::voxel::codec` encodes chunks, edit batches and change lists as compact bytes. The
 same content always gives the same bytes, so you can send batches to other players and
-apply them there. `quasar_voxel_world::ColumnCodec` saves a column of chunks in any
+apply them there. Call `EditBatch::check` on a batch from another player first: it refuses
+unknown channels and edits that are too large. `quasar_voxel_world::ColumnCodec` saves a column of chunks in any
 [cell store](world.md#saving-cells).
 
 ## Queries
@@ -317,7 +318,8 @@ chunks of the world that are close enough to a ship to matter. For large ships, 
 and `spread` split an update so that the slow half can run on another thread.
 
 Lamps shine through the walls of *other* grids, because each grid knows only its own
-blocks.
+blocks. A grid whose bounding box covers more than 16,384 chunks gets no light of its own;
+`is_too_large` reports that.
 
 ## Liquids
 
@@ -385,14 +387,14 @@ mesher.extract(
 |---|---|
 | `GreedyExtractor` | Full cubes. Merges faces, so it gives the fewest quads |
 | `CulledModelExtractor` | Blocks of any shape, one model per block, with smooth light |
-| `BevelExtractor` | Cubes with rounded, chipped edges. Feature `voxel-bevel` |
+| `BevelExtractor` | Cubes with rounded, chipped edges, which can be turned. Feature `voxel-bevel` |
 | `SurfaceNetsExtractor` | Smooth terrain from density, with blended materials |
 | `FluidExtractor` | Liquids with sloping surfaces |
 | `HeightfieldMesher`, `LayeredMesher` | [Distant terrain](voxel-rendering.md#distant-terrain) |
 
 Keep the mesher and buffers between chunks: they reuse their memory. In a running
 game, mesh on worker threads with a `RemeshQueue`, which drops results that are out of
-date.
+date and returns an error for a job that panicked.
 
 `CulledModelExtractor` takes its rules as arguments, and `CatalogModels`,
 `CatalogFaces`, `VertexShade` and `CatalogLayers` are the defaults based on a
