@@ -224,6 +224,8 @@ pub struct GameViewport {
     ui: UiView,
     /// The sprite whose size a drag previews, and its size in the scene.
     sized: Option<(Entity, [f32; 2])>,
+    /// The light on a prefab that has none.
+    sun: Option<Entity>,
     flat: FlatView,
     /// Why the scene could not be instantiated, if it could not.
     problem: Option<String>,
@@ -260,6 +262,7 @@ impl GameViewport {
             moved: None,
             ui: UiView::default(),
             sized: None,
+            sun: None,
             flat: FlatView::default(),
             problem: None,
             #[cfg(feature = "voxel")]
@@ -319,6 +322,7 @@ impl GameViewport {
         self.rebuilds += 1;
         self.moved = None;
         self.sized = None;
+        self.sun = None;
         let scene = editor.live_scene().unwrap_or(editor.scene());
         let mut app = (self.make)();
         let world = app.world_mut();
@@ -353,7 +357,7 @@ impl GameViewport {
                 }
                 let file = editor.state().scene_path.as_deref();
                 if file.is_some_and(|file| file.starts_with(editor.assets_root())) {
-                    light_prefab(world);
+                    self.sun = light_prefab(world);
                 }
                 self.entities = spawned.entities.into_iter().collect();
                 self.problem = left_out.first().map(|first| {
@@ -427,6 +431,18 @@ impl GameViewport {
                 ..place.unwrap_or_default()
             });
             self.moved = Some((*id, place));
+        }
+    }
+
+    /// Keeps the light on a prefab behind the viewer's shoulder, so that
+    /// every side of it can be seen.
+    fn turn_sun(&mut self, camera: &CameraOverride) {
+        let world = self.app.as_mut().map(App::world_mut);
+        if let Some(sun) = self.sun
+            && let Some(mut at) = world.and_then(|world| world.get_mut::<Transform>(sun))
+        {
+            let tilt = Quat::from_rotation_y(-0.5) * Quat::from_rotation_x(-0.6);
+            at.rotation = Quat::from_mat4(&camera.view).inverse() * tilt;
         }
     }
 
@@ -683,6 +699,7 @@ impl ViewportRenderer for GameViewport {
         self.sync(frame.editor);
         self.move_ui(frame.ui);
         self.size_sprite(frame.size);
+        self.turn_sun(&frame.camera);
         self.ui = UiView::default();
         self.flat = FlatView::default();
         // For a picture, go on until all of it is there.
@@ -728,24 +745,17 @@ impl ViewportRenderer for GameViewport {
 /// Gives a prefab that is open by itself a sun to be seen in, as it will
 /// stand in some scene that has one. One with its own sun, sky or camera is
 /// shown as it is.
-fn light_prefab(world: &mut World) {
+fn light_prefab(world: &mut World) -> Option<Entity> {
     let sun = |light: &Light| light.kind == LightKind::Directional;
     let lit = world.query::<&Light>().iter(world).any(sun)
         || world.query::<&Sky>().iter(world).next().is_some()
         || world.query::<&Camera>().iter(world).next().is_some();
-    if !lit {
-        let down = Quat::from_rotation_y(0.5) * Quat::from_rotation_x(-0.8);
-        world.spawn((
-            Light {
-                intensity: 1.5,
-                ..Default::default()
-            },
-            Transform {
-                rotation: down,
-                ..Default::default()
-            },
-        ));
-    }
+    let light = Light {
+        intensity: 1.5,
+        shadows: false,
+        ..Default::default()
+    };
+    (!lit).then(|| world.spawn(light).id())
 }
 
 #[cfg(test)]

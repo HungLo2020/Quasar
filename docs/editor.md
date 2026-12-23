@@ -186,7 +186,7 @@ once, place a hundred of them, and change them all in one place.
   prefab. Those changes are stored in your scene, and an arrow resets them.
 - **Change all instances** with **Open**, which opens the prefab as a scene; the
   **Back to** button above the tree saves it and returns. While it is open by
-  itself, a prefab without a sun or a camera is shown in daylight. Or change one instance
+  itself, a prefab without a sun or a camera is lit from where you look. Or change one instance
   and press **Apply** to write its changes into the prefab.
 - **Unpack** turns an instance into ordinary nodes.
 - **Place one from code** with
