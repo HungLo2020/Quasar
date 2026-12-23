@@ -19,7 +19,7 @@ fn activate_x11(window: &Window, time: u32) -> Option<()> {
         connection::Connection,
         protocol::xproto::{ClientMessageEvent, ConnectionExt as _, EventMask},
     };
-    let id = crate::x11_window_id(window.window_handle().ok()?.as_raw()).ok()??;
+    let id = crate::desktop::x11_window_id(window.window_handle().ok()?.as_raw()).ok()??;
     let (connection, screen) = x11rb::connect(None).ok()?;
     let root = connection.setup().roots.get(screen)?.root;
     let kind = connection

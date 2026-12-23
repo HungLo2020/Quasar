@@ -20,7 +20,11 @@ impl FileDrag {
             let x11 = window
                 .window_handle()
                 .ok()
-                .and_then(|handle| crate::x11_window_id(handle.as_raw()).ok().flatten())
+                .and_then(|handle| {
+                    crate::desktop::x11_window_id(handle.as_raw())
+                        .ok()
+                        .flatten()
+                })
                 .and_then(|id| Some((x11rb::connect(None).ok()?.0, id)));
             Self { x11 }
         }
