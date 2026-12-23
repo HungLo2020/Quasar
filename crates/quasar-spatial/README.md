@@ -7,9 +7,9 @@ without the rest of the engine.
 ```rust
 use quasar_spatial::{Aabb, GridConfig, SpatialGrid};
 
-let mut grid = SpatialGrid::<2, u32>::new(GridConfig::default())?;
-grid.insert(7, Aabb::new([0.0, 0.0], [2.0, 2.0])?);
-grid.insert(8, Aabb::new([20.0, 0.0], [22.0, 2.0])?);
+let mut grid = SpatialGrid::<2, u32>::new(GridConfig::default()).unwrap();
+grid.insert(7, Aabb::new([0.0, 0.0], [2.0, 2.0]).unwrap());
+grid.insert(8, Aabb::new([20.0, 0.0], [22.0, 2.0]).unwrap());
 
 assert_eq!(grid.query_radius([3.0, 1.0], 3.0), vec![7]);
 assert_eq!(grid.nearest([15.0, 1.0], 10.0).unwrap().id, 8);
