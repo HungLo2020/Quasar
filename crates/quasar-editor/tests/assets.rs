@@ -1,5 +1,5 @@
-//! E5 gate: renaming an asset through an action fixes every reference in
-//! every scene, headless.
+//! Renaming an asset through an action fixes every reference in every
+//! scene, headless.
 use quasar_editor::{ActionRequest, Editor, OpenSchema};
 use quasar_scene::Scene;
 use serde_json::{Value, json};

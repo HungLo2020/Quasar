@@ -279,7 +279,7 @@ resolvable.
   `editor.inspect`, `editor.save`, and console commands `node.add`,
   `node.remove`, `node.set`, `edit.undo`, `edit.redo`, `edit.save`.
 
-The phase 6 gate (`tests/gate.rs`) builds a fixture level by clicking and
+`tests/shell.rs` builds a fixture level by clicking and
 typing in the headless shell, checks the shell issued exactly
 `tests/fixture/level.commands`, and checks that `quasar-editor apply` on
 that file writes a byte-identical scene file. `tests/remote.rs` does the
@@ -716,7 +716,7 @@ inspector field it is an `edit` that sets the path in whatever form the field
 takes: text (`Mesh.texture`), `{"$asset": path}`, or the option that holds a
 file (`Mesh.shape` becomes `{"model": path}`). The panel
 watches the asset folder (`quasar_assets::AssetWatcher`) and refreshes
-when files change on disk. The `assets` test is the gate: it renames a
+when files change on disk. The `assets` test renames a
 texture and a folder that are used by two scenes and checks that both
 scenes still resolve, then undoes the in-editor part.
 
@@ -793,7 +793,7 @@ flat on top.
 
 Every edit is validated by the content's own crate (`Map::set_tiles`,
 `Clip::new`), so a refused edit leaves the file valid.
-The gates are content made only by actions from a script:
+Two tests make content only by actions from a script:
 `examples/voxel-blocks/tests/editor.rs` builds
 `assets/structures/hut.structure.json` from `tests/editor/hut.actions` and
 stamps it into the game's world (`Voxels::stamp`), and
@@ -1013,8 +1013,8 @@ so) and drives the game over
 remote control (`freeze`, `unfreeze`, `step`, `tick`, `input`, and the
 `scene.capture` / `scene.inspect` queries that
 `quasar_scene::remote::SceneRemotePlugin` adds). The template's
-`game/src/main.rs` shows the `--remote` mode a game needs. The `play` gate
-(`editor-hello-editor` tests) plays, steps and stops both ways and checks
+`game/src/main.rs` shows the `--remote` mode a game needs. The `play` test
+of `editor-hello-editor` plays, steps and stops both ways and checks
 the document is byte-identical afterwards.
 
 ### Reloading game code

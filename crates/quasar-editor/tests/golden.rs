@@ -1,4 +1,4 @@
-//! E3 gate: golden screenshots of the workbench, set up only through
+//! Golden screenshots of the workbench, set up only through
 //! editor actions (`--include-ignored` on a Vulkan device). Bless new
 //! goldens with `QUASAR_BLESS=1`.
 use quasar_editor::{ActionRequest, DataSchema, Editor};
