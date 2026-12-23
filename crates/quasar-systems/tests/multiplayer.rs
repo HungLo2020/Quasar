@@ -4,7 +4,7 @@ use quasar_components::{
     Camera, ComponentsPlugin, InLevel, Level, Persistent, TileMap, Transform, physics::Velocity,
 };
 use quasar_ecs::prelude::*;
-use quasar_math::{IVec3, Vec3};
+use quasar_math::{IVec3, Quat, Vec3};
 use quasar_net::{LinkConditions, MemoryNetwork};
 use quasar_reflect::ReflectExt;
 use quasar_replicate::{Client, EndpointConfig};
@@ -12,7 +12,7 @@ use quasar_runtime::{App, Clock, FixedTick, Role};
 use quasar_scene::Scene;
 use quasar_scene::ecs::SceneId;
 use quasar_systems::multiplayer::*;
-use quasar_systems::physics::{Body, PhysicsPlugin, PhysicsSettings};
+use quasar_systems::physics::{Body, Character, CharacterState, PhysicsPlugin, PhysicsSettings};
 use quasar_systems::saves::{Saves, SavesPlugin};
 use quasar_systems::scenes::{Scenes, ScenesPlugin};
 use quasar_systems::tilemap::{TileGrid, TileMapPlugin};
@@ -722,6 +722,166 @@ fn our_own_player_is_put_right_in_a_crowd() {
         let here = party.place(ann, 2);
         assert!((here - end).length() < 0.01, "{here} is not {end}");
     }
+}
+
+/// What a player on foot does.
+#[derive(Component, Clone, Default, Serialize, Deserialize)]
+struct Stride {
+    walk: Vec3,
+    jump: bool,
+}
+
+/// How fast the ship goes and turns, and how fast it is to (a resource of the
+/// host).
+#[derive(Resource, Default)]
+struct Course {
+    speed: f32,
+    turn: f32,
+    wanted: [f32; 2],
+}
+
+fn stride(mut players: Query<(&Stride, &mut Character, &CharacterState), Without<Replica>>) {
+    for (stride, mut character, state) in &mut players {
+        character.walk = stride.walk;
+        character.jump = f32::from(u8::from(stride.jump && state.on_ground)) * 5.0;
+    }
+}
+
+fn sail(
+    mut course: ResMut<Course>,
+    clock: Res<Clock>,
+    mut ships: Query<&mut Transform, With<Body>>,
+) {
+    let dt = clock.step_duration().as_secs_f32();
+    let [speed, turn] = course.wanted;
+    course.speed += (speed - course.speed).clamp(-10.0 * dt, 10.0 * dt);
+    course.turn += (turn - course.turn).clamp(-0.5 * dt, 0.5 * dt);
+    for mut ship in &mut ships {
+        let ahead = ship.rotation * Vec3::X;
+        ship.translation += ahead * course.speed * dt;
+        ship.rotation = (Quat::from_rotation_y(course.turn * dt) * ship.rotation).normalize();
+    }
+}
+
+/// A player stands, walks and jumps on a fast ship over a slow line, and stays
+/// where it is on the deck that it sees.
+#[test]
+fn our_own_player_keeps_its_place_on_a_ship() {
+    let make = || {
+        let mut app = game();
+        app.add_plugins(PhysicsPlugin::three_d())
+            .add_player_input::<Stride>()
+            .add_systems(FixedTick, stride);
+        let slab = |size: Value| json!({"shape": {"kind": "box", "size": size}});
+        let scene = Scene::builder("harbour")
+            .node("quay", |n| {
+                n.component("Transform", at(0.0, -0.5, 25.0))
+                    .component("Collider", slab(json!([4000.0, 1.0, 20.0])))
+            })
+            .node("ship", |n| {
+                n.component("Transform", at(0.0, -0.5, 0.0))
+                    .component("Body", json!({"kind": "kinematic"}))
+                    .component("Collider", slab(json!([60.0, 1.0, 30.0])))
+                    .component("Shared", json!({}))
+            })
+            .node("player", |n| {
+                n.component("Transform", at(3.0, 1.0, 5.0))
+                    .component("Character", json!({}))
+                    .component(
+                        "Collider",
+                        json!({"shape": {"kind": "capsule", "radius": 0.4, "height": 1.8}}),
+                    )
+                    .component("Stride", json!({"walk": [0.0, 0.0, 0.0], "jump": false}))
+                    .component("EachPlayer", json!({}))
+            })
+            .build();
+        app.world_mut()
+            .resource_mut::<Scenes>()
+            .define("harbour", scene);
+        app
+    };
+    let line = LinkConditions {
+        latency: 9,
+        ..LinkConditions::default()
+    };
+    let mut host = open(make(), "harbour");
+    host.init_resource::<Course>()
+        .add_systems(FixedTick, sail.before(stride));
+    let mut party = Party::new(line, host);
+    let ann = party.join("ann", make());
+    party.arrive();
+    // Out of the way: the ship starts a little sooner or later for others.
+    let own = party.player(0, 1);
+    let mut own = party.world(0).get_mut::<Transform>(own).unwrap();
+    own.translation = Vec3::new(-20.0, 1.0, -5.0);
+    party.run(30);
+    // Where Ann is on the ship, and in the world, as computer `i` has it.
+    let place = |party: &mut Party, i: usize| {
+        let at = party.place(i, 2);
+        let world = party.world(i);
+        let ship = node(world, "ship").unwrap();
+        let ship = *world.get::<Transform>(ship).unwrap();
+        (ship.rotation.inverse() * (at - ship.translation), at)
+    };
+    let stride = |party: &mut Party, walk: Vec3, jump: bool| {
+        let player = party.player(ann, 2);
+        let mut stride = party.world(ann).get_mut::<Stride>(player).unwrap();
+        *stride = Stride { walk, jump };
+    };
+
+    // Standing still, while the ship gets going and turns.
+    for (speed, turn) in [(20.0, 0.0), (20.0, 0.3)] {
+        party.world(0).resource_mut::<Course>().wanted = [speed, turn];
+        let (start, _) = place(&mut party, ann);
+        for _ in 0..240 {
+            party.run(1);
+            let (now, _) = place(&mut party, ann);
+            assert!((now - start).length() < 0.02, "{start} to {now}");
+        }
+        let (here, theirs) = (place(&mut party, ann).0, place(&mut party, 0).0);
+        assert!((theirs - here).length() < 0.02, "{here} is not {theirs}");
+    }
+    // In the world it is never where the host has it.
+    let (behind, ahead) = (place(&mut party, ann).1, place(&mut party, 0).1);
+    assert!((behind - ahead).length() > 4.0, "the copy is far behind");
+
+    // Jumping and walking: never pulled back, and where the host has it.
+    party.world(0).resource_mut::<Course>().wanted = [20.0, 0.0];
+    party.run(60);
+    let mut before = place(&mut party, ann).0;
+    for tick in 0..180 {
+        let walk = if tick < 60 { Vec3::X * 3.0 } else { Vec3::ZERO };
+        stride(&mut party, walk, tick % 50 == 20 && tick < 150);
+        party.run(1);
+        let (now, _) = place(&mut party, ann);
+        let by = (now - before).with_y(0.0).length();
+        assert!(by < 0.16, "{before} to {now}");
+        before = now;
+    }
+    let (theirs, _) = place(&mut party, 0);
+    assert!((theirs - before).length() < 0.1, "{theirs} is not {before}");
+
+    // Off the side, onto the quay: step by step to where the host has it, as
+    // the ship had gone on until the host heard of it.
+    let mut before = place(&mut party, ann);
+    let mut went = 0.0f32;
+    for tick in 0..200 {
+        let walk = if tick < 85 { Vec3::Z * 6.0 } else { Vec3::ZERO };
+        stride(&mut party, walk, false);
+        party.run(1);
+        let now = place(&mut party, ann);
+        let by = (now.1 - before.1).length().min((now.0 - before.0).length());
+        went = went.max(by);
+        before = now;
+    }
+    assert!(before.1.z > 16.0, "{} is not on the quay", before.1);
+    assert!(went < 2.5, "it jumped by {went}");
+    let (_, theirs) = place(&mut party, 0);
+    assert!(
+        (theirs - before.1).length() < 0.05,
+        "{theirs} is not {}",
+        before.1
+    );
 }
 
 #[test]

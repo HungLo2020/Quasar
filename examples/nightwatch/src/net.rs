@@ -247,6 +247,7 @@ impl ArenaServer {
                     ..Place::default()
                 },
                 jumps: 0,
+                ..Moved::default()
             });
         }
         self.hashes.push(hash);

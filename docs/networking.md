@@ -236,6 +236,13 @@ with `take`. The client moves at once and corrects itself in one of two ways:
   records where the player was after each tick, and `correct` returns how far to
   move it, in small steps, when the server disagrees.
 
+Players see a moving ship slightly in the past, so a player who stands on one is never
+in the same world position on both computers. If your game has moving platforms, let the
+server send the player's place on the ship instead: put the ship's number in `Moved::on` and
+the result of `Place::inside` in `Moved::at`. On the client, `SmoothPrediction::on` tells you
+which body the server named. Pass `note` the place inside that body as the client shows it,
+and turn the step from `correct` by the body's rotation.
+
 ### Lag compensation
 
 Players see others slightly in the past, so a shot that hits on the shooter's

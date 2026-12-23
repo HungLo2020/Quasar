@@ -401,6 +401,10 @@ impl Simulation {
                     climbing: walk.state.climbing,
                     velocity: vec3(walk.moved) / dt,
                     carried: vec3(walk.state.carried),
+                    on: walk.state.carrier.and_then(|on| {
+                        let body = self.world.raw().bodies.get(on)?;
+                        entity(body.user_data)
+                    }),
                     turned: walk.turned.to_degrees(),
                     rise: walk.state.rise,
                 });

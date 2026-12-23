@@ -150,6 +150,7 @@ impl Simulation {
                 rise: state.rise,
                 jump: character.jump,
                 carried: vector(state.carried),
+                carrier: state.on.and_then(|on| Some(self.bodies.get(&on)?.handle)),
             },
             moved: Vector::ZERO,
             turned: 0.0,

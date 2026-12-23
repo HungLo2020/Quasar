@@ -1,13 +1,18 @@
 //! The side that runs the game.
 use super::follow::to_place;
 use super::ground::{self, Grounds, ToldGround};
-use super::wire::{self, FromHost, FromPlayer, Input, Moved, MovedFrom, Moves, NetFormat, Thing};
+use super::wire::{
+    self, FromHost, FromPlayer, Input, Moved, MovedFrom, Moves, NetFormat, Place, Thing,
+};
 use super::{Kinds, MultiplayerSettings, Outbox, PlayerJoined, PlayerLeft, level_of, players};
 use crate::saves::record::{self, Above, Record};
 use crate::scenes::{Opened, Scenes};
 use quasar_components::level::{level_name, places};
 use quasar_components::multiplayer::{EachPlayer, Owner, PlayerId, Shared};
-use quasar_components::{GlobalTransform, InLevel, Level, Motion, Origins, Resting, Transform};
+use quasar_components::physics::CharacterState;
+use quasar_components::{
+    GlobalTransform, InLevel, Level, Motion, Origins, Resting, Sitting, Transform,
+};
 use quasar_core::{FxHashMap, FxHashSet};
 use quasar_ecs::archetype::ArchetypeId;
 use quasar_ecs::change_detection::Tick;
@@ -832,13 +837,19 @@ impl Host {
                     },
                     moved: Vec::new(),
                 });
-                let at = to_place(&at);
+                let mut at = to_place(&at);
+                let ground = (own && open).then(|| ground_of(world, *entity, &peer.known));
+                let ground = ground.flatten();
+                if let Some((_, ground)) = &ground {
+                    at = ground.inside(&at);
+                }
                 // A body that blew up is nowhere, so there is nothing to tell.
                 if at.is_sound() {
                     part.moved.push(Moved {
                         id: id.0,
                         at,
                         jumps: known.jumps,
+                        on: ground.map(|(id, _)| id.0),
                     });
                 }
             }
@@ -854,6 +865,26 @@ impl Host {
             self.server.send(conn, Channel::Unreliable, &packet);
         }
     }
+}
+
+/// What a player stands on or sits in, if that can move and they have it too.
+fn ground_of(
+    world: &World,
+    player: Entity,
+    known: &Known<NetworkId>,
+) -> Option<(NetworkId, Place)> {
+    let seat = world.get::<Sitting>(player).map(|s| s.0);
+    let on = seat.or_else(|| world.get::<CharacterState>(player)?.on)?;
+    let id = *world.get::<NetworkId>(on)?;
+    let mut above = Some(on);
+    let is_known = std::iter::from_fn(|| {
+        let e = above?;
+        above = world.get::<ChildOf>(e).map(ChildOf::parent);
+        Some(e)
+    })
+    .any(|e| world.get::<NetworkId>(e).is_some_and(|id| known.has(id)));
+    let place = is_known.then(|| super::follow::body(world, on))??;
+    Some((id, place))
 }
 
 type All<T> = QueryState<(), (With<T>, Allow<Resting>)>;

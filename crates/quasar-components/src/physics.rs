@@ -384,6 +384,11 @@ pub struct CharacterState {
     /// How fast the ground or ladder it is on takes it along: a lift, a ship,
     /// a raft. In the air it goes on like that. Set it to throw a character.
     pub carried: Vec3,
+    /// The body that takes it along, if it is on one that can move. In the
+    /// air it is still the last one. In a multiplayer game players keep their
+    /// place on it. A game that moves its players itself can give them this
+    /// component and set it at the host.
+    pub on: Option<Entity>,
     /// How far the ground turned under it, in degrees around the way up. It
     /// doesn't turn by itself: add this to where it looks, if it should turn
     /// along.
