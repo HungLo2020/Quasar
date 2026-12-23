@@ -277,28 +277,6 @@ impl Rng {
         None
     }
 
-    /// Item chosen with probability proportional to its integer weight; see
-    /// [`Self::weighted_index_u32`].
-    pub fn weighted_u32<'a, T>(
-        &mut self,
-        items: &'a [T],
-        weight: impl Fn(&T) -> u32,
-    ) -> Option<&'a T> {
-        let total: u64 = items.iter().map(|item| u64::from(weight(item))).sum();
-        if total == 0 {
-            return None;
-        }
-        let mut roll = self.range_u64(0..total);
-        for item in items {
-            let w = u64::from(weight(item));
-            if roll < w {
-                return Some(item);
-            }
-            roll -= w;
-        }
-        None
-    }
-
     /// Reference to an item chosen with probability proportional to
     /// `weight(item)`.
     pub fn weighted<'a, T>(&mut self, items: &'a [T], weight: impl Fn(&T) -> f64) -> Option<&'a T> {
@@ -558,11 +536,6 @@ mod integer_weight_tests {
             assert_eq!(a.weighted_index_u32(&weights), reference(&mut b, &weights));
         }
         assert_eq!(a, b);
-        let items = [("a", 1u32), ("b", 0), ("c", 3)];
-        let picks: Vec<&str> = (0..400)
-            .filter_map(|_| a.weighted_u32(&items, |i| i.1).map(|i| i.0))
-            .collect();
-        assert!(!picks.contains(&"b"));
         let before = a.clone();
         assert_eq!(a.weighted_index_u32(&[0, 0]), None);
         assert_eq!(a, before, "all-zero weights do not draw");
