@@ -298,9 +298,18 @@ impl Workbench {
             return;
         };
         let mentions = {
-            let action = EditorAction::NodeRename { id, to: to.into() };
+            let action = EditorAction::NodeRename {
+                id: id.clone(),
+                to: to.into(),
+            };
             self.perform_action(editor, action);
             let result = self.out.performed.last().map(|(_, result)| result);
+            // The press that ended it may be on a row, before the next build.
+            if let Some(Ok(_)) = result
+                && let Some(row) = self.tree_rows.iter_mut().find(|r| r.id == id)
+            {
+                row.id = to.to_owned();
+            }
             let mentions = result.and_then(|r| r.as_ref().ok()?["mentions"].as_array());
             mentions.map_or_else(Vec::new, |all| {
                 all.iter().filter_map(|m| m.as_str()).collect::<Vec<_>>()

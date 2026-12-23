@@ -18,9 +18,11 @@ use crate::plugin::PanelItem;
 use crate::state::{
     CameraState, GizmoMode, GizmoSpace, PlayMode, PlayState, PlayView, ViewMode, ViewSide,
 };
+use crate::unsaved::Leaving;
 use crate::view::{self, GizmoDrag, GizmoHandle, ViewCamera, ViewPaint};
 use crate::xform::{self, Xform};
 use crate::{AssetBrowser, EditCommand, Editor, Placeable, PlayStates};
+use quasar_input::Key;
 use quasar_ui::CursorHint;
 use quasar_ui::dock::{DockArea, DockAreaEvent, DockAxis, DockFrame, DockLayout, DockNode};
 use quasar_ui::menu::{ContextMenu, Menu, MenuBar, MenuEvent, MenuItem};
@@ -161,8 +163,55 @@ pub fn editor_theme_named(name: &str) -> Theme {
     t
 }
 
+/// The keys shortcuts can use, with their names in a chord: letters, digits,
+/// `num0` to `num9` on the number pad, `f1` to `f12`, `up`, `space`, `/` and
+/// so on.
+pub(crate) fn chord_keys() -> &'static [(Key, String)] {
+    const NAMED: &[(Key, &str)] = &[
+        (Key::Delete, "delete"),
+        (Key::Escape, "escape"),
+        (Key::Home, "home"),
+        (Key::End, "end"),
+        (Key::PageUp, "pageup"),
+        (Key::PageDown, "pagedown"),
+        (Key::Insert, "insert"),
+        (Key::Backspace, "backspace"),
+        (Key::Enter, "enter"),
+        (Key::Tab, "tab"),
+        (Key::Space, "space"),
+        (Key::ArrowUp, "up"),
+        (Key::ArrowDown, "down"),
+        (Key::ArrowLeft, "left"),
+        (Key::ArrowRight, "right"),
+        (Key::Minus, "-"),
+        (Key::Equal, "="),
+        (Key::Comma, ","),
+        (Key::Period, "."),
+        (Key::Slash, "/"),
+        (Key::Backslash, "\\"),
+        (Key::Semicolon, ";"),
+        (Key::Quote, "'"),
+        (Key::Backquote, "`"),
+        (Key::BracketLeft, "["),
+        (Key::BracketRight, "]"),
+    ];
+    static KEYS: std::sync::OnceLock<Vec<(Key, String)>> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| {
+        let letters = ('A'..='Z').map(|c| (format!("Key{c}"), c.to_ascii_lowercase().to_string()));
+        let digits = (0..=9).map(|d| (format!("Digit{d}"), d.to_string()));
+        let pad = (0..=9).map(|d| (format!("Numpad{d}"), format!("num{d}")));
+        let functions = (1..=12).map(|f| (format!("F{f}"), format!("f{f}")));
+        let all = letters.chain(digits).chain(pad).chain(functions);
+        let named = NAMED.iter().map(|(key, name)| (*key, (*name).to_owned()));
+        all.filter_map(|(code, name)| Some((Key::from_name(&code)?, name)))
+            .chain(named)
+            .collect()
+    })
+}
+
 /// A chord in the form shortcuts use: lower case, modifiers first in the
-/// order ctrl, alt, shift (`Shift+Ctrl+B` is `ctrl+shift+b`).
+/// order ctrl, alt, shift (`Shift+Ctrl+B` is `ctrl+shift+b`). Refuses keys
+/// that no shortcut can use.
 pub fn normalize_chord(chord: &str) -> Result<String, String> {
     let parts: Vec<String> = chord
         .split('+')
@@ -171,6 +220,13 @@ pub fn normalize_chord(chord: &str) -> Result<String, String> {
     let (key, mods) = parts.split_last().ok_or("empty chord")?;
     if key.is_empty() {
         return Err(format!("'{chord}' has no key"));
+    }
+    if !chord_keys().iter().any(|(_, name)| name == key) {
+        return Err(format!(
+            "no key '{key}' in '{chord}': a key is a letter, a digit, num0 to num9, f1 to f12, \
+             a sign such as / or one of delete, escape, home, end, pageup, pagedown, insert, \
+             backspace, enter, tab, space, up, down, left, right"
+        ));
     }
     let mut out = Vec::new();
     for m in ["ctrl", "alt", "shift"] {
@@ -473,7 +529,7 @@ enum Answer {
 /// The open question about unsaved work.
 #[derive(Clone, Debug)]
 struct Ask {
-    leaving: crate::unsaved::Leaving,
+    leaving: Leaving,
     lost: Vec<crate::unsaved::Unsaved>,
     /// Why saving failed.
     error: Option<String>,
@@ -683,7 +739,7 @@ pub struct Workbench {
     /// in conflict.
     resolving: bool,
     /// What goes on once the scene has got a file in the save form.
-    after_save: Option<crate::unsaved::Leaving>,
+    after_save: Option<Leaving>,
     /// The form field that had focus, kept across rebuilds.
     form_focus: usize,
     /// Components folded away in the inspector.
@@ -1132,62 +1188,32 @@ impl Workbench {
             return WorkbenchOutput::default();
         };
         self.floats[i].origin = origin;
-        self.swap_surface(i);
-        if self.rect != rect || self.scale != scale {
-            self.built = None;
-        }
-        self.rect = rect;
-        self.scale = scale;
-        self.ensure_built(editor, measure);
-        self.sync_play_focus(editor, input);
-        let composing = (input.preedit.clone(), input.preedit_cursor);
-        let sanitized;
-        let input = if self.game_takes_input(editor)
-            || (self.code.focus != KeyFocus::None && !self.ui_field_focused())
-        {
-            let mut i = input.clone();
-            strip_keys(&mut i);
-            sanitized = i;
-            &sanitized
-        } else {
-            input
-        };
-        self.pressed = input.primary_down || input.primary_released;
-        let field = self.ui.focused();
-        let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
-        self.leave_field(editor, field, input);
-        self.close_popups(input);
-        self.code_pointer(editor, &frame.events);
-        self.continue_drag(editor, input, dt);
-        if input.cancel && self.dock.cancel_drag() {
-            self.generation += 1;
-        }
-        for event in &frame.events {
-            if let Some(change) = self.dock.event(event) {
-                self.dock_changed(editor, change);
-            } else if !self.code_event(editor, event) {
-                self.handle(editor, event, frame.modifiers);
+        self.in_float(editor, id, |bench, editor| {
+            if bench.rect != rect || bench.scale != scale {
+                bench.built = None;
             }
-        }
-        self.settle_property(editor);
-        self.last_pointer = input.pointer;
-        if let Some(change) = self.dock.pointer(input.pointer, input.primary_down) {
-            self.dock_changed(editor, change);
-        }
-        if let Some(change) = self.dock.wheel(input.pointer, input.scroll) {
-            self.dock_changed(editor, change);
-        }
-        let composing = (composing.0.as_str(), composing.1);
-        self.code
-            .update(editor, &self.ui, input.pointer, composing, dt);
-        if let Some(status) = self.code.status.take() {
-            self.status = status;
-        }
-        self.refresh_code_key(editor);
-        self.ensure_built(editor, measure);
+            bench.rect = rect;
+            bench.scale = scale;
+            bench.frame(editor, input, measure, dt);
+            bench.ensure_built(editor, measure);
+        });
+        std::mem::take(&mut self.out)
+    }
+
+    /// Runs `f` with floating window `id`'s surface in place of the main
+    /// window's; `None` when there is no such window.
+    fn in_float<T>(
+        &mut self,
+        editor: &mut Editor,
+        id: u32,
+        f: impl FnOnce(&mut Self, &mut Editor) -> T,
+    ) -> Option<T> {
+        let i = self.floats.iter().position(|f| f.id == id)?;
+        self.swap_surface(i);
+        let out = f(self, editor);
         self.swap_surface(i);
         self.after_float(editor, i);
-        std::mem::take(&mut self.out)
+        Some(out)
     }
 
     /// Applies what a float's update asked of the main layout.
@@ -1827,10 +1853,18 @@ impl Workbench {
 
     /// Starts the game, in the code this editor has.
     pub fn play(&mut self, editor: &mut Editor) {
-        self.perform_now(editor, EditorAction::Play { process: false }.into());
+        let _ = self.perform_now(editor, EditorAction::Play { process: false }.into());
     }
 
+    /// Performs what the person asked for, or asks first when it loses
+    /// unsaved work.
     fn perform(&mut self, editor: &mut Editor, request: ActionRequest) {
+        let leaving = Leaving::Perform(request.clone());
+        let lost = leaving.loses(editor);
+        if !lost.is_empty() {
+            self.ask_first(leaving, lost);
+            return;
+        }
         // The person plays what they see: code they changed is built first,
         // and the game starts in the editor that has it.
         let plays = editor.is_windowed()
@@ -1839,7 +1873,7 @@ impl Workbench {
             && editor.state().play.mode == PlayMode::Stopped;
         if plays && crate::reload::outdated(editor) {
             let reload = ActionRequest::new("editor.reload", json!({"play": true}));
-            self.perform_now(editor, reload);
+            let _ = self.perform_now(editor, reload);
             return;
         }
         let saves = request.action == "scene.save" && request.args["path"].is_null();
@@ -1848,20 +1882,20 @@ impl Workbench {
             self.status = "this scene has no file yet: choose where to save it".into();
             return;
         }
-        self.perform_now(editor, request);
+        let _ = self.perform_now(editor, request);
         // Save means what is open beside the scene as well.
         if saves && editor.documents().any_dirty() {
             let docs = EditorAction::DocSave {
                 path: None,
                 force: false,
             };
-            self.perform_now(editor, docs.into());
+            let _ = self.perform_now(editor, docs.into());
         }
     }
 
-    fn perform_now(&mut self, editor: &mut Editor, request: ActionRequest) {
+    fn perform_now(&mut self, editor: &mut Editor, request: ActionRequest) -> Result<(), String> {
         let result = editor.perform(request.clone());
-        if request.action.starts_with("asset") {
+        if request.action.starts_with("asset") && request.action != "asset.references" {
             self.assets_dirty = true;
         }
         match &result {
@@ -1882,11 +1916,13 @@ impl Workbench {
         );
         self.resolving |= saves && result.is_err();
         self.resolving &= copies::Conflict::of(editor).is_some();
-        let opened_code = result.is_ok() && opens_code(&request);
+        let done = result.as_ref().map(|_| ()).map_err(String::clone);
+        let opened_code = done.is_ok() && opens_code(&request);
         self.out.performed.push((request, result));
         if opened_code {
             self.show_panel(editor, CODE);
         }
+        done
     }
 
     /// Brings a panel's tab to the front (opening it if closed). In a
@@ -1910,18 +1946,26 @@ impl Workbench {
         self.perform(editor, action.into());
     }
 
-    /// Runs a keyboard chord such as `ctrl+z`, `delete`, `w` or `f5`.
-    /// Single keys are ignored while a text field has focus. Returns what
-    /// was performed.
+    /// Runs a keyboard chord such as `ctrl+z`, `delete`, `w` or `f5` that
+    /// was pressed in the main window. Single keys are ignored while a text
+    /// field has focus. Returns what was performed.
     pub fn shortcut(&mut self, editor: &mut Editor, chord: &str) -> WorkbenchOutput {
+        self.press_chord(editor, chord);
+        std::mem::take(&mut self.out)
+    }
+
+    /// [`Self::shortcut`] for a chord that was pressed in floating window
+    /// `id`.
+    pub fn float_shortcut(&mut self, editor: &mut Editor, id: u32, chord: &str) -> WorkbenchOutput {
+        self.in_float(editor, id, |bench, editor| bench.press_chord(editor, chord));
+        std::mem::take(&mut self.out)
+    }
+
+    fn press_chord(&mut self, editor: &mut Editor, chord: &str) {
         if self.flying() {
-            return std::mem::take(&mut self.out);
+            return;
         }
-        let typing = self
-            .ui
-            .focused()
-            .and_then(|id| self.ui.node(id))
-            .is_some_and(|n| matches!(n.widget, Widget::TextInput { .. }));
+        let typing = self.ui_field_focused();
         let chord = normalize_chord(chord).unwrap_or_else(|_| chord.to_ascii_lowercase());
         // Saving or playing includes the field being typed into.
         if matches!(chord.as_str(), "ctrl+s" | "f5" | "f7") {
@@ -1930,19 +1974,19 @@ impl Workbench {
         if chord == "escape" && (self.context.take().is_some() | self.menubar.open.take().is_some())
         {
             self.generation += 1;
-            return std::mem::take(&mut self.out);
+            return;
         }
         if self.renaming.is_some() {
             // The field owns the keyboard.
             if chord == "escape" {
                 self.end_rename(editor, None);
             }
-            return std::mem::take(&mut self.out);
+            return;
         }
         if self.picking.is_some() && chord == "escape" {
             self.picking = None;
             self.generation += 1;
-            return std::mem::take(&mut self.out);
+            return;
         }
         if self.adding.is_some() {
             match chord.as_str() {
@@ -1951,7 +1995,7 @@ impl Workbench {
                 "down" => self.step_add(editor, 1),
                 _ => {}
             }
-            return std::mem::take(&mut self.out);
+            return;
         }
         if self.form.is_some() {
             // The dialog owns the keyboard: Escape cancels, the rest types.
@@ -1960,46 +2004,46 @@ impl Workbench {
                 self.after_save = None;
                 self.generation += 1;
             }
-            return std::mem::take(&mut self.out);
+            return;
         }
         if self.help.is_some() {
             if chord == "escape" {
                 self.help = None;
                 self.generation += 1;
             }
-            return std::mem::take(&mut self.out);
+            return;
         }
         if self.ask.is_some() {
             // Enter presses the button that has the focus: Save first.
             if chord == "escape" {
                 self.answer(editor, Answer::Cancel);
             }
-            return std::mem::take(&mut self.out);
+            return;
         }
         if self.resolving {
             if chord == "escape" {
                 self.close_conflict();
             }
-            return std::mem::take(&mut self.out);
+            return;
         }
         if !self.code.allows_shortcut(&chord) && self.palette.is_none() {
-            return std::mem::take(&mut self.out);
+            return;
         }
         if self.palette.is_some() && chord == "escape" {
             self.close_palette();
-            return std::mem::take(&mut self.out);
+            return;
         }
         if chord == "ctrl+shift+p" || chord == "f1" {
             self.open_palette();
-            return std::mem::take(&mut self.out);
+            return;
         }
         if chord == "escape" && self.dock.cancel_drag() {
             self.generation += 1;
-            return std::mem::take(&mut self.out);
+            return;
         }
         if chord == "ctrl+m" {
             self.run(editor, Command::Maximize);
-            return std::mem::take(&mut self.out);
+            return;
         }
         let own = match chord.as_str() {
             "f2" => Some(Command::Rename),
@@ -2015,7 +2059,7 @@ impl Workbench {
             && !editor.state().shortcuts.contains_key(&chord)
         {
             self.run(editor, command);
-            return std::mem::take(&mut self.out);
+            return;
         }
         // Keys without Ctrl or Alt type text while a field has focus.
         let plain = !chord.starts_with("ctrl+") && !chord.starts_with("alt+");
@@ -2029,7 +2073,7 @@ impl Workbench {
                     self.generation += 1;
                 }
             }
-            return std::mem::take(&mut self.out);
+            return;
         }
         let action = match chord.as_str() {
             "ctrl+z" => Some(EditorAction::Undo {}),
@@ -2037,17 +2081,17 @@ impl Workbench {
             "ctrl+s" => Some(SAVE),
             "ctrl+o" => {
                 self.run(editor, Command::Form("scene.open".into()));
-                return std::mem::take(&mut self.out);
+                return;
             }
             "ctrl+p" | "ctrl+shift+f" => {
                 let side = if chord == "ctrl+p" { "files" } else { "search" };
                 let request = ActionRequest::new("code.panel", json!({"side": side}));
                 self.run(editor, Command::ShowAct(CODE.into(), request));
-                return std::mem::take(&mut self.out);
+                return;
             }
             "ctrl+shift+r" => {
                 self.perform(editor, ActionRequest::new("editor.reload", json!({})));
-                return std::mem::take(&mut self.out);
+                return;
             }
             "ctrl+d" => Some(EditorAction::NodeDuplicate { ids: None }),
             "ctrl+a" if !typing => Some(EditorAction::SelectAll {}),
@@ -2073,7 +2117,6 @@ impl Workbench {
         if let Some(action) = action {
             self.perform_action(editor, action);
         }
-        std::mem::take(&mut self.out)
     }
 
     /// Opens a form for `action`'s arguments (New component, New system, Add
@@ -2173,30 +2216,32 @@ impl Workbench {
     /// Closes the window, or asks first when something is unsaved. True
     /// when it may close now.
     pub fn request_quit(&mut self, editor: &mut Editor) -> bool {
-        self.leave(editor, crate::unsaved::Leaving::Quit);
+        self.leave(editor, Leaving::Quit);
         self.out.quit
     }
 
     /// Goes ahead with `leaving`, or asks first when it loses unsaved work.
-    fn leave(&mut self, editor: &mut Editor, leaving: crate::unsaved::Leaving) {
-        let lost = leaving.loses(editor);
-        if lost.is_empty() {
-            self.go_on(editor, leaving);
-        } else {
-            self.ask = Some(Ask {
-                leaving,
-                lost,
-                error: None,
-            });
-            self.generation += 1;
+    fn leave(&mut self, editor: &mut Editor, leaving: Leaving) {
+        match leaving {
+            Leaving::Perform(request) => self.perform(editor, request),
+            Leaving::Quit => {
+                let lost = leaving.loses(editor);
+                if lost.is_empty() {
+                    self.out.quit = true;
+                } else {
+                    self.ask_first(leaving, lost);
+                }
+            }
         }
     }
 
-    fn go_on(&mut self, editor: &mut Editor, leaving: crate::unsaved::Leaving) {
-        match leaving {
-            crate::unsaved::Leaving::Quit => self.out.quit = true,
-            crate::unsaved::Leaving::Perform(request) => self.perform(editor, request),
-        }
+    fn ask_first(&mut self, leaving: Leaving, lost: Vec<crate::unsaved::Unsaved>) {
+        self.ask = Some(Ask {
+            leaving,
+            lost,
+            error: None,
+        });
+        self.generation += 1;
     }
 
     /// Whether the window asks about unsaved work.
@@ -2238,13 +2283,12 @@ impl Workbench {
                             ActionRequest::new("code.save", json!({"path": item.path}))
                         }
                     };
-                    self.perform_now(editor, request);
-                    if let Some((_, Err(e))) = self.out.performed.last() {
-                        failed = Some(e.clone());
+                    if let Err(e) = self.perform_now(editor, request) {
+                        failed = Some(e);
                     }
                 }
                 match failed {
-                    None => self.go_on(editor, ask.leaving),
+                    None => self.leave(editor, ask.leaving),
                     Some(e) => {
                         ask.lost = ask.leaving.loses(editor);
                         ask.error = Some(e);
@@ -2339,37 +2383,24 @@ impl Workbench {
             }
         };
         let request = ActionRequest::new(form.action.clone(), args);
-        let leaving = crate::unsaved::Leaving::Perform(request.clone());
+        let leaving = Leaving::Perform(request.clone());
         if !leaving.loses(editor).is_empty() {
             self.form = None;
             self.leave(editor, leaving);
             return;
         }
-        let result = editor.perform(request.clone());
-        let mut then = None;
-        match &result {
-            Ok(done) => {
+        match self.perform_now(editor, request) {
+            Ok(()) => {
                 self.form = None;
-                self.status = done_text(editor, &request.action, done);
-                then = self.after_save.take();
+                if let Some(leaving) = self.after_save.take() {
+                    self.leave(editor, leaving);
+                }
             }
             Err(e) => {
                 if let Some(f) = &mut self.form {
-                    f.error = Some(e.clone());
+                    f.error = Some(e);
                 }
-                self.status = format!("{}: {e}", request.action);
             }
-        }
-        let opened_code = result.is_ok() && opens_code(&request);
-        if let Ok(done) = &result {
-            self.show_result(editor, &request, done);
-        }
-        self.out.performed.push((request, result));
-        if opened_code {
-            self.show_panel(editor, CODE);
-        }
-        if let Some(leaving) = then {
-            self.leave(editor, leaving);
         }
     }
 
@@ -2440,6 +2471,9 @@ impl Workbench {
     /// Gives key presses to the code editor or terminal when one has the
     /// keyboard. Returns true when they were taken; the window then skips
     /// its own shortcuts for them.
+    ///
+    /// These are the main window's keys, [`Self::float_keys`] a floating
+    /// one's.
     pub fn keys(&mut self, editor: &mut Editor, keys: &[crate::keys::KeyPress]) -> bool {
         if self.game_takes_input(editor) {
             return true;
@@ -2469,6 +2503,17 @@ impl Workbench {
         }
         self.refresh_code_key(editor);
         taken
+    }
+
+    /// [`Self::keys`] for keys pressed in floating window `id`.
+    pub fn float_keys(
+        &mut self,
+        editor: &mut Editor,
+        id: u32,
+        keys: &[crate::keys::KeyPress],
+    ) -> bool {
+        let taken = self.in_float(editor, id, |bench, editor| bench.keys(editor, keys));
+        taken.unwrap_or(false)
     }
 
     /// Whether the window's keys and mouse go to the game running in the
@@ -2585,7 +2630,12 @@ impl Workbench {
             self.ui.set_edited(id, false);
             self.generation += 1;
         } else if left || elsewhere {
-            self.commit_field(editor, field);
+            if field == self.parts.rename_node {
+                let text = self.text_of(field);
+                self.end_rename(editor, Some(&text));
+            } else {
+                self.commit_field(editor, field);
+            }
             if !left {
                 self.ui.focus(None);
             }
@@ -2767,19 +2817,36 @@ impl Workbench {
         self.stats_age += dt;
         if self.stats_age >= 0.5 {
             self.stats_age = 0.0;
-            if self
-                .dock
-                .frame()
-                .stacks
-                .iter()
-                .any(|s| matches!(s.active.as_deref(), Some(PROFILER | MEMORY)))
-            {
+            let docks = std::iter::once(&self.dock).chain(self.floats.iter().map(|f| &f.dock));
+            let mut stacks = docks.flat_map(|dock| &dock.frame().stacks);
+            if stacks.any(|s| matches!(s.active.as_deref(), Some(PROFILER | MEMORY))) {
                 self.generation += 1;
             }
         }
         self.watch_documents(editor, dt);
         self.refresh_code_key(editor);
         self.sync_layout(editor);
+        self.frame(editor, input, measure, dt);
+        if self.menubar.open.is_none()
+            && self.context.is_none()
+            && let Some(panel) = input.pointer.and_then(|p| self.dock.panel_at(p))
+        {
+            self.last_panel = Some(panel);
+        }
+        self.hover(editor, input);
+        self.sync_layout(editor);
+        self.ensure_built(editor, measure);
+        if let Some(status) = self.parts.status {
+            let _ = self
+                .ui
+                .set_text(status, UiText::literal(self.status_text(editor)));
+        }
+        std::mem::take(&mut self.out)
+    }
+
+    /// What a frame does in every window, on the surface that is in place:
+    /// `input` to widgets, drags, the dock and the code panels.
+    fn frame(&mut self, editor: &mut Editor, input: &UiInput, measure: &dyn TextMeasure, dt: f32) {
         self.ensure_built(editor, measure);
         // While the code editor or terminal has the keyboard, keys reach
         // them through [`Workbench::keys`], not the widgets' focus. A game
@@ -2799,7 +2866,9 @@ impl Workbench {
         };
         self.pressed = input.primary_down || input.primary_released;
         let field = self.ui.focused();
-        let frame = self.ui.update(input, rect, scale, Edges::ZERO, measure, dt);
+        let frame = self
+            .ui
+            .update(input, self.rect, self.scale, Edges::ZERO, measure, dt);
         self.leave_field(editor, field, input);
         self.close_popups(input);
         self.code_pointer(editor, &frame.events);
@@ -2815,19 +2884,12 @@ impl Workbench {
             }
         }
         self.settle_property(editor);
-        let pointer = input.pointer;
-        self.last_pointer = pointer;
-        if let Some(change) = self.dock.pointer(pointer, input.primary_down) {
+        self.last_pointer = input.pointer;
+        if let Some(change) = self.dock.pointer(input.pointer, input.primary_down) {
             self.dock_changed(editor, change);
         }
-        if let Some(change) = self.dock.wheel(pointer, input.scroll) {
+        if let Some(change) = self.dock.wheel(input.pointer, input.scroll) {
             self.dock_changed(editor, change);
-        }
-        if self.menubar.open.is_none()
-            && self.context.is_none()
-            && let Some(panel) = pointer.and_then(|p| self.dock.panel_at(p))
-        {
-            self.last_panel = Some(panel);
         }
         let composing = (composing.0.as_str(), composing.1);
         self.code
@@ -2836,15 +2898,6 @@ impl Workbench {
             self.status = status;
         }
         self.refresh_code_key(editor);
-        self.hover(editor, input);
-        self.sync_layout(editor);
-        self.ensure_built(editor, measure);
-        if let Some(status) = self.parts.status {
-            let _ = self
-                .ui
-                .set_text(status, UiText::literal(self.status_text(editor)));
-        }
-        std::mem::take(&mut self.out)
     }
 
     /// About once a second, notices files of open documents changed by
@@ -3503,7 +3556,7 @@ impl Workbench {
                 if instance && request.args.get("at").is_none() {
                     request.args["at"] = json!(Self::looked_at(editor));
                 }
-                self.leave(editor, crate::unsaved::Leaving::Perform(request));
+                self.perform(editor, request);
             }
             Command::Tab(panel) => self.show_panel(editor, &panel),
             Command::TogglePanel(panel) => {
@@ -3596,7 +3649,7 @@ impl Workbench {
                 self.generation += 1;
                 self.perform(editor, request);
             }
-            Command::Quit => self.leave(editor, crate::unsaved::Leaving::Quit),
+            Command::Quit => self.leave(editor, Leaving::Quit),
             Command::Projects => self.out.projects = true,
             Command::Guide => {
                 self.out.page = Some(GUIDE.into());
@@ -3760,24 +3813,17 @@ impl Workbench {
                 let Some(item) = self.asset_items.get(self.asset_index).cloned() else {
                     return;
                 };
-                let request: ActionRequest = EditorAction::AssetReferences {
-                    path: item.path.clone(),
+                let path = item.path.clone();
+                self.perform_action(editor, EditorAction::AssetReferences { path });
+                if let Some((_, Ok(uses))) = self.out.performed.last() {
+                    let open = uses["open"].as_array().map_or(0, Vec::len);
+                    let files = uses["files"].as_array().map_or(0, Vec::len);
+                    self.status = format!(
+                        "{}: {open} in this scene, used by {files} other scene files",
+                        item.path
+                    );
+                    self.generation += 1;
                 }
-                .into();
-                let result = editor.perform(request.clone());
-                self.status = match &result {
-                    Ok(v) => {
-                        let open = v["open"].as_array().map_or(0, Vec::len);
-                        let files = v["files"].as_array().map_or(0, Vec::len);
-                        format!(
-                            "{}: {open} in this scene, used by {files} other scene files",
-                            item.path
-                        )
-                    }
-                    Err(e) => e.clone(),
-                };
-                self.generation += 1;
-                self.out.performed.push((request, result));
             }
             Command::AssetsUp => {
                 let folder = editor.state().asset_folder.clone();
@@ -3966,6 +4012,9 @@ impl Workbench {
             .console_list
             .is_none_or(|id| self.ui.list_at_end(id));
         let rename = self.rename_rect();
+        if rename.is_none() && self.parts.rename_node.is_some() {
+            self.renaming = None;
+        }
         let old_parts = std::mem::take(&mut self.parts);
         let in_popup = old_parts.add_input.or(old_parts.rename_node).is_some();
         let old = self.build(editor, measure, rename);
@@ -4456,6 +4505,12 @@ impl Workbench {
             );
         }
         self.dock.finish(ui, root, origin);
+        // The row may be folded away or filtered out by now.
+        let row_shown =
+            |id: &String| parts.tree.is_some() && self.tree_rows.iter().any(|r| r.id == *id);
+        if rename.is_some() && !self.renaming.as_ref().is_some_and(row_shown) {
+            self.renaming = None;
+        }
         if let (Some(id), Some(at)) = (&self.renaming, rename) {
             // Typing replaces the old name.
             let mut field = text_input(id, "a new name");
@@ -4809,9 +4864,9 @@ fn perform_or_ask(
     editor: &mut Editor,
     request: ActionRequest,
     done: &mut Vec<(ActionRequest, Result<Value, String>)>,
-    leaving: &mut Vec<crate::unsaved::Leaving>,
+    leaving: &mut Vec<Leaving>,
 ) {
-    let ask = crate::unsaved::Leaving::Perform(request.clone());
+    let ask = Leaving::Perform(request.clone());
     if ask.loses(editor).is_empty() {
         let result = editor.perform(request.clone());
         done.push((request, result));
@@ -5310,13 +5365,12 @@ fn build_panel(
             } else {
                 format!("assets / {}", folder.replace('/', " / "))
             };
-            let path = add(
+            add(
                 ui,
                 tools,
                 label(&shown, TextStyle::Small),
                 LayoutItem::fill().with_align(quasar_ui::Align::Center),
             );
-            let _ = path;
             *s.asset_index = (*s.asset_index).min(s.asset_items.len().saturating_sub(1));
             const TILE: (f32, f32) = (84.0, 96.0);
             let columns = ((s.width - 12.0) / (TILE.0 + 4.0)).floor().max(1.0) as u32;
@@ -5617,7 +5671,7 @@ fn build_panel(
             let scene = editor.scene();
             let components: usize = scene.nodes.iter().map(|n| n.components.len()).sum();
             lines.push(format!(
-                "Scene: {} nodes, {} components, {} bytes as text",
+                "Scene: {} nodes, {} components, {} as text",
                 scene.nodes.len(),
                 components,
                 crate::stats::bytes(scene.to_text().len() as u64)

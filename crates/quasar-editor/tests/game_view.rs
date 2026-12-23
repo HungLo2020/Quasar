@@ -253,6 +253,13 @@ fn the_viewport_shows_the_game_renderer_and_follows_edits() {
         [200, 30, 40, 255]
     ));
 
+    // A parent goes with what is below it, also when that is hidden itself.
+    let both = json!({"ids": ["base", "top"], "hidden": true});
+    let hide = ActionRequest::new("node.hide", both);
+    editor.perform(hide).unwrap();
+    frame(&gpu, &mut view, &mut bench, &editor, size);
+    assert_eq!(log.lock().unwrap().last().unwrap().0, Seen::default());
+
     // A smaller window: the target follows the viewport.
     let (_, small) = frame(&gpu, &mut view, &mut bench, &editor, (1000, 700));
     assert_eq!(

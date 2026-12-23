@@ -327,8 +327,11 @@ impl GameViewport {
         ) {
             Ok(spawned) => {
                 for id in &editor.state().hidden {
-                    if let Some(e) = spawned.entities.get(id) {
-                        world.entity_mut(*e).despawn();
+                    // It may have gone with a hidden parent.
+                    if let Some(e) = spawned.entities.get(id)
+                        && let Ok(e) = world.get_entity_mut(*e)
+                    {
+                        e.despawn();
                     }
                 }
                 self.entities = spawned.entities.into_iter().collect();

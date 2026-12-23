@@ -1527,36 +1527,6 @@ fn screen_rect(window: &quasar_window::GameWindow, zoom: f32) -> Option<quasar_u
     ))
 }
 
-/// The keys shortcuts can use, with their chord names: letters, digits,
-/// F1 to F12, Delete and Escape.
-fn shortcut_keys() -> &'static [(Key, String)] {
-    static KEYS: std::sync::OnceLock<Vec<(Key, String)>> = std::sync::OnceLock::new();
-    KEYS.get_or_init(|| {
-        let mut names: Vec<(String, String)> = Vec::new();
-        for c in 'A'..='Z' {
-            names.push((format!("Key{c}"), c.to_ascii_lowercase().to_string()));
-        }
-        for d in 0..=9 {
-            names.push((format!("Digit{d}"), d.to_string()));
-        }
-        for f in 1..=12 {
-            names.push((format!("F{f}"), format!("f{f}")));
-        }
-        names.push(("Delete".into(), "delete".into()));
-        names.push(("Escape".into(), "escape".into()));
-        names.push(("End".into(), "end".into()));
-        names.push(("ArrowUp".into(), "up".into()));
-        names.push(("ArrowDown".into(), "down".into()));
-        for d in 0..=9 {
-            names.push((format!("Numpad{d}"), format!("num{d}")));
-        }
-        names
-            .into_iter()
-            .filter_map(|(code, name)| Some((Key::from_name(&code)?, name)))
-            .collect()
-    })
-}
-
 /// The keys that fly the viewport's camera: W, A, S and D or the arrows, E
 /// and Q for up and down, and Shift to go faster.
 fn fly_keys(input: &quasar_input::FrameInput) -> crate::workbench::FlyKeys {
@@ -1598,7 +1568,7 @@ fn fly_keys(input: &quasar_input::FrameInput) -> crate::workbench::FlyKeys {
 /// [`crate::workbench::normalize_chord`] writes them (`ctrl+alt+shift+k`).
 fn chords(input: &quasar_input::FrameInput) -> Vec<String> {
     use quasar_input::{InputEvent, KeyState};
-    let keys = shortcut_keys();
+    let keys = crate::workbench::chord_keys();
     // The modifiers each key was pressed with: on a slow frame both may be
     // up again by now.
     input
@@ -1823,12 +1793,12 @@ impl WorkbenchApp {
             // Keys typed in this window: the code editor and terminal, then
             // the workbench's shortcuts.
             let keys = crate::keys::from_frame_input(frame_input);
-            let taken = self.bench.keys(editor, &keys);
+            let taken = self.bench.float_keys(editor, id, &keys);
             for chord in chords(frame_input) {
                 if taken && !matches!(chord.as_str(), "f1" | "f5" | "f6" | "f7" | "f8") {
                     continue;
                 }
-                quit |= self.bench.shortcut(editor, &chord).quit;
+                quit |= self.bench.float_shortcut(editor, id, &chord).quit;
             }
             window.set_cursor_shape(cursor_shape(self.bench.float_cursor(id)));
             let zoom = self.zoom;

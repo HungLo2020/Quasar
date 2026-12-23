@@ -111,12 +111,29 @@ fn shortcuts_are_configurable_and_checked() {
     p.key("ctrl+shift+k");
     assert_eq!(p.last_action(), "select.all");
     // Unknown actions and malformed chords are refused.
-    for (chord, action) in [("ctrl+j", "no.such.action"), ("ctrl+", "undo")] {
+    for (chord, action) in [
+        ("ctrl+j", "no.such.action"),
+        ("ctrl+", "undo"),
+        ("ctrl+spcae", "undo"),
+        ("ctrl+f13", "undo"),
+    ] {
         let refused = p.editor.act(EditorAction::ShortcutSet {
             chord: chord.into(),
             action: Some(action.into()),
         });
         assert!(refused.is_err(), "{chord} {action}");
+    }
+    for chord in ["ctrl+space", "ctrl+/", "home", "alt+left", "ctrl+num5"] {
+        let set = p.editor.act(EditorAction::ShortcutSet {
+            chord: chord.into(),
+            action: Some("undo".into()),
+        });
+        assert!(set.is_ok(), "{chord}: {set:?}");
+        let clear = EditorAction::ShortcutSet {
+            chord: chord.into(),
+            action: None,
+        };
+        p.editor.act(clear).unwrap();
     }
     // No action removes the binding.
     p.editor

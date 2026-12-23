@@ -1033,6 +1033,104 @@ fn opening_a_scene_never_silently_drops_changes() {
     assert!(p.editor.scene().node("precious").is_some());
     p.click("button:unsaved discard");
     assert_eq!(p.editor.scene().name, "two");
+    // So does every other way to ask for a scene.
+    let open = "scene.open path=scenes/two.scene.json";
+    let bind = json!({"chord": "ctrl+shift+o", "action": open});
+    p.editor
+        .perform(ActionRequest::new("shortcut.set", bind))
+        .unwrap();
+    let ways: [&dyn Fn(&mut Person); 3] = [
+        &|p| {
+            p.bench.open_palette();
+            p.frame(UiInput::default());
+            p.type_into("input:palette", open);
+        },
+        &|p| {
+            p.click("tab:Console");
+            p.type_into("input:console", open);
+        },
+        &|p| p.key("ctrl+shift+o"),
+    ];
+    for (i, way) in ways.iter().enumerate() {
+        let add = ActionRequest::parse_command("node.create id=precious components={}").unwrap();
+        p.editor.perform(add).unwrap();
+        way(&mut p);
+        p.frame(UiInput::default());
+        assert!(p.bench.asks_to_save(), "way {i}");
+        assert!(p.editor.scene().node("precious").is_some(), "way {i}");
+        p.click("button:unsaved discard");
+        assert!(p.editor.scene().node("precious").is_none(), "way {i}");
+    }
+}
+
+#[test]
+fn typing_in_a_floating_window_runs_no_shortcuts() {
+    let mut p = Person::new();
+    p.add_node("lamp", None);
+    p.bench.float_panel(&mut p.editor, "Inspector", None);
+    let id = p.bench.float_windows()[0].id;
+    let float = |p: &mut Person, input: UiInput| {
+        let window = Rect::new(0.0, 0.0, 480.0, 600.0);
+        let bench = &mut p.bench;
+        let (editor, measure) = (&mut p.editor, &MonospaceMeasure);
+        bench.update_float(editor, id, &input, window, 1.0, measure, 0.02, None);
+    };
+    float(&mut p, UiInput::default());
+    // Into the field for the name.
+    let ui = p.bench.float_ui(id).unwrap();
+    let field = ui.layout_entries().iter().find(|e| {
+        let node = ui.node(e.id);
+        node.is_some_and(|n| matches!(n.widget, quasar_ui::Widget::TextInput { .. }))
+    });
+    let r = field.expect("the name").rect;
+    let at = Vec2::new(r.x + r.width / 2.0, r.y + r.height / 2.0);
+    for (down, released) in [(true, false), (false, true)] {
+        let button = ButtonState {
+            down,
+            pressed: down,
+            released,
+        };
+        let input = UiInput {
+            pointer: Some(at),
+            ..UiInput::default()
+        };
+        float(&mut p, input.with_button(PointerButton::Primary, button));
+    }
+    let typed = UiInput {
+        pointer: Some(at),
+        text: "Hall".into(),
+        ..UiInput::default()
+    };
+    float(&mut p, typed);
+    p.bench.float_shortcut(&mut p.editor, id, "delete");
+    p.bench.float_shortcut(&mut p.editor, id, "e");
+    assert!(p.editor.scene().node("lamp").is_some(), "Delete types");
+    assert_eq!(p.editor.state().gizmo.mode, quasar_editor::GizmoMode::Move);
+    // Saving includes what is typed there.
+    let dir = tempfile::tempdir().unwrap();
+    p.editor.state_mut().scene_path = Some(dir.path().join("a.scene.json"));
+    p.bench.float_shortcut(&mut p.editor, id, "ctrl+s");
+    let saved = std::fs::read_to_string(dir.path().join("a.scene.json")).unwrap();
+    assert!(saved.contains("Hall"), "{saved}");
+    // A shortcut works there too.
+    p.bench.float_shortcut(&mut p.editor, id, "ctrl+z");
+    assert_eq!(p.editor.scene().node("lamp").unwrap().name, "");
+}
+
+/// A form does what the menu does: the assets it moves show at once.
+#[test]
+fn an_asset_renamed_in_a_form_shows_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "").unwrap();
+    let editor = Editor::new(Scene::new("level"), schema(), dir.path()).unwrap();
+    let mut p = Person::with(editor);
+    p.bench.open_form(&p.editor, "asset.rename");
+    p.bench.form_set("from", "a.txt");
+    p.bench.form_set("to", "b.txt");
+    p.bench.submit_form(&mut p.editor);
+    p.frame(UiInput::default());
+    assert!(p.bench.part("asset:b.txt").is_some());
+    assert!(p.bench.part("asset:a.txt").is_none());
 }
 
 /// A project folder with a scene and a material.
