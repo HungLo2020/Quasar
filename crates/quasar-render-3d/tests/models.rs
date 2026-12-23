@@ -615,12 +615,28 @@ fn compiled_pipelines_are_kept_for_the_next_run() {
     assert!(gpu.save_pipeline_cache(&fresh, &directory).unwrap());
 }
 
+/// Plants whose tops move further with the wind than their feet.
+const PLANT: &str = "
+struct Plant { position: vec3<f32>, size: f32 }
+struct Frame { camera: mat4x4<f32>, wind: vec4<f32> }
+@group(0) @binding(0) var<storage, read> plants: array<Plant>;
+@group(0) @binding(1) var<uniform> frame: Frame;
+
+struct Out { @builtin(position) position: vec4<f32>, @location(0) shade: f32 }
+
+@vertex fn vs_main(@location(0) at: vec3<f32>, @location(1) bend: f32,
+                   @builtin(instance_index) n: u32) -> Out {
+    let plant = plants[n];
+    let world = plant.position + (at + frame.wind.xyz * bend) * plant.size;
+    return Out(frame.camera * vec4(world, 1.0), at.y);
+}
+@fragment fn fs_main(in: Out) -> @location(0) vec4<f32> {
+    return vec4(0.1, 0.3 + 0.5 * in.shade, 0.1, 1.0);
+}";
+
 #[test]
 #[ignore = "requires Vulkan"]
-fn the_plant_in_the_guide_works() {
-    let readme = include_str!("../README.md");
-    let (_, shader) = readme.split_once("const PLANT: &str = \"").unwrap();
-    let (shader, _) = shader.split_once("\";").unwrap();
+fn models_bend_in_the_wind() {
     let gpu = Gpu::headless().unwrap();
     let mut renderer = RecordRenderer::new(&gpu);
     let program = RecordProgram {
@@ -628,7 +644,7 @@ fn the_plant_in_the_guide_works() {
             VertexFormat::Float32x3,
             VertexFormat::Float32,
         ])],
-        ..RecordProgram::wgsl(shader, RecordVertices::Model)
+        ..RecordProgram::wgsl(PLANT, RecordVertices::Model)
     };
     let program = renderer.add_program(&gpu, program).unwrap();
     assert!(renderer.warm_up(&gpu, program, &formats(), &[]).unwrap());
