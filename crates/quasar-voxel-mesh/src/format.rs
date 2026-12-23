@@ -10,7 +10,7 @@
 //! position. [`WGSL_FORMATS`] holds matching decode functions for renderers
 //! that pull vertices from storage buffers; external renderers can include it.
 use crate::culled::tangents;
-use crate::quad::{LayerBuffers, Quad, SmoothVertex};
+use crate::quad::{Quad, SmoothVertex};
 use quasar_math::{Vec2, Vec3};
 use quasar_voxel::Face;
 
@@ -324,50 +324,6 @@ impl PackedSmoothVertex {
             materials: [(c & 0xffff) as u16, (c >> 16) as u16],
             blend: d as u8,
         }
-    }
-}
-
-/// One layer encoded for upload.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GpuLayer {
-    pub packed: Vec<PackedQuad>,
-    /// Four vertices per model quad.
-    pub model: Vec<ModelVertex>,
-    pub smooth: Vec<PackedSmoothVertex>,
-    pub smooth_indices: Vec<u32>,
-}
-
-impl GpuLayer {
-    /// Encodes quads (packed where possible, model vertices otherwise) and
-    /// smooth geometry.
-    pub fn encode(layer: &LayerBuffers) -> Self {
-        let mut out = Self::default();
-        out.encode_into(layer);
-        out
-    }
-    pub fn encode_into(&mut self, layer: &LayerBuffers) {
-        self.packed.clear();
-        self.model.clear();
-        self.smooth.clear();
-        self.smooth_indices.clear();
-        for quad in &layer.quads {
-            match PackedQuad::encode(quad) {
-                Ok(packed) => self.packed.push(packed),
-                Err(_) => self.model.extend(ModelVertex::quad(quad)),
-            }
-        }
-        self.smooth
-            .extend(layer.vertices.iter().map(PackedSmoothVertex::encode));
-        self.smooth_indices.extend_from_slice(&layer.indices);
-    }
-    pub fn byte_size(&self) -> usize {
-        self.packed.len() * 12
-            + self.model.len() * 20
-            + self.smooth.len() * 16
-            + self.smooth_indices.len() * 4
-    }
-    pub fn is_empty(&self) -> bool {
-        self.packed.is_empty() && self.model.is_empty() && self.smooth_indices.is_empty()
     }
 }
 

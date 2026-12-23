@@ -50,12 +50,12 @@ an entity for each cube:
 ```rust
 use quasar::frame::GraphicsResult;
 use quasar::render_3d::{
-    Lighting, LitDraw3D, LitMaterial, LitRenderState3D, Mesh, MeshData, PassOptions,
+    Lighting, LitMaterial, Mesh, MeshData, PassOptions, SurfaceDraw3D, SurfaceRenderState3D,
 };
 use quasar::render_standard::{StandardPart, StandardParts, Step, StepContext};
 
 struct Cubes {
-    renderer: LitRenderState3D,
+    renderer: SurfaceRenderState3D,
     mesh: Mesh,
     white: quasar::gal::TextureView,
 }
@@ -70,14 +70,14 @@ impl StandardPart for Cubes {
             return Ok(());
         }
         let draws: Vec<_> = (0..100)
-            .map(|i| LitDraw3D {
+            .map(|i| SurfaceDraw3D {
                 mesh: &self.mesh,
                 model: quasar::math::Mat4::from_translation(Vec3::new(
                     (i % 10) as f32 - 4.5,
                     0.3,
                     (i / 10) as f32 - 12.0,
                 )),
-                material: LitMaterial::textured(&self.white),
+                material: LitMaterial::textured(&self.white).into(),
             })
             .collect();
         self.renderer.set_fog(ctx.fog())?;
@@ -87,6 +87,7 @@ impl StandardPart for Cubes {
             ctx.view.lit_camera(),
             Lighting { ambient: ctx.view.ambient, lights: ctx.lights, ..ctx.lighting() },
             &draws,
+            None,
             PassOptions::load(),
         )?;
         ctx.submit(prepared.commands);
@@ -98,7 +99,7 @@ StandardParts::of(app.world_mut()).add(5, "cubes", |gpu| {
     let pixel = [255; 4];
     let (_, white) = quasar::frame::rgba8_texture(gpu, "white", 1, 1, &pixel)?;
     Ok(Box::new(Cubes {
-        renderer: LitRenderState3D::new(gpu, 32)?,
+        renderer: SurfaceRenderState3D::new(gpu, 32, 0)?,
         mesh: MeshData::cuboid([0.3; 3]).upload(gpu)?,
         white,
     }))
@@ -304,7 +305,7 @@ With `DataPipeline`, a pack can also replace the shaders that draw the scene.
 Its `"programs"` entry names one for each kind of geometry (`terrain_solid`,
 `terrain_cutout`, `terrain_translucent`, `entities`, `hand`, `sky`, `weather`,
 `shadow`). `geometry_program` returns the shader, and your code passes it to
-the [voxel renderer](voxel.md) or to `LitRenderState3D`. The `ShaderPack`
+the [voxel renderer](voxel.md) or to `SurfaceRenderState3D`. The `ShaderPack`
 component ignores this entry.
 
 ## Using existing shaders and SPIR-V

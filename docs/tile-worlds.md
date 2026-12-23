@@ -373,33 +373,30 @@ and draws maps without the ECS:
 
 ```rust
 use quasar::render_2d::{Canvas, Filter, Textures};
-use quasar::tilemap::{Bounds, Runtime, load, render::{LoadedTilesets, View}};
+use quasar::tilemap::{Grid, load, render::{LoadedTilesets, View}};
 
 let (map, root) = load("assets/maps/cave.tmj")?;
 let mut textures = Textures::default();
 let tilesets = LoadedTilesets::load(&map, &root, &mut textures)?;
-let level = Runtime::new(map)?;
+let level = Grid::new(&map, "solid")?;
 
-// Pixels in the map, tested against tiles of layer 1 with the property "solid".
-let player = Bounds { x: 40.0, y: 32.0, width: 12.0, height: 16.0 };
-let blocked = level.collides(1, player, "solid")?;
+// In tiles. Tiles and layers with the property "solid" are solid.
+let blocked = level.is_solid(12, 7);
 
 let mut canvas = Canvas::new(320, 180)?;
 let view = View { x: 0.0, y: 0.0, width: 320, height: 180, zoom: 1.0 };
 let milliseconds = 0; // for animated tiles
-for layer in &level.map().layers {
-    tilesets.draw_layer(&level, layer.id, &mut canvas, view, milliseconds, Filter::Nearest)?;
+for layer in 0..level.layers().len() {
+    tilesets.draw_layer(&level, layer, &mut canvas, view, milliseconds, Filter::Nearest)?;
 }
 ```
 
 `load` finds pictures in the map's folder. When they are elsewhere, use
-`AssetRoot::within`. There are two representations of a loaded map:
-
-- `Runtime` works in pixels and layer IDs. It has `objects`, `objects_in_bounds`,
-  `tile`, `collides`, and `set_tiles`, which applies a list of edits or none.
-- `Grid` is what `TileGrid` wraps: tiles by layer index, cheap to change and to
-  clone. Create one with `Grid::new(&map, "solid")`. For a large world, call
-  `open`, then `insert_chunk` and `remove_chunk`.
+`AssetRoot::within`. A loaded map is a
+`Map`, the document with everything in the file. `Map::set_tiles` applies a list of
+edits or none. A running game uses a `Grid`, which `TileGrid` wraps: tiles by layer
+index, cheap to change and to clone. For a large world, call `open`, then
+`insert_chunk` and `remove_chunk`.
 
 ### Command-line tool
 

@@ -1,26 +1,20 @@
-//! Tilemap metadata adapter. It consumes `quasar-tilemap` without enabling its
-//! renderer feature.
+//! Navigation over the tiles of `quasar-tilemap`, without its drawing.
 use crate::error::{NavError, NavResult};
 use crate::grid::Grid;
 
-/// Builds a 2D navigation grid from one tile layer. `blocked` receives the
-/// tile GID (`0` for empty). The grid dimensions match `Runtime::map()`.
+/// Builds a 2D navigation grid from one layer of a map that has an end.
+/// `blocked` receives each tile's GID (`0` for none).
 pub fn grid_from_tilemap(
-    runtime: &quasar_tilemap::Runtime,
-    layer: u32,
+    tiles: &quasar_tilemap::Grid,
+    layer: usize,
     mut blocked: impl FnMut(u32) -> bool,
 ) -> NavResult<Grid<2>> {
-    let map = runtime.map();
-    let width = map.width;
-    let height = map.height;
-    let mut flags = Vec::with_capacity(width as usize * height as usize);
-    for y in 0..height {
-        for x in 0..width {
-            let gid = runtime
-                .tile(layer, x as i32, y as i32)
-                .map_or(0, |cell| cell.gid);
-            flags.push(blocked(gid));
-        }
-    }
-    Grid::from_blocked([width, height], flags).map_err(|error| NavError::Tilemap(error.to_string()))
+    let endless = || NavError::Tilemap("a map without an end has no grid size".into());
+    let [width, height] = tiles.size().ok_or_else(endless)?;
+    let flags = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .map(|(x, y)| blocked(tiles.tile(layer, x, y)))
+        .collect();
+    Grid::from_blocked([width as u32, height as u32], flags)
+        .map_err(|error| NavError::Tilemap(error.to_string()))
 }

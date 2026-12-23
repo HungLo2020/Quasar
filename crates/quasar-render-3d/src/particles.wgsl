@@ -95,8 +95,7 @@ fn decoded(c: vec3<f32>) -> vec3<f32> {
     }
     // As `chosen_light` does: brighter than white stays so.
     let most = max(1.0, max(c.r, max(c.g, c.b)));
-    let n = c / most;
-    return select(pow((n + 0.055) / 1.055, vec3<f32>(2.4)), n / 12.92, n <= vec3<f32>(0.04045)) * most;
+    return srgb_to_linear(c / most) * most;
 }
 
 fn color_after(part: f32) -> vec4<f32> {

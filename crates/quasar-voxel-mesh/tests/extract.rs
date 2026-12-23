@@ -668,11 +668,6 @@ fn gpu_formats_round_trip() {
     let back = PackedSmoothVertex::encode(&s).decode();
     assert!((back.position - s.position).length() < 1e-3);
     assert_eq!((back.materials, back.blend), (s.materials, s.blend));
-    let gpu = GpuLayer::encode(culled_mesh.layer(Layer::Opaque).unwrap());
-    assert_eq!(
-        gpu.packed.len(),
-        culled_mesh.layer(Layer::Opaque).unwrap().quads.len()
-    );
 }
 
 #[test]
@@ -697,19 +692,20 @@ fn translucent_sorters_order_back_to_front() {
         size: [1, 1],
         fine: None,
     };
-    let quads = vec![quad_at(1.0), quad_at(5.0), quad_at(3.0)];
+    let quads = [quad_at(1.0), quad_at(5.0), quad_at(3.0)];
+    let quads = quads.each_ref().map(SortKey::of);
     let mut order = Vec::new();
-    assert!(CentroidSorter::default().sort(&quads, Vec3::new(0.5, 0.5, 10.0), &mut order));
+    assert!(CentroidSorter::default().sort_keys(&quads, Vec3::new(0.5, 0.5, 10.0), &mut order));
     assert_eq!(order, vec![0, 2, 1]);
     let mut plane = PlaneSorter::default();
     let mut order = Vec::new();
-    assert!(plane.sort(&quads, Vec3::new(0.5, 0.5, 10.0), &mut order));
+    assert!(plane.sort_keys(&quads, Vec3::new(0.5, 0.5, 10.0), &mut order));
     assert!(
-        !plane.sort(&quads, Vec3::new(0.7, 0.5, 9.0), &mut order),
+        !plane.sort_keys(&quads, Vec3::new(0.7, 0.5, 9.0), &mut order),
         "no plane crossed"
     );
     assert!(
-        plane.sort(&quads, Vec3::new(0.5, 0.5, 4.0), &mut order),
+        plane.sort_keys(&quads, Vec3::new(0.5, 0.5, 4.0), &mut order),
         "crossed z = 5"
     );
     assert_eq!(
@@ -717,24 +713,6 @@ fn translucent_sorters_order_back_to_front() {
         vec![0, 1, 2],
         "farthest first; equal distances keep emission order"
     );
-    // Sort keys give the same orders as the quads they came from.
-    let keys: Vec<SortKey> = quads.iter().map(SortKey::of).collect();
-    for camera in [
-        Vec3::new(0.5, 0.5, 10.0),
-        Vec3::new(0.5, 0.5, 4.0),
-        Vec3::new(2.0, -1.0, 2.0),
-    ] {
-        let (mut a, mut b) = (Vec::new(), Vec::new());
-        CentroidSorter::default().sort(&quads, camera, &mut a);
-        CentroidSorter::default().sort_keys(&keys, camera, &mut b);
-        assert_eq!(a, b);
-    }
-    let mut by_keys = PlaneSorter::default();
-    let mut order = Vec::new();
-    assert!(by_keys.sort_keys(&keys, Vec3::new(0.5, 0.5, 10.0), &mut order));
-    assert!(!by_keys.sort_keys(&keys, Vec3::new(0.7, 0.5, 9.0), &mut order));
-    assert!(by_keys.sort_keys(&keys, Vec3::new(0.5, 0.5, 4.0), &mut order));
-    assert_eq!(order, vec![0, 1, 2]);
 }
 
 #[test]

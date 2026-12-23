@@ -40,6 +40,7 @@ pub struct BevelOptions {
     /// Upper bound on any cut (below 0.5 so faces never invert).
     pub max_cut: f32,
     /// Per-block brightness variation (0 = none), applied as a vertex tint.
+    /// With 0, flat sides take 12 bytes of graphics memory instead of 80.
     pub tint_variation: f32,
     /// Vertex ambient occlusion on faces.
     pub ao: bool,

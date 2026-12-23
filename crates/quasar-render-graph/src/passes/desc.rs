@@ -1,0 +1,433 @@
+//! What the game says about its passes: programs, bindings, targets, steps.
+use quasar_frame::Gpu;
+use vulkanic_gal::naga as ir;
+use vulkanic_gal::*;
+
+/// `source + destination`.
+pub const BLEND_ADD: BlendState = add(BlendFactor::One);
+/// `source * source alpha + destination`.
+pub const BLEND_ADD_ALPHA: BlendState = add(BlendFactor::SrcAlpha);
+
+const fn add(src_factor: BlendFactor) -> BlendState {
+    BlendState {
+        color: BlendComponent {
+            src_factor,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Add,
+        },
+        alpha: BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Add,
+        },
+    }
+}
+
+/// The program of one shader stage.
+#[derive(Clone, Debug)]
+pub enum ShaderCode {
+    /// SPIR-V words (feature `spirv`).
+    SpirV(Vec<u32>),
+    Wgsl(String),
+    /// A module that the game parsed or built itself.
+    Module(Box<ir::Module>),
+}
+
+/// A shader stage and the function it starts at.
+#[derive(Clone, Debug)]
+pub struct PassShader {
+    pub code: ShaderCode,
+    pub entry: String,
+}
+
+impl PassShader {
+    /// SPIR-V words that start at `main`, as GLSL compilers write them.
+    pub fn spirv(words: Vec<u32>) -> Self {
+        Self {
+            code: ShaderCode::SpirV(words),
+            entry: "main".into(),
+        }
+    }
+    pub fn wgsl(source: impl Into<String>, entry: impl Into<String>) -> Self {
+        Self {
+            code: ShaderCode::Wgsl(source.into()),
+            entry: entry.into(),
+        }
+    }
+    pub fn module(module: ir::Module, entry: impl Into<String>) -> Self {
+        Self {
+            code: ShaderCode::Module(Box::new(module)),
+            entry: entry.into(),
+        }
+    }
+}
+
+/// How a texture is sampled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PassSampler {
+    pub filter: FilterMode,
+    /// Filtering between mip levels; `None` samples the first level only.
+    pub mips: Option<MipmapFilterMode>,
+    pub wrap: AddressMode,
+    /// For shadow samplers (`sampler2DShadow`, `sampler_comparison`).
+    pub compare: Option<CompareFunction>,
+}
+
+impl PassSampler {
+    pub const NEAREST: Self = Self {
+        filter: FilterMode::Nearest,
+        mips: None,
+        wrap: AddressMode::ClampToEdge,
+        compare: None,
+    };
+    pub const LINEAR: Self = Self {
+        filter: FilterMode::Linear,
+        ..Self::NEAREST
+    };
+    /// Linear, between mip levels too.
+    pub const MIPMAPPED: Self = Self {
+        mips: Some(MipmapFilterMode::Linear),
+        ..Self::LINEAR
+    };
+    pub const fn wrap(mut self, wrap: AddressMode) -> Self {
+        self.wrap = wrap;
+        self
+    }
+    pub const fn compare(mut self, compare: CompareFunction) -> Self {
+        self.compare = Some(compare);
+        self
+    }
+
+    /// What the device can do with a texture that may not be filterable.
+    pub(super) fn on(self, filterable: bool) -> Self {
+        if filterable || self.compare.is_some() {
+            return self;
+        }
+        Self {
+            filter: FilterMode::Nearest,
+            mips: self.mips.map(|_| MipmapFilterMode::Nearest),
+            ..self
+        }
+    }
+
+    pub(super) fn binding_type(self) -> SamplerBindingType {
+        if self.compare.is_some() {
+            SamplerBindingType::Comparison
+        } else if self.filter == FilterMode::Linear || self.mips == Some(MipmapFilterMode::Linear) {
+            SamplerBindingType::Filtering
+        } else {
+            SamplerBindingType::NonFiltering
+        }
+    }
+
+    pub(super) fn create(self, gpu: &Gpu) -> Sampler {
+        gpu.device.create_sampler(&SamplerDescriptor {
+            label: Some("game passes"),
+            address_mode_u: self.wrap,
+            address_mode_v: self.wrap,
+            address_mode_w: self.wrap,
+            mag_filter: self.filter,
+            min_filter: self.filter,
+            mipmap_filter: self.mips.unwrap_or(MipmapFilterMode::Nearest),
+            lod_max_clamp: if self.mips.is_some() { 32.0 } else { 0.0 },
+            compare: self.compare,
+            ..Default::default()
+        })
+    }
+}
+
+/// A copy of a ping-pong target. Other targets have only a front.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Side {
+    /// What passes read: the copy last flipped to.
+    #[default]
+    Front,
+    /// What passes write.
+    Back,
+}
+
+/// What is at one binding number of a pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BindingSource {
+    /// A target or an external. The sampler is for shaders that combine the
+    /// two (GLSL's `sampler2D`); others have it at a number of its own.
+    ///
+    /// Depth and 32-bit float textures can't be filtered on most devices, so
+    /// a combined sampler over one is always nearest.
+    Texture {
+        name: String,
+        side: Side,
+        sampler: PassSampler,
+    },
+    /// A sampler on its own.
+    Sampler(PassSampler),
+    /// A buffer of [`GamePassesDesc::buffers`] or
+    /// [`GamePassesDesc::buffer_externals`], as a uniform or a storage block.
+    Buffer(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassBinding {
+    pub group: u32,
+    pub binding: u32,
+    pub source: BindingSource,
+}
+
+/// Where a pass draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PassOutput {
+    /// A target (its back side, when it is ping-pong) or an external.
+    pub name: String,
+    /// `None` replaces what is there.
+    pub blend: Option<BlendState>,
+}
+
+/// Which way clip-space Y points for a vertex program.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipY {
+    /// `y = 1` is the first row of a texture: WGSL, HLSL, Metal.
+    #[default]
+    Up,
+    /// `y = -1` is the first row of a texture: GLSL for Vulkan, and OpenGL
+    /// programs whose textures start at the bottom row.
+    Down,
+}
+
+/// An output that a pass clears before it draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PassClear {
+    pub name: String,
+    pub color: Color,
+    /// Only when no earlier pass has written the target in this run.
+    pub first_write: bool,
+}
+
+/// What a pass does this frame. Stays as set until the game changes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PassStep {
+    pub enabled: bool,
+    /// Outputs to clear first. The others keep what they hold.
+    pub clears: Vec<PassClear>,
+    /// Targets whose mips are rebuilt, from the front side, before the pass.
+    pub mips: Vec<String>,
+    /// Ping-pong targets that swap sides after the pass.
+    pub flips: Vec<String>,
+}
+
+impl Default for PassStep {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            clears: Vec::new(),
+            mips: Vec::new(),
+            flips: Vec::new(),
+        }
+    }
+}
+
+/// One pass: a program, what it reads and what it draws into.
+#[derive(Clone, Debug)]
+pub struct GamePass {
+    pub name: String,
+    /// `None` draws one triangle over everything, with the texture coordinate
+    /// (`0, 0` at the first row) at location 0.
+    pub vertex: Option<PassShader>,
+    pub fragment: PassShader,
+    pub bindings: Vec<PassBinding>,
+    /// In location order.
+    pub outputs: Vec<PassOutput>,
+    /// Vertices drawn, as a triangle list. The built-in vertex program
+    /// needs 3.
+    pub vertices: u32,
+    /// What [`vertex`](Self::vertex) was written for.
+    pub clip_y: ClipY,
+    pub step: PassStep,
+}
+
+impl GamePass {
+    pub fn new(name: impl Into<String>, fragment: PassShader) -> Self {
+        Self {
+            name: name.into(),
+            vertex: None,
+            fragment,
+            bindings: Vec::new(),
+            outputs: Vec::new(),
+            vertices: 3,
+            clip_y: ClipY::Up,
+            step: PassStep::default(),
+        }
+    }
+    /// Draws `vertices` vertices with the game's own vertex program.
+    pub fn vertex(mut self, shader: PassShader, vertices: u32, clip_y: ClipY) -> Self {
+        self.vertex = Some(shader);
+        self.vertices = vertices;
+        self.clip_y = clip_y;
+        self
+    }
+    pub fn bind(mut self, group: u32, binding: u32, source: BindingSource) -> Self {
+        self.bindings.push(PassBinding {
+            group,
+            binding,
+            source,
+        });
+        self
+    }
+    /// Binds the front side of a target, or an external.
+    pub fn texture(
+        self,
+        group: u32,
+        binding: u32,
+        name: impl Into<String>,
+        sampler: PassSampler,
+    ) -> Self {
+        self.bind(
+            group,
+            binding,
+            BindingSource::Texture {
+                name: name.into(),
+                side: Side::Front,
+                sampler,
+            },
+        )
+    }
+    pub fn sampler(self, group: u32, binding: u32, sampler: PassSampler) -> Self {
+        self.bind(group, binding, BindingSource::Sampler(sampler))
+    }
+    pub fn buffer(self, group: u32, binding: u32, name: impl Into<String>) -> Self {
+        self.bind(group, binding, BindingSource::Buffer(name.into()))
+    }
+    /// Adds an output that replaces what is there.
+    pub fn output(mut self, name: impl Into<String>) -> Self {
+        self.outputs.push(PassOutput {
+            name: name.into(),
+            blend: None,
+        });
+        self
+    }
+    /// Adds an output that blends with what is there: [`BLEND_ADD`],
+    /// [`BLEND_ADD_ALPHA`], `BlendState::ALPHA_BLENDING` or any other.
+    pub fn blended(mut self, name: impl Into<String>, blend: BlendState) -> Self {
+        self.outputs.push(PassOutput {
+            name: name.into(),
+            blend: Some(blend),
+        });
+        self
+    }
+    /// Clears an output each time the pass runs.
+    pub fn clear(mut self, name: impl Into<String>, color: Color) -> Self {
+        self.step.clears.push(PassClear {
+            name: name.into(),
+            color,
+            first_write: false,
+        });
+        self
+    }
+    /// Rebuilds a target's mips before the pass.
+    pub fn mips(mut self, name: impl Into<String>) -> Self {
+        self.step.mips.push(name.into());
+        self
+    }
+    /// Swaps a ping-pong target's sides after the pass.
+    pub fn flip(mut self, name: impl Into<String>) -> Self {
+        self.step.flips.push(name.into());
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TargetSize {
+    /// Of the size given to [`GamePasses::run`](super::GamePasses::run).
+    Scale(f32),
+    Fixed(u32, u32),
+}
+
+/// A texture that the passes own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PassTarget {
+    pub name: String,
+    pub format: TextureFormat,
+    pub size: TargetSize,
+    /// Two copies, see [`Side`].
+    pub ping_pong: bool,
+    /// Has mip levels, filled when a pass asks ([`PassStep::mips`]).
+    pub mipmaps: bool,
+}
+
+impl PassTarget {
+    /// A target the size of the frame.
+    pub fn new(name: impl Into<String>, format: TextureFormat) -> Self {
+        Self {
+            name: name.into(),
+            format,
+            size: TargetSize::Scale(1.0),
+            ping_pong: false,
+            mipmaps: false,
+        }
+    }
+    pub fn scale(mut self, scale: f32) -> Self {
+        self.size = TargetSize::Scale(scale);
+        self
+    }
+    pub fn fixed(mut self, width: u32, height: u32) -> Self {
+        self.size = TargetSize::Fixed(width, height);
+        self
+    }
+    pub fn ping_pong(mut self) -> Self {
+        self.ping_pong = true;
+        self
+    }
+    pub fn mipmaps(mut self) -> Self {
+        self.mipmaps = true;
+        self
+    }
+}
+
+/// A texture that the game gives to each run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassExternal {
+    pub name: String,
+    /// The format of the views it will give. A depth-stencil texture needs a
+    /// view of its depth aspect.
+    pub format: TextureFormat,
+}
+
+impl PassExternal {
+    pub fn new(name: impl Into<String>, format: TextureFormat) -> Self {
+        Self {
+            name: name.into(),
+            format,
+        }
+    }
+}
+
+/// Bytes that shaders read: a uniform or storage block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassBuffer {
+    pub name: String,
+    /// In bytes. Must be at least the size of the shaders' blocks.
+    pub size: u32,
+}
+
+impl PassBuffer {
+    pub fn new(name: impl Into<String>, size: u32) -> Self {
+        Self {
+            name: name.into(),
+            size,
+        }
+    }
+}
+
+/// Everything [`GamePasses`](super::GamePasses) is made of. Targets, externals and buffers are
+/// found by name.
+#[derive(Clone, Debug, Default)]
+pub struct GamePassesDesc {
+    pub name: String,
+    pub targets: Vec<PassTarget>,
+    pub externals: Vec<PassExternal>,
+    pub buffers: Vec<PassBuffer>,
+    /// Names of buffers that the game gives to each run
+    /// ([`GamePasses::run_with`](super::GamePasses::run_with)).
+    pub buffer_externals: Vec<String>,
+    /// In the order they run.
+    pub passes: Vec<GamePass>,
+}

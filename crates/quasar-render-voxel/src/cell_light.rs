@@ -1,8 +1,11 @@
 //! Light per cell for uploaded geometry ([`VoxelRenderer::set_chunk_light`])
 //! and for other grids ([`VoxelRenderer::set_light_reaches`]).
-use super::*;
-use quasar_math::DMat3;
-use quasar_voxel::LightBrick;
+use crate::{ChunkKey, VoxelRenderer};
+use quasar_frame::{Gpu, GraphicsResult, error};
+use quasar_math::{DMat3, DVec3, IVec3, Vec3};
+use quasar_voxel::{FxHashMap, GridId, GridTransform, LightBrick};
+use std::collections::HashMap;
+use vulkanic_gal::*;
 
 /// The light of one grid as it counts on others: see
 /// [`VoxelRenderer::set_light_reaches`].
@@ -205,7 +208,7 @@ impl VoxelRenderer {
     /// moving grid, `LightEngine::brick` for the world around it.
     ///
     /// The light counts for one unit of the geometry each (a cell, or 2, 4,
-    /// ... in a [coarser level](ChunkPlacement::scale)), from the chunk's
+    /// ... in a [coarser level](crate::ChunkPlacement::scale)), from the chunk's
     /// corner. It may come before the geometry, and stays when that is
     /// uploaded again. [`remove`](Self::remove) and
     /// [`clear_chunk_light`](Self::clear_chunk_light) take it away.
@@ -213,9 +216,12 @@ impl VoxelRenderer {
     /// It is also what other grids get, if it [reaches](Self::set_light_reaches)
     /// them.
     ///
-    /// The built-in shading and all [programs](VoxelPrograms) see it in the
+    /// The built-in shading and all [programs](crate::VoxelPrograms) see it in the
     /// same places as baked light: see [`VoxelPrograms`]. As with baked
     /// light, the built-in shading needs [`VoxelShading::voxel_light`].
+    ///
+    /// [`VoxelPrograms`]: crate::VoxelPrograms
+    /// [`VoxelShading::voxel_light`]: crate::VoxelShading::voxel_light
     pub fn set_chunk_light(
         &mut self,
         gpu: &Gpu,

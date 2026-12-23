@@ -284,15 +284,12 @@ canvas.set_palette(None);
 A palette has 1 to 256 colors. `Palette::cycled(range, steps)` returns a copy with
 part of the colors rotated, for flowing water and similar effects.
 
-### Per-pixel priority
+### Per-pixel masks
 
-Old consoles decide for each pixel whether a sprite is in front of the
-background. `Canvas::background_sprite` and `priority_sprite` reproduce that
-with the bits in `Priority2D`. Draw backgrounds first, then sprites from the
-highest priority to the lowest.
-
-`set_pixel_state` is the general form. Each pixel has 8 bits that a draw can test
-and write, and draws can also skip pixels by alpha or by color index. See
+Each pixel has 8 bits that a draw can test and write, set with
+`Canvas::set_pixel_state`. Use them for cutouts, windows, or sprites that go
+behind parts of the background. Draws can also skip pixels by alpha or by color
+index. See
 [`PixelState`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-2d/src/pixel.rs).
 
 ### Showing a framebuffer

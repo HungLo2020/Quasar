@@ -196,7 +196,11 @@ impl FoliageRenderer {
                 ),
             ],
         });
-        let source = format!("{FULL_LIGHTING_WGSL}\n{}", include_str!("foliage.wgsl"));
+        let source = format!(
+            "{FULL_LIGHTING_WGSL}\n{}{}",
+            include_str!("patchy.wgsl"),
+            include_str!("foliage.wgsl")
+        );
         Ok(Self {
             lights: LitGroup::new(gpu)?,
             layout,

@@ -5,10 +5,20 @@
 //! group, targets and projection. [`VoxelGeometryPass`] describes one such
 //! pass; the renderer keeps owning geometry, instances and grid transforms.
 
-use super::*;
-use quasar_voxel::FxHasher;
-use std::collections::HashSet;
+use crate::batch::{Recorder, Runs};
+use crate::color::faces_origin;
+use crate::upload::class_code;
+use crate::{
+    ChunkKey, DEPTH_FORMAT, ELEMENT_BYTES, PreparedVoxels, QuadIndices, STREAM_CUSTOM,
+    STREAM_MODEL, STREAM_PACKED, VoxelCamera, VoxelRenderer, VoxelShading, VoxelStats,
+};
+use quasar_frame::{Gpu, GraphicsResult, error};
+use quasar_math::{DVec3, Frustum};
+use quasar_voxel::{Face as VoxelFace, FxHashMap, FxHasher, Layer};
+use quasar_voxel_view::DrawRecord;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+use vulkanic_gal::*;
 
 /// Shader sources and colour attachments shared with
 /// [`RecordRenderer`](quasar_render_3d::RecordRenderer).
@@ -32,6 +42,8 @@ pub use quasar_render_3d::{PassTarget, ProgramSource, SharedSource};
 ///   triangles in [`VoxelGeometryPass::quad_indices`]), or the vertex's index in a smooth mesh.
 /// * [`ProgramSource::shared`] wraps any of them so that it is hashed once
 ///   instead of in every pass.
+///
+/// [`VoxelPrograms`]: crate::VoxelPrograms
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoxelProgram {
     pub source: ProgramSource,
@@ -62,7 +74,7 @@ impl VoxelProgram {
     }
 }
 
-/// The program of one [variant](EncodedLayer::variant) of a layer in a
+/// The program of one [variant](crate::EncodedLayer::variant) of a layer in a
 /// [`VoxelGeometryPass`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerVariant {
@@ -109,7 +121,7 @@ pub struct VoxelGeometryPass {
     /// Programs for the solid, cutout and translucent layers; a layer
     /// without one is not drawn.
     pub layers: [Option<VoxelProgram>; 3],
-    /// Programs for single [variants](EncodedLayer::variant) of a layer, in
+    /// Programs for single [variants](crate::EncodedLayer::variant) of a layer, in
     /// place of its program in [`layers`](Self::layers). Variants not listed
     /// use that one. Variants with equal programs and render state are drawn
     /// together, as if they were one. This is also how a [`Layer::Custom`] layer gets its
@@ -146,6 +158,8 @@ pub struct VoxelGeometryPass {
     /// (default `true`; see [`VoxelPassOptions::face_groups`]), in layers
     /// whose program culls back faces. Turn it off for a pass that wants
     /// every face whatever its culling.
+    ///
+    /// [`VoxelPassOptions::face_groups`]: crate::VoxelPassOptions::face_groups
     pub face_groups: bool,
     /// The corners of every quad's two triangles (default `0 1 2, 0 2 3`),
     /// for passes that must match another renderer pixel for pixel. Vertex
@@ -875,13 +889,13 @@ impl VoxelRenderer {
     /// them, for engines whose pixels depend on their own sort (BSP or
     /// topological). The next [`upload`](Self::upload) of the chunk sorts
     /// automatically again. Returns `false` when the chunk has no
-    /// translucent quads of [variant](EncodedLayer::variant) 0.
+    /// translucent quads of [variant](crate::EncodedLayer::variant) 0.
     pub fn set_translucent_order(&mut self, key: ChunkKey, order: &[u32]) -> GraphicsResult<bool> {
         self.set_translucent_variant_order(key, 0, order)
     }
 
     /// [`Self::set_translucent_order`] for the quads of one
-    /// [variant](EncodedLayer::variant).
+    /// [variant](crate::EncodedLayer::variant).
     pub fn set_translucent_variant_order(
         &mut self,
         key: ChunkKey,

@@ -1,9 +1,8 @@
 //! A tile map to play on: its tiles in square chunks that are cheap to
 //! change, share and look at one by one.
 //!
-//! [`Runtime`](crate::Runtime) answers questions about a map document.
-//! A [`Grid`] is for a game that draws the map, collides with it and
-//! changes it while playing. Cloning one is cheap: copies share chunks until
+//! A [`Map`] is the document. A [`Grid`] is for a game that draws the map,
+//! collides with it and changes it while playing. Cloning one is cheap: copies share chunks until
 //! one of them is changed, so a renderer can hold on to last frame's.
 use crate::liquid::LiquidChunks;
 use crate::*;

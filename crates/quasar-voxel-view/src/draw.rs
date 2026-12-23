@@ -1,21 +1,6 @@
-//! Per-chunk draw records and indirect command arrays.
-//!
-//! Commands use wgpu's indirect layouts (`DrawIndirectArgs` /
-//! `DrawIndexedIndirectArgs`), so the bytes upload directly into an indirect
-//! buffer for `multi_draw_*_indirect`, or drive a per-draw loop where
-//! multi-draw is unavailable.
+//! Where the geometry of each chunk lies in the GPU buffers.
 use quasar_math::{IVec3, Vec3};
 use quasar_voxel::{Face, GridId, Layer};
-
-/// Layout of a non-indexed indirect draw (`DrawIndirectArgs` in the GPU API).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[repr(C)]
-pub struct DrawIndirect {
-    pub vertex_count: u32,
-    pub instance_count: u32,
-    pub first_vertex: u32,
-    pub first_instance: u32,
-}
 
 /// Layout of an indexed indirect draw (`DrawIndexedIndirectArgs` in the GPU API).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -111,7 +96,7 @@ impl DrawRecord {
     }
 }
 
-/// Records grouped for drawing: per page and stream, in key order.
+/// The records of everything that is loaded, in key order.
 #[derive(Clone, Debug, Default)]
 pub struct DrawList {
     records: std::collections::BTreeMap<DrawKey, DrawRecord>,
@@ -149,96 +134,6 @@ impl DrawList {
             .collect();
         keys.into_iter()
             .filter_map(|k| self.records.remove(&k))
-            .collect()
-    }
-    /// Builds indirect commands for records accepted by `visible`, grouped by
-    /// `(layer, stream, page)` in key order. `vertices_per_element` expands
-    /// element counts (6 for quad-pulling streams, 1 for indexed/vertex lists).
-    pub fn build(
-        &self,
-        mut visible: impl FnMut(&DrawRecord) -> bool,
-        mut vertices_per_element: impl FnMut(u8) -> u32,
-    ) -> Vec<DrawBatch> {
-        let mut batches: Vec<DrawBatch> = Vec::new();
-        let mut sorted: Vec<&DrawRecord> = self.records.values().filter(|r| visible(r)).collect();
-        sorted.sort_by_key(|r| (r.key.layer, r.key.stream, r.page, r.key));
-        for record in sorted {
-            let group = (record.key.layer, record.key.stream, record.page);
-            if batches
-                .last()
-                .is_none_or(|b| (b.layer, b.stream, b.page) != group)
-            {
-                batches.push(DrawBatch {
-                    layer: record.key.layer,
-                    stream: record.key.stream,
-                    page: record.page,
-                    draws: Vec::new(),
-                    indexed: Vec::new(),
-                    keys: Vec::new(),
-                });
-            }
-            let batch = batches.last_mut().unwrap();
-            let per = vertices_per_element(record.key.stream);
-            batch.draws.push(DrawIndirect {
-                vertex_count: record.count * per,
-                instance_count: 1,
-                first_vertex: record.first * per,
-                first_instance: record.instance,
-            });
-            batch.indexed.push(DrawIndexedIndirect {
-                index_count: record.count,
-                instance_count: 1,
-                first_index: record.first,
-                base_vertex: record.base_vertex,
-                first_instance: record.instance,
-            });
-            batch.keys.push(record.key);
-        }
-        batches
-    }
-}
-
-/// Indirect commands for one `(layer, stream, page)` group.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DrawBatch {
-    pub layer: Layer,
-    pub stream: u8,
-    pub page: u32,
-    pub draws: Vec<DrawIndirect>,
-    pub indexed: Vec<DrawIndexedIndirect>,
-    pub keys: Vec<DrawKey>,
-}
-
-impl DrawBatch {
-    /// Non-indexed commands as bytes for an indirect buffer.
-    pub fn draw_bytes(&self) -> Vec<u8> {
-        self.draws
-            .iter()
-            .flat_map(|d| {
-                [
-                    d.vertex_count,
-                    d.instance_count,
-                    d.first_vertex,
-                    d.first_instance,
-                ]
-            })
-            .flat_map(u32::to_le_bytes)
-            .collect()
-    }
-    /// Indexed commands as bytes for an indirect buffer.
-    pub fn indexed_bytes(&self) -> Vec<u8> {
-        self.indexed
-            .iter()
-            .flat_map(|d| {
-                [
-                    d.index_count,
-                    d.instance_count,
-                    d.first_index,
-                    d.base_vertex as u32,
-                    d.first_instance,
-                ]
-            })
-            .flat_map(u32::to_le_bytes)
             .collect()
     }
 }

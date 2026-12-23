@@ -20,11 +20,11 @@ pub mod residency;
 pub mod streaming;
 pub mod visibility;
 
-pub use draw::{DrawBatch, DrawIndexedIndirect, DrawIndirect, DrawKey, DrawList, DrawRecord};
+pub use draw::{DrawIndexedIndirect, DrawKey, DrawList, DrawRecord};
 pub use far::{
     FarChanges, FarConfig, FarPolicy, FarReadyChanges, FarSelector, FarTile, LogDistancePolicy,
 };
-pub use lod::{LodConfig, LodNode, LodSelector, SelectedNode, downsample_majority, sample_lod};
+pub use lod::{LodConfig, LodNode, LodSelector, SelectedNode, sample_lod};
 pub use residency::{Allocation, PageAllocation, PagedArena, RangeAllocator};
 pub use streaming::{StreamBudget, StreamPlan, StreamingPlanner, Viewer};
 pub use visibility::{

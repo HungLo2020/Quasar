@@ -34,6 +34,7 @@ pub mod passes;
 pub mod pipeline;
 #[cfg(feature = "runtime")]
 pub mod runtime;
+mod targets;
 
 enum Entry<'a> {
     Owned(Box<dyn Any + Send + Sync>),

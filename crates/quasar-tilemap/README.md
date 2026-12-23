@@ -1,19 +1,18 @@
 # quasar-tilemap
 
 Tile maps for [Quasar](../../README.md). It reads and writes
-[Tiled](https://www.mapeditor.org/) JSON and Quasar's own map format, answers collision
-and object queries, picks edge tiles automatically, and draws layers with
+[Tiled](https://www.mapeditor.org/) JSON and Quasar's own map format, answers what is
+solid or can be climbed, picks edge tiles automatically, and draws layers with
 `quasar-render-2d`.
 
 ```rust
-use quasar_tilemap::{Bounds, Runtime, load};
+use quasar_tilemap::{Grid, load};
 
 let (map, _assets) = load("assets/maps/cave.tmj")?;
-let level = Runtime::new(map)?;
+let level = Grid::new(&map, "solid")?;
 
-// In map pixels, on layer 1, against tiles with the property `solid`.
-let player = Bounds { x: 40.0, y: 32.0, width: 12.0, height: 16.0 };
-if level.collides(1, player, "solid")? {
+// In tiles: is anything with the property `solid` there?
+if level.is_solid(12, 7) {
     println!("blocked");
 }
 ```

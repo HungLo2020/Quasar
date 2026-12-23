@@ -12,7 +12,7 @@ use quasar_render_3d::*;
 let gpu = Gpu::headless()?;
 let cube = MeshData::cube().upload(&gpu)?;
 let (_texture, white) = rgba8_texture(&gpu, "white", 1, 1, &[255; 4])?;
-let mut renderer = LitRenderState3D::new(&gpu, 32)?;
+let mut renderer = SurfaceRenderState3D::new(&gpu, 32, 0)?;
 
 let eye = Vec3::new(2.0, 2.0, 4.0);
 let view_projection = perspective(1.0, 16.0 / 9.0, 0.1, 100.0).unwrap()
@@ -21,10 +21,10 @@ let camera = LitCamera3D { view_projection, position: eye.to_array() };
 let sun = Light::Directional { direction: [-0.5, -1.0, -0.3], color: [1.0; 3], intensity: 1.0 };
 
 let picture = render_offscreen(&gpu, 1280, 720, |gpu, target| {
-    let draws = [LitDraw3D {
+    let draws = [SurfaceDraw3D {
         mesh: &cube,
         model: Mat4::IDENTITY,
-        material: LitMaterial::textured(&white),
+        material: LitMaterial::textured(&white).into(),
     }];
     let lighting = Lighting {
         ambient: [0.2; 3],
@@ -32,7 +32,7 @@ let picture = render_offscreen(&gpu, 1280, 720, |gpu, target| {
         output_color_space: ColorSpace::Srgb,
         ..Lighting::default()
     };
-    let prepared = renderer.prepare(gpu, target, camera, lighting, &draws, PassOptions::default())?;
+    let prepared = renderer.prepare(gpu, target, camera, lighting, &draws, None, PassOptions::default())?;
     Ok(vec![prepared.commands])
 })?;
 ```

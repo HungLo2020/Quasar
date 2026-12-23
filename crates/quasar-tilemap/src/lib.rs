@@ -1,6 +1,8 @@
-//! Versioned tilemap data, Tiled JSON interchange and indexed CPU queries.
+//! Tile maps: [`Map`] is the document, read from Tiled or Quasar files, and
+//! [`Grid`] the tiles of a running game.
 //! Optional 2D drawing and previews never require a GPU or a GUI.
 mod chunk;
+mod edit;
 mod format;
 mod grid;
 mod io;
@@ -11,8 +13,8 @@ mod liquid;
 pub mod render;
 mod rows;
 mod rules;
-mod runtime;
 pub use chunk::TileChunk;
+pub use edit::{EditStats, TileEdit};
 pub use format::*;
 pub use grid::{CHUNK_SIZE, CLIMB, Grid, GridChanges, GridChunk, GridLayer, PLATFORM};
 pub use io::{AssetRoot, load, load_from, parse, to_tiled_json, write_bundle};
@@ -21,7 +23,6 @@ pub use lights::GridLight;
 pub use liquid::{LIQUIDS, LiquidChunk};
 pub use quasar_liquid::{Layout, Liquid, LiquidKind, LiquidRules, Liquids};
 pub use rules::{Autotile, RULES, Side, Terrain, TerrainTiles, TileLayout, TileRule, TileRules};
-pub use runtime::{Bounds, Cell, EditStats, QueryStats, Runtime, TileEdit};
 use std::fmt;
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Error {

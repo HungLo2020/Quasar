@@ -443,6 +443,7 @@ impl WaterRenderer {
 mod tests {
     use super::*;
     use quasar_frame::OffscreenTarget;
+    use quasar_math::Mat4;
 
     #[test]
     #[ignore = "requires Vulkan"]

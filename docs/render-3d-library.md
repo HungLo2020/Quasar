@@ -98,8 +98,7 @@ the user's cache directory.
 | Type | Draws |
 |---|---|
 | `RenderState3D` | Textured meshes with one directional light |
-| `LitRenderState3D` | Many lights and shading models |
-| `SurfaceRenderState3D` | The same, with shadows, normal maps, glow maps, transparency and realistic light |
+| `SurfaceRenderState3D` | Many lights and shading models, shadows, normal maps, glow maps, transparency, realistic light |
 
 `SurfaceRenderState3D` is the right choice for most games.
 
