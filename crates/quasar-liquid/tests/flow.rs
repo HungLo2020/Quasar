@@ -116,27 +116,14 @@ fn assert_level(world: &World, layout: Layout) {
 
 #[test]
 fn a_lake_that_is_opened_fills_the_cave_below() {
-    opened_lake(1);
-}
-
-/// The time this takes, for a lake of 200 by 20.
-#[test]
-#[ignore = "measures; run with --release"]
-fn how_long_a_flood_takes() {
-    opened_lake(2);
-}
-
-fn opened_lake(scale: i32) {
     // A lake of 100 by 10 over a cave of 150 by 40 with pillars.
-    let mut world = World::new([160 * scale, 100, 1], |[x, y, _]| {
-        let lake = (30 * scale..130 * scale).contains(&x) && (5..30).contains(&y);
-        let cave = (5 * scale..155 * scale).contains(&x)
-            && (50..90).contains(&y)
-            && !(x % 37 == 0 && y > 60);
+    let mut world = World::new([160, 100, 1], |[x, y, _]| {
+        let lake = (30..130).contains(&x) && (5..30).contains(&y);
+        let cave = (5..155).contains(&x) && (50..90).contains(&y) && !(x % 37 == 0 && y > 60);
         !lake && !cave
     });
-    for c in cells([160 * scale, 30, 1]) {
-        if world.open(c) && c[1] >= 30 - 10 * scale {
+    for c in cells([160, 30, 1]) {
+        if world.open(c) && c[1] >= 20 {
             world.set_liquid(c, Liquid::new(1, FULL));
         }
     }
@@ -147,51 +134,16 @@ fn opened_lake(scale: i32) {
     }
     assert!(liquids.is_still(), "a level lake is still");
     for y in 30..50 {
-        world.dig(&mut liquids, [80 * scale, y, 0]);
-    }
-    if scale > 1 {
-        time(&mut world, &mut liquids);
+        world.dig(&mut liquids, [80, y, 0]);
     }
     settle(&mut world, &mut liquids, 4000);
     assert_eq!(world.total(), total);
     assert_level(&world, Layout::Tiles);
     let above: u64 = (0..30)
-        .flat_map(|y| (0..160 * scale).map(move |x| [x, y, 0]))
+        .flat_map(|y| (0..160).map(move |x| [x, y, 0]))
         .map(|c| u64::from(world.liquid(c).amount()))
         .sum();
     assert!(above < total / 500, "{above} of {total} are left above");
-}
-
-fn time(world: &mut World, liquids: &mut Liquids) {
-    let mut times = Vec::new();
-    let mut work = 0;
-    while !liquids.is_still() {
-        let start = std::time::Instant::now();
-        work += liquids.tick(world, 4000).work;
-        times.push(start.elapsed().as_secs_f64() * 1e3);
-        if times.len() % 1000 == 0 {
-            let down: u64 = cells([world.size[0], 100, 1])
-                .into_iter()
-                .filter(|c| c[1] >= 50)
-                .map(|c| u64::from(world.liquid(c).amount()))
-                .sum();
-            let part = down as f64 / world.total() as f64;
-            println!(
-                "tick {}: {part:.4} is down, {} awake",
-                times.len(),
-                liquids.awake()
-            );
-        }
-    }
-    let ns = times.iter().sum::<f64>() * 1e6 / work as f64;
-    let count = times.len();
-    times.sort_by(f64::total_cmp);
-    println!(
-        "still after {count} ticks, {ns:.0} ns a cell; ms a tick: median {:.3}, 99% {:.3}, worst {:.3}",
-        times[count / 2],
-        times[count * 99 / 100],
-        times[count - 1],
-    );
 }
 
 #[test]
@@ -348,4 +300,33 @@ fn any_mess_settles_without_losing_a_drop() {
             settle(&mut world, &mut liquids, 300);
         }
     }
+}
+
+#[test]
+fn a_drop_on_a_pillar_falls_off_to_one_side_only() {
+    // One unit on a pillar, with drops all around.
+    let mut world = World::new([5, 5, 5], |[x, y, z]| x == 2 && z == 2 && y < 3);
+    let mut liquids = water(Layout::Voxels);
+    liquids.pour(&mut world, [2, 3, 2], 1, 1);
+    liquids.take_reached();
+    let done = liquids.tick(&mut world, 1000);
+    assert_eq!(done.changed, 2, "out of one cell, into another");
+    let reached = liquids.take_reached();
+    assert_eq!(reached.len(), 1);
+    assert!(!world.liquid(reached[0]).is_none());
+}
+
+#[test]
+fn meetings_that_nobody_asks_for_do_not_pile_up() {
+    // Two liquids side by side in stripes, all awake.
+    let mut world = World::new([200, 1, 200], |_| false);
+    let mut liquids = Liquids::new(Layout::Voxels, vec![Flow::default(); 2]);
+    for c in cells(world.size) {
+        world.set_liquid(c, Liquid::new(1 + (c[0] % 2) as u8, FULL));
+    }
+    for c in cells(world.size) {
+        liquids.wake(&world, c);
+    }
+    liquids.tick(&mut world, 1 << 22);
+    assert_eq!(liquids.take_meetings().len(), 1 << 16);
 }
