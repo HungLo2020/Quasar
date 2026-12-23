@@ -443,10 +443,10 @@ impl Default for ColorGrade {
 }
 
 /// Settings for one [`PostChain`] frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostSettings {
-    /// Linear multiplier before bloom and tonemapping (1 = unchanged). The
-    /// default 0 means 1; set any positive value explicitly.
+    /// Linear multiplier before bloom and tonemapping: 1 changes nothing, 0
+    /// is black.
     pub exposure: f32,
     pub tonemap: Tonemap,
     pub bloom: BloomSettings,
@@ -458,25 +458,31 @@ pub struct PostSettings {
     pub smooth_edges: bool,
 }
 
+impl Default for PostSettings {
+    fn default() -> Self {
+        Self {
+            exposure: 1.0,
+            tonemap: Tonemap::default(),
+            bloom: BloomSettings::default(),
+            vignette: VignetteSettings::default(),
+            grade: ColorGrade::default(),
+            output: OutputEncoding::default(),
+            smooth_edges: false,
+        }
+    }
+}
+
 impl PostSettings {
     /// No bloom, tonemap, grade or vignette: the composite only encodes. Use
     /// it to present an LDR linear scene unchanged.
     pub fn passthrough() -> Self {
         Self {
-            exposure: 1.0,
             tonemap: Tonemap::None,
             bloom: BloomSettings {
                 enabled: false,
                 ..Default::default()
             },
             ..Default::default()
-        }
-    }
-    fn exposure(&self) -> f32 {
-        if self.exposure == 0.0 {
-            1.0
-        } else {
-            self.exposure
         }
     }
     /// Checks that every value is finite and in range.
@@ -538,7 +544,7 @@ impl PostSettings {
             texel[1],
             self.bloom.threshold,
             self.bloom.knee,
-            self.exposure(),
+            self.exposure,
             self.bloom.intensity,
             tonemap,
             f32::from(self.encode_in_shader(format)),
@@ -588,7 +594,9 @@ pub struct PostChain {
     finished: Option<(Texture, TextureView)>,
     params: Option<Buffer>,
     slot: u64,
-    groups: HashMap<(TextureView, TextureView), BindGroup>,
+    /// By what they read, with the frame that last used them.
+    groups: HashMap<(TextureView, TextureView), (BindGroup, u64)>,
+    frame: u64,
 }
 
 struct PostPass {
@@ -691,6 +699,7 @@ impl PostChain {
             params: None,
             slot: 256,
             groups: HashMap::new(),
+            frame: 0,
         })
     }
 
@@ -829,7 +838,6 @@ impl PostChain {
         let bloom = settings.bloom.enabled && settings.bloom.intensity > 0.0;
         if bloom {
             self.ensure_levels(gpu, size, settings.bloom.levels)?;
-            let hdr = |params| params;
             passes.push(PostPass {
                 entry: "prefilter",
                 source: scene.clone(),
@@ -838,7 +846,7 @@ impl PostChain {
                 format: SCENE_FORMAT,
                 additive: false,
                 clear: true,
-                params: hdr(settings.params(texel(size), SCENE_FORMAT, true)),
+                params: settings.params(texel(size), SCENE_FORMAT, true),
             });
             for index in 1..self.levels.len() {
                 passes.push(PostPass {
@@ -921,9 +929,11 @@ impl PostChain {
         let upload = quasar_frame::staging_buffer(gpu, "post chain upload", &data);
         let params = self.params.clone().expect("grown above");
         encoder.copy_buffer_to_buffer(&upload, 0, &params, 0, total);
-        if self.groups.len() > 64 {
-            self.groups.clear();
-        }
+        // Those of a scene that is gone would keep its textures. A few frames
+        // are enough for views that take turns.
+        self.frame += 1;
+        let frame = self.frame;
+        self.groups.retain(|_, (_, used)| *used + 4 >= frame);
         for (index, pass) in passes.iter().enumerate() {
             let key = PostPipelineKey {
                 entry: pass.entry,
@@ -950,8 +960,11 @@ impl PostChain {
                         (3, BindingResource::TextureView(&pass.bloom)),
                     ]),
                 });
-                self.groups.insert(group_key.clone(), group);
+                self.groups.insert(group_key.clone(), (group, frame));
             }
+            let used = self.groups.get_mut(&group_key).expect("made above");
+            used.1 = frame;
+            let group = &used.0;
             let mut render = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some(pass.entry),
                 color_attachments: &[Some(RenderPassColorAttachment {
@@ -970,11 +983,7 @@ impl PostChain {
                 ..Default::default()
             });
             render.set_pipeline(&self.pipelines[&key]);
-            render.set_bind_group(
-                0,
-                &self.groups[&group_key],
-                &[(index as u64 * self.slot) as u32],
-            );
+            render.set_bind_group(0, group, &[(index as u64 * self.slot) as u32]);
             render.draw(0..3, 0..1);
             drop(render);
             let step = step_name(pass.entry);
