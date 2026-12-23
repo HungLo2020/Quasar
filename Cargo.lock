@@ -3996,6 +3996,7 @@ dependencies = [
 name = "quasar-editor"
 version = "0.2.87"
 dependencies = [
+ "percent-encoding",
  "quasar-animation",
  "quasar-app",
  "quasar-assets",
