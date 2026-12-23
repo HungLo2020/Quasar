@@ -22,8 +22,6 @@ const DIM: usize = 3;
 
 /// Configuration alias for three dimensions.
 pub type WorldConfig3 = WorldConfig<3>;
-/// Three-dimensional step configuration.
-pub type StepConfig3 = StepConfig;
 
 fn vector(value: [f32; DIM]) -> Vector {
     Vector::new(value[0], value[1], value[2])

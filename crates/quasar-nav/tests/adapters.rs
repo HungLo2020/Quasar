@@ -2,12 +2,16 @@
     feature = "spatial",
     feature = "tilemap",
     feature = "jobs",
-    feature = "navmesh"
+    feature = "navmesh",
+    feature = "voxel"
 ))]
 
-#[cfg(feature = "tilemap")]
+#[cfg(any(feature = "spatial", feature = "jobs"))]
+use quasar_nav::Grid;
+#[cfg(any(feature = "spatial", feature = "tilemap", feature = "jobs"))]
+use quasar_nav::GridCell;
+#[cfg(any(feature = "tilemap", feature = "jobs"))]
 use quasar_nav::SearchOptions;
-use quasar_nav::{Grid, GridCell};
 
 #[cfg(feature = "spatial")]
 #[test]
@@ -22,6 +26,27 @@ fn spatial_aabbs_block_cells_without_duplicating_physics_queries() {
     }
     assert_eq!(grid.set_aabb_blocked(bounds, false).unwrap(), 9);
     assert!(!grid.is_blocked(GridCell::new2(3, 4)));
+    // A floor far larger than the grid covers all of it.
+    let floor = quasar_spatial::Aabb::new([-1000.0, -1000.0], [1000.0, 1000.0]).unwrap();
+    assert_eq!(grid.set_aabb_blocked(floor, true).unwrap(), 100);
+}
+
+#[cfg(feature = "voxel")]
+#[test]
+fn a_walkable_grid_that_is_too_large_is_an_error() {
+    use quasar_nav::NavError;
+    use quasar_nav::voxel::{VoxelNavBounds, walkable_grid};
+    let mut schema = quasar_voxel::Schema::new();
+    let block = schema.channel("block", quasar_voxel::StorageKind::Paletted, 0u16);
+    let volume = quasar_voxel::Volume::<quasar_voxel::Cube16>::new(schema);
+    let bounds = VoxelNavBounds {
+        min: quasar_math::IVec3::ZERO,
+        max: quasar_math::IVec3::new(2047, 2047, 1023),
+    };
+    assert!(matches!(
+        walkable_grid(&volume, block, bounds, 2, |id| id != 0),
+        Err(NavError::InvalidDimensions)
+    ));
 }
 
 #[cfg(feature = "tilemap")]

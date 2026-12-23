@@ -92,6 +92,22 @@ impl Default for WorldConfig<3> {
     }
 }
 
+/// Whether two places are the same but for rounding, which grows with the
+/// distance from the origin. Less than `least` apart always is.
+///
+/// ```
+/// use quasar_physics::same_place;
+///
+/// assert!(same_place([1000.0, 0.0], [1000.0001, 0.0], 1e-4));
+/// assert!(!same_place([1000.0, 0.0], [1000.01, 0.0], 1e-4));
+/// ```
+pub fn same_place<const D: usize>(a: [f32; D], b: [f32; D], least: f32) -> bool {
+    // About eight times the distance between two neighbouring numbers.
+    let largest = a.iter().fold(0.0, |most: f32, v| most.max(v.abs()));
+    let room = least.max(largest * 1e-6);
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= room)
+}
+
 /// Result of one explicit stepping call.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StepReport {

@@ -37,32 +37,6 @@ struct Node {
     ground: Option<Entity>,
 }
 
-/// The most that the two tracks go faster and slower than their middle: as
-/// sharp a bend as they can hold at this speed.
-fn sharpest(drives: &vehicle3::Vehicle) -> f32 {
-    let sides = drives.wheels.iter().map(|w| w.at.x);
-    let (left, right) = sides.fold((f32::MAX, f32::MIN), |(l, r), x| (l.min(x), r.max(x)));
-    let grip = drives.wheels.iter().map(|w| w.grip).fold(0.0, f32::max);
-    let hold = grip * drives.setup.track_side_grip * 9.81;
-    hold * (right - left).max(0.1) * 0.5 / drives.state.speed.abs().max(1e-3)
-}
-
-fn controls(vehicle: &Vehicle, drives: &vehicle3::Vehicle) -> Controls {
-    let (throttle, steer, brake) = (vehicle.throttle, vehicle.steer, vehicle.brake);
-    if !vehicle.tracks {
-        return Controls::wheels(throttle, steer, brake);
-    }
-    // In speeds, so that it turns on the spot though it goes back slower.
-    let (top, reverse) = (vehicle.top_speed.max(1e-3), vehicle.reverse_speed.max(1e-3));
-    let part = |speed: f32| speed / if speed < 0.0 { reverse } else { top };
-    let steer = if steer.is_finite() { steer } else { 0.0 };
-    let turn = steer.clamp(-1.0, 1.0) * reverse.min(top).min(sharpest(drives));
-    let ahead = throttle.clamp(-1.0, 1.0);
-    let ahead = ahead * if ahead < 0.0 { reverse } else { top };
-    let ahead = ahead.clamp(turn.abs() - reverse, top - turn.abs());
-    Controls::tracks(part(ahead + turn), part(ahead - turn), brake)
-}
-
 impl Vehicles {
     /// Hands over `entity`, which went to another level.
     pub fn hand_over(&mut self, to: &mut Self, entity: Entity, moved: &Moved) {
@@ -195,7 +169,19 @@ impl Vehicles {
     /// Pushes everything that drives, just before a step of `h` seconds.
     pub fn step(&mut self, raw: &mut Raw, h: f32) {
         for car in self.all.values_mut() {
-            let controls = controls(&car.vehicle, &car.drives);
+            let Vehicle {
+                throttle,
+                steer,
+                brake,
+                tracks,
+                ..
+            } = car.vehicle;
+            let controls = if tracks {
+                car.drives
+                    .track_controls(raw, car.handle, throttle, steer, brake)
+            } else {
+                Controls::wheels(throttle, steer, brake)
+            };
             let filter = QueryFilter::default();
             car.drives.drive(raw, car.handle, controls, filter, h);
         }

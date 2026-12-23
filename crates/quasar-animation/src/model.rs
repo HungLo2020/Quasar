@@ -15,6 +15,7 @@
 //! Markers (footsteps, attack frames) are not part of glTF; pass them to
 //! [`clip_from_model_with_markers`] and route the resulting playback events
 //! to audio or gameplay in game code.
+use crate::skeleton::bone_property;
 use crate::{
     AnimationError, AnimationResult, BONE_ROTATION_SUFFIX, BONE_SCALE_SUFFIX,
     BONE_TRANSLATION_SUFFIX, Bone, Clip, Interpolation, Keyframe, Marker, Pose, Skeleton,
@@ -24,6 +25,7 @@ use quasar_assets::model::{
     Model3D, ModelAnimation, ModelChannel, ModelChannelTarget, ModelInterpolation,
     multiply_matrices, trs_matrix,
 };
+use std::collections::HashMap;
 
 /// Cubic-spline channels are resampled at this rate (plus every authored
 /// key) into linear tracks.
@@ -38,10 +40,14 @@ pub fn node_bone_name(model: &Model3D, node: usize) -> String {
         .iter()
         .enumerate()
         .any(|(index, other)| index != node && &other.name == name);
+    bone_name(name, node, shared)
+}
+
+fn bone_name(name: &str, node: usize, shared: bool) -> String {
     if shared {
         format!("{name}#{node}")
     } else {
-        name.clone()
+        name.to_owned()
     }
 }
 
@@ -51,7 +57,7 @@ fn property(model: &Model3D, node: usize, target: ModelChannelTarget) -> String 
         ModelChannelTarget::Rotation => BONE_ROTATION_SUFFIX,
         ModelChannelTarget::Scale => BONE_SCALE_SUFFIX,
     };
-    format!("bone.{}.{suffix}", node_bone_name(model, node))
+    bone_property(&node_bone_name(model, node), suffix)
 }
 
 fn value(target: ModelChannelTarget, v: [f32; 4]) -> Value {
@@ -306,17 +312,24 @@ const IDENTITY: [[f32; 4]; 4] = [
 /// authored translation/rotation/scale for properties the pose lacks. Feed
 /// the result to [`Model3D::world_transforms`] to animate rigid-part rigs.
 pub fn node_local_matrices(model: &Model3D, pose: &Pose) -> Vec<[[f32; 4]; 4]> {
-    (0..model.nodes.len())
-        .map(|node| {
-            let n = &model.nodes[node];
-            let prefix = format!("bone.{}.", node_bone_name(model, node));
+    let mut same_name: HashMap<&str, usize> = HashMap::with_capacity(model.nodes.len());
+    for node in &model.nodes {
+        *same_name.entry(&node.name).or_default() += 1;
+    }
+    model
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(node, n)| {
+            let name = bone_name(&n.name, node, same_name[n.name.as_str()] > 1);
+            let property = |suffix| bone_property(&name, suffix);
             let translation = pose
-                .vec3(&(prefix.clone() + BONE_TRANSLATION_SUFFIX))
+                .vec3(&property(BONE_TRANSLATION_SUFFIX))
                 .unwrap_or(n.translation);
             let rotation = pose
-                .quat(&(prefix.clone() + BONE_ROTATION_SUFFIX))
+                .quat(&property(BONE_ROTATION_SUFFIX))
                 .unwrap_or(n.rotation);
-            let scale = pose.vec3(&(prefix + BONE_SCALE_SUFFIX)).unwrap_or(n.scale);
+            let scale = pose.vec3(&property(BONE_SCALE_SUFFIX)).unwrap_or(n.scale);
             trs_matrix(translation, rotation, scale)
         })
         .collect()

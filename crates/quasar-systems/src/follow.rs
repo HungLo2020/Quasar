@@ -2,9 +2,10 @@
 //! moves every [`FollowCamera`]. The standard renderer adds it.
 pub use quasar_components::FollowCamera;
 
+use crate::global;
 use quasar_components::{Camera, InLevel, Motion, Projection, Transform, propagate_transforms};
 use quasar_ecs::prelude::*;
-use quasar_math::{Affine3A, Vec3};
+use quasar_math::Vec3;
 use quasar_runtime::{App, Clock, Plugin, PostTick, WindowSize};
 
 #[cfg(feature = "tilemap")]
@@ -37,15 +38,6 @@ impl Plugin for FollowCameraPlugin {
             PostTick,
             FollowSystems.after(crate::physics::PhysicsSystems),
         );
-    }
-}
-
-/// Where an entity is after this tick.
-fn place_of(world: &World, entity: Entity) -> Affine3A {
-    let own = world.get::<Transform>(entity).copied().unwrap_or_default();
-    match world.get::<ChildOf>(entity) {
-        Some(above) => place_of(world, above.parent()) * own.affine(),
-        None => own.affine(),
     }
 }
 
@@ -92,13 +84,13 @@ fn follow(world: &mut World) {
             }),
             _ => None,
         };
-        let above = place_of(world, target);
+        let above = global(world, target);
         let at = above.translation;
         let jumps = world.get::<Motion>(target).map_or(0, Motion::jumps);
         let now = before.filter(|b| b.jumps == jumps).map(|b| b.at);
         let at = camera.step(now, [at.x, at.y], view, area, seconds);
         world.entity_mut(entity).insert(Following { at, jumps });
-        let old = place_of(world, entity).translation;
+        let old = global(world, entity).translation;
         let new = above
             .inverse()
             .transform_point3(Vec3::new(at[0], at[1], old.z));

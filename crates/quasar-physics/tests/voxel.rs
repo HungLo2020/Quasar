@@ -458,3 +458,37 @@ fn chunks_know_which_of_their_blocks_can_be_touched() {
         assert_eq!(touchable, 0);
     }
 }
+
+/// A world that grows upwards while somebody stands in it.
+#[test]
+fn ground_stays_for_those_who_need_it_when_the_layers_change() {
+    let (mut volume, block) = terrain();
+    volume.set(block, IVec3::new(2, 20, 2), 1);
+    let mut world = CollisionWorld::new();
+    let mut ground = VoxelGrid::in_world(Vec3::ONE, Pose::IDENTITY, IVec3::ZERO);
+    for y in 0..2 {
+        tell(&mut ground, &volume, block, IVec3::Y * y);
+    }
+    let first = mover(Vec3::new(8.0, 16.0, 8.0));
+    let second = Mover {
+        id: 8,
+        ..mover(Vec3::new(8.0, 24.0, 8.0))
+    };
+    let mut found = Followed::default();
+    let mut follow = |ground: &mut VoxelGrid<u32>, movers: &[Mover<u32>], layers| {
+        ground.follow(movers, layers, |_| false, &mut found);
+        ground.build(world.raw_mut(), |_| false, ColliderBuilder::new);
+        world.raw().colliders.len()
+    };
+    assert_eq!(follow(&mut ground, &[first], 0..1), 1);
+    assert_eq!(follow(&mut ground, &[first], 0..2), 2);
+    assert_eq!(follow(&mut ground, &[first, second], 0..2), 2);
+    for _ in 0..500 {
+        follow(&mut ground, &[second], 0..2);
+    }
+    assert_eq!(follow(&mut ground, &[second], 0..2), 1);
+    for _ in 0..500 {
+        follow(&mut ground, &[], 0..2);
+    }
+    assert_eq!(follow(&mut ground, &[], 0..2), 0);
+}

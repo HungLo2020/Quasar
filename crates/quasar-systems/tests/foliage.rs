@@ -184,3 +184,39 @@ fn files_say_what_grows_and_only_what_is_near_is_listed() {
         assert!(all.iter().all(|p| p.at.length() < far * 2.0));
     }
 }
+
+/// More changes in one tick than a landscape remembers one by one.
+#[test]
+fn trunks_stay_on_the_ground_after_many_changes_at_once() {
+    let (mut app, entity) = app(bare());
+    run(&mut app, 1);
+    let mut plants = app.world_mut().get_mut::<TerrainPlants>(entity).unwrap();
+    let tree = plants.kinds().find("tree").unwrap();
+    plants.add(tree, [5.0, 0.0], 0.0, 1.0).unwrap();
+    app.world_mut().spawn((
+        Character::default(),
+        Collider::capsule(0.4, 1.8),
+        Transform::from_translation(PLACE + Vec3::Y),
+    ));
+    run(&mut app, 2);
+    // What physics has of it: rays and `within` look at the plants themselves.
+    let trunk = |app: &App| {
+        let physics = app.world().resource::<Physics>().dim3().unwrap();
+        let mut all = physics.colliders.iter().map(|(_, c)| c);
+        let trunk = all.find(|c| c.shape().as_cylinder().is_some());
+        trunk.unwrap().translation().y
+    };
+    let before = trunk(&app);
+    let mut land = app.world_mut().get_mut::<TerrainLand>(entity).unwrap();
+    for _ in 0..400 {
+        let brush = Brush {
+            at: [5.0, 0.0],
+            radius: 6.0,
+            soft: 0.0,
+        };
+        land.apply(&brush, &Stroke::Raise(0.05)).unwrap();
+    }
+    run(&mut app, 2);
+    let raised = trunk(&app) - before;
+    assert!((raised - 20.0).abs() < 0.1, "{raised}");
+}

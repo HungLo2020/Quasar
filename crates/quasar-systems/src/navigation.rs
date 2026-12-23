@@ -41,8 +41,10 @@ pub use quasar_components::navigation::*;
 
 use crate::physics::{
     Body, BodyKind, Character, CharacterState, Dimensions, Physics, PhysicsSettings,
-    PhysicsSystems, Velocity, global, is_ladder,
+    PhysicsSystems, Velocity, global, gravity_of, is_ladder,
 };
+#[cfg(feature = "tilemap")]
+use crate::physics::{SeenTiles, seen};
 use quasar_components::level::running_levels;
 use quasar_components::multiplayer::Replica;
 use quasar_components::{InLevel, Level, OriginMoved, Transform, propagate_transforms};
@@ -221,15 +223,20 @@ impl Navigation {
     /// This searches right now. An [`Agent`] with a target searches in the
     /// background.
     ///
+    /// It passes what the [`Collider`](crate::physics::Collider) of the agent
+    /// `like` passes. Without one, everything is in its way.
+    ///
     /// In a 2D world with gravity this is the way of an agent on foot, and
     /// the places are those of its feet.
     pub fn find_path(
         &self,
         agent: &Agent,
+        like: Option<Entity>,
         from: impl Into<Vec3>,
         to: impl Into<Vec3>,
     ) -> Option<(Vec<Vec3>, bool)> {
-        self.crowd.find_path(&abilities(agent), from, to, self.pull)
+        self.crowd
+            .find_path(&abilities(agent), like, from, to, self.pull)
     }
 
     /// What is wrong with the setup, if anything. Each is also printed once.
@@ -292,7 +299,7 @@ impl Navigation {
                 continue;
             };
             if told.steers
-                && let Some(problem) = drive(world, &agents[i], &mut self.crowd, &told, dt)
+                && let Some(problem) = drive(world, level, &agents[i], &mut self.crowd, &told, dt)
             {
                 self.problem(problem);
             }
@@ -375,7 +382,6 @@ fn run(world: &mut World) {
     }
     let dt = world.resource::<Clock>().step_duration().as_secs_f32();
     let settings = *world.resource::<NavigationSettings>();
-    let gravity = world.resource::<PhysicsSettings>().gravity;
     let jobs = world.resource::<EngineJobs>().clone();
     let mut found: BTreeMap<InLevel, Vec<(Entity, Agent)>> = BTreeMap::new();
     let mut agents = world.query_filtered::<(Entity, &InLevel, &Agent), Without<Replica>>();
@@ -387,7 +393,6 @@ fn run(world: &mut World) {
         let two = is_flat(world);
         let step = crate::physics::step_length(world.resource::<PhysicsSettings>(), dt);
         let settings = settings.for_crowd(step);
-        let pull = if two { (-gravity.y).max(0.0) } else { 0.0 };
         let navigation = &mut *navigation;
         navigation.others.retain(|level, _| {
             let entity = level.entity();
@@ -400,7 +405,10 @@ fn run(world: &mut World) {
                 _ if found.is_empty() && !navigation.others.contains_key(&level) => continue,
                 _ => navigation.others.entry(level).or_default(),
             };
-            one.pull = pull;
+            one.pull = match two {
+                true => (-gravity_of(world, level).y).max(0.0),
+                false => 0.0,
+            };
             one.tick(world, level, found, &settings, &jobs, dt);
         }
     });
@@ -409,6 +417,7 @@ fn run(world: &mut World) {
 /// Moves an agent the way it can be moved. Returns what is wrong with it.
 fn drive(
     world: &mut World,
+    level: InLevel,
     agent: &crowd::Agent<Entity>,
     crowd: &mut Crowd<Entity>,
     told: &Told<Entity>,
@@ -416,7 +425,7 @@ fn drive(
 ) -> Option<String> {
     let (entity, velocity) = (told.id, told.velocity);
     let flat = is_flat(world);
-    let side_view = flat && world.resource::<PhysicsSettings>().gravity.y != 0.0;
+    let side_view = flat && gravity_of(world, level).y != 0.0;
     let warn = |falls: bool| {
         (falls && side_view)
             .then(|| "a 2D agent that falls needs a Character instead of a Body".to_owned())
@@ -482,7 +491,7 @@ struct Tiles {
     grid: u64,
     map: quasar_components::TileMap,
     place: quasar_components::GlobalTransform,
-    chunks: BTreeMap<(usize, (i32, i32)), u64>,
+    chunks: SeenTiles,
 }
 
 #[cfg(feature = "tilemap")]
@@ -493,9 +502,7 @@ impl Tiles {
             grid: grid.id(),
             map: world.get::<quasar_components::TileMap>(entity)?.clone(),
             place: *world.get(entity)?,
-            chunks: (0..grid.layers().len())
-                .flat_map(|l| grid.chunks(l).map(move |(at, c)| ((l, at), c.version())))
-                .collect(),
+            chunks: seen(grid),
         })
     }
 

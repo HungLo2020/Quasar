@@ -198,7 +198,7 @@ fn what_is_planned_can_be_done() {
         for (k, kind) in kinds.iter().enumerate() {
             let can = kind.can();
             let able = able(&can, fit(&can, [u32::MAX; 2]), GRAVITY, STEP);
-            let side = Side::new(ground.clone(), able, strips(&*ground, &able.fit, 0.0));
+            let side = Side::new(ground.clone(), able, strips(ground.tiles(), &able.fit, 0.0));
             for _ in 0..12 {
                 let mut place = || {
                     Vec2::new(

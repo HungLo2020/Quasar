@@ -317,7 +317,7 @@ fn paths_can_be_asked_for() {
     tick(&mut app);
     let navigation = app.world().resource::<Navigation>();
     let (path, reached) = navigation
-        .find_path(&Agent::default(), [-4.0, 0.0, 0.0], [4.0, 0.0, 0.0])
+        .find_path(&Agent::default(), None, [-4.0, 0.0, 0.0], [4.0, 0.0, 0.0])
         .unwrap();
     assert!(reached);
     assert!(path[0].abs_diff_eq(Vec3::new(-4.0, 0.0, 0.0), 1e-5));
@@ -397,4 +397,122 @@ fn solid_tiles_are_walls_until_they_are_dug_out() {
             "{at}"
         );
     });
+}
+
+/// The example of [`Agent`].
+#[test]
+fn a_patrol_walks_back_and_forth() {
+    let mut app = three();
+    app.add_systems(FixedTick, |mut guards: Query<(&mut Agent, &AgentState)>| {
+        for (mut guard, state) in &mut guards {
+            if state.status == AgentStatus::Arrived {
+                let goal = if state.goal.x > 0.0 { -4.0 } else { 4.0 };
+                guard.go_to(Vec3::new(goal, 0.0, 0.0));
+            }
+        }
+    });
+    let e = agent(&mut app, [0.0; 3], [4.0, 0.0, 0.0]);
+    let (mut side, mut turns) = (-1.0, 0);
+    for _ in 0..400 {
+        tick(&mut app);
+        let x = place(&app, e).x;
+        if x * side > 3.8 {
+            side = -side;
+            turns += 1;
+        } else if turns == 0 && x > 3.8 {
+            (side, turns) = (-1.0, 1);
+        }
+    }
+    // Eight units take it 2.7 of the 20 seconds.
+    assert!(turns >= 6, "{turns}");
+}
+
+#[test]
+fn agents_fall_as_their_level_pulls() {
+    use quasar_components::Level;
+    // Seen from above, but for one level that is seen from the side.
+    let mut app = app(PhysicsPlugin::two_d().with_gravity([0.0; 3]));
+    let level = Level::new("cave").with_gravity([0.0, -9.81, 0.0]);
+    let level = app.world_mut().spawn(level).id();
+    let floor = [([0.0, -0.5], [40.0, 1.0]), ([6.0, 0.5], [6.0, 1.0])];
+    for ([x, y], [wide, high]) in floor {
+        app.world_mut().spawn((
+            Collider::rectangle(wide, high),
+            Transform::from_xyz(x, y, 0.0),
+            ChildOf(level),
+        ));
+    }
+    let mut agent = Agent {
+        jump: 7.0,
+        stop_distance: 0.2,
+        ..Default::default()
+    };
+    agent.go_to([6.0, 1.0, 0.0]);
+    let e = app.world_mut().spawn((
+        agent,
+        Character::default(),
+        Collider::capsule(0.4, 1.8),
+        Transform::from_xyz(-3.0, 0.92, 0.0),
+        ChildOf(level),
+    ));
+    let e = e.id();
+    arrive(&mut app, e, 200, |_, _| {});
+    assert!((place(&app, e).y - 1.9).abs() < 0.1, "{}", place(&app, e));
+}
+
+#[test]
+fn what_moves_is_no_wall_far_from_the_origin() {
+    let mut app = app(PhysicsPlugin::three_d());
+    block(&mut app, [1000.0, -0.5, 0.0], [40.0, 1.0, 40.0]);
+    agent(&mut app, [985.0, 0.0, 0.0], [985.0, 0.0, 0.0]);
+    let cart = block(&mut app, [1000.0, 1.5, -2.0], [1.0, 3.0, 12.0]);
+    app.world_mut().entity_mut(cart).insert((
+        Body {
+            kind: BodyKind::Kinematic,
+            ..Default::default()
+        },
+        Velocity {
+            linear: Vec3::Z * 3.0,
+            ..Default::default()
+        },
+    ));
+    for _ in 0..20 {
+        tick(&mut app);
+    }
+    let navigation = app.world().resource::<Navigation>();
+    let (from, to) = ([996.0, 0.0, 0.0], [1004.0, 0.0, 0.0]);
+    let (path, reached) = navigation
+        .find_path(&Agent::default(), None, from, to)
+        .unwrap();
+    assert!(reached && path.len() == 2, "{path:?}");
+}
+
+#[test]
+fn a_path_asked_for_is_that_of_the_agent_and_the_settings() {
+    let mut app = three();
+    let gate = block(&mut app, [0.0, 1.5, 0.0], [1.0, 3.0, 40.0]);
+    app.world_mut().get_mut::<Collider>(gate).unwrap().layer = "gate".into();
+    let ghost = agent(&mut app, [-15.0, 0.0, 0.0], [-15.0, 0.0, 0.0]);
+    app.world_mut().entity_mut(ghost).insert((
+        Character::default(),
+        Collider {
+            ignores: vec!["gate".into()],
+            ..Collider::capsule(0.4, 1.8)
+        },
+    ));
+    let ask = |app: &App, like| {
+        let navigation = app.world().resource::<Navigation>();
+        let (from, to) = ([-4.0, 0.0, 0.0], [4.0, 0.0, 0.0]);
+        let found = navigation.find_path(&Agent::default(), like, from, to);
+        found.unwrap().1
+    };
+    tick(&mut app);
+    tick(&mut app);
+    assert!(!ask(&app, None));
+    assert!(ask(&app, Some(ghost)));
+    app.world_mut()
+        .resource_mut::<NavigationSettings>()
+        .search_limit = 3;
+    tick(&mut app);
+    assert!(!ask(&app, Some(ghost)));
 }

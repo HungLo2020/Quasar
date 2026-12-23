@@ -320,3 +320,83 @@ fn toward_goes_as_near_as_it_can() {
     let cancel = SearchOptions::default().with_cancel(Arc::new(AtomicBool::new(true)));
     assert!(astar_toward(&Chain(12), 2, Some(5), |_| 0.0, cancel).is_none());
 }
+
+fn cell(x: i32, y: i32) -> GridCell<2> {
+    GridCell::new2(x, y)
+}
+
+#[test]
+fn a_line_does_not_cut_corners_the_grid_forbids() {
+    let mut grid = Grid::<2>::new([4, 4]).unwrap();
+    grid.set_blocked(cell(0, 1), true).unwrap();
+    assert!(!grid.line_of_sight(cell(0, 0), cell(1, 1)));
+    assert!(!grid.line_of_sight(cell(1, 1), cell(0, 0)));
+    let path = grid
+        .find_smoothed_path(cell(0, 0), cell(1, 1), SearchOptions::default())
+        .path()
+        .unwrap();
+    assert_eq!(path.nodes, [cell(0, 0), cell(1, 0), cell(1, 1)]);
+    grid.set_corner_cutting(true);
+    assert!(grid.line_of_sight(cell(0, 0), cell(1, 1)));
+}
+
+#[test]
+fn a_line_sees_every_cell_it_passes_through() {
+    // It clips (6, 2) for less than a hundredth of its way.
+    let mut grid = Grid::<2>::new([32, 8]).unwrap();
+    assert!(grid.line_of_sight(cell(0, 0), cell(17, 4)));
+    grid.set_blocked(cell(6, 2), true).unwrap();
+    assert!(!grid.line_of_sight(cell(0, 0), cell(17, 4)));
+    assert!(!grid.line_of_sight(cell(17, 4), cell(0, 0)));
+}
+
+#[test]
+fn smoothing_stays_out_of_dear_ground() {
+    let mut grid = Grid::<2>::new([11, 5]).unwrap();
+    for x in 2..9 {
+        for y in 0..3 {
+            grid.set_cost(cell(x, y), 10.0).unwrap();
+        }
+    }
+    let (from, to) = (cell(0, 1), cell(10, 1));
+    let options = SearchOptions::default();
+    let plain = grid.find_path(from, to, options.clone()).path().unwrap();
+    let smooth = grid.find_smoothed_path(from, to, options).path().unwrap();
+    assert!(smooth.nodes.len() < plain.nodes.len());
+    for pair in smooth.nodes.windows(2) {
+        assert!(
+            pair.iter().all(|c| grid.cost(*c) == Some(1.0)),
+            "{:?}",
+            smooth.nodes
+        );
+    }
+    assert!(smooth.nodes.len() > 2, "{:?}", smooth.nodes);
+}
+
+#[test]
+fn a_smoothed_path_costs_what_its_way_costs() {
+    let grid = Grid::<2>::new([9, 9]).unwrap();
+    let path = grid
+        .find_smoothed_path(cell(0, 0), cell(8, 8), SearchOptions::default())
+        .path()
+        .unwrap();
+    assert!(
+        (path.cost - 8.0 * 2f64.sqrt()).abs() < 1e-3,
+        "{}",
+        path.cost
+    );
+}
+
+#[test]
+fn a_cheap_road_is_worth_a_detour() {
+    let mut grid = Grid::<2>::new([11, 5]).unwrap();
+    for x in 0..11 {
+        grid.set_cost(cell(x, 3), 0.1).unwrap();
+    }
+    let (from, to) = (cell(0, 0), cell(10, 0));
+    let options = SearchOptions::default();
+    let found = grid.find_path(from, to, options.clone()).path().unwrap();
+    let best = grid.find_path_dijkstra(from, to, options).path().unwrap();
+    assert!((found.cost - best.cost).abs() < 1e-3);
+    assert!(found.nodes.contains(&cell(5, 3)));
+}

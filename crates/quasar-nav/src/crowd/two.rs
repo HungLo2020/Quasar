@@ -18,8 +18,7 @@ fn in_the_way(kind: Kind) -> bool {
 }
 
 fn still(a: &Pose, b: &Pose) -> bool {
-    let room = 1e-3 * a.translation.abs().max_element().max(1.0);
-    a.translation.abs_diff_eq(b.translation, room)
+    same_place(a.translation.to_array(), b.translation.to_array(), 1e-3)
         && (a.rotation.angle() - b.rotation.angle()).abs() < 1e-3
 }
 
@@ -76,15 +75,12 @@ impl Ground for Parts {
     }
 
     fn tiles(&self) -> Option<[f32; 2]> {
-        let mut found: Vec<[f32; 2]> = self
-            .0
+        self.0
             .iter()
             .filter(|p| p.pose.rotation.angle().abs() < 1e-3)
             .filter_map(|p| Some([p.shape.as_voxels()?.voxel_size().x, p.pose.translation.x]))
-            .collect();
-        // The finest, whatever order they come in.
-        found.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-        found.first().copied()
+            // The finest, whatever order they come in.
+            .min_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])))
     }
 }
 

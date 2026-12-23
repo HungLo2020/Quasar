@@ -17,8 +17,8 @@ fn in_the_way(kind: Kind) -> bool {
 }
 
 fn still(a: &Pose, b: &Pose) -> bool {
-    let room = 1e-3 * a.translation.abs().max_element().max(1.0);
-    a.translation.abs_diff_eq(b.translation, room) && a.rotation.dot(b.rotation).abs() > 1.0 - 1e-6
+    same_place(a.translation.to_array(), b.translation.to_array(), 1e-3)
+        && a.rotation.dot(b.rotation).abs() > 1.0 - 1e-6
 }
 
 impl Ground for Parts {

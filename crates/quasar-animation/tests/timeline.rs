@@ -74,16 +74,26 @@ fn track_sampling_covers_step_linear_smooth_and_boundaries() {
 
 #[test]
 fn quaternion_interpolation_takes_the_shortest_path() {
-    let a = [0.0, 0.0, 0.0, 1.0];
-    let b = [0.0, 0.0, 0.0, -1.0];
-    let blended = Value::Quat(a).lerp(Value::Quat(b), 0.5).unwrap();
-    let quat = blended.as_quat().unwrap();
-    assert!((0.0..=1.0).contains(&quat[3].abs()));
-    let c = [0.0, 0.0, 1.0, 0.0];
-    let blended = Value::Quat(a).lerp(Value::Quat(c), 0.5).unwrap();
-    let quat = blended.as_quat().unwrap();
-    let norm = quat.iter().map(|value| value * value).sum::<f32>().sqrt();
-    assert!((norm - 1.0).abs() < 1e-5);
+    let about_z = |degrees: f32| {
+        let half = degrees.to_radians() / 2.0;
+        [0.0, 0.0, half.sin(), half.cos()]
+    };
+    let same_rotation = |left: [f32; 4], right: [f32; 4]| {
+        let dot: f32 = left.iter().zip(&right).map(|(l, r)| l * r).sum();
+        (dot.abs() - 1.0).abs() < 1e-5
+    };
+    let none = about_z(0.0);
+    let quarter = about_z(90.0);
+    // The same rotations, written with the other sign.
+    for (to, middle) in [
+        (none.map(|v| -v), none),
+        (quarter, about_z(45.0)),
+        (quarter.map(|v| -v), about_z(45.0)),
+    ] {
+        let blended = Value::Quat(none).lerp(Value::Quat(to), 0.5).unwrap();
+        let blended = blended.as_quat().unwrap();
+        assert!(same_rotation(blended, middle), "{to:?} gave {blended:?}");
+    }
 }
 
 #[test]
@@ -223,4 +233,22 @@ fn poses_blend_matching_and_disjoint_properties() {
     let zero = left.blend(&right, f32::NAN);
     assert_eq!(zero.f32("a"), Some(0.0));
     assert_eq!(zero.f32("only_right"), Some(2.0));
+}
+
+#[test]
+fn a_clip_can_play_backwards_from_its_end() {
+    let mut player = Player::new(linear_clip(), LoopMode::Once);
+    player.set_speed(-1.0).unwrap();
+    player.reset();
+    assert_eq!(player.time(), 1.0);
+    let names = |playback: Playback| {
+        let names = playback.events.into_iter().map(|event| event.marker);
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(names(player.advance(0.25).unwrap()), Vec::<String>::new());
+    assert!(player.is_playing());
+    // In the order they are passed.
+    assert_eq!(names(player.advance(1.0).unwrap()), ["mid", "start"]);
+    assert_eq!(player.time(), 0.0);
+    assert!(!player.is_playing());
 }

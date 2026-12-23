@@ -1,7 +1,13 @@
 use crate::error::{NavError, NavResult};
-use crate::graph::{
-    Graph, Neighbor, Path, SearchOptions, SearchOutcome, astar, dijkstra, smooth_path,
-};
+use crate::graph::{Graph, Neighbor, SearchOptions, SearchOutcome, astar, dijkstra, smooth_path};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A number that no grid had before, so that different grids never look the
+/// same by their version.
+fn next_version() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct GridCell<const N: usize> {
@@ -33,12 +39,14 @@ impl<const N: usize> std::fmt::Display for GridCell<N> {
 }
 
 /// Caller-owned N-dimensional grid graph with per-cell costs and invalidation.
-/// A version counter increments whenever blocking or costs change.
+/// [`version`](Self::version) changes whenever blocking or costs do.
 #[derive(Clone, Debug)]
 pub struct Grid<const N: usize> {
     dimensions: [u32; N],
     blocked: Vec<bool>,
     costs: Vec<f32>,
+    /// No cell costs less.
+    cheapest: f32,
     diagonal: bool,
     corner_cutting: bool,
     version: u64,
@@ -57,10 +65,11 @@ impl<const N: usize> Grid<N> {
         Ok(Self {
             dimensions,
             costs: vec![1.0; count],
+            cheapest: 1.0,
             blocked,
             diagonal: true,
             corner_cutting: false,
-            version: 0,
+            version: next_version(),
         })
     }
 
@@ -89,18 +98,20 @@ impl<const N: usize> Grid<N> {
         self.blocked.is_empty()
     }
 
+    /// Goes up with every change. Two grids only have the same one when one
+    /// is an unchanged copy of the other.
     pub fn version(&self) -> u64 {
         self.version
     }
 
     pub fn set_diagonal(&mut self, diagonal: bool) {
         self.diagonal = diagonal;
-        self.version = self.version.wrapping_add(1);
+        self.version = next_version();
     }
 
     pub fn set_corner_cutting(&mut self, corner_cutting: bool) {
         self.corner_cutting = corner_cutting;
-        self.version = self.version.wrapping_add(1);
+        self.version = next_version();
     }
 
     pub fn index(&self, cell: GridCell<N>) -> NavResult<usize> {
@@ -141,14 +152,14 @@ impl<const N: usize> Grid<N> {
         self.index(cell).ok().map(|index| self.costs[index])
     }
 
-    /// Returns whether the state changed. Changing any cell increments `version`.
+    /// Returns whether the state changed. A change gives it a new `version`.
     pub fn set_blocked(&mut self, cell: GridCell<N>, blocked: bool) -> NavResult<bool> {
         let index = self.index(cell)?;
         if self.blocked[index] == blocked {
             return Ok(false);
         }
         self.blocked[index] = blocked;
-        self.version = self.version.wrapping_add(1);
+        self.version = next_version();
         Ok(true)
     }
 
@@ -159,7 +170,8 @@ impl<const N: usize> Grid<N> {
         let index = self.index(cell)?;
         if self.costs[index] != cost {
             self.costs[index] = cost;
-            self.version = self.version.wrapping_add(1);
+            self.cheapest = self.cheapest.min(cost);
+            self.version = next_version();
         }
         Ok(())
     }
@@ -176,74 +188,13 @@ impl<const N: usize> Grid<N> {
         Ok(changed)
     }
 
+    /// Where one step from `cell` can lead, always in the same order. None
+    /// for a cell outside the grid.
     pub fn neighbors_into(&self, cell: GridCell<N>, output: &mut Vec<Neighbor<GridCell<N>>>) {
         output.clear();
-        if let Ok(center) = self.index(cell) {
-            self.neighbors_in_bounds(cell, center, output);
+        let Ok(center) = self.index(cell) else {
             return;
-        }
-        let offsets = 3usize.pow(N as u32);
-        for linear in 0..offsets {
-            let mut digits = linear;
-            let mut offset = [0i32; N];
-            let mut nonzero = 0usize;
-            for value in &mut offset {
-                let digit = digits % 3;
-                digits /= 3;
-                *value = digit as i32 - 1;
-                nonzero += usize::from(digit != 1);
-            }
-            if nonzero == 0 {
-                continue;
-            }
-            if nonzero > 1 && !self.diagonal {
-                continue;
-            }
-            let mut target = cell.coords;
-            for axis in 0..N {
-                target[axis] += offset[axis];
-            }
-            let target = GridCell::new(target);
-            let Ok(index) = self.index(target) else {
-                continue;
-            };
-            if self.blocked[index] {
-                continue;
-            }
-            if nonzero > 1 && !self.corner_cutting {
-                let mut blocked_corner = false;
-                for axis in 0..N {
-                    if offset[axis] == 0 {
-                        continue;
-                    }
-                    let mut intermediate = cell.coords;
-                    intermediate[axis] += offset[axis];
-                    if self.is_blocked(GridCell::new(intermediate)) {
-                        blocked_corner = true;
-                        break;
-                    }
-                }
-                if blocked_corner {
-                    continue;
-                }
-            }
-            let step = if nonzero > 1 {
-                std::f32::consts::SQRT_2
-            } else {
-                1.0
-            };
-            output.push(Neighbor::new(target, self.costs[index] * step));
-        }
-    }
-
-    /// Same neighbours, in the same order, as the general loop below, but
-    /// with indexes computed from strides instead of per-axis rescans.
-    fn neighbors_in_bounds(
-        &self,
-        cell: GridCell<N>,
-        center: usize,
-        output: &mut Vec<Neighbor<GridCell<N>>>,
-    ) {
+        };
         let mut strides = [0isize; N];
         let mut stride = 1isize;
         for (slot, dimension) in strides.iter_mut().zip(self.dimensions) {
@@ -335,64 +286,109 @@ impl<const N: usize> Grid<N> {
         dijkstra(self, start, goal, options)
     }
 
+    /// [`find_path`](Self::find_path) with only the corners of the way.
+    ///
+    /// It takes a straight line where [`line_of_sight`](Self::line_of_sight)
+    /// allows it and the line is no dearer than the cells it replaces. The
+    /// cost is that of the way before it was straightened.
     pub fn find_smoothed_path(
         &self,
         start: GridCell<N>,
         goal: GridCell<N>,
         options: SearchOptions,
     ) -> SearchOutcome<GridCell<N>> {
-        match self.find_path(start, goal, options) {
-            SearchOutcome::Found(path) => {
-                let nodes = smooth_path(&path.nodes, |left, right| self.line_of_sight(left, right));
-                let cost = path_cost(self, &nodes);
-                SearchOutcome::Found(Path {
-                    visited: path.visited,
-                    nodes,
-                    cost,
-                })
+        let mut outcome = self.find_path(start, goal, options);
+        if let SearchOutcome::Found(path) = &mut outcome {
+            // What the way costs up to each of its cells, as `line_cost`
+            // counts it: half a step in one cell and half in the next.
+            let mut costs = vec![0.0; path.nodes.len()];
+            for (i, pair) in path.nodes.windows(2).enumerate() {
+                costs[i + 1] = costs[i] + self.line_cost(pair[0], pair[1]).unwrap_or(0.0);
             }
-            other => other,
+            let places: Vec<usize> = (0..path.nodes.len()).collect();
+            let corners = smooth_path(&places, |a, b| {
+                self.line_cost(path.nodes[a], path.nodes[b])
+                    .is_some_and(|cost| cost <= (costs[b] - costs[a]) * (1.0 + 1e-6))
+            });
+            path.nodes = corners.into_iter().map(|i| path.nodes[i]).collect();
         }
+        outcome
     }
 
+    /// The least it can cost to get from one cell to another.
     pub fn heuristic(&self, start: GridCell<N>, goal: GridCell<N>) -> f32 {
         if N == 2 {
             let dx = (goal.coords[0] - start.coords[0]).abs() as f32;
             let dy = (goal.coords[1] - start.coords[1]).abs() as f32;
             let min = dx.min(dy);
             let max = dx.max(dy);
-            return max + (std::f32::consts::SQRT_2 - 1.0) * min;
+            return (max + (std::f32::consts::SQRT_2 - 1.0) * min) * self.cheapest;
         }
         let mut maximum = 0i32;
         for axis in 0..N {
             maximum = maximum.max((goal.coords[axis] - start.coords[axis]).abs());
         }
-        maximum as f32
+        maximum as f32 * self.cheapest
     }
 
-    /// Conservative cell-sampled line-of-sight used by path smoothing.
+    /// Whether the straight line between the middles of two cells is free:
+    /// every cell it passes through is open, and unless corner cutting is on,
+    /// so are those beside it where it goes exactly through a corner.
     pub fn line_of_sight(&self, start: GridCell<N>, goal: GridCell<N>) -> bool {
-        if self.is_blocked(start) || self.is_blocked(goal) {
-            return false;
+        self.line_cost(start, goal).is_some()
+    }
+
+    /// What the ground costs along a [line of sight](Self::line_of_sight), by
+    /// how far it goes through each cell. `None` when something is in the way.
+    fn line_cost(&self, start: GridCell<N>, goal: GridCell<N>) -> Option<f64> {
+        let mut index = self.index(start).ok()? as isize;
+        self.index(goal).ok()?;
+        if self.blocked[index as usize] {
+            return None;
         }
-        let mut steps = 1usize;
-        let mut difference = [0i32; N];
-        for (axis, value) in difference.iter_mut().enumerate() {
-            *value = goal.coords[axis] - start.coords[axis];
-            steps = steps.max(value.unsigned_abs() as usize * 4);
+        let mut strides = [0isize; N];
+        let mut lengths = [0i64; N];
+        let mut stride = 1isize;
+        for axis in 0..N {
+            let way = goal.coords[axis] - start.coords[axis];
+            strides[axis] = stride * way.signum() as isize;
+            lengths[axis] = i64::from(way.abs());
+            stride *= self.dimensions[axis] as isize;
         }
-        for step in 0..=steps {
-            let t = step as f32 / steps as f32;
-            let mut coordinate = [0i32; N];
+        let length = lengths.iter().map(|l| (l * l) as f64).sum::<f64>().sqrt();
+        // The line leaves its `k`th cell along an axis at `(2k + 1) / 2n` of
+        // its way, when it crosses `n` of them.
+        let mut crossed = [0i64; N];
+        let (mut cost, mut before) = (0.0, 0.0);
+        loop {
+            let mut next: Option<(i64, i64)> = None;
             for axis in 0..N {
-                coordinate[axis] =
-                    start.coords[axis] + (difference[axis] as f32 * t).round() as i32;
+                let (at, of) = (2 * crossed[axis] + 1, lengths[axis]);
+                if crossed[axis] < of && next.is_none_or(|(a, o)| at * o < a * of) {
+                    next = Some((at, of));
+                }
             }
-            if self.is_blocked(GridCell::new(coordinate)) {
-                return false;
+            let here = f64::from(self.costs[index as usize]);
+            let Some((at, of)) = next else {
+                return Some(cost + here * (1.0 - before) * length);
+            };
+            let part = at as f64 / (2 * of) as f64;
+            cost += here * (part - before) * length;
+            before = part;
+            let from = index;
+            let mut corner_free = true;
+            for axis in 0..N {
+                let same = (2 * crossed[axis] + 1) * of == at * lengths[axis];
+                if crossed[axis] < lengths[axis] && same {
+                    crossed[axis] += 1;
+                    index += strides[axis];
+                    corner_free &= !self.blocked[(from + strides[axis]) as usize];
+                }
+            }
+            if self.blocked[index as usize] || !(corner_free || self.corner_cutting) {
+                return None;
             }
         }
-        true
     }
 }
 
@@ -428,53 +424,20 @@ fn cell_count<const N: usize>(dimensions: [u32; N]) -> NavResult<usize> {
     Ok(count)
 }
 
-fn path_cost<const N: usize>(grid: &Grid<N>, nodes: &[GridCell<N>]) -> f64 {
-    let mut cost = 0.0f64;
-    for pair in nodes.windows(2) {
-        let mut nonzero = 0usize;
-        for axis in 0..N {
-            nonzero += usize::from(pair[1].coords[axis] != pair[0].coords[axis]);
-        }
-        let step = if nonzero > 1 {
-            f64::from(std::f32::consts::SQRT_2)
-        } else {
-            1.0
-        };
-        cost += f64::from(grid.cost(pair[1]).unwrap_or(1.0)) * step;
-    }
-    cost
-}
-
 #[cfg(feature = "spatial")]
 impl Grid<2> {
-    /// Marks every cell whose center is covered by an AABB. Returns the number
-    /// of cells whose state changed.
+    /// Blocks or frees every cell that an AABB reaches into. Returns the
+    /// number of cells whose state changed.
     pub fn set_aabb_blocked(
         &mut self,
         aabb: quasar_spatial::Aabb<2>,
         blocked: bool,
     ) -> NavResult<usize> {
-        let min_x = aabb.min[0].floor() as i64;
-        let min_y = aabb.min[1].floor() as i64;
-        let max_x = aabb.max[0].ceil() as i64;
-        let max_y = aabb.max[1].ceil() as i64;
-        let width = (max_x - min_x).max(0);
-        let height = (max_y - min_y).max(0);
-        let cells =
-            u64::try_from(width.saturating_mul(height)).map_err(|_| NavError::InvalidDimensions)?;
-        if cells > 1_000_000 {
-            return Err(NavError::InvalidDimensions);
-        }
+        let first = aabb.min.map(|v| v.floor().max(0.0) as u32);
+        let end = [0, 1].map(|i| (aabb.max[i].ceil().max(0.0) as u32).min(self.dimensions[i]));
         let mut changed = 0;
-        for y in min_y..max_y {
-            for x in min_x..max_x {
-                if x < 0
-                    || y < 0
-                    || x >= self.dimensions[0] as i64
-                    || y >= self.dimensions[1] as i64
-                {
-                    continue;
-                }
+        for y in first[1]..end[1] {
+            for x in first[0]..end[0] {
                 changed +=
                     usize::from(self.set_blocked(GridCell::new2(x as i32, y as i32), blocked)?);
             }

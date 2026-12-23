@@ -285,7 +285,11 @@ pub struct Crowd<K> {
     #[cfg(feature = "crowd2d")]
     side_walkers: BTreeMap<K, walker::SideWalker>,
     flat: bool,
-    step: f32,
+    /// How it looked for ways in the last tick.
+    settings: CrowdSettings,
+    /// [`Ground::tiles`] of the ground.
+    #[cfg(feature = "crowd2d")]
+    tiles: Option<[f32; 2]>,
 }
 
 impl<K> Default for Crowd<K> {
@@ -302,7 +306,9 @@ impl<K> Default for Crowd<K> {
             #[cfg(feature = "crowd2d")]
             side_walkers: BTreeMap::new(),
             flat: false,
-            step: CrowdSettings::default().step,
+            settings: CrowdSettings::default(),
+            #[cfg(feature = "crowd2d")]
+            tiles: None,
         }
     }
 }
@@ -355,23 +361,25 @@ impl<K: Copy + Ord> Crowd<K> {
     /// corners from start to end, and whether it gets there or only near.
     /// `None` when it can't stand at `from`, or before the first look.
     ///
-    /// This searches right now. An agent with a goal searches in the
+    /// This searches right now, with the settings of the last
+    /// [`update`](Self::update). An agent with a goal searches in the
     /// background.
+    ///
+    /// It passes what the collider of the agent `like` passes. Without one,
+    /// everything is in its way.
     ///
     /// `gravity` above 0 asks for the way on foot through a 2D world seen
     /// from the side. The places are then those of its feet.
     pub fn find_path(
         &self,
         can: &Abilities,
+        like: Option<K>,
         from: impl Into<Vec3>,
         to: impl Into<Vec3>,
         #[cfg_attr(not(feature = "crowd2d"), expect(unused_variables))] gravity: f32,
     ) -> Option<(Vec<Vec3>, bool)> {
-        let settings = CrowdSettings {
-            step: self.step,
-            ..Default::default()
-        };
-        let fit = fit(can, [u32::MAX; 2]);
+        let settings = &self.settings;
+        let fit = fit(can, like.map_or([u32::MAX; 2], |k| self.layers(k)));
         #[cfg(feature = "crowd2d")]
         if self.flat && gravity > 0.0 {
             let able = able(can, fit, gravity, settings.step);
@@ -379,12 +387,12 @@ impl<K: Copy + Ord> Crowd<K> {
                 Some(side) => side.clone(),
                 None => {
                     let ground = self.ground.clone()?;
-                    let strips = side::strips(&*ground, &fit, settings.cell_size);
+                    let strips = side::strips(self.tiles, &fit, settings.cell_size);
                     Arc::new(side::Side::new(ground, able, strips))
                 }
             };
             let (from, to) = (from.into().truncate(), to.into().truncate());
-            let route = side.route(from, to, false, settings.search_limit as usize)?;
+            let route = side.route(from, to, false, walker::most(settings))?;
             let corners = route.legs.iter().map(|l| l.to);
             let points = [route.start].into_iter().chain(corners);
             return Some((points.map(|p| p.extend(0.0)).collect(), route.reached));
@@ -394,7 +402,7 @@ impl<K: Copy + Ord> Crowd<K> {
             None => Arc::new(Map::new(
                 self.ground.clone()?,
                 fit,
-                cell_size(&settings, &fit),
+                cell_size(settings, &fit),
                 self.flat,
             )),
         };
@@ -468,6 +476,10 @@ impl<K: Copy + Ord> Crowd<K> {
         for side in self.sides.values_mut() {
             *side = Arc::new(side.renewed(ground.clone(), &areas));
         }
+        #[cfg(feature = "crowd2d")]
+        {
+            self.tiles = ground.tiles();
+        }
         self.ground = Some(ground);
         self.version += 1;
     }
@@ -506,7 +518,7 @@ impl<K: Copy + Ord> Crowd<K> {
         dt: f32,
     ) -> Vec<Told<K>> {
         self.tick += 1;
-        self.step = settings.step;
+        self.settings = *settings;
         let usable = agents.iter().filter(|a| a.at.is_finite());
         let mut movers: Vec<Mover<K>> = usable
             .map(|agent| Mover {
@@ -553,7 +565,8 @@ impl<K: Copy + Ord> Crowd<K> {
             let at = movers[i].at;
             maps[i].open(at, raise(flat, to.to_array(), at.y))
         });
-        for (mover, (plan, velocity)) in movers.iter().zip(plans.iter().zip(&velocities)) {
+        let found = plans.iter().zip(&velocities).zip(&maps);
+        for (mover, ((plan, velocity), map)) in movers.iter().zip(found) {
             let Some(walker) = self.walkers.get_mut(&mover.id) else {
                 continue;
             };
@@ -561,7 +574,7 @@ impl<K: Copy + Ord> Crowd<K> {
             let steers = plan.active || walker.driven;
             walker.driven = plan.active;
             let velocity = raise(flat, velocity.to_array(), 0.0);
-            told.push(walker.told(mover, velocity, steers));
+            told.push(walker.told(mover, map.cell, velocity, steers));
         }
         told
     }
@@ -718,9 +731,7 @@ impl Walker {
         let moved = goal.distance(self.goal);
         let wanted = match &self.route {
             None => true,
-            Some(route) if self.arrived && route.reached => {
-                moved > map.cell && mover.at.distance(goal) > mover.can.stop_distance + map.cell
-            }
+            Some(route) if self.arrived && route.reached => self.is_left(mover, goal, map.cell),
             Some(route) => {
                 let far = mover.at.distance(goal) * 0.1;
                 let corner = route.points.get(self.next);
@@ -752,6 +763,12 @@ impl Walker {
             version,
             goal,
         });
+    }
+
+    /// Whether its goal went on from where the route leads, and it is not at
+    /// the new one either.
+    fn is_left(&self, mover: &Mover<impl Copy>, goal: Vec3, cell: f32) -> bool {
+        goal.distance(self.goal) > cell && mover.at.distance(goal) > mover.can.stop_distance + cell
     }
 
     /// Where it would go if it were alone.
@@ -803,7 +820,7 @@ impl Walker {
         plan
     }
 
-    fn told<K: Copy>(&self, mover: &Mover<K>, velocity: Vec3, steers: bool) -> Told<K> {
+    fn told<K: Copy>(&self, mover: &Mover<K>, cell: f32, velocity: Vec3, steers: bool) -> Told<K> {
         let Some(goal) = mover.goal else {
             return Told::idle(mover.id, steers);
         };
@@ -812,7 +829,7 @@ impl Walker {
             status: status(
                 self.route.as_ref().map(|r| r.reached),
                 self.lost,
-                self.arrived,
+                self.arrived && !self.is_left(mover, goal, cell),
             ),
             goal,
             path: match &self.route {

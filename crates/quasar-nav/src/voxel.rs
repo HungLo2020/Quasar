@@ -75,21 +75,14 @@ pub fn walkable_grid_with_up<L: ChunkLayout, T: Value>(
     mut solid: impl FnMut(T) -> bool,
 ) -> NavResult<Grid<3>> {
     let dims = bounds.dimensions();
-    let mut blocked = Vec::with_capacity((dims[0] * dims[1] * dims[2]) as usize);
-    let mut grid = Grid::<3>::new(dims)?;
-    for index in 0..grid.len() {
-        let cell = grid.cell(index).expect("index in range");
-        blocked.push(!walkable(
-            volume,
-            channel,
-            bounds.voxel(cell),
-            clearance,
-            &up,
-            &mut solid,
-        ));
-    }
-    grid = Grid::from_blocked(dims, blocked)?;
-    Ok(grid)
+    let probe = Grid::<3>::new(dims)?;
+    let blocked = (0..probe.len())
+        .map(|i| {
+            let voxel = bounds.voxel(probe.cell(i).unwrap());
+            !walkable(volume, channel, voxel, clearance, &up, &mut solid)
+        })
+        .collect();
+    Grid::from_blocked(dims, blocked)
 }
 
 /// A nav grid that blocks exactly the solid voxels (flying/swimming agents).

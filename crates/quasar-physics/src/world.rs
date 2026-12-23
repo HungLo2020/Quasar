@@ -143,6 +143,93 @@ impl EventQueue {
     }
 }
 
+/// What both worlds have: their Rapier world, its events and its queries.
+macro_rules! rapier_world {
+    ($world:ident) => {
+        impl $world {
+            pub fn raw(&self) -> &RapierWorld {
+                &self.inner
+            }
+
+            pub fn raw_mut(&mut self) -> &mut RapierWorld {
+                &mut self.inner
+            }
+
+            /// Drains collision and contact-force events since the previous drain.
+            pub fn drain_events(&self) -> PhysicsEvents<CollisionEvent, ContactForceEvent> {
+                #[cfg(feature = "events")]
+                {
+                    self.events.drain()
+                }
+                #[cfg(not(feature = "events"))]
+                {
+                    PhysicsEvents::default()
+                }
+            }
+
+            /// The first collider a ray hits. The direction need not have a length
+            /// of 1. In a [`CollisionWorld`], call [`CollisionWorld::update`] first
+            /// after changing colliders.
+            pub fn raycast(
+                &self,
+                origin: [f32; DIM],
+                direction: [f32; DIM],
+                max_distance: f32,
+                solid: bool,
+            ) -> Option<RayHit> {
+                self.raycast_filtered(
+                    origin,
+                    direction,
+                    max_distance,
+                    solid,
+                    QueryFilter::default(),
+                )
+            }
+
+            pub fn raycast_filtered(
+                &self,
+                origin: [f32; DIM],
+                direction: [f32; DIM],
+                max_distance: f32,
+                solid: bool,
+                filter: QueryFilter<'_>,
+            ) -> Option<RayHit> {
+                if !max_distance.is_finite() || max_distance < 0.0 {
+                    return None;
+                }
+                let ray = make_ray(origin, direction)?;
+                let (collider, intersection) =
+                    self.inner
+                        .cast_ray_and_get_normal(&ray, max_distance, solid, filter)?;
+                Some(ray_hit(&ray, collider, intersection))
+            }
+
+            #[cfg(feature = "spatial")]
+            pub fn spatial_index(
+                &self,
+            ) -> quasar_spatial::SpatialResult<quasar_spatial::SpatialGrid<DIM, u64>> {
+                spatial_index(&self.inner.colliders)
+            }
+        }
+
+        impl Deref for $world {
+            type Target = RapierWorld;
+            fn deref(&self) -> &Self::Target {
+                &self.inner
+            }
+        }
+        impl DerefMut for $world {
+            fn deref_mut(&mut self) -> &mut Self::Target {
+                &mut self.inner
+            }
+        }
+    };
+}
+
+#[cfg(feature = "dynamics")]
+rapier_world!(PhysicsWorld);
+rapier_world!(CollisionWorld);
+
 #[cfg(feature = "dynamics")]
 /// Caller-owned rigid-body world with explicit fixed stepping.
 pub struct PhysicsWorld {
@@ -178,14 +265,6 @@ impl PhysicsWorld {
 
     pub fn config(&self) -> WorldConfig<DIM> {
         self.config
-    }
-
-    pub fn raw(&self) -> &RapierWorld {
-        &self.inner
-    }
-
-    pub fn raw_mut(&mut self) -> &mut RapierWorld {
-        &mut self.inner
     }
 
     pub fn set_gravity(&mut self, gravity: [f32; DIM]) -> Result<(), PhysicsError> {
@@ -255,60 +334,6 @@ impl PhysicsWorld {
     pub fn simulated_seconds(&self) -> f64 {
         f64::from(self.config.step.fixed_dt) * self.fixed_steps as f64
     }
-
-    /// Drains collision and contact-force events since the previous drain.
-    pub fn drain_events(&self) -> PhysicsEvents<CollisionEvent, ContactForceEvent> {
-        #[cfg(feature = "events")]
-        {
-            self.events.drain()
-        }
-        #[cfg(not(feature = "events"))]
-        {
-            PhysicsEvents::default()
-        }
-    }
-
-    /// Convenience raycast with array inputs. The direction is normalized.
-    pub fn raycast(
-        &self,
-        origin: [f32; DIM],
-        direction: [f32; DIM],
-        max_distance: f32,
-        solid: bool,
-    ) -> Option<RayHit> {
-        self.raycast_filtered(
-            origin,
-            direction,
-            max_distance,
-            solid,
-            QueryFilter::default(),
-        )
-    }
-
-    pub fn raycast_filtered(
-        &self,
-        origin: [f32; DIM],
-        direction: [f32; DIM],
-        max_distance: f32,
-        solid: bool,
-        filter: QueryFilter<'_>,
-    ) -> Option<RayHit> {
-        if !max_distance.is_finite() || max_distance < 0.0 {
-            return None;
-        }
-        let ray = make_ray(origin, direction)?;
-        let (collider, intersection) =
-            self.inner
-                .cast_ray_and_get_normal(&ray, max_distance, solid, filter)?;
-        Some(ray_hit(&ray, collider, intersection))
-    }
-
-    #[cfg(feature = "spatial")]
-    pub fn spatial_index(
-        &self,
-    ) -> quasar_spatial::SpatialResult<quasar_spatial::SpatialGrid<DIM, u64>> {
-        spatial_index(&self.inner.colliders)
-    }
 }
 
 #[cfg(feature = "dynamics")]
@@ -318,19 +343,6 @@ impl Default for PhysicsWorld {
     }
 }
 
-#[cfg(feature = "dynamics")]
-impl Deref for PhysicsWorld {
-    type Target = RapierWorld;
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-#[cfg(feature = "dynamics")]
-impl DerefMut for PhysicsWorld {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
-    }
-}
 #[cfg(feature = "dynamics")]
 impl AsRef<RapierWorld> for PhysicsWorld {
     fn as_ref(&self) -> &RapierWorld {
@@ -488,89 +500,15 @@ impl CollisionWorld {
         self.updates
     }
 
-    pub fn raw(&self) -> &RapierWorld {
-        &self.inner
-    }
-
-    pub fn raw_mut(&mut self) -> &mut RapierWorld {
-        &mut self.inner
-    }
-
     /// Inserts a standalone collider and returns its handle.
     pub fn add_collider(&mut self, collider: impl Into<Collider>) -> ColliderHandle {
         self.inner.insert_collider(collider, None)
-    }
-
-    /// Convenience raycast with array inputs. Call [`Self::update`] first after
-    /// mutating colliders.
-    pub fn raycast(
-        &self,
-        origin: [f32; DIM],
-        direction: [f32; DIM],
-        max_distance: f32,
-        solid: bool,
-    ) -> Option<RayHit> {
-        self.raycast_filtered(
-            origin,
-            direction,
-            max_distance,
-            solid,
-            QueryFilter::default(),
-        )
-    }
-
-    pub fn raycast_filtered(
-        &self,
-        origin: [f32; DIM],
-        direction: [f32; DIM],
-        max_distance: f32,
-        solid: bool,
-        filter: QueryFilter<'_>,
-    ) -> Option<RayHit> {
-        if !max_distance.is_finite() || max_distance < 0.0 {
-            return None;
-        }
-        let ray = make_ray(origin, direction)?;
-        let (collider, intersection) =
-            self.inner
-                .cast_ray_and_get_normal(&ray, max_distance, solid, filter)?;
-        Some(ray_hit(&ray, collider, intersection))
-    }
-
-    pub fn drain_events(&self) -> PhysicsEvents<CollisionEvent, ContactForceEvent> {
-        #[cfg(feature = "events")]
-        {
-            self.events.drain()
-        }
-        #[cfg(not(feature = "events"))]
-        {
-            PhysicsEvents::default()
-        }
-    }
-
-    #[cfg(feature = "spatial")]
-    pub fn spatial_index(
-        &self,
-    ) -> quasar_spatial::SpatialResult<quasar_spatial::SpatialGrid<DIM, u64>> {
-        spatial_index(&self.inner.colliders)
     }
 }
 
 impl Default for CollisionWorld {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl Deref for CollisionWorld {
-    type Target = RapierWorld;
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-impl DerefMut for CollisionWorld {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
     }
 }
 

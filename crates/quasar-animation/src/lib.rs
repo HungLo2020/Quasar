@@ -56,7 +56,9 @@ pub use skeleton::{
     BONE_ROTATION_SUFFIX, BONE_SCALE_SUFFIX, BONE_TRANSLATION_SUFFIX, Bone, Skeleton, SkeletonPose,
     Transform,
 };
-pub use state::{Compare, Condition, ParameterValue, Parameters, StateMachine, Transition};
+pub use state::{
+    Compare, Condition, CurrentState, ParameterValue, Parameters, StateMachine, Transition,
+};
 pub use value::Value;
 
 /// Conventional property name used by the sprite adapter.

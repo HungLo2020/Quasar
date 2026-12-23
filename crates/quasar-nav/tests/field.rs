@@ -406,3 +406,53 @@ fn agents_walk_around_a_planet_with_radial_up() {
         );
     }
 }
+
+#[test]
+fn a_field_notices_that_its_grid_was_replaced() {
+    let cell = |x, y| GridCell::new2(x, y);
+    let open = Grid::<2>::from_blocked([5, 5], vec![false; 25]).unwrap();
+    let mut blocked = vec![false; 25];
+    for y in 0..4 {
+        blocked[y * 5 + 2] = true;
+    }
+    let walled = Grid::<2>::from_blocked([5, 5], blocked).unwrap();
+    let goals = [cell(4, 0)];
+    let options = FieldOptions::default();
+    let mut field = open.distance_field(&goals, &options).unwrap();
+    assert!(field.is_stale(&walled));
+    field.set_goals(&walled, &goals).unwrap();
+    let fresh = walled.distance_field(&goals, &options).unwrap();
+    assert_eq!(field.distances(), fresh.distances());
+
+    // Two copies that went their own ways differ too.
+    let (mut a, mut b) = (open.clone(), open);
+    a.set_blocked(cell(1, 1), true).unwrap();
+    b.set_blocked(cell(3, 3), true).unwrap();
+    assert!(a.distance_field(&goals, &options).unwrap().is_stale(&b));
+}
+
+/// Four dimensions have more moves than the cached masks hold.
+#[test]
+fn a_field_in_four_dimensions_costs_what_dijkstra_finds() {
+    let mut grid = Grid::<4>::new([4, 3, 3, 3]).unwrap();
+    for i in 0..grid.len() {
+        let cell = grid.cell(i).unwrap();
+        grid.set_blocked(cell, i % 5 == 2).unwrap();
+        grid.set_cost(cell, 1.0 + (i % 3) as f32).unwrap();
+    }
+    let goal = GridCell::new([0, 0, 0, 0]);
+    let options = FieldOptions::default();
+    let field = grid.distance_field(&[goal], &options).unwrap();
+    for i in 0..grid.len() {
+        let cell = grid.cell(i).unwrap();
+        let best = grid.find_path_dijkstra(cell, goal, SearchOptions::default());
+        let best = best.path().map(|p| p.cost as f32);
+        match (field.distance(cell), best) {
+            (Some(a), Some(b)) => {
+                assert!((a - b).abs() < 1e-3, "{cell}: {a} and {b}");
+                assert_eq!(field.path_from(&grid, cell).last(), Some(&goal));
+            }
+            (a, b) => assert_eq!(a, b, "{cell}"),
+        }
+    }
+}

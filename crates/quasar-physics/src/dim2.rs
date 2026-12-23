@@ -20,11 +20,6 @@ use rapier2d::math::Vector;
 /// Number of dimensions of this module's worlds.
 const DIM: usize = 2;
 
-/// Configuration alias for two dimensions.
-pub type WorldConfig2 = WorldConfig<2>;
-/// Two-dimensional step configuration.
-pub type StepConfig2 = StepConfig;
-
 fn vector(value: [f32; DIM]) -> Vector {
     Vector::new(value[0], value[1])
 }

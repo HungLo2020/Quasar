@@ -158,3 +158,89 @@ fn state_machine_updates_are_deterministic() {
     }
     assert_eq!(run(), run());
 }
+
+#[test]
+fn state_time_is_in_seconds_whatever_the_clip_does() {
+    for (loop_mode, speed) in [
+        (LoopMode::Loop, 1.0),
+        (LoopMode::Once, 1.0),
+        (LoopMode::Loop, 0.1),
+        (LoopMode::Loop, 0.0),
+    ] {
+        let mut machine = StateMachine::new();
+        let layer = machine.add_layer("base");
+        for name in ["wait", "leave"] {
+            machine
+                .add_state(layer, name, clip(name, 0.0), loop_mode, speed)
+                .unwrap();
+        }
+        let later = Condition::StateTimeGreater(3.0);
+        machine
+            .add_transition(layer, Transition::from_any("leave", 0.0, later).unwrap())
+            .unwrap();
+        for _ in 0..12 {
+            machine.update(0.25).unwrap();
+        }
+        assert_eq!(machine.current_state(layer), Some("wait"));
+        assert_eq!(machine.state_time(layer), Some(3.0));
+        machine.update(0.25).unwrap();
+        assert_eq!(machine.current_state(layer), Some("leave"));
+        assert_eq!(machine.state_time(layer), Some(0.0));
+    }
+}
+
+#[test]
+fn a_state_can_play_its_clip_backwards_once() {
+    let mut machine = StateMachine::new();
+    let layer = machine.add_layer("base");
+    let open = Clip::new(
+        "open",
+        1.0,
+        vec![
+            Track::new(
+                "x",
+                Interpolation::Linear,
+                vec![
+                    Keyframe::new(0.0, Value::Float(0.0)),
+                    Keyframe::new(1.0, Value::Float(8.0)),
+                ],
+            )
+            .unwrap(),
+        ],
+        vec![],
+    );
+    let open = Arc::new(open.unwrap());
+    machine
+        .add_state(layer, "opening", open.clone(), LoopMode::Once, 1.0)
+        .unwrap();
+    machine
+        .add_state(layer, "closing", open, LoopMode::Once, -1.0)
+        .unwrap();
+    let close = Condition::Trigger("close".into());
+    machine
+        .add_transition(layer, Transition::from_any("closing", 0.0, close).unwrap())
+        .unwrap();
+    machine.update(1.0).unwrap();
+    machine.trigger("close");
+    machine.update(0.25).unwrap();
+    assert_eq!(machine.value("x"), Some(Value::Float(8.0)));
+    machine.update(0.25).unwrap();
+    assert_eq!(machine.value("x"), Some(Value::Float(6.0)));
+    machine.update(1.0).unwrap();
+    assert_eq!(machine.value("x"), Some(Value::Float(0.0)));
+}
+
+#[test]
+fn markers_come_in_the_order_they_are_passed() {
+    let steps = vec![Marker::new(0.1, "left"), Marker::new(0.9, "right")];
+    let walk = Arc::new(Clip::new("walk", 1.0, vec![], steps).unwrap());
+    let mut machine = StateMachine::new();
+    let layer = machine.add_layer("base");
+    machine
+        .add_state(layer, "walk", walk, LoopMode::Loop, 1.0)
+        .unwrap();
+    machine.update(0.85).unwrap();
+    let events = machine.update(0.3).unwrap().events;
+    let names: Vec<_> = events.iter().map(|event| event.marker.as_str()).collect();
+    assert_eq!(names, ["right", "left"]);
+}

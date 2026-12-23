@@ -31,7 +31,7 @@ impl CollisionGrid3 {
             || spacing <= 0.
             || !feet_y.is_finite()
         {
-            return Err(NavError::InvalidCost);
+            return Err(NavError::InvalidDimensions);
         }
         if u64::from(dimensions[0]) * u64::from(dimensions[1]) > 262144 {
             return Err(NavError::InvalidDimensions);
