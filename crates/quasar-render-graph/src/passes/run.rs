@@ -87,6 +87,28 @@ impl GamePasses {
         externals: &[(&str, &TextureView)],
         buffers: &[(&str, BufferSlice<'_>)],
     ) -> GraphicsResult<CommandBuffer> {
+        validation_scope(gpu, || {
+            let mut encoder = gpu.encoder(&self.label);
+            self.record(gpu, &mut encoder, size, externals, buffers)?;
+            Ok(encoder.finish())
+        })?
+    }
+
+    /// Like [`run_with`](Self::run_with), into an encoder that the game has
+    /// open, between its own passes.
+    ///
+    /// A wrong name, or a texture or buffer that is missing or too small, is
+    /// an error before anything is recorded: the encoder can still be used.
+    /// What the device finds wrong with the commands only shows when the game
+    /// finishes the encoder.
+    pub fn record(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        size: (u32, u32),
+        externals: &[(&str, &TextureView)],
+        buffers: &[(&str, BufferSlice<'_>)],
+    ) -> GraphicsResult<()> {
         self.resize(gpu, size)?;
         let mut given = Externals {
             textures: vec![None; self.externals.len()],
@@ -130,13 +152,11 @@ impl GamePasses {
         }
         let mut written = HashSet::new();
         validation_scope(gpu, || {
-            let mut encoder = gpu.encoder(&self.label);
             for index in 0..self.passes.len() {
                 if self.passes[index].step.enabled {
-                    self.record(gpu, &mut encoder, index, &given, &mut written);
+                    self.record_pass(gpu, encoder, index, &given, &mut written);
                 }
             }
-            encoder.finish()
         })
     }
 
@@ -169,7 +189,7 @@ impl GamePasses {
     }
 
     /// Records one pass. Names and externals are checked.
-    fn record(
+    fn record_pass(
         &mut self,
         gpu: &Gpu,
         encoder: &mut CommandEncoder,

@@ -414,6 +414,24 @@ let commands = passes.run(gpu, frame.size(), &[("frame", &frame.color)])?;
 - **Storage buffers** that a shader writes keep their contents from run to run,
   and start as zeros.
 
+### In the middle of your own commands
+
+`run` returns a command buffer of its own. If you record a frame with one
+encoder, `record` puts the passes between your own ones, so you don't have to
+split it:
+
+<!-- sample: let gpu = &quasar::frame::Gpu::headless()?; let frame: quasar::frame::RenderTarget = todo!(); let mut passes: quasar::render_graph::passes::GamePasses = todo!(); -->
+```rust
+let mut encoder = gpu.encoder("frame");
+// Your passes, then these, then more of yours.
+passes.record(gpu, &mut encoder, frame.size(), &[("frame", &frame.color)], &[])?;
+gpu.queue.submit([encoder.finish()]);
+```
+
+A wrong or missing name is an error before anything is recorded. Mistakes that
+only the device finds, such as too many work groups, show when you finish the
+encoder.
+
 ### Compiling without a pause
 
 `GamePasses::new` compiles every program, which can take longer than a frame.

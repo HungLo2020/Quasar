@@ -59,8 +59,10 @@ fn light() -> GamePassesDesc {
 }
 
 fn frame(gpu: &Gpu) -> Texture {
-    let usage =
-        TextureUsages::RENDER_ATTACHMENT | TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC;
+    let usage = TextureUsages::RENDER_ATTACHMENT
+        | TextureUsages::STORAGE_BINDING
+        | TextureUsages::COPY_DST
+        | TextureUsages::COPY_SRC;
     texture_2d(&gpu.device, "frame", SIZE.0, SIZE.1, RGBA8, usage).unwrap()
 }
 
@@ -187,4 +189,50 @@ fn mistakes_in_compute_passes_are_errors() {
     let view = frame(&gpu).create_view(&Default::default());
     let e = passes.run(&gpu, SIZE, &[("frame", &view)]).unwrap_err().0;
     assert!(e.contains("65535") || e.contains("limit"), "{e}");
+}
+
+/// Clears the frame to one colour, as a pass of the game's own.
+fn clear(encoder: &mut CommandEncoder, frame: &TextureView, color: Color) {
+    drop(encoder.begin_render_pass(&RenderPassDescriptor {
+        color_attachments: &[Some(RenderPassColorAttachment {
+            view: frame,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations {
+                load: LoadOp::Clear(color),
+                store: StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    }));
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn passes_go_between_the_games_own_commands() {
+    let gpu = Gpu::headless().unwrap();
+    let mut passes = GamePasses::new(&gpu, light()).unwrap();
+    let copy = frame(&gpu);
+    let frame = frame(&gpu);
+    let view = frame.create_view(&Default::default());
+    let externals = [("frame", &view)];
+
+    let mut encoder = gpu.encoder("game");
+    clear(&mut encoder, &view, Color::WHITE);
+    // A mistake records nothing, and nothing flips.
+    let e = passes.record(&gpu, &mut encoder, SIZE, &[], &[]);
+    assert!(e.unwrap_err().0.contains("`frame` was not given"));
+    // Twice in one encoder: the runs that the program counts go up.
+    for _ in 0..2 {
+        passes
+            .record(&gpu, &mut encoder, SIZE, &externals, &[])
+            .unwrap();
+    }
+    encoder.copy_texture_to_texture(frame.as_image_copy(), copy.as_image_copy(), frame.size());
+    clear(&mut encoder, &view, Color::GREEN);
+    gpu.queue.submit([encoder.finish()]);
+
+    let first = |texture| read_rgba(&gpu, texture).unwrap()[..4].to_vec();
+    assert_eq!(first(&copy), [0, 2, 7, 255]);
+    assert_eq!(first(&frame), [0, 255, 0, 255]);
 }
