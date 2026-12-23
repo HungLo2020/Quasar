@@ -15,7 +15,7 @@
 //! graphics surface.
 //!
 //! Wayland uses winit's `xdg_toplevel.app_id`; Windows uses a Win32 class name;
-//! macOS keeps bundle identity. X11-only properties are not fabricated on those
+//! macOS keeps bundle identity. X11-only properties are not set on those
 //! platforms, and [`desktop_capabilities`] reports what is compiled. The default
 //! `x11` feature is the only path that adds `x11rb`, and its dependencies are
 //! target-gated to Linux.
@@ -25,9 +25,8 @@
 //! compositor metadata themselves. [`GameWindow::sync_desktop`] provides the same
 //! reconciliation immediately after caller-owned graphics initialization.
 //!
-//! The repository document `docs/window-identity.md` contains the reference-game
-//! audit, property contract, migration examples and native X11/KWin validation
-//! procedure.
+//! `docs/window-identity.md` in the repository lists the properties and says how
+//! to check them on X11 and KWin.
 #[cfg(feature = "accesskit")]
 pub mod access;
 #[cfg(feature = "clipboard")]
@@ -76,7 +75,7 @@ use winit::{
 ///
 /// X11-specific fields are ignored on Windows, macOS and Wayland. On those
 /// platforms the equivalent supported behavior is applied through winit where it
-/// exists; unsupported properties are not fabricated.
+/// exists.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DesktopConfig {
     /// Whether the native window is opaque or uses an alpha-composited surface.
@@ -169,9 +168,8 @@ pub enum OpaqueRegionPolicy {
 
 /// Desktop capabilities actually compiled and available on this target.
 ///
-/// Games can report unavailable optional behavior instead of assuming that every
-/// platform implements the same native properties. For example, an X11-only
-/// opacity hint is not fabricated on Wayland, Windows or macOS.
+/// Platforms differ in their native properties: the opacity hint, for example,
+/// exists only on X11.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DesktopCapabilities {
     /// The X11-native property backend is compiled and available.
@@ -1455,7 +1453,7 @@ mod tests {
     }
 
     #[test]
-    fn existing_window_config_literal_remains_source_compatible() {
+    fn the_desktop_class_comes_from_the_application_id() {
         let config = WindowConfig {
             title: "Pong".into(),
             application_id: "pong".into(),

@@ -17,7 +17,7 @@ immediately after native creation. This happens before the caller creates a
 VulkanicGAL presenter or any other graphics API.
 
 Wayland uses winit's `xdg_toplevel.app_id`; Windows uses a Win32 class name;
-macOS keeps bundle identity. X11-only properties are not fabricated on those
+macOS keeps bundle identity. X11-only properties are not set on those
 platforms, and `desktop_capabilities` reports what is compiled. The default
 `x11` feature is the only path that adds `x11rb`, and its dependencies are
 target-gated to Linux.
@@ -27,9 +27,8 @@ from the current physical drawable size, so games do not poll or repair
 compositor metadata themselves. `GameWindow::sync_desktop` provides the same
 reconciliation immediately after caller-owned graphics initialization.
 
-The repository document `docs/window-identity.md` contains the reference-game
-audit, property contract, migration examples and native X11/KWin validation
-procedure.
+The repository document `docs/window-identity.md` lists the properties and says
+how to check them on X11 and KWin.
 
 ## Remembered size and icon
 
