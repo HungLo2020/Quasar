@@ -10,6 +10,11 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ),
     ("AgentTarget", "where an agent walks to"),
     ("Animation", "plays a clip of the model or sprite sheet"),
+    (
+        "AnimationEvents",
+        "tells the game when a clip reaches a moment",
+    ),
+    ("AnimationLayers", "plays clips on parts of the model"),
     ("Animator", "chooses which animation plays, by rules"),
     ("BlocksLight", "throws shadows in 2D light"),
     ("Body", "moves and falls by physics"),

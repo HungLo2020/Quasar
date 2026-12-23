@@ -1,13 +1,17 @@
 //! The standard renderer draws the built-in components with no game code.
 
+use quasar_animation::Marker;
 use quasar_components::render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, OnBone, PreviewAnimations, Shape,
     Sprite, Text,
 };
-use quasar_components::{ComponentsPlugin, DrawnTransforms, GlobalTransform, Hidden, Transform};
+use quasar_components::{
+    AnimationEvent, AnimationEvents, AnimationLayers, ComponentsPlugin, DrawnTransforms,
+    GlobalTransform, Hidden, Transform,
+};
 use quasar_math::{Quat, Vec3};
 use quasar_render_graph::runtime::{Extracted, RenderSetup};
-use quasar_render_standard::{AssetRoot, StandardFrame, StandardRenderPlugin};
+use quasar_render_standard::{AssetRoot, Models, StandardFrame, StandardRenderPlugin};
 use quasar_runtime::prelude::*;
 
 fn app() -> App {
@@ -529,6 +533,60 @@ fn animations_play_loop_fade_and_finish() {
         .unwrap()
         .restart();
     assert!(!state(&app).finished());
+}
+
+#[test]
+fn a_layer_moves_its_bone_and_leaves_the_rest() {
+    let still = Animation {
+        playing: false,
+        ..Animation::new("bend")
+    };
+    let (mut app, bar) = bar(Some(still));
+    let mut layers = AnimationLayers::default();
+    layers.play_once("tip", "bend");
+    let marks = [("bend".into(), vec![Marker::new(0.3, "creak")])];
+    let marks = AnimationEvents {
+        clips: marks.into(),
+    };
+    app.world_mut().entity_mut(bar).insert((layers, marks));
+    #[derive(Resource, Default)]
+    struct Heard(Vec<AnimationEvent>);
+    app.init_resource::<Heard>().add_systems(
+        PostTick,
+        |mut events: MessageReader<AnimationEvent>, mut heard: ResMut<Heard>| {
+            heard.0.extend(events.read().cloned());
+        },
+    );
+    let model = app.world().resource::<Models>().get("skinned_bar.gltf");
+    let model = model.unwrap();
+    let nodes = |app: &App| {
+        let state = app.world().get::<AnimationState>(bar);
+        let pose = model.pose(state);
+        ["root", "tip"].map(|name| model.node(&pose, name).unwrap())
+    };
+    let ms = std::time::Duration::from_millis;
+    app.frame(ms(0));
+    let rest = nodes(&app);
+    for _ in 0..5 {
+        app.frame(ms(100));
+    }
+    let bent = nodes(&app);
+    assert_eq!(bent[0], rest[0]);
+    assert_ne!(bent[1][0], rest[1][0], "it turns");
+    assert_eq!(bent[1][3], rest[1][3], "and stays where the root has it");
+    for _ in 0..30 {
+        app.frame(ms(100));
+    }
+    assert_eq!(nodes(&app), rest);
+    let layers = app.world().get::<AnimationLayers>(bar).unwrap();
+    assert!(!layers.is_playing("tip"));
+    let heard = &app.world().resource::<Heard>().0;
+    let creak = AnimationEvent {
+        entity: bar,
+        clip: "bend".into(),
+        event: "creak".into(),
+    };
+    assert_eq!(*heard, [creak]);
 }
 
 #[test]

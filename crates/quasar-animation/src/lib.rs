@@ -48,7 +48,7 @@ mod state;
 mod value;
 
 pub use clip::{
-    Clip, Interpolation, Keyframe, LoopMode, Marker, Playback, PlaybackEvent, Player, Track,
+    Clip, Interpolation, Keyframe, LoopMode, Marker, Playback, PlaybackEvent, Player, Track, passed,
 };
 pub use error::{AnimationError, AnimationResult};
 pub use pose::Pose;

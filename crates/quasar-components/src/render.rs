@@ -12,7 +12,9 @@ use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::GlobalTransform;
+use crate::layers::LayerState;
 use crate::sprites::SpriteClip;
+use quasar_animation::{Marker, passed};
 use quasar_math::Vec3;
 
 /// How a [`Camera`] projects the world.
@@ -190,6 +192,8 @@ impl Default for Mesh {
 ///
 /// Set [`Animation::clip`] to change to another clip; the old one fades into
 /// it. [`AnimationState`], added along with this, tells how far it is.
+/// [`AnimationLayers`](crate::AnimationLayers) plays more clips on parts of
+/// the model.
 ///
 /// ```
 /// use quasar_components::render::{Animation, AnimationState};
@@ -273,7 +277,17 @@ pub struct AnimationState {
     pub previous: Option<(String, f32)>,
     /// How much of the pose is the new clip's, 0 to 1.
     pub weight: f32,
-    started: bool,
+    /// What plays on parts of the model, from its [`AnimationLayers`].
+    pub layers: Vec<LayerState>,
+    pub(crate) started: bool,
+    /// Plays the same clip again, fading over from where it is.
+    pub(crate) again: bool,
+    looping: bool,
+    /// Whether `previous` starts over at its end.
+    previous_loops: bool,
+    /// The last step: where it came from, whether backwards, and whether
+    /// past the end.
+    pub(crate) came: Option<(f32, bool, bool)>,
 }
 
 /// Keeps an entity on a bone of an animated model: a sword in a hand, a hat
@@ -368,27 +382,45 @@ impl AnimationState {
             .collect()
     }
 
-    fn step(
+    /// The `markers` of its clip that the last step came past.
+    pub fn passed<'a>(&self, markers: &'a [Marker]) -> Vec<&'a Marker> {
+        let Some((from, back, around)) = self.came else {
+            return Vec::new();
+        };
+        passed(markers, from, self.time, back, around)
+    }
+
+    pub(crate) fn step(
         &mut self,
         animation: &Animation,
         seconds: f32,
         fade: f32,
         duration: impl Fn(&str) -> Option<f32>,
     ) {
-        if self.clip != animation.clip || !self.started {
+        let mut from = self.time;
+        if self.clip != animation.clip || !self.started || self.again {
             let fades = self.started && fade > 0.0;
             self.previous = fades.then(|| (std::mem::take(&mut self.clip), self.time));
             self.weight = if fades { 0.0 } else { 1.0 };
+            self.previous_loops = self.looping;
             self.clip.clone_from(&animation.clip);
             self.time = 0.0;
             self.started = true;
+            self.again = false;
+            // So that what is at the very start counts too.
+            from = -1.0;
         }
+        self.looping = animation.looping;
+        self.came = None;
         self.duration = duration(&self.clip).unwrap_or(0.0);
         if !animation.playing {
             return;
         }
         let step = seconds * animation.speed;
         if self.duration > 0.0 {
+            let to = self.time + step;
+            let around = animation.looping && !(0.0..self.duration).contains(&to);
+            self.came = Some((from, step < 0.0, around));
             self.time = if animation.looping {
                 (self.time + step).rem_euclid(self.duration)
             } else {
@@ -398,7 +430,12 @@ impl AnimationState {
         if let Some((clip, time)) = &mut self.previous {
             self.weight += seconds / fade.max(1e-3);
             match duration(clip) {
-                Some(d) if self.weight < 1.0 && d > 0.0 => *time = (*time + step).rem_euclid(d),
+                Some(d) if self.weight < 1.0 && d > 0.0 => {
+                    *time = match self.previous_loops {
+                        true => (*time + step).rem_euclid(d),
+                        false => (*time + step).clamp(0.0, d),
+                    }
+                }
                 _ => {
                     self.weight = 1.0;
                     self.previous = None;

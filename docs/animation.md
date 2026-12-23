@@ -44,6 +44,52 @@ clip has `finished`, and can `restart` it.
 The inspector in the [editor](editor.md) lists the clips of a model and can
 preview them without running the game.
 
+### Several clips at once
+
+`AnimationLayers` plays clips on parts of a model, over its `Animation`: a
+character waves while it walks, or bites while it runs. Name the bone it starts
+at:
+
+```json
+"Animation": { "clip": "Walk" },
+"AnimationLayers": { "layers": { "spine": { "clip": "Wave" } } }
+```
+
+The clip moves that bone and everything on it. Each layer has the fields of an
+`Animation`, and fades in and out over its `fade` seconds. From code:
+
+```rust
+fn attack(mut animals: Query<&mut AnimationLayers>) {
+    for mut layers in &mut animals {
+        layers.play_once("neck", "Bite");
+    }
+}
+```
+
+After `play_once` the layer fades out by itself. `stop` ends one early, and
+`is_playing` tells whether one is still going. If one layer's bone is on
+another's, such as `hand.R` and `spine`, the layer on the hand wins there.
+
+Layers are for models, not sprites. The editor shows only the main clip in its
+preview.
+
+### Events in a clip
+
+`AnimationEvents` sends a message when a model's clip reaches a time, in
+seconds:
+
+```json
+"AnimationEvents": { "clips": {
+  "Run": [{ "time": 0.1, "name": "step" }, { "time": 0.4, "name": "step" }],
+  "Bite": [{ "time": 0.25, "name": "snap" }]
+} }
+```
+
+Read `AnimationEvent` as for [sprites](#events). Clips on layers send theirs
+too. Models are animated by the renderer, once per frame, so a server without a
+renderer gets no events from them. Use them for sounds and effects there, and a
+timer for damage.
+
 ### Holding something
 
 `OnBone` keeps an entity on a bone of an animated model: a sword in a hand, a
@@ -170,7 +216,7 @@ build the same thing with `Animator::new("idle").with_state(...)
 .with_transition(...)`.
 
 An `Animator` plays one clip at a time, plus the crossfade. For a character that
-waves while it walks, use a `StateMachine` with layers from the library.
+waves while it walks, add [`AnimationLayers`](#several-clips-at-once).
 
 ## Without components
 
@@ -239,7 +285,7 @@ let pose = machine.pose();
 
 Where layers animate the same property, their weights decide the mix.
 
-`CurrentState` has only the state, its time and its crossfade, for a game that
+`passed` lists the markers between two times, and `CurrentState` has only the state, its time and its crossfade, for a game that
 plays the clips itself.
 
 ### Skeletons
