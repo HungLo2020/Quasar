@@ -276,9 +276,9 @@ impl Graphics {
         Ok(())
     }
 
-    pub fn submitted(&mut self, gal: &Gpu) {
+    pub fn submitted(&mut self) {
         let pending = std::mem::take(&mut self.pending_submissions);
-        quasar_render_voxel::HybridCommands::submitted(&pending, gal, &mut self.voxels);
+        quasar_render_voxel::HybridCommands::submitted(&pending, &mut self.voxels);
     }
 
     pub fn finish(&mut self, gal: &Gpu) -> GraphicsResult<()> {

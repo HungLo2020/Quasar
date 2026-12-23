@@ -552,6 +552,9 @@ impl VoxelRenderer {
         for record in &data.records {
             self.draws.remove(&record.key);
         }
+        if !data.allocations.is_empty() {
+            self.retirement.wait_for(self.frame);
+        }
         for (stream, allocation) in data.allocations {
             self.streams[stream as usize]
                 .arena
@@ -573,50 +576,5 @@ impl VoxelRenderer {
             }
         }
         true
-    }
-
-    /// Releases memory freed up to and including frame `completed`.
-    pub fn retire(&mut self, completed: u64) -> usize {
-        self.cell_lights.retire(completed);
-        self.streams
-            .iter_mut()
-            .map(|s| s.arena.retire(completed))
-            .sum()
-    }
-
-    /// Records that the commands of `submission` (a [`PreparedVoxels`]
-    /// number) were submitted; [`Self::retire_completed`] releases its frees
-    /// once the GPU finishes them. The live-loop alternative to [`Self::retire`].
-    ///
-    /// [`PreparedVoxels`]: crate::PreparedVoxels
-    pub fn submitted(&mut self, gpu: &Gpu, submission: u64) {
-        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = done.clone();
-        gpu.queue
-            .on_submitted_work_done(move || flag.store(true, std::sync::atomic::Ordering::Release));
-        self.completions.push_back((submission, done));
-    }
-
-    /// Polls the device and retires every submission reported complete
-    /// through [`Self::submitted`]. Never blocks.
-    pub fn retire_completed(&mut self, gpu: &Gpu) -> usize {
-        let _ = gpu.device.poll(PollType::Poll);
-        let mut completed = None;
-        while let Some((submission, done)) = self.completions.front() {
-            if !done.load(std::sync::atomic::Ordering::Acquire) {
-                break;
-            }
-            completed = Some(*submission);
-            self.completions.pop_front();
-        }
-        completed.map_or(0, |c| self.retire(c))
-    }
-
-    /// Waits for the GPU and retires every frame (headless tools, tests).
-    pub fn wait_and_retire(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
-        gpu.wait()?;
-        self.completions.clear();
-        self.retire(u64::MAX);
-        Ok(())
     }
 }

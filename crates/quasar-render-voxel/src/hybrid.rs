@@ -154,16 +154,16 @@ impl HybridCommands {
     pub fn submit(self, gpu: &Gpu, voxels: &mut VoxelRenderer) -> SubmissionIndex {
         let index = gpu.queue.submit(self.commands);
         for submission in self.voxel_submissions {
-            voxels.submitted(gpu, submission);
+            voxels.submitted(submission);
         }
         index
     }
 
     /// For frame loops that submit the commands themselves (for example
     /// `quasar_frame::OffscreenTarget::render`): call after that submit.
-    pub fn submitted(voxel_submissions: &[u64], gpu: &Gpu, voxels: &mut VoxelRenderer) {
+    pub fn submitted(voxel_submissions: &[u64], voxels: &mut VoxelRenderer) {
         for submission in voxel_submissions {
-            voxels.submitted(gpu, *submission);
+            voxels.submitted(*submission);
         }
     }
 }

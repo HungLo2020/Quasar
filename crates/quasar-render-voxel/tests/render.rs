@@ -649,7 +649,9 @@ fn completed_submissions_retire_frees_without_blocking() {
             Ok(vec![prepared.commands])
         })
         .unwrap();
-    renderer.submitted(&gpu, submission);
+    // Nothing waits: retiring asks nothing of the GPU.
+    renderer.submitted(submission);
+    assert_eq!(renderer.retire_completed(&gpu), 0);
     // Removed after the frame that used it: freed once that frame completes.
     assert!(renderer.remove(key));
     assert!(renderer.geometry_bytes() > 0);

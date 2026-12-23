@@ -607,7 +607,7 @@ impl Shared {
     fn update(&mut self, gpu: &Gpu, files: &AssetFiles) -> GraphicsResult<()> {
         self.used = false;
         if let Some(submission) = self.submitted.take() {
-            self.voxels.submitted(gpu, submission);
+            self.voxels.submitted(submission);
         }
         self.voxels.retire_completed(gpu);
         if self.looked.elapsed() <= RETRY {

@@ -247,7 +247,9 @@ impl VoxelRenderer {
                         first
                     }
                 };
-                lights.drop_slot(key, self.frame);
+                if lights.drop_slot(key, self.frame) {
+                    self.retirement.wait_for(self.frame);
+                }
                 let slot = Slot { first, edge };
                 lights.slots.insert(key, slot);
                 lights.tables_old = true;
@@ -270,6 +272,7 @@ impl VoxelRenderer {
     pub fn clear_chunk_light(&mut self, key: ChunkKey) -> bool {
         let had = self.cell_lights.drop_slot(key, self.frame);
         if had {
+            self.retirement.wait_for(self.frame);
             self.point_to_light(key);
         }
         had
@@ -334,6 +337,7 @@ impl VoxelRenderer {
         keys.sort_unstable();
         for key in keys {
             self.cell_lights.drop_slot(key, self.frame);
+            self.retirement.wait_for(self.frame);
         }
     }
 }

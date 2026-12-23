@@ -52,6 +52,7 @@ mod options;
 mod overlay;
 mod pass;
 mod pipelines;
+mod retire;
 mod sort;
 mod upload;
 
@@ -243,7 +244,7 @@ pub struct VoxelRenderer {
     depths: HashMap<TextureView, Texture>,
     resources_generation: u64,
     groups_generation: u64,
-    completions: std::collections::VecDeque<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>)>,
+    retirement: retire::Retirement,
     upload_scratch: Vec<u8>,
     visible_filters: HashMap<GridId, std::collections::HashSet<IVec3>>,
     /// Bumped whenever draw records or visibility filters change.
@@ -530,7 +531,7 @@ impl VoxelRenderer {
             depths: HashMap::new(),
             resources_generation: 1,
             groups_generation: 0,
-            completions: std::collections::VecDeque::new(),
+            retirement: retire::Retirement::default(),
             upload_scratch: Vec::new(),
             visible_filters: HashMap::new(),
             draw_version: 0,

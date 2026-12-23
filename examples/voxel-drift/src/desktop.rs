@@ -191,7 +191,7 @@ impl DriftApp {
                 graphics.commands(gal, target, world, true)
             })
             .map_err(|e| DriftError::invalid(format!("render: {e}")))?;
-        graphics.submitted(gal);
+        graphics.submitted();
         if let Some(report) = report {
             self.frames += 1;
             if self.settings.benchmark && self.frames > 8 {

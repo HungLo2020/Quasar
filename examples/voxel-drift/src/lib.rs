@@ -214,7 +214,7 @@ fn render_screenshot(
                 graphics.commands(gal, target, world, true)
             })
             .map_err(err)?;
-        graphics.submitted(&gal);
+        graphics.submitted();
         if frame >= 3 {
             prepare.push(graphics.prepare_micros);
         }
