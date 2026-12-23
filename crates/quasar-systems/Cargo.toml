@@ -25,7 +25,7 @@ physics = [
 sound = ["dep:quasar-audio", "dep:quasar-math"]
 sound-device = ["sound", "quasar-audio/native"]
 # `UiPanel`, `UiButton`...
-ui = ["dep:quasar-ui", "dep:quasar-text", "dep:quasar-input"]
+ui = ["dep:quasar-ui", "dep:quasar-text", "dep:quasar-input", "dep:quasar-render-2d"]
 # Pictures on the screen can be more than PNG: what `quasar-pictures` reads.
 pictures = ["dep:quasar-pictures"]
 # `TileMap` and `TileWorld`: loads maps, and makes their tiles solid with
@@ -118,6 +118,8 @@ quasar-voxel-mesh = { workspace = true, optional = true }
 quasar-voxel-world = { workspace = true, optional = true, features = ["live"] }
 quasar-replicate = { workspace = true, optional = true }
 postcard = { workspace = true, optional = true }
+# Picture fonts for the UI; without `gpu` it only measures and lists quads.
+quasar-render-2d = { workspace = true, optional = true }
 quasar-scene = { workspace = true, optional = true, features = ["ecs"] }
 quasar-storage = { workspace = true, optional = true }
 quasar-tools = { workspace = true, optional = true }

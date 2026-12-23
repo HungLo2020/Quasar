@@ -20,7 +20,9 @@ use crate::paint_scope::{Blend, PaintMatrix, PaintScopes};
 use crate::pointer::DragPayload;
 use crate::sprite::{SpriteSlice, SpriteStyle};
 use crate::theme::{Color, TextStyle};
-use crate::widget::{Gradient, LayoutEntry, NodeId, Paint, RichKind, Widget, WidgetState};
+use crate::widget::{
+    Gradient, LayoutEntry, NodeId, Paint, RichKind, TextLook, Widget, WidgetState,
+};
 use crate::{TextMeasure, Ui, UiNode};
 
 /// One drawing step. Draw in list order.
@@ -66,6 +68,7 @@ pub enum PaintCommand {
         size: f32,
         style: TextStyle,
         color: Color,
+        look: TextLook,
     },
     /// Restrict drawing to `rect` until the matching [`PaintCommand::PopClip`].
     /// The rectangle is already intersected with its parents' clips.
@@ -174,10 +177,7 @@ impl Ui {
     /// [`Ui::set_paint_overflow`]); overlays (the
     /// active tooltip and the drag preview) come last, unclipped.
     pub fn paint(&self, measure: &dyn TextMeasure, out: &mut Vec<PaintCommand>) {
-        let grid = self.pixel_grid.map(|grid| crate::interact::GridMeasure {
-            inner: measure,
-            scale: grid as f32,
-        });
+        let grid = self.on_grid(measure);
         let measure: &dyn TextMeasure = match &grid {
             Some(grid) => grid,
             None => measure,
@@ -324,6 +324,21 @@ impl Ui {
         style: TextStyle,
         color: Color,
     ) {
+        self.text_look(out, x, y, text, size, style, color, TextLook::PLAIN);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_look(
+        &self,
+        out: &mut Vec<PaintCommand>,
+        x: f32,
+        y: f32,
+        text: &str,
+        size: f32,
+        style: TextStyle,
+        color: Color,
+        look: TextLook,
+    ) {
         if text.is_empty() || size <= 0.0 {
             return;
         }
@@ -340,6 +355,7 @@ impl Ui {
             size,
             style,
             color,
+            look,
         });
     }
 
@@ -452,8 +468,11 @@ impl Ui {
                 };
                 let text = self.resolve_text(text);
                 let rect = self.paint_label_icon(out, node, rect, text, paint.color(*style));
-                let mut line_height = match node.icon {
-                    Some(_) => measure.measure_style("M", *style, size).y,
+                let line_height = measure.measure_style("M", *style, size).y;
+                // Beside an icon and in cut text the last line is as high as
+                // the others; else only its letters count.
+                let mut last = match node.icon {
+                    Some(_) => line_height,
                     None => size,
                 };
                 let lines = match wrap {
@@ -462,11 +481,11 @@ impl Ui {
                         measure.wrap_lines(text, *style, size, rect.width + 0.5)
                     }
                     crate::LabelWrap::Shorten { lines } => {
-                        line_height = measure.measure_style("M", *style, size).y;
+                        last = line_height;
                         crate::shorten_lines(measure, text, *style, size, rect.width, *lines)
                     }
                 };
-                let total = line_height * lines.len() as f32;
+                let total = line_height * lines.len().saturating_sub(1) as f32 + last;
                 let top = rect.y + (rect.height - total).max(0.0) * 0.5;
                 for (index, line) in lines.iter().enumerate() {
                     self.text(
@@ -1050,7 +1069,10 @@ impl Ui {
                 for item in &layout.items {
                     let (x, y) = (entry.rect.x + item.x, top + item.y);
                     match &item.kind {
-                        RichKind::Text(run) => self.text(out, x, y, run, size, *style, color),
+                        RichKind::Text(run, own, look) => {
+                            let color = own.unwrap_or(color);
+                            self.text_look(out, x, y, run, size, *style, color, *look);
+                        }
                         RichKind::Key(label) => {
                             let cap = Rect::new(x, y, item.width, item.height);
                             key_cap(out, cap, &paint, scale);
@@ -1563,10 +1585,8 @@ impl Ui {
             let layout = crate::widget::layout_rich(
                 &tooltip.content,
                 |text| self.resolve_text(text).to_owned(),
-                |run| measure.measure_style(run, TextStyle::Body, size).x,
-                size,
-                scale,
-                tooltip.wrap,
+                |run, look| measure.measure_look(run, TextStyle::Body, look, size).x,
+                &crate::widget::RichRoom::new(measure, TextStyle::Body, size, scale, tooltip.wrap),
             );
             let padding = theme.padding * scale;
             let paint = Paint::new(theme, None, None);
@@ -1576,8 +1596,9 @@ impl Ui {
                     tooltip.rect.y + padding + item.y,
                 );
                 match &item.kind {
-                    RichKind::Text(run) => {
-                        self.text(out, x, y, run, size, TextStyle::Body, theme.text)
+                    RichKind::Text(run, color, look) => {
+                        let color = color.unwrap_or(theme.text);
+                        self.text_look(out, x, y, run, size, TextStyle::Body, color, *look);
                     }
                     RichKind::Key(label) => {
                         let cap = Rect::new(x, y, item.width, item.height);

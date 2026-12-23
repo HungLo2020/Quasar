@@ -877,7 +877,7 @@ pub(super) fn file_fits(address: &str, path: &str) -> bool {
         "image" => is_picture(path) || (component != name && low.ends_with(crate::assets::SHEET)),
         "texture" | "picture" => is_picture(path),
         "model" => ends(&[".glb", ".gltf"]),
-        "font" => ends(&[".ttf", ".otf"]),
+        "font" => ends(&[".ttf", ".otf", ".fnt"]),
         "sound" | "thunder" => sound(),
         "scene" => ends(&[".scene.json"]),
         "material" => ends(&[".material.json"]),

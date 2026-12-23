@@ -11,8 +11,12 @@ mod indexed;
 #[cfg(feature = "lights")]
 pub mod lights;
 mod math;
+mod picture_font;
 mod pixel;
 pub use indexed::{IndexedImage, Palette, PaletteBinding};
+pub use picture_font::{
+    FontPage, Letter, LetterLook, LetterPicture, LetterShadow, PictureFont, ShadowColor,
+};
 pub use pixel::{PixelState, Priority2D};
 pub mod reference;
 mod texture;

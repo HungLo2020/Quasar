@@ -56,7 +56,7 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-net` | Peer-to-peer lockstep and rollback input synchronisation for `quasar-sim` games over UDP or an in-memory network, with redundant inputs, desync detection and confirmed-input journals | quasar-sim |
 | `quasar-audio` | WAV/Ogg decode (MP3, FLAC and AAC as features), deterministic mixing, buses, spatial audio (pan laws, unspatialized stereo, per-speaker gains, HRTF), quad/5.1/7.1 output, gain ramps, a limiter, point/linear/cubic/Lagrange resampling, scheduling, streaming Ogg, offline WAV, deterministic per-play pitch/gain variation and output through PulseAudio/PipeWire, CPAL or a silent stand-in | Optional quasar-storage (settings) |
 | `vulkanic-gal` | Minimal re-export of unmodified upstream wgpu | None |
-| `quasar-render-2d` | Ordered instanced quads, sprites/atlases, per-quad blend modes (presets or custom factors), nearest/linear/sampler-parity filtering, bitmap text, optional shaped glyph-atlas pages, camera/transforms, fractional UI units, clipping, GPU readback, persistent software-framebuffer presentation | VulkanicGAL, quasar-core, quasar-frame; optional quasar-text |
+| `quasar-render-2d` | Ordered instanced quads, sprites/atlases, per-quad blend modes (presets or custom factors), nearest/linear/sampler-parity filtering, picture fonts, optional shaped glyph-atlas pages, camera/transforms, fractional UI units, clipping, GPU readback, persistent software-framebuffer presentation | VulkanicGAL, quasar-core, quasar-frame; optional quasar-text |
 | `quasar-tilemap` | Versioned/Tiled maps, indexed tile/object queries, tiles that pick their own edges, chunks of big worlds, liquids, PNG atlases, animation, culled draw lists and CLI | quasar-liquid; optional quasar-render-2d |
 | `quasar-outdoors` | Skies by the hour, weather that blends into other weather, and seas, lakes and rivers with waves: what they look like at any moment, and how deep something is in | quasar-math |
 | `quasar-particles` | What particles look like and how they move: effect files, letting them out along a moving place, single particles for a game's own bursts | quasar-core, quasar-math |
@@ -216,7 +216,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.82`, with workspace package versions set to `0.2.82`.
+release is `v0.2.83`, with workspace package versions set to `0.2.83`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain

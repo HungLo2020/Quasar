@@ -45,7 +45,7 @@ mod slots;
 mod tree;
 
 pub use draw::{UiDrawing, UiMask, UiShape, UiShapeItem};
-pub use font::{DEFAULT_FONT, LINE_HEIGHT, UiFont, layout as layout_text};
+pub use font::{DEFAULT_FONT, LINE_HEIGHT, UiFont, UiPictureFont, layout as layout_text};
 pub use quasar_components::ui::*;
 pub use slots::{HeldStack, SlotAt};
 
@@ -379,8 +379,13 @@ impl UiScreen {
     fn load_font(&mut self, settings: &UiSettings, files: &AssetFiles) -> bool {
         let name = &settings.font;
         let read = |files: &AssetFiles, name: &str| {
+            if name.ends_with(".fnt") {
+                let text = files.read_text(name).map_err(|e| e.to_string())?;
+                let pictures = UiPictureFont::read(&text, name)?;
+                return Ok(UiFont::Pictures(Arc::new(pictures)));
+            }
             let bytes = files.read(name).map_err(|e| e.to_string())?;
-            Ok(UiFont(Some(Arc::from(bytes))))
+            Ok(UiFont::File(Arc::from(bytes)))
         };
         let (font, revision) = if name.is_empty() {
             (Ok(UiFont::default()), 0)
@@ -404,8 +409,8 @@ impl UiScreen {
                 (font, engine)
             }
         };
+        self.measure = Some(Measure::new(font.clone(), engine));
         self.font = font;
-        self.measure = Some(Measure::new(engine));
         true
     }
 

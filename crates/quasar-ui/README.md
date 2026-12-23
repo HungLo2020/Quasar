@@ -131,7 +131,9 @@ game semantics.
 `UiText::keyed(key, fallback)` and `Ui::set_localized` provide localization
 without embedding a translation engine. Text measurement is a `TextMeasure`
 trait; `MonospaceMeasure` is core, `BitmapTextMeasure` (feature `render2d`)
-matches the 6×7 bitmap font used by `quasar-render-2d`.
+matches the 6×7 bitmap font used by `quasar-render-2d`, and `PictureText` (same
+feature) uses fonts drawn on a sheet
+([guide](../../docs/text.md#picture-fonts)).
 
 ### Layout
 

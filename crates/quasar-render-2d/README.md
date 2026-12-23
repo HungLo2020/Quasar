@@ -85,6 +85,10 @@ holds and before what follows. Its arguments are those of `prepare_with` plus
 the encoder. In a steady frame neither checks textures or looks for pipelines
 again: bindings are kept per texture until `Textures` changes.
 
+**Picture fonts.** `PictureFont` draws text in letters from a sheet, each with its
+own width, with bold, italic, lines and shadow; it reads BMFont's text files. See
+[the guide](../../docs/text.md#picture-fonts).
+
 ## GUI drawing
 
 For GUIs that must match a reference pixel by pixel:

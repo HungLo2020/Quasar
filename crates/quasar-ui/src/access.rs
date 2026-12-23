@@ -389,9 +389,9 @@ impl crate::Ui {
         let mut words: Vec<&str> = Vec::new();
         for s in spans {
             match s {
-                crate::RichSpan::Text(t) | crate::RichSpan::Key(t) => {
-                    words.push(self.resolve_text(t))
-                }
+                crate::RichSpan::Text(t)
+                | crate::RichSpan::Run { text: t, .. }
+                | crate::RichSpan::Key(t) => words.push(self.resolve_text(t)),
                 crate::RichSpan::Image { .. } | crate::RichSpan::Break => {}
             }
         }

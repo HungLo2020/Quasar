@@ -897,7 +897,10 @@ impl Ui {
                 Widget::List { items, .. } => items.iter().for_each(&mut check),
                 Widget::RichText { spans, .. } => {
                     for span in spans {
-                        if let RichSpan::Text(text) | RichSpan::Key(text) = span {
+                        if let RichSpan::Text(text)
+                        | RichSpan::Run { text, .. }
+                        | RichSpan::Key(text) = span
+                        {
                             check(text);
                         }
                     }
@@ -928,10 +931,8 @@ impl Ui {
         layout_rich(
             spans,
             |text| self.resolve_text(text).to_owned(),
-            |run| measure.measure_style(run, *style, size).x,
-            size,
-            scale,
-            limit,
+            |run, look| measure.measure_look(run, *style, look, size).x,
+            &crate::widget::RichRoom::new(measure, *style, size, scale, limit),
         )
     }
 

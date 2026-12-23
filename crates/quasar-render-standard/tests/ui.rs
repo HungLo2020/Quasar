@@ -232,3 +232,56 @@ fn a_menu_with_every_control() {
     play(&mut app, &[down, down, down, down, "tap Enter"]);
     draw(&mut app, (1920, 1080), "menu-list.png");
 }
+
+#[test]
+#[ignore = "needs a graphics device"]
+fn letters_of_a_picture_are_sharp_and_where_they_should_be() {
+    const FNT: &str = "info size=8\n\
+        common lineHeight=10 base=7\n\
+        page id=0 file=\"letters.png\"\n\
+        char id=32 x=0 y=0 width=0 height=0 xoffset=0 yoffset=0 xadvance=4\n\
+        char id=105 x=0 y=0 width=1 height=7 xoffset=0 yoffset=0 xadvance=2\n\
+        char id=109 x=2 y=0 width=5 height=7 xoffset=0 yoffset=0 xadvance=6\n";
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("letters.fnt"), FNT).unwrap();
+    // The legs of the m are its first, third and fifth column.
+    let pixels = (0..64).flat_map(|i| match (i % 8, i / 8) {
+        (0 | 2 | 4 | 6, 0..7) | (_, 0) => [255; 4],
+        _ => [0; 4],
+    });
+    let sheet = quasar_frame::Image::new(8, 8, pixels.collect::<Vec<u8>>());
+    let file = dir.path().join("letters.png");
+    sheet.unwrap().write_png(file).unwrap();
+    let mut app = App::new();
+    app.insert_resource(AssetRoot::folder(dir.path()))
+        .add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
+    camera(&mut app);
+    let w = app.world_mut();
+    let label = UiLabel {
+        size: 32.0,
+        color: [0.0, 1.0, 0.0, 1.0],
+        ..UiLabel::new("i mi")
+    };
+    w.spawn((label, UiPlace::default().with_offset(100.0, 40.0)));
+    let mut button = UiButton::new("m", "press");
+    (button.size, button.color) = (32.0, [0.0, 0.0, 0.0, 1.0]);
+    let place = UiPlace::default().with_offset(100.0, 200.0);
+    w.spawn((button, place.with_size(60.0, 60.0)));
+    draw(&mut app, (1280, 720), "letters.png");
+    app.world_mut().resource_mut::<UiSettings>().font = "letters.fnt".into();
+    let p = draw(&mut app, (1280, 720), "letters.png");
+    let (green, blue) = ([0, 255, 0], [0, 0, 255]);
+    // Four pixels for each of the sheet's; the third row has only legs.
+    let row = |y: u32, x: std::ops::Range<u32>| x.map(|x| pixel(&p, x, y)).collect::<Vec<_>>();
+    let mut wanted = Vec::new();
+    for on in [1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0] {
+        wanted.extend([if on == 1 { green } else { blue }; 4]);
+    }
+    assert_eq!(row(50, 100..156), wanted);
+    assert_eq!(pixel(&p, 128, 41), green, "the top of the m");
+    assert_eq!(pixel(&p, 100, 68), blue, "below the i");
+    // In the middle of the button: (60 - 24) / 2, and a line of 40 in 60.
+    assert_eq!(pixel(&p, 117, 220), [0, 0, 0]);
+    assert_eq!(pixel(&p, 118, 220), [255; 3]);
+    assert_eq!(pixel(&p, 122, 220), [0, 0, 0]);
+}

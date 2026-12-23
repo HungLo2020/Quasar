@@ -935,8 +935,9 @@ pub struct UiSettings {
     pub size: [f32; 2],
     /// Makes all of it larger or smaller (an option for the player).
     pub scale: f32,
-    /// A `.ttf` or `.otf` in the asset folder for all text; empty is
-    /// Quasar's own (DejaVu Sans).
+    /// A `.ttf`, `.otf` or `.fnt` in the asset folder for all text; empty is
+    /// Quasar's own (DejaVu Sans). A `.fnt` is a font whose letters are parts
+    /// of a picture beside it, in the text format of BMFont.
     pub font: String,
     /// The line around the control the keyboard works.
     pub focus_color: [f32; 4],

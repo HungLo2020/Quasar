@@ -148,6 +148,7 @@ on screen.
 
 ```rust
 fn measure_style(&self, text: &str, style: TextStyle, size: f32) -> Vec2;
+fn measure_look(&self, text: &str, style: TextStyle, look: TextLook, size: f32) -> Vec2;
 fn caret_index(&self, text: &str, style: TextStyle, size: f32, x: f32) -> Option<usize>;
 fn caret_x(&self, text: &str, style: TextStyle, size: f32, index: usize) -> Option<f32>;
 fn previous_boundary(&self, text: &str, index: usize) -> usize;
@@ -226,6 +227,78 @@ Text input scroll uses physical shaped caret positions; the renderer clips to
 the field's inner rectangle. Selection is drawn behind glyphs. The caret and
 selection use the same glyph layout, not a separate character-width estimate.
 
+## Picture fonts
+
+A pixel game often draws its letters itself, on a sheet. `PictureFont` in
+`quasar-render-2d` is such a font: each letter has its part of a picture, its
+own width and its own place in the line. It needs no other feature, and no UI.
+
+```rust
+use quasar_render_2d::{FontPage, Letter, LetterLook, LetterShadow, PictureFont, ShadowColor};
+
+let (mut font, pictures) = PictureFont::from_fnt(&std::fs::read_to_string("pixel.fnt")?)?;
+for (number, name) in pictures.iter().enumerate() {
+    let sheet = textures.insert(Image::load_png(name)?);
+    font.page_mut(number as u16).unwrap().texture = Some(sheet);
+}
+let mut look = LetterLook::new([255, 230, 120, 255]);
+look.bold = true;
+look.shadow = Some(LetterShadow::new(ShadowColor::Darker(0.25)));
+font.draw(&mut canvas, "New world", [20.0, 20.0], 16.0, &look);
+```
+
+- **From a file.** `from_fnt` reads the text format of BMFont, which most tools
+  for picture fonts export. It gives the names of the pictures, and the game
+  loads them. Kerning is left out.
+- **From code.** `PictureFont::new(size)`, `add_page` and `set(char, Letter)`.
+  Lengths are in units of the font and may be fractions. A letter need not be
+  drawn as large as its part of the sheet, so sheets of different detail work
+  together; give a page of twice the detail `with_step(0.5)`, and its shadow and
+  bold letters move half as far. `Letter::space` only takes room, and may go
+  back. A page can be a `CoverageImage`, at a quarter of the memory.
+- **Letters it lacks** come from the font given to `set_fallback`, then from
+  `set_missing`. Without either they are left out.
+- **Looks.** Bold draws each letter twice and makes it wider, italic leans it,
+  and underline and strike-through draw a line. `bold`, `lean`, `underline`,
+  `strike` and `line_width` of the font say how much and where.
+- **Sharp letters.** They start on whole pixels of the target
+  (`whole_pixels`) and are not blended (`FontPage::filter`). Text looks even at
+  whole multiples of the font's `size`.
+- `measure`, `caret_x` and `caret_index` use the same widths as `draw`.
+
+Letters are drawn from left to right, one for each character; for scripts that
+join or run the other way use shaped fonts. The 5x7 letters of `Canvas::text`
+are a font like this, too: `PictureFont::built_in`.
+
+A letter takes about 2 ns to measure and 30 ns to draw. A font with 50,000
+letters is made in 1.5 ms, copied in 2 µs, as copies share the letters, and
+costs a frame nothing for letters that it does not show.
+
+### In the UI
+
+`PictureText` of `quasar-ui` (feature `render2d`) has a font, and if you like a
+shadow, for each `TextStyle`. It measures, and `UiRenderer` draws with it:
+
+```rust
+let title = PictureFace::from(large).with_shadow(LetterShadow::new(ShadowColor::Darker(0.25)));
+let text = PictureText::new(font).with_face(TextStyle::Heading, title);
+painter.set_picture_text(Some(text.clone()));
+// Every frame:
+ui.update(&input, viewport, scale, Edges::ZERO, &text, dt);
+painter.draw(&mut canvas, &ui);
+```
+
+To write letters that the sheet lacks in a shaped font, such as names in any
+script, give it that font's measure with `with_shaped(renderer.measure())`, and
+the painter the `TextRenderer` with `enable_text`. Call `prepare_text` every
+frame then.
+
+Text with several looks in one line is [rich text](ui.md#rich-text).
+
+With the components, set `UiSettings::font` to a `.fnt` in the asset folder. Its
+pictures are beside it. Text with a letter that it lacks is written in Quasar's
+own font.
+
 ## Demo usage
 
 **Starfall** (`Theme::modern`) loads `DejaVuSans.ttf`,
@@ -302,8 +375,7 @@ Starfall screenshots are listed in the release report.
 - No system fonts by default; applications must register every face
   they want to use, or turn on `system-fonts`. This is intentional for deterministic fallback and testing.
 - No bundled CJK/emoji font. Fallback is only as broad as the registered faces.
-- No rich-text spans inside one `Widget` label, inline images, ruby or vertical
-  writing.
+- No ruby or vertical writing.
 - UI labels are single-line unless they contain explicit `\n`; the layout engine
   supports wrapping but no current widget exposes a wrap-width property.
 - No clipboard copy/paste commands in `TextInput` yet; selection, drag, Select

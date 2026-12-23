@@ -211,11 +211,60 @@ pub struct Border {
     pub color: Color,
 }
 
+/// How a part of a text differs from the text around it
+/// ([`RichSpan::Run`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct TextLook {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+}
+
+impl TextLook {
+    pub const PLAIN: Self = Self {
+        bold: false,
+        italic: false,
+        underline: false,
+        strike: false,
+    };
+    pub const fn bold(self) -> Self {
+        Self { bold: true, ..self }
+    }
+    pub const fn italic(self) -> Self {
+        Self {
+            italic: true,
+            ..self
+        }
+    }
+    pub const fn underline(self) -> Self {
+        Self {
+            underline: true,
+            ..self
+        }
+    }
+    pub const fn strike(self) -> Self {
+        Self {
+            strike: true,
+            ..self
+        }
+    }
+}
+
 /// One run of a [`Widget::RichText`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum RichSpan {
     /// Words; wrapping happens at spaces.
     Text(UiText),
+    /// Words with a look of their own, and a color other than the widget's.
+    /// They go on right where the text before them ends, also within a word.
+    Run {
+        text: UiText,
+        color: Option<Color>,
+        look: TextLook,
+    },
     /// An inline image of `width` x `height` logical units, drawn from the
     /// renderer texture registered for `image` (as [`Widget::Image`]), and
     /// centred on the text row.
@@ -234,6 +283,10 @@ pub enum RichSpan {
 impl RichSpan {
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text(UiText::literal(text.into()))
+    }
+    pub fn run(text: impl Into<String>, color: Option<Color>, look: TextLook) -> Self {
+        let text = UiText::literal(text.into());
+        Self::Run { text, color, look }
     }
     pub fn key(text: impl Into<String>) -> Self {
         Self::Key(UiText::literal(text.into()))
@@ -261,7 +314,7 @@ pub(crate) struct RichItem {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RichKind {
-    Text(String),
+    Text(String, Option<Color>, TextLook),
     Key(String),
     Image { image: u64, source: Option<Rect> },
 }
@@ -275,70 +328,133 @@ pub(crate) struct RichLayout {
 /// Key-cap padding as a fraction of the font size.
 pub(crate) const KEY_PAD: f32 = 0.35;
 
-/// Lays out `spans` into rows no wider than `limit` (physical units).
+/// What [`layout_rich`] needs to know about the text around the spans.
+pub(crate) struct RichRoom {
+    /// Font size and height of a line of text (physical units).
+    pub font: f32,
+    pub line: f32,
+    pub scale: f32,
+    /// The widest a row may be.
+    pub limit: f32,
+}
+
+impl RichRoom {
+    pub fn new(
+        measure: &dyn TextMeasure,
+        style: TextStyle,
+        font: f32,
+        scale: f32,
+        limit: f32,
+    ) -> Self {
+        Self {
+            font,
+            line: measure.measure_style("M", style, font).y.max(0.0),
+            scale,
+            limit,
+        }
+    }
+}
+
+struct RichPiece {
+    kind: RichKind,
+    width: f32,
+    height: f32,
+    /// Whether a space precedes this piece on the same row.
+    spaced: bool,
+    /// Starts a new row.
+    breaks: bool,
+    /// Goes on with the word of the piece before.
+    glued: bool,
+}
+
+/// Cuts text into words, or into lines if it doesn't wrap, which then keep
+/// their spaces.
+#[derive(Default)]
+struct RichWords {
+    pieces: Vec<RichPiece>,
+    space: bool,
+    breaks: bool,
+}
+
+impl RichWords {
+    fn push(&mut self, kind: RichKind, width: f32, height: f32) {
+        let spaced = std::mem::take(&mut self.space);
+        let breaks = std::mem::take(&mut self.breaks);
+        let is_text = |kind: &RichKind| matches!(kind, RichKind::Text(..));
+        let after_text = self.pieces.last().is_some_and(|last| is_text(&last.kind));
+        self.pieces.push(RichPiece {
+            glued: !spaced && !breaks && after_text && is_text(&kind),
+            kind,
+            width,
+            height,
+            spaced: spaced && !breaks,
+            breaks,
+        });
+    }
+
+    fn new_row(&mut self) {
+        // A row without anything in it is a row, too.
+        if self.breaks {
+            self.push(
+                RichKind::Text(String::new(), None, TextLook::PLAIN),
+                0.0,
+                0.0,
+            );
+        }
+        (self.breaks, self.space) = (true, false);
+    }
+}
+
+/// Lays out `spans` into rows no wider than the limit (physical units).
 /// `measure` returns a text run's physical width at the widget's size.
 pub(crate) fn layout_rich(
     spans: &[RichSpan],
     resolve: impl Fn(&UiText) -> String,
-    measure: impl Fn(&str) -> f32,
-    font: f32,
-    scale: f32,
-    limit: f32,
+    measure: impl Fn(&str, TextLook) -> f32,
+    room: &RichRoom,
 ) -> RichLayout {
-    struct Piece {
-        kind: RichKind,
-        width: f32,
-        height: f32,
-        /// Whether a space precedes this piece on the same row.
-        spaced: bool,
-        /// Starts a new row.
-        breaks: bool,
-    }
-    let space = measure(" ");
-    let mut pieces: Vec<Piece> = Vec::new();
-    let mut pending_space = false;
-    let mut pending_break = false;
+    let &RichRoom {
+        font,
+        line: line_height,
+        scale,
+        limit,
+    } = room;
+    let wraps = limit.is_finite();
+    let mut words = RichWords::default();
     for span in spans {
         match span {
-            RichSpan::Text(text) => {
+            RichSpan::Text(text) | RichSpan::Run { text, .. } => {
+                let (color, look) = match span {
+                    RichSpan::Run { color, look, .. } => (*color, *look),
+                    _ => (None, TextLook::PLAIN),
+                };
                 let text = resolve(text);
-                let mut first = true;
+                let push = |words: &mut RichWords, word: &str| {
+                    let kind = RichKind::Text(word.to_owned(), color, look);
+                    words.push(kind, measure(word, look), line_height);
+                };
                 for (index, line) in text.split('\n').enumerate() {
                     if index > 0 {
-                        pending_break = true;
-                        pending_space = false;
+                        words.new_row();
                     }
-                    let starts_with_space = line.starts_with(char::is_whitespace);
-                    for word in line.split_whitespace() {
-                        let spaced = if first && !starts_with_space {
-                            pending_space
-                        } else {
-                            pending_space || !first || starts_with_space
-                        };
-                        pieces.push(Piece {
-                            kind: RichKind::Text(word.to_owned()),
-                            width: measure(word),
-                            height: font,
-                            spaced: spaced && !pending_break,
-                            breaks: std::mem::take(&mut pending_break),
-                        });
-                        first = false;
-                        pending_space = false;
+                    if !wraps {
+                        if !line.is_empty() {
+                            push(&mut words, line);
+                        }
+                        continue;
                     }
-                    pending_space =
-                        line.ends_with(char::is_whitespace) || (first && starts_with_space);
+                    words.space |= line.starts_with(char::is_whitespace);
+                    for (index, word) in line.split_whitespace().enumerate() {
+                        words.space |= index > 0;
+                        push(&mut words, word);
+                    }
+                    words.space |= line.ends_with(char::is_whitespace);
                 }
             }
             RichSpan::Key(text) => {
                 let text = resolve(text);
-                pieces.push(Piece {
-                    width: measure(&text) + font * KEY_PAD * 2.0,
-                    height: font * 1.25,
-                    kind: RichKind::Key(text),
-                    spaced: pending_space && !pending_break,
-                    breaks: std::mem::take(&mut pending_break),
-                });
-                pending_space = false;
+                let width = measure(&text, TextLook::PLAIN) + font * KEY_PAD * 2.0;
+                words.push(RichKind::Key(text), width, font * 1.25);
             }
             RichSpan::Image {
                 image,
@@ -346,70 +462,133 @@ pub(crate) fn layout_rich(
                 width,
                 height,
             } => {
-                pieces.push(Piece {
-                    kind: RichKind::Image {
-                        image: *image,
-                        source: *source,
-                    },
-                    width: width.max(0.0) * scale,
-                    height: height.max(0.0) * scale,
-                    spaced: pending_space && !pending_break,
-                    breaks: std::mem::take(&mut pending_break),
-                });
-                pending_space = false;
+                let (image, source) = (*image, *source);
+                let (width, height) = (width.max(0.0) * scale, height.max(0.0) * scale);
+                words.push(RichKind::Image { image, source }, width, height);
             }
-            RichSpan::Break => {
-                pending_break = true;
-                pending_space = false;
-            }
+            RichSpan::Break => words.new_row(),
         }
     }
-    // Greedy rows; text pieces on one row merge into a single run.
-    let mut rows: Vec<Vec<(f32, Piece)>> = vec![Vec::new()];
-    let mut x = 0.0f32;
-    for piece in pieces {
-        let gap = if piece.spaced { space } else { 0.0 };
-        let row_empty = rows.last().is_none_or(Vec::is_empty);
-        if piece.breaks || (!row_empty && x + gap + piece.width > limit + 0.5) {
-            rows.push(Vec::new());
-            x = 0.0;
-        }
-        let row = rows.last_mut().expect("a row");
-        let gap = if row.is_empty() { 0.0 } else { gap };
-        if let (Some((_, last)), RichKind::Text(word)) = (row.last_mut(), &piece.kind)
-            && let RichKind::Text(run) = &mut last.kind
-        {
-            if gap > 0.0 {
-                run.push(' ');
-            }
-            run.push_str(word);
-            last.width += gap + piece.width;
-            x += gap + piece.width;
-            continue;
-        }
-        row.push((x + gap, piece));
-        x += gap + rows.last().expect("a row").last().expect("piece").1.width;
-    }
+    let rows = rich_rows(words.pieces, &measure, limit);
+    let space = measure(" ", TextLook::PLAIN);
     let mut layout = RichLayout::default();
     let mut y = 0.0f32;
     for row in rows {
-        let height = row.iter().map(|(_, p)| p.height).fold(font, f32::max);
-        let mut right = 0.0f32;
-        for (x, piece) in row {
-            right = right.max(x + piece.width);
-            layout.items.push(RichItem {
-                x,
-                y: y + (height - piece.height) * 0.5,
-                width: piece.width,
-                height: piece.height,
-                kind: piece.kind,
-            });
+        let height = row.iter().map(|p| p.height).fold(line_height, f32::max);
+        let mut x = 0.0f32;
+        for piece in row {
+            if piece.spaced {
+                x += space;
+            }
+            let width = match &piece.kind {
+                // Runs of several words, measured as they are drawn.
+                RichKind::Text(run, _, look) => measure(run, *look),
+                _ => piece.width,
+            };
+            if !matches!(&piece.kind, RichKind::Text(run, ..) if run.is_empty()) {
+                layout.items.push(RichItem {
+                    x,
+                    y: y + (height - piece.height) * 0.5,
+                    width,
+                    height: piece.height,
+                    kind: piece.kind,
+                });
+            }
+            x += width;
         }
-        layout.size.x = layout.size.x.max(right);
+        layout.size.x = layout.size.x.max(x);
         y += height;
     }
     layout.size.y = y;
     layout
+}
+
+/// Greedy rows of whole words. Text of one look that follows each other in a
+/// row becomes a single run.
+fn rich_rows(
+    pieces: Vec<RichPiece>,
+    measure: &impl Fn(&str, TextLook) -> f32,
+    limit: f32,
+) -> Vec<Vec<RichPiece>> {
+    fn add(row: &mut Vec<RichPiece>, mut piece: RichPiece) {
+        piece.spaced &= !row.is_empty();
+        if let RichKind::Text(word, color, look) = &piece.kind
+            && let Some(last) = row.last_mut()
+            && let RichKind::Text(run, last_color, last_look) = &mut last.kind
+            && (color, look) == (&*last_color, &*last_look)
+        {
+            if piece.spaced {
+                run.push(' ');
+            }
+            run.push_str(word);
+            return;
+        }
+        row.push(piece);
+    }
+    let space = measure(" ", TextLook::PLAIN);
+    let mut rows: Vec<Vec<RichPiece>> = vec![Vec::new()];
+    let mut x = 0.0f32;
+    let mut pieces = pieces.into_iter().peekable();
+    while let Some(first) = pieces.next() {
+        // A word of several looks stays in one row.
+        let mut word = vec![first];
+        while let Some(more) = pieces.next_if(|piece| piece.glued) {
+            word.push(more);
+        }
+        let width: f32 = word.iter().map(|piece| piece.width).sum();
+        let row = rows.last().expect("a row");
+        let gap = if word[0].spaced && !row.is_empty() {
+            space
+        } else {
+            0.0
+        };
+        if word[0].breaks || (!row.is_empty() && x + gap + width > limit + 0.5) {
+            rows.push(Vec::new());
+            x = 0.0;
+        } else {
+            x += gap;
+        }
+        if width <= limit + 0.5 || !matches!(word[0].kind, RichKind::Text(..)) {
+            x += width;
+            let row = rows.last_mut().expect("a row");
+            word.into_iter().for_each(|piece| add(row, piece));
+            continue;
+        }
+        // Wider than any row: it goes on in the next one after any letter.
+        for piece in word {
+            let RichKind::Text(text, color, look) = piece.kind else {
+                continue;
+            };
+            let part = |text: String, spaced| RichPiece {
+                width: 0.0,
+                kind: RichKind::Text(text, color, look),
+                spaced,
+                ..piece
+            };
+            let (mut run, mut spaced) = (String::new(), piece.spaced);
+            let mut end = x;
+            for letter in text.chars() {
+                run.push(letter);
+                let wider = x + measure(&run, look);
+                if wider > limit + 0.5 && end > 0.0 {
+                    run.pop();
+                    if !run.is_empty() {
+                        let full = std::mem::take(&mut run);
+                        add(rows.last_mut().expect("a row"), part(full, spaced));
+                    }
+                    rows.push(Vec::new());
+                    run.push(letter);
+                    (x, spaced) = (0.0, false);
+                    end = measure(&run, look);
+                } else {
+                    end = wider;
+                }
+            }
+            x = end;
+            add(rows.last_mut().expect("a row"), part(run, spaced));
+        }
+    }
+    rows
 }
 
 /// Per-node colour overrides for a widget's own painting; `None` fields
@@ -1356,6 +1535,12 @@ pub trait TextMeasure {
     /// can ignore the style; shaped text uses it for family and weight.
     fn measure_style(&self, text: &str, _style: TextStyle, size: f32) -> Vec2 {
         self.measure(text, size)
+    }
+
+    /// Measures a run with a look of its own. Implementations that show no
+    /// looks can leave this out; bold and italic letters are often wider.
+    fn measure_look(&self, text: &str, style: TextStyle, _look: TextLook, size: f32) -> Vec2 {
+        self.measure_style(text, style, size)
     }
 
     /// Returns the character index nearest to a horizontal layout position, or

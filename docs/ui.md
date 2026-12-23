@@ -161,7 +161,8 @@ Text is `UiText::literal(...)` or `UiText::keyed(key, fallback)` resolved throug
 `MonospaceMeasure`; feature `render2d` provides `BitmapTextMeasure`, matching the
 6×7 bitmap font used by `quasar-render-2d`; feature `text` provides
 `ShapedTextMeasure` backed by `quasar-text`, including fallback, bidi and caret
-geometry.
+geometry. For letters drawn on a sheet, `render2d` has `PictureText`
+([picture fonts](text.md#picture-fonts)).
 
 ## Focus, modality and input isolation
 
@@ -374,7 +375,7 @@ shared 2D canvas between the game pass and presentation.
 |---|---|---|
 | *(none)* | yes | Core tree, layout, focus, events, themes |
 | `input` | no | `UiBindings`, `from_frame_input`, `from_input_state` |
-| `render2d` | no | `UiRenderer`, `BitmapTextMeasure` |
+| `render2d` | no | `UiRenderer`, `BitmapTextMeasure`, `PictureText` |
 | `config` | no | `config_to_value`, `value_to_config` |
 | `serde` | no | `Theme` serialization |
 | `text` | no | `ShapedTextMeasure`, `UiTextStyles` |
@@ -657,6 +658,23 @@ key caps (`RichSpan::Key`, for prompts such as "Press [F]"), inline images
 forced breaks in rows, word-wrapped like a label and measured with the
 active text measure (shaped text included). Keyed spans are localised and
 reported by `missing_keys`.
+
+`RichSpan::Run { text, color, look }` is text with a color and a `TextLook` of
+its own: bold, italic, underlined, struck through.
+
+```rust
+let spans = vec![
+    RichSpan::text("Dana found "),
+    RichSpan::run("Old Lantern", Some(Color::rgb(90, 200, 255)), TextLook::PLAIN.bold()),
+    RichSpan::text("!"),
+];
+```
+
+Runs follow each other without a gap, also in the middle of a word, and wrap as
+one text: a word of several runs stays in one row, and a word that is too long
+for any row is cut. Without wrapping, spaces stay as they are. It works with
+every kind of font. A game that draws the paint list itself finds the look in
+`PaintCommand::Text::look`, and measures it in `TextMeasure::measure_look`.
 
 ## Line editing without a persistent tree
 

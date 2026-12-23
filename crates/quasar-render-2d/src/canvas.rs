@@ -470,6 +470,22 @@ impl Canvas {
         }
         self.transform.then(camera.transform(extent))
     }
+    /// Where whole pixels are in the caller's local space, unless that is
+    /// turned.
+    pub(crate) fn pixels(&self) -> Option<crate::picture_font::Grid> {
+        let local = self.local_to_canvas();
+        if local.x[1] != 0.0 || local.y[0] != 0.0 {
+            return None;
+        }
+        let [width, height] = self.extent();
+        let pixels = [self.width as f32 / width, self.height as f32 / height];
+        let scale = [local.x[0] * pixels[0], local.y[1] * pixels[1]];
+        let start = [
+            local.translation[0] * pixels[0],
+            local.translation[1] * pixels[1],
+        ];
+        (scale[0] != 0.0 && scale[1] != 0.0).then_some(crate::picture_font::Grid { scale, start })
+    }
     pub fn quads(&self) -> &[Quad] {
         &self.quads
     }
@@ -859,37 +875,11 @@ impl Canvas {
             mask: self.mask,
         });
     }
-    /// Draws the built-in 5x7 bitmap font as atlas sprites, with a 6-pixel advance.
+    /// Draws with [`PictureFont::built_in`](crate::PictureFont::built_in), the
+    /// 5x7 letters with a 6-pixel advance.
     pub fn text(&mut self, position: [f32; 2], text: &str, scale: f32, color: impl Into<Color>) {
-        let color = color.into();
-        for (index, ch) in text.chars().enumerate() {
-            let code = if ch.is_ascii() {
-                ch as u32
-            } else {
-                b'?' as u32
-            };
-            if ch == ' ' {
-                continue;
-            }
-            self.sprite(Sprite {
-                texture: TextureId::FONT,
-                destination: Rect::new(
-                    position[0] + index as f32 * 6.0 * scale,
-                    position[1],
-                    5.0 * scale,
-                    7.0 * scale,
-                ),
-                source: Some(Rect::new(
-                    (code % 16 * 8) as f32,
-                    (code / 16 * 8) as f32,
-                    5.0,
-                    7.0,
-                )),
-                source_uv: None,
-                tint: color,
-                filter: None,
-            });
-        }
+        let look = crate::LetterLook::new(color);
+        crate::PictureFont::built_in().draw(self, text, position, scale * 7.0, &look);
     }
     pub fn validate(&self, textures: &Textures) -> Result<()> {
         if self.quads.len() > 65536 {

@@ -4,21 +4,22 @@
 //! It draws the renderer-neutral paint list from [`Ui::paint`]: every quad
 //! comes from a [`PaintCommand`], so a game drawing the same list with its
 //! own renderer gets the same widget visuals. Text runs use the built-in
-//! bitmap font, or shaped fonts after [`UiRenderer::enable_text`].
+//! bitmap font, shaped fonts after [`UiRenderer::enable_text`], or the game's
+//! own letters after [`UiRenderer::set_picture_text`].
 use crate::paint::PaintCommand;
 use crate::paint_scope::PaintScopes;
 use crate::theme::Color;
-use crate::{Blend, PaintMatrix, Rect as UiRect, TextMeasure, Ui, Vec2};
+use crate::{
+    Blend, PaintMatrix, PictureText, Rect as UiRect, TextLook, TextMeasure, TextStyle, Ui, Vec2,
+};
 use quasar_render_2d::{
-    BlendMode, Canvas, Color as RenderColor, Mask, MaskId, Rect, Sprite, TextureId, Transform2D,
+    BlendMode, Canvas, Color as RenderColor, LetterLook, Mask, MaskId, PictureFont, Rect, Sprite,
+    TextureId, Transform2D,
 };
 use std::collections::BTreeMap;
 
 #[cfg(test)]
 use crate::paint::format_slider_value;
-
-/// Horizontal advance of the bitmap font per character, relative to font size.
-const TEXT_ADVANCE: f32 = 6.0 / 7.0;
 
 #[derive(Default)]
 pub struct UiRenderer {
@@ -38,6 +39,7 @@ pub struct UiRenderer {
     pub(crate) pictures: crate::picture::LoadedPictures,
     #[cfg(feature = "text-render2d")]
     text: Option<crate::TextRenderer>,
+    picture_text: Option<PictureText>,
 }
 
 impl UiRenderer {
@@ -69,6 +71,23 @@ impl UiRenderer {
         self.text.as_mut()
     }
 
+    /// Draws all text with the letters of picture fonts, or no longer
+    /// (`None`). Give [`crate::Ui::update`] the same [`PictureText`] to
+    /// measure with. It goes before the fonts of [`Self::enable_text`], which
+    /// then only draw what [`PictureText::with_shaped`] leaves to them.
+    pub fn set_picture_text(&mut self, text: Option<PictureText>) {
+        self.picture_text = text;
+    }
+
+    pub fn picture_text(&self) -> Option<&PictureText> {
+        self.picture_text.as_ref()
+    }
+
+    /// For letters and pages that come later.
+    pub fn picture_text_mut(&mut self) -> Option<&mut PictureText> {
+        self.picture_text.as_mut()
+    }
+
     /// Warms text layouts and uploads changed atlas pages before `draw`.
     /// Call once per frame after `Ui::update` and before drawing the canvas.
     #[cfg(feature = "text-render2d")]
@@ -80,10 +99,29 @@ impl UiRenderer {
         textures: &mut quasar_render_2d::Textures,
         ui: &Ui,
     ) -> quasar_render_2d::GraphicsResult<()> {
-        if let Some(text) = &mut self.text {
-            text.prepare(state, gal, textures, ui)?;
+        let Some(text) = &mut self.text else {
+            return Ok(());
+        };
+        let Some(pictures) = &self.picture_text else {
+            return text.prepare(state, gal, textures, ui);
+        };
+        let mut commands = Vec::new();
+        ui.paint(pictures, &mut commands);
+        for command in &commands {
+            if let PaintCommand::Text {
+                text: run,
+                size,
+                style,
+                look,
+                ..
+            } = command
+            {
+                for part in pictures.shaped_parts(run, *style) {
+                    text.warm(part, *style, *look, *size);
+                }
+            }
         }
-        Ok(())
+        text.upload(state, gal, textures)
     }
 
     /// Draws the UI. Custom nodes, virtual-list rows and drag previews are
@@ -128,7 +166,8 @@ impl UiRenderer {
             self.replay(canvas, &commands, &mut slot);
             commands.clear();
             #[cfg(feature = "text-render2d")]
-            let shaped = !matches!(node.widget, crate::Widget::RichText { .. })
+            let shaped = self.picture_text.is_none()
+                && !matches!(node.widget, crate::Widget::RichText { .. })
                 && node.icon.is_none()
                 && node.rows.is_none()
                 && !ui.node_uses_sprites(node)
@@ -143,7 +182,9 @@ impl UiRenderer {
             #[cfg(not(feature = "text-render2d"))]
             let shaped = false;
             if !shaped {
-                ui.paint_widget(node, entry, self.measure(), &mut commands);
+                self.measured(ui, |measure| {
+                    ui.paint_widget(node, entry, measure, &mut commands);
+                });
                 place.place_clips(&mut commands);
             }
             ui.paint_style_border(node, entry, &mut commands);
@@ -160,7 +201,7 @@ impl UiRenderer {
         self.replay(canvas, &commands, &mut slot);
         canvas.set_clip(None);
         commands.clear();
-        ui.paint_overlays(self.measure(), &mut commands);
+        self.measured(ui, |measure| ui.paint_overlays(measure, &mut commands));
         self.replay(canvas, &commands, &mut slot);
         canvas.set_clip(None);
         commands.clear();
@@ -186,9 +227,22 @@ impl UiRenderer {
         self.blends.clear();
     }
 
-    /// The measure text runs are placed with: shaped text when enabled and
-    /// ready, the bitmap font otherwise.
+    /// Calls `paint` with what [`Self::measure`] says, on the UI's pixel grid
+    /// as in [`Ui::paint`].
+    fn measured(&self, ui: &Ui, paint: impl FnOnce(&dyn TextMeasure)) {
+        let measure = self.measure();
+        match ui.on_grid(measure) {
+            Some(grid) => paint(&grid),
+            None => paint(measure),
+        }
+    }
+
+    /// The measure text runs are placed with: picture fonts if there are any,
+    /// shaped text when enabled and ready, the bitmap font otherwise.
     fn measure(&self) -> &dyn TextMeasure {
+        if let Some(text) = &self.picture_text {
+            return text;
+        }
         #[cfg(feature = "text-render2d")]
         if let Some(text) = self.text.as_ref().filter(|text| text.ready()) {
             return text.measure_ref();
@@ -240,16 +294,10 @@ impl UiRenderer {
                     size,
                     style,
                     color,
+                    look,
                 } => {
-                    #[cfg(feature = "text-render2d")]
-                    if let Some(shaped) = self.text.as_mut().filter(|text| text.ready()) {
-                        shaped.draw_run(
-                            canvas, text, *style, *size, position.x, position.y, None, *color,
-                        );
-                        continue;
-                    }
-                    let _ = style;
-                    draw_text(canvas, position.x, position.y, text, *size, *color);
+                    let at = [position.x, position.y];
+                    self.draw_text(canvas, text, (*style, *look, *size), at, *color);
                 }
                 PaintCommand::PushClip(rect) => {
                     let rect = to_rect(*rect);
@@ -308,11 +356,83 @@ impl UiRenderer {
     }
 }
 
+impl UiRenderer {
+    /// Draws a run from the top left of its first line, in the fonts there are.
+    fn draw_text(
+        &mut self,
+        canvas: &mut Canvas,
+        text: &str,
+        run: (TextStyle, TextLook, f32),
+        at: [f32; 2],
+        color: Color,
+    ) {
+        if let Some(pictures) = &self.picture_text {
+            #[cfg(feature = "text-render2d")]
+            let shaped = &mut self.text;
+            #[cfg(feature = "text-render2d")]
+            let letters = {
+                let (style, look, size) = run;
+                let look = TextLook {
+                    underline: false,
+                    strike: false,
+                    ..look
+                };
+                (style, look, size)
+            };
+            pictures.draw(
+                canvas,
+                text,
+                run,
+                at,
+                color,
+                #[cfg(feature = "text-render2d")]
+                |canvas, part, at, color| {
+                    if let Some(shaped) = shaped.as_mut().filter(|text| text.ready()) {
+                        shaped.draw_run(
+                            canvas,
+                            part,
+                            letters,
+                            at,
+                            crate::text::RunTop::Base,
+                            color,
+                        );
+                    }
+                },
+                #[cfg(all(feature = "text", not(feature = "text-render2d")))]
+                |_, _, _, _| {},
+            );
+            return;
+        }
+        #[cfg(feature = "text-render2d")]
+        if let Some(shaped) = self.text.as_mut().filter(|text| text.ready()) {
+            shaped.draw_run(canvas, text, run, at, crate::text::RunTop::Line, color);
+            return;
+        }
+        let (_, look, size) = run;
+        let look = LetterLook {
+            bold: look.bold,
+            italic: look.italic,
+            underline: look.underline,
+            strike: look.strike,
+            ..LetterLook::new(to_color(color))
+        };
+        PictureFont::built_in().draw(canvas, text, at, size, &look);
+    }
+}
+
+/// Measures the letters Quasar brings ([`PictureFont::built_in`]), which
+/// [`UiRenderer`] draws text in unless it is given fonts.
 pub struct BitmapTextMeasure;
 
 impl TextMeasure for BitmapTextMeasure {
     fn measure(&self, text: &str, size: f32) -> Vec2 {
-        Vec2::new(text.chars().count() as f32 * size * TEXT_ADVANCE, size)
+        let [width, height] = PictureFont::built_in().measure(text, size, false);
+        Vec2::new(width, height)
+    }
+
+    fn measure_look(&self, text: &str, _: TextStyle, look: TextLook, size: f32) -> Vec2 {
+        let [width, height] = PictureFont::built_in().measure(text, size, look.bold);
+        Vec2::new(width, height)
     }
 }
 
@@ -375,13 +495,6 @@ pub(crate) fn blended_rect(canvas: &mut Canvas, rect: Rect, (color, blend): (Col
     }
     canvas.rect(rect, to_color(color));
     canvas.set_blend(before);
-}
-
-fn draw_text(canvas: &mut Canvas, x: f32, y: f32, text: &str, size: f32, color: Color) {
-    if text.is_empty() || size <= 0.0 {
-        return;
-    }
-    canvas.text([x, y], text, size / 7.0, to_color(color));
 }
 
 /// Fills `rect` with rounded corners of `radius` pixels (square at 0).

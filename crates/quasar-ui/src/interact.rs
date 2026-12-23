@@ -41,6 +41,12 @@ impl TextMeasure for GridMeasure<'_> {
         let m = self.inner.measure_style(text, style, size / self.scale);
         Vec2::new(ceil(m.x) * self.scale, ceil(m.y) * self.scale)
     }
+    fn measure_look(&self, text: &str, style: TextStyle, look: TextLook, size: f32) -> Vec2 {
+        let m = self
+            .inner
+            .measure_look(text, style, look, size / self.scale);
+        Vec2::new(ceil(m.x) * self.scale, ceil(m.y) * self.scale)
+    }
     fn caret_index(&self, text: &str, style: TextStyle, size: f32, x: f32) -> Option<usize> {
         self.inner
             .caret_index(text, style, size / self.scale, x / self.scale)
@@ -82,6 +88,14 @@ pub(crate) fn snap_rect(rect: Rect, origin: Vec2, grid: f32) -> Rect {
 }
 
 impl Ui {
+    /// `measure` on the pixel grid, if there is one.
+    pub(crate) fn on_grid<'a>(&self, measure: &'a dyn TextMeasure) -> Option<GridMeasure<'a>> {
+        self.pixel_grid.map(|grid| GridMeasure {
+            inner: measure,
+            scale: grid as f32,
+        })
+    }
+
     /// Installs the clipboard text fields use for copy, cut and paste.
     pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
         self.clipboard = clipboard;
@@ -608,10 +622,8 @@ impl Ui {
                 let layout = layout_rich(
                     &tooltip.content,
                     |text| self.resolve_text(text).to_owned(),
-                    |run| measure.measure_style(run, TextStyle::Body, size).x,
-                    size,
-                    scale,
-                    wrap,
+                    |run, look| measure.measure_look(run, TextStyle::Body, look, size).x,
+                    &RichRoom::new(measure, TextStyle::Body, size, scale, wrap),
                 );
                 let padding = self.theme.padding * scale * 2.0;
                 Vec2::new(layout.size.x + padding, layout.size.y + padding)

@@ -6,8 +6,9 @@ use quasar_components::AssetRoot;
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_render_2d::{
-    BlendMode, Canvas, Color, CoverageImage, DisplayOptions, Filter, GpuTextAtlas, Image, LoadOp,
-    Mask, Rect, RenderState2D, Sprite, TextureId, Textures, Transform2D,
+    BlendMode, Canvas, Color, CoverageImage, DisplayOptions, Filter, GpuTextAtlas, Image,
+    LetterLook, LoadOp, Mask, PictureFont, Rect, RenderState2D, Sprite, TextureId, Textures,
+    Transform2D,
 };
 use quasar_render_graph::runtime::{Extracted, ForPicture};
 use quasar_render_graph::{FeatureContext, FeatureOutput, FeatureStats, RenderFeature};
@@ -71,6 +72,8 @@ pub struct UiFeature {
     /// The top left of a round corner, by radius and width of the line
     /// (0 is filled), in pixels.
     corners: HashMap<(u32, u32), TextureId>,
+    /// The game's letters made of pictures, with their textures.
+    letters: Option<PictureFont>,
     problems: Problems,
 }
 
@@ -128,6 +131,7 @@ impl UiFeature {
             atlas: GpuTextAtlas::new(),
             images: AssetCache::lasting(),
             corners: HashMap::new(),
+            letters: None,
             problems: Problems::default(),
         })
     }
@@ -145,6 +149,24 @@ impl UiFeature {
                 self.textures.remove(old);
             }
         }
+    }
+
+    /// Loads the pictures of the game's letters.
+    fn prepare_letters(&mut self, font: &UiFont) {
+        let UiFont::Pictures(own) = font else {
+            self.letters = None;
+            return;
+        };
+        for page in &own.pages {
+            self.load_image(page);
+        }
+        let mut letters = own.font.clone();
+        for (number, page) in (0..).zip(&own.pages) {
+            if let Some(page_of) = letters.page_mut(number) {
+                page_of.texture = self.images.peek(page).map(|(texture, ..)| *texture);
+            }
+        }
+        self.letters = Some(letters);
     }
 
     /// Makes the words ready to draw; one layout for each text.
@@ -181,6 +203,10 @@ impl UiFeature {
                 ..
             } = &item.shape
             {
+                if drawing.font.pictures(text).is_some() {
+                    layouts.push(None);
+                    continue;
+                }
                 let width = wrap.then_some(rect.width + 0.5);
                 let layout = layout_text(&mut words.engine, text, *size, *align, width);
                 if let Some(layout) = &layout {
@@ -333,8 +359,27 @@ impl UiFeature {
                     color: c,
                     align,
                     wrap,
-                    ..
+                    text,
+                    size,
                 } => {
+                    if let (Some(own), Some(font)) = (drawing.font.pictures(text), &self.letters) {
+                        layouts.next();
+                        let look = LetterLook::new(color(*c));
+                        let height = font.line_height * size / font.size;
+                        let lines = own.lines(text, *size, wrap.then_some(rect.width + 0.5));
+                        let lines = lines.iter().flat_map(|line| line.split('\n'));
+                        for (number, line) in lines.enumerate() {
+                            let left = rect.width - font.measure(line, *size, false)[0];
+                            let x = match align {
+                                UiAlign::Center => rect.x + left / 2.0,
+                                UiAlign::End => rect.x + left,
+                                _ => rect.x,
+                            };
+                            let y = rect.y + number as f32 * height;
+                            font.draw(canvas, line, [x, y], *size, &look);
+                        }
+                        continue;
+                    }
                     let (Some(layout), Some(words)) =
                         (layouts.next().and_then(Option::as_ref), &mut self.words)
                     else {
@@ -398,6 +443,7 @@ impl RenderFeature for UiFeature {
                 self.textures.remove(id);
             }
         }
+        self.prepare_letters(&drawing.font);
         let layouts = self.prepare_text(ctx.gpu, drawing)?;
         let [width, height] = drawing.size.map(|s| s.clamp(1, 16384));
         let mut canvas = Canvas::new(width, height)

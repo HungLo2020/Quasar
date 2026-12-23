@@ -110,8 +110,8 @@ pub use ui::{
 pub use widget::TextWrap;
 pub use widget::{
     ActionId, Align, Anchor, Border, Gradient, LabelWrap, Layer, LayoutEntry, LayoutItem, Length,
-    MonospaceMeasure, NodeId, NodeStyle, PanelLayout, RichSpan, StackDirection, TextMeasure,
-    UiEvent, UiFrame, UiInput, UiText, UiValue, Widget, WidgetColors, WidgetState,
+    MonospaceMeasure, NodeId, NodeStyle, PanelLayout, RichSpan, StackDirection, TextLook,
+    TextMeasure, UiEvent, UiFrame, UiInput, UiText, UiValue, Widget, WidgetColors, WidgetState,
     rounded_border_spans, rounded_rect_spans, wrap_greedy,
 };
 
@@ -131,6 +131,10 @@ pub use input::{
     from_input_state, ui_key,
 };
 
+#[cfg(feature = "render2d")]
+mod picture_text;
+#[cfg(feature = "render2d")]
+pub use picture_text::{PictureFace, PictureText};
 #[cfg(feature = "render2d")]
 mod render2d;
 #[cfg(feature = "render2d")]

@@ -572,7 +572,9 @@ To show something else, change the component: `label.text = "Score 10".into()`,
   `pointer_over()`, `typing()`, `menu()`.
 * Systems in the `Input` schedule that read input themselves run `after(UiSystems)`.
 * Boxes can have round corners, a border or a stretched picture (`image` with
-  `slice` for the edges). The font is DejaVu Sans, or `UiSettings::font`.
+  `slice` for the edges). The font is DejaVu Sans, or
+  `UiSettings::font`: a `.ttf` or `.otf`, or a `.fnt` for
+  [letters drawn on a picture](text.md#picture-fonts).
 * A server without a renderer adds `UiPlugin` (feature `game-ui`) to load
   scenes that have a UI in them.
 

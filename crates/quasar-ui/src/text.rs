@@ -1,5 +1,5 @@
 //! Shaped text integration and optional GPU text rendering for widgets.
-use crate::{TextMeasure, TextStyle, Vec2};
+use crate::{TextLook, TextMeasure, TextStyle, Vec2};
 use quasar_text::{SharedLayout, TextEngine, TextStyle as TextFormat};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -103,6 +103,18 @@ impl UiTextStyles {
             ..TextFormat::default()
         }
     }
+
+    /// [`Self::format`] for a run with a look of its own. Bold is weight 700,
+    /// or more if the style is that heavy already. The lines of underlined and
+    /// struck text are not part of the shaped text.
+    pub fn format_look(&self, style: TextStyle, look: TextLook, size: f32) -> TextFormat {
+        let mut format = self.format(style, size);
+        if look.bold {
+            format.weight = format.weight.max(700);
+        }
+        format.italic |= look.italic;
+        format
+    }
 }
 
 /// `TextMeasure` backed by a shared [`TextEngine`] and UI style map.
@@ -140,6 +152,18 @@ impl ShapedTextMeasure {
         self.engine.borrow_mut().layout(text, &format, width).ok()
     }
 
+    /// One line of a run with a look of its own.
+    pub(crate) fn layout_look(
+        &self,
+        text: &str,
+        style: TextStyle,
+        look: TextLook,
+        size: f32,
+    ) -> Option<SharedLayout> {
+        let format = self.styles.format_look(style, look, size);
+        self.engine.borrow_mut().layout(text, &format, None).ok()
+    }
+
     fn layout_or_empty(&self, text: &str, style: TextStyle, size: f32) -> Option<SharedLayout> {
         self.layout(text, style, size, None)
     }
@@ -151,7 +175,11 @@ impl TextMeasure for ShapedTextMeasure {
     }
 
     fn measure_style(&self, text: &str, style: TextStyle, size: f32) -> Vec2 {
-        if let Some(layout) = self.layout_or_empty(text, style, size) {
+        self.measure_look(text, style, TextLook::PLAIN, size)
+    }
+
+    fn measure_look(&self, text: &str, style: TextStyle, look: TextLook, size: f32) -> Vec2 {
+        if let Some(layout) = self.layout_look(text, style, look, size) {
             Vec2::new(layout.width(), layout.height())
         } else {
             Vec2::new(text.chars().count() as f32 * size * 0.6, size)
@@ -219,7 +247,7 @@ mod gpu {
     use crate::paint::format_slider_value;
     use crate::paint_scope::PaintPlace;
     use crate::render2d::blended_rect;
-    use crate::{Color, LayoutEntry, Rect, TextStyle, Ui, UiNode, Widget};
+    use crate::{Color, LayoutEntry, Rect, TextLook, TextStyle, Ui, UiNode, Widget};
     use quasar_render_2d::{
         Canvas, Color as RenderColor, Filter, Gpu, GpuTextAtlas, GraphicsResult,
         Rect as RenderRect, RenderState2D, Sprite, Textures,
@@ -231,6 +259,15 @@ mod gpu {
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub struct TextRendererOptions {
         pub atlas: AtlasConfig,
+    }
+
+    /// What the `y` a run is drawn at stands for.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) enum RunTop {
+        /// The top of its first line.
+        Line,
+        /// The line its letters stand on.
+        Base,
     }
 
     /// Shaped UI text renderer. `prepare` warms text layouts and uploads changed
@@ -330,10 +367,12 @@ mod gpu {
                     };
                     let rich = ui.rich_layout(node, &self.measure, limit, scale);
                     for item in &rich.items {
-                        if let crate::widget::RichKind::Text(run)
-                        | crate::widget::RichKind::Key(run) = &item.kind
-                            && let Some(layout) = self.layout(run, *style, size)
-                        {
+                        let (run, look) = match &item.kind {
+                            crate::widget::RichKind::Text(run, _, look) => (run, *look),
+                            crate::widget::RichKind::Key(run) => (run, TextLook::PLAIN),
+                            crate::widget::RichKind::Image { .. } => continue,
+                        };
+                        if let Some(layout) = self.measure.layout_look(run, *style, look, size) {
                             let mut engine = self.engine.borrow_mut();
                             self.glyphs.warm(&mut engine, &layout);
                         }
@@ -354,11 +393,26 @@ mod gpu {
             lines: impl IntoIterator<Item = (&'a str, TextStyle, f32)>,
         ) -> GraphicsResult<()> {
             for (text, style, size) in lines {
-                if let Some(layout) = self.layout(text, style, size) {
-                    let mut engine = self.engine.borrow_mut();
-                    self.glyphs.warm(&mut engine, &layout);
-                }
+                self.warm(text, style, TextLook::PLAIN, size);
             }
+            self.gpu.sync(state, gal, textures, self.glyphs.atlas_mut())
+        }
+
+        /// Makes the glyphs of a run, for the next upload.
+        pub(crate) fn warm(&mut self, text: &str, style: TextStyle, look: TextLook, size: f32) {
+            if let Some(layout) = self.measure.layout_look(text, style, look, size) {
+                let mut engine = self.engine.borrow_mut();
+                self.glyphs.warm(&mut engine, &layout);
+            }
+        }
+
+        /// Uploads what was made since the last time.
+        pub(crate) fn upload(
+            &mut self,
+            state: &mut RenderState2D,
+            gal: &Gpu,
+            textures: &mut Textures,
+        ) -> GraphicsResult<()> {
             self.gpu.sync(state, gal, textures, self.glyphs.atlas_mut())
         }
 
@@ -372,7 +426,8 @@ mod gpu {
             color: Color,
         ) {
             if self.ready() {
-                self.draw_run(canvas, text, style, size, at[0], at[1], None, color);
+                let look = TextLook::PLAIN;
+                self.draw_run(canvas, text, (style, look, size), at, RunTop::Line, color);
             }
         }
 
@@ -381,31 +436,37 @@ mod gpu {
             self.gpu.page_count() > 0
         }
 
-        /// Draws one shaped run with its top-left at `(x, y)`, centred
-        /// horizontally in `width` when given. Returns the run width.
-        #[allow(clippy::too_many_arguments)]
+        /// Draws one shaped run from `at` on.
         pub(crate) fn draw_run(
             &mut self,
             canvas: &mut Canvas,
             text: &str,
-            style: TextStyle,
-            size: f32,
-            x: f32,
-            y: f32,
-            center_in: Option<(f32, f32)>,
+            (style, look, size): (TextStyle, TextLook, f32),
+            [x, y]: [f32; 2],
+            top: RunTop,
             color: Color,
         ) {
-            let Some(layout) = self.layout(text, style, size) else {
+            let Some(layout) = self.measure.layout_look(text, style, look, size) else {
                 return;
             };
-            let (x, y) = match center_in {
-                Some((width, height)) => (
-                    x + (width - layout.width()).max(0.0) * 0.5,
-                    y + (height - layout.height()).max(0.0) * 0.5,
-                ),
-                None => (x, y),
+            let base = |line: &quasar_text::Line| line.baseline;
+            let y = match (top, layout.lines().first().map(base)) {
+                (RunTop::Base, Some(base)) => y - base,
+                _ => y,
             };
             self.draw_layout(canvas, &layout, x, y, color);
+            if !look.underline && !look.strike {
+                return;
+            }
+            let thick = (size / 14.0).round().max(1.0);
+            let lines = [(look.underline, size * 0.12), (look.strike, size * -0.3)];
+            for line in layout.lines() {
+                for (_, down) in lines.iter().filter(|(drawn, _)| *drawn) {
+                    let top = (y + line.baseline + down).round();
+                    let rect = RenderRect::new(x, top, line.width, thick);
+                    canvas.rect(rect, render_color(color));
+                }
+            }
         }
 
         /// Draws all text belonging to one widget. Returns false for widgets
@@ -1071,5 +1132,7 @@ mod gpu {
         );
     }
 }
+#[cfg(feature = "text-render2d")]
+pub(crate) use gpu::RunTop;
 #[cfg(feature = "text-render2d")]
 pub use gpu::{TextRenderer, TextRendererOptions};

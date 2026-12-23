@@ -188,7 +188,7 @@ impl<'a> Painter<'a> {
         if text.is_empty() {
             return;
         }
-        let height = size * self.scale * super::font::LINE_HEIGHT;
+        let height = self.measure.measure(text, size * self.scale).y;
         self.push(UiShape::Text {
             rect: Rect::new(
                 rect.x,
@@ -269,7 +269,9 @@ impl<'a> Painter<'a> {
                     wrap: l.wrap,
                 };
                 if l.shadow {
-                    let by = (l.size * s / 14.0).max(1.0);
+                    let size = l.size * s;
+                    let unit = self.measure.unit(&l.text, size);
+                    let by = unit.unwrap_or((size / 14.0).max(1.0));
                     self.push(text(
                         rect.translated(quasar_ui::Vec2::new(by, by)),
                         [0.0, 0.0, 0.0, l.color[3] * 0.7],
@@ -454,9 +456,10 @@ impl<'a> Painter<'a> {
                 rect.width - inset * 0.7,
                 tall,
             );
-            let by = self.scale.max(1.0);
-            let shadow = corner.translated(Vec2::new(by, by));
             let text = count.to_string();
+            let unit = self.measure.unit(&text, size * self.scale);
+            let by = unit.unwrap_or(self.scale.max(1.0));
+            let shadow = corner.translated(Vec2::new(by, by));
             self.line(
                 shadow,
                 &text,

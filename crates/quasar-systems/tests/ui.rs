@@ -754,3 +754,56 @@ fn cost() {
     };
     time(&mut app, "1000 labels, one changing", &mut change);
 }
+
+#[test]
+fn text_can_be_written_in_letters_of_a_picture() {
+    const FNT: &str = "info size=8\n\
+        common lineHeight=10 base=7\n\
+        page id=0 file=\"letters.png\"\n\
+        char id=32 x=0 y=0 width=0 height=0 xoffset=0 yoffset=0 xadvance=4\n\
+        char id=105 x=0 y=0 width=1 height=7 xoffset=0 yoffset=0 xadvance=2\n\
+        char id=109 x=2 y=0 width=7 height=7 xoffset=0 yoffset=0 xadvance=8\n";
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("fonts")).unwrap();
+    std::fs::write(dir.path().join("fonts/small.fnt"), FNT).unwrap();
+    let mut app = app();
+    app.insert_resource(AssetRoot::folder(dir.path()));
+    let w = app.world_mut();
+    w.resource_mut::<UiSettings>().font = "fonts/small.fnt".into();
+    let label = |text: &str| UiLabel {
+        size: 16.0,
+        shadow: true,
+        ..UiLabel::new(text)
+    };
+    let own = w
+        .spawn((label("im mi"), UiPlace::at(UiAnchor::TopLeft)))
+        .id();
+    let wrapped = UiLabel {
+        wrap: true,
+        ..label("mm im mmm")
+    };
+    let place = UiPlace::at(UiAnchor::Bottom).with_size(50.0, 0.0);
+    let wrapped = w.spawn((wrapped, place)).id();
+    let other = w.spawn((label("im ä"), UiPlace::at(UiAnchor::Top))).id();
+    let r = rect(&mut app, own);
+    // 48 wide, and rounded up.
+    assert_eq!((r.width, r.height), (49.0, 20.0));
+    // "mm im" is 56 wide, so every word has its line.
+    assert_eq!(rect(&mut app, wrapped).height, 60.0);
+    // Quasar's own font has the letter that this one lacks, and writes all of
+    // that text. In this one the rest is 28 wide.
+    assert!(rect(&mut app, other).width > 30.0);
+    assert_eq!(screen(&app).problems().count(), 0);
+
+    let drawing = drawn(&mut app);
+    let UiFont::Pictures(font) = &drawing.font else {
+        panic!("another font: {:?}", drawing.font);
+    };
+    assert_eq!(font.pages, ["fonts/letters.png"]);
+    let places = drawing.shapes.iter().filter_map(|s| match &s.shape {
+        UiShape::Text { text, rect, .. } if text == "im mi" => Some(rect.x),
+        _ => None,
+    });
+    // The shadow is one of the font's pixels away.
+    assert_eq!(places.collect::<Vec<_>>(), [r.x + 2.0, r.x]);
+}
