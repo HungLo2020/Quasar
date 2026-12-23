@@ -9,8 +9,8 @@ upgrade is one Quasar release. Bevy's world, queries, schedules, change
 detection, observers, hooks and relationships are available unchanged
 through the re-exported modules below.
 
-On top of that, Quasar adds what parity simulations need and no ECS keeps
-on its own (see `docs/engine-layer.md`):
+On top of that, Quasar adds what games need that must repeat exactly, and no
+ECS keeps on its own (see `docs/engine-layer.md`):
 
 * `order`: insertion-ordered entity lists that never reorder when other
   entities despawn, and an entity-major ordered walk
@@ -18,8 +18,6 @@ on its own (see `docs/engine-layer.md`):
   the next entity's.
 * `ids`: game IDs (sequential network IDs, UUIDs) that are never
   recycled within a session, unlike ECS entity handles.
-* `slots`: fixed-capacity slot pools with stable slot numbers and
-  slot-order iteration, like Black Ops' `gentities`.
 * `states`: what the game is doing (in a menu, playing, paused), with states
   that lie on top of each other, `OnEnter`, `OnExit` and `in_state`
   ([guide](../../docs/whole-games.md#states)).

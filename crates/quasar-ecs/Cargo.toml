@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Quasar's ECS: a facade over standalone bevy_ecs plus insertion-ordered entity lists, game IDs and fixed-slot pools for parity simulations."
+description = "Quasar's ECS: a facade over standalone bevy_ecs plus insertion-ordered entity lists and game IDs for simulations that repeat exactly."
 
 [features]
 default = ["multi_threaded"]

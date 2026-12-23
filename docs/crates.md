@@ -12,7 +12,7 @@ wiki page that explains how to use it.
 |---|---|---|
 | [`quasar`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar) | Umbrella crate: runtime and ECS always, every other crate behind a feature | [Engine layer](engine-layer.md) |
 | [`quasar-runtime`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-runtime) | App builder, plugins, standard schedules, simulation clock, run modes and roles | [Engine layer](engine-layer.md) |
-| [`quasar-ecs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ecs) | ECS facade over standalone `bevy_ecs` with ordered entity lists, game IDs, fixed-slot pools and game states | [ECS benchmark](benchmarks/ecs.md) |
+| [`quasar-ecs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ecs) | ECS facade over standalone `bevy_ecs` with ordered entity lists, game IDs and game states | [ECS benchmark](benchmarks/ecs.md) |
 | [`quasar-ecs-macros`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ecs-macros) | Derive macros behind `quasar-ecs`; use them through `quasar-ecs` or `quasar` | - |
 | [`quasar-world`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-world) | Levels, cells, tickets, budgeted deterministic streaming and cell persistence | [World model](world.md) |
 | [`quasar-voxel-world`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel-world) | Voxel backend for the world model: section policies, configurable light (colour channels, any sky direction, per-side blocking), generation pipeline, and running block worlds with edits and undo | [Block worlds](block-worlds.md), [voxel backend](voxel-world.md) |

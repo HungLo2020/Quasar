@@ -117,9 +117,15 @@ impl<M: Send + Sync + 'static> EntityOrder<M> {
         self.iter().collect()
     }
 
-    /// Removes every entity.
+    /// Removes every entity. A [`run_in_order`] walk ends then: those added
+    /// afterwards wait for the next one.
     pub fn clear(&mut self) {
-        self.entries.clear();
+        if self.walking > 0 {
+            // The walk goes by position, so those stay until it is over.
+            self.entries.fill(None);
+        } else {
+            self.entries.clear();
+        }
         self.index.clear();
         self.live = 0;
     }

@@ -165,7 +165,7 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 
 | Crate | Responsibility |
 |---|---|
-| `quasar-ecs` | Facade over standalone `bevy_ecs` (games never name it) with insertion-ordered entity lists, an entity-major ordered walk, never-recycled game IDs, fixed-slot pools and game states |
+| `quasar-ecs` | Facade over standalone `bevy_ecs` (games never name it) with insertion-ordered entity lists, an entity-major ordered walk, never-recycled game IDs and game states |
 | `quasar` | Umbrella crate: runtime and ECS always, every other crate behind a feature of the same name (`full` for all); see `crates/quasar/examples/hello.rs` |
 | `quasar-runtime` | App builder, plugins, standard schedules (`Startup`, `Input`, `PreTick`/`FixedTick`/`PostTick` per tick, `Frame`, `Extract`, `Render`), parallel and ordered executors, a clock with freeze/step/sprint, roles and headless/windowed/host-driven run modes |
 | `quasar-ecs-macros` | Derive macros behind `quasar-ecs` (`Component`, `Resource`, ...); use them through `quasar-ecs` or `quasar` |

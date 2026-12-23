@@ -20,7 +20,7 @@ games keep owning ordinary Cargo projects.
 
 | Crate | Job | Status |
 |---|---|---|
-| `quasar-ecs` | Facade over standalone `bevy_ecs` (pinned), plus insertion-ordered entity lists, game IDs and fixed-slot pools | Phase 1 |
+| `quasar-ecs` | Facade over standalone `bevy_ecs` (pinned), plus insertion-ordered entity lists and game IDs | Phase 1 |
 | `quasar-ecs-macros` | Derives that target the facade, so games never name `bevy_ecs` | Phase 1 |
 | `quasar-runtime` | App builder, plugins, schedules and executors, clock, run modes, roles | Phase 1 |
 | `quasar-test` | Parity harness: scripted input, lock-step bots, capture gates, golden images, verify mode | Phase 1 |
@@ -112,9 +112,8 @@ the next entity's, and reordering changes results. So a parity tick is one
 ordered exclusive system that walks an insertion-ordered list
 (`quasar_ecs::order::run_in_order`). No ECS keeps spawn order after
 despawns (all four measured libraries reorder), so Quasar keeps its own
-ordered lists, game IDs that are never recycled, and slot pools for
-`gentities`-style entities. Deterministic mode adds ordered collections,
-per-entity and per-system RNG streams, a math policy and per-tick hashing
+ordered lists and game IDs that are never recycled. Deterministic mode adds
+ordered collections, per-entity and per-system RNG streams and per-tick hashing
 through `quasar-sim`.
 
 ### Escape hatches (permanent)
@@ -127,8 +126,8 @@ through `quasar-sim`.
 
 | # | Decision | Chosen |
 |---|---|---|
-| 1 | ECS backend | Standalone `bevy_ecs` behind the `quasar-ecs` facade, plus Quasar's ordered lists, game IDs and slot pools. A custom storage is reconsidered only if the ordered pass costs more than about 5% of a MattMC-shaped tick (see `docs/benchmarks/ecs.md`). |
-| 2 | Where Java and original-game compatibility lives | Mechanisms (ordered collections, RNG streams, math policies) in core crates; Java- or game-specific algorithms (Java's `Random`, fastutil order, Minecraft's `Mth` tables) live in the game that needs them: Quasar does not promise Java compatibility. |
+| 1 | ECS backend | Standalone `bevy_ecs` behind the `quasar-ecs` facade, plus Quasar's ordered lists and game IDs. A custom storage is reconsidered only if the ordered pass costs more than about 5% of a MattMC-shaped tick (see `docs/benchmarks/ecs.md`). |
+| 2 | Where Java and original-game compatibility lives | Mechanisms (ordered collections, RNG streams) in core crates; Java- or game-specific algorithms (Java's `Random`, fastutil order, Minecraft's `Mth` tables) live in the game that needs them: Quasar does not promise Java compatibility. |
 | 3 | Where Minecraft formats and protocol live | In MattMC, as codecs and policies on Quasar traits. Quasar tests the traits with its own fixture formats. |
 | 4 | Parity bar during migration | Identical results in verify mode at every step. |
 | 5 | Networking model | One replication core with pluggable wire-protocol codecs. |
