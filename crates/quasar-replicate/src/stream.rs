@@ -85,6 +85,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Debug;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::ops::Bound;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -189,7 +190,10 @@ pub fn write_varint(out: &mut Vec<u8>, mut value: u32) {
 /// Reads an unsigned LEB128 VarInt of at most `max_bytes` bytes: the value
 /// and its length, `Ok(None)` when `bytes` ends first, or an error when it
 /// is longer than `max_bytes`.
+///
+/// More than 5 bytes are too many for a `u32`, whatever `max_bytes` says.
 pub fn read_varint(bytes: &[u8], max_bytes: u8) -> io::Result<Option<(u32, usize)>> {
+    let max_bytes = max_bytes.min(5);
     let mut value = 0u32;
     for (i, byte) in bytes.iter().enumerate() {
         if i >= usize::from(max_bytes) {
@@ -276,7 +280,8 @@ pub struct StreamConfig {
     /// Stop reading from a connection while this many received bytes wait
     /// to be decoded, so a peer that sends faster than the game handles
     /// packets is slowed by the transport (TCP flow control) instead of
-    /// filling memory.
+    /// filling memory. It has to be larger than the largest packet with its
+    /// length: one that doesn't fit is a [`StreamErrorKind::Framing`] error.
     pub max_read_buffer: usize,
     /// Close a connection whose unsent bytes exceed this (a peer that
     /// stopped reading).
@@ -423,6 +428,8 @@ pub struct StreamConnection<S: ByteStream, St> {
     /// The same bytes deciphered with the current inbound cipher.
     plain: ByteQueue,
     write: ByteQueue,
+    /// `fill` reads no further than this many undecoded bytes.
+    read_limit: usize,
     cipher_in: Option<Box<dyn StreamCipher>>,
     cipher_out: Option<Box<dyn StreamCipher>>,
     transform: Option<Box<dyn PacketTransform>>,
@@ -458,6 +465,7 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
             raw: ByteQueue::default(),
             plain: ByteQueue::default(),
             write: ByteQueue::default(),
+            read_limit: usize::MAX,
             cipher_in: None,
             cipher_out: None,
             transform: None,
@@ -746,6 +754,7 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
     /// at that limit: call it again after taking packets, since the stream
     /// may have more without signalling readiness again.
     pub fn fill(&mut self, now: u64, max_read_buffer: usize) -> bool {
+        self.read_limit = max_read_buffer;
         let mut buf = [0u8; 16 * 1024];
         while self.closed.is_none() {
             if self.plain.len() >= max_read_buffer {
@@ -791,12 +800,18 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
         match self.try_next_packet() {
             Ok(packet) => packet,
             Err(error) => {
-                self.close(error.to_string());
-                self.raw.clear();
-                self.plain.clear();
+                self.refuse(&error);
                 None
             }
         }
+    }
+
+    /// Closes because of a packet that can't be decoded. What came after it
+    /// can't be told apart any more.
+    fn refuse(&mut self, error: &StreamError) {
+        self.close(error.to_string());
+        self.raw.clear();
+        self.plain.clear();
     }
 
     /// Like [`next_packet`](Self::next_packet), but a framing or transform
@@ -815,15 +830,20 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
             self.stats.packets_received += 1;
             return Ok(Some((self.stage, self.take_raw(n))));
         };
-        let frame = match framing.decode(self.plain.bytes()) {
-            Ok(Some(frame)) => frame,
-            Ok(None) => return Ok(None),
-            Err(error) => {
-                return Err(StreamError {
-                    kind: StreamErrorKind::Framing,
-                    error,
-                });
+        let frame = framing.decode(self.plain.bytes()).and_then(|frame| {
+            if frame.is_none() && self.plain.len() >= self.read_limit {
+                // No more of it will be read.
+                let why = "packet larger than the read buffer";
+                return Err(io::Error::new(io::ErrorKind::InvalidData, why));
             }
+            Ok(frame)
+        });
+        let frame = frame.map_err(|error| StreamError {
+            kind: StreamErrorKind::Framing,
+            error,
+        })?;
+        let Some(frame) = frame else {
+            return Ok(None);
         };
         let packet = self.plain.bytes()[frame.packet].to_vec();
         self.consume(frame.consumed);
@@ -1081,9 +1101,19 @@ impl<L: StreamListener, St: Copy> StreamServer<L, St> {
     }
 
     /// Accepts, writes, reads and times out connections. `now` is
-    /// milliseconds on any clock that only moves forward.
+    /// milliseconds on any clock that only moves forward. The error is one of
+    /// accepting (too many open files, say): the connections that are there
+    /// went on, and the next update tries again.
     pub fn update(&mut self, now: u64) -> io::Result<()> {
         self.now = now;
+        let accepted = self.accept();
+        for accepted in self.connections.values_mut() {
+            accepted.conn.update(now, &self.config);
+        }
+        accepted
+    }
+
+    fn accept(&mut self) -> io::Result<()> {
         while let Some((stream, addr)) = self.listener.accept()? {
             if self.connections.len() >= self.config.max_connections {
                 drop(stream);
@@ -1091,8 +1121,12 @@ impl<L: StreamListener, St: Copy> StreamServer<L, St> {
             }
             let id = ConnectionId(self.next_id);
             self.next_id += 1;
-            let conn =
-                StreamConnection::with_boxed(stream, (self.framing)(), self.initial, Some(now));
+            let conn = StreamConnection::with_boxed(
+                stream,
+                (self.framing)(),
+                self.initial,
+                Some(self.now),
+            );
             self.connections.insert(
                 id,
                 Accepted {
@@ -1101,9 +1135,6 @@ impl<L: StreamListener, St: Copy> StreamServer<L, St> {
                 },
             );
             self.events.push(StreamEvent::Connected(id, addr));
-        }
-        for accepted in self.connections.values_mut() {
-            accepted.conn.update(now, &self.config);
         }
         Ok(())
     }
@@ -1115,24 +1146,13 @@ impl<L: StreamListener, St: Copy> StreamServer<L, St> {
     /// [`take_events`](Self::take_events) once their buffered packets are
     /// out.
     pub fn receive(&mut self) -> Option<(ConnectionId, St, Vec<u8>)> {
-        let ids: Vec<ConnectionId> = self.connections.keys().copied().collect();
-        if ids.is_empty() {
-            return None;
-        }
-        let start = self
-            .cursor
-            .and_then(|c| ids.iter().position(|id| *id > c))
-            .unwrap_or(0);
-        for i in 0..ids.len() {
-            let id = ids[(start + i) % ids.len()];
-            let accepted = self.connections.get_mut(&id).expect("listed");
-            if let Some((stage, packet)) = accepted.conn.next_packet() {
-                self.cursor = Some(id);
-                return Some((id, stage, packet));
+        loop {
+            let (id, stage, packet) = self.receive_checked()?;
+            match packet {
+                Ok(packet) => return Some((id, stage, packet)),
+                Err(error) => self.connection_mut(id).expect("just heard").refuse(&error),
             }
         }
-        self.reap();
-        None
     }
 
     /// Like [`receive`](Self::receive), but a packet a connection can't
@@ -1140,28 +1160,19 @@ impl<L: StreamListener, St: Copy> StreamServer<L, St> {
     /// open ([`StreamConnection::try_next_packet`]): answer, then
     /// [`disconnect`](Self::disconnect) it.
     pub fn receive_checked(&mut self) -> Option<(ConnectionId, St, Result<Vec<u8>, StreamError>)> {
-        let ids: Vec<ConnectionId> = self.connections.keys().copied().collect();
-        if ids.is_empty() {
-            return None;
-        }
-        let start = self
-            .cursor
-            .and_then(|c| ids.iter().position(|id| *id > c))
-            .unwrap_or(0);
-        for i in 0..ids.len() {
-            let id = ids[(start + i) % ids.len()];
+        let mut last = self.cursor;
+        for _ in 0..self.connections.len() {
+            // The next one, and after the last the first.
+            let after = last.map_or(Bound::Unbounded, Bound::Excluded);
+            let mut rest = self.connections.range((after, Bound::Unbounded));
+            let next = rest.next().or_else(|| self.connections.first_key_value());
+            let id = *next?.0;
+            last = Some(id);
             let conn = &mut self.connections.get_mut(&id).expect("listed").conn;
             let stage = conn.stage();
-            match conn.try_next_packet() {
-                Ok(Some((stage, packet))) => {
-                    self.cursor = Some(id);
-                    return Some((id, stage, Ok(packet)));
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    self.cursor = Some(id);
-                    return Some((id, stage, Err(error)));
-                }
+            if let Some(packet) = conn.try_next_packet().transpose() {
+                self.cursor = last;
+                return Some((id, stage, packet.map(|(_, packet)| packet)));
             }
         }
         self.reap();
