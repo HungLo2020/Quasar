@@ -203,6 +203,9 @@ quasar-bundle list B | verify B | extract B DIR
 quasar-bundle manifest DIR [OUT] | check-manifest MANIFEST DIR
 ```
 
+It ends with 0 when all is well, 1 when `verify` or `check-manifest` finds a
+problem, and 2 for an error or a mistyped command.
+
 `verify` and `check-manifest` exit with code 1 when they find a problem.
 
 ## Streaming (`quasar_assets::stream`)

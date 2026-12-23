@@ -23,6 +23,7 @@
 //!   then per chunk: offset u64 (from the start of the file),
 //!   stored_len u32, raw_len u32, codec u8 (0 = stored, 1 = LZ4 block),
 //!   sum u64 (FNV-1a 64 of the stored bytes)
+//!   every chunk but an entry's last holds chunk_size raw bytes
 //! ```
 //!
 //! Writing is deterministic: the same files and options give the same
@@ -35,7 +36,7 @@
 //! migrate older layouts in [`Bundle::open`]; newer versions are rejected
 //! with a message naming both versions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -141,6 +142,8 @@ pub struct BundleEntry {
 pub struct BundleWriter {
     options: BundleOptions,
     files: BTreeMap<AssetPath, Vec<u8>>,
+    /// Whose stable ID it is, for each file.
+    ids: HashMap<StableId, AssetPath>,
 }
 
 /// What a written bundle holds.
@@ -174,22 +177,21 @@ impl BundleWriter {
         Ok(Self {
             options,
             files: BTreeMap::new(),
+            ids: HashMap::new(),
         })
     }
 
     /// Adds (or replaces) a file.
     pub fn add(&mut self, path: impl AsRef<str>, bytes: Vec<u8>) -> Result<(), AssetError> {
         let path = AssetPath::parse(path)?;
-        if let Some((other, _)) = self
-            .files
-            .iter()
-            .find(|(p, _)| p.stable_id() == path.stable_id() && **p != path)
-        {
+        let id = path.stable_id();
+        if let Some(other) = self.ids.get(&id).filter(|other| **other != path) {
             return Err(bad(format!(
                 "stable ID collision between {} and {other}",
                 path.as_str()
             )));
         }
+        self.ids.insert(id, path.clone());
         self.files.insert(path, bytes);
         Ok(())
     }
@@ -446,7 +448,7 @@ impl Bundle {
                 format!("{name}: index or chunk size exceeds the limit"),
             ));
         }
-        if index_offset != HEADER as u64 + data_len
+        if (HEADER as u64).checked_add(data_len) != Some(index_offset)
             || index_offset.checked_add(index_len) != Some(file_len)
         {
             return Err(bad(format!("{name}: section sizes do not match the file")));
@@ -480,7 +482,7 @@ impl Bundle {
             let n = c.u32()?;
             let mut chunks = Vec::with_capacity((n as usize).min(1 << 16));
             let mut raw_total = 0u64;
-            for _ in 0..n {
+            for i in 0..n {
                 let chunk = Chunk {
                     offset: c.u64()?,
                     stored_len: c.u32()?,
@@ -492,6 +494,9 @@ impl Bundle {
                 if chunk.offset < HEADER as u64
                     || end.is_none_or(|e| e > index_offset)
                     || chunk.raw_len > chunk_size
+                    // Where a chunk begins follows from its number.
+                    || (chunk.raw_len != chunk_size && i + 1 < n)
+                    || (chunk.codec == 0 && chunk.stored_len != chunk.raw_len)
                     || chunk.codec > 1
                 {
                     return Err(bad(format!("{name}: bad chunk in {text}")));

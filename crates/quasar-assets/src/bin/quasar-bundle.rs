@@ -9,8 +9,12 @@
 //! quasar-bundle manifest DIR [OUT]          # describe DIR/*.qbundle
 //! quasar-bundle check-manifest MANIFEST DIR # verify bundles in DIR
 //! ```
-use quasar_assets::bundle::{Bundle, BundleOptions, BundleWriter, Compression, Manifest};
+use quasar_assets::bundle::{
+    Bundle, BundleLimits, BundleOptions, BundleWriter, Compression, Manifest,
+};
 use std::process::ExitCode;
+
+const USAGE: &str = "quasar-bundle pack DIR OUT [--chunk BYTES] [--lz4] | list B | verify B | extract B DIR | manifest DIR [OUT] | check-manifest MANIFEST DIR";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -31,15 +35,31 @@ fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn std::error::Error>> {
     match args.first().map(String::as_str) {
         Some("pack") => {
             let mut options = BundleOptions::default();
-            if let Some(i) = args.iter().position(|a| a == "--chunk") {
-                options.chunk_size = arg(i + 1)?.parse()?;
+            let mut folders = Vec::new();
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--lz4" => options.compression = Compression::Lz4,
+                    "--chunk" => {
+                        let bytes = rest.next().ok_or("--chunk needs a number of bytes")?;
+                        options.chunk_size = bytes.parse()?;
+                        let limit = BundleLimits::default().max_chunk_bytes;
+                        if options.chunk_size > limit {
+                            return Err(format!("games open chunks of up to {limit} bytes").into());
+                        }
+                    }
+                    flag if flag.starts_with("--") => {
+                        return Err(format!("unknown option {flag}; {USAGE}").into());
+                    }
+                    folder => folders.push(folder),
+                }
             }
-            if args.iter().any(|a| a == "--lz4") {
-                options.compression = Compression::Lz4;
-            }
+            let [from, to] = folders[..] else {
+                return Err(format!("pack needs DIR and OUT; {USAGE}").into());
+            };
             let mut writer = BundleWriter::new(options)?;
-            writer.add_dir(arg(1)?)?;
-            let info = writer.write(arg(2)?)?;
+            writer.add_dir(from)?;
+            let info = writer.write(to)?;
             println!(
                 "packed entries={} raw_bytes={} file_bytes={} sum={:016x}",
                 info.entries, info.raw_bytes, info.file_bytes, info.sum
@@ -92,11 +112,8 @@ fn run(args: Vec<String>) -> Result<ExitCode, Box<dyn std::error::Error>> {
                 return Ok(ExitCode::from(1));
             }
         }
-        _ => {
-            println!(
-                "quasar-bundle pack DIR OUT [--chunk BYTES] [--lz4] | list B | verify B | extract B DIR | manifest DIR [OUT] | check-manifest MANIFEST DIR"
-            );
-        }
+        None | Some("--help" | "-h") => println!("{USAGE}"),
+        Some(other) => return Err(format!("unknown command {other}; {USAGE}").into()),
     }
     Ok(ExitCode::SUCCESS)
 }
