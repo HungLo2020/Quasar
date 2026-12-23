@@ -1,117 +1,241 @@
-# Animation architecture and state machines
+# Animation
 
-`quasar-animation` addresses Quasar issue **#35**. It is a standalone,
-renderer-neutral library for time-based properties. Games own entities, update
-cadence and mapping from property names to sprites, bones, transforms or UI.
+The `Animation` component plays a clip from a 3D model or a sprite sheet, and
+`Animator` chooses the clip with a state machine. To animate anything else, or
+to blend several clips on one skeleton, use the `quasar-animation` library in
+the [second half](#without-components) of this page.
 
-## Design decisions
+`StandardRenderPlugin` plays animations, so there is nothing else to set up.
 
-- **Generic values, not entity types.** A track has a caller-defined property
-  string and a typed `Value`; no ECS or game class hierarchy is assumed.
-- **Clips are immutable timelines.** `Clip` is validated once; `Player` is the
-  mutable cursor. Multiple players can share an `Arc<Clip>`.
-- **Explicit time.** `Player::advance(dt)` and `StateMachine::update(dt)` are the
-  only clocks; there is no wall-clock or global animation manager.
-- **Bounded events.** Loop markers are deterministic, but a single enormous
-  delta does not allocate an unbounded event list. `Playback::skipped_loops`
-  and `truncated` make omitted work visible.
-- **Layer blending.** A `StateMachine` can contain multiple layers with
-  independent states/transitions; poses are combined by normalized weights.
-- **Thin adapters.** Sprite frame conversion is an optional feature; skeletal
-  pose sampling is dependency-free. No renderer is required for either core.
+## Playing a clip
 
-## Data flow
+Put `Animation` next to a `Mesh` that shows a glTF model (`.glb` or `.gltf`):
 
-```text
-Clip { tracks, markers, duration }
-  ├─ Track { Keyframe<Value>, Interpolation } ── sample(time) ── Pose
-  └─ Player { time, speed, loop mode } ── advance(dt) ── Playback { events }
-                       │
-                       └─ Pose
-StateMachine { layers, parameters }
-  ├─ Layer { states, transitions, current Player, fade }
-  └─ Pose blend + transition/event results
+```json
+{
+  "id": "fox",
+  "components": {
+    "Transform": {},
+    "Mesh": { "shape": { "model": "fox.glb" } },
+    "Animation": { "clip": "Walk" }
+  }
+}
 ```
 
-## Playback and looping
+Change clips with `play`. It does nothing if the clip is already playing, so
+you can call it every tick:
 
-Loop modes are `Once`, `Loop` and `PingPong`. Speed is signed; a negative speed
-plays backward. `seek` clamps/wraps according to mode. `Player::sample` uses the
-clip's tracks and holds the last value after the final keyframe.
+```rust
+fn animate(mut foxes: Query<(&Velocity, &mut Animation)>) {
+    for (velocity, mut animation) in &mut foxes {
+        animation.play(if velocity.linear.length() > 0.1 { "Run" } else { "Survey" });
+    }
+}
+```
 
-Event rules are documented in the crate README. For a large looped delta,
-`wraps` counts boundaries and `skipped_loops` reports repeated cycles whose
-markers were deliberately not enumerated. Ping-pong has a 1,024-segment cap so
-a pathological delta cannot stall a frame indefinitely.
+`play_once` plays a clip once and holds its last pose. Models fade from the old
+clip to the new one over `fade` seconds (0.2 by default); sprites switch at once.
+`speed`, `looping` and `playing` are fields of the component. Without a `clip`
+name the first clip in the file plays.
 
-## Blending and transitions
+`AnimationState` has the current `time` and `duration`, tells you whether a
+clip has `finished`, and can `restart` it.
 
-`Pose::blend` interpolates matching property kinds and preserves properties
-present on only one side. `StateMachine` uses a smoothstep crossfade between the
-outgoing and incoming state clips, then normalizes layer weights for final
-composition. Transitions are ordered and evaluated after advancing the current
-state. Trigger parameters are automatically cleared after a transition uses one.
-Conditions support booleans, numeric comparisons, triggers, state time, and
-`All`/`Any` composition.
+The inspector in the [editor](editor.md) lists the clips of a model and can
+preview them without running the game.
 
-A transition to the current state is ignored to avoid restarting clips every
-tick. If a transition occurs during an existing crossfade, the current state
-machine snaps to the active state and starts the next transition (one fade at a
-time, bounded memory).
+## Sprite sheets
 
-The rules alone, without clips, are `Transition`, `Condition` and `Parameters::choose`. The
-component [`Animator`](components.md#choosing-animations-by-rules) uses them to choose what
-an `Animation` plays.
+A sprite sheet is an image with many frames and a `.sprites.json` file that says
+how it is divided and which frames make up each clip:
 
-## Sprite and skeletal adapters
+```json
+{
+  "image": "sprites/hero.png",
+  "frame": [16, 24],
+  "clips": {
+    "idle": { "frames": [0, 1], "fps": 3 },
+    "run": { "frames": [4, 5, 6, 7], "events": { "1": "step", "3": "step" } }
+  }
+}
+```
 
-- A step track named `sprite.frame` can be converted to
-  `quasar-render-2d::AnimationClip` with the optional `sprite` feature. Frame
-  durations must round to at least one millisecond.
-- `Skeleton` is an ordered list of named bones with earlier-only parents.
-  `Skeleton::sample(pose)` reads `bone.<name>.translation|rotation|scale`.
-  Missing properties use the rest transform. `SkeletonPose::blend` lerps
-  translation/scale and slerps rotations.
-- GPU skinning stays renderer-owned. With the `model` feature,
-  `quasar_animation::model` converts `quasar-assets` glTF clips (imported with
-  `GltfLoader::animated()`) into `Clip`s named `bone.<node>.*`, builds a
-  `Skeleton` plus `SkinBinding` for a skin, and produces the joint palette that
-  `quasar_render_3d::SkinningPass` uploads. `node_local_matrices` drives
-  rigid-part rigs through `Model3D::world_transforms`. Markers passed to
-  `clip_from_model_with_markers` fire as ordinary playback events.
+Use the file as the image of a `Sprite` and add an `Animation`:
 
-## Determinism and cost
+```json
+"Sprite": { "image": "sprites/hero.sprites.json", "smooth": false },
+"Animation": { "clip": "idle" }
+```
 
-- No RNG, global time, thread-local state or unordered public output.
-- Sampling a 128-track/128-key clip for 200,000 frames took ~1.41 s on the
-  development host (release) after interning property names and using a compact
-  sorted pose; `sample_into` with a reused pose took ~0.86 s (~4.3 µs/sample).
-  A 200,000-update layered state machine took ~10.2 ms. Property names are
-  shared `Arc<str>` values; `Clip::sample` allocates one pose vector and
-  `sample_into` can reuse it.
-- `Pose::blend` allocates a new map. Games can cache/reuse poses at a higher
-  layer if allocation becomes measurable.
-- Large keyframe counts are bounded by `u32`/usize vector limits; validation
-  rejects non-finite times/values and unsorted keys.
+Frames are numbered from 0 at the top left, row by row. `frame` is the size of
+one frame in pixels. `margin` and `spacing` describe pixels around and between
+frames, and `areas` lists the rectangles of frames that differ in size. In a clip,
+`times` sets the duration of each frame in seconds instead of `fps` (default 10).
+The editor can create sheets and clips for you.
 
-## Acceptance criteria for #35
+### Events
 
-- [x] Clips/tracks/interpolation, event markers, looping, speed/direction and
-  deterministic caller-driven advancement.
-- [x] Blending/crossfades, layered state machines, parameter bindings,
-  explicit transitions and versioned serializable definition types.
-- [x] Generic properties for transforms/numerics/events and sprite/skeletal
-  adapters.
-- [x] Headless tests for boundaries, repeated/large steps, transitions,
-  serialization, properties and skeletal/sprite adapters.
-- [x] 2D sprite-sequence and skeletal blend examples using the same core APIs.
-- [x] No mandatory ECS, scene graph, GPU, renderer or editor.
-- [x] Allocation/determinism limitations documented.
+`events` in a clip sends a message when the animation reaches a frame. The key
+is the position in the clip's `frames` list, starting at 0:
 
-## Integration
+```rust
+fn footsteps(mut events: MessageReader<AnimationEvent>, mut commands: Commands) {
+    for _step in events.read().filter(|e| e.event == "step") {
+        commands.spawn(Sound::once("step.wav"));
+    }
+}
+```
 
-- **2D games:** use `sprite.frame` plus the optional render-2d adapter, or map
-  a pose to any sprite/atlas index.
-- **3D games:** sample bone properties and send the resulting transforms to a
-  renderer-owned skinning path.
-- **UI/gameplay:** tracks can target arbitrary numeric/vector/bool properties.
+Sprite animations advance with the fixed tick, so events also work on a server
+that draws nothing. There, use the feature `sprites` and add `SpritePlugin`
+yourself.
+
+## Choosing clips with a state machine
+
+When a character has more than a few clips, put `Animator` next to its
+`Animation`. It has states, each playing a clip, and transitions between them:
+
+```json
+"Animator": {
+  "start": "idle",
+  "states": {
+    "idle": { "clip": "Survey" },
+    "run": { "clip": "Run", "speed": 1.2 },
+    "jump": { "clip": "Jump", "looping": false }
+  },
+  "transitions": [
+    { "to": "jump", "duration": 0.1, "condition": { "Trigger": "jump" } },
+    { "from": "jump", "to": "idle", "duration": 0.2, "condition": { "StateTimeGreater": 0.8 } },
+    { "from": "idle", "to": "run", "duration": 0.2,
+      "condition": { "Float": { "parameter": "speed", "compare": "Greater", "value": 0.1 } } },
+    { "from": "run", "to": "idle", "duration": 0.2,
+      "condition": { "Float": { "parameter": "speed", "compare": "LessOrEqual", "value": 0.1 } } }
+  ]
+}
+```
+
+Your systems only set parameters:
+
+```rust
+fn animate(mut heroes: Query<(&CharacterState, &mut Animator)>) {
+    for (state, mut animator) in &mut heroes {
+        animator.set("speed", state.velocity.length());
+        animator.set("on_ground", state.on_ground);
+    }
+}
+```
+
+`animator.trigger("jump")` sets a parameter that stays on until a transition uses
+it.
+
+- The first transition in the list whose condition holds is taken. One without
+  `from` can leave any state.
+- `duration` is the length of the crossfade in seconds. No other transition is
+  taken until it ends.
+- The conditions are `Always`, `Trigger`, `Bool`, `Float`, `StateTimeGreater`
+  (in seconds), and `All` and `Any`, which take a list of conditions.
+- `Bool` is written `{ "Bool": { "parameter": "on_ground", "equals": true } }`.
+  `Float` compares with `Less`, `LessOrEqual`, `Equal`, `GreaterOrEqual` or
+  `Greater`.
+
+`AnimatorState` holds the current state and the time spent in it. Mistakes in the
+rules, such as an unknown state, are printed when the entity spawns. In code,
+build the same thing with `Animator::new("idle").with_state(...)
+.with_transition(...)`.
+
+An `Animator` plays one clip at a time, plus the crossfade. For a character that
+waves while it walks, use a `StateMachine` with layers from the library.
+
+## Without components
+
+`quasar-animation` animates named properties. A `Clip` has tracks of keyframes,
+a `Player` moves through it, and sampling gives a `Pose` with the value of each
+property. What the properties mean is up to you: a sprite frame, a bone, a door
+angle or a UI color.
+
+```rust
+use quasar_animation::{Clip, Interpolation, Keyframe, LoopMode, Marker, Player, Track, Value};
+use std::sync::Arc;
+
+let clip = Arc::new(Clip::new(
+    "open",
+    1.5, // seconds
+    vec![Track::new("angle", Interpolation::Smooth, vec![
+        Keyframe::new(0.0, Value::Float(0.0)),
+        Keyframe::new(1.5, Value::Float(90.0)),
+    ])?],
+    vec![Marker::new(0.1, "creak")],
+)?);
+
+let mut player = Player::new(clip, LoopMode::Once);
+
+// Each tick:
+let playback = player.advance(1.0 / 60.0)?;
+for event in &playback.events {
+    println!("{}", event.marker);
+}
+let angle = player.sample().f32("angle").unwrap_or(0.0);
+```
+
+Interpolation is `Step`, `Linear` or `Smooth`. Loop modes are `Once`, `Loop` and
+`PingPong`, and a negative speed plays backwards. Players can share a clip. To
+avoid allocating a pose per sample, reuse one with `sample_into`.
+
+If a single `advance` covers several loops, the markers of the skipped loops
+are not reported; `Playback::skipped_loops` counts them.
+
+### Blending and layers
+
+`Pose::blend` mixes two poses. Properties that only one of them has are kept.
+
+`StateMachine` uses the same transitions and conditions as `Animator`, with any
+number of layers that play at once:
+
+<!-- sample:
+use quasar_animation::Clip;
+use std::sync::Arc;
+let (walk, wave) = (Arc::new(Clip::new("walk", 1.0, vec![], vec![])?), Arc::new(Clip::new("wave", 1.0, vec![], vec![])?)); -->
+```rust
+use quasar_animation::{LoopMode, StateMachine};
+
+let mut machine = StateMachine::new();
+let legs = machine.add_layer("legs");
+machine.add_state(legs, "walk", walk, LoopMode::Loop, 1.0)?;
+let arms = machine.add_layer("arms");
+machine.add_state(arms, "wave", wave, LoopMode::Loop, 1.0)?;
+machine.set_layer_weight(arms, 0.8)?;
+
+// Each tick:
+machine.update(1.0 / 60.0)?;
+let pose = machine.pose();
+```
+
+Where layers animate the same property, their weights decide the mix.
+
+### Skeletons
+
+A `Skeleton` is a list of named bones, parents first. `Skeleton::sample` reads
+the properties `bone.<name>.translation`, `.rotation` and `.scale` from a pose
+and uses the bone's rest transform for the ones that are missing.
+
+With the feature `model`, `quasar_animation::model` converts what
+`quasar-assets` loads from glTF files:
+
+- `clips_from_model` and `clip_from_model_with_markers` make clips. glTF has no
+  markers, so you supply them.
+- `skeleton_from_model` makes the skeleton of a skin and a `SkinBinding`, whose
+  `joint_matrices` are what `quasar_render_3d::SkinningPass` takes.
+- `node_local_matrices` is for models made of rigid parts without a skin.
+
+There is no inverse kinematics or motion matching.
+
+### Features
+
+None are on by default.
+
+| Feature | |
+|---|---|
+| `model` | Clips and skeletons from glTF models |
+| `sprite` | `Clip::to_sprite_clip` converts a step track named `sprite.frame` for `quasar-render-2d` |
+| `serde` | Save and load clips, conditions and transitions |
+| `math` | Convert bone transforms to and from `quasar-math` types |

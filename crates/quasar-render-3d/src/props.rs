@@ -107,7 +107,7 @@ pub struct PropShading {
     pub fog_color: [f32; 3],
     /// Exponential fog density per unit (0 = none).
     pub fog_density: f32,
-    /// What the target holds, as in [`Lighting::output_color_space`]:
+    /// What the target holds, as in [`Lighting::output_color_space`](crate::Lighting::output_color_space):
     /// [`ColorSpace::Srgb`] for one that is shown as it is and whose format
     /// doesn't encode colors itself.
     pub output_color_space: ColorSpace,

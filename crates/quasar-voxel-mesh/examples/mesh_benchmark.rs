@@ -1,8 +1,8 @@
-//! Extraction benchmark against the voxel spec's targets.
+//! Extraction benchmark against time targets.
 //!
 //!     cargo run --release -p quasar-voxel-mesh --example mesh_benchmark -- --check
 //!
-//! Prints JSON. With `--check`, exits non-zero when a spec §11 target is
+//! Prints JSON. With `--check`, exits non-zero when a time target is
 //! missed (meaningful only in release builds). Timing and the gate come from
 //! `quasar_profile::micro`: best-of-batch timings, re-measured passes while a
 //! target is missed, and normalisation by a reference workload's slowdown, so
@@ -78,7 +78,7 @@ fn main() {
     }
 }
 
-/// One measurement pass (spec §11 targets: single thread, release build).
+/// One measurement pass (targets: single thread, release build).
 fn measure() -> Vec<Metric> {
     let iterations = 200;
     // Greedy, 32³ terrain.

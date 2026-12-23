@@ -228,7 +228,6 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo clippy --locked -p quasar-assets --all-targets --features bundle-lz4 -- -D warnings
                     cargo check --locked -p quasar-window --features diagnostics
                     cargo check --locked -p quasar-audio --features diagnostics
-                    cargo check --locked -p quasar-frame --features diagnostics
                     cargo clippy --locked -p quasar-input --all-targets --features gilrs,diagnostics -- -D warnings
                     cargo clippy --locked -p quasar-assets --all-targets --features async,hot-reload,serde,storage,diagnostics,zip -- -D warnings
                     cargo clippy --locked -p quasar-diagnostics --all-targets --features timing,serde -- -D warnings
@@ -705,6 +704,11 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             named(
                 "Check and build the wiki (docs/, mkdocs.yml)",
                 "python3 tools/run_wiki.py build",
+            ),
+            named(
+                "Compile the Rust samples in the docs",
+                "python3 tools/check_doc_samples.py",
+                3,
             ),
         ],
     ),

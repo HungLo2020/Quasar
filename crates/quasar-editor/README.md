@@ -1,32 +1,20 @@
 # quasar-editor
 
-Quasar's optional editor.
+The editor of the [Quasar](../../README.md) game engine: scenes, prefabs, tile
+maps, materials, code and play mode in one window. Everything it does is also a
+named action for the command line, scripts, remote control and AI agents. Games
+never need it, and everything it saves is readable text.
 
-Every scene change is an `EditCommand`: validated against a
-`Schema` (the game's registered components) and the asset tree, and
-undoable through an `EditSession`. Three front ends send the same
-commands:
+To use it, install the program and create a project:
 
-* the **editor shell** (`EditorShell`): hierarchy, inspector, asset
-  browser, toolbar and a viewport cell, built on `quasar-ui` and drawn by
-  the host (headless in tests);
-* the **command line** (`quasar-editor apply`): a command list, one JSON
-  command per line, applied to a scene file;
-* **remote control** (feature `tools`, `remote::EditorExt`): the
-  `editor.*` queries and console commands for agents and scripts.
+```sh
+cargo install --locked --git https://github.com/HungLo2020/Quasar --features gui quasar-editor
+quasar-editor new mygame
+cd mygame
+cargo editor
+```
 
-Feature `gui` adds the windowed editor: the dockable
-`workbench::Workbench` (scene tree, viewport with gizmos, inspector,
-assets, console, history) where every gesture is one `EditorAction`,
-plus offscreen screenshots. Panels for sprite sheets, materials and particle effects
-come with `tools`, for tile maps with `tilemap`, and `sound` lets you listen to
-sound files ([all of them](../../docs/editor.md#plugins-and-domain-tools)).
-
-The editor is never required: everything it saves is readable text (Rust,
-JSON, TOML), and a project made in it builds, runs and is edited without it.
-
-A level built in the shell and the same command list replayed on the
-command line produce byte-identical scene files.
+As a library, it makes checked and undoable changes to scene files:
 
 ```rust
 use quasar_editor::{EditCommand, EditSession, OpenSchema};
@@ -36,18 +24,22 @@ use serde_json::json;
 let mut session = EditSession::new(Scene::new("level"), OpenSchema, NoAssets).unwrap();
 session.apply(EditCommand::AddNode { id: "lamp".into(), parent: None, name: String::new() }).unwrap();
 session.apply(EditCommand::SetField { address: "lamp:Light.range".into(), value: json!(8) }).unwrap();
-assert_eq!(session.scene().get("lamp:Light.range"), Some(&json!(8)));
 session.undo().unwrap();
 assert_eq!(session.scene().get("lamp:Light.range"), None);
 ```
 
-## Using it
-
 ```toml
-[dependencies]
 quasar-editor = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `editor` feature (`quasar::editor`).
+| Feature | |
+|---|---|
+| `gui` | The window, screenshots and the project launcher |
+| `tools` | Remote control and play mode, and the sprite sheet, particle and material tools. Part of `gui` |
+| `sound` | Listen to sound files while editing |
+| `tilemap`, `voxel`, `terrain`, `content`, `animation` | Tools for each kind of content. `domain-tools` turns on all five |
 
-Guide: [Editor](../../docs/editor.md). All crates: [docs/crates.md](../../docs/crates.md).
+In the `quasar` crate these are `editor`, `editor-gui` and `editor-tools`.
+
+Guides: [Editor](../../docs/editor.md), [Scripting the
+editor](../../docs/editor-automation.md)

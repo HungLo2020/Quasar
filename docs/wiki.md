@@ -1,54 +1,62 @@
-# Maintaining this wiki
+# Writing documentation
 
-The wiki is the [MkDocs Material](https://squidfunk.github.io/mkdocs-material/)
-site built from `docs/` and published at
-<https://hunglo2020.github.io/Quasar/>. The
-[Wiki Pages workflow](https://github.com/HungLo2020/Quasar/blob/main/.github/workflows/wiki-pages.yml)
-checks, builds and deploys it whenever `main` changes a file under `docs/`, the
-site configuration or the checker; it can also be started by hand from the
-Actions tab. Every page also reads normally on GitHub.
+The [published site](https://hunglo2020.github.io/Quasar/) is built from
+`docs/` with [MkDocs Material](https://squidfunk.github.io/mkdocs-material/)
+whenever `main` changes. Docs are updated in the same commit as the code they
+describe.
 
 ## Check and preview
 
 ```sh
-python3 tools/run_wiki.py check   # directory indexes and local links
-python3 tools/run_wiki.py         # check, then preview at http://127.0.0.1:8000
-python3 tools/run_wiki.py build   # check, then a strict build into site/
+python3 tools/run_wiki.py check         # links and page indexes
+python3 tools/check_doc_samples.py      # compile every Rust sample
+python3 tools/run_wiki.py               # preview at http://127.0.0.1:8000
 ```
 
-The first run creates `.venv-wiki/` with the packages in
-`requirements-docs.txt`. Run `check` after every documentation change; run
-`build` when you change `mkdocs.yml` or add a page to the navigation.
+The sample checker puts each sample in a function with `quasar::prelude` in
+scope. When a sample needs more than that, a comment on the line above it
+provides the missing code or skips the sample; the comment at the top of
+[`check_doc_samples.py`](https://github.com/HungLo2020/Quasar/blob/main/tools/check_doc_samples.py)
+shows how.
 
-## Rules
+## What goes where
 
-- **Docs change with the code, always.** Every change that adds, changes or
-  removes behaviour updates, in the same commit, the guide in `docs/`, the
-  crate or example README and the top-level README that describe it, plus an
-  entry under `## Unreleased` in the changelog. New examples go on the
-  [examples](examples.md) page. A release is not cut while any doc describes
-  something that is no longer true.
-- **Every directory has one index.** `index.md` (or `README.md`, `home.md`, or
-  a page named after the directory) links to every other page in that
-  directory and to each child directory's index. `tools/check_docs.py` fails
-  when one is missing.
-- **Add new pages to the navigation.** Put a new guide in the right section of
-  `nav` in `mkdocs.yml` and link it from the [home page](index.md) or its
-  directory index, in the same change.
-- **Link inside `docs/` relatively.** Link source code, examples and crate
-  READMEs outside `docs/` with a full GitHub URL
-  (`https://github.com/HungLo2020/Quasar/blob/main/...`); the published site
-  only contains `docs/`.
-- **Keep published URLs.** When you move or rename a page, update every
-  incoming link and the navigation, and keep heading names stable where you
-  can: other pages link to them.
-- **Say what is current.** Guides describe `main`. Plans, audits and measured
-  results go under [History](history/index.md), [Benchmarks](benchmarks/index.md)
-  or [Measurements](measurements/index.md) with their date and version, and a
-  guide that relies on them says so.
-- **Write for someone building a game.** Lead with what the reader needs to
-  do, give working commands and short examples, and explain constraints and
-  pitfalls. Link to the code for implementation details instead of restating
-  it.
-- **Record releases in the changelog.** Every release has a section in
-  [the changelog](changelog/CHANGELOG.md); see that page for the rules.
+- **`docs/`** has one page per topic, for someone making a game. If a library
+  can be used with and without components, its page covers components first and
+  the library after that.
+- **Crate READMEs** say what the crate is, show one example, list its features
+  and link the guide. Keep them under a screen.
+- **API docs** in the source describe individual types, fields and functions.
+  Guides link to them and don't repeat them.
+- **[Changelog](changelog/CHANGELOG.md)** entries go under `## Unreleased` in
+  the newest month's page: one or two sentences on what a game can now do or
+  what was fixed, plus what to change for a breaking change.
+- **Issues and commits** hold everything about how the work was done: audits,
+  test results, benchmark runs, acceptance criteria. None of that goes in the
+  docs.
+
+Every page must be linked from [the home page](index.md), or from the index of
+its folder, and listed under `nav` in `mkdocs.yml`. Inside `docs/`, use relative
+links. For source code and examples, link to GitHub with the full URL.
+
+## Style
+
+Write for a programmer who has made a game before and doesn't know Quasar.
+
+- Say what the thing does in the first sentence. Then show the smallest example
+  that works, then the options, then the limits.
+- Use the normal technical word: *spawn*, *velocity*, *chunk*, *texture*,
+  *client*. Don't paraphrase it ("things that move", "what is drawn"), and don't
+  use words only the engine's authors know.
+- Prefer "you" and active verbs. Keep sentences short, but let them connect;
+  a page of clipped fragments is as hard to read as a page of long ones.
+- Describe how it works now. No history, no "formerly", no comparison with an
+  earlier version, no issue numbers.
+- Don't sell. Leave out "optional", "independent", "caller-owned", "explicit"
+  and "bounded" unless the reader must act on them. Don't list what a crate
+  doesn't depend on.
+- Give a performance number only if it helps someone decide something, and say
+  what it was measured on.
+- State limits plainly where the reader will run into them.
+- Write headings as plain topics ("Saving a level"). Use tables for things you
+  look up, not for prose.

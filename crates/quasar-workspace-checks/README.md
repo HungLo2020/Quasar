@@ -1,10 +1,11 @@
 # quasar-workspace-checks
 
-Workspace-wide architecture checks, run by `cargo test`.
+Tests of the workspace itself. They check that crates which should work without the ECS or
+a graphics library don't depend on one, that every crate is documented and covered by the
+full checks, and that the game template matches the example it is made from.
 
-The checks live in `tests/` and read the workspace `Cargo.lock` and
-sources; this library is intentionally empty.
+```sh
+cargo test -p quasar-workspace-checks
+```
 
-A test-only crate: run it with `cargo test -p quasar-workspace-checks`. Nothing depends on it.
-
-All crates: [docs/crates.md](../../docs/crates.md).
+Nothing depends on this crate, and its library is empty.

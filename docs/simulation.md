@@ -1,159 +1,112 @@
-# Deterministic simulation, snapshots and replay
+# Deterministic simulation
 
-Issue #41 is implemented by the independently usable `quasar-sim` crate.
-It coordinates caller-owned simulations; it does not define game state, rules,
-an ECS, networking or a renderer.
+`quasar-sim` records the inputs of a game and replays them exactly. If a replay
+goes differently, it tells you the first tick that did. Use it for replays,
+for reproducing bugs, for regression tests, and as the base of
+[lockstep and rollback multiplayer](networking.md#lockstep-and-rollback).
 
-## Existing replay audit
+It has no components: your simulation is a type that implements `Simulation`.
+In the `quasar` crate it is the feature `sim`.
 
-Read-only audit of the current games:
+## Recording and replaying
 
-- MissileCommand records JSON frames and a seed, checks replay version `1`,
-  applies exactly one recorded input per simulation tick, and explicitly stops
-  on replay exhaustion (`replay_exhaustion_does_not_apply_an_extra_tick`). It
-  retains deterministic action-edge tests.
-- MicroMages records per-frame button masks with stage/player/difficulty context,
-  rejects empty replays, limits playback to recorded frames, and can run the same
-  session headlessly.
-- Neither game records expected state hashes or a timeline identity. `quasar-sim`
-  adds those while leaving input representation and state ownership to the game.
+```rust
+use quasar_sim::{
+    Recorder, Replay, ReplayError, Simulation, SimulationConfig, StateHash, StateHasher, Tick,
+};
 
-`quasar-sim` follows the same exhaustion rule: `Replay::step` returns
-`ReplayError::Exhausted` rather than applying a synthetic extra tick.
+struct Game { score: u64 }
 
-## Architecture
+impl Simulation for Game {
+    type Input = u8;
+    type Snapshot = u64;
+    type Error = std::convert::Infallible;
 
-### Simulation boundary
+    fn update(&mut self, _tick: Tick, input: &u8) -> Result<(), Self::Error> {
+        self.score += u64::from(*input);
+        Ok(())
+    }
+    fn state_hash(&self) -> StateHash {
+        let mut hasher = StateHasher::new();
+        hasher.write_u64(self.score);
+        hasher.finish()
+    }
+    fn snapshot(&self) -> u64 {
+        self.score
+    }
+    fn restore(&mut self, state: &u64) -> Result<(), Self::Error> {
+        self.score = *state;
+        Ok(())
+    }
+}
 
-`Simulation` has four game-owned responsibilities:
+// Version of the rules, random seed, and a name for the level or match.
+let config = SimulationConfig::new(1, 0x5eed, "level-1");
+let mut recorder = Recorder::new(Game { score: 0 }, config);
+for input in [3, 0, 7] {
+    recorder.tick(input)?;
+}
 
-1. apply one input at one `Tick`;
-2. return a stable `StateHash`;
-3. produce an associated `Snapshot`;
-4. restore that snapshot.
-
-The input, snapshot and error types are associated, so no serialization format,
-struct layout or ECS is imposed. A game can use raw structs, byte buffers or
-engine-specific snapshots.
-
-### Recording
-
-`Recorder` applies inputs through the simulation, hashes after each update and
-appends `TickRecord { tick, input, hash }`. Journals validate consecutive ticks
-starting at `1`. `Recorder::snapshot` captures tick/hash/config plus the game
-snapshot; `restore` rejects snapshots from another timeline/config or with a
-tampered hash, restores the game value and truncates the journal so later ticks
-continue sequentially.
-
-### Replay and divergence
-
-`Replay` applies journal inputs in order and compares each expected hash with the
-actual hash after the update. The first mismatch becomes `Divergence`, containing
-the tick, input index, expected/actual hashes and timeline metadata. Replaying a
-diverged journal again returns the same report. `seek(tick)` restores the initial
-snapshot and replays forward, verifying every intermediate hash.
-
-`Replay::with_expected_config` rejects version, timeline or seed mismatches before
-playback. `Replay::new` is available when those checks are intentionally
-bypassed.
-
-### Tick coordination and render schedules
-
-`ScheduledSimulation` wraps the existing `quasar_core::FixedStep`; it does not
-implement a second accumulator. `advance(elapsed, input_provider)` applies every
-due fixed tick, while `advance_ticks(n, ...)` is the deterministic headless
-path. Rendering can run at any independent rate because it is not part of this
-crate. Pause/resume uses `clock_mut().reset()`.
-
-### Seeds, versions and timelines
-
-`SimulationConfig` records a numeric simulation version, a seed and a timeline
-id. The game initializes its RNG from the seed; `quasar-sim` does not create or
-own randomness. Version/timeline/seed checks are explicit replay errors. Journals
-can be serialized with the optional `serde` feature; the format is otherwise
-caller-selected.
-
-### State hashing
-
-`StateHasher` provides FNV-1a over bytes and common scalar encodings. Games can
-instead supply any stable `StateHash`. Determinism is only as strong as the
-game's state/input/RNG and hash implementation. This crate does not claim
-cross-CPU floating-point bitwise parity; games should quantize or test platform
-behavior explicitly.
-
-## Benchmarks
-
-A local Linux x86_64 release run on an Intel i7-10750H (rustc 1.94.0) with the
-sample 500,000-tick `u64` counter simulation produced:
-
-| Operation | Time | Throughput |
-|---|---:|---:|
-| Record + hash per tick | 7.36 ms | ~67.9M ticks/s |
-| Replay + compare per tick | 4.18 ms | ~119.7M ticks/s |
-| Restore fixed snapshot | 1.15 ms / 100k | ~86.6M restores/s |
-
-The restore figure measures repeated restoration of one already-current
-snapshot and is an overhead probe, not realistic rollback cost with journal
-truncation or large game states. The record/replay figures include a tiny hash;
-game hashing/snapshotting dominates real workloads. A 500,000-record
-`TickRecord<u64>` journal is about 24 bytes/record (~11.7 MiB payload), plus
-vector capacity and any retained snapshots/keyframes. Memory grows linearly with
-the journal.
-
-Run:
-
-```sh
-cargo run --release -p quasar-sim --example sim_benchmark
-cargo run -p quasar-sim --example replay
+let mut replay = Replay::new(Game { score: 0 }, recorder.journal().clone())?;
+match replay.run_to_end() {
+    Ok(summary) => println!("{} ticks match", summary.ticks),
+    Err(ReplayError::Divergence(d)) => println!("differs from tick {}", d.tick),
+    Err(error) => return Err(error.into()),
+}
 ```
 
-## Optional integrations
+After every tick the recorder stores the input and a hash of the state in a
+`Journal`. The replay applies the same inputs and compares the hashes, so
+`state_hash` must cover everything that affects the game.
 
-- `serde`: journal, summary and divergence serialization.
-- `jobs`: `Replay::into_jobs` moves a replay to a caller-owned `quasar-jobs`
-  worker. Networking/rollback and an ECS remain optional and external.
-- `quasar-core`: only the existing `FixedStep` timing type is reused.
-- No window, renderer, audio, asset or app-runner dependency.
-- No `quasar-net` crate exists in this workspace; rollback networking is not
-  forced or implemented here.
+- `Replay::with_expected_config` refuses a journal with another version, seed or
+  name. Raise the version when you change the rules.
+- `Replay::step` applies one tick. `seek` jumps to a tick by replaying from the
+  start, so it takes longer the further it goes.
+- Turn on the feature `serde` to save journals to a file.
+- The feature `jobs` adds `Replay::into_jobs`, which checks a replay on a
+  [job pool](jobs.md).
 
-## Acceptance criteria
+## Snapshots
 
-- Headless record of N ticks and exact N-update replay with matching final hash.
-- First divergence identifies its tick and expected/actual hashes.
-- Empty and exhausted replays return explicit outcomes without extra updates.
-- Snapshot restore returns to the exact tick/hash and truncates later records.
-- Cross-timeline/config snapshots and tampered hashes are rejected.
-- Version, timeline and seed mismatches are explicit errors.
-- Seeking restores and replays forward with hash verification.
-- Invalid/duplicate/non-sequential journal ordering is rejected.
-- Seed/version/timeline metadata is recorded and serializable.
-- Fixed-step scheduling reuses `quasar-core::FixedStep`; headless tick advancement
-  is deterministic.
-- Optional serde and jobs integrations build independently.
-- No mandatory ECS, renderer, window, network or runner dependency.
+`Recorder::snapshot` captures the state at the current tick. `restore` goes back
+to it and removes the later ticks from the journal. It rejects a snapshot from
+another recording.
 
-## Limitations
+## Keeping a game deterministic
 
-- Determinism is game-owned; cross-CPU floating-point bitwise parity is not
-  claimed or tested.
-- Seeking is O(n) from the initial snapshot; no automatic keyframe index.
-- Journal replay clones inputs each tick. Use compact IDs/handles for large data.
-- Snapshots are not automatically serialized or versioned; that is a game codec
-  concern.
-- The sample restore benchmark is an overhead probe, not a large-state rollback
-  benchmark.
-- `ReplayError` itself is not serde-serializable because it can retain a boxed
-  error; `Divergence` and `ReplaySummary` are the machine-readable reports.
-- No rollback networking implementation; only optional job-based replay offload
-  is included.
+The same inputs give the same result only if your code allows it:
 
-## Render interpolation
+- Take random numbers from `SimulationConfig::rng`, or from `rng_for("name")` for
+  separate streams. Keep the generator in the game state and hash it with
+  `StateHasher::write_rng`.
+- Don't read the wall clock or the frame time in `update`.
+- Don't let the result depend on the iteration order of a `HashMap`.
+- Floating-point results can differ between processors and compilers. Replays
+  on the same build are safe. Across machines, use integers or test your targets.
 
-`quasar_sim::interp::Interpolation` records entity values (any `Blend`
-type: floats, arrays, tuples) before each fixed tick and returns them part
-of the way to the current tick at draw time, using the clock's
-interpolation factor. New entities, stale snapshots and teleports (a
-`with_snap` test) draw their current value, and the simulation itself is
-never changed, so recordings and replays are unaffected. `blend_angle`
-blends headings the short way.
+## Running at a fixed rate
+
+`ScheduledSimulation` turns frame times into ticks. `advance(frame_time, input)`
+runs the ticks that are due and calls the closure for each one's input;
+`advance_ticks` runs an exact number, for tests.
+
+If you draw faster than you tick, `interp::Interpolation` smooths the movement.
+Record positions before each tick, then blend when drawing:
+
+```rust
+use quasar_sim::interp::Interpolation;
+
+let mut smooth = Interpolation::<u32, [f32; 2]>::new()
+    // Don't slide across the level after a teleport.
+    .with_snap(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) > 4.0);
+
+let mut position = [0.0, 0.0];
+smooth.record(7, [(1, position)]); // before tick 7
+position = [1.0, 0.0]; // tick 7
+let drawn = smooth.blend(8, &1, &position, 0.25); // [0.25, 0.0]
+```
+
+The last argument is `ScheduledSimulation::interpolation`. Blend angles with
+`interp::blend_angle`. Games made with components have this
+[built in](components.md).

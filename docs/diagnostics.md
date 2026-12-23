@@ -1,81 +1,111 @@
-# Diagnostics and observability
+# Logging
 
-Issue #17 is implemented by the independent `quasar-diagnostics` crate and
-optional hooks in window/input/audio/frame/asset. The core has no global logger,
-runtime, background thread or mandatory third-party logging dependency.
+`quasar-diagnostics` writes structured log records: messages, errors with their causes,
+and how long something took. There is no global logger. You create a `Diagnostics` value,
+say where its records go, and pass clones of it to whatever should log. In `quasar`, turn
+on the feature `diagnostics`.
 
-## Architecture decisions
+To see how much time the parts of a frame take, use [profiling](profiling.md) instead.
 
-- **Explicit ownership.** A `Diagnostics` handle clones an `Arc` over a sink and
-  immutable configuration. Sessions, tests and multiple game systems can use
-  different sinks without process-wide registration.
-- **No disabled-path formatting.** Callers check `is_enabled` or use an
-  `Option<Diagnostics>` hook. Disabled spans allocate no ids and call no clock.
-- **Bounded records.** `DiagnosticsConfig` limits fields, field/name characters
-  and failure-chain depth before the sink sees a record. `MemorySink` has a
-  fixed capacity and tracks dropped records.
-- **Structured first.** Records carry target, name, typed fields, span identity,
-  duration and an owned failure chain. Text is one possible rendering, not the
-  storage model.
-- **Explicit failure capture.** `Failure::from_error` copies a bounded
-  `std::error::Error` source chain; no borrowed error is retained across threads.
-- **Optional timing.** `FrameTimer` is behind `timing`; it measures CPU frame
-  intervals only, not GPU/presentation timing.
-- **Feature-gated integrations.** Existing crates do not acquire diagnostics
-  unless their `diagnostics` feature is enabled. Hook methods accept an explicit
-  handle and remain absent from the default dependency graph.
+## Logging from a game
 
-## Instrumented points
+Put the logger in a resource:
 
-| Crate | Current hook |
-|---|---|
-| window | attachment, resize, focus, close, desktop metadata synchronization failures |
-| input | gamepad connect/disconnect/assignment and event errors |
-| audio | command queue/device failure paths |
-| frame | resize and presentation lifecycle |
-| assets | load success/failure, cache hits, invalidation |
-| net | no network crate exists yet; use `quasar-diagnostics` directly when one is added |
+```rust
+use quasar::diagnostics::{Diagnostics, Field, Level};
 
-## Privacy and log size
+#[derive(Resource, Clone)]
+struct Log(Diagnostics);
 
-Nothing is collected implicitly. The caller supplies every field. Records own
-strings, so sinks must treat them as potentially sensitive. Use a bounded
-`MemorySink`, a custom sink with retention policy, or `TextSink`
-(`Diagnostics::stderr(level)` is a `TextSink` on stderr); configure
-`DiagnosticsConfig` to cap field and error size. Timestamps are Unix wall-clock
-nanoseconds from `SystemTime`, not a privacy-preserving monotonic clock.
+app.insert_resource(Log(Diagnostics::stderr(Level::Info)));
 
-## Cost and limitations
-
-- Enabled records allocate; disabled handles are a cheap branch/`Option` check.
-- No global subscriber, runtime, sampling, rate limiting, compression, rotation
-  or network export is built in. Implement those in a `Sink` or the application.
-- Span propagation is explicit; there is no async task-local/thread-local context
-  propagation.
-- Frame timing is CPU wall-clock, not a GPU or input-to-photon benchmark.
-- There is no `quasar-net` crate; no network hook is claimed.
-- The crate has deterministic unit/integration tests but no published benchmark
-  comparison with `tracing` or other logging runtimes.
-
-## Local cost measurement
-
-`cargo run --release -p quasar-diagnostics --example overhead` on the development
-machine reported approximately **0.23 ns/event** for a disabled handle and
-**96 ns/event** for an enabled `MemorySink` record (one structured field, a
-bounded 1024-record ring that dropped older records). These are local
-microbenchmark observations, not a portable guarantee; sink cost, allocator and
-CPU dominate enabled records. The disabled path performs no clock call, string
-formatting or sink work.
-
-## Verification
-
-```sh
-cargo test -p quasar-diagnostics
-cargo test -p quasar-diagnostics --features timing,serde
-cargo clippy -p quasar-diagnostics --all-targets --features timing,serde -- -D warnings
-cargo check -p quasar-input --features diagnostics
-cargo check -p quasar-window --features diagnostics
-cargo check -p quasar-audio --features diagnostics
-cargo check -p quasar-frame --features diagnostics
-cargo check -p quasar-assets --features diagnostics
+fn log_spawns(log: Res<Log>, spawned: Query<&Transform, Added<Character>>) {
+    for transform in &spawned {
+        let height = Field::new("height", f64::from(transform.translation.y));
+        log.0.event_with(Level::Info, "characters", "spawned", [height]);
+    }
+}
+app.add_systems(FixedTick, log_spawns);
 ```
+
+Every record has a level, a target (the part of the program it comes from), a name and any
+number of fields. The methods `trace`, `debug`, `info`, `warn` and `error` write one
+without fields. `stderr` prints a line for each record:
+
+```text
+1767225600000000000 info characters: spawned height=2.5
+```
+
+The number is the time in nanoseconds since 1970. Records below the level are dropped
+before they are built. `Level` parses from text, so
+`options.log_level.as_deref().unwrap_or("info").parse::<Level>()` works with the
+[command-line option](configuration.md#command-line-options) `--log-level`.
+
+Quasar's components don't use this log. They print problems such as a missing picture to
+stderr.
+
+## Errors and durations
+
+`failure` logs an error and the chain of errors that caused it. A span measures time until it is
+dropped or finished:
+
+```rust
+use quasar_diagnostics::{Diagnostics, Level};
+
+let log = Diagnostics::stderr(Level::Info);
+
+let span = log.span("world", "generate").field("chunks", 64_u64);
+// Do the work.
+span.finish();
+
+if let Err(error) = std::fs::read("save.dat") {
+    log.failure("save", "read", &error);
+}
+```
+
+`counter(name)` and `gauge(name)` make a number that several threads can change. They are
+not logged by themselves: read them with `get` where you show them.
+
+## Where records go
+
+`Diagnostics::new` takes a sink:
+
+| Sink | |
+|---|---|
+| `TextSink::new(writer)` | Text lines, to a file for example |
+| `MemorySink::new(256)` | The last 256 records, for an overlay, a crash report or a test |
+| `CallbackSink(function)` | Calls your function with each record |
+| `NullSink` | Nothing |
+
+```rust
+use quasar_diagnostics::{Diagnostics, MemorySink};
+use std::sync::Arc;
+
+let recent = Arc::new(MemorySink::new(256));
+let log = Diagnostics::new(recent.clone());
+log.info("game", "started");
+assert_eq!(recent.records()[0].name, "started");
+```
+
+For JSON or another format, implement the `Sink` trait. The feature `serde` makes `Record`
+serializable. `Diagnostics::disabled()` drops everything, for code that needs a logger when
+you don't want one.
+
+`Diagnostics::with_config` sets the levels and limits. By default a record has at most 32
+fields of 256 characters each. Longer ones are cut, so that broken data can't fill the log.
+
+## Logs from Quasar's libraries
+
+If you use the libraries without components, some of them can log to the same place. Turn on
+their `diagnostics` feature and give them a clone:
+
+| Library | Method |
+|---|---|
+| `quasar-window`, `quasar-input` (`GamepadHub`), `quasar-assets` (`AssetServer`), `quasar-audio` | `set_diagnostics(Some(log))` |
+| `quasar-render-3d` renderers | `set_diagnostics(log)` |
+| `quasar-jobs` | `JobPool::with_diagnostics(config, log)` |
+
+## Frame times
+
+With the feature `timing`, `FrameTimer` measures the time between frames. Call
+`begin_frame` once per frame and read the shortest, longest and average time from `stats`.

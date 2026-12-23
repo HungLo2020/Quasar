@@ -1,28 +1,24 @@
 # Outdoor worlds
 
-Hills to the horizon, a sky with days and weather, a sea, forests, and a planet
-that changes bit by bit. Each is a component that works on its own, in a scene
-file or from code. `StandardRenderPlugin` runs and draws them all; with
-`PhysicsPlugin::three_d()` the ground and the trunks are solid and things float.
+Quasar has components for heightmap terrain, vegetation, skies with a day and
+night cycle, weather, and water with waves. Use them together or one at a time.
+`StandardRenderPlugin` runs and draws them. With `PhysicsPlugin::three_d()`,
+terrain and tree trunks are solid and objects float.
 
-The sample [Terra Nova](https://github.com/HungLo2020/Quasar/tree/main/examples/terra-nova)
-has everything on this page:
-
-```sh
-cargo run --release -p terra-nova
-```
-
-| What | Component | Feature of `quasar` |
+| Component | Feature of `quasar` | |
 |---|---|---|
-| [Land](#land) and [plants](#plants) | `Terrain`, `Foliage`, `LoosePlant` | `terrain` |
-| [The sky, days and weather](#the-sky) | `Sky`, `DayTime`, `Weather` | `sky` |
-| [Seas, lakes and rivers](#water) | `Water`, `Floats` | `water` |
+| `Terrain`, `Foliage`, `LoosePlant` | `terrain` (includes `sky`) | [Terrain](#terrain) and [vegetation](#vegetation) |
+| `Sky`, `DayTime`, `Weather` | `sky` | [Sky, time and weather](#sky-time-and-weather) |
+| `Water`, `Floats` | `water` (includes `sky`) | [Seas, lakes and rivers](#water) |
 
-Turn on the ones the game has, beside `render`; `terrain` and `water` bring the
-sky with them. A server without graphics takes them without `render` and adds
-`SkyPlugin` and `WaterPlugin` itself.
+Add these next to `render`. A server without graphics leaves `render` out: 3D
+physics already runs terrain and water there, and `SkyPlugin` runs the time of
+day and the weather.
 
-## Land
+[Terra Nova](https://github.com/HungLo2020/Quasar/tree/main/examples/terra-nova)
+uses everything on this page. Run it with `cargo run --release -p terra-nova`.
+
+## Terrain
 
 ```json
 { "id": "land", "components": {
@@ -30,30 +26,46 @@ sky with them. A server without graphics takes them without `render` and adds
     "Terrain": { "heights": "island.png", "range": [-20, 180], "size": [4096, 4096], "grounds": "grounds.json" } } }
 ```
 
-The heights come from a grey picture (16-bit PNGs are smooth) or from code:
+`heights` is a grayscale picture in the asset folder. `range` gives the heights
+of black and white. Use a 16-bit PNG, because 8 bits show visible steps. The
+terrain is centered on its entity, which can be moved but not rotated or scaled.
+
+| Field | Default | |
+|---|---|---|
+| `heights`, `range` | none, `[0, 200]` | Heightmap, and the heights of its black and white |
+| `generator`, `seed` | none, `0` | Function that makes the heights when there is no picture |
+| `size` | `[1024, 1024]` | Extent along X and Z; `[0, 0]` is endless and needs a generator |
+| `spacing` | `1` | Distance between height samples, which limits the smallest detail |
+| `grounds`, `amounts` | grass and rock, all `1` | [Ground materials](#ground-materials), and how much of each shows |
+| `distance` | `4000` | View distance |
+| `detail` | `1` | Level of detail; `2` keeps full detail twice as far and draws about four times as much |
+| `solid`, `shadows` | `true` | Collision, and casting shadows |
+| `changes` | none | Edits made in the [editor](#in-the-editor) |
+| `saves` | none | Folder for edits made during play, for games without [saved games](whole-games.md) |
+
+### Generated terrain
+
+`"generator": "hills"` is built in. Add your own by name with
+`TerrainGenerators`:
 
 ```rust
+use quasar::core::noise::{Fractal, Noise};
+
 app.world_mut().resource_mut::<TerrainGenerators>().add("dunes", |terrain: &Terrain| {
     let noise = Noise::new(terrain.seed);
     move |x: f32, z: f32| noise.fbm2(x, z, Fractal::new(1.0 / 200.0, 4)) * 30.0
 });
 ```
 
-Name it in `generator`. With `"size": [0, 0]` such a land has no end. `hills` is
-built in. A type of your own that implements `TerrainShape` can also lay roads and cut
-the mouths of caves.
+The outer closure runs once when a terrain loads, and the inner one returns the
+height at a point. `Terrain::endless("dunes", 7)` makes an endless terrain from
+it. To also set ground materials (roads, river beds) or cut holes (cave mouths),
+return a type that implements `TerrainShape` instead of a closure.
 
-| Field | |
-|---|---|
-| `spacing` | how far apart its points are: the smallest thing one can dig |
-| `distance`, `detail` | how far one sees it, and how far away it is still fine |
-| `solid`, `shadows` | whether things collide with it, and whether it casts shadows |
-| `amounts` | how much of each kind of ground shows, for [worlds that change](#worlds-that-change) |
-| `changes` | what was sculpted in the editor |
-| `saves` | a folder for what changes in play, for games without [saved games](#levels-saved-games-and-far-places) |
+### Ground materials
 
-`grounds` is a file with up to eight kinds of ground and where they lie. Later ones cover
-earlier ones:
+The `grounds` file lists up to eight materials and the heights and slopes they
+cover. Later entries cover earlier ones:
 
 ```json
 { "format": 1, "grounds": [
@@ -62,42 +74,54 @@ earlier ones:
     { "name": "snow", "color": [0.95, 0.97, 1], "height": [260, 9000], "slope": [0, 42], "ragged": 25 } ] }
 ```
 
-### Asking and digging
+| Field | Default | |
+|---|---|---|
+| `picture`, `size` | none, `4` | Tiling texture, and the width of one tile in units |
+| `color` | white | Multiplied with the texture |
+| `shine`, `bumps` | `0`, `0.5` | Reflectivity, and surface relief derived from the texture's brightness |
+| `height`, `slope` | everywhere | Range of heights, and of slopes in degrees (0 is flat) |
+| `blend` | `4` | Width of the transition, in units of height and degrees of slope |
+| `ragged` | `0` | Irregularity of the height limits, in units |
 
-`TerrainLand` is on the same entity. It answers for any place, near or far, and
-nothing has to be loaded:
+### Reading and changing terrain
 
+The engine adds `TerrainLand` to the entity. It gives the height, normal and
+material at any point, including far from the camera, and applies edits:
+
+<!-- sample: #[derive(Resource)] struct Shovel { at: Vec3 } -->
 ```rust
+use quasar::terrain::{Brush, Stroke};
+
 fn dig(mut lands: Query<(&mut TerrainLand, &GlobalTransform)>, shovel: Res<Shovel>) {
-    for (mut land, place) in &mut lands {
-        let at = TerrainLand::inside(place, shovel.at);
-        let on = land.ground(at.x, at.z);          // Some("grass")
-        let brush = Brush { at: [at.x, at.z], radius: 2.0, ..Brush::default() };
-        if on != Some("rock") {
+    for (mut land, transform) in &mut lands {
+        let at = TerrainLand::inside(transform, shovel.at);
+        if land.ground(at.x, at.z) != Some("rock") {
+            let brush = Brush { at: [at.x, at.z], radius: 2.0, ..Brush::default() };
             land.apply(&brush, &Stroke::Raise(-0.5));
         }
     }
 }
 ```
 
-`Stroke` can also flatten, smooth, roughen, paint, and cut holes for caves. What is
-drawn and solid follows. A ray of `Physics` hits land and trunks as it hits
-everything else.
+`TerrainLand::inside` converts a world position to the terrain's space. The
+other strokes are `Flatten`, `Smooth`, `Roughen`, `Paint`, `Unpaint`, `Cut` (a
+hole) and `Fill`. Rendering and collision update by themselves. Physics raycasts
+hit terrain and trunks like any other collider.
 
-A landscape has one height at each place. For arches and tunnels put models over
-a hole, or use [voxels](voxel.md). An `Agent` finds its way around bodies and
-over floors, but not across a landscape yet.
+A terrain has one height per point. For caves, arches and tunnels, place models
+over a hole or use [voxels](voxel.md). An `Agent` can't find paths across
+terrain yet; see [Pathfinding](nav.md) for what it can use.
 
-## Plants
+## Vegetation
 
-Put `Foliage` on the entity with the `Terrain`:
+Add `Foliage` to the entity with the `Terrain`:
 
 ```json
 "Foliage": { "plants": "plants.json", "seed": 4 }
 ```
 
-Without a file there is grass, flowers, bushes, trees and stones. In a file each kind
-says what it looks like and where it grows:
+Without a `plants` file you get grass, flowers, bushes, trees and stones. A file
+defines each kind and where it grows:
 
 ```json
 { "format": 1, "plants": [
@@ -106,19 +130,34 @@ says what it looks like and where it grows:
       "slope": [0, 28], "clumps": 0.75, "clump_size": 70, "shadows": true, "distance": 900, "trunk": [0.4, 6] } ] }
 ```
 
-`density` is how many stand on 10 by 10 units. `trunk` is the radius and height of what
-one bumps into. Plants bend in the wind, and disappear one by one in the
-distance. The resource `FoliageQuality` has the `distance` and `density` for a settings menu.
+| Field | Default | |
+|---|---|---|
+| `shape` | `"grass"` | `grass`, `flower`, `bush`, `tree`, `pine`, `stone`, or a glTF `model` |
+| `color`, `size` | white, `[0.7, 1.3]` | Tint, and the range of random scales |
+| `density` | `10` | Plants per 10 × 10 units |
+| `grounds`, `height`, `slope` | all, all, `[0, 35]` | Where it grows |
+| `clumps`, `clump_size` | `0`, `25` | Grouping from 0 (even) to 1 (wide gaps), and the width of a group |
+| `lean`, `wind` | `0`, `1` | How far it tilts with the slope, and how much it sways |
+| `distance`, `shadows` | `80`, `false` | View distance, and casting shadows |
+| `trunk` | `[0, 0]` | Radius and height of the collider; zero is not solid |
 
-`TerrainPlants` finds, fells and plants them:
+`"solid": false` on `Foliage` turns all trunk colliders off. The
+`FoliageQuality` resource scales the view `distance` and `density` for a
+graphics menu.
 
+`TerrainPlants`, on the same entity, finds, removes and adds single plants. A
+`LoosePlant` draws one plant as an entity of its own, for example a felled tree:
+
+<!-- sample: #[derive(Resource)] struct Axe { from: Vec3, direction: Vec3 } -->
 ```rust
+use quasar::components::{Foliage, LoosePlant};
+use quasar::systems::foliage::TerrainPlants;
+
 fn chop(axe: Res<Axe>, mut lands: Query<(&TerrainLand, &Foliage, &mut TerrainPlants)>, mut commands: Commands) {
     for (land, foliage, mut plants) in &mut lands {
-        let Some((tree, _)) = plants.cast_ray(land, axe.from, axe.way, 3.0) else { continue };
+        let Some((tree, _distance)) = plants.cast_ray(land, axe.from, axe.direction, 3.0) else { continue };
         let kind = plants.kind(tree.id).map(|k| k.name.clone()).unwrap_or_default();
         plants.remove(tree.id);
-        // A tree on its own, that falls over.
         commands.spawn((
             LoosePlant { plants: foliage.plants.clone(), kind },
             Transform::from_translation(tree.at).with_rotation(tree.turn).with_scale(Vec3::splat(tree.size)),
@@ -129,7 +168,10 @@ fn chop(axe: Res<Axe>, mut lands: Query<(&TerrainLand, &Foliage, &mut TerrainPla
 }
 ```
 
-## The sky
+The ray is in the terrain's space, as for `TerrainLand`. If the terrain is not
+at the origin, convert the ray and the new entity's position.
+
+## Sky, time and weather
 
 ```json
 { "id": "sky", "components": {
@@ -138,17 +180,73 @@ fn chop(axe: Res<Axe>, mut lands: Query<(&TerrainLand, &Foliage, &mut TerrainPla
     "Weather": { "random": ["clear", "clear", "cloudy", "rain"], "lasts": [120, 300] } } }
 ```
 
-* `Sky` colors the background, lights the scene and casts the shadows, so you need no
-  `Light` of your own. It has colors for the `day`, the `sunset` and the
-  `night`, any number of suns and moons in `bodies`, `stars`, `clouds` and the `haze`
-  that hides what is far. A panorama `picture` can replace the drawn sky.
-* `DayTime` is the hour, from 0 to 24. `skip(8.0)` sleeps until morning, `is_between(20.0, 5.0)`
-  is the night.
-* `Weather` blends from one `kind` into the next: `clear`, `cloudy`, `rain`, `storm`, `snow`,
-  `fog` and `dust`. A `file` adds your own kinds, such as acid rain, with their own colors, wind,
-  lightning and sounds. Rain and snow stay out from under roofs.
-* What the weather does to the game is up to you: `WeatherNow` has how hard it rains right now, and
-  the resource `Wind` which way it blows.
+### Sky
+
+`Sky` draws the background, lights the scene and casts its shadows, so an
+outdoor scene needs no `Light`. While there is one, the camera's `clear_color`
+and `ambient` are ignored.
+
+| Field | |
+|---|---|
+| `day`, `sunset`, `night` | Colors at the `top` and the `horizon`, and the `ambient` light |
+| `bodies` | Up to 6 [suns and moons](#suns-and-moons); the first one also sets day and night. Default: a sun and a moon |
+| `stars`, `clouds`, `cloud_color` | Amounts from 0 to 1, and the color of clouds |
+| `picture` | Panorama, twice as wide as high, that replaces the drawn sky |
+| `haze` | Distance at which the horizon color hides everything (default `5000`, `0` is off) |
+| `turn` | Rotation in degrees; at 0 the sun rises at +X |
+| `shadows`, `shadow_distance` | Shadows, and how far from the camera they reach (default `150`; shorter is sharper) |
+
+#### Suns and moons
+
+Each entry of `bodies` has a `color`, a `size` in degrees, and a `light` that it casts
+on the scene. `behind` is how many hours it rises after the sun, `tilt` how far its
+path leans from the zenith in degrees, `glow` the halo around it, and `phase` how much
+of it is lit. This sky has a sun and a large red moon that rises six hours later:
+
+```json
+"Sky": { "bodies": [ {}, { "color": [1, 0.4, 0.3], "size": 8, "light": 0.2, "glow": 0.1, "behind": 6 } ] }
+```
+
+### Time of day
+
+`DayTime` has the `hour` (0 to 24, default 10) and the `day` count.
+`day_length` is the length of a day in seconds, and the default of `0` stops the
+clock. `is_between(20.0, 5.0)` works across midnight. To sleep until morning,
+skip the hours until then:
+
+```rust
+fn sleep(mut times: Query<&mut DayTime>) {
+    for mut time in &mut times {
+        let hours = time.until(8.0);
+        time.skip(hours);
+    }
+}
+```
+
+### Weather
+
+`Weather` has a `kind`: `clear`, `cloudy`, `rain`, `storm`, `snow`, `fog` or
+`dust`. Set it to another one and the weather blends over `change` seconds
+(default 20). With kinds in `random`, the weather picks from them by itself and
+each lasts between the two times in `lasts`; list a kind twice to make it twice
+as likely. Rain and snow stay out from under roofs unless `roofs` is `false`.
+
+`file` names a JSON file with your own kinds, or changes to the built-in ones.
+The built-in kinds have no sound of their own, so this is also where to add it:
+
+```json
+{ "rain": { "sound": "sounds/rain.ogg", "volume": 0.6 },
+  "acid rain": { "clouds": 1, "gloom": 0.5, "sun": 0.2, "sight": 400,
+    "haze": [0.4, 0.5, 0.2, 0.8], "rain": 0.8, "rain_color": [0.6, 0.9, 0.2, 0.4], "wind": 6 } }
+```
+
+A kind can also set `snow`, `dust` and their colors, `lightning` (strikes per
+minute) and a `thunder` sound.
+
+Weather has no effect on gameplay by itself. `WeatherNow`, on the same entity,
+has the current blend, such as `now.rain`. The `Wind` resource has the wind's
+velocity, which plants, waves and particles follow. Its speed comes from the kind of
+weather and its direction from `Weather::wind_from`, in degrees (0 is −Z, 90 is +X).
 
 ## Water
 
@@ -159,73 +257,78 @@ fn chop(axe: Res<Axe>, mut lands: Query<(&TerrainLand, &Foliage, &mut TerrainPla
     "Water": { "points": [[0, 40, 0, 6], [60, 32, 20, 8], [140, 1, 30, 14]], "flow": 3 } } }
 ```
 
-Without a `size` it is a sea without an end. A river goes down along its `points`: x, y, z
-and how wide it is there. Waves get higher with the wind. Shores have foam, one
-sees the ground through shallow water, and it gets dark below.
+Water without a `size` is an endless sea at the height of its entity. Each of a
+river's `points` is x, y, z and the river's width there, starting upstream. In
+code, use `Water::sea()`, `Water::lake(size)` and `Water::river(points, flow)`.
 
-What has `Floats` floats, tips over with the waves and drifts with the current:
+| Field | Default | |
+|---|---|---|
+| `waves`, `wind` | `0.12`, `0.03` | Wave height, and what each unit per second of wind adds |
+| `wave_length`, `wave_speed`, `direction` | `14`, `1`, `25` | Shape and heading of the waves, in degrees |
+| `flow` | `0` | Current in units per second, along the river or in `direction` |
+| `depth` | `0` | How far down the water reaches; `0` has no bottom |
+| `clear` | `9` | Visibility under water |
+| `color`, `deep` | blue-green | Tint of what is under water, and the color of the water itself |
+| `foam` | `0.5` | Foam on shores and crests |
+| `kind`, `density`, `drag` | `"water"`, `1`, `2` | Name of the liquid, and how it carries and slows objects |
+
+`Floats` makes a body float, tilt with the waves and drift with the current:
 
 ```json
 { "id": "raft", "components": { "Transform": { "translation": [0, 2, 0], "scale": [2.4, 0.5, 3.2] },
     "Mesh": {}, "Body": {}, "Collider": {}, "Floats": { "density": 0.35 } } }
 ```
 
-On a `Character` it makes a swimmer: set `Character::swim` to go up and down. `InLiquid`
-tells how deep something is in, and `LiquidTouched` that it went in or came out.
-`Waters` in a system answers for places: `waters.surface(x, z)` and `waters.depth(point)`.
+Its `density` is relative to water at 1: wood is about 0.6 and stone 2.5. A
+`Character` with `Floats` can swim, with `Character::swim` as its vertical
+speed. `InLiquid` tells how deep an entity is, and the message `LiquidTouched`
+is sent when it enters or leaves the water.
 
-## Sky and water without components
+The system parameter `Waters` answers for any place. `waters.surface(x, z)`
+returns the height including waves, with the water's entity, and `waters.depth(point)`
+how far under water a point is. Set the `WaterQuality` resource to `Low` to reflect only the sky.
 
-What all of this looks like at a moment is in
-[`quasar-outdoors`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-outdoors/README.md),
-which knows no entities. The components hold its types.
+## Changing the world during play
 
-```rust
-use quasar_math::Vec3;
-use quasar_outdoors::{Sky, SkyNow, Water, WaterSurface, WeatherKind};
+Every field on this page can change while the game runs. Lower the sea through
+its `Transform`, blend the sky's colors, or raise `amounts` on `Terrain` and
+`Foliage` from 0 to 1: ground materials spread in patches and plants appear one
+by one.
 
-let rain = WeatherKind::built_in("rain").unwrap();
-let evening = SkyNow::at(&Sky::default(), 18.5, Some(&rain), seconds);
+Terra Nova turns a barren planet green this way. Its
+[src/values.rs](https://github.com/HungLo2020/Quasar/blob/main/examples/terra-nova/src/values.rs)
+drives many fields from one number with a JSON file, and is easy to copy.
 
-let sea = Water::sea();
-let surface = WaterSurface::new(&sea, Vec3::ZERO, evening.wind, seconds.into());
-let deep = surface.depth(boat);
-```
+## Levels, saves and multiplayer
 
-`WeatherRun` does what `Weather` does over time, and `WaterSurface::soak` tells how deep a
-box is in. To draw it with `quasar-render-3d`, make a `SkyScene::new` of the `SkyNow`,
-let `Falling::of` make the rain, and give `WaterRenderer` a `WaterScene`.
+- **Levels:** each level has its own terrain, sky, wind and water. The camera
+  sees those of the level it is in. `waters.level(level)` and `wind.level(level)`
+  read another one.
+- **Saved games:** changes to terrain and plants are saved automatically. Add
+  `Persistent` to the entity with `DayTime` and `Weather` to save them as well.
+- **Large worlds:** terrain and waves stay in place when a `MovingOrigin` shifts
+  the world.
+- **Multiplayer:** add `Shared` to the terrain entity and to the one with
+  `DayTime` and `Weather`. Only the host changes the land; clients send it a
+  request. See [Multiplayer](multiplayer.md).
 
-## Worlds that change
-
-Every field of these components may change while the game runs: the colors of the sky,
-`Transform` of the sea, `Terrain.amounts` and `Foliage.amounts`. Grass and trees come one by one, in
-patches, and go the same way. [Terra Nova](https://github.com/HungLo2020/Quasar/tree/main/examples/terra-nova)
-turns a bare planet green like that. Its
-[src/values.rs](https://github.com/HungLo2020/Quasar/blob/main/examples/terra-nova/src/values.rs) lets one number
-change many fields, as a file says, and is there to copy.
-
-## Levels, saved games and far places
-
-* Each [level](whole-games.md#several-places-at-once) has its own land, sky, wind and water. One sees those
-  where the camera is. `waters.level(l)` and `wind.level(l)` ask about another one.
-* [Saved games](whole-games.md#saved-games) hold what was dug, painted, felled and planted, by themselves. Put
-  `Persistent` on the node with the `DayTime` and `Weather`, so that they are saved too.
-* Land and waves stay where they are when a [`MovingOrigin`](whole-games.md#very-far-away) moves.
-* Friends who [play together](multiplayer.md) stand on the same land: put `Shared` on the node with the `Terrain`, and on
-  the one with the `DayTime` and `Weather`. The host digs and fells; the others ask it to.
+[Scenes and levels](whole-games.md) covers levels and moving origins, and [Saved
+games](saves.md) covers saving.
 
 ## In the editor
 
-Turn on `editor-tools` and the **Landscape** panel appears. Select a node with a `Terrain`.
+With the `editor-tools` feature, select an entity with a `Terrain` to use the
+**Landscape** panel:
 
-* **Sculpt** follows the mouse: raise, lower, flatten, smooth, roughen, paint, cut and fill holes. Shift does the
-  opposite, and Ctrl smooths.
-* **Plant** sows a kind of plant, clears plants, or puts a single one. Shift clears.
-* Each stroke is one undo step. It is saved as text in `lands/`, in the files that `Terrain::changes` and
-  `Foliage::changes` name. The game reads them without the editor.
+- **Sculpt** raises, lowers, flattens, smooths, roughens, paints, and cuts or
+  fills holes. Hold Shift for the opposite and Ctrl to smooth.
+- **Plant** sows a kind of plant, clears plants, or places one. Hold Shift to
+  clear.
 
-Scripts and AI agents do the same:
+Each stroke is one undo step. Edits are stored as JSON in `lands/`, in the files
+named by `Terrain::changes` and `Foliage::changes`.
+
+Scripts and AI agents use the same tools as [editor actions](editor.md):
 
 ```json
 {"action": "terrain.sculpt", "args": {"centers": [[0, 0], [80, 20]], "mode": "flatten", "height": 12, "radius": 8}}
@@ -234,13 +337,59 @@ Scripts and AI agents do the same:
 {"action": "terrain.inspect", "args": {"at": [40, 10]}}
 ```
 
-## How fast it is
+## Performance
 
-Terra Nova is held to a budget at every release
-([budgets.json](https://github.com/HungLo2020/Quasar/blob/main/examples/terra-nova/budgets.json)): flying low over
-the green planet at 200 units a second, and going from bare to green and back in ten seconds. On a
-four-core cloud machine a tick took 3 ms on average and 8 ms at worst, and the ground below was always there.
-That is without drawing.
+If drawing is slow, reduce these in order: `FoliageQuality`, `Terrain::detail`,
+`Sky::shadow_distance`, then `WaterQuality`.
 
-If drawing is slow, lower `FoliageQuality` first, then `Terrain::detail`, `Sky::shadow_distance` and
-`WaterQuality`.
+## Without components
+
+The components are built on two libraries that don't use the ECS.
+
+### Terrain and plants without components
+
+[`quasar-terrain`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-terrain)
+has the land, its materials and its plants:
+
+<!-- sample: use quasar::math::Vec3; -->
+```rust
+use quasar_terrain::{Brush, Grounds, Land, LandSettings, PlantKinds, Plants, Stroke};
+use std::sync::Arc;
+
+let shape = Arc::new(|x: f32, _z: f32| (x * 0.05).sin() * 4.0);
+let mut land = Land::new(shape, Grounds::default(), LandSettings::default());
+
+land.apply(&Brush { at: [10.0, 0.0], radius: 6.0, ..Brush::default() }, &Stroke::Raise(3.0));
+let height = land.height(10.0, 0.0); // None over a hole
+
+let plants = Plants::new(Arc::new(PlantKinds::default()), 4);
+let nearby = plants.near(&land, Vec3::ZERO, 20.0, None);
+```
+
+`HeightPicture` with `PictureShape` uses a heightmap. `Detail` selects the
+`Tile`s to draw from a camera position, and lists the ones to build, which other
+threads can do. `Changes` stores edits as JSON.
+
+### Sky and water without components
+
+[`quasar-outdoors`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-outdoors)
+computes skies, weather and waves for a moment in time:
+
+<!-- sample: let (seconds, boat) = (0.0, Vec3::ZERO); -->
+```rust
+use quasar_outdoors::{Sky, SkyNow, Water, WaterSurface, WeatherKind};
+
+let rain = WeatherKind::built_in("rain").unwrap();
+let evening = SkyNow::at(&Sky::default(), 18.5, Some(&rain), 0.0);
+
+let sea = Water::sea();
+let wind = [rain.wind, 0.0];
+let surface = WaterSurface::new(&sea, Vec3::ZERO, wind, seconds);
+let depth = surface.depth(boat);
+```
+
+The last argument of `SkyNow::at` is the brightness of lightning. `WeatherRun`
+does what the `Weather` component does over time, and `WaterSurface::soak` tells
+how much of a box is under water. To draw the results with `quasar-render-3d`,
+use `SkyScene::new`, `Falling::of` for rain, snow and dust, and `WaterScene`
+with `WaterRenderer`.

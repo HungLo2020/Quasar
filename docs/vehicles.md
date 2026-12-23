@@ -1,21 +1,23 @@
 # Vehicles
 
-Cars, rovers and trucks with springs, engines and brakes; seats to get into;
-and a camera that keeps up. Turn on the feature `vehicles` of `quasar`, which brings 3D
-physics with it, and add `PhysicsPlugin::three_d()`. They drive on bodies,
-[landscapes](outdoor-worlds.md) and [blocks](block-worlds.md) alike.
+Vehicles have wheels with springs, an engine, brakes and steering, or run on
+tracks. They drive on colliders, [terrain](outdoor-worlds.md) and
+[blocks](block-worlds.md). This page also covers seats to get in and out of, and
+a camera that follows a vehicle.
 
-To try one, press G beside the rover in
-[Terra Nova](https://github.com/HungLo2020/Quasar/tree/main/examples/terra-nova):
+Turn on the feature `vehicles` in `quasar`, which includes 3D physics, and add
+`PhysicsPlugin::three_d()`. To try a finished rover, run
+[Terra Nova](https://github.com/HungLo2020/Quasar/tree/main/examples/terra-nova)
+and press G next to it:
 
 ```sh
 cargo run --release -p terra-nova
 ```
 
-## A rover in a scene
+## Building one
 
-A `Vehicle` is a body with a collider, and its wheels are nodes below it.
-Forward is -Z.
+A `Vehicle` is an entity with a dynamic body and a collider. Its wheels are
+child entities. Forward is -Z.
 
 ```json
 { "id": "rover", "components": {
@@ -28,17 +30,17 @@ Forward is -Z.
     "Wheel": { "radius": 0.5, "travel": 0.35, "steers": 30 } } },
 { "id": "driver", "parent": "rover", "components": {
     "Transform": { "translation": [0, 0.6, 0] }, "Seat": { "exit": [-2, 0, 0] } } },
-{ "id": "eye", "parent": "rover", "components": { "ChaseCamera": {}, "Camera": {} } }
+{ "id": "view", "parent": "rover", "components": { "ChaseCamera": {}, "Camera": {} } }
 ```
 
-Add the other three wheels the same way. Put each wheel where it is when the
-vehicle just stands there: the springs are set so that it does, whatever it
-weighs. A wheel's own `Mesh`, or one below it, turns and steers along. It needs
-no collider.
+Add the other three wheels the same way. Place each wheel where it should be
+when the vehicle stands still; the springs adjust to its weight. A `Mesh` on the
+wheel entity, or on a child of it, turns and steers with the wheel. Don't give
+wheels a collider.
 
 ## Driving
 
-The game says what the driver does, and the rest follows:
+Set `throttle` and `steer` (-1 to 1) and `brake` (0 to 1) on the `Vehicle`:
 
 ```rust
 fn drive(input: Res<Input>, mut rovers: Query<&mut Vehicle>) {
@@ -51,100 +53,102 @@ fn drive(input: Res<Input>, mut rovers: Query<&mut Vehicle>) {
 }
 ```
 
-They stay as they are until changed, so an enemy or a script drives the same
-way. Leave `brake` at 1 when nobody is in it, or it rolls down the hill.
+The values stay until you change them. Set `brake` to 1 when the driver gets
+out, or the vehicle rolls downhill. Throttle against the direction of travel
+brakes first. At high speed the wheels steer less than you ask, so that they
+keep their grip.
 
-| To make it | Change |
+## Tuning
+
+| Goal | Change |
 |---|---|
-| faster, or quicker to get there | `top_speed`, `acceleration` of the `Vehicle` |
-| stop sooner | `braking` |
-| slide, or stick to the road | `grip` of each `Wheel`: 0.3 is ice, 1 a road, 2 a race car |
-| softer or harder | `spring`, `damping` and `travel` of each `Wheel` |
-| front-, rear- or all-wheel drive | `drives` of each `Wheel` |
-| turn more sharply | `steers`, in degrees; negative at the back turns it in less room |
-| roll over as in life | `tipping`: 1. The default, 0.4, keeps it up in bends and rights it when it has tipped over |
+| Faster | `Vehicle::top_speed`, `acceleration` and `reverse_speed` |
+| Shorter stopping distance | `Vehicle::braking` |
+| More or less sliding | `Wheel::grip`: 0.3 is ice, 1 a road, 2 a race car (default 1.2) |
+| Softer suspension | Lower `Wheel::spring` and `damping`, raise `travel` |
+| Front-, rear- or all-wheel drive | `Wheel::drives` |
+| Tighter turns | `Wheel::steers` in degrees. Negative values on the rear wheels steer them the other way |
+| Realistic rollovers | `Vehicle::tipping` = 1. The default, 0.4, leans less in turns and helps the vehicle back on its wheels |
 
-At speed it steers less far than asked, no further than the wheels can hold.
-
-`VehicleState` tells its `speed` and how many wheels are `on_ground`.
-`WheelState` tells what a wheel stands on, where, how fast it turns and how much
-it slides (`slip`), which is what sounds, dust and tracks need.
+`VehicleState` has the `speed` and the number of wheels `on_ground`. For engine
+sounds, dust and skid marks, `WheelState` has the entity the wheel stands on, the
+contact point, how fast it turns and how much it slips.
 
 ## Tracks
 
-With `"tracks": true` a `Vehicle` runs on tracks, like a tank or a digger. Put a
-row of wheels along each side; all wheels of a side turn together. `throttle`
-and `steer` work as before: it steers by turning one side faster than the other,
-and turns on the spot without throttle. `drives`, `steers` and `brakes` of its
-wheels do nothing then.
+With `"tracks": true` the vehicle steers like a tank: all wheels on one side
+turn together, and it can turn on the spot. Place a row of wheels along each
+side. `throttle` and `steer` work as before; `drives`, `steers` and `brakes` of
+the wheels have no effect.
 
-Tracks slide sideways to turn. If it turns too slowly, lower
-`track_side_grip` or raise `acceleration`. A short, wide vehicle turns more easily
-than a long, narrow one.
+If it turns too slowly, lower `track_side_grip`, raise `acceleration`, or make
+the vehicle shorter and wider.
 
-## Getting in and out
+## Seats
 
-Insert `Sitting(seat)` on a character to get in, and remove it to get out:
+Insert `Sitting(seat)` on a character to put it in a seat, and remove it to get
+out:
 
+<!-- sample: let (player, seat) = (Entity::PLACEHOLDER, Entity::PLACEHOLDER); -->
 ```rust
 commands.entity(player).insert(Sitting(seat));
 commands.entity(player).remove::<Sitting>();
 ```
 
-Who sits is carried along, doesn't walk and is in nobody's way. They get out at
-the seat's `exit`, on the other side when something is in the way there, or on
-top. A `Seat` works on anything: a boat, a chair, a turret.
+A seated character moves with the seat, doesn't walk and doesn't collide. It
+gets out at the seat's `exit`, or on the other side or on top if that place is
+blocked. `Seat` works on anything, such as a boat, a chair or a turret.
 
-## The camera
+## Chase camera
 
-A `Camera` with a `ChaseCamera` below a vehicle, or anything else that moves,
-stays behind it, looks at it and keeps out of walls and the ground. `distance`,
-`height`, `look_up` and `speed` say how. For a view from inside, put a plain
-`Camera` below the vehicle. Set `active` of the cameras to switch.
-
-## Many of them
-
-Parked vehicles fall asleep and cost next to nothing; one that drives costs
-about a hundredth of a millisecond in a tick.
+A `Camera` with a `ChaseCamera` stays behind its parent vehicle, looks at it and
+keeps out of walls and the ground. `distance`, `height`, `look_up` and `speed`
+adjust it. For a view from the driver's seat, make a plain `Camera` a child of
+the vehicle. Switch between cameras with `Camera::active`.
 
 ## In a physics world of your own
 
-A game that keeps its own bodies, rather than entities, uses the same code
-directly. `quasar_physics::vehicle3` (feature `dim3`) needs a rapier world, a
-body and a list of wheels:
+Without components, `quasar_physics::vehicle3` (feature `vehicles`) drives a
+Rapier body in your own `PhysicsWorld`:
 
-```rust,ignore
+```rust
+use quasar_physics::dim3::PhysicsWorld;
+use quasar_physics::rapier3d::prelude::*;
 use quasar_physics::vehicle3::{Controls, Setup, Vehicle, Wheel};
 
-let mut truck = Vehicle::new(Setup::default(), vec![
-    Wheel { at: Vector::new(-1.0, -0.4, -1.4), steers: 30.0, ..Wheel::default() },
-    // ...
-]);
+let mut world = PhysicsWorld::default();
+world.insert_collider(ColliderBuilder::cuboid(100.0, 0.5, 100.0), None);
+let truck = world.insert_body(RigidBodyBuilder::dynamic().translation(Vector::new(0.0, 1.5, 0.0)));
+world.insert_collider(ColliderBuilder::cuboid(0.9, 0.35, 1.9).mass(1400.0), Some(truck));
 
-// Before each step of the world:
-let controls = Controls::wheels(throttle, steer, brake);
-truck.drive(&mut world, body, controls, QueryFilter::default(), dt);
+let wheels = [(-1.0, -1.4), (1.0, -1.4), (-1.0, 1.4), (1.0, 1.4)].map(|(x, z)| Wheel {
+    at: Vector::new(x, -0.4, z),
+    steers: if z < 0.0 { 30.0 } else { 0.0 },
+    ..Wheel::default()
+});
+let mut vehicle = Vehicle::new(Setup::default(), wheels.to_vec());
+
+// Each tick, before stepping the world:
+let controls = Controls::wheels(1.0, 0.0, 0.0); // throttle, steer, brake
+let dt = world.config().step.fixed_dt;
+vehicle.drive(&mut world, truck, controls, QueryFilter::default(), dt);
 world.step_fixed();
 ```
 
-- `Controls::tracks(left, right, brake)` drives each side on its own, from -1 to
-  1.
-- `Wheel::turn` is how a wheel is mounted: its spring goes along +Y and it rolls
-  to -Z.
-- `Wheel::state` tells which collider it stands on, where, how far its spring is
-  pressed in, how fast it turns, how far it is steered and how much it slides.
-  `Wheel::pose` is where to draw it.
-- The filter says what wheels can stand on. They never stand on the body itself;
-  give a predicate to pass over other parts of the vehicle.
-- Things that a wheel stands on are pushed back, so a car can drive on a raft.
-- `Vehicle` holds everything that carries over from step to step. Clone it, or
-  save its `state` and those of its wheels, along with the body.
+- `Controls::tracks(left, right, brake)` drives each side separately.
+- `Wheel::pose` returns where to draw a wheel, and `Wheel::state` its contact,
+  speed and slip.
+- The `QueryFilter` limits what wheels can stand on. They never stand on their
+  own body.
+- To save a vehicle, save the body, `Vehicle::state` and the state of each wheel.
 
-## Good to know
+## Multiplayer and saves
 
-- In [games with friends](multiplayer.md) the host moves vehicles. Send it
-  how a friend steers with `add_player_input`, and set the `Vehicle` from that.
-- Saves keep where a vehicle with `Persistent` is. Who sat in it stands there
-  after loading.
-- There are no gears or aircraft. Boats are bodies that
-  [float](outdoor-worlds.md#water), and can have seats and a `ChaseCamera`.
+In [multiplayer](multiplayer.md) the host simulates vehicles. Send a player's
+controls to it with `add_player_input` and set the `Vehicle` from them.
+
+[Saves](whole-games.md) keep vehicles that have `Persistent`. A character that
+was seated stands next to the vehicle after loading.
+
+There are no gears and no aircraft. For a boat, use a body that
+[floats](outdoor-worlds.md#water); it can have seats and a chase camera.

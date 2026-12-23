@@ -1,39 +1,31 @@
-# VulkanicGAL
+# vulkanic-gal
 
-Quasar's single dependency and import point for **unmodified upstream wgpu
-30.0.1**, fetched from crates.io. Its entire implementation is:
+Re-exports [wgpu](https://docs.rs/wgpu) 30.0.1 for [Quasar](../../README.md).
+All Quasar crates use wgpu through this crate, so they always agree on its
+version. Use it in your own passes to get the same types, instead of adding
+wgpu yourself.
 
 ```rust
-pub use wgpu;
-pub use wgpu::*;
+use vulkanic_gal::{Buffer, BufferDescriptor, BufferUsages, Device};
+
+fn instance_buffer(device: &Device) -> Buffer {
+    device.create_buffer(&BufferDescriptor {
+        label: Some("instances"),
+        size: 64 * 1024,
+        usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
 ```
 
-All types, validation, resource ownership, command encoding, synchronization,
-surface behavior and driver backends are upstream wgpu. There is no private
-backend, handle registry, command translator, shader compiler or patched fork.
-Use `vulkanic_gal::Device`, `Queue`, `TextureView`, `CommandEncoder`, WGSL and the
-ordinary upstream descriptors. The re-exports preserve upstream type identity.
-Other workspace crates depend on VulkanicGAL rather than importing wgpu directly;
-architecture tests enforce this boundary.
-
-The default features forward `vulkan`, `metal`, `dx12` and `gles`. Select only
-needed backends with `default-features = false`. Additional upstream forwarding
-features are `webgpu`, `webgl`, `spirv`, `glsl`, `naga-ir`, `counters` and `trace`.
-Backend availability still depends on the OS, adapter and enabled features.
-Native Quasar shaders use WGSL.
-
-`WGPU_BACKEND=vulkan`, `metal`, `dx12` or `gl` and `WGPU_ADAPTER_NAME` work with
-Quasar's optional startup helpers. Low-level callers can instead supply native
-`InstanceDescriptor`, `RequestAdapterOptions` and `DeviceDescriptor` themselves.
-Inspect `Adapter::get_info()`, `features()` and `limits()` for actual capabilities.
-
-[`quasar-frame`](../quasar-frame/README.md) provides optional setup, surface,
-readback and timing helpers. Neither VulkanicGAL nor the renderers requires an
-ECS, scene graph or application runner. See the
-[migration guide](../../docs/history/native-wgpu-migration.md) for ownership and examples.
-
-```sh
-cargo check -p vulkanic-gal --no-default-features
-cargo check -p vulkanic-gal --no-default-features --features vulkan
-WGPU_BACKEND=vulkan cargo run --release -p vulkanic-gal --example submit_bench
+```toml
+vulkanic-gal = { git = "https://github.com/HungLo2020/Quasar" }
 ```
+
+The features have the same names as in wgpu. `vulkan`, `metal`, `dx12` and
+`gles` are on by default; `webgpu`, `webgl`, `spirv`, `glsl`, `naga-ir`,
+`counters` and `trace` are off.
+
+In the `quasar` crate, use the `gal` feature (`quasar::gal`).
+
+Guide: [The renderer](../../docs/render-graph.md)

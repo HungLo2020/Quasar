@@ -1,337 +1,497 @@
-# Frame composer and standard renderer
+# The renderer
 
-`quasar-render-graph` draws one frame on one GPU device from ordered
-*features* supplied by any renderer: a `quasar-render-3d` world pass, a
-voxel terrain pass, a `quasar-render-2d` HUD, or a raw wgpu pass. Every
-feature reads one *snapshot* of the frame's data and never the live game
-state, so the simulation can run the next tick while the GPU work for this
-one is recorded.
+Quasar's standard renderer draws every component on the screen: meshes,
+sprites, particles, terrain, UI. This page is for extending it. You can add
+your own passes to a frame, replace the built-in ones, run a shader pack over
+the picture, reuse SPIR-V shaders you already have, or compose frames without
+the ECS.
 
-It is optional. Games that call `quasar-render-2d`/`3d` directly keep
-working; the composer only orders what they already do.
+If you only want fog, bloom or color changes, use a
+[`Look`](rendering-3d.md) instead.
 
-## Pieces
+## How a frame is drawn
 
-| Type | What it does |
-|---|---|
-| `RenderSnapshot<'a>` | Per-frame values keyed by type. Values are owned (`insert`, must be `Send + Sync`) or borrowed (`borrow`, inline frames only). |
-| `OwnedSnapshot` | A snapshot with only owned values; it can be sent to the submit thread. `view()` gives a `RenderSnapshot`. |
-| `RenderFeature` | `name`, `prepare(&FeatureContext) -> FeatureOutput` (command buffers plus draw and upload counts), `resize`, `release`. |
-| `RawPass` | A feature from a closure, for one-off wgpu passes. |
-| `Composer` | Features in `(order, insertion)` order. `compose` returns the command buffers in that order; `last_report` names each feature with its buffer count, CPU time and stats, and has the [GPU time of each step](profiling.md#gpu-time-of-each-step). Features can be enabled, disabled and reordered by name, and found by type with `feature::<T>()`. |
-| `SubmitThread` | A thread that owns the `Gpu`, the composer and the output (offscreen target or window surface) and does every GPU call. One frame waits while another is recorded, so the simulation is at most one frame ahead. `spawn` builds the composer on the thread, so features need not be `Send` (text engines behind `Rc` are fine). `edit` runs a closure on the composer between frames. |
-
-## Runtime integration (`runtime` feature)
-
-`RenderGraphPlugin` adds `Extracted`, `RenderRequests` and `LastFrame`.
-Systems in the `Extract` schedule insert values into `ResMut<Extracted>`;
-`render_frame` in `Render` takes the snapshot and composes it, inline or on
-the submit thread, through the non-send `Renderer` resource. `RenderDevice`
-gives any system the wgpu device and queue for creating GPU resources.
-
-```rust
-app.add_plugins(RenderGraphPlugin).add_systems(Extract, extract_world);
-let renderer = Renderer::threaded(SubmitThread::spawn(gpu, Output::Offscreen(target), |gpu| {
-    let mut composer = Composer::new();
-    composer.add(0, WorldFeature::new(gpu)?).add(100, HudFeature::new(gpu)?);
-    Ok(composer)
-})?);
-app.world_mut().insert_non_send(renderer);
-```
-
-## Standard renderer
-
-`StandardRenderPlugin` of
-[`quasar-render-standard`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-standard/README.md)
-draws the scene components of `quasar-components` with no game code:
-
-| Component | Draws |
-|---|---|
-| `Camera` | the view: `Projection::Perspective { fov_y, near, far }` or `Orthographic { height, near, far }`, a clear colour and the `ambient` light; the active camera with the lowest `order` wins |
-| `Mesh` | `shape`: `Cube`, `Sphere`, `Cylinder`, `Plane`, `Quad` or `Model("models/ship.glb")` (glTF under the asset root, with or without a skeleton); `color`, optional `texture` (PNG), `emissive`, `unlit`, `shadows` |
-| `Animation` | plays a clip of the entity's model or sprite sheet |
-| `Sprite` | a picture ([formats](components.md#picture-and-sound-formats)) or a frame of a [sprite sheet](components.md#sprite-sheets) on a card of `size`, with `tint`, `layer` and flips |
-| `Material`, `Lighting3d`, `BouncedLight`, `ReflectionProbe` | [what meshes are made of, and light as in the real world](realistic-lighting.md) |
-| `TileMap` | a [tile map](components.md#tile-maps), its layers among the sprites, and its liquids in front of them |
-| `Lighting2d`, `Light2d`, `BlocksLight` | [light and darkness in 2D](tile-worlds.md#light-and-darkness) |
-| `VoxelWorld` | a [block world](block-worlds.md), with `VoxelOutline`s (feature `voxel`) |
-| `Terrain`, `Foliage`, `Sky`, `Weather`, `Water` | [landscapes, plants, the sky, rain and seas](outdoor-worlds.md) |
-| `ShaderPack` | the finished picture through a [shader pack](#shader-packs-data-defined-pipelines) |
-| `Particles` | [smoke, sparks, magic](components.md#particles) |
-| `Look` | [fog, bloom and colours](components.md#fog-bloom-and-colors), for the scene or a part of it |
-| `Light` | `Directional`, `Point` or `Spot`, with `color`, `intensity`, `range` and `angle`; casts `shadows`. A frame uses up to 32: suns first, then the nearest |
-| `Text` | a line of text in the world, at `size` and `color` |
-| `UiPanel`, `UiButton`... | the [on-screen UI](components.md#on-screen-ui), in front of everything |
-
-A scene without lights or a `Sky` gets a default sun; without a camera, a default
-view. Things that move in ticks are drawn [smoothly in between](components.md#smooth-movement).
-Transparent draws are sorted back to front. Textures and
-models load from the `AssetRoot` resource: [the files of the game](asset-management.md). Problems (a
-missing file) are printed once, and listed by `Composer::problems` until they are gone.
-
-Feature `window` of `quasar-render-graph` presents the composed frame to the game's window
-(`quasar-runtime`'s `PrimaryWindow`), resizing with it and releasing the
-GPU on suspend. The umbrella crate's `render` feature turns both on. Landscapes, sky,
-water, tile maps, particles, 2D light and blocks are drawn with
-[features of their own](components.md):
-
-```rust
-app.insert_resource(AssetRoot::folder("assets"))
-    .add_plugins(StandardRenderPlugin::default());
-quasar::runtime::run_windowed(app, quasar::app::AppConfig::for_window(window));
-```
-
-The template game does this in `game/src/render.rs`. `render_standard::screenshot(&mut
-app, (960, 540))` draws the app's current state without a window.
-[Game components](components.md) shows how to use all of these.
-
-### A game's own drawing
-
-The standard renderer draws every frame in the same named steps:
+`StandardRenderPlugin` runs these steps each frame:
 
 | `Step` | What happens |
 |---|---|
-| `Prepare` | load, upload, pose; nothing is drawn yet |
-| `Shadows` | the shadow maps |
-| `Reflections` | what is solid and the sky, into a small picture for a `ReflectionProbe`; only while one is taken |
-| `Solid` | everything solid |
-| `AfterSolid` | over what is solid, using its depth: fog, marks on surfaces |
-| `SeeThrough` | glass, water, sprites, text and particles, far to near across everything that draws |
-| `AfterSeeThrough` | rain and snow, outlines |
-| `Post` | the finished picture: exposure, bloom, a colour look |
+| `Prepare` | Load files, upload data, pose models. Nothing is drawn |
+| `Shadows` | Shadow maps |
+| `Reflections` | Only while a [`ReflectionProbe`](realistic-lighting.md) is updated: the scene is drawn into the probe |
+| `Solid` | Solid objects. The target is cleared first |
+| `AfterSolid` | Drawing that reads the depth of solid objects: ambient occlusion, the sky, outlines, sun rays |
+| `SeeThrough` | Transparent objects, water, tile maps, sprites, particles and text, sorted by layer and then from far to near |
+| `AfterSeeThrough` | Rain and snow |
+| `Post` | 2D light, shader packs, bloom, tone mapping |
 
-The [UI](components.md#on-screen-ui) comes after them. What draws in these steps are
-`StandardPart`s. Quasar's own are `ambient occlusion` (order -50, in scenes with `Lighting3d`), `sky` (-40), `terrain` (-30), `foliage` (-25), `voxels` (-20), `tile maps` (-10), `objects` (0:
-meshes, models and text), `sprites` (1), `particles` (10), `weather` (20), `water` (30), `lights 2d` (50), `shader pack`
-and `looks` (100: fog, bloom and colours). A game or a plugin adds its own to the `StandardParts` resource:
+The UI is drawn after the last step.
+
+The code that draws in these steps is split into *parts*. Within a step, parts run
+in the order of their number:
+
+| Part | Order | Part | Order |
+|---|---|---|---|
+| `ambient occlusion` | -50 | `sprites` | 1 |
+| `sky` | -40 | `particles` | 10 |
+| `terrain` | -30 | `weather` | 20 |
+| `foliage` | -25 | `water` | 30 |
+| `voxels` | -20 | `lights 2d` | 50 |
+| `tile maps` | -10 | `shader pack` | 90 |
+| `objects` | 0 | `looks` | 100 |
+
+`objects` draws meshes, models and world text.
+
+## Adding your own drawing
+
+Implement `StandardPart` and add it to `StandardParts`. This one draws a
+grid of cubes with the [3D rendering library](render-3d-library.md), without
+an entity for each cube:
 
 ```rust
+use quasar::frame::GraphicsResult;
+use quasar::render_3d::{
+    Lighting, LitDraw3D, LitMaterial, LitRenderState3D, Mesh, MeshData, PassOptions,
+};
 use quasar::render_standard::{StandardPart, StandardParts, Step, StepContext};
 
-impl StandardPart for Sky {
+struct Cubes {
+    renderer: LitRenderState3D,
+    mesh: Mesh,
+    white: quasar::gal::TextureView,
+}
+
+impl StandardPart for Cubes {
     fn name(&self) -> &str {
-        "sky"
+        "cubes"
     }
+
     fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
-        if step == Step::AfterSolid {
-            let commands = self.record(ctx.gpu, ctx.target, ctx.view)?;
-            ctx.submit(commands);
+        if step != Step::Solid {
+            return Ok(());
         }
+        let draws: Vec<_> = (0..100)
+            .map(|i| LitDraw3D {
+                mesh: &self.mesh,
+                model: quasar::math::Mat4::from_translation(Vec3::new(
+                    (i % 10) as f32 - 4.5,
+                    0.3,
+                    (i / 10) as f32 - 12.0,
+                )),
+                material: LitMaterial::textured(&self.white),
+            })
+            .collect();
+        self.renderer.set_fog(ctx.fog())?;
+        let prepared = self.renderer.prepare(
+            ctx.gpu,
+            ctx.target,
+            ctx.view.lit_camera(),
+            Lighting { ambient: ctx.view.ambient, lights: ctx.lights, ..ctx.lighting() },
+            &draws,
+            PassOptions::load(),
+        )?;
+        ctx.submit(prepared.commands);
         Ok(())
     }
 }
 
-StandardParts::of(app.world_mut()).add(10, "sky", |gpu| Ok(Box::new(Sky::new(gpu)?)));
+StandardParts::of(app.world_mut()).add(5, "cubes", |gpu| {
+    let pixel = [255; 4];
+    let (_, white) = quasar::frame::rgba8_texture(gpu, "white", 1, 1, &pixel)?;
+    Ok(Box::new(Cubes {
+        renderer: LitRenderState3D::new(gpu, 32)?,
+        mesh: MeshData::cuboid([0.3; 3]).upload(gpu)?,
+        white,
+    }))
+});
 ```
 
-- Every part gets the same camera (`ctx.view`), lights, shadow maps, and
-  colour and depth target, so parts hide, light and shade each other. Draw
-  over what is in the target; it is cleared before `Solid`.
-- `shadow_casters` gives Quasar meshes to cast shadows with. A part with
-  geometry of its own kind returns `true` from `casts_shadows` and draws
-  into `ctx.shadow_maps` itself.
-- `see_through` lists see-through things with their distance, and
-  `draw_see_through` draws the ones it is asked for. That way a game's
-  water and Quasar's sprites end up in the right order.
-- `ctx.look()` is the [`Look`](components.md#fog-bloom-and-colors) at the camera,
-  and `ctx.fog()` its fog: give it to what the part draws, so that it
-  disappears in the distance like everything else.
-- `ctx.realistic()` is the scene's [`Lighting3d`](realistic-lighting.md), if it has one. The target then holds light:
-  `ctx.lighting()` tells the passes of `quasar-render-3d`, and `ctx.light(color)` converts a color for your own shaders.
-  `sky` returns the sky a part draws, so that it lights such a scene and mirrors in it. `bounces` returns the solid
-  things that light bounces off, when `ctx.bounces()` asked for them in `Prepare`.
-- `Step::Reflections` draws what is solid and the sky into a small picture for a `ReflectionProbe`. A part that doesn't
-  handle it is not mirrored there. It runs before `Solid`, with a view and target of its own.
-- `scene_target` has the frame drawn into a target of the part's own, such
-  as an HDR one, which it then draws to `ctx.output` in `Post`.
-- Adding a part under a name that is taken replaces that part, also
-  Quasar's. `set_enabled` turns one off, and `remove` takes it out. All of
-  this can change while the game runs, and the editor's viewport follows.
+`PassOptions::load()` keeps what earlier parts drew, and `set_fog` fades the cubes
+into the scene's fog, which isn't added for you. Any code that makes wgpu
+command buffers works in place of `renderer`; hand them to `ctx.submit`.
 
-[`own_step.rs`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-standard/examples/own_step.rs)
-puts a shader of its own in the place of `looks` and turns the scene into a
-comic, in some 40 lines:
+`StepContext` has what a part needs to match the rest of the scene:
+
+| Member | Contents |
+|---|---|
+| `gpu` | Device and queue |
+| `target` | Color and depth to draw into |
+| `output` | Where the finished frame goes, for `Post` |
+| `view` | Camera matrices, position, background and ambient light |
+| `lights`, `shadows` | The scene's lights and their shadow maps |
+| `snapshot` | [Values from your game](#passing-data-from-the-game) |
+| `look()`, `fog()` | The [`Look`](rendering-3d.md) and fog at the camera |
+| `realistic()` | The scene's [`Lighting3d`](realistic-lighting.md), if any |
+| `lighting()`, `light(color)` | Color settings for the 3D library, and a conversion for colors in your own shaders |
+
+The trait has more methods, which you implement only when needed:
+
+- `shadow_casters` returns meshes that cast shadows. For geometry the 3D
+  library can't draw, return `true` from `casts_shadows` and draw into
+  `ctx.shadow_maps` during `Shadows`.
+- `see_through` lists transparent objects with their distance, and
+  `draw_see_through` draws the ones it is given. The renderer sorts them
+  among all other transparent objects.
+- `scene_target` makes the frame draw into a texture of yours, which you then
+  process into `ctx.output` during `Post`.
+- `sky` supplies a sky for reflections, and `bounces` the surfaces that
+  [bounced light](realistic-lighting.md) reflects from.
+
+### Replacing and turning off parts
+
+Adding a part under an existing name replaces that part, including built-in
+ones. Parts can change while the game runs:
+
+```rust
+use quasar::render_standard::StandardParts;
+
+let mut parts = StandardParts::of(app.world_mut());
+parts.set_enabled("weather", false);
+parts.remove("looks");
+```
+
+The `own_step` example replaces `looks` with a comic shader and writes a
+picture ([source](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-standard/examples/own_step.rs)):
 
 ```sh
 cargo run -p quasar-render-standard --example own_step -- comic.png
 ```
 
-To draw after the whole frame instead, add features to the composer with
-`StandardRenderPlugin::with_features`.
+### Passing data from the game
 
-## Shader packs (data-defined pipelines)
+Parts can't query the ECS, because the frame may be drawn while the next tick
+runs. Copy what they need in the `Extract` schedule, and read it by type from
+`ctx.snapshot`:
 
-`quasar_render_graph::pipeline` loads a pipeline from JSON plus WGSL files,
-so a game can change its look, or load a player's shader pack, without
-forking a renderer:
+```rust
+use quasar::render_graph::runtime::Extracted;
+
+struct Wind(Vec3);
+
+fn extract_wind(mut frame: ResMut<Extracted>) {
+    frame.insert(Wind(Vec3::X));
+}
+app.add_systems(Extract, extract_wind);
+```
+
+In the part, `ctx.snapshot.get::<Wind>()` returns the value.
+
+### Drawing after the frame
+
+`StandardRenderPlugin::with_features` adds a feature that runs after the
+standard renderer:
+
+```rust
+use quasar::render_graph::RawPass;
+
+app.add_plugins(StandardRenderPlugin::with_features(|_gpu, composer| {
+    composer.add(10, RawPass::new("overlay", |ctx| {
+        let encoder = ctx.gpu.encoder("overlay");
+        // Record passes into `ctx.target` here.
+        Ok(vec![encoder.finish()])
+    }));
+    Ok(())
+}));
+```
+
+Orders above 0 draw on top of the scene. The UI has order 1,000,000.
+
+## Shader packs
+
+A shader pack is a JSON file with WGSL shaders that process the finished scene.
+Players can install one without rebuilding the game. Add it as a component:
 
 ```json
 {
-  "format": 1, "name": "dusk",
-  "targets": [{ "name": "lit", "format": "rgba16float", "scale": 1.0 },
-              { "name": "bloom", "format": "rgba16float", "scale": 0.5 }],
-  "buffers": [{ "name": "look", "values": [0.55, 0.42, 0.62, 0.005] }],
+  "id": "shaders",
+  "components": {
+    "ShaderPack": {
+      "file": "packs/dusk/pipeline.json",
+      "options": { "bloom": true },
+      "buffers": { "look": [0.55, 0.42, 0.62, 0.0] }
+    }
+  }
+}
+```
+
+`options` and `buffers` override values in the pack, and `enabled` turns it on
+and off. Edited shaders reload within a second. If a scene has several packs,
+the first one is used.
+
+### Writing a pack
+
+`pipeline.json` lists textures and the passes that fill them:
+
+```json
+{
+  "format": 1,
+  "name": "dusk",
+  "targets": [{ "name": "glow", "format": "rgba16float", "scale": 0.5 }],
+  "buffers": [{ "name": "look", "values": [0.55, 0.42, 0.62, 0.0] }],
+  "options": [{ "name": "bloom", "value": true }],
   "passes": [
-    { "name": "composite", "inputs": ["scene", "depth"], "buffers": ["look"], "output": "lit", "shader": { "path": "composite.wgsl" } },
-    { "name": "blur", "inputs": ["lit"], "output": "bloom", "shader": { "path": "blur.wgsl" } },
-    { "name": "final", "inputs": ["lit", "bloom"], "output": "output", "shader": { "path": "final.wgsl" } }
+    { "name": "bright", "inputs": ["scene"], "output": "glow",
+      "condition": "bloom", "shader": { "path": "bright.wgsl" } },
+    { "name": "final", "inputs": ["scene", "glow"], "buffers": ["look"],
+      "output": "output", "shader": { "path": "final.wgsl" } }
   ]
 }
 ```
 
-- The game draws into `DataPipeline::scene_target` (colour plus a
-  sampleable `Depth32Float`); `run` executes the passes in order and the
-  last writes the frame (`output`). Targets are `rgba8unorm`, `rgba16float`
-  or `r32float`, scaled from the frame size.
-- Each pass is a full-screen fragment shader `fs(in: QuasarVertex)`. Quasar
-  declares its inputs by name (`scene`, `depth` as `texture_depth_2d`, or an
-  earlier target), its buffers (`look.v[0]`, `vec4` arrays), the sampler
-  `quasar_sampler`, the per-frame `quasar` uniform (`PostInputs`: resolution,
-  time, frame, inverse view-projection, camera, sun) and
-  `quasar_world(uv, depth)`.
-- `validate` rejects unknown names, reads of later targets, and pipelines
-  whose last pass does not write `output`; shader errors are returned, not
-  panics. `set_buffer` changes parameters at run time.
-- With the composer, `Composer::set_post(Some(Box::new(pipeline)))` draws
-  every feature into the scene target and runs the pipeline last; snapshot a
-  `PostInputs` to feed it.
-- `"shadow": { "size": 2048, "extent": 64.0, "depth": 192.0 }` gives the
-  pipeline a sun shadow map: an orthographic `Depth32Float` map centred on
-  the camera along `PostInputs::sun_direction`, snapped to whole texels so
-  it does not shimmer. After setting `post_inputs`, the game calls
-  `shadow_map(gpu)` and draws its casters into `view` with the returned
-  world `view_projection` (Quasar's voxel renderer: `prepare_depth`).
-  Passes list `shadow` as an input and call
-  `quasar_shadow(position, bias)` (3x3 PCF, camera-relative positions
-  from `quasar_world`).
-- `"gbuffers": [{ "name": "normal", "format": "rgba16float" }]` adds scene
-  attachments the renderer writes beside colour; passes read them by name.
-  `gbuffer(name)` returns the view to write. The voxel renderer writes the
-  `normal` convention (world normal in `rgb`, 1 in `a` on geometry) when
-  `VoxelPassOptions::gbuffer` is set. Composer features see only colour and
-  depth, so G-buffers are for renderers that know the pipeline.
+Passes run in order, and the last one writes `output`. Each shader has a
+function `fs`. The pass's inputs are declared for you under their names:
 
-Full shader packs (the kind players install) need more than a chain of
-full-screen passes, so a pipeline file can also use:
+```wgsl
+@fragment
+fn fs(in: QuasarVertex) -> @location(0) vec4<f32> {
+    let color = textureSample(scene, quasar_sampler, in.uv).rgb;
+    let halo = textureSample(glow, quasar_sampler, in.uv).rgb;
+    return vec4(color * look.v[0].rgb + halo, 1.0);
+}
+```
 
-- **Several outputs per pass** (`"outputs": ["albedo", "data"]`): the
-  fragment returns a struct with one `@location(i)` per output.
-- **Target options**: a fixed `"size": [w, h]` instead of `scale`,
-  `"clear_color"` or `"keep": true` (keep the contents between passes and
-  frames; not together with `ping_pong`), `"mipmaps": true` (the chain is rebuilt after each write) and
-  `"ping_pong": true` (two copies: a pass reads the latest and writes the
-  other, and the engine flips them, for temporal accumulation).
-- **Compute passes** (`"compute": { "workgroup": [8, 8] }`): `cs` writes
-  its outputs as storage textures; by default one invocation per texel.
-- **Images** (`"images": [{ "name": "noise", "path": "noise.png" }]`)
-  loaded from the pack and read by name. Packs load from a directory or
-  any `PackFiles` source (`DataPipeline::with_files`).
-- **Options and conditions**: `"options"` are switches or numbers the
-  player changes with `set_option`; shaders see each as a WGSL constant,
-  and a pass with `"condition": "bloom"` (or `"!bloom"`,
-  `"quality >= 2"`) runs only while it holds.
-- **Geometry programs** (`"programs"`): the pack's own shader for each kind
-  of scene draw (`terrain_solid`, `terrain_cutout`, `terrain_translucent`,
-  `entities`, `hand`, `sky`, `weather`, `shadow`), with the G-buffers it
-  writes. `geometry_program(kind)` returns the WGSL and attachments;
-  `VoxelPassOptions::programs` and `LitRenderState3D::set_program_outputs`
-  (with `with_fragment_shader`) draw with them, so G-buffer contents are
-  defined by the pack. The voxel renderer documents the vertex inputs its
-  programs receive on `VoxelPrograms`. Packs that need their own vertex
-  stage, render state, bind group or extra passes (shadow, main, extra)
-  draw terrain with `VoxelRenderer::prepare_pass` ([Voxels](voxel.md)).
+A shader can use:
 
-Voxel Blocks ships the `dusk` pack (`assets/pipelines/dusk`: dusk sky from
-depth, distance haze, half-resolution bloom, grade, vignette); run it with
-`--pipeline examples/voxel-blocks/assets/pipelines/dusk/pipeline.json`.
-The `sunlit` pack (`assets/pipelines/sunlit`) adds sun shadows over near
-and far terrain from its shadow map, lit by the normal G-buffer.
-`tests/render.rs` checks both packs against golden images, and far (LOD)
-terrain on its own.
+| Name | What it is |
+|---|---|
+| `in.uv`, `in.position` | Texture coordinate and pixel position |
+| `scene`, `depth` | The scene's color and depth (`depth` is a `texture_depth_2d`) |
+| `shadow` | The sun's shadow map, if the pack has a `shadow` entry |
+| Names of targets and images | Results of earlier passes, and PNG files of the pack |
+| `look.v[0]` | A buffer, as an array of `vec4<f32>` |
+| Names of options | Constants |
+| `quasar_sampler`, `quasar_repeat_sampler`, `quasar_point_sampler` | Samplers |
+| `quasar` | `time`, `frame`, `resolution`, `inverse_view_projection`, `camera_position`, `sun_direction` |
+| `quasar_world(uv, depth)` | Position of a pixel relative to the camera |
+| `quasar_shadow(position, bias)` | How much sunlight reaches such a position |
 
-## Passes with your own programs
+Mistakes in a pack, such as a misspelled input or a shader error, are printed
+on the console, and the game keeps running.
 
-A pipeline file needs shaders written for Quasar. `quasar_render_graph::passes`
-runs full-screen passes whose shaders already exist: GLSL or HLSL compiled to
-SPIR-V, packs in another game's format, the post passes of an older renderer.
-SPIR-V needs the `spirv` feature (of `quasar` or `quasar-render-graph`).
+Target formats are `rgba8unorm`, `rgba8unorm_srgb`, `rgba16float`,
+`rgba32float`, `r32float`, `rg32float`, `r16float`, `rg16float`, `r8unorm` and
+`rgb10a2unorm`. The 32-bit float formats can't be sampled with filtering.
 
-```rust,ignore
-use quasar_render_graph::passes::*;
+Packs can also have:
+
+| Entry | Use |
+|---|---|
+| `"size": [w, h]` on a target | A fixed size instead of `scale` |
+| `"keep": true`, `"clear_color"` | Keep a target's contents between frames, or clear it to a color |
+| `"mipmaps": true` | Build mipmaps after each write |
+| `"ping_pong": true` | Two copies, so a pass can read last frame's result |
+| `"images": [{"name": "noise", "path": "noise.png"}]` | Images from the pack |
+| `"outputs": ["a", "b"]` on a pass | Write several targets at once |
+| `"compute": {"workgroup": [8, 8]}` on a pass | A compute shader with a function `cs` |
+| `"condition": "quality >= 2"` on a pass | Run it depending on an option. Also `"bloom"` and `"!bloom"` |
+| `"shadow": {"size": 2048, "extent": 64, "depth": 192}` | A shadow map around the camera, from the first directional light |
+| `"gbuffers": [{"name": "normal", "format": "rgba16float"}]` | World normals. With the component, only block worlds write them |
+
+Voxel Blocks has two complete packs, `dusk` and `sunlit`, in
+[`assets/pipelines`](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-blocks/assets/pipelines):
+
+```sh
+cargo run --release -p voxel-blocks -- --pipeline examples/voxel-blocks/assets/pipelines/dusk/pipeline.json
+```
+
+### Running a pack from code
+
+`DataPipeline` in `quasar::render_graph::pipeline` loads and runs a pack without
+the component. Draw the scene into `scene_target`, set `post_inputs`, and call
+`run`. `set_option` and `set_buffer` change values at run time, and
+`DataPipeline::with_files` reads a pack from an archive or another source.
+
+With `DataPipeline`, a pack can also replace the shaders that draw the scene.
+Its `"programs"` entry names one for each kind of geometry (`terrain_solid`,
+`terrain_cutout`, `terrain_translucent`, `entities`, `hand`, `sky`, `weather`,
+`shadow`). `geometry_program` returns the shader, and your code passes it to
+the [voxel renderer](voxel.md) or to `LitRenderState3D`. The `ShaderPack`
+component ignores this entry.
+
+## Using existing shaders and SPIR-V
+
+`GamePasses` runs full-screen passes whose shaders weren't written for Quasar,
+such as GLSL compiled to SPIR-V. You say what goes in each group and binding,
+and the shaders stay as they are. SPIR-V needs the `spirv` feature; WGSL and
+naga modules always work.
+
+<!-- sample: let gpu = &quasar::frame::Gpu::headless()?; let (blur, finish): (Vec<u32>, Vec<u32>) = (vec![], vec![]); let block = [0u8; 64]; let (scene, frame): (quasar::frame::RenderTarget, quasar::frame::RenderTarget) = todo!(); -->
+```rust
+use quasar::gal::TextureFormat;
+use quasar::render_graph::passes::*;
 
 let mut passes = GamePasses::new(gpu, GamePassesDesc {
     name: "post".into(),
-    // Textures of the game, given to each run.
+    // Textures that you own and pass to each run.
     externals: vec![
-        PassExternal::new("scene", TextureFormat::Rgba16Float),
-        PassExternal::new("depth", TextureFormat::Depth32Float),
-        PassExternal::new("frame", frame_format),
+        PassExternal::new("scene", scene.format),
+        PassExternal::new("frame", frame.format),
     ],
-    // Textures the passes own.
-    targets: vec![PassTarget::new("colortex1", TextureFormat::Rgba16Float).ping_pong().mipmaps()],
-    buffers: vec![PassBuffer::new("composite_scalars", 128)],
+    // Textures that the passes own.
+    targets: vec![PassTarget::new("bloom", TextureFormat::Rgba16Float).scale(0.5)],
+    buffers: vec![PassBuffer::new("blur_block", 64)],
     passes: vec![
-        GamePass::new("composite", PassShader::spirv(composite_fragment))
-            .vertex(PassShader::spirv(composite_vertex), 3, ClipY::Down)
-            .buffer(0, 0, "composite_scalars")
-            .texture(0, 1, "scene", PassSampler::LINEAR)
-            .texture(0, 2, "depth", PassSampler::NEAREST)
-            .texture(0, 3, "colortex1", PassSampler::LINEAR)
-            .output("colortex1")
-            .flip("colortex1"),
-        GamePass::new("final", PassShader::spirv(final_fragment))
-            .texture(0, 1, "colortex1", PassSampler::MIPMAPPED)
-            .mips("colortex1")
+        GamePass::new("blur", PassShader::spirv(blur))
+            .texture(0, 0, "scene", PassSampler::LINEAR)
+            .buffer(0, 1, "blur_block")
+            .output("bloom"),
+        GamePass::new("final", PassShader::spirv(finish))
+            .texture(0, 0, "scene", PassSampler::NEAREST)
+            .texture(0, 1, "bloom", PassSampler::LINEAR)
             .output("frame"),
     ],
     ..Default::default()
 })?;
 
-// Each frame:
-passes.set_buffer(gpu, "composite_scalars", &std140_bytes)?;
-passes.step_mut("composite").unwrap().clears =
-    vec![PassClear { name: "colortex1".into(), color: fog, first_write: true }];
-let commands = passes.run(gpu, (width, height), &[
-    ("scene", &scene), ("depth", &depth), ("frame", &ctx.target.color),
+// Every frame:
+passes.set_buffer(gpu, "blur_block", &block)?;
+let commands = passes.run(gpu, frame.size(), &[
+    ("scene", &scene.color),
+    ("frame", &frame.color),
 ])?;
 ```
 
-- **Bindings** go by `(group, binding)`: `texture`, `sampler`, `buffer`. A
-  pass may list more than its shader uses, so one list can serve a whole
-  pack. Only what a shader uses is bound and counts toward the device's
-  limits. GLSL's combined `sampler2D` works: Quasar splits it and gives the
-  shader the sampler named with the texture. Arrays of them don't.
-- **Depth and 32-bit float** textures are always sampled as nearest through
-  a `sampler2D`, because most devices can't filter them. A shadow sampler
-  (`PassSampler::LINEAR.compare(...)`) does filter.
-- **Buffers** hold raw bytes in the shader's own layout, as uniform or
-  storage blocks. All passes of a frame see the last bytes written before it
-  is submitted, so passes that need different values get a buffer each.
-- **Buffers of the game**: name them in `buffer_externals`, bind them with
-  `buffer` like the others, and give each run the part to read:
-  `passes.run_with(gpu, size, &textures, &[("frame_block",
-  blocks.slice(256..448))])`. Earlier commands of the same submission can
-  write the bytes, and two runs can read different parts. A part starts at a
-  multiple of the device's `min_uniform_buffer_offset_alignment` (at most
-  256).
-- **The clip space** of a vertex program is `ClipY::Up` (WGSL, HLSL) or
-  `ClipY::Down` (GLSL for Vulkan, and OpenGL programs whose textures start at
-  the bottom row). Without a vertex program, one triangle covers everything,
-  with its texture coordinate at location 0.
-- **Blending** is for each output: `blended("frame", BLEND_ADD)`,
-  `BLEND_ADD_ALPHA`, `BlendState::ALPHA_BLENDING` or your own.
-- **Ping-pong targets** have a front, which passes read, and a back, which
-  they write. They swap only after a pass that says so (`flip`), and stay
-  that way into the next frame. `BindingSource::Texture` can read the
-  `Side::Back`, which after a flip holds the copy from before it.
-- **Steps**: `step_mut(pass)` changes from frame to frame whether a pass
-  runs, what it clears and to which colour, the mips rebuilt before it and
-  the flips after it. An output that isn't cleared keeps what it holds.
-- **Anywhere in the frame**: call `run` in a `RenderFeature` of your own,
-  between two others, or in a `PostProcess`. Passes read and write the
-  externals, so `ctx.target` can be both an input of one pass and the output
-  of another. `target(name, side)` gives a target's texture, to draw into it
-  before the passes (after `resize`).
-- `GamePasses::new` compiles everything and names the pass, the shader's
-  variable and its binding in each error. `with_cache` takes a pipeline cache
-  ([Render submission](render-submission.md)).
+- **Samplers.** GLSL's combined `sampler2D` works, but arrays of them don't.
+  Depth and 32-bit float textures are sampled without filtering through it.
+- **Buffers** hold bytes in the shader's own layout, such as std140. All passes
+  of a frame see the last bytes you wrote, so give passes with different values
+  a buffer each. To bind part of a buffer of your own, list it in
+  `buffer_externals` and call `run_with`. The part must start at a multiple of
+  the device's `min_uniform_buffer_offset_alignment`.
+- **Vertex shaders** are optional. Give one with `vertex(shader, count, clip)`,
+  with `ClipY::Down` for GLSL written for Vulkan and `ClipY::Up` for WGSL and
+  HLSL. Without one, a triangle covers the screen and passes its texture
+  coordinate at location 0.
+- **Blending** is set per output: `blended("frame", BLEND_ADD)`.
+- **Ping-pong targets** swap only after a pass that names them with `flip`.
+- **Per-frame changes.** `step_mut("blur")` turns a pass on or off and changes
+  its clear colors, mipmaps and flips.
+
+A pass may list bindings its shader doesn't use. A shader that uses a binding
+the pass doesn't list is an error that names the pass and the variable.
+
+## Taking screenshots
+
+`screenshot` draws the current state of an app without a window and returns
+RGBA pixels. `write_png` needs the `png` feature:
+
+```rust
+let size = (960, 540);
+let pixels = quasar::render_standard::screenshot(&mut app, size)?;
+quasar::frame::Image::new(size.0, size.1, pixels)?.write_png("shot.png")?;
+```
+
+In a running game, set `RenderRequests::picture` to a size. The next frame is
+also drawn at that size without the UI, and appears in `LastFrame::picture`:
+
+```rust
+use quasar::render_graph::runtime::{LastFrame, RenderRequests};
+
+fn photo(
+    input: Res<Input>,
+    mut requests: ResMut<RenderRequests>,
+    mut last: ResMut<LastFrame>,
+) {
+    if input.0.pressed(Key::F12) {
+        requests.picture = Some((1920, 1080));
+    }
+    if let Some(picture) = last.picture.take() {
+        let _ = picture.write_png("photo.png");
+    }
+}
+```
+
+## Vertical sync
+
+The game waits for the display by default. Turn that off with a resource, at
+any time:
+
+```rust
+app.insert_resource(quasar::render_graph::runtime::Vsync(false));
+```
+
+## Composing frames yourself
+
+The standard renderer is built on `quasar-render-graph`, which you can use with
+renderers of your own. A `Composer` holds features in order. Each one reads
+the frame's data from a snapshot and returns command buffers:
+
+```rust
+use quasar::frame::{Gpu, GraphicsResult, OffscreenTarget};
+use quasar::render_graph::{
+    Composer, FeatureContext, FeatureOutput, OwnedSnapshot, RenderFeature,
+};
+
+struct Score(u32);
+
+struct Hud;
+impl RenderFeature for Hud {
+    fn name(&self) -> &str {
+        "hud"
+    }
+    fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
+        let score = ctx.snapshot.get::<Score>().map_or(0, |s| s.0);
+        let encoder = ctx.gpu.encoder("hud");
+        // Record a pass that draws `score` into `ctx.target`.
+        let _ = score;
+        Ok(FeatureOutput::new(vec![encoder.finish()]))
+    }
+}
+
+let gpu = Gpu::headless()?;
+let target = OffscreenTarget::new(&gpu, 1280, 720)?;
+let mut composer = Composer::new();
+composer.add(100, Hud);
+
+let mut snapshot = OwnedSnapshot::new(0);
+snapshot.insert(Score(3));
+let image = composer.render_offscreen(&gpu, &target, &snapshot.view())?;
+```
+
+`compose` returns the command buffers instead of a picture, for drawing to a
+window. `set_enabled` and `set_order` change features by name, `set_post` runs a
+shader pack at the end, and `last_report` has the CPU time of each feature.
+
+### In an app
+
+To use your own composer in a Quasar app instead of the standard renderer, add
+`RenderGraphPlugin` and a `RenderSetup`. With the `window` feature the frame
+goes to the game's window:
+
+<!-- sample: struct Hud; impl quasar::render_graph::RenderFeature for Hud { fn name(&self) -> &str { "hud" } fn prepare(&mut self, _: &quasar::render_graph::FeatureContext<'_>) -> quasar::frame::GraphicsResult<quasar::render_graph::FeatureOutput> { Ok(Default::default()) } } -->
+```rust
+use quasar::render_graph::runtime::{RenderGraphPlugin, RenderSetup};
+use quasar::render_graph::Composer;
+
+app.add_plugins(RenderGraphPlugin);
+app.insert_resource(RenderSetup::new(|_gpu| {
+    let mut composer = Composer::new();
+    composer.add(100, Hud);
+    Ok(composer)
+}));
+```
+
+Systems in `Extract` fill `Extracted`, as [above](#passing-data-from-the-game).
+The `RenderDevice` resource gives any system the wgpu device and queue.
+
+### Rendering on another thread
+
+`SubmitThread` moves all GPU work to its own thread, so the game can simulate
+the next tick while a frame is recorded. The game gets at most one frame ahead.
+Build the composer in the closure; it is created on that thread, so features
+don't have to be `Send`:
+
+```rust
+use quasar::frame::{Gpu, OffscreenTarget};
+use quasar::render_graph::runtime::Renderer;
+use quasar::render_graph::{Composer, Output, SubmitThread};
+
+let gpu = Gpu::headless()?;
+let target = OffscreenTarget::new(&gpu, 1280, 720)?;
+let thread = SubmitThread::spawn(gpu, Output::Offscreen(target), |_gpu| Ok(Composer::new()))?;
+app.world_mut().insert_non_send(Renderer::threaded(thread));
+```
+
+`Output::Surface` draws to a window. `RenderRequests::picture` isn't available
+on a submit thread.
+
+To find out which part of a frame is slow, see [Profiling](profiling.md).

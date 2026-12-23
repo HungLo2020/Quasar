@@ -42,7 +42,7 @@ pub struct Quad {
 }
 
 /// Per-vertex shading at full precision, for vertex formats that keep more
-/// than [`Quad`]'s compact fields (see `docs/voxel.md`, "Fine shading").
+/// than [`Quad`]'s compact fields (see [`VertexShade::fine`](crate::VertexShade::fine)).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FineShade {
     /// Ambient light reaching each vertex: 0 fully occluded ..= 1 open.

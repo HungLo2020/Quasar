@@ -25,9 +25,7 @@
 //! compositor metadata themselves. [`GameWindow::sync_desktop`] provides the same
 //! reconciliation immediately after caller-owned graphics initialization.
 //!
-//! The repository document `docs/window-identity.md` contains the reference-game
-//! audit, property contract, migration examples and native X11/KWin validation
-//! procedure.
+//! The guide is `docs/windows.md` in the repository.
 #[cfg(feature = "accesskit")]
 pub mod access;
 #[cfg(feature = "clipboard")]

@@ -4,7 +4,7 @@
 //!
 //! Uploads a 65×5×65 chunk world (a 32-chunk view radius, ~21k chunks with
 //! geometry in every column), then times `VoxelRenderer::prepare` over many
-//! frames. Prints JSON; `--check` fails when the median exceeds the spec's
+//! frames. Prints JSON; `--check` fails when the median exceeds the
 //! 1 ms draw-submission target (release builds, GPU culling available). The
 //! gate is `quasar_profile::micro`: misses re-measure the frame loop and the
 //! median is normalised by a reference workload's slowdown, so a busy

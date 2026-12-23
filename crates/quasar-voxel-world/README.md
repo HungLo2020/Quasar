@@ -1,38 +1,36 @@
 # quasar-voxel-world
 
-Voxel backend for Quasar's world model.
+Complete block worlds for [Quasar](../../README.md), and the parts they are made of:
+block and sky light, light on moving ships, staged terrain generation, structures and
+brushes.
 
-* `policy`: section policies: how chunks store blocks (palette widths,
-  word packing) and light (nibbles or bytes).
-* `light`: configurable light: levels, colour channels, a sky from any
-  direction or none, blocks that stop light on some sides, optional
-  bounds and a reproducible update order, over `quasar-voxel`'s
-  propagator.
-* `grid_light`: the light and shade of a ship or another moving grid, in its
-  own cells, so moving costs nothing:
-  [Light on moving grids](../../docs/voxel-world.md#light-on-ships-and-other-moving-grids).
-* `generate`: a staged generation pipeline (status pyramid) that runs
-  waves of tasks on the job pool with thread-count-independent results.
-* `codec`: a chunk-column codec for `quasar-world` stores.
-* `structure`: named-block structures (prefabs) saved as JSON, which
-  games stamp into their worlds, turned if they like, and the editor's
-  voxel tools edit.
-* `sculpt`: brushes that add, remove, paint and smooth blocks.
-* `live` (feature): a whole block world that runs. `Voxels` loads blocks
-  around viewers, lights them, makes their geometry in the background and
-  records changes, which can be undone and saved as text. `BlockSet` reads
-  the blocks from a file, and a `VoxelSetup` swaps any part for the game's
-  own. With `VoxelsConfig::whole` it is a ship or another thing that is all
-  there, and `split` returns what broke off. With `by_hand` the game puts
-  columns of chunks in and takes them out, and with `own_light` it lights them. As a component: [Block worlds](../../docs/block-worlds.md).
+With the `live` feature, `Voxels` is a world that loads around viewers, lights itself,
+builds meshes in the background and records what was changed:
 
-## Using it
+```rust
+use quasar_math::{IVec3, Vec3};
+use quasar_voxel_world::live::{BlockSet, Viewer, VoxelSetup, Voxels, VoxelsConfig};
 
-```toml
-[dependencies]
-quasar-voxel-world = { git = "https://github.com/HungLo2020/Quasar" }
+let blocks = BlockSet::from_toml(r##"
+    [[block]]
+    name = "lamp"
+    color = "#ffe0a0"
+    light = 14
+"##)?;
+let mut world = Voxels::new(VoxelSetup::new(blocks), VoxelsConfig::default());
+world.set_viewers(&[Viewer::new(Vec3::ZERO, 2)]);
+world.settle(); // wait until everything around the viewer is loaded
+
+let at = IVec3::new(3, 4, 5);
+world.set(at, "lamp")?;
+assert_eq!(world.light(at + IVec3::X).block, 13);
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `voxel-world` feature (`quasar::voxel_world`).
+```toml
+quasar-voxel-world = { git = "https://github.com/HungLo2020/Quasar", features = ["live"] }
+```
 
-Guide: [Voxel backend](../../docs/voxel-world.md). All crates: [docs/crates.md](../../docs/crates.md).
+In a game with components, use `VoxelWorld` instead, from the `voxel-world` feature of
+the `quasar` crate: [Block worlds](../../docs/block-worlds.md).
+
+Guide: [Voxel library](../../docs/voxel.md)

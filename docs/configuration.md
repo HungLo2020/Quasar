@@ -1,121 +1,197 @@
-# Shared configuration and CLI
+# Settings
 
-Issue #42 is implemented by the independently usable `quasar-config` crate.
-It provides typed settings, provenance, precedence, validation, TOML/JSON file
-loading, explicit environment mappings, common CLI flags and versioned
-migrations without a global configuration or custom build system.
+Quasar can save a player's preferences, parse command-line options and merge settings
+from files, environment variables and the command line. `quasar-storage` finds folders and
+saves files, and `quasar-config` does the rest. In `quasar` they are the features `storage`
+and `config`. For saved games, see [Scenes, levels and saves](whole-games.md).
 
-## Layers and precedence
+## Saving settings
 
-```text
-defaults < TOML/JSON file < environment < common CLI/game CLI < --set < programmatic
+Describe the settings as a struct with serde and keep it in a resource. `GamePaths` says
+where the file goes:
+
+```rust
+use quasar::storage::{GamePaths, read_json, write_json};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Resource, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    music: f32,
+    fullscreen: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self { music: 0.8, fullscreen: false }
+    }
+}
+
+// The project's folder during development, the game's own folder in a release build.
+let project = cfg!(debug_assertions).then_some(Path::new(env!("CARGO_MANIFEST_DIR")));
+let paths = GamePaths::discover(project)?;
+let file = paths.config.join("settings.json");
+let settings: Settings = match read_json(&file) {
+    Ok(saved) => saved.unwrap_or_default(),
+    Err(error) => {
+        eprintln!("{}: {error}, using the defaults", file.display());
+        Settings::default()
+    }
+};
+app.insert_resource(settings.clone());
+
+// When the player changes something:
+write_json(&file, &settings)?;
 ```
 
-`Config` is an ordered dotted-key map with a `Source` per value. Lower-priority
-writes are ignored, and `provenance(key)` reports which layer won. Game-defined
-settings are ordinary typed reads; the crate does not dictate a schema.
+`#[serde(default)]` lets files from an older version load when you add a setting.
+`read_json` returns `None` if there is no file yet, and an error if it can't be read. Don't
+overwrite a file you couldn't read before the player changes something: they may have
+edited it by hand and made a typo. `write_json` writes a new file and then swaps it in, so
+a crash never leaves half a file.
 
-## Typed settings and validation
+`Bindings` for the [controls](input.md#changing-and-saving-controls) are saved the same
+way.
 
-`get_bool`, `get_u64`, `get_i64`, `get_f32`, `get_f64`, `get_string`,
-`get_resolution` and `get_or` return structured `ConfigError` values with the
-key and source. Helpers such as `validate_u64_range`, `validate_f64_range` and
-`validate_non_empty` give games reusable validation primitives.
+## Where files go
 
-`Config::migrate(target, migrations)` applies consecutive `from -> to` steps,
-preserves unknown keys, updates the schema version and rejects a newer schema
-instead of silently downgrading it.
+`GamePaths` is for games that keep everything in their own folder:
 
-## Files and paths
+| Field | Folder | For |
+|---|---|---|
+| `app` | `app` | The game's own files |
+| `config` | `data/config` | Settings |
+| `save` | `data/save` | Saved games |
+| `cache` | `data/cache` | Files the game can make again |
+| `shared_config` | `data/config/shared` | Settings that a launcher shares between games |
 
-TOML is the recommended human-edited format (comments, nested tables and typed
-Serde values); JSON is fully supported for compatibility and machine-generated
-files. `FileFormat::from_path` selects `.toml` or `.json` explicitly; unknown
-extensions are errors, never guessed. Loading never overwrites or converts an
-existing file. With the optional `storage` feature, `save_file_typed` explicitly
-serializes a caller-owned value and atomically replaces a TOML or JSON file.
-It does not preserve comments or automatically persist merged overrides; callers
-must protect invalid or newer files themselves. The optional `storage` feature loads a config that
-several games share through `GamePaths`.
+They are inside the game's folder, which `discover` finds like this:
 
-`load_file_typed::<T>` provides strongly typed Serde loading. `TypedConfig::<T>`
-loads through the precedence-aware map and deserializes the merged scalar
-values. Complex arrays should use the direct typed file API.
+1. The folder in the environment variable `GAME_DIR`, which a launcher can set.
+2. If the program is in `app/bin`, the folder that contains `app`.
+3. The folder you pass. Pass one only during development: a path from
+   `CARGO_MANIFEST_DIR` doesn't exist on the player's computer.
+4. The program's own folder, for example that of a [finished
+   build](editor.md#building-the-finished-game).
 
-## Common CLI and environment
+`GAME_APP_DIR`, `GAME_CONFIG_DIR`, `GAME_SAVE_DIR`, `GAME_CACHE_DIR` and
+`GAME_SHARED_CONFIG_DIR` move single folders.
 
-`CommonArgs` handles `--headless`, `--fullscreen`, `--windowed`,
-`--resolution WxH`, `--no-audio`, `--audio-device`, `--benchmark`,
-`--benchmark-file`, `--log-level`, `--config`, repeatable `--set`, `--help` and
-`--version`. Unknown flags and positional values are returned untouched so a game
-adds its own flags without conflicts. `CommonArgs::from_env(prefix)` reads the
-matching `PREFIX_*` variables; game config keys use explicit mappings through
-`Config::apply_env[_with]`.
+`ProgramPaths::discover("my-game")` returns the user's standard folders instead: the XDG
+folders on Linux, `Library` on macOS and `AppData` on Windows. Use it for a program that is
+installed, because its own folder may not be writable. It has `config`, `data`, `state` and
+`cache`.
 
-`crates/quasar-config/examples/desktop.rs` is a desktop
-application and `examples/server.rs` is a headless server. They share
-the primitives but define distinct player/server flags.
+For documents that belong to the user, use `save_file` instead of `write_json`. It keeps
+permissions and links, and notices when another program changed the file. See
+[desktop programs](desktop-programs.md).
 
-Nightwatch uses the same APIs in a game, in `examples/nightwatch/src/settings.rs`.
-Existing JSON files are never converted.
+## Command-line options
 
-## Acceptance criteria
+`CommonArgs` parses the options that most games have, and leaves the rest to you:
 
-- Independent Cargo applications with shared common arguments and distinct game
-  flags, with normal `cargo run -- --help`.
-- Typed defaults/file/env/CLI precedence and provenance.
-- Resolution parsing, validation, conflict/error reporting and env overrides.
-- Non-destructive malformed-file handling and isolated config paths.
-- Consecutive migration with unknown-key preservation and newer-schema rejection.
-- Optional storage adapter and no mandatory TOML/Clap/Qt/ECS/runner.
-- Headless server and GUI-style examples.
-- No centralized mutable global configuration.
+```rust
+use quasar::config::{CommonArgs, next_parsed};
 
-## Verification
+let mut options = CommonArgs::from_env("MYGAME")?;
+options.parse_into(std::env::args().skip(1))?;
+if options.help {
+    print!("{}", options.help("mygame", "Game options:\n  --seed N   World seed\n"));
+    return Ok(());
+}
 
-```sh
-cargo test -p quasar-config
-cargo test -p quasar-config --no-default-features
-cargo test -p quasar-config --features storage
-cargo run -p quasar-config --example desktop -- --help
-cargo run -p quasar-config --example server -- --help
-cargo clippy -p quasar-config --all-targets -- -D warnings
+let mut seed = 0_u64;
+let mut rest = options.remaining.clone().into_iter();
+while let Some(flag) = rest.next() {
+    match flag.as_str() {
+        "--seed" => seed = next_parsed(&mut rest, "--seed")?,
+        _ => return Err(format!("unknown option {flag}").into()),
+    }
+}
+println!("seed {seed}, fullscreen: {:?}", options.fullscreen);
 ```
 
-## Limitations
+It knows `--headless`, `--fullscreen`, `--windowed`, `--resolution 1280x720`,
+`--no-audio`, `--audio-device NAME`, `--benchmark`, `--benchmark-file FILE`,
+`--log-level LEVEL`, `--config FILE`, `--set KEY=VALUE`, `--help` and `--version`. It only
+parses them. Acting on them is up to the game.
 
-- TOML and JSON are the built-in persisted formats.
-- The map-based API stores arrays as serialized text; typed file APIs handle
-  complex arrays/tables.
-- The common parser is intentionally not a full subcommand framework.
-- Environment parsing is heuristic and typed getters remain authoritative.
-- Unknown file keys are preserved in memory but not written back automatically.
-- The server example currently installs its game-specific `--bind`,
-  `--max-players` and `--tick-rate` arguments as defaults before loading a file.
-  File values therefore override those explicit arguments. Consumers should
-  install defaults, load files, then apply explicit game CLI values with
-  `set_cli`, followed by `CommonArgs::apply_overrides`. The example still needs
-  that correction; the library's precedence handling is already available.
+`from_env("MYGAME")` reads the same options from variables such as `MYGAME_HEADLESS` and
+`MYGAME_RESOLUTION`. Options on the command line win.
+
+## Settings from several places
+
+A server or a tool often has a settings file, but should also accept environment variables
+and options. `Config` merges them:
+
+```rust
+use quasar::config::{CommonArgs, Config};
+
+let options = CommonArgs::parse_from(std::env::args().skip(1))?;
+let mut config = Config::new();
+config.set_default("server.port", 7777_u32)?;
+config.set_default("server.name", "Quasar")?;
+config.load_file_if_exists("server.toml")?;
+config.apply_env(&[("server.port", "MYGAME_PORT")])?;
+options.apply_overrides(&mut config)?; // --set server.port=9000
+
+config.validate_u64_range("server.port", 1, 65535)?;
+let port = config.get_u64("server.port")?;
+println!("port {port}, from the {:?}", config.provenance("server.port"));
+```
+
+The order of the calls doesn't matter. The command line wins over the environment, the
+environment over the file, and the file over the defaults. Values set with
+`set_programmatic` win over all of them. `provenance` says where a value came from.
+
+- Files are TOML or JSON, chosen by their ending. A table `[server]` with `port = 7777`
+  becomes the key `server.port`. `load_file` fails if the file is missing, and
+  `load_file_if_exists` doesn't.
+- `config.deserialize::<T>()` fills a struct. Lists are kept as text in a `Config`; for a
+  file with lists or nested records, read it directly with `load_file_typed::<T>(path)`.
+- With the `storage` feature of `quasar-config`, `save_file_typed(path, &value)` writes a
+  TOML or JSON file. Comments in the old file are lost.
+- `migrate(3, &migrations)` updates settings from older versions, using the number in the
+  key `version`. It refuses files from a newer one.
+
+For values that you change while the game runs, such as debugging switches, use
+[console variables](tools.md#variables).
 
 ## Content tables
 
-With the `content` feature, `quasar_config::content` loads game data such as
-weapons, enemies, items and sound cues from TOML or JSON tables
-(`[[weapons]] id = "laser" …`). Records implement `ContentRecord`: an id and
-`validate`, which runs field checks (`range`, `finite`, `non_empty`, `check`)
-and declares references to other tables (`reference("ammo", "ammo", id)`). A
-load reports every problem at once, including duplicate ids, deserialisation
-errors and dangling references, as `table[record].field: message`.
+Lists of weapons, enemies or items are content rather than settings. Component games load
+them with `ContentPlugin`, described in [content in files](content.md). It is built on
+`quasar_config::content`, which also works alone and checks a whole set of tables before
+the game uses it:
 
-`ContentRegistry` replaces global `OnceLock` registries. `snapshot()` hands
-out an immutable `Arc` view of every table. `reload_str` and `reload_paths`
-(fed by an asset watcher) validate the new data against every other table
-before swapping it in, so a broken edit keeps the running game on the
-previous content. Holders of older snapshots stay consistent until they
-fetch a new one (`ContentSnapshot::revision`).
+```rust
+use quasar::config::content::{ContentFormat, ContentRecord, ContentRegistry, Validator};
+use serde::Deserialize;
 
-Field errors and dangling references are reported in one pass: a table
-whose records fail validation still contributes the ids and references of
-the records that parsed (records with a string id count even when they
-fail), so a load lists both kinds of problem together. References into a
-table whose document failed to parse are not guessed at.
+#[derive(Deserialize)]
+struct Weapon {
+    id: String,
+    damage: i32,
+}
+impl ContentRecord for Weapon {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn validate(&self, check: &mut Validator) {
+        check.range("damage", self.damage, 1, 100);
+    }
+}
+
+let mut registry = ContentRegistry::new();
+registry.register::<Weapon>("weapons");
+registry.load_all(&[("weapons", "[[weapons]]\nid = \"laser\"\ndamage = 3", ContentFormat::Toml)])?;
+
+let content = registry.snapshot();
+let laser = content.table::<Weapon>("weapons").and_then(|weapons| weapons.get("laser"));
+```
+
+`load_files` reads the tables from disk. An error lists every problem, such as
+`weapons[laser].damage: ...`, including references to records that don't exist
+(`check.reference("ammo", "ammo_types", &self.ammo)`). `reload_str` and `reload_paths` replace
+tables while the game runs. If the new data has a mistake, the old data stays. A snapshot
+doesn't change, so take a new one to see a reload.

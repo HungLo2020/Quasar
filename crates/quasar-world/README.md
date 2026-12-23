@@ -1,31 +1,32 @@
 # quasar-world
 
-Quasar's shared world model.
+World streaming for [Quasar](../../README.md): which cells of a large world to load and
+unload around players, within limits on work and memory, and stores that save cells to
+disk on a background thread. A cell can hold anything.
 
-* `cell`: cells, neighborhoods and level (dimension) numbers.
-* `graph`: tickets and level-based distance propagation (player,
-  forced and expiring tickets; games map levels to their own statuses),
-  immediate or deferred with a work budget, plus an ordered write log
-  (`examples/graph_benchmark.rs` keeps it at least as fast as a
-  hand-written graph).
-* `stream`: deterministic load and unload plans under per-update,
-  in-flight and memory budgets, with level-to-status ladders.
-* `store`: cell codecs and stores (memory, or a directory with an
-  extension of your choice) for save and load.
-* `region`: a packed store with many cells per container file.
-* `worker`: background IO for any store (coalesced or ordered writes,
-  encoding on the worker, typed read-your-writes, peeking at waiting
-  writes, parallel reads on the caller's threads, flush).
+```rust
+use quasar_world::{Cell, Neighborhood, StreamConfig, Streamer, TicketKind};
 
-It needs nothing from the engine layer. Block worlds, tile worlds and saves build on it.
+let config = StreamConfig::new(Neighborhood::Columns, 32, 2);
+let mut streamer = Streamer::new(config);
+let player = streamer.add_source(TicketKind::new("player"), Cell::column(0, 0), 4);
 
-## Using it
+let plan = streamer.update(0);
+assert_eq!(plan.load.len(), 9 * 9); // nearest first
+for cell in plan.load {
+    // Load it, then report how many bytes it takes.
+    streamer.complete(cell, 0);
+}
+
+streamer.move_ticket(player, Cell::column(1, 0), config.source_level(4));
+let plan = streamer.update(1);
+assert_eq!((plan.load.len(), plan.unload.len()), (9, 9));
+```
 
 ```toml
-[dependencies]
 quasar-world = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `world` feature (`quasar::world`).
+Block worlds, tile worlds and saved games use it through their components.
 
-Guide: [World model](../../docs/world.md). All crates: [docs/crates.md](../../docs/crates.md).
+Guide: [World streaming](../../docs/world.md)

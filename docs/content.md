@@ -1,71 +1,89 @@
-# Content in files
+# Content files
 
-A game with fifty kinds of objects and a hundred blocks shouldn't have them in its code.
-Put them into small text files instead: you, a script or an AI agent can change
-them, and players can add their own without touching yours.
+With the `content` feature, a game reads its objects, blocks, items and other
+definitions from small TOML or JSON files instead of code. Designers and scripts
+can change them without recompiling, the running game picks up the changes, and
+players can add packs of their own.
 
-It needs the feature `content` of the `quasar` crate.
-[Voxel Blocks](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-blocks/assets/content/base)
-has all its blocks, pictures and animals in files like these.
+[Voxel
+Blocks](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-blocks/assets/content/base)
+defines all its blocks and animals this way.
 
-## A pack
+## Setup
 
-A pack is a folder. The lowest one is your game itself:
+Content comes in packs. A pack is a folder, and the first one is the game
+itself:
 
 ```text
 assets/content/base/
-  pack.toml                    name = "base"
-  data/blocks.toml             a list of blocks
-  data/kinds/door.json         a kind of object, one file for each
-  data/items.toml              any list of your own
-  tags/kinds/indoor.toml       values = ["door", "lamp"]
+  pack.toml                 name = "base"
+  data/blocks.toml          a table of blocks
+  data/kinds/door.json      one kind of object
+  data/items.toml           a table of your own
+  tags/kinds/indoor.toml    values = ["door", "lamp"]
 ```
 
 ```rust
 app.add_plugins(ContentPlugin::new().with_folder("content/base").watched());
 ```
 
-A list is either one file (`data/blocks.toml`) or a folder with a file for
-each entry (`data/blocks/stone.toml`), in TOML or JSON. Both can be there at once.
+A table is either one file (`data/items.toml`) or a folder with a file per
+record (`data/items/rope.toml`), or both. The tables `kinds` and `blocks` have a
+meaning in the engine; you can add any others. `watched()` reloads files when
+they change.
 
-## Objects
+## Object kinds
 
-A record in `kinds` describes one kind of object: a door, a chest, a turret, an animal. It
-is like a prefab in Unity or a saved scene in Godot, and names components, just like a scene does:
+A record in `kinds` is a template for an entity. It lists components as a scene
+file does, and can have children:
 
 ```json
 {
   "components": {
-    "Mesh": {"color": [0.5, 0.35, 0.2, 1]},
-    "OpensWhenNear": {"distance": 2}
+    "Mesh": { "color": [0.5, 0.35, 0.2, 1] },
+    "OpensWhenNear": { "distance": 2 }
   },
   "children": {
-    "handle": {"components": {"Mesh": {}, "Transform": {"translation": [0.4, 0, 0.1]}}}
+    "handle": {
+      "components": {
+        "Mesh": { "shape": "sphere" },
+        "Transform": { "translation": [0.4, 0, 0.1] }
+      }
+    }
   }
 }
 ```
 
-Give an entity the component `Kind` and it gets all of that. What it already has
-stays:
+An entity with the `Kind` component gets everything in the record. Components
+that it already has are kept, so they work as overrides:
 
 ```rust
 commands.spawn((Kind::new("door"), Transform::from_xyz(3.0, 0.0, 2.0)));
 ```
 
-In a scene file it is `"Kind": "door"`. What objects *do* is in your
-systems, or in small [behaviours](behaviours.md).
+In a scene file, write `"Kind": "door"`. `OpensWhenNear` in this example is a
+component of the game, which can be a [behaviour](behaviours.md).
 
-**A heavy door is a door that opens late.** With `like` a record starts from another one and says only
-what is different. `without` takes something away:
+### Variants
+
+`like` copies another record of the same table and changes only what you list.
+`without` removes fields:
 
 ```json
-{"like": "door", "components": {"OpensWhenNear": {"distance": 0.5}}, "without": ["children.handle"]}
+{
+  "like": "door",
+  "components": { "OpensWhenNear": { "distance": 0.5 } },
+  "without": ["children.handle"]
+}
 ```
+
+Objects are merged field by field. Lists and other values are replaced.
 
 ## Blocks
 
-A `VoxelWorld` that names no block file uses the list `blocks`. Its entries are those of
-a [block file](block-worlds.md#a-first-world), with `id` for the name. `./` before a picture means: in this pack.
+A `VoxelWorld` that doesn't name a block file uses the table `blocks`. The
+records have the same fields as in a [block file](block-worlds.md), with `id` as
+the name. A path that starts with `./` is relative to the pack:
 
 ```toml
 [[blocks]]
@@ -75,78 +93,142 @@ light = 14
 own = { hums = true }
 ```
 
-`own` is for whatever only your game knows about a block.
+`own` holds data that only your game reads.
 
-## Lists of your own
+## Your own tables
+
+Implement `ContentRecord` for the record type and register the table. The type
+must implement `Deserialize`:
 
 ```rust
-#[derive(Deserialize)]
-struct Item { id: String, price: u32 }
-impl ContentRecord for Item {
-    fn id(&self) -> &str { &self.id }
+use quasar::config::content::{ContentRecord, Validator};
+
+#[derive(serde::Deserialize)]
+struct Item {
+    id: String,
+    price: u32,
+    crafted_from: Option<String>,
 }
 
-ContentPlugin::new().with_folder("content/base").with_table::<Item>("items");
+impl ContentRecord for Item {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn validate(&self, check: &mut Validator) {
+        check
+            .range("price", self.price, 1, 10_000)
+            .optional_reference("crafted_from", "items", self.crafted_from.as_deref());
+    }
+}
 
 fn shop(content: Res<Content>) {
-    let price = content.get::<Item>("items", "rope").map(|i| i.price);
-    let cheap = content.tag("items", "cheap"); // the ids in tags/items/cheap.toml
+    if let Some(rope) = content.get::<Item>("items", "rope") {
+        println!("Rope costs {}", rope.price);
+    }
+    for id in content.tag("items", "cheap") {
+        println!("On sale: {id}");
+    }
 }
+
+app.add_plugins(ContentPlugin::new().with_folder("content/base").with_table::<Item>("items"));
 ```
 
-With a `validate` in there, a record that names one that doesn't exist is
-reported when the game starts ([Content tables](configuration.md)).
+`validate` is optional. A reference to a record that doesn't exist is reported
+when the content loads, together with every other mistake.
 
-## Packs on top
+A tag is a named list of records. The tag `cheap` is the file
+`tags/items/cheap.toml`; an entry like `"#other"` includes another tag.
+
+## Mods and other packs
+
+Packs are applied in the order you add them, and later ones override earlier
+ones. `with_folders_in` adds every pack in a folder, sorted by name, and the
+folder may be missing:
 
 ```rust
-ContentPlugin::new()
-    .with_folder("content/base")
-    .with_folders_in("packs"); // every folder in it, by name
+app.add_plugins(ContentPlugin::new().with_folder("content/base").with_folders_in("packs"));
 ```
 
-Folders are in the game's own files. For a pack elsewhere on the disk, add it to them first:
-`files.add_folder("packs/mine", Arc::new(FileSource::new(path)?))`, then `with_folder("packs/mine")`
-([asset management](asset-management.md)).
+A pack that sits on top of another one can:
 
-A pack on top has the same shape. It
+- add a record, with a new `id`
+- replace a record, with an existing `id`
+- change part of a record, with an existing `id` that is `like` itself: a
+  `door.json` with `"like": "door"`
+- remove records, with `remove = ["door"]` at the top of a table file
+- add to a tag, with a tag file of the same name, or replace it with
+  `replace = true`
 
-* **adds** with an id that is new;
-* **changes** with an id that is there. `{"like": "door", …}` in its `door.json` means the
-  door of the pack below, so it says only what is different;
-* **removes** with `remove = ["door"]` in a list;
-* **adds to tags** with a tag file of the same name, or replaces it with `replace = true`.
+If a pack contains a mistake, the error names the file and the content that was
+loaded before stays in use.
 
-If there is a mistake in a pack, the game says which file it is in and goes on as
-before.
+Folders are looked up in the game's assets. To load a pack from elsewhere, such
+as the player's data folder, add that folder to the
+[assets](asset-management.md) first. Packs that replace textures or sounds
+rather than data are covered on that page too.
 
-## While the game runs
+## Reloading
 
-With `watched()` the files are read again when they change. Blocks, and the objects
-that are there, change with them. `reload(world)` does it at once.
-A game that makes something of its own from the lists does it in an observer:
+When a watched file changes, blocks and existing objects are updated in place.
+`quasar::systems::content::reload(world)` reloads at once. If you derive
+something from the content, rebuild it in an observer:
 
 ```rust
-app.add_observer(|_: On<ContentLoaded>, content: Res<Content>| { /* … */ });
+use quasar::systems::content::ContentLoaded;
+
+app.add_observer(|_: On<ContentLoaded>, content: Res<Content>| {
+    println!("{} items", content.ids("items").len());
+});
 ```
 
-## Saved games
+[Saved games](saves.md) refer to blocks and kinds by name, so
+you can add and reorder them freely. Of an object with a `Kind`, only the
+differences from its record are saved; when you improve the record, objects in
+old saves improve too.
 
-Saves have the names of blocks and kinds, never numbers. You can add,
-reorder and change content, and old saves still load. A saved door has only what
-is different from the file, so it gets what doors have today.
+## Tools
 
-## In the editor
+The editor's **Content** panel shows every table and which files a record comes
+from, and places objects in the scene. Scripts use the actions `content.list`,
+`content.get` and `content.place` ([Scripting the
+editor](editor-automation.md)). A running game answers the [remote
+control](tools.md) query `content` and reloads on `content.reload`.
 
-The panel **Content** has all lists, with every pack on top of each other. A click
-shows an entry and the files it comes from; **Place** puts an object
-into the scene, and **Open file** its file into the code panel. The inspector has a
-dropdown with all kinds. A file that changes on the disk changes the lists and the view at once.
+## Without components
 
-Scripts and AI agents have the same as actions: `content.list`, `content.get` and
-`content.place` ([editor](editor.md)). In a running game the
-[remote](tools.md) query `content` tells what was loaded, and `content.reload` loads it
-again.
+The loader is part of `quasar-config` (feature `content`) and doesn't need the
+ECS:
 
-The loader below all this, without entities, is in [Content registries, data packs and
-resource packs](content-packs.md).
+```rust
+use quasar::config::content::{ContentRecord, ContentRegistry};
+use quasar::config::packs::{Pack, PackStack};
+
+#[derive(serde::Deserialize)]
+struct Item {
+    id: String,
+}
+
+impl ContentRecord for Item {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+let mut registry = ContentRegistry::new();
+registry.register::<Item>("items");
+
+let mut packs = PackStack::new();
+packs.push(Pack::dir("content/base")).push(Pack::dir("packs/winter"));
+let loaded = packs.load(&registry)?;
+
+let snapshot = registry.snapshot();
+let items = snapshot.table::<Item>("items").expect("registered above");
+let rope = items.get("rope");
+let number = loaded.ids["items"].number("rope");
+```
+
+Every record also gets a number, for storing it compactly. The numbers of the
+base pack don't change when another pack only adds or changes records. They are
+valid until the next load, so save the names. `PackLoad` also has the resolved
+tags and tells which pack each record came from.

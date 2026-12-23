@@ -1,25 +1,28 @@
 # quasar-tools
 
-Console, cvars and remote control for `quasar-runtime` apps.
+A console, variables that can change while the game runs, and remote control over a local
+socket, for games built on [`quasar-runtime`](../quasar-runtime/README.md).
 
-* `cvars`: typed console variables with flags, defaults, command-line
-  and environment overrides and change messages.
-* `console`: a command registry and a console that executes lines
-  (`set fov 90; step 10`) with built-in commands.
-* `remote`: the remote-control API, line-delimited JSON over a local
-  TCP socket or stdin. The editor, CLI scripts and AI agents all drive a
-  game through it (`input` even plays it: keys, mouse, gamepad), which meets
-  REQUIREMENTS.md items 5, 6 and 8.
+```rust
+use quasar_runtime::prelude::*;
+use quasar_tools::{ConsoleExt, CvarFlags, RemoteControlPlugin};
 
-Add `ToolsPlugin` to get all three (the socket is opt-in).
+let mut app = App::new();
+app.add_plugins(RemoteControlPlugin {
+    listen: Some("127.0.0.1:7777".into()),
+    stdio: false,
+});
+app.add_cvar("r_fov", 70, CvarFlags::NONE, "Field of view");
+```
 
-## Using it
+```sh
+cargo run -p quasar-tools --example remote -- 127.0.0.1:7777 '{"cmd":"set","name":"r_fov","value":90}'
+```
 
 ```toml
-[dependencies]
 quasar-tools = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `tools` feature (`quasar::tools`).
+The socket has no password, so listen on `127.0.0.1` only.
 
-Guide: [Console, cvars and remote control](../../docs/tools.md). All crates: [docs/crates.md](../../docs/crates.md).
+Guide: [Tools for running games](../../docs/tools.md)

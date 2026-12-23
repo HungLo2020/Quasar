@@ -1,36 +1,48 @@
 # quasar-liquid
 
-Water, lava and honey in worlds made of cells: they fall, spread, level out and
-rest when they are still. It works on anything that can say how much liquid a
-cell has and whether liquid can be in it: tiles seen from the side, voxels, or a
-grid of your own. It draws nothing and knows no entities.
+Water, lava and other liquids for worlds made of cells, part of
+[Quasar](../../README.md). Liquids fall, spread and level out in any grid: tiles seen
+from the side, voxels or your own. You say how much liquid a cell holds and whether
+it is open; the crate moves it.
 
-* `Liquids` moves what is in a `LiquidSpace`. `wake` a place when something
-  beside it changed, `pour` liquid in, and `tick` with a limit on the work.
-* Amounts are whole numbers (`FULL` is 1000) and only move, so nothing is made
-  or lost, and every run goes the same.
-* `LiquidRules` is a readable JSON file with the kinds of liquid: speed, how thin
-  it spreads, how heavy it is, colors and light.
-* `take_meetings` tells where two kinds touch, for stone from lava and water, and
-  `take_reached` where liquid came to a place that was dry.
-* A place at rest costs nothing: only cells that something happened to are
-  looked at.
+```rust
+use quasar_liquid::{Cell, FULL, Flow, Layout, Liquid, LiquidSpace, Liquids};
+use std::collections::HashMap;
 
-Limits: there is no pressure, so water doesn't rise on the far side of a
-U-shaped pipe. A flood that needs more work than a tick allows gets slower.
+/// A pit, 4 cells wide. Y counts downwards.
+#[derive(Default)]
+struct Pit(HashMap<Cell, Liquid>);
 
-`quasar-tilemap` uses it for the liquids of maps, and `quasar-voxel` has
-`LiquidVoxels` for blocks (feature `liquid`).
+impl LiquidSpace for Pit {
+    fn liquid(&self, at: Cell) -> Liquid {
+        self.0.get(&at).copied().unwrap_or_default()
+    }
+    fn set_liquid(&mut self, at: Cell, liquid: Liquid) {
+        self.0.insert(at, liquid);
+    }
+    fn open(&self, [x, y, _]: Cell) -> bool {
+        (0..4).contains(&x) && y < 10
+    }
+}
 
-## Using it
+let water = 1;
+let mut pit = Pit::default();
+let mut liquids = Liquids::new(Layout::Tiles, vec![Flow::default()]);
+liquids.pour(&mut pit, [1, 0, 0], water, 2 * FULL);
+while liquids.awake() > 0 {
+    liquids.tick(&mut pit, 1000); // move at most 1000 cells
+}
+```
 
 ```toml
-[dependencies]
 quasar-liquid = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is
-the `liquid` feature (`quasar::liquid`).
+Call `wake` when a cell next to liquid changes. Cells at rest cost nothing.
+`take_meetings` returns where two kinds touched, and `LiquidRules` reads the kinds from
+a JSON file. There is no pressure: liquid doesn't rise on the far side of a U-shaped
+pipe.
 
-Guide: [Water, lava and honey](../../docs/tile-worlds.md#water-lava-and-honey).
-All crates: [docs/crates.md](../../docs/crates.md).
+In the `quasar` crate, the feature `liquid` adds it to tile maps and block worlds.
+
+Guide: [Tile worlds](../../docs/tile-worlds.md#water-lava-and-honey)

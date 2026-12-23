@@ -1,139 +1,70 @@
-# Spatial indexing and geometric queries
+# Spatial queries
 
-`quasar-spatial` addresses Quasar issue **#37**. It has no third-party dependencies (only `quasar-core`) and is a
-headless library for culling, collision candidate selection, AI proximity,
-network interest management and any other system that needs fast geometric
-queries without owning a scene, ECS or renderer.
+`quasar-spatial` finds things by position: everything in an area, the nearest
+item, or what a ray hits. Use it for objects that have no collider, such as
+sounds, AI interest points or items to cull. If your objects have colliders,
+use the [`Physics` resource](physics.md#rays-and-overlaps) instead.
 
-## Architecture
+It has no components. In the `quasar` crate it is the feature `spatial`.
 
-```text
-Aabb / Ray / Plane / Frustum (f64, 2D and 3D)
-              │
-              ▼
-SpatialGrid<N, T: Copy + Ord>
-  ├─ deterministic BTreeMap<T, Entry>
-  ├─ spatial hash: HashMap<[i64; N], Vec<T>>
-  └─ bounded large-item list + linear query fallback
+```rust
+use quasar_spatial::{Aabb, GridConfig, Ray, SpatialGrid};
+
+let config = GridConfig { cell_size: 8.0, ..Default::default() };
+let mut grid = SpatialGrid::<2, u32>::new(config)?;
+grid.insert(7, Aabb::new([0.0, 0.0], [2.0, 2.0])?);
+grid.insert(8, Aabb::new([20.0, 0.0], [22.0, 2.0])?);
+
+let near = grid.query_radius([3.0, 1.0], 5.0); // [7]
+let nearest = grid.nearest([15.0, 1.0], 10.0); // id 8 at distance 5
+let ray = Ray::new([-5.0, 1.0], [1.0, 0.0])?;
+let hit = grid.first_ray(&ray, 100.0); // id 7, with distance and normal
 ```
 
-- **Keys are caller-defined.** No entity ID, ECS handle or renderer type is
-  assumed. `T` must be ordered so results can be stable.
-- **Coordinates are `f64`.** Negative and large-world coordinates work. Cell
-  indices are explicitly range-checked before conversion to `i64`.
-- **Deterministic results.** Public query results are sorted by key, or by
-  distance then key for nearest/ray results. Internal hash iteration never
-  leaks into output.
-- **Bounded memory and work.** An item covering more than
-  `max_cells_per_item` cells is kept in a linear large-item list. A query region
-  covering more than `max_query_cells` cells falls back to a linear entry scan.
-  Correctness is preserved; only the cost model changes.
-- **Ray traversal is a generalized DDA** over the grid, not a full-index scan.
-  Zero direction components are handled by the slab test and traversal.
-- **Frustums are half-space lists.** AABB tests are conservative: a false
-  negative is not possible, but boxes just outside a corner may be reported.
-  Callers provide a bounded region so the index does not need an infinite
-  frustum AABB.
+`SpatialGrid<N, T>` works in 2 or 3 dimensions (`N`). The key `T` is any type
+that is `Copy + Ord`, such as an `Entity` or an index. Coordinates are `f64`.
 
-## Public API summary
+## Changing items
 
-| Type | Purpose |
+`insert` adds an item or replaces the one with the same key. For moving
+objects, call `update` with the new bounds; it returns an error if the key isn't
+in the grid. `remove` takes an item out.
+
+## Queries
+
+| Function | Returns |
 |---|---|
-| `Aabb<N>` | Inclusive bounds, intersection/union, distance, expansion, validation |
-| `Ray<N>` | Normalized ray, slab AABB intersection with entry normal |
-| `Plane<N>` | Unit-normal half-space, conservative AABB test |
-| `Frustum<N>` | Non-empty half-space list, point/AABB containment |
-| `GridConfig` | Cell size, per-item cell cap, query-cell cap |
-| `SpatialGrid<N, T>` | Insert/update/remove, ordered iteration, queries |
-| `GridMemory` | Entries, cells, references, large items, approximate bytes |
+| `query`, `query_point` | Items that touch a box or a point |
+| `query_radius` | Items within a distance |
+| `nearest` | The closest item, up to a maximum distance |
+| `cast_ray`, `first_ray` | All items along a ray, or only the first |
+| `query_frustum` | Items in a camera's view |
 
-Queries: `query`, `query_into`, `query_point`, `query_radius`,
-`query_radius_into`, `query_frustum`, `query_frustum_into`, `nearest`,
-`cast_ray`, `cast_ray_into`, `first_ray`.
+The `_into` versions fill a `Vec` you supply, which avoids allocating every
+frame. Results come in a fixed order: by key, or by distance and then key.
 
-## Static and moving objects
+All items are axis-aligned boxes, and queries test those boxes.
+`Aabb::transformed_affine` gives the box around a rotated or scaled one.
 
-There is intentionally no separate static/dynamic API: both are ordinary
-inserts. A static layout is inserted once; moving objects use `update`, which
-removes the old cell references before inserting the new ones. `insert` replaces
-an existing key and returns the previous bounds. `update` returns
-`UnknownId` when the key was not present and leaves the index unchanged.
+For view culling, make a `Frustum` from the camera matrix with
+`Frustum::from_view_projection`. A frustum has no fixed size, so
+`query_frustum` also takes a box to search in. It may return a few items just
+outside the view, but never misses one inside it.
 
-## Large-world and precision policy
+## Choosing a cell size
 
-The grid uses absolute world coordinates in `f64`. At ordinary game scales this
-gives more precision than an `f32` world. Extremely large coordinates still
-lose absolute precision; games with origin shifting or camera-relative worlds
-should shift coordinates before indexing. The grid does **not** silently wrap,
-normalize or rebase coordinates.
+Start with a cell size a little larger than a typical object. If cells are much
+smaller than the objects, every object covers many cells; if they are much
+larger, queries test too many objects. The default is 32.
 
-The cell size is fixed for the lifetime of a grid. `rebuild(config)` reclassifies
-every item under a new configuration and is the intended way to change cell
-size.
+Items that cover more than `max_cells_per_item` cells (4096 by default) go into a
+separate list that every query checks. A few are fine; thousands of huge objects
+are slow. `rebuild` changes the configuration later.
 
-## Performance
+To measure your own case, adapt `cargo run --release -p quasar-spatial --example spatial_benchmark`.
 
-Measured with `cargo run --release -p quasar-spatial --example spatial_benchmark`
-on the development host: 20,000 boxes, cell size 8, 2,000 queries, 2,000 rays and
-5,000 moving updates.
+## Features
 
-| Operation | Mean | p50 | p99 | Max |
-|---|---:|---:|---:|---:|
-| AABB query | 8.7 µs | 3.9 µs | 8.2 µs | 28.6 µs |
-| Ray (all hits) | 4.4 µs | 4.2 µs | 9.3 µs | — |
-| Brute-force query | 83.4 µs | — | — | — |
-| Moving update | 0.97 µs | 0.72 µs | 2.2 µs | — |
-
-Measured on a 4-core cloud host (December 2026). On the same host the
-previous layout, which kept only ids in each cell and looked every candidate
-up in the ordered entry map, measured 16.5 µs mean / 8.2 µs p50 per query,
-7.6 µs per ray and 1.5 µs per update. Cells now store each item's bounds
-beside its id, use a fast integer hash (`quasar_core::FxHashMap`), and
-queries collect into the caller's vector and sort once. An `update` that stays
-inside the same cells rewrites the stored bounds in place.
-
-The build took 15–17 ms and retains approximately 6.2 MB by `GridMemory`
-accounting (bounds are duplicated into each covered cell). Results depend on
-object size distribution, query size, cache state and hardware. The example is
-a reproducible local probe, not a cross-machine benchmark suite. Memory
-accounting excludes allocator metadata and hash-map overhead, so treat it as a
-lower-bound estimate.
-
-## Integration points
-
-- **Rapier / `quasar-physics`:** with its optional `spatial` feature,
-  `quasar-physics` converts collider AABBs into this crate's `Aabb` and can
-  build a grid keyed by collider handles. Rapier's BBVH remains authoritative
-  for physics queries; the spatial grid is for caller-defined layers.
-- **Simulation:** indexing is independent of tick timing. Games can rebuild or
-  update after their own fixed step; results are deterministic for a given
-  sequence of mutations.
-- **Rendering:** `Frustum` accepts half-spaces extracted from any view
-  projection. No matrix or renderer dependency is imposed.
-- **Networking / AI:** caller keys can be entity, player or cell IDs.
-
-## Acceptance criteria for #37
-
-- [x] Reusable AABB/shape queries and a measured spatial-hash baseline.
-- [x] Static/moving insert, remove and update.
-- [x] Region, radius and frustum searches and closest candidates.
-- [x] Deterministic/stable result iteration.
-- [x] 2D/3D support and explicit large-world precision policy.
-- [x] No ECS, entity-ID, renderer or world-origin assumptions.
-- [x] Optional `quasar-physics` integration without a reverse dependency.
-- [x] Property-based brute-force oracle tests for randomized edge cases and
-  moving objects.
-- [x] Build/update/query/ray/memory benchmark example.
-- [x] Headless API tests and ordinary Cargo usage.
-- [x] Independent crate with no mandatory runner, editor, Qt, ECS or GPU.
-
-## Limitations and future work
-
-- A spatial hash is a good default for homogeneous object sizes. A hierarchical
-  BVH may be preferable for highly unbalanced scenes. The issue permits adding
-  one based on workload evidence; no second implementation was added without
-  evidence that this baseline is insufficient.
-- Queries are single-threaded. Read-only concurrent access is possible through
-  shared references, but there is no striped or lock-free parallel query API.
-- AABB filtering is conservative for frustums and non-axis-aligned shapes.
-- The large-item list is linear. Many huge objects degrade to brute force.
+With the feature `math`, `Aabb` and `Ray` convert to and from
+`quasar_math::Vec2` and `Vec3`. The feature `spatial` of `quasar-physics` adds
+`spatial_index`, which makes a grid of all colliders in a world.

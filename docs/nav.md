@@ -1,209 +1,248 @@
-# Navigation and pathfinding
+# Pathfinding
 
-`quasar-nav` addresses Quasar issue **#34**. It provides general-purpose path
-and navigation queries, not an agent AI framework or an ECS. For
-entities that walk to a target by themselves, use the
-[`Agent` component](components.md#finding-a-way), which is built on it.
+An entity with an `Agent` component walks to its target by itself. It goes
+around walls, up steps and slopes, and past other agents. There is no navigation
+mesh to bake: agents plan with the colliders that are in the scene now.
 
-## Architecture
+For your own grids and graphs, flow fields or navigation meshes, use the
+`quasar-nav` library in the [second half](#without-components) of this page.
 
-```text
-Graph trait ── astar / dijkstra ── SearchOutcome<Path>
-                  │
-                  └─ Grid<N, GridCell<N>> ── A* heuristic, costs, dynamic blocking
-                        ├─ tilemap adapter (optional, headless)
-                        ├─ spatial AABB adapter (optional)
-                        ├─ physics3d capsule-baked graph (optional)
-                        ├─ jobs adapter (optional)
-                        └─ navmesh queries (optional, built in)
+## Agents
+
+Turn on the feature `navigation` and either `physics-3d` or `physics-2d`, and
+add the plugin after physics:
+
+```rust
+app.add_plugins((ComponentsPlugin, PhysicsPlugin::three_d(), NavigationPlugin));
 ```
 
-Games own graphs or `Grid<N>`, their agents, ways to convert world positions to cell
-coordinates, and steering. `quasar-nav` returns paths and reason codes.
+This guard follows the entity named `player`:
 
-## Search semantics
+```json
+{
+  "id": "guard",
+  "components": {
+    "Transform": { "translation": [4, 0.9, 0] },
+    "Agent": { "speed": 3, "target": { "kind": "entity", "name": "player" } },
+    "Character": {},
+    "Collider": { "shape": { "kind": "capsule" } }
+  }
+}
+```
 
-- Generic `Graph::neighbors` supplies `Neighbor { node, cost }`.
-- A* accepts a heuristic closure; Dijkstra is A* with a zero heuristic.
-- 2D grids use an admissible octile heuristic; 3D/multi-dimensional grids use
-  Chebyshev-max, which is admissible for the grid's step costs.
-- `astar_toward` returns the way to the place nearest the goal when there is
-  none to the goal itself, and `Toward::reached` says which it is.
-- The open set breaks ties by `f64` total, node order then insertion sequence,
-  giving deterministic paths for the same graph, options and traversal order.
-- Negative/non-finite costs and invalid heuristics are ignored or replaced by
-  zero; constructors validate grid dimensions/costs.
-- `Path::visited` reports closed nodes; `SearchOptions` bounds visited nodes and
-  total cost, and accepts an `Arc<AtomicBool>` cancellation flag. `SearchOutcome` distinguishes `Found`,
-  `NotFound`, `Cancelled` and `LimitReached`.
+`name` is the target's `name`, not its `id`. From code, use `go_to`, `follow` and `stop`. `AgentState` reports the progress. This
+guard walks back and forth between two places:
 
-## Grids
+```rust
+fn patrol(mut guards: Query<(&mut Agent, &AgentState, &Transform)>) {
+    for (mut guard, state, at) in &mut guards {
+        if matches!(state.status, AgentStatus::Idle | AgentStatus::Arrived) {
+            let x = if at.translation.x > 0.0 { -8.0 } else { 8.0 };
+            guard.go_to(Vec3::new(x, 0.0, 0.0));
+        }
+    }
+}
+```
 
-`Grid<2>` and `Grid<3>` store blocked flags and per-cell multiplier costs.
-They support:
+The status can stay `Arrived` for a few ticks after a new `go_to`, until the first
+search is done. That is why `patrol` looks at the position and not at
+`state.goal`.
 
-- 4/8-neighbor 2D or 6/26-neighbor 3D movement;
-- optional corner cutting (without it, diagonal moves require both adjacent
-  axis cells to be free);
-- dynamic `set_blocked`/`set_cost` with a monotonically increasing `version`;
-- `set_blocked_many` and spatial AABB blocking;
-- line-of-sight and greedy string-pulled smoothing.
+| `AgentStatus` | |
+|---|---|
+| `Idle` | No target, or no entity has the target's name |
+| `Searching` | The first search is still running |
+| `Moving`, `Arrived` | On its way, or within `stop_distance` of the target |
+| `Unreachable` | There is no path. The agent goes as near as it can |
 
-`Grid` dimensions are validated with a 16M-cell cap. A cell search can be
-bounded or cancelled; a blocked start or goal returns `NotFound` immediately.
+`AgentState` also has the remaining corners of the `path` and the `velocity`
+the agent wants to move at.
 
-## Optional adapters
+An agent with a `Character` moves by setting `Character::walk`, and one with a
+dynamic `Body` by setting its `Velocity`. Don't set those yourself while it has
+a target. Any other agent moves its `Transform` directly.
 
-### Tilemap
+### Size and abilities
 
-`grid_from_tilemap(runtime, layer, predicate)` reads tile GIDs through
-`quasar-tilemap`'s headless runtime. The dependency is default-feature-free, so
-no renderer/GPU/window is pulled in. Game-specific tile semantics stay in the
-caller's predicate.
+| Field | Default | |
+|---|---|---|
+| `speed` | 3 | Units per second |
+| `radius`, `height` | 0.4, 1.8 | The room it needs. Match them to the collider |
+| `step_height` | 0.3 | Highest step it walks up |
+| `max_slope` | 45 | Steepest slope, in degrees (3D) |
+| `stop_distance` | 0.5 | Distance at which it has arrived |
+| `avoid` | true | Steer around other agents |
+| `jump`, `climb` | 0, 0 | Take-off and climbing speed, 2D side view only |
+| `max_drop` | 10 | Deepest fall it accepts, 2D side view only |
 
-### Spatial and physics
+### 2D games
 
-`Grid::<2>::set_aabb_blocked` marks cells covered by a `quasar-spatial` AABB.
-To plan around physics bodies, convert their collider bounds to such boxes and
-update the grid when a body has moved.
+In a top-down game (`with_gravity(Vec3::ZERO)`) agents move freely in X and Y.
+With gravity and a `Character`, the game is a side view: agents walk, fall, jump
+and climb ladders, and only plan jumps they can make. See [tile
+worlds](tile-worlds.md) for an example.
 
-### Shape-aware 3D collision
+### Changing levels
 
-The optional `physics3d` feature adds `CollisionGrid3`, a flat XZ graph baked
-from an updated `quasar-physics::dim3::CollisionWorld` and a capsule controller.
-Both occupied cells and all connections use actual Rapier shape queries, so
-round obstacles retain curved clearance and thin obstacles cannot be crossed
-between free cell centers. `nearest_reachable` attaches real actor positions
-using capsule clearance. The graph cache is immutable, capped at 262,144 cells
-and must be rebaked when geometry or agent dimensions change. Ordinary grids
-remain physics-free. Nightwatch demonstrates this adapter; see
-[3D collision](collision-3d.md) for ownership and limitations.
+When a collider or a solid tile appears or disappears, agents replan within a
+few ticks. Moving bodies don't block the path until they come to rest.
 
-### Jobs
+An `Agent` can't plan across a [`Terrain`](outdoor-worlds.md) yet. It works on
+floors, tiles and blocks.
 
-`spawn_grid_path(pool, grid, start, goal, options)` submits a deterministic
-search to a caller-owned `quasar-jobs` pool. The optional cancellation flag in
-`SearchOptions` remains usable inside the job.
+### Settings
 
-### Navmesh
+`Navigation::find_path` answers immediately and without an agent, for example
+to check whether a place can be reached. It returns the corners and whether
+the path gets all the way there.
 
-The `voxel` feature extracts grids from `quasar-voxel` volumes.
-`walkable_grid` marks open cells above solid ground with enough headroom, and
-`occupancy_grid` marks solid cells as blocked. `sync_changes` applies an edit's
-change events incrementally, so voxel worlds keep their navigation grids
-current without rebuilding them. `walkable_grid_with_up` and
-`sync_changes_with_up` take a `quasar_voxel::Up`, so "below" and "above" can
-be any face or depend on position: agents stand on walls, ceilings or every
-side of a cube planet (`Up::Radial`).
+The `NavigationSettings` resource controls accuracy and cost:
 
-The `navmesh` feature provides a built-in `NavMesh` (Y-up walkable triangles):
-point location, A* over the triangle adjacency graph and a funnel pass that
-returns a straight path through the corridor. It has no dependencies. Quasar
-does not implement Recast or navmesh generation; bake meshes externally and
-pass vertices and triangles to `NavMesh::new`.
+| Field | Default | |
+|---|---|---|
+| `cell_size` | 0 | Precision. 0 is half the agent's radius. Smaller finds narrower gaps and is slower |
+| `every_ticks` | 5 | Ticks between checks for changes, and between searches of one agent |
+| `search_limit` | 200000 | Places one search may visit before it settles for the nearest one it found |
+| `fixed_delay` | 0 | Use a path exactly this many ticks after its search started |
 
-## Measured baseline
+Searches run on background threads, so the tick in which a path is ready can
+vary. If every run must be identical, as in replays and lockstep multiplayer,
+set `fixed_delay` to a few ticks.
 
-`cargo run --release -p quasar-nav --example nav_benchmark` on the development
-host, 256×256 grids:
+## Without components
 
-| Case | Found | Mean | p50 | p99 | Mean visited |
-|---|---:|---:|---:|---:|---:|
-| Easy (open) | 20/20 | 0.13 ms | 0.09 ms | 0.59 ms | 252 |
-| Typical (12% blocked) | 20/20 | 4.3–5.0 ms | 4.2–4.7 ms | 5.7–6.6 ms | 13,673 |
-| Difficult (28% blocked) | 20/20 | 5.5–6.8 ms | 5.4–6.9 ms | 6.7–12 ms | 22,169 |
-| Unreachable barrier | 0/5 | 8.8–9.3 ms | 8.7–8.8 ms | 9.1–10.5 ms | 32,768 |
-| Dijkstra (typical) | 1/1 | 10.4 ms | — | — | 57,722 |
+`quasar-nav` has no dependency on the ECS. The simplest tool in it is A* on a
+grid:
 
-Measured on a 4-core cloud host (December 2026). The same host ran the
-earlier hash-map search at 11.8 ms typical, 15.4 ms difficult, 29.6 ms
-unreachable and 44 ms Dijkstra, so flat-array search state is about 2.5–4×
-faster. The open-grid case closes only the path nodes. A* matches Dijkstra's
-cost while visiting fewer nodes. The random maps are adverse; single-host
-observations only.
+```rust
+use quasar_nav::{Grid, GridCell, SearchOptions};
 
-Search state: graphs whose nodes map to dense indexes (`Grid`,
-`CollisionGrid3`, or any graph that implements `Graph::dense_len`,
-`dense_index` and `dense_node`) keep best costs, predecessors and closed flags
-in flat arrays. The arrays are zero-initialised allocations, so memory is only
-committed for the part of the grid a search reaches. Other graphs use hash
-maps. Both paths return identical results; a property test checks path,
-cost bits and visited counts against each other.
+let mut grid = Grid::<2>::new([64, 64])?;
+grid.set_blocked(GridCell::new2(10, 12), true)?;
+grid.set_cost(GridCell::new2(11, 12), 3.0)?; // mud: three times as expensive
 
-Allocation probe (same example, `quasar_memory::CountingAllocator`; one easy and one
-typical search):
+let from = GridCell::new2(0, 0);
+let to = GridCell::new2(20, 20);
+if let Some(path) = grid.find_smoothed_path(from, to, SearchOptions::default()).path() {
+    println!("{} corners, cost {}", path.nodes.len(), path.cost);
+}
+```
 
-| Case | Allocations | Total allocated | Peak live | Dense grid storage |
-|---|---:|---:|---:|---:|
-| Easy | 22 | 887 KB | 887 KB | 328 KB |
-| Typical | 24 | 922 KB | 922 KB | 328 KB |
+`Grid<3>` does the same in three dimensions. By default paths may go diagonally
+but not cut the corner of a blocked cell; change that with `set_diagonal` and
+`set_corner_cutting`. `find_path` returns every cell, `find_smoothed_path` only
+the corners. Cells cost 1 unless set. With costs below 1 the search may miss the
+cheapest path, so scale your costs up instead.
 
-The totals include the zeroed search arrays for the whole 256×256 grid, of
-which only touched pages are committed. Remaining time is split between the
-binary heap and neighbour generation.
+`Grid::version` goes up with every change, so agents can replan only when it
+differs from the last time. A grid can have up to 16 million cells.
 
-## Acceptance criteria for #34
+`SearchOptions` limits the visited cells and the total cost, and takes a flag
+that cancels a search from another thread. `SearchOutcome` says whether the
+goal was not found, the search was cancelled or a limit was reached. The same
+input always gives the same path.
 
-- [x] Generic A*/Dijkstra over caller-owned graphs and 2D/3D grids.
-- [x] Custom costs, heuristics, bounded searches and cancellation.
-- [x] Dynamic blockers and invalidation version.
-- [x] Tilemap metadata adapter without a renderer.
-- [x] Optional built-in navmesh path queries, without implementing
-  generation.
-- [x] Path smoothing and multi-agent fixtures.
-- [x] Benchmarks for large/adverse grids, headless and dependency-light.
-- [x] Physics/animation demo integration and visual debug paths.
-- [x] No SDL/winit/ECS/GPU requirements in the crate.
-- [x] No modifications to other game repositories.
+### Your own graph
 
-## Limitations
+Implement `Graph` to search anything else, such as waypoints or rooms with
+doors, and pass it to `astar` or `dijkstra`:
 
-- Dense grids, not hierarchical/streaming navigation.
-- No steering, local avoidance, flow fields or dynamic replanning policy; the
-  game decides when to replan.
-- Line-of-sight is conservative cell sampling; smoothed paths are not guaranteed
-  to be globally optimal, only collision-free under that predicate.
-- Navmesh generation is out of scope and delegated to `navmesh`/external tools.
-- Cost/visited limits return `LimitReached` rather than partial paths.
+```rust
+use quasar_nav::{Graph, Neighbor, SearchOptions, astar};
 
-## Agents in a physics world
+struct Rooms { doors: Vec<Vec<(usize, f32)>> }
 
-With the feature `crowd2d` or `crowd3d`, `quasar_nav::crowd::Crowd` finds the way
-for many agents through a `quasar-physics` world. It is what the `Agent`
-component uses. There is no grid to fill and nothing to bake: it works out where
-an agent of a size fits from the colliders, only where a search passes, and looks
-again when something was built or dug away.
+impl Graph for Rooms {
+    type Node = usize;
+    fn neighbors(&self, room: usize, output: &mut Vec<Neighbor<usize>>) {
+        output.extend(self.doors[room].iter().map(|&(to, cost)| Neighbor::new(to, cost)));
+    }
+}
 
-Each tick:
+let rooms = Rooms { doors: vec![vec![(1, 4.0)], vec![(0, 4.0), (2, 2.0)], vec![]] };
+let path = astar(&rooms, 0, 2, |_room| 0.0, SearchOptions::default()).path();
+```
 
-1. If `is_due` says so, call `look_2d` or `look_3d` with the physics world. A
-   closure tells it what a collider is by its `user_data`: ground, a ladder, or one
-   of the agents.
-2. Call `update` with where each agent is, where it wants to go and what it can do.
-   Searches run on your `JobPool`. For each agent you get a `Told`: its status, the
-   way that is left and how fast to go, past the other agents.
-3. Move them: as the `walk` of a character, as the speed of a body, or with
-   `place_after`.
+The closure estimates the remaining cost. It must not overestimate; 0 is always
+valid. `astar_toward` returns a path to the nearest reachable node when there is
+none to the goal.
 
-In a 2D world seen from the side, give an agent `falls`. Then it walks, jumps, lets
-itself fall and climbs, and plans only jumps that it can make. `find_path` answers
-right away, without an agent. The documentation of the module `crowd` has an
-example.
+### Many agents with one goal
 
-## Moving goals and steering
+A `DistanceField` (also called a flow field) stores the distance to the goal
+for every cell, so one search serves a whole horde:
 
-`DistanceField::set_goals` repairs the field in place: added goals only
-propagate outwards, removed goals invalidate just the cells whose route
-ended at them, and a goal that moves (every route invalidated) rebuilds
-into the existing buffers. Full rebuilds use a bucket queue and cached
-per-cell legal-move masks (rebuilt only when the grid changes), then pick
-each parent exactly as the binary-heap search would, so distances and
-`next_cell` match a fresh `distance_field` bit for bit (tests compare
-against a reference Dijkstra). On a 120x1x120 cave following a moving goal,
-a rebuild went from 1.5 ms to 0.9 ms.
+<!-- sample:
+use quasar_nav::{Grid, GridCell};
+let mut grid = Grid::<2>::new([64, 64])?;
+let (player, zombie) = (GridCell::new2(5, 5), GridCell::new2(50, 40)); -->
+```rust
+use quasar_nav::{FieldOptions, Steer, Steering};
 
-`Steering` is the horde rule on top of a field: an agent that can see its
-goal walks straight at it; otherwise it heads for the furthest of the next
-few cells along the field that it can see. The game supplies both
-visibility tests (or uses `steer_on_grid` with `Grid::line_of_sight`).
-Nightwatch's zombies share one field to the player and steer with it.
+let mut field = grid.distance_field(&[player], &FieldOptions::default())?;
+
+// Each tick, or whenever the player enters another cell:
+field.set_goals(&grid, &[player])?;
+match Steering::default().steer_on_grid(&field, &grid, zombie, player) {
+    Steer::Goal => {}         // the player is in sight: walk straight there
+    Steer::Toward(_cell) => {} // walk to this cell
+    Steer::Arrived | Steer::Stuck => {}
+}
+```
+
+After changing cells, call `update_region` with them. It repairs only the
+affected part of the field. `Steering::steer` takes your own line-of-sight tests,
+such as a physics raycast.
+
+### Agents in a physics world
+
+`crowd::Crowd` (feature `crowd3d` or `crowd2d`) is what the `Agent` component
+uses. Each tick it takes the position, goal and `Abilities` of every agent and
+returns the velocity it should move at:
+
+<!-- sample:
+use quasar_nav::crowd::Agent as CrowdAgent;
+use quasar_physics::dim3::PhysicsWorld;
+let world = PhysicsWorld::default();
+let dt = 1.0 / 60.0;
+let mut guard: CrowdAgent<u32> = CrowdAgent { id: 1, at: Vec3::ZERO, goal: None, can: Default::default(), falls: None }; -->
+```rust
+use quasar_jobs::JobPool;
+use quasar_nav::crowd::{Crowd, CrowdSettings, Thing};
+
+let jobs = JobPool::manual();
+let settings = CrowdSettings { step: dt, ..Default::default() };
+let mut crowd = Crowd::<u32>::default();
+
+// Each tick:
+if crowd.is_due(&settings) {
+    // The closure says what a collider is, from its user_data.
+    crowd.look_3d(&world, &|_user_data| Thing::Ground);
+}
+for order in crowd.update(&[guard], &settings, &jobs, dt) {
+    // Use it as a character's walk velocity, or move the agent directly:
+    guard.at = crowd.place_after(&guard, order.velocity, dt);
+}
+```
+
+For a 2D side view, set `Agent::falls`.
+
+### Grids from other data
+
+| Feature | |
+|---|---|
+| `tilemap` | `grid_from_tilemap` turns a layer of a [tile map](tile-worlds.md) into a grid |
+| `voxel` | `voxel::walkable_grid` finds the cells of a [voxel](voxel.md) volume an agent can stand on, and `sync_changes` updates them after edits. The `_with_up` versions support other directions for up, including round planets |
+| `spatial` | `Grid::set_aabb_blocked` blocks the cells under a box |
+| `physics3d` | `physics3d::CollisionGrid3` bakes a flat grid from a `CollisionWorld`, testing every cell and connection with the agent's capsule. Up to 262,144 cells; bake it again when the level changes |
+| `navmesh` | `navmesh_support::NavMesh` finds straight paths over walkable triangles. It doesn't generate them: export a mesh from Recast or your level editor. Y is up |
+| `jobs` | `spawn_grid_path` runs a grid search on a [job pool](jobs.md) |
+
+In the `quasar` crate the features `physics-2d` and `physics-3d` turn on the
+crowd. For the others, depend on `quasar-nav` directly.
+
+## Limits
+
+Grids are held in memory as a whole. There is no hierarchical search for very
+large worlds, so split them up or use agents, which only look at the part of the
+level their path crosses.
