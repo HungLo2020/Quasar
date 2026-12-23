@@ -40,12 +40,14 @@ input.
 
 Datagrams carry every input the receiver has not acknowledged, so loss,
 duplication and reordering need no separate reliability layer. Each packet
-also carries the state hashes of recent confirmed frames; a mismatch raises
-`NetEvent::Desync` with the first differing tick. `Session::journal`
+also carries the state hashes of recent confirmed frames; each frame that
+differs raises one `NetEvent::Desync`, the first one first. `Session::journal`
 returns the confirmed frames (inputs plus hashes) as a `quasar_sim::Journal`
-for replay and divergence reports.
+for replay and divergence reports. It keeps all of them: for a session that
+runs for days, set `SessionConfig::keep_journal` to `false`.
 
-A peer silent for `SessionConfig::timeout` is reported once as
+A datagram that can't be sent, because the network is down for a moment, counts
+as lost. A peer silent for `SessionConfig::timeout` is reported once as
 `Disconnected`, and as `Reconnected` when it is heard again. No threads are
 created: all I/O happens inside `advance` and `poll` (call `poll` while
 paused to keep peers informed).
@@ -57,7 +59,8 @@ paused to keep peers informed).
 - `MemoryNetwork`: in-process endpoints with seeded latency, jitter, loss
   and duplication. Tests use it to prove that peers agree over bad links.
 
-Implement `Transport` for other carriers (relays, platform sockets).
+Implement `Transport` for other carriers (relays, platform sockets). An error from
+its `send` means that this datagram is lost, nothing more.
 
 ## Client and server (quasar-replicate)
 

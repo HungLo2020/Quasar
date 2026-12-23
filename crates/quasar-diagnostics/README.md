@@ -59,8 +59,6 @@ Feature-gated hooks are provided by:
 - `quasar-assets`: load/cache/invalidation diagnostics.
 - `quasar-render-3d`: optional preparation spans and submission work counts.
 - `quasar-profile`: optional live benchmark completion/threshold-failure reports.
-- `quasar-net`: no network crate exists in this repository yet; the standalone
-  diagnostics API is ready for a future optional adapter.
 
 Enable a crate's `diagnostics` feature and call its `set_diagnostics`/handle
 method. Disabled builds do not compile the diagnostics dependency and do not

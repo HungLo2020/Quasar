@@ -1,8 +1,7 @@
 //! Client and server endpoints over any [`Transport`]: handshake,
 //! connection stages, channels, hooks, timeouts and stats.
 use crate::link::{Channel, Link, LinkStats};
-use crate::wire::{Reader, Writer};
-use quasar_net::Transport;
+use quasar_net::{Reader, Transport, Writer};
 use std::collections::BTreeMap;
 use std::io;
 

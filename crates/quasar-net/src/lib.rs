@@ -15,8 +15,8 @@
 //!
 //! Every packet repeats all inputs the peer has not acknowledged, so lost,
 //! duplicated and reordered datagrams need no separate reliability layer.
-//! Peers also exchange the state hash of each confirmed frame; a mismatch is
-//! reported as [`NetEvent::Desync`] with the first differing tick, and the
+//! Peers also exchange the state hash of each confirmed frame. Each frame that
+//! differs is reported once as [`NetEvent::Desync`], the first one first, and the
 //! session's [`Session::journal`] replays exactly the confirmed frames for
 //! debugging.
 //!
@@ -59,12 +59,14 @@
 //! ```
 mod session;
 mod transport;
+mod wire;
 
 pub use session::{Advance, NetError, NetEvent, Session, SessionConfig, SessionStats, SyncMode};
 pub use transport::{
     AnyAddr, AnyTransport, Delayed, LinkConditions, MAX_DATAGRAM, MemoryNetwork, MemoryTransport,
     Transport, UdpTransport,
 };
+pub use wire::{Reader, Writer};
 
 /// A player's input for one frame, with a fixed-size wire encoding.
 ///

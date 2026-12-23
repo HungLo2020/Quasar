@@ -1,7 +1,7 @@
 //! One connection's reliability layer: packet sequence numbers and acks,
 //! a reliable ordered channel with fragmentation and resends, and an
 //! unreliable channel.
-use crate::wire::{Reader, Writer, newer};
+use quasar_net::{Reader, Writer};
 use std::collections::{BTreeMap, VecDeque};
 
 /// Largest payload of one frame; bigger reliable messages are split.
@@ -74,6 +74,11 @@ struct Sent {
     at: u64,
     reliable: Vec<u16>,
     arrived: bool,
+}
+
+/// Whether `a` is newer than `b`, though the numbers start over.
+fn newer(a: u16, b: u16) -> bool {
+    a != b && a.wrapping_sub(b) < 0x8000
 }
 
 /// The packets that came lately.

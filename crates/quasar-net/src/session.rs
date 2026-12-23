@@ -1,5 +1,5 @@
 //! Lockstep and rollback sessions driving a `quasar-sim` simulation.
-use crate::{NetInput, Transport, transport::MAX_DATAGRAM};
+use crate::{NetInput, Reader, Transport, Writer, transport::MAX_DATAGRAM};
 use quasar_sim::{Journal, Simulation, SimulationConfig, StateHash, Tick, TickRecord};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -9,6 +9,8 @@ const MAGIC: [u8; 2] = *b"QN";
 const VERSION: u8 = 1;
 /// Finalized hashes repeated in every packet.
 const HASHES_PER_PACKET: usize = 8;
+/// A frame and its hash.
+const HASH_SIZE: usize = 8 + 8;
 
 /// How frames advance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +37,10 @@ pub struct SessionConfig {
     pub timeout: Duration,
     /// Identifies the simulation in the confirmed-input [`Journal`].
     pub simulation: SimulationConfig,
+    /// Keeps every confirmed frame for [`Session::journal`], which takes more
+    /// memory the longer the session runs. Turn it off for one that runs for
+    /// days.
+    pub keep_journal: bool,
 }
 
 impl SessionConfig {
@@ -46,6 +52,7 @@ impl SessionConfig {
             mode,
             timeout: Duration::from_secs(5),
             simulation,
+            keep_journal: true,
         }
     }
 }
@@ -53,7 +60,8 @@ impl SessionConfig {
 /// Something a session noticed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NetEvent {
-    /// A peer's state hash differs from ours on a confirmed frame.
+    /// A peer's state hash differs from ours on a confirmed frame. Once per
+    /// frame; the frames after the first one usually differ too.
     Desync {
         tick: Tick,
         player: u8,
@@ -115,7 +123,10 @@ struct Peer<A> {
     acked: u64,
     last_heard: Instant,
     connected: bool,
+    /// Of frames that we have yet to confirm.
     remote_hashes: BTreeMap<u64, u64>,
+    /// Hashes up to this frame were compared with ours.
+    compared: u64,
 }
 
 /// Synchronises one simulation across peers. The simulation's input is
@@ -198,6 +209,7 @@ impl<I: NetInput, S: Simulation<Input = Vec<I>>, T: Transport> Session<I, S, T> 
                     last_heard: now,
                     connected: true,
                     remote_hashes: BTreeMap::new(),
+                    compared: 0,
                 })
                 .collect(),
             inputs,
@@ -242,7 +254,8 @@ impl<I: NetInput, S: Simulation<Input = Vec<I>>, T: Transport> Session<I, S, T> 
         &self.transport
     }
     /// Confirmed frames with their inputs and hashes, replayable with
-    /// `quasar_sim::Replayer`.
+    /// `quasar_sim::Replayer`. Empty without
+    /// [`keep_journal`](SessionConfig::keep_journal).
     pub fn journal(&self) -> Journal<Vec<I>> {
         Journal::new(self.config.simulation.clone(), self.journal.clone())
             .expect("confirmed frames are consecutive")
@@ -253,7 +266,8 @@ impl<I: NetInput, S: Simulation<Input = Vec<I>>, T: Transport> Session<I, S, T> 
     pub fn poll(&mut self) -> Result<(), NetError<S::Error>> {
         self.receive()?;
         self.check_timeouts();
-        self.send()
+        self.send();
+        Ok(())
     }
 
     /// Feeds this frame's local input and advances one frame when possible.
@@ -300,7 +314,7 @@ impl<I: NetInput, S: Simulation<Input = Vec<I>>, T: Transport> Session<I, S, T> 
         }
         self.finalize();
         self.prune();
-        self.send()?;
+        self.send();
         Ok(result)
     }
 
@@ -385,22 +399,17 @@ impl<I: NetInput, S: Simulation<Input = Vec<I>>, T: Transport> Session<I, S, T> 
         let confirmed = self.contiguous.iter().copied().min().unwrap_or(0);
         while self.finalized < confirmed.min(self.current) {
             let frame = self.finalized + 1;
-            let inputs = self.used[&frame].clone();
-            debug_assert_eq!(inputs, self.real_inputs(frame));
+            debug_assert_eq!(self.used[&frame], self.real_inputs(frame));
             let hash = self.hashes[&frame];
-            self.journal
-                .push(TickRecord::new(Tick::new(frame), inputs, hash));
+            if self.config.keep_journal {
+                let inputs = self.used[&frame].clone();
+                self.journal
+                    .push(TickRecord::new(Tick::new(frame), inputs, hash));
+            }
             self.finalized = frame;
             for peer in &mut self.peers {
-                if let Some(remote) = peer.remote_hashes.remove(&frame)
-                    && remote != hash.value()
-                {
-                    self.events.push(NetEvent::Desync {
-                        tick: Tick::new(frame),
-                        player: peer.player,
-                        local: hash,
-                        remote: StateHash::new(remote),
-                    });
+                if let Some(remote) = peer.remote_hashes.remove(&frame) {
+                    self.events.extend(peer.compare(frame, hash, remote));
                 }
             }
         }
@@ -410,8 +419,15 @@ impl<I: NetInput, S: Simulation<Input = Vec<I>>, T: Transport> Session<I, S, T> 
         let keep_from = self.finalized.saturating_sub(1);
         self.snapshots = self.snapshots.split_off(&keep_from);
         self.used = self.used.split_off(&keep_from);
-        // Hashes are resent for a while after finalizing.
-        let hashes_from = self.finalized.saturating_sub(HASHES_PER_PACKET as u64);
+        // Hashes are resent for a while after finalizing, and compared with
+        // those of peers. A peer's input that we have is at most this far
+        // ahead of the last frame it could confirm.
+        let ahead = match self.config.mode {
+            SyncMode::Lockstep => 0,
+            SyncMode::Rollback { max_prediction } => u64::from(max_prediction),
+        };
+        let behind = u64::from(self.config.input_delay) + 1 + ahead + HASHES_PER_PACKET as u64;
+        let hashes_from = self.finalized.saturating_sub(behind);
         self.hashes = self.hashes.split_off(&hashes_from);
         let local = usize::from(self.config.local);
         let acked = self.peers.iter().map(|p| p.acked).min().unwrap_or(u64::MAX);
@@ -440,48 +456,44 @@ impl<I: NetInput, S: Simulation<Input = Vec<I>>, T: Transport> Session<I, S, T> 
         }
     }
 
-    fn send(&mut self) -> Result<(), NetError<S::Error>> {
+    /// Inputs that fit in one packet.
+    fn room() -> u64 {
+        ((MAX_DATAGRAM - 32 - HASHES_PER_PACKET * HASH_SIZE) / I::SIZE) as u64
+    }
+
+    /// Tells every peer. A datagram that can't be sent is a lost one: the next
+    /// has all of it again.
+    fn send(&mut self) {
         let local = usize::from(self.config.local);
         let latest = self.local_next - 1;
-        for index in 0..self.peers.len() {
-            let peer = &self.peers[index];
-            let player = usize::from(peer.player);
+        for peer in &self.peers {
             let first = peer.acked + 1;
-            let room = (MAX_DATAGRAM - 32 - HASHES_PER_PACKET * 16) / I::SIZE;
-            let count = latest.saturating_sub(first - 1).min(room as u64) as u16;
+            let count = latest.saturating_sub(first - 1).min(Self::room());
             self.packet.clear();
-            self.packet.extend(MAGIC);
-            self.packet.push(VERSION);
-            self.packet.push(self.config.local);
-            self.packet.extend(self.contiguous[player].to_le_bytes());
-            self.packet.extend(first.to_le_bytes());
-            self.packet.extend(count.to_le_bytes());
+            let mut w = Writer(&mut self.packet);
+            w.bytes(&MAGIC);
+            w.u8(VERSION);
+            w.u8(self.config.local);
+            w.u64(self.contiguous[usize::from(peer.player)]);
+            w.u64(first);
+            w.u16(count as u16);
             let mut buffer = [0u8; 256];
-            for frame in first..first + u64::from(count) {
+            for frame in first..first + count {
                 let input = self.inputs[local].get(&frame).cloned().unwrap_or_default();
                 input.write(&mut buffer[..I::SIZE]);
-                self.packet.extend_from_slice(&buffer[..I::SIZE]);
+                w.bytes(&buffer[..I::SIZE]);
             }
-            let recent: Vec<(u64, u64)> = self
-                .hashes
-                .range(..=self.finalized)
-                .rev()
-                .take(HASHES_PER_PACKET)
-                .filter(|(frame, _)| **frame > 0)
-                .map(|(f, h)| (*f, h.value()))
-                .collect();
-            self.packet.push(recent.len() as u8);
+            let recent = self.hashes.range(..=self.finalized).rev();
+            let recent = recent.take(HASHES_PER_PACKET).filter(|(f, _)| **f > 0);
+            w.u8(recent.clone().count() as u8);
             for (frame, hash) in recent {
-                self.packet.extend(frame.to_le_bytes());
-                self.packet.extend(hash.to_le_bytes());
+                w.u64(*frame);
+                w.u64(hash.value());
             }
-            let addr = self.peers[index].addr.clone();
-            self.transport
-                .send(&addr, &self.packet)
-                .map_err(NetError::Transport)?;
-            self.stats.packets_sent += 1;
+            if self.transport.send(&peer.addr, &self.packet).is_ok() {
+                self.stats.packets_sent += 1;
+            }
         }
-        Ok(())
     }
 
     fn receive(&mut self) -> Result<(), NetError<S::Error>> {
@@ -495,92 +507,75 @@ impl<I: NetInput, S: Simulation<Input = Vec<I>>, T: Transport> Session<I, S, T> 
         Ok(())
     }
 
+    /// Takes in a packet; false if it is none of a peer's. Nothing is changed
+    /// then.
     fn accept(&mut self, from: &T::Addr, bytes: &[u8]) -> bool {
-        let mut reader = Reader(bytes);
-        let Some(header) = reader.take(4) else {
+        let read = || {
+            let mut r = Reader(bytes);
+            if r.take(2)? != MAGIC || r.u8()? != VERSION {
+                return None;
+            }
+            let (player, ack, first, count) = (r.u8()?, r.u64()?, r.u64()?, r.u16()?);
+            first.checked_add(count.into())?;
+            let inputs = r.take(usize::from(count) * I::SIZE)?;
+            let hashes = usize::from(r.u8()?);
+            Some((player, ack, first, inputs, r.take(hashes * HASH_SIZE)?))
+        };
+        let Some((player, ack, first, inputs, hashes)) = read() else {
             return false;
         };
-        if header[..2] != MAGIC || header[2] != VERSION {
-            return false;
-        }
-        let player = header[3];
-        let Some(index) = self
-            .peers
-            .iter()
-            .position(|p| p.player == player && p.addr == *from)
-        else {
+        let is_theirs = |p: &&mut Peer<T::Addr>| p.player == player && p.addr == *from;
+        let Some(peer) = self.peers.iter_mut().find(is_theirs) else {
             return false;
         };
-        let (Some(ack), Some(first), Some(count)) = (reader.u64(), reader.u64(), reader.u16())
-        else {
-            return false;
-        };
-        let Some(payload) = reader.take(usize::from(count) * I::SIZE) else {
-            return false;
-        };
-        let Some(hash_count) = reader.take(1) else {
-            return false;
-        };
-        let mut hashes = Vec::new();
-        for _ in 0..hash_count[0] {
-            let (Some(frame), Some(hash)) = (reader.u64(), reader.u64()) else {
-                return false;
-            };
-            hashes.push((frame, hash));
-        }
         let slot = usize::from(player);
+        // A peer starts at the first frame that we don't have, or before it.
         let known = self.contiguous[slot];
-        for (i, chunk) in payload.chunks_exact(I::SIZE).enumerate() {
-            let frame = first + i as u64;
-            if frame > known && !self.inputs[slot].contains_key(&frame) {
-                self.inputs[slot].insert(frame, I::read(chunk));
+        let wanted = known + 1..=known + Self::room();
+        for (input, frame) in inputs.chunks_exact(I::SIZE).zip(first..) {
+            if wanted.contains(&frame) {
+                let read = || I::read(input);
+                self.inputs[slot].entry(frame).or_insert_with(read);
             }
         }
-        self.update_contiguous(slot);
-        let peer = &mut self.peers[index];
         peer.acked = peer.acked.max(ack.min(self.local_next - 1));
         peer.last_heard = Instant::now();
         if !peer.connected {
             peer.connected = true;
             self.events.push(NetEvent::Reconnected { player });
         }
-        for (frame, hash) in hashes {
-            if frame <= self.finalized {
-                if let Some(local) = self.journal.iter().rev().find(|r| r.tick.value() == frame)
-                    && local.hash.value() != hash
-                    && !self.events.iter().any(|e| {
-                        matches!(e, NetEvent::Desync { tick, player: p, .. } if tick.value() == frame && *p == player)
-                    })
-                {
-                    self.events.push(NetEvent::Desync {
-                        tick: Tick::new(frame),
-                        player,
-                        local: local.hash,
-                        remote: StateHash::new(hash),
-                    });
+        // The newest comes first in the packet.
+        for hash in hashes.rchunks_exact(HASH_SIZE) {
+            let mut r = Reader(hash);
+            let (Some(frame), Some(remote)) = (r.u64(), r.u64()) else {
+                continue;
+            };
+            if frame > self.finalized {
+                // Nobody can confirm a frame without our input for it.
+                if frame < self.local_next {
+                    peer.remote_hashes.insert(frame, remote);
                 }
-            } else {
-                self.peers[index].remote_hashes.insert(frame, hash);
+            } else if let Some(local) = self.hashes.get(&frame) {
+                self.events.extend(peer.compare(frame, *local, remote));
             }
         }
+        self.update_contiguous(slot);
         true
     }
 }
 
-struct Reader<'a>(&'a [u8]);
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        if self.0.len() < n {
+impl<A> Peer<A> {
+    /// Compares hashes of a frame that both have confirmed, once.
+    fn compare(&mut self, frame: u64, local: StateHash, remote: u64) -> Option<NetEvent> {
+        if frame <= self.compared {
             return None;
         }
-        let (head, rest) = self.0.split_at(n);
-        self.0 = rest;
-        Some(head)
-    }
-    fn u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-    fn u16(&mut self) -> Option<u16> {
-        Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
+        self.compared = frame;
+        (remote != local.value()).then(|| NetEvent::Desync {
+            tick: Tick::new(frame),
+            player: self.player,
+            local,
+            remote: StateHash::new(remote),
+        })
     }
 }

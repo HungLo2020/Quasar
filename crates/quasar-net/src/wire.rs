@@ -13,6 +13,9 @@ impl Writer<'_> {
     pub fn u32(&mut self, v: u32) {
         self.0.extend_from_slice(&v.to_le_bytes());
     }
+    pub fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
     pub fn f32(&mut self, v: f32) {
         self.u32(v.to_bits());
     }
@@ -45,6 +48,9 @@ impl<'a> Reader<'a> {
     pub fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
+    pub fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
     pub fn f32(&mut self) -> Option<f32> {
         self.u32().map(f32::from_bits)
     }
@@ -69,9 +75,4 @@ impl<'a> Reader<'a> {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-}
-
-/// `a` is newer than `b` in wrapping 16-bit sequence space.
-pub fn newer(a: u16, b: u16) -> bool {
-    a != b && a.wrapping_sub(b) < 0x8000
 }
