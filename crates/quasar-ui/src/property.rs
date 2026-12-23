@@ -87,13 +87,13 @@ impl PropertyRow {
     /// the numbers that the proportions are taken from.
     fn with_numbers(&self, from: &[f64; 4], index: usize, number: f64) -> PropertyValue {
         let mut out = with_number(&self.value, index, number);
-        if let PropertyValue::Numbers { values, .. } = &mut out
+        if let PropertyValue::Numbers { values, speed, .. } = &mut out
             && self.linked == Some(true)
             && let Some(old) = from.get(index).filter(|old| **old != 0.0)
         {
             for (i, (value, from)) in values.iter_mut().zip(from).enumerate() {
                 if i != index {
-                    *value = (from * number / old * 1e4).round() / 1e4;
+                    *value = rounded(from * number / old, *speed);
                 }
             }
         }
@@ -188,6 +188,19 @@ fn number_text(v: f64, integer: bool) -> String {
     // room for three numbers in a row.
     let v = (v * 1e4).round() / 1e4;
     format!("{}", if v == 0.0 { 0.0 } else { v })
+}
+
+/// `v` without the noise of adding up: four digits after the point, or as
+/// many as dragging in steps of `speed` needs.
+fn rounded(v: f64, speed: f64) -> f64 {
+    let digits = (-speed.abs().log10()).ceil().clamp(4.0, 15.0);
+    let digits = 10f64.powf(digits);
+    (v * digits).round() / digits
+}
+
+fn hint(key: &str, text: &str) -> Option<Tooltip> {
+    let text = RichSpan::Text(UiText::keyed(key, text));
+    Some(Tooltip::rich(vec![text]))
 }
 
 fn text_input(text: String) -> Widget {
@@ -361,7 +374,7 @@ impl PropertyGrid {
                         style.radius = 3.0;
                         let edge = ui.theme().dim_text;
                         ui.set_style(swatch, Some(style.with_border(1.0, edge)))?;
-                        ui.set_tooltip(swatch, Some(Tooltip::text("Choose a colour")))?;
+                        ui.set_tooltip(swatch, hint("property.color", "Choose a colour"))?;
                         buttons.push((PropertyAsk::Color, swatch));
                     }
                     let mut ids = Vec::new();
@@ -391,24 +404,27 @@ impl PropertyGrid {
             };
             if row.file {
                 let button = row_button(ui, line, "folder", "…", row_height)?;
-                ui.set_tooltip(button, Some(Tooltip::text("Choose a file")))?;
+                ui.set_tooltip(button, hint("property.file", "Choose a file"))?;
                 buttons.push((PropertyAsk::File, button));
             }
             if let Some(linked) = row.linked {
                 let (icon, about) = match linked {
-                    true => (
-                        "link",
-                        "Keeps its proportions: click to change one number alone",
-                    ),
-                    false => ("unlink", "Click to keep its proportions"),
+                    true => {
+                        let about = "Keeps its proportions: click to change one number alone";
+                        ("link", hint("property.linked", about))
+                    }
+                    false => {
+                        let about = "Click to keep its proportions";
+                        ("unlink", hint("property.unlinked", about))
+                    }
                 };
                 let button = row_button(ui, line, icon, "=", row_height)?;
-                ui.set_tooltip(button, Some(Tooltip::text(about)))?;
+                ui.set_tooltip(button, about)?;
                 buttons.push((PropertyAsk::Link, button));
             }
             if row.modified {
                 let button = row_button(ui, line, "undo", "↺", row_height)?;
-                ui.set_tooltip(button, Some(Tooltip::text("Reset")))?;
+                ui.set_tooltip(button, hint("property.reset", "Reset"))?;
                 buttons.push((PropertyAsk::Reset, button));
             } else {
                 // The fields keep their width when a button appears.
@@ -526,7 +542,8 @@ impl PropertyGrid {
     }
 
     /// Turns one event into a change, if it belongs to this grid. Bad
-    /// numbers return `Err` with the text.
+    /// numbers return `Err` with the text, and a number that was not edited
+    /// `None`: its field does not show all of its digits.
     pub fn handle(&mut self, event: &UiEvent) -> Option<Result<PropertyChange, String>> {
         let change = |path: &str, value: PropertyValue, commit: bool| PropertyChange {
             path: path.to_owned(),
@@ -540,6 +557,18 @@ impl PropertyGrid {
                     Editor::Numbers(ids) => ids.iter().position(|n| n == id)?,
                     _ => return None,
                 };
+                let shown = match &r.row.value {
+                    PropertyValue::Number { value, integer, .. } => {
+                        Some(number_text(*value, *integer))
+                    }
+                    PropertyValue::Numbers { values, .. } => {
+                        values.get(index).map(|v| number_text(*v, false))
+                    }
+                    _ => None,
+                };
+                if shown.is_some_and(|shown| shown == text.trim()) {
+                    return None;
+                }
                 let value = match &r.row.value {
                     PropertyValue::Text(_) => Ok(PropertyValue::Text(text.clone())),
                     PropertyValue::Asset(_) => Ok(PropertyValue::Asset(text.clone())),
@@ -566,7 +595,12 @@ impl PropertyGrid {
                 };
                 Some(Ok(change(&r.row.path, value, true)))
             }),
-            UiEvent::PointerPressed { id, position, .. } => {
+            UiEvent::PointerPressed {
+                id,
+                position,
+                button: PointerButton::Primary,
+                ..
+            } => {
                 let (row, element) = self.rows.iter().enumerate().find_map(|(i, r)| {
                     let element = r.handles.iter().position(|h| h == id)?;
                     Some((i, element))
@@ -593,12 +627,14 @@ impl PropertyGrid {
                 id,
                 position,
                 modifiers,
+                button: PointerButton::Primary,
                 ..
             }
             | UiEvent::PointerReleased {
                 id,
                 position,
                 modifiers,
+                button: PointerButton::Primary,
                 ..
             } => {
                 let drag = self.dragging?;
@@ -621,7 +657,7 @@ impl PropertyGrid {
                     _ => return None,
                 };
                 let speed = if modifiers.shift { speed * 0.1 } else { speed };
-                let value = ((drag.value + dx * speed) * 1e4).round() / 1e4;
+                let value = rounded(drag.value + dx * speed, speed);
                 let value = r.row.with_numbers(&drag.from, drag.element, value);
                 Some(Ok(change(&r.row.path, value, commit)))
             }
@@ -785,6 +821,59 @@ mod tests {
             inside: true,
         };
         assert!(g.handle(&release).unwrap().unwrap().commit);
+    }
+
+    fn small_number() -> (PropertyGrid, NodeId, NodeId) {
+        let mut ui = Ui::new(Theme::modern());
+        let root = ui.add_root(Widget::Spacer, LayoutItem::fill(), Layer::Normal, false);
+        let value = PropertyValue::Number {
+            value: 0.333_333_34,
+            speed: 0.000_01,
+            integer: false,
+        };
+        let rows = vec![PropertyRow::new("small", "Small", value)];
+        let grid = PropertyGrid::build(&mut ui, root, rows, 80.0, 24.0).unwrap();
+        let (field, handle) = (grid.editor_node("small"), grid.handle_node("small", 0));
+        let (field, handle) = (field.unwrap(), handle.unwrap());
+        (grid, field, handle)
+    }
+
+    #[test]
+    fn a_field_that_was_not_edited_changes_nothing() {
+        let (mut grid, field, _) = small_number();
+        let mut submit = |text: &str| {
+            let text = text.to_owned();
+            grid.handle(&UiEvent::Submitted { id: field, text })
+        };
+        assert_eq!(submit("0.3333"), None);
+        assert!(submit("0.333").unwrap().unwrap().commit);
+    }
+
+    #[test]
+    fn dragging_keeps_the_digits_of_small_steps_and_needs_the_primary_button() {
+        let (mut grid, _, id) = small_number();
+        let mut drag = |button, dx| {
+            let modifiers = Default::default();
+            let position = Vec2::new(0.0, 0.0);
+            grid.handle(&UiEvent::PointerPressed {
+                id,
+                button,
+                position,
+                modifiers,
+                clicks: 1,
+            });
+            let delta = Vec2::new(dx, 0.0);
+            grid.handle(&UiEvent::Dragged {
+                id,
+                button,
+                position: delta,
+                delta,
+                modifiers,
+            })
+        };
+        assert_eq!(drag(PointerButton::Secondary, 3.0), None);
+        let change = drag(PointerButton::Primary, 3.0).unwrap().unwrap();
+        assert!(matches!(change.value, PropertyValue::Number { value, .. } if value == 0.33336));
     }
 
     #[test]

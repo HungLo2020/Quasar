@@ -526,6 +526,11 @@ so longer translations reflow. `Ui::locale_revision` tells a game when to
 re-format dynamic text, and `Localization::format` / `format_count` fill
 `{name}` placeholders and pick `.zero` / `.one` / `.other` plural variants.
 
+The ready-made parts have keys of their own: `controls.reset`, `controls.press`,
+`dock.empty`, `dock.maximized`, `property.color`, `property.file`,
+`property.linked`, `property.unlinked`, `property.reset`, `picker.code` and
+`picker.strength`.
+
 QA hooks: `Ui::missing_keys` lists keys without a translation in the
 current tree, `StringTable::missing_from` compares tables, and
 `StringTable::pseudo` builds an accented, ~40% longer pseudo-locale that
@@ -703,4 +708,5 @@ and names the problem in the command that matched furthest; `suggest` lists
 completions for the word being typed plus the usage of every command the
 line still matches. `Console` keeps the line (a `LineEditor`), a log,
 history (Up/Down on an empty line), suggestion selection and Tab
-completion, and `build`s its widgets into any `Ui` each frame.
+completion, and `build`s its widgets into any `Ui` each frame, scrolled to the
+caret when the line is longer than the width it is given.
