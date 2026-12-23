@@ -153,7 +153,10 @@ impl SpriteSheet {
                 return Err("`frame` needs the width and height of a frame".into());
             }
             let along = |size: u32, frame: u32| {
-                (size + self.spacing).saturating_sub(2 * self.margin) / (frame + self.spacing)
+                let [size, frame, spacing, margin] =
+                    [size, frame, self.spacing, self.margin].map(u64::from);
+                // Never more than `size`.
+                ((size + spacing).saturating_sub(2 * margin) / (frame + spacing)) as u32
             };
             let (across, down) = (along(width, w), along(height, h));
             if self.columns == 0 {
@@ -164,7 +167,7 @@ impl SpriteSheet {
                     "the picture has {width} by {height} pixels, too few for its frames"
                 ));
             }
-            let most = self.columns * down;
+            let most = self.columns.saturating_mul(down);
             if self.count == 0 {
                 self.count = most;
             }
@@ -271,6 +274,16 @@ mod tests {
         assert_eq!(packed.area(1), Some([8, 0, 30, 8]));
         assert!(packed.fit([38, 8]).is_ok());
         assert!(packed.fit([37, 8]).is_err());
+        // Numbers no picture has are an error too.
+        for (margin, spacing) in [(0, u32::MAX), (u32::MAX, 0), (u32::MAX, u32::MAX)] {
+            let mut odd = SpriteSheet {
+                frame: [2, 2],
+                margin,
+                spacing,
+                ..Default::default()
+            };
+            assert!(odd.fit([1, 1]).is_err());
+        }
     }
 
     #[test]
