@@ -179,6 +179,10 @@ name = "levels"
 required-features = ["navigation", "physics-3d", "sound", "voxel"]
 
 [[test]]
+name = "prefabs"
+required-features = ["scenes"]
+
+[[test]]
 name = "scenes"
 required-features = ["scene-tools", "voxel"]
 

@@ -278,7 +278,7 @@ pub struct AnimationState {
 
 /// Keeps an entity on a bone of an animated model: a sword in a hand, a hat
 /// on a head, a camera behind the eyes. Make it a child of the entity with
-/// the model's [`Mesh`]; its [`Transform`](crate::Transform) then counts from the bone.
+/// the model's [`Mesh`]; its [`Transform`] then counts from the bone.
 ///
 /// ```json
 /// {"id": "sword", "parent": "knight", "components": {
@@ -287,7 +287,7 @@ pub struct AnimationState {
 ///
 /// It follows where the bone is and how it is turned, not its size. This is
 /// about what is seen: like the pose itself, it changes with every frame, and
-/// [`GlobalTransform`](crate::GlobalTransform) and physics know nothing of it.
+/// [`GlobalTransform`] and physics know nothing of it.
 /// [`DrawnTransforms`](crate::DrawnTransforms) has the place.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

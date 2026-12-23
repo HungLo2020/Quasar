@@ -437,7 +437,7 @@ pub(super) fn animate(
 ) {
     let Some(models) = models else { return };
     let seconds = clock.shown(time.delta).as_secs_f32();
-    if seconds == 0.0 {
+    if clock.is_frozen() && seconds == 0.0 {
         return;
     }
     for (mesh, animation, mut state) in &mut entities {

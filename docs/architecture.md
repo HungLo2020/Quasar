@@ -68,7 +68,7 @@ has to move into the library, not a pattern to follow.
 |---|---|---|---|
 | `quasar-physics` | `Body`, `Velocity`, `Force`, `Collider`, `Touching`, `Joint`, `Character`, `CharacterState`, `Vehicle`, `VehicleState`, `Wheel`, `WheelState`, `Seat`, `Sitting` | Raw Rapier handles, snapshots, smooth voxel ground | |
 | `quasar-nav` | `Agent`, `AgentState` | Navigation meshes, flow fields | |
-| `quasar-animation` | `Animation`, `AnimationState`, `Animator`, `AnimatorState` | Layered state machines, clips for arbitrary values | |
+| `quasar-animation` | `Animation`, `AnimationState`, `Animator`, `AnimatorState`, `OnBone` | Layered state machines, clips for arbitrary values | |
 | `quasar-audio` | `Sound`, `SoundState`, `SoundListener` | Limiter, HRTF, random variation | |
 | `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera` | Decals, volumetric fog, instanced props | |
 | `quasar-render-2d` | `Lighting2d`, `Light2d`, `BlocksLight` | Canvas, palettes, masks | |
@@ -85,7 +85,7 @@ has to move into the library, not a pattern to follow.
 
 These components belong to the engine layer itself and have no library under them: `Transform`,
 `GlobalTransform`, `WorldPosition`, `Synced`, `MovingOrigin`, `Motion`, `Level`, `InLevel`, `Kind`,
-`Turn`, `Dice`, `FollowCamera`, `ChaseCamera` and `DayTime`.
+`Turn`, `Dice`, `Hidden`, `OutOfSight`, `FollowCamera`, `ChaseCamera` and `DayTime`.
 
 These crates are called from code and have no component: `quasar-app`, `quasar-config`,
 `quasar-core`, `quasar-desktop`, `quasar-diagnostics`, `quasar-document`, `quasar-frame`,
