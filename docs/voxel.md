@@ -104,8 +104,9 @@ Batches, change lists and chunks have deterministic binary encodings in
 
 ## Queries and propagation
 
-- `Volume::raycast` runs a DDA with a `TieBreak` policy and a hit callback
-  for sub-cell shapes. `raycast_density` refines hits to the surface.
+- `Volume::raycast` finds the first solid voxel with a `TieBreak` policy.
+  `traverse` visits every cell along a ray and lets a callback decide hits,
+  for shapes smaller than a cell. `raycast_density` refines hits to the surface.
   `overlaps` and `sweep_aabb` do AABB collision against solid cells.
   For character movement, `clip_axis` clips a box's move along one axis in
   `f64` (exact at world scale, touching cells within an epsilon don't
@@ -120,7 +121,8 @@ Batches, change lists and chunks have deterministic binary encodings in
   visit order. `add` seeds new light, and seeds equal to the current level
   re-spread into newly loaded neighbours. `update` recomputes the region
   after opacity or emission edits and matches a full rebuild, also when the
-  edit makes a cell block light it used to pass on. `sky_seeds` seeds sky
+  edit makes a cell block light it used to pass on (list the target of a link
+  too when the cell it starts from was edited). `sky_seeds` seeds sky
   light down columns. A game that must reproduce another engine's
   incremental results exactly (even path-dependent ones) drives the steps
   itself: `remove` clears seed cells and their dependants by a `Dependency`
@@ -175,7 +177,7 @@ Batches, change lists and chunks have deterministic binary encodings in
   1.05 times its time, with the same writes in the same order.
 - `Up` says which way is up: `Up::Fixed(face)` (`Up::Y` for most worlds) or
   `Up::Radial { center }` for a cube planet, where each cell's up is the axis
-  it lies furthest along from the centre. `at(cell)` gives a face for grid
+  it lies furthest along from the centre (the least corner of cell `center`). `at(cell)` gives a face for grid
   rules and `vector(point)` a smooth direction for cameras and physics.
   `quasar-voxel-world` sky light, `quasar-nav`'s walkable grids and
   `FarTerrain::facing` take it, so planets and wall-walking worlds use the

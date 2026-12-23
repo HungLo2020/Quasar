@@ -40,6 +40,18 @@ impl ChannelDef {
     pub fn stored_len<L: ChunkLayout>(&self) -> usize {
         coarse_len::<L>(self.shift)
     }
+
+    /// What is left of `value` when this channel stores it: the bits that
+    /// fit.
+    #[inline]
+    pub fn stored(&self, value: u32) -> u32 {
+        match self.raw {
+            RawKind::U8 if self.kind == StorageKind::Nibble => value & 15,
+            RawKind::U8 => value & 0xff,
+            RawKind::U16 => value & 0xffff,
+            RawKind::U32 => value,
+        }
+    }
 }
 
 /// Values per chunk of `L` for a channel of resolution `shift`.
@@ -111,6 +123,16 @@ impl<T> ChannelId<T> {
             shift,
             _value: PhantomData,
         }
+    }
+}
+
+/// The raw value that a channel of `kind` keeps of `value`.
+#[inline]
+fn stored<T: Value>(value: T, kind: StorageKind) -> T::Raw {
+    let raw = value.to_raw();
+    match kind {
+        StorageKind::Nibble => <T::Raw as Raw>::from_u32(raw.to_u32() & 15),
+        _ => raw,
     }
 }
 
@@ -354,14 +376,9 @@ impl<L: ChunkLayout> Chunk<L> {
         let def = &schema.channels()[id.index()];
         let storage = <T::Raw as Raw>::data_mut(&mut self.channels[id.index()])
             .expect("channel raw width mismatch");
-        let old = storage.set(
-            def.stored_len::<L>(),
-            index,
-            value.to_raw(),
-            def.kind,
-            &*def.policy,
-        );
-        if old != value.to_raw() {
+        let value = stored(value, def.kind);
+        let old = storage.set(def.stored_len::<L>(), index, value, def.kind, &*def.policy);
+        if old != value {
             self.bump();
         }
         T::from_raw(old)
@@ -374,6 +391,7 @@ impl<L: ChunkLayout> Chunk<L> {
         value: u32,
     ) -> u32 {
         let def = &schema.channels()[channel];
+        let value = def.stored(value);
         let old = self.channels[channel].set_u32(def.stored_len::<L>(), index, value, def);
         if old != value {
             self.bump();
@@ -391,18 +409,19 @@ impl<L: ChunkLayout> Chunk<L> {
             len,
             "write_all needs one value per stored cell"
         );
-        let first = values[0].to_raw();
-        let storage = if values.iter().all(|v| v.to_raw() == first) {
+        let first = stored(values[0], def.kind);
+        let storage = if values.iter().all(|v| stored(*v, def.kind) == first) {
             Storage::Uniform(first)
         } else {
-            let raw: Vec<T::Raw> = values.iter().map(|v| v.to_raw()).collect();
+            let raw: Vec<T::Raw> = values.iter().map(|v| stored(*v, def.kind)).collect();
             match def.kind {
                 StorageKind::Dense => Storage::Dense(raw.into_boxed_slice()),
                 StorageKind::Paletted => {
                     Storage::Paletted(Box::new(Paletted::of(&raw, &*def.policy)))
                 }
                 _ => {
-                    let mut storage = Storage::Uniform(first);
+                    // A sparse chunk lists what differs from this value.
+                    let mut storage = Storage::Uniform(<T::Raw as Raw>::from_u32(def.default));
                     for (i, v) in raw.iter().enumerate() {
                         storage.set(len, i, *v, def.kind, &*def.policy);
                     }
@@ -413,7 +432,8 @@ impl<L: ChunkLayout> Chunk<L> {
         self.channels[id.index()] = <T::Raw as Raw>::wrap(storage);
         self.bump();
     }
-    /// Fills a channel with one value.
+    /// Fills a channel with one value, which must be one the channel can
+    /// store (0..=15 for nibbles).
     pub fn fill<T: Value>(&mut self, id: ChannelId<T>, value: T) {
         self.channels[id.index()] = <T::Raw as Raw>::wrap(Storage::Uniform(value.to_raw()));
         self.bump();
@@ -454,6 +474,34 @@ mod tests {
         schema.channel("block", StorageKind::Paletted, 0u16);
         let chunk = Chunk::<crate::layout::Cube16>::new(&schema);
         assert!(chunk.memory_bytes() <= 64, "{}", chunk.memory_bytes());
+    }
+
+    #[test]
+    fn values_that_do_not_fit_a_nibble_keep_their_low_bits_everywhere() {
+        use crate::layout::Cube16;
+        let mut schema = Schema::new();
+        let light = schema.channel("light", StorageKind::Nibble, 0u8);
+        let mut chunk = Chunk::<Cube16>::new(&schema);
+        chunk.write_all(&schema, light, &[200u8; 4096]);
+        assert_eq!(chunk.get_index(light, 9), 8);
+        let revision = chunk.revision();
+        assert_eq!(chunk.set_index(&schema, light, 9, 24), 8);
+        assert_eq!(chunk.revision(), revision, "nothing changed");
+    }
+
+    #[test]
+    fn sparse_chunks_only_list_what_is_not_the_default() {
+        use crate::layout::Cube16;
+        let mut schema = Schema::new();
+        let part = schema.channel("part", StorageKind::Sparse, 0u32);
+        let mut values = vec![0u32; 4096];
+        values[0] = 7;
+        let mut chunk = Chunk::<Cube16>::new(&schema);
+        chunk.write_all(&schema, part, &values);
+        let Storage::Sparse(sparse) = chunk.storage(part) else {
+            panic!("not sparse")
+        };
+        assert_eq!(sparse.entries(), &[(0, 7)]);
     }
 
     #[test]

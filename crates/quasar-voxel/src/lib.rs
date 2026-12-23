@@ -47,6 +47,7 @@ mod chunk;
 pub mod codec;
 mod connect;
 mod dense;
+mod dirty;
 mod edit;
 #[cfg(feature = "jobs")]
 mod gen_queue;

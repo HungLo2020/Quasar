@@ -9,8 +9,8 @@ use quasar_math::{IVec3, UVec3};
 ///
 /// A word holds red, green, blue and sky light in 7 bits each, from the
 /// lowest, then how open the cell is to light from outside its grid in 3
-/// bits, and a top bit for cells that light doesn't get into (which faces
-/// don't take light from). Cells are in `x`, `y`, `z` order, `x`
+/// bits. The top bit marks cells that block light; faces take no light from
+/// them. Cells are in `x`, `y`, `z` order, `x`
 /// fastest, from `(-1, -1, -1)`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LightBrick {
