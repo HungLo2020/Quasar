@@ -142,7 +142,10 @@ impl Default for VoxelRendererConfig {
 /// output with `place(instance, local_position, normal)`, then fill `uv`,
 /// `material0`/`material1`, `ao`, `light` and `tint`. Extra data for a
 /// fragment program ([`VoxelPrograms`]) goes in `custom` (interpolated) and
-/// `custom_flat` (flat); both default to zero. Smooth (surface-net)
+/// `custom_flat` (flat); both default to zero. Light per cell
+/// ([`VoxelRenderer::set_chunk_light`]) goes into `light` afterwards, unless
+/// the WGSL has `const CUSTOM_READS_CELLS: bool = true;` and the function
+/// calls `cell_light` itself. Smooth (surface-net)
 /// geometry keeps its built-in format.
 #[derive(Clone)]
 pub struct VoxelVertexFormat {
@@ -468,8 +471,6 @@ pub struct VoxelStats {
     pub records: usize,
     /// Records rejected on the CPU.
     pub cpu_culled: usize,
-    /// Records culled on the GPU (`multi_draw_indirect` path).
-    pub gpu_culled_records: usize,
     pub triangles: usize,
     /// Multi-draw calls, of the GPU-culled path and of
     /// [`batched_draws`](Self::batched_draws).
@@ -489,7 +490,9 @@ pub struct VoxelStats {
     pub facing_culled: usize,
 }
 
-/// Commands to submit in order with the caller's other passes.
+/// Commands to submit in order with the caller's other passes. They also
+/// carry the uploads of what changed since the last pass, so don't drop them
+/// without submitting them.
 pub struct PreparedVoxels {
     pub commands: CommandBuffer,
     pub stats: VoxelStats,
@@ -526,6 +529,8 @@ struct Translucent {
     /// Order set by the game ([`VoxelRenderer::set_translucent_order`]):
     /// not re-sorted.
     fixed: bool,
+    /// `order` has yet to go to the GPU.
+    stale: bool,
 }
 
 struct ChunkData {
@@ -655,18 +660,22 @@ pub struct VoxelRenderer {
     cull_group: Option<(u64, BindGroup)>,
     /// Chunks with translucent layers (re-sorted per frame).
     translucent_keys: std::collections::BTreeSet<ChunkKey>,
+    /// Chunks with a [stale](Translucent::stale) order, and those whose order
+    /// the pass being prepared uploads.
+    stale_orders: Vec<ChunkKey>,
+    sent_orders: Vec<ChunkKey>,
     pass_modules: HashMap<u64, pass::ProgramModules>,
     pass_pipelines: HashMap<pass::ProgramPipelineKey, RenderPipeline>,
     cell_lights: cell_light::CellLights,
 }
 
-/// Per-frame draw inputs reused while geometry and filters are unchanged.
+/// Draw inputs of all layers, reused while geometry and filters are unchanged.
 #[derive(Default)]
 struct CullCache {
     version: u64,
-    layers: Vec<u8>,
-    records: usize,
-    occlusion_culled: usize,
+    /// Per layer.
+    records: [usize; 3],
+    occlusion_culled: [usize; 3],
     /// (layer, stream, page, byte offset, count, triangles)
     indirect: Vec<(u8, u8, u32, u64, u32, usize)>,
     /// Records culled on the CPU each frame: (layer, record).
@@ -771,12 +780,16 @@ impl VoxelRenderer {
                 "voxel page size must be 64 KiB..=max storage binding size",
             ));
         }
+        const NOT_READ: &str = "const CUSTOM_READS_CELLS: bool = false;\n";
         let custom_wgsl = match &custom {
-            Some(f) => format!(
-                "const CUSTOM_WORDS: u32 = {}u;\n{}",
-                f.words_per_quad, f.wgsl
-            ),
+            Some(f) => {
+                let own = f.wgsl.contains("const CUSTOM_READS_CELLS");
+                let reads = if own { "" } else { NOT_READ };
+                let words = f.words_per_quad;
+                format!("const CUSTOM_WORDS: u32 = {words}u;\n{reads}{}", f.wgsl)
+            }
             None => "const CUSTOM_WORDS: u32 = 1u;\n\
+                const CUSTOM_READS_CELLS: bool = false;\n\
                 fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {\n\
                 \x20   return place(instance, vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0));\n}\n"
                 .to_string(),
@@ -870,14 +883,6 @@ impl VoxelRenderer {
                 compilation_options: Default::default(),
                 cache: None,
             });
-        let empty_shadow = texture_2d(
-            &gpu.device,
-            "voxel empty shadow",
-            1,
-            1,
-            DEPTH_FORMAT,
-            TextureUsages::TEXTURE_BINDING,
-        )?;
         // A 2-layer array view is required by the binding type.
         let empty_shadow = gpu
             .device
@@ -891,7 +896,7 @@ impl VoxelRenderer {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
-                format: empty_shadow.format(),
+                format: DEPTH_FORMAT,
                 usage: TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
@@ -978,6 +983,8 @@ impl VoxelRenderer {
             cull_cache: None,
             cull_group: None,
             translucent_keys: std::collections::BTreeSet::new(),
+            stale_orders: Vec::new(),
+            sent_orders: Vec::new(),
             pass_modules: HashMap::new(),
             pass_pipelines: HashMap::new(),
             cell_lights: Default::default(),
@@ -1098,7 +1105,10 @@ impl VoxelRenderer {
     }
     /// Restricts colour passes for `grid` to `chunks` (for example the
     /// result of a `quasar_voxel_view::VisibilityGraph` traversal), or draws
-    /// every chunk again with `None`. Shadow passes ignore the filter.
+    /// every chunk again with `None`. Only [`prepare`](Self::prepare) looks at
+    /// it: shadow passes, the game's own [`prepare_pass`](Self::prepare_pass)
+    /// and chunks listed in [`VoxelPassOptions::translucent_order`] are drawn
+    /// without the filter.
     pub fn set_visible_chunks(&mut self, grid: GridId, chunks: Option<&[IVec3]>) {
         match chunks {
             Some(chunks) => {
@@ -1378,6 +1388,7 @@ impl VoxelRenderer {
                 },
                 allocation,
                 fixed,
+                stale: false,
             });
         } else {
             self.insert_groups(
@@ -1415,8 +1426,7 @@ impl VoxelRenderer {
     ) -> GraphicsResult<UploadStats> {
         let mut data = self.begin_chunk(key, placement)?;
         let mut stats = UploadStats::default();
-        // Reused staging bytes: steady-state uploads do not allocate (except
-        // the CPU copy translucent layers keep for re-sorting).
+        // The staging bytes are reused.
         let mut bytes = std::mem::take(&mut self.upload_scratch);
         let result = self.upload_layers(gpu, key, mesh, &mut data, &mut bytes, &mut stats);
         self.upload_scratch = bytes;
@@ -1509,6 +1519,7 @@ impl VoxelRenderer {
                             order: Vec::new(),
                             allocation,
                             fixed: false,
+                            stale: false,
                         });
                     }
                 }
@@ -2190,11 +2201,12 @@ impl VoxelRenderer {
         group
     }
 
-    fn grid_matrix(&self, slot: u32, origin: DVec3) -> Mat4 {
-        match self.grid_slots.get(slot as usize).and_then(Option::as_ref) {
-            Some(slot) => slot.camera_relative(origin),
-            None => Mat4::IDENTITY,
-        }
+    /// Where each grid slot is relative to a camera at `origin`.
+    fn grid_matrices(&self, origin: DVec3) -> Vec<Mat4> {
+        let matrix = |slot: &Option<GridSlot>| {
+            slot.map_or(Mat4::IDENTITY, |slot| slot.camera_relative(origin))
+        };
+        self.grid_slots.iter().map(matrix).collect()
     }
 
     fn instance_grid(&self, instance: u32) -> u32 {
@@ -2219,11 +2231,11 @@ impl VoxelRenderer {
         }
     }
 
-    /// Re-sorts translucent chunks whose camera side changed.
-    /// Sorts the quads of `only`, or of all chunks, for `camera`.
-    fn resort(&mut self, gpu: &Gpu, camera: DVec3, only: Option<&[ChunkKey]>) -> usize {
+    /// Sorts the translucent quads of `only`, or of all chunks, for `camera`
+    /// where it crossed the plane of one. Returns how many layers have
+    /// another order now; [`upload_orders`](Self::upload_orders) sends it.
+    fn resort(&mut self, camera: DVec3, only: Option<&[ChunkKey]>) -> usize {
         let mut resorted = 0;
-        let mut bytes = std::mem::take(&mut self.upload_scratch);
         let all = only.is_none().then_some(&self.translucent_keys);
         for &key in all.into_iter().flatten().chain(only.into_iter().flatten()) {
             if !self.translucent_keys.contains(&key) {
@@ -2248,17 +2260,61 @@ impl VoxelRenderer {
             .as_vec3();
             for t in &mut data.translucent {
                 if !t.fixed && t.sorter.sort_keys(&t.keys, local, &mut t.order) {
-                    Self::ordered_bytes(&t.words, &t.order, &mut bytes);
-                    let buffer =
-                        &self.streams[t.stream as usize].buffers[t.allocation.page as usize];
-                    gpu.queue
-                        .write_buffer(buffer, t.allocation.range.offset, &bytes);
+                    t.stale = true;
+                    self.stale_orders.push(key);
                     resorted += 1;
                 }
             }
         }
-        self.upload_scratch = bytes;
         resorted
+    }
+
+    /// Uploads new orders of translucent quads with `encoder`, so that a pass
+    /// prepared earlier for another camera keeps its own.
+    fn upload_orders(&mut self, gpu: &Gpu, encoder: &mut CommandEncoder) {
+        if self.stale_orders.is_empty() {
+            return;
+        }
+        let mut uploads = quasar_frame::StagingBatch::new();
+        let mut bytes = std::mem::take(&mut self.upload_scratch);
+        for key in std::mem::take(&mut self.stale_orders) {
+            let Some(data) = self.chunks.get_mut(&key) else {
+                continue;
+            };
+            for t in data.translucent.iter_mut().filter(|t| t.stale) {
+                Self::ordered_bytes(&t.words, &t.order, &mut bytes);
+                let buffer = &self.streams[t.stream as usize].buffers[t.allocation.page as usize];
+                uploads.write(buffer, t.allocation.range.offset, &bytes);
+                t.stale = false;
+            }
+            self.sent_orders.push(key);
+        }
+        self.upload_scratch = bytes;
+        uploads.encode(gpu, encoder, "voxel quad orders");
+    }
+
+    /// Prepares one pass. If that fails, the uploads it recorded are lost
+    /// with its commands, and the next pass makes them again.
+    fn prepare_with(
+        &mut self,
+        gpu: &Gpu,
+        prepare: impl FnOnce(&mut Self) -> GraphicsResult<PreparedVoxels>,
+    ) -> GraphicsResult<PreparedVoxels> {
+        self.sent_orders.clear();
+        let result = checked(gpu, || prepare(self)).and_then(|result| result);
+        if result.is_err() {
+            self.instances_dirty = true;
+            self.cull_cache = None;
+            for key in std::mem::take(&mut self.sent_orders) {
+                let translucent = self.chunks.get_mut(&key).map(|c| &mut c.translucent);
+                translucent
+                    .into_iter()
+                    .flatten()
+                    .for_each(|t| t.stale = true);
+                self.stale_orders.push(key);
+            }
+        }
+        result
     }
 
     fn depth_view(&mut self, gpu: &Gpu, target: &RenderTarget) -> GraphicsResult<TextureView> {
@@ -2298,9 +2354,9 @@ impl VoxelRenderer {
         shading: &VoxelShading,
         options: &VoxelPassOptions,
     ) -> GraphicsResult<PreparedVoxels> {
-        checked(gpu, || {
-            self.prepare_inner(gpu, target, camera, lighting, shadow, shading, options)
-        })?
+        self.prepare_with(gpu, |this| {
+            this.prepare_inner(gpu, target, camera, lighting, shadow, shading, options)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2314,6 +2370,11 @@ impl VoxelRenderer {
         shading: &VoxelShading,
         options: &VoxelPassOptions,
     ) -> GraphicsResult<PreparedVoxels> {
+        if options.gbuffer.is_some() && options.programs.is_some() {
+            return Err(error(
+                "VoxelPassOptions: give the normal gbuffer or pack programs, not both",
+            ));
+        }
         self.frame += 1;
         let origin = camera.position;
         let vp = camera.relative_view_projection();
@@ -2323,7 +2384,7 @@ impl VoxelRenderer {
         let frustum = Frustum::new(vp);
         let mut stats = VoxelStats {
             resorted_chunks: if options.translucent {
-                self.resort(gpu, camera.position, options.translucent_order.as_deref())
+                self.resort(camera.position, options.translucent_order.as_deref())
             } else {
                 0
             },
@@ -2332,6 +2393,7 @@ impl VoxelRenderer {
         let depth = self.depth_view(gpu, target)?;
         let shadow_view = shadow.map(|s| s.texture_view().clone());
         let mut encoder = gpu.encoder("voxels");
+        self.upload_orders(gpu, &mut encoder);
         self.write_frame(
             gpu,
             &mut encoder,
@@ -2354,42 +2416,40 @@ impl VoxelRenderer {
             .as_ref()
             .filter(|_| options.translucent);
         // Record lists and GPU cull input only change when geometry or the
-        // visibility filter does: cache them so a static scene costs one
-        // plane upload and a dispatch per frame.
-        let layer_ids: Vec<u8> = layers
+        // visibility filter does. They are kept for all layers, so a static
+        // scene costs a plane upload and a dispatch per pass, whichever
+        // layers each pass draws.
+        let unlisted: Vec<usize> = layers
             .iter()
             .filter(|(_, l)| listed.is_none() || *l != Layer::Translucent)
-            .map(|(i, _)| *i)
+            .map(|(i, _)| usize::from(*i))
             .collect();
-        // A pass of listed chunks alone leaves the lists of the last full
-        // pass as they are.
-        let kept = layer_ids.is_empty().then(|| self.cull_cache.take());
-        let fresh = matches!(&self.cull_cache, Some(c) if c.version == self.draw_version && c.layers == layer_ids);
+        let fresh = matches!(&self.cull_cache, Some(c) if c.version == self.draw_version);
         let mut upload_records: Option<Vec<u8>> = None;
-        if !fresh {
+        // A pass of listed chunks alone needs no lists.
+        if !fresh && !unlisted.is_empty() {
             let mut cache = CullCache {
                 version: self.draw_version,
-                layers: layer_ids,
                 ..CullCache::default()
             };
             let mut cull_bytes: Vec<u8> = Vec::new();
             let filters = &self.visible_filters;
             let mut grouped: BTreeMap<(u8, u8, u32), Vec<DrawRecord>> = BTreeMap::new();
-            let records = (!cache.layers.is_empty()).then(|| self.draws.records());
-            for r in records.into_iter().flatten() {
-                let layer = layers.iter().find(|(_, l)| *l == r.key.layer);
-                let Some(&(layer_index, _)) = layer.filter(|(i, _)| cache.layers.contains(i))
-                else {
-                    continue;
+            for r in self.draws.records() {
+                let layer_index = match r.key.layer {
+                    Layer::Opaque => 0u8,
+                    Layer::Cutout => 1,
+                    Layer::Translucent => 2,
+                    Layer::Custom(_) => continue,
                 };
                 if !filters
                     .get(&r.key.grid)
                     .is_none_or(|set| set.contains(&r.key.chunk))
                 {
-                    cache.occlusion_culled += 1;
+                    cache.occlusion_culled[usize::from(layer_index)] += 1;
                     continue;
                 }
-                cache.records += 1;
+                cache.records[usize::from(layer_index)] += 1;
                 if self.gpu_cull && layer_index < 2 && r.key.stream != STREAM_SMOOTH {
                     grouped
                         .entry((layer_index, r.key.stream, r.page))
@@ -2435,11 +2495,15 @@ impl VoxelRenderer {
             upload_records = Some(cull_bytes);
             self.cull_cache = Some(cache);
         }
-        let cache = self.cull_cache.take().expect("cull cache");
-        stats.records = cache.records;
-        stats.occlusion_culled = cache.occlusion_culled;
-        let indirect = &cache.indirect;
+        let cache = self.cull_cache.take().unwrap_or_default();
+        for &layer in &unlisted {
+            stats.records += cache.records[layer];
+            stats.occlusion_culled += cache.occlusion_culled[layer];
+        }
+        let is_drawn = |layer: u8| unlisted.contains(&usize::from(layer));
+        let indirect: Vec<_> = cache.indirect.iter().filter(|i| is_drawn(i.0)).collect();
         let cull_count = cache.cull_count;
+        let models = self.grid_matrices(origin);
         // Layers whose face groups are skipped when they cannot face the
         // camera: those that cull back faces (the cutout layer is
         // double-sided).
@@ -2453,9 +2517,9 @@ impl VoxelRenderer {
                     .flat_map(|c| &c.records)
                     .filter(|r| r.key.layer == layer)
                 {
-                    let model = self.grid_matrix(self.instance_grid(r.instance), origin);
+                    let model = &models[self.instance_grid(r.instance) as usize];
                     stats.records += 1;
-                    if frustum.sees_box_in(&model, r.min, r.max) {
+                    if frustum.sees_box_in(model, r.min, r.max) {
                         direct.push((layer_index, *r));
                     } else {
                         stats.cpu_culled += 1;
@@ -2468,10 +2532,10 @@ impl VoxelRenderer {
                 if *l != layer_index {
                     continue;
                 }
-                let model = self.grid_matrix(self.instance_grid(r.instance), origin);
-                if !frustum.sees_box_in(&model, r.min, r.max) {
+                let model = &models[self.instance_grid(r.instance) as usize];
+                if !frustum.sees_box_in(model, r.min, r.max) {
                     stats.cpu_culled += 1;
-                } else if facing_mask & (1 << layer_index) != 0 && !faces_origin(&model, r) {
+                } else if facing_mask & (1 << layer_index) != 0 && !faces_origin(model, r) {
                     stats.facing_culled += 1;
                 } else {
                     visible.push(*r);
@@ -2481,7 +2545,7 @@ impl VoxelRenderer {
                 let mut keyed: Vec<(f32, DrawRecord)> = visible
                     .into_iter()
                     .map(|r| {
-                        let model = self.grid_matrix(self.instance_grid(r.instance), origin);
+                        let model = &models[self.instance_grid(r.instance) as usize];
                         (
                             model
                                 .transform_point3((r.min + r.max) * 0.5)
@@ -2495,7 +2559,8 @@ impl VoxelRenderer {
             }
             direct.extend(visible.into_iter().map(|r| (layer_index, r)));
         }
-        if cull_count > 0 {
+        // The lists are uploaded when they are made, also for later passes.
+        if cull_count > 0 && (upload_records.is_some() || !indirect.is_empty()) {
             let mut uploads = quasar_frame::StagingBatch::new();
             if let Some(cull_bytes) = &upload_records {
                 let grew_records = Self::grow(
@@ -2559,11 +2624,6 @@ impl VoxelRenderer {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(cull_count.div_ceil(64), 1, 1);
         }
-        if options.gbuffer.is_some() && options.programs.is_some() {
-            return Err(error(
-                "VoxelPassOptions: give the normal gbuffer or pack programs, not both",
-            ));
-        }
         let mut extras: Extras = [None; 7];
         let mut layer_programs: [Option<u64>; 3] = [None; 3];
         if let Some(programs) = &options.programs {
@@ -2572,6 +2632,20 @@ impl VoxelRenderer {
             }
             for (slot, (_, format)) in extras.iter_mut().zip(&programs.outputs) {
                 *slot = Some(*format);
+            }
+            // Shaders reloaded while a game runs must not pile up. This makes
+            // room before the first one: all of this pass's stay.
+            if self.program_modules.len() + programs.layers.len() > 64 {
+                self.program_modules.clear();
+                self.pipelines.retain(|(_, kind), _| {
+                    !matches!(
+                        kind,
+                        PassKind::Color {
+                            program: Some(_),
+                            ..
+                        }
+                    )
+                });
             }
             for (layer, source) in programs.layers.iter().enumerate() {
                 if let Some(source) = source {
@@ -2607,9 +2681,9 @@ impl VoxelRenderer {
         }
         let gbuffer = options.gbuffer.is_some();
         let overlay_extras = if gbuffer {
-            let mut legacy: Extras = [None; 7];
-            legacy[0] = Some(GBUFFER_FORMAT);
-            legacy
+            let mut normals: Extras = [None; 7];
+            normals[0] = Some(GBUFFER_FORMAT);
+            normals
         } else {
             extras
         };
@@ -2687,7 +2761,7 @@ impl VoxelRenderer {
             let mut recorder = Recorder::new(&mut pass);
             for &(layer_index, _) in &layers {
                 let kind = kind_for(layer_index);
-                for (l, stream, page, offset, count, triangles) in indirect.iter() {
+                for (l, stream, page, offset, count, triangles) in &indirect {
                     if *l != layer_index {
                         continue;
                     }
@@ -2710,14 +2784,14 @@ impl VoxelRenderer {
                     self.record_run(&mut recorder, pipeline, group, &runs, run, &mut stats);
                 }
             }
-            if let Some((group0, overlay_group)) = &overlay {
+            if let Some((group0, overlay_group, boxes)) = &overlay {
                 pass.set_pipeline(&self.overlay_pipelines[&(target.format, overlay_extras)]);
                 pass.set_bind_group(0, group0, &[]);
                 pass.set_bind_group(1, overlay_group, &[]);
-                pass.draw(0..options.overlays.len() as u32 * 24, 0..1);
+                pass.draw(0..boxes * 24, 0..1);
             }
         }
-        self.cull_cache = kept.unwrap_or(Some(cache));
+        self.cull_cache = Some(cache);
         Ok(PreparedVoxels {
             commands: encoder.finish(),
             stats,
@@ -2725,34 +2799,36 @@ impl VoxelRenderer {
         })
     }
 
+    /// The bind groups for `overlays` and how many of them there are to
+    /// draw: a box on a grid that is not [placed](Self::set_grid) isn't.
     fn overlay_resources(
         &mut self,
         gpu: &Gpu,
         encoder: &mut CommandEncoder,
         overlays: &[OverlayBox],
         shadow: Option<&TextureView>,
-    ) -> GraphicsResult<Option<(BindGroup, BindGroup)>> {
-        if overlays.is_empty() {
-            return Ok(None);
-        }
+    ) -> GraphicsResult<Option<(BindGroup, BindGroup, u32)>> {
         let mut bytes = Vec::new();
+        let mut boxes = 0;
         for b in overlays {
             // Counted from the region its blocks are in, like they are.
             let region = region_of(((b.min + b.max) * 0.5).floor().as_ivec3());
-            let slot = self.grid_index.get(&(b.grid, region.to_array()));
-            let (grid, base) = match slot {
-                Some(&slot) => (slot, region_base(region)),
-                None => (
-                    *self.grid_index.get(&(b.grid, [0; 3])).unwrap_or(&0),
-                    DVec3::ZERO,
-                ),
+            let slot = |region: IVec3| self.grid_index.get(&(b.grid, region.to_array()));
+            let own = slot(region).map(|slot| (*slot, region_base(region)));
+            let Some((grid, base)) = own.or_else(|| Some((*slot(IVec3::ZERO)?, DVec3::ZERO)))
+            else {
+                continue;
             };
+            boxes += 1;
             let (min, max) = ((b.min - base).as_vec3(), (b.max - base).as_vec3());
             bytes.extend(f32_bytes([
                 min.x, min.y, min.z, 0.0, max.x, max.y, max.z, 0.0,
             ]));
             bytes.extend(f32_bytes(b.color));
             bytes.extend([grid, 0, 0, 0].iter().flat_map(|v| v.to_ne_bytes()));
+        }
+        if boxes == 0 {
+            return Ok(None);
         }
         if Self::grow(
             gpu,
@@ -2788,12 +2864,13 @@ impl VoxelRenderer {
                 resource: self.overlay_buffer.as_ref().unwrap().as_entire_binding(),
             }],
         });
-        Ok(Some((group0, overlay_group)))
+        Ok(Some((group0, overlay_group, boxes)))
     }
 
     /// Depth-only pass of opaque and cutout geometry into `depth` (e.g. a
     /// render-3d [`quasar_render_3d::ShadowTarget::layer_view`]), with a world-space
-    /// light `view_projection` and the frame's camera `origin`.
+    /// light `view_projection` and the frame's camera `origin`. It doesn't
+    /// look at textures: cutout faces cast the shadow of the whole face.
     pub fn prepare_depth(
         &mut self,
         gpu: &Gpu,
@@ -2802,73 +2879,84 @@ impl VoxelRenderer {
         origin: DVec3,
         clear: bool,
     ) -> GraphicsResult<PreparedVoxels> {
-        checked(gpu, || {
-            self.frame += 1;
-            let vp = (view_projection * DMat4::from_translation(origin)).as_mat4();
-            let frustum = Frustum::new(vp);
-            let mut encoder = gpu.encoder("voxel depth");
-            self.write_frame(
-                gpu,
-                &mut encoder,
-                origin,
-                vp,
-                None,
-                &VoxelShading::default(),
-            )?;
-            let mut stats = VoxelStats::default();
-            let mut visible = Vec::new();
-            for r in self.draws.records() {
-                if r.key.layer == Layer::Translucent {
-                    continue;
-                }
-                let grid = self.instance_grid(r.instance);
-                let look = self.grid_slots[grid as usize].and_then(|s| s.look);
-                if look.is_some_and(|l| !l.casts_shadows) {
-                    continue;
-                }
-                stats.records += 1;
-                let model = self.grid_matrix(grid, origin);
-                if frustum.sees_box_in(&model, r.min, r.max) {
-                    visible.push(*r);
-                } else {
-                    stats.cpu_culled += 1;
-                }
+        self.prepare_with(gpu, |this| {
+            this.prepare_depth_inner(gpu, depth, view_projection, origin, clear)
+        })
+    }
+
+    fn prepare_depth_inner(
+        &mut self,
+        gpu: &Gpu,
+        depth: &TextureView,
+        view_projection: DMat4,
+        origin: DVec3,
+        clear: bool,
+    ) -> GraphicsResult<PreparedVoxels> {
+        self.frame += 1;
+        let vp = (view_projection * DMat4::from_translation(origin)).as_mat4();
+        let frustum = Frustum::new(vp);
+        let mut encoder = gpu.encoder("voxel depth");
+        self.write_frame(
+            gpu,
+            &mut encoder,
+            origin,
+            vp,
+            None,
+            &VoxelShading::default(),
+        )?;
+        let mut stats = VoxelStats::default();
+        let mut visible = Vec::new();
+        let models = self.grid_matrices(origin);
+        for r in self.draws.records() {
+            if r.key.layer == Layer::Translucent {
+                continue;
             }
-            for &stream in self.streams_in_use() {
-                self.pipeline(gpu, stream, PassKind::Depth)?;
+            let grid = self.instance_grid(r.instance);
+            let look = self.grid_slots[grid as usize].and_then(|s| s.look);
+            if look.is_some_and(|l| !l.casts_shadows) {
+                continue;
             }
-            let runs = Runs::new(visible.iter().map(|r| ((), r)));
-            self.upload_runs(gpu, &mut encoder, &runs)?;
-            let groups = self.run_groups(gpu, &runs);
-            {
-                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                    label: Some("voxel depth"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                        view: depth,
-                        depth_ops: Some(Operations {
-                            load: if clear {
-                                LoadOp::Clear(1.0)
-                            } else {
-                                LoadOp::Load
-                            },
-                            store: StoreOp::Store,
-                        }),
-                        stencil_ops: None,
+            stats.records += 1;
+            if frustum.sees_box_in(&models[grid as usize], r.min, r.max) {
+                visible.push(*r);
+            } else {
+                stats.cpu_culled += 1;
+            }
+        }
+        for &stream in self.streams_in_use() {
+            self.pipeline(gpu, stream, PassKind::Depth)?;
+        }
+        let runs = Runs::new(visible.iter().map(|r| ((), r)));
+        self.upload_runs(gpu, &mut encoder, &runs)?;
+        let groups = self.run_groups(gpu, &runs);
+        {
+            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("voxel depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(Operations {
+                        load: if clear {
+                            LoadOp::Clear(1.0)
+                        } else {
+                            LoadOp::Load
+                        },
+                        store: StoreOp::Store,
                     }),
-                    ..Default::default()
-                });
-                let mut recorder = Recorder::new(&mut pass);
-                for (run, group) in runs.runs.iter().zip(&groups) {
-                    let pipeline = &self.pipelines[&(run.stream, PassKind::Depth)];
-                    self.record_run(&mut recorder, pipeline, group, &runs, run, &mut stats);
-                }
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            let mut recorder = Recorder::new(&mut pass);
+            for (run, group) in runs.runs.iter().zip(&groups) {
+                let pipeline = &self.pipelines[&(run.stream, PassKind::Depth)];
+                self.record_run(&mut recorder, pipeline, group, &runs, run, &mut stats);
             }
-            Ok(PreparedVoxels {
-                commands: encoder.finish(),
-                stats,
-                submission: self.frame,
-            })
-        })?
+        }
+        Ok(PreparedVoxels {
+            commands: encoder.finish(),
+            stats,
+            submission: self.frame,
+        })
     }
 }

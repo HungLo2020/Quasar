@@ -13,6 +13,8 @@ pub fn colored_light_format() -> VoxelVertexFormat {
     /// 32-bit words per quad.
     const WORDS: u32 = 24;
     let wgsl = r#"
+const CUSTOM_READS_CELLS: bool = true;
+
 fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
     let base = quad * 24u;
     let at = base + corner * 3u;

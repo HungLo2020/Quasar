@@ -510,7 +510,7 @@ impl VoxelRenderer {
         gpu: &Gpu,
         pass: &VoxelGeometryPass,
     ) -> GraphicsResult<PreparedVoxels> {
-        checked(gpu, || self.prepare_pass_inner(gpu, pass))?
+        self.prepare_with(gpu, |this| this.prepare_pass_inner(gpu, pass))
     }
 
     fn prepare_pass_inner(
@@ -543,9 +543,10 @@ impl VoxelRenderer {
         let programs = Programs::new(pass);
         let ordered = pass.order.is_some() || pass.sequence.is_some();
         if !ordered && programs.all.iter().any(|p| p.layer == Layer::Translucent) {
-            stats.resorted_chunks = self.resort(gpu, origin, None);
+            stats.resorted_chunks = self.resort(origin, None);
         }
         let mut encoder = gpu.encoder(&pass.label);
+        self.upload_orders(gpu, &mut encoder);
         self.write_frame(gpu, &mut encoder, origin, vp, None, &pass.shading)?;
         let mut runs = if ordered {
             self.ordered_draws(pass, &programs, origin, &mut stats)
@@ -635,6 +636,7 @@ impl VoxelRenderer {
         }
         let mut runs = Runs::default();
         let mut records: Vec<&DrawRecord> = Vec::new();
+        let models = self.grid_matrices(origin);
         let mut step = |key: &ChunkKey, layer: Layer, variant: Option<u8>| {
             let Some(chunk) = self.chunks.get(key) else {
                 return;
@@ -654,7 +656,7 @@ impl VoxelRenderer {
                 stats.records += 1;
                 if r.key.facing.is_some()
                     && skips_facing(pass, programs.all[program].program)
-                    && !faces_origin(&self.grid_matrix(self.instance_grid(r.instance), origin), r)
+                    && !faces_origin(&models[self.instance_grid(r.instance) as usize], r)
                 {
                     stats.facing_culled += 1;
                     continue;
@@ -690,6 +692,7 @@ impl VoxelRenderer {
         stats: &mut VoxelStats,
     ) -> Runs<usize> {
         let mut runs = Runs::default();
+        let models = self.grid_matrices(origin);
         for layer in LAYERS {
             let mut visible: Vec<(f32, usize, &DrawRecord)> = Vec::new();
             for r in self.draws.records().filter(|r| r.key.layer == layer) {
@@ -697,11 +700,11 @@ impl VoxelRenderer {
                     continue;
                 };
                 stats.records += 1;
-                let model = self.grid_matrix(self.instance_grid(r.instance), origin);
-                if !frustum.sees_box_in(&model, r.min, r.max) {
+                let model = &models[self.instance_grid(r.instance) as usize];
+                if !frustum.sees_box_in(model, r.min, r.max) {
                     stats.cpu_culled += 1;
                 } else if skips_facing(pass, programs.all[program].program)
-                    && !faces_origin(&model, r)
+                    && !faces_origin(model, r)
                 {
                     stats.facing_culled += 1;
                 } else {
@@ -727,20 +730,14 @@ impl VoxelRenderer {
     /// topological). The next [`upload`](Self::upload) of the chunk sorts
     /// automatically again. Returns `false` when the chunk has no
     /// translucent quads of [variant](EncodedLayer::variant) 0.
-    pub fn set_translucent_order(
-        &mut self,
-        gpu: &Gpu,
-        key: ChunkKey,
-        order: &[u32],
-    ) -> GraphicsResult<bool> {
-        self.set_translucent_variant_order(gpu, key, 0, order)
+    pub fn set_translucent_order(&mut self, key: ChunkKey, order: &[u32]) -> GraphicsResult<bool> {
+        self.set_translucent_variant_order(key, 0, order)
     }
 
     /// [`Self::set_translucent_order`] for the quads of one
     /// [variant](EncodedLayer::variant).
     pub fn set_translucent_variant_order(
         &mut self,
-        gpu: &Gpu,
         key: ChunkKey,
         variant: u8,
         order: &[u32],
@@ -757,18 +754,20 @@ impl VoxelRenderer {
             stream => ELEMENT_BYTES[stream as usize] / 4,
         };
         let quads = t.words.len() / per as usize;
-        if order.len() != quads || order.iter().any(|&i| i as usize >= quads) {
+        let mut seen = vec![false; quads];
+        let is_new = |i: &u32| {
+            let seen = seen.get_mut(*i as usize);
+            seen.is_some_and(|seen| !std::mem::replace(seen, true))
+        };
+        if order.len() != quads || !order.iter().all(is_new) {
             return Err(error(
                 "set_translucent_order: give every translucent quad's index once",
             ));
         }
         t.order = order.to_vec();
         t.fixed = true;
-        let mut bytes = Vec::new();
-        Self::ordered_bytes(&t.words, order, &mut bytes);
-        let buffer = &self.streams[t.stream as usize].buffers[t.allocation.page as usize];
-        gpu.queue
-            .write_buffer(buffer, t.allocation.range.offset, &bytes);
+        t.stale = true;
+        self.stale_orders.push(key);
         Ok(true)
     }
 }
