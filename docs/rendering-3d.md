@@ -113,6 +113,51 @@ fn look_under_mouse(
 
 Cast the ray against colliders with [physics](physics.md).
 
+### Third-person camera
+
+`ChaseCamera` keeps a camera near a character or anything else that moves, and
+in front of walls. It needs `physics-3d`. Put the camera below the character,
+and set `turn` for a view that the player turns with the mouse:
+
+```json
+{
+  "id": "view",
+  "parent": "player",
+  "components": {
+    "Camera": {},
+    "ChaseCamera": { "turn": 0, "distance": 4, "look_up": 0.7, "side": 0.5 }
+  }
+}
+```
+
+```rust
+use quasar::components::ChaseCamera;
+
+fn look(input: Res<Input>, mut views: Query<&mut ChaseCamera>, mut players: Query<&mut Character>) {
+    let (x, y) = input.0.relative_motion();
+    for mut view in &mut views {
+        view.look_around(x as f32 * -0.15, y as f32 * -0.15);
+        // W walks where the camera looks.
+        let ahead = Quat::from_rotation_y(view.turn.unwrap_or(0.0).to_radians()) * Vec3::NEG_Z;
+        for mut character in &mut players {
+            character.walk = if input.0.held(Key::KeyW) { ahead * 5.0 } else { Vec3::ZERO };
+        }
+    }
+}
+```
+
+| Field | Default | |
+|---|---|---|
+| `turn` | none | Where it looks, in degrees: 0 is along -Z, more is to the left. Without it, the camera stays behind what it follows, as for [vehicles](vehicles.md#chase-camera) |
+| `tilt` | 0 | How far up it looks, in degrees. Below 0 it looks down |
+| `distance` | 7 | How far away it is |
+| `look_up` | 1 | How far above the middle of the character it looks |
+| `side` | 0 | How far to the right it is, to look over a shoulder |
+| `height` | 2.8 | How far above it is. Not used with a `turn` |
+| `speed` | 5 | How quickly it comes after. Higher is stiffer |
+
+While the character sits on a `Seat`, what it rides isn't in the camera's way.
+
 ## Meshes
 
 `shape` is one of the built-in shapes, or a model file:
