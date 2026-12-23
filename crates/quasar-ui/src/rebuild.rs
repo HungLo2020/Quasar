@@ -96,9 +96,10 @@ impl Ui {
             drag.path.retain(|id| !dead(id));
             drag.over = drag.over.filter(|id| !dead(id));
         }
-        if self.drag_candidate.is_some_and(|(id, _, _)| dead(&id)) {
+        if self.drag_candidate.is_some_and(|press| dead(&press.id)) {
             self.drag_candidate = None;
         }
+        self.dropped = self.dropped.filter(|id| !dead(id));
         if self.last_click.as_ref().is_some_and(|c| dead(&c.id)) {
             self.last_click = None;
         }
@@ -194,9 +195,11 @@ impl Ui {
             drag.over = drag.over.and_then(same);
             Some(drag)
         });
-        let drag_candidate = old
-            .drag_candidate
-            .and_then(|(id, button, at)| Some((same(id)?, button, at)));
+        let drag_candidate = old.drag_candidate.and_then(|mut press| {
+            press.id = same(press.id)?;
+            Some(press)
+        });
+        let dropped = old.dropped.and_then(same);
         let states: Vec<(NodeId, NodeId)> = old
             .nodes
             .values()
@@ -256,6 +259,7 @@ impl Ui {
         self.last_click = last_click;
         self.drag = drag;
         self.drag_candidate = drag_candidate;
+        self.dropped = dropped;
         self.last_pointer = old.last_pointer;
         self.pointer_active = old.pointer_active;
         self.held_buttons = old.held_buttons;

@@ -1,6 +1,7 @@
 //! Plays the game with the keys, the mouse and a gamepad.
 use outpost::building::*;
 use outpost::items::*;
+use outpost::slots::*;
 use outpost::{Door, Loot, Menu, Player, Source};
 use quasar::math::{Quat, Vec3};
 use quasar::prelude::*;
@@ -80,7 +81,7 @@ impl Game {
 
     fn click_button(&mut self, action: &str) {
         let world = self.0.world_mut();
-        let mut q = world.query::<(Entity, &UiSlot)>();
+        let mut q = world.query::<(Entity, &UiButton)>();
         let found = q.iter(world).find(|(_, s)| s.action == action);
         let (entity, _) = found.unwrap();
         let r = world.resource::<UiScreen>().rect(entity).unwrap();
@@ -210,7 +211,7 @@ fn take_make_and_throw_away() {
     let at = items.iter().find(|(_, s)| s.item == "wood").unwrap().0;
     assert!(at < outpost::BAR);
     let world = game.0.world_mut();
-    let mut q = world.query::<(Entity, &UiSlots, &ChildOf)>();
+    let mut q = world.query::<(Entity, &Slots, &ChildOf)>();
     let belt = q.iter(world).find(|(_, s, _)| s.first == 0 && s.count == 8);
     let belt = belt.unwrap().0;
     let r = world.resource::<UiScreen>().rect(belt).unwrap();
@@ -238,7 +239,7 @@ fn a_gamepad_is_enough() {
     game.play("padpress select; padrelease select");
     assert!(game.0.world().resource::<Menu>().open);
     let world = game.0.world_mut();
-    let mut q = world.query::<(Entity, &UiSlots, &ChildOf)>();
+    let mut q = world.query::<(Entity, &Slots, &ChildOf)>();
     let belt = q.iter(world).find(|(_, s, _)| s.first == 0 && s.count == 8);
     let belt = belt.unwrap().0;
     world.resource_mut::<UiScreen>().focus(belt);

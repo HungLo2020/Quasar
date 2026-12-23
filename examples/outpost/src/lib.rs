@@ -7,6 +7,7 @@
 //! what a piece costs.
 pub mod building;
 pub mod items;
+pub mod slots;
 
 use building::*;
 use items::*;
@@ -15,6 +16,7 @@ use quasar::math::{Quat, Vec3};
 use quasar::prelude::*;
 use quasar::scene::{AssetFiles, Scene};
 use serde::{Deserialize, Serialize};
+use slots::*;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -107,8 +109,17 @@ impl Plugin for Outpost {
             .init_resource::<LookingAt>()
             .init_resource::<Menu>()
             .add_systems(Startup, begin)
+            .init_resource::<Hand>()
+            .add_message::<Thrown>()
             .add_systems(InputSchedule, carry.after(UiSystems))
-            .add_systems(Frame, (look, choose, act, menu, make, hint, show).chain())
+            .add_systems(
+                Frame,
+                (
+                    (look, choose, act, menu, make, hint).chain(),
+                    (make_buttons, add_slots, show).chain(),
+                )
+                    .chain(),
+            )
             .add_systems(
                 FixedTick,
                 (
@@ -130,7 +141,11 @@ impl Plugin for Outpost {
             .register_component::<Door>()
             .with_default::<Door>()
             .register_component::<Chest>()
-            .with_default::<Chest>();
+            .with_default::<Chest>()
+            .register_component::<Slots>()
+            .with_default::<Slots>()
+            .register_component::<MakeButton>()
+            .with_default::<MakeButton>();
     }
 }
 
@@ -208,7 +223,7 @@ fn choose(
     kinds: Res<PieceKinds>,
     mut build: ResMut<BuildMode>,
     mut players: Query<(&mut Player, &Inventory)>,
-    mut bars: Query<(&Name, &mut UiSlots)>,
+    mut bars: Query<(&Name, &mut Slots)>,
 ) {
     let keys = [
         Key::Digit1,
@@ -372,7 +387,7 @@ fn menu(
     input: Res<Input>,
     mut menu: ResMut<Menu>,
     mut places: Query<(Entity, &Name, &mut UiPlace)>,
-    mut slots: Query<(&Name, &mut UiSlots)>,
+    mut slots: Query<(&Name, &mut Slots)>,
     mut screen: ResMut<UiScreen>,
     inventories: Query<(), With<Inventory>>,
 ) {
@@ -406,6 +421,39 @@ fn menu(
         .filter(|(n, _)| n.as_str() == "chest slots")
     {
         slots.entity = menu.chest;
+    }
+}
+
+/// In the menu: a click makes this item.
+#[derive(Component, Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MakeButton {
+    pub item: String,
+}
+
+/// `Frame`: puts the button and the picture of the item in each
+/// [`MakeButton`].
+fn make_buttons(
+    new: Query<(Entity, &MakeButton), Added<MakeButton>>,
+    recipes: Res<Recipes>,
+    kinds: Res<ItemKinds>,
+    mut commands: Commands,
+) {
+    for (entity, make) in &new {
+        let makes = recipes.0.get(&make.item).map_or(1, |r| r.makes);
+        let stack = ItemStack::new(make.item.clone(), makes);
+        let button = UiButton {
+            color: SLOT_COLOR,
+            ..UiButton::new("", format!("make {}", make.item))
+        };
+        let (picture, count) = item_look(&stack, &kinds);
+        let panel = UiPanel::invisible(UiLayout::Free);
+        commands
+            .entity(entity)
+            .insert((panel, UiPlace::default().with_size(SLOT_SIZE, SLOT_SIZE)))
+            .with_child((button, UiPlace::everywhere()))
+            .with_child(picture)
+            .with_child(count);
     }
 }
 
@@ -474,20 +522,16 @@ fn loot(stack: ItemStack, at: Vec3) -> impl Bundle {
 
 /// `FixedTick`: what is dragged out of the menu lands in front of the player.
 fn throw(
-    mut drops: MessageReader<UiStackMove>,
-    mut inventories: Query<&mut Inventory>,
+    mut thrown: MessageReader<Thrown>,
     players: Query<&GlobalTransform, With<Player>>,
     mut commands: Commands,
 ) {
-    for drop in drops.read().filter(|d| d.to.is_none()) {
-        let stack = inventories
-            .get_mut(drop.from)
-            .ok()
-            .and_then(|mut i| i.take(drop.slot, drop.count));
-        if let (Some(stack), Some(place)) = (stack, players.iter().next()) {
-            let ahead = place.0.transform_vector3(Vec3::NEG_Z);
-            commands.spawn(loot(stack, place.translation() + ahead));
-        }
+    let Some(place) = players.iter().next() else {
+        return;
+    };
+    let ahead = place.0.transform_vector3(Vec3::NEG_Z);
+    for Thrown(stack) in thrown.read() {
+        commands.spawn(loot(stack.clone(), place.translation() + ahead));
     }
 }
 

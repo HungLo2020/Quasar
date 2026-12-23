@@ -1378,11 +1378,13 @@ pub enum UiEvent {
         anchor: crate::AccessTextPlace,
         focus: crate::AccessTextPlace,
     },
-    /// The pointer moved far enough with a button held on a drag source.
+    /// The pointer moved far enough with a button held on a drag source, or a
+    /// click or a key picked it up ([`crate::Ui::set_click_to_carry`]).
     DragStarted {
         source: NodeId,
         payload: DragPayload,
         button: PointerButton,
+        modifiers: Modifiers,
     },
     /// The drag entered an accepting drop target. Entering targets one after
     /// another reports each in order.
@@ -1394,14 +1396,22 @@ pub enum UiEvent {
         target: NodeId,
         payload: DragPayload,
     },
-    /// The button was released. `target` is the accepting target under the
-    /// pointer, if any; `path` lists every accepting target entered, in order.
+    /// The button was released, or a click or a key put down what was
+    /// `carried` ([`crate::DragState::carried`]). `target` is the accepting
+    /// target there, if any; `path` lists every accepting target entered, in
+    /// order.
     Dropped {
         source: NodeId,
         target: Option<NodeId>,
         payload: DragPayload,
+        /// The one that put it down.
         button: PointerButton,
         path: Vec<NodeId>,
+        /// Where, in physical units. With a key it is the middle of the
+        /// target.
+        position: Vec2,
+        modifiers: Modifiers,
+        carried: bool,
     },
     /// Escape or removal of the source ended the drag. When the window loses
     /// focus the button counts as released: that is a [`UiEvent::Dropped`].

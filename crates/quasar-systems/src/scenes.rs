@@ -48,7 +48,7 @@ use quasar_components::level::move_to_level;
 use quasar_components::position::{Origins, WorldPosition, catch_up, set_origin};
 use quasar_components::sound::Sound;
 use quasar_components::ui::{
-    UiBar, UiButton, UiChoice, UiLabel, UiPanel, UiPicture, UiSlider, UiSlots, UiTextBox, UiToggle,
+    UiBar, UiButton, UiChoice, UiLabel, UiPanel, UiPicture, UiSlider, UiTextBox, UiToggle,
 };
 use quasar_components::{
     AssetRoot, GlobalTransform, InLevel, Level, Persistent, Preloads, Resting, Transform,
@@ -919,7 +919,6 @@ type Goes = Or<(
         With<UiToggle>,
         With<UiTextBox>,
         With<UiChoice>,
-        With<UiSlots>,
     )>,
 )>;
 

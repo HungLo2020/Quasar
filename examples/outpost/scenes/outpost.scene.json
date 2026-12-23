@@ -797,7 +797,8 @@
       "name": "hotbar",
       "components": {
         "UiPlace": {"anchor": "bottom", "offset": [0, -14]},
-        "UiSlots": {"stacks": "player", "count": 8, "columns": 8, "selected": 0}
+        "UiPanel": {"layout": "grid", "columns": 8, "gap": 6, "padding": 0, "color": [0, 0, 0, 0]},
+        "Slots": {"of": "player", "count": 8}
       }
     },
     {
@@ -820,7 +821,11 @@
       "id": "chest-slots",
       "name": "chest slots",
       "parent": "chest",
-      "components": {"UiPlace": {}, "UiSlots": {"columns": 8}}
+      "components": {
+        "UiPlace": {},
+        "UiPanel": {"layout": "grid", "columns": 8, "gap": 6, "padding": 0, "color": [0, 0, 0, 0]},
+        "Slots": {}
+      }
     },
     {
       "id": "backpack-title",
@@ -831,14 +836,19 @@
       "id": "backpack",
       "name": "backpack",
       "parent": "menu",
-      "components": {"UiPlace": {}, "UiSlots": {"stacks": "player", "first": 8, "columns": 8}}
+      "components": {
+        "UiPlace": {},
+        "UiPanel": {"layout": "grid", "columns": 8, "gap": 6, "padding": 0, "color": [0, 0, 0, 0]},
+        "Slots": {"of": "player", "first": 8}
+      }
     },
     {
       "id": "belt",
       "parent": "menu",
       "components": {
         "UiPlace": {},
-        "UiSlots": {"stacks": "player", "count": 8, "columns": 8, "color": [0.3, 0.32, 0.4, 0.9]}
+        "UiPanel": {"layout": "grid", "columns": 8, "gap": 6, "padding": 0, "color": [0, 0, 0, 0]},
+        "Slots": {"of": "player", "count": 8, "color": [0.3, 0.32, 0.4, 0.9]}
       }
     },
     {
@@ -856,13 +866,7 @@
       "parent": "craft",
       "components": {
         "UiPlace": {},
-        "UiSlot": {
-          "image": "items.png",
-          "area": [32, 0, 16, 16],
-          "smooth": false,
-          "count": 2,
-          "action": "make floor"
-        },
+        "MakeButton": {"item": "floor"},
         "UiTip": {"title": "Floor", "text": "4 wood and 2 stone"}
       }
     },
@@ -871,13 +875,7 @@
       "parent": "craft",
       "components": {
         "UiPlace": {},
-        "UiSlot": {
-          "image": "items.png",
-          "area": [48, 0, 16, 16],
-          "smooth": false,
-          "count": 2,
-          "action": "make wall"
-        },
+        "MakeButton": {"item": "wall"},
         "UiTip": {"title": "Wall", "text": "6 wood"}
       }
     },
@@ -886,13 +884,7 @@
       "parent": "craft",
       "components": {
         "UiPlace": {},
-        "UiSlot": {
-          "image": "items.png",
-          "area": [64, 0, 16, 16],
-          "smooth": false,
-          "count": 1,
-          "action": "make doorway"
-        },
+        "MakeButton": {"item": "doorway"},
         "UiTip": {"title": "Doorway", "text": "5 wood"}
       }
     },
@@ -901,13 +893,7 @@
       "parent": "craft",
       "components": {
         "UiPlace": {},
-        "UiSlot": {
-          "image": "items.png",
-          "area": [80, 0, 16, 16],
-          "smooth": false,
-          "count": 1,
-          "action": "make chest"
-        },
+        "MakeButton": {"item": "chest"},
         "UiTip": {"title": "Chest", "text": "8 wood"}
       }
     }

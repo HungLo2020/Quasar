@@ -6,9 +6,10 @@
 //! plugin and draws them.
 //!
 //! An entity with one of [`UiPanel`], [`UiLabel`], [`UiButton`],
-//! [`UiPicture`], [`UiBar`], [`UiSlider`], [`UiToggle`], [`UiTextBox`],
-//! [`UiChoice`], [`UiSlot`] or [`UiSlots`] is on the screen. [`UiPlace`] says where. An entity below a
-//! [`UiPanel`] in the scene is placed inside that panel.
+//! [`UiPicture`], [`UiBar`], [`UiSlider`], [`UiToggle`], [`UiTextBox`] or
+//! [`UiChoice`] is on the screen. [`UiPlace`] says where. An entity below a
+//! [`UiPanel`] in the scene is placed inside that panel. [`UiDrag`] and
+//! [`UiDrop`] beside one of them let players drag things around.
 //!
 //! Sizes are in points. A window of [`UiSettings::size`] (1280 by 720) has
 //! one pixel to a point, and everything grows and shrinks with the window.
@@ -36,7 +37,6 @@
 //! ```
 use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::ops::Range;
 
 /// The part of the screen (or of a [`UiLayout::Free`] panel) something is
 /// placed against.
@@ -710,219 +710,79 @@ impl UiEffect {
     }
 }
 
-/// A box with a picture and a number: something to craft or buy, or one slot
-/// of an entity's [`UiStacks`].
+/// Something of the UI that can be picked up and put down somewhere else: a
+/// card, an item, a skill, a row of a list. Goes beside another component of
+/// the UI, and takes along what is in it.
 ///
-/// Alone it is a button: it shows `image` and `count`, and a click sends a
-/// [`UiAction`]. With `stacks` it shows what is in that `slot`, which can be
-/// dragged to other slots; see [`UiSlots`].
-#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Players drag it, or click it and click where it should go. In a menu they
+/// do the same with Enter, or A on a gamepad, and the arrow keys. While it is
+/// carried it is drawn at the mouse. Where it was put down it goes back to its
+/// place: the UI moves nothing itself. It sends [`UiDragged`], and the game
+/// does what that means there.
+///
+/// Beside a [`UiButton`] or another control, which a click already does
+/// something to, it can only be dragged with the mouse.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct UiSlot {
-    /// A `.png` in the asset folder. May be empty.
-    pub image: String,
-    /// As in [`UiPicture::area`].
-    pub area: [f32; 4],
-    /// As in [`UiPicture::smooth`].
-    pub smooth: bool,
-    /// Shown in the corner if it is more than 1.
-    pub count: u32,
-    /// The name the game knows it by: see [`UiAction::clicked`].
-    pub action: String,
-    /// The name of the entity with the [`UiStacks`]. May be empty.
-    pub stacks: String,
-    /// That entity itself, instead of its name.
-    #[serde(skip)]
-    pub entity: Option<Entity>,
-    pub slot: u32,
-    /// Draws the line around it: this one is in the player's hand.
-    pub selected: bool,
-    pub color: [f32; 4],
-    pub select_color: [f32; 4],
-    /// Roundness of the corners, in points.
-    pub radius: f32,
-    pub enabled: bool,
+pub struct UiDrag {
+    /// What sort of thing it is, for [`UiDrop::accepts`].
+    pub kind: String,
 }
 
-/// Behind what is in a slot.
-const SLOT: [f32; 4] = [0.2, 0.22, 0.28, 0.9];
-/// Around the slot in the player's hand.
-const SELECTED: [f32; 4] = [1.0, 1.0, 1.0, 0.95];
-
-impl Default for UiSlot {
-    fn default() -> Self {
-        Self {
-            image: String::new(),
-            area: [0.0; 4],
-            smooth: true,
-            count: 1,
-            action: String::new(),
-            stacks: String::new(),
-            entity: None,
-            slot: 0,
-            selected: false,
-            color: SLOT,
-            select_color: SELECTED,
-            radius: 6.0,
-            enabled: true,
-        }
+impl UiDrag {
+    pub fn new(kind: impl Into<String>) -> Self {
+        Self { kind: kind.into() }
     }
 }
 
-impl UiSlot {
-    /// Something to click.
-    pub fn new(image: impl Into<String>, count: u32, action: impl Into<String>) -> Self {
-        Self {
-            image: image.into(),
-            count,
-            action: action.into(),
-            ..Self::default()
-        }
-    }
-    /// A slot of an entity's [`UiStacks`].
-    pub fn of(stacks: Entity, slot: u32) -> Self {
-        Self {
-            entity: Some(stacks),
-            slot,
-            ..Self::default()
-        }
-    }
-}
-
-/// What a slot shows: a picture and a number.
-#[derive(Clone, Debug, PartialEq)]
-pub struct UiStack {
-    /// A `.png` in the asset folder. Without one the first letters of the
-    /// tip's title are shown.
-    pub image: String,
-    /// As in [`UiPicture::area`].
-    pub area: [f32; 4],
-    /// As in [`UiPicture::smooth`].
-    pub smooth: bool,
-    /// Shown in the corner if it is more than 1.
-    pub count: u32,
-    /// Shown while the mouse is on the slot.
-    pub tip: UiTip,
-}
-
-impl Default for UiStack {
-    fn default() -> Self {
-        Self {
-            image: String::new(),
-            area: [0.0; 4],
-            smooth: true,
-            count: 1,
-            tip: UiTip::default(),
-        }
-    }
-}
-
-/// What is in an entity's slots, for [`UiSlots`] to show: one entry for each
-/// slot, `None` for an empty one.
-///
-/// The game fills it from what it keeps itself: items, spells, cards. When
-/// someone drags a stack, the UI changes nothing; it sends a [`UiStackMove`].
-#[derive(Component, Clone, Debug, Default, PartialEq)]
-pub struct UiStacks(pub Vec<Option<UiStack>>);
-
-impl UiStacks {
-    /// What is in a slot.
-    pub fn get(&self, slot: u32) -> Option<&UiStack> {
-        self.0.get(slot as usize)?.as_ref().filter(|s| s.count > 0)
-    }
-}
-
-/// Someone wants to move what is in a slot (a message). The game does it, if
-/// its rules allow it.
-#[derive(Message, Clone, Debug, PartialEq, Eq)]
-pub struct UiStackMove {
-    /// The entity with the [`UiStacks`].
-    pub from: Entity,
-    pub slot: u32,
-    /// Where to; it may be the same entity. `None` is out of the UI, to
-    /// throw it away.
-    pub to: Option<Entity>,
-    /// Any of these slots there.
-    pub slots: Range<u32>,
-    /// At most this many.
-    pub count: u32,
-    /// It may change places with something else that is there.
-    pub swap: bool,
-}
-
-/// Slots of an entity's [`UiStacks`], in rows: a backpack, a chest, a hotbar.
-///
-/// With the mouse, drag a stack or click it and click where it should go.
-/// The right button takes half, and puts down one. Shift-click sends a stack
-/// to the other slots on the screen. In a menu, Enter or a gamepad's A does
-/// the same as a click, Ctrl+Enter or X as the right button, and Shift+Enter
-/// or Y as a Shift-click.
-#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A place to put things with a [`UiDrag`]. Goes beside another component of
+/// the UI, such as a [`UiPanel`]. It gets lighter while something it accepts
+/// is over it.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct UiSlots {
-    /// The name of the entity with the [`UiStacks`].
-    pub stacks: String,
-    /// That entity itself, instead of its name: the chest just opened.
-    #[serde(skip)]
-    pub entity: Option<Entity>,
-    /// The first slot to show.
-    pub first: u32,
-    /// How many; 0 is all from the first.
-    pub count: u32,
-    /// Slots in a row.
-    pub columns: u32,
-    /// Width and height of a slot, in points.
-    pub size: f32,
-    /// Space between slots, in points.
-    pub gap: f32,
-    /// Draws the line around one: it is in the player's hand.
-    pub selected: Option<u32>,
-    pub color: [f32; 4],
-    pub select_color: [f32; 4],
-    /// Roundness of the corners, in points.
-    pub radius: f32,
+pub struct UiDrop {
+    /// The kinds it takes ([`UiDrag::kind`]). Empty is all of them.
+    pub accepts: Vec<String>,
 }
 
-impl Default for UiSlots {
-    fn default() -> Self {
+impl UiDrop {
+    /// Takes only this kind.
+    pub fn of(kind: impl Into<String>) -> Self {
         Self {
-            stacks: String::new(),
-            entity: None,
-            first: 0,
-            count: 0,
-            columns: 10,
-            size: 56.0,
-            gap: 6.0,
-            selected: None,
-            color: SLOT,
-            select_color: SELECTED,
-            radius: 6.0,
+            accepts: vec![kind.into()],
         }
     }
 }
 
-impl UiSlots {
-    /// The slots of the entity with this name.
-    pub fn new(stacks: impl Into<String>, columns: u32) -> Self {
-        Self {
-            stacks: stacks.into(),
-            columns,
-            ..Self::default()
-        }
-    }
-    /// An entity's slots.
-    pub fn of(stacks: Entity, columns: u32) -> Self {
-        Self {
-            entity: Some(stacks),
-            columns,
-            ..Self::default()
-        }
-    }
-    /// Only `count` slots, from `first`.
-    pub fn with_range(mut self, first: u32, count: u32) -> Self {
-        (self.first, self.count) = (first, count);
-        self
-    }
+/// What happened to something that is dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiDragStep {
+    PickedUp,
+    PutDown {
+        /// The entity with the [`UiDrop`], or `None` where nothing takes it.
+        on: Option<Entity>,
+        /// Where on the screen, in pixels.
+        at: [f32; 2],
+        /// It was picked up with a click or a key, and another one put it
+        /// down. Otherwise the button that held it was let go of.
+        carried: bool,
+    },
+    /// Escape, or it is gone from the screen.
+    LetGo,
+}
+
+/// Someone drags a [`UiDrag`] (a message).
+#[derive(Message, Clone, Debug, PartialEq)]
+pub struct UiDragged {
+    /// The entity with the [`UiDrag`].
+    pub entity: Entity,
+    pub kind: String,
+    pub step: UiDragStep,
+    /// With the right mouse button, Ctrl+Enter or a gamepad's X.
+    pub secondary: bool,
+    /// With Shift held, or a gamepad's Y.
+    pub shift: bool,
 }
 
 /// How the UI is shown (a resource).

@@ -171,6 +171,8 @@ Any widget can also have:
   `on_focus` it also appears beside the focused widget, for keyboard users.
 - drag and drop: `set_drag_source` with a `DragPayload`, and `set_drop_target` with
   the kinds it accepts. The UI sends `DragStarted`, `Dropped` and `DragCancelled`.
+  With `ui.set_click_to_carry(true)` players can also click to pick up and click to
+  put down, or use Enter and the arrow keys. `pick_up` starts that from code.
 - an icon: `set_icon(id, Some(Icon::new("save")))`, with the feature `icons`.
 - pointer events of its own, such as `PointerPressed` and `HoverEnter`, with
   `set_pointer_events`.

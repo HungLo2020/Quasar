@@ -139,7 +139,7 @@ name = "content"
 required-features = ["content-tools", "save-tools", "voxel"]
 
 [[test]]
-name = "slots"
+name = "drag"
 required-features = ["ui"]
 
 [[test]]
