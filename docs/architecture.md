@@ -64,13 +64,13 @@ library, not a pattern to follow.
 | `quasar-audio` | `Sound`, `SoundState`, `SoundListener` | Limiter, headphone sound, random variation | |
 | `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera` | Decals, volumetric fog, thousands of copies of a prop | |
 | `quasar-render-2d` | `Lighting2d`, `Light2d`, `BlocksLight` | Canvas, palettes, masks | |
-| `quasar-terrain` | `Terrain`, `Foliage`, `LoosePlant` | | |
-| `quasar-tilemap` | `TileMap`, `TileWorld`, `TileViewer` | | |
+| `quasar-terrain` | `Terrain`, `Foliage`, `LoosePlant` | | Which plants to show, and how detailed |
+| `quasar-tilemap` | `TileMap`, `TileWorld`, `TileViewer` | | Loading and saving a `TileWorld` around who looks |
 | `quasar-outdoors` | `Sky`, `Weather`, `WeatherNow`, `Water` | | |
 | `quasar-particles` | `Particles` | | |
 | `quasar-liquid` | `InLiquid`, `Floats`; liquid tiles | Liquid in blocks | |
 | `quasar-voxel`, `quasar-voxel-mesh`, `quasar-voxel-view`, `quasar-voxel-world`, `quasar-render-voxel` | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` | Smooth ground, cut edges | Some rules for light |
-| `quasar-ui` | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiTip`, `UiEffect`, `UiSlot`, `UiSlots`, `UiStacks` | Translated text, controls screen, docks, console | |
+| `quasar-ui` | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiTip`, `UiEffect`, `UiSlot`, `UiSlots`, `UiStacks` | Translated text, controls screen, docks, console | Bars, pictures, slots and effects are drawn here, and moving things between slots |
 | `quasar-replicate`, `quasar-net` | `Shared`, `Owner`, `Mine`, `Replica`, `PlayerId`, `EachPlayer`, `Elsewhere`, `SeenByOthers` | Byte streams, lockstep, exact prediction | |
 | `quasar-storage`, `quasar-world` | `Persistent`, `Resting`, `Rests`, `KeepsAwake` | | |
 | `quasar-assets` | Everything with a file: `AssetRoot` is its `AssetFiles` | Typed loaders with handles and memory budgets, bundles, streaming | |
