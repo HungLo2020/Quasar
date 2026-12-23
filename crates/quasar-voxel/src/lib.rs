@@ -53,6 +53,7 @@ mod gen_queue;
 mod grid;
 mod index;
 mod layout;
+mod light_brick;
 #[cfg(feature = "liquid")]
 mod liquid;
 mod orient;
@@ -82,6 +83,7 @@ pub use index::{GridIndex, moved_bounds};
 pub use layout::{
     ChunkLayout, Cube, Cube8, Cube16, Cube32, Cube64, Face, FaceMask, IndexOrder, Xyz, Xzy, Yzx,
 };
+pub use light_brick::LightBrick;
 #[cfg(feature = "liquid")]
 pub use liquid::{LiquidVoxels, liquid_levels};
 pub use orient::Orientation;

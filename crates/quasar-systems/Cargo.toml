@@ -48,6 +48,7 @@ sky = ["dep:quasar-math", "dep:serde_json"]
 water = ["dep:quasar-math"]
 # `VoxelWorld`: blocks that load, light and mesh around the camera.
 voxel = [
+    "dep:quasar-jobs",
     "dep:quasar-math",
     "dep:quasar-voxel",
     "dep:quasar-voxel-mesh",

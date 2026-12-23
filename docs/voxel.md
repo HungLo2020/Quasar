@@ -364,6 +364,58 @@ on the GPU-culled path, so turn it on where vertex work dominates (many quads
 per chunk), not for small chunks with few quads. `upload_encoded` always keeps
 the groups the game gives.
 
+### Light without new geometry
+
+Light is baked into geometry when it is meshed. For light that changes while
+the blocks stay the same, such as on a ship that flies into a cave, give the
+renderer the light of each cell instead:
+
+```rust
+for chunk in light.take_changed() {
+    let key = ChunkKey { grid, chunk, level: 0 };
+    match light.brick(chunk) {
+        Some(brick) => renderer.set_chunk_light(gpu, key, &brick)?,
+        None => _ = renderer.clear_chunk_light(key),
+    }
+}
+```
+
+`LightBrick` holds red, green, blue and sky light for the cells of a chunk and
+those around it. `quasar-voxel-world` makes it for
+[moving grids](voxel-world.md#light-on-ships-and-other-moving-grids) and for
+the world; `LightBrick::from_fn` makes it from anything else. It is used until
+`clear_chunk_light` or `remove`, on every kind of geometry, and it looks the
+same as smooth baked light. As baked light it shows with
+`VoxelShading::voxel_light`.
+
+Your own programs get the same light in every chunk, moving or not, baked or
+not: `in.light` (block and sky light of the grid itself) and
+`surface_light(in, normal)` (red, green, blue and sky light on the spot that is
+drawn, with that of other grids). Programs in GLSL or
+SPIR-V read the storage buffer at binding 11 of group 0: words 6 and 7 of an
+instance are one more than the place of its first word there (0 for baked
+light) and the edge of the chunk. `LightBrick::words` tells what is in them.
+
+### Light from one grid on another
+
+`set_light_reaches` lets the light of a grid count on what is around it: its
+lamps shine on the others, and it takes their sky light. Set it when a grid
+comes or goes or its chunks change; moving a grid needs only `set_grid`.
+
+```rust
+renderer.set_light_reaches(vec![
+    // The ship, on everything.
+    LightReach { of: ship, on: None, chunks: light.chunks(), sky: Some(up_in_ship) },
+    // The world, on the ship.
+    LightReach { of: world, on: Some(ship), chunks: around_ship, sky: None },
+]);
+```
+
+Only chunks with light from `set_chunk_light` count, so give it the world's
+chunks around the ship too. There can be 128 of them. The work is done for each
+pixel, and only on grids that something reaches: a world with nothing in it is
+drawn as fast as without.
+
 ### Game vertex formats
 
 The built-in quad formats hold a position, normal, UV, material, AO, a light
@@ -587,7 +639,8 @@ lit identically. `OverlayBox` draws selection outlines and ghost previews.
   planet's grid uses `Up::Radial`: moss grows on whichever face is up for
   each cell, sky light comes in from every side (`Sky { up }`) while tunnels
   stay dark apart from glowing crystals, and the walker's gravity, heading
-  and camera follow the local up over the edges between faces.
+  and camera follow the local up over the edges between faces. A lander
+  hovers over the ground and turns, and its lamp and shadow turn with it.
 - `cargo run --release -p quasar-voxel --example voxel_benchmark -- --check`
 - `cargo run --release -p quasar-voxel --example propagation_benchmark -- --check`
 - `cargo run --release -p quasar-voxel --features liquid --example liquid_benchmark -- --check`

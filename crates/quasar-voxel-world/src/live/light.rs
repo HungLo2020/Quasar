@@ -109,6 +109,13 @@ impl LightTable {
         self.emission.get(usize::from(block)).copied().unwrap_or(0)
     }
 
+    /// Levels light loses on its way into `block` sideways, at least 1;
+    /// `None` if it can't get in.
+    pub fn dims(&self, block: u16) -> Option<u8> {
+        let cost = self.side.get(usize::from(block)).copied();
+        cost.filter(|c| *c != STOPS)
+    }
+
     /// Whether any block gives off light.
     pub fn has_emission(&self) -> bool {
         self.emission.iter().any(|e| *e > 0)

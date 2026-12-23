@@ -163,3 +163,43 @@ fn landing_taking_off_and_drilling_the_planet() {
     assert!(world.walker.is_none() && world.camera.view.is_none());
     assert_eq!(world.camera.up(), Vec3::Y);
 }
+
+#[test]
+fn a_lander_lights_and_shades_the_ground_without_new_meshes() {
+    let mut world = DriftWorld::new(0xd51f7, 2);
+    world.land();
+    world.update(Input::default());
+    assert_eq!(world.stats.ships, 2);
+    let up = world.walker.expect("walking").up;
+    let lander = &world.fleet.ships[1];
+    let id = lander.grid.id;
+    // The ground under the lamp in the middle of the plate, in its cells.
+    let lamp = lander.grid.voxel_to_world(DVec3::splat(0.5));
+    let planet = &world.planet;
+    let from = planet.grid.world_to_voxel(lamp).as_vec3();
+    let ground = planet.raycast(from, -up, 20.0).expect("ground below");
+    let spot = planet
+        .grid
+        .voxel_to_world(ground.adjacent().as_dvec3() + 0.5);
+    let light = lander.light.at(lander.grid.world_to_voxel(spot).as_vec3());
+    assert!(light.light[0] >= 5, "the lamp shines on it: {light:?}");
+    assert!(light.light[3] < 15, "the plate shades it: {light:?}");
+    assert!(!lander.light.chunks().0.cmpeq(IVec3::ZERO).any());
+
+    // It turns, and nothing is worked out or made again.
+    world.take_updates();
+    let before = world.fleet.ships[1].grid.transform;
+    for _ in 0..120 {
+        world.update(Input::default());
+        for update in world.take_updates() {
+            match update {
+                GeometryUpdate::Light { grid, .. } | GeometryUpdate::Upload { grid, .. } => {
+                    assert!(grid != PLANET && grid != id);
+                }
+                GeometryUpdate::Reaches(reaches) => assert_eq!(reaches.len(), 3),
+                _ => {}
+            }
+        }
+    }
+    assert!(before != world.fleet.ships[1].grid.transform);
+}

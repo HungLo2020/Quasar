@@ -29,12 +29,16 @@
 //!   (`VoxelPassOptions::face_groups`).
 //! * Translucent chunks draw back to front and re-sort their quads when the
 //!   camera crosses a quad plane.
+//! * Light per cell can come apart from the geometry
+//!   ([`VoxelRenderer::set_chunk_light`]), so that it changes without
+//!   meshing again: light on moving grids.
 //! * Lighting and shadows use render-3d's shared [`quasar_render_3d::LIGHTING_WGSL`]
 //!   module, so voxels and meshes light identically. Voxels can also cast into
 //!   render-3d shadow maps through [`VoxelRenderer::prepare_depth`].
 //! * [`FarTerrain`] fills the ground beyond the loaded area with heightfield
 //!   LOD tiles on their own grid.
 mod batch;
+mod cell_light;
 mod colored;
 mod encoded;
 pub mod far;
@@ -43,6 +47,7 @@ mod materials;
 mod pass;
 
 pub use batch::QuadIndices;
+pub use cell_light::LightReach;
 pub use colored::colored_light_format;
 pub use encoded::{EncodedLayer, FaceGroup};
 pub use far::{FarStats, FarTerrain};
@@ -404,9 +409,19 @@ pub struct VoxelPassOptions {
 /// (block and sky light, 0..1), `tint`, `local` (voxel-space position)
 /// and `smooth_surface` (1 for smooth meshes). It may call the renderer's
 /// own functions: `shade(in, front)` (the built-in lit colour),
+/// `surface_light(in, normal)` (the red, green, blue and sky light on this
+/// spot, 0..1, before any brightness curve),
 /// `sample_material(material, uv)`, `triplanar(material, local, normal)`
 /// and `emission(...)`, and read `frame` (view-projection, shading, fog)
-/// and `materials`. The `LAYER` override is 0 (solid), 1 (cutout) or 2
+/// and `materials`.
+///
+/// Light is the same thing in every chunk, whether it was baked into the
+/// geometry or [set for its cells](VoxelRenderer::set_chunk_light).
+/// `surface_light` is the one to use: it is right for the spot being drawn
+/// on merged faces too, has the color of block light, and counts the light
+/// and shade of other grids there, such as ships
+/// ([`VoxelRenderer::set_light_reaches`]). `in.light` is what the grid itself
+/// has at the vertices. The `LAYER` override is 0 (solid), 1 (cutout) or 2
 /// (translucent, alpha blended).
 #[derive(Clone, Debug, Default)]
 pub struct VoxelPrograms {
@@ -642,6 +657,7 @@ pub struct VoxelRenderer {
     translucent_keys: std::collections::BTreeSet<ChunkKey>,
     pass_modules: HashMap<u64, pass::ProgramModules>,
     pass_pipelines: HashMap<pass::ProgramPipelineKey, RenderPipeline>,
+    cell_lights: cell_light::CellLights,
 }
 
 /// Per-frame draw inputs reused while geometry and filters are unchanged.
@@ -805,6 +821,7 @@ impl VoxelRenderer {
                     storage(8, true),
                     uniform(9),
                     storage(10, true),
+                    storage(11, true),
                     entry(21, BindingType::Sampler(SamplerBindingType::Comparison)),
                 ],
             });
@@ -963,6 +980,7 @@ impl VoxelRenderer {
             translucent_keys: std::collections::BTreeSet::new(),
             pass_modules: HashMap::new(),
             pass_pipelines: HashMap::new(),
+            cell_lights: Default::default(),
         })
     }
 
@@ -1048,6 +1066,7 @@ impl VoxelRenderer {
         for key in keys {
             self.remove(key);
         }
+        self.clear_grid_light(grid);
         for at in self.grid_regions.remove(&grid).into_iter().flatten() {
             if let Some(slot) = self.grid_slots[at as usize].take() {
                 self.grid_index.remove(&(grid, slot.region.to_array()));
@@ -1184,7 +1203,7 @@ impl VoxelRenderer {
         if !(placement.scale > 0.0 && placement.scale.is_finite()) {
             return Err(error("chunk placement scale must be positive"));
         }
-        self.remove(key);
+        self.remove_geometry(key);
         let region = region_of(placement.origin);
         let Some(grid_slot) = self.slot_for(key.grid, region) else {
             return Err(error(
@@ -1202,6 +1221,7 @@ impl VoxelRenderer {
             }
         };
         let corner = (placement.origin.as_dvec3() - region_base(region)).as_vec3();
+        let [light, light_edge] = self.cell_lights.instance(key);
         let origin = corner;
         self.instances[instance as usize] = [
             origin.x.to_bits(),
@@ -1210,8 +1230,8 @@ impl VoxelRenderer {
             placement.scale.to_bits(),
             grid_slot,
             0,
-            0,
-            0,
+            light,
+            light_edge,
         ];
         self.instances_dirty = true;
         Ok(ChunkData {
@@ -1577,9 +1597,14 @@ impl VoxelRenderer {
             .fold((lo, hi), |(lo, hi), p| (lo.min(*p), hi.max(*p)))
     }
 
-    /// Removes a chunk's geometry; its memory is reused after the current
-    /// frame is retired.
+    /// Removes a chunk's geometry and [light](Self::set_chunk_light); its
+    /// memory is reused after the current frame is retired.
     pub fn remove(&mut self, key: ChunkKey) -> bool {
+        self.clear_chunk_light(key);
+        self.remove_geometry(key)
+    }
+
+    fn remove_geometry(&mut self, key: ChunkKey) -> bool {
         let Some(data) = self.chunks.remove(&key) else {
             return false;
         };
@@ -1613,6 +1638,7 @@ impl VoxelRenderer {
 
     /// Releases memory freed up to and including frame `completed`.
     pub fn retire(&mut self, completed: u64) -> usize {
+        self.cell_lights.retire(completed);
         self.streams
             .iter_mut()
             .map(|s| s.arena.retire(completed))
@@ -1896,6 +1922,7 @@ impl VoxelRenderer {
         // One staging allocation for every table this frame uploads.
         let mut uploads = quasar_frame::StagingBatch::new();
         // Grid table (camera-relative, computed in f64).
+        let cell_lights = &self.cell_lights;
         let grids: Vec<f32> = self
             .grid_slots
             .iter()
@@ -1905,7 +1932,9 @@ impl VoxelRenderer {
                     None => (Mat4::IDENTITY, None),
                 };
                 let look = GridLook::packed(look);
-                model.to_cols_array().into_iter().chain(look)
+                let light = slot.map_or([0; 4], |s| cell_lights.numbers(s.grid));
+                let light = light.map(f32::from_bits);
+                model.to_cols_array().into_iter().chain(look).chain(light)
             })
             .collect();
         let grid_bytes = f32_bytes(grids);
@@ -1918,6 +1947,28 @@ impl VoxelRenderer {
         )?;
         if let Some(buffer) = &self.grid_buffer {
             uploads.write(buffer, 0, &grid_bytes);
+        }
+        if self.cell_lights.buffer.is_none() {
+            changed |= Self::grow(
+                gpu,
+                &mut self.cell_lights.buffer,
+                "voxel cell light",
+                64,
+                BufferUsages::STORAGE | BufferUsages::COPY_SRC,
+            )?;
+        }
+        let place = |grid| {
+            let first = *self.grid_regions.get(&grid)?.first()?;
+            let slot = self.grid_slots[first as usize]?;
+            Some((slot.transform, slot.cell))
+        };
+        let head = self.cell_lights.head(origin, place);
+        if !head.is_empty()
+            && let Some(buffer) = &self.cell_lights.buffer
+            && buffer.size() >= head.len() as u64 * 4
+        {
+            let bytes: Vec<u8> = head.iter().flat_map(|w| w.to_ne_bytes()).collect();
+            uploads.write(buffer, 0, &bytes);
         }
         let instance_len = (self.instances.len() * 32) as u64;
         let grew = Self::grow(
@@ -2124,6 +2175,14 @@ impl VoxelRenderer {
                 ),
                 (9, self.frame_buffer.as_entire_binding()),
                 (10, self.grid_buffer.as_ref().unwrap().as_entire_binding()),
+                (
+                    11,
+                    self.cell_lights
+                        .buffer
+                        .as_ref()
+                        .unwrap()
+                        .as_entire_binding(),
+                ),
                 (21, BindingResource::Sampler(&self.comparison)),
             ]),
         });

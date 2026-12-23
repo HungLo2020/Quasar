@@ -49,6 +49,9 @@
 //! [`VoxelGrids::pick`] finds the block under a ray among the world and all
 //! of these.
 //!
+//! Each of their blocks has light, from the world around and from lamps, and
+//! they light and shade the world in turn: [`VoxelLight`].
+//!
 //! # A game's own terrain
 //!
 //! [`VoxelTerrains`] holds what [`VoxelWorld::terrain`] can name. One gets
@@ -79,8 +82,10 @@
 //! ```
 
 mod grids;
+mod lighting;
 
 pub use grids::{VoxelGrids, VoxelHit, VoxelSplit, split_off};
+pub use lighting::{VoxelLight, VoxelLighting, light_at};
 pub use quasar_components::voxel::*;
 pub use quasar_voxel_world::live::{
     BlockSet, CellLight, ChunkState, FarGround, MeshFeed, VoxelChanges, VoxelSetup, Voxels,
@@ -122,6 +127,8 @@ pub enum VoxelSystems {
     Load,
     /// Makes the geometry of what changed, if something draws it.
     Mesh,
+    /// Works out the light between grids, after `Load`.
+    Light,
 }
 
 impl Plugin for VoxelPlugin {
@@ -143,6 +150,7 @@ impl Plugin for VoxelPlugin {
                     .chain(),
             );
         grids::add(app);
+        lighting::add(app);
         #[cfg(feature = "scenes")]
         app.add_systems(quasar_runtime::PostTick, hold_scene)
             .add_systems(TickEnd, hold_scene.after(VoxelSystems::Load))
