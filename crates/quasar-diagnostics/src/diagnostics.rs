@@ -1,3 +1,4 @@
+use crate::record::shorten;
 use crate::{Failure, Field, Level, Record, Sink, SpanId};
 use std::{
     error::Error,
@@ -16,8 +17,11 @@ pub struct DiagnosticsConfig {
     pub min_level: Level,
     pub span_level: Level,
     pub max_fields: usize,
-    pub max_field_chars: usize,
-    pub max_name_chars: usize,
+    /// Longest field key and text value. Longer ones are cut between two
+    /// characters.
+    pub max_field_bytes: usize,
+    /// Longest record name, target and failure message.
+    pub max_name_bytes: usize,
     pub max_failure_chain: usize,
 }
 impl Default for DiagnosticsConfig {
@@ -26,8 +30,8 @@ impl Default for DiagnosticsConfig {
             min_level: Level::Info,
             span_level: Level::Info,
             max_fields: 32,
-            max_field_chars: 256,
-            max_name_chars: 512,
+            max_field_bytes: 256,
+            max_name_bytes: 512,
             max_failure_chain: 16,
         }
     }
@@ -118,15 +122,15 @@ impl Diagnostics {
         }
         record.truncate(
             inner.config.max_fields,
-            inner.config.max_field_chars,
-            inner.config.max_name_chars,
+            inner.config.max_field_bytes,
+            inner.config.max_name_bytes,
         );
         if let Some(failure) = &mut record.failure {
-            failure.kind.truncate_chars(inner.config.max_name_chars);
-            failure.message.truncate_chars(inner.config.max_name_chars);
+            shorten(&mut failure.kind, inner.config.max_name_bytes);
+            shorten(&mut failure.message, inner.config.max_name_bytes);
             failure.chain.truncate(inner.config.max_failure_chain);
             for cause in &mut failure.chain {
-                cause.truncate_chars(inner.config.max_name_chars);
+                shorten(cause, inner.config.max_name_bytes);
             }
         }
         inner.sink.record(record);
@@ -385,21 +389,5 @@ impl FrameTimer {
     pub fn reset(&mut self) {
         self.last = None;
         self.stats = FrameStats::default();
-    }
-}
-
-trait TruncateChars {
-    fn truncate_chars(&mut self, max: usize);
-}
-impl TruncateChars for String {
-    fn truncate_chars(&mut self, max: usize) {
-        if self.len() <= max {
-            return;
-        }
-        let mut boundary = max;
-        while boundary > 0 && !self.is_char_boundary(boundary) {
-            boundary -= 1;
-        }
-        self.truncate(boundary);
     }
 }
