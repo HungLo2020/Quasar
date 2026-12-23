@@ -59,7 +59,7 @@ draws the scene components of `quasar-components` with no game code:
 | `ShaderPack` | the finished picture through a [shader pack](#shader-packs-data-defined-pipelines) |
 | `Particles` | [smoke, sparks, magic](components.md#particles) |
 | `Look` | [fog, bloom and colours](components.md#fog-bloom-and-colors), for the scene or a part of it |
-| `Light` | `Directional`, `Point` or `Spot`, with `color`, `intensity`, `range` and `angle`; casts `shadows` |
+| `Light` | `Directional`, `Point` or `Spot`, with `color`, `intensity`, `range` and `angle`; casts `shadows`. A frame uses up to 32: suns first, then the nearest |
 | `Text` | a line of text in the world, at `size` and `color` |
 | `UiPanel`, `UiButton`... | the [on-screen UI](components.md#on-screen-ui), in front of everything |
 
@@ -67,7 +67,7 @@ A scene without lights or a `Sky` gets a default sun; without a camera, a defaul
 view. Things that move in ticks are drawn [smoothly in between](components.md#smooth-movement).
 Transparent draws are sorted back to front. Textures and
 models load from the `AssetRoot` resource: [the files of the game](asset-management.md). Problems (a
-missing file) are printed once each.
+missing file) are printed once, and listed by `Composer::problems` until they are gone.
 
 Feature `window` of `quasar-render-graph` presents the composed frame to the game's window
 (`quasar-runtime`'s `PrimaryWindow`), resizing with it and releasing the
@@ -93,10 +93,11 @@ The standard renderer draws every frame in the same named steps:
 |---|---|
 | `Prepare` | load, upload, pose; nothing is drawn yet |
 | `Shadows` | the shadow maps |
+| `Reflections` | what is solid and the sky, into a small picture for a `ReflectionProbe`; only while one is taken |
 | `Solid` | everything solid |
 | `AfterSolid` | over what is solid, using its depth: fog, marks on surfaces |
-| `SeeThrough` | glass, water, sprites and text, far to near across everything that draws |
-| `AfterSeeThrough` | particles, outlines |
+| `SeeThrough` | glass, water, sprites, text and particles, far to near across everything that draws |
+| `AfterSeeThrough` | rain and snow, outlines |
 | `Post` | the finished picture: exposure, bloom, a colour look |
 
 The [UI](components.md#on-screen-ui) comes after them. What draws in these steps are
@@ -217,7 +218,7 @@ full-screen passes, so a pipeline file can also use:
   fragment returns a struct with one `@location(i)` per output.
 - **Target options**: a fixed `"size": [w, h]` instead of `scale`,
   `"clear_color"` or `"keep": true` (keep the contents between passes and
-  frames), `"mipmaps": true` (the chain is rebuilt after each write) and
+  frames; not together with `ping_pong`), `"mipmaps": true` (the chain is rebuilt after each write) and
   `"ping_pong": true` (two copies: a pass reads the latest and writes the
   other, and the engine flips them, for temporal accumulation).
 - **Compute passes** (`"compute": { "workgroup": [8, 8] }`): `cs` writes
@@ -339,7 +340,5 @@ let commands = passes.run(gpu, (width, height), &[
 
 Starfall renders through the composer: `starfall::render::WorldFeature`
 (order 0) and `HudFeature` (order 100) read a `Shown` world and, when a menu
-or console is open, a borrowed `Ui`. The headless screenshots
-(`--ticks 1200 --screenshot`, `--replay ... --screenshot`) are byte-identical
-to the pre-composer renderer, and `tests/render.rs` checks that submit-thread
-frames match inline frames pixel for pixel with a measured frame time.
+or console is open, a borrowed `Ui`. `tests/render.rs` checks that
+submit-thread frames match inline frames pixel for pixel.
