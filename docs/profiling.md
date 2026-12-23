@@ -21,9 +21,7 @@ build system or editor.
 4. `FrameProfiler` retains a bounded sample window and computes percentiles;
    `BenchmarkSession` adds warmup, metadata, configured thresholds and JSON output.
 
-VulkanicGAL supplies no private SubmitProfile or synthetic resource/validation
-counters. Backend-internal measurements unavailable through upstream API remain
-unsupplied. Native allocator reports are optional and distinguish allocated from
+Native allocator reports are optional and distinguish allocated from
 reserved bytes. `FrameSample` also takes the GPU time of [each step](#gpu-time-of-each-step).
 
 ## Integration benchmark
@@ -37,9 +35,8 @@ cargo run --release -p nightwatch -- --autoplay --no-audio --frames 180 \
 ```
 
 The artifact includes frame CPU/GPU distributions, draws,
-geometry/texture/uniform uploads, host writes, resource creates/destroys,
-blocking waits and device-idle waits. Compare runs
-on the same device and driver, and compare distributions, not single numbers.
+geometry/texture/uniform uploads and blocking waits. Compare runs on the
+same device and driver, and compare distributions, not single numbers.
 
 ## Correctness and regression coverage
 
@@ -62,7 +59,7 @@ on the same device and driver, and compare distributions, not single numbers.
 ## Implemented coverage
 
 - Independent profiling crate, no mandatory runner/renderer/GPU ownership.
-- CPU frame, GPU frame when supported, scope, upload, resource, draw and
+- CPU frame, GPU frame when supported, scope, upload, draw and
   synchronization measurements.
 - Bounded sampling with p50/p95/p99 and machine-readable artifacts.
 - Optional threshold checks with explicit violations.
@@ -79,15 +76,8 @@ on the same device and driver, and compare distributions, not single numbers.
 - No automatic cross-machine threshold calibration; thresholds must be tuned per
   device class and run in a stable performance environment.
 - Device memory allocation bytes are not exposed by every backend; the profiler
-  reports resource counts and upload bytes rather than fabricating allocation
-  byte totals.
+  reports upload bytes, not allocation totals.
 - The composition benchmark's historical files are not silently rewritten.
-
-Native frame samples mark backend-private counters unavailable. Their summary
-distributions contain zero samples, rather than fake zero-cost measurements.
-Configured resource-create/host-write thresholds fail explicitly when those
-measurements are unavailable; draw/upload and CPU/GPU frame thresholds remain
-available through renderer statistics and native timing.
 
 ## GPU time
 

@@ -109,10 +109,8 @@ empty samples or unavailable GPU timing cannot pass a configured budget.
 
 Renderer preparation reuses FrameReport's existing command-generation timing,
 so every profiling consumer gets the same measurement without adding an
-application-specific timer. Additional sample/summary fields distinguish that
-preparation, GAL
-validation, hazard analysis, backend encoding/submission, visible/culled
-instances and instance uploads. Old JSON fields remain at the top level and new
+application-specific timer. Additional sample/summary fields hold that
+preparation, visible/culled instances and instance uploads. Old JSON fields remain at the top level and new
 fields deserialize with defaults. Session artifacts add a `benchmark` object
 with config, context metadata and observed-frame count. No implicit device,
 host or user-information collection occurs in the profiling library.
@@ -139,8 +137,6 @@ shadow_resolution = 1024
 warmup_frames = 8
 sample_capacity = 600
 max_draws_p99 = 100
-max_resource_creates_p99 = 4
-max_host_write_bytes_p99 = 200000
 # Time limits are nanoseconds. Zero means unbounded for every max_* setting.
 max_cpu_frame_p99 = 0
 max_gpu_frame_p99 = 0

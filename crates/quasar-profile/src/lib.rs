@@ -43,10 +43,6 @@ pub struct RendererStats {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "json", derive(Serialize, Deserialize))]
 pub struct FrameSample {
-    /// Native frame reports cannot expose backend-private counters. Such fields
-    /// produce empty distributions rather than zero-valued measurements.
-    #[cfg_attr(feature = "json", serde(default))]
-    pub backend_details_unavailable: bool,
     pub frame: u64,
     pub cpu_frame_nanos: u64,
     pub acquire_nanos: u64,
@@ -58,14 +54,6 @@ pub struct FrameSample {
     pub culled_instances: u64,
     #[cfg_attr(feature = "json", serde(default))]
     pub visible_instances: u64,
-    #[cfg_attr(feature = "json", serde(default))]
-    pub backend_submit_nanos: u64,
-    #[cfg_attr(feature = "json", serde(default))]
-    pub backend_encode_nanos: u64,
-    #[cfg_attr(feature = "json", serde(default))]
-    pub hazard_analysis_nanos: u64,
-    #[cfg_attr(feature = "json", serde(default))]
-    pub validation_nanos: u64,
     #[cfg_attr(feature = "json", serde(default))]
     pub renderer_prepare_nanos: u64,
     pub gpu_frame_nanos: Option<u64>,
@@ -83,12 +71,7 @@ pub struct FrameSample {
     pub geometry_upload_bytes: u64,
     pub texture_upload_bytes: u64,
     pub uniform_upload_bytes: u64,
-    pub host_write_bytes: u64,
-    pub host_write_ops: u64,
-    pub resource_creates: u64,
-    pub resource_destroys: u64,
     pub blocking_waits: u64,
-    pub device_idle_waits: u64,
 }
 impl FrameSample {
     /// The steps known so far.
@@ -112,7 +95,6 @@ impl FrameSample {
     pub fn from_frame_report(frame: u64, report: &FrameReport) -> Self {
         Self {
             frame,
-            backend_details_unavailable: true,
             cpu_frame_nanos: report.cpu_frame_nanos,
             acquire_nanos: report.acquire_nanos,
             present_nanos: report.present_nanos,
@@ -191,14 +173,6 @@ pub struct ProfileSummary {
     #[cfg_attr(feature = "json", serde(default))]
     pub visible_instances: Distribution,
     #[cfg_attr(feature = "json", serde(default))]
-    pub backend_submit: Distribution,
-    #[cfg_attr(feature = "json", serde(default))]
-    pub backend_encode: Distribution,
-    #[cfg_attr(feature = "json", serde(default))]
-    pub hazard_analysis: Distribution,
-    #[cfg_attr(feature = "json", serde(default))]
-    pub validation: Distribution,
-    #[cfg_attr(feature = "json", serde(default))]
     pub renderer_prepare: Distribution,
     pub gpu_frame: Distribution,
     /// GPU time of each step, in the order they first ran.
@@ -208,12 +182,7 @@ pub struct ProfileSummary {
     pub geometry_upload_bytes: Distribution,
     pub texture_upload_bytes: Distribution,
     pub uniform_upload_bytes: Distribution,
-    pub host_write_bytes: Distribution,
-    pub host_write_ops: Distribution,
-    pub resource_creates: Distribution,
-    pub resource_destroys: Distribution,
     pub blocking_waits: Distribution,
-    pub device_idle_waits: Distribution,
 }
 
 /// Bounded ring of frame measurements.
@@ -277,18 +246,6 @@ impl FrameProfiler {
             instance_upload_bytes: values(&self.samples, |sample| sample.instance_upload_bytes),
             culled_instances: values(&self.samples, |sample| sample.culled_instances),
             visible_instances: values(&self.samples, |sample| sample.visible_instances),
-            backend_submit: values_optional(&self.samples, |sample| {
-                (!sample.backend_details_unavailable).then_some(sample.backend_submit_nanos)
-            }),
-            backend_encode: values_optional(&self.samples, |sample| {
-                (!sample.backend_details_unavailable).then_some(sample.backend_encode_nanos)
-            }),
-            hazard_analysis: values_optional(&self.samples, |sample| {
-                (!sample.backend_details_unavailable).then_some(sample.hazard_analysis_nanos)
-            }),
-            validation: values_optional(&self.samples, |sample| {
-                (!sample.backend_details_unavailable).then_some(sample.validation_nanos)
-            }),
             renderer_prepare: values(&self.samples, |sample| sample.renderer_prepare_nanos),
             gpu_frame: values_optional(&self.samples, |sample| {
                 #[cfg(feature = "frame")]
@@ -316,22 +273,7 @@ impl FrameProfiler {
             geometry_upload_bytes: values(&self.samples, |sample| sample.geometry_upload_bytes),
             texture_upload_bytes: values(&self.samples, |sample| sample.texture_upload_bytes),
             uniform_upload_bytes: values(&self.samples, |sample| sample.uniform_upload_bytes),
-            host_write_bytes: values_optional(&self.samples, |sample| {
-                (!sample.backend_details_unavailable).then_some(sample.host_write_bytes)
-            }),
-            host_write_ops: values_optional(&self.samples, |sample| {
-                (!sample.backend_details_unavailable).then_some(sample.host_write_ops)
-            }),
-            resource_creates: values_optional(&self.samples, |sample| {
-                (!sample.backend_details_unavailable).then_some(sample.resource_creates)
-            }),
-            resource_destroys: values_optional(&self.samples, |sample| {
-                (!sample.backend_details_unavailable).then_some(sample.resource_destroys)
-            }),
             blocking_waits: values(&self.samples, |sample| sample.blocking_waits),
-            device_idle_waits: values_optional(&self.samples, |sample| {
-                (!sample.backend_details_unavailable).then_some(sample.device_idle_waits)
-            }),
         }
     }
     #[cfg(feature = "json")]
@@ -354,8 +296,6 @@ pub struct ProfileThresholds {
     pub max_acquire_p99_nanos: Option<u64>,
     pub max_present_p99_nanos: Option<u64>,
     pub max_draws_p99: Option<u64>,
-    pub max_resource_creates_p99: Option<u64>,
-    pub max_host_write_bytes_p99: Option<u64>,
 }
 impl ProfileThresholds {
     pub fn check(&self, summary: &ProfileSummary) -> Result<(), ProfileViolation> {
@@ -379,17 +319,7 @@ impl ProfileThresholds {
             summary.present.p99,
             self.max_present_p99_nanos,
         )?;
-        check("draws.p99", summary.draws.p99, self.max_draws_p99)?;
-        check(
-            "resource_creates.p99",
-            summary.resource_creates.p99,
-            self.max_resource_creates_p99,
-        )?;
-        check(
-            "host_write_bytes.p99",
-            summary.host_write_bytes.p99,
-            self.max_host_write_bytes_p99,
-        )
+        check("draws.p99", summary.draws.p99, self.max_draws_p99)
     }
 }
 

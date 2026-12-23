@@ -80,8 +80,6 @@ fn thresholds_only_check_supplied_metrics() {
             acquire_nanos: 10,
             present_nanos: 20,
             draws: 30,
-            resource_creates: 2,
-            host_write_bytes: 4_000,
             ..FrameSample::default()
         });
     }
@@ -147,44 +145,4 @@ fn frame_reports_map_into_samples() {
     assert_eq!(sample.renderer_prepare_nanos, 29);
     assert_eq!(sample.gpu_frame_nanos, Some(6000));
     assert_eq!(sample.blocking_waits, 3);
-    // Backend internals are unavailable through the public upstream API.
-    assert_eq!(sample.validation_nanos, 0);
-    assert_eq!(sample.hazard_analysis_nanos, 0);
-}
-
-#[cfg(feature = "frame")]
-#[test]
-fn unavailable_native_backend_counters_are_not_zero_measurements() {
-    use quasar_profile::{BenchmarkConfig, BenchmarkError, BenchmarkSession};
-    let report = quasar_frame::FrameReport::default();
-    let sample = FrameSample::from_frame_report(1, &report);
-    let mut profiler = FrameProfiler::new(1);
-    profiler.record(sample.clone());
-    let s = profiler.summary();
-    assert_eq!(s.resource_creates.samples, 0);
-    assert_eq!(s.host_write_bytes.samples, 0);
-    assert_eq!(s.validation.samples, 0);
-    assert_eq!(s.cpu_frame.samples, 1);
-    for thresholds in [
-        ProfileThresholds {
-            max_resource_creates_p99: Some(1),
-            ..Default::default()
-        },
-        ProfileThresholds {
-            max_host_write_bytes_p99: Some(1),
-            ..Default::default()
-        },
-    ] {
-        let mut session = BenchmarkSession::new(BenchmarkConfig {
-            warmup_frames: 0,
-            thresholds,
-            ..Default::default()
-        })
-        .unwrap();
-        session.record(sample.clone());
-        assert!(matches!(
-            session.check(),
-            Err(BenchmarkError::MissingMetric(_))
-        ));
-    }
 }

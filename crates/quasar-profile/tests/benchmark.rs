@@ -81,7 +81,6 @@ fn benchmark_artifacts_preserve_summary_shape_and_optional_old_fields() {
     .unwrap();
     s.set_metadata("application", "consumer").unwrap();
     s.record(FrameSample {
-        validation_nanos: 15,
         renderer_prepare_nanos: 12,
         visible_instances: 10,
         culled_instances: 4,
@@ -95,11 +94,7 @@ fn benchmark_artifacts_preserve_summary_shape_and_optional_old_fields() {
     assert_eq!(value["renderer_prepare"]["p99"], 12);
     let mut old = serde_json::to_value(FrameSample::default()).unwrap();
     for k in [
-        "validation_nanos",
         "renderer_prepare_nanos",
-        "backend_encode_nanos",
-        "backend_submit_nanos",
-        "hazard_analysis_nanos",
         "visible_instances",
         "culled_instances",
         "instance_upload_bytes",
