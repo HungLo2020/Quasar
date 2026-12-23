@@ -244,3 +244,64 @@ fn tools_can_ask_about_a_block() {
         }
     ));
 }
+
+#[test]
+fn what_the_player_looks_at_gets_its_shape_first() {
+    let mut game = game();
+    let world = game.app.world_mut();
+    let flat = VoxelWorld::new("blocks.toml").with_terrain("flat", 0);
+    let blocks = world.spawn(flat).id();
+    for x in [-400.0, 400.0] {
+        let viewer = (
+            VoxelViewer { distance: 6 },
+            Transform::from_xyz(x, 1.0, 0.0),
+        );
+        world.spawn(viewer);
+    }
+    world.spawn((Camera::default(), Transform::from_xyz(400.0, 2.0, 0.0)));
+    game.app.run_ticks(1);
+    let shapes = game.voxels(blocks).feed().subscribe();
+    game.app.world_mut().run_schedule(Extract);
+    let first: Vec<i32> = shapes.take().iter().map(|(at, _)| at.x).collect();
+    assert!(
+        !first.is_empty() && first.iter().all(|x| *x > 0),
+        "{first:?}"
+    );
+}
+
+#[test]
+fn what_was_built_is_not_laid_over_another_world() {
+    let mut game = game();
+    game.app.world_mut().spawn(VoxelViewer::default());
+    let world = game.app.world_mut().spawn(hills()).id();
+    game.app.run_ticks(1);
+    let at = IVec3::new(3, 40, 4);
+    game.voxels_mut(world).set(at, "lamp").unwrap();
+    // A mistake in the other one: what is there stays.
+    let file = game._dir.path().join("other.json");
+    std::fs::write(&file, "{").unwrap();
+    game.set(world, |w| w.changes = "other.json".into());
+    assert!(game.problem(world).is_some());
+    assert_eq!(game.voxels(world).name(at), "lamp");
+    std::fs::remove_file(&file).unwrap();
+    game.set(world, |w| w.seed = 8);
+    assert_eq!(game.problem(world), None);
+    assert_eq!(game.voxels(world).name(at), "air");
+}
+
+#[test]
+fn a_mended_file_is_used_while_an_older_world_shows() {
+    let mut game = game();
+    game.app.insert_resource(VoxelLoading::Background);
+    game.app.world_mut().spawn(VoxelViewer::default());
+    let world = game.app.world_mut().spawn(hills()).id();
+    game.app.run_ticks(1);
+    let file = game._dir.path().join("other.json");
+    std::fs::write(&file, "{").unwrap();
+    game.set(world, |w| w.changes = "other.json".into());
+    assert!(game.problem(world).is_some());
+    std::fs::remove_file(&file).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    game.app.run_ticks(1);
+    assert_eq!(game.problem(world), None);
+}

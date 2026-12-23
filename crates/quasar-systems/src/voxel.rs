@@ -95,7 +95,7 @@ pub use quasar_voxel_world::live::{
 use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::render::{Camera, PreviewEye};
 use quasar_components::{
-    AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Transform, ViewedLevel,
+    AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Transform, Viewpoint,
 };
 use quasar_ecs::__bevy as bevy_ecs;
 use quasar_ecs::prelude::*;
@@ -104,8 +104,8 @@ use quasar_reflect::TypeRegistry;
 use quasar_runtime::{
     App, Clock, EngineJobs, Extract, Plugin, TickDeadline, TickEnd, TimeSource, WindowState,
 };
-use quasar_voxel::{ChannelId, Chunk, ChunkLayout, Cube16, Face, Schema, VoxelSource};
-use quasar_voxel_mesh::{Column, ColumnSampler};
+#[cfg(feature = "voxel-tools")]
+use quasar_voxel::Chunk;
 use quasar_voxel_world::live::{EDGE, Viewer};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -218,8 +218,8 @@ impl Default for VoxelTerrains {
         };
         terrains
             .add("", |_, setup| Ok(setup))
-            .add("flat", |_, setup| ground(setup, None))
-            .add("hills", |world, setup| ground(setup, Some(world.seed)));
+            .add("flat", |_, setup| Ok(setup.with_flat_ground()))
+            .add("hills", |world, setup| Ok(setup.with_hills(world.seed)));
         terrains
     }
 }
@@ -319,6 +319,7 @@ pub(crate) fn begin_with(
         listed: listed_in(world).cloned(),
         looked: Instant::now(),
         from: of,
+        failed: None,
     };
     let mut entity = world.entity_mut(entity);
     entity.remove::<(RestoredBlocks, VoxelProblem)>();
@@ -330,6 +331,8 @@ pub(crate) fn begin_with(
 #[derive(Component)]
 struct Started {
     from: VoxelWorld,
+    /// What it could not be started from since.
+    failed: Option<VoxelWorld>,
     /// Which reading of the block file it is.
     blocks: Option<u64>,
     /// The blocks of the game's content as they were.
@@ -340,7 +343,8 @@ struct Started {
 impl Started {
     /// Whether `now` asks for another world, and not just another look.
     fn is_other(&self, now: &VoxelWorld) -> bool {
-        !has_same_blocks(&self.from, now) || self.from.changes != now.changes
+        let tried = self.failed.as_ref().unwrap_or(&self.from);
+        !has_same_blocks(tried, now) || tried.changes != now.changes
     }
 }
 
@@ -395,6 +399,7 @@ pub fn lend(world: &mut World, entity: Entity, voxels: Result<Voxels, String>) {
     let mut entity = world.entity_mut(entity);
     entity.insert(Started {
         from,
+        failed: None,
         blocks: None,
         listed,
         looked: Instant::now(),
@@ -578,7 +583,7 @@ fn is_still(clock: Res<Clock>, eye: Option<Res<PreviewEye>>) -> bool {
 type Viewers = Vec<(Vec3, Option<Vec3>, u32)>;
 
 type Watchers<'w, 's> = (
-    Option<Res<'w, PreviewEye>>,
+    Viewpoint<'w, 's>,
     Query<
         'w,
         's,
@@ -588,40 +593,27 @@ type Watchers<'w, 's> = (
             &'static InLevel,
         ),
     >,
-    Query<
-        'w,
-        's,
-        (
-            &'static Camera,
-            &'static GlobalTransform,
-            &'static InLevel,
-            Has<Elsewhere>,
-        ),
-    >,
-    Option<Res<'w, ViewedLevel>>,
+    Query<'w, 's, (&'static Camera, &'static GlobalTransform, &'static InLevel), With<Elsewhere>>,
+    Option<Res<'w, PreviewEye>>,
 );
 
-fn watching((eye, viewers, cameras, viewed): &Watchers, level: InLevel) -> Viewers {
+fn watching((view, viewers, others, eye): &Watchers, level: InLevel) -> Viewers {
     let place = |at: &GlobalTransform| Vec3::from(at.0.translation);
     let mut list: Viewers = viewers
         .iter()
         .filter(|(_, _, l)| **l == level)
         .map(|(v, at, _)| (place(at), None, v.distance))
         .collect();
-    let viewed = viewed.as_deref().map_or(InLevel::MAIN, ViewedLevel::level);
-    if let Some(eye) = eye.as_deref().filter(|_| viewed == level) {
+    if let Some(eye) = eye.as_deref().filter(|_| view.level() == level) {
         list.push((Vec3::from_array(eye.position), None, 0));
     }
     if list.is_empty() {
-        let active = cameras
-            .iter()
-            .filter(|(c, _, l, _)| c.active && **l == level);
-        // Through one of them we look, and through the rest other players.
-        let (others, ours): (Vec<_>, Vec<_>) = active.partition(|(.., elsewhere)| *elsewhere);
-        let first = ours.into_iter().min_by_key(|(c, ..)| c.order);
+        // Through one of ours we look, and other players through theirs.
+        let ours = view.camera_in(level).map(|c| c.place);
+        let others = others.iter().filter(|(c, _, l)| c.active && **l == level);
         let ahead = |at: &GlobalTransform| at.0.transform_vector3(Vec3::NEG_Z);
-        let all = first.into_iter().chain(others);
-        list.extend(all.map(|(_, at, ..)| (place(at), Some(ahead(at)), 0)));
+        let all = ours.into_iter().chain(others.map(|(_, at, _)| *at));
+        list.extend(all.map(|at| (place(&at), Some(ahead(&at)), 0)));
     }
     list.retain(|v| v.0.is_finite());
     // The same whatever order the entities are stored in.
@@ -700,7 +692,7 @@ fn load(
         return;
     }
     let real = matches!(time.as_deref(), Some(TimeSource::Real));
-    let wait = match (&watchers.0, *loading) {
+    let wait = match (&watchers.3, *loading) {
         (Some(eye), _) => eye.wait,
         (_, VoxelLoading::Automatic) => !(real && (window.is_some() || server.is_some())),
         (_, loading) => loading == VoxelLoading::Wait,
@@ -710,7 +702,7 @@ fn load(
         let viewers = &*seen
             .entry(*level)
             .or_insert_with(|| watching(&watchers, *level));
-        let mut old = None;
+        let (mut old, mut from) = (None, world.clone());
         // What was saved waits until the mistake is gone.
         if restored.is_some()
             && let Some(started) = &started
@@ -731,7 +723,7 @@ fn load(
             if fresh && !wait && started.looked.elapsed() > RETRY {
                 started.looked = Instant::now();
                 // It has a mistake in it, or was edited.
-                fresh = voxels.is_some() && files.revision(&root, world) == started.blocks;
+                fresh = problem.is_none() && files.revision(&root, world) == started.blocks;
             }
             if fresh {
                 if let Some(mut voxels) = voxels {
@@ -739,7 +731,10 @@ fn load(
                 }
                 continue;
             }
-            old = voxels.map(|v| (v.changes(), started.from.changes == world.changes));
+            if let Some(voxels) = voxels {
+                old = Some((voxels.changes(), started.from.changes == world.changes));
+                from = started.from.clone();
+            }
         }
         let blocks = files.revision(&root, world);
         let designed = match restored {
@@ -780,8 +775,14 @@ fn load(
             Ok(new)
         });
         let mut entity = commands.entity(entity);
+        // What runs stays until the mistake is gone.
+        let (from, failed) = match &made {
+            Ok(_) => (world.clone(), None),
+            Err(_) => (from, Some(world.clone())),
+        };
         entity.insert(Started {
-            from: world.clone(),
+            from,
+            failed,
             blocks,
             listed: listed.cloned(),
             looked: Instant::now(),
@@ -898,125 +899,23 @@ fn mesh(mut worlds: Query<(&mut Voxels, &GlobalTransform, &InLevel)>, watchers: 
     if worlds.is_empty() {
         return;
     }
-    let preview = watchers.0.as_deref();
-    let viewed = watchers.3.as_deref().copied().unwrap_or_default();
-    let eye = match preview {
-        Some(eye) => Vec3::from_array(eye.position),
-        None => {
-            let all = watching(&watchers, viewed.level());
-            all.first().map_or(Vec3::ZERO, |v| v.0)
-        }
-    };
+    let (view, wait) = (&watchers.0, watchers.0.waits());
+    let eye = view.eye().filter(|e| e.is_finite());
+    let eye = eye.unwrap_or_else(|| {
+        let all = watching(&watchers, view.level());
+        all.first().map_or(Vec3::ZERO, |v| v.0)
+    });
     for (mut voxels, at, level) in &mut worlds {
         // Nobody sees the others.
-        if !viewed.shows(Some(level)) {
+        if *level != view.level() {
             continue;
         }
         let eye = CellSpace::of(at).exact(eye);
-        if preview.is_some_and(|p| p.wait) {
+        if wait {
             voxels.mesh_all(eye);
         } else {
             voxels.mesh(eye);
         }
-    }
-}
-
-/// The ground of the terrains `flat` and `hills`: the first block of the
-/// file on top, the second below it.
-struct Ground {
-    block: ChannelId<u16>,
-    top: u16,
-    below: u16,
-    /// The tiles on top of the first block and at its sides.
-    tiles: [u32; 2],
-    /// `None` is flat.
-    seed: Option<u64>,
-}
-
-fn ground(setup: VoxelSetup, seed: Option<u64>) -> Result<VoxelSetup, String> {
-    let blocks = setup.blocks.len() as u16;
-    let top = 1.min(blocks - 1);
-    let tiles = setup.blocks.catalog.get(top).map(|b| b.materials);
-    let tiles = tiles.unwrap_or_default();
-    let source = Arc::new(Ground {
-        block: setup.channels.block,
-        top,
-        below: 2.min(blocks - 1),
-        tiles: [Face::PosY, Face::PosX].map(|f| tiles[f as usize]),
-        seed,
-    });
-    Ok(VoxelSetup {
-        source: Some(source.clone()),
-        far: Some(FarGround::Heights(source)),
-        ..setup
-    })
-}
-
-impl ColumnSampler for Ground {
-    fn sample(&self, x: i32, z: i32, step: i32) -> Column {
-        Column {
-            height: self.height(x + step / 2, z + step / 2) - 1,
-            top: self.tiles[0],
-            side: self.tiles[1],
-        }
-    }
-}
-
-/// How thick the layer of the first block is.
-const TOPSOIL: i32 = 3;
-
-impl Ground {
-    /// The first cell above the ground.
-    fn height(&self, x: i32, z: i32) -> i32 {
-        let Some(seed) = self.seed else { return 0 };
-        let mut height = 0.0;
-        for (i, (size, rise)) in [(128, 26.0), (48, 10.0), (14, 2.5)].into_iter().enumerate() {
-            let corner = |x: i32, z: i32| {
-                let mut h = seed ^ (i as u64) << 60;
-                for v in [x, z] {
-                    h = (h ^ v as u32 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-                    h ^= h >> 29;
-                }
-                (h >> 40) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
-            };
-            let (cx, cz) = (x.div_euclid(size), z.div_euclid(size));
-            let smooth = |v: i32| {
-                let t = (v.rem_euclid(size) as f32 + 0.5) / size as f32;
-                t * t * (3.0 - 2.0 * t)
-            };
-            let (tx, tz) = (smooth(x), smooth(z));
-            let near = corner(cx, cz) * (1.0 - tx) + corner(cx + 1, cz) * tx;
-            let far = corner(cx, cz + 1) * (1.0 - tx) + corner(cx + 1, cz + 1) * tx;
-            height += (near * (1.0 - tz) + far * tz) * rise;
-        }
-        height.round() as i32
-    }
-}
-
-impl VoxelSource<Cube16> for Ground {
-    fn generate(&self, schema: &Schema, at: IVec3, _: u32, chunk: &mut Chunk<Cube16>) {
-        let corner = at * EDGE;
-        let heights: Vec<i32> = (0..EDGE * EDGE)
-            .map(|i| self.height(corner.x + i % EDGE, corner.z + i / EDGE) - corner.y)
-            .collect();
-        if heights.iter().all(|h| *h <= 0) {
-            return;
-        }
-        if heights.iter().all(|h| *h - TOPSOIL >= EDGE) {
-            chunk.fill(self.block, self.below);
-            return;
-        }
-        let cells: Vec<u16> = (0..Cube16::VOLUME)
-            .map(|i| {
-                let cell = Cube16::local(i).as_ivec3();
-                match heights[(cell.x + cell.z * EDGE) as usize] - cell.y {
-                    ..=0 => quasar_voxel::AIR,
-                    1..=TOPSOIL => self.top,
-                    _ => self.below,
-                }
-            })
-            .collect();
-        chunk.write_all(schema, self.block, &cells);
     }
 }
 
