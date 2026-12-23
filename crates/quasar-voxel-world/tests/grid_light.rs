@@ -301,3 +301,16 @@ fn near_light_hands_over_what_is_new_nearest_first() {
     assert_eq!(near.update(&moved, 9, changed), (vec![], x(&[0, 1, 2])));
     assert_eq!(near.update(&[], 9, changed), (vec![], x(&[3, 4])));
 }
+
+#[test]
+fn a_grid_spread_too_far_has_no_light_until_it_is_smaller() {
+    let far = IVec3::splat(1000);
+    let (mut volume, block) = grid(&[(IVec3::ZERO, STONE), (far, STONE)]);
+    let mut light = GridLight::<Cube16>::new(config(1));
+    light.update(&volume, block, &Blocks, Vec3::Y);
+    assert!(light.is_too_large());
+    assert_eq!(light.level(IVec3::ZERO), None);
+    volume.remove_chunk(Cube16::chunk_of(far));
+    light.update(&volume, block, &Blocks, Vec3::Y);
+    assert!(!light.is_too_large() && light.level(IVec3::ZERO).is_some());
+}

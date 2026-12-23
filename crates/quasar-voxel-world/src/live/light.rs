@@ -90,7 +90,7 @@ impl LightTable {
         block: ChannelId<u16>,
         (bottom, top): (i32, i32),
     ) -> Self {
-        let ids = 0..blocks as u16;
+        let ids = (0..blocks).map(|b| b as u16);
         let costs = |fall| -> Vec<u8> {
             let cost = |b| rules.cost(b, kind, fall).unwrap_or(STOPS);
             ids.clone().map(cost).collect()

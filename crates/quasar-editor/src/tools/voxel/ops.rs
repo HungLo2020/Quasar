@@ -4,7 +4,7 @@ use quasar_math::{IVec3, Vec3};
 use quasar_voxel::Orientation;
 use quasar_voxel_world::live::VoxelChanges;
 use quasar_voxel_world::sculpt::{Brush, Mode};
-use quasar_voxel_world::structure::{Cell, MAX_FILL, Structure};
+use quasar_voxel_world::structure::{Cell, MAX_FILL, Structure, cells_in};
 use serde_json::{Value, json};
 
 /// Most stamps in one stroke of a brush.
@@ -49,8 +49,7 @@ fn cell(v: &Value, key: &str) -> Result<Cell, String> {
 /// A box of cells that is not too large for one step.
 fn area(v: &Value) -> Result<(Cell, Cell), String> {
     let (from, to) = (cell(v, "from")?, cell(v, "to")?);
-    let size = |i: usize| u64::from(from[i].abs_diff(to[i])) + 1;
-    let count = size(0).saturating_mul(size(1)).saturating_mul(size(2));
+    let count = cells_in(from, to);
     if count > MAX_FILL {
         return Err(format!("a box of {count} cells is over {MAX_FILL}"));
     }

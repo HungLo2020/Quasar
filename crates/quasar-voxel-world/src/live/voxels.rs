@@ -5,8 +5,8 @@ use super::{BlockMesher, BlockSet, VoxelChanges, VoxelLight};
 use crate::grid_light::{GridLight, NearLight};
 use crate::light::{LightConfig, LightKind, LightProperties, brick_of};
 use crate::sculpt::{Brush, Mode};
-use crate::structure::Structure;
-use quasar_jobs::{JobPool, JobPoolConfig};
+use crate::structure::{MAX_FILL, Structure, cells_in};
+use quasar_jobs::{JobErrorKind, JobPool, JobPoolConfig};
 use quasar_math::{DVec3, IVec3, Vec3};
 use quasar_voxel::{
     AIR, BlockChannels, CellHit, Change, ChannelId, Chunk, ChunkLayout, Cube16, Cursor, EditBatch,
@@ -357,12 +357,6 @@ fn may_hold(blocks: &Storage<u16>, wanted: impl Fn(u16) -> bool) -> bool {
         Storage::Paletted(p) if !p.is_direct() => p.palette().iter().any(|b| wanted(*b)),
         _ => true,
     }
-}
-
-/// How many cells a box has.
-fn box_size(min: IVec3, max: IVec3) -> u64 {
-    let size = (max - min).to_array().map(|n| n.max(-1) as u64 + 1);
-    size.into_iter().fold(1, u64::saturating_mul)
 }
 
 /// The cells of a box, layer by layer.
@@ -753,6 +747,7 @@ impl Voxels {
         if !self.height().contains(&cell.y) {
             return Err(format!("{cell} is outside the world"));
         }
+        self.load_block(cell);
         let channels = self.channels.blocks();
         let old = self.block(cell);
         if old == block
@@ -789,7 +784,13 @@ impl Voxels {
         orientation: Orientation,
     ) -> Result<(), PlaceError> {
         let channels = self.channels.blocks();
-        let catalog = &self.blocks.catalog;
+        let blocks = self.blocks.clone();
+        let catalog = &blocks.catalog;
+        if orientation.is_valid() {
+            for cell in catalog.footprint(block, orientation, cell) {
+                self.load_box(cell, cell);
+            }
+        }
         let cells = catalog.check_place(&self.volume, channels, block, orientation, cell)?;
         let height = self.height();
         let is_out =
@@ -805,6 +806,7 @@ impl Voxels {
 
     /// Takes out the whole block at `cell` and returns its number.
     pub fn remove(&mut self, cell: IVec3) -> Option<u16> {
+        self.load_block(cell);
         let channels = self.channels.blocks();
         let mut batch = EditBatch::new();
         let catalog = &self.blocks.catalog;
@@ -825,10 +827,42 @@ impl Voxels {
         batch.fill(self.channels.block, min, max, block);
         batch.fill(self.channels.orientation, min, max, 0u8);
         batch.fill(self.channels.part, min, max, 0u32);
-        let changes = self.edit(&batch).changes;
+        let result = self.edit(&batch);
+        Ok(self.changed_blocks(&result))
+    }
+
+    /// How many cells got another block.
+    fn changed_blocks(&self, result: &EditResult) -> usize {
         let block = self.channels.block.index();
-        let of_block = |c: &&Change| usize::from(c.channel) == block;
-        Ok(changes.iter().filter(of_block).count())
+        let of_block = result
+            .changes
+            .iter()
+            .filter(|c| usize::from(c.channel) == block);
+        if !self.has_larger() {
+            return of_block.count();
+        }
+        // Part of a larger block goes first and is then replaced.
+        let mut cells: Vec<Key> = of_block.map(|c| key(c.voxel)).collect();
+        cells.sort_unstable();
+        cells.dedup();
+        cells.len()
+    }
+
+    /// Whether any block takes up more than one cell.
+    fn has_larger(&self) -> bool {
+        let defs = self.blocks.catalog.defs();
+        defs.iter().any(|d| d.footprint.len() > 1)
+    }
+
+    /// Makes the terrain at a cell known, with the anchor of a larger block
+    /// that reaches into it from another chunk.
+    fn load_block(&mut self, cell: IVec3) {
+        self.load_box(cell, cell);
+        let channels = self.channels.blocks();
+        let anchor = self.blocks.catalog.anchor_of(&self.volume, channels, cell);
+        if let Some(anchor) = anchor {
+            self.load_box(anchor, anchor);
+        }
     }
 
     /// Puts a structure into the world with its origin at `origin`, over
@@ -864,7 +898,7 @@ impl Voxels {
     /// [`load_box`](Self::load_box) for a box that may not be loaded.
     pub fn copy(&self, name: &str, a: IVec3, b: IVec3) -> Result<Structure, String> {
         let (min, max) = (a.min(b), a.max(b));
-        if box_size(min, max) > crate::structure::MAX_FILL {
+        if cells_in(min.to_array(), max.to_array()) > MAX_FILL {
             return Err(format!("{min} to {max} is too large for one structure"));
         }
         let mut structure = Structure::new(name);
@@ -908,54 +942,112 @@ impl Voxels {
             batch.set(self.channels.orientation, *cell, 0u8);
             batch.set(self.channels.part, *cell, 0u32);
         }
-        self.edit(&batch);
-        Ok(cells.len())
+        let result = self.edit(&batch);
+        Ok(self.changed_blocks(&result))
     }
 
     /// Puts back the terrain in the box from `a` to `b`, both included, as
-    /// if nobody had ever built there. Returns how many cells changed.
+    /// if nobody had ever built there. A block of more than one cell that
+    /// reaches out of the box goes, or comes back, as a whole. Returns how
+    /// many cells changed.
     pub fn restore(&mut self, a: IVec3, b: IVec3) -> usize {
         let height = self.height();
         let (mut min, mut max) = (a.min(b), a.max(b));
         min.y = min.y.max(height.start);
         max.y = max.y.min(height.end - 1);
-        let schema = self.volume.schema().clone();
+        let mut terrain = Volume::with_schema(self.volume.schema().clone());
+        terrain.set_source(self.volume.source().cloned());
         let mut batch = EditBatch::new();
         let mut changed = 0;
         let edge = IVec3::splat(EDGE);
+        let larger = self.has_larger();
+        // Cells of larger blocks that lie outside the box.
+        let mut outside = BTreeSet::new();
         for chunk in box_cells(min.div_euclid(edge), max.div_euclid(edge)) {
-            let Some(now) = self.volume.chunk(chunk).filter(|c| c.is_edited()) else {
+            if !self.volume.chunk(chunk).is_some_and(Chunk::is_edited) {
                 continue;
-            };
-            let terrain = self.volume.generate(chunk, 0);
+            }
+            terrain.ensure_chunk(chunk);
             let corner = chunk * EDGE;
             for cell in box_cells(min.max(corner), max.min(corner + EDGE - 1)) {
-                let local = (cell - corner).as_uvec3();
-                let before = batch.len();
-                for (channel, def) in schema.channels().iter().enumerate() {
-                    let value = terrain.get_raw_local(&schema, channel, local);
-                    if !def.derived && now.get_raw_local(&schema, channel, local) != value {
-                        batch.ops.push(EditOp::Set {
-                            channel: channel as u16,
-                            voxel: cell,
-                            value,
-                        });
-                    }
+                changed += usize::from(self.restore_cell(&mut batch, &terrain, cell));
+                if larger {
+                    outside.extend(self.rest_of(&mut terrain, cell).into_iter().map(key));
                 }
-                changed += usize::from(batch.len() > before);
             }
+        }
+        let within = |c: IVec3| c.cmpge(min).all() && c.cmple(max).all();
+        let mut done = BTreeSet::new();
+        while let Some(at) = outside.pop_first() {
+            let cell = IVec3::from(at);
+            let chunk = cell.div_euclid(edge);
+            if within(cell)
+                || !self.volume.chunk(chunk).is_some_and(Chunk::is_edited)
+                || !done.insert(at)
+            {
+                continue;
+            }
+            terrain.ensure_chunk(chunk);
+            changed += usize::from(self.restore_cell(&mut batch, &terrain, cell));
+            outside.extend(self.rest_of(&mut terrain, cell).into_iter().map(key));
         }
         self.edit(&batch);
         changed
     }
 
+    /// Adds what makes `cell` as it is in `terrain`. Returns whether it is
+    /// different now.
+    fn restore_cell(&self, batch: &mut EditBatch, terrain: &Volume<Cube16>, cell: IVec3) -> bool {
+        let before = batch.len();
+        for (channel, def) in terrain.schema().channels().iter().enumerate() {
+            let value = terrain.get_raw(channel, cell);
+            if !def.derived && self.volume.get_raw(channel, cell) != value {
+                batch.ops.push(EditOp::Set {
+                    channel: channel as u16,
+                    voxel: cell,
+                    value,
+                });
+            }
+        }
+        batch.len() > before
+    }
+
+    /// The cells of the larger blocks that are in `cell` now and in the
+    /// terrain.
+    fn rest_of(&self, terrain: &mut Volume<Cube16>, cell: IVec3) -> Vec<IVec3> {
+        let channels = self.channels.blocks();
+        let catalog = &self.blocks.catalog;
+        let is_larger = |v: &Volume<Cube16>| {
+            let def = catalog.get(v.get(channels.block, cell));
+            def.is_some_and(|d| d.footprint.len() > 1)
+        };
+        let cells = |v: &Volume<Cube16>, anchor| {
+            let turn = Orientation(v.get(channels.orientation, anchor));
+            catalog.footprint(v.get(channels.block, anchor), turn, anchor)
+        };
+        let mut all = Vec::new();
+        if is_larger(&self.volume)
+            && let Some(anchor) = catalog.anchor_of(&self.volume, channels, cell)
+        {
+            all.extend(cells(&self.volume, anchor));
+        }
+        if is_larger(terrain)
+            && let Some(anchor) = catalog.anchor_of(terrain, channels, cell)
+        {
+            terrain.ensure_chunk(anchor.div_euclid(IVec3::splat(EDGE)));
+            all.extend(cells(terrain, anchor));
+        }
+        all
+    }
+
     /// Takes out the blocks of more than one cell that reach into `cells`,
     /// so that no half of one stays behind.
-    fn clear_larger(&self, batch: &mut EditBatch, cells: impl IntoIterator<Item = IVec3>) {
-        let catalog = &self.blocks.catalog;
-        if catalog.defs().iter().all(|d| d.footprint.len() == 1) {
+    fn clear_larger(&mut self, batch: &mut EditBatch, cells: impl IntoIterator<Item = IVec3>) {
+        if !self.has_larger() {
             return;
         }
+        let blocks = self.blocks.clone();
+        let catalog = &blocks.catalog;
         let channels = self.channels.blocks();
         let larger = |cell: &IVec3| {
             let def = catalog.get(self.volume.get(channels.block, *cell));
@@ -970,6 +1062,8 @@ impl Voxels {
         anchors.sort_unstable();
         anchors.dedup();
         for anchor in anchors {
+            // It may be in a chunk that isn't loaded.
+            self.load_box(anchor.into(), anchor.into());
             catalog.remove(batch, &self.volume, channels, anchor.into());
         }
     }
@@ -1005,8 +1099,10 @@ impl Voxels {
     /// and those not loaded in a world loaded [by hand](VoxelsConfig::by_hand).
     pub fn edit(&mut self, batch: &EditBatch) -> EditResult {
         let batch = self.within(batch);
+        let by_hand = self.config.by_hand && !self.config.whole;
+        let brushes_out = !by_hand && self.load_brushes(&batch);
         let options = EditOptions {
-            loaded_only: self.config.by_hand && !self.config.whole,
+            loaded_only: by_hand || brushes_out,
             ..EditOptions::default()
         };
         let result = self.volume.apply(&batch, options);
@@ -1119,7 +1215,10 @@ impl Voxels {
         let catalog = &self.blocks.catalog;
         let holds = |v: &Volume<Cube16>, at, face| catalog.connected(v, channels, at, face);
         let pieces = loose_pieces(&self.volume, &cut, solid, holds);
-        pieces.iter().map(|cells| self.split_off(cells)).collect()
+        let pieces = pieces.iter().map(|cells| self.split_off(cells)).collect();
+        // Each piece holds together, and so does what stays.
+        self.cut.clear();
+        pieces
     }
 
     /// Whether blocks were taken out that [`split`](Self::split) did not look
@@ -1135,7 +1234,9 @@ impl Voxels {
     }
 
     /// Moves cells, with all they hold, into a [whole](VoxelsConfig::whole)
-    /// grid of their own. They keep their coordinates.
+    /// grid of their own. They keep their coordinates. What holds on to the
+    /// rest only through them comes off with the next
+    /// [`split`](Self::split).
     pub fn split_off(&mut self, cells: &[IVec3]) -> Voxels {
         let setup = VoxelSetup {
             blocks: self.blocks.clone(),
@@ -1178,9 +1279,6 @@ impl Voxels {
         }
         self.edit(&out);
         piece.edit(&put);
-        // What came off holds together, and so does the rest.
-        self.cut.clear();
-        piece.cut.clear();
         piece
     }
 
@@ -1191,7 +1289,35 @@ impl Voxels {
         edited.into_iter().map(IVec3::from).collect()
     }
 
-    /// `batch` without what is above or below the world.
+    /// The cells an edit may change.
+    fn reach_of(op: &EditOp) -> (IVec3, IVec3) {
+        match op {
+            EditOp::Set { voxel, .. } => (*voxel, *voxel),
+            EditOp::Fill { min, max, .. } => (*min, *max),
+            EditOp::Brush(brush) => brush.shape.bounds(2.0),
+        }
+    }
+
+    /// Whether a brush reaches above or below the world. Then all that
+    /// `batch` changes inside the world is loaded, so that the edit can
+    /// leave out what isn't.
+    fn load_brushes(&mut self, batch: &EditBatch) -> bool {
+        let height = self.height();
+        let is_out = |op: &EditOp| {
+            let (min, max) = Self::reach_of(op);
+            matches!(op, EditOp::Brush(_)) && !(height.contains(&min.y) && height.contains(&max.y))
+        };
+        if !batch.ops.iter().any(is_out) {
+            return false;
+        }
+        for op in &batch.ops {
+            let (min, max) = Self::reach_of(op);
+            self.load_box(min, max);
+        }
+        true
+    }
+
+    /// `batch` without the cells and boxes above or below the world.
     fn within<'a>(&self, batch: &'a EditBatch) -> std::borrow::Cow<'a, EditBatch> {
         let height = self.height();
         let fits = |op: &EditOp| match op {
@@ -1503,23 +1629,39 @@ impl Voxels {
                 self.settled = None;
                 break;
             }
-            let mut needed = 0;
+            let (mut needed, mut made, mut is_full) = (0, Vec::new(), false);
             for y in self.layers.clone() {
+                let at = column.with_y(y);
+                let priority = -(queued + n as i32);
                 let asked = self
                     .generation
-                    .request(
-                        &self.pool,
-                        &self.volume,
-                        column.with_y(y),
-                        -(queued + n as i32),
-                    )
-                    .expect("chunk generation");
-                needed += usize::from(asked);
+                    .request(&self.pool, &self.volume, at, priority);
+                match asked {
+                    Ok(asked) => needed += usize::from(asked),
+                    // The threads may be shared with others who are faster.
+                    // With nothing else to wait for, it is made right here.
+                    Err(e) if e.kind() == JobErrorKind::QueueFull && self.loading.is_empty() => {
+                        made.push((at, self.volume.generate(at, 0)));
+                        needed += 1;
+                    }
+                    Err(e) if e.kind() == JobErrorKind::QueueFull => {
+                        is_full = true;
+                        break;
+                    }
+                    Err(e) => panic!("chunk generation: {e}"),
+                }
+            }
+            if is_full {
+                for y in self.layers.clone() {
+                    self.generation.cancel(column.with_y(y));
+                }
+                self.settled = None;
+                break;
             }
             self.loading.push(Loading {
                 column: (column.x, column.z),
                 needed,
-                chunks: Vec::with_capacity(needed),
+                chunks: made,
             });
         }
         let done = self.generation.poll();

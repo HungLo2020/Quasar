@@ -25,6 +25,12 @@ use std::collections::BTreeMap;
 /// The largest number of cells one `fill` may touch.
 pub const MAX_FILL: u64 = 1 << 20;
 
+/// How many cells the box between two corners has, both included.
+pub fn cells_in(a: Cell, b: Cell) -> u64 {
+    let sizes = a.iter().zip(b).map(|(a, b)| u64::from(a.abs_diff(b)) + 1);
+    sizes.fold(1, u64::saturating_mul)
+}
+
 /// The file format version this module writes.
 pub const FORMAT: u32 = 1;
 
@@ -201,9 +207,7 @@ impl Structure {
         }
         let min = [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])];
         let max = [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])];
-        let count = (0..3)
-            .map(|i| (max[i] as i64 - min[i] as i64 + 1) as u64)
-            .product::<u64>();
+        let count = cells_in(min, max);
         if count > MAX_FILL {
             return Err(format!("fill of {count} cells is over {MAX_FILL}"));
         }
@@ -277,6 +281,18 @@ mod tests {
         let mut other = turned.clone();
         other.set(stairs, Some("stone")).unwrap();
         assert_eq!(other.orientation(stairs), Orientation::default());
+    }
+
+    #[test]
+    fn a_box_too_large_to_count_is_refused() {
+        let far = i32::MAX;
+        assert_eq!(cells_in([0; 3], [far, far, 3]), u64::MAX);
+        assert_eq!(cells_in([2, 0, 0], [1, 3, 0]), 8);
+        assert!(
+            Structure::new("t")
+                .fill([0; 3], [far, far, 3], None)
+                .is_err()
+        );
     }
 
     #[test]

@@ -105,6 +105,10 @@ Two things to know: the world's own light, as in `LightEngine::level`, doesn't
 have the ships in it, and a ship's lamp shines through thin walls of *other*
 grids. Sky light and a grid's own lamps never go through walls.
 
+The light is kept for the whole box around a grid, also where it is empty. A
+grid whose box has more than 16,384 chunks (400 cells along each side, say) has
+no light and no shade; `GridLight::is_too_large` tells.
+
 What it costs, on one core of a cloud machine, for five hollow ships of
 200x50x50 cells (80,838 blocks each) that fly at 50 cells a second and turn
 (`cargo run --release -p quasar-voxel-world --example grid_light_benchmark`):
