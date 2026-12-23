@@ -1,23 +1,12 @@
 # Controller input, hotplugging and multiplayer mapping
 
-Implements issue #7 in `quasar-input` without adding a mandatory native
-dependency or changing the crate's independent, headless use.
+`quasar-input` has controller state, hotplug and player routing next to the
+keyboard and mouse. A controller drives the same named actions as they do.
 
-## Audit and decisions
-
-Before this change `quasar-input` had keyboard/mouse `Button` sources, named
-actions, digital axes/chords and serde bindings. `quasar-window::input` fed winit
-events into one `InputState`; there was no controller state, hotplug or player
-routing. The existing action model already handles alternate sources and
-press/release edges, so the controller layer extends it rather than introducing a
-second action system.
-
-Decisions:
-
-- Keep the core pure Rust. `GamepadEvent`, `GamepadHub`, `GamepadSet`,
+- The core is pure Rust: `GamepadEvent`, `GamepadHub`, `GamepadSet`,
   `GamepadState`, `PlayerInput`, `GamepadConfig` and all bindings work with no
   native library.
-- Add `gilrs` only behind the optional `gilrs` feature. `gilrs` covers Linux
+- The optional `gilrs` feature adds the native backend. `gilrs` covers Linux
   evdev, Windows Gaming Input/XInput and macOS Game Controller hotplug.
 - One `PlayerInput` owns one `InputState`. This makes keyboard + gamepad actions
   compose, keeps multiplayer state isolated, and avoids global device state.
@@ -27,6 +16,8 @@ Decisions:
 - Analog axes are separate from digital `Button` values. Sticks are radial
   deadzoned; triggers have configurable rest/pressed ranges. Binding a
   `GamepadAxis` uses the processed value.
+- A backend gives raw axes from -1 to 1. A trigger rests at -1, and its digital
+  `GamepadButton` follows `GamepadConfig::trigger_button_threshold`.
 
 ## Public API
 

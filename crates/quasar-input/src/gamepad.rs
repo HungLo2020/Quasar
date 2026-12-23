@@ -368,7 +368,8 @@ impl StickConfig {
     }
 }
 
-/// Trigger rest/pressed range calibration plus a normalized deadzone.
+/// Trigger rest/pressed range calibration plus a normalized deadzone. The
+/// range is in raw backend units, where a released trigger is -1.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TriggerConfig {
@@ -1222,31 +1223,16 @@ mod gilrs_backend {
                         }
                     }
                     gilrs::EventType::ButtonPressed(button, _) => {
-                        if let Some(id) = self.ensure(hub, event.id) {
-                            hub.button(id, map_button(button), true);
-                        }
+                        self.route(hub, event.id, button_event(button, true));
                     }
                     gilrs::EventType::ButtonReleased(button, _) => {
-                        if let Some(id) = self.ensure(hub, event.id) {
-                            hub.button(id, map_button(button), false);
-                        }
+                        self.route(hub, event.id, button_event(button, false));
                     }
                     gilrs::EventType::AxisChanged(axis, value, _) => {
-                        if let Some(id) = self.ensure(hub, event.id)
-                            && let Some(axis) = map_axis(axis)
-                        {
-                            hub.axis(id, axis, value);
-                        }
+                        self.route(hub, event.id, axis_event(axis, value));
                     }
                     gilrs::EventType::ButtonChanged(button, value, _) => {
-                        // Native trigger values are also delivered as axis
-                        // changes on supported mappings. Only map a changed button
-                        // when it is a trigger and no axis has set it yet.
-                        if let Some(id) = self.ensure(hub, event.id)
-                            && let Some(axis) = trigger_axis(button)
-                        {
-                            hub.axis(id, axis, value);
-                        }
+                        self.route(hub, event.id, button_value_event(button, value));
                     }
                     _ => {}
                 }
@@ -1259,6 +1245,17 @@ mod gilrs_backend {
             ids.into_iter()
                 .filter(|id| self.connect_gamepad(hub, *id).is_some())
                 .count()
+        }
+        fn route(
+            &mut self,
+            hub: &mut GamepadHub,
+            backend: gilrs::GamepadId,
+            event: Option<GamepadEventKind>,
+        ) {
+            if let (Some(device), Some(kind)) = (self.ensure(hub, backend), event) {
+                // Only fails for a device that connects twice.
+                let _ = hub.handle_event(&GamepadEvent { device, kind });
+            }
         }
         fn ensure(&mut self, hub: &mut GamepadHub, backend: gilrs::GamepadId) -> Option<GamepadId> {
             if let Some(id) = self.ids.get(&backend).copied()
@@ -1292,6 +1289,31 @@ mod gilrs_backend {
         }
     }
 
+    /// A button that goes down or up. Triggers give `None`: gilrs always sends
+    /// their value too, and the player's own threshold decides when they are
+    /// held.
+    fn button_event(button: gilrs::Button, pressed: bool) -> Option<GamepadEventKind> {
+        let button = map_button(button);
+        (!matches!(
+            button,
+            GamepadButton::LeftTrigger | GamepadButton::RightTrigger
+        ))
+        .then_some(GamepadEventKind::Button { button, pressed })
+    }
+    /// How far a trigger is pulled. gilrs counts from 0 to 1 and raw axes
+    /// from -1 to 1.
+    fn button_value_event(button: gilrs::Button, value: f32) -> Option<GamepadEventKind> {
+        Some(GamepadEventKind::Axis {
+            axis: trigger_axis(button)?,
+            value: value * 2.0 - 1.0,
+        })
+    }
+    fn axis_event(axis: gilrs::Axis, value: f32) -> Option<GamepadEventKind> {
+        Some(GamepadEventKind::Axis {
+            axis: map_axis(axis)?,
+            value,
+        })
+    }
     fn map_button(button: gilrs::Button) -> GamepadButton {
         match button {
             gilrs::Button::South => GamepadButton::South,
@@ -1332,6 +1354,69 @@ mod gilrs_backend {
             gilrs::Button::LeftTrigger2 => Some(GamepadAxis::LeftTrigger),
             gilrs::Button::RightTrigger2 => Some(GamepadAxis::RightTrigger),
             _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::Binding;
+
+        #[test]
+        fn a_pull_of_a_trigger_is_one_press_and_ends_at_zero() {
+            let player = PlayerId::new(0);
+            let mut bindings = Bindings::default();
+            bindings
+                .bind("gas", Binding::gamepad_axis(GamepadAxis::RightTrigger))
+                .bind("fire", Binding::gamepad_button(GamepadButton::RightTrigger));
+            let mut hub = GamepadHub::new();
+            hub.add_player_with_bindings(player, bindings).unwrap();
+            let pad = hub.connect(GamepadFingerprint::new("Pad"));
+            hub.assign(player, pad).unwrap();
+
+            // What gilrs sends: the press at 0.75 and the release at 0.65, each
+            // before the value it belongs to.
+            let trigger = gilrs::Button::RightTrigger2;
+            let events = [
+                button_value_event(trigger, 0.0),
+                button_event(trigger, true),
+                button_value_event(trigger, 1.0),
+                button_event(trigger, false),
+                button_value_event(trigger, 0.65),
+                button_value_event(trigger, 0.0),
+            ];
+            let (mut gas, mut presses, mut releases) = (Vec::new(), 0, 0);
+            for kind in events.into_iter().flatten() {
+                hub.handle_event(&GamepadEvent { device: pad, kind })
+                    .unwrap();
+                let input = &mut hub.player_mut(player).unwrap().input;
+                gas.push(input.action("gas").value);
+                presses += u32::from(input.action("fire").pressed);
+                releases += u32::from(input.action("fire").released);
+                input.consume_edges();
+            }
+            assert_eq!((gas[0], gas[1], gas[3]), (0.0, 1.0, 0.0), "{gas:?}");
+            assert!((gas[2] - 0.55 / 0.9).abs() < 1e-6, "{gas:?}");
+            assert_eq!((presses, releases), (1, 1));
+        }
+
+        #[test]
+        fn buttons_and_sticks_pass_as_they_are() {
+            assert_eq!(
+                button_event(gilrs::Button::LeftTrigger, true),
+                Some(GamepadEventKind::Button {
+                    button: GamepadButton::LeftBumper,
+                    pressed: true
+                })
+            );
+            assert_eq!(button_value_event(gilrs::Button::South, 1.0), None);
+            assert_eq!(
+                axis_event(gilrs::Axis::LeftStickX, -0.5),
+                Some(GamepadEventKind::Axis {
+                    axis: GamepadAxis::LeftStickX,
+                    value: -0.5
+                })
+            );
         }
     }
 }
