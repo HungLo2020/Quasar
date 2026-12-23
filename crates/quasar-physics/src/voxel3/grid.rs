@@ -909,7 +909,7 @@ impl<K: Copy + Ord> VoxelGrid<K> {
                     chunk.near += 1;
                     chunk.idle = 0;
                 }
-                for at in old.into_iter().flat_map(|old| chunks_of(old)) {
+                for at in old.into_iter().flat_map(chunks_of) {
                     if let Some(chunk) = self.chunks.get_mut(&at) {
                         chunk.near -= 1;
                     }

@@ -6,9 +6,12 @@
     feature = "voxel"
 ))]
 
-#[cfg(feature = "tilemap")]
+#[cfg(any(feature = "spatial", feature = "jobs"))]
+use quasar_nav::Grid;
+#[cfg(any(feature = "spatial", feature = "tilemap", feature = "jobs"))]
+use quasar_nav::GridCell;
+#[cfg(any(feature = "tilemap", feature = "jobs"))]
 use quasar_nav::SearchOptions;
-use quasar_nav::{Grid, GridCell};
 
 #[cfg(feature = "spatial")]
 #[test]

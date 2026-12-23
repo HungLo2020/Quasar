@@ -205,7 +205,7 @@ fn moves<const N: usize>(grid: &Grid<N>) -> Vec<Move<N>> {
 /// the cell at its other end and the move.
 trait Steps<const N: usize> {
     /// The moves that enter `cell`, which is open.
-    fn into_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>));
+    fn to_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>));
     /// The moves that leave `cell`, which is open.
     fn out_of_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>));
 }
@@ -236,7 +236,7 @@ impl<const N: usize> CheckedSteps<'_, N> {
 }
 
 impl<const N: usize> Steps<N> for CheckedSteps<'_, N> {
-    fn into_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
+    fn to_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
         self.each(cell, -1, visit);
     }
     fn out_of_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
@@ -264,7 +264,7 @@ impl<const N: usize> MaskedSteps<'_, N> {
 
 impl<const N: usize> Steps<N> for MaskedSteps<'_, N> {
     #[inline(always)]
-    fn into_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
+    fn to_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
         self.each(cell, self.masks.into[cell], visit);
     }
     #[inline(always)]
@@ -603,7 +603,7 @@ impl<const N: usize> DistanceField<N> {
                     continue;
                 }
                 let enter = grid.cost_at(index);
-                steps.into_cell(index, |_, from, m| {
+                steps.to_cell(index, |_, from, m| {
                     let candidate = cost + enter * m.multiplier;
                     if candidate > max_cost || candidate >= distances[from] {
                         return;
