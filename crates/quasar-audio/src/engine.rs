@@ -23,7 +23,7 @@ use crossbeam_channel::{Receiver, Sender, TrySendError};
 #[cfg(feature = "diagnostics")]
 use quasar_diagnostics::{Diagnostics, Field};
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
@@ -329,7 +329,8 @@ pub struct AudioEngine {
     next_bus: AtomicU32,
     next_voice: AtomicU64,
     token: Arc<()>,
-    buses: Mutex<BTreeSet<BusId>>,
+    /// Names of the buses there are.
+    buses: Mutex<BTreeMap<BusId, Arc<str>>>,
     shutdown: Option<Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(feature = "diagnostics")]
@@ -468,7 +469,7 @@ impl AudioEngine {
             next_bus: AtomicU32::new(1),
             next_voice: AtomicU64::new(1),
             token,
-            buses: Mutex::new(BTreeSet::from([BusId::MASTER])),
+            buses: Mutex::new(BTreeMap::from([(BusId::MASTER, "master".into())])),
             shutdown: Some(shutdown_sender),
             thread: Some(thread),
             #[cfg(feature = "diagnostics")]
@@ -648,6 +649,7 @@ impl AudioEngine {
         max_voices: usize,
     ) -> AudioResult<BusId> {
         validate_gain(volume)?;
+        let name = name.into();
         let id = self.next_bus.fetch_add(1, Ordering::Relaxed);
         let id = u16::try_from(id)
             .map(BusId)
@@ -655,7 +657,7 @@ impl AudioEngine {
         self.send(Command::AddBus(
             id,
             BusConfig {
-                name: name.into(),
+                name: name.clone(),
                 volume,
                 muted: false,
                 max_voices,
@@ -665,7 +667,7 @@ impl AudioEngine {
             .buses
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        buses.insert(id);
+        buses.insert(id, name);
         Ok(id)
     }
     /// Changes bus volume.
@@ -719,7 +721,16 @@ impl AudioEngine {
         self.buses
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&bus)
+            .contains_key(&bus)
+    }
+    /// Finds a bus by the name it was created with, the first of several.
+    pub fn bus_id(&self, name: &str) -> Option<BusId> {
+        self.buses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(_, bus)| &***bus == name)
+            .map(|(id, _)| *id)
     }
     /// Sets master volume.
     pub fn set_master_volume(&self, volume: f32) -> AudioResult<()> {

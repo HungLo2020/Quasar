@@ -349,7 +349,7 @@ exercise driver, not proof that a human can complete a particular game.
 
 `quasar-audio` is independent of the renderers, window, input, storage, ECS and
 application loop. `Mixer` is a deterministic sample-frame mixer with no device
-dependency; `OfflineRenderer` writes the same mix to PCM/WAV for headless
+dependency; it writes the same mix to PCM/WAV for headless
 verification. The optional native backends (PulseAudio/PipeWire, loaded at run
 time, and CPAL) own a device thread and feed the same `Mixer`, which mixes voice
 by voice in blocks.
@@ -381,7 +381,8 @@ models support listener transforms, inverse/linear/exponential attenuation,
 stereo pan with a choice of pan law, unspatialized stereo sources, per-channel
 gains and a binaural render hook from a game-supplied `SpatialModel`, and
 point, linear or cubic resampling. `AudioSettings` is an optional
-schema-versioned adapter for the path it is given; it does not hardcode a game
+schema-versioned file for the path it is given, applied to an engine while it
+plays or to a mixer; it does not hardcode a game
 directory or own game-specific sound names.
 
 ## Where files are kept

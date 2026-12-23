@@ -84,7 +84,7 @@ A game that should also run without sound sets `silent_fallback: true`.
 `open_or_default` and `reopen` then end up silent when no device opens, and
 `reopen` looks for a device again each time.
 
-To render faster than real time, use `Mixer` or `OfflineRenderer`.
+To render faster than real time, use `Mixer` alone: `render` and `render_wav`.
 
 ## Devices
 
@@ -343,9 +343,19 @@ With `features = ["settings"]`, `AudioSettings` persists schema-versioned JSON
 for master volume, mute, preferred device name and named bus settings. The
 caller supplies the path (typically from `quasar-storage::GamePaths`), so no game
 directory is hardcoded. Missing files return `None`; corrupt, unsupported or
-out-of-range files are errors and are not overwritten. `from_mixer` captures the
-mixer's current settings; `apply_mixer` creates missing named buses and returns
-their stable identities.
+out-of-range files are errors and are not overwritten.
+
+```rust
+let settings = AudioSettings::load(&path)?.unwrap_or_default();
+let engine = settings.open(EngineConfig::default())?; // the saved device, or the default
+let music = engine.bus_id("music");
+// After the player changed something, and after `reopen`:
+settings.apply(&engine)?;
+```
+
+`apply` changes a running engine and creates missing named buses. A game with a
+`Mixer` of its own uses `apply_mixer` and `from_mixer`, which reads the settings
+back.
 
 ## Platform support and verified scope
 
