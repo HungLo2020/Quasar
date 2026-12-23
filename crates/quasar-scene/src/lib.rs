@@ -206,7 +206,10 @@ impl fmt::Display for Problem {
                 write!(f, "node '{node}' has unknown component '{name}'")
             }
             Self::UnknownField { node, field } => {
-                write!(f, "node '{node}' has '{field}', which its type doesn't know")
+                write!(
+                    f,
+                    "node '{node}' has '{field}', which its type doesn't know"
+                )
             }
         }
     }

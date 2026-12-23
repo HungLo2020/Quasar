@@ -51,7 +51,8 @@ feature spawns a scene into a `quasar-ecs` world and captures it back.
 malformed IDs, missing parents, parent cycles (each once), broken asset
 references, prefabs that cannot be loaded, prefab cycles and overrides that
 name nothing. `validate_with` also reports components the caller does not
-know. Resolvers: `NoAssets`, `MemoryAssets` (tests and tools) and
+know. When a game loads a scene, a field that a component doesn't have, such as
+a misspelled one, is a warning on the terminal. Resolvers: `NoAssets`, `MemoryAssets` (tests and tools) and
 [`AssetFiles`](asset-management.md), the game's own files.
 
 ## Flattening and portable IDs

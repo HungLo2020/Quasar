@@ -18,10 +18,11 @@ let errors = app.world_mut().resource_mut::<Cvars>().apply_args(&std::env::args(
 
 Types: bool, int, float, string. Flags: `archive` (saved by the game),
 `cheat` (needs `sv_cheats 1`), `read_only` (only startup overrides). Values
-change through `set`, the console (`r_fov 90`), the remote API or startup
+change through `set` and `reset`, the console (`r_fov 90`), the remote API or startup
 overrides: `+set r_fov 90` and `--cvar r_fov=90` arguments, and
 environment variables with a game prefix (`Cvars::apply_env("MYGAME_")`
-reads `MYGAME_R_FOV`). Each change sends a `CvarChanged` message.
+reads `MYGAME_R_FOV`). `apply_args` returns what was wrong, such as a name
+without a value. Each change sends a `CvarChanged` message.
 
 ### Mapping the big games
 
@@ -45,7 +46,8 @@ The command table is in the `quasar_tools::remote` module documentation.
 Requests run at the start of a frame, never mid-tick; `step` answers after
 the ticks ran, so a client can freeze the clock and drive the simulation
 tick by tick. Games add their own queries with `add_remote_query`. The
-socket has no authentication: bind to `127.0.0.1`. `states` tells what
+socket has no authentication: bind to `127.0.0.1`. A connection that sends
+anything but JSON objects, such as a web page, is closed. `states` tells what
 [states](whole-games.md#states) the game is in, and `state` changes them:
 `{"cmd":"state","push":"Paused"}`, or `set` or `leave`. The console has `state`
 for both.

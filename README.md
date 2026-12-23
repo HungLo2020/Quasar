@@ -175,7 +175,7 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-tools` | Typed cvars (flags, `+set`/env overrides), console commands and a JSON-lines remote-control API over a local socket ([docs/tools.md](docs/tools.md)) |
 | `quasar-reflect` | Opt-in type registry: read and write registered components and resources by name and field path (`Mob.position.1`) as JSON, for inspectors, saves, scenes and remote control (`reflect.*` queries) |
 | `quasar-scene` | Versioned scene documents: stable authoring IDs, hierarchy, components, asset references, prefabs with overrides, migrations, validation and deterministic JSON; `ecs` feature spawns and captures them ([docs/scenes.md](docs/scenes.md)) |
-| `quasar-components` | Shared engine components: transforms with hierarchy propagation, levels and moving origins, what entities look like, tile maps, block worlds, sprite sheets, particles, fog and colours, agents, physics, sound and on-screen UI as data ([guide](docs/components.md)), small behaviours that act in an exact order ([docs/behaviours.md](docs/behaviours.md)), replication data (tracking rules, viewers) and save/load of registered components |
+| `quasar-components` | Shared engine components: transforms with hierarchy propagation, levels and moving origins, what entities look like, tile maps, block worlds, sprite sheets, particles, fog and colours, agents, physics, sound and on-screen UI as data ([guide](docs/components.md)), small behaviours that act in an exact order ([docs/behaviours.md](docs/behaviours.md)), and what several players share |
 | `quasar-render-graph` | Frame composer: features draw from an immutable snapshot, on the caller's thread or a submit thread; data-defined post pipelines (shader packs), post passes from a game's own SPIR-V ([docs/render-graph.md](docs/render-graph.md)) |
 | `quasar-render-standard` | The standard renderer: draws a scene of components, 3D and 2D, in named steps that a game can add to or replace ([docs/render-graph.md](docs/render-graph.md#standard-renderer)) |
 | `quasar-replicate` | Client/server networking: connections with stages, reliable and unreliable channels over UDP, TCP or a simulated network, where things move to and who is told, prediction, lag compensation, listen mode, byte-stream connections for a game's own protocol (polled, or on a thread of their own) and in-process packet links ([docs/networking.md](docs/networking.md)) |
@@ -184,8 +184,7 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-workspace-checks` | Test-only: workspace-wide architecture checks (wgpu and bevy_ecs only behind their facades; every crate documented here and covered by `tools/full_checks.py`) |
 
 Deterministic mode (`quasar_runtime::determinism`) makes the tick schedules
-ordered, adds seeded RNG streams and a math policy, and hashes registered
-state every tick so two runs can be compared tick by tick.
+ordered, adds seeded RNG streams, and hashes registered state every tick so two runs can be compared tick by tick.
 
 ```sh
 cargo run -p quasar --features tools --example hello   # the integrated path in 60 lines

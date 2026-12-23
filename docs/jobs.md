@@ -168,10 +168,10 @@ from resources and queries.
 - No work stealing, priorities across pools, NUMA/affinity policy or bulk graph
   cycle validation.
 - One queue per pool; callers choose worker counts and must avoid accidental
-  oversubscription. Games on `quasar-runtime` can let `JobsPlugin { workers:
-  Some(0) }` split the cores between the ECS executor and the engine job pool
+  oversubscription. On `quasar-runtime`, `JobsPlugin::default()` splits the
+  cores between the ECS executor and the engine job pool
   (`quasar_runtime::split_workers`), so the two pools together run about one
-  thread per core.
+  thread per core; `JobWorkers::Count(n)` asks for another number.
 - Nested blocking submission, same-pool handle waits and worker self-shutdown
   are detected and rejected. A task that blocks on unrelated synchronization
   still requires caller care.

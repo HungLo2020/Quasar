@@ -157,8 +157,7 @@ platform again after changing the size outside the event stream.
 `run(&mut game, config)` leaves the game state with the caller after the loop
 ends. On the integrated engine layer, `run_windowed` also exposes raw device
 events (`DeviceEvents`: raw mouse motion for first-person look, buttons, wheel)
-and window and device events together in arrival order (`NativeEvents`), next
-to `WindowEvents`.
+next to `WindowEvents`.
 
 ## Desktop programs
 

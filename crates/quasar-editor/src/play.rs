@@ -17,11 +17,11 @@ use crate::editor::{PlayHost, PlayStates, StateChange};
 use quasar_components::level::{InLevel, Level, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_input::InputCommand;
+#[cfg(feature = "gui")]
+use quasar_runtime::DeviceEvents;
 use quasar_runtime::{
     App, Clock, VirtualInput, WindowRequests, WindowState, init_window_resources,
 };
-#[cfg(feature = "gui")]
-use quasar_runtime::DeviceEvents;
 use quasar_scene::ecs::SceneId;
 use quasar_scene::{AssetFiles, Scene};
 use quasar_tools::RemoteControl;

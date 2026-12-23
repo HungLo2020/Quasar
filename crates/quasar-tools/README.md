@@ -8,8 +8,7 @@ Console, cvars and remote control for `quasar-runtime` apps.
   (`set fov 90; step 10`) with built-in commands.
 * `remote`: the remote-control API, line-delimited JSON over a local
   TCP socket or stdin. The editor, CLI scripts and AI agents all drive a
-  game through it (`input` even plays it: keys, mouse, gamepad), which meets
-  REQUIREMENTS.md items 5, 6 and 8.
+  game through it (`input` even plays it: keys, mouse, gamepad).
 
 Add `ToolsPlugin` to get all three (the socket is opt-in).
 

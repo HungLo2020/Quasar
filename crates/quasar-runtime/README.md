@@ -66,9 +66,10 @@ single-threaded.
 ## Deterministic mode
 
 The `determinism::Determinism` plugin makes the tick schedules ordered,
-adds seeded RNG streams and a math policy, and hashes registered state
-after every tick into a `determinism::TickJournal` whose
-`first_divergence` names the first differing tick and part.
+adds seeded RNG streams, and hashes registered state after every tick into a
+`determinism::TickJournal` whose `first_divergence` names the first differing
+tick and part. It keeps the last 72,000 ticks, an hour at 20 a second, unless
+you give it another limit.
 
 Every lower Quasar crate stays usable without this runtime.
 

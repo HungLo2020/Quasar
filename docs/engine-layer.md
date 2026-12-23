@@ -82,8 +82,8 @@ Exclusive systems (`fn(&mut World)`) work in every mode.
 
 * Owned loop: `run_windowed` (through `quasar-app`'s desktop runner) or
   `run_headless`.
-* Host-driven (transitional): a game's existing loop calls `App::frame` or
-  `App::fixed_tick`.
+* Host-driven (transitional): a game's existing loop calls `App::frame`, or
+  `App::step_tick` where it has ticks but no frames.
 * Server loop: `run_server` for dedicated servers. There are no frames:
   each iteration runs a configurable order of stages (`Input`, due ticks,
   `BetweenTicks` background work until a deadline) and sleeps until the next
