@@ -1,35 +1,4 @@
-//! Shared math types for Quasar crates and games.
-//!
-//! `quasar-math` re-exports [`glam`] so every crate and game uses the same
-//! `Vec2`/`Vec3`/`Vec4`/`Quat`/`Mat4` types and interoperates with the wider
-//! Rust ecosystem (Rapier/parry use the same glam release). It adds only what
-//! glam leaves to the caller: one documented set of conventions and checked
-//! helpers that follow them.
-//!
-//! # Conventions
-//!
-//! * **Right-handed, Y up.** +X is right, +Y is up, and the camera looks down
-//!   **−Z**. A yaw of 0 faces −Z; positive yaw turns left (counter-clockwise
-//!   seen from above), so `forward_from_yaw(FRAC_PI_2)` is −X.
-//! * **Column-major, column vectors.** `Mat4 * Vec4` transforms a point;
-//!   `a * b` applies `b` first. Arrays from [`Mat4::to_cols_array_2d`] are the
-//!   layout WGSL `mat4x4<f32>` uniforms expect.
-//! * **Clip depth `[0, 1]`, NDC +Y up** — wgpu's convention, which glam
-//!   calls `camera::rh::proj::directx`: the near plane maps to 0 and the far
-//!   plane to 1.
-//! * **Screen space** is in physical pixels with the origin at the top-left
-//!   and +Y down, matching windows and `quasar-render-2d`.
-//! * Angles are radians.
-//!
-//! ```
-//! use quasar_math::{Vec3, look_at, perspective, project, Viewport};
-//!
-//! let view = look_at(Vec3::new(0.0, 2.0, 5.0), Vec3::ZERO, Vec3::Y).unwrap();
-//! let projection = perspective(60f32.to_radians(), 16.0 / 9.0, 0.1, 100.0).unwrap();
-//! let viewport = Viewport::new(1280.0, 720.0);
-//! let screen = project(projection * view, Vec3::ZERO, viewport).unwrap();
-//! assert!((screen.x - 640.0).abs() < 1e-3 && (screen.y - 360.0).abs() < 1e-3);
-//! ```
+#![doc = include_str!("../README.md")]
 pub use glam;
 pub use glam::{
     Affine2, Affine3A, BVec2, BVec3, BVec4, DMat3, DMat4, DQuat, DVec2, DVec3, DVec4, EulerRot,
@@ -199,12 +168,13 @@ pub fn unproject(view_projection: Mat4, screen: Vec3, viewport: Viewport) -> Opt
         return None;
     }
     let inverse = view_projection.inverse();
-    if !inverse.is_finite() {
-        return None;
-    }
     let ndc = viewport.screen_to_ndc(screen.truncate()).extend(screen.z);
-    let world = inverse * ndc.extend(1.0);
-    if world.w.abs() <= f32::EPSILON {
+    world_point(inverse * ndc.extend(1.0))
+}
+
+fn world_point(world: Vec4) -> Option<Vec3> {
+    // Also rejects NaN.
+    if world.w.is_nan() || world.w.abs() <= f32::EPSILON {
         return None;
     }
     let point = world.truncate() / world.w;
@@ -213,12 +183,22 @@ pub fn unproject(view_projection: Mat4, screen: Vec3, viewport: Viewport) -> Opt
 
 /// World-space picking ray through a screen pixel: `(origin, unit
 /// direction)`. The origin lies on the near plane, so it works for both
-/// perspective and orthographic projections.
+/// perspective and orthographic projections, with an infinite far plane or
+/// reversed depth too.
 pub fn screen_ray(view_projection: Mat4, screen: Vec2, viewport: Viewport) -> Option<(Vec3, Vec3)> {
-    let near = unproject(view_projection, screen.extend(0.0), viewport)?;
-    // Depth 0.5 avoids precision loss at the far plane and works with
-    // infinite projections.
-    let far = unproject(view_projection, screen.extend(0.5), viewport)?;
+    if !viewport.valid() || !screen.is_finite() {
+        return None;
+    }
+    let inverse = view_projection.inverse();
+    let ndc = viewport.screen_to_ndc(screen);
+    let at = |depth: f32| inverse * ndc.extend(depth).extend(1.0);
+    // `w` is one over the distance from the camera: with reversed depth, the
+    // near plane is at depth 1.
+    let (zero, one) = (at(0.0), at(1.0));
+    let near = world_point(if one.w > zero.w { one } else { zero })?;
+    // The middle avoids precision loss at the far plane, which may be
+    // infinitely far away.
+    let far = world_point(at(0.5))?;
     let direction = (far - near).try_normalize()?;
     Some((near, direction))
 }

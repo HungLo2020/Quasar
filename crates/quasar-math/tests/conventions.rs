@@ -100,6 +100,24 @@ fn project_unproject_and_screen_rays_round_trip() {
 }
 
 #[test]
+fn screen_rays_start_at_the_near_plane_of_an_infinite_projection() {
+    let viewport = Viewport::new(800.0, 600.0);
+    let eye = Vec3::new(3.0, 4.0, 10.0);
+    for near in [0.01, 0.1, 2.0] {
+        let projection = perspective_infinite_reverse(1.1, viewport.aspect(), near).unwrap();
+        for target in [Vec3::ZERO, Vec3::new(400.0, 80.0, -200.0)] {
+            let view_projection = projection * look_at(eye, target, UP).unwrap();
+            let center = Vec2::new(400.0, 300.0);
+            let (origin, direction) = screen_ray(view_projection, center, viewport).unwrap();
+            let ahead = (target - eye).normalize();
+            assert!((origin - eye - ahead * near).length() < 1e-3, "{origin}");
+            assert!((direction - ahead).length() < 1e-3, "{direction}");
+            assert!(screen_ray(view_projection, Vec2::ZERO, viewport).is_some());
+        }
+    }
+}
+
+#[test]
 fn angles_wrap_turn_and_follow_the_yaw_convention() {
     assert!(close(wrap_angle(3.0 * PI), PI));
     assert!(close(wrap_angle(-PI), PI));
