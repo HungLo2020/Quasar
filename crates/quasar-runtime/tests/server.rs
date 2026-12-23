@@ -2,6 +2,7 @@
 //! sprints, and the listen server on its own thread.
 
 use quasar_runtime::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -94,8 +95,9 @@ fn sprint_restores_the_clock_and_reports() {
 #[test]
 fn run_server_stops_after_max_ticks_and_runs_shutdown() {
     let mut app = counting_app(500.0);
-    app.init_resource::<Log>()
-        .add_systems(Shutdown, |mut log: ResMut<Log>| log.0.push("shutdown"));
+    let over = Arc::new(AtomicBool::new(false));
+    let flag = over.clone();
+    app.add_systems(Shutdown, move || flag.store(true, Ordering::Relaxed));
     let handle = ServerHandle::new();
     app.insert_resource(handle.clone());
     let start = Instant::now();
@@ -109,6 +111,7 @@ fn run_server_stops_after_max_ticks_and_runs_shutdown() {
     assert_eq!(code, 0);
     assert_eq!(handle.status(), ServerStatus::Stopped(0));
     assert_eq!(handle.tick(), 50);
+    assert!(over.load(Ordering::Relaxed));
     // 50 ticks at 500 Hz pace to about 100 ms.
     assert!(start.elapsed() >= Duration::from_millis(90));
 }

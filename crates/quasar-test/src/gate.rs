@@ -29,7 +29,7 @@ pub fn run_until(
 ) -> Result<u64, GateTimeout> {
     let mut streak = 0;
     for ran in 1..=max_ticks {
-        app.fixed_tick();
+        app.step_tick();
         if settled(app.world_mut()) {
             streak += 1;
             if streak >= stable_ticks.max(1) {

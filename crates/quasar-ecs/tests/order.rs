@@ -162,3 +162,19 @@ fn uuids_lookup_and_duplicates() {
     world.despawn(a);
     assert!(!world.resource::<Uuids>().contains(u));
 }
+
+#[test]
+fn an_order_cleared_in_the_middle_of_a_walk_ends_it() {
+    let mut world = World::new();
+    world.init_resource::<EntityOrder<Ticking>>();
+    for _ in 0..3 {
+        world.spawn(InOrder::<Ticking>::new());
+    }
+    let visited = run_in_order::<Ticking>(&mut world, |world, _| {
+        world.resource_mut::<EntityOrder<Ticking>>().clear();
+        world.spawn(InOrder::<Ticking>::new());
+    });
+    assert_eq!(visited, 1);
+    assert_eq!(world.resource::<EntityOrder<Ticking>>().len(), 1);
+    assert_eq!(run_in_order::<Ticking>(&mut world, |_, _| ()), 1);
+}

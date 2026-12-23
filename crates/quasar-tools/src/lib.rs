@@ -5,8 +5,8 @@
 //! * [`console`]: a command registry and a console that executes lines
 //!   (`set fov 90; step 10`) with built-in commands.
 //! * [`remote`]: the remote-control API, line-delimited JSON over a local
-//!   TCP socket or stdin. The editor, CLI scripts and AI agents all drive a
-//!   game through it, which meets REQUIREMENTS.md items 5, 6 and 8.
+//!   TCP socket or stdin. The editor, scripts and AI agents drive a game
+//!   through it.
 //!
 //! Add [`ToolsPlugin`] to get all three (the socket is opt-in).
 

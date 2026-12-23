@@ -191,3 +191,69 @@ fn remote_control_reads_and_writes_by_path() {
     assert_eq!(r["result"].as_array().unwrap().len(), 2);
     assert_eq!(app.world().get::<Mob>(e).unwrap().health, 42);
 }
+
+mod other {
+    #[derive(quasar_ecs::prelude::Component, serde::Serialize, serde::Deserialize)]
+    pub struct Marker;
+}
+
+#[derive(Component, Serialize, Deserialize, Default, Debug, PartialEq)]
+struct Marker;
+
+#[test]
+#[should_panic(expected = "both reflect::Marker and reflect::other::Marker are called \"Marker\"")]
+fn two_types_with_one_name_are_refused() {
+    TypeRegistry::default()
+        .register_component::<Marker>()
+        .register_component::<Marker>()
+        .register_component::<other::Marker>();
+}
+
+#[test]
+fn a_type_without_fields_is_null_or_an_empty_object() {
+    let mut types = TypeRegistry::default();
+    types.register_component::<Marker>();
+    let marker = types.get("Marker").unwrap();
+    for value in [json!(null), json!({})] {
+        assert_eq!(marker.check(&value), Ok(()));
+        assert_eq!(marker.normalize(&value), Ok(json!(null)));
+        assert_eq!(marker.unknown_fields(&value), [""; 0]);
+        assert!(types.prepare("Marker", value).is_ok());
+    }
+    assert!(marker.check(&json!({"a": 1})).is_err());
+}
+
+#[derive(Component, Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Tree {
+    #[serde(alias = "tall")]
+    height: f32,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    kind: String,
+    #[serde(skip_serializing)]
+    old: Option<u32>,
+    any: serde_json::Value,
+    names: std::collections::BTreeMap<String, u32>,
+    apples: Vec<Apple>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Apple {
+    size: f32,
+}
+
+#[test]
+fn only_fields_that_a_type_ignores_are_unknown() {
+    let mut types = TypeRegistry::default();
+    types.register_component::<Tree>();
+    let tree = types.get("Tree").unwrap();
+    let fine = json!({
+        "tall": 2.5, "kind": "", "old": 3, "any": {"a": 1}, "names": {"x": 1},
+        "apples": [{"size": 0.1}],
+    });
+    assert_eq!(tree.unknown_fields(&fine), [""; 0]);
+    let wrong = json!({"hieght": 2.5, "kind": "oak", "apples": [{}, {"sise": 1}]});
+    assert_eq!(tree.unknown_fields(&wrong), ["apples.1.sise", "hieght"]);
+    assert_eq!(tree.unknown_fields(&json!(5)), [""; 0], "check says that");
+}

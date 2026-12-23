@@ -26,9 +26,6 @@ quasar-jobs.workspace = true
 quasar-sim.workspace = true
 quasar-window = { workspace = true, optional = true }
 
-[dev-dependencies]
-quasar-sim.workspace = true
-
 [[example]]
 name = "runtime-headless"
 path = "examples/headless.rs"

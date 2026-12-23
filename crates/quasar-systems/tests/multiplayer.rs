@@ -129,8 +129,7 @@ fn game() -> App {
 fn game_with(multiplayer: MultiplayerPlugin) -> App {
     let mut app = App::new();
     app.add_plugins((ComponentsPlugin, ScenesPlugin::new("nowhere"), multiplayer));
-    app.register_component::<Steering>()
-        .register_component::<Health>()
+    app.register_component::<Health>()
         .register_component::<Secret>()
         .add_player_input::<Steering>()
         .add_request::<Say>()

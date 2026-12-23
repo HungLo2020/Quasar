@@ -1,5 +1,7 @@
 //! Transforms and hierarchy propagation.
 
+use crate::level::Resting;
+use quasar_ecs::entity_disabling::Disabled;
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, DMat3, DVec3, Quat, Vec3};
 use quasar_runtime::determinism::StableHash;
@@ -135,10 +137,8 @@ impl GlobalTransform {
     }
 }
 
-/// Recomputes every [`GlobalTransform`] from the roots down, children in
-/// their `Children` order, so results never depend on archetype layout.
-/// Entities whose parent has no transform are treated as roots.
-/// First, every [`WorldPosition`](crate::WorldPosition) and its `Transform`
+/// Recomputes every [`GlobalTransform`] from the roots down. Entities whose
+/// parent has no transform are treated as roots. First, every [`WorldPosition`](crate::WorldPosition) and its `Transform`
 /// catch up with each other.
 pub fn propagate_transforms(world: &mut World) {
     crate::position::sync(world);
@@ -146,34 +146,49 @@ pub fn propagate_transforms(world: &mut World) {
 }
 
 pub(crate) fn propagate(world: &mut World) {
-    let mut roots = world.query_filtered::<(Entity, &Transform), Without<ChildOf>>();
-    let mut orphans = world.query::<(Entity, &Transform, &ChildOf)>();
-    let mut stack: Vec<(Entity, Affine3A)> = roots
-        .iter(world)
-        .map(|(e, t)| (e, t.affine()))
-        .chain(
-            orphans
-                .iter(world)
-                .filter(|(_, _, p)| world.get::<Transform>(p.parent()).is_none())
-                .map(|(e, t, _)| (e, t.affine())),
-        )
-        .collect();
-    // Roots in entity order for a reproducible traversal.
-    stack.sort_by_key(|(e, _)| std::cmp::Reverse(e.to_bits()));
-    while let Some((entity, global)) = stack.pop() {
-        if let Some(mut g) = world.get_mut::<GlobalTransform>(entity)
-            && g.0 != global
+    type Place = (
+        &'static Transform,
+        Option<&'static mut GlobalTransform>,
+        Option<&'static Children>,
+    );
+    type Any = (Allow<Resting>, Allow<Disabled>);
+    fn place(
+        (transform, global, children): (
+            &Transform,
+            Option<Mut<GlobalTransform>>,
+            Option<&Children>,
+        ),
+        parent: Option<Affine3A>,
+        next: &mut Vec<(Entity, Affine3A)>,
+    ) {
+        let local = transform.affine();
+        let affine = parent.map_or(local, |parent| parent * local);
+        if let Some(mut global) = global
+            && global.0 != affine
         {
-            g.0 = global;
+            global.0 = affine;
         }
-        let Some(children) = world.get::<Children>(entity) else {
-            continue;
-        };
-        let children: Vec<Entity> = children.iter().collect();
-        for child in children.into_iter().rev() {
-            if let Some(t) = world.get::<Transform>(child) {
-                stack.push((child, global * t.affine()));
-            }
+        if let Some(children) = children {
+            next.extend(children.iter().map(|child| (child, affine)));
+        }
+    }
+    let mut roots = world.query_filtered::<Place, Without<ChildOf>>();
+    let mut bare = world.query_filtered::<&Children, (Without<Transform>, Any)>();
+    let mut rest = world.query_filtered::<Place, Any>();
+    let mut next = Vec::new();
+    for root in roots.iter_mut(world) {
+        place(root, None, &mut next);
+    }
+    let orphans: Vec<Entity> = bare.iter(world).flat_map(|c| c.iter()).collect();
+    let mut rest = rest.query_mut(world);
+    for orphan in orphans {
+        if let Ok(orphan) = rest.get_mut(orphan) {
+            place(orphan, None, &mut next);
+        }
+    }
+    while let Some((child, parent)) = next.pop() {
+        if let Ok(child) = rest.get_mut(child) {
+            place(child, Some(parent), &mut next);
         }
     }
 }

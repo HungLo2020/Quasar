@@ -85,8 +85,9 @@ sound = ["audio", "systems", "quasar-systems/sound-device", "quasar-editor?/soun
 net = ["dep:quasar-net"]
 gal = ["dep:vulkanic-gal"]
 frame = ["dep:quasar-frame"]
-# PNG encoding for frames (`quasar::frame::Image::write_png`).
-png = ["frame", "quasar-frame?/png"]
+# PNG encoding for frames (`quasar::frame::Image::write_png`), and PNG images
+# for `render-2d`.
+png = ["frame", "quasar-frame?/png", "quasar-render-2d?/png"]
 render-2d = ["dep:quasar-render-2d", "quasar-text-view?/render-2d"]
 render-3d = ["dep:quasar-render-3d", "dep:quasar-outdoors", "dep:quasar-particles"]
 # Sprite sheets and their animations. `render` includes it.

@@ -6,9 +6,8 @@
 //!   [`SceneId`], as a scene document (see
 //!   [`crate::ecs::capture`]).
 //! * `scene.inspect` `{"id": string}`: the registered components of one
-//!   scene node (by authoring path, `~` or `/` separated).
-use crate::ecs::{SceneId, capture};
-use quasar_ecs::prelude::*;
+//!   scene node, by its path or by the ID it has in the captured scene.
+use crate::ecs::{capture, node_ids};
 use quasar_runtime::{App, Plugin};
 use quasar_tools::RemoteExt;
 use serde_json::{Value, json};
@@ -26,15 +25,13 @@ impl Plugin for SceneRemotePlugin {
             let id = args
                 .get("id")
                 .and_then(Value::as_str)
-                .ok_or("scene.inspect needs 'id'")?
-                .replace('~', "/");
-            let mut q = world.query::<(Entity, &SceneId)>();
-            let entity = q
-                .iter(world)
-                .find(|(_, s)| s.0 == id)
-                .map(|(e, _)| e)
+                .ok_or("scene.inspect needs 'id'")?;
+            let nodes = node_ids(world);
+            let by_path = nodes.iter().find(|(path, ..)| path == id);
+            let (_, entity, _) = by_path
+                .or_else(|| nodes.iter().find(|(.., captured)| captured == id))
                 .ok_or_else(|| format!("no scene node '{id}'"))?;
-            let mut out = quasar_reflect::reflect_entity(world, entity);
+            let mut out = quasar_reflect::reflect_entity(world, *entity);
             out.remove("SceneId");
             out.remove("Name");
             Ok(json!(out))

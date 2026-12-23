@@ -9,7 +9,6 @@
 //!   fixed order, exchanging data between ticks.
 //! * [`gate`]: capture gates that wait until the world has settled.
 //! * [`image`]: golden-image comparison with tolerances and diff images.
-//! * [`state`]: saved-state diffs (byte buffers, keyed dumps, tick journals).
 //! * [`verify`]: verify mode, which runs an old and a new implementation of
 //!   a step on the same state, compares their results and applies one, as
 //!   an ECS step or inline with a plain [`Verifier`].
@@ -18,8 +17,6 @@
 //!   every tick.
 //! * `conformance` (feature `voxel`): checks of a game's own block storage
 //!   and light rules.
-//! * `recording` (feature `voxel`): inputs and outputs of a voxel stage as
-//!   bytes, to compare it with a reference.
 
 #[cfg(feature = "check")]
 pub mod check;
@@ -28,15 +25,11 @@ pub mod conformance;
 pub mod gate;
 pub mod image;
 pub mod lockstep;
-#[cfg(feature = "voxel")]
-pub mod recording;
 pub mod script;
-pub mod state;
 pub mod verify;
 
 pub use gate::{GateTimeout, run_until};
 pub use image::{GoldenImage, ImageDiff, PIXEL_DIFF_SAMPLES, PixelDiff, RgbaImage, Tolerance};
 pub use lockstep::LockStep;
 pub use script::{InputScript, ScriptError, ScriptedInput, ScriptedInputPlugin};
-pub use state::{ByteDiff, StateDump, diff_bytes};
 pub use verify::{Authority, Verifier, VerifyExt, VerifyMismatch, VerifyReport, VerifySettings};

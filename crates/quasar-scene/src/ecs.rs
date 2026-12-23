@@ -9,7 +9,7 @@ use crate::{FlatNode, Node, Problem, Scene, SceneError};
 use quasar_ecs::prelude::*;
 use quasar_reflect::{TypeRegistry, reflect_entity, reflect_set};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The authoring path of a spawned scene node (a component).
 #[derive(Component, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -20,6 +20,25 @@ pub struct SceneId(pub String);
 pub struct SpawnedScene {
     /// Path to entity.
     pub entities: BTreeMap<String, Entity>,
+}
+
+/// The fields of the components of `nodes` that the registered types don't
+/// know. They are ignored, so most are a spelling mistake. Not an error:
+/// scenes from an older version of a game may have some.
+pub fn unknown_fields(types: &TypeRegistry, nodes: &[FlatNode]) -> Vec<Problem> {
+    let mut found = Vec::new();
+    for node in nodes {
+        for (name, value) in &node.components {
+            let fields = types.get(name).map(|known| known.unknown_fields(value));
+            for field in fields.unwrap_or_default() {
+                found.push(Problem::UnknownField {
+                    node: node.path.clone(),
+                    field: format!("{name}.{field}"),
+                });
+            }
+        }
+    }
+    found
 }
 
 /// Spawns flattened nodes, parents first. Fails without spawning anything
@@ -73,33 +92,43 @@ pub fn instantiate(
     spawn(world, &nodes)
 }
 
+/// Every entity with a [`SceneId`], in order of the paths, with the node ID
+/// it has in a captured scene.
+pub(crate) fn node_ids(world: &mut World) -> Vec<(String, Entity, String)> {
+    let mut q = world.query::<(&SceneId, Entity)>();
+    let mut rows: Vec<_> = q.iter(world).map(|(id, e)| (id.0.clone(), e)).collect();
+    rows.sort();
+    let mut taken = BTreeSet::new();
+    rows.into_iter()
+        .map(|(path, entity)| {
+            let mut id = path.replace('/', "~");
+            while !taken.insert(id.clone()) {
+                id.push('~');
+            }
+            (path, entity, id)
+        })
+        .collect()
+}
+
 /// Captures every entity with a [`SceneId`] into a flat scene (prefabs are
-/// already expanded). Node IDs are the paths with `/` written as `~`.
+/// already expanded). Node IDs are the paths with `/` written as `~`, and
+/// one more `~` at the end where another node has that ID.
 /// Components are the registered ones; `Name` becomes the node name.
 pub fn capture(world: &mut World, name: &str) -> Scene {
-    let mut q = world.query::<(Entity, &SceneId, Option<&ChildOf>, Option<&Name>)>();
-    let mut rows: Vec<(String, Entity, Option<Entity>, String)> = q
-        .iter(world)
-        .map(|(e, id, parent, name)| {
-            (
-                id.0.clone(),
-                e,
-                parent.map(ChildOf::parent),
-                name.map(|n| n.as_str().to_owned()).unwrap_or_default(),
-            )
-        })
-        .collect();
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
-    let ids: BTreeMap<Entity, String> = rows.iter().map(|r| (r.1, r.0.replace('/', "~"))).collect();
+    let rows = node_ids(world);
+    let ids: BTreeMap<Entity, &str> = rows.iter().map(|r| (r.1, r.2.as_str())).collect();
     let mut scene = Scene::new(name);
-    for (path, entity, parent, node_name) in rows {
+    for (_, entity, id) in &rows {
+        let entity = *entity;
+        let parent = world.get::<ChildOf>(entity).map(ChildOf::parent);
+        let name = world.get::<Name>(entity);
         let mut components = reflect_entity(world, entity);
         components.remove("Name");
         components.remove("SceneId");
         scene.nodes.push(Node {
-            id: path.replace('/', "~"),
-            parent: parent.and_then(|p| ids.get(&p).cloned()),
-            name: node_name,
+            id: id.clone(),
+            parent: parent.and_then(|p| ids.get(&p)).map(|p| (*p).to_owned()),
+            name: name.map(|n| n.as_str().to_owned()).unwrap_or_default(),
             components,
             ..Node::default()
         });

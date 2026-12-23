@@ -17,11 +17,11 @@ use crate::editor::{PlayHost, PlayStates, StateChange};
 use quasar_components::level::{InLevel, Level, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_input::InputCommand;
+#[cfg(feature = "gui")]
+use quasar_runtime::DeviceEvents;
 use quasar_runtime::{
     App, Clock, VirtualInput, WindowRequests, WindowState, init_window_resources,
 };
-#[cfg(feature = "gui")]
-use quasar_runtime::{DeviceEvents, NativeEvent, NativeEvents};
 use quasar_scene::ecs::SceneId;
 use quasar_scene::{AssetFiles, Scene};
 use quasar_tools::RemoteControl;
@@ -175,9 +175,7 @@ impl GamePlay {
                     world.insert_resource(Extracted::default());
                     app.begin_frame(elapsed);
                     app.end_frame_without_render();
-                    let world = app.world_mut();
-                    world.clear_trackers();
-                    if let Some(mut extracted) = world.get_resource_mut::<Extracted>() {
+                    if let Some(mut extracted) = app.world_mut().get_resource_mut::<Extracted>() {
                         *drawn.lock() = Some(std::mem::take(&mut extracted.0));
                     }
                 } else {
@@ -189,7 +187,6 @@ impl GamePlay {
             #[cfg(feature = "gui")]
             {
                 app.world_mut().resource_mut::<DeviceEvents>().0.clear();
-                app.world_mut().resource_mut::<NativeEvents>().0.clear();
             }
             let requests = std::mem::take(&mut *app.world_mut().resource_mut::<WindowRequests>());
             if let Some(capture) = requests.cursor_capture {
@@ -336,11 +333,7 @@ impl PlayHost for GamePlay {
                 use quasar_window::winit::event::DeviceEvent;
                 let event = DeviceEvent::MouseMotion { delta: (*x, *y) };
                 let world = self.running()?.world_mut();
-                world.resource_mut::<DeviceEvents>().0.push(event.clone());
-                world
-                    .resource_mut::<NativeEvents>()
-                    .0
-                    .push(NativeEvent::Device(event));
+                world.resource_mut::<DeviceEvents>().0.push(event);
             }
         }
         Ok(())

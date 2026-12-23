@@ -132,3 +132,68 @@ fn capture_round_trips_the_world() {
         assert_eq!(a.name, b.name);
     }
 }
+
+#[test]
+fn a_captured_scene_tells_all_its_nodes_apart() {
+    let mut world = world();
+    for id in ["a/b", "a~b"] {
+        world.spawn(SceneId(id.into()));
+    }
+    let captured = capture(&mut world, "play");
+    let ids: Vec<_> = captured.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, ["a~b", "a~b~"]);
+    assert_eq!(captured.validate(&NoAssets), Ok(()));
+}
+
+#[cfg(feature = "tools")]
+#[test]
+fn a_node_is_inspected_by_its_path_or_its_captured_id() {
+    use quasar_runtime::App;
+    use quasar_scene::remote::SceneRemotePlugin;
+    use quasar_tools::{RemoteControl, ToolsPlugin};
+    let mut app = App::new();
+    app.add_plugins((ToolsPlugin, SceneRemotePlugin))
+        .init_resource::<TypeRegistry>();
+    let mut types = app.world_mut().resource_mut::<TypeRegistry>();
+    types.register_component::<Health>();
+    for (max, id) in [(1, "crate/box"), (2, "crate~box"), (3, "old~lid")] {
+        app.world_mut()
+            .spawn((SceneId(id.into()), Health { current: 0, max }));
+    }
+    let mut max = |id: &str| {
+        let line = json!({"cmd": "query", "name": "scene.inspect", "args": {"id": id}});
+        let answer = RemoteControl::handle_now(app.world_mut(), &line.to_string());
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        answer["result"]["Health"]["max"].clone()
+    };
+    assert_eq!(max("crate/box"), 1);
+    assert_eq!(max("crate~box"), 2);
+    assert_eq!(max("crate~box~"), 2);
+    assert_eq!(max("old~lid"), 3);
+    assert_eq!(max("old/lid"), json!(null));
+}
+
+#[test]
+fn a_misspelled_field_is_found() {
+    let (_, assets) = scenes();
+    let scene = Scene::builder("s")
+        .node("a", |n| {
+            n.component("Health", json!({"current": 1, "max": 1, "mx": 1}))
+        })
+        .node("crate", |n| {
+            n.instance("crate.scene.json")
+                .override_value("box:Health.maks", json!(99))
+        })
+        .build();
+    let nodes = scene.flatten(&assets).unwrap();
+    let world = world();
+    let found = quasar_scene::ecs::unknown_fields(world.resource::<TypeRegistry>(), &nodes);
+    let shown: Vec<_> = found.iter().map(|p| p.to_string()).collect();
+    assert_eq!(
+        shown,
+        [
+            "node 'a' has 'Health.mx', which its type doesn't know",
+            "node 'crate/box' has 'Health.maks', which its type doesn't know"
+        ]
+    );
+}

@@ -7,8 +7,8 @@
 //! detection, observers, hooks and relationships are available unchanged
 //! through the re-exported modules below.
 //!
-//! On top of that, Quasar adds what parity simulations need and no ECS keeps
-//! on its own (see `docs/runtime.md`):
+//! On top of that, Quasar adds what games need that must repeat exactly, and no
+//! ECS keeps on its own (see `docs/runtime.md`):
 //!
 //! * [`order`]: insertion-ordered entity lists that never reorder when other
 //!   entities despawn, and an entity-major ordered walk
@@ -16,8 +16,6 @@
 //!   the next entity's.
 //! * [`ids`]: game IDs (sequential network IDs, UUIDs) that are never
 //!   recycled within a session, unlike ECS entity handles.
-//! * [`slots`]: fixed-capacity slot pools with stable slot numbers and
-//!   slot-order iteration, like Black Ops' `gentities`.
 //! * [`states`]: what a game is doing (menu, playing, paused), one on top of
 //!   another, with schedules for entering and leaving each.
 //!
@@ -97,18 +95,16 @@ pub mod derive {
 
 pub mod ids;
 pub mod order;
-pub mod slots;
 pub mod states;
 
 /// Everything most games need: Bevy's prelude, Quasar's derives and the
-/// ordering, ID and slot types.
+/// ordering and ID types.
 pub mod prelude {
     pub use bevy_ecs::prelude::*;
     // Explicit imports shadow the glob's derive macros of the same names.
     pub use crate::derive::{Component, Event, Message, Resource, ScheduleLabel, SystemSet};
     pub use crate::ids::{GameUuid, NetworkId, NetworkIds, Uuids};
     pub use crate::order::{EntityOrder, InOrder, run_in_order};
-    pub use crate::slots::{Slot, SlotPolicy, SlotPool, SlotsFull, spawn_at_slot, spawn_in_slot};
     pub use crate::states::{
         NextState, OnEnter, OnExit, OnlyIn, State, StateChanged, States, in_state, on_top,
     };

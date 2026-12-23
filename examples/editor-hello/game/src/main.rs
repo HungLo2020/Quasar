@@ -69,6 +69,7 @@ fn run() -> Result<i32, String> {
                 stdio: false,
             },
             quasar::scene::remote::SceneRemotePlugin,
+            ReflectRemotePlugin,
         ));
     }
     if !offscreen && headless {

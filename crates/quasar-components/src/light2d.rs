@@ -1,4 +1,5 @@
 //! Light and darkness in 2D scenes.
+use crate::transform::Transform;
 use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -70,6 +71,7 @@ pub enum LightWalls {
 /// A light in a 2D scene that has [`Lighting2d`]: a torch, a lamp, a glowing
 /// mushroom.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
 #[serde(default)]
 pub struct Light2d {
     /// Linear RGB.

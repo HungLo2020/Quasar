@@ -242,15 +242,24 @@ fn a_loaded_game_goes_on_as_if_nothing_had_happened() {
     second.add_behaviour::<Gambler, _>(gamble);
     // The order in the file doesn't matter.
     saved.reverse();
-    for components in saved {
-        let entity = second.world_mut().spawn(Persistent).id();
-        for (name, value) in components {
-            quasar_reflect::reflect_set(second.world_mut(), entity, &name, value).unwrap();
+    // The second time in the same game, where the first ones have played on.
+    for _ in 0..2 {
+        let world = second.world_mut();
+        let old = world.query_filtered::<Entity, With<Gambler>>();
+        let old: Vec<Entity> = { old }.iter(world).collect();
+        for entity in old {
+            world.despawn(entity);
         }
+        for components in &saved {
+            let entity = world.spawn(Persistent).id();
+            for (name, value) in components {
+                quasar_reflect::reflect_set(world, entity, name, value.clone()).unwrap();
+            }
+        }
+        quasar_reflect::reflect_set_resource(world, "Turns", turns.clone()).unwrap();
+        second.run_ticks(60);
+        assert_eq!(table(&mut first), table(&mut second));
     }
-    quasar_reflect::reflect_set_resource(second.world_mut(), "Turns", turns).unwrap();
-    second.run_ticks(60);
-    assert_eq!(table(&mut first), table(&mut second));
 }
 
 #[test]

@@ -24,16 +24,21 @@
 //! carries the flag, length and timestamp.
 //!
 //! Writes are copy-on-write per cell: new data goes to a free run of
-//! sectors that does not overlap the old one (reusing freed space before
-//! growing the file), and only then does the table entry move to it, so a
-//! crash mid-write leaves the old cell intact. A cell that grows past its
-//! run is relocated the same way. [`CellStore::sync`] syncs open files.
+//! sectors, and only then does the table entry move to it, so a game that
+//! crashes in the middle of a write leaves the old cell or the new one.
+//!
+//! [`CellStore::sync`] makes it all last through a power cut too. Until
+//! then the table on the disk may still point at the old data, so the old
+//! run of sectors, or the old overflow file, is only given up after a sync.
+//! A file that would grow while a quarter of it waits for that is synced at
+//! once.
 
 use crate::cell::Cell;
-use crate::store::{CellStore, StoreError, sync_dir, write_atomic};
+use crate::store::{CellStore, StoreError, level_dir, sync_dir, write_atomic};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -113,6 +118,13 @@ impl Entry {
         self.length == 0 && self.flags == 0
     }
 
+    /// The sectors of a cell in the region file. `None` if there are none,
+    /// or they can't be.
+    fn run(&self) -> Option<Range<usize>> {
+        let end = self.sector.checked_add(self.sectors)?;
+        (self.sectors > 0).then_some(self.sector as usize..end as usize)
+    }
+
     fn encode(&self) -> [u8; ENTRY as usize] {
         let mut out = [0u8; ENTRY as usize];
         out[0..4].copy_from_slice(&self.sector.to_le_bytes());
@@ -141,6 +153,48 @@ struct Region {
     /// Sectors in use (the header's included).
     used: Vec<bool>,
     dirty: bool,
+    /// Runs of sectors that are free after the next sync.
+    freed: Vec<Range<usize>>,
+    /// Overflow files that can go after the next sync.
+    outdated: Vec<PathBuf>,
+}
+
+impl Region {
+    fn sync(&mut self) -> io::Result<()> {
+        if self.dirty {
+            self.file.sync_data()?;
+            self.dirty = false;
+        }
+        for run in self.freed.drain(..) {
+            self.used[run].fill(false);
+        }
+        for file in self.outdated.drain(..) {
+            let _ = fs::remove_file(file);
+        }
+        Ok(())
+    }
+
+    /// Gives up what a cell had, once that is safe.
+    fn release(&mut self, old: Entry, overflow_path: &Path) {
+        if old.flags & OVERFLOW != 0 {
+            self.outdated.push(overflow_path.to_owned());
+        } else if let Some(run) = old.run() {
+            self.freed.push(run);
+        }
+    }
+
+    /// A free run of `count` sectors, at the end of the file if there is no
+    /// other. It may lie past `used`.
+    fn allocate(&mut self, count: u32) -> io::Result<u32> {
+        let start = free_run(&self.used, count);
+        let grows = (start + count) as usize > self.used.len();
+        let freed: usize = self.freed.iter().map(Range::len).sum();
+        if !grows || freed * 4 < self.used.len() {
+            return Ok(start);
+        }
+        self.sync()?;
+        Ok(free_run(&self.used, count))
+    }
 }
 
 /// A [`CellStore`] that packs cells into region files (see the module docs).
@@ -227,29 +281,12 @@ impl RegionStore {
         Ok((!entry.is_empty()).then_some(entry.timestamp))
     }
 
-    fn level_dir(&self, level: &str) -> Result<PathBuf, StoreError> {
-        let ok = !level.is_empty()
-            && level != "."
-            && level != ".."
-            && level
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
-        if !ok {
-            return Err(StoreError::BadLevelName(level.to_owned()));
-        }
-        Ok(self.root.join(level))
-    }
-
     fn region_path(&self, level: &str, r: [i32; 3]) -> Result<PathBuf, StoreError> {
-        Ok(self
-            .level_dir(level)?
-            .join(format!("r.{}.{}.{}.qreg", r[0], r[1], r[2])))
+        Ok(level_dir(&self.root, level)?.join(format!("r.{}.{}.{}.qreg", r[0], r[1], r[2])))
     }
 
     fn overflow_path(&self, level: &str, cell: Cell) -> Result<PathBuf, StoreError> {
-        Ok(self
-            .level_dir(level)?
-            .join(format!("c.{}.{}.{}.qcell", cell.x, cell.y, cell.z)))
+        Ok(level_dir(&self.root, level)?.join(format!("c.{}.{}.{}.qcell", cell.x, cell.y, cell.z)))
     }
 
     /// The header and the table, up to the first cell's data.
@@ -272,28 +309,21 @@ impl RegionStore {
         let key = (level.to_owned(), r);
         if !self.open.contains_key(&key) {
             let path = self.region_path(level, r)?;
-            let region = match OpenOptions::new().read(true).write(true).open(&path) {
-                // A crash while the file was being made. Nothing was in it yet:
-                // the table is synced before the first cell goes in.
-                Ok(file) if create && file.metadata()?.len() < self.table_bytes() => {
-                    drop(file);
-                    fs::remove_file(&path)?;
-                    self.create_region(&path)?
-                }
-                Ok(file) => self.read_region(file, &path)?,
-                Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
+            let region = match self.open_file(&path, true)? {
+                Some(file) => self.read_region(file, &path)?,
+                None if create => {
                     fs::create_dir_all(path.parent().expect("level dir"))?;
+                    // One that a crash cut short.
+                    if path.exists() {
+                        fs::remove_file(&path)?;
+                    }
                     self.create_region(&path)?
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(e.into()),
+                None => return Ok(None),
             };
             if self.open.len() >= self.max_open {
-                let (first, region) = self.open.pop_first().expect("open region");
-                if region.dirty {
-                    region.file.sync_data()?;
-                }
-                drop(first);
+                let (_, mut first) = self.open.pop_first().expect("open region");
+                first.sync()?;
             }
             self.open.insert(key.clone(), region);
         }
@@ -329,13 +359,27 @@ impl RegionStore {
             entries: vec![Entry::default(); self.shape.cells()],
             used: vec![true; table as usize],
             dirty: false,
+            freed: Vec::new(),
+            outdated: Vec::new(),
         })
     }
 
-    fn read_region(&self, mut file: File, path: &Path) -> Result<Region, StoreError> {
+    /// Opens a region file and checks that it is one of this store's.
+    /// `None` when there is none, or when a crash cut it short while it was
+    /// made: nothing was in it yet, because the table is synced before the
+    /// first cell goes in.
+    fn open_file(&self, path: &Path, write: bool) -> Result<Option<File>, StoreError> {
+        let mut file = match OpenOptions::new().read(true).write(write).open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let length = file.metadata()?.len();
+        if length < HEADER {
+            return Ok(None);
+        }
         let mut header = [0u8; HEADER as usize];
-        file.read_exact(&mut header)
-            .map_err(|_| corrupt(path, "short header"))?;
+        file.read_exact(&mut header)?;
         let u32_at = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().expect("4"));
         if &header[0..4] != MAGIC {
             return Err(corrupt(path, "not a Quasar region file"));
@@ -348,20 +392,29 @@ impl RegionStore {
         {
             return Err(corrupt(path, "region shape or sector size differs"));
         }
+        Ok((length >= self.table_bytes()).then_some(file))
+    }
+
+    /// The table of a file from [`open_file`](Self::open_file).
+    fn read_table(&self, file: &mut File) -> io::Result<Vec<Entry>> {
         let mut table = vec![0u8; ENTRY as usize * self.shape.cells()];
-        file.read_exact(&mut table)
-            .map_err(|_| corrupt(path, "short table"))?;
-        let entries: Vec<Entry> = table.chunks(ENTRY as usize).map(Entry::decode).collect();
+        file.seek(SeekFrom::Start(HEADER))?;
+        file.read_exact(&mut table)?;
+        Ok(table.chunks(ENTRY as usize).map(Entry::decode).collect())
+    }
+
+    fn read_region(&self, mut file: File, path: &Path) -> Result<Region, StoreError> {
+        let entries = self.read_table(&mut file)?;
         let sectors = file.metadata()?.len().div_ceil(u64::from(self.sector)) as usize;
-        let mut used = vec![false; sectors.max(self.table_sectors() as usize)];
-        used[..self.table_sectors() as usize].fill(true);
+        let table = self.table_sectors() as usize;
+        let mut used = vec![false; sectors];
+        used[..table].fill(true);
         for entry in &entries {
             if entry.flags & OVERFLOW == 0 && entry.sectors > 0 {
-                let end = (entry.sector + entry.sectors) as usize;
-                if entry.sector < self.table_sectors() || end > used.len() {
-                    return Err(corrupt(path, "cell outside the file"));
-                }
-                used[entry.sector as usize..end].fill(true);
+                let run = entry.run().filter(|run| run.start >= table);
+                let run = run.and_then(|run| used.get_mut(run));
+                run.ok_or_else(|| corrupt(path, "cell outside the file"))?
+                    .fill(true);
             }
         }
         Ok(Region {
@@ -369,6 +422,8 @@ impl RegionStore {
             entries,
             used,
             dirty: false,
+            freed: Vec::new(),
+            outdated: Vec::new(),
         })
     }
 
@@ -382,68 +437,52 @@ impl RegionStore {
     }
 }
 
-/// A free run of `count` sectors that avoids `[avoid.0, avoid.0+avoid.1)`:
-/// the first fit, or the end of the file.
-fn allocate(used: &[bool], count: u32, avoid: (u32, u32)) -> u32 {
-    let count = count as usize;
-    let blocked = |i: usize| used[i] || (i >= avoid.0 as usize && i < (avoid.0 + avoid.1) as usize);
+/// The first free run of `count` sectors, or the one that starts with the free
+/// sectors at the end of the file and goes on past it.
+fn free_run(used: &[bool], count: u32) -> u32 {
     let mut run = 0;
-    for i in 0..used.len() {
-        if blocked(i) {
-            run = 0;
-        } else {
-            run += 1;
-            if run == count {
-                return (i + 1 - count) as u32;
-            }
+    for (i, used) in used.iter().enumerate() {
+        run = if *used { 0 } else { run + 1 };
+        if run == count {
+            return i as u32 + 1 - count;
         }
     }
-    // Grow the file: extend the trailing free run, but never into `avoid`.
-    let mut start = used.len();
-    while start > 0 && !blocked(start - 1) {
-        start -= 1;
-    }
-    start as u32
+    used.len() as u32 - run
 }
 
 impl CellStore for RegionStore {
     fn read(&self, level: &str, cell: Cell) -> Result<Option<Vec<u8>>, StoreError> {
         // `read` takes `&self`, so it opens the file for this call instead of
-        // using the cache (which `write` keeps up to date on disk).
+        // using the cache (which `write` keeps up to date in the file).
         let (r, index) = self.shape.locate(cell);
         let path = self.region_path(level, r)?;
-        let mut file = match File::open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e.into()),
+        let Some(mut file) = self.open_file(&path, false)? else {
+            return Ok(None);
         };
-        let mut header = [0u8; HEADER as usize];
-        file.read_exact(&mut header)
-            .map_err(|_| corrupt(&path, "short header"))?;
-        if &header[0..4] != MAGIC {
-            return Err(corrupt(&path, "not a Quasar region file"));
-        }
         file.seek(SeekFrom::Start(HEADER + ENTRY * index as u64))?;
         let mut raw = [0u8; ENTRY as usize];
-        file.read_exact(&mut raw)
-            .map_err(|_| corrupt(&path, "short table"))?;
+        file.read_exact(&mut raw)?;
         let entry = Entry::decode(&raw);
         if entry.is_empty() {
             return Ok(None);
         }
         if entry.flags & OVERFLOW != 0 {
-            let bytes = fs::read(self.overflow_path(level, cell)?)?;
-            if bytes.len() != entry.length as usize {
-                return Err(corrupt(&path, "overflow file length differs"));
-            }
-            return Ok(Some(bytes));
+            // The file is replaced whole, before the entry is: its own length
+            // is the right one, also after a crash in between.
+            return Ok(Some(fs::read(self.overflow_path(level, cell)?)?));
         }
-        file.seek(SeekFrom::Start(
-            u64::from(entry.sector) * u64::from(self.sector),
-        ))?;
+        let sector = u64::from(self.sector);
+        let start = u64::from(entry.sector) * sector;
+        let length = u64::from(entry.length);
+        if start < self.table_bytes()
+            || length > u64::from(entry.sectors) * sector
+            || start + length > file.metadata()?.len()
+        {
+            return Err(corrupt(&path, "cell outside the file"));
+        }
+        file.seek(SeekFrom::Start(start))?;
         let mut bytes = vec![0u8; entry.length as usize];
-        file.read_exact(&mut bytes)
-            .map_err(|_| corrupt(&path, "cell data past the end"))?;
+        file.read_exact(&mut bytes)?;
         Ok(Some(bytes))
     }
 
@@ -480,12 +519,7 @@ impl CellStore for RegionStore {
                 entry.flags = OVERFLOW;
             } else {
                 let count = length.div_ceil(sector).max(1);
-                let avoid = if old.flags & OVERFLOW == 0 {
-                    (old.sector, old.sectors)
-                } else {
-                    (0, 0)
-                };
-                let start = allocate(&region.used, count, avoid);
+                let start = region.allocate(count)?;
                 let end = (start + count) as usize;
                 if region.used.len() < end {
                     region.used.resize(end, false);
@@ -502,17 +536,14 @@ impl CellStore for RegionStore {
             }
             region.entries[index] = entry;
             self.write_entry(&mut region, index)?;
-            if old.flags & OVERFLOW == 0 && old.sectors > 0 {
-                region.used[old.sector as usize..(old.sector + old.sectors) as usize].fill(false);
+            region.release(old, &overflow_path);
+            if overflow {
+                region.outdated.retain(|file| *file != overflow_path);
             }
             Ok::<(), StoreError>(())
         })();
         self.open.insert((level.to_owned(), r), region);
-        result?;
-        if !overflow && old.flags & OVERFLOW != 0 {
-            let _ = fs::remove_file(&overflow_path);
-        }
-        Ok(())
+        result
     }
 
     fn delete(&mut self, level: &str, cell: Cell) -> Result<bool, StoreError> {
@@ -529,22 +560,16 @@ impl CellStore for RegionStore {
         } else {
             region.entries[index] = Entry::default();
             self.write_entry(&mut region, index).map(|()| {
-                if old.flags & OVERFLOW == 0 {
-                    region.used[old.sector as usize..(old.sector + old.sectors) as usize]
-                        .fill(false);
-                }
+                region.release(old, &overflow_path);
                 true
             })
         };
         self.open.insert(key, region);
-        if result.as_ref().is_ok_and(|deleted| *deleted) && old.flags & OVERFLOW != 0 {
-            let _ = fs::remove_file(&overflow_path);
-        }
         result
     }
 
     fn cells(&self, level: &str) -> Result<Vec<Cell>, StoreError> {
-        let dir = self.level_dir(level)?;
+        let dir = level_dir(&self.root, level)?;
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -557,16 +582,11 @@ impl CellStore for RegionStore {
             let Some(r) = name.to_str().and_then(parse_region_name) else {
                 continue;
             };
-            let path = entry.path();
-            let mut file = File::open(&path)?;
-            let mut table = vec![0u8; (HEADER + ENTRY * self.shape.cells() as u64) as usize];
-            file.read_exact(&mut table)
-                .map_err(|_| corrupt(&path, "short table"))?;
-            if &table[0..4] != MAGIC {
-                return Err(corrupt(&path, "not a Quasar region file"));
-            }
-            for (index, raw) in table[HEADER as usize..].chunks(ENTRY as usize).enumerate() {
-                if !Entry::decode(raw).is_empty() {
+            let Some(mut file) = self.open_file(&entry.path(), false)? else {
+                continue;
+            };
+            for (index, entry) in self.read_table(&mut file)?.iter().enumerate() {
+                if !entry.is_empty() {
                     cells.push(self.shape.cell_at(r, index));
                 }
             }
@@ -577,10 +597,7 @@ impl CellStore for RegionStore {
 
     fn sync(&mut self) -> Result<(), StoreError> {
         for region in self.open.values_mut() {
-            if region.dirty {
-                region.file.sync_data()?;
-                region.dirty = false;
-            }
+            region.sync()?;
         }
         Ok(())
     }

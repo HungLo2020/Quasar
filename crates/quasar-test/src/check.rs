@@ -543,7 +543,7 @@ impl SideBySide {
                 #[cfg(feature = "voxel")]
                 wait_for_blocks(app.world_mut());
                 before(self.tick, app);
-                app.fixed_tick();
+                app.step_tick();
                 compared.look(app.world_mut())
             };
             let (expected, found) = (see(&mut self.expected), see(&mut self.found));

@@ -11,7 +11,7 @@ fn level() -> Scene {
                 .component("Model", json!({"mesh": asset("models/player.glb")}))
         })
         .node("camera", |n| {
-            n.parent("player").component("Camera", json!({"fov": 70}))
+            n.parent("player").component("Camera", json!({"order": 1}))
         })
         .node("crate", |n| {
             n.instance("prefabs/crate.scene.json")
@@ -303,4 +303,61 @@ fn files_resolve_relative_to_a_root_without_escaping_it() {
         crate_prefab()
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Knows one prefab and counts how often it is read.
+struct Counted(Scene, std::cell::Cell<u32>);
+
+impl AssetResolver for Counted {
+    fn exists(&self, _: &str) -> bool {
+        true
+    }
+    fn scene(&self, _: &str) -> Result<Scene, SceneError> {
+        self.1.set(self.1.get() + 1);
+        Ok(self.0.clone())
+    }
+}
+
+#[test]
+fn a_prefab_is_read_once_for_all_its_instances() {
+    let mut scene = Scene::builder("yard");
+    for i in 0..50 {
+        scene = scene.node(&format!("crate{i}"), |n| {
+            n.instance("crate.scene.json")
+                .override_value("box:Health.max", json!(i))
+        });
+    }
+    let assets = Counted(crate_prefab(), 0.into());
+    assert_eq!(scene.build().flatten(&assets).unwrap().len(), 150);
+    assert_eq!(assets.1.get(), 1);
+}
+
+#[test]
+fn a_parent_that_comes_last_in_a_large_scene() {
+    let mut scene = Scene::builder("forest");
+    for i in 0..10_000 {
+        scene = scene.node(&format!("tree{i}"), |n| n.parent("forest"));
+    }
+    let scene = scene.node("forest", |n| n).build();
+    let nodes = scene.flatten(&NoAssets).unwrap();
+    assert_eq!(nodes[0].path, "forest");
+    assert_eq!(nodes[10_000].path, "tree9999");
+}
+
+#[test]
+fn every_cycle_is_reported_once() {
+    let scene = Scene::builder("knots")
+        .node("tail", |n| n.parent("b"))
+        .node("a", |n| n.parent("b"))
+        .node("b", |n| n.parent("a"))
+        .node("c", |n| n.parent("c"))
+        .build();
+    let cycle = |ids: &[&str]| Problem::ParentCycle(ids.iter().map(|s| s.to_string()).collect());
+    assert_eq!(
+        scene.validate(&NoAssets),
+        Err(SceneError::Invalid(vec![
+            cycle(&["a", "b", "a"]),
+            cycle(&["c", "c"])
+        ]))
+    );
 }

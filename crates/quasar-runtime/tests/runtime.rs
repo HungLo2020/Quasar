@@ -1,4 +1,6 @@
 use quasar_runtime::prelude::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 #[derive(Resource, Default)]
@@ -187,16 +189,137 @@ fn messages_written_in_a_tick_are_read_in_frame() {
 #[test]
 fn headless_run_stops_on_exit_request_and_runs_shutdown() {
     let mut app = App::new();
-    app.init_resource::<Log>();
     app.add_systems(FixedTick, |clock: Res<Clock>, mut exit: ResMut<AppExit>| {
         if clock.tick() == 10 {
             exit.request(3);
         }
     });
-    app.add_systems(Shutdown, logger("shutdown"));
-    // Shutdown runs on a consumed app, so check through a plugin-owned flag.
+    let over = Arc::new(AtomicBool::new(false));
+    let flag = over.clone();
+    app.add_systems(Shutdown, move || flag.store(true, Ordering::Relaxed));
     let code = run_headless(app, HeadlessRun::fixed(1000, Duration::from_millis(50)));
     assert_eq!(code, 3);
+    assert!(over.load(Ordering::Relaxed));
+}
+
+/// Child mode: a game that fails, for the test below.
+#[test]
+fn child_fails() {
+    if std::env::var_os("QUASAR_CHILD_FAILS").is_some() {
+        let mut app = App::new();
+        app.add_systems(Startup, |mut exit: ResMut<AppExit>| exit.fail("disk full"));
+        let step = Duration::from_millis(50);
+        std::process::exit(run_headless(app, HeadlessRun::fixed(1, step)));
+    }
+}
+
+#[test]
+fn a_headless_game_that_fails_says_why() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["child_fails", "--exact", "--nocapture"])
+        .env("QUASAR_CHILD_FAILS", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("disk full"), "{text}");
+}
+
+#[test]
+fn closures_and_function_pointers_are_plugins_of_their_own() {
+    fn count(by: u32) -> impl Fn(&mut App) + Send + Sync + 'static {
+        move |app| app.world_mut().get_resource_or_init::<Built>().0 += by
+    }
+    fn hundred(app: &mut App) {
+        count(100)(app);
+    }
+    fn thousand(app: &mut App) {
+        count(1000)(app);
+    }
+    let mut app = App::new();
+    app.add_plugins((|app: &mut App| count(1)(app), |app: &mut App| count(2)(app)))
+        .add_plugins((count(10), count(20)));
+    assert_eq!(app.world().resource::<Built>().0, 33);
+    // The same one twice counts once.
+    for _ in 0..2 {
+        app.add_plugins(hundred);
+    }
+    assert_eq!(app.world().resource::<Built>().0, 133);
+    let pointers: [fn(&mut App); 2] = [hundred, thousand];
+    for plugin in pointers {
+        app.add_plugins(plugin);
+    }
+    assert_eq!(app.world().resource::<Built>().0, 1233);
+}
+
+#[derive(Resource, Default)]
+struct Built(u32);
+
+#[test]
+fn a_plugin_added_while_another_is_finished_is_finished_too() {
+    struct Outer;
+    struct Inner;
+    impl Plugin for Outer {
+        fn build(&self, _: &mut App) {}
+        fn finish(&self, app: &mut App) {
+            app.add_plugins(Inner);
+        }
+    }
+    impl Plugin for Inner {
+        fn build(&self, _: &mut App) {}
+        fn finish(&self, app: &mut App) {
+            app.insert_resource(Built(1));
+        }
+    }
+    let mut app = App::new();
+    app.add_plugins(Outer).startup();
+    assert!(app.world().contains_resource::<Built>());
+}
+
+#[derive(Component)]
+struct Spark;
+
+/// Sends a message and removes a component in every tick.
+fn busy() -> App {
+    let mut app = App::new();
+    app.add_message::<Ping>()
+        .add_systems(FixedTick, |world: &mut World| {
+            world.write_message(Ping(1));
+            let spark = world.spawn(Spark).id();
+            world.despawn(spark);
+        });
+    app
+}
+
+fn kept(app: &App) -> (usize, usize) {
+    let world = app.world();
+    let id = world.component_id::<Spark>().unwrap();
+    let removed = world
+        .removed_components()
+        .get(id)
+        .map_or(0, |all| all.len());
+    (world.resource::<Messages<Ping>>().len(), removed)
+}
+
+#[test]
+fn ticks_without_frames_dont_pile_up_messages_and_removals() {
+    let mut app = busy();
+    for _ in 0..100 {
+        app.step_tick();
+    }
+    let (messages, removed) = kept(&app);
+    assert!(messages <= 2 && removed <= 2, "{messages} {removed}");
+}
+
+#[test]
+fn a_hidden_window_doesnt_pile_up_removals() {
+    let mut app = busy();
+    for _ in 0..100 {
+        app.begin_frame(Duration::from_millis(50));
+        app.end_frame_without_render();
+    }
+    let (messages, removed) = kept(&app);
+    assert!(messages <= 2 && removed <= 2, "{messages} {removed}");
 }
 
 #[test]
@@ -225,7 +348,7 @@ fn systems_borrow_world_data_in_scoped_engine_jobs() {
     struct Heights(Vec<u32>);
     #[derive(Resource, Default)]
     struct Sums(Vec<u32>);
-    for workers in [None, Some(3)] {
+    for workers in [JobWorkers::Manual, JobWorkers::Count(3)] {
         let mut app = App::new();
         app.add_plugins(quasar_runtime::JobsPlugin { workers })
             .insert_resource(Heights((0..1000).collect()))

@@ -165,7 +165,7 @@ pub struct TileMapSystems;
 impl Plugin for TileMapPlugin {
     fn build(&self, app: &mut App) {
         if !app.world().contains_resource::<EngineJobs>() {
-            app.add_plugins(JobsPlugin { workers: Some(0) });
+            app.add_plugins(JobsPlugin::default());
         }
         app.init_resource::<AssetRoot>()
             .init_resource::<TileMapFiles>()

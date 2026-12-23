@@ -57,3 +57,20 @@ fn transforms_propagate_down_the_hierarchy() {
         Vec3::new(0.0, 2.0, 0.0)
     ));
 }
+
+#[test]
+fn what_is_drawn_has_a_place() {
+    let mut world = World::new();
+    let drawn = [
+        world.spawn(Mesh::default()).id(),
+        world.spawn(Camera::default()).id(),
+        world.spawn(Light::default()).id(),
+        world.spawn(Sprite::default()).id(),
+        world.spawn(Text::default()).id(),
+        world.spawn(TileMap::default()).id(),
+        world.spawn(Light2d::default()).id(),
+    ];
+    for entity in drawn {
+        assert!(world.get::<GlobalTransform>(entity).is_some());
+    }
+}

@@ -5,11 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Shared engine components for Quasar's runtime: transforms with hierarchy propagation, replication markers and synched data, and save/load of registered components."
+description = "Shared engine components for Quasar's runtime: transforms with hierarchy propagation, behaviours, levels, and the data that rendering, physics, sound, UI and multiplayer work with."
 
 [features]
 # Asking a running game about its behaviours, for remote control.
-tools = ["dep:quasar-tools"]
+tools = ["dep:quasar-tools", "dep:serde_json"]
 
 [dependencies]
 quasar-animation = { workspace = true, features = ["serde"] }
@@ -24,4 +24,7 @@ quasar-runtime.workspace = true
 quasar-sim.workspace = true
 quasar-tools = { workspace = true, optional = true }
 serde.workspace = true
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
 serde_json.workspace = true

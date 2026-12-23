@@ -50,16 +50,26 @@ impl std::ops::Deref for EngineJobs {
 
 /// Inserts [`EngineJobs`] (unless the app already has one).
 ///
-/// With `workers: Some(0)` the plugin splits the machine between the two
-/// pools instead of letting each size itself to every core: the ECS
-/// executor gets the larger half (unless the game already created it with
-/// [`init_worker_pool`](crate::init_worker_pool)) and the job pool gets the
-/// rest, so a busy frame runs about one thread per core rather than two.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JobsPlugin {
-    /// Worker threads (0: share the cores with the ECS executor, see
-    /// above); `None` for a manual pool.
-    pub workers: Option<usize>,
+    /// The threads of the pool.
+    pub workers: JobWorkers,
+}
+
+/// How many threads [`JobsPlugin`] gives the job pool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JobWorkers {
+    /// Splits the cores between the two pools instead of letting each size
+    /// itself to all of them: the ECS executor gets the larger half (unless
+    /// the game already created it with
+    /// [`init_worker_pool`](crate::init_worker_pool)) and the job pool the
+    /// rest, so a busy frame runs about one thread per core rather than two.
+    #[default]
+    Shared,
+    /// This many threads.
+    Count(usize),
+    /// None: see [`EngineJobs::manual`].
+    Manual,
 }
 
 /// Splits `cores` between the ECS executor and the job pool: the executor
@@ -71,7 +81,7 @@ pub fn split_workers(cores: usize) -> (usize, usize) {
     (executor, jobs)
 }
 
-/// Job-pool workers for `workers: Some(0)`.
+/// Job-pool workers for [`JobWorkers::Shared`].
 fn shared_job_workers() -> usize {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     let (executor, jobs) = split_workers(cores);
@@ -94,9 +104,9 @@ impl Plugin for JobsPlugin {
             return;
         }
         let jobs = match self.workers {
-            Some(0) => EngineJobs::new(shared_job_workers()),
-            Some(n) => EngineJobs::new(n),
-            None => EngineJobs::manual(),
+            JobWorkers::Shared => EngineJobs::new(shared_job_workers()),
+            JobWorkers::Count(n) => EngineJobs::new(n),
+            JobWorkers::Manual => EngineJobs::manual(),
         };
         app.insert_resource(jobs);
     }

@@ -1,10 +1,10 @@
 //! Verify mode.
 //!
-//! Migrating a subsystem (for example from a game's own code to a Quasar
-//! system) happens behind a switch: both implementations compute their
-//! result from the same world state every tick, the results are compared,
-//! and only the authoritative one is applied. Mismatches are recorded with
-//! the tick and both values, so the first divergence is easy to find.
+//! Compares two implementations of a step, an old one and the new one that is
+//! to take its place. Both compute their result from the same world state
+//! every tick, the results are compared, and only the authoritative one is
+//! applied. Mismatches are recorded with the tick and both values, so the
+//! first divergence is easy to find.
 
 use quasar_ecs::schedule::ScheduleLabel;
 use quasar_runtime::prelude::*;
@@ -13,7 +13,7 @@ use std::fmt::Debug;
 /// Which implementation's result is applied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Authority {
-    /// The existing implementation (the default while migrating).
+    /// The existing implementation (the default).
     #[default]
     Old,
     /// The new implementation.
@@ -66,8 +66,7 @@ pub struct VerifyReport {
 
 /// Verify mode without an ECS schedule: call [`step`](Self::step) at the
 /// call site where a game computes a result, for example in its own server
-/// loop while it migrates. [`VerifyExt::add_verified`] is built on the same
-/// comparison.
+/// loop. [`VerifyExt::add_verified`] is built on the same comparison.
 ///
 /// ```
 /// use quasar_test::{Authority, Verifier, VerifySettings};

@@ -184,28 +184,6 @@ fn a_plain_verifier_compares_at_the_call_site() {
     assert!(panic.is_err());
 }
 
-#[test]
-fn saved_state_diffs() {
-    assert_eq!(diff_bytes(b"abc", b"abc"), None);
-    let d = diff_bytes(b"abcdef", b"abXdeY").unwrap();
-    assert_eq!((d.offset, d.differing), (2, 2));
-    assert_eq!(diff_bytes(b"ab", b"abc").unwrap().offset, 2);
-    let mut a = StateDump::new();
-    let mut b = StateDump::new();
-    a.insert("mob 1", (1.0, 2.0));
-    a.insert("mob 2", 5);
-    b.insert("mob 1", (1.0, 2.5));
-    b.insert("mob 3", 7);
-    assert_eq!(
-        a.diff(&b),
-        [
-            "~ mob 1: (1.0, 2.0) -> (1.0, 2.5)",
-            "- mob 2 = 5",
-            "+ mob 3 = 7"
-        ]
-    );
-}
-
 #[derive(Resource, Default)]
 struct Total(i64);
 

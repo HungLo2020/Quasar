@@ -57,7 +57,7 @@ impl LockStep {
         for ran in 0..ticks {
             self.tick += 1;
             for (_, app) in &mut self.apps {
-                app.fixed_tick();
+                app.step_tick();
             }
             exchange(self.tick, &mut self.apps);
             if self.apps.iter().any(|(_, a)| a.exit_requested().is_some()) {

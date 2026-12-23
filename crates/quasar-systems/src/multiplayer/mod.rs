@@ -101,6 +101,7 @@ use quasar_runtime::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -615,7 +616,8 @@ pub trait MultiplayerAppExt {
     /// The game fills it on every computer for [`Mine`]; the host gets it
     /// for each tick, once, and in order. It comes from another computer, so
     /// a number in it may be NaN. All of a player's input for a tick has to
-    /// fit in [`wire::PACKET`] bytes.
+    /// fit in [`wire::PACKET`] bytes. It is registered too, so that a scene
+    /// can give it to its player.
     fn add_player_input<I>(&mut self) -> &mut Self
     where
         I: Component<Mutability = Mutable> + Default + Serialize + DeserializeOwned;
@@ -641,6 +643,10 @@ impl MultiplayerAppExt for App {
     where
         I: Component<Mutability = Mutable> + Default + Serialize + DeserializeOwned,
     {
+        let mut types = self.world_mut().get_resource_or_init::<TypeRegistry>();
+        if types.iter().all(|r| r.type_id() != TypeId::of::<I>()) {
+            types.register_component::<I>().with_default::<I>();
+        }
         let id = self.world_mut().register_component::<I>();
         let mut kinds = self.world_mut().get_resource_or_init::<Kinds>();
         if kinds.inputs.iter().all(|k| k.id != id) {

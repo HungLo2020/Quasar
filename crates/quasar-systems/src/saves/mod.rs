@@ -225,7 +225,7 @@ pub struct SaveSystems;
 impl Plugin for SavesPlugin {
     fn build(&self, app: &mut App) {
         if !app.world().contains_resource::<EngineJobs>() {
-            app.add_plugins(JobsPlugin { workers: Some(0) });
+            app.add_plugins(JobsPlugin::default());
         }
         app.insert_resource(Setup {
             copies: self.copies.max(1),

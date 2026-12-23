@@ -3,8 +3,9 @@
 //! `quasar` re-exports the runtime ([`runtime`]) and ECS ([`ecs`]), which are
 //! always present, and every other Quasar crate behind a Cargo feature of
 //! the same name (`render-3d` is `render_3d`, `vulkanic-gal` is `gal`).
-//! `full` enables everything. Every crate stays usable on its own; this
-//! crate only gathers them.
+//! `full` enables everything but `gamepads`, which needs a system library to
+//! build on Linux, and `system-fonts`. Every crate stays usable on its own;
+//! this crate only gathers them.
 //!
 //! ```toml
 //! [dependencies]
@@ -258,6 +259,8 @@ pub mod prelude {
     pub use quasar_systems::water::{
         RiverPoint, Water, WaterPlugin, WaterQuality, WaterSurface, Waters,
     };
+    #[cfg(feature = "terrain")]
+    pub use quasar_terrain::{Brush, Stroke};
     #[cfg(feature = "test")]
     pub use quasar_test::{InputScript, LockStep, ScriptedInputPlugin, VerifyExt, run_until};
     #[cfg(feature = "tools")]

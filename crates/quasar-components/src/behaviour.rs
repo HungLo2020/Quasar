@@ -450,14 +450,16 @@ fn welcome(world: &mut World, order: &mut BTreeMap<u64, Entity>) {
     let highest = new.iter().filter_map(|e| Some(world.get::<Turn>(*e)?.0));
     turns.last = highest.fold(turns.last, u64::max);
     for entity in new {
-        let Ok(mut it) = world.get_entity_mut(entity) else {
+        let Some(number) = world.get::<Turn>(entity).map(|turn| turn.0) else {
             continue;
         };
-        let Some(mut turn) = it.get_mut::<Turn>() else {
-            continue;
-        };
-        let holder = order.get(&turn.0);
-        if turn.0 == 0 || holder.is_some_and(|other| *other != entity) {
+        // One that is gone, or has another number by now, holds none.
+        let is_taken = order.get(&number).is_some_and(|other| {
+            *other != entity && world.get::<Turn>(*other).is_some_and(|t| t.0 == number)
+        });
+        let mut it = world.entity_mut(entity);
+        let mut turn = it.get_mut::<Turn>().expect("it has a turn");
+        if number == 0 || is_taken {
             turns.last += 1;
             turn.0 = turns.last;
         }

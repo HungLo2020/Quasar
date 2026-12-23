@@ -174,3 +174,44 @@ fn divergence_names_first_tick_and_part() {
     assert!(d.parts.iter().any(|p| p.contains("Pos")), "{d}");
     assert!(!d.parts.iter().any(|p| p.contains("RngStreams")), "{d}");
 }
+
+#[test]
+fn the_hash_of_now_is_the_one_in_the_journal() {
+    let (journal, hash) = run(7, false);
+    assert_eq!(journal.last().unwrap().total, hash);
+}
+
+#[test]
+fn a_journal_keeps_its_last_ticks() {
+    let hash = quasar_sim::StateHash::new(0);
+    let mut journal = TickJournal::with_limit(3);
+    for tick in 1..=20 {
+        let parts = Vec::new();
+        journal.push(quasar_runtime::determinism::TickHash {
+            tick,
+            total: hash,
+            parts,
+        });
+        let kept: Vec<u64> = journal.records().iter().map(|r| r.tick).collect();
+        let expected: Vec<u64> = (tick.saturating_sub(2).max(1)..=tick).collect();
+        assert_eq!(kept, expected);
+    }
+}
+
+#[derive(Component)]
+struct Asleep;
+
+#[test]
+fn what_rests_is_hashed_too() {
+    let hash = |x| {
+        let mut app = App::new();
+        app.add_plugins(Determinism { seed: 1 })
+            .hash_component::<Pos>();
+        app.world_mut().register_disabling_component::<Asleep>();
+        app.world_mut().spawn((Pos([x, 0.0]), Asleep));
+        app.world_mut().spawn(Pos([1.0, 1.0]));
+        state_hash(app.world_mut())
+    };
+    assert_eq!(hash(1.0), hash(1.0));
+    assert_ne!(hash(1.0), hash(2.0));
+}

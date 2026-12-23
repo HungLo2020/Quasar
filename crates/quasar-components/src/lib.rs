@@ -11,19 +11,19 @@
 //! * [`motion`]: what ticks move is drawn smoothly between them.
 //! * [`multiplayer`]: what everyone in a game sees (`Shared`), and whose it
 //!   is (`EachPlayer`, `Owner`), acted on by `quasar-systems`.
-//! * [`save`]: save and load of registered components for persistent
-//!   entities, keyed by stable game IDs.
+//! * [`save`]: which entities are saved with the game (`Persistent`).
 //! * [`render`]: what entities look like (`Camera`, `Mesh`, `Animation`, `Sprite`,
 //!   `Light`, `Text`), drawn by the standard render plugin in
 //!   `quasar-render-standard`.
 //! * [`animator`]: which animation plays, by rules (`Animator`).
 //! * [`physics`]: how entities move and collide (`Body`, `Collider`,
-//!   `Character`, `Joint`), acted on by the physics plugin in
-//!   `quasar-physics`.
+//!   `Character`, `Joint`), moved by the physics plugin in
+//!   `quasar-systems`.
 //! * [`sound`]: what the game sounds like (`Sound`), played by the sound
-//!   plugin in `quasar-audio`.
+//!   plugin in `quasar-systems`.
 //! * [`ui`]: what is on the screen in front of the game (`UiPanel`, `UiLabel`,
-//!   `UiButton` and others), run by the UI plugin in `quasar-ui`.
+//!   `UiButton` and others), run by the UI plugin in
+//!   `quasar-systems`.
 //! * [`light2d`]: light and darkness in 2D scenes.
 //! * [`liquid`]: what floats and swims (`Floats`).
 //! * [`voxel`]: worlds of blocks (`VoxelWorld`), run by the voxel plugin in
@@ -48,8 +48,8 @@
 //!   that keeps up.
 //! * [`assets`]: where the game's asset files are.
 //!
-//! [`ComponentsPlugin`] registers the types and adds transform propagation
-//! and section updates.
+//! [`ComponentsPlugin`] registers the types and adds transform propagation,
+//! smooth movement, levels, behaviours and the moving origin.
 
 /// Lets a component that holds a library's own type be used like it.
 macro_rules! is_like {

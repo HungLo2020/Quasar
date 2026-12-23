@@ -164,7 +164,7 @@ pub fn execute(world: &mut World, line: &str) -> Vec<CommandOutput> {
     outputs
 }
 
-fn flush_cvar_changes(world: &mut World) {
+pub(crate) fn flush_cvar_changes(world: &mut World) {
     let Some(mut cvars) = world.get_resource_mut::<Cvars>() else {
         return;
     };

@@ -116,6 +116,7 @@ fn region_store_relocates_growing_cells_reuses_space_and_overflows() {
     assert!(overflow.exists());
     assert_eq!(store.read("l", a).unwrap(), Some(vec![7; 5000]));
     store.write("l", a, &[8; 10]).unwrap();
+    store.sync().unwrap();
     assert!(!overflow.exists());
     assert_eq!(store.read("l", a).unwrap(), Some(vec![8; 10]));
     assert!(store.timestamp("l", a).unwrap().unwrap() > 1_600_000_000);
@@ -131,6 +132,111 @@ fn region_store_relocates_growing_cells_reuses_space_and_overflows() {
     let other = RegionStore::with_shape(dir.path(), RegionShape::columns(8, 8), 256);
     let mut other = other;
     assert!(other.write("l", b, b"x").is_err());
+    assert!(other.read("l", b).is_err());
+    assert!(other.cells("l").is_err());
+}
+
+/// Regions of 32 cells with sectors of 256 bytes: the table takes four.
+fn small_regions(dir: &std::path::Path) -> RegionStore {
+    let mut store = RegionStore::with_shape(dir, RegionShape { x: 4, y: 2, z: 4 }, 256);
+    store.set_max_in_region(2000);
+    store
+}
+
+#[test]
+fn a_damaged_region_file_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let cell = Cell::new(0, 0, 0);
+    let path = dir.path().join("l/r.0.0.0.qreg");
+    small_regions(dir.path()).write("l", cell, b"land").unwrap();
+    let good = std::fs::read(&path).unwrap();
+    // The first sector and how many there are, in the first entry.
+    for (sector, sectors) in [(u32::MAX, 2u32), (90, 1), (1, 1), (4, u32::MAX)] {
+        let mut bad = good.clone();
+        bad[32..36].copy_from_slice(&sector.to_le_bytes());
+        bad[36..40].copy_from_slice(&sectors.to_le_bytes());
+        std::fs::write(&path, bad).unwrap();
+        let mut store = small_regions(dir.path());
+        assert!(store.write("l", cell, b"new").is_err(), "{sector}");
+        if sectors != u32::MAX {
+            assert!(store.read("l", cell).is_err(), "{sector}");
+        }
+    }
+    let mut future = good;
+    future[4] = 9;
+    std::fs::write(&path, future).unwrap();
+    let store = small_regions(dir.path());
+    assert!(store.read("l", cell).is_err() && store.cells("l").is_err());
+}
+
+#[test]
+fn a_region_file_cut_short_while_it_was_made_is_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let cell = Cell::new(0, 0, 0);
+    let path = dir.path().join("l/r.0.0.0.qreg");
+    small_regions(dir.path()).write("l", cell, b"land").unwrap();
+    let good = std::fs::read(&path).unwrap();
+    for length in [0, 10, 32, 500] {
+        std::fs::write(&path, &good[..length]).unwrap();
+        let mut store = small_regions(dir.path());
+        assert_eq!(store.read("l", cell).unwrap(), None);
+        assert_eq!(store.cells("l").unwrap(), []);
+        assert_eq!(store.timestamp("l", cell).unwrap(), None);
+        store.write("l", cell, b"new").unwrap();
+        assert_eq!(store.read("l", cell).unwrap(), Some(b"new".to_vec()));
+    }
+}
+
+/// Puts the table of a region file back to what it was, as after a power cut
+/// that lost everything since the last sync but some of the cells' data.
+fn table_was_lost(path: &std::path::Path, before: &[u8]) {
+    let mut now = std::fs::read(path).unwrap();
+    now[..4 * 256].copy_from_slice(&before[..4 * 256]);
+    std::fs::write(path, now).unwrap();
+}
+
+#[test]
+fn what_was_synced_is_still_there_when_the_table_is_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("l/r.0.0.0.qreg");
+    let cells = [0, 1, 2, 3].map(|x| Cell::new(x, 0, 0));
+    let mut store = small_regions(dir.path());
+    for cell in cells {
+        store.write("l", cell, &[1; 200]).unwrap();
+    }
+    let large = Cell::new(0, 1, 0);
+    store.write("l", large, &[1; 5000]).unwrap();
+    store.sync().unwrap();
+    let before = std::fs::read(&path).unwrap();
+    // Nothing new goes where the old data was.
+    store.write("l", cells[0], &[2; 200]).unwrap();
+    store.write("l", cells[1], &[2; 200]).unwrap();
+    store.write("l", large, &[2; 10]).unwrap();
+    table_was_lost(&path, &before);
+    let after = small_regions(dir.path());
+    for cell in cells {
+        assert_eq!(after.read("l", cell).unwrap(), Some(vec![1; 200]));
+    }
+    assert_eq!(after.read("l", large).unwrap(), Some(vec![1; 5000]));
+    drop(store);
+}
+
+#[test]
+fn an_overflow_file_that_is_newer_than_its_entry_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("l/r.0.0.0.qreg");
+    let cell = Cell::new(1, 1, 3);
+    let mut store = small_regions(dir.path());
+    store.write("l", cell, &[1; 5000]).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    store.write("l", cell, &[2; 6000]).unwrap();
+    table_was_lost(&path, &before);
+    assert_eq!(store.read("l", cell).unwrap(), Some(vec![2; 6000]));
+    // It is kept when the cell gets smaller and large again.
+    store.write("l", cell, &[3; 10]).unwrap();
+    store.write("l", cell, &[4; 5000]).unwrap();
+    store.sync().unwrap();
+    assert_eq!(store.read("l", cell).unwrap(), Some(vec![4; 5000]));
 }
 
 #[test]
@@ -397,4 +503,46 @@ fn store_worker_peeks_waiting_writes_and_reads_on_caller_threads() {
     assert!(readers.into_iter().all(|r| r.join().unwrap()));
     assert!(worker.read_with(|store| store.read("l", a).unwrap()) == Some(vec![1]));
     assert!(worker.read_now("l", c).unwrap().is_none());
+}
+
+/// Panics when asked for the level "bad".
+struct Fragile(MemoryStore);
+
+impl CellStore for Fragile {
+    fn read(&self, level: &str, cell: Cell) -> Result<Option<Vec<u8>>, StoreError> {
+        assert_ne!(level, "bad", "reading");
+        self.0.read(level, cell)
+    }
+    fn write(&mut self, level: &str, cell: Cell, bytes: &[u8]) -> Result<(), StoreError> {
+        assert_ne!(level, "bad", "writing");
+        self.0.write(level, cell, bytes)
+    }
+    fn delete(&mut self, level: &str, cell: Cell) -> Result<bool, StoreError> {
+        self.0.delete(level, cell)
+    }
+    fn cells(&self, level: &str) -> Result<Vec<Cell>, StoreError> {
+        assert_ne!(level, "bad", "listing");
+        self.0.cells(level)
+    }
+}
+
+#[test]
+fn a_panic_on_the_worker_is_an_error_and_it_goes_on() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let worker = StoreWorker::new(Fragile(MemoryStore::new())).unwrap();
+    let cell = Cell::default();
+    worker.save_with("l", cell, || panic!("no {}", "snapshot"));
+    let error = worker.flush().unwrap_err();
+    assert!(error.contains("no snapshot"), "{error}");
+    worker.save("bad", cell, vec![1]);
+    assert!(worker.load("bad", Cell::column(1, 0)).wait().is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| worker.cells("bad"))).is_err());
+    assert!(worker.flush().is_err());
+    let failed: Vec<String> = worker.take_errors().into_iter().map(|e| e.0).collect();
+    assert_eq!(failed, ["l", "bad"]);
+    // Nothing was written for a cell without bytes, and all else works.
+    assert!(worker.read_now("l", cell).unwrap().is_none());
+    worker.save("l", cell, vec![2]);
+    worker.flush().unwrap();
+    assert_eq!(worker.cells("l").unwrap(), [cell]);
 }

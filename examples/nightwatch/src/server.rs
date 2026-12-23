@@ -4,12 +4,12 @@
 //! Each frame advances level time by 50 ms and runs every live slot in slot
 //! order, re-reading the pool as it goes so an entity spawned into a later
 //! slot runs in the same frame (as `G_RunFrame` does). Slots are handed out
-//! by `G_Spawn` rules (`quasar_ecs::slots`): clients in slots 0..64, others
+//! by `G_Spawn` rules ([`crate::slots`]): clients in slots 0..64, others
 //! in the lowest free slot not freed within the last second. After each
 //! frame the server builds a snapshot (every live slot in order) and
 //! records its hash.
 
-use quasar_ecs::slots::{SlotPolicy, SlotPool, spawn_at_slot, spawn_in_slot};
+use crate::slots::{SlotPolicy, SlotPool, spawn_at_slot, spawn_in_slot};
 use quasar_runtime::prelude::*;
 use std::time::Duration;
 

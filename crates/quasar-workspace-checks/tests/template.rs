@@ -3,12 +3,8 @@
 //! working. Edit the example, then copy it over with the substitutions
 //! below.
 
+use quasar_workspace_checks::root;
 use std::fs;
-use std::path::{Path, PathBuf};
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn rename(text: &str) -> String {
     text.replace("editor_hello", "mygame")

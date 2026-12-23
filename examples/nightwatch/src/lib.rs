@@ -16,6 +16,7 @@ pub mod props;
 pub mod render;
 pub mod server;
 pub mod settings;
+pub mod slots;
 pub mod world;
 #[derive(Debug)]
 pub struct GameError(String);
