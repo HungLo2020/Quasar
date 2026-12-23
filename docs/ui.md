@@ -128,8 +128,10 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
   the range is the same wherever the panel is scrolled; scrolling never grows unbounded memory.
 - Layout is deterministic and bounded; invalid or non-finite values are clamped
   or rejected rather than propagated into draw commands.
-- `Layer::{Normal, Overlay, Hud}` is preserved on every `LayoutEntry`, so games
-  can draw HUD/overlay layers in their own order. A modal root is drawn with the
+- Roots lie above each other by `Layer`: `Normal`, over it `Hud`, over that
+  `Overlay` (menus, dialogs). Within a layer, the one added last is on top.
+  That goes for painting, the pointer, dropping and what a screen reader reads.
+  A modal root is drawn with the
   modal panel treatment and a focus border.
 
 ## Widgets

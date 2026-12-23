@@ -293,8 +293,7 @@ painter.draw(&mut canvas, &ui);             // appends ordered quads
 `UiRenderer::draw` only appends quads to the caller's `quasar_render_2d::Canvas`.
 The caller still owns the canvas, textures, target, render pass and submission,
 so UI can be composited in the same GAL frame as 2D/3D/custom passes in whatever
-order the game requires. `Layer::{Normal, Overlay, Hud}` is preserved on each
-layout entry for callers that draw layers separately.
+order the game requires.
 
 ## Measurements
 

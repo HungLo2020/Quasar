@@ -525,3 +525,44 @@ fn scroll_range_does_not_depend_on_the_current_scroll() {
         );
     }
 }
+
+#[test]
+fn roots_lie_above_each_other_by_layer_then_by_order_of_adding() {
+    let window = Rect::new(0.0, 0.0, 300.0, 200.0);
+    let mut ui = Ui::new(Theme::retro());
+    let mut add = |layer| {
+        let list = Widget::VirtualList {
+            rows: 100,
+            row_height: 20.0,
+            selected: None,
+            action: None,
+        };
+        ui.add_root(list, LayoutItem::fill(), layer, false)
+    };
+    let menu = add(Layer::Overlay);
+    let hud = add(Layer::Hud);
+    let page = add(Layer::Normal);
+    let second_menu = add(Layer::Overlay);
+    let second_page = add(Layer::Normal);
+    let mut order = vec![page, second_page, hud, menu, second_menu];
+    while let Some(top) = order.last().copied() {
+        assert_eq!(ui.roots(), order);
+        let input = UiInput {
+            pointer: Some(quasar_ui::Vec2::new(50.0, 50.0)),
+            scroll: quasar_ui::Vec2::new(0.0, -1.0),
+            ..UiInput::default()
+        };
+        ui.update(&input, window, 1.0, Edges::ZERO, &MonospaceMeasure, 0.016);
+        let painted: Vec<_> = ui.layout_entries().iter().map(|e| e.id).collect();
+        assert_eq!(painted, order);
+        assert!(ui.node(top).unwrap().state.hovered);
+        assert!(ui.node(top).unwrap().scroll.y > 0.0);
+        for below in &order[..order.len() - 1] {
+            let below = ui.node(*below).unwrap();
+            assert!(!below.state.hovered && below.scroll.y == 0.0);
+        }
+        assert_eq!(ui.access_tree().roots, order);
+        ui.remove(top).unwrap();
+        order.pop();
+    }
+}
