@@ -9,7 +9,7 @@
 //! - `multiplayer`: `multiplayer::MultiplayerPlugin`
 //! - `physics-2d`, `physics-3d`: `physics::PhysicsPlugin`
 //! - `saves`: `saves::SavesPlugin`
-//! - `scenes`: `scenes::ScenesPlugin`
+//! - `scenes`: `scenes::ScenesPlugin`, and [`prefabs`]
 //! - `sound` (heard with `sound-device`): `sound::SoundPlugin`
 //! - `navigation` (with a physics part): `navigation::NavigationPlugin`
 //! - `particles`: `particles::ParticlePlugin`, which the standard renderer
@@ -58,6 +58,8 @@ pub mod navigation;
 pub mod particles;
 #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
 pub mod physics;
+#[cfg(feature = "scenes")]
+pub mod prefabs;
 #[cfg(feature = "saves")]
 pub mod saves;
 #[cfg(feature = "scenes")]

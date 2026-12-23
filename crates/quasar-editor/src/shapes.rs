@@ -3,7 +3,7 @@
 //! built-in mesh or read from a model file.
 //!
 //! [`Shapes`] reads each model once, and again when its file changes; so it
-//! does for the names of a model's clips.
+//! does for the names of a model's clips and bones.
 use crate::view::{Rgba, ViewCamera, ViewPaint};
 use crate::xform::{self, V3, Xform};
 use quasar_assets::{AssetCache, AssetFiles};
@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 type Triangle = [V3; 3];
-/// The names of clips, and when their file changed and how long it was.
-type Clips = (Option<(std::time::SystemTime, u64)>, Vec<String>);
+/// The names of clips or bones, and when their file changed and how long it was.
+type Names = (Option<(std::time::SystemTime, u64)>, Vec<String>);
 
 /// Triangles in a node's own space, and the box around them.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,7 +152,8 @@ pub fn bounds(parts: &[Placed]) -> Option<(V3, V3)> {
 pub struct Shapes {
     models: Mutex<AssetCache<Arc<Shape>>>,
     prefabs: Mutex<AssetCache<Arc<Scene>>>,
-    clips: Mutex<BTreeMap<std::path::PathBuf, Clips>>,
+    clips: Mutex<BTreeMap<std::path::PathBuf, Names>>,
+    bones: Mutex<BTreeMap<std::path::PathBuf, Names>>,
 }
 
 impl std::fmt::Debug for Shapes {
@@ -172,19 +173,37 @@ impl Shapes {
     /// The names of the clips in the model or sprite sheet at `file`; none
     /// when it can't be read.
     pub fn clip_names(&self, file: &std::path::Path) -> Vec<String> {
-        let about = std::fs::metadata(file).ok();
-        let stamp = about.and_then(|m| Some((m.modified().ok()?, m.len())));
-        let mut all = self.clips.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((seen, names)) = all.get(file)
-            && *seen == stamp
-        {
-            return names.clone();
-        }
-        let clips = crate::assets::clips(file).unwrap_or_default();
-        let names: Vec<String> = clips.into_iter().map(|clip| clip.name).collect();
-        all.insert(file.to_owned(), (stamp, names.clone()));
-        names
+        let read = |file: &std::path::Path| {
+            let clips = crate::assets::clips(file)?;
+            Ok(clips.into_iter().map(|clip| clip.name).collect())
+        };
+        names(&self.clips, file, read)
     }
+
+    /// The names of the bones in the model at `file`, or of all its nodes when
+    /// it has no bones; none when it can't be read.
+    pub fn bone_names(&self, file: &std::path::Path) -> Vec<String> {
+        names(&self.bones, file, crate::assets::bones)
+    }
+}
+
+/// What `known` has for `file`, read again when the file changed.
+fn names(
+    known: &Mutex<BTreeMap<std::path::PathBuf, Names>>,
+    file: &std::path::Path,
+    read: impl Fn(&std::path::Path) -> Result<Vec<String>, String>,
+) -> Vec<String> {
+    let about = std::fs::metadata(file).ok();
+    let stamp = about.and_then(|m| Some((m.modified().ok()?, m.len())));
+    let mut all = known.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((seen, names)) = all.get(file)
+        && *seen == stamp
+    {
+        return names.clone();
+    }
+    let names = read(file).unwrap_or_default();
+    all.insert(file.to_owned(), (stamp, names.clone()));
+    names
 }
 
 /// The project's scenes, each read once.

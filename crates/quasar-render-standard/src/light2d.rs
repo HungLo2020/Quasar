@@ -15,7 +15,7 @@ use super::{
 use quasar_assets::AssetFiles;
 use quasar_components::{
     BlocksLight, DrawnTransforms, GlobalTransform, InLevel, Light2d, LightWalls, Lighting2d,
-    MotionSystems, Sprite, ViewedLevel,
+    MotionSystems, OutOfSight, Sprite, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -101,14 +101,17 @@ pub fn extract_lights_2d(
     time: Option<Res<FrameTime>>,
     viewed: Option<Res<ViewedLevel>>,
     settings: Query<(Entity, &Lighting2d, Option<&InLevel>)>,
-    lights: Query<(Entity, &Light2d, &GlobalTransform, &InLevel)>,
-    blockers: Query<(
-        Entity,
-        &BlocksLight,
-        &GlobalTransform,
-        Option<&Sprite>,
-        &InLevel,
-    )>,
+    lights: Query<(Entity, &Light2d, &GlobalTransform, &InLevel), Without<OutOfSight>>,
+    blockers: Query<
+        (
+            Entity,
+            &BlocksLight,
+            &GlobalTransform,
+            Option<&Sprite>,
+            &InLevel,
+        ),
+        Without<OutOfSight>,
+    >,
 ) {
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
     // One without a place is for all levels that have none of their own.

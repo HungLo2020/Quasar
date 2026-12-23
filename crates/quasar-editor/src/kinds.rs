@@ -58,6 +58,15 @@ pub const KINDS: &[Kind] = &[
         r#"{"Transform": {}, "ReflectionProbe": {}}"#),
     kind("Lights and sky", "bounced-light", "Bounced light", "light from walls and floors onto what is beside them, with realistic light",
         r#"{"Transform": {}, "BouncedLight": {}}"#),
+    kind("Outdoors", "landscape", "Landscape", "terrain with grass and trees, to shape with the Landscape tool",
+        r#"{"Transform": {}, "Terrain": {}, "Foliage": {}}"#),
+    kind("Outdoors", "day", "Day and weather", "a sky in which days pass and the weather changes",
+        r#"{"Transform": {}, "Sky": {}, "DayTime": {"day_length": 1200},
+            "Weather": {"random": ["clear", "clear", "cloudy", "rain"]}}"#),
+    kind("Outdoors", "water", "Sea", "water without an end",
+        r#"{"Transform": {}, "Water": {}}"#),
+    kind("Outdoors", "lake", "Lake", "water of a size",
+        r#"{"Transform": {}, "Water": {"size": [40, 40], "waves": 0.03}}"#),
     kind("Physics", "floor", "Floor", "a flat ground to stand on",
         r#"{"Transform": {"scale": [20, 1, 20]}, "Mesh": {"shape": "plane", "color": [0.35, 0.4, 0.36, 1]},
             "Collider": {}}"#),
@@ -121,8 +130,6 @@ pub const KINDS: &[Kind] = &[
         r#"{"Transform": {}, "Particles": {}}"#),
     kind("Effects", "sound", "Sound", "heard from where it is",
         r#"{"Transform": {"translation": [0, 1, 0]}, "Sound": {"reach": 12}}"#),
-    kind("Effects", "water", "Water", "a sea without an end",
-        r#"{"Transform": {}, "Water": {}}"#),
 ];
 
 const fn kind(
@@ -179,6 +186,8 @@ impl Kind {
                 | "lighting"
                 | "bounced-light"
                 | "reflection-probe"
+                | "landscape"
+                | "day"
                 | "floor"
                 | "water"
         )

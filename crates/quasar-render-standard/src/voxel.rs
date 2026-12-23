@@ -2,7 +2,7 @@
 use super::pictures::read_picture;
 use super::{SceneView, SeeThrough, StandardPart, Step, StepContext};
 use quasar_assets::{AssetFiles, Seen};
-use quasar_components::{DrawnTransforms, GlobalTransform, InLevel, ViewedLevel};
+use quasar_components::{DrawnTransforms, GlobalTransform, InLevel, OutOfSight, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Affine3A, DMat4, DVec3, IVec3, Mat4, Vec3};
@@ -152,7 +152,7 @@ pub fn extract_voxels(
     mut out: ResMut<Extracted>,
     drawn: Option<Res<DrawnTransforms>>,
     viewed: Option<Res<ViewedLevel>>,
-    worlds: Query<Found>,
+    worlds: Query<Found, Without<OutOfSight>>,
     outlines: Query<(Entity, &VoxelOutline, Option<&ChildOf>, Option<&InLevel>)>,
 ) {
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);

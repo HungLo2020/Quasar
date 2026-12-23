@@ -67,6 +67,26 @@ prefab become children of the node that has the `instance`.
 in front: `inner/node:Component.field`. The component must already exist in the
 prefab. If both levels override the same value, the outer scene wins.
 
+### Placing a prefab from code
+
+`spawn_prefab` places a scene file in the running game, for example an arrow
+that is shot or a creature that wakes up:
+
+<!-- sample: #[derive(Component)] struct Bow; #[derive(Component)] struct Flying; -->
+```rust
+fn shoot(mut commands: Commands, bow: Single<&GlobalTransform, With<Bow>>) {
+    let at = Transform::from_translation(bow.translation());
+    commands.spawn_prefab("prefabs/arrow.scene.json", at).insert(Flying);
+}
+```
+
+You get the prefab's top node as the entity, with its own transform applied after
+yours, so you can add components, make it a child or despawn it. A prefab with
+several top nodes gets one entity above them. The file is read once. The entity
+belongs to no scene and stays until you despawn it.
+
+### Paths of nodes
+
 The nodes of a prefab are addressed by their path, such as `crate-1/box`. The
 path is the same wherever the scene is loaded, so it can be used in code, for
 example with `SceneReady::node("crate-1/box")`.

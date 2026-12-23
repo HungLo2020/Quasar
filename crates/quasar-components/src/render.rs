@@ -276,6 +276,32 @@ pub struct AnimationState {
     started: bool,
 }
 
+/// Keeps an entity on a bone of an animated model: a sword in a hand, a hat
+/// on a head, a camera behind the eyes. Make it a child of the entity with
+/// the model's [`Mesh`]; its [`Transform`](crate::Transform) then counts from the bone.
+///
+/// ```json
+/// {"id": "sword", "parent": "knight", "components": {
+///     "OnBone": {"bone": "hand.R"}, "Transform": {}, "Mesh": {"shape": {"model": "sword.glb"}}}}
+/// ```
+///
+/// It follows where the bone is and how it is turned, not its size. This is
+/// about what is seen: like the pose itself, it changes with every frame, and
+/// [`GlobalTransform`](crate::GlobalTransform) and physics know nothing of it.
+/// [`DrawnTransforms`](crate::DrawnTransforms) has the place.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OnBone {
+    /// The bone's name in the model file. Any other node of the model works too.
+    pub bone: String,
+}
+
+impl OnBone {
+    pub fn new(bone: impl Into<String>) -> Self {
+        Self { bone: bone.into() }
+    }
+}
+
 impl AnimationState {
     /// A state `time` seconds into `clip`, for drawing a chosen moment.
     pub fn at(clip: impl Into<String>, time: f32) -> Self {

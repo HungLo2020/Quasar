@@ -81,6 +81,7 @@ pub mod animator;
 pub mod assets;
 pub mod behaviour;
 pub mod follow;
+pub mod hidden;
 pub mod kind;
 pub mod level;
 pub mod light2d;
@@ -113,6 +114,7 @@ pub use behaviour::{
     BehaviourAppExt, BehaviourCost, BehaviourInfo, BehaviourSystems, Behaviours, Dice, Turn, Turns,
 };
 pub use follow::FollowCamera;
+pub use hidden::{Hidden, OutOfSight};
 pub use kind::Kind;
 pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, ViewedLevel};
 pub use light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
@@ -127,8 +129,8 @@ pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
 pub use particles::{ParticleEffect, Particles};
 pub use position::{MovingOrigin, OriginAppExt, OriginMoved, Origins, WorldPosition};
 pub use render::{
-    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewAnimations, PreviewEye,
-    Projection, Shape, Sprite, Text,
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, OnBone, PreviewAnimations,
+    PreviewEye, Projection, Shape, Sprite, Text,
 };
 pub use save::Persistent;
 pub use sky::{DayTime, Sky, SkyBody, SkyColors, Weather, WeatherKind, WeatherNow, Wind};
@@ -159,7 +161,10 @@ impl Plugin for ComponentsPlugin {
             .add_systems(PreTick, motion::before_tick)
             .add_systems(TickEnd, motion::after_tick)
             .add_systems(PreFrame, motion::frame_transforms)
-            .add_systems(Extract, motion::extract_transforms.in_set(MotionSystems));
+            .add_systems(
+                Extract,
+                (motion::extract_transforms, hidden::hide).in_set(MotionSystems),
+            );
         level::add(app);
         behaviour::add_to(app);
         app.init_resource::<Origins>()
@@ -187,6 +192,8 @@ impl Plugin for ComponentsPlugin {
             .register_component::<Owner>()
             .register_component::<SeenByOthers>()
             .with_default::<SeenByOthers>()
+            .register_component::<Hidden>()
+            .with_default::<Hidden>()
             .register_component::<Camera>()
             .with_default::<Camera>()
             .register_component::<Mesh>()
@@ -201,6 +208,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<ReflectionProbe>()
             .register_component::<Animation>()
             .with_default::<Animation>()
+            .register_component::<OnBone>()
+            .with_default::<OnBone>()
             .register_component::<Animator>()
             .with_default::<Animator>()
             .register_component::<Sprite>()

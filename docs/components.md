@@ -65,10 +65,10 @@ defaults as JSON.
 
 | Topic | Components |
 |---|---|
-| [3D scenes](rendering-3d.md) | `Camera`, `Mesh`, `Light`, `Text`, `Look`, `ShaderPack` |
+| [3D scenes](rendering-3d.md) | `Camera`, `Mesh`, `Light`, `Text`, `Hidden`, `Look`, `ShaderPack` |
 | [Realistic light](realistic-lighting.md) | `Material`, `Lighting3d`, `BouncedLight`, `ReflectionProbe` |
 | [2D scenes](rendering-2d.md) | `Sprite`, `FollowCamera` |
-| [Animation](animation.md) | `Animation`, `Animator` |
+| [Animation](animation.md) | `Animation`, `Animator`, `OnBone` |
 | [Particles](particles.md) | `Particles` |
 | [UI](game-ui.md) | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiSlot`, `UiSlots`, `UiTip`, `UiEffect` |
 | [Audio](audio.md) | `Sound`, `SoundListener` |

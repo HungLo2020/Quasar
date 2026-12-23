@@ -44,6 +44,31 @@ clip has `finished`, and can `restart` it.
 The inspector in the [editor](editor.md) lists the clips of a model and can
 preview them without running the game.
 
+### Holding something
+
+`OnBone` keeps an entity on a bone of an animated model: a sword in a hand, a
+hat on a head. Make it a child of the entity with the model. Its `Transform`
+then counts from the bone, and whatever is below it comes along:
+
+```json
+{
+  "id": "sword",
+  "parent": "knight",
+  "components": {
+    "OnBone": { "bone": "hand.R" },
+    "Transform": { "translation": [0, 0.1, 0] },
+    "Mesh": { "shape": { "model": "sword.glb" } }
+  }
+}
+```
+
+The entity follows the position and rotation of the bone, but not its scale.
+Only the picture follows. `GlobalTransform` and physics know nothing of the
+pose. To start a spark at the tip of the sword, read where it was last drawn
+with `DrawnTransforms::get`.
+
+In the editor, choose the bone from the list in the inspector.
+
 ## Sprite sheets
 
 A sprite sheet is an image with many frames and a `.sprites.json` file that says

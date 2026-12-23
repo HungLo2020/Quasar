@@ -3,7 +3,9 @@ use super::models::{Models, RETRY, SceneModel};
 use super::pictures::Problems;
 use super::{FOLIAGE_ORDER, StandardPart, StandardParts, Step, StepContext};
 use quasar_assets::model::ModelAlpha;
-use quasar_components::{AssetRoot, DrawnTransforms, GlobalTransform, InLevel, ViewedLevel};
+use quasar_components::{
+    AssetRoot, DrawnTransforms, GlobalTransform, InLevel, OutOfSight, ViewedLevel,
+};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4, Vec3};
@@ -80,15 +82,18 @@ pub type LooseGroups = BTreeMap<(String, usize), Arc<Vec<Plant>>>;
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn extract_foliage(
     mut out: ResMut<Extracted>,
-    all: Query<(
-        Entity,
-        &TerrainLand,
-        &TerrainPlants,
-        &FoliageView,
-        &GlobalTransform,
-        &InLevel,
-    )>,
-    loose: Query<(Entity, &LoosePlant, &GlobalTransform, &InLevel)>,
+    all: Query<
+        (
+            Entity,
+            &TerrainLand,
+            &TerrainPlants,
+            &FoliageView,
+            &GlobalTransform,
+            &InLevel,
+        ),
+        Without<OutOfSight>,
+    >,
+    loose: Query<(Entity, &LoosePlant, &GlobalTransform, &InLevel), Without<OutOfSight>>,
     viewed: Option<Res<ViewedLevel>>,
     drawn: Option<Res<DrawnTransforms>>,
     quality: Option<Res<FoliageQuality>>,

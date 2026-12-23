@@ -910,7 +910,7 @@ fn models_and_pictures_are_placed_by_dragging() {
         );
         quasar_editor::workbench::clip_choices(&p.editor, "walker", &mut rows);
         rows.into_iter()
-            .find(|r| r.path.ends_with("#clip"))
+            .find(|r| r.path.ends_with("#name"))
             .unwrap()
     };
     assert!(format!("{:?}", clip.value).contains("\"all\""), "{clip:?}");

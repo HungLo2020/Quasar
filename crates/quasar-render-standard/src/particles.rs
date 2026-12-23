@@ -8,7 +8,7 @@ use super::objects::{Placed, draw, surface, unlit};
 use super::pictures::{Image, Pictures};
 use super::{OBJECTS_ORDER, SceneView, SeeThrough, StandardPart, StandardParts, Step, StepContext};
 use quasar_assets::AssetFiles;
-use quasar_components::{GlobalTransform, InLevel, MotionSystems, ViewedLevel};
+use quasar_components::{GlobalTransform, InLevel, MotionSystems, OutOfSight, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::Mat4;
@@ -84,7 +84,10 @@ pub(super) fn install(app: &mut App, parts: &StandardParts, files: &AssetFiles) 
 pub fn extract_particles(
     mut out: ResMut<Extracted>,
     viewed: Option<Res<ViewedLevel>>,
-    entities: Query<(Entity, &ParticleState, &GlobalTransform, &InLevel), With<Particles>>,
+    entities: Query<
+        (Entity, &ParticleState, &GlobalTransform, &InLevel),
+        (With<Particles>, Without<OutOfSight>),
+    >,
 ) {
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
     let shown = entities

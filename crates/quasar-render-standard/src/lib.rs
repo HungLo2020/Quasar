@@ -33,7 +33,7 @@ use quasar_components::render::{
 };
 use quasar_components::{
     BouncedLight, DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems,
-    Preloads, ReflectionProbe, SmoothMotion, ViewedLevel, Viewpoint,
+    OutOfSight, Preloads, ReflectionProbe, SmoothMotion, ViewedLevel, Viewpoint,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -207,8 +207,11 @@ fn order(a: &Mat4, b: &Mat4) -> std::cmp::Ordering {
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct StandardSystems;
 
-/// Not what only others see.
-type Shown = Or<(Without<SeenByOthers>, With<Elsewhere>)>;
+/// Not what is hidden, or what only others see.
+type Shown = (
+    Without<OutOfSight>,
+    Or<(Without<SeenByOthers>, With<Elsewhere>)>,
+);
 
 /// `Extract`: copies the built-in components into a [`StandardFrame`].
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -229,7 +232,7 @@ pub fn extract_standard(
         Shown,
     >,
     sprites: Query<(Entity, &Sprite, &GlobalTransform, &InLevel), Shown>,
-    lights: Query<(Entity, &Light, &GlobalTransform, &InLevel)>,
+    lights: Query<(Entity, &Light, &GlobalTransform, &InLevel), Without<OutOfSight>>,
     texts: Query<(Entity, &Text, &GlobalTransform, &InLevel), Shown>,
     lighting: Query<(Entity, &Lighting3d, &InLevel)>,
     bounced: Query<(Entity, &BouncedLight, &GlobalTransform, &InLevel)>,
@@ -259,15 +262,7 @@ pub fn extract_standard(
                 mesh: m.clone(),
                 world: matrix(&at(e, g)),
                 animation: animation.map(|(a, state)| {
-                    let watched = preview.as_ref().and_then(|p| p.0.get(&e));
-                    if let (Some(seconds), Some(models)) = (watched, &models) {
-                        models::watched(models, m, a, *seconds)
-                    } else if state.duration > 0.0 {
-                        state.clone()
-                    } else {
-                        // Not started (an editor's scene): its first pose.
-                        AnimationState::at(a.clip.clone(), 0.0)
-                    }
+                    models::shown(models.as_deref(), preview.as_deref(), e, m, a, state)
                 }),
                 material: material.cloned(),
             })
@@ -501,6 +496,9 @@ impl Plugin for StandardRenderPlugin {
             .add_systems(
                 Extract,
                 (
+                    models::follow_bones
+                        .in_set(MotionSystems)
+                        .after(quasar_components::motion::extract_transforms),
                     extract_standard
                         .in_set(StandardSystems)
                         .after(MotionSystems)

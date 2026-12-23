@@ -58,7 +58,8 @@ app.world_mut().resource_mut::<TerrainGenerators>().add("dunes", |terrain: &Terr
 ```
 
 The outer closure runs once when a terrain loads, and the inner one returns the
-height at a point. `Terrain::endless("dunes", 7)` makes an endless terrain from
+height at a point. If you write it as a named function instead, let it return
+`impl Fn(f32, f32) -> f32 + use<>`. `Terrain::endless("dunes", 7)` makes an endless terrain from
 it. To also set ground materials (roads, river beds) or cut holes (cave mouths),
 return a type that implements `TerrainShape` instead of a closure.
 
@@ -318,8 +319,8 @@ games](saves.md) covers saving.
 
 ## In the editor
 
-With the `editor-tools` feature, select an entity with a `Terrain` to use the
-**Landscape** panel:
+Add > Landscape makes an entity with a `Terrain` and `Foliage`. Select it to use
+the **Landscape** panel:
 
 - **Sculpt** raises, lowers, flattens, smooths, roughens, paints, and cuts or
   fills holes. Hold Shift for the opposite and Ctrl to smooth.

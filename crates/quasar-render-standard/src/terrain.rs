@@ -4,7 +4,7 @@ use super::material::average_light;
 use super::pictures::{Problems, read_picture};
 use super::{StandardPart, StandardParts, Step, StepContext, TERRAIN_ORDER};
 use quasar_assets::{AssetCache, AssetFiles};
-use quasar_components::{GlobalTransform, InLevel, Terrain, ViewedLevel};
+use quasar_components::{GlobalTransform, InLevel, OutOfSight, Terrain, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Affine3A, Vec3};
@@ -64,14 +64,17 @@ pub(super) fn install(app: &mut App, parts: &StandardParts, files: &AssetFiles) 
 #[allow(clippy::type_complexity)]
 pub fn extract_terrains(
     mut out: ResMut<Extracted>,
-    terrains: Query<(
-        Entity,
-        &Terrain,
-        &TerrainLand,
-        &TerrainView,
-        &GlobalTransform,
-        &InLevel,
-    )>,
+    terrains: Query<
+        (
+            Entity,
+            &Terrain,
+            &TerrainLand,
+            &TerrainView,
+            &GlobalTransform,
+            &InLevel,
+        ),
+        Without<OutOfSight>,
+    >,
     viewed: Option<Res<ViewedLevel>>,
 ) {
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);

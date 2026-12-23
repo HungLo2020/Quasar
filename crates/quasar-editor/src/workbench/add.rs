@@ -155,6 +155,9 @@ impl Adding {
             }
             rows.push(Row::Choice(i, choice));
         }
+        if rows.is_empty() {
+            rows.push(Row::Heading("Nothing found"));
+        }
         rows
     }
 }

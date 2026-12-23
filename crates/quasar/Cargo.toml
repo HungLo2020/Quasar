@@ -101,7 +101,7 @@ particles = ["dep:quasar-particles", "systems", "quasar-systems/particles", "qua
 lights-2d = ["render-2d", "quasar-render-2d/lights", "quasar-tilemap?/lights", "quasar-render-standard?/lights-2d"]
 # Outdoor worlds: landscapes with plants, the sky with days and weather,
 # water.
-terrain = ["dep:quasar-terrain", "sky", "quasar-systems/terrain", "quasar-render-standard?/terrain"]
+terrain = ["dep:quasar-terrain", "core", "sky", "quasar-systems/terrain", "quasar-render-standard?/terrain", "quasar-editor?/terrain"]
 sky = ["dep:quasar-outdoors", "systems", "quasar-systems/sky", "quasar-render-standard?/sky"]
 water = ["sky", "quasar-systems/water", "quasar-render-standard?/water"]
 voxel = ["dep:quasar-voxel"]
@@ -120,7 +120,7 @@ multiplayer = ["saves", "net", "replicate", "quasar-systems/multiplayer-tools"]
 # Compares a game with another version of it, or with a recording, after every
 # tick.
 check = ["scene", "test", "quasar-test/check"]
-components = ["dep:quasar-components", "assets", "reflect"]
+components = ["dep:quasar-components", "core", "assets", "reflect"]
 # Objects, blocks and other lists from readable files, and packs that
 # change them.
 content = ["systems", "config", "quasar-config/content", "quasar-systems/content-tools", "quasar-editor?/content"]

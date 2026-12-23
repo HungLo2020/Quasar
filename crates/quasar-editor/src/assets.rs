@@ -498,6 +498,25 @@ pub fn clips(path: &Path) -> Result<Vec<Clip>, String> {
     Ok(list(&model["animations"]).iter().map(clip).collect())
 }
 
+/// The names of the bones in the model file at `path`, sorted. A model
+/// without a skeleton has the names of all its nodes.
+pub fn bones(path: &Path) -> Result<Vec<String>, String> {
+    let model = gltf_json(std::fs::File::open(path).map_err(|e| e.to_string())?)?;
+    let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    let nodes = list(&model["nodes"]);
+    let joints = |skin: &serde_json::Value| list(&skin["joints"]);
+    let index = |v: &serde_json::Value| usize::try_from(v.as_u64()?).ok();
+    let mut bones: Vec<_> = list(&model["skins"]).iter().flat_map(joints).collect();
+    if bones.is_empty() {
+        bones = (0..nodes.len()).map(serde_json::Value::from).collect();
+    }
+    let name = |bone| Some(nodes.get(index(bone)?)?["name"].as_str()?.to_owned());
+    let mut names: Vec<String> = bones.iter().filter_map(name).collect();
+    names.sort_unstable();
+    names.dedup();
+    Ok(names)
+}
+
 /// Lists the files under an asset root (hidden files and folders skipped),
 /// sorted by path, optionally filtered by a substring.
 #[derive(Clone, Debug)]
@@ -604,6 +623,7 @@ mod tests {
         let files = AssetFiles::folder(&root);
         let bar = "crates/quasar-assets/tests/fixtures/skinned_bar.gltf";
         let (low, high) = span(&model_triangles(&files, bar).unwrap());
+        assert_eq!(bones(&root.join(bar)).unwrap(), ["root", "tip"]);
         assert!(high[1] - low[1] > 0.5, "{low:?} {high:?}");
         assert!(model_triangles(&files, "README.md").is_err());
     }

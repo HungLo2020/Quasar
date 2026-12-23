@@ -135,7 +135,7 @@ Save everything also saves code files.
 ### The scene tree
 
 **Add** (Shift+A) opens a searchable list of ready-made nodes: shapes, lights, a
-sky, a floor, a crate that falls, a character, a trigger, sprites, a tile map,
+sky, a landscape, a sea, a floor, a crate that falls, a character, a trigger, sprites, a tile map,
 UI, particles, sounds and more. The new node stands on whatever is in the middle
 of the view. Add inside selection (Ctrl+Shift+A) makes it a child of the selected
 node. These are ordinary nodes, and you can change or remove any of their
@@ -188,6 +188,8 @@ once, place a hundred of them, and change them all in one place.
   **Back to** button above the tree saves it and returns. Or change one instance
   and press **Apply** to write its changes into the prefab.
 - **Unpack** turns an instance into ordinary nodes.
+- **Place one from code** with
+  [`spawn_prefab`](scenes.md#placing-a-prefab-from-code).
 
 Undo restores the scene but not the prefab's file.
 
@@ -364,7 +366,8 @@ The editor has tools for other kinds of worlds:
 
 - Place, sculpt and copy blocks in a [block world](block-worlds.md), and build
   structures to stamp into it. Comes with the `voxel-world` feature.
-- Raise, paint and plant a [landscape](outdoor-worlds.md). Needs `editor-tools`.
+- Raise, paint and plant a [landscape](outdoor-worlds.md). Comes with the `terrain`
+  feature.
 - Browse and place the kinds of things you defined in [content
   files](content.md). Comes with the `content` feature.
 - Edit `.clip.json` [animation clips](animation.md) on a timeline. Needs

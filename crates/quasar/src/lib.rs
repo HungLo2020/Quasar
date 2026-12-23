@@ -157,7 +157,8 @@ pub mod prelude {
     pub use quasar_components::particles::{ParticleEffect, Particles};
     #[cfg(any(feature = "render", feature = "sprites"))]
     pub use quasar_components::render::{
-        Animation, AnimationState, Camera, Light, LightKind, Mesh, Projection, Shape, Sprite, Text,
+        Animation, AnimationState, Camera, Light, LightKind, Mesh, OnBone, Projection, Shape,
+        Sprite, Text,
     };
     #[cfg(any(feature = "render", feature = "sprites"))]
     pub use quasar_components::sprites::{AnimationEvent, SpriteClip, SpriteSheet};
@@ -174,10 +175,10 @@ pub mod prelude {
     #[cfg(feature = "components")]
     pub use quasar_components::{
         AssetRoot, BehaviourAppExt, BehaviourSystems, Behaviours, ComponentsPlugin, Dice,
-        DrawnTransforms, Floats, FollowCamera, GlobalTransform, InLevel, InLiquid, KeepsAwake,
-        Kind, Level, LevelCommands, Levels, Motion, MovingOrigin, OriginAppExt, OriginMoved,
-        Origins, Persistent, Preloads, Resting, SmoothMotion, Transform, Turn, Turns, ViewedLevel,
-        WorldPosition,
+        DrawnTransforms, Floats, FollowCamera, GlobalTransform, Hidden, InLevel, InLiquid,
+        KeepsAwake, Kind, Level, LevelCommands, Levels, Motion, MovingOrigin, OriginAppExt,
+        OriginMoved, Origins, Persistent, Preloads, Resting, SmoothMotion, Transform, Turn, Turns,
+        ViewedLevel, WorldPosition,
     };
     #[cfg(feature = "input")]
     pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton, Vibration};
@@ -218,6 +219,8 @@ pub mod prelude {
         JointKind, Physics, PhysicsPlugin, PhysicsSettings, PhysicsSystems, Touch, Touching,
         Velocity,
     };
+    #[cfg(feature = "scene")]
+    pub use quasar_systems::prefabs::SpawnPrefab;
     #[cfg(feature = "saves")]
     pub use quasar_systems::saves::{
         GameLoaded, GameSaved, SaveFailed, Saves, SavesPlugin, Sleepers,

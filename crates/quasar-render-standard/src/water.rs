@@ -2,7 +2,7 @@
 use super::sky::sky_of;
 use super::{SceneView, SeeThrough, StandardPart, StandardParts, Step, StepContext, WATER_ORDER};
 use quasar_components::{
-    GlobalTransform, InLevel, Origins, ViewedLevel, Water, WaterQuality, Wind,
+    GlobalTransform, InLevel, Origins, OutOfSight, ViewedLevel, Water, WaterQuality, Wind,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, texture_2d};
@@ -49,13 +49,16 @@ pub fn extract_water(
     clock: Res<Clock>,
     wind: Res<Wind>,
     quality: Option<Res<WaterQuality>>,
-    waters: Query<(
-        Entity,
-        &Water,
-        &GlobalTransform,
-        &InLevel,
-        Option<&WaterNow>,
-    )>,
+    waters: Query<
+        (
+            Entity,
+            &Water,
+            &GlobalTransform,
+            &InLevel,
+            Option<&WaterNow>,
+        ),
+        Without<OutOfSight>,
+    >,
     viewed: Option<Res<ViewedLevel>>,
     origins: Option<Res<Origins>>,
 ) {

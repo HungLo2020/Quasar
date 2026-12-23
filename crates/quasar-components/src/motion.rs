@@ -119,6 +119,47 @@ impl DrawnTransforms {
     pub fn get(&self, entity: Entity, global: &GlobalTransform) -> GlobalTransform {
         GlobalTransform(self.drawn.get(&entity).copied().unwrap_or(global.0))
     }
+
+    /// Draws `entity` at `place` in the world this frame, and what is below
+    /// it along with it. Call it in `Extract`, in [`MotionSystems`].
+    pub fn place(world: &mut World, entity: Entity, place: Affine3A) {
+        let alpha = alpha(world);
+        let Some(mut state) = world.remove_resource::<Self>() else {
+            return;
+        };
+        state.drawn.insert(entity, place);
+        let below = world.get::<Children>(entity);
+        let below = below.into_iter().flatten().map(|c| (*c, place)).collect();
+        state.spread(world, below, alpha);
+        world.insert_resource(state);
+    }
+
+    /// Finds where entities are drawn from where their parents are, and all
+    /// that is below them.
+    fn spread(&mut self, world: &World, mut stack: Vec<(Entity, Affine3A)>, alpha: f32) {
+        while let Some((entity, base)) = stack.pop() {
+            let Some(now) = world.get::<Transform>(entity) else {
+                continue;
+            };
+            let local = match self.moved.get(&entity) {
+                Some(step) => step.at(now, alpha),
+                None => *now,
+            };
+            let global = base * local.affine();
+            self.drawn.insert(entity, global);
+            if let Some(children) = world.get::<Children>(entity) {
+                stack.extend(children.iter().map(|c| (c, global)));
+            }
+        }
+    }
+
+    /// [`Transform`] as it is drawn: between the last two ticks.
+    pub fn local(world: &World, entity: Entity) -> Option<Transform> {
+        let now = world.get::<Transform>(entity)?;
+        let state = world.get_resource::<Self>();
+        let step = state.and_then(|s| s.moved.get(&entity));
+        Some(step.map_or(*now, |step| step.at(now, alpha(world))))
+    }
 }
 
 /// `PreTick`: notes where everything that moved since the last tick is.
@@ -184,12 +225,16 @@ pub(crate) fn shift_drawn(world: &mut World, level: InLevel, by: Vec3) {
 /// How far between the last two ticks to draw. A clock that isn't running
 /// shows the last tick itself.
 fn alpha(world: &World) -> f32 {
-    let clock = world.resource::<Clock>();
+    let Some(clock) = world.get_resource::<Clock>() else {
+        return 1.0;
+    };
     let smooth = world.get_resource::<SmoothMotion>().copied();
     if !smooth.unwrap_or_default().0
         || clock.mode() != ClockMode::Running
         || clock.is_sprinting()
-        || world.resource::<FrameTime>().frame == 0
+        || world
+            .get_resource::<FrameTime>()
+            .is_none_or(|t| t.frame == 0)
     {
         return 1.0;
     }
@@ -227,20 +272,7 @@ pub fn draw_transforms(world: &mut World) {
                 stack.push((*entity, base));
             }
         }
-        while let Some((entity, base)) = stack.pop() {
-            let Some(now) = world.get::<Transform>(entity) else {
-                continue;
-            };
-            let local = match state.moved.get(&entity) {
-                Some(step) => step.at(now, alpha),
-                None => *now,
-            };
-            let global = base * local.affine();
-            state.drawn.insert(entity, global);
-            if let Some(children) = world.get::<Children>(entity) {
-                stack.extend(children.iter().map(|c| (c, global)));
-            }
-        }
+        state.spread(world, stack, alpha);
     }
     world.insert_resource(state);
 }
@@ -260,8 +292,11 @@ pub(crate) fn frame_transforms(world: &mut World) {
 /// `Extract`: catches up with what other `Frame` systems moved. Worlds
 /// extracted without a frame (an editor showing a scene) set their own
 /// [`GlobalTransform`]s and are left alone.
-pub(crate) fn extract_transforms(world: &mut World) {
+pub fn extract_transforms(world: &mut World) {
     let Some(at) = world.get_resource::<Propagated>().map(|p| p.0) else {
+        if let Some(mut state) = world.get_resource_mut::<DrawnTransforms>() {
+            state.drawn.clear();
+        }
         return;
     };
     let now = world.change_tick();

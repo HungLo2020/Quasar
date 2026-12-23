@@ -5,10 +5,14 @@ use quasar_animation::model::{clip_from_model, node_bone_name};
 use quasar_animation::{BONE_SCALE_SUFFIX, Track, Value};
 use quasar_assets::model::{Model3D, trs_matrix};
 use quasar_assets::{AssetCache, AssetFiles, Handle, ReadAhead, Seen};
-use quasar_components::render::{Animation, AnimationState, Mesh, Shape};
+use quasar_components::render::{
+    Animation, AnimationState, Mesh, OnBone, PreviewAnimations, Shape,
+};
+use quasar_components::{DrawnTransforms, GlobalTransform};
 use quasar_ecs::prelude::*;
+use quasar_math::{Affine3A, Mat4};
 use quasar_runtime::{Clock, FrameTime};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -320,7 +324,7 @@ fn load(files: &AssetFiles, path: &str) -> Result<Arc<SceneModel>, String> {
 }
 
 /// Where `animation` is after it was watched for `seconds`, for a tool.
-pub(super) fn watched(
+fn watched_for(
     models: &Models,
     mesh: &Mesh,
     animation: &Animation,
@@ -344,6 +348,84 @@ pub(super) fn watched(
     let mut state = AnimationState::default();
     state.advance(&animation, seconds, length);
     state
+}
+
+/// Where the animation of `entity` is as it is drawn now.
+pub(super) fn shown(
+    models: Option<&Models>,
+    preview: Option<&PreviewAnimations>,
+    entity: Entity,
+    mesh: &Mesh,
+    animation: &Animation,
+    state: &AnimationState,
+) -> AnimationState {
+    let watched = preview.and_then(|p| p.0.get(&entity));
+    if let (Some(seconds), Some(models)) = (watched, models) {
+        watched_for(models, mesh, animation, *seconds)
+    } else if state.duration > 0.0 {
+        state.clone()
+    } else {
+        // Not started (an editor's scene): its first pose.
+        AnimationState::at(animation.clip.clone(), 0.0)
+    }
+}
+
+/// `Extract`: puts everything that is [`OnBone`] where its bone is drawn.
+/// `printed` are the ones that said what is wrong.
+pub(super) fn follow_bones(
+    world: &mut World,
+    mut printed: quasar_ecs::prelude::Local<HashSet<(Entity, String)>>,
+) {
+    let mut found = world.query::<(Entity, &OnBone, &ChildOf)>();
+    let depth = |mut entity: Entity| {
+        let above = |e| world.get::<ChildOf>(e).map(ChildOf::parent);
+        std::iter::from_fn(|| above(entity).inspect(|up| entity = *up)).count()
+    };
+    // Something on a bone can have bones itself.
+    let mut found: Vec<_> = (found.iter(world))
+        .map(|(e, on, of)| (depth(e), e, on.bone.clone(), of.parent()))
+        .collect();
+    found.sort_unstable();
+    let mut poses: HashMap<Entity, (Arc<SceneModel>, Vec<Matrix>)> = HashMap::new();
+    for (_, entity, bone, parent) in found {
+        if let std::collections::hash_map::Entry::Vacant(entry) = poses.entry(parent) {
+            let models = world.get_resource::<Models>();
+            let mesh = world.get::<Mesh>(parent);
+            let (Some(models), Some(mesh)) = (models, mesh) else {
+                continue;
+            };
+            let Shape::Model(path) = &mesh.shape else {
+                continue;
+            };
+            let Ok(model) = models.get(path) else {
+                continue;
+            };
+            let animation = world.get::<Animation>(parent);
+            let state = animation.zip(world.get::<AnimationState>(parent));
+            let preview = world.get_resource::<PreviewAnimations>();
+            let state = state.map(|(a, s)| shown(Some(models), preview, parent, mesh, a, s));
+            let pose = model.pose(state.as_ref());
+            entry.insert((model, pose));
+        }
+        let (model, pose) = &poses[&parent];
+        let Some(bone) = model.node(pose, &bone) else {
+            if !bone.is_empty() && printed.insert((entity, bone.clone())) {
+                eprintln!("OnBone: the model has no bone called {bone:?}");
+            }
+            continue;
+        };
+        let (Some(global), Some(local)) = (
+            world.get::<GlobalTransform>(parent),
+            DrawnTransforms::local(world, entity),
+        ) else {
+            continue;
+        };
+        let drawn = world.get_resource::<DrawnTransforms>();
+        let parent = drawn.map_or(*global, |d| d.get(parent, global)).0;
+        let (_, turn, at) = Mat4::from_cols_array_2d(&bone).to_scale_rotation_translation();
+        let place = parent * Affine3A::from_rotation_translation(turn, at) * local.affine();
+        DrawnTransforms::place(world, entity, place);
+    }
 }
 
 /// `Frame`: moves every [`Animation`] on.

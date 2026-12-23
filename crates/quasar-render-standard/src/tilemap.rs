@@ -8,7 +8,7 @@ use super::pictures::{Image, Pictures};
 use super::{OBJECTS_ORDER, SeeThrough, StandardPart, StandardParts, Step, StepContext, order};
 use quasar_assets::AssetFiles;
 use quasar_components::{
-    DrawnTransforms, GlobalTransform, InLevel, MotionSystems, TileMap, ViewedLevel,
+    DrawnTransforms, GlobalTransform, InLevel, MotionSystems, OutOfSight, TileMap, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -57,7 +57,7 @@ pub fn extract_tile_maps(
     drawn: Option<Res<DrawnTransforms>>,
     time: Option<Res<FrameTime>>,
     viewed: Option<Res<ViewedLevel>>,
-    maps: Query<(Entity, &TileMap, &TileGrid, &GlobalTransform, &InLevel)>,
+    maps: Query<(Entity, &TileMap, &TileGrid, &GlobalTransform, &InLevel), Without<OutOfSight>>,
 ) {
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
     let elapsed_ms = time.map_or(0, |t| t.elapsed.as_millis() as u64);

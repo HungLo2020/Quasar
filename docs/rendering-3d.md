@@ -146,6 +146,21 @@ PNG textures always work. JPEG, WebP, GIF and BMP need the `jpeg`, `webp`,
 To give a surface metal, roughness or a normal map, add a
 [`Material`](realistic-lighting.md#materials).
 
+### Hiding things
+
+Add `Hidden` to an entity, and neither it nor anything below it is drawn. It still
+moves, collides and makes sounds. Remove the component to show it again:
+
+<!-- sample: let saddle = Entity::PLACEHOLDER; -->
+```rust
+commands.entity(saddle).insert(Hidden {});
+commands.entity(saddle).remove::<Hidden>();
+```
+
+This works for everything with a place in the world: models, sprites, text,
+lights, particles, plants, blocks and tiles. Parts of the UI have
+[`UiPlace::hidden`](game-ui.md#placing-things-on-the-screen).
+
 ## Models
 
 Point `shape` at a `.glb` or `.gltf` file under the asset folder:
@@ -163,7 +178,7 @@ them, and `unlit` works as usual, but `texture` and `emissive` have no effect
 on models. Use a `Material` to replace a model's surface.
 
 `Animation` plays a clip of the model. [Animation](animation.md) covers
-changing clips, fading and state machines.
+changing clips, fading, state machines and putting things in a character's hand.
 
 glTF models face +Z, while Quasar's forward direction is -Z. If a character
 walks backwards, put the model on a child entity turned by 180° around Y.

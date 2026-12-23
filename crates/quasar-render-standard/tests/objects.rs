@@ -1,11 +1,11 @@
 //! The standard renderer draws the built-in components with no game code.
 
 use quasar_components::render::{
-    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewAnimations, Shape, Sprite,
-    Text,
+    Animation, AnimationState, Camera, Light, LightKind, Mesh, OnBone, PreviewAnimations, Shape,
+    Sprite, Text,
 };
-use quasar_components::{ComponentsPlugin, Transform};
-use quasar_math::Quat;
+use quasar_components::{ComponentsPlugin, DrawnTransforms, GlobalTransform, Hidden, Transform};
+use quasar_math::{Quat, Vec3};
 use quasar_render_graph::runtime::{Extracted, RenderSetup};
 use quasar_render_standard::{AssetRoot, StandardFrame, StandardRenderPlugin};
 use quasar_runtime::prelude::*;
@@ -425,6 +425,71 @@ fn a_tool_watches_an_animation_that_is_not_played() {
     assert_eq!(time(Some(length + 0.5)).0, length);
     assert!((time(Some(length + 0.8)).0 - 0.1).abs() < 1e-3);
     assert_eq!(time(None).0, 0.0);
+}
+
+#[test]
+fn what_is_hidden_is_left_out_with_all_below_it() {
+    let mut app = app();
+    let w = app.world_mut();
+    let box_at = |x| (Transform::from_xyz(x, 0.0, 0.0), Mesh::default());
+    let cart = w.spawn((box_at(1.0), Hidden {})).id();
+    let wheel = w.spawn((box_at(1.0), ChildOf(cart))).id();
+    let count = |app: &mut App| {
+        let snapshot = extract(app);
+        snapshot.get::<StandardFrame>().unwrap().meshes.len()
+    };
+    let before = count(&mut app);
+    app.world_mut().entity_mut(cart).remove::<Hidden>();
+    assert_eq!(count(&mut app), before + 2);
+    app.world_mut().entity_mut(wheel).insert(Hidden {});
+    assert_eq!(count(&mut app), before + 1);
+    app.world_mut().entity_mut(cart).insert(Hidden {});
+    app.world_mut().entity_mut(wheel).remove::<Hidden>();
+    assert_eq!(count(&mut app), before);
+}
+
+#[test]
+fn what_is_on_a_bone_moves_with_it() {
+    let paused = Animation {
+        playing: false,
+        ..Animation::new("bend")
+    };
+    let (mut app, bar) = bar(Some(paused));
+    let w = app.world_mut();
+    w.entity_mut(bar).insert(Transform::from_xyz(3.0, 0.0, 0.0));
+    let held = |w: &mut World, bone: &str, parent, at: Transform| {
+        w.spawn((OnBone::new(bone), at, Mesh::default(), ChildOf(parent)))
+            .id()
+    };
+    let hat = held(w, "tip", bar, Transform::from_xyz(0.0, 1.0, 0.0));
+    let feather = w
+        .spawn((Transform::from_xyz(0.0, 0.5, 0.0), ChildOf(hat)))
+        .id();
+    let lost = held(w, "tail", bar, Transform::from_xyz(0.0, 1.0, 0.0));
+    let mut drawn = |seconds: f32, e: Entity| {
+        let w = app.world_mut();
+        w.insert_resource(PreviewAnimations([(bar, seconds)].into_iter().collect()));
+        extract(&mut app);
+        let w = app.world();
+        let drawn = w.resource::<DrawnTransforms>();
+        let global = w.get::<GlobalTransform>(e).unwrap();
+        (drawn.get(e, global).translation(), global.translation())
+    };
+    // Upright: on the end of the bar, a step above the bone.
+    let (up, simulated) = drawn(0.0, hat);
+    assert!(up.distance(Vec3::new(3.0, 2.0, 0.0)) < 1e-3, "{up}");
+    assert_eq!(simulated, Vec3::new(3.0, 1.0, 0.0));
+    // Bent and stretched: turned about the bone, which is higher now, and what
+    // is on the hat with it. Nothing on it is stretched.
+    let bone = Vec3::new(3.0, 1.5, 0.0);
+    let turned = Vec3::new(-1.0, 1.0, 0.0).normalize();
+    let (bent, simulated) = drawn(0.5, hat);
+    assert!(bent.distance(bone + turned) < 1e-3, "{bent}");
+    assert_eq!(simulated, Vec3::new(3.0, 1.0, 0.0));
+    let (top, _) = drawn(0.5, feather);
+    assert!(top.distance(bone + turned * 1.5) < 1e-3, "{top}");
+    // A bone that the model lacks: where it would be without one.
+    assert_eq!(drawn(0.5, lost).0, Vec3::new(3.0, 1.0, 0.0));
 }
 
 #[test]

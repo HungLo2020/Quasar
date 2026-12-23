@@ -614,6 +614,9 @@ impl Fields<'_> {
         if component == "Animation" {
             clip_choices(editor, id, &mut rows);
         }
+        if component == "OnBone" {
+            bone_choices(editor, id, &mut rows);
+        }
         if component == "Material" && !value["file"].as_str().unwrap_or_default().is_empty() {
             // The others don't count: the file says it all.
             rows.retain(|row| row.path.ends_with(":Material.file"));
@@ -1095,26 +1098,48 @@ pub fn clip_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
         let model = model.and_then(|m| m["shape"]["model"].as_str());
         model.or(sheet.filter(|s| s.ends_with(crate::assets::SHEET)))
     });
+    let clips = model.map(|m| editor.shapes().clip_names(&editor.assets_root().join(m)));
+    name_choices(rows, &address, clips.unwrap_or_default(), FIRST_CLIP);
+}
+
+/// The bones of the model that a node is on, as what `OnBone.bone` can be.
+pub fn bone_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
+    let address = format!("{node}:OnBone.bone");
+    let parent = editor.scene().node(node).and_then(|n| n.parent.as_deref());
+    let parent = parent.and_then(|p| editor.scene().node(p));
+    let mesh = parent.and_then(|p| p.components.get("Mesh"));
+    let Some(model) = mesh.and_then(|m| m["shape"]["model"].as_str()) else {
+        return;
+    };
+    let options = editor
+        .shapes()
+        .bone_names(&editor.assets_root().join(model));
+    name_choices(rows, &address, options, NO_BONE);
+}
+
+/// Lets the text at `address` be one of `options`, or empty, which is shown
+/// as `none`.
+fn name_choices(rows: &mut [PropertyRow], address: &str, mut options: Vec<String>, none: &str) {
     let Some(row) = rows.iter_mut().find(|r| r.path == address) else {
         return;
     };
     let PropertyValue::Text(now) = &row.value else {
         return;
     };
-    let clips = model.map(|m| editor.shapes().clip_names(&editor.assets_root().join(m)));
-    let mut options = clips.unwrap_or_default();
     options.retain(|name| !name.is_empty());
     if options.is_empty() {
         return;
     }
-    options.insert(0, FIRST_CLIP.to_owned());
+    options.insert(0, none.to_owned());
     if !now.is_empty() && !options.contains(now) {
         options.push(now.clone());
     }
     let selected = options.iter().position(|o| o == now).unwrap_or(0);
-    row.path = format!("{address}#clip");
+    row.path = format!("{address}#name");
     row.value = PropertyValue::Choice { options, selected };
 }
+
+const NO_BONE: &str = "(none)";
 
 /// What no clip name means.
 const FIRST_CLIP: &str = "(the first one)";
@@ -1208,9 +1233,9 @@ fn property_command(editor: &Editor, path: &str, value: &PropertyValue) -> Optio
         return Some(EditCommand::SetField { address, value });
     }
     if let (Some(address), PropertyValue::Choice { options, selected }) =
-        (path.strip_suffix("#clip"), value)
+        (path.strip_suffix("#name"), value)
     {
-        let name = options.get(*selected).filter(|n| *n != FIRST_CLIP);
+        let name = options.get(*selected).filter(|_| *selected > 0);
         let address = address.to_owned();
         let value = json!(name.map_or("", String::as_str));
         return Some(EditCommand::SetField { address, value });
