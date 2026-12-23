@@ -95,7 +95,8 @@ pub trait ViewportRenderer {
 pub type RendererFactory =
     Arc<dyn Fn(&Gpu) -> GraphicsResult<Box<dyn ViewportRenderer>> + Send + Sync>;
 
-/// How often a picture is drawn while something in it is still loading.
+/// How often a picture is drawn at most while something in it is still
+/// loading; then it stays as it is.
 const LOADING_ROUNDS: usize = 200;
 
 const NEAR: f32 = 0.05;
@@ -659,17 +660,18 @@ impl ViewportRenderer for GameViewport {
         self.ui = UiView::default();
         self.flat = FlatView::default();
         // For a picture, go on until all of it is there.
-        for _ in 0..LOADING_ROUNDS {
+        let mut round = 1;
+        loop {
             let mut snapshot = self.extract(target, frame);
             snapshot.insert(frame.camera);
             let commands = self.composer.compose(gpu, target, &snapshot.view())?;
             self.loading |= self.composer.is_loading();
-            if !frame.wait || !self.loading {
+            if !frame.wait || !self.loading || round == LOADING_ROUNDS {
                 return Ok(commands);
             }
             gpu.queue.submit(commands);
+            round += 1;
         }
-        Ok(Vec::new())
     }
 
     fn is_loading(&self) -> bool {

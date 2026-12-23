@@ -270,6 +270,54 @@ fn the_viewport_shows_the_game_renderer_and_follows_edits() {
     gpu.wait().unwrap();
 }
 
+/// Paints everything, and is never done loading.
+struct Endless;
+
+impl quasar_render_graph::RenderFeature for Endless {
+    fn name(&self) -> &str {
+        "endless"
+    }
+    fn prepare(
+        &mut self,
+        ctx: &quasar_render_graph::FeatureContext<'_>,
+    ) -> quasar_frame::GraphicsResult<quasar_render_graph::FeatureOutput> {
+        let paint = clear(ctx.gpu, &ctx.target.color, [200, 30, 40, 255]);
+        Ok(quasar_render_graph::FeatureOutput::new(vec![paint]))
+    }
+    fn is_loading(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_picture_shows_what_has_loaded_in_time() {
+    let make: quasar_editor::play::AppFactory = Arc::new(|| {
+        let mut app = App::new();
+        app.add_plugins((ComponentsPlugin, RenderGraphPlugin));
+        app.insert_resource(RenderSetup::new(|_| {
+            let mut composer = Composer::new();
+            composer.add(0, Endless);
+            Ok(composer)
+        }));
+        app
+    });
+    let editor = editor(&game(&Log::default()));
+    let content = ViewportContent::renderer(GameViewport::factory(make, ".".into(), None));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.png");
+    let size = (1280, 800);
+    quasar_editor::gui::workbench_screenshot(&editor, size, &file, &content).unwrap();
+    let image = quasar_render_2d::Image::load(&file).unwrap();
+    let mut bench = Workbench::default();
+    let screen = quasar_ui::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
+    bench.prepare(&editor, screen, 1.0, &MonospaceMeasure);
+    let rect = bench.view(&editor).unwrap().rect;
+    let at = (rect.x + rect.width - 6.0, rect.y + 6.0);
+    let shown = pixel(image.rgba(), size.0, at.0, at.1);
+    assert!(near(shown, [200, 30, 40, 255]), "{shown:?}");
+}
+
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn a_scene_the_game_refuses_is_reported_in_the_viewport() {

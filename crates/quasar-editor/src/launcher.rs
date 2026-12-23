@@ -264,11 +264,13 @@ impl Launcher {
         self.generation += 1;
     }
 
-    fn save_list(&mut self) {
+    /// Saves the project list and says `status`, and what went wrong.
+    fn save_list(&mut self, status: String) {
+        self.status = status;
         if let Some(path) = &self.list_path
             && let Err(e) = self.recent.save(path)
         {
-            self.status = format!("could not save the project list: {e}");
+            self.status += &format!(" (could not save the project list: {e})");
         }
     }
 
@@ -287,8 +289,7 @@ impl Launcher {
         })?;
         self.recent.touch(&made.root);
         self.selected = 0;
-        self.save_list();
-        self.status = format!("made {} in {}", made.name, made.root.display());
+        self.save_list(format!("made {} in {}", made.name, made.root.display()));
         // The form is done; the next project starts blank.
         self.folder.clear();
         self.name.clear();
@@ -343,10 +344,10 @@ impl Launcher {
         self.build = Some(EditorBuild::start(&root)?);
         self.recent.touch(&root);
         self.selected = 0;
-        self.save_list();
         self.log.clear();
         self.progress = (0, 0);
-        self.status = format!("Opening {}: getting ready to build it", project_name(&root));
+        let name = project_name(&root);
+        self.save_list(format!("Opening {name}: getting ready to build it"));
         self.generation += 1;
         Ok(())
     }
@@ -431,9 +432,8 @@ impl Launcher {
                     self.selected = self
                         .selected
                         .min(self.recent.projects.len().saturating_sub(1));
-                    self.save_list();
-                    self.status =
-                        format!("removed {} from the list (its files stay)", root.display());
+                    let root = root.display();
+                    self.save_list(format!("removed {root} from the list (its files stay)"));
                 }
                 Ok(())
             }
@@ -851,6 +851,12 @@ mod tests {
         assert!(l.recent.projects.is_empty());
         assert!(launcher(dir.path()).recent.projects.is_empty());
         l.update(&UiInput::default(), rect, &BitmapTextMeasure, 0.016);
+        // A list that can't be written is no secret.
+        l.list_path = Some(root.join("quasar.toml/projects.json"));
+        l.recent.touch(&root);
+        l.act(REMOVE);
+        assert!(l.status.starts_with("removed"), "{}", l.status);
+        assert!(l.status.contains("could not save"), "{}", l.status);
     }
 }
 
