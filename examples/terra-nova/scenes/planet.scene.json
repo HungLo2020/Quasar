@@ -58,7 +58,7 @@
       "parent": "player",
       "components": {
         "Transform": {"translation": [0, 0.7, 0]},
-        "Camera": {"far": 9000}
+        "Camera": {"projection": {"kind": "perspective", "far": 9000}}
       }
     },
     {
@@ -77,7 +77,8 @@
       "parent": "rover",
       "components": {
         "Transform": {"scale": [1.7, 0.45, 3.8]},
-        "Mesh": {"color": [0.86, 0.86, 0.84, 1], "roughness": 0.5}
+        "Mesh": {"color": [0.86, 0.86, 0.84, 1]},
+        "Material": {"roughness": 0.5}
       }
     },
     {
@@ -85,7 +86,8 @@
       "parent": "rover",
       "components": {
         "Transform": {"translation": [0, 0.62, 0.1], "scale": [1.4, 0.8, 1.7]},
-        "Mesh": {"color": [0.12, 0.2, 0.28, 1], "roughness": 0.15}
+        "Mesh": {"color": [0.12, 0.2, 0.28, 1]},
+        "Material": {"roughness": 0.15}
       }
     },
     {
@@ -114,14 +116,15 @@
       "id": "rover_eye",
       "name": "rover_eye",
       "parent": "rover",
-      "components": {"ChaseCamera": {"distance": 8, "height": 3}, "Camera": {"far": 9000, "active": false}}
+      "components": {"ChaseCamera": {"distance": 8, "height": 3}, "Camera": {"projection": {"kind": "perspective", "far": 9000}, "active": false}}
     },
     {
       "id": "front_left",
       "parent": "rover",
       "components": {
         "Transform": {"translation": [-1.05, -0.35, -1.45], "rotation": [0, 0, 0.70710678, 0.70710678], "scale": [1, 0.38, 1]},
-        "Mesh": {"shape": "cylinder", "color": [0.1, 0.1, 0.11, 1], "roughness": 0.95},
+        "Mesh": {"shape": "cylinder", "color": [0.1, 0.1, 0.11, 1]},
+        "Material": {"roughness": 0.95},
         "Wheel": {"radius": 0.5, "width": 0.38, "travel": 0.35, "spring": 1.4, "grip": 1.4, "steers": 30}
       }
     },
@@ -138,7 +141,8 @@
       "parent": "rover",
       "components": {
         "Transform": {"translation": [1.05, -0.35, -1.45], "rotation": [0, 0, 0.70710678, 0.70710678], "scale": [1, 0.38, 1]},
-        "Mesh": {"shape": "cylinder", "color": [0.1, 0.1, 0.11, 1], "roughness": 0.95},
+        "Mesh": {"shape": "cylinder", "color": [0.1, 0.1, 0.11, 1]},
+        "Material": {"roughness": 0.95},
         "Wheel": {"radius": 0.5, "width": 0.38, "travel": 0.35, "spring": 1.4, "grip": 1.4, "steers": 30}
       }
     },
@@ -155,7 +159,8 @@
       "parent": "rover",
       "components": {
         "Transform": {"translation": [-1.05, -0.35, 1.45], "rotation": [0, 0, 0.70710678, 0.70710678], "scale": [1, 0.38, 1]},
-        "Mesh": {"shape": "cylinder", "color": [0.1, 0.1, 0.11, 1], "roughness": 0.95},
+        "Mesh": {"shape": "cylinder", "color": [0.1, 0.1, 0.11, 1]},
+        "Material": {"roughness": 0.95},
         "Wheel": {"radius": 0.5, "width": 0.38, "travel": 0.35, "spring": 1.4, "grip": 1.4}
       }
     },
@@ -172,7 +177,8 @@
       "parent": "rover",
       "components": {
         "Transform": {"translation": [1.05, -0.35, 1.45], "rotation": [0, 0, 0.70710678, 0.70710678], "scale": [1, 0.38, 1]},
-        "Mesh": {"shape": "cylinder", "color": [0.1, 0.1, 0.11, 1], "roughness": 0.95},
+        "Mesh": {"shape": "cylinder", "color": [0.1, 0.1, 0.11, 1]},
+        "Material": {"roughness": 0.95},
         "Wheel": {"radius": 0.5, "width": 0.38, "travel": 0.35, "spring": 1.4, "grip": 1.4}
       }
     },

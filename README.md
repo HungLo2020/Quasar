@@ -184,7 +184,8 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | `quasar-workspace-checks` | Test-only: workspace-wide architecture checks (wgpu and bevy_ecs only behind their facades; every crate documented here and covered by `tools/full_checks.py`) |
 
 Deterministic mode (`quasar_runtime::determinism`) makes the tick schedules
-ordered, adds seeded RNG streams, and hashes registered state every tick so two runs can be compared tick by tick.
+ordered, adds seeded RNG streams, and hashes registered state every tick so
+two runs can be compared tick by tick.
 
 ```sh
 cargo run -p quasar --features tools --example hello   # the integrated path in 60 lines
