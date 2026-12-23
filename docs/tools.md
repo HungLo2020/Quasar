@@ -94,6 +94,7 @@ together. The name of a variable alone prints it, and `r_fov 90` sets it.
 | `freeze`, `unfreeze` | Stop and resume the simulation |
 | `step [N]` | Run N ticks, usually while frozen |
 | `sprint N` | Run N ticks as fast as possible |
+| `speed N` | Run the game at N times its speed, such as `speed 0.5` for slow motion |
 | `tick` | Print the current tick and time |
 | `state [NAME]`, `state push NAME`, `state leave NAME` | Show or change the [game's state](whole-games.md) |
 | `quit [CODE]` | Close the game |

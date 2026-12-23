@@ -54,7 +54,7 @@ pub fn run_headless(mut app: App, run: HeadlessRun) -> i32 {
             let clock = app.world().resource::<crate::clock::Clock>();
             if clock.sprint_remaining() == 0 {
                 let wait = clock
-                    .step_duration()
+                    .tick_interval()
                     .mul_f64((1.0 - clock.interpolation()).clamp(0.0, 1.0));
                 std::thread::sleep(wait.max(Duration::from_micros(100)));
             }

@@ -6,7 +6,7 @@
 //! word packing, so a game can reproduce an external format exactly (for
 //! example non-spanning 64-bit words with a minimum width) while Quasar's
 //! default favours speed (power-of-two widths).
-use std::collections::HashMap;
+use quasar_core::FxHashMap;
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -214,16 +214,26 @@ impl PalettePolicy for ThresholdPalette {
 /// Bit-packed fixed-width entries in 64-bit words.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PackedWords {
+    words: Box<[u64]>,
+    /// `2^32 / per_word`, rounded up: finds the word without a division.
+    inverse: u32,
+    per_word: u8,
     bits: u8,
     packing: BitPacking,
-    per_word: u32,
-    words: Vec<u64>,
 }
 
 impl PackedWords {
+    /// The most entries: [`inverse`](Self::inverse) is exact up to here.
+    const MOST: usize = 1 << 27;
+
+    /// `len` entries of `bits` each, all zero.
+    ///
+    /// # Panics
+    /// If `bits` is not 1 to 32, or for more than 2^27 entries.
     pub fn new(len: usize, bits: u8, packing: BitPacking) -> Self {
         assert!((1..=32).contains(&bits), "packed width must be 1..=32");
-        let per_word = 64 / u32::from(bits);
+        assert!(len <= Self::MOST, "too many packed entries");
+        let per_word = 64 / bits;
         let words = match packing {
             BitPacking::NonSpanning => len.div_ceil(per_word as usize),
             BitPacking::Spanning => (len * bits as usize).div_ceil(64),
@@ -232,7 +242,8 @@ impl PackedWords {
             bits,
             packing,
             per_word,
-            words: vec![0; words],
+            inverse: (1u64 << 32).div_ceil(u64::from(per_word)) as u32,
+            words: vec![0; words].into_boxed_slice(),
         }
     }
     pub fn bits(&self) -> u8 {
@@ -247,7 +258,17 @@ impl PackedWords {
     }
     pub fn from_words(len: usize, bits: u8, packing: BitPacking, words: Vec<u64>) -> Option<Self> {
         let expected = Self::new(len, bits, packing);
-        (expected.words.len() == words.len()).then_some(Self { words, ..expected })
+        (expected.words.len() == words.len()).then_some(Self {
+            words: words.into(),
+            ..expected
+        })
+    }
+    /// The word of an entry and how far up it is in there (`NonSpanning`).
+    #[inline(always)]
+    fn place(&self, index: usize) -> (usize, usize) {
+        let word = ((index as u64).wrapping_mul(u64::from(self.inverse)) >> 32) as usize;
+        let before = index.wrapping_sub(word.wrapping_mul(self.per_word as usize));
+        (word, before.wrapping_mul(self.bits as usize) & 63)
     }
     #[inline(always)]
     fn mask(&self) -> u64 {
@@ -258,8 +279,7 @@ impl PackedWords {
         let mask = self.mask();
         match self.packing {
             BitPacking::NonSpanning => {
-                let word = index / self.per_word as usize;
-                let shift = (index % self.per_word as usize) * self.bits as usize;
+                let (word, shift) = self.place(index);
                 ((self.words[word] >> shift) & mask) as u32
             }
             BitPacking::Spanning => {
@@ -280,8 +300,7 @@ impl PackedWords {
         let value = u64::from(value) & mask;
         match self.packing {
             BitPacking::NonSpanning => {
-                let word = index / self.per_word as usize;
-                let shift = (index % self.per_word as usize) * self.bits as usize;
+                let (word, shift) = self.place(index);
                 self.words[word] = (self.words[word] & !(mask << shift)) | (value << shift);
             }
             BitPacking::Spanning => {
@@ -321,7 +340,7 @@ impl PackedWords {
         match self.packing {
             BitPacking::NonSpanning => {
                 let mut index = 0;
-                'words: for &word in &self.words {
+                'words: for &word in self.words.iter() {
                     let mut bits = word;
                     for _ in 0..self.per_word {
                         if index == len {
@@ -345,10 +364,56 @@ impl PackedWords {
 /// Palette plus packed entries (or direct values).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paletted<R: Raw> {
-    palette: Vec<R>,
-    lookup: Option<HashMap<R, u32>>,
-    direct: bool,
     packed: PackedWords,
+    /// `None` if the values are stored directly.
+    palette: Option<Box<Palette<R>>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Palette<R: Raw> {
+    values: Vec<R>,
+    /// Finds the slots of values, if there are many.
+    lookup: Option<FxHashMap<R, u32>>,
+}
+
+impl<R: Raw> Palette<R> {
+    fn new(values: Vec<R>) -> Box<Self> {
+        let mut palette = Box::new(Self {
+            values,
+            lookup: None,
+        });
+        palette.rebuild_lookup();
+        palette
+    }
+    fn rebuild_lookup(&mut self) {
+        self.lookup = (self.values.len() > LOOKUP_THRESHOLD).then(|| {
+            let mut map =
+                FxHashMap::with_capacity_and_hasher(self.values.len(), Default::default());
+            for (i, value) in self.values.iter().enumerate() {
+                map.entry(*value).or_insert(i as u32);
+            }
+            map
+        });
+    }
+    fn find(&self, value: R) -> Option<u32> {
+        match &self.lookup {
+            Some(map) => map.get(&value).copied(),
+            None => {
+                let slot = self.values.iter().position(|entry| *entry == value);
+                slot.map(|i| i as u32)
+            }
+        }
+    }
+    fn push(&mut self, value: R) -> u32 {
+        self.values.push(value);
+        let slot = (self.values.len() - 1) as u32;
+        if let Some(map) = &mut self.lookup {
+            map.insert(value, slot);
+        } else if self.values.len() > LOOKUP_THRESHOLD {
+            self.rebuild_lookup();
+        }
+        slot
+    }
 }
 
 const LOOKUP_THRESHOLD: usize = 16;
@@ -364,14 +429,10 @@ impl<R: Raw> Paletted<R> {
             PaletteLayout::Indexed { bits } => (bits, false),
             PaletteLayout::Direct { bits } => (bits, true),
         };
-        let mut result = Self {
-            palette: if direct { Vec::new() } else { palette },
-            lookup: None,
-            direct,
+        Self {
             packed: PackedWords::new(len, bits, packing),
-        };
-        result.rebuild_lookup();
-        result
+            palette: (!direct).then(|| Palette::new(palette)),
+        }
     }
     /// Stores `values`, of which at least two differ, in one go.
     pub(crate) fn of(values: &[R], policy: &dyn PalettePolicy) -> Self {
@@ -399,28 +460,20 @@ impl<R: Raw> Paletted<R> {
         }
         let layout = policy.layout(palette.len(), R::BITS);
         let mut paletted = Self::with_layout(values.len(), palette, layout, policy.packing());
-        if paletted.direct {
+        if paletted.is_direct() {
             slots.clear();
             slots.extend(values.iter().map(|v| v.to_u32()));
         }
         paletted.packed.write(&slots);
         paletted
     }
-    fn rebuild_lookup(&mut self) {
-        self.lookup = (!self.direct && self.palette.len() > LOOKUP_THRESHOLD).then(|| {
-            let mut map = HashMap::with_capacity(self.palette.len());
-            for (i, value) in self.palette.iter().enumerate() {
-                map.entry(*value).or_insert(i as u32);
-            }
-            map
-        });
-    }
     /// First-use-ordered palette (empty in direct mode).
     pub fn palette(&self) -> &[R] {
-        &self.palette
+        self.palette.as_ref().map_or(&[], |p| &p.values)
     }
+    #[inline]
     pub fn is_direct(&self) -> bool {
-        self.direct
+        self.palette.is_none()
     }
     pub fn packed(&self) -> &PackedWords {
         &self.packed
@@ -440,32 +493,17 @@ impl<R: Raw> Paletted<R> {
                 return None;
             }
         }
-        let mut result = Self {
-            palette: if direct { Vec::new() } else { palette },
-            lookup: None,
-            direct,
+        Some(Self {
             packed,
-        };
-        result.rebuild_lookup();
-        Some(result)
+            palette: (!direct).then(|| Palette::new(palette)),
+        })
     }
     #[inline]
     pub fn get(&self, index: usize) -> R {
         let raw = self.packed.get(index);
-        if self.direct {
-            R::from_u32(raw)
-        } else {
-            self.palette[raw as usize]
-        }
-    }
-    fn find(&self, value: R) -> Option<u32> {
-        match &self.lookup {
-            Some(map) => map.get(&value).copied(),
-            None => self
-                .palette
-                .iter()
-                .position(|entry| *entry == value)
-                .map(|i| i as u32),
+        match &self.palette {
+            None => R::from_u32(raw),
+            Some(palette) => palette.values[raw as usize],
         }
     }
     fn capacity(&self) -> usize {
@@ -476,48 +514,38 @@ impl<R: Raw> Paletted<R> {
         if old == value {
             return old;
         }
-        if self.direct {
-            self.packed.set(index, value.to_u32());
-            return old;
-        }
-        let slot = match self.find(value) {
-            Some(slot) => slot,
-            None => {
-                if self.palette.len() == self.capacity() {
+        let capacity = self.capacity();
+        let slot = match &mut self.palette {
+            None => value.to_u32(),
+            Some(palette) => match palette.find(value) {
+                Some(slot) => slot,
+                None if palette.values.len() < capacity => palette.push(value),
+                None => {
                     self.grow(len, policy);
-                    if self.direct {
-                        self.packed.set(index, value.to_u32());
-                        return old;
-                    }
+                    let palette = self.palette.as_mut();
+                    palette.map_or(value.to_u32(), |p| p.push(value))
                 }
-                self.palette.push(value);
-                let slot = (self.palette.len() - 1) as u32;
-                if let Some(map) = &mut self.lookup {
-                    map.insert(value, slot);
-                } else if self.palette.len() > LOOKUP_THRESHOLD {
-                    self.rebuild_lookup();
-                }
-                slot
-            }
+            },
         };
         self.packed.set(index, slot);
         old
     }
     fn grow(&mut self, len: usize, policy: &dyn PalettePolicy) {
-        let layout = policy.layout(self.palette.len() + 1, R::BITS);
+        let old = self.palette();
+        let layout = policy.layout(old.len() + 1, R::BITS);
         if policy.growth() == PaletteGrowth::Compact
             && matches!(layout, PaletteLayout::Indexed { .. })
         {
             // Fresh palette in index order: map old slots to new ones as
             // they are first met.
-            let mut remap = vec![u32::MAX; self.palette.len()];
+            let mut remap = vec![u32::MAX; old.len()];
             let mut palette = Vec::new();
             let mut slots = Vec::with_capacity(len);
             self.packed.for_each(len, |_, slot| {
                 let new = &mut remap[slot as usize];
                 if *new == u32::MAX {
                     *new = palette.len() as u32;
-                    palette.push(self.palette[slot as usize]);
+                    palette.push(old[slot as usize]);
                 }
                 slots.push(*new);
             });
@@ -528,22 +556,21 @@ impl<R: Raw> Paletted<R> {
             *self = next;
             return;
         }
-        let mut next = Self::with_layout(len, self.palette.clone(), layout, policy.packing());
-        let direct = next.direct;
-        let palette = &self.palette;
+        let mut next = Self::with_layout(len, old.to_vec(), layout, policy.packing());
+        let direct = next.is_direct();
         self.packed.for_each(len, |i, slot| {
-            let value = palette[slot as usize];
+            let value = old[slot as usize];
             next.packed
                 .set(i, if direct { value.to_u32() } else { slot });
         });
         *self = next;
     }
     fn for_each(&self, len: usize, mut visit: impl FnMut(usize, R)) {
-        if self.direct {
+        if self.is_direct() {
             self.packed
                 .for_each(len, |i, raw| visit(i, R::from_u32(raw)));
         } else {
-            let palette = &self.palette;
+            let palette = self.palette();
             self.packed
                 .for_each(len, |i, slot| visit(i, palette[slot as usize]));
         }
@@ -606,8 +633,8 @@ pub enum StorageKind {
 pub enum Storage<R: Raw> {
     Uniform(R),
     Dense(Box<[R]>),
-    /// Boxed so uniform and dense channels stay small (16 bytes).
-    Paletted(Box<Paletted<R>>),
+    /// Not boxed: reading a voxel goes straight to its word.
+    Paletted(Paletted<R>),
     Nibble(Box<[u8]>),
     Sparse(Box<Sparse<R>>),
 }
@@ -624,10 +651,14 @@ impl<R: Raw> Storage<R> {
     }
     #[inline]
     pub fn get(&self, index: usize) -> R {
+        // Asked first: most reads of a loaded world end up here.
+        if let Self::Paletted(paletted) = self {
+            return paletted.get(index);
+        }
         match self {
             Self::Uniform(value) => *value,
             Self::Dense(values) => values[index],
-            Self::Paletted(paletted) => paletted.get(index),
+            Self::Paletted(_) => unreachable!(),
             Self::Nibble(bytes) => {
                 R::from_u32(u32::from((bytes[index >> 1] >> ((index & 1) * 4)) & 15))
             }
@@ -680,13 +711,13 @@ impl<R: Raw> Storage<R> {
                 let layout = policy.layout(2, R::BITS);
                 let mut paletted =
                     Paletted::with_layout(len, vec![current], layout, policy.packing());
-                if paletted.direct {
+                if paletted.is_direct() {
                     let raw = current.to_u32();
                     for i in 0..len {
                         paletted.packed.set(i, raw);
                     }
                 }
-                Self::Paletted(Box::new(paletted))
+                Self::Paletted(paletted)
             }
         }
     }
@@ -752,7 +783,7 @@ impl<R: Raw> Storage<R> {
             return;
         }
         let paletted = Paletted::of(&values, policy);
-        *self = Self::Paletted(Box::new(paletted));
+        *self = Self::Paletted(paletted);
     }
     /// Approximate heap bytes used.
     pub fn memory_bytes(&self) -> usize {
@@ -760,12 +791,13 @@ impl<R: Raw> Storage<R> {
             Self::Uniform(_) => 0,
             Self::Dense(values) => values.len() * std::mem::size_of::<R>(),
             Self::Paletted(p) => {
-                std::mem::size_of::<Paletted<R>>()
-                    + p.packed.words.len() * 8
-                    + p.palette.len() * std::mem::size_of::<R>()
-                    + p.lookup
-                        .as_ref()
-                        .map_or(0, |m| m.capacity() * (std::mem::size_of::<R>() + 4))
+                let slot = std::mem::size_of::<R>() + 4;
+                p.packed.words.len() * 8
+                    + p.palette.as_ref().map_or(0, |p| {
+                        std::mem::size_of::<Palette<R>>()
+                            + std::mem::size_of_val(&p.values[..])
+                            + p.lookup.as_ref().map_or(0, |m| m.capacity() * slot)
+                    })
             }
             Self::Nibble(bytes) => bytes.len(),
             Self::Sparse(s) => {
@@ -810,6 +842,22 @@ mod tests {
     }
 
     #[test]
+    fn packed_entries_are_where_a_division_puts_them() {
+        for bits in 1..=32u8 {
+            let per_word = 64 / usize::from(bits);
+            let packed = PackedWords::new(0, bits, BitPacking::NonSpanning);
+            let most = PackedWords::MOST;
+            // Around each multiple is where rounding could go wrong.
+            let near = (most / per_word - 2000..=most / per_word).map(|w| w * per_word);
+            let indices = (0..70_000).chain(near.flat_map(|i| [i - 1, i, i + 1]));
+            for i in indices {
+                let wanted = (i / per_word, i % per_word * usize::from(bits));
+                assert_eq!(packed.place(i), wanted, "{bits} bits, {i}");
+            }
+        }
+    }
+
+    #[test]
     fn values_stored_in_one_go_are_like_those_set_one_by_one() {
         let threshold = |packing| ThresholdPalette {
             min_bits: 4,
@@ -837,7 +885,7 @@ mod tests {
                 one_by_one.set(LEN, i, *v, StorageKind::Paletted, policy);
             }
             let at_once = Paletted::of(&values, policy);
-            assert_eq!(one_by_one, Storage::Paletted(Box::new(at_once)));
+            assert_eq!(one_by_one, Storage::Paletted(at_once));
         }
     }
 

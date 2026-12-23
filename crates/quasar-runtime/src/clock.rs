@@ -36,6 +36,9 @@ pub enum Backlog {
 #[derive(Resource, Debug, Clone)]
 pub struct Clock {
     step: Duration,
+    speed: f64,
+    /// Real time between ticks: the step by the speed.
+    interval: Duration,
     tick: u64,
     sim_time: Duration,
     accumulator: Duration,
@@ -82,8 +85,11 @@ impl Clock {
             "tick rate must be positive"
         );
         assert!(max_catch_up > 0, "max_catch_up must be at least 1");
+        let step = Duration::from_secs_f64(1.0 / rate_hz);
         Self {
-            step: Duration::from_secs_f64(1.0 / rate_hz),
+            step,
+            speed: 1.0,
+            interval: step,
             tick: 0,
             sim_time: Duration::ZERO,
             accumulator: Duration::ZERO,
@@ -101,23 +107,63 @@ impl Clock {
         }
     }
 
-    /// The fixed step.
+    /// The fixed step: how much game time one tick is, whatever the
+    /// [`speed`](Self::speed).
     pub fn step_duration(&self) -> Duration {
         self.step
     }
 
-    /// Ticks per second.
+    /// Ticks per second of game time.
     pub fn rate(&self) -> f64 {
         1.0 / self.step.as_secs_f64()
     }
 
-    /// Changes the tick rate. Keeps the tick count and simulated time.
+    /// Changes the tick rate, and with it how much game time one tick is.
+    /// Keeps the tick count, simulated time and speed. To run the same ticks
+    /// slower or faster, use [`set_speed`](Self::set_speed).
     pub fn set_rate(&mut self, rate_hz: f64) {
         assert!(
             rate_hz.is_finite() && rate_hz > 0.0,
             "tick rate must be positive"
         );
         self.step = Duration::from_secs_f64(1.0 / rate_hz);
+        self.set_interval();
+    }
+
+    /// How fast the game runs; 1 is normal.
+    pub fn speed(&self) -> f64 {
+        self.speed
+    }
+
+    /// Runs the game slower or faster: at 0.5, ticks come half as often. Each
+    /// tick is as before, with the same [`step_duration`](Self::step_duration),
+    /// so the simulation goes the same way. A frame still runs at most
+    /// [`max_catch_up`](Self::max_catch_up) ticks, which limits high speeds.
+    ///
+    /// # Panics
+    /// If `speed` is not positive and finite. [`freeze`](Self::freeze) stops
+    /// the game.
+    pub fn set_speed(&mut self, speed: f64) {
+        assert!(speed.is_finite() && speed > 0.0, "speed must be positive");
+        // The part of a tick that has passed stays the same part.
+        let passed = self.accumulator.as_secs_f64() * self.speed / speed;
+        self.accumulator = to_duration(passed);
+        self.speed = speed;
+        self.set_interval();
+    }
+
+    /// Real time from one tick to the next: the step divided by the
+    /// [`speed`](Self::speed).
+    pub fn tick_interval(&self) -> Duration {
+        self.interval
+    }
+
+    fn set_interval(&mut self) {
+        self.interval = if self.speed == 1.0 {
+            self.step
+        } else {
+            to_duration(self.step.as_secs_f64() / self.speed).max(Duration::from_nanos(1))
+        };
     }
 
     /// The number of the tick that is running, or of the last tick that ran
@@ -142,13 +188,16 @@ impl Clock {
     }
 
     /// How much of the game went by in a frame that took `delta`, for what
-    /// moves between ticks, such as animations: nothing while the clock is
-    /// frozen, except for the ticks of a [`step`](Self::step).
+    /// moves between ticks, such as animations: `delta` at the clock's
+    /// [`speed`](Self::speed), and nothing while the clock is frozen, except
+    /// for the ticks of a [`step`](Self::step).
     pub fn shown(&self, delta: Duration) -> Duration {
         if self.is_frozen() {
             self.step * self.ticks_this_frame
-        } else {
+        } else if self.speed == 1.0 {
             delta
+        } else {
+            to_duration(delta.as_secs_f64() * self.speed)
         }
     }
 
@@ -302,9 +351,9 @@ impl Clock {
             // Frozen time still paces the frozen ticks; requested steps
             // take the place of frozen ticks.
             self.accumulator += elapsed;
-            let ready = (self.accumulator.as_nanos() / self.step.as_nanos().max(1)) as u64;
+            let ready = (self.accumulator.as_nanos() / self.interval.as_nanos().max(1)) as u64;
             let take = ready.min(u64::from(self.max_catch_up));
-            self.accumulator -= self.step * take as u32;
+            self.accumulator -= self.interval * take as u32;
             if ready > take {
                 self.drop_backlog();
             }
@@ -322,9 +371,9 @@ impl Clock {
                 });
             } else {
                 self.accumulator += elapsed;
-                let ready = (self.accumulator.as_nanos() / self.step.as_nanos().max(1)) as u64;
+                let ready = (self.accumulator.as_nanos() / self.interval.as_nanos().max(1)) as u64;
                 let take = ready.min(u64::from(self.max_catch_up));
-                self.accumulator -= self.step * take as u32;
+                self.accumulator -= self.interval * take as u32;
                 if ready > take && self.backlog != Backlog::Keep {
                     self.drop_backlog();
                 }
@@ -339,7 +388,7 @@ impl Clock {
         self.ticks_this_frame = due;
         self.interpolation = if self.mode == ClockMode::Running && self.sprint_remaining == 0 {
             planned_interpolation
-                .unwrap_or_else(|| self.accumulator.as_secs_f64() / self.step.as_secs_f64())
+                .unwrap_or_else(|| self.accumulator.as_secs_f64() / self.interval.as_secs_f64())
         } else {
             0.0
         };
@@ -351,7 +400,7 @@ impl Clock {
     fn drop_backlog(&mut self) {
         self.accumulator = match self.backlog {
             Backlog::DropWhole => Duration::from_nanos(
-                (self.accumulator.as_nanos() % self.step.as_nanos().max(1)) as u64,
+                (self.accumulator.as_nanos() % self.interval.as_nanos().max(1)) as u64,
             ),
             Backlog::Drop | Backlog::Keep => Duration::ZERO,
         };
@@ -391,6 +440,11 @@ impl Clock {
     }
 }
 
+/// At most a year, so that adding it to a time doesn't overflow.
+fn to_duration(seconds: f64) -> Duration {
+    Duration::from_secs_f64(seconds.min(365.0 * 86_400.0))
+}
+
 impl Default for Clock {
     /// 20 ticks per second, catching up at most 10 ticks per frame.
     fn default() -> Self {
@@ -423,7 +477,8 @@ pub struct TickPlan {
 /// around it. Closures `FnMut(&Clock, Duration) -> TickPlan` are planners.
 pub trait TickPlanner: Send + Sync + 'static {
     /// Ticks to run for `elapsed` frame time and the interpolation to render
-    /// with. `clock` gives the rate, tick count and backlog settings.
+    /// with. `clock` gives the time between ticks
+    /// ([`Clock::tick_interval`]), tick count and backlog settings.
     fn plan(&mut self, clock: &Clock, elapsed: Duration) -> TickPlan;
 }
 

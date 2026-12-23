@@ -875,3 +875,34 @@ fn small_moves_count_far_from_the_origin() {
         near(hit.unwrap().point.x, far - 0.1, 0.01, d);
     });
 }
+
+#[test]
+fn a_fall_is_the_same_at_every_speed() {
+    both(|_, d| {
+        let fall = |speed: f64| {
+            let mut app = app(if d == "2D" {
+                PhysicsPlugin::two_d()
+            } else {
+                PhysicsPlugin::three_d()
+            });
+            floor(&mut app);
+            app.world_mut().resource_mut::<Clock>().set_speed(speed);
+            let at = Transform::from_xyz(0.0, 4.0, 0.0);
+            let thing = (Body::default(), Collider::default(), at);
+            let thing = app.world_mut().spawn(thing).id();
+            let mut places = Vec::new();
+            while places.len() < 20 {
+                let before = app.world().resource::<Clock>().tick();
+                app.frame(Duration::from_millis(10));
+                if app.world().resource::<Clock>().tick() > before {
+                    places.push(*app.world().get::<Transform>(thing).unwrap());
+                }
+            }
+            (places, app.world().resource::<FrameTime>().elapsed)
+        };
+        let (places, time) = fall(1.0);
+        assert!(places[19].translation.y < 3.0, "{d}");
+        assert_eq!(fall(0.5), (places.clone(), time * 2), "{d}");
+        assert_eq!(fall(2.0).0, places, "{d}");
+    });
+}
