@@ -736,7 +736,11 @@ fn read(
         let mut all = Vec::new();
         for at in parts {
             let part = grid_file(&grid, at);
-            all.push(super::read_built(&setup.format, base, &part.file())?);
+            all.push(super::parts::blocks::read_built(
+                &setup.format,
+                base,
+                &part.file(),
+            )?);
         }
         blocks.insert(grid, all);
     }

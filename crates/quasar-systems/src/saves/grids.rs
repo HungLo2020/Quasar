@@ -1,7 +1,9 @@
 //! The blocks of ships and other whole grids that sleep: here until they are
 //! saved, and in the files of the last save after that.
 use super::format::{Folder, Format};
-use super::{Content, NewFile};
+use super::parts::blocks::read_built;
+use super::parts::name_in_save;
+use super::write::{Content, NewFile};
 use crate::voxel::{VoxelChanges, VoxelGrids, VoxelWorld, Voxels};
 use quasar_components::{Level, Persistent, Resting};
 use quasar_ecs::prelude::*;
@@ -119,7 +121,7 @@ impl SleepingGrids {
             };
             let (base, format, all) = (base.clone(), format.clone(), files.clone());
             let read = move || -> Saved {
-                let one = |file: &String| super::read_built(&format, &base, file);
+                let one = |file: &String| read_built(&format, &base, file);
                 all.iter().map(one).collect()
             };
             match jobs {
@@ -199,7 +201,7 @@ impl SleepingGrids {
                             // The game goes on in another slot.
                             let (base, format) = (base.clone(), format.clone());
                             let name = file.clone();
-                            let read = move || super::read_built(&format, &base, &name);
+                            let read = move || read_built(&format, &base, &name);
                             files.push((file.clone(), Content::Copied(Box::new(read))));
                         }
                     }
@@ -228,7 +230,7 @@ pub(super) fn grids_in(world: &World, entity: Entity) -> Vec<(Entity, String)> {
     let mut left = vec![entity];
     while let Some(entity) = left.pop() {
         if world.get::<VoxelWorld>(entity).is_some_and(|w| w.whole)
-            && let Some(name) = super::name_in_save(world, entity)
+            && let Some(name) = name_in_save(world, entity)
         {
             found.push((entity, name));
         }
@@ -248,8 +250,7 @@ pub(super) fn name_grids(world: &mut World) {
         .filter(|(_, w)| w.whole)
         .map(|(e, _)| e)
         .collect();
-    let is_saved =
-        |e: &Entity| super::name_in_save(world, *e).is_none() && is_below_persistent(world, *e);
+    let is_saved = |e: &Entity| name_in_save(world, *e).is_none() && is_below_persistent(world, *e);
     let nameless: Vec<Entity> = nameless.into_iter().filter(is_saved).collect();
     super::give_ids(world, nameless.into_iter());
 }
@@ -273,7 +274,7 @@ pub(super) fn name_grids_in(world: &mut World, thing: Entity) {
     let mut left = vec![thing];
     while let Some(entity) = left.pop() {
         if world.get::<VoxelWorld>(entity).is_some_and(|w| w.whole)
-            && super::name_in_save(world, entity).is_none()
+            && name_in_save(world, entity).is_none()
         {
             nameless.push(entity);
         }
