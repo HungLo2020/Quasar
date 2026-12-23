@@ -170,7 +170,7 @@ fn chase(world: &mut World) {
             true => back.normalize(),
             false => old.unwrap_or(Vec3::Z),
         };
-        let part = 1.0 - (-camera.speed.max(0.0) * dt).exp();
+        let part = quasar_math::damp_factor(camera.speed, dt);
         let behind = old.map_or(back, |old| {
             // Around, and not through.
             let off = old

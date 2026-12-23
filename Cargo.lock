@@ -4483,6 +4483,7 @@ dependencies = [
  "proptest",
  "quasar-core",
  "quasar-jobs",
+ "quasar-math",
  "serde",
  "serde_json",
 ]

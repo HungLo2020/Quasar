@@ -67,14 +67,7 @@ impl<A: Blend, B: Blend, C: Blend> Blend for (A, B, C) {
 
 /// Shortest-arc blend of an angle in radians, for yaw and headings.
 pub fn blend_angle(from: f32, to: f32, t: f32) -> f32 {
-    let tau = std::f32::consts::TAU;
-    let delta = (to - from).rem_euclid(tau);
-    let delta = if delta > std::f32::consts::PI {
-        delta - tau
-    } else {
-        delta
-    };
-    from + delta * t
+    from + quasar_math::angle_delta(from, to) * t
 }
 
 /// Decides that a change is a teleport (draw the current value).
