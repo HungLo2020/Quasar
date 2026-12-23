@@ -483,9 +483,12 @@ impl Link {
         if !self.seen.add(seq) {
             return Some(out);
         }
+        // An unreliable message may be about something that a reliable one in
+        // the same packet tells of, so it comes after it.
+        let mut unreliable = Vec::new();
         for (channel, id, payload) in frames {
             let Some(id) = id else {
-                out.push((channel & 0x3f, payload.to_vec()));
+                unreliable.push((channel & 0x3f, payload.to_vec()));
                 self.stats.delivered += 1;
                 continue;
             };
@@ -506,6 +509,7 @@ impl Link {
                 self.stats.delivered += 1;
             }
         }
+        out.extend(unreliable);
         Some(out)
     }
 

@@ -294,6 +294,27 @@ fn protocol_mismatch_is_denied_and_silent_peers_time_out() {
     );
 }
 
+#[test]
+fn what_a_reliable_message_tells_of_is_known_to_the_unreliable_one_beside_it() {
+    let config = EndpointConfig::default();
+    let (mut link, mut server, mut client) = ListenLink::new("a", config, 10);
+    while !client.is_connected() {
+        link.pump(&mut server, &mut [&mut client]).unwrap();
+    }
+    client.take_events();
+    server.broadcast(Channel::Unreliable, b"it moved");
+    server.broadcast(Channel::Reliable, b"it is there");
+    for _ in 0..3 {
+        link.pump(&mut server, &mut [&mut client]).unwrap();
+    }
+    let came = client.take_events().into_iter().filter_map(|e| match e {
+        Event::Message { payload, .. } => Some(payload),
+        _ => None,
+    });
+    let came: Vec<_> = came.collect();
+    assert_eq!(came, [&b"it is there"[..], b"it moved"]);
+}
+
 fn real_clock(step: u64) -> impl FnMut(u64) {
     move |_| std::thread::sleep(Duration::from_millis(step))
 }
