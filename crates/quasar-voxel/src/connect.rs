@@ -124,6 +124,46 @@ impl Search {
     }
 }
 
+/// Which search a cell belongs to, chunk by chunk.
+struct Found<L> {
+    pages: FxHashMap<IVec3, usize>,
+    /// The number of the search and one more, or 0.
+    cells: Vec<Vec<u32>>,
+    last: Option<(IVec3, usize)>,
+    layout: std::marker::PhantomData<L>,
+}
+
+impl<L: ChunkLayout> Found<L> {
+    fn new() -> Self {
+        Self {
+            pages: FxHashMap::default(),
+            cells: Vec::new(),
+            last: None,
+            layout: std::marker::PhantomData,
+        }
+    }
+
+    fn at(&mut self, cell: IVec3) -> &mut u32 {
+        let chunk = L::chunk_of(cell);
+        let page = match self.last {
+            Some((last, page)) if last == chunk => page,
+            _ => *self.pages.entry(chunk).or_insert_with(|| {
+                self.cells.push(vec![0; L::VOLUME]);
+                self.cells.len() - 1
+            }),
+        };
+        self.last = Some((chunk, page));
+        &mut self.cells[page][L::index_of(L::local_of(cell))]
+    }
+}
+
+/// Puts cells in order, by x, y and z.
+fn sort(cells: &mut [IVec3]) {
+    // One number is quicker to compare than three.
+    let bits = |v: i32| u128::from(v.cast_unsigned() ^ 1 << 31);
+    cells.sort_unstable_by_key(|c| bits(c.x) << 64 | bits(c.y) << 32 | bits(c.z));
+}
+
 /// The pieces that came off when the cells `changed`: each piece's cells in
 /// order, the largest piece first. The largest of all is the one that stays,
 /// and is not in the list.
@@ -141,20 +181,20 @@ pub fn loose_pieces<L: ChunkLayout>(
     let mut seeds: Vec<IVec3> = changed
         .iter()
         .flat_map(|c| Face::ALL.map(|f| *c + f.normal()).into_iter().chain([*c]))
+        .filter(|c| solid(volume, *c))
         .collect();
-    seeds.sort_unstable_by_key(key);
+    sort(&mut seeds);
     seeds.dedup();
-    seeds.retain(|c| solid(volume, *c));
     if seeds.len() < 2 {
         return Vec::new();
     }
     let mut searches: Vec<Option<Search>> = Vec::with_capacity(seeds.len());
     // Which search a cell belongs to. A search that met another one is part
     // of it from then on.
-    let mut found: FxHashMap<IVec3, usize> = FxHashMap::default();
+    let mut found = Found::<L>::new();
     let mut joined: Vec<usize> = (0..seeds.len()).collect();
     for (i, seed) in seeds.into_iter().enumerate() {
-        found.insert(seed, i);
+        *found.at(seed) = i as u32 + 1;
         searches.push(Some(Search {
             seen: Vec::new(),
             open: VecDeque::from([seed]),
@@ -203,14 +243,15 @@ pub fn loose_pieces<L: ChunkLayout>(
                 if !solid(volume, next) || !connected(volume, cell, face) {
                     continue;
                 }
-                let of = found.get(&next).copied();
-                let Some(other) = of.map(|o| root(&mut joined, o)) else {
-                    found.insert(next, i);
+                let of = found.at(next);
+                if *of == 0 {
+                    *of = i as u32 + 1;
                     if let Some(search) = &mut searches[i] {
                         search.open.push_back(next);
                     }
                     continue;
-                };
+                }
+                let other = root(&mut joined, *of as usize - 1);
                 if other == i {
                     continue;
                 }
@@ -230,7 +271,7 @@ pub fn loose_pieces<L: ChunkLayout>(
         }
     }
     for piece in &mut done {
-        piece.sort_unstable_by_key(key);
+        sort(piece);
     }
     done.sort_by(|a, b| b.len().cmp(&a.len()).then(key(&a[0]).cmp(&key(&b[0]))));
     done

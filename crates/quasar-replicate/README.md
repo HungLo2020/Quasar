@@ -8,8 +8,8 @@ playing together (`quasar_systems::multiplayer`) are built from it.
   in-memory network with simulated latency, jitter, loss and duplication
   (`quasar_net::MemoryNetwork`). A handshake checks the protocol version;
   connections move through `Stage`s (login, configuration, play) in
-  order with their messages; channels are reliable-ordered (any size,
-  fragmented and resent) or unreliable. Compression and encryption hooks
+  order with their messages; channels are reliable-ordered (sent in
+  parts, no faster than the line takes them, and resent) or unreliable. Compression and encryption hooks
   wrap packet bodies; `LinkStats` reports round trip, resends and
   bandwidth.
 

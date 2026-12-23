@@ -565,7 +565,10 @@ impl UiScreen {
         let entries: HashMap<NodeId, _> =
             self.ui.layout_entries().iter().map(|e| (e.id, e)).collect();
         let specs: HashMap<NodeId, _> = self.nodes.iter().copied().zip(&self.specs).collect();
+        let bars = self.ui.shown_scroll_bars();
+        let mut under_bars = HashMap::new();
         for painted in self.ui.painted_nodes() {
+            let id = painted.node.id;
             let Some(spec) = specs.get(&painted.node.id) else {
                 continue;
             };
@@ -579,7 +582,17 @@ impl UiScreen {
                 })
             });
             let blend = entities.effect(spec).map_or(UiBlend::Alpha, |e| e.blend);
+            if bars.iter().any(|bar| bar.node == id) {
+                under_bars.insert(id, (*spec, painted.clone(), mask.clone(), blend));
+            }
             painter.paint(spec, painted, mask, blend);
+            for bar in bars.iter().filter(|bar| bar.after == id) {
+                if let Some((spec, painted, mask, blend)) = under_bars.remove(&bar.node)
+                    && let Kind::Panel(panel) = &spec.kind
+                {
+                    painter.scroll_bar(panel, bar, painted, mask, blend);
+                }
+            }
         }
         painter.in_front();
         if let Some(id) = self.ui.open_select()

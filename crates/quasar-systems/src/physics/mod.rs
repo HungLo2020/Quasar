@@ -59,6 +59,8 @@ mod two;
 #[cfg(feature = "vehicles")]
 mod vehicles;
 
+#[cfg(all(feature = "physics-3d", feature = "voxel"))]
+pub use blocks::{BlockSource, Cell, Solid, SolidBlocks};
 pub use quasar_components::physics::*;
 
 pub(crate) use crate::global;

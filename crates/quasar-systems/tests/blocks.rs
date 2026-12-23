@@ -5,6 +5,8 @@ use quasar_math::{IVec3, Quat, Vec3};
 use quasar_runtime::{App, TimeSource};
 use quasar_systems::physics::*;
 use quasar_systems::voxel::*;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 const BLOCKS: &str = r##"
@@ -362,4 +364,140 @@ fn a_car_drives_over_blocks_and_up_steps() {
     game.blocks().fill(a, b, "air").unwrap();
     game.app.run_ticks(80);
     near(game.at(car).y, rests - 3.0, 0.1);
+}
+
+/// Blocks that the game keeps itself: 0 is air, 1 stone, 2 a stair up to
+/// the east.
+#[derive(Default)]
+struct Own(RwLock<HashMap<IVec3, u8>>);
+
+impl Own {
+    fn floor() -> Arc<Self> {
+        let floor = (-32..32).flat_map(|x| (-32..32).map(move |z| (IVec3::new(x, -1, z), 1)));
+        Arc::new(Self(RwLock::new(floor.collect())))
+    }
+
+    fn set(&self, cell: IVec3, block: u8) {
+        self.0.write().unwrap().insert(cell, block);
+    }
+}
+
+impl BlockSource for Own {
+    fn layers(&self) -> std::ops::Range<i32> {
+        -2..2
+    }
+    fn is_loaded(&self, chunk: IVec3) -> bool {
+        (-2..2).contains(&chunk.x) && (-2..2).contains(&chunk.z)
+    }
+    fn chunk(&self, chunk: IVec3) -> Solid {
+        Solid::of(|at| self.cell(chunk * 16 + at))
+    }
+    fn cell(&self, cell: IVec3) -> Cell {
+        match self.0.read().unwrap().get(&cell).copied().unwrap_or(0) {
+            0 => Cell::Open,
+            1 => Cell::Full,
+            _ => Cell::Parts(Arc::new([
+                [Vec3::ZERO, Vec3::new(1.0, 0.5, 1.0)],
+                [Vec3::new(0.5, 0.5, 0.0), Vec3::ONE],
+            ])),
+        }
+    }
+}
+
+/// A game with ground of its own. Its `world` is that ground.
+fn own(blocks: Arc<Own>) -> Game {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("blocks.toml"), BLOCKS).unwrap();
+    let mut app = App::new();
+    app.set_time_source(TimeSource::Fixed(Duration::from_millis(50)));
+    app.insert_resource(AssetRoot::folder(dir.path()));
+    app.add_plugins((VoxelPlugin, PhysicsPlugin::three_d()));
+    let world = app.world_mut().spawn(SolidBlocks::new(blocks)).id();
+    app.startup();
+    Game {
+        app,
+        world,
+        _dir: dir,
+    }
+}
+
+#[test]
+fn a_game_keeps_the_blocks_that_things_and_ships_land_on() {
+    let blocks = Own::floor();
+    let mut game = own(blocks.clone());
+    let cube = game.cube(0.5, 3.0, 0.5);
+    let ship = (
+        VoxelWorld::grid("blocks.toml"),
+        Body::default(),
+        Transform::from_xyz(-20.0, 4.0, -20.0),
+    );
+    let ship = game.app.world_mut().spawn(ship).id();
+    load_now(game.app.world_mut());
+    let mut hull = game.app.world_mut().get_mut::<Voxels>(ship).unwrap();
+    hull.fill(IVec3::ZERO, IVec3::new(9, 1, 9), "stone")
+        .unwrap();
+    // Nothing is loaded there, so it waits.
+    let waits = game.cube(100.0, 3.0, 0.0);
+    game.app.run_ticks(80);
+    near(game.at(cube).y, 0.4, 0.02);
+    near(game.at(ship).y, 0.0, 0.02);
+    assert_eq!(game.at(waits).y, 3.0);
+
+    let (from, down) = (Vec3::new(20.0, 9.0, 20.0), Vec3::NEG_Y);
+    let hit = game.physics().cast_ray(from, down, 50.0).unwrap();
+    assert_eq!((hit.entity, hit.distance), (game.world, 9.0));
+    let touching = game.app.world().get::<Touching>(cube).unwrap();
+    assert_eq!(touching.0, [game.world]);
+
+    // It sleeps by now, and wakes when told that its ground is gone.
+    game.app.run_ticks(60);
+    blocks.set(IVec3::new(0, -1, 0), 0);
+    blocks.set(IVec3::new(0, -5, 0), 1);
+    game.app.run_ticks(5);
+    near(game.at(cube).y, 0.4, 0.02);
+    let ground = game.app.world().get::<SolidBlocks>(game.world).unwrap();
+    ground.changed(IVec3::new(0, -1, 0));
+    game.app.run_ticks(60);
+    near(game.at(cube).y, -3.6, 0.02);
+
+    // Other blocks take the place of these.
+    let other = Own::floor();
+    for x in -22..-8 {
+        for z in -22..-8 {
+            other.set(IVec3::new(x, -1, z), 0);
+            other.set(IVec3::new(x, -9, z), 1);
+        }
+    }
+    let mut world = game.app.world_mut().entity_mut(game.world);
+    world.insert(SolidBlocks::new(other));
+    game.app.run_ticks(80);
+    near(game.at(ship).y, -8.0, 0.02);
+
+    game.app.world_mut().despawn(game.world);
+    game.app.run_ticks(20);
+    assert!(game.at(ship).y < -10.0);
+}
+
+#[test]
+fn a_character_walks_up_stairs_of_several_boxes() {
+    let blocks = Own::floor();
+    for (x, y) in [(3, 0), (4, 1), (5, 2)] {
+        blocks.set(IVec3::new(x, y, 0), 2);
+        for z in [-1, 1] {
+            blocks.set(IVec3::new(x, y, z), 2);
+        }
+    }
+    let mut game = own(blocks);
+    let walker = game.walker(0.5, 1.0, 0.5);
+    let mut settings = game.app.world_mut().get_mut::<Character>(walker).unwrap();
+    settings.step_height = 0.6;
+    game.app.run_ticks(20);
+    let mut top = 0.0f32;
+    game.walk(walker, Vec3::X * 2.0);
+    for _ in 0..60 {
+        game.app.run_ticks(1);
+        top = top.max(game.at(walker).y);
+    }
+    // Its middle is 0.9 above its feet.
+    near(top, 3.9, 0.15);
 }

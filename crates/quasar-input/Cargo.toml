@@ -21,6 +21,10 @@ quasar-diagnostics = { workspace = true, optional = true }
 [dev-dependencies]
 serde_json.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Makes the controller that tests/vibration.rs plays on.
+evdev = "0.13.2"
+
 [[example]]
 name = "gamepad_probe"
 required-features = ["gilrs"]

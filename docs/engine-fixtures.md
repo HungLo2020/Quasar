@@ -47,7 +47,7 @@ after its gate passes.
 | 4 | Two players in one voxel world, building, over simulated latency and loss; shooter 64 bots over simulated latency | `cargo test -p voxel-blocks --test together` and `cargo test -p nightwatch --no-default-features --test net` (both in `python3 tools/full_checks.py -s engine`) |
 | 5 | Everything above stays green with registries | `python3 tools/full_checks.py -s engine` |
 | 6 | Fixture levels built by the editor and by CLI with the same commands | `cargo test -p quasar-editor` |
-| 7 | Frame and memory budgets enforced | `python3 tools/full_checks.py -s engine-budgets` |
+| 7 | Frame and memory budgets enforced | `python3 tools/full_checks.py -s budgets` |
 
 This table is updated as gates land; a command listed here must exist and
 pass before its phase epic closes.

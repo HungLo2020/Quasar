@@ -909,7 +909,11 @@ fn a_ship_on_a_long_way() {
             app.run_ticks(1);
         }
         let awake = ships(&mut app);
-        assert!(awake.len() < 2, "{awake:?} from {x}");
+        assert_eq!(
+            awake.len(),
+            usize::from(there.is_some()),
+            "{awake:?} from {x}"
+        );
         for (name, ship) in awake {
             let marks = marks.entry(name).or_default();
             let blocks = app.world_mut().get_mut::<Voxels>(ship);

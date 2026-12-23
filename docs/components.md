@@ -64,7 +64,7 @@ feature reads it. The sound decoders for these formats come from
 | Realistic light | `Material`, `Lighting3d`, `BouncedLight`, `ReflectionProbe` ([guide](realistic-lighting.md)) |
 | Big 2D worlds | `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
 | Outdoor worlds | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats` ([guide](outdoor-worlds.md)) |
-| Block worlds | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
+| Block worlds | `VoxelWorld`, `VoxelViewer`, `VoxelOutline`; `quasar::systems::physics::SolidBlocks` for ground that the game keeps itself |
 | Physics | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
 | Vehicles | `Vehicle`, `Wheel`, `Seat`, `Sitting`, `ChaseCamera` ([guide](vehicles.md)) |
 | Finding a way | `Agent` |
@@ -138,6 +138,8 @@ fn run(mut foxes: Query<(&Velocity, &mut Animation)>) {
 the clip is. Without a name the first clip plays. The inspector shows the
 model's clips in a drop-down; `cargo editor` action `asset.clips {"path":
 "fox.glb"}` lists them.
+Press **Preview** there to [watch a clip](editor.md#animations-of-models) without playing
+the game.
 
 ## Choosing animations by rules
 
@@ -517,6 +519,10 @@ against an edge, a corner or the middle (`anchor`), moved from there by
 `offset`. What is below a `UiPanel` in the scene goes inside that panel, in a
 column, a row, a grid, or freely placed.
 
+A panel with `scroll` lets the mouse wheel move what does not fit in it. Its
+`scroll_bar` (a width in points) adds a bar at the right edge to drag, in
+`scroll_bar_color`.
+
 Sizes are in points. A 1280 by 720 window has one pixel to a point and the UI
 grows and shrinks with the window; change that with `UiSettings`.
 
@@ -560,6 +566,8 @@ To show something else, change the component: `label.text = "Score 10".into()`,
 * A panel with `menu` takes over while it is shown: arrow keys, Tab, Enter and
   a gamepad work its controls, the mouse cursor is let go, and the game gets no
   input except Escape and the gamepad's Start.
+* On a page of sliders, `UiSlider.edit_first` lets the arrow keys move on until
+  Enter or Space is pressed on one. `key_step` is how far a key press moves it.
 * A click on the UI does not reach the game. `UiScreen` tells what is going on:
   `pointer_over()`, `typing()`, `menu()`.
 * Systems in the `Input` schedule that read input themselves run `after(UiSystems)`.

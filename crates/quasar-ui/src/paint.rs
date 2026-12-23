@@ -15,6 +15,7 @@
 //! [`Ui::update`]. A text run's `position` is the top-left of its line box
 //! and `size` its font size.
 use crate::math::{Edges, Rect, Vec2};
+use crate::overflow::Fitted;
 use crate::paint_scope::{Blend, PaintMatrix, PaintScopes};
 use crate::pointer::DragPayload;
 use crate::sprite::{SpriteSlice, SpriteStyle};
@@ -365,6 +366,24 @@ impl Ui {
         );
     }
 
+    fn fitted(
+        &self,
+        out: &mut Vec<PaintCommand>,
+        entry: &LayoutEntry,
+        fitted: &Fitted<'_>,
+        y: f32,
+        (style, size): (TextStyle, f32),
+        color: Color,
+    ) {
+        if let Some(clip) = fitted.clip {
+            out.push(PaintCommand::PushClip(clip.intersection(entry.clip)));
+        }
+        self.text(out, fitted.x, y, &fitted.text, size, style, color);
+        if fitted.clip.is_some() {
+            out.push(PaintCommand::PopClip);
+        }
+    }
+
     /// The widget's own visuals (between the style background and border).
     /// The filled part of a progress bar. Without a total (`max` 0) it is a
     /// quarter of the bar, going to and fro every two seconds.
@@ -484,12 +503,22 @@ impl Ui {
                 let mut text_rect = rect;
                 if node.icon.is_some() {
                     let line = measure.measure_style(text, TextStyle::Body, font);
-                    text_rect = self.paint_button_icon(out, node, rect, text, line.x, color);
+                    // Text that is cut or slides leaves the icon in the button.
+                    let width = match node.text_overflow {
+                        crate::TextOverflow::Keep => line.x,
+                        _ => line
+                            .x
+                            .min((rect.width - self.icon_room(node, text).x).max(0.0)),
+                    };
+                    text_rect = self.paint_button_icon(out, node, rect, text, width, color);
                     // Centre the whole line beside the icon, not only its
                     // font size.
                     text_rect.y -= (line.y - font).max(0.0) * 0.5;
                 }
-                self.centered_text(out, measure, text_rect, text, font, TextStyle::Body, color);
+                let look = (TextStyle::Body, font);
+                let fitted = self.fit_centered(node, measure, text, look, text_rect);
+                let y = text_rect.y + (text_rect.height - font).max(0.0) * 0.5;
+                self.fitted(out, entry, &fitted, y, look, color);
                 if sprite.is_none() && node.state.focus_t > 0.01 {
                     focus(
                         out,
@@ -511,21 +540,18 @@ impl Ui {
                     0.0
                 };
                 let inner = rect.inset(Edges::all(theme.control_inset * scale));
-                let track_sprite = self.sprite_for(node, &sprites.slider_track);
+                let editing = self.slider_editing() == Some(node.id);
+                let focused = node.state.focus_t > 0.5;
+                let track_sprite = node.sprites.as_ref().unwrap_or(&sprites.slider_track);
+                let track_sprite = track_sprite.for_state(
+                    node.enabled,
+                    node.state.pressed,
+                    node.state.hovered,
+                    focused && !editing,
+                );
                 if let Some(slice) = track_sprite {
                     nine(out, rect, slice);
-                    let handle = if sprites.slider_handle_size.x > 0.0 {
-                        Vec2::new(
-                            sprites.slider_handle_size.x * scale,
-                            if sprites.slider_handle_size.y > 0.0 {
-                                sprites.slider_handle_size.y * scale
-                            } else {
-                                rect.height
-                            },
-                        )
-                    } else {
-                        Vec2::new(8.0 * scale, rect.height)
-                    };
+                    let handle = self.slider_handle(rect);
                     let handle_rect = Rect::new(
                         rect.x + (rect.width - handle.x).max(0.0) * fraction,
                         rect.y + (rect.height - handle.y) * 0.5,
@@ -536,7 +562,7 @@ impl Ui {
                         node.enabled,
                         node.state.pressed,
                         node.state.hovered,
-                        node.state.focus_t > 0.5,
+                        focused && (editing || !self.waits_for_editing(node.id)),
                     ) {
                         Some(slice) => nine(out, handle_rect, slice),
                         None => out.push(PaintCommand::Rect {
@@ -574,28 +600,34 @@ impl Ui {
                         },
                     });
                 }
-                self.text(
-                    out,
-                    inner.x,
-                    inner.y,
-                    self.resolve_text(label),
-                    small,
-                    TextStyle::Small,
-                    paint.dim_text,
-                );
-                let value_text = format_slider_value(*value, *step);
-                self.text(
-                    out,
-                    inner.right()
-                        - measure
-                            .measure_style(&value_text, TextStyle::Small, small)
-                            .x,
-                    inner.y,
-                    &value_text,
-                    small,
-                    TextStyle::Small,
-                    paint.text,
-                );
+                let label = self.resolve_text(label);
+                if node.slider.centered {
+                    let look = (TextStyle::Body, font);
+                    let color = if node.enabled || paint.text.a == 0 {
+                        paint.text
+                    } else {
+                        theme.disabled
+                    };
+                    let fitted = self.fit_centered(node, measure, label, look, rect);
+                    let y = rect.y + (rect.height - font).max(0.0) * 0.5;
+                    self.fitted(out, entry, &fitted, y, look, color);
+                } else {
+                    let look = (TextStyle::Small, small);
+                    let value_text = format_slider_value(*value, *step);
+                    let room = self.slider_label_room(measure, inner, &value_text, small);
+                    let fitted = self.fit_text(node, measure, label, look, inner.x, room, false);
+                    self.fitted(out, entry, &fitted, inner.y, look, paint.dim_text);
+                    let width = measure.measure_style(&value_text, look.0, small).x;
+                    self.text(
+                        out,
+                        inner.right() - width,
+                        inner.y,
+                        &value_text,
+                        small,
+                        TextStyle::Small,
+                        paint.text,
+                    );
+                }
                 if track_sprite.is_none() && node.state.focus_t > 0.01 {
                     focus(out, theme.focus);
                 }
@@ -636,13 +668,16 @@ impl Ui {
                         });
                     }
                 }
-                self.text(
+                let look = (TextStyle::Body, font);
+                let x = box_rect.x + box_rect.width + 6.0 * scale;
+                let room = Rect::new(x, rect.y, (rect.right() - x).max(0.0), rect.height);
+                let label = self.resolve_text(label);
+                self.fitted(
                     out,
-                    box_rect.x + box_rect.width + 6.0 * scale,
-                    entry.rect.y + (entry.rect.height - font).max(0.0) * 0.5,
-                    self.resolve_text(label),
-                    font,
-                    TextStyle::Body,
+                    entry,
+                    &self.fit_text(node, measure, label, look, x, room, false),
+                    rect.y + (rect.height - font).max(0.0) * 0.5,
+                    look,
                     paint.text,
                 );
                 if sprite.is_none() && node.state.focus_t > 0.01 {
@@ -710,13 +745,14 @@ impl Ui {
                             color: theme.selection,
                         });
                     }
-                    self.centered_text(
+                    let look = (TextStyle::Body, font);
+                    let text = self.resolve_text(tab);
+                    self.fitted(
                         out,
-                        measure,
-                        tab_rect,
-                        self.resolve_text(tab),
-                        font,
-                        TextStyle::Body,
+                        entry,
+                        &self.fit_centered(node, measure, text, look, tab_rect),
+                        tab_rect.y + (tab_rect.height - font).max(0.0) * 0.5,
+                        look,
                         if index == *selected {
                             paint.accent
                         } else {
@@ -1505,7 +1541,7 @@ impl Ui {
         if self.select_open.is_some() {
             return;
         }
-        if let Some(tooltip) = &self.active_tooltip {
+        if let Some(tooltip) = self.active_tooltip.as_ref().filter(|t| !t.is_own) {
             let scale = self.scale;
             let theme = &self.theme;
             match theme.sprites.tooltip.for_state(true, false, false, false) {

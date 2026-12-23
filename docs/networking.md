@@ -68,7 +68,7 @@ built from these parts, and a game without entities uses the same ones:
 - **Endpoints.** `Server` and `Client` run a connection handshake
   (connect, accept or deny), per-connection timeouts and a small link layer:
   sequence numbers with ack bitfields, reliable ordered channels with
-  fragmentation for messages over `MAX_PACKET`, unreliable channels, resend by
+  fragmentation for messages over `FRAGMENT` bytes, unreliable channels, resend by
   measured round-trip time, optional compression and encryption hooks, and
   `LinkStats` per connection. Connection stages (for example loading, then
   playing) travel on a control channel. Call `update(now_ms)` each frame; it
@@ -80,7 +80,8 @@ Transports: the quasar-net `MemoryNetwork` (seeded loss and latency),
 `UdpTransport`, and `TcpServerTransport`/`TcpClientTransport` with
 length-prefixed framing for games that want a stream socket. The tests in
 `crates/quasar-replicate/tests` cover a lossy simulated network, determinism,
-deny and timeout paths, UDP and TCP, prediction and rewound hits.
+deny and timeout paths, UDP and TCP, prediction and rewound hits, large
+messages over full and lossy lines, and damaged packets.
 
 ### Things that move
 
@@ -117,6 +118,37 @@ The clock shows the others a little in the past, just enough for the line's dela
 vary and for a packet to get lost, so they move smoothly. A thing with another number in
 `jumps` than before is there at once.
 
+### Large messages
+
+A reliable message can be as large as `EndpointConfig::max_message` (16 MB). It
+leaves in parts, no faster than the line takes them: a connection has at most
+`LinkStats::send_window` bytes on their way at once. That begins at 32 kB,
+grows while everything arrives, and halves when more than a tenth is lost,
+which is how a full line shows. `EndpointConfig::send_window` (1 MB) is where
+it stops growing; raise it (4 MB at most) for a fast line to far away.
+
+One message of 5 MB, on the simulated network with an update every 10 ms
+(`cargo test --release -p quasar-replicate --test large_messages -- --ignored
+--nocapture`):
+
+| Line | Takes | Sent for it |
+|---|---|---|
+| Same computer | 0.08 s | 5.1 MB |
+| 50 ms each way | 0.85 s | 5.1 MB |
+| 50 ms each way, 1% lost | 1.0 s | 5.2 MB |
+| 50 ms each way, 5% lost | 9.3 s | 5.5 MB |
+| 20 ms each way, 100 Mbit/s | 0.8 s | 5.5 MB |
+| 50 ms each way, 20 Mbit/s | 2.4 s | 5.9 MB |
+| 50 ms each way, 5 Mbit/s | 8.4 s | 5.4 MB |
+
+- Reliable messages arrive in order, so what is sent after a large message
+  waits for it. Send a world in pieces, nearest first, and wait with more while
+  `Server::backlog` is high. Unreliable messages never wait.
+- A message over `max_message`, sent or received, ends the connection with the
+  reason "message too large". Set it on both sides. It also limits what one
+  peer can make the other keep in memory: one unfinished message and 4 MB of
+  parts that came early.
+- A packet that can't be read counts as lost.
 
 ### Byte streams: a game's own protocol
 

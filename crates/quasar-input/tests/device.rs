@@ -213,3 +213,24 @@ fn the_most_recent_device_spans_the_window_state_and_the_gamepad_hub() {
     );
     assert_eq!(latest(&window, &hub), Some(InputDevice::Gamepad));
 }
+
+#[test]
+fn merging_a_gamepad_into_a_frame_reports_the_device_used_last() {
+    let mut window = InputState::default();
+    let mut pad = InputState::default();
+    let mut frame = window.frame(0);
+    let mut next = |window: &InputState, pad: &InputState| {
+        frame.capture(window, 1);
+        frame.merge(&pad.frame(1));
+        (frame.last_active_device(), frame.active_device_changed())
+    };
+    window.key(Key::KeyW, true);
+    let keyboard = Some(InputDevice::KeyboardMouse);
+    assert_eq!(next(&window, &pad), (keyboard, true));
+    pad.gamepad_button(GamepadButton::South, true);
+    let gamepad = Some(InputDevice::Gamepad);
+    assert_eq!(next(&window, &pad), (gamepad, true));
+    assert_eq!(next(&window, &pad), (gamepad, false));
+    window.key(Key::KeyS, true);
+    assert_eq!(next(&window, &pad), (keyboard, true));
+}

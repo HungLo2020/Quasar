@@ -60,6 +60,12 @@ pub struct UiNode {
     pub pointer_events: bool,
     /// Sprite background replacing the widget's flat background.
     pub sprites: Option<SpriteStyle>,
+    /// What it does with text that is too long ([`Ui::set_text_overflow`]).
+    pub text_overflow: crate::TextOverflow,
+    /// How a slider looks and takes keys ([`Ui::set_slider`]).
+    pub slider: crate::SliderOptions,
+    /// The scroll bar of its own ([`Ui::set_scroll_bar`]).
+    pub scroll_bar: Option<crate::ScrollBar>,
     pub tooltip: Option<Tooltip>,
     /// Payload this node starts dragging with.
     pub drag_source: Option<DragPayload>,
@@ -126,6 +132,9 @@ impl UiNode {
             colors: None,
             pointer_events: false,
             sprites: None,
+            text_overflow: crate::TextOverflow::Keep,
+            slider: crate::SliderOptions::default(),
+            scroll_bar: None,
             tooltip: None,
             drag_source: None,
             drop_target: None,
@@ -286,7 +295,12 @@ pub struct Ui {
     pub(crate) last_pointer: Option<Vec2>,
     pub(crate) pointer_active: bool,
     pub(crate) slider_drag: Option<NodeId>,
+    pub(crate) slider_editing: Option<NodeId>,
+    /// A text slides, so the next frame looks different.
+    pub(crate) sliding: bool,
     pub(crate) scroll_held: Option<crate::scroll_bar::Held>,
+    /// Whether any node has had a scroll bar of its own.
+    pub(crate) own_scroll_bars: bool,
     pub(crate) text_drag: Option<NodeId>,
     pub(crate) capturing: Option<(NodeId, String)>,
     pub(crate) strings: BTreeMap<String, String>,
@@ -344,7 +358,10 @@ impl Ui {
             last_pointer: None,
             pointer_active: false,
             slider_drag: None,
+            slider_editing: None,
+            sliding: false,
             scroll_held: None,
+            own_scroll_bars: false,
             text_drag: None,
             capturing: None,
             strings: BTreeMap::new(),
@@ -615,6 +632,7 @@ impl Ui {
             &mut self.modal,
             &mut self.pointer_capture,
             &mut self.slider_drag,
+            &mut self.slider_editing,
             &mut self.text_drag,
             &mut self.pointer_hover,
             &mut self.tooltip_node,
@@ -721,6 +739,7 @@ impl Ui {
         let focus = old.focus.and_then(same);
         let pointer_capture = old.pointer_capture.and_then(same);
         let slider_drag = old.slider_drag.and_then(same);
+        let slider_editing = old.slider_editing.and_then(same);
         let text_drag = old.text_drag.and_then(same);
         let scroll_held = old.scroll_held.and_then(|mut held| {
             held.node = same(held.node)?;
@@ -799,6 +818,7 @@ impl Ui {
         self.focus_initialized |= old.focus_initialized;
         self.pointer_capture = pointer_capture;
         self.slider_drag = slider_drag;
+        self.slider_editing = slider_editing;
         self.scroll_held = scroll_held;
         self.text_drag = text_drag;
         self.pointer_hover = pointer_hover;
@@ -1573,6 +1593,8 @@ impl Ui {
             self.layout(viewport, scale, safe_area, measure_in);
         }
         self.time += f64::from(dt);
+        // Ends with the focus, however that went away.
+        self.slider_editing = self.slider_editing();
         let mut frame = UiFrame {
             focus: self.focus,
             modifiers: input.active_modifiers(),
@@ -1791,6 +1813,7 @@ impl Ui {
                     .is_some_and(|node| node.widget.focusable())
                 {
                     self.set_focus_internal(Some(id), &mut frame);
+                    self.focused_directly(id);
                 }
                 if !matches!(self.nodes[&id].widget, Widget::Button { .. }) {
                     self.press(
@@ -1882,7 +1905,7 @@ impl Ui {
         };
 
         if input.next || input.previous {
-            self.move_focus(if input.next { 1 } else { -1 }, &mut frame);
+            self.move_focus(if input.next { 1 } else { -1 }, true, &mut frame);
             frame.consumed = true;
             frame.consumed_keyboard = true;
         } else if (input.up || input.down)
@@ -1916,7 +1939,7 @@ impl Ui {
                     &mut frame,
                 );
             } else {
-                self.move_focus(if input.down { 1 } else { -1 }, &mut frame);
+                self.move_focus(if input.down { 1 } else { -1 }, false, &mut frame);
             }
             frame.consumed = true;
             frame.consumed_keyboard = true;
@@ -1945,7 +1968,11 @@ impl Ui {
         }
 
         if input.left || input.right {
-            if let Some(id) = self.focus {
+            // A slider that is not being edited leaves the arrows alone.
+            let idle = self
+                .focus
+                .is_some_and(|id| self.waits_for_editing(id) && self.slider_editing() != Some(id));
+            if let Some(id) = self.focus.filter(|_| !idle) {
                 if matches!(
                     self.nodes.get(&id).map(|node| &node.widget),
                     Some(
@@ -1960,7 +1987,7 @@ impl Ui {
                     frame.consumed_keyboard = true;
                 }
             }
-            let own_arrows = self.focus.is_some_and(|id| {
+            let own_arrows = self.focus.filter(|_| !idle).is_some_and(|id| {
                 matches!(
                     self.nodes.get(&id).map(|node| &node.widget),
                     Some(
@@ -1985,7 +2012,14 @@ impl Ui {
             }
         }
 
-        if input.activate {
+        let edits = self.focus.filter(|id| self.waits_for_editing(*id));
+        if (input.activate || input.text == " ")
+            && let Some(id) = edits
+        {
+            self.set_slider_editing(self.slider_editing() != Some(id));
+            frame.consumed = true;
+            frame.consumed_keyboard = true;
+        } else if input.activate {
             if let Some(id) = self.focus {
                 // Enter opens a choice's list, as a click does.
                 self.set_open_select(Some(id));
@@ -2065,6 +2099,7 @@ impl Ui {
         }
 
         self.sync_number_edit(&mut frame);
+        self.sliding = self.text_slides(measure);
         self.update_tooltip(input, measure, dt);
         frame.focus = self.focus;
         self.animate(dt);
@@ -2127,8 +2162,9 @@ impl Ui {
 
     /// Seconds until this UI looks different with no more input: 0 while a
     /// hover or press fades, the time to the next caret blink, tooltip,
-    /// repeat of a held button or step of a progress bar without a total, or `None` when nothing is under way. A
-    /// program that sleeps between events (`AppConfig::for_program`) wakes
+    /// repeat of a held button, or step of a progress bar without a total or
+    /// of a text that slides, or `None` when nothing is under way. A program
+    /// that sleeps between events (`AppConfig::for_program`) wakes
     /// itself after that long.
     pub fn next_change(&self) -> Option<f32> {
         let fading = self.nodes.values().any(|node| {
@@ -2151,6 +2187,7 @@ impl Ui {
             .and_then(|id| self.nodes.get(&id)?.tooltip.as_ref())
             .map(|tooltip| (tooltip.delay - self.tooltip_time).max(0.0));
         let hold = self.number_hold.map(|hold| hold.wait);
+        let sliding = self.sliding.then_some(1.0 / 60.0);
         // A bar without a total moves about 30 times a second.
         let bar = self
             .painted_nodes()
@@ -2158,7 +2195,7 @@ impl Ui {
                 |painted| matches!(painted.node.widget, Widget::Progress { max, .. } if max <= 0.0),
             )
             .then_some(1.0 / 30.0);
-        [caret, tooltip, hold, bar]
+        [caret, tooltip, hold, bar, sliding]
             .into_iter()
             .flatten()
             .min_by(f32::total_cmp)
@@ -2196,12 +2233,14 @@ impl Ui {
         }
         if self.focus != id {
             self.focus = id;
+            self.slider_editing = None;
             frame.focus = id;
             frame.events.push(UiEvent::FocusChanged(id));
         }
     }
 
-    fn move_focus(&mut self, direction: i32, frame: &mut UiFrame) {
+    /// `tab` says that Tab moved it, and not an arrow key.
+    fn move_focus(&mut self, direction: i32, tab: bool, frame: &mut UiFrame) {
         let order: Vec<NodeId> = self
             .focus_order
             .iter()
@@ -2250,6 +2289,9 @@ impl Ui {
             (None, None) => 0,
         };
         self.set_focus_internal(Some(order[next]), frame);
+        if tab {
+            self.focused_directly(order[next]);
+        }
     }
 
     /// Moves focus in `direction` with the game's [`FocusNavigator`], or
@@ -2859,6 +2901,7 @@ impl Ui {
         let Some(node) = self.nodes.get_mut(&id) else {
             return;
         };
+        let key_step = node.slider.key_step;
         match &mut node.widget {
             Widget::Slider {
                 value,
@@ -2869,7 +2912,9 @@ impl Ui {
                 ..
             } => {
                 // Without steps, a key moves it a twentieth of the way.
-                let step = if *step > 0.0 {
+                let step = if let Some(step) = key_step {
+                    step
+                } else if *step > 0.0 {
                     *step
                 } else {
                     (*max - *min) / 20.0
@@ -2946,6 +2991,10 @@ impl Ui {
         let Some(entry) = self.layout.iter().find(|entry| entry.id == id) else {
             return;
         };
+        let Some(node) = self.nodes.get(&id) else {
+            return;
+        };
+        let t = self.slider_fraction_at(node, entry.rect, pointer.x);
         let Some(node) = self.nodes.get_mut(&id) else {
             return;
         };
@@ -2958,8 +3007,6 @@ impl Ui {
             ..
         } = &mut node.widget
         {
-            let width = entry.rect.width.max(1.0);
-            let t = ((pointer.x - entry.rect.x) / width).clamp(0.0, 1.0);
             let raw = *min + (*max - *min) * t;
             let next = if *step > 0.0 {
                 (*min + ((raw - *min) / *step).round() * *step).clamp(*min, *max)

@@ -58,7 +58,7 @@ pub fn set(file: &Path, content: Option<Vec<u8>>) {
 
 /// How often drafts have changed; whoever read a file earlier than that
 /// looks again.
-pub(crate) fn changes() -> u64 {
+pub fn changes() -> u64 {
     CHANGES.load(Ordering::Acquire)
 }
 

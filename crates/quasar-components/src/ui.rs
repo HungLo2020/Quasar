@@ -165,6 +165,11 @@ pub struct UiPanel {
     pub slice: f32,
     /// Contents that do not fit can be scrolled.
     pub scroll: bool,
+    /// Width of the bar at the right edge that shows how far it is scrolled
+    /// and can be dragged, in points. 0 is none.
+    pub scroll_bar: f32,
+    /// The colour of that bar.
+    pub scroll_bar_color: [f32; 4],
     /// Takes over while it is shown: the arrow keys, Tab and Enter work its
     /// controls, and neither the game nor other parts of the UI get input.
     pub menu: bool,
@@ -185,6 +190,8 @@ impl Default for UiPanel {
             image: String::new(),
             slice: 0.0,
             scroll: false,
+            scroll_bar: 0.0,
+            scroll_bar_color: [1.0, 1.0, 1.0, 0.35],
             menu: false,
         }
     }
@@ -422,6 +429,12 @@ pub struct UiSlider {
     pub max: f32,
     /// The value moves in steps of this; 0 is smooth.
     pub step: f32,
+    /// How far a key press moves it; 0 is one step, or a twentieth of the way.
+    pub key_step: f32,
+    /// Left and Right change it only after Enter or Space, until one of them
+    /// is pressed again. Before that they move the focus, as they do from a
+    /// button.
+    pub edit_first: bool,
     /// The name the game knows it by: see [`UiAction::changed`].
     pub action: String,
     pub color: [f32; 4],
@@ -436,6 +449,8 @@ impl Default for UiSlider {
             min: 0.0,
             max: 1.0,
             step: 0.0,
+            key_step: 0.0,
+            edit_first: false,
             action: String::new(),
             color: BLUE,
             back_color: DARK,

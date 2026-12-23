@@ -501,3 +501,9 @@ pub struct PreviewEye {
     /// Load all of it at once, for a picture.
     pub wait: bool,
 }
+
+/// Models whose [`Animation`] plays while a tool shows the scene without
+/// running it, and for how many seconds by now (a resource). One that doesn't
+/// loop starts over after a moment.
+#[derive(Resource, Clone, Debug, Default, PartialEq)]
+pub struct PreviewAnimations(pub std::collections::BTreeMap<Entity, f32>);

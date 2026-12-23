@@ -179,7 +179,7 @@ pub mod prelude {
         WorldPosition,
     };
     #[cfg(feature = "input")]
-    pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton};
+    pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton, Vibration};
     #[cfg(feature = "math")]
     pub use quasar_math::{Quat, Vec2, Vec3};
     #[cfg(any(feature = "render-3d", feature = "sky"))]

@@ -319,6 +319,11 @@ mod tests {
         write(r#"{ "roughness": 0.3 }"#);
         assert_eq!(materials.resolve(&oak).material.roughness, 0.3);
         assert!(materials.problems.is_empty());
+        // An editor's unsaved changes show at once.
+        quasar_assets::drafts::set(&path, Some(br#"{ "roughness": 0.1 }"#.to_vec()));
+        assert_eq!(materials.resolve(&oak).material.roughness, 0.1);
+        quasar_assets::drafts::set(&path, None);
+        assert_eq!(materials.resolve(&oak).material.roughness, 0.3);
         let _ = std::fs::remove_dir_all(root);
     }
 }

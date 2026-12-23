@@ -78,6 +78,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
                 "play": {"type": "boolean", "description": "start the game with the new code"},
             }}),
             edits_scene: false,
+            trial: false,
         },
         |editor, args| {
             if editor.project_root().is_none() {

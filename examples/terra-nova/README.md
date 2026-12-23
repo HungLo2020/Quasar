@@ -24,6 +24,9 @@ cargo run --release -p terra-nova -- --life 0.6 --screenshot /tmp/nova.png
 | Drive, brake | W A S D, Space | left stick, A |
 | Let time fly | hold T | |
 
+A controller needs the `gamepads` feature (`cargo run -p terra-nova --features gamepads`),
+and on Linux `libudev-dev` to build.
+
 What is a file and what is code:
 
 * [scenes/planet.scene.json](scenes/planet.scene.json): the land without an end

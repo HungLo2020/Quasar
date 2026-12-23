@@ -17,7 +17,7 @@ use crate::flat::{FlatKind, FlatPart, FlatSize, FlatView, around};
 use crate::ui_view::{UiMove, UiPart, UiView};
 use crate::view::ViewCamera;
 use crate::xform::Xform;
-use quasar_components::render::{Camera, PreviewEye, Projection, Sprite, Text};
+use quasar_components::render::{Camera, PreviewAnimations, PreviewEye, Projection, Sprite, Text};
 use quasar_components::ui::UiPlace;
 use quasar_components::{GlobalTransform, InLevel, TileMap, Transform, ViewedLevel};
 use quasar_ecs::prelude::*;
@@ -559,6 +559,12 @@ impl GameViewport {
         };
         let world = app.world_mut();
         Self::write_globals(world, frame.world);
+        let watched = frame.editor.animated().iter();
+        let watched = watched.filter_map(|(id, since)| {
+            let entity = self.entities.get(id)?;
+            Some((*entity, since.elapsed().as_secs_f32()))
+        });
+        world.insert_resource(PreviewAnimations(watched.collect()));
         // The UI fits the viewport as it fits the game's window.
         let (width, height) = target.size();
         let pixels = width as f32 / frame.view.rect.width.max(1.0);

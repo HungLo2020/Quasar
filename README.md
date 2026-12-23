@@ -92,7 +92,8 @@ Losing focus releases held input and pauses an active human-controlled match.
 
 Controller support lives in `quasar-input`: pure gamepad types, hotplug/player
 routing, deadzones, calibration and combined keyboard/gamepad actions, plus an
-optional `gilrs` adapter. See
+optional `gilrs` adapter that also makes controllers vibrate. The `gamepads`
+feature of `quasar` connects them to a game made of components. See
 [the input guide](crates/quasar-input/README.md). Generic asset paths, mounts,
 typed loaders, dependency graphs and bounded caches live in
 [`quasar-assets`](crates/quasar-assets/README.md); neither crate requires a
@@ -156,7 +157,7 @@ It is never required: a project made entirely in it is plain Rust, JSON and
 TOML that builds, runs and can be changed without it.
 Everything the window does is a named action that the command line, remote
 control, action scripts and an MCP server for AI agents can do too; play mode,
-an asset browser, domain tools (tile maps, sprite sheets, particle effects, block worlds and structures
+an asset browser, domain tools (tile maps, sprite sheets, materials, particle effects, block worlds and structures
 with sculpt, copy and stamp tools, brush maps,
 animation clips) and plugins are included. Play runs the code you just wrote,
 and projects share their builds, so another one like it opens in seconds. See [docs/editor.md](docs/editor.md),
@@ -215,7 +216,7 @@ individual crates (the standalone path) exactly as before.
 
 Git tag `2.1` introduced caller-owned render state, shared targets and GPU textures,
 bounded prepared-command lifetimes, and optional frame helpers. The current
-release is `v0.2.77`, with workspace package versions set to `0.2.77`.
+release is `v0.2.80`, with workspace package versions set to `0.2.80`.
 What changed in each release is in the [changelog](docs/changelog/CHANGELOG.md);
 how releases are checked and tagged is in [docs/releasing.md](docs/releasing.md).
 The published `v0.2.0` tag remains unchanged. Existing `Renderer2D` callers retain

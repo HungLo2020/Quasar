@@ -144,7 +144,7 @@ impl Document for EffectDoc {
 }
 
 /// A number as people write it: 0.1, and not 0.10000000149011612.
-fn tidy(value: &Value) -> Value {
+pub(super) fn tidy(value: &Value) -> Value {
     match value {
         Value::Array(all) => all.iter().map(tidy).collect(),
         Value::Number(n) if n.is_f64() => {
@@ -405,7 +405,8 @@ impl EditorPlugin for ParticlesPlugin {
                 "Changes fields of a part of a particle effect; undoable.",
                 args(fields, &[]),
                 false,
-            ),
+            )
+            .with_trial(),
             set_fields,
         )?;
         editor.register_action(
@@ -436,7 +437,8 @@ impl EditorPlugin for ParticlesPlugin {
                     &["at", "color"],
                 ),
                 false,
-            ),
+            )
+            .with_trial(),
             |editor, args| {
                 let part = part_of(editor, args)?;
                 let at = whole(args, "at")?.ok_or("'at' is required")?;

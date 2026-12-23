@@ -19,6 +19,9 @@ cargo run -p delve -- --ticks 90 --screenshot /tmp/delve.png
 | Put down what is in your hand | right button | right stick and left trigger |
 | What is in your hand | 1 to 8, wheel | bumpers |
 
+A controller needs the `gamepads` feature (`cargo run -p delve --features gamepads`),
+and on Linux `libudev-dev` to build. It shakes when something hurts you.
+
 Dig under a lake and it runs out. Water puts torches out, and lava that meets
 water turns to stone. Crawlers come out of the dark and find their way to you,
 over gaps, up ledges and along ladders, also through what you dug.

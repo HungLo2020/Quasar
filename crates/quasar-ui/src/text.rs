@@ -476,23 +476,15 @@ mod gpu {
                         paint.button
                     };
                     crate::render2d::fill_rounded(canvas, entry.rect, fill, paint.radius * scale);
-                    let Some(layout) = self.layout(ui.resolve_text(text), TextStyle::Body, font)
-                    else {
-                        return true;
+                    let look = (TextStyle::Body, font);
+                    let text = ui.resolve_text(text);
+                    let fitted = ui.fit_centered(node, &self.measure, text, look, entry.rect);
+                    let color = if node.enabled || paint.text.a == 0 {
+                        paint.text
+                    } else {
+                        theme.disabled
                     };
-                    let x = rect.x + (rect.width - layout.width()).max(0.0) * 0.5;
-                    let y = rect.y + (rect.height - layout.height()).max(0.0) * 0.5;
-                    self.draw_layout(
-                        canvas,
-                        &layout,
-                        x,
-                        y,
-                        if node.enabled || paint.text.a == 0 {
-                            paint.text
-                        } else {
-                            theme.disabled
-                        },
-                    );
+                    self.draw_fitted(canvas, place, &fitted, look, entry.rect, color);
                     if node.state.focus_t > 0.01 {
                         focus_border(canvas, rect, theme.focus, theme.focus_width * scale);
                     }
@@ -541,20 +533,30 @@ mod gpu {
                             paint.accent
                         }),
                     );
-                    if let Some(layout) =
-                        self.layout(ui.resolve_text(label), TextStyle::Small, small)
-                    {
-                        self.draw_layout(canvas, &layout, inner.x, inner.y, paint.dim_text);
-                    }
-                    let value_text = format_slider_value(*value, *step);
-                    if let Some(layout) = self.layout(&value_text, TextStyle::Small, small) {
-                        self.draw_layout(
-                            canvas,
-                            &layout,
-                            inner.x + inner.width - layout.width(),
-                            inner.y,
-                            paint.text,
-                        );
+                    let label = ui.resolve_text(label);
+                    if node.slider.centered {
+                        let look = (TextStyle::Body, font);
+                        let fitted = ui.fit_centered(node, &self.measure, label, look, entry.rect);
+                        let color = if node.enabled || paint.text.a == 0 {
+                            paint.text
+                        } else {
+                            theme.disabled
+                        };
+                        self.draw_fitted(canvas, place, &fitted, look, entry.rect, color);
+                    } else {
+                        let look = (TextStyle::Small, small);
+                        let value_text = format_slider_value(*value, *step);
+                        let inner: Rect = inner.into();
+                        let room = ui.slider_label_room(&self.measure, inner, &value_text, small);
+                        let fitted =
+                            ui.fit_text(node, &self.measure, label, look, inner.x, room, false);
+                        // Without height it stays at the top.
+                        let top = Rect::new(inner.x, inner.y, inner.width, 0.0);
+                        self.draw_fitted(canvas, place, &fitted, look, top, paint.dim_text);
+                        if let Some(layout) = self.layout(&value_text, look.0, small) {
+                            let x = inner.right() - layout.width();
+                            self.draw_layout(canvas, &layout, x, inner.y, paint.text);
+                        }
                     }
                     let _ = (min, max);
                     if node.state.focus_t > 0.01 {
@@ -578,12 +580,13 @@ mod gpu {
                             render_color(paint.fill),
                         );
                     }
-                    if let Some(layout) = self.layout(ui.resolve_text(label), TextStyle::Body, font)
-                    {
-                        let x = rect.x + box_size + 6.0 * scale;
-                        let y = rect.y + (rect.height - layout.height()).max(0.0) * 0.5;
-                        self.draw_layout(canvas, &layout, x, y, paint.text);
-                    }
+                    let look = (TextStyle::Body, font);
+                    let x = rect.x + box_size + 6.0 * scale;
+                    let width = (entry.rect.right() - x).max(0.0);
+                    let room = Rect::new(x, rect.y, width, rect.height);
+                    let label = ui.resolve_text(label);
+                    let fitted = ui.fit_text(node, &self.measure, label, look, x, room, false);
+                    self.draw_fitted(canvas, place, &fitted, look, entry.rect, paint.text);
                     if node.state.focus_t > 0.01 {
                         focus_border(canvas, rect, theme.focus, theme.focus_width * scale);
                     }
@@ -646,10 +649,6 @@ mod gpu {
                 Widget::Tabs { tabs, selected, .. } => {
                     let width = rect.width / tabs.len().max(1) as f32;
                     for (index, tab) in tabs.iter().enumerate() {
-                        let Some(layout) = self.layout(ui.resolve_text(tab), TextStyle::Body, font)
-                        else {
-                            continue;
-                        };
                         let tab_rect = RenderRect::new(
                             rect.x + index as f32 * width,
                             rect.y,
@@ -659,19 +658,15 @@ mod gpu {
                         if index == *selected {
                             canvas.rect(tab_rect, render_color(theme.selection));
                         }
-                        let x = tab_rect.x + (tab_rect.width - layout.width()).max(0.0) * 0.5;
-                        let y = tab_rect.y + (tab_rect.height - layout.height()).max(0.0) * 0.5;
-                        self.draw_layout(
-                            canvas,
-                            &layout,
-                            x,
-                            y,
-                            if index == *selected {
-                                paint.accent
-                            } else {
-                                paint.dim_text
-                            },
-                        );
+                        let look = (TextStyle::Body, font);
+                        let (text, tab_rect) = (ui.resolve_text(tab), tab_rect.into());
+                        let fitted = ui.fit_centered(node, &self.measure, text, look, tab_rect);
+                        let color = if index == *selected {
+                            paint.accent
+                        } else {
+                            paint.dim_text
+                        };
+                        self.draw_fitted(canvas, place, &fitted, look, tab_rect, color);
                     }
                     if node.state.focus_t > 0.01 {
                         focus_border(canvas, rect, theme.focus, theme.focus_width * scale);
@@ -881,6 +876,11 @@ mod gpu {
         ) -> Vec<(String, TextStyle, f32)> {
             let font = ui.text_size(node, TextStyle::Body) * scale;
             let small = ui.text_size(node, TextStyle::Small) * scale;
+            if node.slider.centered
+                || matches!(node.text_overflow, crate::TextOverflow::Shorten { .. })
+            {
+                return self.painted_texts(ui, node, entry);
+            }
             match &node.widget {
                 Widget::Label { .. } | Widget::Button { .. } if node.icon.is_some() => {
                     self.painted_texts(ui, node, entry)
@@ -985,6 +985,30 @@ mod gpu {
         fn layout(&self, text: &str, style: TextStyle, size: f32) -> Option<SharedLayout> {
             let format = self.measure.styles().format(style, size);
             self.engine.borrow_mut().layout(text, &format, None).ok()
+        }
+
+        /// A text that fits, or is cut or slides, in the middle of `rect`'s
+        /// height.
+        fn draw_fitted(
+            &mut self,
+            canvas: &mut Canvas,
+            place: &PaintPlace,
+            fitted: &crate::overflow::Fitted<'_>,
+            (style, size): (TextStyle, f32),
+            rect: Rect,
+            color: Color,
+        ) {
+            let Some(layout) = self.layout(&fitted.text, style, size) else {
+                return;
+            };
+            if let Some(clip) = fitted.clip {
+                canvas.set_clip(Some(place.clip_to(clip).into()));
+            }
+            let y = rect.y + (rect.height - layout.height()).max(0.0) * 0.5;
+            self.draw_layout(canvas, &layout, fitted.x, y, color);
+            if fitted.clip.is_some() {
+                canvas.set_clip(Some(place.clip().into()));
+            }
         }
 
         fn draw_layout(
