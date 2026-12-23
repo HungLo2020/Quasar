@@ -6,11 +6,11 @@ cancellation.
 ```rust
 use quasar_jobs::{JobError, JobPool, JobPoolConfig};
 
-let pool = JobPool::new(JobPoolConfig::new(4, 1024))?;
-let job = pool.spawn(|_| Ok::<_, JobError>((1..=100_u64).sum::<u64>()))?;
+let pool = JobPool::new(JobPoolConfig::new(4, 1024)).unwrap();
+let job = pool.spawn(|_| Ok::<_, JobError>((1..=100_u64).sum::<u64>())).unwrap();
 
 // In a game, check `job.try_take()` each frame instead of waiting.
-assert_eq!(job.wait()?, 5050);
+assert_eq!(job.wait().unwrap(), 5050);
 ```
 
 ```toml

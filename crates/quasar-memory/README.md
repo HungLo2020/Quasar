@@ -13,7 +13,7 @@ assert_eq!(sounds.get(shot), None);
 
 let budget = MemoryBudget::new();
 budget.set_limit("meshes", 64 << 20);
-let charge = budget.try_charge("meshes", 3 << 20)?; // given back when dropped
+let charge = budget.try_charge("meshes", 3 << 20).unwrap(); // given back when dropped
 ```
 
 ```toml
