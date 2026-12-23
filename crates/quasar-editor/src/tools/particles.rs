@@ -15,13 +15,14 @@
 //! Not undoable: `particles.new {path, like?, node?}` writes a new effect
 //! from one of [`EXAMPLES`], or from what a node with `Particles` has, and
 //! `particles.select {part}`.
-use super::doc_path;
+use super::fields::{self, own_fields, text_of, tidy};
+use super::{doc_path, schema};
 use crate::docs::{Document, DocumentKind};
 use crate::plugin::{EditorPlugin, Panel, PanelItem};
 use crate::{ActionInfo, ActionRequest, EditCommand, Editor, ViewMode};
 use quasar_components::ParticleEffect;
 use quasar_ui::property::PropertyValue;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::any::Any;
 
 pub const KIND: &str = "particles";
@@ -134,7 +135,9 @@ impl Document for EffectDoc {
     }
 
     fn summary(&self) -> Value {
-        let parts: Vec<Value> = self.parts.iter().map(own_fields).map(Value::from).collect();
+        let parts: Vec<Value> = (self.parts.iter())
+            .map(|part| own_fields(part, field_names()).into())
+            .collect();
         json!({ "parts": parts })
     }
 
@@ -143,55 +146,15 @@ impl Document for EffectDoc {
     }
 }
 
-/// A number as people write it: 0.1, and not 0.10000000149011612.
-pub(super) fn tidy(value: &Value) -> Value {
-    match value {
-        Value::Array(all) => all.iter().map(tidy).collect(),
-        Value::Number(n) if n.is_f64() => {
-            let n = n.as_f64().unwrap_or(0.0);
-            let short: f64 = (n as f32).to_string().parse().unwrap_or(n);
-            if short.fract() == 0.0 && short.abs() < 1e9 {
-                json!(short as i64)
-            } else {
-                json!(short)
-            }
-        }
-        other => other.clone(),
-    }
-}
-
-/// What a part says other than the defaults, in the order of the panel.
-fn own_fields(part: &ParticleEffect) -> Map<String, Value> {
-    let all = |part| serde_json::to_value(part).unwrap_or_default();
-    let (own, usual) = (all(part), all(&ParticleEffect::default()));
-    field_names()
-        .filter(|name| own[name] != usual[name])
-        .map(|name| (name.to_owned(), tidy(&own[name])))
-        .collect()
-}
-
-fn field_names() -> impl Iterator<Item = &'static str> {
+/// Every field, in the order of the panel.
+fn field_names() -> impl Iterator<Item = &'static str> + Clone {
     let fields = FIELDS.iter().flat_map(|(_, fields)| fields.iter());
     fields.map(|(name, _, _)| *name).chain(["colors"])
 }
 
 /// An effect's file: what isn't as usual, one field on each line.
 fn effect_text(parts: &[ParticleEffect]) -> String {
-    let part_text = |part: &ParticleEffect, indent: &str| {
-        let own = own_fields(part);
-        let line = |value: &Value| value.to_string().replace(',', ", ");
-        let lines: Vec<String> = field_names()
-            .filter_map(|name| Some((name, own.get(name)?)))
-            .map(|(name, value)| match value {
-                Value::String(_) => format!("{indent}  \"{name}\": {value}"),
-                value => format!("{indent}  \"{name}\": {}", line(value)),
-            })
-            .collect();
-        match lines.is_empty() {
-            true => format!("{indent}{{}}"),
-            false => format!("{indent}{{\n{}\n{indent}}}", lines.join(",\n")),
-        }
-    };
+    let part_text = |part, indent| text_of(part, field_names(), indent);
     match parts {
         [one] => part_text(one, "") + "\n",
         parts => {
@@ -214,14 +177,7 @@ fn read(bytes: &[u8]) -> Result<Vec<ParticleEffect>, String> {
 
 /// The parts of an example, for a 2D or a 3D scene.
 fn example(name: &str, flat: bool) -> Result<Vec<ParticleEffect>, String> {
-    let found = EXAMPLES.iter().find(|(n, _)| *n == name);
-    let names = || {
-        let names: Vec<&str> = EXAMPLES.iter().map(|(n, _)| *n).collect();
-        names.join(", ")
-    };
-    let (_, parts) = found.ok_or_else(|| format!("no example '{name}': there are {}", names()))?;
-    let mut parts: Vec<ParticleEffect> =
-        serde_json::from_str(parts).map_err(|e| format!("{name}: {e}"))?;
+    let mut parts: Vec<ParticleEffect> = fields::example(EXAMPLES, name)?;
     if flat {
         for part in &mut parts {
             part.flat = true;
@@ -234,20 +190,15 @@ fn example(name: &str, flat: bool) -> Result<Vec<ParticleEffect>, String> {
 }
 
 fn doc_for<'a>(editor: &'a Editor, args: &Value) -> Result<&'a EffectDoc, String> {
-    match doc_path(args) {
-        Some(p) => (editor.documents()).get_as::<EffectDoc>(&crate::docs::clean_path(p)?),
-        None => editor.active_as::<EffectDoc>().map(|(_, d)| d),
-    }
-    .ok_or_else(|| "open a particle effect first (doc.open a .particles.json)".into())
+    super::doc_for(
+        editor,
+        args,
+        "open a particle effect first (doc.open a .particles.json)",
+    )
 }
 
-fn whole(args: &Value, key: &str) -> Result<Option<usize>, String> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => (v.as_u64())
-            .map(|n| Some(n as usize))
-            .ok_or_else(|| format!("'{key}' must be a whole number")),
-    }
+fn place(args: &Value, key: &str) -> Result<Option<usize>, String> {
+    Ok(super::whole(args, key)?.map(|n| n as usize))
 }
 
 /// The selected part.
@@ -264,7 +215,7 @@ fn select(editor: &mut Editor, part: usize) -> Result<Value, String> {
 /// The part an action is about.
 fn part_of(editor: &Editor, args: &Value) -> Result<usize, String> {
     let doc = doc_for(editor, args)?;
-    let part = whole(args, "part")?.unwrap_or_else(|| selected(editor, doc));
+    let part = place(args, "part")?.unwrap_or_else(|| selected(editor, doc));
     match doc.parts.len() {
         count if part < count => Ok(part),
         count => Err(format!("the effect has {count} parts")),
@@ -366,9 +317,8 @@ impl EditorPlugin for ParticlesPlugin {
                 .with_panel(PANEL)
                 .live(),
         )?;
-        let args = |mut properties: Value, required: &[&str]| {
-            properties["path"] = json!({"type": "string"});
-            json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
+        let args = |own: Value, required: &[&str]| {
+            schema(json!({"path": {"type": "string"}}), own, required)
         };
         let (int, text) = (
             json!({"type": "integer", "minimum": 0}),
@@ -418,7 +368,7 @@ impl EditorPlugin for ParticlesPlugin {
             ),
             |editor, args| {
                 let part = part_of(editor, args)?;
-                let (at, color) = (whole(args, "at")?, color_of(args)?);
+                let (at, color) = (place(args, "at")?, color_of(args)?);
                 edit(editor, args, |parts| {
                     let colors = &mut parts[part].colors;
                     let at = at.unwrap_or(colors.len()).min(colors.len());
@@ -441,7 +391,7 @@ impl EditorPlugin for ParticlesPlugin {
             .with_trial(),
             |editor, args| {
                 let part = part_of(editor, args)?;
-                let at = whole(args, "at")?.ok_or("'at' is required")?;
+                let at = place(args, "at")?.ok_or("'at' is required")?;
                 let color = color_of(args)?.ok_or("'color' is required")?;
                 edit(editor, args, |parts| {
                     let slot = parts[part].colors.get_mut(at);
@@ -459,7 +409,7 @@ impl EditorPlugin for ParticlesPlugin {
             ),
             |editor, args| {
                 let part = part_of(editor, args)?;
-                let at = whole(args, "at")?.ok_or("'at' is required")?;
+                let at = place(args, "at")?.ok_or("'at' is required")?;
                 edit(editor, args, |parts| {
                     let colors = &mut parts[part].colors;
                     if at >= colors.len() || colors.len() == 1 {
@@ -521,7 +471,7 @@ impl EditorPlugin for ParticlesPlugin {
             ),
             |editor, args| {
                 let part = part_of(editor, args)?;
-                let to = whole(args, "to")?.ok_or("'to' is required")?;
+                let to = place(args, "to")?.ok_or("'to' is required")?;
                 let to = to.min(doc_for(editor, args)?.parts.len() - 1);
                 edit(editor, args, |parts| {
                     let moved = parts.remove(part);

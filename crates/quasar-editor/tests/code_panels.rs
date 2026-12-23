@@ -79,6 +79,18 @@ impl Person {
         self.click_at(Vec2::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
     }
 
+    /// Clicks the first button with this text.
+    fn click_button(&mut self, label: &str) {
+        let ui = self.bench.ui();
+        let mut ids = ui.layout_entries().iter().map(|e| e.id);
+        let button = ids.find(|id| {
+            matches!(&ui.node(*id).unwrap().widget, quasar_ui::Widget::Button { text, .. }
+                if ui.resolve_text(text) == label)
+        });
+        let r = self.node_rect(button.unwrap_or_else(|| panic!("no button {label}")));
+        self.click_at(Vec2::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    }
+
     fn node_rect(&self, node: quasar_ui::NodeId) -> Rect {
         self.bench
             .ui()
@@ -245,6 +257,52 @@ fn a_click_in_find_file_gives_it_the_keyboard() {
     assert_eq!(p.bench.ui().focused(), Some(field));
 }
 
+/// The buttons and Enter do what is typed in the bar, with the options that
+/// the file was searched with.
+#[test]
+fn the_find_bar_replaces_what_is_typed_in_it() {
+    let dir = project();
+    std::fs::write(dir.path().join("a.rs"), "speed speedy speed speed\n").unwrap();
+    let mut p = Person::new(dir.path());
+    p.click(&format!("tab:{CODE}"));
+    let find = json!({"path": "a.rs", "query": "speed", "whole_word": true});
+    for (action, args) in [
+        ("code.open", json!({"path": "a.rs"})),
+        ("code.find", find),
+        ("code.panel", json!({"find": true, "replace": true})),
+    ] {
+        p.editor.perform(ActionRequest::new(action, args)).unwrap();
+    }
+    p.frame(UiInput::default());
+    let field = |p: &mut Person, name: &str| {
+        let node = p.bench.ui().node_with_key(name).unwrap();
+        let r = p.node_rect(node);
+        p.click_at(Vec2::new(r.x + 20.0, r.y + r.height / 2.0));
+    };
+    let enter = UiInput {
+        activate: true,
+        ..UiInput::default()
+    };
+    field(&mut p, "code:Replace");
+    p.frame(text("pace"));
+    p.frame(enter);
+    p.frame(UiInput::default());
+    assert_eq!(p.file_text(), "pace speedy speed speed\n");
+    p.frame(text("r"));
+    p.frame(UiInput::default());
+    p.click_button("All");
+    assert_eq!(p.file_text(), "pace speedy pacer pacer\n");
+
+    // A pattern stays one.
+    let find = json!({"path": "a.rs", "query": "pace.", "regex": true});
+    p.editor
+        .perform(ActionRequest::new("code.find", find))
+        .unwrap();
+    p.frame(UiInput::default());
+    p.click_button("All");
+    assert_eq!(p.file_text(), "pacerspeedy pacer pacer\n");
+}
+
 #[cfg(all(feature = "terminal", unix))]
 #[test]
 fn the_terminal_panel_runs_a_shell() {
@@ -371,14 +429,7 @@ fn closing_asks_before_it_loses_work() {
     assert_eq!((open(&p), read()), (1, "fn a() {}\n".into()));
 
     // A file's own cross and Ctrl+W ask too. Enter saves.
-    let entries = p.bench.ui().layout_entries().iter();
-    let cross = entries.map(|e| e.id).find(|id| {
-        let node = p.bench.ui().node(*id);
-        matches!(&node.unwrap().widget, quasar_ui::Widget::Button { text, .. }
-            if p.bench.ui().resolve_text(text) == "×")
-    });
-    let r = p.node_rect(cross.expect("a cross on the tab"));
-    p.click_at(Vec2::new(r.x + r.width / 2.0, r.y + r.height / 2.0));
+    p.click_button("×");
     p.frame(UiInput::default());
     assert!(p.bench.asks_to_save());
     p.frame(UiInput {

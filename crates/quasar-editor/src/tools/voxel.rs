@@ -41,6 +41,7 @@ pub use quasar_voxel_world::sculpt::{Brush, MAX_RADIUS, Mode};
 pub use structure::StructureDoc;
 pub use world::WorldDoc;
 
+use super::nodes::{lock, set_button, tool_button};
 use super::{cell_arg, doc_path, setting, vec3_arg};
 use crate::docs::{Document, DocumentKind, clean_path};
 use crate::plugin::{EditorPlugin, Panel, PanelItem, ToolInput, ViewportTool};
@@ -183,8 +184,10 @@ impl Target {
         let (a, b) = (IVec3::from(from), IVec3::from(to));
         match self {
             Self::World(node) => {
+                // Before all of it is loaded.
+                ops::fits(from, to)?;
                 let shared = world::live(editor, node)?;
-                let mut world = shared.lock().unwrap_or_else(|e| e.into_inner());
+                let mut world = lock(&shared);
                 let voxels = world.voxels()?;
                 voxels.load_box(a, b);
                 let copy = voxels.copy("copy", a, b);
@@ -258,7 +261,7 @@ impl<'a> Blocks<'a> {
                 let back = world::affine(at).inverse();
                 let from = back.transform_point3(Vec3::from(ray.0));
                 let along = back.transform_vector3(Vec3::from(ray.1));
-                let mut world = world.lock().unwrap_or_else(|e| e.into_inner());
+                let mut world = lock(world);
                 world
                     .pick(from, along, load)
                     .map(|h| (Some(h.voxel.to_array()), h.adjacent().to_array()))
@@ -349,7 +352,7 @@ fn world_blocks(editor: &Editor, node: &str) -> Vec<String> {
     let Ok(shared) = world::live(editor, node) else {
         return Vec::new();
     };
-    let mut world = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let mut world = lock(&shared);
     let Ok(voxels) = world.voxels() else {
         return Vec::new();
     };
@@ -597,20 +600,6 @@ fn stamp_paint(editor: &Editor, view: &ViewCamera, input: Option<&ToolInput>) ->
 
 // ── The panel ──────────────────────────────────────────────────────────
 
-/// A button that changes a setting of a tool.
-fn set_button(tool: &str, label: impl Into<String>, on: bool, settings: Value) -> PanelItem {
-    let request = json!({"tool": tool, "settings": settings});
-    PanelItem::toggle(label, on, ActionRequest::new("tool.set", request))
-}
-
-fn tool_button(editor: &Editor, tool: &str, label: &str) -> PanelItem {
-    PanelItem::toggle(
-        label,
-        editor.state().tool.as_deref() == Some(tool),
-        ActionRequest::new("tool.select", json!({ "tool": tool })),
-    )
-}
-
 /// What is being edited, with the blocks to choose from.
 fn about(editor: &Editor, offered: &[String], items: &mut Vec<PanelItem>) -> Vec<String> {
     match Target::of(editor, &Value::Null) {
@@ -620,7 +609,7 @@ fn about(editor: &Editor, offered: &[String], items: &mut Vec<PanelItem>) -> Vec
             let problem = match &shared {
                 Err(e) => Some(e.clone()),
                 Ok(shared) => {
-                    let mut world = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut world = lock(shared);
                     match world.voxels() {
                         Err(e) => Some(e),
                         Ok(voxels) => {
@@ -757,11 +746,8 @@ fn panel(editor: &Editor, offered: &[String]) -> Vec<PanelItem> {
 
 /// The schema of an action: what all of them take, and `own`.
 fn schema(own: Value, required: &[&str]) -> Value {
-    let mut properties = json!({"path": {"type": "string"}, "node": {"type": "string"}});
-    if let (Some(all), Value::Object(own)) = (properties.as_object_mut(), own) {
-        all.extend(own);
-    }
-    json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
+    let all = json!({"path": {"type": "string"}, "node": {"type": "string"}});
+    super::schema(all, own, required)
 }
 
 fn create_structure(editor: &mut Editor, args: &Value) -> Result<Value, String> {
@@ -791,10 +777,7 @@ fn write_structure(
     if editor.documents().is_dirty(path) {
         return Err(format!("'{path}' has unsaved changes"));
     }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&file, structure.to_json()).map_err(|e| e.to_string())
+    crate::docs::save(&file, structure.to_json().as_bytes())
 }
 
 fn copy(editor: &mut Editor, args: &Value) -> Result<Value, String> {
@@ -1088,7 +1071,7 @@ impl EditorPlugin for VoxelPlugin {
                 ActionRequest::new("voxel.open", json!({ "node": node })),
             )];
             if let Ok(shared) = world::live(editor, node) {
-                let mut world = shared.lock().unwrap_or_else(|e| e.into_inner());
+                let mut world = lock(&shared);
                 items.extend(world.voxels().err().map(PanelItem::text));
             }
             items

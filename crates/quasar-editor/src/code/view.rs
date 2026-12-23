@@ -49,6 +49,30 @@ impl ViewCommand {
     const OPS: [&str; 4] = ["scroll", "toggle_fold", "fold_all", "unfold_all"];
 }
 
+impl CodeCommand {
+    /// Whether it is there to change the text.
+    pub fn edits(&self) -> bool {
+        use TextCommand as T;
+        match self {
+            Self::View(_) => false,
+            Self::Text(command) => !matches!(
+                command,
+                T::Move { .. }
+                    | T::SelectAll
+                    | T::SelectLine
+                    | T::AddNextOccurrence
+                    | T::SelectAllOccurrences
+                    | T::AddCursor { .. }
+                    | T::SelectRectangle { .. }
+                    | T::Collapse
+                    | T::Click { .. }
+                    | T::Drag { .. }
+                    | T::GoToLine { .. }
+            ),
+        }
+    }
+}
+
 impl From<TextCommand> for CodeCommand {
     fn from(c: TextCommand) -> Self {
         Self::Text(c)
@@ -101,6 +125,8 @@ pub struct CodeEditor {
     pub find: FindState,
     /// Whether the find bar shows the replace field.
     pub replacing: bool,
+    /// A file outside the project: it is shown, and not changed.
+    pub read_only: bool,
     /// The file as it was when loaded or saved; `None` for text that was
     /// not read from one.
     disk: Option<Watched>,
@@ -126,6 +152,7 @@ impl CodeEditor {
             diagnostics: Vec::new(),
             find: FindState::default(),
             replacing: false,
+            read_only: false,
             disk: None,
             conflict: false,
         };
@@ -142,10 +169,20 @@ impl CodeEditor {
         Ok(e)
     }
 
+    /// Fails for a file that is only shown.
+    pub fn writable(&self) -> Result<(), String> {
+        if self.read_only {
+            let path = self.path.display();
+            return Err(format!("{path} is outside the project: it is only shown"));
+        }
+        Ok(())
+    }
+
     /// Writes the text to its file, in the encoding and with the line
     /// endings it had. Refused when another program changed the file since
     /// it was read, unless `force`; see [`Self::conflict`].
     pub fn save(&mut self, force: bool) -> Result<(), String> {
+        self.writable()?;
         let d = self.document();
         if !d.is_empty() && d.char_before(d.len()) != Some('\n') {
             let at = d.len();
@@ -291,7 +328,11 @@ impl CodeEditor {
 
     /// Runs one command. Returns whether the text changed.
     pub fn run(&mut self, command: impl Into<CodeCommand>) -> bool {
-        let command = match command.into() {
+        let command = command.into();
+        if self.read_only && command.edits() {
+            return false;
+        }
+        let command = match command {
             CodeCommand::Text(command) => command,
             CodeCommand::View(command) => {
                 match command {
@@ -321,6 +362,9 @@ impl CodeEditor {
 
     /// Cuts: copies and deletes the selections (whole lines when empty).
     pub fn cut(&mut self) -> String {
+        if self.read_only {
+            return self.copy_text();
+        }
         let text = self.editor.cut();
         self.reveal();
         text
@@ -328,7 +372,9 @@ impl CodeEditor {
 
     /// Pastes `text` (one line per cursor when the counts match).
     pub fn paste(&mut self, text: &str) {
-        self.editor.paste(text);
+        if !self.read_only {
+            self.editor.paste(text);
+        }
         self.reveal();
     }
 
@@ -347,6 +393,10 @@ impl CodeEditor {
     /// Replaces the whole text as one undoable edit that only touches the
     /// part that differs. Returns whether anything did.
     pub fn set_text(&mut self, text: &str) -> bool {
+        !self.read_only && self.take_text(text)
+    }
+
+    fn take_text(&mut self, text: &str) -> bool {
         let changed = self.editor.set_text(text);
         self.refresh();
         changed
@@ -370,7 +420,7 @@ impl CodeEditor {
     pub fn reload(&mut self) -> Result<(), String> {
         let disk = Watched::new(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
         let new = read(&self.path)?;
-        self.set_text(&new.text());
+        self.take_text(&new.text());
         let document = self.editor.document_mut();
         let _ = document.set_format(new.format().clone());
         document.mark_saved();
@@ -416,13 +466,16 @@ impl CodeEditor {
 
     /// Replaces the current match (when selected) and finds the next.
     pub fn replace_one(&mut self) -> bool {
-        let replaced = self.editor.replace_one(&self.find);
+        let replaced = !self.read_only && self.editor.replace_one(&self.find);
         self.center();
         replaced
     }
 
     /// Replaces every match; returns how many.
     pub fn replace_all(&mut self) -> usize {
+        if self.read_only {
+            return 0;
+        }
         let n = self.editor.replace_all(&self.find);
         self.reveal();
         n

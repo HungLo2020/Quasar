@@ -272,11 +272,24 @@ fn build_game_with(
         folders.pop();
     }
     let target = super::workspace::normalize(&std::path::absolute(out).unwrap_or(out.into()));
-    for dir in folders.iter().map(|f| root.join(f)).chain([root.into()]) {
-        let dir = super::workspace::normalize(&std::path::absolute(&dir).unwrap_or(dir));
-        if target == dir || (dir != root && target.starts_with(&dir)) {
+    let whole =
+        |dir: PathBuf| super::workspace::normalize(&std::path::absolute(&dir).unwrap_or(dir));
+    let project_dir = whole(root.into());
+    for folder in &folders {
+        let dir = whole(root.join(folder));
+        if project_dir.starts_with(&dir) {
+            return Err(format!(
+                "'{}' in quasar.toml is the folder with the whole project; the game's files need one of their own, such as 'assets'",
+                folder.display()
+            )
+            .into());
+        }
+        if target.starts_with(&dir) {
             return Err(format!("build into a new folder, not {}", target.display()).into());
         }
+    }
+    if target == project_dir {
+        return Err(format!("build into a new folder, not {}", target.display()).into());
     }
     let output = cargo.run(root, &["build", "--release", "--message-format=json"])?;
     let text = output.out_text();
@@ -463,23 +476,12 @@ pub fn format_file(file: &mut CodeEditor) -> Result<bool, String> {
     Ok(file.set_text(&out.out_text()))
 }
 
-fn info(name: &str, description: &str, args: Value) -> ActionInfo {
-    ActionInfo {
-        name: name.into(),
-        description: description.into(),
-        args,
-        edits_scene: false,
-        trial: false,
-    }
-}
-
 pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
     editor.register_action(
-        info(
+        ActionInfo::new(
             "build.check",
             "Runs cargo check on the project in the background (saving changed files first); errors appear as problems. wait=true waits and returns them",
-            json!({"type": "object", "properties": {"wait": {"type": "boolean"}}}),
-        ),
+            json!({"type": "object", "properties": {"wait": {"type": "boolean"}}}), false),
         |editor, args| {
             let ws: &mut CodeWorkspace = workspace(editor);
             ws.save_all()?;
@@ -498,14 +500,13 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info(
+        ActionInfo::new(
             "build.game",
             "Builds the finished game (cargo build --release) into a folder that runs anywhere: the program with its assets and scenes. Runs in the background; wait=true waits and returns the folder and programs",
             json!({"type": "object", "properties": {
                 "out": {"type": "string", "description": "the folder, from the project root (default dist)"},
                 "wait": {"type": "boolean"}
-            }}),
-        ),
+            }}), false),
         |editor, args| {
             let root = editor.project_root().ok_or("the editor is not in a project")?;
             let project = crate::Project::load(root)?;
@@ -525,10 +526,11 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info(
+        ActionInfo::new(
             "build.stop",
             "Stops the cargo check or game build that runs in the background",
             json!({"type": "object"}),
+            false,
         ),
         |editor, _| {
             let ws: &mut CodeWorkspace = workspace(editor);
@@ -538,10 +540,11 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info(
+        ActionInfo::new(
             "code.format",
             "Formats a Rust file with rustfmt (one undoable edit)",
             json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+            false,
         ),
         |editor, args| {
             let ws = workspace(editor);
@@ -573,6 +576,21 @@ mod tests {
         assert_eq!(p[0].path, PathBuf::from("/p/game/src/lib.rs"));
         assert_eq!(p[0].diagnostic.start, Pos::new(2, 4));
         assert_eq!(p[0].diagnostic.message, "cannot find value `x`: not found");
+    }
+
+    /// The folder that is built into would be copied into itself.
+    #[test]
+    fn the_whole_project_is_no_asset_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        for assets in [".", "../"] {
+            let toml = format!(
+                "name = \"x\"\nmain_scene = \"scenes/a.scene.json\"\nassets = \"{assets}\"\n"
+            );
+            std::fs::write(dir.path().join("quasar.toml"), toml).unwrap();
+            let project = crate::Project::load(dir.path()).unwrap();
+            let refused = build_game(&project, &dir.path().join("dist")).unwrap_err();
+            assert!(refused.message.contains("quasar.toml"), "{refused:?}");
+        }
     }
 
     /// Cargo waits for the project's build script, which never ends.

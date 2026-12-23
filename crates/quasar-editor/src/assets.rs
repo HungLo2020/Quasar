@@ -205,7 +205,8 @@ pub fn model_triangles(files: &AssetFiles, path: &str) -> Result<Vec<[[f32; 3]; 
                 Some((_, data)) => base64(data).ok_or_else(bad)?,
                 None => {
                     let path = AssetPath::parse(path).map_err(of)?;
-                    let part = path.resolve_relative(&uri.replace("%20", " "));
+                    let uri = percent_encoding::percent_decode_str(uri).decode_utf8();
+                    let part = path.resolve_relative(&uri.map_err(|_| bad())?);
                     let part = part.map_err(of)?;
                     let read = files.read(part.as_str());
                     read.map_err(|e| format!("{part}: {}", e.message()))?
@@ -465,7 +466,7 @@ pub fn make_sheet(
         ..sheet
     };
     let json = sheet_text(&written);
-    std::fs::write(root.join(&file), json).map_err(|e| format!("{file}: {e}"))?;
+    crate::docs::save(&root.join(&file), json.as_bytes())?;
     Ok((file, count))
 }
 
@@ -605,5 +606,24 @@ mod tests {
         let (low, high) = span(&model_triangles(&files, bar).unwrap());
         assert!(high[1] - low[1] > 0.5, "{low:?} {high:?}");
         assert!(model_triangles(&files, "README.md").is_err());
+    }
+
+    #[test]
+    fn a_model_finds_its_data_under_any_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let points = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let points: Vec<u8> = points.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(dir.path().join("Bär 1.bin"), points).unwrap();
+        let model = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"uri": "B%C3%A4r%201.bin", "byteLength": 36}],
+            "bufferViews": [{"buffer": 0, "byteLength": 36}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "nodes": [{"mesh": 0}],
+        });
+        std::fs::write(dir.path().join("a.gltf"), model.to_string()).unwrap();
+        let files = AssetFiles::folder(dir.path());
+        assert_eq!(model_triangles(&files, "a.gltf").unwrap().len(), 1);
     }
 }

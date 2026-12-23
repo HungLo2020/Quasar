@@ -206,6 +206,16 @@ impl CodeWorkspace {
         Ok(norm)
     }
 
+    /// [`Self::resolve`], also for a file outside the project that is open
+    /// (see [`super::lsp::goto`]).
+    pub fn locate(&self, path: &str) -> Result<PathBuf, String> {
+        let named = Path::new(path);
+        match self.index_of(named) {
+            Some(_) => Ok(named.to_path_buf()),
+            None => self.resolve(path),
+        }
+    }
+
     /// `path` relative to the root, with `/`.
     pub fn relative(&self, path: &Path) -> String {
         path.strip_prefix(&self.root)
@@ -229,7 +239,7 @@ impl CodeWorkspace {
     /// Opens (or switches to) a file; a missing file opens empty and is
     /// written on save.
     pub fn open(&mut self, path: &str) -> Result<usize, String> {
-        let full = self.resolve(path)?;
+        let full = self.locate(path)?;
         if let Some(i) = self.index_of(&full) {
             self.active = Some(i);
             self.touch();
@@ -284,12 +294,10 @@ impl CodeWorkspace {
         self.active = if self.files.is_empty() {
             None
         } else {
-            Some(
-                self.active
-                    .unwrap_or(0)
-                    .min(self.files.len() - 1)
-                    .saturating_sub(usize::from(self.active.is_some_and(|a| a > i))),
-            )
+            let active = self.active.unwrap_or(0);
+            // The files after the closed one moved up.
+            let active = active - usize::from(active > i);
+            Some(active.min(self.files.len() - 1))
         };
         self.completion = None;
         self.hover = None;
@@ -665,8 +673,6 @@ pub fn normalize(p: &Path) -> PathBuf {
     out
 }
 
-/// The workspace of `editor`, made on first use at the project root (or
-/// the working directory).
 /// Search hits for agents, with 1-based lines and columns like the other
 /// `code.*` actions.
 pub fn hits_json(hits: &[SearchHit]) -> Value {
@@ -677,6 +683,8 @@ pub fn hits_json(hits: &[SearchHit]) -> Value {
     )
 }
 
+/// The workspace of `editor`, made on first use at the project root (or
+/// the working directory).
 pub fn workspace(editor: &mut Editor) -> &mut CodeWorkspace {
     if editor.extension::<CodeWorkspace>().is_none() {
         let root = editor
@@ -689,16 +697,6 @@ pub fn workspace(editor: &mut Editor) -> &mut CodeWorkspace {
         editor.set_extension(ws);
     }
     editor.extension_mut::<CodeWorkspace>().expect("just set")
-}
-
-fn info(name: &str, description: &str, args: Value) -> ActionInfo {
-    ActionInfo {
-        name: name.into(),
-        description: description.into(),
-        args,
-        edits_scene: false,
-        trial: false,
-    }
 }
 
 fn path_arg() -> Value {
@@ -722,6 +720,7 @@ fn file_state(ws: &CodeWorkspace, i: usize) -> Value {
         "col": p.col + 1,
         "lines": f.document().line_count(),
         "dirty": f.is_dirty(),
+        "read_only": f.read_only,
         "language": f.language().name(),
         "selections": f.selections().len(),
     })
@@ -735,7 +734,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         editor.register_action(info, move |editor, args| f(workspace(editor), args))
     };
     add(
-        info(
+        ActionInfo::new(
             "code.open",
             "Opens a file in the code editor (a new file when it does not exist), optionally at a line",
             json!({"type": "object", "properties": {
@@ -743,6 +742,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
                 "line": {"type": "integer", "minimum": 1},
                 "col": {"type": "integer", "minimum": 1}
             }, "required": ["path"]}),
+            false,
         ),
         |ws, args| {
             let i = ws.open(args["path"].as_str().unwrap_or_default())?;
@@ -754,10 +754,11 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     add(
-        info(
+        ActionInfo::new(
             "code.close",
             "Closes a file; refused when it has unsaved changes unless force is true",
             json!({"type": "object", "properties": {"path": path_arg(), "force": {"type": "boolean"}}}),
+            false,
         ),
         |ws, args| {
             let i = target(ws, args)?;
@@ -766,10 +767,11 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     add(
-        info(
+        ActionInfo::new(
             "code.save",
             "Saves a file (all changed files with all=true). Refuses a file that another program changed since it was opened unless force",
             json!({"type": "object", "properties": {"path": path_arg(), "all": {"type": "boolean"}, "force": {"type": "boolean"}}}),
+            false,
         ),
         |ws, args| {
             if args["all"].as_bool().unwrap_or(false) {
@@ -781,10 +783,11 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     add(
-        info(
+        ActionInfo::new(
             "code.reload",
             "Takes a file's text from disk again, also over unsaved edits (as one undoable edit)",
             json!({"type": "object", "properties": {"path": path_arg()}}),
+            false,
         ),
         |ws, args| {
             let i = target(ws, args)?;
@@ -795,18 +798,22 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     add(
-        info(
+        ActionInfo::new(
             "code.edit",
             "Runs editing commands on a file, like keys typed in the code editor: {\"op\": \"type\", \"text\": \"x\"}, {\"op\": \"move\", \"motion\": \"line_end\"}, {\"op\": \"click\", \"line\": 0, \"col\": 4}, toggle_comment, duplicate_lines, undo, ...",
             json!({"type": "object", "properties": {
                 "path": path_arg(),
                 "commands": {"type": "array", "items": {"type": "object", "required": ["op"]}, "description": "CodeCommand values (lines and columns from 0)"}
             }, "required": ["commands"]}),
+            false,
         ),
         |ws, args| {
             let i = target(ws, args)?;
             let commands: Vec<CodeCommand> = serde_json::from_value(args["commands"].clone())
                 .map_err(|e| format!("commands: {e}"))?;
+            if commands.iter().any(CodeCommand::edits) {
+                ws.files[i].writable()?;
+            }
             for c in commands {
                 ws.edit(i, c);
             }
@@ -814,7 +821,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     add(
-        info(
+        ActionInfo::new(
             "code.write",
             "Replaces a file's whole text in the editor (as one undoable edit) and saves it unless save is false",
             json!({"type": "object", "properties": {
@@ -822,9 +829,11 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
                 "text": {"type": "string"},
                 "save": {"type": "boolean"}
             }, "required": ["path", "text"]}),
+            false,
         ),
         |ws, args| {
             let i = ws.open(args["path"].as_str().unwrap_or_default())?;
+            ws.files[i].writable()?;
             let text = args["text"].as_str().unwrap_or_default();
             if ws.files[i].set_text(text) {
                 ws.hover = None;
@@ -839,7 +848,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     add(
-        info(
+        ActionInfo::new(
             "code.read",
             "Returns a file's text as edited (lines from start to end, 1-based, inclusive)",
             json!({"type": "object", "properties": {
@@ -847,11 +856,12 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
                 "start": {"type": "integer", "minimum": 1},
                 "end": {"type": "integer", "minimum": 1}
             }}),
+            false,
         ),
         |ws, args| {
             let text = match args.get("path").and_then(Value::as_str) {
                 Some(p) => {
-                    let full = ws.resolve(p)?;
+                    let full = ws.locate(p)?;
                     match ws.index_of(&full) {
                         Some(i) => ws.files[i].text(),
                         None => std::fs::read_to_string(&full).map_err(|e| format!("{p}: {e}"))?,
@@ -876,7 +886,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     add(
-        info(
+        ActionInfo::new(
             "code.find",
             "Finds text in a file and selects the next match; replace with replace (all=true for every match)",
             json!({"type": "object", "properties": {
@@ -889,6 +899,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
                 "regex": {"type": "boolean", "description": "query is a regular expression; replace may use $1"},
                 "backward": {"type": "boolean"}
             }, "required": ["query"]}),
+            false,
         ),
         |ws, args| {
             let i = target(ws, args)?;
@@ -901,6 +912,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
             };
             let n = f.find_matches()?.len();
             let out = if let Some(r) = args.get("replace").and_then(Value::as_str) {
+                f.writable()?;
                 f.find.replace = r.into();
                 if args["all"].as_bool().unwrap_or(false) {
                     json!({"replaced": f.replace_all()})
@@ -923,10 +935,11 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     add(
-        info(
+        ActionInfo::new(
             "code.search",
             "Searches every file in the project (case-insensitive unless the query has capitals)",
             json!({"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}),
+            false,
         ),
         |ws, args| {
             let q = args["query"].as_str().unwrap_or_default().to_owned();
@@ -939,18 +952,20 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     add(
-        info(
+        ActionInfo::new(
             "code.files",
             "Lists the project's files (skipping target and .git)",
             json!({"type": "object"}),
+            false,
         ),
         |ws, _| Ok(json!(ws.all_files())),
     )?;
     add(
-        info(
+        ActionInfo::new(
             "code.state",
             "The code editor's open files, the active one with its cursor, and the problem counts",
             json!({"type": "object"}),
+            false,
         ),
         |ws, _| {
             let (errors, warnings) = ws.error_count();
@@ -966,16 +981,17 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     add(
-        info(
+        ActionInfo::new(
             "code.problems",
             "Errors and warnings from cargo check and the language server",
             json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+            false,
         ),
         |ws, args| {
             let filter = args
                 .get("path")
                 .and_then(Value::as_str)
-                .map(|p| ws.resolve(p))
+                .map(|p| ws.locate(p))
                 .transpose()?;
             let list: Vec<Value> = ws
                 .problems
@@ -996,7 +1012,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     add(
-        info(
+        ActionInfo::new(
             "code.panel",
             "Shows a list beside the code: files, search, problems or hidden; opens or closes the find bar; wraps long lines",
             json!({"type": "object", "properties": {
@@ -1008,6 +1024,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
                 "toggle_folder": {"type": "string"},
                 "activate": {"type": "integer", "description": "Switches to the open file at this tab index"}
             }}),
+            false,
         ),
         |ws, args| {
             if let Some(side) = args.get("side").and_then(Value::as_str) {

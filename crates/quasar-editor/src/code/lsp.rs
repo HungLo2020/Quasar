@@ -167,6 +167,7 @@ fn apply_workspace_edit(ws: &mut CodeWorkspace, edit: &WorkspaceEdit) -> Result<
         match change {
             FileChange::Edit { path, edits } => {
                 let i = ws.open(&path.to_string_lossy())?;
+                ws.files[i].writable()?;
                 let d = ws.files[i].document();
                 let edits: Vec<ReplaceEdit> = edits
                     .iter()
@@ -337,13 +338,14 @@ pub fn accept(ws: &mut CodeWorkspace, i: usize, item: &CompletionItem, start: us
     ws.touch();
 }
 
-/// Opens `path` at `at` (inside the project; files elsewhere, such as the
-/// standard library, open too).
+/// Opens `path` at `at`. Files outside the project, such as the standard
+/// library, open too, only to be read.
 pub fn goto(ws: &mut CodeWorkspace, path: &Path, at: Pos) {
     let i = match ws.index_of(path) {
         Some(i) => i,
         None => match CodeEditor::open(path) {
-            Ok(f) => {
+            Ok(mut f) => {
+                f.read_only = ws.resolve(&path.to_string_lossy()).is_err();
                 if let Some(lsp) = &mut ws.lsp {
                     lsp.open(&f);
                 }
@@ -407,16 +409,6 @@ pub fn ensure(ws: &mut CodeWorkspace) {
     }
 }
 
-fn info(name: &str, description: &str, args: Value) -> ActionInfo {
-    ActionInfo {
-        name: name.into(),
-        description: description.into(),
-        args,
-        edits_scene: false,
-        trial: false,
-    }
-}
-
 fn at_args() -> Value {
     json!({"type": "object", "properties": {
         "path": {"type": "string", "description": "File (the active one when left out)"},
@@ -477,10 +469,11 @@ fn unexpected() -> String {
 
 pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
     editor.register_action(
-        info(
+        ActionInfo::new(
             "code.complete",
             "Completions at the cursor (or line/col) from the language server",
             at_args(),
+            false,
         ),
         |editor, args| {
             let ws = workspace(editor);
@@ -511,10 +504,11 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info(
+        ActionInfo::new(
             "code.hover",
             "Type and documentation of the symbol at the cursor (or line/col)",
             at_args(),
+            false,
         ),
         |editor, args| {
             let ws = workspace(editor);
@@ -534,10 +528,11 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info(
+        ActionInfo::new(
             "code.definition",
             "Goes to the definition of the symbol at the cursor (or line/col)",
             at_args(),
+            false,
         ),
         |editor, args| {
             let ws = workspace(editor);
@@ -560,10 +555,11 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info(
+        ActionInfo::new(
             "code.references",
             "Every use of the symbol at the cursor (or line/col)",
             at_args(),
+            false,
         ),
         |editor, args| {
             let ws = workspace(editor);
@@ -579,14 +575,13 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info(
+        ActionInfo::new(
             "code.rename",
             "Renames the symbol at the cursor (or line/col) everywhere it is used; changed files stay open and unsaved",
             json!({"type": "object", "properties": {
                 "path": {"type": "string"}, "line": {"type": "integer"}, "col": {"type": "integer"},
                 "name": {"type": "string"}
-            }, "required": ["name"]}),
-        ),
+            }, "required": ["name"]}), false),
         |editor, args| {
             let ws = workspace(editor);
             let i = prepare(ws, args)?;

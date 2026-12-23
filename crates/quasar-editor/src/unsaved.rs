@@ -99,25 +99,22 @@ impl Editor {
 
 /// Registers `editor.unsaved` and `editor.save`.
 pub fn install(editor: &mut Editor) -> Result<(), String> {
-    let info = |name: &str, description: &str| ActionInfo {
-        name: name.into(),
-        description: description.into(),
-        args: json!({"type": "object", "properties": {}}),
-        edits_scene: false,
-        trial: false,
-    };
     let list = |items: Vec<Unsaved>| serde_json::to_value(items).map_err(|e| e.to_string());
     editor.register_action(
-        info(
+        ActionInfo::new(
             "editor.unsaved",
             "Lists everything with unsaved changes: the scene, documents and code files",
+            json!({"type": "object", "properties": {}}),
+            false,
         ),
         move |editor, _| list(editor.unsaved()),
     )?;
     editor.register_action(
-        info(
+        ActionInfo::new(
             "editor.save",
             "Saves everything with unsaved changes: the scene, documents and code files",
+            json!({"type": "object", "properties": {}}),
+            false,
         ),
         move |editor, _| list(editor.save_everything()?),
     )

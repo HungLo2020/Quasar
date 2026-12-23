@@ -73,6 +73,8 @@ impl Terminals {
             return Err(format!("no terminal {i}"));
         }
         self.list.remove(i);
+        // The terminals after the closed one moved up.
+        self.active -= usize::from(self.active > i);
         self.active = self.active.min(self.list.len().saturating_sub(1));
         self.revision += 1;
         Ok(())
@@ -95,16 +97,6 @@ fn root_of(editor: &Editor) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn info(name: &str, description: &str, args: Value) -> ActionInfo {
-    ActionInfo {
-        name: name.into(),
-        description: description.into(),
-        args,
-        edits_scene: false,
-        trial: false,
-    }
-}
-
 /// The terminal an action means: `args.id` or the active one (opened when
 /// there is none).
 fn target(editor: &mut Editor, args: &Value) -> Result<usize, String> {
@@ -121,14 +113,13 @@ fn target(editor: &mut Editor, args: &Value) -> Result<usize, String> {
 /// Registers the `terminal.*` actions.
 pub fn install(editor: &mut Editor) -> Result<(), String> {
     editor.register_action(
-        info(
+        ActionInfo::new(
             "terminal.new",
             "Opens a terminal running the user's shell (or command) in the project folder (or cwd)",
             json!({"type": "object", "properties": {
                 "cwd": {"type": "string"},
                 "command": {"type": "array", "items": {"type": "string"}, "description": "Program and arguments instead of the shell"}
-            }}),
-        ),
+            }}), false),
         |editor, args| {
             let root = root_of(editor);
             let cwd = args.get("cwd").and_then(Value::as_str).map_or(root.clone(), |c| root.join(c));
@@ -143,7 +134,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info(
+        ActionInfo::new(
             "terminal.send",
             "Types text into a terminal (enter=true presses Enter after it) and waits for the output to settle (wait_ms, default 500, at most timeout_ms); returns the last lines",
             json!({"type": "object", "properties": {
@@ -153,8 +144,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
                 "wait_ms": {"type": "integer"},
                 "timeout_ms": {"type": "integer"},
                 "lines": {"type": "integer"}
-            }, "required": ["text"]}),
-        ),
+            }, "required": ["text"]}), false),
         |editor, args| {
             let i = target(editor, args)?;
             let t = &mut terminals(editor).list[i];
@@ -170,11 +160,10 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info(
+        ActionInfo::new(
             "terminal.read",
             "The last lines of a terminal's scrollback and screen as text",
-            json!({"type": "object", "properties": {"id": {"type": "integer"}, "lines": {"type": "integer"}}}),
-        ),
+            json!({"type": "object", "properties": {"id": {"type": "integer"}, "lines": {"type": "integer"}}}), false),
         |editor, args| {
             let i = target(editor, args)?;
             let t = &mut terminals(editor).list[i];
@@ -182,10 +171,11 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info(
+        ActionInfo::new(
             "terminal.close",
             "Closes a terminal (ends its program)",
             json!({"type": "object", "properties": {"id": {"type": "integer"}}}),
+            false,
         ),
         |editor, args| {
             let terms = terminals(editor);
@@ -198,7 +188,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info("terminal.list", "The open terminals", json!({"type": "object"})),
+        ActionInfo::new("terminal.list", "The open terminals", json!({"type": "object"}), false),
         |editor, _| {
             let terms = terminals(editor);
             Ok(Value::Array(
@@ -212,7 +202,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info("terminal.select", "Shows a terminal's tab", json!({"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]})),
+        ActionInfo::new("terminal.select", "Shows a terminal's tab", json!({"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}), false),
         |editor, args| {
             let terms = terminals(editor);
             let i = args["id"].as_u64().unwrap_or(0) as usize;

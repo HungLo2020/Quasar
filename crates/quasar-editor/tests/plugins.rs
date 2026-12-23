@@ -818,6 +818,132 @@ fn tile_map_brush_flood_pick_select_and_stamp() {
     assert!(e.perform(ActionRequest::new("undo", json!({}))).is_err() || tile_map(&e) == before);
 }
 
+/// A drag that leaves a map with a fixed size paints what is in it.
+#[cfg(feature = "tilemap")]
+#[test]
+fn a_tile_map_is_painted_up_to_its_edge() {
+    use quasar_editor::ViewMode;
+    use quasar_editor::plugin::ToolInput;
+    use quasar_editor::tools::tilemap::{Stamp, gid_at};
+    let (_dir, mut e) = island_editor();
+    let set = |e: &mut Editor, s: Value| {
+        let args = json!({"tool": "tilemap.paint", "settings": s});
+        act(e, "tool.set", args);
+    };
+    let layer = act(&mut e, "tilemap.layer.add", json!({"name": "work"}))["layer"].clone();
+    let l = layer.as_u64().unwrap() as u32;
+    set(&mut e, json!({"layer": layer, "gid": 3}));
+    let drag = |e: &mut Editor, from: [f32; 2], to: [f32; 2], control: bool| {
+        let input = ToolInput {
+            mode: ViewMode::TwoD,
+            rays: Vec::new(),
+            ground: [from, to].map(|[x, y]| Some([x, y, 0.0])).to_vec(),
+            shift: false,
+            control,
+            dragged: true,
+        };
+        let tool = e.plugins().tool("tilemap.paint").unwrap().clone();
+        (tool.gesture)(e, &input).map(|request| e.perform(request).unwrap())
+    };
+    // Rows go down, places in the scene go up.
+    let done = drag(&mut e, [2.5, -0.5], [-2.5, -0.5], false).unwrap();
+    assert_eq!(done["cells"], 3);
+    assert_eq!(gid_at(&tile_map(&e), l, 0, 0), 3);
+    let done = drag(&mut e, [1.5, -1.5], [-9.5, 9.5], true).unwrap();
+    assert_eq!(done["cells"], 4);
+    assert!(drag(&mut e, [-5.5, 5.5], [-1.5, 1.5], true).is_none());
+    assert!(drag(&mut e, [-5.5, 5.5], [-1.5, 1.5], false).is_none());
+
+    let width = tile_map(&e).width as i32;
+    let stamp = Stamp {
+        width: 3,
+        height: 2,
+        gids: vec![5; 6],
+    };
+    set(&mut e, json!({ "stamp": stamp }));
+    let x = width as f32 - 1.5;
+    let done = drag(&mut e, [x, -3.5], [x, -3.5], false).unwrap();
+    assert_eq!(done["cells"], 4);
+    assert_eq!(gid_at(&tile_map(&e), l, width - 1, 4), 5);
+
+    // Where nobody drags, a tile outside is a mistake.
+    let outside = json!({"cells": [[0, 0], [-1, 0]], "gid": 3});
+    let refused = e.perform(ActionRequest::new("tilemap.paint", outside));
+    assert!(refused.is_err());
+}
+
+#[cfg(feature = "tilemap")]
+#[test]
+fn tile_map_actions_refuse_a_layer_that_is_not_there() {
+    let (_dir, mut e) = island_editor();
+    let map = tile_map(&e);
+    for layer in [json!(99), json!(4294967297u64), json!("ground")] {
+        for (action, args) in [
+            ("tilemap.erase", json!({"cells": [[3, 3]], "layer": layer})),
+            ("tilemap.layer.remove", json!({ "layer": layer })),
+            ("tilemap.object.add", json!({ "layer": layer })),
+        ] {
+            let refused = e.perform(ActionRequest::new(action, args));
+            assert!(refused.is_err(), "{action} {layer}");
+        }
+    }
+    assert_eq!(tile_map(&e), map);
+}
+
+/// Every pointer move works out what a stamp would paint.
+#[cfg(feature = "tilemap")]
+#[test]
+fn a_large_stamp_does_not_hold_up_the_view() {
+    use quasar_editor::ViewMode;
+    use quasar_editor::plugin::ToolInput;
+    use quasar_editor::tools::tilemap::Stamp;
+    use quasar_editor::view::ViewCamera;
+    let (dir, mut e) = island_editor();
+    let map = json!({"path": "wide.tilemap.json", "image": "atlas.png", "tile_width": 16, "tile_height": 16});
+    act(&mut e, "tilemap.new", map);
+    act(&mut e, "doc.open", json!({"path": "wide.tilemap.json"}));
+    act(&mut e, "tool.select", json!({"tool": "tilemap.paint"}));
+    let stamp = Stamp {
+        width: 256,
+        height: 256,
+        gids: vec![1; 256 * 256],
+    };
+    let args = json!({"tool": "tilemap.paint", "settings": {"stamp": stamp}});
+    act(&mut e, "tool.set", args);
+    let view = ViewCamera::new(&e.state().camera, Rect::new(0.0, 0.0, 320.0, 320.0));
+    let input = ToolInput {
+        mode: ViewMode::ThreeD,
+        rays: Vec::new(),
+        ground: vec![Some([0.5, 0.0, 0.5]); 2],
+        shift: false,
+        control: false,
+        dragged: false,
+    };
+    let tool = e.plugins().tool("tilemap.paint").unwrap().clone();
+    let begun = std::time::Instant::now();
+    tool.paint.unwrap()(&e, &view, Some(&input));
+    let took = begun.elapsed();
+    assert!(took.as_secs_f32() < 2.0, "{took:?}");
+    drop(dir);
+}
+
+#[cfg(feature = "tilemap")]
+#[test]
+fn a_very_large_tile_map_has_no_tiles_at_first() {
+    use quasar_editor::tools::tilemap::{TileMapDoc, gid_at};
+    let (_dir, mut e) = island_editor();
+    let path = "large.tilemap.json";
+    let new = json!({"path": path, "image": "atlas.png", "tile_width": 16, "tile_height": 16,
+        "width": 100_000, "height": 100_000});
+    act(&mut e, "tilemap.new", new);
+    act(&mut e, "doc.open", json!({ "path": path }));
+    act(&mut e, "tilemap.layer.add", json!({"name": "more"}));
+    let paint = json!({"cells": [[99_999, 99_999]], "gid": 2, "layer": 2});
+    act(&mut e, "tilemap.paint", paint);
+    let doc = e.documents().get_as::<TileMapDoc>(path).unwrap();
+    assert_eq!(gid_at(&doc.map, 2, 99_999, 99_999), 2);
+}
+
 #[cfg(feature = "tilemap")]
 #[test]
 fn tile_map_layers_objects_and_properties_round_trip() {
@@ -850,7 +976,8 @@ fn tile_map_layers_objects_and_properties_round_trip() {
     act(
         &mut e,
         "tilemap.object.set",
-        json!({"layer": objects, "id": id, "x": 64.0}),
+        json!({"layer": objects, "id": id, "x": 64.0,
+               "properties": [{"name": "locked", "type": "bool", "value": true}]}),
     );
     act(
         &mut e,
@@ -907,6 +1034,10 @@ fn tile_map_layers_objects_and_properties_round_trip() {
         panic!("an object layer");
     };
     assert_eq!((list[0].x, list[0].class.as_str()), (64.0, "trigger"));
+    assert_eq!(
+        quasar_tilemap::property(&list[0].properties, "locked"),
+        Some(&json!(true))
+    );
     assert_eq!(
         quasar_tilemap::property(&list[0].properties, "to"),
         Some(&json!("cave"))

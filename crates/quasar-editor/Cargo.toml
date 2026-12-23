@@ -109,6 +109,7 @@ quasar-text-view = { workspace = true, features = ["ui"] }
 quasar-assets.workspace = true
 quasar-window = { workspace = true, optional = true }
 quasar-input.workspace = true
+percent-encoding = "2"
 quasar-icons = { workspace = true, optional = true }
 quasar-frame = { workspace = true, optional = true, features = ["vulkan", "png"] }
 quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "vulkan"] }

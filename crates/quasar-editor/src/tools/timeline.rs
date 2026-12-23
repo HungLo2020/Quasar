@@ -115,13 +115,7 @@ pub fn anim_value(v: &Value) -> Result<AnimValue, String> {
 }
 
 fn doc_for<'a>(editor: &'a Editor, args: &Value) -> Result<&'a ClipDoc, String> {
-    match doc_path(args) {
-        Some(p) => editor
-            .documents()
-            .get_as::<ClipDoc>(&crate::docs::clean_path(p)?),
-        None => editor.active_as::<ClipDoc>().map(|(_, d)| d),
-    }
-    .ok_or_else(|| "open a clip first (doc.open a .clip.json)".into())
+    super::doc_for(editor, args, "open a clip first (doc.open a .clip.json)")
 }
 
 fn num(args: &Value, key: &str) -> Result<f32, String> {
