@@ -61,7 +61,7 @@ are: moving, joined, and with their finished shapes.
 
 ### Vehicles
 
-With `dim3`, `vehicle3::Vehicle` drives a rigid body of yours on wheels or tracks:
+With `vehicles`, `vehicle3::Vehicle` drives a rigid body of yours on wheels or tracks:
 springs, engine, brakes, steering and grip, one call before each step of the
 world. See [Vehicles](../../docs/vehicles.md#in-a-physics-world-of-your-own).
 

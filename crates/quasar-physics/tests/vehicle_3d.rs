@@ -2,7 +2,7 @@
 #![cfg(feature = "vehicles")]
 use quasar_physics::dim3::{PhysicsWorld, WorldConfig};
 use quasar_physics::rapier3d::prelude::*;
-use quasar_physics::vehicle3::{Controls, Setup, Vehicle, Wheel};
+use quasar_physics::vehicle3::{Controls, Drive, Setup, Vehicle, Wheel};
 
 const H: f32 = 1.0 / 60.0;
 
@@ -226,4 +226,31 @@ fn nonsense_does_no_harm() {
     let (controls, filter) = (Controls::wheels(1.0, 0.0, 0.0), QueryFilter::default());
     t.vehicle.drive(&mut t.world, t.body, controls, filter, H);
     assert_eq!(t.vehicle, before);
+}
+
+/// On the moon the wheels hold less, so a bend has to be wider.
+#[test]
+fn it_steers_less_where_it_weighs_less() {
+    let steered = |gravity: f32| {
+        let mut t = Test::new(car());
+        t.world.set_gravity([0.0, gravity, 0.0]).unwrap();
+        t.world.bodies[t.body].set_linvel(Vector::NEG_Z * 12.0, true);
+        t.run(Controls::wheels(0.0, 1.0, 0.0), 10);
+        t.vehicle.wheels[0].state.steered.to_radians().tan()
+    };
+    let part = steered(-1.6) / steered(-9.81);
+    assert!((part - 1.6 / 9.81).abs() < 0.03, "{part}");
+
+    let turn = |gravity: f32| {
+        let mut t = Test::new(tank());
+        t.world.set_gravity([0.0, gravity, 0.0]).unwrap();
+        t.vehicle.state.speed = 12.0;
+        let controls = t.vehicle.track_controls(&t.world, t.body, 0.5, 1.0, 0.0);
+        let Drive::Tracks { left, right } = controls.drive else {
+            panic!("{controls:?}");
+        };
+        left - right
+    };
+    let part = turn(-1.6) / turn(-9.81);
+    assert!((part - 1.6 / 9.81).abs() < 0.01, "{part}");
 }

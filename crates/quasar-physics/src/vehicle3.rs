@@ -434,10 +434,17 @@ fn within(value: f32, least: f32, most: f32) -> f32 {
 }
 
 /// The most that steering makes sense for: as sharp a bend as the wheels
-/// can hold at this speed.
-fn sharpest(speed: f32, length: f32, grip: f32) -> f32 {
-    let bend = length * grip * PULL * 1.3 / (speed * speed).max(1e-3);
+/// can hold at this speed when `load` presses them down.
+fn sharpest(speed: f32, length: f32, grip: f32, load: f32) -> f32 {
+    let bend = length * grip * load * 1.3 / (speed * speed).max(1e-3);
     bend.atan().to_degrees()
+}
+
+/// How strongly a body is pulled onto its wheels, for each unit of its mass.
+fn load(world: &PhysicsWorld, body: &RigidBody) -> f32 {
+    let down = body.position().rotation * Vector::NEG_Y;
+    // Something is left where nothing pulls, so that it can still be steered.
+    (world.gravity * body.gravity_scale()).dot(down).max(0.1)
 }
 
 /// The tracks of a vehicle, left and right, in one step.
@@ -455,6 +462,34 @@ impl Vehicle {
             wheels,
             state: VehicleState::default(),
         }
+    }
+
+    /// What to do with tracks to drive `body` like a vehicle on wheels:
+    /// `throttle` and `steer` as in [`Drive::Wheels`]. It slows down for a
+    /// bend, and bends no sharper than the tracks can hold at this speed.
+    pub fn track_controls(
+        &self,
+        world: &PhysicsWorld,
+        body: RigidBodyHandle,
+        throttle: f32,
+        steer: f32,
+        brake: f32,
+    ) -> Controls {
+        let setup = self.setup.sound();
+        let (throttle, steer) = (within(throttle, -1.0, 1.0), within(steer, -1.0, 1.0));
+        let sides = self.wheels.iter().map(|w| w.at.x);
+        let (left, right) = sides.fold((f32::MAX, f32::MIN), |(l, r), x| (l.min(x), r.max(x)));
+        let grip = self.wheels.iter().map(|w| w.grip).fold(0.0, f32::max);
+        let load = world.bodies.get(body).map_or(PULL, |b| load(world, b));
+        let hold = grip * setup.track_side_grip * load;
+        let sharpest = hold * (right - left).max(0.1) * 0.5 / self.state.speed.abs().max(1e-3);
+        // In speeds, so that it turns on the spot though it goes back slower.
+        let (top, reverse) = (setup.top_speed.max(1e-3), setup.reverse_speed.max(1e-3));
+        let part = |speed: f32| speed / if speed < 0.0 { reverse } else { top };
+        let turn = steer * reverse.min(top).min(sharpest);
+        let ahead = throttle * if throttle < 0.0 { reverse } else { top };
+        let ahead = ahead.clamp(turn.abs() - reverse, top - turn.abs());
+        Controls::tracks(part(ahead + turn), part(ahead - turn), brake)
     }
 
     /// Pushes `body` by what its wheels do in a step of `h` seconds, and
@@ -516,7 +551,7 @@ impl Vehicle {
             (left, right) = (left.min(w.at.x), right.max(w.at.x));
         }
         let grip = wheels.iter().map(|w| w.grip).fold(0.0, f32::max);
-        let most = sharpest(speed, (back - front).max(0.1), grip);
+        let most = sharpest(speed, (back - front).max(0.1), grip, load(world, body));
         for (w, own) in wheels.iter().zip(&mut self.wheels) {
             let to = match controls.drive {
                 Drive::Wheels { steer, .. } => steer * w.steers,

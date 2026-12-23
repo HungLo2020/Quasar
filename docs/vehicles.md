@@ -129,6 +129,8 @@ world.step_fixed();
 
 - `Controls::tracks(left, right, brake)` drives each side on its own, from -1 to
   1.
+- `Vehicle::track_controls` makes those of a throttle and a steer, as the component
+  does with `"tracks": true`.
 - `Wheel::turn` is how a wheel is mounted: its spring goes along +Y and it rolls
   to -Z.
 - `Wheel::state` tells which collider it stands on, where, how far its spring is

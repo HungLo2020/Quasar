@@ -42,7 +42,7 @@ those from becoming two engines:
    covers features added for one game's issue. If the component should not have
    it, the issue or the commit says why.
 
-For example, `quasar_physics::dim3::Vehicle` works out suspension, grip and
+For example, `quasar_physics::vehicle3::Vehicle` works out suspension, grip and
 steering. The `Vehicle` component in `quasar-components` holds its settings, and
 the physics systems in `quasar-systems` pass them on.
 
