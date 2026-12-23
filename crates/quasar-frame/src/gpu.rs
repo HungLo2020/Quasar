@@ -1,0 +1,162 @@
+//! The device and its queue: opening, submitting work and catching errors.
+use crate::error::no_device;
+use crate::{FrameReport, GraphicsResult, error, nanos, timing};
+use std::{
+    future::Future,
+    sync::Arc,
+    task::{Context, Poll, Wake, Waker},
+    time::Instant,
+};
+use vulkanic_gal::*;
+
+/// Native startup helper. It parks instead of spinning while asynchronous initialization wakes it.
+pub fn block_on<T>(future: impl Future<Output = T>) -> T {
+    struct Thread(std::thread::Thread);
+    impl Wake for Thread {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Thread(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::park(),
+        }
+    }
+}
+
+/// Convenience owner only. Fields are unmodified upstream objects and may be shared directly.
+pub struct Gpu {
+    pub instance: Instance,
+    pub adapter: Adapter,
+    pub device: Device,
+    pub queue: Queue,
+    timestamps: std::sync::atomic::AtomicBool,
+}
+impl Gpu {
+    pub fn headless() -> GraphicsResult<Self> {
+        let instance = Instance::new(InstanceDescriptor::new_without_display_handle_from_env());
+        Self::request(instance, None)
+    }
+    pub fn request(instance: Instance, surface: Option<&Surface<'_>>) -> GraphicsResult<Self> {
+        let adapter = block_on(util::initialize_adapter_from_env_or_default(
+            &instance, surface,
+        ))
+        .map_err(no_device)?;
+        // Optional capabilities are requested only when the adapter has them;
+        // renderers check `device.features()` and fall back otherwise.
+        let optional = Features::TIMESTAMP_QUERY
+            | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+            | Features::INDIRECT_FIRST_INSTANCE
+            | Features::MULTI_DRAW_INDIRECT_COUNT
+            | Features::PIPELINE_CACHE;
+        let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor {
+            label: Some("Quasar shared device"),
+            required_features: adapter.features() & optional,
+            required_limits: adapter.limits(),
+            experimental_features: ExperimentalFeatures::disabled(),
+            memory_hints: MemoryHints::Performance,
+            trace: Trace::Off,
+        }))
+        .map_err(|e| {
+            error(format!(
+                "requesting device on {} ({:?}): {e}",
+                adapter.get_info().name,
+                adapter.get_info().backend
+            ))
+        })?;
+        Ok(Self::from_parts(instance, adapter, device, queue))
+    }
+    /// Adopt caller-created native objects without creating or translating a device.
+    /// All four objects must belong to the same upstream instance/adapter/device.
+    pub fn from_parts(instance: Instance, adapter: Adapter, device: Device, queue: Queue) -> Self {
+        Self {
+            instance,
+            adapter,
+            device,
+            queue,
+            timestamps: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+    /// Enable optional per-frame native timestamp queries. Disabled for
+    /// ordinary rendering. When on (and the adapter supports timestamp
+    /// queries inside encoders, see [`Self::gpu_timestamps_supported`]),
+    /// [`FrameReport::gpu_frame_nanos`] is filled for every frame, including
+    /// headless [`OffscreenTarget::render`](crate::OffscreenTarget::render) benchmarks.
+    pub fn set_gpu_timestamps(&self, enabled: bool) {
+        self.timestamps
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Whether the device can time frames (see [`Self::set_gpu_timestamps`]).
+    pub fn gpu_timestamps_supported(&self) -> bool {
+        self.device
+            .features()
+            .contains(Features::TIMESTAMP_QUERY | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS)
+    }
+    /// Whether frames are currently timed.
+    pub fn gpu_timestamps_enabled(&self) -> bool {
+        self.timestamps.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn wait(&self) -> GraphicsResult<()> {
+        self.device
+            .poll(PollType::wait_indefinitely())
+            .map(|_| ())
+            .map_err(error)
+    }
+    pub fn encoder(&self, label: &str) -> CommandEncoder {
+        self.device
+            .create_command_encoder(&CommandEncoderDescriptor { label: Some(label) })
+    }
+}
+
+/// Return upstream validation, internal and allocation errors through native scopes.
+pub fn validation_scope<T>(gpu: &Gpu, operation: impl FnOnce() -> T) -> GraphicsResult<T> {
+    let validation = gpu.device.push_error_scope(ErrorFilter::Validation);
+    let internal = gpu.device.push_error_scope(ErrorFilter::Internal);
+    let allocation = gpu.device.push_error_scope(ErrorFilter::OutOfMemory);
+    let value = operation();
+    let allocation_error = block_on(allocation.pop());
+    let internal_error = block_on(internal.pop());
+    let validation_error = block_on(validation.pop());
+    if let Some(e) = allocation_error.or(internal_error).or(validation_error) {
+        Err(error(e))
+    } else {
+        Ok(value)
+    }
+}
+
+/// Bind group entries from `(binding, resource)` pairs, for
+/// `BindGroupDescriptor::entries`.
+pub fn bind_entries<'a, const N: usize>(
+    entries: [(u32, BindingResource<'a>); N],
+) -> [BindGroupEntry<'a>; N] {
+    entries.map(|(binding, resource)| BindGroupEntry { binding, resource })
+}
+
+pub fn record_and_submit(
+    gpu: &Gpu,
+    prepare: impl FnOnce(&Gpu) -> GraphicsResult<Vec<CommandBuffer>>,
+) -> GraphicsResult<(SubmissionIndex, FrameReport)> {
+    let started = Instant::now();
+    let mut commands = prepare(gpu)?;
+    let gpu_timing = timing::time_frame(gpu, &mut commands);
+    let prepare_nanos = nanos(started.elapsed());
+    let submit = Instant::now();
+    let index = gpu.queue.submit(commands);
+    Ok((
+        index,
+        FrameReport {
+            gpu_timing,
+            prepare_nanos,
+            submit_nanos: nanos(submit.elapsed()),
+            cpu_frame_nanos: nanos(started.elapsed()),
+            ..Default::default()
+        },
+    ))
+}

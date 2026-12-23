@@ -14,6 +14,29 @@ impl GpuTiming {
     }
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct FrameReport {
+    pub prepare_nanos: u64,
+    pub submit_nanos: u64,
+    pub acquire_nanos: u64,
+    pub present_nanos: u64,
+    pub wait_nanos: u64,
+    pub cpu_frame_nanos: u64,
+    pub blocking_waits: u64,
+    /// GPU time of the frame's command buffers. `None` unless timestamp
+    /// queries are on: call [`Gpu::set_gpu_timestamps`]`(true)` (off by
+    /// default, so ordinary rendering pays nothing) on a GPU that supports
+    /// `TIMESTAMP_QUERY` and `TIMESTAMP_QUERY_INSIDE_ENCODERS`. Applies to
+    /// surface frames and [`OffscreenTarget::render`](crate::OffscreenTarget::render) alike.
+    pub gpu_frame_nanos: Option<u64>,
+    /// Raw timestamps behind [`Self::gpu_frame_nanos`].
+    pub gpu_timing: Option<GpuTiming>,
+}
+
+pub fn nanos(duration: std::time::Duration) -> u64 {
+    duration.as_nanos().min(u64::MAX as u128) as u64
+}
+
 /// How long the GPU took for one step of a frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuStep {
