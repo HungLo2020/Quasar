@@ -1,5 +1,6 @@
 //! Maps made of tiles.
 use crate::GlobalTransform;
+use crate::transform::Transform;
 use quasar_ecs::prelude::*;
 use quasar_math::Vec3;
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 /// map's solid tiles stop what moves: those with a boolean property `solid`,
 /// and every tile of a layer that has it.
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
 #[serde(default)]
 pub struct TileMap {
     /// A map in the asset folder: Tiled's `.tmj`, or `.tilemap.json`.

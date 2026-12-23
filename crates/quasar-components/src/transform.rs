@@ -153,7 +153,11 @@ pub(crate) fn propagate(world: &mut World) {
     );
     type Any = (Allow<Resting>, Allow<Disabled>);
     fn place(
-        (transform, global, children): (&Transform, Option<Mut<GlobalTransform>>, Option<&Children>),
+        (transform, global, children): (
+            &Transform,
+            Option<Mut<GlobalTransform>>,
+            Option<&Children>,
+        ),
         parent: Option<Affine3A>,
         next: &mut Vec<(Entity, Affine3A)>,
     ) {

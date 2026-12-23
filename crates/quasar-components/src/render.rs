@@ -7,6 +7,7 @@
 //! viewport both use, so a scene looks the same in both. Sizes are in
 //! world units, angles in degrees, colours linear RGBA, and asset paths
 //! relative to the game's asset folder.
+use crate::transform::Transform;
 use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +69,7 @@ impl Default for Projection {
 /// A view into the world. It looks along its transform's -Z with +Y up.
 /// The active camera with the lowest `order` draws the game window.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
 #[serde(default)]
 pub struct Camera {
     pub projection: Projection,
@@ -154,6 +156,7 @@ pub enum Shape {
 
 /// Draws a shape at the entity's transform.
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
 #[serde(default)]
 pub struct Mesh {
     pub shape: Shape,
@@ -383,6 +386,7 @@ impl AnimationState {
 /// look along -Z with an orthographic [`Camera`]). Higher `layer`s draw on
 /// top of lower ones at the same depth.
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
 #[serde(default)]
 pub struct Sprite {
     /// A PNG in the asset folder, a sheet (`.sprites.json`, see
@@ -441,6 +445,7 @@ pub enum LightKind {
 
 /// Lights meshes.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
 #[serde(default)]
 pub struct Light {
     pub kind: LightKind,
@@ -475,6 +480,7 @@ impl Default for Light {
 /// A line of text facing +Z, drawn unlit; `size` is its height in world
 /// units.
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
 #[serde(default)]
 pub struct Text {
     pub text: String,

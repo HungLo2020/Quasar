@@ -74,6 +74,9 @@ feature reads it. The sound decoders for these formats come from
 | Sound | `Sound`, `SoundListener` |
 | On-screen UI | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiSlot`, `UiSlots`, `UiTip`, `UiEffect` |
 
+What is drawn (`Mesh`, `Camera`, `Light`, `Sprite`, `Text`, `TileMap`, `Light2d`) gets a
+`Transform` along with it if you give it none.
+
 In a scene file, fields that are left out have their usual value:
 
 ```json
