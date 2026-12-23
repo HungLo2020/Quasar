@@ -1,6 +1,6 @@
 //! Landscapes in a running game.
 use quasar_components::physics::{Body, Character, CharacterState, Collider};
-use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
+use quasar_components::{AssetRoot, Camera, ComponentsPlugin, Elsewhere, Transform};
 use quasar_math::Vec3;
 use quasar_runtime::prelude::*;
 use quasar_systems::physics::{Physics, PhysicsPlugin};
@@ -165,4 +165,74 @@ fn files_make_it_and_mistakes_are_told() {
     run(&mut app, 1);
     let land = app.world().get::<TerrainLand>(entity).unwrap();
     assert_eq!(land.ground(140.0, 0.0), Some("snow"));
+}
+
+fn dig(app: &mut App, entity: Entity) {
+    let mut land = app.world_mut().get_mut::<TerrainLand>(entity).unwrap();
+    land.apply(&brush(0.0, 0.0, 6.0), &Stroke::Raise(-3.0))
+        .unwrap();
+}
+
+#[test]
+fn a_save_that_fails_is_tried_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("land");
+    // Nothing can be written into it.
+    std::fs::write(&path, "in the way").unwrap();
+    let terrain = Terrain {
+        saves: path.to_str().unwrap().into(),
+        ..Terrain::default()
+    };
+    let (mut app, entity) = app(terrain);
+    run(&mut app, 1);
+    dig(&mut app, entity);
+    let mut land = app.world_mut().get_mut::<TerrainLand>(entity).unwrap();
+    for _ in 0..2 {
+        assert!(land.save().is_err());
+        assert_eq!(land.problems().len(), 1);
+    }
+    std::fs::remove_file(&path).unwrap();
+    land.save().unwrap();
+    assert!(land.problems().is_empty());
+    assert!(path.read_dir().unwrap().next().is_some());
+}
+
+#[test]
+fn what_was_dug_is_there_when_the_terrain_comes_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let terrain = Terrain {
+        saves: folder.path().join("land").to_str().unwrap().into(),
+        ..Terrain::default()
+    };
+    let (mut app, mut entity) = app(terrain.clone());
+    // It goes with its entity, and without it.
+    for whole in [true, false] {
+        run(&mut app, 1);
+        dig(&mut app, entity);
+        run(&mut app, 1);
+        if whole {
+            app.world_mut().despawn(entity);
+        } else {
+            app.world_mut().entity_mut(entity).remove::<Terrain>();
+        }
+        run(&mut app, 1);
+        entity = app.world_mut().spawn(terrain.clone()).id();
+    }
+    run(&mut app, 1);
+    let land = app.world().get::<TerrainLand>(entity).unwrap();
+    assert_eq!(land.height(0.0, 0.0), Some(-6.0));
+}
+
+#[test]
+fn the_land_is_seen_from_the_camera_of_this_player() {
+    let (mut app, entity) = app(Terrain::default());
+    let world = app.world_mut();
+    let camera = |y: f32| (Camera::default(), Transform::from_xyz(100.0, y, 0.0));
+    world.spawn((camera(500.0), Elsewhere));
+    world.spawn(camera(15.0));
+    world.spawn((camera(300.0), Elsewhere));
+    run(&mut app, 1);
+    app.world_mut().run_schedule(Extract);
+    let view = app.world().get::<TerrainView>(entity).unwrap();
+    assert_eq!(view.above(), 5.0);
 }

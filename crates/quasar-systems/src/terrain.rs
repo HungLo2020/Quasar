@@ -21,9 +21,10 @@
 //! }
 //! # let _ = (explode, dunes);
 //! ```
+use crate::changes::{ChangeLog, RECHECK, Saving, next_id};
 use crate::foliage;
 use quasar_assets::{AssetFiles, Seen};
-use quasar_components::{AssetRoot, GlobalTransform, InLevel, MotionSystems};
+use quasar_components::{AssetRoot, GlobalTransform, InLevel, MotionSystems, Viewpoint};
 use quasar_ecs::prelude::*;
 use quasar_jobs::{JobError, JobHandle};
 use quasar_math::Vec3;
@@ -31,9 +32,9 @@ use quasar_runtime::{App, EngineJobs, Extract, FrameTime, JobsPlugin, Plugin, Pr
 use quasar_terrain::{Changes, Detail, DetailSettings, LandSettings, Node, PictureShape, Squares};
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub use quasar_components::Terrain;
 pub use quasar_terrain::Tile;
@@ -42,10 +43,6 @@ pub use quasar_terrain::{
     MAX_GROUNDS, Stroke, TerrainShape, set_ground,
 };
 
-/// How often files are looked at for changes.
-const RECHECK: Duration = Duration::from_secs(1);
-/// Changes are saved this long after the first of them.
-const SAVE_AFTER: Duration = Duration::from_secs(1);
 /// Squares that the drawing thread makes itself in a frame after the land
 /// was changed, so that a brush is seen at once.
 const AT_ONCE: usize = 6;
@@ -100,11 +97,10 @@ pub struct TerrainLand {
     files: Seen,
     looked: Instant,
     saves: Option<PathBuf>,
-    since: Option<Instant>,
+    saving: Saving,
     problems: Vec<String>,
-    /// Where it was changed, in order, and how many are forgotten.
-    changed: Vec<Area>,
-    forgotten: u64,
+    /// Where it was changed.
+    changed: ChangeLog<Area>,
     /// Of this making of it.
     id: u64,
 }
@@ -151,43 +147,45 @@ impl TerrainLand {
 
     /// How many changes there were. See [`Self::changed_since`].
     pub fn version(&self) -> u64 {
-        self.forgotten + self.changed.len() as u64
+        self.changed.version()
     }
 
     /// Where the land changed since it had a version, or `None` when that is
     /// too long ago to tell.
     pub fn changed_since(&self, version: u64) -> Option<&[Area]> {
-        let from = version.checked_sub(self.forgotten)?;
-        self.changed.get(from as usize..)
+        self.changed.since(version)
     }
 
     fn note(&mut self) {
-        self.changed.extend(self.land.take_changed());
-        if self.changed.len() > REMEMBERED {
-            let old = self.changed.len() - REMEMBERED / 2;
-            self.changed.drain(..old);
-            self.forgotten += old as u64;
-        }
+        self.changed.note(self.land.take_changed());
         if self.land.has_unsaved() && self.saves.is_some() {
-            self.since.get_or_insert_with(Instant::now);
+            self.saving.wait();
         }
     }
 
-    /// Saves what was changed while playing, now.
+    /// Saves what was changed while playing, now. This also happens by itself
+    /// a moment after a change, and when the terrain goes away. When it
+    /// fails, it is tried again.
     pub fn save(&mut self) -> Result<(), String> {
-        self.since = None;
-        let Some(folder) = &self.saves else {
-            return Ok(());
+        let result = match self.saves.clone() {
+            Some(folder) if self.land.has_unsaved() => self.write(&folder),
+            _ => Ok(()),
         };
-        let which = self.land.take_unsaved();
-        self.land
-            .changes()
-            .save(folder, &which, self.land.grounds())
-            .map_err(|e| format!("{}: {e}", folder.display()))
+        self.saving.went("terrain", &result, &mut self.problems);
+        result
     }
 
-    /// Writes everything that was changed into the folder
+    fn write(&mut self, folder: &Path) -> Result<(), String> {
+        let (changes, which) = (self.land.changes(), self.land.unsaved());
+        let written = changes.save(folder, which, self.land.grounds());
+        written.map_err(|e| format!("{}: {e}", folder.display()))?;
+        self.land.take_unsaved();
+        Ok(())
+    }
+
+    /// Writes what was changed and is not saved yet into the folder
     /// [`Terrain::changes`], which is what a tool does that edits the scene.
+    /// What is already in [`Terrain::saves`] stays there only.
     pub fn write_changes(&mut self, files: &AssetFiles) -> Result<(), String> {
         if self.from.changes.is_empty() {
             return Err("the terrain has no folder for its changes".into());
@@ -195,20 +193,16 @@ impl TerrainLand {
         let folder = files
             .disk_path(&self.from.changes)
             .ok_or("the game's files are packed and can't be written")?;
-        let which = self.land.take_unsaved();
-        let written = self
-            .land
-            .changes()
-            .save(&folder, &which, self.land.grounds());
+        let written = self.write(&folder);
         self.files.renew(files);
-        written.map_err(|e| format!("{}: {e}", folder.display()))
+        written
     }
 }
 
-fn next_id() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
+impl Drop for TerrainLand {
+    fn drop(&mut self) {
+        let _ = self.save();
+    }
 }
 
 /// A file or folder that is not among the game's files, but where the game
@@ -244,10 +238,9 @@ fn start(terrain: &Terrain, files: &AssetFiles, generators: &TerrainGenerators) 
         files: seen,
         looked: Instant::now(),
         saves: (!terrain.saves.is_empty()).then(|| PathBuf::from(&terrain.saves)),
-        since: None,
+        saving: Saving::default(),
         problems,
-        changed: Vec::new(),
-        forgotten: 0,
+        changed: ChangeLog::new(REMEMBERED),
         id: next_id(),
     }
 }
@@ -407,9 +400,7 @@ fn load_terrains(
             again = !land.land.has_unsaved() && !land.files.is_current(&root);
         }
         if again {
-            if let Err(e) = land.save() {
-                eprintln!("terrain: {e}");
-            }
+            let _ = land.save();
             *land = start(terrain, &root, &generators);
         }
         if land.from.amounts != terrain.amounts {
@@ -418,11 +409,8 @@ fn load_terrains(
         if land.from != *terrain {
             land.from = terrain.clone();
         }
-        if land.since.is_some_and(|s| s.elapsed() >= SAVE_AFTER)
-            && let Err(e) = land.save()
-        {
-            eprintln!("terrain: {e}");
-            land.problems.push(e);
+        if land.saving.is_due() {
+            let _ = land.save();
         }
     }
 }
@@ -430,9 +418,7 @@ fn load_terrains(
 /// `Shutdown`: everything that was changed is in its file.
 fn save_terrains(mut lands: Query<&mut TerrainLand>) {
     for mut land in &mut lands {
-        if let Err(e) = land.save() {
-            eprintln!("terrain: {e}");
-        }
+        let _ = land.save();
     }
 }
 
@@ -562,7 +548,7 @@ fn view_terrains(
         &InLevel,
         Option<&mut TerrainView>,
     )>,
-    eye: crate::eye::Eye,
+    view: Viewpoint,
     time: Option<Res<FrameTime>>,
     jobs: Res<EngineJobs>,
     mut commands: Commands,
@@ -570,7 +556,8 @@ fn view_terrains(
     if terrains.is_empty() {
         return;
     }
-    let ((at, wait), seen) = (eye.get(), eye.level());
+    let (at, seen) = (view.eye().unwrap_or_default(), view.level());
+    let wait = view.waits();
     let seconds = time.map_or(0.0, |t| t.delta.as_secs_f32());
     for (entity, terrain, land, place, level, view) in &mut terrains {
         let eye_in = TerrainLand::inside(place, at);

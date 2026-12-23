@@ -31,26 +31,25 @@
 //! }
 //! # let _ = chop;
 //! ```
+use crate::changes::{ChangeLog, RECHECK, Saving, next_id};
 use crate::files::text;
 use crate::terrain::{RestoredLand, TerrainLand, elsewhere};
 use quasar_assets::{AssetCache, AssetFiles, Seen};
-use quasar_components::{AssetRoot, GlobalTransform, InLevel};
+use quasar_components::{AssetRoot, GlobalTransform, InLevel, Viewpoint};
 use quasar_ecs::prelude::*;
 use quasar_jobs::{JobError, JobHandle};
 use quasar_math::Vec3;
 use quasar_runtime::EngineJobs;
 use quasar_terrain::{Area, Land};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub use quasar_components::{Foliage, FoliageQuality, LoosePlant};
 pub use quasar_terrain::{Plant, PlantId, PlantKind, PlantKinds, PlantShape, PlantSquare, Plants};
 
-const RECHECK: Duration = Duration::from_secs(1);
-const SAVE_AFTER: Duration = Duration::from_secs(1);
 /// Squares that are made at the same time, and those that the drawing thread
 /// makes itself after a change.
 const IN_FLIGHT: usize = 24;
@@ -69,11 +68,10 @@ pub struct TerrainPlants {
     from: Foliage,
     files: Seen,
     looked: Instant,
-    since: Option<Instant>,
+    saving: Saving,
     problems: Vec<String>,
-    /// Where they were changed, in order.
-    changed: Vec<PlantSquare>,
-    forgotten: u64,
+    /// Where they were changed.
+    changed: ChangeLog<PlantSquare>,
     id: u64,
 }
 
@@ -111,40 +109,38 @@ impl TerrainPlants {
 
     /// How many changes there were.
     pub fn version(&self) -> u64 {
-        self.forgotten + self.changed.len() as u64
+        self.changed.version()
     }
 
     /// Where they changed since a version, or `None` when that is too long
     /// ago to tell.
     pub fn changed_since(&self, version: u64) -> Option<&[PlantSquare]> {
-        let from = version.checked_sub(self.forgotten)?;
-        self.changed.get(from as usize..)
+        self.changed.since(version)
     }
 
     fn note(&mut self) {
-        self.changed.extend(self.plants.take_changed());
-        if self.changed.len() > REMEMBERED {
-            let old = self.changed.len() - REMEMBERED / 2;
-            self.changed.drain(..old);
-            self.forgotten += old as u64;
-        }
-        if !self.from.saves.is_empty() {
-            self.since.get_or_insert_with(Instant::now);
+        self.changed.note(self.plants.take_changed());
+        if self.plants.has_unsaved() && !self.from.saves.is_empty() {
+            self.saving.wait();
         }
     }
 
-    /// Saves what was changed while playing, now.
+    /// Saves what was changed while playing, now. This also happens by itself
+    /// a moment after a change, and when the plants go away. When it fails,
+    /// it is tried again.
     pub fn save(&mut self) -> Result<(), String> {
-        self.since = None;
-        if self.from.saves.is_empty() || !self.plants.has_unsaved() {
-            return Ok(());
-        }
-        let folder = PathBuf::from(&self.from.saves);
-        self.write(&folder)
+        let result = if self.from.saves.is_empty() || !self.plants.has_unsaved() {
+            Ok(())
+        } else {
+            self.write(&PathBuf::from(&self.from.saves))
+        };
+        self.saving.went("foliage", &result, &mut self.problems);
+        result
     }
 
-    /// Writes everything that was changed into the folder
+    /// Writes what was changed and is not saved yet into the folder
     /// [`Foliage::changes`], which is what a tool does that edits the scene.
+    /// What is already in [`Foliage::saves`] stays there only.
     pub fn write_changes(&mut self, files: &AssetFiles) -> Result<(), String> {
         if self.from.changes.is_empty() {
             return Err("the foliage has no folder for its changes".into());
@@ -158,9 +154,16 @@ impl TerrainPlants {
     }
 
     fn write(&mut self, folder: &Path) -> Result<(), String> {
-        let which = self.plants.take_unsaved();
-        let written = self.plants.save(folder, &which);
-        written.map_err(|e| format!("{}: {e}", folder.display()))
+        let written = self.plants.save(folder, self.plants.unsaved());
+        written.map_err(|e| format!("{}: {e}", folder.display()))?;
+        self.plants.take_unsaved();
+        Ok(())
+    }
+}
+
+impl Drop for TerrainPlants {
+    fn drop(&mut self) {
+        let _ = self.save();
     }
 }
 
@@ -183,8 +186,6 @@ impl PlantFiles {
 }
 
 fn start(foliage: &Foliage, files: &AssetFiles, kinds: &mut PlantFiles) -> TerrainPlants {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
     let ((plants, problems), seen) = files.watch(|files| read(foliage, files, kinds));
     for problem in &problems {
         eprintln!("foliage: {problem}");
@@ -194,11 +195,10 @@ fn start(foliage: &Foliage, files: &AssetFiles, kinds: &mut PlantFiles) -> Terra
         from: foliage.clone(),
         files: seen,
         looked: Instant::now(),
-        since: None,
+        saving: Saving::default(),
         problems,
-        changed: Vec::new(),
-        forgotten: 0,
-        id: NEXT.fetch_add(1, Ordering::Relaxed),
+        changed: ChangeLog::new(REMEMBERED),
+        id: next_id(),
     }
 }
 
@@ -283,29 +283,22 @@ pub(crate) fn grow(
             again = !plants.plants.has_unsaved() && !plants.files.is_current(&root);
         }
         if again {
-            if let Err(e) = plants.save() {
-                eprintln!("foliage: {e}");
-            }
+            let _ = plants.save();
             *plants = start(foliage, &root.0, &mut files);
         }
         if plants.from != *foliage {
             set_amounts(&mut plants.plants, foliage);
             plants.from = foliage.clone();
         }
-        if plants.since.is_some_and(|s| s.elapsed() >= SAVE_AFTER)
-            && let Err(e) = plants.save()
-        {
-            eprintln!("foliage: {e}");
-            plants.problems.push(e);
+        if plants.saving.is_due() {
+            let _ = plants.save();
         }
     }
 }
 
 pub(crate) fn save_plants(mut all: Query<&mut TerrainPlants>) {
     for mut plants in &mut all {
-        if let Err(e) = plants.save() {
-            eprintln!("foliage: {e}");
-        }
+        let _ = plants.save();
     }
 }
 
@@ -339,6 +332,8 @@ fn tile_of(kind: usize, plants: Vec<Plant>) -> PlantTile {
 #[derive(Component, Default)]
 pub struct FoliageView {
     tiles: BTreeMap<Key, PlantTile>,
+    /// Those of `tiles` that are not as things are now.
+    stale: BTreeSet<Key>,
     jobs: BTreeMap<Key, JobHandle<Vec<Plant>>>,
     /// Which plants and which version, and the same of the land.
     of: [(u64, u64); 2],
@@ -374,14 +369,20 @@ impl FoliageView {
         self.jobs.values().for_each(JobHandle::cancel);
         self.jobs.clear();
         self.tiles.clear();
+        self.stale.clear();
     }
 
-    /// Forgets what is not as it was. Returns the squares that were drawn.
-    fn follow(&mut self, land: &TerrainLand, plants: &TerrainPlants) -> Vec<Key> {
+    fn insert(&mut self, key: Key, plants: Vec<Plant>) {
+        self.tiles.insert(key, tile_of(key.0 as usize, plants));
+        self.stale.remove(&key);
+    }
+
+    /// Finds what is not as it was. Returns whether something is.
+    fn follow(&mut self, land: &TerrainLand, plants: &TerrainPlants) -> bool {
         let now = [(plants.id(), plants.version()), (land.id(), land.version())];
         let before = std::mem::replace(&mut self.of, now);
         if now == before {
-            return Vec::new();
+            return false;
         }
         let changes = (
             plants.changed_since(before[0].1),
@@ -390,7 +391,7 @@ impl FoliageView {
         let same = now[0].0 == before[0].0 && now[1].0 == before[1].0;
         let ((Some(moved), Some(dug_up)), true) = (changes, same) else {
             self.clear();
-            return Vec::new();
+            return false;
         };
         let kinds = &plants.kinds().plants;
         let dug = |square: &PlantSquare, area: &Area| {
@@ -412,7 +413,9 @@ impl FoliageView {
             }
             !stale
         });
-        self.tiles.keys().filter(|k| hit(k)).copied().collect()
+        let stale: Vec<Key> = self.tiles.keys().filter(|k| hit(k)).copied().collect();
+        self.stale.extend(&stale);
+        !stale.is_empty()
     }
 
     fn update(
@@ -424,7 +427,11 @@ impl FoliageView {
         quality: FoliageQuality,
         wait: bool,
     ) {
-        let mut stale = self.follow(land, plants);
+        let mut at_once = if self.follow(land, plants) {
+            AT_ONCE
+        } else {
+            0
+        };
         let kinds = &plants.kinds().plants;
         let has_any: Vec<bool> = (0..kinds.len()).map(|k| plants.has_any(k)).collect();
         // Which there should be, the nearest first.
@@ -463,6 +470,7 @@ impl FoliageView {
                 && has_any[key.0 as usize]
         };
         self.tiles.retain(|key, _| near(key));
+        self.stale.retain(near);
         self.jobs.retain(|key, job| {
             let stays = near(key);
             if !stays {
@@ -482,14 +490,12 @@ impl FoliageView {
         for key in done {
             let job = self.jobs.remove(&key).expect("its key was there");
             if let Ok(plants) = job.wait() {
-                self.tiles.insert(key, tile_of(key.0 as usize, plants));
-                stale.retain(|k| *k != key);
+                self.insert(key, plants);
             }
         }
-        let mut at_once = if stale.is_empty() { 0 } else { AT_ONCE };
         self.missing = false;
         for (_, key) in wanted {
-            let changed = stale.contains(&key);
+            let changed = self.stale.contains(&key);
             let there = self.tiles.contains_key(&key);
             if (there && !changed) || self.jobs.contains_key(&key) {
                 self.missing |= !there;
@@ -499,15 +505,12 @@ impl FoliageView {
             if wait || (changed && at_once > 0) {
                 at_once = at_once.saturating_sub(1);
                 let made = plants.in_square(land, &square);
-                self.tiles.insert(key, tile_of(square.kind, made));
+                self.insert(key, made);
                 continue;
             }
             // An old one is shown until the new one is there.
             self.missing |= !changed;
             if self.jobs.len() >= IN_FLIGHT {
-                if changed {
-                    self.tiles.remove(&key);
-                }
                 continue;
             }
             let (plants, land): (Plants, Land) = (plants.plants.clone(), (**land).clone());
@@ -530,7 +533,7 @@ pub(crate) fn view_foliage(
         &InLevel,
         Option<&mut FoliageView>,
     )>,
-    eye: crate::eye::Eye,
+    view: Viewpoint,
     quality: Option<Res<FoliageQuality>>,
     jobs: Res<EngineJobs>,
     mut commands: Commands,
@@ -539,7 +542,8 @@ pub(crate) fn view_foliage(
         return;
     }
     let quality = quality.map_or_else(FoliageQuality::default, |q| *q);
-    let ((at, wait), seen) = (eye.get(), eye.level());
+    let (at, seen) = (view.eye().unwrap_or_default(), view.level());
+    let wait = view.waits();
     for (entity, land, plants, place, level, view) in &mut all {
         let eye_in = TerrainLand::inside(place, at);
         if *level != seen || !eye_in.is_finite() {

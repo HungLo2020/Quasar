@@ -29,10 +29,10 @@
 
 #[cfg(feature = "sprites")]
 pub mod animator;
+#[cfg(feature = "terrain")]
+mod changes;
 #[cfg(feature = "content")]
 pub mod content;
-#[cfg(feature = "terrain")]
-mod eye;
 #[cfg(any(
     feature = "particles",
     feature = "sprites",
