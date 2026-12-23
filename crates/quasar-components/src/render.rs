@@ -277,7 +277,8 @@ pub struct AnimationState {
     pub previous: Option<(String, f32)>,
     /// How much of the pose is the new clip's, 0 to 1.
     pub weight: f32,
-    /// What plays on parts of the model, from its [`AnimationLayers`].
+    /// What plays on parts of the model, from its
+    /// [`AnimationLayers`](crate::AnimationLayers).
     pub layers: Vec<LayerState>,
     pub(crate) started: bool,
     /// Plays the same clip again, fading over from where it is.
