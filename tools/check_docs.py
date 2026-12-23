@@ -5,7 +5,8 @@ Every directory under docs/ needs exactly one index (index.md, README.md,
 home.md or <directory>.md) that links to every other Markdown page in it and
 to each child directory's index. Local links must point at files that exist,
 with headings that exist, and pages inside docs/ must use GitHub URLs for
-repository files outside docs/ (the published site only has docs/).
+repository files outside docs/ (the published site only has docs/). The links
+in README.md and the crate and example READMEs are checked too.
 
     python3 tools/run_wiki.py check     # prepares the wiki environment first
     python3 tools/check_docs.py         # when mkdocs-material is installed
@@ -89,7 +90,8 @@ def main() -> int:
             indexes[directory] = candidates[0]
 
     linked_pages: dict[Path, set[Path]] = {}
-    for page in [ROOT / "README.md", *pages]:
+    readmes = [ROOT / "README.md", *(p for d in ("crates", "examples") for p in sorted((ROOT / d).glob("*/README.md")))]
+    for page in [*readmes, *pages]:
         linked_pages[page] = set()
         for href, is_asset in parse(page).links:
             try:

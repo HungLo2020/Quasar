@@ -1,5 +1,5 @@
-site_name: Quasar Wiki
-site_description: Documentation for Quasar, a modular Rust game engine
+site_name: Quasar
+site_description: Documentation for Quasar, a game engine for Rust
 site_url: https://hunglo2020.github.io/Quasar/
 repo_url: https://github.com/HungLo2020/Quasar
 repo_name: HungLo2020/Quasar
@@ -38,98 +38,70 @@ markdown_extensions:
   - pymdownx.details
   - pymdownx.superfences
 
-extra_javascript:
-  - assets/javascripts/random-page.js
-
-# Every guide appears here once. Add new pages to the right section and link
-# them from docs/index.md (tools/check_docs.py checks directory indexes).
+# The same pages in the same order as docs/index.md, which must link them all
+# (tools/check_docs.py).
 nav:
   - Home: index.md
   - Getting started:
+      - Your first game: getting-started.md
       - Your first 2D game: first-2d-game.md
-      - Crates: crates.md
       - Examples: examples.md
-      - Architecture: architecture.md
-  - Engine layer:
+  - Making a game:
       - Game components: components.md
-      - Menus, scenes, levels and saves: whole-games.md
-      - Playing together: multiplayer.md
-      - Content in files: content.md
+      - Apps and schedules: runtime.md
+      - Scenes, levels and saves: whole-games.md
+      - Scene files: scenes.md
+      - Content files: content.md
       - Behaviours: behaviours.md
-      - Swap a part, keep the game exact: exact-games.md
-      - Decision record: engine-layer.md
-      - Reference fixtures: engine-fixtures.md
-      - World model: world.md
-      - Scenes: scenes.md
-      - Frame composer and standard renderer: render-graph.md
+      - Multiplayer: multiplayer.md
+  - Graphics:
+      - 3D scenes: rendering-3d.md
+      - Realistic materials and light: realistic-lighting.md
+      - 2D scenes: rendering-2d.md
+      - Particles: particles.md
+      - The renderer: render-graph.md
+      - 3D renderer library: render-3d-library.md
+      - Text: text.md
+  - UI and audio:
+      - Game UI: game-ui.md
+      - UI library: ui.md
+      - Audio: audio.md
+  - Worlds:
+      - Block worlds: block-worlds.md
+      - Voxel library: voxel.md
+      - Outdoor worlds: outdoor-worlds.md
+      - Tile worlds: tile-worlds.md
+      - World streaming: world.md
+  - Gameplay:
+      - Physics: physics.md
+      - Vehicles: vehicles.md
+      - Pathfinding: nav.md
+      - Animation: animation.md
+      - Spatial queries: spatial.md
       - Networking: networking.md
-      - Console, cvars and remote control: tools.md
-      - Editor: editor.md
-  - Running a game:
-      - App runner: app-runner.md
-      - Desktop programs: desktop-programs.md
-      - Text editors and terminals: text-editors.md
-      - Adopting the app runner: app-adoption.md
-      - Fixed-step timing: timing.md
+      - Deterministic simulation: simulation.md
+  - Engine services:
+      - Input: input.md
+      - Windows: windows.md
+      - Assets: asset-management.md
+      - Settings: configuration.md
+      - Console and remote control: tools.md
       - Background jobs: jobs.md
       - Memory tools: memory.md
-      - Configuration: configuration.md
-      - Diagnostics: diagnostics.md
-      - Simulation and replay: simulation.md
-  - Input and windows:
-      - Controller input: controller-input.md
-      - Input edge hardening: input-hardening.md
-      - Window identity: window-identity.md
-  - Assets and content:
-      - Asset management: asset-management.md
-      - Async assets and hot reload: async-assets.md
-      - Content registries and packs: content-packs.md
-  - Rendering and UI:
-      - Indexed 2D and tilemaps: retro-rendering.md
-      - Instancing and visibility: render-submission.md
-      - Realistic materials and light: realistic-lighting.md
-      - 3D lighting and materials: lighting-3d.md
-      - Shadows: shadows-3d.md
-      - 3D effects: effects-3d.md
-      - Models: model-assets-3d.md
-      - Text: text.md
-      - UI: ui.md
-      - Graphics profiling: profiling.md
-  - Gameplay systems:
-      - Physics: physics.md
-      - 3D collision: collision-3d.md
-      - Spatial indexing: spatial.md
-      - Navigation: nav.md
-      - Animation: animation.md
-      - Vehicles: vehicles.md
-  - Voxels:
-      - Block worlds: block-worlds.md
-      - Big 2D worlds: tile-worlds.md
-      - Outdoor worlds: outdoor-worlds.md
-      - Overview: voxel.md
-      - Specification: voxel-spec.md
-      - World-model backend: voxel-world.md
-  - Records:
-      - History:
-          - history/index.md
-          - Migrating from v0.2.11: history/app-migration-v0.2.11.md
-          - Audio audit: history/audio-audit.md
-          - Audio implementation report: history/audio-implementation-report.md
-          - Collision validation: history/collision-3d-validation.md
-          - Native wgpu migration: history/native-wgpu-migration.md
-          - Native wgpu validation: history/native-wgpu-validation.md
-          - Tilemap and indexed 2D report: history/retro-rendering-report.md
-      - Benchmarks:
-          - benchmarks/index.md
-          - ECS: benchmarks/ecs.md
-          - Scoped jobs: benchmarks/jobs.md
-          - Native wgpu comparison: benchmarks/2026-10-30-native-wgpu/README.md
-      - Measurements:
-          - measurements/index.md
-          - Editor build time: measurements/editor-build.md
-          - Voxel stress (MattMC-sized world): measurements/voxel-stress.md
-  - Checks and releases: releasing.md
-  - Changelog:
-      - changelog/CHANGELOG.md
-      - Release pages: changelog/changelog/index.md
-  - Maintaining this wiki: wiki.md
+      - Logging: diagnostics.md
+      - Profiling: profiling.md
+      - Replacing engine parts: exact-games.md
+      - App runner: app-runner.md
+  - Tools:
+      - Editor: editor.md
+      - Scripting the editor: editor-automation.md
+      - Desktop programs: desktop-programs.md
+      - Text editors and terminals: text-editors.md
+  - The project:
+      - Architecture: architecture.md
+      - Crates: crates.md
+      - Changelog:
+          - changelog/CHANGELOG.md
+          - Release pages: changelog/changelog/index.md
+      - Checks and releases: releasing.md
+      - Writing documentation: wiki.md
