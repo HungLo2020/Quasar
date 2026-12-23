@@ -21,7 +21,7 @@ use quasar_ui::{
     ActionId, Edges, LayoutItem, Length, NodeId, PanelLayout, StackDirection, TextStyle, Ui,
     UiEvent, UiText, UiValue, Vec2, Widget, WidgetColors,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -372,6 +372,22 @@ impl CodeColors {
     }
 }
 
+/// A `code.find` with what the find bar of `f` is set to, and `more`.
+fn find_request(ws: &CodeWorkspace, f: &CodeEditor, more: Value) -> ActionRequest {
+    let search = &f.find.search;
+    let mut args = json!({
+        "path": ws.relative(&f.path),
+        "query": search.query,
+        "case_sensitive": search.case_sensitive,
+        "whole_word": search.whole_word,
+        "regex": search.regex,
+    });
+    if let (Some(args), Value::Object(more)) = (args.as_object_mut(), more) {
+        args.extend(more);
+    }
+    req("code.find", args)
+}
+
 impl CodePanels {
     pub fn code_node(&self) -> Option<NodeId> {
         self.parts.code
@@ -417,6 +433,14 @@ impl CodePanels {
             ws.error_count().hash(&mut h);
             ws.find_open.hash(&mut h);
             ws.goto_open.hash(&mut h);
+            // The buttons of the find bar carry what is typed in it.
+            if ws.find_open
+                && let Some(f) = ws.active_file()
+            {
+                let search = &f.find.search;
+                (&search.query, &f.find.replace).hash(&mut h);
+                (search.case_sensitive, search.whole_word, search.regex).hash(&mut h);
+            }
             ws.expanded.hash(&mut h);
             ws.build.is_some().hash(&mut h);
         }
@@ -838,22 +862,9 @@ impl CodePanels {
                     },
                     LayoutItem::size(Length::Fixed(w(&count)), Length::Fixed(row)),
                 );
-                let path = ws.relative(&f.path);
                 for (text, request) in [
-                    (
-                        "▲",
-                        req(
-                            "code.find",
-                            json!({"path": path, "query": q, "backward": true, "case_sensitive": f.find.search.case_sensitive, "whole_word": f.find.search.whole_word}),
-                        ),
-                    ),
-                    (
-                        "▼",
-                        req(
-                            "code.find",
-                            json!({"path": path, "query": q, "case_sensitive": f.find.search.case_sensitive, "whole_word": f.find.search.whole_word}),
-                        ),
-                    ),
+                    ("▲", find_request(ws, f, json!({"backward": true}))),
+                    ("▼", find_request(ws, f, json!({}))),
                 ] {
                     let a = cmd(request);
                     add(
@@ -875,10 +886,8 @@ impl CodePanels {
                         row,
                     );
                     for (text, all) in [("Replace", false), ("All", true)] {
-                        let a = cmd(req(
-                            "code.find",
-                            json!({"path": path, "query": q, "replace": r, "all": all, "case_sensitive": f.find.search.case_sensitive, "whole_word": f.find.search.whole_word}),
-                        ));
+                        let more = json!({"replace": r, "all": all});
+                        let a = cmd(find_request(ws, f, more));
                         add(
                             ui,
                             bar,
@@ -1115,16 +1124,10 @@ impl CodePanels {
             },
             UiEvent::Submitted { id, text } => match field(id) {
                 Some(Field::Find) => {
-                    let path = {
-                        let ws = workspace(editor);
-                        ws.active_file()
-                            .map(|f| f.path.clone())
-                            .map(|p| ws.relative(&p))
-                    };
-                    if let Some(path) = path {
-                        let f = workspace(editor).active_file().expect("active");
-                        let args = json!({"path": path, "query": text, "case_sensitive": f.find.search.case_sensitive, "whole_word": f.find.search.whole_word});
-                        perform(editor, req("code.find", args));
+                    let ws = workspace(editor);
+                    if let Some(f) = ws.active_file() {
+                        let request = find_request(ws, f, json!({"query": text}));
+                        perform(editor, request);
                     }
                     self.want_field = Some(Field::Find);
                     true
@@ -1132,8 +1135,8 @@ impl CodePanels {
                 Some(Field::Replace) => {
                     let ws = workspace(editor);
                     if let Some(f) = ws.active_file() {
-                        let args = json!({"path": ws.relative(&f.path), "query": f.find.search.query, "replace": text});
-                        perform(editor, req("code.find", args));
+                        let request = find_request(ws, f, json!({"replace": text}));
+                        perform(editor, request);
                     }
                     self.want_field = Some(Field::Replace);
                     true
@@ -1838,9 +1841,9 @@ impl CodePanels {
             }
             "f3" | "shift+f3" => {
                 let f = &ws.files[i];
-                let args = json!({"path": path, "query": f.find.search.query, "backward": k.shift, "case_sensitive": f.find.search.case_sensitive, "whole_word": f.find.search.whole_word});
                 if !f.find.search.query.is_empty() {
-                    perform(editor, req("code.find", args));
+                    let request = find_request(ws, f, json!({"backward": k.shift}));
+                    perform(editor, request);
                 }
             }
             "ctrl+g" => {
@@ -2171,6 +2174,8 @@ impl CodePanels {
             parts.push(f.language().name().to_owned());
             if f.is_dirty() {
                 parts.push("unsaved".into());
+            } else if f.read_only {
+                parts.push("read only".into());
             }
         }
         let (e, w) = ws.error_count();

@@ -437,6 +437,9 @@ TOML, JSON, WGSL and Markdown.
 Completion, errors as you type and the other language features need rust-analyzer:
 `rustup component add rust-analyzer`.
 
+F12 also leads into code outside the project, such as the standard library. Those
+files are only shown.
+
 The Code menu can write the first version of a component or a system for you:
 
 - **New component...** writes `game/src/components/<name>.rs` with the struct, its
@@ -446,7 +449,8 @@ The Code menu can write the first version of a component or a system for you:
 - **Add field...** adds a field to a component and its default.
 
 They also maintain the `mod.rs` files of those two folders and add a line to
-`lib.rs`. New components show up in the inspector after a rebuild, which starts by
+`lib.rs`. A file that is there already is never replaced, and neither is a `mod.rs`
+that you wrote yourself: the editor then says which lines to add. New components show up in the inspector after a rebuild, which starts by
 itself after these commands. After writing one by hand, press Ctrl+Shift+R. The
 editor reopens with the same scene, layout and open files, including unsaved
 changes, but without terminals and undo history.

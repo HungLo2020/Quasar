@@ -140,6 +140,8 @@ pub fn of(editor: &mut Editor) -> Session {
     let code = ws
         .files
         .iter()
+        // What is outside the project is opened from code, not by its path.
+        .filter(|f| !f.read_only)
         .map(|f| {
             let p = f.cursor();
             let unsaved = f.is_dirty().then(|| f.text());
@@ -153,7 +155,8 @@ pub fn of(editor: &mut Editor) -> Session {
             }
         })
         .collect();
-    let active = ws.active.map(|i| ws.relative(&ws.files[i].path));
+    let active = ws.active_file().filter(|f| !f.read_only);
+    let active = active.map(|f| ws.relative(&f.path));
     Session {
         state,
         scene_base: scene_base.filter(|_| unsaved),

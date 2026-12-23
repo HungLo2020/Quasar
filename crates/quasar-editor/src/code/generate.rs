@@ -342,7 +342,7 @@ pub fn mod_file(kind: &str, dir: &Path) -> String {
         "The game's systems, one per file"
     };
     let mut s = format!(
-        "//! {what}.\n//!\n//! The editor writes this list from the folder's files when it adds one\n//! (Code > New {}), so leave it to the editor: a file here with a\n//! `register(app)` function is listed next time. The other files are yours.\n",
+        "//! {what}.\n//!\n{LIST} when it adds one\n//! (Code > New {}), so leave it to the editor: a file here with a\n//! `register(app)` function is listed next time. The other files are yours.\n",
         if kind == "components" {
             "component"
         } else {
@@ -507,7 +507,8 @@ pub fn add_field(text: &str, name: &str, field: &Field) -> Result<String, String
     }
     let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
     let decl = field_decl(field);
-    let mut out_line: Option<(usize, String)> = None;
+    // Lines to put before the one at an index, and lines in place of one.
+    let mut insert = vec![(end, decl.trim_end_matches('\n').to_string())];
     // The default impl's `Self {` block, when the default is written out.
     let header = format!("impl Default for {name} {{");
     let derives_default = lines[..start]
@@ -515,7 +516,6 @@ pub fn add_field(text: &str, name: &str, field: &Field) -> Result<String, String
         .rev()
         .take_while(|l| l.trim().starts_with("#[") || l.trim().starts_with("///"))
         .any(|l| l.contains("derive(") && l.contains("Default"));
-    let mut insert_default = None;
     if let Some(h) = lines.iter().position(|l| l.trim() == header) {
         let s = h + lines[h..]
             .iter()
@@ -529,7 +529,7 @@ pub fn add_field(text: &str, name: &str, field: &Field) -> Result<String, String
                 .position(|l| l.trim() == "}")
                 .ok_or("impl Default is not closed")?;
             let indent: String = lines[s].chars().take_while(|c| c.is_whitespace()).collect();
-            insert_default = Some((e, format!("{indent}    {value},")));
+            insert.push((e, format!("{indent}    {value},")));
         } else if let Some(body) = t.strip_suffix('}') {
             // `Self { a: 1 }` on one line.
             let body = body.trim_end().trim_end_matches(',');
@@ -538,7 +538,7 @@ pub fn add_field(text: &str, name: &str, field: &Field) -> Result<String, String
             } else {
                 ", "
             };
-            out_line = Some((s, format!("{body}{sep}{value} }}")));
+            out[s] = format!("{body}{sep}{value} }}");
         } else {
             return Err(format!(
                 "impl Default for {name}: can't place the new field"
@@ -554,13 +554,10 @@ pub fn add_field(text: &str, name: &str, field: &Field) -> Result<String, String
         ));
     }
     // Insert from the bottom up so indices stay valid.
-    if let Some((at, line)) = out_line.filter(|(at, _)| *at > end) {
-        out[at] = line;
-    }
-    if let Some((at, line)) = insert_default.filter(|(at, _)| *at > end) {
+    insert.sort();
+    for (at, line) in insert.into_iter().rev() {
         out.insert(at, line);
     }
-    out.insert(end, decl.trim_end_matches('\n').to_string());
     let mut text = out.join("\n");
     text.push('\n');
     Ok(text)
@@ -596,6 +593,30 @@ fn read(ws: &CodeWorkspace, rel: &str) -> Result<String, String> {
     }
 }
 
+/// What tells a `mod.rs` that the editor wrote from one that a person did.
+const LIST: &str = "//! The editor writes this list from the folder's files";
+
+/// Fails when [`refresh_module`] can't list a new file `module` without
+/// losing or missing something. Asked before anything is written.
+fn check_module(ws: &CodeWorkspace, src: &str, kind: &str, module: &str) -> Result<(), String> {
+    let rel = format!("{src}/{kind}/{module}.rs");
+    let full = ws.resolve(&rel)?;
+    if full.exists() || ws.index_of(&full).is_some() {
+        return Err(format!("{rel} already exists"));
+    }
+    let list = format!("{src}/{kind}/mod.rs");
+    let full = ws.resolve(&list)?;
+    if full.exists() || ws.index_of(&full).is_some() {
+        let text = read(ws, &list)?;
+        if !text.trim().is_empty() && !text.contains(LIST) {
+            return Err(format!(
+                "{list} is not the editor's own list, so it stays as it is: write {rel} yourself, and add `pub mod {module};` and `{module}::register(app);` there"
+            ));
+        }
+    }
+    wire_lib(&read(ws, &format!("{src}/lib.rs"))?, kind).map(|_| ())
+}
+
 /// Writes a folder's `mod.rs` and wires it into `lib.rs`. Returns the
 /// files changed.
 fn refresh_module(ws: &mut CodeWorkspace, src: &str, kind: &str) -> Result<Vec<String>, String> {
@@ -609,16 +630,6 @@ fn refresh_module(ws: &mut CodeWorkspace, src: &str, kind: &str) -> Result<Vec<S
         changed.push(lib_rel);
     }
     Ok(changed)
-}
-
-fn info(name: &str, description: &str, args: Value) -> ActionInfo {
-    ActionInfo {
-        name: name.into(),
-        description: description.into(),
-        args,
-        edits_scene: false,
-        trial: false,
-    }
 }
 
 fn field_schema() -> Value {
@@ -644,7 +655,7 @@ fn request_reload(editor: &mut Editor, args: &Value) -> bool {
 /// Registers `code.component.new`, `code.system.new` and `code.field.add`.
 pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
     editor.register_action(
-        info(
+        ActionInfo::new(
             "code.component.new",
             "Writes a new component in game/src/components/<name>.rs, registers it, and (in the window) rebuilds and reopens the editor so the inspector knows it",
             json!({"type": "object", "properties": {
@@ -653,8 +664,7 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
                 "fields": {"type": "array", "items": field_schema()},
                 "open": {"type": "boolean", "description": "Open the file in the code editor (default true)"},
                 "reload": {"type": "boolean", "description": "Rebuild and reopen the editor window (default true)"}
-            }, "required": ["name"]}),
-        ),
+            }, "required": ["name"]}), false),
         |editor, args| {
             let name = pascal(args["name"].as_str().unwrap_or_default());
             check_ident(&name, "component name")?;
@@ -668,6 +678,7 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
             if let Some(p) = find_component(&ws.root, &src, &name) {
                 return Err(format!("{name} already exists in {}", ws.relative(&p)));
             }
+            check_module(ws, &src, "components", &snake(&name))?;
             let rel = format!("{src}/components/{}.rs", snake(&name));
             let text = component_file(&name, args["doc"].as_str().unwrap_or_default(), &fields);
             write(ws, &rel, &text)?;
@@ -682,7 +693,7 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
         },
     )?;
     editor.register_action(
-        info(
+        ActionInfo::new(
             "code.system.new",
             "Writes a new system in game/src/systems/<name>.rs over a query of components, and adds it to a schedule",
             json!({"type": "object", "properties": {
@@ -695,8 +706,7 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
                 }, "required": ["component"]}},
                 "open": {"type": "boolean"},
                 "reload": {"type": "boolean"}
-            }, "required": ["name"]}),
-        ),
+            }, "required": ["name"]}), false),
         |editor, args| {
             let name = snake(args["name"].as_str().unwrap_or_default());
             check_ident(&name, "system name")?;
@@ -720,9 +730,7 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
             let ws = workspace(editor);
             let src = game_src(&ws.root)?;
             let rel = format!("{src}/systems/{name}.rs");
-            if ws.root.join(&rel).exists() {
-                return Err(format!("{rel} already exists"));
-            }
+            check_module(ws, &src, "systems", &name)?;
             let uses = ws.root.join(&src).join("components/mod.rs").is_file();
             let text = system_file(
                 &name,
@@ -747,10 +755,11 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
     schema["properties"]["reload"] = json!({"type": "boolean"});
     schema["required"] = json!(["component", "name", "type"]);
     editor.register_action(
-        info(
+        ActionInfo::new(
             "code.field.add",
             "Adds a field (with its default) to a component's struct in the game's code",
             schema,
+            false,
         ),
         |editor, args| {
             let name = args["component"]
@@ -837,6 +846,11 @@ mod tests {
             text.contains("        Self { speed: 0.0, armor: 3 }\n"),
             "{text}"
         );
+        // The default may stand above the struct.
+        let above = "impl Default for Spin {\n    fn default() -> Self {\n        Self {\n            speed: 0.0,\n        }\n    }\n}\n\npub struct Spin {\n    pub speed: f32,\n}\n";
+        let text = add_field(above, "Spin", &armor).unwrap();
+        assert!(text.contains("            speed: 0.0,\n            armor: 3,\n        }\n"));
+        assert!(text.contains("    pub speed: f32,\n    pub armor: u32,\n}\n"));
     }
 
     #[test]
