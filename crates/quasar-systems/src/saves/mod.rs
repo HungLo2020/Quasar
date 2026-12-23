@@ -92,7 +92,6 @@ use quasar_jobs::JobHandle;
 use quasar_reflect::{TypeRegistry, reflect_resource, reflect_set_resource, short_name};
 use quasar_runtime::{
     AfterTick, App, Clock, EngineJobs, InputSchedule, JobsPlugin, Plugin, PostTick, Shutdown,
-    TickDeadline, TimeSource, WindowState,
 };
 use record::{Placer, level_called};
 use serde::de::DeserializeOwned;
@@ -355,6 +354,7 @@ pub struct Saves {
     since_save: Duration,
     asks: Vec<Ask>,
     /// Goes up with every game that is started, loaded or left.
+    #[cfg(feature = "multiplayer")]
     game: u64,
     /// What sleeps belongs to a game that is over.
     is_over: bool,
@@ -383,8 +383,11 @@ type SavedLand = (quasar_terrain::Changes, Option<quasar_terrain::Plants>);
 
 struct Writing {
     slot: String,
-    game: u64,
     auto: bool,
+    /// The world it is of is gone: another one was opened, or another game.
+    is_past: bool,
+    /// Scenes of it that were closed since.
+    closed: Vec<String>,
     /// What has to be written again if this fails.
     things: BTreeSet<Region>,
     built: BTreeMap<String, BTreeSet<[i32; 2]>>,
@@ -403,8 +406,8 @@ struct Loading {
 
 enum LoadStage {
     Reading(JobHandle<Result<Found, String>>),
-    /// Its scenes are on their way.
-    Scenes(Box<Found>),
+    /// Its scenes are on their way, asked for with that number.
+    Scenes(Box<Found>, u64),
     /// All is there, but the scenes may still wait for something.
     Settling(GameLoaded),
 }
@@ -485,6 +488,7 @@ impl Saves {
             played: Duration::ZERO,
             since_save: Duration::ZERO,
             asks: Vec::new(),
+            #[cfg(feature = "multiplayer")]
             game: 0,
             is_over: false,
             problem: None,
@@ -515,6 +519,7 @@ impl Saves {
     }
 
     /// The newest save of every slot, the last saved first: for a menu.
+    /// [`Slots::damaged`] has those that can't be read.
     pub fn list(&self) -> Vec<Saved> {
         self.slots.list().unwrap_or_else(|e| {
             eprintln!("saves: {}: {e}", self.slots.root().display());
@@ -555,7 +560,10 @@ impl Saves {
         self.played = Duration::ZERO;
         self.since_save = Duration::ZERO;
         self.loading = None;
-        self.game += 1;
+        #[cfg(feature = "multiplayer")]
+        {
+            self.game += 1;
+        }
         self.is_over = true;
         self.forget();
     }
@@ -568,6 +576,9 @@ impl Saves {
 
     /// The world is another one: nothing in it is in the last save.
     pub(crate) fn forget(&mut self) {
+        if let Some(writing) = &mut self.writing {
+            writing.is_past = true;
+        }
         self.base = None;
         self.built.clear();
         self.tiles.clear();
@@ -577,11 +588,13 @@ impl Saves {
 
     /// The same for what belongs to one scene.
     pub(crate) fn forget_scene(&mut self, scene: &str) {
-        let of = format!("{}~", file_name(scene));
-        let is_of = |file: &str| file.split('/').nth(1).is_some_and(|f| f.starts_with(&of));
-        if let Some((_, files)) = &mut self.base {
-            files.retain(|f| !is_of(f));
+        if let Some(writing) = &mut self.writing {
+            writing.closed.push(scene.to_owned());
         }
+        if let Some((_, files)) = &mut self.base {
+            forget_files(files, scene);
+        }
+        let of = format!("{}~", file_name(scene));
         self.built.retain(|name, _| !name.starts_with(&of));
         self.tiles.retain(|name, _| !name.starts_with(&of));
         #[cfg(feature = "terrain")]
@@ -668,9 +681,18 @@ impl Saves {
 
 /// Whether files are for the background.
 fn in_background(world: &World) -> bool {
-    let live = matches!(world.get_resource(), Some(TimeSource::Real))
-        && (world.contains_resource::<WindowState>() || world.contains_resource::<TickDeadline>());
-    world.resource::<Saves>().background.unwrap_or(live)
+    let background = world.resource::<Saves>().background;
+    background.unwrap_or_else(|| scenes::is_live(world))
+}
+
+/// Takes out the files about blocks, tiles and ground of one scene.
+fn forget_files(files: &mut BTreeSet<String>, scene: &str) {
+    let of = format!("{}~", file_name(scene));
+    files.retain(|f| {
+        !f.split('/')
+            .nth(1)
+            .is_some_and(|name| name.starts_with(&of))
+    });
 }
 
 /// Forgets what slept in a game that is over.
@@ -721,8 +743,23 @@ fn count_time(clock: Res<Clock>, mut saves: ResMut<Saves>) {
     }
 }
 
-/// Waits for the save that is being written, when the game ends.
+/// Does what is left to save when the game ends. It doesn't wait for a
+/// picture any more.
 fn finish(world: &mut World) {
+    finish_writing(world);
+    let mut saves = world.resource_mut::<Saves>();
+    // One that waits behind a load is about the game that was to be loaded.
+    if saves.loading.is_none()
+        && let Some(Ask::Save { auto }) = saves.asks.first().cloned()
+    {
+        saves.asks.remove(0);
+        save_asked(world, auto);
+        finish_writing(world);
+    }
+}
+
+/// Waits for the save that is being written.
+fn finish_writing(world: &mut World) {
     if let Some(writing) = world.resource_mut::<Saves>().writing.take() {
         let done = wait(world, &writing.job);
         written(world, writing, done);
@@ -737,6 +774,26 @@ fn wait<T: Send + 'static>(world: &World, job: &JobHandle<Result<T, String>>) ->
     job.wait().unwrap_or_else(|e| Err(e.message().to_owned()))
 }
 
+/// Why the game can't be saved, if it can't.
+fn refusal(world: &World) -> Option<&'static str> {
+    // Who joined has only a part of the game: its host saves it.
+    #[cfg(feature = "multiplayer")]
+    if world.get_resource() == Some(&quasar_runtime::Role::Client) {
+        return Some("the host saves this game");
+    }
+    let is_played = world.resource::<Saves>().slot.is_some();
+    (!is_played).then_some("no game is played: `Saves::start` one, or load it")
+}
+
+/// Starts a save that was asked for, or says why not.
+fn save_asked(world: &mut World, auto: bool) {
+    world.resource_mut::<Saves>().problem = None;
+    match refusal(world) {
+        Some(problem) => failed(world, String::new(), problem.into()),
+        None => start_saving(world, auto),
+    }
+}
+
 /// Goes on with what was asked for.
 fn step(world: &mut World) {
     end(world);
@@ -749,8 +806,6 @@ fn step(world: &mut World) {
         written(world, writing, done);
     }
     go_on_loading(world);
-    #[cfg(feature = "multiplayer")]
-    let is_joined = world.get_resource() == Some(&quasar_runtime::Role::Client);
     // One after the other, in the order they were asked for.
     loop {
         let mut saves = world.resource_mut::<Saves>();
@@ -759,26 +814,12 @@ fn step(world: &mut World) {
         }
         match saves.asks[0].clone() {
             Ask::Save { .. } if saves.loading.is_some() => return,
-            // Who joined has only a part of the game: its host saves it.
-            #[cfg(feature = "multiplayer")]
-            Ask::Save { .. } if is_joined => {
-                saves.asks.remove(0);
-                failed(world, String::new(), "the host saves this game".into());
-            }
             Ask::Save { auto } => {
-                if saves.slot.is_some() && in_background(world) && !has_picture(world) {
+                if refusal(world).is_none() && in_background(world) && !has_picture(world) {
                     return;
                 }
-                let mut saves = world.resource_mut::<Saves>();
-                saves.asks.remove(0);
-                saves.problem = None;
-                if saves.slot.is_none() {
-                    let problem = "no game is played: `Saves::start` one, or load it".to_owned();
-                    let slot = String::new();
-                    failed(world, slot, problem);
-                    continue;
-                }
-                start_saving(world, auto);
+                world.resource_mut::<Saves>().asks.remove(0);
+                save_asked(world, auto);
             }
             Ask::Load { slot, copy } => {
                 saves.asks.remove(0);
@@ -1024,8 +1065,9 @@ fn start_saving(world: &mut World, auto: bool) {
         Ok(job) => {
             let writing = Writing {
                 slot,
-                game: world.resource::<Saves>().game,
                 auto,
+                is_past: false,
+                closed: Vec::new(),
                 things,
                 built,
                 job,
@@ -1086,11 +1128,12 @@ fn write_again(
 /// A save is on the disk, or it could not be written.
 fn written(world: &mut World, writing: Writing, done: Result<Done, String>) {
     let (slot, auto) = (writing.slot, writing.auto);
-    // By now another game may be played.
-    let still = world.resource::<Saves>().game == writing.game;
     match done {
-        Ok(done) => {
-            if still {
+        Ok(mut done) => {
+            if !writing.is_past {
+                for scene in &writing.closed {
+                    forget_files(&mut done.files, scene);
+                }
                 world
                     .resource_mut::<Sleepers>()
                     .saved(done.path.clone(), &done.files);
@@ -1099,7 +1142,7 @@ fn written(world: &mut World, writing: Writing, done: Result<Done, String>) {
             world.write_message(GameSaved { slot, auto });
         }
         Err(problem) => {
-            if still {
+            if !writing.is_past {
                 write_again(world, writing.things, writing.built);
             }
             failed(world, slot, problem);
@@ -1393,7 +1436,11 @@ fn read(slots: &Slots, slot: &str, copy: Option<u32>, setup: &Setup) -> Result<F
     let copies = slots.copies(slot).map_err(|e| e.to_string())?;
     let newest = copies.first().map(|c| c.copy);
     let damaged = slots.is_damaged(slot).unwrap_or(false);
-    let mut problem = format!("there is no save in \"{slot}\"");
+    let what = match damaged {
+        true => "the save is damaged",
+        false => "there is no save",
+    };
+    let mut problem = format!("{what} in \"{slot}\"");
     for saved in copies {
         if copy.is_some_and(|c| c != saved.copy) {
             continue;
@@ -1516,6 +1563,9 @@ pub(crate) fn go_on_loading(world: &mut World) {
             match found {
                 Err(e) => return failed(world, slot, e),
                 Ok(found) if found.data.scenes.is_empty() => {
+                    if let Some(mut scenes) = world.get_resource_mut::<Scenes>() {
+                        scenes.forget_all();
+                    }
                     scenes::clear(world, None, true);
                     LoadStage::Settling(put_back(world, found))
                 }
@@ -1524,19 +1574,19 @@ pub(crate) fn go_on_loading(world: &mut World) {
                         let problem = "it has scenes, and the game has no ScenesPlugin";
                         return failed(world, slot, problem.into());
                     };
-                    scenes.reopen(&found.data.scenes);
-                    LoadStage::Scenes(Box::new(found))
+                    let load = scenes.reopen(&found.data.scenes);
+                    LoadStage::Scenes(Box::new(found), load)
                 }
             }
         }
-        LoadStage::Scenes(found) => {
+        LoadStage::Scenes(found, load) => {
             let scenes = world.resource::<Scenes>();
-            if scenes.is_settling() {
+            if scenes.is_reopened(load) {
                 LoadStage::Settling(put_back(world, *found))
-            } else if scenes.has_failed() || !scenes.is_loading() {
-                return failed(world, slot, "its scenes could not be opened".into());
+            } else if scenes.is_reopening(load) {
+                LoadStage::Scenes(found, load)
             } else {
-                LoadStage::Scenes(found)
+                return failed(world, slot, "its scenes could not be opened".into());
             }
         }
         LoadStage::Settling(loaded) => {
@@ -1578,7 +1628,10 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
     sleepers.grids.start(&files, &data.block_worlds);
     let mut saves = world.resource_mut::<Saves>();
     saves.forget();
-    saves.game += 1;
+    #[cfg(feature = "multiplayer")]
+    {
+        saves.game += 1;
+    }
     saves.is_over = false;
     saves.slot = Some(saved.slot.clone());
     saves.name = saved.info.name;
@@ -1739,10 +1792,10 @@ fn restore_lands(_: &mut World, _: Vec<LandFile>, _: &mut Vec<String>) {}
 /// [`Saves::save`] at once, waiting until it is on the disk: before the game
 /// ends, for tests and tools.
 pub fn save_now(world: &mut World) -> Result<(), String> {
-    finish(world);
+    finish_writing(world);
     end(world);
-    if world.resource::<Saves>().slot.is_none() {
-        return Err("no game is played: `Saves::start` one, or load it".into());
+    if let Some(problem) = refusal(world) {
+        return Err(problem.into());
     }
     at_once(world, |world| {
         start_saving(world, false);
@@ -1752,7 +1805,7 @@ pub fn save_now(world: &mut World) -> Result<(), String> {
 
 /// [`Saves::load`] at once, waiting for everything but what sleeps.
 pub fn load_now(world: &mut World, slot: &str) -> Result<(), String> {
-    finish(world);
+    finish_writing(world);
     let mut saves = world.resource_mut::<Saves>();
     saves.load(slot);
     at_once(world, |world| {

@@ -424,6 +424,139 @@ fn quitting_waits_for_the_save() {
     assert_eq!(count, 3000);
 }
 
+/// With a window the save waits for a picture first, or for the end of the
+/// tick.
+#[test]
+fn quitting_does_a_save_that_was_only_asked_for() {
+    for wants_picture in [true, false] {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = game(SavesPlugin::new(folder.path()));
+        app.world_mut().spawn((Persistent, Health(3)));
+        let mut saves = self::saves(&mut app);
+        saves.background = Some(true);
+        saves.start("a", "A");
+        if wants_picture {
+            saves.picture_wanted();
+        }
+        saves.save();
+        if wants_picture {
+            app.run_ticks(1);
+        }
+        app.shutdown();
+        assert!(!self::saves(&mut app).is_saving());
+        assert_eq!(app.world().resource::<Messages<GameSaved>>().len(), 1);
+        assert_eq!(self::saves(&mut app).list().len(), 1);
+    }
+}
+
+/// Who joined has only a part of the game, which is not for their own slot.
+#[cfg(feature = "multiplayer")]
+#[test]
+fn who_joined_does_not_save() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = game(SavesPlugin::new(folder.path()));
+    saves(&mut app).start("a", "A");
+    app.insert_resource(quasar_runtime::Role::Client);
+    assert!(save_now(app.world_mut()).is_err());
+    saves(&mut app).save();
+    app.shutdown();
+    assert!(saves(&mut app).list().is_empty());
+}
+
+/// A game with the scene `land`, whose rock has moved, saved as `a`; and the
+/// scenes `slow` and `menu`.
+fn with_a_moved_rock(folder: &Path) -> App {
+    let mut app = game(SavesPlugin::new(folder));
+    for name in ["land", "slow", "menu"] {
+        let scene = Scene::builder(name)
+            .node(&format!("rock of {name}"), |n| {
+                n.component("Transform", place(1.0))
+                    .component("Persistent", json!(null))
+            })
+            .build();
+        let mut scenes = app.world_mut().resource_mut::<Scenes>();
+        scenes.define(name, scene);
+    }
+    open_now(app.world_mut(), "land").unwrap();
+    *rock(&mut app, "land").unwrap() = Transform::from_xyz(8.0, 0.0, 0.0);
+    saves(&mut app).start("a", "A");
+    save_now(app.world_mut()).unwrap();
+    app
+}
+
+fn rock<'a>(app: &'a mut App, scene: &str) -> Option<Mut<'a, Transform>> {
+    let rock = node(app, &format!("rock of {scene}"))?;
+    app.world_mut().get_mut(rock)
+}
+
+/// The scene that settles is about to go: the save is for the next one.
+#[test]
+fn loading_while_another_scene_settles() {
+    for at_once in [true, false] {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = with_a_moved_rock(folder.path());
+        app.add_systems(FixedTick, |mut scenes: ResMut<Scenes>| {
+            // Nobody ever finishes this one.
+            if scenes.is_settling() && scenes.next() == Some("slow") {
+                scenes.wait_for("the ground", 0, 1);
+            }
+        });
+        let mut scenes = app.world_mut().resource_mut::<Scenes>();
+        scenes.open("slow");
+        app.run_ticks(3);
+        assert!(app.world().resource::<Scenes>().is_settling());
+        if at_once {
+            load_now(app.world_mut(), "a").unwrap();
+        } else {
+            saves(&mut app).load("a");
+            app.run_ticks(1);
+            // Impatient, and the first load settles.
+            saves(&mut app).load("a");
+        }
+        app.run_ticks(5);
+        assert!(!saves(&mut app).is_loading());
+        assert_eq!(saves(&mut app).problem(), None);
+        assert!(rock(&mut app, "slow").is_none());
+        assert_eq!(rock(&mut app, "land").unwrap().translation.x, 8.0);
+        save_now(app.world_mut()).unwrap();
+        load_now(app.world_mut(), "a").unwrap();
+        assert_eq!(rock(&mut app, "land").unwrap().translation.x, 8.0);
+    }
+}
+
+/// Back to the menu while the save is on its way.
+#[test]
+fn another_scene_calls_off_a_load() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = with_a_moved_rock(folder.path());
+    app.world_mut().resource_mut::<Scenes>().background = Some(true);
+    saves(&mut app).load("a");
+    app.run_ticks(1);
+    let mut scenes = app.world_mut().resource_mut::<Scenes>();
+    assert_eq!(scenes.next(), Some("land"));
+    assert!(!scenes.is_settling());
+    scenes.open("menu");
+    app.run_ticks(5);
+    assert!(!saves(&mut app).is_loading());
+    assert!(saves(&mut app).problem().is_some());
+    let failed = app.world().resource::<Messages<SaveFailed>>();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(rock(&mut app, "menu").unwrap().translation.x, 1.0);
+}
+
+/// A game without scenes, loaded from one that has them.
+#[test]
+fn a_save_without_scenes_has_none() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = game(SavesPlugin::new(folder.path()));
+    app.world_mut().spawn((Persistent, Health(1)));
+    saves(&mut app).start("a", "A");
+    save_now(app.world_mut()).unwrap();
+    open_now(app.world_mut(), "town").unwrap();
+    load_now(app.world_mut(), "a").unwrap();
+    assert_eq!(app.world().resource::<Scenes>().names().count(), 0);
+}
+
 /// A disk that can't be written to: the game goes on, and the next save has
 /// everything.
 #[test]
@@ -560,6 +693,44 @@ fn blocks_and_tiles_come_back() {
     save_now(app.world_mut()).unwrap();
     let saved = saves(&mut app).slots().newest("b").unwrap().unwrap();
     assert_eq!(saved.info.files.keys().collect::<Vec<_>>(), ["world.json"]);
+}
+
+/// The level starts again while the last save is written: what was built in
+/// it before is no part of it.
+#[test]
+fn a_world_that_is_opened_again_during_a_save_is_new() {
+    for closes_only_one in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = big_game(folder.path());
+        app.world_mut().resource_mut::<Scenes>().add("land");
+        app.run_ticks(2);
+        let eye = (VoxelViewer::default(), Transform::IDENTITY, Keep);
+        app.world_mut().spawn(eye);
+        app.run_ticks(2);
+        let cell = IVec3::new(3, 4, 3);
+        voxels(&mut app).set(cell, "stone").unwrap();
+        saves(&mut app).start("a", "A");
+        saves(&mut app).background = Some(true);
+        saves(&mut app).save();
+        app.run_ticks(1);
+        let mut scenes = app.world_mut().resource_mut::<Scenes>();
+        if closes_only_one {
+            scenes.close("land");
+            scenes.add("land");
+        } else {
+            scenes.open("land");
+        }
+        assert!(saves(&mut app).is_saving());
+        while saves(&mut app).is_saving() {
+            app.run_ticks(1);
+        }
+        assert_eq!(block_files(&mut app, "a").len(), 1);
+        saves(&mut app).background = None;
+        app.run_ticks(3);
+        assert_eq!(voxels(&mut app).name(cell), "air");
+        save_now(app.world_mut()).unwrap();
+        assert!(block_files(&mut app, "a").is_empty());
+    }
 }
 
 /// A level that rests has blocks too, whether it ran or not.

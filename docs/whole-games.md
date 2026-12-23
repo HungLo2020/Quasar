@@ -173,7 +173,8 @@ for game in saves.list() { /* game.info.name, .played, .details; game.picture() 
 Saving doesn't stop the game: it only takes note of what is there, and writes in the
 background. `GameSaved`, `GameLoaded` and `SaveFailed` messages tell how it
 went. To save once more on the way out, call `save`, wait until `is_saving()`
-is false, and `leave` then. `save_now` and `load_now` (in
+is false, and `leave` then. When the program ends, a save that was asked for is still
+done. `save_now` and `load_now` (in
 `quasar::systems::saves`) are for tests and tools.
 
 A picture of the game is saved with it, for the list. `saves.details` takes a few words of
@@ -224,7 +225,9 @@ save before is still there. If it goes off later, the next look at the slot fini
 
 Your own files can be in the same folder, even inside a slot. Quasar only changes and deletes
 what it made: `slots().delete("north")` leaves the rest alone. In place, a save fails with an
-error if another file already has a name it needs. Keep nothing of yours in a numbered
+error if another file already has a name it needs. If the disk damages `save.json` itself, the
+game can't be loaded, `slots().damaged()` names it, and the next save there writes over files
+with the names it needs. Keep nothing of yours in a numbered
 folder or in `.quasar`, because those are cleared away.
 
 With a [format](exact-games.md#a-save-format) you also choose the name and the bytes of each file.
