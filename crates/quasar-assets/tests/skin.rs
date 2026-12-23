@@ -38,6 +38,45 @@ fn skins_stay_rejected_unless_requested() {
 }
 
 #[test]
+fn accessors_of_the_wrong_type_or_without_elements_are_errors() {
+    let signed_byte = ("componentType", serde_json::json!(5120));
+    let unsigned_int = ("componentType", serde_json::json!(5125));
+    let vec3 = ("type", serde_json::json!("VEC3"));
+    let empty = ("count", serde_json::json!(0));
+    // Accessor, change, and what the error says.
+    for (accessor, (key, value), reason) in [
+        (2, signed_byte.clone(), "JOINTS_0"),
+        (2, vec3.clone(), "JOINTS_0"),
+        (3, unsigned_int.clone(), "WEIGHTS_0"),
+        (3, vec3.clone(), "WEIGHTS_0"),
+        (4, vec3.clone(), "inverse bind matrices"),
+        (5, unsigned_int.clone(), "animation times"),
+        (6, unsigned_int.clone(), "animation values"),
+        (6, vec3, "animation values"),
+        (7, unsigned_int, "animation values"),
+        (2, empty.clone(), "empty"),
+        (5, empty.clone(), "empty"),
+        (6, empty, "empty"),
+    ] {
+        let mut document: serde_json::Value = serde_json::from_slice(BAR).unwrap();
+        document["accessors"][accessor][key] = value;
+        let mut source = MemorySource::new("fixture");
+        let bytes = serde_json::to_vec(&document).unwrap();
+        source.insert("bar.gltf", bytes).unwrap();
+        let mut server = AssetServer::new();
+        server.mount("", Arc::new(source)).unwrap();
+        for loader in [GltfLoader::animated(), GltfLoader::lenient()] {
+            server.register(loader);
+            let error = server.load::<GltfLoader>("bar.gltf").unwrap_err();
+            assert!(
+                error.message().contains(reason),
+                "{accessor} {key}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn hierarchy_skins_and_weights_import() {
     let mut server = server(GltfLoader::animated());
     let model = server.load::<GltfLoader>("bar.gltf").unwrap();

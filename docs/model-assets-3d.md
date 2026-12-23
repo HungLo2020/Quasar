@@ -73,8 +73,8 @@ what is not supported with a line in `Model3D::warnings`.
 
 The default loader supports static triangle geometry and UV0. Sparse accessors,
 vertex colors, morph targets, skinning, other primitive modes and unsupported
-required extensions are rejected explicitly. Higher texture coordinate sets and
-normal-texture transforms are not supported. Authored tangent streams are not
+required extensions are rejected explicitly, and so are textures of any kind on a
+higher texture coordinate set and normal-texture transforms. Authored tangent streams are not
 used by the GPU adapter; its existing normal-map shader derives the tangent frame
 from derivatives, with the same seam limitations as other surface materials.
 

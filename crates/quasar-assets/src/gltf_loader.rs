@@ -1,6 +1,7 @@
 //! Bounded glTF 2.0/GLB decoding. All I/O passes through LoadContext mounts.
 use crate::{AssetError, AssetErrorKind, AssetLoader, LoadContext, model::*};
 use base64::Engine;
+use gltf::accessor::{DataType, Dimensions};
 use std::io::Cursor;
 #[derive(Clone, Debug, Default)]
 pub struct GltfLoader {
@@ -16,8 +17,9 @@ pub struct GltfLoader {
     pub import_animation: bool,
     /// Load the rest of a file that uses something unsupported instead of
     /// rejecting it: morph targets, second UV sets, lines and points are
-    /// left out, broken normals and weights are repaired. Each is named in
-    /// [`Model3D::warnings`].
+    /// left out, each named in [`Model3D::warnings`]. In a mesh without
+    /// normals a triangle without an area gets one that points up, and a
+    /// vertex whose joint weights are all zero follows its first joint.
     /// A picture file that isn't there is white, and named in
     /// [`Model3D::missing_images`].
     pub lenient: bool,
@@ -182,16 +184,11 @@ impl GltfLoader {
             }
             let end = accessor
                 .count()
-                .saturating_sub(1)
+                .checked_sub(1)
+                .ok_or_else(|| error("accessor is empty"))?
                 .checked_mul(stride)
                 .and_then(|n| n.checked_add(accessor.offset()))
-                .and_then(|n| {
-                    n.checked_add(if accessor.count() == 0 {
-                        0
-                    } else {
-                        accessor.size()
-                    })
-                })
+                .and_then(|n| n.checked_add(accessor.size()))
                 .ok_or_else(|| error("accessor range overflow"))?;
             if end > view.length() {
                 return Err(error("accessor is outside its buffer view"));
@@ -317,9 +314,8 @@ impl GltfLoader {
             if base.as_ref().is_some_and(|t| t.tex_coord() != 0)
                 || normal.as_ref().is_some_and(|t| t.tex_coord() != 0)
                 || emissive.as_ref().is_some_and(|t| t.tex_coord() != 0)
-                || (self.lenient
-                    && (occlusion.as_ref().is_some_and(|t| t.tex_coord() != 0)
-                        || metal.as_ref().is_some_and(|t| t.tex_coord() != 0)))
+                || occlusion.as_ref().is_some_and(|t| t.tex_coord() != 0)
+                || metal.as_ref().is_some_and(|t| t.tex_coord() != 0)
             {
                 if !self.lenient {
                     return Err(error("only TEXCOORD_0 is supported"));
@@ -430,7 +426,6 @@ impl GltfLoader {
                 if count == 0 || count > l.max_vertices {
                     return Err(budget("vertex count exceeds budget"));
                 }
-                use gltf::accessor::{DataType, Dimensions};
                 let position = primitive.get(&gltf::Semantic::Positions).unwrap();
                 if position.data_type() != DataType::F32
                     || position.dimensions() != Dimensions::Vec3
@@ -496,6 +491,14 @@ impl GltfLoader {
                     return Err(error("invalid normals/UVs"));
                 }
                 // COLOR_0 (RGB or RGBA; float or normalised integers) is linear.
+                if let Some(a) = primitive.get(&gltf::Semantic::Colors(0)) {
+                    check_type(
+                        &a,
+                        "COLOR_0",
+                        &[DataType::F32, DataType::U8, DataType::U16],
+                        &[Dimensions::Vec3, Dimensions::Vec4],
+                    )?;
+                }
                 let colors = reader
                     .read_colors(0)
                     .map(|c| c.into_rgba_f32().collect::<Vec<_>>());
@@ -612,7 +615,7 @@ impl GltfLoader {
         if let Some(scene) = scene {
             let mut stack: Vec<_> = scene
                 .nodes()
-                .map(|n| (n, identity(), Vec::<usize>::new()))
+                .map(|n| (n, IDENTITY, Vec::<usize>::new()))
                 .collect();
             // Reverse roots/children so extracted draws retain the authored order.
             stack.reverse();
@@ -620,7 +623,7 @@ impl GltfLoader {
                 if ancestors.len() >= l.max_depth || ancestors.contains(&node.index()) {
                     return Err(error("node graph is cyclic or exceeds depth budget"));
                 }
-                let transform = multiply(parent, node.transform().matrix());
+                let transform = multiply_matrices(parent, node.transform().matrix());
                 if transform.iter().flatten().any(|v| !v.is_finite())
                     || transform[0][3] != 0.
                     || transform[1][3] != 0.
@@ -699,7 +702,7 @@ impl GltfLoader {
                 translation,
                 rotation,
                 scale,
-                world: IDENTITY_MATRIX,
+                world: IDENTITY,
                 primitives: node
                     .mesh()
                     .map(|mesh| meshes[mesh.index()].clone())
@@ -725,10 +728,14 @@ impl GltfLoader {
             if joints.is_empty() || joints.len() > self.limits.max_joints {
                 return Err(budget("skin joint count is empty or exceeds budget"));
             }
+            if let Some(a) = skin.inverse_bind_matrices() {
+                let what = "inverse bind matrices";
+                check_type(&a, what, &[DataType::F32], &[Dimensions::Mat4])?;
+            }
             let reader = skin.reader(|b| Some(buffers[b.index()].as_slice()));
             let inverse: Vec<[[f32; 4]; 4]> = match reader.read_inverse_bind_matrices() {
                 Some(matrices) => matrices.collect(),
-                None => vec![IDENTITY_MATRIX; joints.len()],
+                None => vec![IDENTITY; joints.len()],
             };
             if inverse.len() != joints.len()
                 || inverse.iter().flatten().flatten().any(|v| !v.is_finite())
@@ -793,6 +800,27 @@ impl GltfLoader {
                     Interpolation::Linear => ModelInterpolation::Linear,
                     Interpolation::CubicSpline => ModelInterpolation::CubicSpline,
                 };
+                let sampler = channel.sampler();
+                let what = "animation times";
+                check_type(
+                    &sampler.input(),
+                    what,
+                    &[DataType::F32],
+                    &[Dimensions::Scalar],
+                )?;
+                let (types, dimensions) = if target == ModelChannelTarget::Rotation {
+                    let types: &[_] = &[
+                        DataType::F32,
+                        DataType::I8,
+                        DataType::U8,
+                        DataType::I16,
+                        DataType::U16,
+                    ];
+                    (types, Dimensions::Vec4)
+                } else {
+                    (&[DataType::F32][..], Dimensions::Vec3)
+                };
+                check_type(&sampler.output(), "animation values", types, &[dimensions])?;
                 let reader = channel.reader(|b| Some(buffers[b.index()].as_slice()));
                 let times: Vec<f32> = reader
                     .read_inputs()
@@ -853,13 +881,6 @@ impl GltfLoader {
     }
 }
 
-const IDENTITY_MATRIX: [[f32; 4]; 4] = [
-    [1., 0., 0., 0.],
-    [0., 1., 0., 0.],
-    [0., 0., 1., 0.],
-    [0., 0., 0., 1.],
-];
-
 /// The accessors an import reads: everything but morph targets.
 fn accessors_read(file: &gltf::Gltf) -> std::collections::HashSet<usize> {
     let mut used = std::collections::HashSet::new();
@@ -881,6 +902,20 @@ fn accessors_read(file: &gltf::Gltf) -> std::collections::HashSet<usize> {
     used
 }
 
+/// The readers of the gltf crate panic on a type that the attribute can't have.
+fn check_type(
+    accessor: &gltf::Accessor<'_>,
+    what: &str,
+    types: &[DataType],
+    dimensions: &[Dimensions],
+) -> Result<(), AssetError> {
+    if types.contains(&accessor.data_type()) && dimensions.contains(&accessor.dimensions()) {
+        Ok(())
+    } else {
+        Err(error(format!("{what}: unsupported accessor type")))
+    }
+}
+
 fn read_skin_weights<'a, 's, F>(
     reader: &gltf::mesh::Reader<'a, 's, F>,
     primitive: &gltf::Primitive<'_>,
@@ -890,10 +925,18 @@ fn read_skin_weights<'a, 's, F>(
 where
     F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
 {
-    let has_joints = primitive.get(&gltf::Semantic::Joints(0)).is_some();
-    let has_weights = primitive.get(&gltf::Semantic::Weights(0)).is_some();
-    if !has_joints && !has_weights {
+    let joints = primitive.get(&gltf::Semantic::Joints(0));
+    let weights = primitive.get(&gltf::Semantic::Weights(0));
+    if joints.is_none() && weights.is_none() {
         return Ok(None);
+    }
+    if let Some(a) = joints {
+        let types = [DataType::U8, DataType::U16];
+        check_type(&a, "JOINTS_0", &types, &[Dimensions::Vec4])?;
+    }
+    if let Some(a) = weights {
+        let types = [DataType::F32, DataType::U8, DataType::U16];
+        check_type(&a, "WEIGHTS_0", &types, &[Dimensions::Vec4])?;
     }
     // The first four influences are the strongest in every common exporter.
     if primitive.get(&gltf::Semantic::Joints(1)).is_some() && !lenient {
@@ -963,15 +1006,4 @@ fn read_uri(c: &LoadContext<'_>, uri: &str, max: usize) -> Result<Vec<u8>, Asset
             .map_err(|e| error(e.to_string()))?;
         c.read_relative(&path, max).map(|(_, b)| b)
     }
-}
-fn identity() -> [[f32; 4]; 4] {
-    [
-        [1., 0., 0., 0.],
-        [0., 1., 0., 0.],
-        [0., 0., 1., 0.],
-        [0., 0., 0., 1.],
-    ]
-}
-fn multiply(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
-    std::array::from_fn(|c| std::array::from_fn(|r| (0..4).map(|i| a[i][r] * b[c][i]).sum()))
 }

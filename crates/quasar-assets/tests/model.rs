@@ -353,6 +353,12 @@ fn vertex_colors_import_as_linear_rgba() {
         serde_json::json!({"bufferView":2,"componentType":5121,"normalized":true,"count":3,"type":"VEC4"}),
     );
     document["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"] = 2.into();
+    let mut wrong = document.clone();
+    wrong["accessors"][2]["type"] = "VEC2".into();
+    let error = self::server(&wrong, bytes.clone())
+        .load::<GltfLoader>("models/triangle.gltf")
+        .unwrap_err();
+    assert!(error.message().contains("COLOR_0"), "{error}");
     let mut server = server(&document, bytes);
     let model = server.load::<GltfLoader>("models/triangle.gltf").unwrap();
     let colors = model.primitives[0]
@@ -369,4 +375,33 @@ fn vertex_colors_import_as_linear_rgba() {
     let mut server = self::server(&plain, bytes);
     let model = server.load::<GltfLoader>("models/triangle.gltf").unwrap();
     assert!(model.primitives[0].colors.is_none());
+}
+#[test]
+fn a_texture_on_a_second_set_of_uvs_is_an_error_or_a_warning() {
+    use base64::Engine;
+    let (mut document, bytes) = triangle(Some("mesh.bin"));
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([9; 4]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let png = base64::engine::general_purpose::STANDARD.encode(png);
+    document["images"] = serde_json::json!([{"uri": format!("data:image/png;base64,{png}")}]);
+    document["textures"] = serde_json::json!([{"source": 0}]);
+    let texture = serde_json::json!({"index": 0, "texCoord": 1});
+    for material in [
+        serde_json::json!({"occlusionTexture": texture}),
+        serde_json::json!({"pbrMetallicRoughness": {"metallicRoughnessTexture": texture}}),
+    ] {
+        document["materials"] = serde_json::json!([material]);
+        let mut server = server(&document, bytes.clone());
+        let error = server
+            .load::<GltfLoader>("models/triangle.gltf")
+            .unwrap_err();
+        assert!(error.message().contains("TEXCOORD_0"), "{error}");
+        server.register(GltfLoader::lenient());
+        let model = server.load::<GltfLoader>("models/triangle.gltf").unwrap();
+        assert_eq!(model.materials[0].occlusion_texture, None);
+        assert_eq!(model.materials[0].metallic_roughness_texture, None);
+        assert!(model.warnings.iter().any(|w| w.contains("second set")));
+    }
 }
