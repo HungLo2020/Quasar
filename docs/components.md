@@ -1,7 +1,7 @@
 # Game components
 
-Quasar comes with components for most of what a game's world is made of: meshes,
-sprites, physics bodies, sounds, UI and so on. You can put them on an entity in
+Quasar has components for meshes, sprites, physics bodies, sounds, UI and more. You
+can put them on an entity in
 a [scene file](scenes.md), in the [editor](editor.md) or in Rust, and the result
 is the same.
 
@@ -77,8 +77,9 @@ defaults as JSON.
 | [Pathfinding](nav.md) | `Agent` |
 | [Tile worlds](tile-worlds.md) | `TileMap`, `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
 | [Outdoor worlds](outdoor-worlds.md) | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats` |
-| [Block worlds](block-worlds.md) | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
-| [Scenes, levels and saves](whole-games.md) | `Level`, `KeepsAwake`, `Keep`, `OnlyIn`, `Persistent`, `WorldPosition`, `MovingOrigin` |
+| [Block worlds](block-worlds.md), [moving voxel grids](moving-grids.md) | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
+| [Saved games](saves.md) | `Persistent` |
+| [Scenes and levels](whole-games.md) | `Level`, `KeepsAwake`, `Keep`, `OnlyIn`, `WorldPosition`, `MovingOrigin` |
 | [Content files](content.md) | `Kind` |
 | [Behaviours](behaviours.md) | `Turn`, `Dice` |
 | [Multiplayer](multiplayer.md) | `Shared`, `EachPlayer`, `Owner`, `SeenByOthers` |
@@ -113,7 +114,7 @@ app.world_mut().resource_mut::<TypeRegistry>().with_default::<Health>();
 
 `Transform` is the position, rotation and scale of an entity. Positions are
 right-handed with +Y up, and a camera or light points along -Z. In 2D, the world
-is the XY plane.
+is the XY plane. `rotation` is a quaternion, written `[x, y, z, w]` in a scene file.
 
 ```rust
 let mast = Transform::from_xyz(0.0, 2.0, 0.0);

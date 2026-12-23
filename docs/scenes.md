@@ -44,7 +44,7 @@ easy to edit by hand or from a script. To open scenes while the game runs, see
   one.
 - `id` identifies a node within the file. It must be unique and can't contain
   `/` or `:`. `parent` is the `id` of another node, and `name` is an optional
-  display name.
+  name that other nodes can refer to. It becomes the entity's `Name` component.
 - `components` uses the names that the types are registered under. For your own
   components, that is the name of the type once you have [registered
   it](components.md#your-own-components). Fields you leave out get their default

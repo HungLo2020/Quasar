@@ -35,7 +35,10 @@ fn crate_list_has_every_crate() {
         .into_iter()
         .filter(|name| !list.contains(&format!("`{name}`")))
         .collect();
-    assert!(missing.is_empty(), "docs/crates.md does not list: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "docs/crates.md does not list: {missing:?}"
+    );
 }
 
 #[test]

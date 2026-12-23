@@ -1,6 +1,6 @@
 # Particles
 
-Particles draw smoke, fire, sparks, rain and magic as many small moving images.
+Particle systems draw smoke, fire, sparks and rain.
 The `Particles` component plays an effect at an entity, in 2D and 3D scenes.
 Effects are JSON files that you write by hand or in the editor's **Particles**
 panel, and the running game reloads them when they change.

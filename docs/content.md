@@ -182,7 +182,7 @@ app.add_observer(|_: On<ContentLoaded>, content: Res<Content>| {
 });
 ```
 
-[Saved games](whole-games.md#saved-games) refer to blocks and kinds by name, so
+[Saved games](saves.md) refer to blocks and kinds by name, so
 you can add and reorder them freely. Of an object with a `Kind`, only the
 differences from its record are saved; when you improve the record, objects in
 old saves improve too.

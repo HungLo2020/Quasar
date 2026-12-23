@@ -23,5 +23,5 @@ quasar-storage = { git = "https://github.com/HungLo2020/Quasar" }
   links, and notice when another program changed the file.
 
 Guides: [Settings](../../docs/configuration.md),
-[Whole games](../../docs/whole-games.md) for saved games,
+[Saved games](../../docs/saves.md),
 [Desktop programs](../../docs/desktop-programs.md) for documents

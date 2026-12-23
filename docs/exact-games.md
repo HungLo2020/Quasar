@@ -86,7 +86,7 @@ app.add_plugins(SavesPlugin::new("saves").with_format(Utf16));
 | `file`, `part` | File names, in both directions |
 
 `save.json`, the screenshot and the handling of [older
-copies](whole-games.md#files-on-disk) stay the same, because they are what
+copies](saves.md#files-on-disk) stay the same, because they are what
 protects a save from being half written.
 
 ### A network format

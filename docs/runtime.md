@@ -56,8 +56,7 @@ state](whole-games.md#states).
 
 There are a few more for special cases: `AfterTick` runs after each tick, when
 physics and all commands are done. `FrozenTick` replaces the tick while the
-clock is stopped. `Suspend` runs before the window is destroyed. `PreFrame` and
-`TickEnd` are for the engine.
+clock is stopped. `Suspend` runs before the window is destroyed.
 
 ### Tick or frame?
 

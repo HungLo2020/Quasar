@@ -46,7 +46,7 @@ stderr.
 
 ## Errors and durations
 
-`failure` records an error with all of its causes. A span measures time until it is
+`failure` logs an error and the chain of errors that caused it. A span measures time until it is
 dropped or finished:
 
 ```rust

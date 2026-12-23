@@ -312,7 +312,8 @@ drives many fields from one number with a JSON file, and is easy to copy.
   `DayTime` and `Weather`. Only the host changes the land; clients send it a
   request. See [Multiplayer](multiplayer.md).
 
-[Whole games](whole-games.md) covers levels, saved games and moving origins.
+[Scenes and levels](whole-games.md) covers levels and moving origins, and [Saved
+games](saves.md) covers saving.
 
 ## In the editor
 

@@ -12,7 +12,8 @@ first 2D game](first-2d-game.md) if you prefer to work in the editor. The
 
 - [Game components](components.md): what you can put on an entity, and how to turn it on
 - [Apps and schedules](runtime.md): when your systems run, fixed ticks and frames, running headless
-- [Scenes, levels and saves](whole-games.md): menus, pausing, several levels, saved games
+- [Scenes and levels](whole-games.md): menus, pausing, changing scenes, several places at once
+- [Saved games](saves.md)
 - [Scene files](scenes.md): the format, prefabs and validation
 - [Content files](content.md): define objects and blocks in data, and let packs change them
 - [Behaviours](behaviours.md): small reusable pieces of game logic
@@ -36,8 +37,11 @@ first 2D game](first-2d-game.md) if you prefer to work in the editor. The
 
 ## Worlds
 
-- [Block worlds](block-worlds.md): voxel terrain, building, ships made of blocks
+- [Block worlds](block-worlds.md): voxel terrain and building
+- [Moving voxel grids](moving-grids.md): ships and vehicles made of blocks
+- [Custom voxel worlds](custom-voxel-worlds.md): your own terrain, loading and storage
 - [Voxel library](voxel.md): the crates under block worlds
+- [Voxel rendering](voxel-rendering.md): visibility, drawing, your own shaders
 - [Outdoor worlds](outdoor-worlds.md): terrain, plants, sky, weather and water
 - [Tile worlds](tile-worlds.md): tile maps, large 2D worlds, 2D light and liquids
 - [World streaming](world.md): loading and saving parts of any large world

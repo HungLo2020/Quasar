@@ -35,7 +35,8 @@ No feature is on by default.
 | `particles` | [`ParticlePlugin`](../../docs/particles.md) |
 | `sound`, `sound-device` | [`SoundPlugin`](../../docs/audio.md); `sound-device` plays on the speakers |
 | `ui` | [`UiPlugin`](../../docs/game-ui.md) |
-| `scenes`, `saves` | [`ScenesPlugin`, `SavesPlugin`](../../docs/whole-games.md) |
+| `scenes` | [`ScenesPlugin`](../../docs/whole-games.md) |
+| `saves` | [`SavesPlugin`](../../docs/saves.md) |
 | `multiplayer` | [`MultiplayerPlugin`](../../docs/multiplayer.md) |
 | `content` | [`ContentPlugin`](../../docs/content.md) |
 

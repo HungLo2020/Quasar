@@ -30,7 +30,7 @@ does can also be done in code or in a text file.
 - **Worlds**: [voxel worlds](docs/block-worlds.md) with streaming and lighting,
   [terrain, sky, weather and water](docs/outdoor-worlds.md), and
   [tile worlds](docs/tile-worlds.md) larger than memory.
-- **Gameplay**: [scenes, levels and saves](docs/whole-games.md),
+- **Gameplay**: [scenes and levels](docs/whole-games.md), [saved games](docs/saves.md),
   [multiplayer](docs/multiplayer.md), [pathfinding](docs/nav.md),
   [animation](docs/animation.md), [audio](docs/audio.md) and
   [UI](docs/game-ui.md).

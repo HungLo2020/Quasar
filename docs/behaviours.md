@@ -51,8 +51,7 @@ order in which entities act matters. For a single rule that applies to thousands
 of similar entities, write a normal system. It is faster, and can run in
 parallel with others.
 
-A behaviour costs about 35 ns per entity and tick on top of its own work, and
-all of them run on one thread.
+All behaviours run on one thread.
 
 ## Order
 

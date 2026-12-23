@@ -49,7 +49,8 @@ nav:
   - Making a game:
       - Game components: components.md
       - Apps and schedules: runtime.md
-      - Scenes, levels and saves: whole-games.md
+      - Scenes and levels: whole-games.md
+      - Saved games: saves.md
       - Scene files: scenes.md
       - Content files: content.md
       - Behaviours: behaviours.md
@@ -68,7 +69,10 @@ nav:
       - Audio: audio.md
   - Worlds:
       - Block worlds: block-worlds.md
+      - Moving voxel grids: moving-grids.md
+      - Custom voxel worlds: custom-voxel-worlds.md
       - Voxel library: voxel.md
+      - Voxel rendering: voxel-rendering.md
       - Outdoor worlds: outdoor-worlds.md
       - Tile worlds: tile-worlds.md
       - World streaming: world.md

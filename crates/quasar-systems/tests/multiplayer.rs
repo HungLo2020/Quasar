@@ -594,6 +594,89 @@ fn only_what_is_near_or_for_everyone() {
     assert_eq!(seen(&mut party), [100, 102, 103]);
 }
 
+/// Ships in groups of their own, each with its own origin, are all in the
+/// place that their groups are named after.
+#[test]
+fn groups_of_a_place_look_like_one_to_players() {
+    use quasar_components::level::move_to_level;
+    use quasar_components::position::set_origin;
+    use quasar_components::{Motion, Origins};
+    use quasar_math::DVec3;
+    let conditions = LinkConditions {
+        latency: 2,
+        ..LinkConditions::default()
+    };
+    let mut party = Party::new(conditions, open(game(), "town"));
+    let world = party.world(0);
+    let mut level = |name: &str, order, x: f64| {
+        let level = world.spawn(Level::new(name).with_order(order)).id();
+        set_origin(world, InLevel::new(level), DVec3::new(x, 0.0, 0.0));
+        InLevel::new(level)
+    };
+    let west = level("", 1, 1000.0);
+    let east = level("", 2, 3000.0);
+    let elsewhere = level("elsewhere", 0, 0.0);
+    let ship = |world: &mut World, level: InLevel, x: f32, name: u32| {
+        let on = ChildOf(level.entity().unwrap());
+        let ship = (Transform::from_xyz(x, 0.0, 0.0), Health(name));
+        world.spawn((ship, Shared::default(), on)).id()
+    };
+    let first = ship(world, west, 100.0, 101);
+    ship(world, east, 5.0, 102);
+    ship(world, elsewhere, 0.0, 103);
+    let ann = party.join("ann", game());
+    party.arrive();
+    party.run(20);
+    let seen = |party: &mut Party| -> Vec<(u32, f64, u8)> {
+        let world = party.world(ann);
+        let mut all = world.query::<(&Health, &Transform, &InLevel, &Motion)>();
+        let origins = world.resource::<Origins>();
+        let mut all: Vec<_> = all
+            .iter(world)
+            .filter(|(h, ..)| h.0 > 100)
+            .map(|(h, at, level, motion)| {
+                assert_eq!(*level, InLevel::MAIN);
+                let x = origins.to_world(*level, at.translation).x;
+                (h.0, x, motion.jumps())
+            })
+            .collect();
+        all.sort_unstable_by_key(|a| a.0);
+        all
+    };
+    let before = seen(&mut party);
+    let places: Vec<_> = before.iter().map(|s| (s.0, s.1)).collect();
+    assert_eq!(places, [(101, 1100.0), (102, 3005.0)]);
+
+    // It sails on, and changes groups on the way: ann sees it go smoothly.
+    let mut last = before[0].1;
+    for tick in 0..60 {
+        let world = party.world(0);
+        let mut at = *world.get::<Transform>(first).unwrap();
+        at.translation.x += 2.0;
+        world.entity_mut(first).insert(at);
+        if tick == 25 {
+            at.translation.x -= 2000.0;
+            move_to_level(world, first, east, at);
+        }
+        party.run(1);
+        let now = seen(&mut party);
+        assert_eq!(now.len(), 2, "tick {tick}");
+        assert_eq!(now[0].2, before[0].2, "a jump in tick {tick}");
+        let step = now[0].1 - last;
+        assert!((0.0..=4.0).contains(&step), "{step} in tick {tick}");
+        last = now[0].1;
+    }
+    assert!(last > 1180.0);
+    // To another spot it still jumps, and out of the place it is gone.
+    move_to_level(party.world(0), first, west, Transform::IDENTITY);
+    party.run(20);
+    let now = seen(&mut party);
+    assert_eq!((now[0].1, now[0].2 != before[0].2), (1000.0, true));
+    move_to_level(party.world(0), first, elsewhere, Transform::IDENTITY);
+    party.run(20);
+    assert_eq!(seen(&mut party).len(), 1);
+}
+
 #[test]
 fn bodies_are_moved_by_the_host_only() {
     let make = || {

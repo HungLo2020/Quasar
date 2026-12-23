@@ -83,6 +83,7 @@ use crate::scenes::{self, Opened, Scenes};
 use format::Format;
 #[cfg(any(feature = "voxel", feature = "tilemap", feature = "terrain"))]
 use quasar_components::Resting;
+use quasar_components::level::first_called;
 use quasar_components::position::{OriginSystems, catch_up, set_origin};
 use quasar_components::{GlobalTransform, InLevel, propagate_transforms};
 use quasar_ecs::prelude::*;
@@ -94,7 +95,7 @@ use quasar_runtime::{
     AfterTick, App, Clock, EngineJobs, InputSchedule, JobsPlugin, Plugin, PostTick, Shutdown,
     TickDeadline, TimeSource, WindowState,
 };
-use record::{Placer, level_called};
+use record::Placer;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1612,7 +1613,7 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
     for record in levels.into_iter().chain(others) {
         if let Some(Above::Level(name)) = &record.on
             && !counted.contains(name)
-            && let Some(level) = level_called(world, name)
+            && let Some(level) = first_called(world, name)
         {
             counted.insert(name.clone());
             set_origin(world, InLevel::new(level), record.origin);

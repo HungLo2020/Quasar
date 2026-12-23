@@ -30,7 +30,7 @@ This guard follows the entity named `player`:
 }
 ```
 
-From code, use `go_to`, `follow` and `stop`. `AgentState` reports the progress. This
+`name` is the target's `name`, not its `id`. From code, use `go_to`, `follow` and `stop`. `AgentState` reports the progress. This
 guard walks back and forth between two places:
 
 ```rust

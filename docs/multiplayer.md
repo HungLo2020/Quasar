@@ -127,7 +127,8 @@ By default up to 8 can play, including the host. Change
 - **Block worlds, tile worlds and terrain** with `Shared` are generated on every
   computer from the same seed. Only changes are sent.
 - **Scenes and levels:** when the host opens a scene, everyone goes there. Players
-  can be in different [levels](whole-games.md) of it.
+  can be in different [levels](whole-games.md#levels) of it, and each is sent what is
+  in levels of that name.
 - **Physics** bodies are simulated by the host.
 - **Saves** are made by the host and include all players. Someone who returns
   under the same name gets their old player back; turn that off with

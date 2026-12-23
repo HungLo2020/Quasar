@@ -1,0 +1,224 @@
+# Voxel rendering
+
+How to get voxel meshes on the screen without the `VoxelWorld` component: deciding
+which chunks are visible, drawing them with `quasar-render-voxel`, and changing the
+vertex format and shaders. The [voxel library](voxel.md) page covers storing chunks
+and turning them into meshes.
+
+## Visibility and streaming
+
+These parts of `quasar-voxel-view` produce lists and offsets, and leave GPU work to you
+or `quasar-render-voxel`.
+
+`VisibilityGraph` finds the chunks that can be seen from the camera, and leaves out caves
+behind solid ground:
+
+<!-- sample:
+use quasar::math::{IVec3, Mat4};
+use quasar::voxel::*;
+let mut schema = Schema::new();
+let block = schema.channel("block", StorageKind::Paletted, 0u16);
+let world = Volume::<Cube16>::new(schema);
+struct Opaque;
+impl quasar::voxel_view::ConnectivityPolicy<u16> for Opaque {
+    fn opaque(&self, block: u16) -> bool { block != 0 }
+}
+let (view_projection, camera, camera_chunk, chunk) = (Mat4::IDENTITY, Vec3::ZERO, IVec3::ZERO, IVec3::ZERO); -->
+```rust
+use quasar::voxel_view::{ChunkFrustum, FrustumPolicy, VisibilityGraph, chunk_connectivity};
+
+let mut graph = VisibilityGraph::new();
+let mut scratch = Vec::new();
+
+// When a chunk loads or changes. `Opaque` says which blocks hide what is behind them.
+let sides = chunk_connectivity(&world, block, chunk, &Opaque, &mut scratch);
+graph.set(chunk, sides);
+
+// Each frame:
+let frustum = ChunkFrustum::new(view_projection, 16, camera, 512.0);
+let visible = graph.traverse(camera_chunk, &FrustumPolicy { frustum: &frustum, connectivity: true });
+```
+
+If the camera can be outside the loaded chunks, start with `traverse_from` and several
+chunks. Implement `TraversalPolicy` for other rules. `set_with` stores a number with
+each chunk, such as an index into your own array, which your policy and the results
+then receive.
+
+- `StreamingPlanner` lists which chunks to load and unload around viewers, nearest first.
+  For priorities, budgets and tickets, use [world streaming](world.md).
+- `LodSelector` picks octree nodes for smooth terrain. `sample_lod` fills a node with
+  coarse data, and `SmoothOptions::seam_faces` adds skirts that hide the cracks between
+  levels.
+- `PagedArena` and `DrawList` manage ranges in large GPU buffers and build indirect draw
+  commands, for your own renderer. `quasar_voxel_mesh::WGSL_FORMATS` is the shader code
+  that decodes the packed vertex formats.
+
+## Drawing
+
+`VoxelRenderer` draws any number of grids into the same targets as the [3D
+renderer](render-3d-library.md), with the same lights and shadow maps.
+
+<!-- sample:
+let (gpu, target): (quasar::frame::Gpu, quasar::frame::RenderTarget) = todo!();
+let (mesh, chunk, camera): (quasar::voxel_mesh::MeshBuffers, quasar::math::IVec3, VoxelCamera) = todo!();
+let lighting: quasar::render_3d::Lighting<'_> = todo!(); -->
+```rust
+use quasar::render_voxel::*;
+use quasar::voxel::{GridId, GridTransform};
+
+let materials = VoxelMaterials::solid_colors(&gpu, &[[120, 120, 120, 255]])?;
+let mut renderer = VoxelRenderer::new(&gpu, materials, VoxelRendererConfig::default())?;
+
+// When a grid appears or moves:
+let grid = GridId(1);
+renderer.set_grid(grid, GridTransform::default(), 1.0);
+
+// When a chunk was meshed:
+let placement = ChunkPlacement::new(chunk * 16);
+renderer.upload(&gpu, ChunkKey::new(grid, chunk), placement, &mesh)?;
+
+// Each frame:
+let prepared = renderer.prepare(
+    &gpu, &target, &camera, lighting, None, // shadows
+    &VoxelShading::default(), &VoxelPassOptions::default(),
+)?;
+gpu.queue.submit([prepared.commands]);
+renderer.submitted(&gpu, prepared.submission);
+renderer.retire_completed(&gpu);
+```
+
+Moving a grid needs only `set_grid`. `remove` drops a chunk. `submitted` and
+`retire_completed` let the renderer reuse memory once the GPU is done with it; without
+them it grows. Frustum culling runs on the GPU where that is supported.
+
+- `VoxelMaterials::new` takes square pictures and a list of `MaterialDef`s with tint,
+  emission and an emission mask.
+- `set_visible_chunks` limits a grid to the result of the visibility graph.
+- `set_grid_look` gives a grid its own sky brightness, corner shade and shadows.
+- `VoxelPassOptions::overlays` draws outlines and placement previews.
+- `prepare_depth` draws voxels into a shadow map of the 3D renderer.
+- `VoxelRendererConfig::face_groups` skips faces that point away from the camera before the
+  vertex stage. It helps when chunks have many quads and costs extra draws otherwise, so
+  measure it.
+
+To mix voxels and meshes in one frame, add each pass to a `HybridFrame`. It submits them in
+the right order (shadows, opaque, decals, translucent, effects, post-processing) and
+returns an error if a pass is added too late.
+
+### Light without remeshing
+
+Light is normally part of the mesh. For light that changes while the blocks don't, as on a
+ship that flies into a cave, give the renderer the light of each cell:
+
+<!-- sample:
+use quasar::math::IVec3;
+use quasar::render_voxel::{ChunkKey, LightReach, VoxelRenderer};
+use quasar::voxel::{Cube16, GridId};
+use quasar::voxel_world::GridLight;
+let (gpu, mut renderer, mut light): (quasar::frame::Gpu, VoxelRenderer, GridLight<Cube16>) = todo!();
+let (ship, world, up_in_ship, around_ship): (GridId, GridId, Vec3, (IVec3, IVec3)) = todo!(); -->
+```rust
+for chunk in light.take_changed() {
+    let key = ChunkKey::new(ship, chunk);
+    match light.brick(chunk) {
+        Some(brick) => renderer.set_chunk_light(&gpu, key, &brick)?,
+        None => _ = renderer.clear_chunk_light(key),
+    }
+}
+renderer.set_light_reaches(vec![
+    // The ship's lamps and shade, on everything.
+    LightReach { of: ship, on: None, chunks: light.chunks(), sky: Some(up_in_ship) },
+    // The world's light, on the ship.
+    LightReach { of: world, on: Some(ship), chunks: around_ship, sky: None },
+]);
+```
+
+`set_light_reaches` makes grids light each other. Only chunks that got their light from
+`set_chunk_light` take part, so also upload the world's chunks around the ship
+(`LightEngine::brick`). There can be 128 entries. Call it when grids appear or their
+chunks change, not when they move. This light shows if `VoxelShading::voxel_light` is on.
+
+### Your own vertex format
+
+To store more per vertex, for example a tangent or how much a leaf sways, create the
+renderer with `VoxelRenderer::with_vertex_format`. A `VoxelVertexFormat` has a function
+that writes each quad as `u32` words, and WGSL that reads them:
+
+<!-- sample: use quasar::render_voxel::VoxelVertexFormat; use quasar::voxel_mesh::Quad; const WGSL: &str = ""; -->
+```rust
+let format = VoxelVertexFormat::new(14, WGSL, |quad: &Quad, words: &mut Vec<u32>| {
+    for p in quad.positions {
+        words.extend([p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]);
+    }
+    words.extend([quad.material, quad.user as u32]);
+});
+```
+
+The WGSL defines `custom_vertex`; its contract is in the documentation of
+[`VoxelVertexFormat`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-voxel/src/lib.rs).
+`Quad::user` and `Quad::colors` carry whatever your `ModelSource` put in them. Smooth
+terrain keeps the built-in format.
+
+`upload` encodes on the calling thread. To do it on your meshing threads, call
+`VoxelVertexFormat::encode_mesh` there and pass the result to `upload_encoded`.
+
+### Your own shaders
+
+`VoxelPassOptions::programs` replaces the fragment shader of a layer in the normal pass.
+For a shader pack that draws terrain several times per frame, `prepare_pass` records a
+`VoxelGeometryPass` with its own camera, up to 8 color targets, bind groups, and a
+`VoxelProgram` per layer with blend, depth and cull state. Programs are WGSL, or GLSL and
+SPIR-V with the `glsl` and `spirv` features of `quasar-render-voxel`.
+
+A pass with an `order` or `sequence` is cached under its `label`: while the list, programs and
+chunks stay the same, the next pass with that label reuses its draws. Give each pass in a frame its
+own label. Passes with `face_groups` depend on the camera and are not cached.
+
+By default a pass culls against its camera and sorts translucent chunks. Set `order` or
+`sequence` to control exactly what is drawn and when. `EncodedLayer::with_variant` splits a
+layer into more material classes, each with its own program in `variants`. The fields are
+documented in
+[`pass.rs`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-voxel/src/pass.rs).
+
+Call `ProgramSource::shared` on programs that you use every frame, so that their source is
+hashed only once.
+
+wgpu validates every indirect draw, also in release builds. If you draw many thousand
+steps per frame, leave `InstanceFlags::VALIDATION_INDIRECT_CALL` out of the flags of
+your `InstanceDescriptor`, or start the game with `WGPU_VALIDATION_INDIRECT_CALL=0`.
+Wrong arguments from your own shaders then reach the driver unchecked.
+
+### Distant terrain
+
+`FarTerrain` draws the ground beyond the loaded chunks as coarse tiles that double in size
+with distance:
+
+<!-- sample:
+fn height_at(_: i32, _: i32) -> i32 { 0 }
+fn is_loaded(_: i32, _: i32) -> bool { false }
+let (gpu, mut renderer): (quasar::frame::Gpu, quasar::render_voxel::VoxelRenderer) = todo!();
+let camera = [0.0, 0.0]; -->
+```rust
+use quasar::render_voxel::FarTerrain;
+use quasar::voxel::GridId;
+use quasar::voxel_view::FarConfig;
+use quasar::voxel_mesh::{Column, ColumnSampler};
+
+struct Ground;
+impl ColumnSampler for Ground {
+    fn sample(&self, x: i32, z: i32, _step: i32) -> Column {
+        Column { height: height_at(x, z), top: 0, side: 1 } // `top` and `side` are materials
+    }
+}
+
+let mut far = FarTerrain::new(&mut renderer, GridId(2), FarConfig::default());
+// Each frame, with the camera's x and z and which chunk columns are loaded:
+far.update(&gpu, &mut renderer, camera, is_loaded, &Ground)?;
+```
+
+It uploads a limited number of tiles per call, nearest first. For overhangs, floating
+islands or tree crowns, implement `LayerSampler` and call `update_layered`.
+`FarTerrain::facing` turns the terrain to another side, for planets.
+
+A `FarPolicy` for `FarSelector` in `quasar-voxel-view` decides how fine the tiles are and
+limits them to an area. Its `update_ready` keeps old tiles until the new ones have loaded.
