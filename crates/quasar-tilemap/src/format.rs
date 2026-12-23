@@ -345,9 +345,9 @@ impl Map {
         self.layers.iter().find(|l| l.id == id)
     }
     /// Validates once and atomically edits cells without cloning the map.
-    /// Use Runtime::set_tiles for repeated indexed live edits.
+    /// For edits while a game runs, use [`Grid::set_tile`](crate::Grid::set_tile).
     pub fn set_tiles(&mut self, edits: &[crate::TileEdit]) -> Result<crate::EditStats> {
-        crate::runtime::edit_map(self, edits)
+        crate::edit::edit_map(self, edits)
     }
     pub fn set_tile(&mut self, layer: u32, x: i32, y: i32, gid: u32) -> Result<()> {
         self.set_tiles(&[crate::TileEdit { layer, x, y, gid }])

@@ -1,100 +1,13 @@
-//! Connected components and grid splitting.
+//! Which pieces come off when cells are removed.
 //!
-//! After cells are removed from a dynamic grid, [`split_check`] floods from
-//! the removed cells' neighbours and reports the separate pieces, so a game
-//! can move all but one into new grids with [`Volume::extract_cells`].
-//! [`loose_pieces`] does the same for grids of any size: it stops as soon as
-//! it knows what came off.
+//! After cells are removed from a dynamic grid, [`loose_pieces`] reports what
+//! came off, so a game can move each piece into a grid of its own with
+//! [`Volume::extract_cells`].
 use crate::layout::{ChunkLayout, Face, sort_key};
 use crate::volume::FxHashMap;
 use crate::volume::Volume;
 use quasar_math::IVec3;
-use std::collections::{HashSet, VecDeque};
-
-/// Pieces found by a flood fill.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Components {
-    /// Cell groups, largest first (ties by smallest cell), each sorted.
-    pub groups: Vec<Vec<IVec3>>,
-    /// The flood fill hit `max_cells` and stopped early.
-    pub truncated: bool,
-}
-
-/// Floods from each seed over cells where `solid` holds, moving across a face
-/// only when `connected(volume, cell, face)` holds. Seeds that are not solid
-/// are ignored; seeds in one component produce one group.
-pub fn components<L: ChunkLayout>(
-    volume: &Volume<L>,
-    seeds: &[IVec3],
-    max_cells: usize,
-    mut solid: impl FnMut(&Volume<L>, IVec3) -> bool,
-    mut connected: impl FnMut(&Volume<L>, IVec3, Face) -> bool,
-) -> Components {
-    let mut visited: HashSet<IVec3> = HashSet::new();
-    let mut result = Components::default();
-    let mut total = 0usize;
-    let mut sorted_seeds = seeds.to_vec();
-    sorted_seeds.sort_by_key(sort_key);
-    sorted_seeds.dedup();
-    for seed in sorted_seeds {
-        if visited.contains(&seed) || !solid(volume, seed) {
-            continue;
-        }
-        let mut group = Vec::new();
-        let mut queue = VecDeque::from([seed]);
-        visited.insert(seed);
-        while let Some(cell) = queue.pop_front() {
-            group.push(cell);
-            total += 1;
-            if total >= max_cells {
-                result.truncated = true;
-                break;
-            }
-            for face in Face::ALL {
-                let next = cell + face.normal();
-                if !visited.contains(&next) && solid(volume, next) && connected(volume, cell, face)
-                {
-                    visited.insert(next);
-                    queue.push_back(next);
-                }
-            }
-        }
-        group.sort_by_key(sort_key);
-        result.groups.push(group);
-        if result.truncated {
-            break;
-        }
-    }
-    result.groups.sort_by(|a, b| {
-        b.len()
-            .cmp(&a.len())
-            .then_with(|| sort_key(&a[0]).cmp(&sort_key(&b[0])))
-    });
-    result
-}
-
-/// Splits after removals: floods from the solid face-neighbours of
-/// `removed`. Returns `Some` with two or more groups when the structure fell
-/// apart, `None` when it is still one piece (or nothing remains).
-pub fn split_check<L: ChunkLayout>(
-    volume: &Volume<L>,
-    removed: &[IVec3],
-    max_cells: usize,
-    mut solid: impl FnMut(&Volume<L>, IVec3) -> bool,
-    connected: impl FnMut(&Volume<L>, IVec3, Face) -> bool,
-) -> Option<Components> {
-    let mut seeds = Vec::new();
-    for cell in removed {
-        for face in Face::ALL {
-            let next = *cell + face.normal();
-            if solid(volume, next) {
-                seeds.push(next);
-            }
-        }
-    }
-    let found = components(volume, &seeds, max_cells, solid, connected);
-    (found.groups.len() > 1 && !found.truncated).then_some(found)
-}
+use std::collections::VecDeque;
 
 /// One search of [`loose_pieces`].
 #[derive(Default)]
@@ -309,6 +222,7 @@ mod tests {
     use crate::layout::Cube16;
     use crate::orient::Orientation;
     use crate::storage::StorageKind;
+    use std::collections::HashSet;
 
     #[test]
     fn cutting_a_bar_splits_it_into_two_pieces() {
@@ -345,40 +259,41 @@ mod tests {
             .remove(&mut removal, &volume, ch, IVec3::new(2, 0, 0))
             .unwrap();
         volume.apply(&removal, EditOptions::default());
-        let split = split_check(&volume, &[IVec3::new(2, 0, 0)], 10_000, solid, connected).unwrap();
-        assert_eq!(split.groups.len(), 2);
-        assert_eq!(split.groups[0].len(), 7, "largest first");
-        assert_eq!(
-            split.groups[1],
-            vec![IVec3::new(0, 0, 0), IVec3::new(1, 0, 0)]
-        );
+        let split = loose_pieces(&volume, &[IVec3::new(2, 0, 0)], solid, connected);
+        assert_eq!(split, [[IVec3::new(0, 0, 0), IVec3::new(1, 0, 0)]]);
         // Removing an end cell leaves one piece.
         let mut tail = EditBatch::new();
         catalog
             .remove(&mut tail, &volume, ch, IVec3::new(9, 0, 0))
             .unwrap();
         volume.apply(&tail, EditOptions::default());
-        assert!(split_check(&volume, &[IVec3::new(9, 0, 0)], 10_000, solid, connected).is_none());
-        let piece = volume.extract_cells(&split.groups[1]);
+        assert!(loose_pieces(&volume, &[IVec3::new(9, 0, 0)], solid, connected).is_empty());
+        let piece = volume.extract_cells(&split[0]);
         assert_eq!(piece.get(block, IVec3::ZERO), armor);
         assert_eq!(volume.get(block, IVec3::ZERO), AIR);
-        let truncated = components(&volume, &[IVec3::new(5, 0, 0)], 3, solid, connected);
-        assert!(truncated.truncated);
     }
 
-    /// [`loose_pieces`] and [`split_check`] of every cell removed.
-    fn both(
-        volume: &Volume<Cube16>,
-        block: ChannelId<u16>,
-        removed: &[IVec3],
-    ) -> [Vec<Vec<IVec3>>; 2] {
-        let solid = |v: &Volume<Cube16>, p: IVec3| v.get(block, p) != AIR;
-        let all = split_check(volume, removed, usize::MAX, solid, |_, _, _| true);
-        let mut all = all.map_or_else(Vec::new, |c| c.groups);
-        if !all.is_empty() {
-            all.remove(0);
+    /// The pieces that `seeds` are part of, the largest first, found by going
+    /// through every cell.
+    fn pieces(volume: &Volume<Cube16>, block: ChannelId<u16>, seeds: &[IVec3]) -> Vec<Vec<IVec3>> {
+        let mut seen = HashSet::new();
+        let mut pieces = Vec::new();
+        for seed in seeds {
+            let mut piece = Vec::new();
+            let mut open = vec![*seed];
+            while let Some(cell) = open.pop() {
+                if volume.get(block, cell) != AIR && seen.insert(cell) {
+                    piece.push(cell);
+                    open.extend(Face::ALL.map(|f| cell + f.normal()));
+                }
+            }
+            if !piece.is_empty() {
+                piece.sort_by_key(sort_key);
+                pieces.push(piece);
+            }
         }
-        [loose_pieces(volume, removed, solid, |_, _, _| true), all]
+        pieces.sort_by_key(|p| (std::cmp::Reverse(p.len()), sort_key(&p[0])));
+        pieces
     }
 
     #[test]
@@ -395,13 +310,12 @@ mod tests {
                 volume.set(block, cell(i), u16::from(rng.next_u64() % 5 < 3));
             }
             // What was in pieces before is not of interest.
-            let solid = |v: &Volume<Cube16>, p: IVec3| v.get(block, p) != AIR;
             let seeds: Vec<_> = (0..size * size * size).map(cell).collect();
-            let whole = components(&volume, &seeds, usize::MAX, solid, |_, _, _| true);
-            for other in whole.groups.iter().skip(1).flatten() {
+            let whole = pieces(&volume, block, &seeds);
+            for other in whole.iter().skip(1).flatten() {
                 volume.set(block, *other, AIR);
             }
-            let Some(one) = whole.groups.first() else {
+            let Some(one) = whole.first() else {
                 continue;
             };
             let removed: Vec<IVec3> = (0..1 + round as usize % 3)
@@ -410,12 +324,19 @@ mod tests {
             for cell in &removed {
                 volume.set(block, *cell, AIR);
             }
-            let [pieces, all] = both(&volume, block, &removed);
+            let around: Vec<IVec3> = removed
+                .iter()
+                .flat_map(|c| Face::ALL.map(|f| *c + f.normal()))
+                .collect();
+            let mut all = pieces(&volume, block, &around);
+            all.drain(..all.len().min(1));
+            let solid = |v: &Volume<Cube16>, p: IVec3| v.get(block, p) != AIR;
+            let loose = loose_pieces(&volume, &removed, solid, |_, _, _| true);
             split += usize::from(!all.is_empty());
             let sizes = |p: &[Vec<IVec3>]| p.iter().map(Vec::len).collect::<Vec<_>>();
-            assert_eq!(sizes(&pieces), sizes(&all), "round {round}");
+            assert_eq!(sizes(&loose), sizes(&all), "round {round}");
             // Of two as large as each other, either may stay.
-            for (a, b) in pieces.iter().zip(&all) {
+            for (a, b) in loose.iter().zip(&all) {
                 let twin = all.iter().filter(|p| p.len() == b.len()).count() > 1;
                 let left =
                     one.len() - removed.len().min(one.len()) - sizes(&all).iter().sum::<usize>();

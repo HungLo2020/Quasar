@@ -231,7 +231,7 @@ For a 2D side view, set `Agent::falls`.
 
 | Feature | |
 |---|---|
-| `tilemap` | `grid_from_tilemap` turns a layer of a [tile map](tile-worlds.md) into a grid |
+| `tilemap` | `grid_from_tilemap` turns a layer of a [tile map](tile-worlds.md) into a grid. The map needs an end |
 | `voxel` | `voxel::walkable_grid` finds the cells of a [voxel](voxel.md) volume an agent can stand on, and `sync_changes` updates them after edits. The `_with_up` versions support other directions for up, including round planets |
 | `spatial` | `Grid::set_aabb_blocked` blocks the cells under a box |
 | `physics3d` | `physics3d::CollisionGrid3` bakes a flat grid from a `CollisionWorld`, testing every cell and connection with the agent's capsule. Up to 262,144 cells; bake it again when the level changes |

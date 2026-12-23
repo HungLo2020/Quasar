@@ -15,7 +15,6 @@ mod foliage_shapes;
 mod forward;
 mod indirect;
 mod lighting;
-mod lit;
 mod lit_group;
 mod look;
 mod mesh;
@@ -73,7 +72,6 @@ pub use lighting::{
     SHADOW_RECORDS_BINDING, SHADOW_SAMPLER_BINDING, SHADOW_TEXTURE_BINDING, ShadingModel,
     ToonSettings, chosen_light, empty_lighting_bytes, encode_lighting, encode_lighting_with,
 };
-pub use lit::{LitDraw3D, LitRenderState3D};
 pub use lit_group::LitGroup;
 pub use look::SceneLook;
 use mesh::mirrored;
@@ -126,7 +124,7 @@ pub use surface::{
 };
 #[cfg(feature = "terrain")]
 pub use terrain::{TerrainRenderer, TerrainScene, TerrainStats};
-pub use transparent::{BlendMode, SurfaceTransparentDraw3D, TransparentDraw3D, sort_back_to_front};
+pub use transparent::{BlendMode, SurfaceTransparentDraw3D, sort_back_to_front};
 pub use volumetric::{VolumetricFog, VolumetricFogSettings};
 use vulkanic_gal::util::DeviceExt;
 use vulkanic_gal::*;

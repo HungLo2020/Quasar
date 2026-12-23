@@ -69,7 +69,7 @@ pub use catalog::{
     box_face_shape,
 };
 pub use chunk::{ChannelData, ChannelDef, ChannelId, Chunk, RawKind, Schema};
-pub use connect::{Components, components, loose_pieces, split_check};
+pub use connect::loose_pieces;
 pub use dense::DenseView;
 pub use edit::{
     Brush, BrushOp, BrushShape, Change, DENSITY_SCALE, EditBatch, EditOp, EditOptions, EditResult,

@@ -215,7 +215,7 @@ fn shared_image_registration_rejects_a_3d_view_even_at_depth_one() {
 fn tilemap_uses_shared_native_atlas_without_png_or_duplicate_uploads() {
     use quasar_render_2d::{Color, Filter, PixelState};
     use quasar_tilemap::{
-        Map, Runtime, TileEdit,
+        Grid, Map,
         render::{LoadedTilesets, View},
     };
     let gpu = Gpu::headless().unwrap();
@@ -224,21 +224,13 @@ fn tilemap_uses_shared_native_atlas_without_png_or_duplicate_uploads() {
     let map:Map=serde_json::from_value(serde_json::json!({"quasar_version":1,"tile_width":4,"tile_height":4,"width":2,"height":2,"tilesets":[{"first_gid":1,"name":"preloaded","image":"never-open-this.png","image_width":8,"image_height":8,"tile_width":4,"tile_height":4,"columns":2,"tile_count":4}],"layers":[{"id":1,"name":"tiles","content":{"kind":"tiles","chunks":[{"x":0,"y":0,"width":2,"height":2,"cells":[1,2,3,4]}]}}]})).unwrap();
     let loaded =
         LoadedTilesets::from_textures(&map, &demo.textures, |_| Ok(demo.shared_id)).unwrap();
-    let mut runtime = Runtime::new(map).unwrap();
-    runtime
-        .set_tiles(&[TileEdit {
-            layer: 1,
-            x: 0,
-            y: 0,
-            gid: 1,
-        }])
-        .unwrap();
+    let grid = Grid::new(&map, "solid").unwrap();
     let mut c = Canvas::new(8, 8).unwrap();
     c.clear = Color::BLACK;
     loaded
         .draw_layer(
-            &runtime,
-            1,
+            &grid,
+            0,
             &mut c,
             View {
                 x: 0.,

@@ -44,7 +44,7 @@ fn instanced_lit_and_legacy_paths_compose_with_direct_gal_and_2d() {
 
 fn lighting_composition_suite(submission: SubmissionConfig) {
     let mut gal = Gpu::headless().unwrap();
-    let mut renderer = LitRenderState3D::with_submission(&gal, 8, submission).unwrap();
+    let mut renderer = SurfaceRenderState3D::with_submission(&gal, 8, 0, submission).unwrap();
     let mut legacy = RenderState3D::with_submission(&gal, submission).unwrap();
     let mut mesh = plane(&mut gal);
     let (_texture, view) = upload_white(&gal).unwrap();
@@ -52,7 +52,7 @@ fn lighting_composition_suite(submission: SubmissionConfig) {
     let mut material = LitMaterial::textured(&view);
     material.shading = ShadingModel::Diffuse;
     let render = |gal: &mut Gpu,
-                  renderer: &mut LitRenderState3D,
+                  renderer: &mut SurfaceRenderState3D,
                   material: LitMaterial,
                   lights: &[Light],
                   ambient: [f32; 3]| {
@@ -69,11 +69,12 @@ fn lighting_composition_suite(submission: SubmissionConfig) {
                                 lights,
                                 ..Lighting::default()
                             },
-                            &[LitDraw3D {
+                            &[SurfaceDraw3D {
                                 mesh: &mesh,
                                 model: Mat4::IDENTITY,
-                                material: material.clone(),
+                                material: material.clone().into(),
                             }],
+                            None,
                             PassOptions {
                                 clear_color: Some([0., 0., 0., 1.]),
                                 clear_depth: true,
@@ -241,6 +242,7 @@ fn lighting_composition_suite(submission: SubmissionConfig) {
                 camera(),
                 Lighting::default(),
                 &[],
+                None,
                 PassOptions {
                     clear_color: None,
                     clear_depth: false,
@@ -266,11 +268,12 @@ fn lighting_composition_suite(submission: SubmissionConfig) {
             target.target(),
             camera(),
             Lighting::default(),
-            &[LitDraw3D {
+            &[SurfaceDraw3D {
                 mesh: &mesh,
                 model: Mat4::IDENTITY,
-                material: LitMaterial::textured(&view),
+                material: LitMaterial::textured(&view).into(),
             }],
+            None,
             PassOptions::default(),
         )
         .unwrap();
@@ -296,16 +299,16 @@ fn upload_color(gpu: &Gpu, color: [u8; 4]) -> GraphicsResult<(Texture, TextureVi
 #[ignore = "requires Vulkan"]
 fn lit_slots_preserve_out_of_order_frames_and_reject_overflow() {
     let mut gal = Gpu::headless().unwrap();
-    let mut renderer = LitRenderState3D::new(&gal, 1).unwrap();
+    let mut renderer = SurfaceRenderState3D::new(&gal, 1, 0).unwrap();
     let mut mesh = plane(&mut gal);
     let (_texture, view) = upload_white(&gal).unwrap();
     let target = OffscreenTarget::new(&gal, 64, 64).unwrap();
     let mut material = LitMaterial::textured(&view);
     material.shading = ShadingModel::Diffuse;
-    let draws = [LitDraw3D {
+    let draws = [SurfaceDraw3D {
         mesh: &mesh,
         model: Mat4::IDENTITY,
-        material: material.clone(),
+        material: material.clone().into(),
     }];
     let make_light = |color| Light::Directional {
         direction: [0., 0., -1.],
@@ -323,6 +326,7 @@ fn lit_slots_preserve_out_of_order_frames_and_reject_overflow() {
                     ..Lighting::default()
                 },
                 &draws,
+                None,
                 PassOptions::default()
             )
             .is_err()
@@ -338,6 +342,7 @@ fn lit_slots_preserve_out_of_order_frames_and_reject_overflow() {
                 },
                 Lighting::default(),
                 &draws,
+                None,
                 PassOptions::default()
             )
             .is_err()
@@ -356,6 +361,7 @@ fn lit_slots_preserve_out_of_order_frames_and_reject_overflow() {
                         ..Lighting::default()
                     },
                     &draws,
+                    None,
                     PassOptions::default(),
                 )
                 .unwrap(),
@@ -368,6 +374,7 @@ fn lit_slots_preserve_out_of_order_frames_and_reject_overflow() {
             camera(),
             Lighting::default(),
             &draws,
+            None,
             PassOptions::default(),
         )
         .unwrap();
@@ -393,6 +400,7 @@ fn lit_slots_preserve_out_of_order_frames_and_reject_overflow() {
                             camera(),
                             Lighting::default(),
                             &draws,
+                            None,
                             PassOptions::default(),
                         )?
                         .commands,
@@ -412,7 +420,7 @@ fn lit_slots_preserve_out_of_order_frames_and_reject_overflow() {
 #[ignore = "requires Vulkan"]
 fn color_encoding_custom_shaders_and_normal_transforms_are_explicit() {
     let gal = Gpu::headless().unwrap();
-    let mut renderer = LitRenderState3D::new(&gal, 1).unwrap();
+    let mut renderer = SurfaceRenderState3D::new(&gal, 1, 0).unwrap();
     let vertices =
         [[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]].map(|position| Vertex {
             position,
@@ -441,11 +449,12 @@ fn color_encoding_custom_shaders_and_normal_transforms_are_explicit() {
                             }],
                             ..Lighting::default()
                         },
-                        &[LitDraw3D {
+                        &[SurfaceDraw3D {
                             mesh: &mesh,
                             model: Mat4::from_scale(Vec3::new(2., 1., 1.)),
-                            material: material.clone(),
+                            material: material.clone().into(),
                         }],
+                        None,
                         PassOptions::default(),
                     )?
                     .commands,
@@ -472,11 +481,12 @@ fn color_encoding_custom_shaders_and_normal_transforms_are_explicit() {
                             output_color_space: ColorSpace::Srgb,
                             ..Lighting::default()
                         },
-                        &[LitDraw3D {
+                        &[SurfaceDraw3D {
                             mesh: &mesh,
                             model: Mat4::IDENTITY,
-                            material: material.clone(),
+                            material: material.clone().into(),
                         }],
+                        None,
                         PassOptions::default(),
                     )?
                     .commands,
@@ -495,11 +505,12 @@ fn color_encoding_custom_shaders_and_normal_transforms_are_explicit() {
                     output_color_space: ColorSpace::Srgb,
                     ..Lighting::default()
                 },
-                &[LitDraw3D {
+                &[SurfaceDraw3D {
                     mesh: &mesh,
                     model: Mat4::IDENTITY,
-                    material: material.clone()
+                    material: material.clone().into(),
                 }],
+                None,
                 PassOptions::default()
             )
             .is_err()
@@ -521,11 +532,12 @@ fn color_encoding_custom_shaders_and_normal_transforms_are_explicit() {
                                 output_color_space: encoding,
                                 ..Lighting::default()
                             },
-                            &[LitDraw3D {
+                            &[SurfaceDraw3D {
                                 mesh: &mesh,
                                 model: Mat4::IDENTITY,
-                                material: gray.clone(),
+                                material: gray.clone().into(),
                             }],
+                            None,
                             PassOptions::default(),
                         )?
                         .commands,
@@ -540,7 +552,7 @@ fn color_encoding_custom_shaders_and_normal_transforms_are_explicit() {
     }
     // Full custom fragment variants retain the ordinary vertex/resource ABI.
     let source = "@fragment fn main()->@location(0) vec4<f32>{return vec4<f32>(0.,0.,1.,1.);}";
-    let mut custom = LitRenderState3D::with_fragment_shader(&gal, 0, source).unwrap();
+    let mut custom = SurfaceRenderState3D::with_fragment_shader(&gal, 0, 0, source).unwrap();
     material.base.transparent = false;
     let result = target
         .render(&gal, |gal, target| {
@@ -551,11 +563,12 @@ fn color_encoding_custom_shaders_and_normal_transforms_are_explicit() {
                         target,
                         camera(),
                         Lighting::default(),
-                        &[LitDraw3D {
+                        &[SurfaceDraw3D {
                             mesh: &mesh,
                             model: Mat4::IDENTITY,
-                            material: material.clone(),
+                            material: material.clone().into(),
                         }],
+                        None,
                         PassOptions::default(),
                     )?
                     .commands,
@@ -587,7 +600,7 @@ fn color_encoding_custom_shaders_and_normal_transforms_are_explicit() {
     // A pack's geometry program writes colour and its own G-buffer.
     let source = "struct Out { @location(0) color: vec4<f32>, @location(1) data: vec4<f32> };
 @fragment fn main() -> Out { var o: Out; o.color = vec4<f32>(0.,1.,0.,1.); o.data = vec4<f32>(1.,0.,0.,0.5); return o; }";
-    let mut program = LitRenderState3D::with_fragment_shader(&gal, 0, source).unwrap();
+    let mut program = SurfaceRenderState3D::with_fragment_shader(&gal, 0, 0, source).unwrap();
     program
         .set_program_outputs(vec![(extra_view, TextureFormat::Rgba8Unorm)])
         .unwrap();
@@ -600,11 +613,12 @@ fn color_encoding_custom_shaders_and_normal_transforms_are_explicit() {
                         target,
                         camera(),
                         Lighting::default(),
-                        &[LitDraw3D {
+                        &[SurfaceDraw3D {
                             mesh: &mesh,
                             model: Mat4::IDENTITY,
-                            material: material.clone(),
+                            material: material.clone().into(),
                         }],
+                        None,
                         PassOptions::default(),
                     )?
                     .commands,

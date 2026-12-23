@@ -404,16 +404,6 @@ fn lod_sampling_and_majority_downsampling() {
     assert_eq!(d.at(0, 5, 0) as i8, -127, "y = 10 voxels");
     assert_eq!(m.at(8, 0, 0), 4, "x = 16 voxels (the +X padding cell)");
     assert_eq!(m.at(7, 0, 0), 3, "x = 14 voxels");
-    let mut coarse = Snapshot::new();
-    downsample_majority(&volume, block, IVec3::ZERO, 2, 8, 1, 0u16, &mut coarse);
-    assert_eq!(coarse.at(0, 0, 0), 3);
-    assert_eq!(coarse.at(4, 0, 0), 4);
-    assert_eq!(
-        coarse.at(0, 2, 0),
-        3,
-        "y 8..12: half filled (8, 9) keeps material"
-    );
-    assert_eq!(coarse.at(0, 3, 0), 0, "y 12..16 is empty");
 }
 
 #[test]
@@ -470,7 +460,7 @@ fn range_allocator_never_overlaps_and_coalesces() {
 }
 
 #[test]
-fn draw_lists_group_and_serialise_commands() {
+fn draw_lists_forget_every_record_of_a_chunk() {
     let mut list = DrawList::new();
     let key = |x: i32, layer: Layer, stream: u8| DrawKey {
         grid: GridId(1),
@@ -495,22 +485,6 @@ fn draw_lists_group_and_serialise_commands() {
     list.insert(record(key(1, Layer::Opaque, 0), 0, 10, 5));
     list.insert(record(key(2, Layer::Opaque, 0), 1, 0, 3));
     list.insert(record(key(0, Layer::Translucent, 0), 0, 15, 2));
-    let batches = list.build(|_| true, |stream| if stream == 0 { 6 } else { 1 });
-    assert_eq!(batches.len(), 3);
-    assert_eq!(batches[0].draws.len(), 2);
-    assert_eq!(
-        batches[0].draws[1],
-        DrawIndirect {
-            vertex_count: 30,
-            instance_count: 1,
-            first_vertex: 60,
-            first_instance: 1
-        }
-    );
-    assert_eq!(batches[0].draw_bytes().len(), 32);
-    assert_eq!(batches[0].indexed_bytes().len(), 40);
-    let culled = list.build(|r| r.key.chunk.x != 1, |_| 6);
-    assert_eq!(culled[0].draws.len(), 1);
     assert_eq!(list.remove_chunk(GridId(1), IVec3::ZERO).len(), 2);
     assert_eq!(list.len(), 2);
 }

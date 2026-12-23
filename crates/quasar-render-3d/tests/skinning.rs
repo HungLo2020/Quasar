@@ -121,7 +121,7 @@ fn posed_meshes_draw_and_cast_shadows_where_the_joints_put_them() {
     let mut skinned =
         SkinnedMesh::upload(&gpu, &quad(0.), &[SkinInfluence::single(0); 4], &INDICES, 1).unwrap();
     let mut pass = SkinningPass::new(&gpu).unwrap();
-    let mut lit = LitRenderState3D::new(&gpu, 1).unwrap();
+    let mut lit = SurfaceRenderState3D::new(&gpu, 1, 0).unwrap();
     let target = OffscreenTarget::new(&gpu, 64, 64).unwrap();
     let camera = LitCamera3D {
         view_projection: quasar_math::orthographic(-2., 2., -2., 2., 0.1, 10.).unwrap()
@@ -140,11 +140,12 @@ fn posed_meshes_draw_and_cast_shadows_where_the_joints_put_them() {
                     target,
                     camera,
                     Lighting::default(),
-                    &[LitDraw3D {
+                    &[SurfaceDraw3D {
                         mesh: skinned.mesh(),
                         model: Mat4::IDENTITY,
-                        material: material.clone(),
+                        material: material.clone().into(),
                     }],
+                    None,
                     PassOptions {
                         clear_color: Some([0., 0., 0., 1.]),
                         clear_depth: true,

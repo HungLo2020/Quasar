@@ -67,7 +67,7 @@
 //! [`DataPipeline::geometry_program`] returns the WGSL (with the option
 //! constants) and the attachments; renderers that support programs
 //! (`quasar-render-voxel`'s `VoxelPassOptions::programs`,
-//! `quasar-render-3d`'s `LitRenderState3D::set_program_outputs` with a
+//! `quasar-render-3d`'s `SurfaceRenderState3D::set_program_outputs` with a
 //! `with_fragment_shader` program) document the inputs
 //! (the vertex contract) their programs receive.
 //!

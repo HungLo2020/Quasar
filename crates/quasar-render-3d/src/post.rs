@@ -8,8 +8,8 @@
 //! 1. [`SceneTarget`] is an `Rgba16Float` colour + depth target. Render
 //!    opaque lit/surface/shadowed draws into it with
 //!    [`ColorSpace::Linear`](crate::ColorSpace::Linear) output.
-//! 2. [`LitRenderState3D::prepare_transparent`] draws [`TransparentDraw3D`]s
-//!    into the same target, sorted back to front, with alpha, additive or
+//! 2. [`SurfaceRenderState3D::prepare_transparent`] draws
+//!    [`SurfaceTransparentDraw3D`]s into the same target, sorted back to front, with alpha, additive or
 //!    premultiplied blending and (by default) no depth writes.
 //! 3. [`PostChain`] reads the scene view and writes the caller's output
 //!    target: exposure, bloom, tonemapping, colour grading and vignette, then

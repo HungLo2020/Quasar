@@ -49,8 +49,8 @@ then receive.
 - `LodSelector` picks octree nodes for smooth terrain. `sample_lod` fills a node with
   coarse data, and `SmoothOptions::seam_faces` adds skirts that hide the cracks between
   levels.
-- `PagedArena` and `DrawList` manage ranges in large GPU buffers and build indirect draw
-  commands, for your own renderer. `quasar_voxel_mesh::WGSL_FORMATS` is the shader code
+- `PagedArena` and `DrawList` keep track of what lies where in large GPU buffers, for
+  your own renderer. `quasar_voxel_mesh::WGSL_FORMATS` is the shader code
   that decodes the packed vertex formats.
 
 ## Drawing

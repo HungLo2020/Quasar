@@ -21,7 +21,7 @@
 //!
 //! Output encodes to compact GPU formats ([`PackedQuad`], [`ModelVertex`],
 //! [`PackedSmoothVertex`]) with matching WGSL decoders in [`WGSL_FORMATS`];
-//! translucent quads sort with a [`TranslucentSorter`].
+//! translucent quads sort with a [`PlaneSorter`].
 #[cfg(feature = "bevel")]
 mod bevel;
 mod culled;
@@ -46,7 +46,7 @@ pub use culled::{
 };
 pub use fluid::{FluidCells, FluidExtractor, FluidInput, FluidOptions, FluidStyle};
 pub use format::{
-    GpuLayer, MAX_MATERIAL, ModelVertex, POSITION_BIAS, POSITION_SCALE, PackError, PackedQuad,
+    MAX_MATERIAL, ModelVertex, POSITION_BIAS, POSITION_SCALE, PackError, PackedQuad,
     PackedSmoothVertex, UV_SCALE, WGSL_FORMATS, canonical_corners, canonical_swaps, oct_decode,
     oct_encode, packed_uv,
 };
@@ -61,4 +61,4 @@ pub use quad::{
 #[cfg(feature = "jobs")]
 pub use queue::{RemeshQueue, Remeshed};
 pub use smooth::{SmoothOptions, SmoothStats, SurfaceNetsExtractor};
-pub use sort::{CentroidSorter, PlaneSorter, SortKey, TranslucentSorter};
+pub use sort::{CentroidSorter, PlaneSorter, SortKey};

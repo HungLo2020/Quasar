@@ -1,4 +1,4 @@
-//! Level-of-detail selection and downsampling.
+//! Level-of-detail selection and sampling.
 //!
 //! Density maps use an octree/clipmap of nodes with a fixed cell count per
 //! node (`CELLS³`, 32 by default) whose voxel size doubles per level, so a
@@ -6,8 +6,8 @@
 //! nodes around a camera with hysteresis and reports which faces border a
 //! different level (for seam skirts).
 use quasar_math::{IVec3, Vec3};
-use quasar_voxel::{ChannelId, ChunkLayout, Face, Raw, Snapshot, Value, Volume};
-use std::collections::{BTreeMap, BTreeSet};
+use quasar_voxel::{ChannelId, ChunkLayout, Face, Snapshot, Value, Volume};
+use std::collections::BTreeSet;
 
 /// One LOD node.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -235,61 +235,4 @@ pub fn sample_lod<L: ChunkLayout, M: Value>(
     if let (Some(out), Some(_)) = (out_material, material) {
         out.fill_with(edge, pad, node.coord, mats);
     }
-}
-
-/// Majority-material downsample of a cubic volume for far LOD: each coarse
-/// cell takes the most common non-`empty` value of its `2^level`³ block
-/// (ties by lower value), or `empty` when fewer than half are filled.
-#[allow(clippy::too_many_arguments)]
-pub fn downsample_majority<L: ChunkLayout, T: Value>(
-    volume: &Volume<L>,
-    channel: ChannelId<T>,
-    origin: IVec3,
-    level: u32,
-    cells: u32,
-    pad: u32,
-    empty: T,
-    out: &mut Snapshot<T::Raw>,
-) {
-    let stride = 1i32 << level;
-    let p = pad as i32;
-    let edge = cells as usize + 2 * pad as usize;
-    let mut values = Vec::with_capacity(edge * edge * edge);
-    let mut counts: BTreeMap<u32, u32> = BTreeMap::new();
-    let mut cursor = quasar_voxel::Cursor::default();
-    let total = (stride * stride * stride) as u32;
-    for y in -p..cells as i32 + p {
-        for z in -p..cells as i32 + p {
-            for x in -p..cells as i32 + p {
-                counts.clear();
-                let base = origin + IVec3::new(x, y, z) * stride;
-                let mut filled = 0;
-                for dy in 0..stride {
-                    for dz in 0..stride {
-                        for dx in 0..stride {
-                            let v = volume.get_with(
-                                &mut cursor,
-                                channel,
-                                base + IVec3::new(dx, dy, dz),
-                            );
-                            if v != empty {
-                                filled += 1;
-                                *counts.entry(v.to_raw().to_u32()).or_insert(0) += 1;
-                            }
-                        }
-                    }
-                }
-                let value = if filled * 2 >= total {
-                    counts
-                        .iter()
-                        .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
-                        .map_or(empty.to_raw(), |(v, _)| <T::Raw as Raw>::from_u32(*v))
-                } else {
-                    empty.to_raw()
-                };
-                values.push(value);
-            }
-        }
-    }
-    out.fill_with(edge, pad, origin, values);
 }

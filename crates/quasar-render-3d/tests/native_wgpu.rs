@@ -207,10 +207,11 @@ fn legacy_native_mesh_and_lit_instancing_have_matching_scalar_pixels() {
     let view = white(&gpu);
     let mesh = quad(&gpu, 0.25, 0.5);
     let target = OffscreenTarget::new(&gpu, 64, 64).unwrap();
-    let mut scalar = LitRenderState3D::new(&gpu, 1).unwrap();
-    let mut instanced = LitRenderState3D::with_submission(
+    let mut scalar = SurfaceRenderState3D::new(&gpu, 1, 0).unwrap();
+    let mut instanced = SurfaceRenderState3D::with_submission(
         &gpu,
         1,
+        0,
         SubmissionConfig {
             instancing: true,
             ..Default::default()
@@ -222,10 +223,10 @@ fn legacy_native_mesh_and_lit_instancing_have_matching_scalar_pixels() {
             let mut material = LitMaterial::textured(&view);
             material.shading = ShadingModel::Unlit;
             material.base.tint = [i as f32 / 4., 0.5, 1., 1.];
-            LitDraw3D {
+            SurfaceDraw3D {
                 mesh: &mesh,
                 model: Mat4::from_translation(Vec3::new(-0.6 + i as f32 * 0.4, 0., 0.)),
-                material,
+                material: material.into(),
             }
         })
         .collect();
@@ -239,6 +240,7 @@ fn legacy_native_mesh_and_lit_instancing_have_matching_scalar_pixels() {
                         camera(),
                         Lighting::default(),
                         &draws,
+                        None,
                         PassOptions::default(),
                     )?
                     .commands,
@@ -256,6 +258,7 @@ fn legacy_native_mesh_and_lit_instancing_have_matching_scalar_pixels() {
                         camera(),
                         Lighting::default(),
                         &draws,
+                        None,
                         PassOptions::default(),
                     )?
                     .commands,

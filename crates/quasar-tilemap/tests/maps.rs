@@ -30,83 +30,6 @@ fn canonical_and_tiled_round_trips_preserve_metadata() {
     assert_eq!(property(&map.properties, "story"), Some(&json!("test")));
 }
 #[test]
-fn collision_uses_half_open_bounds_and_layer_offsets() {
-    let mut map = parse_fixture(fixture());
-    map.layers[0].offset = [10., 20.];
-    let runtime = Runtime::new(map).unwrap();
-    assert!(
-        runtime
-            .collides(
-                1,
-                Bounds {
-                    x: 10.,
-                    y: 20.,
-                    width: 1.,
-                    height: 1.
-                },
-                "solid"
-            )
-            .unwrap()
-    );
-    assert!(
-        !runtime
-            .collides(
-                1,
-                Bounds {
-                    x: 12.,
-                    y: 20.,
-                    width: 2.,
-                    height: 2.
-                },
-                "solid"
-            )
-            .unwrap()
-    );
-    assert!(
-        !runtime
-            .collides(
-                1,
-                Bounds {
-                    x: 10.,
-                    y: 20.,
-                    width: 0.,
-                    height: 1.
-                },
-                "solid"
-            )
-            .unwrap()
-    );
-    assert_eq!(
-        runtime
-            .objects_in_bounds(
-                2,
-                Bounds {
-                    x: 0.,
-                    y: 0.,
-                    width: 4.,
-                    height: 2.
-                }
-            )
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(
-        runtime
-            .objects_in_bounds(
-                2,
-                Bounds {
-                    x: 1.,
-                    y: 1.,
-                    width: 0.,
-                    height: 0.
-                }
-            )
-            .unwrap()
-            .is_empty()
-    );
-}
-#[test]
 fn sparse_negative_chunks_animate_and_edit_atomically() {
     let mut value = fixture();
     value["infinite"] = json!(true);
@@ -116,29 +39,20 @@ fn sparse_negative_chunks_animate_and_edit_atomically() {
     layer.as_object_mut().unwrap().remove("data");
     layer["chunks"] = json!([{"x":-3,"y":-2,"width":2,"height":2,"data":[1,0,2,1]}]);
     let mut map = parse_fixture(value);
-    let runtime = Runtime::new(map.clone()).unwrap();
-    assert_eq!(runtime.tile(1, -3, -2).unwrap().gid, 1);
-    assert!(runtime.tile(1, 0, 0).is_none());
-    assert_eq!(runtime.animated_tile(usize::MAX, 0, 0), None);
-    assert_eq!(runtime.animated_tile(0, u32::MAX, 0), None);
-    assert_eq!(runtime.animated_tile(0, 0, 99), Some(0));
-    assert_eq!(runtime.animated_tile(0, 0, 100), Some(1));
-    assert_eq!(runtime.animated_tile(0, 0, 299), Some(1));
-    assert_eq!(runtime.animated_tile(0, 0, 300), Some(0));
+    let grid = Grid::new(&map, "solid").unwrap();
+    assert_eq!(map.tile(1, -3, -2), 1);
+    assert_eq!(map.tile(1, 0, 0), 0);
+    assert_eq!(grid.frame(0, 0, 99), 0);
+    assert_eq!(grid.frame(0, 0, 100), 1);
+    assert_eq!(grid.frame(0, 0, 299), 1);
+    assert_eq!(grid.frame(0, 0, 300), 0);
     let previous = map.clone();
     assert!(map.set_tile(1, -3, -2, 999).is_err());
     assert_eq!(map, previous);
     map.set_tile(1, -3, -2, 2 | FLIP_X | TRANSPOSE).unwrap();
-    assert_eq!(
-        Runtime::new(map.clone())
-            .unwrap()
-            .tile(1, -3, -2)
-            .unwrap()
-            .gid,
-        2 | FLIP_X | TRANSPOSE
-    );
+    assert_eq!(map.tile(1, -3, -2), 2 | FLIP_X | TRANSPOSE);
     map.set_tile(1, 20, -10, 2).unwrap();
-    assert_eq!(Runtime::new(map).unwrap().tile(1, 20, -10).unwrap().gid, 2);
+    assert_eq!(map.tile(1, 20, -10), 2);
 }
 #[test]
 fn malformed_versions_regions_and_semantics_are_rejected() {
@@ -175,61 +89,12 @@ fn malformed_versions_regions_and_semantics_are_rejected() {
     assert!(parse(&serde_json::to_vec(&canonical).unwrap(), &root).is_err());
 }
 #[test]
-fn overlapping_chunks_and_nonfinite_programmatic_queries_fail() {
+fn overlapping_chunks_are_refused() {
     let mut map = parse_fixture(fixture());
     if let LayerContent::Tiles { chunks } = &mut map.layers[0].content {
         chunks.push(chunks[0].clone());
     }
-    assert!(Runtime::new(map).is_err());
-    let runtime = Runtime::new(parse_fixture(fixture())).unwrap();
-    assert!(
-        runtime
-            .collides(
-                1,
-                Bounds {
-                    x: f64::NAN,
-                    y: 0.,
-                    width: 1.,
-                    height: 1.
-                },
-                "solid"
-            )
-            .is_err()
-    );
-}
-#[test]
-fn million_cell_culling_visits_only_the_visible_grid() {
-    let mut map = parse_fixture(fixture());
-    map.width = 1000;
-    map.height = 1000;
-    map.layers.truncate(1);
-    map.layers[0].content = LayerContent::Tiles {
-        chunks: vec![Chunk {
-            x: 0,
-            y: 0,
-            width: 1000,
-            height: 1000,
-            cells: vec![2; 1_000_000],
-        }],
-    };
-    let runtime = Runtime::new(map).unwrap();
-    let mut count = 0;
-    let stats = runtime
-        .for_each_cell(
-            1,
-            Bounds {
-                x: 600.,
-                y: 800.,
-                width: 32.,
-                height: 32.,
-            },
-            |_| count += 1,
-        )
-        .unwrap();
-    assert_eq!(count, 256);
-    assert_eq!(stats.visited_cells, 256);
-    assert_eq!(stats.visited_rows, 16);
-    assert_eq!(runtime.stored_cells(), 1_000_000);
+    assert!(map.validate().is_err());
 }
 #[test]
 fn external_tilesets_resolve_paths_and_bundle_without_cwd() {
@@ -307,9 +172,8 @@ fn previews_decode_png_and_check_declared_atlas_dimensions() {
         p.copy_from_slice(&[200, 100, 50, 255]);
     }
     quasar_render_2d::write_png(root.path().join("atlas.png"), 4, 2, &pixels).unwrap();
-    let runtime = Runtime::new(map.clone()).unwrap();
-    let (image, stats) = quasar_tilemap::render::preview(
-        &runtime,
+    let (image, tiles) = quasar_tilemap::render::preview(
+        &map,
         &AssetRoot::new(root.path()).unwrap(),
         quasar_tilemap::render::View {
             x: 0.,
@@ -322,14 +186,13 @@ fn previews_decode_png_and_check_declared_atlas_dimensions() {
     )
     .unwrap();
     assert_eq!(&image[..4], &[200, 100, 50, 255]);
-    assert_eq!(stats.emitted_tiles, 4);
+    assert_eq!(tiles, 4);
     let mut bad = map;
     bad.tilesets[0].image_width = 6;
     bad.tilesets[0].columns = 3;
-    let runtime = Runtime::new(bad).unwrap();
     assert!(
         quasar_tilemap::render::preview(
-            &runtime,
+            &bad,
             &AssetRoot::new(root.path()).unwrap(),
             quasar_tilemap::render::View {
                 x: 0.,
@@ -346,44 +209,42 @@ fn previews_decode_png_and_check_declared_atlas_dimensions() {
 
 #[test]
 fn live_batches_are_transactional_and_preserve_existing_storage() {
-    let mut runtime = Runtime::new(parse_fixture(fixture())).unwrap();
-    let buffer = match &runtime.map().layers[0].content {
+    let mut map = parse_fixture(fixture());
+    let buffer = match &map.layers[0].content {
         LayerContent::Tiles { chunks } => chunks[0].cells.as_ptr(),
         _ => unreachable!(),
     };
-    let before = runtime.map().clone();
+    let before = map.clone();
     assert!(
-        runtime
-            .set_tiles(&[
-                TileEdit {
-                    layer: 1,
-                    x: 0,
-                    y: 0,
-                    gid: 2
-                },
-                TileEdit {
-                    layer: 99,
-                    x: 1,
-                    y: 0,
-                    gid: 1
-                }
-            ])
-            .is_err()
-    );
-    assert_eq!(*runtime.map(), before);
-    assert_eq!(runtime.tile(1, 0, 0).unwrap().gid, 1);
-    assert!(
-        runtime
-            .set_tiles(&[TileEdit {
+        map.set_tiles(&[
+            TileEdit {
                 layer: 1,
                 x: 0,
                 y: 0,
-                gid: 999
-            }])
-            .is_err()
+                gid: 2
+            },
+            TileEdit {
+                layer: 99,
+                x: 1,
+                y: 0,
+                gid: 1
+            }
+        ])
+        .is_err()
     );
-    assert!(runtime.set_tile(1, -1, 0, 1).is_err());
-    let stats = runtime
+    assert_eq!(map, before);
+    assert_eq!(map.tile(1, 0, 0), 1);
+    assert!(
+        map.set_tiles(&[TileEdit {
+            layer: 1,
+            x: 0,
+            y: 0,
+            gid: 999
+        }])
+        .is_err()
+    );
+    assert!(map.set_tile(1, -1, 0, 1).is_err());
+    let stats = map
         .set_tiles(&[
             TileEdit {
                 layer: 1,
@@ -400,88 +261,15 @@ fn live_batches_are_transactional_and_preserve_existing_storage() {
         ])
         .unwrap();
     assert_eq!(stats.changed_cells, 1);
-    assert!(
-        runtime
-            .collides(
-                1,
-                Bounds {
-                    x: 0.,
-                    y: 0.,
-                    width: 2.,
-                    height: 2.
-                },
-                "solid"
-            )
-            .unwrap()
-    );
-    runtime.set_tile(1, 0, 0, 2).unwrap();
-    assert!(
-        !runtime
-            .collides(
-                1,
-                Bounds {
-                    x: 0.,
-                    y: 0.,
-                    width: 2.,
-                    height: 2.
-                },
-                "solid"
-            )
-            .unwrap()
-    );
-    assert_eq!(stats.indexed_spans, 0);
+    assert_eq!(map.tile(1, 0, 0), 1 | FLIP_X, "the last one counts");
     assert_eq!(stats.inserted_cells, 0);
-    let after = match &runtime.map().layers[0].content {
+    let after = match &map.layers[0].content {
         LayerContent::Tiles { chunks } => chunks[0].cells.as_ptr(),
         _ => unreachable!(),
     };
     assert_eq!(buffer, after);
-    assert_eq!(runtime.set_tiles(&[]).unwrap(), EditStats::default());
-    runtime.map().validate().unwrap();
-}
-
-#[test]
-fn sparse_incremental_index_matches_full_rebuild_after_random_batches() {
-    let mut map = parse_fixture(fixture());
-    map.infinite = true;
-    let mut runtime = Runtime::new(map).unwrap();
-    let mut seed = 123456789u64;
-    for _ in 0..40 {
-        let mut edits = Vec::new();
-        for _ in 0..64 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-            edits.push(TileEdit {
-                layer: 1,
-                x: ((seed >> 16) % 40) as i32 - 20,
-                y: ((seed >> 32) % 20) as i32 - 10,
-                gid: (seed % 3) as u32 | if seed & 4 != 0 { FLIP_X } else { 0 },
-            });
-        }
-        runtime.set_tiles(&edits).unwrap();
-        let rebuilt = Runtime::new(runtime.map().clone()).unwrap();
-        assert_eq!(runtime.stored_cells(), rebuilt.stored_cells());
-        for y in -11..11 {
-            for x in -21..21 {
-                assert_eq!(runtime.tile(1, x, y), rebuilt.tile(1, x, y));
-            }
-        }
-        let bounds = Bounds {
-            x: -42.,
-            y: -22.,
-            width: 84.,
-            height: 44.,
-        };
-        let mut a = Vec::new();
-        let mut b = Vec::new();
-        let sa = runtime.for_each_cell(1, bounds, |c| a.push(c)).unwrap();
-        let sb = rebuilt.for_each_cell(1, bounds, |c| b.push(c)).unwrap();
-        assert_eq!(a, b);
-        assert_eq!(sa.visited_cells, sb.visited_cells);
-        assert_eq!(
-            runtime.animated_tile(0, 0, 60),
-            rebuilt.animated_tile(0, 0, 60)
-        );
-    }
+    assert_eq!(map.set_tiles(&[]).unwrap(), EditStats::default());
+    map.validate().unwrap();
 }
 
 #[test]
@@ -526,9 +314,56 @@ fn map_batch_validates_every_edit_without_copying_or_partial_mutation() {
     rectangular.tile_height = 1;
     rectangular.tilesets[0].tile_height = 1;
     rectangular.validate().unwrap();
-    let mut runtime = Runtime::new(rectangular).unwrap();
-    assert!(runtime.set_tile(1, 0, 0, 1 | TRANSPOSE).is_err());
-    assert!(runtime.set_tile(1, i32::MIN, 0, 1).is_err());
+    assert!(rectangular.set_tile(1, 0, 0, 1 | TRANSPOSE).is_err());
+    assert!(rectangular.set_tile(1, i32::MIN, 0, 1).is_err());
+}
+
+/// Which tiles are drawn, by where they are on the canvas.
+#[cfg(feature = "png")]
+#[test]
+fn only_tiles_in_view_are_drawn() {
+    let root = tempfile::tempdir().unwrap();
+    let mut pixels = vec![255; 4 * 2 * 4];
+    for y in 0..2 {
+        pixels[y * 16..][..8].copy_from_slice(&[255, 0, 0, 255, 255, 0, 0, 255]);
+    }
+    quasar_render_2d::write_png(root.path().join("atlas.png"), 4, 2, &pixels).unwrap();
+    let assets = AssetRoot::new(root.path()).unwrap();
+    let mut map = parse_fixture(fixture());
+    (map.width, map.height) = (1000, 1000);
+    map.layers.truncate(1);
+    map.layers[0].offset = [10., -4.];
+    let mut cells = vec![2; 1_000_000];
+    cells[402 * 1000 + 295] = 1;
+    map.layers[0].content = LayerContent::Tiles {
+        chunks: vec![Chunk {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 1000,
+            cells,
+        }],
+    };
+    let mut view = quasar_tilemap::render::View {
+        x: 600.,
+        y: 800.,
+        width: 32,
+        height: 32,
+        zoom: 1.,
+    };
+    let (image, tiles) = quasar_tilemap::render::preview(&map, &assets, view, 0).unwrap();
+    assert_eq!(tiles, 256);
+    let red = |i: &[u8]| {
+        i.as_chunks::<4>()
+            .0
+            .iter()
+            .position(|p| *p == [255, 0, 0, 255])
+    };
+    assert_eq!(red(&image), Some(0), "295 * 2 + 10, 402 * 2 - 4");
+    // Half a tile further, one more column and row show.
+    (view.x, view.y) = (601., 801.);
+    let (_, tiles) = quasar_tilemap::render::preview(&map, &assets, view, 0).unwrap();
+    assert_eq!(tiles, 17 * 17);
 }
 
 #[cfg(feature = "render-2d")]
@@ -593,29 +428,25 @@ fn live_edit_budgets_reject_complete_batch_before_any_write() {
             cells: vec![1; MAX_CELLS],
         }],
     };
-    let mut runtime = Runtime::new(map).unwrap();
     assert!(
-        runtime
-            .set_tiles(&[
-                TileEdit {
-                    layer: 1,
-                    x: 0,
-                    y: 0,
-                    gid: 2
-                },
-                TileEdit {
-                    layer: 1,
-                    x: -1,
-                    y: 0,
-                    gid: 2
-                }
-            ])
-            .is_err()
+        map.set_tiles(&[
+            TileEdit {
+                layer: 1,
+                x: 0,
+                y: 0,
+                gid: 2
+            },
+            TileEdit {
+                layer: 1,
+                x: -1,
+                y: 0,
+                gid: 2
+            }
+        ])
+        .is_err()
     );
-    assert_eq!(runtime.tile(1, 0, 0).unwrap().gid, 1);
-    assert_eq!(runtime.stored_cells(), MAX_CELLS);
-    assert!(runtime.tile(1, -1, 0).is_none());
-    drop(runtime);
+    assert_eq!(map.tile(1, 0, 0), 1);
+    assert_eq!(map.tile(1, -1, 0), 0);
     let mut map = parse_fixture(fixture());
     map.infinite = true;
     map.layers[0].content = LayerContent::Tiles {
@@ -629,12 +460,11 @@ fn live_edit_budgets_reject_complete_batch_before_any_write() {
             })
             .collect(),
     };
-    let mut runtime = Runtime::new(map).unwrap();
-    assert!(runtime.set_tile(1, 1, 0, 2).is_err());
-    assert!(runtime.tile(1, 1, 0).is_none());
+    assert!(map.set_tile(1, 1, 0, 2).is_err());
+    assert_eq!(map.tile(1, 1, 0), 0);
     // Replacing cells never consumes chunk budget, including empty cells.
-    assert_eq!(runtime.set_tile(1, 0, 0, 0).unwrap().indexed_spans, 0);
-    assert_eq!(runtime.tile(1, 0, 0).unwrap().gid, 0);
+    map.set_tile(1, 0, 0, 0).unwrap();
+    assert_eq!(map.tile(1, 0, 0), 0);
 }
 
 #[test]
@@ -651,11 +481,10 @@ fn editing_far_edge_of_valid_infinite_chunk_preserves_origin_bound_semantics() {
         }],
     };
     map.set_tile(1, 1_000_001, 1_000_001, 2).unwrap();
-    let mut runtime = Runtime::new(map).unwrap();
-    runtime.set_tile(1, 1_000_001, 1_000_001, 1).unwrap();
-    assert_eq!(runtime.tile(1, 1_000_001, 1_000_001).unwrap().gid, 1);
-    assert!(runtime.set_tile(1, 1_000_002, 1_000_001, 2).is_err());
-    runtime.map().validate().unwrap();
+    map.set_tile(1, 1_000_001, 1_000_001, 1).unwrap();
+    assert_eq!(map.tile(1, 1_000_001, 1_000_001), 1);
+    assert!(map.set_tile(1, 1_000_002, 1_000_001, 2).is_err());
+    map.validate().unwrap();
 }
 
 #[test]

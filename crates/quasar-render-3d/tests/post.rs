@@ -54,7 +54,7 @@ fn near(value: u8, expected: f32, tolerance: f32) -> bool {
 
 struct Scene {
     gpu: Gpu,
-    lit: LitRenderState3D,
+    lit: SurfaceRenderState3D,
     post: PostChain,
     scene: SceneTarget,
     output: OffscreenTarget,
@@ -73,7 +73,7 @@ impl Scene {
     fn new() -> Self {
         let gpu = Gpu::headless().unwrap();
         Self {
-            lit: LitRenderState3D::new(&gpu, 4).unwrap(),
+            lit: SurfaceRenderState3D::new(&gpu, 4, 0).unwrap(),
             post: PostChain::new(&gpu).unwrap(),
             scene: SceneTarget::new(&gpu, SIZE, SIZE).unwrap(),
             output: OffscreenTarget::new(&gpu, SIZE, SIZE).unwrap(),
@@ -85,8 +85,8 @@ impl Scene {
     /// RGBA8 UNORM output, all on one device and in one submission.
     fn render(
         &mut self,
-        opaque: &[LitDraw3D<'_>],
-        transparent: &[TransparentDraw3D<'_>],
+        opaque: &[SurfaceDraw3D<'_>],
+        transparent: &[SurfaceTransparentDraw3D<'_>],
         settings: PostSettings,
     ) -> Vec<u8> {
         let Self {
@@ -106,6 +106,7 @@ impl Scene {
                         camera(),
                         Lighting::default(),
                         opaque,
+                        None,
                         PassOptions {
                             clear_color: Some([0., 0., 0., 1.]),
                             clear_depth: true,
@@ -121,6 +122,7 @@ impl Scene {
                             camera(),
                             Lighting::default(),
                             transparent,
+                            None,
                             PassOptions::load(),
                         )?
                         .commands,
@@ -185,13 +187,13 @@ fn transparent_draws_blend_back_to_front_in_linear_space() {
     let green = unlit(&white, [0., 1., 0., 0.5]);
     // Submitted near-first: only sorting puts green underneath red.
     let draws = [
-        TransparentDraw3D::new(
+        SurfaceTransparentDraw3D::new(
             &mesh,
             Mat4::from_translation(Vec3::new(0., 0., 0.5)),
             red,
             BlendMode::Alpha,
         ),
-        TransparentDraw3D::new(
+        SurfaceTransparentDraw3D::new(
             &mesh,
             Mat4::from_translation(Vec3::new(0., 0., -0.5)),
             green,
@@ -210,13 +212,13 @@ fn transparent_draws_blend_back_to_front_in_linear_space() {
     let red = unlit(&white, [1., 0., 0., 1.]);
     let green = unlit(&white, [0., 1., 0., 1.]);
     let additive = [
-        TransparentDraw3D::new(
+        SurfaceTransparentDraw3D::new(
             &mesh,
             Mat4::from_translation(Vec3::new(0., 0., -0.5)),
             red,
             BlendMode::Additive,
         ),
-        TransparentDraw3D::new(
+        SurfaceTransparentDraw3D::new(
             &mesh,
             Mat4::from_translation(Vec3::new(0., 0., 0.5)),
             green,
@@ -231,12 +233,12 @@ fn transparent_draws_blend_back_to_front_in_linear_space() {
     assert!(c[0] > 250 && c[1] > 250 && c[2] < 3, "{c:?}");
 
     // Depth testing still hides transparent work behind opaque surfaces.
-    let wall = LitDraw3D {
+    let wall = SurfaceDraw3D {
         mesh: &mesh,
         model: Mat4::from_translation(Vec3::new(0., 0., 0.2)),
-        material: unlit(&white, [0., 0., 1., 1.]),
+        material: unlit(&white, [0., 0., 1., 1.]).into(),
     };
-    let hidden = [TransparentDraw3D::new(
+    let hidden = [SurfaceTransparentDraw3D::new(
         &mesh,
         Mat4::from_translation(Vec3::new(0., 0., -0.5)),
         unlit(&white, [1., 0., 0., 1.]),
@@ -260,6 +262,7 @@ fn transparent_draws_blend_back_to_front_in_linear_space() {
             ..Lighting::default()
         },
         &[],
+        None,
         PassOptions::load(),
     );
     assert!(result.is_err());
@@ -269,10 +272,10 @@ fn transparent_draws_blend_back_to_front_in_linear_space() {
 #[ignore = "requires Vulkan"]
 fn the_chain_encodes_srgb_exactly_once_for_unorm_and_srgb_outputs() {
     let (mut s, mesh, _texture, white) = setup();
-    let grey = [LitDraw3D {
+    let grey = [SurfaceDraw3D {
         mesh: &mesh,
         model: Mat4::from_scale(Vec3::new(3., 3., 1.)),
-        material: unlit(&white, [0.5, 0.5, 0.5, 1.]),
+        material: unlit(&white, [0.5, 0.5, 0.5, 1.]).into(),
     }];
     let unorm = pixel(&s.render(&grey, &[], PostSettings::passthrough()), 32, 32);
     assert!(near(unorm[0], srgb(0.5), 2.), "{unorm:?}");
@@ -313,10 +316,10 @@ fn the_chain_encodes_srgb_exactly_once_for_unorm_and_srgb_outputs() {
 #[ignore = "requires Vulkan"]
 fn tonemapping_exposure_and_grading_map_hdr_values() {
     let (mut s, mesh, _texture, white) = setup();
-    let hot = [LitDraw3D {
+    let hot = [SurfaceDraw3D {
         mesh: &mesh,
         model: Mat4::from_scale(Vec3::new(3., 3., 1.)),
-        material: unlit(&white, [4., 4., 4., 1.]),
+        material: unlit(&white, [4., 4., 4., 1.]).into(),
     }];
     let settings = |tonemap| PostSettings {
         tonemap,
@@ -351,10 +354,10 @@ fn tonemapping_exposure_and_grading_map_hdr_values() {
         },
         ..PostSettings::passthrough()
     };
-    let colorful = [LitDraw3D {
+    let colorful = [SurfaceDraw3D {
         mesh: &mesh,
         model: Mat4::from_scale(Vec3::new(3., 3., 1.)),
-        material: unlit(&white, [1., 0., 0., 1.]),
+        material: unlit(&white, [1., 0., 0., 1.]).into(),
     }];
     let c = pixel(&s.render(&colorful, &[], grey), 32, 32);
     assert!(
@@ -375,10 +378,10 @@ fn tonemapping_exposure_and_grading_map_hdr_values() {
 #[ignore = "requires Vulkan"]
 fn bloom_spreads_bright_pixels_and_vignette_darkens_corners() {
     let (mut s, mesh, _texture, white) = setup();
-    let spark = [LitDraw3D {
+    let spark = [SurfaceDraw3D {
         mesh: &mesh,
         model: Mat4::from_scale(Vec3::new(0.05, 0.05, 1.)),
-        material: unlit(&white, [8., 8., 8., 1.]),
+        material: unlit(&white, [8., 8., 8., 1.]).into(),
     }];
     let no_bloom = PostSettings {
         bloom: BloomSettings {
@@ -411,10 +414,10 @@ fn bloom_spreads_bright_pixels_and_vignette_darkens_corners() {
     );
     assert!(s.post.bloom_view().is_some());
 
-    let grey = [LitDraw3D {
+    let grey = [SurfaceDraw3D {
         mesh: &mesh,
         model: Mat4::from_scale(Vec3::new(3., 3., 1.)),
-        material: unlit(&white, [0.5, 0.5, 0.5, 1.]),
+        material: unlit(&white, [0.5, 0.5, 0.5, 1.]).into(),
     }];
     let vignette = PostSettings {
         vignette: VignetteSettings {
@@ -458,10 +461,10 @@ fn bloom_spreads_bright_pixels_and_vignette_darkens_corners() {
 fn slanted_edges_are_smoothed() {
     let (mut s, mesh, _texture, white) = setup();
     let turned = |angle: f32| {
-        [LitDraw3D {
+        [SurfaceDraw3D {
             mesh: &mesh,
             model: (Mat4::from_rotation_z(angle)) * Mat4::from_scale(Vec3::new(0.8, 0.8, 1.)),
-            material: unlit(&white, [1.; 4]),
+            material: unlit(&white, [1.; 4]).into(),
         }]
     };
     let smooth = PostSettings {
@@ -508,7 +511,7 @@ fn light_too_bright_for_the_target_stays_white() {
                 clear_depth: true,
             };
             let lighting = Lighting::default();
-            let clear = lit.prepare(gpu, scene.target(), camera(), lighting, &[], options)?;
+            let clear = lit.prepare(gpu, scene.target(), camera(), lighting, &[], None, options)?;
             Ok(vec![
                 clear.commands,
                 post.prepare_scene(gpu, scene, target, &settings)?,

@@ -14,19 +14,6 @@ pub struct View {
     pub height: u32,
     pub zoom: f32,
 }
-#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
-pub struct DrawStats {
-    pub visited_cells: usize,
-    pub emitted_tiles: usize,
-    pub visited_rows: usize,
-}
-impl std::ops::AddAssign for DrawStats {
-    fn add_assign(&mut self, other: Self) {
-        self.visited_cells += other.visited_cells;
-        self.emitted_tiles += other.emitted_tiles;
-        self.visited_rows += other.visited_rows;
-    }
-}
 pub struct LoadedTilesets {
     atlases: Vec<SpriteAtlas>,
     definitions: Vec<Tileset>,
@@ -111,17 +98,18 @@ impl LoadedTilesets {
     pub fn atlas(&self, index: usize) -> Option<&SpriteAtlas> {
         self.atlases.get(index)
     }
-    /// Draws one explicit layer; camera is restored so HUD and custom draws can
-    /// coexist. Start with an identity object transform for world tile rendering.
+    /// Draws one layer, by its number in [`Grid::layers`], and returns how many
+    /// tiles that were. The canvas keeps its camera, so other things can be
+    /// drawn between the layers.
     pub fn draw_layer(
         &self,
-        runtime: &Runtime,
-        layer_id: u32,
+        grid: &Grid,
+        layer: usize,
         canvas: &mut Canvas,
         view: View,
         elapsed_ms: u64,
         filter: Filter,
-    ) -> Result<DrawStats> {
+    ) -> Result<usize> {
         if !view.x.is_finite()
             || !view.y.is_finite()
             || view.x.abs() > 1e9
@@ -133,106 +121,92 @@ impl LoadedTilesets {
         {
             return Err(error("view", "invalid camera or canvas size"));
         }
-        if self.definitions != runtime.map().tilesets {
+        if self.definitions != grid.tilesets() {
             return Err(error("atlas", "loaded atlas declarations differ from map"));
         }
-        let layer = runtime
-            .map()
-            .layer(layer_id)
+        let info = grid
+            .layers()
+            .get(layer)
             .ok_or_else(|| error("layer", "unknown draw layer"))?;
-        if !layer.visible
-            || layer.opacity == 0.
-            || matches!(layer.content, LayerContent::Objects { .. })
-        {
-            return Ok(DrawStats::default());
+        if !info.visible || info.opacity == 0. {
+            return Ok(0);
         }
-        let origin = [
-            view.x * f64::from(layer.parallax[0]),
-            view.y * f64::from(layer.parallax[1]),
-        ];
-        let bounds = Bounds {
-            x: origin[0],
-            y: origin[1],
-            width: f64::from(view.width) / f64::from(view.zoom),
-            height: f64::from(view.height) / f64::from(view.zoom),
-        };
+        let tile = grid.tile_size().map(f64::from);
+        let start = [0, 1].map(|i| [view.x, view.y][i] * f64::from(info.parallax[i]));
+        let shown = [view.width, view.height].map(|v| f64::from(v) / f64::from(view.zoom));
+        // The columns and rows that the view touches.
+        let [columns, rows] = [0, 1].map(|i| {
+            let from = start[i] - f64::from(info.offset[i]);
+            (from / tile[i]).floor() as i32..((from + shown[i]) / tile[i]).ceil() as i32
+        });
+        let mut color = info.tint;
+        color[3] = (f32::from(color[3]) * info.opacity).round() as u8;
         let previous = canvas.camera();
         canvas.set_camera(Camera2D {
-            center: [
-                (origin[0] + bounds.width / 2.) as f32,
-                (origin[1] + bounds.height / 2.) as f32,
-            ],
+            center: [0, 1].map(|i| (start[i] + shown[i] / 2.) as f32),
             zoom: view.zoom,
             rotation: 0.,
         });
-        let mut emitted = 0;
-        let map = runtime.map();
-        let result = runtime.for_each_cell(layer_id, bounds, |cell| {
-            let (set, local) = map.resolve(cell.gid).expect("validated tile").unwrap();
-            let local = runtime
-                .animated_tile(set, local, elapsed_ms)
-                .expect("validated tile");
-            let destination = Rect::new(
-                cell.x as f32 * map.tile_width as f32 + layer.offset[0],
-                cell.y as f32 * map.tile_height as f32 + layer.offset[1],
-                map.tile_width as f32,
-                map.tile_height as f32,
-            );
-            let mut sprite = self.atlases[set]
-                .sprite(local, destination)
-                .expect("validated atlas region");
-            let mut color = layer.tint;
-            color[3] = (f32::from(color[3]) * layer.opacity).round() as u8;
-            sprite.tint = Color(color);
-            sprite.filter = Some(filter);
-            canvas.sprite_transformed(
-                sprite,
-                SpriteTransform {
-                    transpose: cell.gid & TRANSPOSE != 0,
-                    flip_x: cell.gid & FLIP_X != 0,
-                    flip_y: cell.gid & FLIP_Y != 0,
-                },
-            );
-            emitted += 1;
-        });
+        let mut drawn = 0;
+        for ((cx, cy), chunk) in grid.chunks(layer) {
+            let (left, top) = (cx * CHUNK_SIZE, cy * CHUNK_SIZE);
+            for y in top.max(rows.start)..(top + CHUNK_SIZE).min(rows.end) {
+                for x in left.max(columns.start)..(left + CHUNK_SIZE).min(columns.end) {
+                    let gid = chunk.cells()[((y - top) * CHUNK_SIZE + x - left) as usize];
+                    let Some((set, id)) = grid.resolve(gid) else {
+                        continue;
+                    };
+                    let destination = Rect::new(
+                        x as f32 * tile[0] as f32 + info.offset[0],
+                        y as f32 * tile[1] as f32 + info.offset[1],
+                        tile[0] as f32,
+                        tile[1] as f32,
+                    );
+                    let mut sprite = self.atlases[set]
+                        .sprite(grid.frame(set, id, elapsed_ms), destination)
+                        .expect("validated atlas region");
+                    sprite.tint = Color(color);
+                    sprite.filter = Some(filter);
+                    let turned = SpriteTransform {
+                        transpose: gid & TRANSPOSE != 0,
+                        flip_x: gid & FLIP_X != 0,
+                        flip_y: gid & FLIP_Y != 0,
+                    };
+                    canvas.sprite_transformed(sprite, turned);
+                    drawn += 1;
+                }
+            }
+        }
         canvas.set_camera(previous);
-        let query = result?;
-        Ok(DrawStats {
-            visited_cells: query.visited_cells,
-            emitted_tiles: emitted,
-            visited_rows: query.visited_rows,
-        })
+        Ok(drawn)
     }
 }
+/// The RGBA pixels of what `view` shows of a map, drawn without a GPU, and how
+/// many tiles are in it.
 #[cfg(feature = "png")]
 pub fn preview(
-    runtime: &Runtime,
+    map: &Map,
     root: &AssetRoot,
     view: View,
     elapsed_ms: u64,
-) -> Result<(Vec<u8>, DrawStats)> {
+) -> Result<(Vec<u8>, usize)> {
     if u64::from(view.width) * u64::from(view.height) > 16 * 1024 * 1024 {
         return Err(error("bounds", "preview exceeds 64 MiB"));
     }
+    let grid = Grid::new(map, "solid")?;
     let mut textures = Textures::default();
-    let atlases = LoadedTilesets::load(runtime.map(), root, &mut textures)?;
+    let atlases = LoadedTilesets::load(map, root, &mut textures)?;
     let mut canvas =
         Canvas::new(view.width, view.height).map_err(|e| error("view", e.to_string()))?;
-    canvas.clear = Color(runtime.map().background);
-    let mut stats = DrawStats::default();
-    for layer in &runtime.map().layers {
-        stats += atlases.draw_layer(
-            runtime,
-            layer.id,
-            &mut canvas,
-            view,
-            elapsed_ms,
-            Filter::Nearest,
-        )?;
+    canvas.clear = Color(map.background);
+    let mut tiles = 0;
+    for layer in 0..grid.layers().len() {
+        tiles +=
+            atlases.draw_layer(&grid, layer, &mut canvas, view, elapsed_ms, Filter::Nearest)?;
     }
     let pixels = quasar_render_2d::reference::rasterize(&canvas, &textures)
         .map_err(|e| error("render", e.to_string()))?;
-    Ok((pixels, stats))
+    Ok((pixels, tiles))
 }
 fn tileset_atlas(
     set: &Tileset,
