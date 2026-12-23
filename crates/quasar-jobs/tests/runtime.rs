@@ -1,4 +1,4 @@
-use quasar_jobs::{JobErrorKind, JobPool, JobPoolConfig, JobPriority, JobStatus};
+use quasar_jobs::{JobError, JobErrorKind, JobPool, JobPoolConfig, JobPriority, JobStatus};
 use std::{
     error::Error,
     fmt, io,
@@ -717,4 +717,25 @@ mod properties {
             prop_assert_eq!(actual, expected);
         }
     }
+}
+
+#[test]
+fn a_pool_has_the_stack_and_the_name_it_was_given() {
+    /// Uses about 1 KB of stack for each level.
+    fn deep(levels: usize) -> usize {
+        let filler = std::hint::black_box([levels; 128]);
+        match levels {
+            0 => 0,
+            _ => 1 + deep(levels - 1) + filler[0] - filler[127],
+        }
+    }
+    let config = JobPoolConfig::new(1, 4).stack_size(32 << 20).name("import");
+    let pool = JobPool::new(config).unwrap();
+    // 8 MB, four times what a thread has otherwise.
+    let job = pool.spawn(|_| {
+        let name = std::thread::current().name().map(str::to_owned);
+        Ok::<_, JobError>((deep(8192), name))
+    });
+    let (levels, name) = job.unwrap().wait().unwrap();
+    assert_eq!((levels, name.as_deref()), (8192, Some("import-0")));
 }

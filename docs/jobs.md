@@ -82,6 +82,10 @@ println!("{} {}", nearby.wait()?, paths.wait()?);
 - The second number of `JobPoolConfig` is how many unfinished jobs there may be. After
   that, `spawn` returns a `QueueFull` error. `spawn_wait` waits for room instead.
   `EngineJobs` accepts 65,536.
+- Jobs that recurse deeply may need more than the 2 MB of stack that a thread has:
+  `JobPoolConfig::new(4, 1024).stack_size(16 << 20)`. `.name("import")` is what a debugger
+  or profiler calls the threads. To give the pool of a component game such settings, insert
+  `EngineJobs(Arc::new(pool))` before you add plugins.
 - If a job panics, its handle returns an error and the pool goes on.
 - A job must not wait for another job of the same pool. This returns a `NestedBlocking`
   error instead of a deadlock. Use dependencies or a scope.

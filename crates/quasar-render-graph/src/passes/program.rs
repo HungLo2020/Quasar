@@ -82,9 +82,18 @@ fn parse(
                 strict_capabilities: false,
                 block_ctx_dump_prefix: None,
             };
-            ir::front::spv::Frontend::new(words.into_iter(), &options)
+            let mut module = ir::front::spv::Frontend::new(words.into_iter(), &options)
                 .parse()
-                .map_err(|e| error(format!("SPIR-V: {}", chain(&e))))
+                .map_err(|e| error(format!("SPIR-V: {}", chain(&e))))?;
+            // GLSL has `writeonly` buffers, WGSL only `read_write` ones.
+            for (_, variable) in module.global_variables.iter_mut() {
+                if let ir::AddressSpace::Storage { access } = &mut variable.space
+                    && access.contains(ir::StorageAccess::STORE)
+                {
+                    access.insert(ir::StorageAccess::LOAD);
+                }
+            }
+            Ok(module)
         }
         #[cfg(not(feature = "spirv"))]
         ShaderCode::SpirV(_) => {

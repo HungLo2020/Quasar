@@ -133,7 +133,7 @@ impl PictureLoader {
     pub fn new(config: PictureConfig) -> Result<Self, JobError> {
         // Enough for a screen full of small pictures; the rest are asked for
         // again as these finish.
-        let pool = JobPool::new(JobPoolConfig::new(config.workers, 256))?;
+        let pool = JobPool::new(JobPoolConfig::new(config.workers, 256).name("pictures"))?;
         Ok(Self {
             config,
             pool,

@@ -41,13 +41,31 @@ pub struct JobMetrics {
 pub struct JobPoolConfig {
     pub workers: usize,
     pub max_outstanding: usize,
+    /// Bytes of stack for each worker, for jobs that recurse deeply. `None`
+    /// is Rust's standard, 2 MB.
+    pub stack_size: Option<usize>,
+    /// What debuggers and profilers call the workers, followed by a number.
+    /// Linux shows the first 15 letters.
+    pub name: &'static str,
 }
 impl JobPoolConfig {
     pub fn new(workers: usize, max_outstanding: usize) -> Self {
         Self {
             workers,
             max_outstanding,
+            stack_size: None,
+            name: "quasar-jobs",
         }
+    }
+    /// Sets [`stack_size`](Self::stack_size).
+    pub fn stack_size(mut self, bytes: usize) -> Self {
+        self.stack_size = Some(bytes);
+        self
+    }
+    /// Sets [`name`](Self::name).
+    pub fn name(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
     }
     pub fn manual() -> Self {
         Self::new(0, 1024)
@@ -103,10 +121,11 @@ impl JobPool {
         let mut workers = Vec::with_capacity(config.workers);
         for index in 0..config.workers {
             let worker_inner = Arc::clone(&inner);
-            match thread::Builder::new()
-                .name(format!("quasar-jobs-{index}"))
-                .spawn(move || worker_loop(worker_inner))
-            {
+            let mut builder = thread::Builder::new().name(format!("{}-{index}", config.name));
+            if let Some(bytes) = config.stack_size {
+                builder = builder.stack_size(bytes);
+            }
+            match builder.spawn(move || worker_loop(worker_inner)) {
                 Ok(worker) => workers.push(worker),
                 Err(error) => {
                     inner.begin_shutdown(false);

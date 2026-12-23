@@ -152,7 +152,7 @@ impl Voxels {
                 0 => JobPoolConfig::default(),
                 n => JobPoolConfig::new(n, 4096),
             };
-            Arc::new(JobPool::new(config).expect("threads"))
+            Arc::new(JobPool::new(config.name("voxels")).expect("threads"))
         });
         let mut lights = Vec::new();
         let whole_sky = (config.sky && config.whole).then(|| table(LightKind::Sky));

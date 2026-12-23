@@ -16,14 +16,16 @@ fn spread() -> PassShader {
     PassShader::spirv(bytes.iter().map(|c| u32::from_le_bytes(*c)).collect())
 }
 
-/// Shows the front layer of the volume in red, and the runs in green.
+/// Shows the front layer of the volume in red, the runs in green and what the
+/// program wrote into its write-only buffer in blue.
 const SHOW: &str = "
     @group(0) @binding(0) var light: texture_3d<f32>;
     @group(0) @binding(1) var s: sampler;
     @group(0) @binding(2) var<storage, read> runs: u32;
+    @group(0) @binding(3) var<storage, read> last: u32;
     @fragment fn fs(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         let light = textureSampleLevel(light, s, vec3(uv, 0.25), 0.0);
-        return vec4(light.r, f32(runs) / 255.0, light.b, 1.0);
+        return vec4(light.r, f32(runs) / 255.0, f32(last) / 255.0, 1.0);
     }";
 
 /// One compute program that spreads light, and a pass that shows it.
@@ -32,18 +34,24 @@ fn light() -> GamePassesDesc {
         name: "light".into(),
         externals: vec![PassExternal::new("frame", RGBA8)],
         targets: vec![PassTarget::new("light", VOLUME).volume(8, 4, 2).ping_pong()],
-        buffers: vec![PassBuffer::new("runs", 4), PassBuffer::new("lamp", 16)],
+        buffers: vec![
+            PassBuffer::new("runs", 4),
+            PassBuffer::new("last", 4),
+            PassBuffer::new("lamp", 16),
+        ],
         passes: vec![
             GamePass::compute("spread", spread(), [2, 1, 1])
                 .image(0, 0, "light", Side::Front)
                 .image(0, 1, "light", Side::Back)
                 .buffer(0, 2, "runs")
                 .buffer(0, 3, "lamp")
+                .buffer(0, 4, "last")
                 .flip("light"),
             GamePass::new("show", PassShader::wgsl(SHOW, "fs"))
                 .texture(0, 0, "light", PassSampler::NEAREST)
                 .sampler(0, 1, PassSampler::NEAREST)
                 .buffer(0, 2, "runs")
+                .buffer(0, 3, "last")
                 .output("frame"),
         ],
         ..Default::default()
@@ -77,6 +85,7 @@ fn light_spreads_through_a_volume_and_later_passes_sample_it() {
     let red = |passes: &mut GamePasses| {
         let row = row(&gpu, passes, &frame);
         let red: Vec<u8> = row.iter().map(|p| p[0]).collect();
+        assert_eq!(row[0][2], 7);
         (red, row[0][1])
     };
     // Each run is seen by the full-screen pass after it. The buffer that the
