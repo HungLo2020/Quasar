@@ -206,8 +206,7 @@ easiest to turn lights in the [editor](editor.md), or in code with `looking_at`.
 | `shadow_distance` | `60` | How far from the camera a sun's shadows are drawn |
 
 A scene with no lights and no `Sky` gets a default sun. At most 32 lights are
-drawn. The renderer doesn't pick the nearest ones, so in a larger level, despawn
-distant lights yourself.
+drawn: suns first, then those nearest to the camera.
 
 ## Shadows
 
@@ -242,7 +241,7 @@ richer color to the whole scene:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `exposure` | `1` | Brightness before tone mapping |
+| `exposure` | `1` | Brightness before tone mapping; `0` is black |
 | `tone` | `none` | How bright colors are fitted to the screen: `none`, `natural`, `soft` or `film` |
 | `bloom` | `0` | Strength of the glow around bright areas |
 | `bloom_from` | `1` | Brightness at which bloom starts |

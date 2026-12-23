@@ -2,12 +2,13 @@
 //! ([`TextEditor`]), colours, scrolling, find and problems. Every editing
 //! command is a [`CodeCommand`], the same value whether it came from a key,
 //! the mouse, the console or an agent.
+use crate::watched::{Found, Watched, in_conflict};
 use quasar_document::{
     Document, Edit, EditKind, FindState, Pos, Rope, Selection, TextCommand, TextEditor,
     matching_bracket,
 };
 use quasar_lsp::Severity;
-use quasar_storage::{FileChange, FileWatch, SaveOptions, SaveProblem};
+use quasar_storage::FileVersion;
 use quasar_syntax::{Highlights, Language};
 use quasar_text_view::{TextView, ViewOptions};
 use quasar_ui::AccessTextPlace;
@@ -102,7 +103,7 @@ pub struct CodeEditor {
     pub replacing: bool,
     /// The file as it was when loaded or saved; `None` for text that was
     /// not read from one.
-    disk: Option<FileWatch>,
+    disk: Option<Watched>,
     /// Another program changed the file under unsaved edits, so saving was
     /// refused.
     conflict: bool,
@@ -134,7 +135,7 @@ impl CodeEditor {
 
     /// Opens a file from disk.
     pub fn open(path: &Path) -> Result<Self, String> {
-        let disk = FileWatch::new(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let disk = Watched::new(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let document = read(path)?;
         let mut e = Self::with_document(path.to_path_buf(), document);
         e.disk = Some(disk);
@@ -159,28 +160,21 @@ impl CodeEditor {
         }
         let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", self.path.display());
         let bytes = self.document().to_bytes().map_err(|e| failed(&e))?;
-        let options = SaveOptions::default();
-        let saved = match &mut self.disk {
-            Some(disk) if !force => disk.save(&bytes, &options),
-            Some(disk) => disk.overwrite(&bytes, &options),
-            None => {
-                let mut disk = FileWatch::new(&self.path).map_err(|e| failed(&e))?;
-                let saved = disk.overwrite(&bytes, &options);
-                self.disk = Some(disk);
-                saved
-            }
-        };
-        match saved {
+        if self.disk.is_none() {
+            // It was never read: a file that is there now is another's.
+            let mut disk = Watched::new(&self.path).map_err(|e| failed(&e))?;
+            disk.changes_of(None);
+            self.disk = Some(disk);
+        }
+        let disk = self.disk.as_mut().expect("just set");
+        match disk.save(&bytes, force) {
             Ok(()) => {
                 self.conflict = false;
                 self.editor.document_mut().mark_saved();
                 Ok(())
             }
             Err(e) => {
-                self.conflict = matches!(
-                    e.problem,
-                    SaveProblem::Changed | SaveProblem::Removed | SaveProblem::Exists
-                );
+                self.conflict = in_conflict(&e);
                 Err(if self.conflict {
                     format!(
                         "{e} since it was opened: code.reload takes the file's text, code.save force=true keeps yours"
@@ -189,6 +183,20 @@ impl CodeEditor {
                     e.message
                 })
             }
+        }
+    }
+
+    /// The contents of the file that the unsaved changes were made to.
+    pub(crate) fn base(&self) -> Option<FileVersion> {
+        self.disk.as_ref()?.base().cloned()
+    }
+
+    /// Its unsaved text was typed over `base`, before the editor stopped.
+    /// Saving is refused when the file has other contents now.
+    pub(crate) fn changes_of(&mut self, base: Option<FileVersion>) {
+        if let Some(disk) = &mut self.disk {
+            disk.changes_of(base);
+            self.conflict = disk.conflict();
         }
     }
 
@@ -201,7 +209,9 @@ impl CodeEditor {
     pub fn set_path(&mut self, path: PathBuf) {
         let language = Language::for_path(&path);
         self.path = path;
-        self.disk = FileWatch::new(&self.path).ok();
+        if let Some(disk) = &mut self.disk {
+            disk.rename(&self.path);
+        }
         if language != self.language() {
             self.editor.options = language.editor_options();
             self.highlights.set_language(language);
@@ -348,20 +358,17 @@ impl CodeEditor {
         if self.is_dirty() {
             return Ok(false);
         }
-        let changed = match &mut self.disk {
-            Some(disk) => disk.check().map_err(|e| e.to_string())?,
-            None => None,
-        };
-        if changed == Some(FileChange::Changed) {
-            self.reload()?;
+        let found = self.disk.as_mut().and_then(|disk| disk.poll(false));
+        if found != Some(Found::Newer) {
+            return Ok(false);
         }
-        Ok(changed == Some(FileChange::Changed))
+        self.reload()?;
+        Ok(true)
     }
 
     /// Takes the file's text, also over unsaved edits. This can be undone.
     pub fn reload(&mut self) -> Result<(), String> {
-        let disk =
-            FileWatch::new(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        let disk = Watched::new(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
         let new = read(&self.path)?;
         self.set_text(&new.text());
         let document = self.editor.document_mut();

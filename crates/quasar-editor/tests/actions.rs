@@ -37,9 +37,18 @@ fn samples() -> Vec<EditorAction> {
         A::SceneNew {
             name: "x".into(),
             path: None,
+            discard: false,
+            replace: false,
         },
-        A::SceneOpen { path: "x".into() },
-        A::SceneSave { path: None },
+        A::SceneOpen {
+            path: "x".into(),
+            discard: false,
+        },
+        A::SceneSave {
+            path: None,
+            force: false,
+            replace: false,
+        },
         A::SceneAutosave {},
         A::PanelFloat {
             panel: "Console".into(),

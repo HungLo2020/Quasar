@@ -1,0 +1,362 @@
+#[cfg(feature = "diagnostics")]
+use quasar_diagnostics::{Diagnostics, Field};
+
+use crate::{
+    JobContext, JobDependency, JobError, JobHandle, JobId, JobPriority, JobStatus,
+    progress::Control,
+    state::{Inner, Job, State, Task, worker_loop},
+};
+use std::{
+    any::Any,
+    cmp::Reverse,
+    error::Error,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::sync_channel,
+    },
+    thread::{self, JoinHandle},
+};
+
+static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Snapshot of pool counters. `queued` includes dependency-waiting jobs.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct JobMetrics {
+    pub workers: usize,
+    pub max_outstanding: usize,
+    pub outstanding: usize,
+    pub queued: usize,
+    pub running: usize,
+    pub submitted: u64,
+    pub completed: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    pub panicked: u64,
+    pub peak_outstanding: usize,
+}
+
+/// Pool configuration. `workers == 0` creates a deterministic manual pool.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JobPoolConfig {
+    pub workers: usize,
+    pub max_outstanding: usize,
+}
+impl JobPoolConfig {
+    pub fn new(workers: usize, max_outstanding: usize) -> Self {
+        Self {
+            workers,
+            max_outstanding,
+        }
+    }
+    pub fn manual() -> Self {
+        Self::new(0, 1024)
+    }
+}
+impl Default for JobPoolConfig {
+    fn default() -> Self {
+        let workers = thread::available_parallelism().map_or(1, |value| value.get());
+        Self::new(workers, 1024)
+    }
+}
+
+/// Owns a bounded worker set. Create one per subsystem/world; no pool is global.
+pub struct JobPool {
+    pub(crate) inner: Arc<Inner>,
+    workers: Mutex<Vec<JoinHandle<()>>>,
+}
+impl JobPool {
+    /// Starts a threaded pool. With `workers == 0`, jobs are executed only by
+    /// [`Self::run_next`]/[`Self::run_all`] on the caller thread.
+    pub fn new(config: JobPoolConfig) -> Result<Self, JobError> {
+        Self::start(config, None)
+    }
+    /// Deterministic single-threaded pool for headless tests and diagnostics.
+    pub fn manual() -> Self {
+        Self::new(JobPoolConfig::manual()).expect("manual job pool config is valid")
+    }
+    #[cfg(feature = "diagnostics")]
+    pub fn with_diagnostics(
+        config: JobPoolConfig,
+        diagnostics: Diagnostics,
+    ) -> Result<Self, JobError> {
+        Self::start(config, Some(diagnostics))
+    }
+    fn start(
+        config: JobPoolConfig,
+        #[cfg(feature = "diagnostics")] diagnostics: Option<Diagnostics>,
+        #[cfg(not(feature = "diagnostics"))] _diagnostics: Option<()>,
+    ) -> Result<Self, JobError> {
+        if config.max_outstanding == 0 {
+            return Err(JobError::invalid_config(
+                "max_outstanding must be greater than zero",
+            ));
+        }
+        let inner = Arc::new(Inner {
+            id: NEXT_POOL_ID.fetch_add(1, Ordering::Relaxed),
+            config,
+            state: Mutex::new(State::default()),
+            wake: Condvar::new(),
+            #[cfg(feature = "diagnostics")]
+            diagnostics,
+        });
+        let mut workers = Vec::with_capacity(config.workers);
+        for index in 0..config.workers {
+            let worker_inner = Arc::clone(&inner);
+            match thread::Builder::new()
+                .name(format!("quasar-jobs-{index}"))
+                .spawn(move || worker_loop(worker_inner))
+            {
+                Ok(worker) => workers.push(worker),
+                Err(error) => {
+                    inner.begin_shutdown(false);
+                    for worker in workers {
+                        let _ = worker.join();
+                    }
+                    return Err(JobError::internal(format!(
+                        "failed to spawn job worker: {error}"
+                    )));
+                }
+            }
+        }
+        Ok(Self {
+            inner,
+            workers: Mutex::new(workers),
+        })
+    }
+    pub fn is_manual(&self) -> bool {
+        self.inner.config.workers == 0
+    }
+    pub fn worker_count(&self) -> usize {
+        self.inner.config.workers
+    }
+    pub fn max_outstanding(&self) -> usize {
+        self.inner.config.max_outstanding
+    }
+    pub fn metrics(&self) -> JobMetrics {
+        let state = self.inner.lock();
+        state.metrics(self.inner.config)
+    }
+    /// Submits a job without blocking. Returns [`JobErrorKind::QueueFull`](crate::JobErrorKind::QueueFull) when
+    /// the configured outstanding limit is reached.
+    pub fn spawn<T, E, F>(&self, task: F) -> Result<JobHandle<T>, JobError>
+    where
+        T: Send + 'static,
+        E: Error + Send + Sync + 'static,
+        F: FnOnce(&JobContext) -> Result<T, E> + Send + 'static,
+    {
+        self.submit(JobPriority::NORMAL, &[], task, false)
+    }
+    /// Submits with a priority; higher values run first.
+    pub fn spawn_with_priority<T, E, F>(
+        &self,
+        priority: JobPriority,
+        task: F,
+    ) -> Result<JobHandle<T>, JobError>
+    where
+        T: Send + 'static,
+        E: Error + Send + Sync + 'static,
+        F: FnOnce(&JobContext) -> Result<T, E> + Send + 'static,
+    {
+        self.submit(priority, &[], task, false)
+    }
+    /// Submits behind dependencies. A failed/cancelled dependency fails the job;
+    /// a completed dependency is treated as satisfied.
+    pub fn spawn_with_dependencies<T, E, F>(
+        &self,
+        dependencies: &[JobDependency],
+        task: F,
+    ) -> Result<JobHandle<T>, JobError>
+    where
+        T: Send + 'static,
+        E: Error + Send + Sync + 'static,
+        F: FnOnce(&JobContext) -> Result<T, E> + Send + 'static,
+    {
+        self.submit(JobPriority::NORMAL, dependencies, task, false)
+    }
+    /// Like [`Self::spawn`], but waits for outstanding capacity instead of
+    /// returning [`JobErrorKind::QueueFull`](crate::JobErrorKind::QueueFull).
+    ///
+    /// If a job of this same pool calls this while the pool is full, it
+    /// returns [`JobErrorKind::NestedBlocking`](crate::JobErrorKind::NestedBlocking) rather than blocking the
+    /// thread that may have to run the work it waits for.
+    pub fn spawn_wait<T, E, F>(&self, task: F) -> Result<JobHandle<T>, JobError>
+    where
+        T: Send + 'static,
+        E: Error + Send + Sync + 'static,
+        F: FnOnce(&JobContext) -> Result<T, E> + Send + 'static,
+    {
+        self.submit(JobPriority::NORMAL, &[], task, true)
+    }
+    fn submit<T, E, F>(
+        &self,
+        priority: JobPriority,
+        dependencies: &[JobDependency],
+        task: F,
+        wait: bool,
+    ) -> Result<JobHandle<T>, JobError>
+    where
+        T: Send + 'static,
+        E: Error + Send + Sync + 'static,
+        F: FnOnce(&JobContext) -> Result<T, E> + Send + 'static,
+    {
+        let (sender, receiver) = sync_channel(1);
+        let wrapped: Task = Box::new(move |context| {
+            task(context)
+                .map(|value| Box::new(value) as Box<dyn Any + Send>)
+                .map_err(JobError::task)
+        });
+
+        let mut state = self.inner.lock();
+        loop {
+            if state.shutdown {
+                return Err(JobError::shutdown());
+            }
+            if state.jobs.len() < self.inner.config.max_outstanding {
+                break;
+            }
+            if self.inner.in_own_job() {
+                return Err(JobError::nested_blocking(
+                    "a job cannot block waiting for capacity in its own pool",
+                ));
+            }
+            if !wait || self.is_manual() {
+                return Err(JobError::queue_full(self.inner.config.max_outstanding));
+            }
+            state = self
+                .inner
+                .wake
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+
+        let mut blocking = Vec::with_capacity(dependencies.len());
+        for dependency in dependencies {
+            if !Arc::ptr_eq(&dependency.owner, &self.inner) {
+                return Err(JobError::unknown_dependency(dependency.id));
+            }
+            match dependency.control.outcome() {
+                JobStatus::Completed => {}
+                JobStatus::Failed | JobStatus::Cancelled => {
+                    return Err(JobError::dependency_failed(dependency.id));
+                }
+                JobStatus::Queued | JobStatus::Running => {
+                    if !state.jobs.contains_key(&dependency.id) {
+                        return Err(JobError::unknown_dependency(dependency.id));
+                    }
+                    blocking.push(dependency.id);
+                }
+            }
+        }
+
+        let id = JobId(state.next_id);
+        state.next_id = state
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| JobError::internal("job id space exhausted"))?;
+        let control = Arc::new(Control::new(id));
+        let job = Job {
+            deps: blocking.len(),
+            dependents: Vec::new(),
+            priority,
+            status: JobStatus::Queued,
+            control: Arc::clone(&control),
+            task: Some(wrapped),
+            completion: sender,
+        };
+        state.jobs.insert(id, job);
+        for dependency in blocking {
+            if let Some(job) = state.jobs.get_mut(&dependency) {
+                job.dependents.push(id);
+            }
+        }
+        if state.jobs.get(&id).is_some_and(|job| job.deps == 0) {
+            state.ready.insert((Reverse(priority), id));
+        }
+        state.submitted = state.submitted.saturating_add(1);
+        state.peak_outstanding = state.peak_outstanding.max(state.jobs.len());
+        #[cfg(feature = "diagnostics")]
+        let queued = state.jobs.len().saturating_sub(state.running);
+        drop(state);
+        self.inner.wake.notify_all();
+        #[cfg(feature = "diagnostics")]
+        self.inner.report(
+            "submitted",
+            [
+                Field::new("job", id.0),
+                Field::new("priority", i64::from(priority.0)),
+                Field::new("queued", queued),
+            ],
+        );
+        Ok(JobHandle {
+            inner: Arc::clone(&self.inner),
+            id,
+            receiver: Mutex::new(receiver),
+            control,
+            taken: AtomicBool::new(false),
+            _result: std::marker::PhantomData,
+        })
+    }
+    /// Executes one ready job on the caller thread. Returns `None` when no job
+    /// is ready or the pool has no runnable work. Intended for manual pools.
+    pub fn run_next(&self) -> Option<JobId> {
+        let (id, task, control) = self.inner.take_ready(false)?;
+        self.inner.execute(id, task, control);
+        Some(id)
+    }
+    /// Drains all currently-ready manual work, including jobs spawned by tasks.
+    pub fn run_all(&self) -> usize {
+        let mut executed = 0;
+        while self.run_next().is_some() {
+            executed += 1;
+        }
+        executed
+    }
+    /// Requests cancellation of queued and running jobs.
+    pub fn cancel_all(&self) {
+        self.inner.cancel_all();
+    }
+    /// Stops accepting work and waits for queued/running jobs to finish.
+    /// Manual pools cancel queued work because no worker can execute it.
+    /// A job of this pool receives `NestedBlocking` instead of joining itself.
+    pub fn shutdown(&self) -> Result<(), JobError> {
+        if self.inner.in_own_job() {
+            return Err(JobError::nested_blocking(
+                "a job cannot shut down the pool it runs in",
+            ));
+        }
+        let manual = self.is_manual();
+        self.inner.begin_shutdown(manual);
+        let workers = {
+            let mut workers = self
+                .workers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *workers)
+        };
+        let mut worker_panicked = false;
+        for worker in workers {
+            if worker.join().is_err() {
+                worker_panicked = true;
+            }
+        }
+        if worker_panicked {
+            Err(JobError::internal("a job worker panicked"))
+        } else {
+            Ok(())
+        }
+    }
+    /// Cancels outstanding work and then shuts down.
+    pub fn shutdown_cancelling(&self) -> Result<(), JobError> {
+        self.cancel_all();
+        self.shutdown()
+    }
+}
+impl Drop for JobPool {
+    fn drop(&mut self) {
+        // Never join here: a task may hold the last Arc<JobPool>, making Drop run
+        // on one of this pool's own workers. Signal cancellation safely and let
+        // workers exit; explicit shutdown() remains the deterministic teardown.
+        self.inner.begin_shutdown(true);
+    }
+}

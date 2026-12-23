@@ -5,9 +5,9 @@
 //! `std::thread::scope`. Results come back in spawn order no matter which
 //! worker finished first, so merging them is deterministic.
 //!
-//! The waiting thread helps: while results are outstanding it runs ready
-//! jobs from the same pool itself. That makes nested scopes inside jobs
-//! safe (a worker waiting on its children executes them instead of
+//! The waiting thread helps: it runs the scope's tasks that no worker has
+//! started yet, and never other jobs of the pool. That makes nested scopes
+//! inside jobs safe (a worker waiting on its children executes them instead of
 //! blocking), and lets manual pools run scopes on the calling thread. When
 //! the pool is full or shut down, a task runs inline on the spawning thread.
 
@@ -17,7 +17,6 @@ use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 /// One task's result cell. Boxed so its address is stable while more tasks
 /// are spawned.
@@ -72,7 +71,8 @@ impl<'scope, 'env, T: Send + 'scope> Scope<'scope, 'env, T> {
         let boxed: Box<dyn FnOnce() -> Result<(), Infallible> + Send + 'scope> = Box::new(run);
         // SAFETY: `JobPool::scope` waits for every spawned job before the
         // borrows captured by `task` ('scope) can end, including when the
-        // scope body or a task panics.
+        // scope body or a task panics. The pool drops a job's closure before
+        // it sends the job's result, also for a job that is cancelled.
         let boxed: Task = unsafe { std::mem::transmute(boxed) };
         // Shared so the task can still run here if the pool refuses it.
         let cell = Arc::new(Mutex::new(Some(boxed)));
@@ -88,7 +88,10 @@ impl<'scope, 'env, T: Send + 'scope> Scope<'scope, 'env, T> {
             Err(_) => {
                 let task = cell.lock().unwrap().take();
                 Pending::Inline(match task {
-                    Some(task) => catch_unwind(AssertUnwindSafe(task))
+                    Some(task) => self
+                        .pool
+                        .inner
+                        .run(task)
                         .map(|_| ())
                         .map_err(JobError::panic),
                     None => Ok(()),
@@ -116,29 +119,22 @@ impl<'scope, 'env, T: Send + 'scope> Scope<'scope, 'env, T> {
             .push((slot, Pending::Inline(result)));
     }
 
-    /// Waits for every task, helping the pool while waiting.
+    /// Runs the tasks nobody has started yet, then waits for the others.
     fn join(&self) -> Vec<Joined<T>> {
         let tasks = std::mem::take(&mut *self.tasks.borrow_mut());
-        let worker = self.pool.inner.is_worker_thread();
+        for (_, pending) in &tasks {
+            if let Pending::Job(handle) = pending {
+                self.pool.inner.run_queued(handle.id());
+            }
+        }
         tasks
             .into_iter()
             .map(|(slot, pending)| {
                 let result = match pending {
                     Pending::Inline(result) => result,
-                    Pending::Job(handle) => loop {
-                        if let Some(result) = handle.try_take() {
-                            break result;
-                        }
-                        if self.pool.run_next().is_some() {
-                            continue;
-                        }
-                        if worker || self.pool.is_manual() {
-                            std::thread::yield_now();
-                        } else if let Some(result) = handle.wait_timeout(Duration::from_micros(200))
-                        {
-                            break result;
-                        }
-                    },
+                    // Another thread is running it, so this ends even on a
+                    // worker: a task waits only for tasks of its own scopes.
+                    Pending::Job(handle) => handle.receive(),
                 };
                 (slot, result)
             })

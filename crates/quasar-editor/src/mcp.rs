@@ -24,12 +24,35 @@ use crate::{ActionRequest, Editor};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// How long a frame of a running game is.
+const FRAME: Duration = Duration::from_millis(16);
+
+/// How often unsaved work is copied.
+const AUTOSAVE: Duration = Duration::from_secs(crate::docs::AUTOSAVE_SECONDS as u64);
 
 /// Where tool calls go: the remote-control queries the server uses
 /// (`editor.do`, `editor.actions`, `editor.state`, `editor.scene`,
 /// `editor.screenshot`).
+///
+/// The other methods are for an editor that only this server keeps going:
+/// what its window or loop would do between two calls.
 pub trait Backend {
     fn query(&mut self, name: &str, args: Value) -> Result<Value, String>;
+    /// Whether a game runs that [`advance`](Self::advance) should move on.
+    fn is_playing(&self) -> bool {
+        false
+    }
+    /// Moves the running game on by `seconds`.
+    fn advance(&mut self, seconds: f64) {
+        let _ = seconds;
+    }
+    /// Keeps copies of unsaved work, now and then and at the `end`.
+    fn keep(&mut self, end: bool) {
+        let _ = end;
+    }
 }
 
 /// An editor in this process.
@@ -45,6 +68,29 @@ impl Backend for Local {
             "editor.scene" => Ok(Value::String(editor.scene().to_text())),
             "editor.screenshot" => editor.perform(ActionRequest::new("screenshot", args)),
             other => Err(format!("unknown query {other}")),
+        }
+    }
+
+    fn is_playing(&self) -> bool {
+        self.0.state().play.mode == crate::PlayMode::Playing
+    }
+
+    fn advance(&mut self, seconds: f64) {
+        // `editor_state` has the reason under `play_error`.
+        let _ = self.0.advance(seconds);
+    }
+
+    fn keep(&mut self, end: bool) {
+        let kept = match end {
+            true => self.0.keep_unsaved(),
+            false => self.0.autosave(),
+        };
+        match kept {
+            Ok(kept) if end && !kept.is_empty() => {
+                eprintln!("not saved, kept for the next start: {}", kept.join(", "));
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("autosave failed: {e}"),
         }
     }
 }
@@ -101,6 +147,34 @@ impl Backend for Remote {
     }
 }
 
+/// Actions that only read. All others change the editor.
+const READS: [&str; 12] = [
+    "asset.clips",
+    "asset.references",
+    "code.files",
+    "code.problems",
+    "code.read",
+    "code.state",
+    "doc.list",
+    "editor.unsaved",
+    "node.kinds",
+    "preferences.get",
+    "stats",
+    "tilemap.info",
+];
+
+/// Actions that edit the scene and also change files, which undo leaves.
+const FILES_TOO: [&str; 3] = ["asset.rename", "prefab.apply", "prefab.save"];
+
+/// What a client may assume of an action: whether it only reads, and whether
+/// it can destroy something. An undoable edit can't; the others may replace
+/// files or drop unsaved work.
+fn hints(action: &str, edits_scene: bool) -> Value {
+    let reads = READS.contains(&action);
+    let undoable = edits_scene && !FILES_TOO.contains(&action);
+    json!({"readOnlyHint": reads, "destructiveHint": !reads && !undoable})
+}
+
 /// MCP protocol versions this server answers to (the newest is offered
 /// when the client asks for another).
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -128,7 +202,7 @@ pub fn tools(actions: &Value) -> Vec<Value> {
                 "title": name,
                 "description": a["description"],
                 "inputSchema": schema,
-                "annotations": {"readOnlyHint": false, "destructiveHint": a["edits_scene"]},
+                "annotations": hints(name, a["edits_scene"] == true),
             })
         })
         .collect();
@@ -296,13 +370,55 @@ impl<B: Backend> Server<B> {
         })
     }
 
-    /// Serves until `input` ends.
-    pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-        for line in input.lines() {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
+    /// Serves until `input` ends. Between the messages a running game goes on
+    /// and unsaved work is copied.
+    pub fn serve(&mut self, input: impl BufRead + Send, output: impl Write) -> std::io::Result<()> {
+        std::thread::scope(|scope| {
+            let (send, lines) = mpsc::sync_channel(16);
+            scope.spawn(move || {
+                for line in input.lines() {
+                    if send.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            let served = self.answer_all(&lines, output);
+            self.backend.keep(true);
+            served
+        })
+    }
+
+    fn answer_all(
+        &mut self,
+        lines: &mpsc::Receiver<std::io::Result<String>>,
+        mut output: impl Write,
+    ) -> std::io::Result<()> {
+        let mut kept = Instant::now();
+        let mut frame: Option<Instant> = None;
+        loop {
+            let wait = match self.backend.is_playing() {
+                true => FRAME,
+                false => AUTOSAVE,
+            };
+            let line = match lines.recv_timeout(wait) {
+                Ok(line) => Some(line?),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+            };
+            if self.backend.is_playing() {
+                let now = Instant::now();
+                let last = frame.replace(now).unwrap_or(now);
+                self.backend.advance((now - last).as_secs_f64());
+            } else {
+                frame = None;
             }
+            if kept.elapsed() >= AUTOSAVE {
+                kept = Instant::now();
+                self.backend.keep(false);
+            }
+            let Some(line) = line.filter(|l| !l.trim().is_empty()) else {
+                continue;
+            };
             let reply = match serde_json::from_str::<Value>(&line) {
                 Ok(message) => self.handle(&message),
                 Err(e) => Some(
@@ -314,7 +430,6 @@ impl<B: Backend> Server<B> {
                 output.flush()?;
             }
         }
-        Ok(())
     }
 }
 

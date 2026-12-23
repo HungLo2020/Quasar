@@ -8,16 +8,36 @@ use crate::{
     AssetError, AssetErrorKind, AssetLoader, AssetPath, AssetServer, Handle, InvalidationReport,
 };
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel},
     },
     thread::{self, JoinHandle},
     time::Duration,
 };
 
-type Job = Box<dyn FnOnce(&mut AssetServer, &AtomicU64) + Send + 'static>;
+type Job = Box<dyn FnOnce(&mut AssetServer) + Send + 'static>;
+
+/// The one answer of a job.
+struct Answer<T>(Receiver<T>);
+impl<T> Answer<T> {
+    fn try_take(&self) -> Option<Result<T, AssetError>> {
+        match self.0.try_recv() {
+            Ok(answer) => Some(Ok(answer)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(unfinished())),
+        }
+    }
+    fn wait(&self, timeout: Duration) -> Option<Result<T, AssetError>> {
+        match self.0.recv_timeout(timeout) {
+            Ok(answer) => Some(Ok(answer)),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Err(unfinished())),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AsyncConfig {
@@ -39,11 +59,12 @@ pub struct AsyncLoaded<T> {
     pub invalidated: Vec<AssetPath>,
 }
 impl<T> AsyncLoaded<T> {
-    /// True when a later invalidation/reload has superseded this result. The
+    /// True when an invalidation or reload of this asset, up to the server
+    /// revision `current_revision`, has superseded this result. The
     /// value remains usable and memory-safe; the caller decides whether to
     /// replace its own state.
     pub fn is_stale(&self, current_revision: u64) -> bool {
-        self.revision < current_revision
+        self.handle.is_superseded_at(current_revision)
     }
 }
 
@@ -53,7 +74,7 @@ pub struct AsyncRequest<T> {
     path: AssetPath,
     submitted_revision: u64,
     cancelled: Arc<AtomicBool>,
-    receiver: Receiver<Result<AsyncLoaded<T>, AssetError>>,
+    answer: Answer<Result<AsyncLoaded<T>, AssetError>>,
 }
 impl<T> AsyncRequest<T> {
     pub fn id(&self) -> u64 {
@@ -71,27 +92,17 @@ impl<T> AsyncRequest<T> {
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }
-    /// Non-blocking result check. `None` means still pending or disconnected.
+    /// The result, once, or `None` while there is none yet. A load that never
+    /// finished, because its loader panicked or the worker stopped, is an error.
+    /// After the result was taken this is an error too.
     pub fn try_take(&mut self) -> Option<Result<AsyncLoaded<T>, AssetError>> {
-        match self.receiver.try_recv() {
-            Ok(result) => Some(result),
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(AssetError::new(
-                AssetErrorKind::Cancelled,
-                "async request disconnected",
-            ))),
-        }
+        self.answer.try_take().map(|answer| answer.and_then(|r| r))
     }
     /// Waits up to `timeout`; `None` means still pending.
     pub fn wait(&mut self, timeout: Duration) -> Option<Result<AsyncLoaded<T>, AssetError>> {
-        match self.receiver.recv_timeout(timeout) {
-            Ok(result) => Some(result),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => Some(Err(AssetError::new(
-                AssetErrorKind::Cancelled,
-                "async request disconnected",
-            ))),
-        }
+        self.answer
+            .wait(timeout)
+            .map(|answer| answer.and_then(|r| r))
     }
 }
 impl<T> Drop for AsyncRequest<T> {
@@ -104,7 +115,7 @@ impl<T> Drop for AsyncRequest<T> {
 pub struct AsyncInvalidation {
     id: u64,
     path: AssetPath,
-    receiver: Receiver<Result<InvalidationReport, AssetError>>,
+    answer: Answer<Result<InvalidationReport, AssetError>>,
 }
 impl AsyncInvalidation {
     pub fn id(&self) -> u64 {
@@ -113,49 +124,31 @@ impl AsyncInvalidation {
     pub fn path(&self) -> &AssetPath {
         &self.path
     }
+    /// Like [`AsyncRequest::try_take`].
     pub fn try_take(&mut self) -> Option<Result<InvalidationReport, AssetError>> {
-        match self.receiver.try_recv() {
-            Ok(result) => Some(result),
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(AssetError::new(
-                AssetErrorKind::Cancelled,
-                "invalidation request disconnected",
-            ))),
-        }
+        self.answer.try_take().map(|answer| answer.and_then(|r| r))
     }
+    /// Waits up to `timeout`; `None` means still pending.
     pub fn wait(&mut self, timeout: Duration) -> Option<Result<InvalidationReport, AssetError>> {
-        match self.receiver.recv_timeout(timeout) {
-            Ok(result) => Some(result),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => Some(Err(AssetError::new(
-                AssetErrorKind::Cancelled,
-                "invalidation request disconnected",
-            ))),
-        }
+        self.answer
+            .wait(timeout)
+            .map(|answer| answer.and_then(|r| r))
     }
 }
 
 /// The answer of an [`AsyncAssetServer::run`] job.
 pub struct AsyncTask<R> {
-    receiver: Receiver<R>,
+    answer: Answer<R>,
 }
 impl<R> AsyncTask<R> {
     /// The answer, once, or `None` while there is none yet. An error means
     /// that the job never finished: it panicked, or the worker stopped.
     pub fn try_take(&mut self) -> Option<Result<R, AssetError>> {
-        match self.receiver.try_recv() {
-            Ok(result) => Some(Ok(result)),
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(unfinished())),
-        }
+        self.answer.try_take()
     }
     /// Waits up to `timeout` for the answer; `None` means still pending.
     pub fn wait(&mut self, timeout: Duration) -> Option<Result<R, AssetError>> {
-        match self.receiver.recv_timeout(timeout) {
-            Ok(result) => Some(Ok(result)),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => Some(Err(unfinished())),
-        }
+        self.answer.wait(timeout)
     }
 }
 
@@ -184,7 +177,10 @@ impl AsyncAssetServer {
             .spawn(move || {
                 let mut server = server;
                 while let Ok(job) = receiver.recv() {
-                    job(&mut server, &worker_revision);
+                    // A loader that panics fails its own request: the job's
+                    // sender is dropped with it. The server only caches what
+                    // a loader returned.
+                    let _ = catch_unwind(AssertUnwindSafe(|| job(&mut server)));
                     worker_revision.store(server.revision(), Ordering::Release);
                 }
             })
@@ -230,7 +226,7 @@ impl AsyncAssetServer {
         let worker_cancelled = Arc::clone(&cancelled);
         let worker_path = path.clone();
         let submitted_revision = self.revision();
-        let job: Job = Box::new(move |server, _revision| {
+        let job: Job = Box::new(move |server| {
             let result = run_load::<L>(server, name, &worker_path, &worker_cancelled);
             let _ = sender.send(result);
         });
@@ -240,7 +236,7 @@ impl AsyncAssetServer {
             path,
             submitted_revision,
             cancelled,
-            receiver,
+            answer: Answer(receiver),
         })
     }
     /// Invalidates a path (and optionally dependents) then loads it again. The
@@ -258,7 +254,7 @@ impl AsyncAssetServer {
         let worker_cancelled = Arc::clone(&cancelled);
         let worker_path = path.clone();
         let submitted_revision = self.revision();
-        let job: Job = Box::new(move |server, _revision| {
+        let job: Job = Box::new(move |server| {
             if worker_cancelled.load(Ordering::Acquire) {
                 let _ = sender.send(Err(cancelled_error(&worker_path)));
                 return;
@@ -281,7 +277,7 @@ impl AsyncAssetServer {
             path,
             submitted_revision,
             cancelled,
-            receiver,
+            answer: Answer(receiver),
         })
     }
     /// Queues cache invalidation without a typed reload.
@@ -294,11 +290,15 @@ impl AsyncAssetServer {
         let id = self.next_request.fetch_add(1, Ordering::Relaxed).max(1);
         let (sender, receiver) = sync_channel(1);
         let worker_path = path.clone();
-        let job: Job = Box::new(move |server, _revision| {
+        let job: Job = Box::new(move |server| {
             let _ = sender.send(server.invalidate(&worker_path, cascade));
         });
         self.enqueue(job, &path)?;
-        Ok(AsyncInvalidation { id, path, receiver })
+        Ok(AsyncInvalidation {
+            id,
+            path,
+            answer: Answer(receiver),
+        })
     }
     /// Runs `job` with the server on the worker, after what was queued
     /// before: turn packs on or off ([`AssetServer::remount`]), list files,
@@ -308,12 +308,14 @@ impl AsyncAssetServer {
         job: impl FnOnce(&mut AssetServer) -> R + Send + 'static,
     ) -> Result<AsyncTask<R>, AssetError> {
         let (sender, receiver) = sync_channel(1);
-        let job: Job = Box::new(move |server, _revision| {
+        let job: Job = Box::new(move |server| {
             let _ = sender.send(job(server));
         });
         self.send(job)
             .map_err(|(kind, message)| AssetError::new(kind, message))?;
-        Ok(AsyncTask { receiver })
+        Ok(AsyncTask {
+            answer: Answer(receiver),
+        })
     }
     fn enqueue(&self, job: Job, path: &AssetPath) -> Result<(), AssetError> {
         self.send(job)

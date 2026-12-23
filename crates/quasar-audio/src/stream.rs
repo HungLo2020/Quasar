@@ -6,7 +6,6 @@
 //!
 //! Streaming WAV is deliberately rejected: WAV is uncompressed and is loaded as
 //! a [`Clip`](crate::Clip); converting one into a stream would not save memory.
-//! This is a documented limitation, not a silent fallback.
 
 use crate::decode::{AudioFormat, validate_format};
 use crate::error::{AudioError, AudioResult};
@@ -171,6 +170,7 @@ fn stream_worker(
             }
             emitted = skip;
         }
+        let first = emitted;
         loop {
             let chunk = match decoder.next_chunk(STREAM_CHUNK_FRAMES) {
                 Ok(Some(chunk)) => chunk,
@@ -200,9 +200,9 @@ fn stream_worker(
                 break;
             }
         }
-        if emitted == 0 {
-            // An empty or malformed stream produced no progress. Do not spin
-            // forever trying to loop it.
+        if emitted == first {
+            // Nothing to play: the stream is empty, or its loop starts at its
+            // end. Another pass would not send anything either.
             return;
         }
         match looping {
@@ -341,5 +341,37 @@ impl StreamReader {
             base: self.base,
             done: self.done,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mixer::LoopRegion;
+    use std::time::Duration;
+
+    #[test]
+    fn a_loop_that_starts_at_the_end_plays_the_stream_once() {
+        const TONE: &[u8] = include_bytes!("../test-data/tone.ogg");
+        let channels = StreamSource::from_bytes(TONE, "tone").unwrap().channels();
+        let play = |looping| {
+            let (sender, receiver) = crossbeam_channel::bounded(STREAM_QUEUE_DEPTH);
+            std::thread::spawn(move || {
+                let input = Input::Memory(TONE.into());
+                stream_worker(input, AudioFormat::Ogg, looping, channels, sender);
+            });
+            let mut frames = 0;
+            loop {
+                match receiver.recv_timeout(Duration::from_secs(10)) {
+                    Ok(chunk) => frames += chunk.unwrap().len() as u64,
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return frames,
+                    Err(error) => panic!("the decoder never ends: {error}"),
+                }
+            }
+        };
+        let frames = play(LoopMode::None);
+        assert!(frames > 0);
+        let end = LoopRegion::new(frames, frames + 1).unwrap();
+        assert_eq!(play(LoopMode::Region(end)), frames);
     }
 }

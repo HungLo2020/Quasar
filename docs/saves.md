@@ -116,7 +116,9 @@ fn choose_world(mut saves: ResMut<Saves>) {
 ```
 
 An interrupted save can't damage the previous one here either, but there is no
-older copy to load if a file gets damaged later. Your own files can sit next to
+older copy to load if a file gets damaged later. If `save.json` itself is
+damaged, the slot is missing from the list and appears in `Slots::damaged`. Saving
+into it works, and the damaged file stays as `damaged.json`. Your own files can sit next to
 such a save, since Quasar only touches files it wrote. Don't put any in a
 numbered folder or in `.quasar`; those are cleaned up.
 

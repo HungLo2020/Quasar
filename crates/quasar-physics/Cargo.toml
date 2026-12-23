@@ -9,14 +9,14 @@ publish.workspace = true
 [features]
 default = ["dim2", "dynamics", "events"]
 dim2 = ["dep:rapier2d"]
-dim3 = ["dep:rapier3d"]
+dim3 = ["dep:rapier3d", "dep:quasar-math"]
 dynamics = []
 # Wheels and tracks for a body in 3D.
 vehicles = ["dim3", "dynamics"]
 events = []
 model-assets = ["dim3", "dep:quasar-assets", "quasar-assets/model"]
 spatial = ["dep:quasar-spatial"]
-voxel = ["dim3", "dep:quasar-voxel", "dep:quasar-voxel-mesh", "dep:quasar-math"]
+voxel = ["dim3", "dep:quasar-voxel", "dep:quasar-voxel-mesh"]
 enhanced-determinism = [
   "rapier2d?/enhanced-determinism",
   "rapier3d?/enhanced-determinism",

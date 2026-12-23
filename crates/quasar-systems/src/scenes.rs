@@ -219,6 +219,9 @@ pub struct Scenes {
     open: BTreeMap<String, Opened>,
     /// How many were ever opened.
     count: u64,
+    /// How often [`reopen`](Self::reopen) was called.
+    #[cfg(feature = "saves")]
+    loads: u64,
     queue: VecDeque<Request>,
     /// How many of the queue are done since it was last empty.
     done: usize,
@@ -242,8 +245,9 @@ pub struct Request {
     stage: Stage,
     /// Appears at the same moment as the next one.
     together: bool,
-    /// What was [`Persistent`] goes even when it has [`Keep`].
-    afresh: bool,
+    /// Which [`reopen`](Scenes::reopen) asked for it, for a save or another
+    /// host's game. Then what was [`Persistent`] goes even when it has [`Keep`].
+    load: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -363,7 +367,7 @@ impl Scenes {
             at: None,
             stage: Stage::Asked,
             together: false,
-            afresh: false,
+            load: None,
         });
         self.queue.back_mut().expect("just added")
     }
@@ -396,9 +400,12 @@ impl Scenes {
         self.open.contains_key(name)
     }
 
-    /// Opens scenes as a save remembers them, all at the same moment.
+    /// Opens scenes as a save remembers them, all at the same moment. Returns
+    /// a number to ask [`is_reopened`](Self::is_reopened) with.
     #[cfg(feature = "saves")]
-    pub(crate) fn reopen(&mut self, scenes: &[Opened]) {
+    pub(crate) fn reopen(&mut self, scenes: &[Opened]) -> u64 {
+        self.loads += 1;
+        let load = self.loads;
         for (i, opened) in scenes.iter().enumerate() {
             let request = if i == 0 {
                 self.open(&opened.scene)
@@ -409,8 +416,31 @@ impl Scenes {
             request.level.clone_from(&opened.level);
             request.at = opened.at;
             request.together = i + 1 < scenes.len();
-            request.afresh = true;
+            request.load = Some(load);
         }
+        load
+    }
+
+    /// Whether the scenes of that [`reopen`](Self::reopen) have just appeared,
+    /// and not others that settle before them.
+    #[cfg(feature = "saves")]
+    pub(crate) fn is_reopened(&self, load: u64) -> bool {
+        let first = self.queue.front();
+        self.is_settling() && first.is_some_and(|r| r.load == Some(load))
+    }
+
+    /// Whether they are here or still to come. If not, one was missing, or
+    /// others were asked for since.
+    #[cfg(feature = "saves")]
+    pub(crate) fn is_reopening(&self, load: u64) -> bool {
+        self.queue.iter().any(|r| r.load == Some(load))
+    }
+
+    /// Forgets all that was asked for: a save without scenes is loaded.
+    #[cfg(feature = "saves")]
+    pub(crate) fn forget_all(&mut self) {
+        self.queue.drain(..).for_each(Request::cancel);
+        self.done = 0;
     }
 
     /// What [`reopen`](Self::reopen) takes to have the same scenes again.
@@ -582,7 +612,7 @@ fn find_paths(value: &Value, found: &mut BTreeSet<String>) {
 }
 
 /// Whether the game runs in real time, and not as fast as it can.
-fn is_live(world: &World) -> bool {
+pub(crate) fn is_live(world: &World) -> bool {
     matches!(world.get_resource(), Some(TimeSource::Real))
         && (world.contains_resource::<WindowState>() || world.contains_resource::<TickDeadline>())
 }
@@ -633,19 +663,21 @@ fn go_on(world: &mut World, when: When) {
             world.resource_mut::<Scenes>().open.remove(&name);
         } else if first.kind == Kind::CloseAll {
             clear(world, None, false);
-            world.resource_mut::<Scenes>().open.clear();
         } else if let Stage::Settling(nodes, since) = &first.stage {
             let seen = match when {
                 When::Input => false,
                 When::Tick => true,
                 When::Frozen => *since < frame(world),
             };
-            if !seen || !world.resource::<Scenes>().waits.is_empty() {
+            // Nobody waits for what a saved game is about to replace.
+            let is_new = |r: &Request| !matches!(r.stage, Stage::Settling(..));
+            let goes = queue.iter().any(|r| r.load.is_some() && is_new(r));
+            if !seen || !(goes || world.resource::<Scenes>().waits.is_empty()) {
                 break;
             }
             let ready = SceneReady {
                 name: first.name.clone(),
-                loaded: first.afresh,
+                loaded: first.load.is_some(),
                 nodes: nodes.clone(),
             };
             world.write_message(ready);
@@ -711,8 +743,7 @@ fn appear(world: &mut World, request: &mut Request) {
         return;
     };
     if request.kind == Kind::Open {
-        clear(world, None, request.afresh);
-        world.resource_mut::<Scenes>().open.clear();
+        clear(world, None, request.load.is_some());
     }
     let nodes = bring_in(world, request, read);
     // What loads around a player looks at where they are before the next tick
@@ -935,6 +966,9 @@ pub(crate) fn clear(world: &mut World, only: Option<&str>, afresh: bool) {
         }
     }
     if only.is_none() {
+        if let Some(mut scenes) = world.get_resource_mut::<Scenes>() {
+            scenes.open.clear();
+        }
         // What comes next starts where its file says.
         set_origin(world, InLevel::MAIN, DVec3::ZERO);
     }
@@ -972,7 +1006,6 @@ pub fn open_now(world: &mut World, scene: &str) -> Result<BTreeMap<String, Entit
     clear(world, None, false);
     let nodes = bring_in(world, request, read);
     let mut scenes = world.resource_mut::<Scenes>();
-    scenes.open.clear();
     scenes.note(request);
     world.write_message(SceneReady {
         name: scene.to_owned(),

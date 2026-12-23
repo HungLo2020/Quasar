@@ -178,9 +178,9 @@ impl MixerConfig {
         }
         ChannelLayout::require(self.channels)?;
         if self.gain_ramp_frames > MAX_SAMPLE_RATE {
-            return Err(AudioError::InvalidArgument(
-                "gain_ramp_frames must be at most 192000".into(),
-            ));
+            return Err(AudioError::InvalidArgument(format!(
+                "gain_ramp_frames must be at most {MAX_SAMPLE_RATE}"
+            )));
         }
         if let Some(limiter) = &self.limiter {
             limiter.validate()?;
@@ -512,14 +512,9 @@ impl fmt::Debug for SoundSource {
     }
 }
 
-enum VoiceSource {
-    Clip(Clip),
-    Stream(StreamReader),
-    Procedural(Box<dyn ProceduralSource>),
-}
 struct Voice {
     handle: VoiceHandle,
-    source: VoiceSource,
+    source: PreparedSource,
     config: PlaybackConfig,
     gains: Gains,
     /// For a [`SpatialModel`](crate::SpatialModel) that renders its output.
@@ -537,6 +532,18 @@ struct Voice {
     /// Stopped, and fading out.
     stopping: bool,
     sequence: u64,
+}
+impl Voice {
+    /// Tells the handle what a live voice does while the mixer is paused or not.
+    fn publish_status(&self, mixer_paused: bool) {
+        self.handle.set_status(if self.paused || mixer_paused {
+            VoiceStatus::Paused
+        } else if self.started {
+            VoiceStatus::Playing
+        } else {
+            VoiceStatus::Scheduled
+        });
+    }
 }
 struct Bus {
     id: BusId,
@@ -645,21 +652,12 @@ impl Mixer {
         volume: f32,
         max_voices: usize,
     ) -> AudioResult<BusId> {
-        validate_gain(volume)?;
         if self.next_bus == u16::MAX {
             return Err(AudioError::Internal("bus identity exhausted".into()));
         }
         let id = BusId(self.next_bus);
+        self.add_bus(id, name, volume, max_voices)?;
         self.next_bus += 1;
-        self.buses.push(Bus {
-            id,
-            config: BusConfig {
-                name: name.into(),
-                volume,
-                muted: false,
-                max_voices,
-            },
-        });
         Ok(id)
     }
     /// Returns a bus configuration.
@@ -703,6 +701,11 @@ impl Mixer {
     /// admission never grows this table. Configuring more returns an explicit
     /// error rather than allocating without bound.
     pub fn set_group_limit(&mut self, group: VoiceGroup, max_voices: usize) -> AudioResult<()> {
+        if max_voices == 0 {
+            self.group_limits
+                .retain(|(candidate, _)| *candidate != group);
+            return Ok(());
+        }
         if let Some(entry) = self
             .group_limits
             .iter_mut()
@@ -719,7 +722,7 @@ impl Mixer {
         self.group_limits.push((group, max_voices));
         Ok(())
     }
-    /// Returns a group's configured limit, or `None` when it is untracked.
+    /// Returns a group's configured limit, or `None` when it has none.
     pub fn group_limit(&self, group: VoiceGroup) -> Option<usize> {
         self.group_limits
             .iter()
@@ -800,20 +803,8 @@ impl Mixer {
     /// Sets global pause.
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
-        if paused {
-            for voice in &mut self.voices {
-                voice.handle.set_status(VoiceStatus::Paused);
-            }
-        } else {
-            for voice in &mut self.voices {
-                if !voice.paused {
-                    voice.handle.set_status(if voice.started {
-                        VoiceStatus::Playing
-                    } else {
-                        VoiceStatus::Scheduled
-                    });
-                }
-            }
+        for voice in &self.voices {
+            voice.publish_status(paused);
         }
     }
     /// Listener transform used by spatial voices.
@@ -879,7 +870,7 @@ impl Mixer {
         self.play_at(source, config, start)
     }
 
-    /// Starts a streaming Ogg source immediately.
+    /// Plays a stream immediately.
     pub fn play_stream(
         &mut self,
         stream: StreamSource,
@@ -917,18 +908,19 @@ impl Mixer {
         self.validate_playback(&config, &source)?;
         let prepared = source.prepare(config.looping)?;
         let renderer = Renderer::of(&config);
-        self.play_prepared_validated(prepared, renderer, config, start_frame, handle)
+        self.play_prepared_validated(prepared, renderer, config, Some(start_frame), handle)
     }
 
     /// Plays a source prepared on the control thread. The native command
     /// callback uses this path so streaming decoder threads are never spawned
-    /// from the audio callback.
+    /// from the audio callback. Without a start frame it starts at the next
+    /// rendered one and is never late.
     pub(crate) fn play_prepared_at(
         &mut self,
         source: PreparedSource,
         renderer: Option<Box<Renderer>>,
         config: PlaybackConfig,
-        start_frame: Frame,
+        start_frame: Option<Frame>,
         handle: VoiceHandle,
     ) -> AudioResult<()> {
         self.validate_config(&config)?;
@@ -941,32 +933,22 @@ impl Mixer {
         source: PreparedSource,
         renderer: Option<Box<Renderer>>,
         config: PlaybackConfig,
-        start_frame: Frame,
+        start_frame: Option<Frame>,
         handle: VoiceHandle,
     ) -> AudioResult<()> {
-        let actual_start = start_frame.max(self.frame);
-        if start_frame < self.frame {
+        let actual_start = start_frame.unwrap_or(0).max(self.frame);
+        if start_frame.is_some_and(|start| start < self.frame) {
             self.diagnostics.late_starts = self.diagnostics.late_starts.saturating_add(1);
         }
         self.admit(config.bus, config.group, config.policy, config.priority)?;
         let id = handle.id;
         let started = actual_start <= self.frame;
-        handle.set_status(if started {
-            VoiceStatus::Playing
-        } else {
-            VoiceStatus::Scheduled
-        });
         if started {
             self.diagnostics.voices_started = self.diagnostics.voices_started.saturating_add(1);
         }
-        let voice_source = match source {
-            PreparedSource::Clip(clip) => VoiceSource::Clip(clip),
-            PreparedSource::Stream(reader) => VoiceSource::Stream(reader),
-            PreparedSource::Procedural(generator) => VoiceSource::Procedural(generator),
-        };
-        self.voices.push(Voice {
+        let voice = Voice {
             handle,
-            source: voice_source,
+            source,
             config,
             gains: Gains::new(),
             renderer,
@@ -979,7 +961,9 @@ impl Mixer {
             tail: 0,
             stopping: false,
             sequence: id,
-        });
+        };
+        voice.publish_status(self.paused);
+        self.voices.push(voice);
         Ok(())
     }
 
@@ -1095,16 +1079,23 @@ impl Mixer {
         Ok(())
     }
 
-    /// Stops a voice. Returns false for an unknown or already terminal voice.
-    pub fn stop(&mut self, handle: &VoiceHandle) -> bool {
+    fn voice_index(&self, handle: &VoiceHandle) -> Option<usize> {
         if !handle.belongs_to(&self.token) {
-            return false;
+            return None;
         }
-        let Some(index) = self
-            .voices
+        self.voices
             .iter()
             .position(|voice| voice.handle.id == handle.id)
-        else {
+    }
+    /// The live voice of a handle that this mixer or its engine made.
+    fn voice_mut(&mut self, handle: &VoiceHandle) -> Option<&mut Voice> {
+        self.voice_index(handle)
+            .map(|index| &mut self.voices[index])
+    }
+
+    /// Stops a voice. Returns false for an unknown or already terminal voice.
+    pub fn stop(&mut self, handle: &VoiceHandle) -> bool {
+        let Some(index) = self.voice_index(handle) else {
             return false;
         };
         let voice = self.voices.remove(index);
@@ -1153,80 +1144,48 @@ impl Mixer {
     }
     /// Pauses/resumes one voice.
     pub fn set_voice_paused(&mut self, handle: &VoiceHandle, paused: bool) -> bool {
-        if !handle.belongs_to(&self.token) {
-            return false;
-        }
-        let Some(voice) = self
-            .voices
-            .iter_mut()
-            .find(|voice| voice.handle.id == handle.id)
-        else {
+        let mixer_paused = self.paused;
+        let Some(voice) = self.voice_mut(handle) else {
             return false;
         };
         voice.paused = paused;
-        voice.handle.set_status(if paused {
-            VoiceStatus::Paused
-        } else if voice.started {
-            VoiceStatus::Playing
-        } else {
-            VoiceStatus::Scheduled
-        });
+        voice.publish_status(mixer_paused);
         true
     }
     /// Changes voice gain.
     pub fn set_voice_volume(&mut self, handle: &VoiceHandle, volume: f32) -> AudioResult<()> {
-        if !handle.belongs_to(&self.token) {
-            return Err(AudioError::NotFound);
-        }
         validate_gain(volume)?;
-        let voice = self
-            .voices
-            .iter_mut()
-            .find(|voice| voice.handle.id == handle.id)
-            .ok_or(AudioError::NotFound)?;
-        voice.config.volume = volume;
+        self.voice_mut(handle)
+            .ok_or(AudioError::NotFound)?
+            .config
+            .volume = volume;
         Ok(())
     }
     /// Changes voice pitch.
     pub fn set_voice_pitch(&mut self, handle: &VoiceHandle, pitch: f32) -> AudioResult<()> {
-        if !handle.belongs_to(&self.token) {
-            return Err(AudioError::NotFound);
-        }
         validate_multiplier(pitch)?;
-        let voice = self
-            .voices
-            .iter_mut()
-            .find(|voice| voice.handle.id == handle.id)
-            .ok_or(AudioError::NotFound)?;
-        voice.config.pitch = pitch;
+        self.voice_mut(handle)
+            .ok_or(AudioError::NotFound)?
+            .config
+            .pitch = pitch;
         Ok(())
     }
     /// Changes voice playback speed.
     pub fn set_voice_speed(&mut self, handle: &VoiceHandle, speed: f32) -> AudioResult<()> {
-        if !handle.belongs_to(&self.token) {
-            return Err(AudioError::NotFound);
-        }
         validate_multiplier(speed)?;
-        let voice = self
-            .voices
-            .iter_mut()
-            .find(|voice| voice.handle.id == handle.id)
-            .ok_or(AudioError::NotFound)?;
-        voice.config.speed = speed;
+        self.voice_mut(handle)
+            .ok_or(AudioError::NotFound)?
+            .config
+            .speed = speed;
         Ok(())
     }
     /// Changes voice pan.
     pub fn set_voice_pan(&mut self, handle: &VoiceHandle, pan: f32) -> AudioResult<()> {
-        if !handle.belongs_to(&self.token) {
-            return Err(AudioError::NotFound);
-        }
         validate_pan(pan)?;
-        let voice = self
-            .voices
-            .iter_mut()
-            .find(|voice| voice.handle.id == handle.id)
-            .ok_or(AudioError::NotFound)?;
-        voice.config.pan = pan;
+        self.voice_mut(handle)
+            .ok_or(AudioError::NotFound)?
+            .config
+            .pan = pan;
         Ok(())
     }
     /// Changes spatial placement.
@@ -1235,38 +1194,27 @@ impl Mixer {
         handle: &VoiceHandle,
         spatial: Option<SpatialConfig>,
     ) -> AudioResult<()> {
-        if !handle.belongs_to(&self.token) {
-            return Err(AudioError::NotFound);
-        }
         if let Some(spatial) = &spatial {
             validate_spatial(spatial)?;
         }
-        let voice = self
-            .voices
-            .iter_mut()
-            .find(|voice| voice.handle.id == handle.id)
-            .ok_or(AudioError::NotFound)?;
-        voice.config.spatial = spatial;
+        self.voice_mut(handle)
+            .ok_or(AudioError::NotFound)?
+            .config
+            .spatial = spatial;
         Ok(())
     }
     /// Seeks a clip voice to a source frame.
     pub fn seek(&mut self, handle: &VoiceHandle, frame: Frame) -> AudioResult<()> {
-        if !handle.belongs_to(&self.token) {
-            return Err(AudioError::NotFound);
-        }
-        let voice = self
-            .voices
-            .iter_mut()
-            .find(|voice| voice.handle.id == handle.id)
-            .ok_or(AudioError::NotFound)?;
+        let mixer_paused = self.paused;
+        let voice = self.voice_mut(handle).ok_or(AudioError::NotFound)?;
         let frames = match &voice.source {
-            VoiceSource::Clip(clip) => clip.frames(),
-            VoiceSource::Stream(_) => {
+            PreparedSource::Clip(clip) => clip.frames(),
+            PreparedSource::Stream(_) => {
                 return Err(AudioError::Unsupported(
                     "streaming voices cannot seek; recreate the stream".into(),
                 ));
             }
-            VoiceSource::Procedural(_) => {
+            PreparedSource::Procedural(_) => {
                 return Err(AudioError::Unsupported(
                     "procedural voices cannot seek".into(),
                 ));
@@ -1279,34 +1227,22 @@ impl Mixer {
         }
         voice.position = frame as f64;
         voice.handle.set_position(frame);
-        voice.handle.set_status(if voice.paused {
-            VoiceStatus::Paused
-        } else if voice.started {
-            VoiceStatus::Playing
-        } else {
-            VoiceStatus::Scheduled
-        });
+        voice.publish_status(mixer_paused);
         Ok(())
     }
     /// Restarts a clip voice from frame zero. Streaming and procedural voices
     /// cannot be rewound in place; create a new voice for those sources.
     pub fn restart(&mut self, handle: &VoiceHandle) -> AudioResult<()> {
-        if !handle.belongs_to(&self.token) {
-            return Err(AudioError::NotFound);
-        }
-        let voice = self
-            .voices
-            .iter_mut()
-            .find(|voice| voice.handle.id == handle.id)
-            .ok_or(AudioError::NotFound)?;
+        let mixer_paused = self.paused;
+        let voice = self.voice_mut(handle).ok_or(AudioError::NotFound)?;
         match &voice.source {
-            VoiceSource::Clip(_) => {}
-            VoiceSource::Stream(_) => {
+            PreparedSource::Clip(_) => {}
+            PreparedSource::Stream(_) => {
                 return Err(AudioError::Unsupported(
                     "streaming voices cannot restart; create a new StreamSource voice".into(),
                 ));
             }
-            VoiceSource::Procedural(_) => {
+            PreparedSource::Procedural(_) => {
                 return Err(AudioError::Unsupported(
                     "procedural voices cannot restart; create a new generator voice".into(),
                 ));
@@ -1314,13 +1250,7 @@ impl Mixer {
         }
         voice.position = 0.0;
         voice.handle.set_position(0);
-        voice.handle.set_status(if voice.paused {
-            VoiceStatus::Paused
-        } else if voice.started {
-            VoiceStatus::Playing
-        } else {
-            VoiceStatus::Scheduled
-        });
+        voice.publish_status(mixer_paused);
         Ok(())
     }
 

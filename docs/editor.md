@@ -496,11 +496,9 @@ the project. Your files only change when you save. After a crash, the editor off
 to restore the copy when you open the scene or file again. Closing the window with
 unsaved changes asks first.
 
-If another program changes a code file, tile map, material or other asset that you
-have open, it reloads. If you have unsaved changes to it, saving stops and lets you
-choose which version to keep. **The open scene is not checked this way**: Ctrl+S
-overwrites what another program wrote to its file. Open the scene again with
-Ctrl+O to load changes made elsewhere.
+If another program changes the scene, code file, tile map, material or other asset
+that you have open, it reloads. If you have unsaved changes to it, the editor asks
+which version to keep.
 
 `.quasar/` also remembers the open scene, layout and files. It is safe to delete
 and ignored by Git.

@@ -291,3 +291,130 @@ fn a_save_in_place_is_cut_short() {
         }
     }
 }
+
+/// Names in a file that comes from somebody else never lead out of the slot.
+#[test]
+fn names_from_the_disk_stay_in_the_slot() {
+    let bad = |info: &Path, name: &Path| {
+        let text = serde_json::json!({"name": "Bad", "files": {name.to_str().unwrap(): 4}});
+        fs::write(info, text.to_string()).unwrap();
+    };
+    let (folder, slots) = worlds();
+    let outside = folder.path().join("notes.txt");
+    fs::write(&outside, "mine").unwrap();
+    for name in [Path::new("../notes.txt"), &outside] {
+        commit(&slots, &[("a/1", "one")], &[]);
+        let own = slots.root().join("north/.quasar");
+        for info in ["save.json", "next.json"] {
+            bad(&own.join(info), name);
+            let _ = slots.newest("north");
+        }
+        let mut copy = slots.begin("north", None).unwrap();
+        copy.write("a/1", b"new").unwrap();
+        copy.finish(SaveInfo::new("North"), 1).unwrap();
+        bad(&own.join("save.json"), name);
+        assert_eq!(slots.newest("north").unwrap(), None);
+        slots.delete("north").unwrap();
+        assert_eq!(fs::read(&outside).unwrap(), b"mine");
+        fs::remove_file(slots.root().join("north/a/1")).unwrap();
+    }
+
+    let (_folder, slots) = self::slots();
+    save(&slots, "a", "A", "one", 2);
+    save(&slots, "a", "A", "two", 2);
+    let newest = slots.newest("a").unwrap().unwrap().path;
+    fs::write(slots.root().join("a/x"), "mine").unwrap();
+    bad(&newest.join("save.json"), Path::new("../x"));
+    assert_eq!(text(&slots, "a"), "one");
+}
+
+/// Nobody knows any more which files are of the save, but it goes on.
+#[test]
+fn a_save_in_place_without_its_info() {
+    for file in ["save.json", "next.json"] {
+        let (_folder, slots) = worlds();
+        commit(&slots, &[("a/1", "one"), ("a/2", "two")], &[]);
+        let north = slots.root().join("north");
+        let own = north.join(".quasar");
+        fs::remove_file(own.join("save.json")).unwrap();
+        fs::write(own.join(file), "{").unwrap();
+        assert_eq!(slots.newest("north").unwrap(), None);
+        assert!(slots.list().unwrap().is_empty());
+        assert_eq!(slots.damaged().unwrap(), ["north"]);
+
+        // The game still runs, and knows that `a/2` did not change.
+        let mut copy = slots.begin("north", Some(&north)).unwrap();
+        copy.write("a/1", b"new").unwrap();
+        copy.reuse("a/2").unwrap();
+        copy.finish(SaveInfo::new("North"), 1).unwrap();
+        let saved = slots.newest("north").unwrap().unwrap();
+        assert_eq!(saved.info.files.len(), 2);
+        assert!(!slots.is_damaged("north").unwrap());
+        assert!(slots.damaged().unwrap().is_empty());
+
+        // One that does not know of `a/2` leaves it, and may have one later.
+        fs::write(own.join("save.json"), "{").unwrap();
+        for files in [&["a/1"][..], &["a/1", "a/2"]] {
+            let mut copy = slots.begin("north", None).unwrap();
+            for file in files {
+                copy.write(file, b"last").unwrap();
+            }
+            copy.finish(SaveInfo::new("North"), 1).unwrap();
+        }
+        assert_eq!(fs::read(north.join("a/2")).unwrap(), b"last");
+
+        fs::write(own.join("save.json"), "{").unwrap();
+        slots.delete("north").unwrap();
+        assert!(!own.exists());
+        assert_eq!(fs::read(north.join("level.dat")).unwrap(), b"mine");
+    }
+}
+
+/// What can't be cleared away does not make a save that is there a failed
+/// one.
+#[test]
+fn a_save_counts_when_tidying_up_fails() {
+    let (_folder, slots) = slots();
+    save(&slots, "a", "A", "one", 1);
+    let blocked = slots.root().join("a/.deleted-000001");
+    fs::write(&blocked, "in the way").unwrap();
+    save(&slots, "a", "A", "two", 1);
+    save(&slots, "a", "A", "three", 1);
+    assert_eq!(text(&slots, "a"), "three");
+    fs::remove_file(&blocked).unwrap();
+    save(&slots, "a", "A", "four", 1);
+    let copies = slots.copies("a").unwrap();
+    assert_eq!(copies.iter().map(|c| c.copy).collect::<Vec<_>>(), [4, 3]);
+
+    let (_folder, slots) = worlds();
+    commit(&slots, &[("a/1", "one")], &[]);
+    let file = slots.root().join("north/a/1");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir_all(file.join("x")).unwrap();
+    let mut copy = slots.begin("north", None).unwrap();
+    copy.write("a/1", b"new").unwrap();
+    let e = copy.finish(SaveInfo::new("New"), 1).unwrap_err();
+    assert!(e.to_string().contains("the save is whole"), "{e}");
+    fs::remove_dir_all(&file).unwrap();
+    let saved = slots.newest("north").unwrap().unwrap();
+    assert_eq!(saved.info.name, "New");
+    assert_eq!(fs::read(file).unwrap(), b"new");
+}
+
+/// Older versions of Windows can't make folders with these names.
+#[test]
+fn slots_are_not_called_like_devices() {
+    let (_folder, slots) = slots();
+    for (name, slot) in [
+        ("Con", "con-2"),
+        ("nul", "nul-2"),
+        ("COM1", "com1-2"),
+        ("Lpt9", "lpt9-2"),
+        ("Comet", "comet"),
+        ("com10", "com10"),
+        ("com", "com"),
+        ("Aux in", "aux-in"),
+    ] {
+        assert_eq!(slots.free(name), slot);
+    }
+}

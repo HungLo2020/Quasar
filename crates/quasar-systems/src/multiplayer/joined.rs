@@ -10,7 +10,7 @@ use quasar_components::multiplayer::{
     EachPlayer, Elsewhere, Mine, Owner, PlayerId, Replica, Shared,
 };
 use quasar_components::{Resting, Transform};
-use quasar_core::FxHashMap;
+use quasar_core::{FxHashMap, FxHashSet};
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_net::{AnyAddr, AnyTransport};
@@ -31,13 +31,16 @@ const SENSES: [&str; 7] = [
     "WorldPosition",
 ];
 
+/// What a host said that no host would say.
+const MISUNDERSTOOD: &str = "misunderstood the host";
+
 /// So many of the last inputs are sent again and again.
 const REPEATS: usize = 12;
 
 pub(super) struct Joined {
     format: Arc<dyn NetFormat>,
     client: Client<AnyTransport>,
-    stage: Stage,
+    stage: Joining,
     round: u32,
     me: Option<PlayerId>,
     /// The trees of [`Shared`] entities, by the first one.
@@ -52,7 +55,7 @@ pub(super) struct Joined {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
+enum Joining {
     /// On the way to the host.
     Calling,
     /// The scenes are loading.
@@ -73,7 +76,7 @@ impl Joined {
         Self {
             format,
             client: Client::new(line, host, name, config),
-            stage: Stage::Calling,
+            stage: Joining::Calling,
             round: 0,
             me: None,
             trees: FxHashMap::default(),
@@ -91,7 +94,7 @@ impl Joined {
     }
 
     pub fn is_there(&self) -> bool {
-        self.stage == Stage::There
+        self.stage == Joining::There
     }
 
     pub fn stats(&self) -> Option<LinkStats> {
@@ -115,7 +118,7 @@ impl Joined {
             match event {
                 Event::Disconnected(_, why) if why == "timed out" => {
                     return Err(match self.stage {
-                        Stage::Calling => "nobody answers there".into(),
+                        Joining::Calling => "nobody answers there".into(),
                         _ => "the host doesn't answer any more".into(),
                     });
                 }
@@ -128,7 +131,7 @@ impl Joined {
                     }
                     Some((&wire::SAID, rest)) => {
                         let said = self.format.read_from_host(rest);
-                        let said = said.ok_or("misunderstood the host")?;
+                        let said = said.ok_or(MISUNDERSTOOD)?;
                         self.hear(world, said, names, me)?;
                     }
                     _ => {}
@@ -156,7 +159,7 @@ impl Joined {
             FromHost::Scenes { round, open } => {
                 self.forget(world);
                 self.round = round;
-                self.stage = Stage::Loading;
+                self.stage = Joining::Loading;
                 if let Some(mut scenes) = world.get_resource_mut::<Scenes>() {
                     if open.is_empty() {
                         scenes.close_all();
@@ -167,15 +170,15 @@ impl Joined {
                 }
             }
             FromHost::Things { round, things } if round == self.round => {
-                self.place(world, things);
+                self.place(world, things)?;
             }
             FromHost::Ground { round, id, changes } if round == self.round => {
-                if let Some(entity) = self.ids.get(&id).copied() {
+                if let Some(entity) = self.entity(world, id) {
                     super::ground::change(world, entity, changes);
                 }
             }
             FromHost::AllThere { round } if round == self.round => {
-                self.stage = Stage::There;
+                self.stage = Joining::There;
                 self.clear_out(world);
                 if let Some(mut scenes) = world.get_resource_mut::<Scenes>() {
                     scenes.wait_for("others", 1, 1);
@@ -224,7 +227,7 @@ impl Joined {
 
     /// Tells the host when its scenes are open here.
     fn look_at_scenes(&mut self, world: &mut World) -> Result<(), String> {
-        if self.stage != Stage::Loading && self.stage != Stage::Filling {
+        if self.stage != Joining::Loading && self.stage != Joining::Filling {
             return Ok(());
         }
         let mut is_there = true;
@@ -238,8 +241,8 @@ impl Joined {
                 return Err("a scene of the host is missing here".into());
             }
         }
-        if self.stage == Stage::Loading && is_there {
-            self.stage = Stage::Filling;
+        if self.stage == Joining::Loading && is_there {
+            self.stage = Joining::Filling;
             // What the host has moves there, and not here as well.
             let mut shared = world
                 .query_filtered::<Entity, (Or<(With<Shared>, With<EachPlayer>)>, Allow<Resting>)>();
@@ -277,7 +280,13 @@ impl Joined {
         }
     }
 
-    fn place(&mut self, world: &mut World, things: Vec<Thing>) {
+    /// The entity with that number, unless the game took it away here.
+    fn entity(&self, world: &World, id: NetworkId) -> Option<Entity> {
+        let entity = self.ids.get(&id).copied();
+        entity.filter(|e| world.get_entity(*e).is_ok())
+    }
+
+    fn place(&mut self, world: &mut World, things: Vec<Thing>) -> Result<(), String> {
         // Looks for the nodes of the scenes only when it is needed.
         let mut problems = Vec::new();
         let mut placer: Option<Placer<'_>> = None;
@@ -293,9 +302,13 @@ impl Joined {
                     let above = record.on.clone();
                     let all = place.place_all(world, *record);
                     placer = Some(place);
-                    let Some(first) = all.first().copied() else {
-                        continue;
-                    };
+                    let numbers: FxHashSet<NetworkId> = ids.iter().copied().collect();
+                    let is_sound = numbers.len() == all.len() && ids.len() == all.len();
+                    let first = all.first().filter(|_| is_sound).copied();
+                    let first = first.ok_or(MISUNDERSTOOD)?;
+                    if on.is_some_and(|on| numbers.contains(&on)) {
+                        return Err(MISUNDERSTOOD.into());
+                    }
                     for (entity, id) in all.iter().zip(&ids) {
                         // It was here before, in another tree.
                         if let Some(old) = self.ids.insert(*id, *entity)
@@ -304,9 +317,13 @@ impl Joined {
                         {
                             old.despawn();
                         }
-                        world.entity_mut(*entity).insert((*id, Replica));
+                        let entity = world.get_entity_mut(*entity);
+                        entity.map_err(|_| MISUNDERSTOOD)?.insert((*id, Replica));
                     }
-                    let parent = on.and_then(|on| self.ids.get(&on)).copied();
+                    if world.get_entity(first).is_err() {
+                        return Err(MISUNDERSTOOD.into());
+                    }
+                    let parent = on.and_then(|on| self.entity(world, on));
                     match (parent, above) {
                         (Some(parent), _) => {
                             world.entity_mut(first).insert(ChildOf(parent));
@@ -337,7 +354,7 @@ impl Joined {
                     }
                 }
                 Thing::Set(id, name, value) => {
-                    let Some(entity) = self.ids.get(&id).copied() else {
+                    let Some(entity) = self.entity(world, id) else {
                         continue;
                     };
                     let value = serde_json::from_str(&value).unwrap_or_default();
@@ -355,7 +372,7 @@ impl Joined {
                     }
                 }
                 Thing::Without(id, name) => {
-                    if let Some(entity) = self.ids.get(&id).copied() {
+                    if let Some(entity) = self.entity(world, id) {
                         let _ = reflect_remove(world, entity, &name);
                         if name == "Owner" {
                             self.settle_owner(world, entity);
@@ -363,7 +380,7 @@ impl Joined {
                     }
                 }
                 Thing::Hangs(id, on) => {
-                    let Some(entity) = self.ids.get(&id).copied() else {
+                    let Some(entity) = self.entity(world, id) else {
                         continue;
                     };
                     match on {
@@ -392,6 +409,7 @@ impl Joined {
                 }
             }
         }
+        Ok(())
     }
 
     /// Whether an entity and what is below it is ours now.
@@ -446,15 +464,14 @@ impl Joined {
     // ── Moving ─────────────────────────────────────────────────────────
 
     fn moves(&mut self, world: &mut World, moves: Moves) {
-        if moves.round != self.round || self.stage == Stage::Calling {
+        if moves.round != self.round || self.stage == Joining::Calling {
             return;
         }
         self.clock.hear(moves.tick);
-        let newer = moves.used > self.used;
         self.used = self.used.max(moves.used);
         for part in &moves.from {
             for moved in &part.moved {
-                let Some(entity) = self.ids.get(&NetworkId(moved.id)).copied() else {
+                let Some(entity) = self.entity(world, NetworkId(moved.id)) else {
                     continue;
                 };
                 let level = world.get(entity).copied().unwrap_or_default();
@@ -468,9 +485,9 @@ impl Joined {
                     moved.at.translation.as_dvec3()
                 };
                 if world.get::<Mine>(entity).is_some() {
-                    if newer {
-                        super::follow::correct(world, entity, moves.used, place, moved);
-                    }
+                    // Whether that is news is known for each: they come in
+                    // several packets.
+                    super::follow::correct(world, entity, moves.used, place, moved);
                     continue;
                 }
                 let mut entity = world.entity_mut(entity);
@@ -517,7 +534,7 @@ impl Joined {
             };
             self.say(&message);
         }
-        if self.stage == Stage::There {
+        if self.stage == Joining::There {
             self.note_input(world);
             let count = self.inputs.len() as u32;
             let inputs = Inputs {
@@ -526,7 +543,15 @@ impl Joined {
                 first: (self.tick + 1).saturating_sub(count),
                 ticks: self.inputs.iter().cloned().collect(),
             };
-            let packet = wire::packet(wire::INPUTS, &self.format.write_inputs(&inputs));
+            let packet = self.format.write_inputs(&inputs);
+            // Nothing larger is sent, and nobody would know why the player
+            // stands still.
+            let most = wire::PACKET;
+            let is_large = packet.len() > most;
+            self.note_problem(is_large.then(|| {
+                format!("the input of one tick takes more than {most} bytes and can't be sent")
+            }));
+            let packet = wire::packet(wire::INPUTS, &packet);
             self.client.send(Channel::Unreliable, &packet);
         }
         if let Err(e) = self.client.update(now) {

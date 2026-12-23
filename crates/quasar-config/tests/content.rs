@@ -228,3 +228,11 @@ fn field_errors_and_dangling_references_are_reported_together() {
     // Nothing was committed.
     assert_eq!(registry.snapshot().revision(), 0);
 }
+
+#[test]
+fn endings_may_be_in_capitals() {
+    let format = |path: &str| ContentFormat::from_path(std::path::Path::new(path));
+    assert_eq!(format("ITEMS.TOML"), Some(ContentFormat::Toml));
+    assert_eq!(format("items.json"), Some(ContentFormat::Json));
+    assert_eq!(format("items.txt"), None);
+}

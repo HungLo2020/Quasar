@@ -68,7 +68,10 @@ struct Watcher {
 pub(crate) struct Control {
     id: JobId,
     cancel: AtomicBool,
-    pub status: AtomicU8,
+    /// What everybody sees. Says finished once the result can be taken.
+    status: AtomicU8,
+    /// How the job ended, known a moment earlier: changes with the pool locked.
+    outcome: AtomicU8,
     /// Uncancellable stretches the job is in.
     protected: AtomicUsize,
     /// The job has been in such a stretch.
@@ -86,11 +89,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Control {
+    #[cfg(feature = "diagnostics")]
+    pub fn id(&self) -> JobId {
+        self.id
+    }
+
     pub fn new(id: JobId) -> Self {
         Self {
             id,
             cancel: AtomicBool::new(false),
             status: AtomicU8::new(JobStatus::Queued.as_u8()),
+            outcome: AtomicU8::new(JobStatus::Queued.as_u8()),
             protected: AtomicUsize::new(0),
             was_protected: AtomicBool::new(false),
             told: AtomicBool::new(false),
@@ -103,6 +112,17 @@ impl Control {
 
     pub fn status(&self) -> JobStatus {
         JobStatus::from_u8(self.status.load(SeqCst))
+    }
+    pub fn set_status(&self, status: JobStatus) {
+        self.status.store(status.as_u8(), SeqCst);
+    }
+    /// How the job ended, or `Queued` while it has not. Read and set it with
+    /// the pool locked.
+    pub fn outcome(&self) -> JobStatus {
+        JobStatus::from_u8(self.outcome.load(Relaxed))
+    }
+    pub fn set_outcome(&self, status: JobStatus) {
+        self.outcome.store(status.as_u8(), Relaxed);
     }
     pub fn request_cancel(&self) {
         self.cancel.store(true, Release);
@@ -135,7 +155,7 @@ impl Control {
         })
     }
 
-    pub fn is_watched(&self) -> bool {
+    fn is_watched(&self) -> bool {
         self.watched.load(SeqCst)
     }
 

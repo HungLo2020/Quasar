@@ -299,7 +299,9 @@ impl Multiplayer {
     /// Nobody plays at this computer, it only runs the game for the others.
     /// Call it after hosting.
     pub fn without_me(&mut self) {
-        if matches!(self.side, Side::Host(_)) {
+        if let Side::Host(host) = &mut self.side {
+            // The host's own place is free.
+            host.set_most_guests(self.settings.most);
             self.players.remove(&PlayerId::HOST);
             self.role = Role::Server;
         }
@@ -314,8 +316,8 @@ impl Multiplayer {
 
     fn try_to_join(&mut self, address: &str) -> Result<(), String> {
         let wrong = |e: std::io::Error| format!("{address}: {e}");
-        let mut found = address.to_socket_addrs().map_err(wrong)?;
-        let to = found.next().ok_or(format!("{address}: nobody is there"))?;
+        let found = address.to_socket_addrs().map_err(wrong)?;
+        let to = best_of(found).ok_or(format!("{address}: nobody is there"))?;
         let any: SocketAddr = if to.is_ipv4() {
             ([0, 0, 0, 0], 0).into()
         } else {
@@ -520,6 +522,12 @@ impl Multiplayer {
     }
 }
 
+/// The address of a name to call. [`Multiplayer::host_on_port`] listens on
+/// IPv4 only, but `localhost` and others often have an IPv6 address first.
+fn best_of(found: impl Iterator<Item = SocketAddr>) -> Option<SocketAddr> {
+    found.min_by_key(|a| !a.is_ipv4())
+}
+
 /// `Input`: hears from the others.
 fn receive(world: &mut World) {
     let now = world.resource::<FrameTime>().elapsed.as_millis() as u64;
@@ -630,7 +638,9 @@ fn name_of<T>() -> String {
 pub trait MultiplayerAppExt {
     /// `I` is what a player wants to do in a tick, on the entity they steer.
     /// The game fills it on every computer for [`Mine`]; the host gets it
-    /// for each tick, once, and in order.
+    /// for each tick, once, and in order. It comes from another computer, so
+    /// a number in it may be NaN. All of a player's input for a tick has to
+    /// fit in [`wire::PACKET`] bytes.
     fn add_player_input<I>(&mut self) -> &mut Self
     where
         I: Component<Mutability = Mutable> + Default + Serialize + DeserializeOwned;
@@ -888,5 +898,22 @@ mod tools {
                 .map(|(p, name)| format!("\n{} {name}", p.0));
             what + &players.collect::<String>()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_called_where_hosts_listen() {
+        let all = |texts: &[&str]| {
+            let all: Vec<SocketAddr> = texts.iter().map(|t| t.parse().unwrap()).collect();
+            best_of(all.into_iter()).map(|a| a.to_string())
+        };
+        let found = all(&["[::1]:7", "127.0.0.1:7", "127.0.0.2:7"]);
+        assert_eq!(found.as_deref(), Some("127.0.0.1:7"));
+        assert_eq!(all(&["[::1]:7"]).as_deref(), Some("[::1]:7"));
+        assert_eq!(all(&[]), None);
     }
 }

@@ -103,8 +103,9 @@ pub struct LayoutItem {
     pub margin: Edges,
     pub offset: Vec2,
     pub align: Align,
-    /// Optional anchor for roots and absolute-panel children. When `None`,
-    /// `align` keeps its previous meaning.
+    /// The point of the screen or of an absolute panel that this keeps to.
+    /// With `None` a root is at the top left, and what is in an absolute panel
+    /// goes by `align`.
     pub anchor: Option<Anchor>,
 }
 
@@ -176,29 +177,12 @@ pub enum LabelWrap {
     Shorten { lines: u32 },
 }
 
-/// Former name of [`LabelWrap`]. It clashed with `quasar_text::TextWrap`, a
-/// different type with overlapping variants.
-#[deprecated(since = "0.2.25", note = "renamed to `LabelWrap`")]
-pub type TextWrap = LabelWrap;
-
 #[cfg(feature = "text")]
 impl From<LabelWrap> for quasar_text::TextWrap {
     fn from(wrap: LabelWrap) -> Self {
         match wrap {
             LabelWrap::None => quasar_text::TextWrap::None,
             LabelWrap::Word | LabelWrap::Shorten { .. } => quasar_text::TextWrap::WordOrGlyph,
-        }
-    }
-}
-
-#[cfg(feature = "text")]
-impl From<quasar_text::TextWrap> for LabelWrap {
-    /// Any wrapping policy maps to [`LabelWrap::Word`], which already breaks
-    /// overlong words between characters.
-    fn from(wrap: quasar_text::TextWrap) -> Self {
-        match wrap {
-            quasar_text::TextWrap::None => LabelWrap::None,
-            _ => LabelWrap::Word,
         }
     }
 }
@@ -659,7 +643,8 @@ impl WidgetColors {
 }
 
 /// The colours one node paints with: the theme merged with the node's
-/// [`WidgetColors`] and style.
+/// [`WidgetColors`] and style, and its text in [`crate::Theme::disabled`] if
+/// it is not enabled.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Paint {
     pub text: Color,
@@ -680,14 +665,20 @@ impl Paint {
         theme: &crate::Theme,
         colors: Option<&WidgetColors>,
         style: Option<&NodeStyle>,
+        enabled: bool,
     ) -> Self {
         let c = colors.copied().unwrap_or_default();
+        // Text that is not to be seen stays so.
+        let ink = |color: Color| match enabled || color.a == 0 {
+            true => color,
+            false => theme.disabled,
+        };
         let styled_background =
             style.is_some_and(|s| s.background.is_some() || s.gradient.is_some());
         Self {
-            text: c.text.unwrap_or(theme.text),
-            dim_text: c.text.unwrap_or(theme.dim_text),
-            accent: c.accent.unwrap_or(theme.accent),
+            text: ink(c.text.unwrap_or(theme.text)),
+            dim_text: ink(c.text.unwrap_or(theme.dim_text)),
+            accent: ink(c.accent.unwrap_or(theme.accent)),
             button: c.background.unwrap_or(if styled_background {
                 Color::TRANSPARENT
             } else {
@@ -1408,7 +1399,8 @@ pub enum UiEvent {
         button: PointerButton,
         path: Vec<NodeId>,
     },
-    /// Escape, focus loss or removal of the source ended the drag.
+    /// Escape or removal of the source ended the drag. When the window loses
+    /// focus the button counts as released: that is a [`UiEvent::Dropped`].
     DragCancelled {
         source: NodeId,
         payload: DragPayload,
@@ -1436,7 +1428,8 @@ pub struct UiInput {
     pub home: bool,
     pub end: bool,
     pub shift: bool,
-    /// Committed IME preedit text, rendered but not yet inserted into the field.
+    /// Text that an input method is still composing: painted at the caret, not
+    /// yet part of the field's text.
     pub preedit: String,
     /// Preedit cursor as a character index.
     pub preedit_cursor: usize,

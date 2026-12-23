@@ -1,54 +1,116 @@
 //! TCP as a [`Transport`]: each datagram is a length-prefixed frame on a
 //! stream (a [`StreamConnection`] with [`LengthPrefixed::u32_le`] framing).
 //! Non-blocking; partial reads and writes are buffered. A peer that sends a
-//! frame over the cap is disconnected.
-use crate::stream::{LengthPrefixed, StreamConnection};
+//! frame over the cap, doesn't read what it is sent, or is silent for half a
+//! minute is disconnected.
+use crate::endpoint::ConnectionId;
+use crate::stream::{LengthPrefixed, StreamConfig, StreamConnection, StreamEvent, StreamServer};
 use quasar_net::Transport;
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::time::Instant;
 
 /// Largest frame accepted.
 const MAX_FRAME: usize = 1 << 20;
 
-type Stream = StreamConnection<TcpStream, ()>;
-
-fn stream(stream: TcpStream) -> io::Result<Stream> {
-    stream.set_nonblocking(true)?;
-    stream.set_nodelay(true)?;
-    Ok(StreamConnection::new(
-        stream,
-        LengthPrefixed::u32_le(MAX_FRAME),
-        (),
-    ))
+fn config() -> StreamConfig {
+    StreamConfig {
+        // `EndpointConfig::max_connections` limits those that can play.
+        max_connections: 4096,
+        ..StreamConfig::default()
+    }
 }
 
-/// Writes and reads what the stream takes and has, without blocking.
-fn pump(s: &mut Stream) {
-    s.flush(0);
-    s.fill(0, usize::MAX);
+fn framing() -> LengthPrefixed {
+    LengthPrefixed::u32_le(MAX_FRAME)
 }
 
-fn queue(s: &mut Stream, bytes: &[u8]) -> io::Result<()> {
-    if bytes.len() > MAX_FRAME {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "frame too large",
-        ));
+/// The time for the stream layer, and whether the streams were looked at
+/// since the last time that nothing was waiting. Once is enough for all that
+/// is received in a row, and a peer that sends all the time doesn't keep the
+/// others waiting.
+struct Turn {
+    started: Instant,
+    looked: bool,
+}
+
+impl Turn {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            looked: false,
+        }
     }
-    if !s.is_open() {
-        // Gone: like a lost datagram.
-        return Ok(());
+
+    fn now(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
     }
-    s.send(bytes)?;
-    s.flush(0);
+
+    /// The next packet of `streams`, out of `next`, with `look` in between.
+    fn receive<S, P>(
+        &mut self,
+        streams: &mut S,
+        look: fn(&mut S, u64),
+        next: fn(&mut S) -> Option<P>,
+    ) -> Option<P> {
+        let mut packet = next(streams);
+        if packet.is_none() && !self.looked {
+            look(streams, self.now());
+            packet = next(streams);
+        }
+        self.looked = packet.is_some();
+        packet
+    }
+}
+
+fn queue(s: &mut StreamConnection<TcpStream, ()>, bytes: &[u8], now: u64) -> io::Result<()> {
+    if s.is_open() {
+        s.send(bytes)?;
+        s.flush(now);
+    }
+    // Gone: like a lost datagram.
     Ok(())
 }
 
 /// A listening TCP transport; peers are addressed by their socket address.
 pub struct TcpServerTransport {
-    listener: TcpListener,
-    streams: BTreeMap<SocketAddr, Stream>,
+    streams: Streams,
+    turn: Turn,
+}
+
+struct Streams {
+    server: StreamServer<TcpListener, ()>,
+    ids: BTreeMap<SocketAddr, ConnectionId>,
+}
+
+impl Streams {
+    fn look(&mut self, now: u64) {
+        // Nobody else can connect for now, which harms nobody who is there.
+        let _ = self.server.update(now);
+        self.note();
+    }
+
+    fn next(&mut self) -> Option<(SocketAddr, Vec<u8>)> {
+        let next = self.server.receive();
+        if next.is_none() {
+            // Those that closed are gone now.
+            self.note();
+        }
+        let (id, (), frame) = next?;
+        Some((*self.server.addr(id)?, frame))
+    }
+
+    fn note(&mut self) {
+        for event in self.server.take_events() {
+            match event {
+                StreamEvent::Connected(id, addr) => {
+                    self.ids.insert(addr, id);
+                }
+                StreamEvent::Disconnected(id, _) => self.ids.retain(|_, i| *i != id),
+            }
+        }
+    }
 }
 
 impl TcpServerTransport {
@@ -56,54 +118,35 @@ impl TcpServerTransport {
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
-            listener,
-            streams: BTreeMap::new(),
+            streams: Streams {
+                server: StreamServer::new(listener, config(), framing, ()),
+                ids: BTreeMap::new(),
+            },
+            turn: Turn::new(),
         })
     }
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.listener.local_addr()
+        self.streams.server.listener().local_addr()
     }
     /// Open streams.
     pub fn peers(&self) -> usize {
-        self.streams.len()
+        self.streams.ids.len()
     }
 }
 
 impl Transport for TcpServerTransport {
     type Addr = SocketAddr;
     fn send(&mut self, to: &SocketAddr, bytes: &[u8]) -> io::Result<()> {
-        match self.streams.get_mut(to) {
-            Some(s) => queue(s, bytes),
+        let id = self.streams.ids.get(to);
+        match id.and_then(|id| self.streams.server.connection_mut(*id)) {
+            Some(s) => queue(s, bytes, self.turn.now()),
             // Gone: like a lost datagram.
             None => Ok(()),
         }
     }
     fn recv(&mut self) -> io::Result<Option<(SocketAddr, Vec<u8>)>> {
-        loop {
-            match self.listener.accept() {
-                Ok((s, addr)) => {
-                    self.streams.insert(addr, stream(s)?);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(e),
-            }
-        }
-        let mut found = None;
-        let mut finished = Vec::new();
-        for (addr, s) in &mut self.streams {
-            pump(s);
-            if let Some(((), frame)) = s.next_packet() {
-                found = Some((*addr, frame));
-                break;
-            }
-            if !s.is_open() {
-                finished.push(*addr);
-            }
-        }
-        for addr in finished {
-            self.streams.remove(&addr);
-        }
-        Ok(found)
+        let turn = &mut self.turn;
+        Ok(turn.receive(&mut self.streams, Streams::look, Streams::next))
     }
     fn is_reliable(&self) -> bool {
         true
@@ -112,17 +155,20 @@ impl Transport for TcpServerTransport {
 
 /// A TCP connection to a server; the server is the only peer.
 pub struct TcpClientTransport {
-    stream: Stream,
+    stream: StreamConnection<TcpStream, ()>,
     server: SocketAddr,
+    turn: Turn,
 }
 
 impl TcpClientTransport {
     pub fn connect(addr: impl ToSocketAddrs) -> io::Result<Self> {
         let s = TcpStream::connect(addr)?;
-        let server = s.peer_addr()?;
+        s.set_nonblocking(true)?;
+        s.set_nodelay(true)?;
         Ok(Self {
-            stream: stream(s)?,
-            server,
+            server: s.peer_addr()?,
+            stream: StreamConnection::new(s, framing(), ()),
+            turn: Turn::new(),
         })
     }
     pub fn server(&self) -> SocketAddr {
@@ -136,11 +182,13 @@ impl TcpClientTransport {
 impl Transport for TcpClientTransport {
     type Addr = SocketAddr;
     fn send(&mut self, _to: &SocketAddr, bytes: &[u8]) -> io::Result<()> {
-        queue(&mut self.stream, bytes)
+        queue(&mut self.stream, bytes, self.turn.now())
     }
     fn recv(&mut self) -> io::Result<Option<(SocketAddr, Vec<u8>)>> {
-        pump(&mut self.stream);
-        Ok(self.stream.next_packet().map(|((), f)| (self.server, f)))
+        let look = |s: &mut StreamConnection<_, _>, now| s.update(now, &config());
+        let next = StreamConnection::next_packet;
+        let packet = self.turn.receive(&mut self.stream, look, next);
+        Ok(packet.map(|((), frame)| (self.server, frame)))
     }
     fn is_reliable(&self) -> bool {
         true

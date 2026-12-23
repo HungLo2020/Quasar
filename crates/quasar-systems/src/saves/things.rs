@@ -1,4 +1,5 @@
 //! Things that the game saves and loads itself, when it wants.
+use super::format::Folder;
 use super::record::{self, Placer, Record};
 use super::{SaveFormat, SaveInfo, SavePart, Setup, Slots, in_background, wait, wrong};
 use quasar_components::level::level_name;
@@ -11,7 +12,7 @@ use quasar_runtime::EngineJobs;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -259,11 +260,12 @@ impl ThingSaves {
             ));
         }
         let picture = saved.picture();
+        let folder = saved.path.clone().into();
         let last_id = saved.info.details.get(LAST_ID).and_then(|v| v.as_u64());
         for file in saved.info.files.keys() {
             match format.0.part(file) {
                 Some(SavePart::Thing { id }) => {
-                    let text = format.text(&saved.path, &SavePart::Thing { id }.file());
+                    let text = format.text(&folder, &SavePart::Thing { id }.file());
                     let record = text.and_then(|text| {
                         let record = serde_json::from_str::<Record>(&text);
                         record.map_err(|e| format!("{file}: {e}"))
@@ -673,7 +675,7 @@ impl ThingSaves {
         let grids: Vec<_> = known.grids.iter().map(parts).collect();
         let setup = world.resource::<Setup>().clone();
         let jobs = world.resource::<EngineJobs>();
-        match jobs.spawn(move |_| Ok::<_, io::Error>(read(&base, id, grids, &setup))) {
+        match jobs.spawn(move |_| Ok::<_, io::Error>(read(&base.into(), id, grids, &setup))) {
             Ok(job) => self.reading.push((id, job)),
             // Too many jobs: the next tick tries again.
             Err(_) => self.asked.push(id),
@@ -721,7 +723,7 @@ fn write(
 
 /// Reads the files of a thing.
 fn read(
-    base: &Path,
+    base: &Folder,
     id: GameUuid,
     grids: Vec<(String, BTreeSet<[i32; 2]>)>,
     setup: &Setup,
@@ -734,7 +736,11 @@ fn read(
         let mut all = Vec::new();
         for at in parts {
             let part = grid_file(&grid, at);
-            all.push(super::read_built(&setup.format, base, &part.file())?);
+            all.push(super::parts::blocks::read_built(
+                &setup.format,
+                base,
+                &part.file(),
+            )?);
         }
         blocks.insert(grid, all);
     }

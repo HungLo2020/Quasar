@@ -66,7 +66,7 @@ pub trait NetFormat: std::fmt::Debug + Send + Sync + 'static {
         Moves::read(bytes)
     }
     /// Up to [`PACKET`] bytes. The oldest ticks are left out if there is no
-    /// room for all.
+    /// room for all. If even one tick is larger, it is not sent.
     fn write_inputs(&self, inputs: &Inputs) -> Vec<u8> {
         inputs.write(PACKET)
     }
@@ -142,6 +142,7 @@ impl<F: NetFormat> NetFormat for Checked<F> {
     }
     fn write_inputs(&self, inputs: &Inputs) -> Vec<u8> {
         let bytes = self.0.write_inputs(inputs);
+        assert!(bytes.len() <= PACKET, "{} bytes in a packet", bytes.len());
         let now = self.0.read_inputs(&bytes);
         let mut was = inputs.clone();
         if let Some(now) = &now {

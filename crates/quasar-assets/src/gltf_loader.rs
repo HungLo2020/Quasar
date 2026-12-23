@@ -1,6 +1,7 @@
 //! Bounded glTF 2.0/GLB decoding. All I/O passes through LoadContext mounts.
 use crate::{AssetError, AssetErrorKind, AssetLoader, LoadContext, model::*};
 use base64::Engine;
+use gltf::accessor::{DataType, Dimensions};
 use std::io::Cursor;
 #[derive(Clone, Debug, Default)]
 pub struct GltfLoader {
@@ -16,8 +17,9 @@ pub struct GltfLoader {
     pub import_animation: bool,
     /// Load the rest of a file that uses something unsupported instead of
     /// rejecting it: morph targets, second UV sets, lines and points are
-    /// left out, broken normals and weights are repaired. Each is named in
-    /// [`Model3D::warnings`].
+    /// left out, each named in [`Model3D::warnings`]. In a mesh without
+    /// normals a triangle without an area gets one that points up, and a
+    /// vertex whose joint weights are all zero follows its first joint.
     /// A picture file that isn't there is white, and named in
     /// [`Model3D::missing_images`].
     pub lenient: bool,
@@ -100,103 +102,9 @@ impl GltfLoader {
                 "this static-model loader does not support skins or animation clips; set import_animation",
             ));
         }
-        let mut parents = vec![0usize; file.nodes().len()];
-        for node in file.nodes() {
-            for child in node.children() {
-                parents[child.index()] += 1;
-                if parents[child.index()] > 1 {
-                    return Err(error("node has multiple parents"));
-                }
-            }
-        }
-        let mut finished = vec![false; file.nodes().len()];
-        for node in file.nodes() {
-            let mut check = vec![(node, Vec::<usize>::new())];
-            while let Some((node, mut ancestors)) = check.pop() {
-                if ancestors.contains(&node.index()) || ancestors.len() >= l.max_depth {
-                    return Err(error("node graph is cyclic or exceeds depth budget"));
-                }
-                if finished[node.index()] {
-                    continue;
-                }
-                finished[node.index()] = true;
-                ancestors.push(node.index());
-                for child in node.children() {
-                    check.push((child, ancestors.clone()));
-                }
-            }
-        }
-        let mut buffers = Vec::new();
-        let mut total = 0usize;
-        for buffer in file.buffers() {
-            let remaining = l.max_total_buffer_bytes.saturating_sub(total);
-            if buffer.length() > remaining {
-                return Err(budget("model buffer byte budget exceeded"));
-            }
-            let bytes = match buffer.source() {
-                gltf::buffer::Source::Bin => file
-                    .blob
-                    .as_ref()
-                    .ok_or_else(|| error("missing GLB binary chunk"))?
-                    .clone(),
-                gltf::buffer::Source::Uri(uri) => read_uri(c, uri, remaining)?,
-            };
-            total = total
-                .checked_add(bytes.len())
-                .ok_or_else(|| budget("buffer byte overflow"))?;
-            if total > l.max_total_buffer_bytes || bytes.len() < buffer.length() {
-                return Err(error("buffer is truncated or exceeds budget"));
-            }
-            buffers.push(bytes);
-        }
-        // Validate ranges before the gltf utility readers see any bytes. Sparse
-        // accessors are explicitly rejected rather than relying on unchecked reads.
-        for view in file.views() {
-            let end = view
-                .offset()
-                .checked_add(view.length())
-                .ok_or_else(|| error("buffer view overflow"))?;
-            if end > file.buffers().nth(view.buffer().index()).unwrap().length()
-                || end > buffers[view.buffer().index()].len()
-            {
-                return Err(error("buffer view is outside its buffer"));
-            }
-        }
-        // A lenient load may skip accessors it can't read, but not use them.
-        let used = accessors_read(&file);
-        for accessor in file.accessors() {
-            if self.lenient && !used.contains(&accessor.index()) {
-                continue;
-            }
-            if accessor.sparse().is_some() {
-                return Err(error(
-                    "sparse accessors are not supported by the static loader",
-                ));
-            }
-            let view = accessor
-                .view()
-                .ok_or_else(|| error("accessor has no buffer view"))?;
-            let stride = view.stride().unwrap_or(accessor.size());
-            if stride < accessor.size() {
-                return Err(error("accessor stride is smaller than an element"));
-            }
-            let end = accessor
-                .count()
-                .saturating_sub(1)
-                .checked_mul(stride)
-                .and_then(|n| n.checked_add(accessor.offset()))
-                .and_then(|n| {
-                    n.checked_add(if accessor.count() == 0 {
-                        0
-                    } else {
-                        accessor.size()
-                    })
-                })
-                .ok_or_else(|| error("accessor range overflow"))?;
-            if end > view.length() {
-                return Err(error("accessor is outside its buffer view"));
-            }
-        }
+        check_graph(&file, l.max_depth)?;
+        let buffers = read_buffers(&file, c, l.max_total_buffer_bytes)?;
+        check_accessors(&file, &buffers, self.lenient)?;
         let mut model = Model3D::default();
         if file.animations().len() != 0 && !self.import_animation {
             model.warnings.push(format!(
@@ -204,6 +112,57 @@ impl GltfLoader {
                 file.animations().len()
             ));
         }
+        self.read_images(&file, c, &buffers, &mut model)?;
+        model.textures = read_textures(&file);
+        self.read_materials(&file, &mut model)?;
+        // The material of geometry without one.
+        model.materials.push(ModelMaterial::default());
+        let mut meshes = Vec::new();
+        let mut used = Used::default();
+        for mesh in file.meshes() {
+            let name = mesh.name().unwrap_or("mesh");
+            let mut mesh_parts = Vec::new();
+            for primitive in mesh.primitives() {
+                mesh_parts.extend(
+                    self.read_primitive(name, &primitive, &buffers, &mut used, &mut model)?,
+                );
+            }
+            meshes.push(mesh_parts);
+        }
+        self.place_instances(&file, &meshes, &mut model)?;
+        if model.primitives.is_empty() {
+            return Err(error("model has no triangle geometry"));
+        }
+        self.import_nodes(&file, &meshes, &mut model)?;
+        if self.import_animation {
+            self.import_skins(&file, &buffers, &mut model)?;
+            self.import_animations(&file, &buffers, &mut model)?;
+        }
+        model.dependencies = c.read_dependencies();
+        model.warnings.push(
+            "PBR data is retained; classic rendering requires an explicit approximation policy"
+                .into(),
+        );
+        Ok(model)
+    }
+}
+
+/// What the primitives read so far take of the limits.
+#[derive(Default)]
+struct Used {
+    vertices: usize,
+    indices: usize,
+}
+
+impl GltfLoader {
+    fn read_images(
+        &self,
+        file: &gltf::Gltf,
+        c: &LoadContext<'_>,
+        buffers: &[Vec<u8>],
+        model: &mut Model3D,
+    ) -> Result<(), AssetError> {
+        let l = self.limits;
         let mut image_bytes = 0usize;
         for image in file.images() {
             let bytes = match image.source() {
@@ -265,48 +224,10 @@ impl GltfLoader {
                 rgba: decoded.into_raw(),
             });
         }
-        for texture in file.textures() {
-            use gltf::texture::{MagFilter, MinFilter, WrappingMode};
-            let sampler = texture.sampler();
-            let (min, mip) = match sampler
-                .min_filter()
-                .unwrap_or(MinFilter::LinearMipmapLinear)
-            {
-                MinFilter::Nearest => (TextureFilter::Nearest, None),
-                MinFilter::Linear => (TextureFilter::Linear, None),
-                MinFilter::NearestMipmapNearest => {
-                    (TextureFilter::Nearest, Some(TextureFilter::Nearest))
-                }
-                MinFilter::LinearMipmapNearest => {
-                    (TextureFilter::Linear, Some(TextureFilter::Nearest))
-                }
-                MinFilter::NearestMipmapLinear => {
-                    (TextureFilter::Nearest, Some(TextureFilter::Linear))
-                }
-                MinFilter::LinearMipmapLinear => {
-                    (TextureFilter::Linear, Some(TextureFilter::Linear))
-                }
-            };
-            let wrap = |v| match v {
-                WrappingMode::ClampToEdge => TextureWrap::Clamp,
-                WrappingMode::Repeat => TextureWrap::Repeat,
-                WrappingMode::MirroredRepeat => TextureWrap::Mirror,
-            };
-            model.textures.push(ModelTexture {
-                image: texture.source().index(),
-                sampler: ModelSampler {
-                    min,
-                    mag: if sampler.mag_filter() == Some(MagFilter::Nearest) {
-                        TextureFilter::Nearest
-                    } else {
-                        TextureFilter::Linear
-                    },
-                    mip,
-                    wrap_u: wrap(sampler.wrap_s()),
-                    wrap_v: wrap(sampler.wrap_t()),
-                },
-            });
-        }
+        Ok(())
+    }
+
+    fn read_materials(&self, file: &gltf::Gltf, model: &mut Model3D) -> Result<(), AssetError> {
         for material in file.materials() {
             let pbr = material.pbr_metallic_roughness();
             let base = pbr.base_color_texture();
@@ -317,9 +238,8 @@ impl GltfLoader {
             if base.as_ref().is_some_and(|t| t.tex_coord() != 0)
                 || normal.as_ref().is_some_and(|t| t.tex_coord() != 0)
                 || emissive.as_ref().is_some_and(|t| t.tex_coord() != 0)
-                || (self.lenient
-                    && (occlusion.as_ref().is_some_and(|t| t.tex_coord() != 0)
-                        || metal.as_ref().is_some_and(|t| t.tex_coord() != 0)))
+                || occlusion.as_ref().is_some_and(|t| t.tex_coord() != 0)
+                || metal.as_ref().is_some_and(|t| t.tex_coord() != 0)
             {
                 if !self.lenient {
                     return Err(error("only TEXCOORD_0 is supported"));
@@ -395,211 +315,227 @@ impl GltfLoader {
             m.validate()?;
             model.materials.push(m);
         }
-        let default_material = model.materials.len();
-        model.materials.push(ModelMaterial::default());
-        let mut meshes = Vec::new();
-        let mut vertices = 0usize;
-        let mut indices = 0usize;
-        for mesh in file.meshes() {
-            let mut mesh_parts = Vec::new();
-            for primitive in mesh.primitives() {
-                if model.primitives.len() >= l.max_primitives {
-                    return Err(budget("primitive budget exceeded"));
-                }
-                let triangles = primitive.mode() == gltf::mesh::Mode::Triangles;
-                let morphs = primitive.morph_targets().next().is_some();
-                if self.lenient && !triangles {
-                    model
-                        .warnings
-                        .push("lines, points and triangle strips are left out".into());
-                    continue;
-                }
-                if self.lenient && morphs {
-                    model
-                        .warnings
-                        .push("morph targets are left out: the base shape is shown".into());
-                } else if !triangles || morphs {
-                    return Err(error(
-                        "only triangle primitives without morph targets are supported",
-                    ));
-                }
-                let count = primitive
-                    .get(&gltf::Semantic::Positions)
-                    .ok_or_else(|| error("primitive has no POSITION"))?
-                    .count();
-                if count == 0 || count > l.max_vertices {
-                    return Err(budget("vertex count exceeds budget"));
-                }
-                use gltf::accessor::{DataType, Dimensions};
-                let position = primitive.get(&gltf::Semantic::Positions).unwrap();
-                if position.data_type() != DataType::F32
-                    || position.dimensions() != Dimensions::Vec3
-                    || position.normalized()
-                {
-                    return Err(error("POSITION must be unnormalized float VEC3"));
-                }
-                if let Some(a) = primitive.get(&gltf::Semantic::Normals)
-                    && (a.count() != count
-                        || a.data_type() != DataType::F32
-                        || a.dimensions() != Dimensions::Vec3
-                        || a.normalized())
-                {
-                    return Err(error("NORMAL must match POSITION as float VEC3"));
-                }
-                if let Some(a) = primitive.get(&gltf::Semantic::TexCoords(0))
-                    && (a.count() != count
-                        || a.dimensions() != Dimensions::Vec2
-                        || !matches!(a.data_type(), DataType::F32 | DataType::U8 | DataType::U16)
-                        || (a.data_type() != DataType::F32 && !a.normalized()))
-                {
-                    return Err(error("TEXCOORD_0 has unsupported type or count"));
-                }
-                if let Some(a) = primitive.indices()
-                    && (a.dimensions() != Dimensions::Scalar
-                        || a.normalized()
-                        || !matches!(a.data_type(), DataType::U8 | DataType::U16 | DataType::U32))
-                {
-                    return Err(error("indices must be unsigned scalar integers"));
-                }
-                let index_count = primitive.indices().map_or(count, |i| i.count());
-                if index_count == 0
-                    || !index_count.is_multiple_of(3)
-                    || index_count > l.max_indices.saturating_sub(indices)
-                {
-                    return Err(budget("triangle/index budget exceeded"));
-                }
-                let reader = primitive.reader(|b| Some(buffers[b.index()].as_slice()));
-                let positions: Vec<_> = reader
-                    .read_positions()
-                    .ok_or_else(|| error("unsupported POSITION component type"))?
-                    .collect();
-                let inds: Vec<u32> = reader
-                    .read_indices()
-                    .map_or_else(|| (0..count as u32).collect(), |i| i.into_u32().collect());
-                if positions.len() != count
-                    || inds.iter().any(|i| *i as usize >= count)
-                    || positions.iter().flatten().any(|v| !v.is_finite())
-                {
-                    return Err(error("invalid positions or indices"));
-                }
-                let normals = reader.read_normals().map(|n| n.collect::<Vec<_>>());
-                let uv = reader
-                    .read_tex_coords(0)
-                    .map(|v| v.into_f32().collect::<Vec<_>>());
-                if normals
-                    .as_ref()
-                    .is_some_and(|n| n.len() != count || n.iter().flatten().any(|v| !v.is_finite()))
-                    || uv.as_ref().is_some_and(|n| {
-                        n.len() != count || n.iter().flatten().any(|v| !v.is_finite())
+        Ok(())
+    }
+
+    /// Adds one part of the mesh `name` to the model and returns its index, or
+    /// `None` for one that is left out.
+    fn read_primitive(
+        &self,
+        name: &str,
+        primitive: &gltf::Primitive<'_>,
+        buffers: &[Vec<u8>],
+        used: &mut Used,
+        model: &mut Model3D,
+    ) -> Result<Option<usize>, AssetError> {
+        let l = self.limits;
+        let default_material = model.materials.len() - 1;
+        if model.primitives.len() >= l.max_primitives {
+            return Err(budget("primitive budget exceeded"));
+        }
+        let triangles = primitive.mode() == gltf::mesh::Mode::Triangles;
+        let morphs = primitive.morph_targets().next().is_some();
+        if self.lenient && !triangles {
+            model
+                .warnings
+                .push("lines, points and triangle strips are left out".into());
+            return Ok(None);
+        }
+        if self.lenient && morphs {
+            model
+                .warnings
+                .push("morph targets are left out: the base shape is shown".into());
+        } else if !triangles || morphs {
+            return Err(error(
+                "only triangle primitives without morph targets are supported",
+            ));
+        }
+        let count = primitive
+            .get(&gltf::Semantic::Positions)
+            .ok_or_else(|| error("primitive has no POSITION"))?
+            .count();
+        if count == 0 || count > l.max_vertices {
+            return Err(budget("vertex count exceeds budget"));
+        }
+        let position = primitive.get(&gltf::Semantic::Positions).unwrap();
+        if position.data_type() != DataType::F32
+            || position.dimensions() != Dimensions::Vec3
+            || position.normalized()
+        {
+            return Err(error("POSITION must be unnormalized float VEC3"));
+        }
+        if let Some(a) = primitive.get(&gltf::Semantic::Normals)
+            && (a.count() != count
+                || a.data_type() != DataType::F32
+                || a.dimensions() != Dimensions::Vec3
+                || a.normalized())
+        {
+            return Err(error("NORMAL must match POSITION as float VEC3"));
+        }
+        if let Some(a) = primitive.get(&gltf::Semantic::TexCoords(0))
+            && (a.count() != count
+                || a.dimensions() != Dimensions::Vec2
+                || !matches!(a.data_type(), DataType::F32 | DataType::U8 | DataType::U16)
+                || (a.data_type() != DataType::F32 && !a.normalized()))
+        {
+            return Err(error("TEXCOORD_0 has unsupported type or count"));
+        }
+        if let Some(a) = primitive.indices()
+            && (a.dimensions() != Dimensions::Scalar
+                || a.normalized()
+                || !matches!(a.data_type(), DataType::U8 | DataType::U16 | DataType::U32))
+        {
+            return Err(error("indices must be unsigned scalar integers"));
+        }
+        let index_count = primitive.indices().map_or(count, |i| i.count());
+        if index_count == 0
+            || !index_count.is_multiple_of(3)
+            || index_count > l.max_indices.saturating_sub(used.indices)
+        {
+            return Err(budget("triangle/index budget exceeded"));
+        }
+        let reader = primitive.reader(|b| Some(buffers[b.index()].as_slice()));
+        let positions: Vec<_> = reader
+            .read_positions()
+            .ok_or_else(|| error("unsupported POSITION component type"))?
+            .collect();
+        let inds: Vec<u32> = reader
+            .read_indices()
+            .map_or_else(|| (0..count as u32).collect(), |i| i.into_u32().collect());
+        if positions.len() != count
+            || inds.iter().any(|i| *i as usize >= count)
+            || positions.iter().flatten().any(|v| !v.is_finite())
+        {
+            return Err(error("invalid positions or indices"));
+        }
+        let normals = reader.read_normals().map(|n| n.collect::<Vec<_>>());
+        let uv = reader
+            .read_tex_coords(0)
+            .map(|v| v.into_f32().collect::<Vec<_>>());
+        if normals
+            .as_ref()
+            .is_some_and(|n| n.len() != count || n.iter().flatten().any(|v| !v.is_finite()))
+            || uv
+                .as_ref()
+                .is_some_and(|n| n.len() != count || n.iter().flatten().any(|v| !v.is_finite()))
+        {
+            return Err(error("invalid normals/UVs"));
+        }
+        // COLOR_0 (RGB or RGBA; float or normalised integers) is linear.
+        if let Some(a) = primitive.get(&gltf::Semantic::Colors(0)) {
+            check_type(
+                &a,
+                "COLOR_0",
+                &[DataType::F32, DataType::U8, DataType::U16],
+                &[Dimensions::Vec3, Dimensions::Vec4],
+            )?;
+        }
+        let colors = reader
+            .read_colors(0)
+            .map(|c| c.into_rgba_f32().collect::<Vec<_>>());
+        if colors
+            .as_ref()
+            .is_some_and(|c| c.len() != count || c.iter().flatten().any(|v| !v.is_finite()))
+        {
+            return Err(error("invalid COLOR_0"));
+        }
+        let skin_weights = if self.import_animation {
+            read_skin_weights(&reader, primitive, count, self.lenient)?
+        } else {
+            None
+        };
+        let material = primitive.material().index().unwrap_or(default_material);
+        if uv.is_none()
+            && !self.lenient
+            && (model.materials[material].base_texture.is_some()
+                || model.materials[material].normal_texture.is_some())
+        {
+            return Err(error("textured primitive has no TEXCOORD_0"));
+        }
+        let final_count = if normals.is_some() {
+            count
+        } else {
+            index_count
+        };
+        if final_count > l.max_vertices.saturating_sub(used.vertices) {
+            return Err(budget("decoded vertex budget exceeded"));
+        }
+        let mut skin_out = skin_weights.clone();
+        let mut colors_out = colors.clone();
+        let (verts, inds) = if let Some(normals) = normals {
+            (
+                positions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| ModelVertex {
+                        position: *p,
+                        normal: normals[i],
+                        uv: uv.as_ref().map_or([0.; 2], |u| u[i]),
                     })
-                {
-                    return Err(error("invalid normals/UVs"));
+                    .collect(),
+                inds,
+            )
+        } else {
+            let mut verts = Vec::with_capacity(final_count);
+            for face in inds.as_chunks::<3>().0 {
+                let a = positions[face[0] as usize];
+                let b = positions[face[1] as usize];
+                let c = positions[face[2] as usize];
+                let ab = std::array::from_fn::<_, 3, _>(|i| f64::from(b[i]) - f64::from(a[i]));
+                let ac = std::array::from_fn::<_, 3, _>(|i| f64::from(c[i]) - f64::from(a[i]));
+                let n = [
+                    ab[1] * ac[2] - ab[2] * ac[1],
+                    ab[2] * ac[0] - ab[0] * ac[2],
+                    ab[0] * ac[1] - ab[1] * ac[0],
+                ];
+                let length = n.iter().map(|v| v * v).sum::<f64>().sqrt();
+                let flat = length == 0. || !length.is_finite();
+                if flat && !self.lenient {
+                    return Err(error("cannot generate a normal for a degenerate triangle"));
                 }
-                // COLOR_0 (RGB or RGBA; float or normalised integers) is linear.
-                let colors = reader
-                    .read_colors(0)
-                    .map(|c| c.into_rgba_f32().collect::<Vec<_>>());
-                if colors
-                    .as_ref()
-                    .is_some_and(|c| c.len() != count || c.iter().flatten().any(|v| !v.is_finite()))
-                {
-                    return Err(error("invalid COLOR_0"));
+                for i in face {
+                    verts.push(ModelVertex {
+                        position: positions[*i as usize],
+                        normal: if flat {
+                            [0., 1., 0.]
+                        } else {
+                            n.map(|v| (v / length) as f32)
+                        },
+                        uv: uv.as_ref().map_or([0.; 2], |u| u[*i as usize]),
+                    });
                 }
-                let skin_weights = if self.import_animation {
-                    read_skin_weights(&reader, &primitive, count, self.lenient)?
-                } else {
-                    None
-                };
-                let material = primitive.material().index().unwrap_or(default_material);
-                if uv.is_none()
-                    && !self.lenient
-                    && (model.materials[material].base_texture.is_some()
-                        || model.materials[material].normal_texture.is_some())
-                {
-                    return Err(error("textured primitive has no TEXCOORD_0"));
-                }
-                let final_count = if normals.is_some() {
-                    count
-                } else {
-                    index_count
-                };
-                if final_count > l.max_vertices.saturating_sub(vertices) {
-                    return Err(budget("decoded vertex budget exceeded"));
-                }
-                let mut skin_out = skin_weights.clone();
-                let mut colors_out = colors.clone();
-                let (verts, inds) = if let Some(normals) = normals {
-                    (
-                        positions
-                            .iter()
-                            .enumerate()
-                            .map(|(i, p)| ModelVertex {
-                                position: *p,
-                                normal: normals[i],
-                                uv: uv.as_ref().map_or([0.; 2], |u| u[i]),
-                            })
-                            .collect(),
-                        inds,
-                    )
-                } else {
-                    let mut verts = Vec::with_capacity(final_count);
-                    for face in inds.as_chunks::<3>().0 {
-                        let a = positions[face[0] as usize];
-                        let b = positions[face[1] as usize];
-                        let c = positions[face[2] as usize];
-                        let ab =
-                            std::array::from_fn::<_, 3, _>(|i| f64::from(b[i]) - f64::from(a[i]));
-                        let ac =
-                            std::array::from_fn::<_, 3, _>(|i| f64::from(c[i]) - f64::from(a[i]));
-                        let n = [
-                            ab[1] * ac[2] - ab[2] * ac[1],
-                            ab[2] * ac[0] - ab[0] * ac[2],
-                            ab[0] * ac[1] - ab[1] * ac[0],
-                        ];
-                        let length = n.iter().map(|v| v * v).sum::<f64>().sqrt();
-                        let flat = length == 0. || !length.is_finite();
-                        if flat && !self.lenient {
-                            return Err(error(
-                                "cannot generate a normal for a degenerate triangle",
-                            ));
-                        }
-                        for i in face {
-                            verts.push(ModelVertex {
-                                position: positions[*i as usize],
-                                normal: if flat {
-                                    [0., 1., 0.]
-                                } else {
-                                    n.map(|v| (v / length) as f32)
-                                },
-                                uv: uv.as_ref().map_or([0.; 2], |u| u[*i as usize]),
-                            });
-                        }
-                    }
-                    if let Some(colors) = &colors {
-                        colors_out = Some(inds.iter().map(|i| colors[*i as usize]).collect());
-                    }
-                    if let Some(skin) = &skin_weights {
-                        skin_out = Some(ModelSkinWeights {
-                            joints: inds.iter().map(|i| skin.joints[*i as usize]).collect(),
-                            weights: inds.iter().map(|i| skin.weights[*i as usize]).collect(),
-                        });
-                    }
-                    (verts, (0..final_count as u32).collect())
-                };
-                vertices += final_count;
-                indices += index_count;
-                mesh_parts.push(model.primitives.len());
-                model.primitives.push(ModelPrimitive {
-                    name: mesh.name().unwrap_or("mesh").into(),
-                    vertices: verts,
-                    indices: inds,
-                    material,
-                    skin: skin_out,
-                    colors: colors_out,
+            }
+            if let Some(colors) = &colors {
+                colors_out = Some(inds.iter().map(|i| colors[*i as usize]).collect());
+            }
+            if let Some(skin) = &skin_weights {
+                skin_out = Some(ModelSkinWeights {
+                    joints: inds.iter().map(|i| skin.joints[*i as usize]).collect(),
+                    weights: inds.iter().map(|i| skin.weights[*i as usize]).collect(),
                 });
             }
-            meshes.push(mesh_parts);
-        }
+            (verts, (0..final_count as u32).collect())
+        };
+        used.vertices += final_count;
+        used.indices += index_count;
+        model.primitives.push(ModelPrimitive {
+            name: name.into(),
+            vertices: verts,
+            indices: inds,
+            material,
+            skin: skin_out,
+            colors: colors_out,
+        });
+        Ok(Some(model.primitives.len() - 1))
+    }
+
+    fn place_instances(
+        &self,
+        file: &gltf::Gltf,
+        meshes: &[Vec<usize>],
+        model: &mut Model3D,
+    ) -> Result<(), AssetError> {
+        let l = self.limits;
         let scene = if let Some(index) = self.scene {
             Some(
                 file.scenes()
@@ -612,7 +548,7 @@ impl GltfLoader {
         if let Some(scene) = scene {
             let mut stack: Vec<_> = scene
                 .nodes()
-                .map(|n| (n, identity(), Vec::<usize>::new()))
+                .map(|n| (n, IDENTITY, Vec::<usize>::new()))
                 .collect();
             // Reverse roots/children so extracted draws retain the authored order.
             stack.reverse();
@@ -620,7 +556,7 @@ impl GltfLoader {
                 if ancestors.len() >= l.max_depth || ancestors.contains(&node.index()) {
                     return Err(error("node graph is cyclic or exceeds depth budget"));
                 }
-                let transform = multiply(parent, node.transform().matrix());
+                let transform = multiply_matrices(parent, node.transform().matrix());
                 if transform.iter().flatten().any(|v| !v.is_finite())
                     || transform[0][3] != 0.
                     || transform[1][3] != 0.
@@ -650,23 +586,9 @@ impl GltfLoader {
                 }
             }
         }
-        if model.primitives.is_empty() {
-            return Err(error("model has no triangle geometry"));
-        }
-        self.import_nodes(&file, &meshes, &mut model)?;
-        if self.import_animation {
-            self.import_skins(&file, &buffers, &mut model)?;
-            self.import_animations(&file, &buffers, &mut model)?;
-        }
-        model.dependencies = c.read_dependencies();
-        model.warnings.push(
-            "PBR data is retained; classic rendering requires an explicit approximation policy"
-                .into(),
-        );
-        Ok(model)
+        Ok(())
     }
-}
-impl GltfLoader {
+
     fn import_nodes(
         &self,
         file: &gltf::Gltf,
@@ -699,7 +621,7 @@ impl GltfLoader {
                 translation,
                 rotation,
                 scale,
-                world: IDENTITY_MATRIX,
+                world: IDENTITY,
                 primitives: node
                     .mesh()
                     .map(|mesh| meshes[mesh.index()].clone())
@@ -725,10 +647,14 @@ impl GltfLoader {
             if joints.is_empty() || joints.len() > self.limits.max_joints {
                 return Err(budget("skin joint count is empty or exceeds budget"));
             }
+            if let Some(a) = skin.inverse_bind_matrices() {
+                let what = "inverse bind matrices";
+                check_type(&a, what, &[DataType::F32], &[Dimensions::Mat4])?;
+            }
             let reader = skin.reader(|b| Some(buffers[b.index()].as_slice()));
             let inverse: Vec<[[f32; 4]; 4]> = match reader.read_inverse_bind_matrices() {
                 Some(matrices) => matrices.collect(),
-                None => vec![IDENTITY_MATRIX; joints.len()],
+                None => vec![IDENTITY; joints.len()],
             };
             if inverse.len() != joints.len()
                 || inverse.iter().flatten().flatten().any(|v| !v.is_finite())
@@ -793,6 +719,27 @@ impl GltfLoader {
                     Interpolation::Linear => ModelInterpolation::Linear,
                     Interpolation::CubicSpline => ModelInterpolation::CubicSpline,
                 };
+                let sampler = channel.sampler();
+                let what = "animation times";
+                check_type(
+                    &sampler.input(),
+                    what,
+                    &[DataType::F32],
+                    &[Dimensions::Scalar],
+                )?;
+                let (types, dimensions) = if target == ModelChannelTarget::Rotation {
+                    let types: &[_] = &[
+                        DataType::F32,
+                        DataType::I8,
+                        DataType::U8,
+                        DataType::I16,
+                        DataType::U16,
+                    ];
+                    (types, Dimensions::Vec4)
+                } else {
+                    (&[DataType::F32][..], Dimensions::Vec3)
+                };
+                check_type(&sampler.output(), "animation values", types, &[dimensions])?;
                 let reader = channel.reader(|b| Some(buffers[b.index()].as_slice()));
                 let times: Vec<f32> = reader
                     .read_inputs()
@@ -853,12 +800,159 @@ impl GltfLoader {
     }
 }
 
-const IDENTITY_MATRIX: [[f32; 4]; 4] = [
-    [1., 0., 0., 0.],
-    [0., 1., 0., 0.],
-    [0., 0., 1., 0.],
-    [0., 0., 0., 1.],
-];
+/// Every node has one parent, and no path is longer than `max_depth`.
+fn check_graph(file: &gltf::Gltf, max_depth: usize) -> Result<(), AssetError> {
+    let mut parents = vec![0usize; file.nodes().len()];
+    for node in file.nodes() {
+        for child in node.children() {
+            parents[child.index()] += 1;
+            if parents[child.index()] > 1 {
+                return Err(error("node has multiple parents"));
+            }
+        }
+    }
+    let mut finished = vec![false; file.nodes().len()];
+    for node in file.nodes() {
+        let mut check = vec![(node, Vec::<usize>::new())];
+        while let Some((node, mut ancestors)) = check.pop() {
+            if ancestors.contains(&node.index()) || ancestors.len() >= max_depth {
+                return Err(error("node graph is cyclic or exceeds depth budget"));
+            }
+            if finished[node.index()] {
+                continue;
+            }
+            finished[node.index()] = true;
+            ancestors.push(node.index());
+            for child in node.children() {
+                check.push((child, ancestors.clone()));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_buffers(
+    file: &gltf::Gltf,
+    c: &LoadContext<'_>,
+    max_bytes: usize,
+) -> Result<Vec<Vec<u8>>, AssetError> {
+    let mut buffers = Vec::new();
+    let mut total = 0usize;
+    for buffer in file.buffers() {
+        let remaining = max_bytes.saturating_sub(total);
+        if buffer.length() > remaining {
+            return Err(budget("model buffer byte budget exceeded"));
+        }
+        let bytes = match buffer.source() {
+            gltf::buffer::Source::Bin => file
+                .blob
+                .as_ref()
+                .ok_or_else(|| error("missing GLB binary chunk"))?
+                .clone(),
+            gltf::buffer::Source::Uri(uri) => read_uri(c, uri, remaining)?,
+        };
+        total = total
+            .checked_add(bytes.len())
+            .ok_or_else(|| budget("buffer byte overflow"))?;
+        if total > max_bytes || bytes.len() < buffer.length() {
+            return Err(error("buffer is truncated or exceeds budget"));
+        }
+        buffers.push(bytes);
+    }
+    Ok(buffers)
+}
+
+fn check_accessors(
+    file: &gltf::Gltf,
+    buffers: &[Vec<u8>],
+    lenient: bool,
+) -> Result<(), AssetError> {
+    // Validate ranges before the gltf utility readers see any bytes. Sparse
+    // accessors are explicitly rejected rather than relying on unchecked reads.
+    for view in file.views() {
+        let end = view
+            .offset()
+            .checked_add(view.length())
+            .ok_or_else(|| error("buffer view overflow"))?;
+        if end > file.buffers().nth(view.buffer().index()).unwrap().length()
+            || end > buffers[view.buffer().index()].len()
+        {
+            return Err(error("buffer view is outside its buffer"));
+        }
+    }
+    // A lenient load may skip accessors it can't read, but not use them.
+    let used = accessors_read(file);
+    for accessor in file.accessors() {
+        if lenient && !used.contains(&accessor.index()) {
+            continue;
+        }
+        if accessor.sparse().is_some() {
+            return Err(error(
+                "sparse accessors are not supported by the static loader",
+            ));
+        }
+        let view = accessor
+            .view()
+            .ok_or_else(|| error("accessor has no buffer view"))?;
+        let stride = view.stride().unwrap_or(accessor.size());
+        if stride < accessor.size() {
+            return Err(error("accessor stride is smaller than an element"));
+        }
+        let end = accessor
+            .count()
+            .checked_sub(1)
+            .ok_or_else(|| error("accessor is empty"))?
+            .checked_mul(stride)
+            .and_then(|n| n.checked_add(accessor.offset()))
+            .and_then(|n| n.checked_add(accessor.size()))
+            .ok_or_else(|| error("accessor range overflow"))?;
+        if end > view.length() {
+            return Err(error("accessor is outside its buffer view"));
+        }
+    }
+    Ok(())
+}
+
+fn read_textures(file: &gltf::Gltf) -> Vec<ModelTexture> {
+    let mut textures = Vec::new();
+    for texture in file.textures() {
+        use gltf::texture::{MagFilter, MinFilter, WrappingMode};
+        let sampler = texture.sampler();
+        let (min, mip) = match sampler
+            .min_filter()
+            .unwrap_or(MinFilter::LinearMipmapLinear)
+        {
+            MinFilter::Nearest => (TextureFilter::Nearest, None),
+            MinFilter::Linear => (TextureFilter::Linear, None),
+            MinFilter::NearestMipmapNearest => {
+                (TextureFilter::Nearest, Some(TextureFilter::Nearest))
+            }
+            MinFilter::LinearMipmapNearest => (TextureFilter::Linear, Some(TextureFilter::Nearest)),
+            MinFilter::NearestMipmapLinear => (TextureFilter::Nearest, Some(TextureFilter::Linear)),
+            MinFilter::LinearMipmapLinear => (TextureFilter::Linear, Some(TextureFilter::Linear)),
+        };
+        let wrap = |v| match v {
+            WrappingMode::ClampToEdge => TextureWrap::Clamp,
+            WrappingMode::Repeat => TextureWrap::Repeat,
+            WrappingMode::MirroredRepeat => TextureWrap::Mirror,
+        };
+        textures.push(ModelTexture {
+            image: texture.source().index(),
+            sampler: ModelSampler {
+                min,
+                mag: if sampler.mag_filter() == Some(MagFilter::Nearest) {
+                    TextureFilter::Nearest
+                } else {
+                    TextureFilter::Linear
+                },
+                mip,
+                wrap_u: wrap(sampler.wrap_s()),
+                wrap_v: wrap(sampler.wrap_t()),
+            },
+        });
+    }
+    textures
+}
 
 /// The accessors an import reads: everything but morph targets.
 fn accessors_read(file: &gltf::Gltf) -> std::collections::HashSet<usize> {
@@ -881,6 +975,20 @@ fn accessors_read(file: &gltf::Gltf) -> std::collections::HashSet<usize> {
     used
 }
 
+/// The readers of the gltf crate panic on a type that the attribute can't have.
+fn check_type(
+    accessor: &gltf::Accessor<'_>,
+    what: &str,
+    types: &[DataType],
+    dimensions: &[Dimensions],
+) -> Result<(), AssetError> {
+    if types.contains(&accessor.data_type()) && dimensions.contains(&accessor.dimensions()) {
+        Ok(())
+    } else {
+        Err(error(format!("{what}: unsupported accessor type")))
+    }
+}
+
 fn read_skin_weights<'a, 's, F>(
     reader: &gltf::mesh::Reader<'a, 's, F>,
     primitive: &gltf::Primitive<'_>,
@@ -890,10 +998,18 @@ fn read_skin_weights<'a, 's, F>(
 where
     F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
 {
-    let has_joints = primitive.get(&gltf::Semantic::Joints(0)).is_some();
-    let has_weights = primitive.get(&gltf::Semantic::Weights(0)).is_some();
-    if !has_joints && !has_weights {
+    let joints = primitive.get(&gltf::Semantic::Joints(0));
+    let weights = primitive.get(&gltf::Semantic::Weights(0));
+    if joints.is_none() && weights.is_none() {
         return Ok(None);
+    }
+    if let Some(a) = joints {
+        let types = [DataType::U8, DataType::U16];
+        check_type(&a, "JOINTS_0", &types, &[Dimensions::Vec4])?;
+    }
+    if let Some(a) = weights {
+        let types = [DataType::F32, DataType::U8, DataType::U16];
+        check_type(&a, "WEIGHTS_0", &types, &[Dimensions::Vec4])?;
     }
     // The first four influences are the strongest in every common exporter.
     if primitive.get(&gltf::Semantic::Joints(1)).is_some() && !lenient {
@@ -963,15 +1079,4 @@ fn read_uri(c: &LoadContext<'_>, uri: &str, max: usize) -> Result<Vec<u8>, Asset
             .map_err(|e| error(e.to_string()))?;
         c.read_relative(&path, max).map(|(_, b)| b)
     }
-}
-fn identity() -> [[f32; 4]; 4] {
-    [
-        [1., 0., 0., 0.],
-        [0., 1., 0., 0.],
-        [0., 0., 1., 0.],
-        [0., 0., 0., 1.],
-    ]
-}
-fn multiply(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
-    std::array::from_fn(|c| std::array::from_fn(|r| (0..4).map(|i| a[i][r] * b[c][i]).sum()))
 }

@@ -136,26 +136,8 @@ pub trait ContentRecord: serde::de::DeserializeOwned + Send + Sync + 'static {
     fn validate(&self, _validator: &mut Validator) {}
 }
 
-/// File format of table sources.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContentFormat {
-    #[cfg(feature = "toml")]
-    Toml,
-    #[cfg(feature = "json")]
-    Json,
-}
-
-impl ContentFormat {
-    pub fn from_path(path: &Path) -> Option<Self> {
-        match path.extension()?.to_str()? {
-            #[cfg(feature = "toml")]
-            "toml" => Some(Self::Toml),
-            #[cfg(feature = "json")]
-            "json" => Some(Self::Json),
-            _ => None,
-        }
-    }
-}
+/// File format of table sources: the same as of config files.
+pub type ContentFormat = crate::FileFormat;
 
 /// Validated records of one type, in file order, indexed by id.
 #[derive(Debug)]
@@ -224,7 +206,8 @@ impl<T: ContentRecord> ContentTable<T> {
                     .map(|v| serde_json::to_value(v).map_err(|e| fail(e.to_string())))
                     .collect::<Result<_, _>>()?
             }
-            #[cfg(feature = "json")]
+            #[cfg(not(feature = "toml"))]
+            ContentFormat::Toml => return Err(fail("the program can't read TOML".into())),
             ContentFormat::Json => {
                 let mut doc: BTreeMap<String, serde_json::Value> =
                     serde_json::from_str(source).map_err(|e| fail(e.to_string()))?;

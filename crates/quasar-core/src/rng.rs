@@ -29,10 +29,7 @@ use std::ops::Range;
 #[inline]
 pub fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
+    crate::noise::hash_u64(*state)
 }
 
 /// Deterministic xoshiro256** generator. See the module docs.
@@ -204,7 +201,7 @@ impl Rng {
         let value = range.start + (range.end - range.start) * self.next_f32();
         // Rounding can land exactly on `end`; keep the interval half-open.
         if value >= range.end {
-            range.start.max(f32::from_bits(range.end.to_bits() - 1))
+            range.start.max(range.end.next_down())
         } else {
             value
         }
@@ -218,7 +215,7 @@ impl Rng {
         }
         let value = range.start + (range.end - range.start) * self.next_f64();
         if value >= range.end {
-            range.start.max(f64::from_bits(range.end.to_bits() - 1))
+            range.start.max(range.end.next_down())
         } else {
             value
         }
@@ -426,6 +423,34 @@ mod tests {
         assert_eq!(rng.range_f32(2.0..1.0), 2.0);
         assert_eq!(rng.range_f64(f64::NAN..1.0).to_bits(), f64::NAN.to_bits());
         assert_eq!(rng.below_u64(0), 0);
+    }
+
+    #[test]
+    fn float_ranges_never_reach_their_end() {
+        // The first output of these states is the largest `next_u64` value,
+        // so rounding lands on the end of a narrow range far from zero.
+        fn largest() -> Rng {
+            let s1 = u64::MAX
+                .wrapping_mul(0x8E38_E38E_38E3_8E39)
+                .rotate_right(7)
+                .wrapping_mul(0xCCCC_CCCC_CCCC_CCCD);
+            let rng = Rng::from_state([1, s1, 0, 0]).unwrap();
+            assert_eq!(rng.clone().next_u64(), u64::MAX);
+            rng
+        }
+        for range in [
+            -1000.0..-999.0,
+            1000.0..1001.0,
+            -1.0..0.0,
+            -f32::from_bits(1)..0.0,
+        ] {
+            let value = largest().range_f32(range.clone());
+            assert!(range.contains(&value), "{value} is not in {range:?}");
+        }
+        for range in [-1e6..-999_999.0, 1e6..1_000_001.0, -f64::from_bits(1)..0.0] {
+            let value = largest().range_f64(range.clone());
+            assert!(range.contains(&value), "{value} is not in {range:?}");
+        }
     }
 
     #[test]

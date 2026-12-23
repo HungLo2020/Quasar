@@ -2,8 +2,8 @@
 
 use quasar_text::{FontData, FontStack};
 use quasar_ui::{
-    Edges, Layer, LayoutItem, ShapedTextMeasure, TextMeasure, TextStyle, Ui, UiInput, UiText,
-    UiTextStyles, Widget,
+    Edges, Layer, LayoutItem, PaintCommand, ShapedTextMeasure, TextMeasure, TextStyle, Ui, UiInput,
+    UiText, UiTextStyles, Widget,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -271,6 +271,33 @@ fn ime_preedit_is_rendered_without_mutating_committed_text() {
     match &node.widget {
         Widget::TextInput { text, .. } => assert_eq!(text, "base"),
         _ => unreachable!(),
+    }
+    let painted = ui.paint_list(&measure);
+    let texts = painted.iter().filter_map(|command| match command {
+        PaintCommand::Text { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    assert_eq!(texts.collect::<Vec<_>>(), ["base", "かな"]);
+}
+
+#[test]
+fn long_words_break_where_a_label_ends_and_are_measured_so() {
+    let measure = measure();
+    let limit = 100.0;
+    for text in [
+        "https://example.com/a/very/long/address",
+        "See Donaudampfschifffahrtsgesellschaft now\nand here",
+        "one two three four five six seven",
+        "",
+    ] {
+        let lines = measure.wrap_lines(text, TextStyle::Body, 16.0, limit);
+        let width = |line: &String| measure.measure_style(line, TextStyle::Body, 16.0).x;
+        assert!(lines.iter().all(|line| width(line) <= limit), "{lines:?}");
+        let letters = |text: &str| text.split_whitespace().collect::<String>();
+        assert_eq!(letters(&lines.concat()), letters(text));
+        let whole = measure.measure_wrapped(text, TextStyle::Body, 16.0, limit);
+        let line = measure.measure_style("M", TextStyle::Body, 16.0).y;
+        assert_eq!(whole.y, line * lines.len() as f32, "{lines:?}");
     }
 }
 

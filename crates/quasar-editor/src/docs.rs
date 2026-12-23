@@ -8,22 +8,20 @@
 //! undo history: `undo` and `redo` step through scene edits and document
 //! edits in the order they happened. `doc.save` writes changed documents.
 //!
-//! **Files changed by someone else.** The editor remembers each open
-//! file's size, time and content hash. [`Documents::check_disk`] (run by
-//! the window about once a second, and by `doc.check`) reloads a document
-//! whose file changed when it has no unsaved changes, and otherwise marks
-//! it in *conflict*: `doc.save` then refuses to overwrite the other
-//! change until `doc.save force=true` (keep mine) or `doc.reload` (take
-//! the file's).
+//! **Files changed by someone else.** The editor remembers what each open
+//! file held. `doc.save` refuses to overwrite another program's change
+//! until `doc.save force=true` (keep mine) or `doc.reload` (take the
+//! file's). [`Documents::check_disk`] (run by the window about once a
+//! second, and by `doc.check`) reloads a document whose file changed when it
+//! has no unsaved changes, and otherwise marks it in *conflict*.
 //!
 //! **Autosave and recovery.** [`Documents::autosave`] (the window runs it
 //! every [`AUTOSAVE_SECONDS`] while something is unsaved, and `doc.autosave`
 //! runs it now) writes each changed document to a recovery folder, never
-//! over the file itself. Saving or closing a document deletes its
-//! recovery copy. If the editor stops with unsaved changes, opening the
-//! file again reports `recovery` in `doc.list`; `doc.recover` loads the
-//! recovered contents as unsaved changes, `doc.recover discard=true`
-//! deletes them.
+//! over the file itself; see [`crate::recovery`].
+use crate::recovery::{RecoveryInfo, Slot, Store};
+use crate::watched::{Found, Watched, in_conflict};
+use quasar_storage::{SaveError, SaveProblem};
 use serde_json::{Value, json};
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -107,14 +105,6 @@ impl std::fmt::Debug for DocumentKind {
     }
 }
 
-/// What a file on disk looked like when the editor last read or wrote it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DiskStamp {
-    len: u64,
-    modified: Option<std::time::SystemTime>,
-    hash: u64,
-}
-
 /// FNV-1a: stable across runs (recovery descriptions store it).
 pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -122,15 +112,6 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
         h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
     }
     h
-}
-
-fn stamp_of(file: &Path, bytes: &[u8]) -> DiskStamp {
-    let meta = std::fs::metadata(file).ok();
-    DiskStamp {
-        len: bytes.len() as u64,
-        modified: meta.and_then(|m| m.modified().ok()),
-        hash: hash_bytes(bytes),
-    }
 }
 
 /// What [`Documents::check_disk`] found for one document.
@@ -157,7 +138,7 @@ impl DiskChange {
         match self {
             Self::Reloaded(p) => format!("{p} changed on disk; reloaded"),
             Self::Conflict(p) => format!(
-                "{p} changed on disk under your unsaved edits: doc.reload takes the file's version, doc.save force=true keeps yours"
+                "{p} changed on disk under your unsaved edits: load it again to take the file's version, or save with force to keep yours"
             ),
             Self::Missing(p) => format!("{p} was deleted or moved on disk"),
         }
@@ -173,37 +154,36 @@ impl DiskChange {
     }
 }
 
-/// A recovery copy's description, stored next to it.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct RecoveryInfo {
-    /// The document's path under the asset root.
-    pub path: String,
-    pub kind: String,
-    /// The content hash of the file the unsaved changes were made to.
-    pub base_hash: u64,
-    /// Seconds since the Unix epoch when the copy was written.
-    pub written: u64,
-}
-
 struct Open {
     kind: String,
     live: bool,
-    file: PathBuf,
     doc: Box<dyn Document>,
-    /// Operations applied since opening, minus those undone.
-    depth: i64,
-    saved: i64,
-    /// The file as last read or written.
-    disk: Option<DiskStamp>,
-    /// The file changed (or went) on disk under unsaved changes.
-    conflict: bool,
-    /// `depth` when this editor last wrote a recovery copy.
-    autosaved: Option<i64>,
+    /// Which contents it has: every new operation makes a new number, and
+    /// undo and redo go back to the ones they had.
+    state: u64,
+    /// The last number given.
+    last: u64,
+    /// The number of the contents in the file, when it is one of these.
+    saved: Option<u64>,
+    disk: Watched,
     /// Takes back an operation that is only being tried.
     trial: Option<Value>,
-    /// A recovery copy left by an earlier editor, not yet recovered.
-    recovery: Option<RecoveryInfo>,
+    copy: Slot,
 }
+
+impl Open {
+    fn is_dirty(&self) -> bool {
+        self.saved != Some(self.state)
+    }
+
+    fn new_state(&mut self) -> u64 {
+        self.last += 1;
+        self.last
+    }
+}
+
+/// A document's contents before and after an edit, see [`Open::state`].
+pub(crate) type States = (u64, u64);
 
 /// One step of the shared history.
 #[derive(Clone, Debug, PartialEq)]
@@ -213,6 +193,7 @@ pub(crate) enum Step {
         path: String,
         op: Value,
         undo: Value,
+        states: States,
     },
 }
 
@@ -223,7 +204,7 @@ pub struct Documents {
     open: BTreeMap<String, Open>,
     pub(crate) undo: Vec<Step>,
     pub(crate) redo: Vec<Step>,
-    recovery_dir: Option<PathBuf>,
+    copies: Option<Store>,
 }
 
 impl std::fmt::Debug for Documents {
@@ -253,37 +234,6 @@ pub fn clean_path(path: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
-/// The recovery copy and its description for a document path.
-fn recovery_files(dir: &Path, path: &str) -> (PathBuf, PathBuf) {
-    let name: String = path
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '~'
-            }
-        })
-        .collect();
-    let name = format!("{name}.{:016x}", hash_bytes(path.as_bytes()));
-    (
-        dir.join(format!("{name}.data")),
-        dir.join(format!("{name}.json")),
-    )
-}
-
-fn read_recovery_info(dir: &Path, path: &str) -> Option<RecoveryInfo> {
-    let (data, meta) = recovery_files(dir, path);
-    let info: RecoveryInfo = serde_json::from_slice(&std::fs::read(meta).ok()?).ok()?;
-    (info.path == path && data.is_file()).then_some(info)
-}
-
-fn remove_recovery(dir: &Path, path: &str) {
-    let (data, meta) = recovery_files(dir, path);
-    let _ = std::fs::remove_file(meta);
-    let _ = std::fs::remove_file(data);
-}
-
 /// Writes one of the editor's own files; a crash leaves the previous copy.
 pub(crate) fn write_atomic(file: &Path, bytes: &[u8]) -> Result<(), String> {
     quasar_storage::write_atomic(file, bytes).map_err(|e| format!("{}: {e}", file.display()))
@@ -297,10 +247,23 @@ pub(crate) fn save(file: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| e.message)
 }
 
+/// Why the document `path` was not saved, and what to do about it.
+fn refused(path: &str, e: &SaveError) -> String {
+    match e.problem {
+        SaveProblem::Removed => {
+            format!("'{path}' is gone from disk: doc.save force=true writes it again")
+        }
+        _ if in_conflict(e) => format!(
+            "'{path}' changed on disk since the editor read it: doc.reload takes the file's version, doc.save force=true keeps yours"
+        ),
+        _ => e.message.clone(),
+    }
+}
+
 impl Drop for Documents {
     fn drop(&mut self) {
         for open in self.open.values().filter(|o| o.live) {
-            quasar_assets::drafts::set(&open.file, None);
+            quasar_assets::drafts::set(open.disk.path(), None);
         }
     }
 }
@@ -309,8 +272,11 @@ impl Documents {
     /// Shows the scene the document's unsaved changes, or its file again.
     fn show(&self, path: &str) {
         if let Some(open) = self.open.get(path).filter(|o| o.live) {
-            let unsaved = open.depth != open.saved || open.trial.is_some();
-            quasar_assets::drafts::set(&open.file, unsaved.then(|| open.doc.save().ok()).flatten());
+            let unsaved = open.is_dirty() || open.trial.is_some();
+            quasar_assets::drafts::set(
+                open.disk.path(),
+                unsaved.then(|| open.doc.save().ok()).flatten(),
+            );
         }
     }
 
@@ -353,43 +319,49 @@ impl Documents {
     }
 
     pub fn is_dirty(&self, path: &str) -> bool {
-        self.open.get(path).is_some_and(|o| o.depth != o.saved)
+        self.open.get(path).is_some_and(Open::is_dirty)
     }
 
     pub fn any_dirty(&self) -> bool {
-        self.open.values().any(|o| o.depth != o.saved)
+        self.open.values().any(Open::is_dirty)
     }
 
     /// Whether `path`'s file changed on disk under unsaved changes.
     pub fn has_conflict(&self, path: &str) -> bool {
-        self.open.get(path).is_some_and(|o| o.conflict)
+        self.open.get(path).is_some_and(|o| o.disk.conflict())
     }
 
     /// The recovery copy an earlier editor left for `path`, if any.
     pub fn recovery(&self, path: &str) -> Option<&RecoveryInfo> {
-        self.open.get(path).and_then(|o| o.recovery.as_ref())
+        self.open.get(path).and_then(|o| o.copy.waiting.as_ref())
     }
 
     /// Deletes the recovery copies this editor wrote for changed documents
     /// (not the ones an earlier editor left, which are still offered).
     pub fn drop_copies(&mut self) {
-        let Some(dir) = &self.recovery_dir else {
-            return;
-        };
         for (path, open) in &mut self.open {
-            if open.autosaved.take().is_some() && open.recovery.is_none() {
-                remove_recovery(dir, path);
-            }
+            open.copy
+                .remove(self.copies.as_ref(), &open.kind, Some(path));
         }
+    }
+
+    /// A changed document whose changes are in no recovery copy.
+    pub(crate) fn without_copy(&self) -> Option<&str> {
+        let changed = |(_, o): &(&String, &Open)| o.is_dirty() && !o.copy.holds(o.state);
+        self.open.iter().find(changed).map(|(p, _)| p.as_str())
     }
 
     /// Where recovery copies go (`None` turns autosave off).
     pub fn set_recovery_dir(&mut self, dir: Option<PathBuf>) {
-        self.recovery_dir = dir;
+        self.copies = dir.map(|dir| Store { dir });
     }
 
     pub fn recovery_dir(&self) -> Option<&Path> {
-        self.recovery_dir.as_deref()
+        self.copies.as_ref().map(|s| s.dir.as_path())
+    }
+
+    pub(crate) fn copies(&self) -> Option<&Store> {
+        self.copies.as_ref()
     }
 
     /// Opens `path` (relative to `root`) if it is not open yet, as `kind`
@@ -414,43 +386,56 @@ impl Documents {
         })?
         .clone();
         let file = root.join(&path);
-        let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let failed = |e| format!("{}: {e}", file.display());
+        let mut disk = Watched::new(&file).map_err(failed)?;
+        let bytes = std::fs::read(&file).map_err(failed)?;
+        disk.read(&bytes);
         let doc = (kind.load)(&file, &bytes).map_err(|e| format!("{path}: {e}"))?;
-        let recovery = self
-            .recovery_dir
-            .as_deref()
-            .and_then(|dir| read_recovery_info(dir, &path))
-            .filter(|r| r.kind == kind.name);
+        let copies = self.copies.as_ref();
+        let waiting = copies.and_then(|s| s.find(&kind.name, Some(&path)));
         self.open.insert(
             path.clone(),
             Open {
                 kind: kind.name,
                 live: kind.live,
                 trial: None,
-                disk: Some(stamp_of(&file, &bytes)),
-                file,
+                disk,
                 doc,
-                depth: 0,
-                saved: 0,
-                conflict: false,
-                autosaved: None,
-                recovery,
+                state: 0,
+                last: 0,
+                saved: Some(0),
+                copy: Slot::new(waiting),
             },
         );
         Ok(path)
     }
 
-    /// Applies `op` to an open document; returns its undo operation.
-    pub(crate) fn apply(&mut self, path: &str, op: &Value, forward: bool) -> Result<Value, String> {
-        let open = self
-            .open
-            .get_mut(path)
-            .ok_or_else(|| format!("'{path}' is not open"))?;
+    /// Applies `op` to an open document as a new edit; returns the operation
+    /// that undoes it and the states before and after, or `None` when it
+    /// changed nothing.
+    pub(crate) fn apply(
+        &mut self,
+        path: &str,
+        op: &Value,
+    ) -> Result<Option<(Value, States)>, String> {
+        let open = (self.open.get_mut(path)).ok_or_else(|| format!("'{path}' is not open"))?;
         let undo = open.doc.apply(op)?;
-        if undo.is_null() && forward {
-            return Ok(undo);
+        if undo.is_null() {
+            return Ok(None);
         }
-        open.depth += if forward { 1 } else { -1 };
+        let before = open.state;
+        open.state = open.new_state();
+        let after = open.state;
+        self.show(path);
+        Ok(Some((undo, (before, after))))
+    }
+
+    /// Applies `op`, which leads back (or on again) to `state`; returns the
+    /// operation that undoes it.
+    pub(crate) fn step(&mut self, path: &str, op: &Value, state: u64) -> Result<Value, String> {
+        let open = (self.open.get_mut(path)).ok_or_else(|| format!("'{path}' is not open"))?;
+        let undo = open.doc.apply(op)?;
+        open.state = state;
         self.show(path);
         Ok(undo)
     }
@@ -491,7 +476,8 @@ impl Documents {
 
     /// Writes `path` (or every changed document); returns the paths
     /// written. A document whose file changed on disk since the editor
-    /// read it is refused (see [`Documents::save_with`]).
+    /// read it is refused (see [`Documents::save_with`]); the others are
+    /// written all the same.
     pub fn save(&mut self, path: Option<&str>) -> Result<Vec<String>, String> {
         self.save_with(path, false)
     }
@@ -509,31 +495,35 @@ impl Documents {
             None => self
                 .open
                 .iter()
-                .filter(|(_, o)| o.depth != o.saved)
+                .filter(|(_, o)| o.is_dirty())
                 .map(|(p, _)| p.clone())
                 .collect(),
         };
-        if !force && let Some(p) = paths.iter().find(|p| self.open[*p].conflict) {
-            return Err(format!(
-                "'{p}' changed on disk since the editor read it: doc.reload takes the file's version, doc.save force=true keeps yours"
-            ));
-        }
-        for p in &paths {
-            let open = self.open.get_mut(p).expect("listed above");
-            let bytes = open.doc.save()?;
-            save(&open.file, &bytes)?;
-            open.saved = open.depth;
-            open.disk = Some(stamp_of(&open.file, &bytes));
-            open.conflict = false;
-            open.autosaved = None;
-            if open.recovery.is_none()
-                && let Some(dir) = &self.recovery_dir
-            {
-                remove_recovery(dir, p);
+        let mut written = Vec::new();
+        let mut failed = Vec::new();
+        for p in paths {
+            let open = self.open.get_mut(&p).expect("listed above");
+            let bytes = match open.doc.save() {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    failed.push(format!("{p}: {e}"));
+                    continue;
+                }
+            };
+            if let Err(e) = open.disk.save(&bytes, force) {
+                failed.push(refused(&p, &e));
+                continue;
             }
-            self.show(p);
+            open.saved = Some(open.state);
+            open.copy.remove(self.copies.as_ref(), &open.kind, Some(&p));
+            self.show(&p);
+            written.push(p);
         }
-        Ok(paths)
+        if failed.is_empty() {
+            Ok(written)
+        } else {
+            Err(failed.join("; "))
+        }
     }
 
     /// Forgets `path`; refuses unsaved changes unless `discard`.
@@ -542,20 +532,15 @@ impl Documents {
         if self.is_dirty(&path) && !discard {
             return Err(format!("'{path}' has unsaved changes"));
         }
-        let open = self
+        let mut open = self
             .open
             .remove(&path)
             .ok_or_else(|| format!("'{path}' is not open"))?;
         if open.live {
-            quasar_assets::drafts::set(&open.file, None);
+            quasar_assets::drafts::set(open.disk.path(), None);
         }
-        // A copy an earlier editor left stays until it is recovered or
-        // discarded; this editor's own copy goes with the changes.
-        if open.recovery.is_none()
-            && let Some(dir) = &self.recovery_dir
-        {
-            remove_recovery(dir, &path);
-        }
+        open.copy
+            .remove(self.copies.as_ref(), &open.kind, Some(&path));
         self.forget_steps(&path);
         Ok(())
     }
@@ -575,50 +560,16 @@ impl Documents {
         let paths: Vec<String> = self.open.keys().cloned().collect();
         for path in paths {
             let open = self.open.get_mut(&path).expect("listed");
-            let Some(known) = open.disk else {
-                continue;
+            let change = match open.disk.poll(open.is_dirty()) {
+                None => continue,
+                Some(Found::Conflict) => DiskChange::Conflict,
+                Some(Found::Missing) => DiskChange::Missing,
+                // A file another program is still writing may not parse yet:
+                // keep the old contents and try again on the next check.
+                Some(Found::Newer) if self.reload(&path).is_err() => continue,
+                Some(Found::Newer) => DiskChange::Reloaded,
             };
-            let Ok(meta) = std::fs::metadata(&open.file) else {
-                if !open.conflict {
-                    open.conflict = true;
-                    changes.push(DiskChange::Missing(path));
-                }
-                continue;
-            };
-            let modified = meta.modified().ok();
-            if meta.len() == known.len && modified == known.modified {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&open.file) else {
-                continue;
-            };
-            let now = stamp_of(&open.file, &bytes);
-            if now.hash == known.hash {
-                // Touched, not changed.
-                open.disk = Some(now);
-                if open.conflict && open.depth == open.saved {
-                    open.conflict = false;
-                }
-                continue;
-            }
-            if open.depth != open.saved {
-                // Keep the old hash: the file still differs from what the
-                // edits were made to.
-                open.disk = Some(DiskStamp {
-                    hash: known.hash,
-                    ..now
-                });
-                if !open.conflict {
-                    open.conflict = true;
-                    changes.push(DiskChange::Conflict(path));
-                }
-                continue;
-            }
-            // A file another program is still writing may not parse yet:
-            // keep the old contents and try again on the next check.
-            if self.replace(&path, &bytes, false).is_ok() {
-                changes.push(DiskChange::Reloaded(path));
-            }
+            changes.push(change(path));
         }
         changes
     }
@@ -631,14 +582,19 @@ impl Documents {
             .open
             .get(&path)
             .ok_or_else(|| format!("'{path}' is not open"))?;
-        let bytes =
-            std::fs::read(&open.file).map_err(|e| format!("{}: {e}", open.file.display()))?;
-        self.replace(&path, &bytes, false)
+        let file = open.disk.path();
+        let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        self.replace(&path, &bytes)?;
+        let open = self.open.get_mut(&path).expect("checked");
+        open.disk.read(&bytes);
+        open.saved = Some(open.state);
+        self.show(&path);
+        Ok(())
     }
 
-    /// Replaces an open document's contents with `bytes` (its file's, or
-    /// a recovery copy's when `unsaved`) and forgets its undo steps.
-    fn replace(&mut self, path: &str, bytes: &[u8], unsaved: bool) -> Result<(), String> {
+    /// Replaces an open document's contents with `bytes` as an unsaved change
+    /// and forgets its undo steps.
+    fn replace(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
         let open = self
             .open
             .get(path)
@@ -648,17 +604,11 @@ impl Documents {
             .iter()
             .find(|k| k.name == open.kind)
             .ok_or_else(|| format!("no document kind '{}'", open.kind))?;
-        let doc = (kind.load)(&open.file, bytes).map_err(|e| format!("{path}: {e}"))?;
+        let doc = (kind.load)(open.disk.path(), bytes).map_err(|e| format!("{path}: {e}"))?;
         let open = self.open.get_mut(path).expect("checked");
         open.doc = doc;
         open.trial = None;
-        open.depth = 0;
-        open.saved = if unsaved { -1 } else { 0 };
-        open.autosaved = None;
-        if !unsaved {
-            open.disk = Some(stamp_of(&open.file, bytes));
-            open.conflict = false;
-        }
+        open.state = open.new_state();
         self.show(path);
         self.forget_steps(path);
         Ok(())
@@ -666,70 +616,80 @@ impl Documents {
 
     /// Writes a recovery copy of every changed document not copied since
     /// its last change; returns their paths. Without a recovery folder it
-    /// does nothing.
+    /// does nothing, and never while a copy that an earlier editor left of
+    /// the document waits to be recovered or discarded.
     pub fn autosave(&mut self) -> Result<Vec<String>, String> {
-        let Some(dir) = self.recovery_dir.clone() else {
+        let Some(store) = &self.copies else {
             return Ok(Vec::new());
         };
         let mut written = Vec::new();
-        for (path, open) in &mut self.open {
-            if open.depth == open.saved || open.autosaved == Some(open.depth) {
-                continue;
-            }
-            let bytes = open.doc.save()?;
-            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            let (data, meta) = recovery_files(&dir, path);
-            let info = RecoveryInfo {
-                path: path.clone(),
-                kind: open.kind.clone(),
-                base_hash: open.disk.map_or(0, |d| d.hash),
-                written: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs()),
+        for (path, open) in self.open.iter_mut().filter(|(_, o)| o.is_dirty()) {
+            let copy = || {
+                let base = open.disk.base().cloned();
+                let info = RecoveryInfo::new(Some(path.clone()), &open.kind, base);
+                Ok((info, open.doc.save()?))
             };
-            // The contents first, then the description that points at them.
-            write_atomic(&data, &bytes)?;
-            write_atomic(
-                &meta,
-                &serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?,
-            )?;
-            open.autosaved = Some(open.depth);
-            // This editor's copy replaces an earlier editor's.
-            open.recovery = None;
-            written.push(path.clone());
+            if open.copy.write(store, open.state, copy)? {
+                written.push(path.clone());
+            }
         }
         Ok(written)
     }
 
     /// Loads the recovery copy of `path` as unsaved changes, or deletes it
-    /// with `discard`.
+    /// with `discard`. When the file changed after the changes in the copy
+    /// were made, the document is in conflict with it.
     pub fn recover(&mut self, path: &str, discard: bool) -> Result<(), String> {
         let path = clean_path(path)?;
-        let dir = self
-            .recovery_dir
-            .clone()
-            .ok_or("this editor keeps no recovery copies")?;
         let open = self
             .open
             .get(&path)
             .ok_or_else(|| format!("'{path}' is not open"))?;
-        if open.recovery.is_none() {
+        let Some(info) = open.copy.waiting.clone() else {
             return Err(format!("no recovery copy of '{path}'"));
-        }
+        };
+        let store = self.copies.clone();
+        let store = store.ok_or("this editor keeps no recovery copies")?;
         if !discard {
-            let (data, _) = recovery_files(&dir, &path);
-            let bytes = std::fs::read(&data).map_err(|e| format!("{}: {e}", data.display()))?;
-            self.replace(&path, &bytes, true)?;
+            self.replace(&path, &store.read(&info.kind, Some(&path))?)?;
         }
-        if let Some(open) = self.open.get_mut(&path) {
-            open.recovery = None;
+        let open = self.open.get_mut(&path).expect("checked");
+        open.copy.waiting = None;
+        if discard {
+            open.copy.remove(Some(&store), &info.kind, Some(&path));
+            return Ok(());
         }
+        open.disk.changes_of(info.base);
         // Recovered changes are unsaved: keep a copy until they are saved.
-        remove_recovery(&dir, &path);
-        if !discard {
-            self.autosave()?;
+        self.autosave().map(drop)
+    }
+
+    /// Follows the files and folders under the asset `from`, which are now
+    /// at `to` under `root`.
+    pub(crate) fn renamed(&mut self, root: &Path, from: &str, to: &str) {
+        let moved: Vec<(String, String)> = self
+            .open
+            .keys()
+            .filter_map(|p| Some((p.clone(), crate::refs::renamed(p, from, to)?)))
+            .collect();
+        for (old, new) in moved {
+            let mut open = self.open.remove(&old).expect("listed");
+            if open.live {
+                quasar_assets::drafts::set(open.disk.path(), None);
+            }
+            open.disk.rename(&root.join(&new));
+            open.copy
+                .rename(self.copies.as_ref(), &open.kind, Some(&old), Some(&new));
+            self.open.insert(new.clone(), open);
+            for step in self.undo.iter_mut().chain(&mut self.redo) {
+                if let Step::Doc { path, .. } = step
+                    && *path == old
+                {
+                    path.clone_from(&new);
+                }
+            }
+            self.show(&new);
         }
-        Ok(())
     }
 
     /// `doc.list`'s result.
@@ -738,12 +698,19 @@ impl Documents {
             self.open
                 .iter()
                 .map(|(p, o)| {
-                    json!({"path": p, "kind": o.kind, "dirty": o.depth != o.saved,
-                           "conflict": o.conflict, "recovery": o.recovery.as_ref().map(|r| r.written),
+                    json!({"path": p, "kind": o.kind, "dirty": o.is_dirty(),
+                           "conflict": o.disk.conflict(),
+                           "recovery": o.copy.waiting.as_ref().map(|r| r.written),
                            "summary": o.doc.summary()})
                 })
                 .collect(),
         )
+    }
+
+    /// Forgets the steps of scene edits: another scene is open.
+    pub(crate) fn forget_scene_steps(&mut self) {
+        self.undo.retain(|s| *s != Step::Scene);
+        self.redo.retain(|s| *s != Step::Scene);
     }
 
     /// Makes the step list agree with the scene's own undo depth: scene

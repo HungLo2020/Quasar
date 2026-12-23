@@ -1,7 +1,8 @@
 //! Things that sleep with their part of the world.
-use super::format::Format;
+use super::format::{Folder, Format};
 #[cfg(feature = "voxel")]
 use super::grids::{self, Ready, SleepingGrids};
+use super::names;
 use super::record::{self, Placer, Record};
 use crate::scenes::Scenes;
 use quasar_components::level::{level_name, places};
@@ -18,7 +19,6 @@ use quasar_jobs::JobHandle;
 use quasar_math::DVec3;
 use quasar_runtime::{EngineJobs, Role};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
 
 /// A cell is a square of the world's plan with sides this long. The plan of
 /// a level is seen from above, or from the front if there is a tile map in it.
@@ -29,7 +29,8 @@ const REGION: i32 = 16;
 /// doesn't fall asleep and wake up all the time at the edge.
 const SLACK: f32 = 24.0;
 
-/// The name of a level; none for the main one.
+/// The name of a level, cut if it is too [long](names::short); none for the
+/// main one.
 pub(super) type LevelName = Option<String>;
 type Cell = [i32; 2];
 /// The first and the last cell of a rectangle of the plan.
@@ -57,7 +58,7 @@ impl Region {
         let [x, z] = self.at;
         let level = match &self.level {
             None => "main".to_owned(),
-            Some(name) => format!("level-{}", super::file_name(name)),
+            Some(name) => format!("level-{}", names::file_name(name)),
         };
         format!("things/{level}/{x}.{z}.jsonl")
     }
@@ -67,7 +68,7 @@ impl Region {
         let mut parts = file.strip_prefix("things/")?.split('/');
         let level = match parts.next()? {
             "main" => None,
-            name => Some(super::from_file_name(name.strip_prefix("level-")?)?),
+            name => Some(names::from_file_name(name.strip_prefix("level-")?)?),
         };
         let (x, z) = parts.next()?.strip_suffix(".jsonl")?.split_once('.')?;
         Some(Self {
@@ -128,6 +129,9 @@ fn ship(grids: Vec<String>, area: Option<Area>) -> Option<Box<Ship>> {
 #[derive(Default)]
 struct Kept {
     cells: BTreeMap<Cell, Vec<Sleeper>>,
+    /// Lines of the file that make no sense to this version of the game. They
+    /// stay in the save.
+    unknown: Vec<Box<str>>,
     file: File,
 }
 
@@ -139,6 +143,9 @@ enum File {
     Read,
     There,
     Reading(JobHandle<Result<String, String>>),
+    /// Something that can't be read. It is tried again after the next save, or
+    /// when somebody comes back.
+    Damaged,
 }
 
 /// The things of a big world that are asleep because nobody is near (a
@@ -170,7 +177,7 @@ pub struct Sleepers {
     /// Regions that differ from their file.
     pub(super) changed: BTreeSet<Region>,
     /// The folder with the files.
-    pub(super) base: Option<PathBuf>,
+    pub(super) base: Option<Folder>,
     format: Format,
     /// Regions that things were awake in when the last save was made. Their
     /// files have those too.
@@ -227,10 +234,19 @@ impl Sleepers {
         all.any(|c| c.iter().any(|s| s.id == Some(id)))
     }
 
-    /// What could not be read when it was to wake up, in this game: things
-    /// that are lost, and ships that sleep on.
+    /// What could not be read when it was to wake up, in this game. It sleeps
+    /// on, and stays in the save.
     pub fn problems(&self) -> &[String] {
         &self.problems
+    }
+
+    /// Notes what went wrong, once.
+    pub(super) fn note(&mut self, problems: impl IntoIterator<Item = String>) {
+        for problem in problems {
+            if !self.problems.contains(&problem) {
+                self.problems.push(problem);
+            }
+        }
     }
 
     #[cfg(feature = "voxel")]
@@ -251,11 +267,14 @@ impl Sleepers {
 
     /// Forgets what sleeps in a level that is gone.
     pub(crate) fn forget(&mut self, level: &str) {
-        let of_it = |r: &Region| r.level.as_deref() == Some(level);
+        let level = names::short(level);
+        let of_it = |r: &Region| r.level.as_ref() == Some(&level);
         #[cfg(feature = "voxel")]
         for (region, kept) in self.regions.iter_mut().filter(|(r, _)| of_it(r)) {
             if let (false, Some(base)) = (matches!(kept.file, File::Read), &self.base) {
-                kept.take_in(self.format.text(base, &region.file()), &mut self.problems);
+                // For the names of the grids in it.
+                let text = self.format.text(base, &region.file());
+                kept.take_in(&text.unwrap_or_default(), &mut Vec::new());
             }
             for grid in kept.cells.values().flatten().flat_map(Sleeper::grids) {
                 self.grids.remove(grid);
@@ -273,7 +292,7 @@ impl Sleepers {
     }
 
     /// Everything sleeps in the files of a save.
-    pub(super) fn start(&mut self, base: PathBuf, files: impl Iterator<Item = Region>) {
+    pub(super) fn start(&mut self, base: Folder, files: impl Iterator<Item = Region>) {
         self.clear();
         self.base = Some(base);
         for region in files {
@@ -281,30 +300,30 @@ impl Sleepers {
         }
     }
 
-    /// The sleeping things of a region as lines, and what reads more of them
-    /// from its file.
-    pub(super) fn lines(&self, region: &Region) -> (String, Option<impl FnOnce() -> Text + use<>>) {
+    /// The sleeping things of a region as lines, and the save with its file if
+    /// that has more of them.
+    pub(super) fn lines(&self, region: &Region) -> (String, Option<Folder>) {
         let mut text = String::new();
         let Some(kept) = self.regions.get(region) else {
             return (text, None);
         };
-        for sleeper in kept.cells.values().flatten() {
-            text.push_str(&sleeper.line);
+        let asleep = kept.cells.values().flatten().map(|s| &s.line);
+        for line in asleep.chain(&kept.unknown) {
+            text.push_str(line);
             text.push('\n');
         }
         let more = match kept.file {
             File::Read => None,
-            _ => self.base.clone().map(|base| {
-                let (format, file) = (self.format.clone(), region.file());
-                move || format.text(&base, &file)
-            }),
+            _ => self.base.clone(),
         };
         (text, more)
     }
 
     /// Regions with something in them, here or in their file.
     pub(super) fn regions(&self) -> impl Iterator<Item = &Region> {
-        let full = |k: &&Kept| !k.cells.is_empty() || !matches!(k.file, File::Read);
+        let full = |k: &&Kept| {
+            !(k.cells.is_empty() && k.unknown.is_empty() && matches!(k.file, File::Read))
+        };
         self.regions
             .iter()
             .filter(move |(_, k)| full(k))
@@ -323,14 +342,21 @@ impl Sleepers {
         changed
     }
 
-    /// The save that was started last is done, in the folder `base`.
-    pub(super) fn saved(&mut self, base: PathBuf, files: &BTreeSet<String>) {
+    /// The save that was started last is done, in the folder `base`. The files
+    /// of the regions in `old` could not be read, and are those of the save
+    /// before.
+    pub(super) fn saved(&mut self, base: Folder, files: &BTreeSet<String>, old: BTreeSet<Region>) {
         self.base = Some(base);
         #[cfg(feature = "voxel")]
         self.grids.saved(files, self.saves);
         let _ = files;
         for (region, kept) in &mut self.regions {
+            if matches!(kept.file, File::Damaged) {
+                kept.file = File::There;
+            }
             match kept.file {
+                // What sleeps here is not in its file.
+                _ if old.contains(region) => {}
                 // Its file has what was asleep when the save was started.
                 File::There => {
                     for cell in kept.cells.values_mut() {
@@ -345,11 +371,13 @@ impl Sleepers {
                         && !self.awake.contains(region) =>
                 {
                     kept.cells.clear();
+                    kept.unknown.clear();
                     kept.file = File::There;
                 }
                 _ => {}
             }
         }
+        self.changed.extend(old);
         self.recount();
     }
 
@@ -373,6 +401,9 @@ impl Sleepers {
         problems: &mut Vec<String>,
     ) {
         for (region, kept) in &mut self.regions {
+            if matches!(kept.file, File::Damaged) && !near(region) {
+                kept.file = File::There;
+            }
             if matches!(kept.file, File::There) && near(region) {
                 let Some(base) = &self.base else { continue };
                 let (base, format, file) = (base.clone(), self.format.clone(), region.file());
@@ -384,47 +415,56 @@ impl Sleepers {
                             kept.file = File::Reading(job);
                         }
                     }
-                    None => {
-                        kept.file = File::Read;
-                        let text = read();
-                        self.count += kept.take_in(text, problems);
-                    }
+                    None => self.count += kept.take(read(), problems),
                 }
             }
             if let File::Reading(job) = &kept.file
                 && let Some(text) = job.try_take()
             {
-                kept.file = File::Read;
                 let text = text.unwrap_or_else(|e| Err(e.message().to_owned()));
-                self.count += kept.take_in(text, problems);
+                self.count += kept.take(text, problems);
             }
         }
     }
 }
 
 impl Kept {
-    /// Adds the things in the text of a file. Returns how many.
-    fn take_in(&mut self, text: Result<String, String>, problems: &mut Vec<String>) -> usize {
-        let text = text.unwrap_or_else(|e| {
-            eprintln!("saves: {e}");
-            problems.push(e);
-            String::new()
-        });
+    /// Adds the things in its file, if that can be read. Returns how many.
+    fn take(&mut self, text: Text, problems: &mut Vec<String>) -> usize {
+        match text {
+            Ok(text) => {
+                self.file = File::Read;
+                self.take_in(&text, problems)
+            }
+            Err(e) => {
+                self.file = File::Damaged;
+                eprintln!("saves: {e}");
+                problems.push(e);
+                0
+            }
+        }
+    }
+
+    fn take_in(&mut self, text: &str, problems: &mut Vec<String>) -> usize {
         let mut count = 0;
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             let head: Head = match serde_json::from_str(line) {
                 Ok(head) => head,
                 Err(e) => {
-                    eprintln!("saves: {e}: {line}");
-                    problems.push(e.to_string());
+                    let e = format!("{e}: {line}");
+                    eprintln!("saves: {e}");
+                    problems.push(e);
+                    self.unknown.push(line.into());
                     continue;
                 }
             };
+            // As the files with their blocks are called.
+            let grids = head.grids.iter().map(|g| names::renamed(g)).collect();
             self.cells.entry(head.cell).or_default().push(Sleeper {
                 id: head.id,
                 since: 0,
                 line: line.into(),
-                ship: ship(head.grids, head.area),
+                ship: ship(grids, head.area),
             });
             count += 1;
         }
@@ -551,7 +591,7 @@ impl Ground {
             tiles
         };
         let named = places.values().filter(|l| **l != InLevel::MAIN);
-        let names = named.map(|l| (*l, Some(level_name(world, *l).to_owned())));
+        let names = named.map(|l| (*l, Some(names::short(level_name(world, *l)))));
         Self {
             #[cfg(feature = "voxel")]
             voxels,
@@ -841,7 +881,7 @@ pub(super) fn sleep_and_wake(world: &mut World) {
             continue;
         }
         let level = level_of[&region.level];
-        if !matches!(kept.file, File::Read) {
+        if matches!(kept.file, File::There | File::Reading(_)) {
             waiting += 1;
             continue;
         }
@@ -929,10 +969,7 @@ pub(super) fn sleep_and_wake(world: &mut World) {
         scenes.wait_for("things", 0, waiting.max(close) as u32);
     }
     if waking.is_empty() {
-        world
-            .resource_mut::<Sleepers>()
-            .problems
-            .append(&mut problems);
+        world.resource_mut::<Sleepers>().note(problems);
         return;
     }
     let upgrades = world.resource::<super::Setup>().upgrades.clone();
@@ -977,14 +1014,18 @@ pub(super) fn sleep_and_wake(world: &mut World) {
                 catch_up(world, entity, origin);
             }
             Err(e) => {
-                eprintln!("saves: {e}: {}", sleeper.line);
-                placer.problems.push(e.to_string());
+                let e = format!("{e}: {}", sleeper.line);
+                eprintln!("saves: {e}");
+                placer.problems.push(e);
+                let mut sleepers = world.resource_mut::<Sleepers>();
+                let kept = sleepers.regions.entry(region).or_default();
+                kept.unknown.push(sleeper.line);
             }
         }
     }
     drop(placer);
     let mut sleepers = world.resource_mut::<Sleepers>();
-    sleepers.problems.append(&mut problems);
+    sleepers.note(problems);
     // Everyone may ask where they are.
     propagate_transforms(world);
 }

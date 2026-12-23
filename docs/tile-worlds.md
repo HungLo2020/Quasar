@@ -392,10 +392,10 @@ for layer in 0..level.layers().len() {
 ```
 
 `load` finds pictures in the map's folder. When they are elsewhere, use
-`AssetRoot::within`. A loaded map is a
-`Map`, the document with everything in the file. `Map::set_tiles` applies a list of
-edits or none. A running game uses a `Grid`, which `TileGrid` wraps: tiles by layer
-index, cheap to change and to clone. For a large world, call `open`, then
+`AssetRoot::within`. A loaded map is a `Map`, which holds everything in the file;
+`Map::set_tiles` applies a whole list of edits or none. A running game uses a `Grid`,
+the type that `TileGrid` wraps: it finds tiles by layer index and is cheap to change
+and to clone. For a large world, call `open`, then
 `insert_chunk` and `remove_chunk`.
 
 ### Command-line tool

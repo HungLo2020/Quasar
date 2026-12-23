@@ -116,7 +116,8 @@ client.send(Channel::Unreliable, b"input");
 ```
 
 - `Channel::Reliable` messages arrive once and in order. `Channel::Unreliable`
-  messages can be lost or reordered and must fit in 1000 bytes. Use them for
+  messages can be lost or reordered. Those over 1000 bytes are not sent, and
+  `LinkStats::refused` counts them. Use them for
   anything the next tick replaces, such as positions.
 - A connection moves through `Stage::Login`, `Configuration` and `Play` when the
   server calls `set_stage`. Every message carries the stage it arrived in.
@@ -139,7 +140,8 @@ both sides). A larger one ends the connection. Quasar splits it up and adapts th
 sending rate to the connection.
 
 Reliable messages behind a large one wait for it. Send a world in pieces, nearest
-first, and pause while `Server::backlog` is high. For fast connections over long
+first, and pause while `Server::backlog` is high. A peer with more than 64 MB waiting
+(`EndpointConfig::max_backlog`) is disconnected. For fast connections over long
 distances, raise `send_window` from 1 MB to up to 4 MB.
 
 ### Moving objects

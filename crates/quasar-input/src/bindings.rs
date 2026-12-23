@@ -71,6 +71,18 @@ impl Binding {
             Self::GamepadAxis { axis, scale } => axes.get(axis).copied().unwrap_or(0.0) * scale,
         }
     }
+    /// Adds the buttons of this binding that were `used`; those of a chord only
+    /// when all were.
+    pub(crate) fn add_used_buttons(&self, used: impl Fn(&Button) -> bool, out: &mut Vec<Button>) {
+        match self {
+            Self::Button { button } => out.extend(Some(*button).filter(used)),
+            Self::Axis { negative, positive } => {
+                out.extend([*negative, *positive].into_iter().filter(used));
+            }
+            Self::Chord { buttons } if buttons.iter().all(used) => out.extend(buttons),
+            Self::Chord { .. } | Self::GamepadAxis { .. } => {}
+        }
+    }
 }
 
 /// Serializable named actions. An empty list deliberately disables an action.

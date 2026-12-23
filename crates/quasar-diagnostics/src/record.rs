@@ -234,25 +234,22 @@ impl Record {
         }
         text
     }
-    pub(crate) fn truncate(&mut self, max_fields: usize, max_field_chars: usize, max_name: usize) {
-        if self.name.len() > max_name {
-            self.name.truncate_floor(max_name);
-        }
-        if self.target.len() > max_name {
-            self.target.truncate_floor(max_name);
-        }
+    pub(crate) fn truncate(&mut self, max_fields: usize, max_field: usize, max_name: usize) {
+        shorten(&mut self.name, max_name);
+        shorten(&mut self.target, max_name);
         self.fields.truncate(max_fields);
         for field in &mut self.fields {
-            if field.key.len() > max_field_chars {
-                field.key.truncate_floor(max_field_chars);
-            }
-            if let Value::Str(value) = &mut field.value
-                && value.len() > max_field_chars
-            {
-                value.truncate_floor(max_field_chars);
+            shorten(&mut field.key, max_field);
+            if let Value::Str(value) = &mut field.value {
+                shorten(value, max_field);
             }
         }
     }
+}
+
+/// Cuts a text to at most `max` bytes, between two characters.
+pub(crate) fn shorten(text: &mut String, max: usize) {
+    text.truncate(text.floor_char_boundary(max));
 }
 
 fn now_unix_nanos() -> u64 {
@@ -262,22 +259,6 @@ fn now_unix_nanos() -> u64 {
         .map_or(0, |duration| {
             duration.as_nanos().min(u128::from(u64::MAX)) as u64
         })
-}
-
-trait TruncateFloor {
-    fn truncate_floor(&mut self, max: usize);
-}
-impl TruncateFloor for String {
-    fn truncate_floor(&mut self, max: usize) {
-        if self.len() <= max {
-            return;
-        }
-        let mut boundary = max;
-        while boundary > 0 && !self.is_char_boundary(boundary) {
-            boundary -= 1;
-        }
-        self.truncate(boundary);
-    }
 }
 
 /// Invalid textual diagnostics level.

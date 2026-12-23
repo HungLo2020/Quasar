@@ -172,6 +172,15 @@ fn negative_and_large_world_coordinates_are_supported() {
 }
 
 #[test]
+fn a_ray_finds_what_is_hundreds_of_thousands_of_cells_away() {
+    let mut grid = SpatialGrid::<2, u32>::new(GridConfig::new(1.0, 16, 100).unwrap()).unwrap();
+    grid.insert(1, Aabb::new([300_000.0, 0.0], [300_001.0, 1.0]).unwrap());
+    let ray = Ray::new([0.0, 0.5], [1.0, 0.0]).unwrap();
+    let hit = grid.first_ray(&ray, 1_000_000.0).unwrap();
+    assert_eq!((hit.id, hit.distance), (1, 300_000.0));
+}
+
+#[test]
 fn ray_query_matches_brute_force_with_negative_directions() {
     let items = vec![
         (1, Aabb::new([-5.0, -1.0], [-4.0, 1.0]).unwrap()),

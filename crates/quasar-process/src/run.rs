@@ -177,7 +177,7 @@ impl Run {
         {
             let (id, events) = (child.id(), events.clone());
             thread::spawn(move || {
-                wait_for_exit(id);
+                let _ = crate::ended(id, true);
                 let _ = events.send(Event::Exited);
             });
         }
@@ -211,7 +211,8 @@ pub struct Finished {
     pub status: Option<ExitStatus>,
     pub out: Vec<u8>,
     pub err: Vec<u8>,
-    /// Whether output was dropped at [`Run::output_limit`].
+    /// Whether output is missing: it was dropped at [`Run::output_limit`], or
+    /// [`Run::on_line`] still held up the rest long after the end.
     pub cut: bool,
 }
 
@@ -313,6 +314,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Output {
     bytes: Vec<u8>,
     cut: bool,
+    /// Whether [`Run::on_line`] has a line now, and how long it took for all
+    /// lines before. Nothing is read meanwhile.
+    giving: bool,
+    given: Duration,
 }
 
 struct Watcher {
@@ -324,6 +329,10 @@ struct Watcher {
 }
 
 impl Watcher {
+    fn given(&self) -> Duration {
+        self.outputs.iter().map(|output| lock(output).given).sum()
+    }
+
     /// Waits for the end, or brings it about.
     fn watch(mut self) -> Finished {
         let after = |time: Duration| Instant::now().checked_add(time);
@@ -333,6 +342,8 @@ impl Watcher {
         let mut ended = Ended::Exited;
         let mut killed = false;
         let (mut exited, mut open) = (false, 2);
+        // Set at the end of the program.
+        let mut given = None;
         while !exited || open > 0 {
             let wait = until.map(|t| t.saturating_duration_since(Instant::now()));
             let wait = if look && !exited {
@@ -368,7 +379,15 @@ impl Watcher {
                     }
                     kill = true;
                 }
-                Err(RecvTimeoutError::Timeout) if exited && late => break,
+                Err(RecvTimeoutError::Timeout) if exited && late => {
+                    // Time that went into giving lines was none to read in.
+                    let now = self.given();
+                    let more = now - given.replace(now).unwrap_or(now);
+                    if ended != Ended::Exited || more.is_zero() {
+                        break;
+                    }
+                    until = after(more);
+                }
                 Err(RecvTimeoutError::Timeout) if late && ended == Ended::Exited => {
                     ended = Ended::TimedOut;
                     ask_to_stop(self.child.id());
@@ -391,6 +410,9 @@ impl Watcher {
                 let _ = self.child.kill();
                 until = None;
             }
+            if exited && given.is_none() {
+                given = Some(self.given());
+            }
             if exited && until.is_none_or(|t| t > Instant::now() + LAST_OUTPUT) {
                 until = after(LAST_OUTPUT);
             }
@@ -402,30 +424,11 @@ impl Watcher {
         Finished {
             ended,
             status,
-            cut: out.cut || err.cut,
+            cut: [&out, &err]
+                .iter()
+                .any(|output| output.cut || output.giving),
             out: out.bytes,
             err: err.bytes,
-        }
-    }
-}
-
-/// Waits until the child process `id` has ended, and leaves it to be waited
-/// for: until then its number, and its group's, belongs to nobody else.
-#[cfg(unix)]
-fn wait_for_exit(id: u32) {
-    loop {
-        // SAFETY: `info` is plain numbers and lives through the call.
-        let result = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(
-                libc::P_PID,
-                id as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        if result == 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            return;
         }
     }
 }
@@ -457,12 +460,21 @@ impl Reader {
                 output.cut |= read.len() > room;
             }
             if let Some(f) = &self.on_line {
-                lines.add(read, |line| f(self.stream, line));
+                lines.add(read, |line| self.give(f, line));
             }
         }
         if let Some(f) = &self.on_line {
-            lines.end(|line| f(self.stream, line));
+            lines.end(|line| self.give(f, line));
         }
+    }
+
+    fn give(&self, f: &OnLine, line: &str) {
+        lock(&self.output).giving = true;
+        let start = Instant::now();
+        f(self.stream, line);
+        let mut output = lock(&self.output);
+        output.giving = false;
+        output.given += start.elapsed();
     }
 }
 

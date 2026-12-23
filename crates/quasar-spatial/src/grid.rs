@@ -191,10 +191,10 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
     /// already existed.
     pub fn insert(&mut self, id: T, bounds: Aabb<N>) -> Option<Aabb<N>> {
         let previous = self.remove(id);
-        let large = self
+        let cells = self
             .cover_range(&bounds)
             .filter(|(_, _, count)| *count <= self.config.max_cells_per_item);
-        if let Some((min, max, count)) = large {
+        if let Some((min, max, count)) = cells {
             for_each_cell(min, max, count, |cell| {
                 self.cells.entry(cell).or_default().push((id, bounds));
             });
@@ -205,7 +205,7 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
             id,
             Entry {
                 bounds,
-                large: large.is_none(),
+                large: cells.is_none(),
             },
         );
         previous
@@ -526,8 +526,13 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
         Some((min, max, count))
     }
 
+    /// The cells along a ray, or `None` when looking at every item is less
+    /// work than looking into that many cells.
     fn ray_cells(&self, ray: &Ray<N>, max_distance: f64) -> Option<Vec<[i64; N]>> {
-        const MAX_RAY_CELLS: usize = 262_144;
+        let per_length: f64 = ray.direction.iter().map(|value| value.abs()).sum();
+        if per_length * max_distance / self.config.cell_size > self.entries.len() as f64 {
+            return None;
+        }
         let mut cell = [0i64; N];
         for (axis, value) in cell.iter_mut().enumerate() {
             *value = cell_coordinate(ray.origin[axis], self.config.cell_size)?;
@@ -551,7 +556,7 @@ impl<const N: usize, T: Copy + Ord> SpatialGrid<N, T> {
         }
         let mut visited = Vec::new();
         visited.push(cell);
-        while visited.len() < MAX_RAY_CELLS {
+        loop {
             let mut axis = 0;
             for candidate in 1..N {
                 if t_max[candidate] < t_max[axis] {

@@ -600,6 +600,63 @@ fn keyboard_consumption_does_not_retrigger_a_held_action() {
     assert!(input.frame(3).action("move").released);
 }
 
+#[test]
+fn taking_the_keyboard_leaves_what_other_devices_drive() {
+    let mut bindings = Bindings::default();
+    bindings
+        .bind("move", Binding::axis(Key::KeyA, Key::KeyD))
+        .bind("move", Binding::gamepad_axis(GamepadAxis::LeftStickX))
+        .bind("move", Binding::chord([Key::ControlLeft, Key::KeyM]))
+        .bind("jump", Binding::key(Key::Space))
+        .bind("jump", Binding::gamepad_button(GamepadButton::South))
+        .bind(
+            "fire",
+            Binding::Button {
+                button: Button::Mouse(MouseButton::Left),
+            },
+        )
+        .bind("map", Binding::key(Key::Tab));
+    let mut input = InputState::default();
+    input.set_bindings(bindings).unwrap();
+    input.gamepad_axis(GamepadAxis::LeftStickX, 0.5);
+    input.gamepad_button(GamepadButton::South, true);
+    input.mouse_button(MouseButton::Left, true);
+    // Half of a chord doesn't drive its action.
+    input.key(Key::KeyM, true);
+    // A tap that is over within the frame.
+    input.key(Key::Tab, true);
+    input.key(Key::Tab, false);
+    let whole = input.frame(1);
+
+    let mut frame = whole.clone();
+    assert!(frame.consume_keyboard());
+    assert_eq!(frame.action("move").value, 0.5);
+    assert!(frame.action("jump").pressed && frame.action("fire").pressed);
+    assert_eq!(frame.action("map"), ActionState::default());
+    let mut copy = whole.clone();
+    copy.consume_as(&frame);
+    assert!(copy.action("jump").pressed && !copy.action("map").pressed);
+    // A press carried over from an earlier frame is still the key's.
+    let mut later = InputState::default().frame(2);
+    later.prepend_transient(&whole);
+    assert!(later.consume_keyboard());
+    assert!(later.action("jump").pressed && !later.action("map").pressed);
+
+    let mut frame = whole;
+    assert!(frame.consume_button_and_actions(Button::Gamepad(GamepadButton::South)));
+    assert!(!frame.button_held(Button::Gamepad(GamepadButton::South)));
+    assert_eq!(frame.action("jump"), ActionState::default());
+    assert_eq!(frame.action("move").value, 0.5);
+    frame.apply_consumption(&mut input);
+    assert!(!input.action("jump").pressed && input.action("fire").pressed);
+
+    // A key that drives the action together with the stick takes it along.
+    input.key(Key::KeyD, true);
+    let mut frame = input.frame(3);
+    frame.consume_keyboard();
+    assert_eq!(frame.action("move").value, 0.0);
+}
+
 fn key_events(events: &[InputEvent]) -> Vec<(Option<Key>, KeyState)> {
     events
         .iter()

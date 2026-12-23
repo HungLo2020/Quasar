@@ -12,7 +12,10 @@ fn editor() -> Editor {
         "Transform".into(),
         json!({"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]}),
     );
-    Editor::new(Scene::new("level"), Arc::new(schema), ".").unwrap()
+    let mut e = Editor::new(Scene::new("level"), Arc::new(schema), ".").unwrap();
+    // Unsaved work of the tests stays out of the crate's folder.
+    e.set_recovery_dir(None);
+    e
 }
 
 /// Runs a session of JSON-RPC lines and returns the replies by id.
@@ -111,6 +114,90 @@ fn agent_session<B: quasar_editor::mcp::Backend>(server: &mut Server<B>) {
 fn an_agent_edits_through_mcp_tools() {
     let mut server = Server::new(Local(editor()));
     agent_session(&mut server);
+}
+
+#[test]
+fn tools_say_whether_they_can_destroy_something() {
+    let actions = serde_json::to_value(editor().actions()).unwrap();
+    let tools = quasar_editor::mcp::tools(&actions);
+    let hints = |name: &str| {
+        let tool = tools.iter().find(|t| t["name"] == name).expect(name);
+        let on = |hint: &str| tool["annotations"][hint] == true;
+        (on("readOnlyHint"), on("destructiveHint"))
+    };
+    for name in ["doc_list", "asset_references", "node_kinds", "stats"] {
+        assert_eq!(hints(name), (true, false), "{name}");
+    }
+    for name in ["node_create", "node_delete", "transform_translate"] {
+        assert_eq!(hints(name), (false, false), "{name}");
+    }
+    for name in ["asset_delete", "asset_rename", "scene_open", "scene_save"] {
+        assert_eq!(hints(name), (false, true), "{name}");
+    }
+}
+
+/// A play host that notes how long it ran.
+#[derive(Clone, Default)]
+struct Clock(Arc<std::sync::Mutex<f64>>);
+
+impl quasar_editor::PlayHost for Clock {
+    fn start(&mut self, _: &Scene) -> Result<(), String> {
+        Ok(())
+    }
+    fn set_paused(&mut self, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn step(&mut self, _: u64) -> Result<(), String> {
+        Ok(())
+    }
+    fn advance(&mut self, seconds: f64) -> Result<(), String> {
+        *self.0.lock().unwrap() += seconds;
+        Ok(())
+    }
+    fn tick(&self) -> u64 {
+        0
+    }
+    fn capture(&mut self) -> Result<Scene, String> {
+        Ok(Scene::new("live"))
+    }
+    fn stop(&mut self) {}
+    fn inspect(&mut self, _: &str) -> Option<std::collections::BTreeMap<String, Value>> {
+        None
+    }
+}
+
+/// Input that sends `play` and ends once the game has run for a moment.
+struct UntilPlayed {
+    first: std::io::Cursor<String>,
+    clock: Clock,
+}
+
+impl std::io::Read for UntilPlayed {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = std::io::Read::read(&mut self.first, out)?;
+        let started = std::time::Instant::now();
+        while n == 0 && *self.clock.0.lock().unwrap() < 0.02 {
+            if started.elapsed().as_secs() > 10 {
+                return Err(std::io::Error::other("the game stood still"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Ok(n)
+    }
+}
+
+#[test]
+fn a_game_goes_on_between_two_calls() {
+    let clock = Clock::default();
+    let mut editor = editor();
+    editor.set_play_host(Some(Box::new(clock.clone())));
+    let input = UntilPlayed {
+        first: std::io::Cursor::new(format!("{}\n", call(1, "play", json!({})))),
+        clock,
+    };
+    let mut server = Server::new(Local(editor));
+    let input = std::io::BufReader::new(input);
+    server.serve(input, std::io::sink()).unwrap();
 }
 
 #[cfg(feature = "tools")]

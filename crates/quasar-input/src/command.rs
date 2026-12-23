@@ -19,7 +19,7 @@ use std::str::FromStr;
 /// | `cursor 640 360` / `cursorleave` | the pointer, in window pixels |
 /// | `motion 4 -2` | relative mouse motion (mouse look) |
 /// | `scroll 0 1` | the wheel, in lines |
-/// | `text hello` | typed text |
+/// | `text hello` | typed text: everything after the first space |
 /// | `padpress south` / `padrelease south` | a gamepad button |
 /// | `padaxis left_stick_x 0.5` | a gamepad stick or trigger |
 /// | `hoverfile /a.txt` / `filesleave` | a file dragged over the window / out of it |
@@ -140,7 +140,12 @@ impl FromStr for InputCommand {
 
     fn from_str(line: &str) -> Result<Self, Self::Err> {
         let error = |message: String| InputCommandError(message);
-        let line = line.trim();
+        let line = line.trim_start();
+        // Typed text keeps the spaces at its ends.
+        if let Some(text) = line.strip_prefix("text ") {
+            return Ok(Self::Text(text.to_owned()));
+        }
+        let line = line.trim_end();
         let (verb, rest) = line
             .split_once(char::is_whitespace)
             .map_or((line, ""), |(verb, rest)| (verb, rest.trim()));
@@ -299,6 +304,8 @@ mod tests {
             "motion -4 2",
             "scroll 0 1",
             "text hello  there",
+            "text  ",
+            "text  hello ",
             "padpress d_pad_up",
             "padrelease south",
             "padaxis left_stick_x -0.5",
@@ -317,6 +324,8 @@ mod tests {
             );
         }
         assert_eq!("press w".parse(), Ok(InputCommand::Press(Key::KeyW)));
+        assert_eq!("text  ".parse(), Ok(InputCommand::Text(" ".into())));
+        assert_eq!("text".parse(), Ok(InputCommand::Text(String::new())));
         assert_eq!("tap 5".parse(), Ok(InputCommand::Tap(Key::Digit5)));
         for bad in [
             "",

@@ -191,6 +191,97 @@ fn common_cli_parses_values_unknown_flags_and_set_overrides() {
 }
 
 #[test]
+fn flags_take_a_value_after_an_equals_sign() {
+    let args = CommonArgs::parse_from([
+        "--headless=false",
+        "--windowed=0",
+        "--no-audio=TRUE",
+        "--benchmark=false",
+        "--help=false",
+        "--version=1",
+    ])
+    .unwrap();
+    assert_eq!(args.headless, Some(false));
+    assert_eq!(args.fullscreen, Some(true));
+    assert_eq!(args.no_audio, Some(true));
+    assert_eq!(args.benchmark, Some(false));
+    assert!(!args.help && args.version);
+    for bad in ["--fullscreen=maybe", "--headless="] {
+        assert!(CommonArgs::parse_from([bad]).is_err(), "{bad}");
+    }
+}
+
+/// A name or a version stays as it was typed, and can be a number for those
+/// who want one.
+#[test]
+fn text_from_outside_stays_what_it_is() {
+    let given = ["007", "1.10", "TRUE", "Infinity"];
+    let mut config = Config::new();
+    for text in given {
+        let args = CommonArgs::parse_from(["--set", &format!("cli={text}")]).unwrap();
+        args.apply_overrides(&mut config).unwrap();
+        let env = [("env", "ENV")];
+        config
+            .apply_env_with(&env, |_| Some(text.to_owned()))
+            .unwrap();
+        for key in ["cli", "env"] {
+            assert_eq!(config.get_string(key).unwrap(), text);
+            match text {
+                "007" => assert_eq!(config.get_u64(key).unwrap(), 7),
+                "1.10" => assert_eq!(config.get_f64(key).unwrap(), 1.1),
+                "TRUE" => {
+                    assert!(config.get_bool(key).unwrap());
+                    assert!(config.get_or(key, false).unwrap());
+                }
+                _ => assert!(config.get_f64(key).is_err()),
+            }
+        }
+    }
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn text_from_outside_has_a_type_for_serde() {
+    let mut config = Config::new();
+    let set = [
+        "--set",
+        "a.speed=2.5",
+        "--set",
+        "a.on=true",
+        "--set",
+        "a.name=Bo",
+    ];
+    let args = CommonArgs::parse_from(set).unwrap();
+    args.apply_overrides(&mut config).unwrap();
+    // A game that sets text means text.
+    config.set_cli("a.code", "007").unwrap();
+    let expected = serde_json::json!({
+        "a": {"speed": 2.5, "on": true, "name": "Bo", "code": "007"}
+    });
+    assert_eq!(config.to_json_value(), expected);
+}
+
+/// The folder of the file is a file: that is not a missing one.
+#[cfg(all(unix, feature = "json"))]
+#[test]
+fn a_file_that_cannot_be_read_is_not_a_missing_one() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::write(folder.path().join("a"), "").unwrap();
+    let mut config = Config::new();
+    let missing = folder.path().join("missing.json");
+    assert_eq!(config.load_file_if_exists(missing).unwrap(), 0);
+    let error = config.load_file_if_exists(folder.path().join("a/b.json"));
+    assert_eq!(error.unwrap_err().kind(), ConfigErrorKind::Io);
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn mistakes_in_toml_are_called_so() {
+    let error = load_toml_typed::<BTreeMap<String, u32>>("a = ").unwrap_err();
+    assert_eq!(error.kind(), ConfigErrorKind::Toml);
+}
+
+#[test]
 fn common_cli_reports_missing_or_malformed_values() {
     for args in [
         vec!["--resolution"],

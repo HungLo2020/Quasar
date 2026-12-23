@@ -38,8 +38,9 @@
 //! window.
 //!
 //! `run` performs an action script (one `{"action", "args"}` per line;
-//! bare edit commands are accepted) on a headless editor and saves the
-//! scene to `--out` (or back to `--scene`) when it changed. `serve` runs a
+//! bare edit commands are accepted) on a headless editor, then saves the
+//! scene to `--out` (or back to `--scene`) when it changed, and every
+//! document and code file with unsaved changes. `serve` runs a
 //! headless editor that agents drive through remote control (`editor.do`
 //! and friends, see [`crate::remote`]) until a `quit` request; `--headless`
 //! is accepted as its alias. `actions` prints every action with its
@@ -254,7 +255,48 @@ pub fn load_or_new(path: &Path) -> Result<Scene, String> {
     }
 }
 
+/// The process's standard output for answers alone: what the game or a
+/// library prints from here on goes to the error output instead of between
+/// them.
+fn own_stdout() -> Result<impl std::io::Write, String> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        let own = std::io::stdout().as_fd().try_clone_to_owned();
+        let own = std::fs::File::from(own.map_err(|e| e.to_string())?);
+        rustix::stdio::dup2_stdout(std::io::stderr()).map_err(|e| e.to_string())?;
+        Ok(own)
+    }
+    #[cfg(not(unix))]
+    Ok(std::io::stdout())
+}
+
+/// Says where the unsaved changes are of a scene that does not open after a
+/// reload, whose session is in `file`.
+#[cfg(feature = "gui")]
+fn kept(editor: &crate::Editor, scene: Option<&Path>, text: &str, file: &Path) -> String {
+    use crate::recovery::SCENE;
+    let key = scene.map(|p| p.display().to_string());
+    let copy = editor.documents().copies().filter(|copies| {
+        let copy = copies.read(SCENE, key.as_deref());
+        copy.is_ok_and(|copy| copy == text.as_bytes())
+    });
+    match copy {
+        Some(copies) => format!(
+            "Your unsaved changes to it are kept in {} and offered when the scene opens again.",
+            copies.file(SCENE, key.as_deref()).display()
+        ),
+        None => format!("Your unsaved changes to it are kept in {}.", file.display()),
+    }
+}
+
 impl Context {
+    fn warn(&self, problems: impl Iterator<Item = impl std::fmt::Display>) {
+        for problem in problems {
+            eprintln!("{}: warning: {problem}", self.program);
+        }
+    }
+
     fn scene_path(&self, args: &Args) -> Option<PathBuf> {
         args.scene
             .clone()
@@ -315,6 +357,8 @@ impl Context {
                 None => e,
             })?;
         editor.state_mut().scene_path = path;
+        // As it is now, right after it was read.
+        editor.scene_file();
         if let Some(p) = &self.project {
             editor.set_project_root(Some(p.root.clone()));
             editor.set_pictures(p.pictures);
@@ -503,6 +547,7 @@ impl Context {
                     _ => return Err("give one of --scene or --new".into()),
                 };
                 let mut session = self.session(&args, scene, path.as_deref())?;
+                self.warn(session.problems());
                 let applied = session
                     .apply_all(commands)
                     .map_err(|(n, e)| format!("command {}: {e}", n + 1))?;
@@ -511,8 +556,7 @@ impl Context {
                     .clone()
                     .or(path)
                     .ok_or("--out is required with --new")?;
-                std::fs::write(&out, session.scene().to_text())
-                    .map_err(|e| format!("{}: {e}", out.display()))?;
+                crate::docs::save(&out, session.scene().to_text().as_bytes())?;
                 println!("applied {applied} commands, wrote {}", out.display());
             }
             "show" => {
@@ -537,8 +581,7 @@ impl Context {
                     serde_json::to_string_pretty(&self.data_schema()).map_err(|e| e.to_string())?;
                 match &args.out {
                     Some(out) => {
-                        std::fs::write(out, text + "\n")
-                            .map_err(|e| format!("{}: {e}", out.display()))?;
+                        crate::docs::save(out, (text + "\n").as_bytes())?;
                         println!("wrote {}", out.display());
                     }
                     None => println!("{text}"),
@@ -567,8 +610,8 @@ impl Context {
                 }
             }
             "mcp" => {
-                let stdin = std::io::stdin().lock();
-                let stdout = std::io::stdout().lock();
+                let stdin = std::io::BufReader::new(std::io::stdin());
+                let stdout = own_stdout()?;
                 let served = match &args.remote {
                     Some(addr) => crate::mcp::Server::new(crate::mcp::Remote::connect(addr)?)
                         .serve(stdin, stdout),
@@ -579,6 +622,7 @@ impl Context {
                             None => Scene::new("untitled"),
                         };
                         let editor = self.editor_with(&args, scene, path)?;
+                        self.warn(editor.session().problems());
                         crate::mcp::Server::new(crate::mcp::Local(editor)).serve(stdin, stdout)
                     }
                 };
@@ -599,6 +643,7 @@ impl Context {
                     (None, None) => return Err("give --scene or --new".into()),
                 };
                 let mut editor = self.editor_with(&args, scene, path.clone())?;
+                self.warn(editor.session().problems());
                 let results = editor
                     .perform_all(requests)
                     .map_err(|(n, e)| format!("action {}: {e}", n + 1))?;
@@ -607,18 +652,34 @@ impl Context {
                         println!("{r}");
                     }
                 }
-                let out = args.out.clone().or(editor.state().scene_path.clone());
+                let mut wrote = Vec::new();
                 if editor.session().is_dirty() {
+                    let out = args.out.clone().or(editor.state().scene_path.clone());
                     let out = out.ok_or("the scene changed; give --out")?;
-                    std::fs::write(&out, editor.scene().to_text())
-                        .map_err(|e| format!("{}: {e}", out.display()))?;
-                    println!(
+                    match &args.out {
+                        Some(out) => {
+                            crate::docs::save(out, editor.scene().to_text().as_bytes())?;
+                            editor.session_mut().mark_saved();
+                        }
+                        None => {
+                            editor.perform(crate::ActionRequest::new(
+                                "scene.save",
+                                serde_json::json!({}),
+                            ))?;
+                        }
+                    }
+                    wrote.push(out.display().to_string());
+                }
+                // Documents and code that the script changed but didn't save.
+                let others = editor.save_everything()?;
+                wrote.extend(others.iter().map(crate::unsaved::Unsaved::title));
+                match wrote.is_empty() {
+                    true => println!("performed {} actions", results.len()),
+                    false => println!(
                         "performed {} actions, wrote {}",
                         results.len(),
-                        out.display()
-                    );
-                } else {
-                    println!("performed {} actions", results.len());
+                        wrote.join(", ")
+                    ),
                 }
             }
             #[cfg(feature = "tools")]
@@ -629,6 +690,7 @@ impl Context {
                     None => Scene::new("untitled"),
                 };
                 let editor = self.editor_with(&args, scene, path)?;
+                self.warn(editor.session().problems());
                 if args.remote.is_none() && !args.stdio {
                     return Err("serve needs --remote ADDR and/or --stdio".into());
                 }
@@ -661,12 +723,7 @@ impl Context {
                 // included, and the rest of the session. Otherwise where the
                 // person left off, unless they ask for a scene.
                 let session = match (&args.restore, &self.project) {
-                    (Some(file), _) => {
-                        let session = crate::session::Session::load(file)?;
-                        // It is used once.
-                        let _ = std::fs::remove_file(file);
-                        Some(session)
-                    }
+                    (Some(file), _) => Some(crate::session::Session::load(file)?),
                     (None, Some(p)) if window && args.scene.is_none() => prefs
                         .as_deref()
                         .and_then(|p| crate::prefs::Preferences::load(p).ok())
@@ -675,18 +732,24 @@ impl Context {
                         .flatten(),
                     _ => None,
                 };
-                let path = session
-                    .as_ref()
-                    .and_then(|s| s.state.scene_path.clone())
-                    .or_else(|| self.scene_path(&args))
-                    .ok_or("--scene is required")?;
                 let unsaved = session.as_ref().and_then(|s| s.unsaved_scene.as_deref());
-                let scene = match unsaved {
-                    Some(text) => Scene::from_text(text).map_err(|e| e.to_string()),
-                    None => load_or_new(&path),
+                let path = session.as_ref().and_then(|s| s.state.scene_path.clone());
+                let path = match unsaved {
+                    // One that had no file yet has none now either.
+                    Some(_) => path,
+                    None => Some(
+                        path.or_else(|| self.scene_path(&args))
+                            .ok_or("--scene is required")?,
+                    ),
+                };
+                let scene = match (unsaved, &path) {
+                    (Some(text), _) => Scene::from_text(text).map_err(|e| e.to_string()),
+                    (None, Some(path)) => load_or_new(path),
+                    (None, None) => Ok(Scene::new("untitled")),
                 };
                 let mut problems = Vec::new();
-                let editor = scene.and_then(|s| self.editor_with(&args, s, Some(path)));
+                let editor = scene.and_then(|s| self.editor_with(&args, s, path.clone()));
+                let opened = editor.is_ok();
                 let mut editor = match editor {
                     Ok(editor) => editor,
                     // The window opens all the same, to put it right: the
@@ -694,10 +757,26 @@ impl Context {
                     Err(e) if window => {
                         eprintln!("{}: {e}", self.program);
                         problems.push(format!("The scene does not open. {e}"));
-                        self.editor_with(&args, Scene::new("untitled"), None)?
+                        let editor = self.editor_with(&args, Scene::new("untitled"), None)?;
+                        if let (Some(text), Some(file)) = (unsaved, &args.restore) {
+                            problems.push(kept(&editor, path.as_deref(), text, file));
+                        }
+                        editor
                     }
                     Err(e) => return Err(e),
                 };
+                let missing: Vec<String> = editor.session().problems().collect();
+                self.warn(missing.iter());
+                if !missing.is_empty() {
+                    let more = match missing.len() {
+                        0..=3 => String::new(),
+                        n => format!("; and {} more", n - 3),
+                    };
+                    let first = missing[..missing.len().min(3)].join("; ");
+                    problems.push(format!(
+                        "Files that this scene uses are gone: {first}{more}"
+                    ));
+                }
                 if let Some(path) = &prefs {
                     for problem in crate::prefs::open(&mut editor, path) {
                         eprintln!("{}: preferences: {problem}", self.program);
@@ -705,16 +784,25 @@ impl Context {
                     }
                 }
                 if let Some(session) = &session {
-                    if unsaved.is_some() {
+                    if unsaved.is_some() && opened {
                         editor.session_mut().mark_unsaved();
+                        if let Some(file) = editor.scene_file() {
+                            file.changes_of(session.scene_base.clone());
+                        }
                     }
                     for problem in crate::session::restore(&mut editor, session) {
                         eprintln!("{}: reload: {problem}", self.program);
                     }
+                    // Used once, and until then it may be the only copy.
+                    if let Some(file) = args.restore.as_ref().filter(|_| opened) {
+                        let _ = std::fs::remove_file(file);
+                    }
                 }
                 if let (None, true, Some(project)) = (&session, window, &self.project) {
                     for f in crate::session::unsaved_code(&project.root) {
-                        crate::session::restore_file(&mut editor, &f)?;
+                        if let Err(e) = crate::session::restore_file(&mut editor, &f) {
+                            problems.push(format!("Unsaved code is still in .quasar: {e}"));
+                        }
                     }
                 }
                 if let Some(id) = &args.select {

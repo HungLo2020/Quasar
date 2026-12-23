@@ -474,7 +474,9 @@ impl<S: Simulation> Recorder<S> {
             state: self.simulation.snapshot(),
         }
     }
-    /// Restores a snapshot and truncates the journal to the same tick.
+    /// Restores a snapshot and truncates the journal to the same tick. When
+    /// the restored state does not have the snapshot's hash, the simulation
+    /// goes back to the state it was in.
     pub fn restore(
         &mut self,
         snapshot: &Snapshot<S::Snapshot>,
@@ -491,11 +493,15 @@ impl<S: Simulation> Recorder<S> {
                 current: self.current_tick(),
             });
         }
+        let before = self.simulation.snapshot();
         self.simulation
             .restore(&snapshot.state)
             .map_err(SnapshotError::Simulation)?;
         let actual = self.simulation.state_hash();
         if actual != snapshot.hash {
+            self.simulation
+                .restore(&before)
+                .map_err(SnapshotError::Simulation)?;
             return Err(SnapshotError::HashMismatch {
                 expected: snapshot.hash,
                 actual,

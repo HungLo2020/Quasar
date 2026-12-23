@@ -33,6 +33,7 @@
 //!       save.json      the SaveInfo
 //!       new/           files of a save that is being written
 //!       next.json      its SaveInfo: from now on it counts
+//!       damaged.json   a SaveInfo that could not be read, if there was one
 //! ```
 //!
 //! What changed is written to `new` first. When all of it is on the disk,
@@ -55,6 +56,7 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
+use crate::save::sync_folder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,6 +76,9 @@ const UNFINISHED: &str = "unfinished";
 const NEXT: &str = "next.json";
 /// The folder with those files.
 const NEW: &str = "new";
+/// What an info in place is called once it can't be read. Which files of the
+/// slot it was about is not known any more.
+const DAMAGED: &str = "damaged.json";
 /// What a copy is called while it is being deleted, before its number.
 const DELETED: &str = ".deleted-";
 /// The picture of a save, if it has one.
@@ -155,6 +160,18 @@ fn wrong(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
+/// Whether Windows has another use for a name, with any ending.
+fn is_reserved(name: &str) -> bool {
+    let name = name.split('.').next().unwrap_or_default();
+    let port = |start| {
+        let number = name.strip_prefix(start).map(|n: &str| n.chars());
+        number.is_some_and(|mut n| {
+            matches!(n.next(), Some('1'..='9' | '¹' | '²' | '³')) && n.next().is_none()
+        })
+    };
+    matches!(name, "con" | "prn" | "aux" | "nul") || port("com") || port("lpt")
+}
+
 /// Whether it is the name of one file or folder.
 fn is_plain(name: &str) -> bool {
     let mut parts = Path::new(name).components();
@@ -175,7 +192,9 @@ impl Slots {
     /// numbered copies: see [the module](self#in-place). `folder` is the name
     /// for a folder in each slot that this needs, such as `.quasar`.
     ///
-    /// There is no older copy to go back to when the disk damages a file.
+    /// There is no older copy to go back to when the disk damages a file. When
+    /// it is `save.json`, the next save writes over whatever has its files'
+    /// names, and leaves the others.
     /// Only one save of a slot can be written at a time.
     pub fn in_place(mut self, folder: impl Into<String>) -> Self {
         self.own = Some(folder.into());
@@ -216,14 +235,15 @@ impl Slots {
         };
         let mut slot = base.to_owned();
         let mut number = 2;
-        while self.root.join(&slot).exists() {
+        while is_reserved(&slot) || self.root.join(&slot).exists() {
             slot = format!("{base}-{number}");
             number += 1;
         }
         slot
     }
 
-    /// The newest copy of every slot, the last saved first.
+    /// The newest copy of every slot, the last saved first. Without those
+    /// that are [`damaged`](Self::damaged).
     pub fn list(&self) -> io::Result<Vec<Saved>> {
         let mut found = Vec::new();
         for slot in names(&self.root)? {
@@ -235,6 +255,20 @@ impl Slots {
         found.sort_by(|a, b| {
             let time = b.info.saved_at.cmp(&a.info.saved_at);
             time.then_with(|| a.slot.cmp(&b.slot))
+        });
+        Ok(found)
+    }
+
+    /// The slots with a saved game that can't be read at all, by name. They
+    /// can still be [deleted](Self::delete).
+    pub fn damaged(&self) -> io::Result<Vec<String>> {
+        let mut found = names(&self.root)?;
+        found.retain(|slot| {
+            !slot.starts_with('.')
+                && match self.newest(slot) {
+                    Ok(newest) => newest.is_none() && self.is_damaged(slot).unwrap_or(true),
+                    Err(_) => true,
+                }
         });
         Ok(found)
     }
@@ -258,13 +292,17 @@ impl Slots {
         let folder = self.folder(slot)?;
         if let Some(own) = &self.own {
             settle(&folder, own)?;
-            let info = crate::read_json::<SaveInfo>(&folder.join(own).join(INFO));
-            return Ok(info.ok().flatten().map(|info| Saved {
+            let info = read_info(&folder.join(own).join(INFO), Some(own));
+            let info = match info {
+                Err(e) if is_damage(&e) => None,
+                info => info?,
+            };
+            return Ok(info.map(|info| Saved {
                 slot: slot.to_owned(),
                 copy: 0,
                 path: folder,
                 info,
-                picture: format!("{own}/{PICTURE}"),
+                picture: picture_in(own),
             }));
         }
         let numbers = numbers(&folder)?;
@@ -277,8 +315,12 @@ impl Slots {
         let folder = self.folder(slot)?;
         if let Some(own) = &self.own {
             settle(&folder, own)?;
-            let info = folder.join(own).join(INFO);
-            return Ok(info.exists() && whole(&folder, &info).is_none());
+            let place = folder.join(own);
+            let info = place.join(INFO);
+            return Ok(match info.exists() {
+                true => whole(&folder, &info, Some(own)).is_none(),
+                false => place.join(DAMAGED).exists(),
+            });
         }
         let saved = |n: &&u32| folder.join(folder_of(**n)).join(INFO).exists();
         let numbers = numbers(&folder)?;
@@ -288,7 +330,7 @@ impl Slots {
 
     fn copy_at(&self, slot: &str, copy: u32) -> Option<Saved> {
         let path = self.root.join(slot).join(folder_of(copy));
-        let info = whole(&path, &path.join(INFO))?;
+        let info = whole(&path, &path.join(INFO), None)?;
         Some(Saved {
             slot: slot.to_owned(),
             copy,
@@ -327,6 +369,7 @@ impl Slots {
             copy,
             base: base.map(Path::to_owned),
             own: None,
+            is_lost: false,
             before: None,
             files: BTreeMap::new(),
             finished: false,
@@ -405,9 +448,49 @@ fn check_free(file: &Path) -> io::Result<()> {
     Err(io::Error::new(kind, e))
 }
 
+/// The info in `file`, or nothing if there is no such file. Its names come
+/// from the disk, perhaps from somebody else's: one that leads out of the slot
+/// makes it as [damaged](is_damage) as one that isn't JSON. `own` is as for
+/// [`check_name`].
+fn read_info(file: &Path, own: Option<&str>) -> io::Result<Option<SaveInfo>> {
+    let info = read_next(file, own)?;
+    let nothing = || damage(file, "nothing in it");
+    info.map(|info| info.ok_or_else(nothing)).transpose()
+}
+
+/// The same for a [`NEXT`], where nothing may be in the file.
+fn read_next(file: &Path, own: Option<&str>) -> io::Result<Option<Option<SaveInfo>>> {
+    let bytes = match fs::read(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        bytes => bytes?,
+    };
+    let info: Option<SaveInfo> = serde_json::from_slice(&bytes).map_err(|e| damage(file, e))?;
+    for name in info.iter().flat_map(|info| info.files.keys()) {
+        if own.is_none_or(|own| *name != picture_in(own)) {
+            check_name(name, own).map_err(|e| damage(file, e))?;
+        }
+    }
+    Ok(Some(info))
+}
+
+fn damage(file: &Path, what: impl std::fmt::Display) -> io::Error {
+    let e = format!("{}: {what}", file.display());
+    io::Error::new(io::ErrorKind::InvalidData, e)
+}
+
+/// Whether a file was read and makes no sense, which won't change.
+fn is_damage(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::InvalidData
+}
+
+/// What the picture of a save in place is called among its files.
+fn picture_in(own: &str) -> String {
+    format!("{own}/{PICTURE}")
+}
+
 /// The info in `file`, if all files are in `folder` as it says.
-fn whole(folder: &Path, file: &Path) -> Option<SaveInfo> {
-    let info: SaveInfo = crate::read_json(file).ok()??;
+fn whole(folder: &Path, file: &Path, own: Option<&str>) -> Option<SaveInfo> {
+    let info = read_info(file, own).ok()??;
     let is_whole = info.files.iter().all(|(file, length)| {
         fs::metadata(folder.join(file)).is_ok_and(|m| m.is_file() && m.len() == *length)
     });
@@ -435,18 +518,30 @@ static MOVES: Mutex<()> = Mutex::new(());
 
 /// Puts the files of a save in place that counts where they belong, if there
 /// is one, and takes away those of the save before that it doesn't have.
-fn settle(folder: &Path, own: &str) -> io::Result<()> {
-    let own = folder.join(own);
+fn settle(folder: &Path, name: &str) -> io::Result<()> {
+    let own = folder.join(name);
     let next = own.join(NEXT);
     if !next.exists() {
         return Ok(());
     }
     let _alone = MOVES.lock().unwrap_or_else(PoisonError::into_inner);
     // Nothing in it means that the save is to go.
-    let Some(info) = crate::read_json::<Option<SaveInfo>>(&next)? else {
+    let info = match read_next(&next, Some(name)) {
+        // The save before counts again.
+        Err(e) if is_damage(&e) => return put_aside(&own, NEXT),
+        info => info?,
+    };
+    let Some(info) = info else {
         return Ok(());
     };
-    let before = crate::read_json::<SaveInfo>(&own.join(INFO))?.unwrap_or_default();
+    let before = match read_info(&own.join(INFO), Some(name)) {
+        Err(e) if is_damage(&e) => {
+            put_aside(&own, INFO)?;
+            None
+        }
+        info => info?,
+    };
+    let before = before.unwrap_or_default();
     let new = own.join(NEW);
     let mut touched = BTreeSet::new();
     for file in files_in(&new)? {
@@ -481,14 +576,22 @@ fn settle(folder: &Path, own: &str) -> io::Result<()> {
     }
 }
 
-/// Deletes a save in place.
+/// Keeps an info that can't be read under another name.
+fn put_aside(own: &Path, file: &str) -> io::Result<()> {
+    fs::rename(own.join(file), own.join(DAMAGED))?;
+    sync_folder(own);
+    Ok(())
+}
+
+/// Deletes a save in place. Of one whose info can't be read nobody knows the
+/// files: they stay.
 fn delete_in_place(folder: &Path, own: &str) -> io::Result<()> {
     settle(folder, own)?;
     let place = folder.join(own);
     if place.join(NEW).exists() {
         fs::remove_dir_all(place.join(NEW))?;
     }
-    if place.join(INFO).exists() {
+    if place.join(INFO).exists() || place.join(DAMAGED).exists() {
         crate::write_json(&place.join(NEXT), &None::<SaveInfo>)?;
         sync_folder(&place);
         settle(folder, own)?;
@@ -589,6 +692,9 @@ pub struct NewCopy {
     /// For a save in place: the folder in the slot that is not for files.
     /// `path` is where new files wait in it.
     own: Option<String>,
+    /// Whether nobody knows any more which files in the slot belong to the
+    /// save before, because its info can't be read.
+    is_lost: bool,
     /// The files of `base`, once somebody asked.
     before: Option<BTreeMap<String, u64>>,
     files: BTreeMap<String, u64>,
@@ -598,7 +704,10 @@ pub struct NewCopy {
 impl NewCopy {
     fn in_place(folder: PathBuf, own: String, base: Option<&Path>) -> io::Result<Self> {
         settle(&folder, &own)?;
-        let path = folder.join(&own).join(NEW);
+        let place = folder.join(&own);
+        let info = read_info(&place.join(INFO), Some(&own));
+        let is_lost = place.join(DAMAGED).exists() || info.is_err_and(|e| is_damage(&e));
+        let path = place.join(NEW);
         // Of a save that never counted.
         if path.exists() {
             fs::remove_dir_all(&path)?;
@@ -612,6 +721,7 @@ impl NewCopy {
             copy: 0,
             base: base.map(Path::to_owned),
             own: Some(own),
+            is_lost,
             before: None,
             files: BTreeMap::new(),
             finished: false,
@@ -621,7 +731,7 @@ impl NewCopy {
     /// What a file is called among those of the save.
     fn name_of(&self, file: &str) -> String {
         match &self.own {
-            Some(own) if file == PICTURE => format!("{own}/{PICTURE}"),
+            Some(own) if file == PICTURE => picture_in(own),
             _ => file.to_owned(),
         }
     }
@@ -633,7 +743,7 @@ impl NewCopy {
                 None => base.join(INFO),
                 Some(own) => base.join(own).join(INFO),
             });
-            let info = info.map(|file| crate::read_json::<SaveInfo>(&file));
+            let info = info.map(|file| read_info(&file, self.own.as_deref()));
             let info = info.transpose()?.flatten();
             self.before = Some(info.unwrap_or_default().files);
         }
@@ -664,10 +774,14 @@ impl NewCopy {
         let file = &*self.name_of(file);
         if self.own.is_some() && self.base.as_ref() == Some(&self.folder) {
             // It is where it belongs already.
-            let length = self.before()?.get(file).copied().ok_or_else(|| {
-                let kind = io::ErrorKind::NotFound;
-                io::Error::new(kind, format!("{file}: not in the save before this one"))
-            })?;
+            let length = if self.is_lost {
+                fs::metadata(self.folder.join(file))?.len()
+            } else {
+                self.before()?.get(file).copied().ok_or_else(|| {
+                    let kind = io::ErrorKind::NotFound;
+                    io::Error::new(kind, format!("{file}: not in the save before this one"))
+                })?
+            };
             self.files.insert(file.to_owned(), length);
             return Ok(());
         }
@@ -717,11 +831,19 @@ impl NewCopy {
         sync_folder(&self.path);
         crate::write_json(&self.path.join(INFO), &info)?;
         self.finished = true;
-        fs::remove_file(self.path.join(UNFINISHED))?;
+        // From here on it counts, whatever can't be tidied up.
+        let _ = fs::remove_file(self.path.join(UNFINISHED));
         sync_folder(&self.path);
         sync_folder(&self.folder);
+        self.tidy(keep);
+        Ok(self.path.clone())
+    }
+
+    /// Takes away copies that nobody needs any more. What can't go now, since
+    /// another program has it open, is tried again with the next copy.
+    fn tidy(&self, keep: usize) {
         let mut whole = 1;
-        for number in numbers(&self.folder)?.into_iter().rev() {
+        for number in numbers(&self.folder).unwrap_or_default().into_iter().rev() {
             if number >= self.copy {
                 continue;
             }
@@ -733,22 +855,26 @@ impl NewCopy {
                 }
             }
             if is_from_here(&path) {
-                delete_copy(&self.folder, number)?;
+                let _ = delete_copy(&self.folder, number);
             }
         }
-        sweep(&self.folder)?;
-        Ok(self.path.clone())
+        let _ = sweep(&self.folder);
     }
 
     fn finish_in_place(&mut self, own: &str, info: &SaveInfo) -> io::Result<PathBuf> {
         let place = self.folder.join(own);
-        let before = crate::read_json::<SaveInfo>(&place.join(INFO))?.unwrap_or_default();
+        let before = match read_info(&place.join(INFO), Some(own)) {
+            Err(e) if is_damage(&e) => None,
+            info => info?,
+        };
+        let before = before.unwrap_or_default();
         // What can go wrong should do so before it counts.
         let mut folders = BTreeSet::from([self.path.clone()]);
         for file in files_in(&self.path)? {
             let name = file.to_string_lossy().replace('\\', "/");
             let to = self.folder.join(&file);
-            if !before.files.contains_key(&name) {
+            let is_ours = before.files.contains_key(&name) || self.is_lost && to.is_file();
+            if !is_ours {
                 check_free(&to)?;
             }
             fs::create_dir_all(to.parent().expect("it is in a folder"))?;
@@ -761,7 +887,11 @@ impl NewCopy {
         crate::write_json(&place.join(NEXT), info)?;
         self.finished = true;
         sync_folder(&place);
-        settle(&self.folder, own)?;
+        settle(&self.folder, own).map_err(|e| {
+            let e =
+                format!("{e}; the save is whole, and its files move when the slot is next used");
+            io::Error::other(e)
+        })?;
         Ok(self.folder.clone())
     }
 }
@@ -771,13 +901,5 @@ impl Drop for NewCopy {
         if !self.finished {
             let _ = fs::remove_dir_all(&self.path);
         }
-    }
-}
-
-/// Makes sure that the names in a folder survive a power cut, where that can
-/// be done.
-fn sync_folder(folder: &Path) {
-    if let Ok(folder) = File::open(folder) {
-        let _ = folder.sync_all();
     }
 }

@@ -52,7 +52,7 @@ pub struct Mover<K> {
 fn turned(by: rapier::math::Rotation, up: Vector) -> f32 {
     let half = Vector::new(by.x, by.y, by.z).dot(up).atan2(by.w);
     // The short way round.
-    (half * 2.0 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+    quasar_math::wrap_angle(half * 2.0)
 }
 
 #[cfg(feature = "dynamics")]

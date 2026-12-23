@@ -136,7 +136,7 @@ impl GamePlay {
         request["id"] = 0.into();
         let request = request.to_string();
         let answer = self.with_app(|app| RemoteControl::handle_now(app.world_mut(), &request))?;
-        result_of(&answer)
+        result_of(serde_json::from_str(&answer).map_err(|e| e.to_string())?)
     }
 
     fn window_state(&self) -> (quasar_runtime::WindowSize, bool) {
@@ -459,11 +459,12 @@ struct Connection {
     reader: std::io::BufReader<std::net::TcpStream>,
     writer: std::net::TcpStream,
     next: u64,
+    /// The answer being read, also when only a part came in time.
+    line: Vec<u8>,
 }
 
 /// The result in an answer of a game's remote control.
-fn result_of(answer: &str) -> Result<Value, String> {
-    let mut v: Value = serde_json::from_str(answer).map_err(|e| e.to_string())?;
+fn result_of(mut v: Value) -> Result<Value, String> {
     if v["ok"] == Value::Bool(true) {
         Ok(v["result"].take())
     } else {
@@ -473,7 +474,7 @@ fn result_of(answer: &str) -> Result<Value, String> {
 
 impl Connection {
     fn call(&mut self, mut msg: Value) -> Result<Value, String> {
-        use std::io::{BufRead, Write};
+        use std::io::Write;
         // Steps may take as long as they need; anything else is one frame.
         let timeout = match msg["cmd"].as_str() {
             Some("step") => None,
@@ -487,9 +488,19 @@ impl Connection {
         self.writer
             .write_all(line.as_bytes())
             .map_err(|e| format!("play process: {e}"))?;
-        let mut answer = String::new();
+        // An answer to an earlier call that timed out can still come first.
+        loop {
+            let answer = self.answer()?;
+            if answer["id"].as_u64() == Some(self.next) {
+                return result_of(answer).map_err(|e| format!("play process: {e}"));
+            }
+        }
+    }
+
+    fn answer(&mut self) -> Result<Value, String> {
+        use std::io::BufRead;
         self.reader
-            .read_line(&mut answer)
+            .read_until(b'\n', &mut self.line)
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => format!(
                     "the game stopped answering for {} seconds",
@@ -497,10 +508,11 @@ impl Connection {
                 ),
                 _ => format!("play process: {e}"),
             })?;
-        if answer.is_empty() {
+        let line = std::mem::take(&mut self.line);
+        if line.is_empty() {
             return Err("the play process closed the connection".into());
         }
-        result_of(&answer).map_err(|e| format!("play process: {e}"))
+        serde_json::from_slice(&line).map_err(|e| format!("play process: {e}"))
     }
 
     fn query(&mut self, name: &str, args: Value) -> Result<Value, String> {
@@ -619,6 +631,7 @@ impl ProcessPlay {
             reader: std::io::BufReader::new(stream),
             writer,
             next: 0,
+            line: Vec::new(),
         });
         let paused = self.starting.take().is_some_and(|s| s.paused);
         if paused {
@@ -657,6 +670,8 @@ impl PlayHost for ProcessPlay {
             .args(args.iter().map(fill))
             .current_dir(&self.dir)
             .stdin(std::process::Stdio::null())
+            // The editor's own output can be a protocol.
+            .stdout(std::io::stderr())
             .spawn()
             .map_err(|e| format!("{program}: {e}"))?;
         self.child = Some(child);
@@ -791,5 +806,40 @@ impl PlayHost for ProcessPlay {
 impl Drop for ProcessPlay {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn a_late_answer_is_not_taken_for_the_next() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let game = std::thread::spawn(move || {
+            let (mut out, _) = listener.accept().unwrap();
+            let mut asked = BufReader::new(out.try_clone().unwrap());
+            let mut line = String::new();
+            asked.read_line(&mut line).unwrap();
+            let asked: Value = serde_json::from_str(&line).unwrap();
+            let answer = |id: &Value, of: &str| {
+                serde_json::json!({"id": id, "ok": true, "result": of}).to_string() + "\n"
+            };
+            let late = answer(&Value::from(0), "late");
+            let text = late + &answer(&asked["id"], "right");
+            out.write_all(text.as_bytes()).unwrap();
+        });
+        let writer = std::net::TcpStream::connect(addr).unwrap();
+        let mut conn = Connection {
+            reader: BufReader::new(writer.try_clone().unwrap()),
+            writer,
+            next: 0,
+            line: Vec::new(),
+        };
+        let tick = serde_json::json!({"cmd": "tick"});
+        assert_eq!(conn.call(tick).unwrap(), "right");
+        game.join().unwrap();
     }
 }

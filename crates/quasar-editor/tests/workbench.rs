@@ -1,4 +1,4 @@
-//! E3 gate: a person driving the workbench (pointer and keys only) and the
+//! A person driving the workbench (pointer and keys only) and the
 //! same requests replayed as an action script end with the same scene and
 //! editor state.
 use quasar_editor::workbench::Workbench;
@@ -27,6 +27,8 @@ struct Person {
     editor: Editor,
     screen: Rect,
     performed: Vec<ActionRequest>,
+    /// Actions that a key may ask for in vain.
+    refusable: &'static [&'static str],
 }
 
 impl Person {
@@ -40,6 +42,7 @@ impl Person {
             editor,
             screen: Rect::new(0.0, 0.0, 1600.0, 960.0),
             performed: Vec::new(),
+            refusable: &[],
         };
         p.frame(UiInput::default());
         p
@@ -163,7 +166,11 @@ impl Person {
     fn key(&mut self, chord: &str) {
         let out = self.bench.shortcut(&mut self.editor, chord);
         for (request, result) in out.performed {
-            assert!(result.is_ok(), "{request:?} refused: {result:?}");
+            let refusable = self.refusable.contains(&request.action.as_str());
+            assert!(
+                result.is_ok() || refusable,
+                "{request:?} refused: {result:?}"
+            );
             self.performed.push(request);
         }
         self.frame(UiInput::default());
@@ -1026,6 +1033,85 @@ fn opening_a_scene_never_silently_drops_changes() {
     assert!(p.editor.scene().node("precious").is_some());
     p.click("button:unsaved discard");
     assert_eq!(p.editor.scene().name, "two");
+}
+
+/// A project folder with a scene and a material.
+#[cfg(feature = "tools")]
+fn two_files() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = Scene::new("level").to_text();
+    std::fs::write(dir.path().join("level.scene.json"), scene).unwrap();
+    std::fs::write(dir.path().join("wall.material.json"), "{}").unwrap();
+    dir
+}
+
+/// A window with both files open and an unsaved change in each.
+#[cfg(feature = "tools")]
+fn unsaved_files(dir: &std::path::Path) -> Person {
+    let mut p = open_files(dir);
+    for (action, args) in [
+        ("node.create", json!({"id": "work"})),
+        ("material.set", json!({"roughness": 0.25})),
+    ] {
+        p.editor.perform(ActionRequest::new(action, args)).unwrap();
+    }
+    p
+}
+
+#[cfg(feature = "tools")]
+fn open_files(dir: &std::path::Path) -> Person {
+    let mut editor = art_editor(dir);
+    let materials = quasar_editor::tools::materials::MaterialsPlugin;
+    editor.add_plugin(materials).unwrap();
+    let mut p = Person::with(editor);
+    for (action, args) in [
+        ("scene.open", json!({"path": dir.join("level.scene.json")})),
+        ("doc.open", json!({"path": "wall.material.json"})),
+    ] {
+        p.editor.perform(ActionRequest::new(action, args)).unwrap();
+    }
+    p.frame(UiInput::default());
+    p
+}
+
+#[cfg(feature = "tools")]
+#[test]
+fn copies_left_by_a_crash_are_offered_for_every_file() {
+    let dir = two_files();
+    unsaved_files(dir.path()).editor.autosave().unwrap();
+    let mut p = open_files(dir.path());
+    assert!(p.editor.scene().nodes.is_empty());
+    p.click("button:recovery restore");
+    assert!(p.editor.scene().node("work").is_some());
+    p.click("button:recovery restore");
+    assert!(p.editor.documents().is_dirty("wall.material.json"));
+    p.frame(UiInput::default());
+    assert!(p.bench.part("button:recovery restore").is_none());
+}
+
+#[cfg(feature = "tools")]
+#[test]
+fn saving_over_another_programs_change_asks_which_to_keep() {
+    let dir = two_files();
+    let mut p = unsaved_files(dir.path());
+    let scene = dir.path().join("level.scene.json");
+    let material = dir.path().join("wall.material.json");
+    let theirs = Scene::new("theirs").to_text();
+    std::fs::write(&scene, &theirs).unwrap();
+    std::fs::write(&material, r#"{"metal": 1.0}"#).unwrap();
+    p.refusable = &["scene.save", "doc.save"];
+    p.key("Ctrl+S");
+    p.click("button:conflict cancel");
+    assert_eq!(std::fs::read_to_string(&scene).unwrap(), theirs);
+    p.key("Ctrl+S");
+    p.click("button:conflict theirs");
+    assert_eq!(p.editor.scene().name, "theirs");
+    p.click("button:conflict mine");
+    assert!(!p.editor.documents().is_dirty("wall.material.json"));
+    let kept = std::fs::read_to_string(&material).unwrap();
+    assert!(kept.contains("0.25"), "{kept}");
+    p.frame(UiInput::default());
+    assert!(p.bench.part("button:conflict mine").is_none());
 }
 
 #[test]

@@ -100,15 +100,58 @@ pub fn prepare(command: &mut Command) -> &mut Command {
 
 /// Stops a program started with [`prepare`], and what it started. It is
 /// asked first and has `grace` to end by itself.
+///
+/// When it has ended, what it left behind is still stopped. After it was
+/// waited for (`wait`, or a `try_wait` that found its end) nothing happens,
+/// as its number may be another program's by then; use [`has_ended`] to look
+/// without that.
 pub fn stop(child: &mut Child, grace: Duration) {
+    #[cfg(unix)]
+    if ended(child.id(), false).is_err() {
+        return;
+    }
     ask_to_stop(child.id());
     let until = Instant::now() + grace;
-    while Instant::now() < until && !matches!(child.try_wait(), Ok(Some(_))) {
+    while Instant::now() < until && !has_ended(child) {
         std::thread::sleep(Duration::from_millis(5));
     }
     kill_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Whether a program has ended. Unlike `try_wait`, this leaves it to be
+/// waited for, so that [`stop`] still reaches what it started.
+pub fn has_ended(child: &mut Child) -> bool {
+    #[cfg(unix)]
+    return ended(child.id(), false).unwrap_or(true);
+    // Its number stays its own as long as `child` is there.
+    #[cfg(not(unix))]
+    matches!(child.try_wait(), Ok(Some(_)))
+}
+
+/// Whether the child process `id` has ended, or, with `wait`, once it has.
+/// It is left to be waited for: until then its number, and its group's,
+/// belongs to nobody else. An error means that it was waited for before.
+#[cfg(unix)]
+fn ended(id: u32, wait: bool) -> std::io::Result<bool> {
+    let look = libc::WEXITED | libc::WNOWAIT | if wait { 0 } else { libc::WNOHANG };
+    loop {
+        // SAFETY: `info` is plain numbers and lives through the call.
+        let (result, info) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let result = libc::waitid(libc::P_PID, id as libc::id_t, &mut info, look);
+            (result, info)
+        };
+        if result == 0 {
+            // Without an end to report, `info` stays zero.
+            return Ok(info.si_signo != 0);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }
 
 /// Asks the process group `id` to end (`SIGTERM`). Windows has no such

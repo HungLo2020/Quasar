@@ -4,7 +4,7 @@
 
 use super::source::{self, Filled, Reading};
 use super::{
-    Bus, Frame, MixerConfig, MixerDiagnostics, PlaybackConfig, Voice, VoiceSource, VoiceStatus,
+    Bus, Frame, MixerConfig, MixerDiagnostics, PlaybackConfig, PreparedSource, Voice, VoiceStatus,
     finite_or_zero,
 };
 use crate::layout::{ChannelLayout, MAX_OUTPUT_CHANNELS};
@@ -265,7 +265,7 @@ impl super::Mixer {
             let voice = self.voices.remove(index);
             voice.handle.set_status(VoiceStatus::Finished);
             self.diagnostics.voices_finished = self.diagnostics.voices_finished.saturating_add(1);
-            if matches!(&voice.source, VoiceSource::Stream(reader) if reader.error().is_some()) {
+            if matches!(&voice.source, PreparedSource::Stream(reader) if reader.error().is_some()) {
                 self.diagnostics.decode_errors = self.diagnostics.decode_errors.saturating_add(1);
             }
             if voice.tail > 0 && self.ending.len() < self.ending.capacity() {
@@ -314,9 +314,9 @@ impl Pass<'_> {
             diagnostics.underruns = diagnostics.underruns.saturating_add(filled.underruns);
         }
         let channels = match &voice.source {
-            VoiceSource::Clip(clip) => clip.channels(),
-            VoiceSource::Stream(reader) => reader.channels(),
-            VoiceSource::Procedural(generator) => generator.channels(),
+            PreparedSource::Clip(clip) => clip.channels(),
+            PreparedSource::Stream(reader) => reader.channels(),
+            PreparedSource::Procedural(generator) => generator.channels(),
         } as usize;
         let (path, target) = self.place(&voice.config, channels);
         if !held {
@@ -405,18 +405,18 @@ impl Pass<'_> {
         };
         let position = &mut voice.position;
         let filled = match &mut voice.source {
-            VoiceSource::Clip(clip) => {
+            PreparedSource::Clip(clip) => {
                 source::clip(clip, reading, position, &mut voice.wrapped, &mut out)
             }
-            VoiceSource::Stream(reader) => source::stream(reader, reading, position, &mut out),
-            VoiceSource::Procedural(generator) => {
+            PreparedSource::Stream(reader) => source::stream(reader, reading, position, &mut out),
+            PreparedSource::Procedural(generator) => {
                 source::procedural(generator.as_mut(), position, &mut out)
             }
         };
         if !voice.stopping {
             // A generator reports the frame it played last.
             let played = match &voice.source {
-                VoiceSource::Procedural(_) => (voice.position - 1.0).max(0.0),
+                PreparedSource::Procedural(_) => (voice.position - 1.0).max(0.0),
                 _ => voice.position,
             };
             voice.handle.set_position(played as u64);

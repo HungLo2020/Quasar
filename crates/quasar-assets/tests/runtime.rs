@@ -143,8 +143,15 @@ fn mounts_use_the_longest_prefix_and_file_sources_stay_inside_root() {
         server.mount("", Arc::new(MemorySource::new("again"))),
         Err(error) if error.kind() == AssetErrorKind::DuplicateMount
     ));
+    server.register(BytesLoader);
+    let old = server.load::<BytesLoader>("shared/hero.txt").unwrap();
+    server.load::<BytesLoader>("root.txt").unwrap();
     assert!(server.unmount("shared"));
     assert_eq!(server.read("shared/hero.txt").unwrap(), b"base");
+    // The cache keeps only what is still mounted.
+    let new = server.load::<BytesLoader>("shared/hero.txt").unwrap();
+    assert_eq!((&old[..], &new[..]), (&b"override"[..], &b"base"[..]));
+    assert!(server.is_cached("root.txt"));
     assert!(!server.unmount("shared"));
 
     #[cfg(unix)]

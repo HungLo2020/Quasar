@@ -630,10 +630,11 @@ impl<'a> Painter<'a> {
         let Kind::Choice(c) = &spec.kind else {
             return;
         };
-        let rows: Vec<Rect> = (0..c.options.len())
-            .map_while(|i| self.ui.select_option_rect(node.id, i))
+        // Those in view.
+        let rows: Vec<(usize, Rect)> = (0..c.options.len())
+            .filter_map(|i| Some((i, self.ui.select_option_rect(node.id, i)?)))
             .collect();
-        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        let (Some((_, first)), Some((_, last))) = (rows.first(), rows.last()) else {
             return;
         };
         let pad = 4.0 * self.scale;
@@ -650,7 +651,7 @@ impl<'a> Painter<'a> {
             radius: 6.0 * self.scale,
             width: self.scale.max(1.0),
         });
-        for (i, (row, text)) in rows.iter().zip(&c.options).enumerate() {
+        for (i, row) in rows {
             let under = pointer.is_some_and(|p| row.contains(p));
             let chosen = i == c.chosen as usize;
             if under || chosen {
@@ -661,7 +662,7 @@ impl<'a> Painter<'a> {
             let left = c.size * 0.6 * self.scale;
             self.line(
                 Rect::new(row.x + left, row.y, row.width - left * 2.0, row.height),
-                text,
+                &c.options[i],
                 c.size.min(super::ROW_HEIGHT * 0.7),
                 c.text_color,
                 UiAlign::Start,

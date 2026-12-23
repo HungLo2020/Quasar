@@ -110,11 +110,12 @@ fn listen_server_ticks_at_20_hz_while_the_client_renders_at_4_fps() {
         ticks >= elapsed * 20.0 * 0.8 && ticks <= elapsed * 20.0 + 2.0,
         "{ticks} server ticks in {elapsed:.2} s"
     );
-    // The client heard every tick, several per frame, in order.
+    // The client heard every tick, several per frame, in order. Connecting
+    // takes an answer from its first two frames, which are 10 ticks.
     let heard = client.world().resource::<Heard>().0.clone();
     assert!(heard.windows(2).all(|w| w[1] == w[0] + 1), "{heard:?}");
     assert!(
-        heard.len() as f64 >= ticks * 0.9,
+        heard.len() as f64 >= (ticks - 10.0) * 0.9,
         "{} of {ticks}",
         heard.len()
     );

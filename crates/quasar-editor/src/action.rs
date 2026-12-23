@@ -44,13 +44,30 @@ pub enum EditorAction {
         name: String,
         #[serde(default)]
         path: Option<String>,
+        /// Also when the open scene has unsaved changes, which are lost.
+        #[serde(default)]
+        discard: bool,
+        /// Saving takes the place of the file that is at `path` already.
+        #[serde(default)]
+        replace: bool,
     },
     #[serde(rename = "scene.open")]
-    SceneOpen { path: String },
+    SceneOpen {
+        path: String,
+        /// Also when the open scene has unsaved changes, which are lost.
+        #[serde(default)]
+        discard: bool,
+    },
     #[serde(rename = "scene.save")]
     SceneSave {
         #[serde(default)]
         path: Option<String>,
+        /// Also over what another program wrote to the scene's file.
+        #[serde(default)]
+        force: bool,
+        /// Also over another file that is at `path` already.
+        #[serde(default)]
+        replace: bool,
     },
     #[serde(rename = "scene.autosave")]
     SceneAutosave {},
@@ -750,6 +767,14 @@ fn side_schema() -> Value {
     json!({"type": "string", "enum": ["left", "right", "top", "bottom", "center"]})
 }
 
+fn discard() -> Value {
+    json!({"type": "boolean", "description": "drop the open scene's unsaved changes"})
+}
+
+fn replace() -> Value {
+    json!({"type": "boolean", "description": "take the place of a file with this name"})
+}
+
 /// Every built-in action.
 pub fn catalog() -> Vec<ActionInfo> {
     let none = object(json!({}), &[]);
@@ -790,23 +815,31 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "scene.new",
-            "Starts a new empty scene, optionally with a file to save to.",
+            "Starts a new empty scene, optionally with a file to save to. Refuses to drop unsaved changes unless discard, and a file that is there already unless replace.",
             object(
-                json!({"name": {"type": "string"}, "path": {"type": "string"}}),
+                json!({"name": {"type": "string"}, "path": {"type": "string"}, "discard": discard(), "replace": replace()}),
                 &["name"],
             ),
             false,
         ),
         info(
             "scene.open",
-            "Opens a scene file (relative paths are from the project root).",
-            object(json!({"path": {"type": "string"}}), &["path"]),
+            "Opens a scene file (relative paths are from the project root). Refuses to drop unsaved changes unless discard. Answers with the `problems` of a scene that uses missing files.",
+            object(
+                json!({"path": {"type": "string"}, "discard": discard()}),
+                &["path"],
+            ),
             false,
         ),
         info(
             "scene.save",
-            "Saves the scene to its file, or to `path`.",
-            object(json!({"path": {"type": "string"}}), &[]),
+            "Saves the scene to its file, or to `path`. Refuses its file when that changed on disk since the editor read it unless force, and another file that is there already unless replace.",
+            object(
+                json!({"path": {"type": "string"},
+                    "force": {"type": "boolean", "description": "write over what another program changed in the scene's file"},
+                    "replace": replace()}),
+                &[],
+            ),
             false,
         ),
         info(
@@ -1108,7 +1141,7 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "asset.references",
-            "Lists every reference to an asset (file or folder) in the open scene and in every scene file of the project.",
+            "Lists every reference to an asset (file or folder) in the open scene, in every scene file of the project, and in its sprite sheets, materials and particle effects.",
             object(json!({"path": {"type": "string"}}), &["path"]),
             false,
         ),
@@ -1133,7 +1166,7 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "asset.rename",
-            "Renames (moves) an asset file or folder under the asset root and fixes every reference: scene files on disk are rewritten, the open scene changes by one undoable edit (the move itself is not undone).",
+            "Renames (moves) an asset file or folder under the asset root and fixes every reference in scenes, sprite sheets, materials and particle effects: files on disk are rewritten, the open scene changes by one undoable edit (the move itself is not undone). Tile maps and other files that name it are not changed.",
             object(
                 json!({"from": {"type": "string"}, "to": {"type": "string"}}),
                 &["from", "to"],
@@ -1142,7 +1175,7 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "asset.delete",
-            "Deletes an asset file: moves it to `.quasar/trash` in the project, and says how many places in scenes still use it.",
+            "Deletes an asset file: moves it to `.quasar/trash` in the project, and says how many places in scenes, sprite sheets, materials and particle effects still use it.",
             object(json!({"path": {"type": "string"}}), &["path"]),
             false,
         ),
@@ -1289,7 +1322,7 @@ pub fn catalog() -> Vec<ActionInfo> {
         ),
         info(
             "doc.check",
-            "Looks for open documents whose files changed on disk: reloads unchanged ones, reports conflicts for ones with unsaved changes.",
+            "Looks whether the files of the open scene and documents changed on disk: reads those again that have no unsaved changes, and reports conflicts for the others.",
             none.clone(),
             false,
         ),

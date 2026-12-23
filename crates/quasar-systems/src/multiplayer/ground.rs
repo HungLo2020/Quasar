@@ -35,7 +35,7 @@ enum Kind {
 
 /// What one player knows of one ground.
 #[derive(Default)]
-pub struct Known {
+pub struct ToldGround {
     chunks: FxHashMap<Chunk, u64>,
 }
 
@@ -86,7 +86,7 @@ impl Grounds {
     pub fn tell(
         &self,
         world: &World,
-        known: &mut FxHashMap<NetworkId, Known>,
+        known: &mut FxHashMap<NetworkId, ToldGround>,
         roots: &quasar_replicate::Known<NetworkId>,
         eye: Option<Vec3>,
     ) -> News {
@@ -309,7 +309,7 @@ mod blocks {
         pub fn tell(
             &self,
             voxels: &Voxels,
-            known: &mut Known,
+            known: &mut ToldGround,
             eye: Option<Chunk>,
             pieces: &mut Vec<Vec<u8>>,
         ) -> bool {
@@ -376,7 +376,7 @@ mod tiles {
             &self,
             world: &World,
             entity: Entity,
-            known: &mut Known,
+            known: &mut ToldGround,
             pieces: &mut Vec<Vec<u8>>,
         ) {
             let old = known.chunks.insert([0; 3], self.id);
@@ -422,7 +422,7 @@ mod tiles {
 
         pub fn tell(
             &self,
-            known: &mut Known,
+            known: &mut ToldGround,
             eye: Option<Chunk>,
             pieces: &mut Vec<Vec<u8>>,
         ) -> bool {
@@ -581,7 +581,7 @@ mod land {
 
         pub fn tell(
             &self,
-            known: &mut Known,
+            known: &mut ToldGround,
             eye: Option<Vec3>,
             pieces: &mut Vec<Vec<u8>>,
         ) -> bool {

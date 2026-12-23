@@ -574,7 +574,7 @@ impl Vehicle {
                 state.ground = None;
                 state.slip = 0.0;
                 // It hangs down, though not at once.
-                let down = (state.up + w.travel) * (1.0 - (-12.0 * h).exp());
+                let down = (state.up + w.travel) * quasar_math::damp_factor(12.0, h);
                 state.up -= down;
                 continue;
             };

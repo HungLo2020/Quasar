@@ -56,7 +56,7 @@ impl FollowCamera {
         seconds: f32,
     ) -> [f32; 2] {
         let part = match self.speed > 0.0 {
-            true => 1.0 - (-self.speed * seconds).exp(),
+            true => quasar_math::damp_factor(self.speed, seconds),
             false => 1.0,
         };
         std::array::from_fn(|i| {

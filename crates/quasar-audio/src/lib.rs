@@ -17,7 +17,7 @@
 //!   `MixerDiagnostics::late_starts` increases.
 //! * **Device presentation time** is later than the mixer by the device buffer
 //!   and backend queue. The native backend reports configured/sample latency,
-//!   queue occupancy and underruns; it does not claim input-to-photon accuracy.
+//!   queue occupancy and underruns, not when the sound leaves the speaker.
 //!
 //! No API promises sub-frame accuracy for native presentation. Offline rendering
 //! of clips and procedural sources is sample-frame exact; streamed decode is

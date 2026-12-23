@@ -246,6 +246,11 @@ fn hash_file(path: &Path) -> Option<u64> {
 fn save_session(editor: &mut Editor, root: &Path, play: bool) -> Result<PathBuf, String> {
     // Changed documents travel as recovery copies.
     editor.act(crate::EditorAction::DocAutosave {})?;
+    if let Some(path) = editor.documents().without_copy() {
+        return Err(format!(
+            "'{path}' has unsaved changes and an earlier recovery copy: save it, or recover or discard the copy"
+        ));
+    }
     let path = root.join(".quasar").join("reload-session.json");
     let session = crate::session::Session {
         play,

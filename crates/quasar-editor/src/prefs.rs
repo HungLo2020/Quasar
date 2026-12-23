@@ -289,7 +289,10 @@ fn set(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let path = path
         .or_else(Preferences::default_path)
         .ok_or("no configuration folder for the preferences")?;
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let text = match std::fs::read_to_string(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        read => read.map_err(|e| format!("{}: {e}", path.display()))?,
+    };
     let text = change_text(&text, &changes).map_err(|e| format!("{}: {e}", path.display()))?;
     crate::docs::save(&path, text.as_bytes())?;
     editor.set_extension(Open {
@@ -428,6 +431,11 @@ mod tests {
         assert_eq!(open(&mut editor, &path).len(), 1);
         assert!(set(&mut editor, &json!({"theme": "light"})).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "theme = ");
+        // An é in an older encoding.
+        let latin = b"# caf\xe9\nreopen = false\n";
+        std::fs::write(&path, latin).unwrap();
+        assert!(set(&mut editor, &json!({"theme": "light"})).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), latin);
         std::fs::write(&path, "theme = \"pink\"\nreopen = false\n").unwrap();
         assert_eq!(open(&mut editor, &path).len(), 1);
         assert!(!of(&editor).reopens());

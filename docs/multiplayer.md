@@ -132,7 +132,8 @@ By default up to 8 can play, including the host. Change
 - **Physics** bodies are simulated by the host.
 - **Saves** are made by the host and include all players. Someone who returns
   under the same name gets their old player back; turn that off with
-  `"remember": false` on `EachPlayer`.
+  `"remember": false` on `EachPlayer`. If a name is already taken, the newcomer
+  gets a number: the second "Player" is "Player 2".
 - **Pausing** stops time only when you play alone.
 
 To share a resource, such as the score, call `app.share_resource::<Score>()`.

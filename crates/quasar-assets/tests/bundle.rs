@@ -1,5 +1,5 @@
 //! Cooked bundles: format, random access, checksums, limits, manifests and
-//! the `quasar-bundle` CLI (issue #11).
+//! the `quasar-bundle` CLI.
 use quasar_assets::bundle::*;
 use quasar_assets::{AssetPath, AssetServer, BytesLoader, StableId};
 use std::sync::Arc;
@@ -125,6 +125,40 @@ fn corruption_and_bad_headers_are_reported() {
     flags[12] = 1;
     assert!(Bundle::from_bytes("flags", flags).is_err());
     assert!(Bundle::from_bytes("short", b"QASSETBN".to_vec()).is_err());
+}
+
+#[test]
+fn chunks_that_do_not_fit_the_index_are_refused() {
+    let one = |chunk_size| {
+        let mut w = BundleWriter::new(BundleOptions {
+            chunk_size,
+            compression: Compression::None,
+        })
+        .unwrap();
+        w.add("a", b"abcd".to_vec()).unwrap();
+        w.to_bytes()
+    };
+    // Four chunks of one byte, in a bundle that says they hold 65536.
+    let mut short = one(1);
+    short[20..24].copy_from_slice(&65536u32.to_le_bytes());
+    assert!(Bundle::from_bytes("short", short).is_err());
+    // A length of the data that overflows with the header.
+    let mut long = one(4);
+    long[48..56].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(Bundle::from_bytes("long", long).is_err());
+    // An uncompressed chunk of four bytes that claims to hold three. The
+    // index: path_len 2, path 1, id 8, size 8, sum 8, count 4, offset 8,
+    // stored_len 4, raw_len 4.
+    let mut index = one(4);
+    let start = 64 + 4;
+    index[start + 11..][..8].copy_from_slice(&3u64.to_le_bytes());
+    index[start + 43..][..4].copy_from_slice(&3u32.to_le_bytes());
+    let sum = (index[start..].iter()).fold(0xcbf2_9ce4_8422_2325u64, |sum, byte| {
+        (sum ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3)
+    });
+    index[40..48].copy_from_slice(&sum.to_le_bytes());
+    let error = Bundle::from_bytes("index", index).err().unwrap();
+    assert!(error.to_string().contains("bad chunk"), "{error}");
 }
 
 #[test]
@@ -282,7 +316,16 @@ fn cli_packs_lists_verifies_and_extracts() {
         )
     };
     let s = |p: &std::path::Path| p.to_str().unwrap().to_string();
-    let (code, text) = run(&["pack", &s(src.path()), &s(&bundle), "--chunk", "4096"]);
+    // Mistakes are errors, so that a build script notices.
+    assert_eq!(run(&["verfiy", &s(&bundle)]).0, Some(2));
+    let huge = (32 << 20).to_string();
+    let pack = ["pack", &s(src.path()), &s(&bundle)];
+    assert_eq!(run(&[&pack[..], &["--chunk", &huge]].concat()).0, Some(2));
+    assert_eq!(run(&[&pack[..], &["--lz5"]].concat()).0, Some(2));
+    assert!(!bundle.exists());
+    assert_eq!(run(&["--help"]).0, Some(0));
+    // Options may come first.
+    let (code, text) = run(&["pack", "--chunk", "4096", &s(src.path()), &s(&bundle)]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.starts_with("packed entries=4"), "{text}");
     let (_, text) = run(&["list", &s(&bundle)]);

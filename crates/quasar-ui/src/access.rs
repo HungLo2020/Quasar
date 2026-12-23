@@ -307,7 +307,8 @@ impl AccessTree {
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccessRequest {
     Focus(NodeId),
-    /// Activates the node as Enter or a click would.
+    /// Activates the node as Enter or a click would. On a choice that opens
+    /// or closes its list.
     Click(NodeId),
     /// Sets a slider (`Float`), checkbox (`Bool`), choice, tab or list row
     /// (`UInt`) or text field (`Text`).
@@ -521,6 +522,7 @@ impl crate::Ui {
             } => {
                 a.role = AccessRole::ComboBox;
                 a.name = t(label);
+                a.expanded = Some(self.select_open == Some(id));
                 a.options = options.iter().map(t).collect();
                 a.selected = Some(*selected);
                 a.value = a.options.get(*selected).cloned();

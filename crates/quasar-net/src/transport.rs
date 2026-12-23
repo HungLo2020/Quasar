@@ -2,6 +2,7 @@
 //! play.
 use std::collections::VecDeque;
 use std::fmt::Debug;
+use std::hash::Hash;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, Mutex};
@@ -12,7 +13,9 @@ pub const MAX_DATAGRAM: usize = 1200;
 /// Unreliable, unordered datagrams to addressed peers. Sessions tolerate
 /// loss, duplication and reordering.
 pub trait Transport {
-    type Addr: Clone + Eq + Debug;
+    type Addr: Clone + Eq + Hash + Debug;
+    /// Sends one datagram. An error means that this one is lost: sessions and
+    /// endpoints go on, and a peer that stays out of reach times out.
     fn send(&mut self, to: &Self::Addr, bytes: &[u8]) -> io::Result<()>;
     /// The next received datagram, or `None` when nothing is waiting.
     /// Never blocks.
@@ -93,6 +96,19 @@ impl Default for LinkConditions {
     }
 }
 
+/// Numbers that only look random, the same for the same seed (xorshift64*).
+struct Random(u64);
+
+impl Random {
+    /// 0 to 1, without 1.
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
 struct InFlight {
     deliver_at: u64,
     from: usize,
@@ -103,7 +119,7 @@ struct InFlight {
 struct NetworkState {
     now: u64,
     conditions: LinkConditions,
-    random: u64,
+    random: Random,
     in_flight: Vec<InFlight>,
     inboxes: Vec<VecDeque<(usize, Vec<u8>)>>,
     sent: u64,
@@ -111,23 +127,11 @@ struct NetworkState {
 }
 
 impl NetworkState {
-    fn chance(&mut self) -> f32 {
-        // xorshift64*
-        self.random ^= self.random >> 12;
-        self.random ^= self.random << 25;
-        self.random ^= self.random >> 27;
-        (self.random.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 40) as f32 / (1u64 << 24) as f32
-    }
     fn deliver_due(&mut self) {
         let now = self.now;
-        let mut index = 0;
-        while index < self.in_flight.len() {
-            if self.in_flight[index].deliver_at <= now {
-                let packet = self.in_flight.swap_remove(index);
-                self.inboxes[packet.to].push_back((packet.from, packet.bytes));
-            } else {
-                index += 1;
-            }
+        // In the order they were sent.
+        for packet in self.in_flight.extract_if(.., |p| p.deliver_at <= now) {
+            self.inboxes[packet.to].push_back((packet.from, packet.bytes));
         }
     }
 }
@@ -146,7 +150,7 @@ impl MemoryNetwork {
             state: Arc::new(Mutex::new(NetworkState {
                 now: 0,
                 conditions,
-                random: seed | 1,
+                random: Random(seed | 1),
                 in_flight: Vec::new(),
                 inboxes: Vec::new(),
                 sent: 0,
@@ -200,18 +204,18 @@ impl Transport for MemoryTransport {
         }
         state.sent += 1;
         let conditions = state.conditions;
-        if state.chance() < conditions.loss {
+        if state.random.next() < conditions.loss {
             state.dropped += 1;
             return Ok(());
         }
-        let copies = if state.chance() < conditions.duplicate {
+        let copies = if state.random.next() < conditions.duplicate {
             2
         } else {
             1
         };
         for _ in 0..copies {
             let jitter = if conditions.jitter > 0 {
-                (state.chance() * (conditions.jitter + 1) as f32) as u64
+                (state.random.next() * (conditions.jitter + 1) as f32) as u64
             } else {
                 0
             };
@@ -334,7 +338,7 @@ pub struct Delayed<T: Transport> {
     delay: std::time::Duration,
     jitter: std::time::Duration,
     loss: f32,
-    random: u64,
+    random: Random,
     waiting: Vec<(std::time::Instant, T::Addr, Vec<u8>)>,
 }
 
@@ -352,16 +356,9 @@ impl<T: Transport> Delayed<T> {
             delay,
             jitter,
             loss,
-            random: 0x9e37_79b9_7f4a_7c15,
+            random: Random(0x9e37_79b9_7f4a_7c15),
             waiting: Vec::new(),
         }
-    }
-
-    fn chance(&mut self) -> f32 {
-        self.random ^= self.random >> 12;
-        self.random ^= self.random << 25;
-        self.random ^= self.random >> 27;
-        (self.random.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 40) as f32 / (1u64 << 24) as f32
     }
 }
 
@@ -373,8 +370,8 @@ impl<T: Transport> Transport for Delayed<T> {
     fn recv(&mut self) -> io::Result<Option<(T::Addr, Vec<u8>)>> {
         let now = std::time::Instant::now();
         while let Some((from, bytes)) = self.transport.recv()? {
-            if self.chance() >= self.loss {
-                let late = self.delay + self.jitter.mul_f32(self.chance());
+            if self.random.next() >= self.loss {
+                let late = self.delay + self.jitter.mul_f32(self.random.next());
                 self.waiting.push((now + late, from, bytes));
             }
         }

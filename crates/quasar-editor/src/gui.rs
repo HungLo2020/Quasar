@@ -2450,11 +2450,16 @@ pub fn run(editor: Editor, options: WindowOptions) -> Result<(), String> {
         config,
     )
     .map_err(|e| e.to_string())?;
-    // A normal close: the scene's recovery copy is not needed (a reload
-    // carries unsaved changes in its session file).
-    editor.lock().drop_scene_copy();
-    crate::session::close(&mut editor.lock());
     let pending = crate::reload::take_pending(&mut editor.lock());
+    if pending.is_some() {
+        // The new editor may not open the scene, or not start at all.
+        if let Err(e) = editor.lock().autosave_scene() {
+            eprintln!("autosave: {e}");
+        }
+    } else {
+        editor.lock().drop_scene_copy();
+    }
+    crate::session::close(&mut editor.lock());
     if let Some((exe, session)) = pending {
         crate::reload::relaunch(&exe, &session)?;
     }

@@ -14,7 +14,7 @@ const END: &str = ".scene.json";
 /// Where to go back to when a prefab is closed.
 #[derive(Clone, Debug)]
 pub(super) struct Before {
-    scene: PathBuf,
+    pub(super) scene: PathBuf,
     camera: crate::CameraState,
     selection: Vec<String>,
 }
@@ -95,6 +95,7 @@ impl Editor {
                 });
                 let opened = self.builtin(A::SceneOpen {
                     path: file.display().to_string(),
+                    discard: false,
                 });
                 match opened {
                     Ok(_) => {
@@ -117,6 +118,7 @@ impl Editor {
                 let mut before = std::mem::take(&mut self.before);
                 let opened = self.builtin(A::SceneOpen {
                     path: last.scene.display().to_string(),
+                    discard: false,
                 });
                 if opened.is_ok() {
                     before.pop();
@@ -181,7 +183,11 @@ impl Editor {
 
     fn save_if_changed(&mut self) -> Result<(), String> {
         if self.session.is_dirty() {
-            self.builtin(EditorAction::SceneSave { path: None })?;
+            self.builtin(EditorAction::SceneSave {
+                path: None,
+                force: false,
+                replace: false,
+            })?;
         }
         Ok(())
     }
@@ -201,11 +207,16 @@ impl Editor {
         }
         crate::docs::save(&file, scene.to_text().as_bytes())?;
         if let Err(e) = self.edit(commands) {
-            let _ = match old {
-                Some(old) => std::fs::write(&file, old),
-                None => std::fs::remove_file(&file),
+            let back = match old {
+                Some(old) => crate::docs::save(&file, &old),
+                None => std::fs::remove_file(&file).map_err(|e| e.to_string()),
             };
-            return Err(e);
+            return Err(match back {
+                Ok(()) => e,
+                Err(why) => {
+                    format!("{e}. The prefab file was changed and could not be put back: {why}")
+                }
+            });
         }
         Ok(())
     }

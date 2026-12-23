@@ -392,4 +392,5 @@ The last argument of `SkyNow::at` is the brightness of lightning. `WeatherRun`
 does what the `Weather` component does over time, and `WaterSurface::soak` tells
 how much of a box is under water. To draw the results with `quasar-render-3d`,
 use `SkyScene::new`, `Falling::of` for rain, snow and dust, and `WaterScene`
-with `WaterRenderer`.
+with `WaterRenderer`. Call `WaterRenderer::begin_frame` once per frame, before the
+first water.

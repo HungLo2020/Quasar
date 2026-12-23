@@ -297,6 +297,27 @@ fn protocol_mismatch_is_denied_and_silent_peers_time_out() {
     );
 }
 
+#[test]
+fn what_a_reliable_message_tells_of_is_known_to_the_unreliable_one_beside_it() {
+    let config = EndpointConfig::default();
+    let (mut link, mut server, mut client) = ListenLink::new("a", config, 10);
+    while !client.is_connected() {
+        link.pump(&mut server, &mut [&mut client]).unwrap();
+    }
+    client.take_events();
+    server.broadcast(Channel::Unreliable, b"it moved");
+    server.broadcast(Channel::Reliable, b"it is there");
+    for _ in 0..3 {
+        link.pump(&mut server, &mut [&mut client]).unwrap();
+    }
+    let came = client.take_events().into_iter().filter_map(|e| match e {
+        Event::Message { payload, .. } => Some(payload),
+        _ => None,
+    });
+    let came: Vec<_> = came.collect();
+    assert_eq!(came, [&b"it is there"[..], b"it moved"]);
+}
+
 fn real_clock(step: u64) -> impl FnMut(u64) {
     move |_| std::thread::sleep(Duration::from_millis(step))
 }
@@ -415,4 +436,49 @@ fn sent_again(is_reliable: bool) -> u64 {
 fn over_a_reliable_line_nothing_is_sent_again() {
     assert_eq!(sent_again(true), 0);
     assert!(sent_again(false) > 0, "the line is slow enough to tell");
+}
+
+#[cfg(feature = "streams")]
+#[test]
+fn a_tcp_peer_that_never_reads_is_let_go_and_harms_no_one() {
+    use std::io::Write;
+    let mut server = TcpServerTransport::bind("127.0.0.1:0").unwrap();
+    let to = server.local_addr().unwrap();
+    let mut streams: Vec<_> = (0..2)
+        .map(|_| std::net::TcpStream::connect(to).unwrap())
+        .collect();
+    let mut packets = Vec::new();
+    for stream in &mut streams {
+        for i in 0..100u8 {
+            packets.extend(2u32.to_le_bytes());
+            packets.extend([i, 0]);
+        }
+        stream.write_all(&packets).unwrap();
+    }
+    let mut came = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while came.len() < 300 {
+        came.extend(server.recv().unwrap().map(|(from, _)| from));
+        assert!(std::time::Instant::now() < deadline);
+    }
+    assert_eq!(server.peers(), 2);
+    let deaf = streams[0].local_addr().unwrap();
+    let frame = vec![0; 1 << 20];
+    let mut sent = 0;
+    while server.peers() == 2 {
+        assert_eq!(server.recv().unwrap(), None);
+        server.send(&deaf, &frame).unwrap();
+        sent += 1;
+        assert!(sent < 200, "the buffer has no end");
+    }
+    server.send(&deaf, &frame).unwrap();
+    let other = streams[1].local_addr().unwrap();
+    streams[1].write_all(&[1, 0, 0, 0, 7]).unwrap();
+    let next = loop {
+        if let Some(next) = server.recv().unwrap() {
+            break next;
+        }
+        assert!(std::time::Instant::now() < deadline);
+    };
+    assert_eq!(next, (other, vec![7]));
 }
