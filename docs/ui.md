@@ -141,7 +141,7 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
 | `Button` | Keyboard activation or pointer release over original target → `Pressed(ActionId)` | yes |
 | `Slider` | Bounded/stepped float; drag and arrow keys → `Changed` (see [Sliders](#sliders)) | yes |
 | `Checkbox` | Boolean toggle → `Changed(Bool)` | yes |
-| `Select` | One-of-many choice with a chevron; a click or Enter opens a drop-down of its options (mouse, arrows, Enter, Escape) → `Changed(UInt)`; `Ui::open_select`, `set_open_select`, `select_option_rect` | yes |
+| `Select` | One-of-many choice with a chevron; a click or Enter opens a drop-down of its options (mouse, arrows, Enter, Escape), which scrolls when the window is too small for all → `Changed(UInt)`; `Ui::open_select`, `set_open_select`, `select_option_rect` | yes |
 | `Tabs` | One-of-many tab row → `Changed(UInt)` | yes |
 | `TextInput` | Committed text, cursor/anchor, max length, password | yes |
 | `NumberInput` | A number to type or step, kept within limits (see [Number boxes](#number-boxes)) → `Changed(Number)` | yes |

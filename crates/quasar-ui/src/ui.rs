@@ -341,6 +341,8 @@ pub struct Ui {
     pub(crate) focus_navigation: FocusNavigation,
     /// The [`Widget::Select`] whose option list is open.
     pub(crate) select_open: Option<NodeId>,
+    /// The first option that list shows.
+    select_scroll: usize,
     /// The number box being typed in, and the step button held down.
     pub(crate) number_edit: Option<crate::number::NumberEdit>,
     pub(crate) number_hold: Option<crate::number::NumberHold>,
@@ -397,6 +399,7 @@ impl Ui {
             hover_policy: HoverPolicy::FocusFollowsHover,
             focus_navigation: FocusNavigation::TreeOrder,
             select_open: None,
+            select_scroll: 0,
             number_edit: None,
             number_hold: None,
         }
@@ -831,6 +834,7 @@ impl Ui {
         self.tooltip_time = old.tooltip_time;
         self.active_tooltip = active_tooltip;
         self.set_open_select(select_open);
+        self.select_scroll = old.select_scroll;
         self.number_edit = number_edit;
         self.number_hold = number_hold;
         self.button_capture = button_capture;
@@ -1192,17 +1196,33 @@ impl Ui {
     /// Games that rebuild their UI carry it over with
     /// [`open_select`](Self::open_select) and this.
     pub fn set_open_select(&mut self, id: Option<NodeId>) {
+        let before = self.select_open;
         self.select_open = id.filter(|id| {
             matches!(
                 self.nodes.get(id).map(|node| &node.widget),
                 Some(Widget::Select { options, .. }) if !options.is_empty()
             )
         });
+        if self.select_open != before {
+            self.select_scroll = 0;
+            self.show_selected_option();
+        }
     }
 
-    /// The open option list's rectangle and its option row height, in
-    /// physical pixels.
-    pub(crate) fn select_dropdown(&self) -> Option<(NodeId, Rect, f32)> {
+    /// Scrolls the open option list as little as it takes to show the
+    /// selected option.
+    fn show_selected_option(&mut self) {
+        let node = self.select_open.and_then(|id| self.nodes.get(&id));
+        let Some(Widget::Select { selected, .. }) = node.map(|node| &node.widget) else {
+            return;
+        };
+        // Before the first layout nothing says how many it will show.
+        let shown = self.select_dropdown().map_or(1..2, |list| list.shown);
+        let least = (selected + 1).saturating_sub(shown.len());
+        self.select_scroll = shown.start.clamp(least, *selected);
+    }
+
+    pub(crate) fn select_dropdown(&self) -> Option<Dropdown> {
         let id = self.select_open?;
         let node = self.nodes.get(&id)?;
         let Widget::Select { options, .. } = &node.widget else {
@@ -1211,9 +1231,11 @@ impl Ui {
         let entry = self.layout.iter().find(|entry| entry.id == id)?;
         let row = self.theme.row_height * self.scale;
         let pad = 4.0 * self.scale;
-        let width = entry.rect.width.max(120.0 * self.scale);
-        let height = options.len() as f32 * row + pad * 2.0;
         let view = self.viewport;
+        let count = list_visible_rows(view.height - pad * 2.0, row).min(options.len());
+        let first = self.select_scroll.min(options.len() - count);
+        let width = entry.rect.width.max(120.0 * self.scale);
+        let height = count as f32 * row + pad * 2.0;
         let below = entry.rect.y + entry.rect.height;
         let y = if below + height <= view.y + view.height || entry.rect.y - height < view.y {
             below.min((view.y + view.height - height).max(view.y))
@@ -1221,27 +1243,30 @@ impl Ui {
             entry.rect.y - height
         };
         let x = entry.rect.x.min(view.x + view.width - width).max(view.x);
-        Some((id, Rect::new(x, y, width, height), row))
+        Some(Dropdown {
+            id,
+            rect: Rect::new(x, y, width, height),
+            row,
+            top: y + pad,
+            shown: first..first + count,
+        })
     }
 
     /// Where option `index` of the open option list is (physical pixels).
+    /// `None` for an option that is scrolled out of view.
     pub fn select_option_rect(&self, id: NodeId, index: usize) -> Option<Rect> {
-        let (open, rect, row) = self.select_dropdown()?;
-        if open != id {
-            return None;
-        }
-        let pad = 4.0 * self.scale;
-        let y = rect.y + pad + index as f32 * row;
-        (y + row <= rect.y + rect.height).then(|| Rect::new(rect.x, y, rect.width, row))
+        let list = self.select_dropdown().filter(|list| list.id == id)?;
+        list.option_rect(index)
     }
 
     /// Input while a Select's option list is open. `true` when the list
     /// took the input (nothing else sees it this frame).
     fn select_dropdown_input(&mut self, input: &UiInput, frame: &mut UiFrame) -> bool {
-        let Some((id, rect, row)) = self.select_dropdown() else {
+        let Some(list) = self.select_dropdown() else {
             self.select_open = None;
             return false;
         };
+        let (id, rect) = (list.id, list.rect);
         let visible = self
             .nodes
             .get(&id)
@@ -1267,6 +1292,7 @@ impl Ui {
                     self.access_request(request, frame);
                 }
             }
+            self.show_selected_option();
         } else if input.cancel || input.activate {
             self.select_open = None;
         } else if any_button {
@@ -1274,18 +1300,21 @@ impl Ui {
             if input.primary_pressed
                 && let Some(pointer) = input.pointer
                 && rect.contains(pointer)
+                && let Some(index) = list.option_at(pointer)
             {
-                let pad = 4.0 * self.scale;
-                let index = ((pointer.y - rect.y - pad) / row).floor();
-                if index >= 0.0 {
-                    self.choose(id, index as usize, frame);
-                }
+                self.choose(id, index, frame);
             }
         } else if input.up || input.down {
             self.adjust_selection(id, if input.down { 1 } else { -1 }, frame);
+            self.show_selected_option();
         } else {
-            // Pointer moves repaint the hover highlight; the rest waits.
+            // The wheel scrolls and pointer moves repaint the hover highlight;
+            // the rest waits.
             frame.consumed_pointer = input.pointer.is_some_and(|p| rect.contains(p));
+            if frame.consumed_pointer {
+                let first = list.shown.start as i64 + wheel_rows(input.scroll.y);
+                self.select_scroll = first.max(0) as usize;
+            }
             frame.consumed = frame.consumed_pointer;
             return true;
         }
@@ -1628,14 +1657,7 @@ impl Ui {
                     .map_or(0.0, |entry| entry.rect.height);
                 let node = self.nodes.get_mut(&id).unwrap();
                 if let Widget::List { items, scroll, .. } = &mut node.widget {
-                    // Lists scroll by whole rows: at least one per wheel
-                    // notch, so small trackpad deltas still move.
-                    let delta = -input.scroll.y;
-                    let rows = if delta.abs() < 1.0 {
-                        delta.signum() as i64
-                    } else {
-                        delta.round() as i64
-                    };
+                    let rows = wheel_rows(input.scroll.y);
                     let visible = list_visible_rows(list_height, step);
                     let max = items.len().saturating_sub(visible) as i64;
                     let next = (*scroll as i64 + rows).clamp(0, max.max(0)) as usize;
@@ -3873,6 +3895,43 @@ fn slider_value(value: f32, min: f32, max: f32, step: f32) -> Option<f32> {
         return Some((min + ((value - min) / step).round() * step).clamp(min, max));
     }
     Some(value)
+}
+
+/// The open option list of a [`Widget::Select`], in physical pixels.
+pub(crate) struct Dropdown {
+    pub id: NodeId,
+    pub rect: Rect,
+    /// The height of an option.
+    pub row: f32,
+    /// Where the first option shown begins.
+    top: f32,
+    /// The options that fit in the window.
+    pub shown: std::ops::Range<usize>,
+}
+
+impl Dropdown {
+    pub fn option_rect(&self, index: usize) -> Option<Rect> {
+        let place = index.checked_sub(self.shown.start)?;
+        let y = self.top + place as f32 * self.row;
+        (index < self.shown.end).then(|| Rect::new(self.rect.x, y, self.rect.width, self.row))
+    }
+
+    fn option_at(&self, point: Vec2) -> Option<usize> {
+        let mut shown = self.shown.clone();
+        shown.find(|index| {
+            self.option_rect(*index)
+                .is_some_and(|option| option.contains(point))
+        })
+    }
+}
+
+/// How many rows the wheel moves a list by: at least one, so that the small
+/// steps of a trackpad move it too.
+fn wheel_rows(scroll: f32) -> i64 {
+    if scroll == 0.0 || !scroll.is_finite() {
+        return 0;
+    }
+    -scroll.signum() as i64 * scroll.abs().round().max(1.0) as i64
 }
 
 /// Whole rows of `row` height that fit in `height` (at least one).

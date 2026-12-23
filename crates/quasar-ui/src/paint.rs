@@ -1401,10 +1401,11 @@ impl Ui {
 
     /// The open [`Widget::Select`] option list, over everything else.
     fn paint_select_dropdown(&self, measure: &dyn TextMeasure, out: &mut Vec<PaintCommand>) {
-        let Some((id, rect, row)) = self.select_dropdown() else {
+        let Some(list) = self.select_dropdown() else {
             return;
         };
-        let Some(node) = self.nodes.get(&id) else {
+        let rect = list.rect;
+        let Some(node) = self.nodes.get(&list.id) else {
             return;
         };
         let Widget::Select {
@@ -1440,14 +1441,12 @@ impl Ui {
         });
         let hover = self.last_pointer.filter(|p| rect.contains(*p));
         let paint = Paint::new(theme, None, None, true);
-        for (index, option) in options.iter().enumerate() {
-            let row_rect = Rect::new(
-                rect.x + pad,
-                rect.y + pad + index as f32 * row,
-                rect.width - pad * 2.0,
-                row,
-            );
-            let hovered = hover.is_some_and(|p| p.y >= row_rect.y && p.y < row_rect.y + row);
+        for index in list.shown.clone() {
+            let (Some(option), Some(at)) = (options.get(index), list.option_rect(index)) else {
+                continue;
+            };
+            let row_rect = Rect::new(at.x + pad, at.y, at.width - pad * 2.0, at.height);
+            let hovered = hover.is_some_and(|p| at.contains(p));
             if hovered || index == *selected {
                 out.push(PaintCommand::Rect {
                     rect: row_rect,
@@ -1471,6 +1470,20 @@ impl Ui {
                     paint.text
                 },
             );
+        }
+        if list.shown.len() < options.len() {
+            // How far it is scrolled.
+            let part = |rows: usize| (rect.height - pad * 2.0) * rows as f32 / options.len() as f32;
+            let width = 2.0 * scale;
+            out.push(PaintCommand::Rect {
+                rect: Rect::new(
+                    rect.right() - (pad + width) * 0.5,
+                    rect.y + pad + part(list.shown.start),
+                    width,
+                    part(list.shown.len()),
+                ),
+                color: theme.dim_text,
+            });
         }
         out.push(PaintCommand::PopClip);
     }

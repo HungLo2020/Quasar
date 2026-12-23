@@ -1716,3 +1716,67 @@ fn what_an_input_method_composes_is_painted_at_the_caret() {
     let right = rect(&ui, id).right() - ui.theme().padding;
     assert_eq!(at.x + 2.0 * ui.theme().font_size, right);
 }
+
+#[test]
+fn an_option_list_longer_than_the_window_scrolls() {
+    let options = (0..40).map(|i| UiText::literal(format!("option {i}")));
+    let mut languages = select();
+    if let Widget::Select {
+        options: list,
+        selected,
+        ..
+    } = &mut languages
+    {
+        *list = options.collect();
+        *selected = 30;
+    }
+    let (mut ui, id) = single(languages, 200.0, 30.0);
+    ui.set_open_select(Some(id));
+    let shown = |ui: &Ui| -> Vec<usize> {
+        let shows = |i: &usize| ui.select_option_rect(id, *i).is_some();
+        (0..40).filter(shows).collect()
+    };
+    let window = ui.viewport();
+    let check = |ui: &Ui| {
+        let shown = shown(ui);
+        assert!(shown.len() > 3 && shown.len() < 40);
+        assert!(shown.is_sorted_by(|a, b| a + 1 == *b), "{shown:?}");
+        for option in &shown {
+            let rect = ui.select_option_rect(id, *option).unwrap();
+            assert!(rect.y >= window.y && rect.bottom() <= window.bottom());
+        }
+        let list = ui.paint_list(&Letters);
+        let texts = texts(&list);
+        let options = texts.iter().filter(|(t, _)| t.starts_with("option"));
+        // Those of the list, and the one chosen in the widget itself.
+        assert_eq!(options.count(), shown.len() + 1);
+        shown
+    };
+    // It opens where the selection is.
+    assert!(check(&ui).contains(&30));
+    // The arrow keys keep it in view, from the end to the start too.
+    let down = UiInput {
+        down: true,
+        ..UiInput::default()
+    };
+    for chosen in (31..40).chain([0, 1]) {
+        update_with(&mut ui, down.clone(), 1.0, &Letters);
+        assert!(check(&ui).contains(&chosen), "{chosen}");
+    }
+    // The wheel moves it, up to its end, and a click takes what is there.
+    let over = ui.select_option_rect(id, 1).unwrap().center();
+    let wheel = |rows: f32| UiInput {
+        scroll: Vec2::new(0.0, -rows),
+        pointer: Some(over),
+        ..UiInput::default()
+    };
+    update_with(&mut ui, wheel(5.0), 1.0, &Letters);
+    assert_eq!(check(&ui)[0], 5);
+    update_with(&mut ui, wheel(100.0), 1.0, &Letters);
+    assert_eq!(check(&ui).last(), Some(&39));
+    let last = ui.select_option_rect(id, 39).unwrap().center();
+    let click = UiInput::default().with_pointer(last.x, last.y).pressed();
+    let frame = update_with(&mut ui, click, 1.0, &Letters);
+    let value = UiValue::UInt(39);
+    assert!(frame.events.contains(&UiEvent::Changed { id, value }));
+}
