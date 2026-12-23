@@ -1,35 +1,32 @@
 # quasar-icons
 
-Icons by name, drawn from SVG at the exact pixel size asked for.
+Icons by name for [Quasar](../../README.md), drawn from SVG at the size you ask for.
+70 icons for toolbars, menus and lists are built in, such as `open`, `save`, `search`
+and `settings`. The files are in [`icons/`](icons).
 
-- `IconSet::builtin()` has 68 icons of Quasar's own for toolbars, menus and
-  lists: `open`, `save`, `search`, `play`, `settings` and so on. `BUILTIN` lists
-  the names; the files are in [`icons/`](icons).
-- `add_svg(name, bytes)` adds a program's own icon or replaces one.
-- `render(name, pixels)` gives straight-alpha RGBA and remembers it.
+```rust
+use quasar_icons::IconSet;
 
-`currentColor` is drawn white, so an icon can be tinted to the text colour;
-other colours stay. Lines in the built-in icons fall on whole pixels at 16 and
-32 pixels. An SVG cannot make the program open other files.
-
-The crate needs no window, GPU or other Quasar crate. Feature `icons` of
-`quasar-ui` shows these icons on buttons, labels and menu items:
-[docs/desktop-programs.md](../../docs/desktop-programs.md#icons).
-
-## Using it
+let mut icons = IconSet::builtin();
+icons.add_svg("logo", &std::fs::read("assets/logo.svg")?)?;
+let icon = icons.render("save", 32).expect("a built-in icon");
+println!("{} RGBA bytes", icon.rgba.len());
+```
 
 ```toml
-[dependencies]
 quasar-icons = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `icons` feature (`quasar::icons`).
+`currentColor` in an SVG is drawn white, so that you can tint the icon. Text and
+embedded pictures in an SVG are left out.
 
-## Adding a built-in icon
+To show icons in a UI, use the feature `icons` of `quasar-ui`:
+`ui.set_icon(id, Some(Icon::new("save")))`. In the `quasar` crate the feature is also
+called `icons`.
 
-Draw it on a 16 by 16 grid with 1-unit `currentColor` lines through half
-coordinates (`7.5`, not `7`), save it as `icons/<name>.svg` and add the name to
-the list in `src/lib.rs`. `cargo test -p quasar-icons` checks that it draws, fits
-and stays white.
+To add a built-in icon, draw it on a 16 by 16 grid with lines 1 unit wide in
+`currentColor`, centered on half units (`7.5`, not `7`). Save it as
+`icons/<name>.svg`, add the name to the list in `src/lib.rs` and run
+`cargo test -p quasar-icons`.
 
-All crates: [docs/crates.md](../../docs/crates.md).
+Guide: [Desktop programs](../../docs/desktop-programs.md)

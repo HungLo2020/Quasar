@@ -1,197 +1,213 @@
-# Realistic materials and light
+# Realistic lighting
 
-One component turns a 3D scene from the classic, simpler look into one that is lit as the real world is:
+Four components give a 3D scene the lighting of a modern game. `Material`
+describes surfaces, `Lighting3d` turns on physically based light with
+reflections and contact shadows, `BouncedLight` carries light from surface to
+surface, and `ReflectionProbe` gives a room correct reflections. They work with
+the cameras, meshes and lights from [3D rendering](rendering-3d.md) and need no
+features beyond `render`.
+
+`cargo run --release -p sunroom` shows them in one room. Keys 1 to 5 switch
+bounced light, ambient occlusion, screen reflections, probes and smooth edges
+on and off.
+
+## Turning it on
+
+Add `Lighting3d` to one entity in the scene:
 
 ```json
-{ "id": "light", "components": { "Lighting3d": {} } }
+[
+  { "id": "sky", "components": { "Sky": {} } },
+  { "id": "lighting", "components": { "Lighting3d": {} } },
+  {
+    "id": "ball",
+    "components": {
+      "Transform": { "translation": [0, 1, 0] },
+      "Mesh": { "shape": "sphere", "color": [0.9, 0.7, 0.3, 1] },
+      "Material": { "metal": 1, "roughness": 0.25 }
+    }
+  }
+]
 ```
 
-```rust
-commands.spawn(Lighting3d::default());
-```
+In the editor, use **Add > Realistic light**.
 
-In the editor it is **Add > Realistic light**.
-
-To see all of it at work, walk through the sample
-[Sunroom](https://github.com/HungLo2020/Quasar/tree/main/examples/sunroom), where a key turns off each part:
-
-```sh
-cargo run --release -p sunroom
-```
-
-Now
-
-* metal looks like metal and plastic like plastic, and polished things mirror what is around them;
-* the [`Sky`](outdoor-worlds.md) lights what faces it. In its shadow things are blue at noon and orange in the evening;
-* light adds up as it does in the world, and what is too bright for the screen fades to white instead of being cut off.
-
-It is for the whole scene, on any entity. Take it out, and the scene looks as it did before and costs what it did before.
-Landscapes, plants, water, block worlds, sprites, text, particles and the [`Look`](components.md#fog-bloom-and-colors)
-all work with it. Colors stay what you chose: a color in the scene file is the color on the screen in even, white light.
-
-| Field | What it does | Usual value |
+| Field | Default | Meaning |
 |---|---|---|
-| `sky_light` | how strong the soft light from all around is | 1 |
-| `reflections` | how strongly things mirror what is around them | 1 |
-| `screen_reflections` | how much of what the camera sees smooth things mirror, from 0 to 1. Off when the `LookQuality` is `Low` | 1 |
-| `occlusion` | how dark corners, creases and the places under things get, from 0 to 1. Only light from all around gets less, not that of lamps and the sun. Off when the `LookQuality` is `Low` | 1 |
-| `occlusion_reach` | how far away things still darken each other this way, in units | 1 |
-| `tone` | how bright light is fit to the screen: `natural` keeps colors as they are, `film` has more contrast, `soft` is flatter, `none` cuts off. A `Look` with a `tone` of its own wins | `natural` |
+| `sky_light` | `1` | Ambient light from the sky |
+| `reflections` | `1` | Reflections of the sky and of probes |
+| `screen_reflections` | `1` | Reflections of what is on the screen |
+| `occlusion` | `1` | Ambient occlusion: how dark corners and contact points get |
+| `occlusion_reach` | `1` | How far that darkening extends, in world units |
+| `tone` | `natural` | Tone mapping, as in [`Look`](rendering-3d.md) |
+
+`0` turns an effect off. A `Look` that sets its own `tone` overrides this one.
+
+A `Sky` (feature `sky`) gives the best result, because surfaces then reflect it and take
+their ambient color from it. Without one, both come from the camera's
+`ambient`.
+
+### Set light intensities again
+
+With `Lighting3d`, point and spot lights fade with the square of the distance,
+as real ones do. `intensity` is then the brightness one unit away. A candle is
+about 1 and a room lamp 5 to 20. A scene lit for the default renderer will look
+too dark until you raise its lamps. Keep `range` as short as looks right, since
+a longer range costs more.
 
 ## Materials
 
-`Material` says what a `Mesh` is made of. Its color and picture stay in the `Mesh`:
+`Material` goes next to a `Mesh`:
 
-```json
-{ "id": "kettle", "components": {
-    "Transform": {},
-    "Mesh": { "shape": { "model": "kettle.glb" }, "color": [1, 0.75, 0.55, 1] },
-    "Material": { "metal": 1, "roughness": 0.25 } } }
-```
+| Field | Default | Meaning |
+|---|---|---|
+| `metal` | `0` | 0 for plastic, wood or stone; 1 for bare metal |
+| `roughness` | `0.6` | 0 is a mirror, 1 is chalk |
+| `normal_map` | none | Fine surface detail, in the OpenGL (glTF) convention |
+| `normal_strength` | `1` | Up to 8 |
+| `roughness_map` | none | Gray image, or the green channel |
+| `metal_map` | none | Gray image, or the blue channel |
+| `occlusion_map` | none | Gray image, or the red channel |
+| `glow_map` | none | Where the mesh's `emissive` color shows |
+| `tiles` | `[1, 1]` | How often textures repeat, on built-in shapes |
+| `cutout` | `0` | Pixels with alpha below this are left out, for leaves and fences |
+| `file` | none | Read everything from a [material file](#material-files) instead |
 
-```rust
-commands.spawn((Mesh { color: GOLD, ..default() }, Material::metal(0.2), place));
-commands.spawn((Mesh::default(), Material::rough(0.9), place)); // chalk, cloth, concrete
-```
-
-* `roughness` goes from 0, a mirror, to 1, chalk. Most things are between 0.3 and 0.9.
-* `metal` is 1 for bare metal and 0 for all else, also for painted metal.
-
-### Pictures
-
-| Field | The picture shows |
-|---|---|
-| `normal_map` | bumps, as OpenGL and glTF have them (`normal_strength` makes them higher or lower) |
-| `roughness_map` | how rough each place is; it scales `roughness`, so set that to 1 |
-| `metal_map` | where there is metal; it scales `metal`, so set that to 1 |
-| `occlusion_map` | where little light gets, such as gaps between boards |
-| `glow_map` | where, and in which color, it glows; it scales the `emissive` of the `Mesh` |
-
-Gray pictures work, and so do those that hold several maps at once (openness in red, roughness in green, metal in blue,
-as glTF has them): name the same file in each field. `tiles` repeats all pictures across a built-in shape, so a floor of
-10 by 10 meters can have `"tiles": [5, 5]`. `cutout` leaves out what is less opaque than it says: leaves, fences.
-
-### Materials in files
-
-A `.material.json` in the asset folder is a material that many things share, with the color and picture too:
-
-```json
-{ "texture": "oak.png", "normal_map": "oak_bumps.png", "roughness": 0.7, "tiles": [2, 2] }
-```
-
-```json
-"Material": { "file": "materials/oak.material.json" }
-```
-
-Its `color` multiplies that of the mesh, its `texture` is for meshes that have none, and its `emissive` adds to theirs.
-Change the file, and everything made of it changes within a second, in the running game and in the editor. In the editor,
-drag the file from the assets onto an object, in the viewport or the scene tree, to make it of that. Dropped beside
-everything, it is a ball to look at. [The Material panel](editor.md#materials) makes and changes these files.
-
-### Models
-
-glTF models bring their materials: metal, roughness, occlusion, bumps and glow, also with `emissive_strength`. A
-`Material` on the same entity changes the metal and roughness of all of the model, and the pictures it names.
-
-### Without `Lighting3d`
-
-Materials work there too. The scene then uses one metal and one roughness for a whole object, the average of their
-pictures, and nothing is mirrored.
-
-## Lamps
-
-In a scene with `Lighting3d` a `Light` of the kind `point` or `spot` gets weaker with the square of the distance, and its
-`intensity` is how bright it is one unit away. A candle has around 1, a lamp for a room 5 to 20. `range` is where it ends:
-keep it as short as looks right, because long ranges cost more. The editor adds lamps to such a scene with 10, and
-spotlights with 20.
-
-The camera's `ambient` is the soft light in a scene without a `Sky`. Make it dark indoors, so that lamps count.
-
-## Light that bounces
-
-In the world a red wall makes the white floor beside it a little red, one window lights a whole room, and a cellar without
-one is dark. Add `BouncedLight` for that, in the editor **Add > Bounced light**:
-
-```json
-{ "id": "bounce", "components": { "Transform": {}, "BouncedLight": {} } }
-```
+Maps multiply the numbers. When you use a `roughness_map` or a `metal_map`, set
+`roughness` or `metal` to 1 to get the values in the image. The usual combined
+glTF or "ORM" image can be given for all three maps.
 
 ```rust
-commands.spawn(BouncedLight::default()); // around the camera
 commands.spawn((
-    BouncedLight { area: [12.0, 4.0, 8.0], spacing: 1.0, ..default() }, // one house
-    Transform::from_xyz(0.0, 2.0, 0.0),
+    Mesh { texture: "brick.png".into(), color: [1.0; 4], ..Mesh::default() },
+    Material {
+        normal_map: "brick_normal.png".into(),
+        roughness_map: "brick_roughness.png".into(),
+        roughness: 1.0,
+        tiles: [2.0, 2.0],
+        ..Material::default()
+    },
+    Transform::default(),
 ));
 ```
 
-There is nothing to bake. The light is found while the game runs, so lamps, doors, things that move and the time of day
-all count. After a change it takes a moment to settle, much as eyes do.
+For plain surfaces there are `Material::metal(roughness)` and
+`Material::rough(roughness)`.
 
-| Field | What it does | Usual value |
-|---|---|---|
-| `strength` | how much it replaces the even light from all around, from 0 to 1 | 1 |
-| `spacing` | how far apart the points are where light is looked for, in units. Smaller shows more detail and reaches less far | 2 |
-| `area` | the size of the box around the entity that it covers. All zero follows the camera: 24 by 10 by 24 points | 0, 0, 0 |
+Materials also work without `Lighting3d`. Surfaces then get highlights from
+lights but no reflections, so metal looks dull.
 
-* One per scene, and it needs a `Lighting3d`. The editor draws the box of its `area` while it is selected. Outside of its
-  reach the light is even, as it is without it.
-* Light bounces off solid meshes, models without bones and landscapes, and off things that glow by their `emissive`.
-  Characters, plants and water are lit by it but give nothing back. Block worlds have their own light and take no part.
-* Make walls thicker than a tenth of the `spacing`, or light seeps through, and give small rooms a `spacing` of a third of
-  their height. A large `area` gets a wider `spacing` when it would need more than 16,384 points.
-* It needs a graphics card with compute shaders. Each frame some of the points look around, 1,536 with the `LookQuality`
-  `High` and 512 with `Medium`; with `Low` there is no bounced light. While nothing changes it rests and costs next to
-  nothing.
+### Material files
 
-## Reflections of nearby things
-
-Smooth things, with a roughness below 0.5, mirror by themselves what the camera sees: a polished floor shows the table
-on it. What the camera doesn't see, such as the wall behind it, they can't know. There they mirror the sky, which is
-wrong in a room.
-
-Put a `ReflectionProbe` in the middle of a room for that (**Add > Reflection probe**), with its `size` reaching to the
-walls:
+Put a material that several objects share in a file ending in `.material.json`:
 
 ```json
-{ "id": "hall_mirror", "components": {
-    "Transform": { "translation": [0, 2, 0] },
-    "ReflectionProbe": { "size": [12, 4, 8] } } }
+{
+  "color": [1, 1, 1, 1],
+  "texture": "brick.png",
+  "normal_map": "brick_normal.png",
+  "roughness_map": "brick_roughness.png",
+  "roughness": 1,
+  "tiles": [2, 2]
+}
 ```
 
-It takes a picture of the room from where it is, and smooth things inside its box mirror that. The picture is fit to the
-box, so walls are where they belong. The editor draws the box while the probe is selected.
+Refer to it with `Material::file("brick.material.json")`, or
+`"Material": { "file": "brick.material.json" }` in a scene. The other fields
+of that component are then ignored.
 
-| Field | What it does | Usual value |
+A material file has the fields above plus three of the mesh's: `color`
+multiplies the mesh's color, `texture` is used when the mesh has none, and
+`emissive` is added. The running game reloads the file within a second of a
+change. The [editor](editor.md) has a panel for material files.
+
+### Materials on models
+
+glTF models already come with metal, roughness and normal maps, and
+`Lighting3d` uses them without a `Material`. If you add one, its `metal` and
+`roughness` replace the model's, including its metal, roughness and occlusion
+maps. The model's own normal and glow maps stay unless you name others.
+
+## Bounced light
+
+With `BouncedLight`, sunlight on a red floor tints the wall beside it, and a room
+with one window is lit to its far end. Add one to a scene that has
+`Lighting3d` (**Add > Bounced light** in the editor):
+
+```json
+{ "id": "bounced", "components": { "BouncedLight": { "spacing": 1.5 } } }
+```
+
+The light is stored in a grid of points and updated while the game runs, so
+moving lights and opening doors work without baking.
+
+| Field | Default | Meaning |
 |---|---|---|
-| `size` | the size of the room in units. It turns with the entity | 10, 4, 10 |
-| `blend` | how far outside of the box it turns into what is there. Keep it below the thickness of the walls; more is for places without walls | 0.2 |
-| `strength` | how much it replaces the sky, from 0 to 1 | 1 |
-| `refresh` | when it takes a new picture: `once`, with `changes` also when lights or meshes in the room change, or `always`, for characters, landscapes and block worlds that move | `changes` |
+| `strength` | `1` | Multiplies the bounced light |
+| `spacing` | `2` | Distance between grid points |
+| `area` | `[0, 0, 0]` | Size of the grid's box around the entity. Zero makes the grid follow the camera |
 
-* Boxes may overlap, and the smaller one wins: one for the hall and one for an alcove in it.
-* The 8 probes nearest to the camera count, so there may be many in a level.
-* The picture has solid things and the sky in it, no glass, water, sprites or particles. Something that a probe stands
-  in, such as a ball, is left out.
-* While it takes a picture, frames cost more: each of six draws the scene once more, small, for one side. With `always`
-  that is all the time.
+To choose `spacing`, measure your rooms and walls. A room needs at least three
+points across, and a wall must be thicker than a tenth of the spacing or light
+leaks through it. The grid holds up to 16,384 points; a larger `area` gets a
+wider spacing to fit.
 
-## What it costs, and turning it off
+Things to know:
 
-| Part | Work | Turn it off |
+- Meshes, unskinned models, terrain and emissive surfaces reflect light.
+  Characters, plants and water receive it but don't reflect it. Block worlds
+  take no part; they have [lighting of their own](block-worlds.md).
+- Changes take a moment to spread, because only part of the grid is updated
+  each frame. When nothing changes, updating stops.
+- At most 64 lights are counted.
+- The graphics device must support compute shaders.
+
+## Reflections
+
+Smooth surfaces combine three sources, from best to last:
+
+1. **The screen.** Surfaces with a roughness below 0.5 reflect what is
+   visible in the picture. This needs a perspective camera. Anything off
+   screen or hidden is missing.
+2. **Reflection probes.** A probe captures its surroundings from one point and
+   fills in what the screen lacks.
+3. **The sky.**
+
+Place a `ReflectionProbe` in the middle of each room with smooth surfaces and
+set `size` to the room's size:
+
+```json
+{
+  "id": "kitchen probe",
+  "components": {
+    "Transform": { "translation": [0, 1.5, 0] },
+    "ReflectionProbe": { "size": [6, 3, 5] }
+  }
+}
+```
+
+| Field | Default | Meaning |
 |---|---|---|
-| Light from the sky | next to nothing | take out `Lighting3d` |
-| Corners get darker | for each pixel | `occlusion` 0 |
-| Reflections of what the camera sees | for each pixel of a smooth thing | `screen_reflections` 0 |
-| Bounced light | the same at any screen size, and nothing while nothing changes | take out `BouncedLight` |
-| Reflections of rooms | only while a picture is taken | take out the `ReflectionProbe`s |
-| [Smooth edges](components.md#smooth-edges) | for each pixel, once | the resource `EdgeSmoothing::Off` |
+| `size` | `[10, 4, 10]` | The box in which surfaces use this probe |
+| `blend` | `0.2` | Width of the soft edge around the box. Keep it thinner than the walls |
+| `strength` | `1` | Multiplies the reflections |
+| `refresh` | `changes` | `once`; `changes`, when lights or meshes in the box change; or `always`, for rooms where characters should be reflected |
 
-`LookQuality` is the one switch for players: `Medium` makes the three in the middle cheaper, and `Low` turns them off.
+A probe draws the scene again for each of its six sides, one side per frame, so
+a refresh takes six frames. Probes see
+solid objects and the sky, but no glass, water, sprites or particles. The eight
+nearest probes are used; where boxes overlap, the smaller one wins.
 
-## For your own drawing
+## Making it faster
 
-A [part of the standard renderer](render-graph.md#a-games-own-drawing) that uses `ctx.lighting()` for the passes of
-`quasar-render-3d` is lit in the new way by itself, with `ShadingModel::Realistic` for real materials. One with shaders of
-its own draws light, not screen colors, while `ctx.realistic()` is there: `ctx.light(color)` converts a color that someone
-chose. For light to bounce off what it draws, it returns those things from `bounces`. A part that draws its own sky returns it from `sky`, so that it lights the scene. The pieces work without the
-standard renderer too: see [3D lighting and materials](lighting-3d.md#realistic-materials).
+- Shorten the `range` of lamps and turn off `shadows` on small ones
+  ([shadow limits](rendering-3d.md)).
+- Set `screen_reflections` or `occlusion` to `0`, or raise `BouncedLight`'s
+  `spacing`.
+- Offer `LookQuality` as a graphics option. `Medium` makes ambient occlusion,
+  screen reflections and bounced light cheaper, and `Low` turns them off.
+
+[Profiling](profiling.md) shows how to see the GPU time of each of these.
+
+Without the ECS, the same techniques are in the
+[3D rendering library](render-3d-library.md#realistic-light).

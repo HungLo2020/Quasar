@@ -1,171 +1,384 @@
-# 3D lighting and materials
+# The 3D rendering library
 
-This delivers the 3D lighting foundation of issues #13/#47, with the ownership
-boundaries required by #52. It does not complete their broader rendering or
-scene/ECS roadmaps. Quasar's renderer remains usable directly with VulkanicGAL,
-alongside `quasar-render-2d`, from any ordinary Cargo application.
+`quasar-render-3d` draws lit 3D meshes, shadows, models and effects without the
+ECS or the standard renderer. Use it when you have your own scene structure, or
+when you want to choose the passes of a frame yourself. If you use components,
+[3D rendering](rendering-3d.md) covers the same features with less code.
 
-## Ownership and composition
-
-`LitRenderState3D` owns native shader/pipeline/binding caches and growable
-instance/light buffers on the device supplied by its caller. It does not create a device,
-window, surface, frame coordinator, scene graph or ECS, and preparation does not
-submit rendering. `Mesh::upload` creates initialized native vertex/index buffers
-on that same device.
-
-Inputs are `LitCamera3D`, a slice of `LitDraw3D`, and `Lighting` with a borrowed
-light slice. Games own transforms, material parameters, light selection, draw
-ordering and update cadence. A future node/component/ECS integration can extract
-these values without adding dependencies to the renderer. Instances, blocks,
-actors and draw calls acquire no implicit engine identity.
-
-`prepare` returns ordinary `Prepared3D` GAL commands and statistics. Applications
-order those commands with 2D/HUD/UI and custom GAL passes, then submit/present
-through either their own orchestration or optional `quasar-frame`. All resources
-must belong to the same native device. Existing legacy `RenderState3D` consumers
-retain their shader behavior, 160-byte draw payload and no light-buffer cost.
-
-## Implemented capabilities
-
-| Capability | Status and contract |
-|---|---|
-| Ambient | Caller-supplied linear RGB, independent of camera |
-| Directional lights | Multiple colored lights with intensity; direction follows emitted rays |
-| Point lights | Position, color, intensity, finite range and selected attenuation |
-| Spotlights | Point parameters plus direction and inner/outer cone half-angles in radians |
-| Diffuse/specular | Per-fragment Lambert and optional Blinn–Phong response |
-| Unlit | Ignores light lists and ambient; retains texture, tint, emission and alpha |
-| Materials | Linear tint/specular/emissive, shininess, explicit texture encoding, alpha cutoff and existing blend/depth-write policy |
-| Normals | Inverse-transpose model transform, normalized after interpolation; non-uniform/mirrored scales supported |
-| Shader extension | Caller-supplied fragment shader with the documented lit ABI; default source exported as `DEFAULT_LIT_FRAGMENT_SHADER` |
-| Mixed passes | Lit/legacy 3D, direct GAL and 2D on shared targets/device/frame |
-| Resource lifetimes | Native resource retention and Drop |
-| Backends | Native wgpu API and WGSL; verification notes below distinguish actual runs from compile checks |
-
-Normal maps and directional/spotlight shadow maps are available through the
-additive [surface/shadow path](shadows-3d.md), leaving this lit ABI unchanged.
-[Realistic materials](#realistic-materials) are one more shading model. This milestone does not add dynamic 2D lighting. The optional fragment
-shader extension allows custom shading now; custom resource layouts or additional
-passes use direct GAL composition instead of being silently forced into the
-built-in material layout.
-
-## Light budget and attenuation
-
-Construction accepts a budget of 0..=4096 lights, with an explicit error if a
-pass exceeds it. The default forward shader loops over every supplied light per
-fragment. The ceiling is a storage/validation bound, not a recommended real-time
-budget; callers choose a practical limit and perform selection/culling as needed.
-No light is silently dropped or assigned by an implicit world manager.
-
-Directions are normalized during encoding. Non-finite values, zero-length
-directions, negative colors/intensities, non-positive ranges and invalid spot
-cones are rejected before recording. Spot half-angles require
-`0 <= inner < outer < pi/2`. Ambient, light, tint, emission and specular RGB are
-linear; alpha remains linear coverage. Lit models must be finite, affine and
-invertible so the normal transform is defined.
-
-For distance `d` and range `r`, the smooth attenuation window is
-`max(1 - d*d/(r*r), 0)^2`. `InverseSquare` multiplies it by
-`1 / max(d*d, 0.01)`. Spot attenuation additionally interpolates between the
-cosines of the outer and inner cone angles. Point lights do not implicitly cast
-shadows; emissive surfaces do not implicitly create lights.
-
-## Color space and blending
-
-Current GAL textures/targets used here are UNORM or floating point, without an
-automatic sRGB transfer. `LitMaterial::texture_color_space` selects explicit
-sRGB decoding for encoded color textures; numeric/linear textures stay linear.
-Lighting and emission are evaluated in linear space. Alpha is never decoded.
-
-`Lighting::output_color_space` selects linear output or explicit sRGB encoding.
-Use linear output for HDR targets, transparent materials and lighting/effect
-composition, followed by a caller-owned final encoding/tonemapping pass. The
-renderer rejects transparent blending with encoded sRGB output, since that
-would blend lighting in nonlinear space. Clear colors are already in the target's
-chosen encoding. The sample uses opaque encoded world/weapon passes followed by
-a display-space 2D HUD. No HDR tone mapping is implied by that sample.
-
-## Native ordering, ownership and custom shaders
-
-PassOptions selects color/depth load or clear behavior. The weapon pass clears
-existing depth with `clear_color: None, clear_depth: true`; wgpu derives the
-required dependencies without a `depth_before` field or explicit barrier.
-Order world, weapon and HUD native command buffers on the same queue.
-
-Native buffers hold per-preparation draw and light data. Reordered or abandoned
-command buffers cannot overwrite another preparation. Native command buffers
-retain their resources; there is no fixed-slot exhaustion or custom submission
-receipt. Caches can be cleared during asset replacement and owner Drop releases
-references. Temporary CPU vectors and native buffers allocate during preparation.
-
-`with_fragment_shader` accepts WGSL with entry point `main`. Start from
-`DEFAULT_LIT_FRAGMENT_SHADER`; native pipeline validation checks stage interfaces.
-Lit and surface shading share the same WGSL binding layout:
-
-| Group 0 binding | Native resource |
-|---|---|
-| 0 / 16 | Albedo texture / sampler |
-| 1 | Read-only vertex storage, three vec4s per vertex |
-| 2 | Base-instance uniform (zero; first_instance selects records) |
-| 3 | Ambient/eye/info header plus four-vec4 light records |
-| 4 / 20 | Normal texture / sampler |
-| 5 / 21 | Shadow depth array / comparison sampler |
-| 6 | Shadow header and six-vec4 records |
-| 22, 23 | Glow texture; finish texture (openness, roughness, metal) |
-| 24 / 25 | Surroundings, an array of octahedral pictures / sampler |
-| 26, 27 | Bounced light and how far it sees |
-| 7 | Draw storage, 208 bytes per lit/surface instance |
-
-Vertex outputs are UV (location 0), world position (1), normal (2), and flat
-instance index (7). Fragment output is location 0. The checked-in WGSL is the
-authoritative resource/record interface. There is no runtime GLSL rewriting or
-Shaderc compilation. [Migration](history/native-wgpu-migration.md) describes native APIs.
-
-## Realistic materials
-
-`ShadingModel::Realistic` is GGX with metal and roughness, for `LitRenderState3D` and `SurfaceRenderState3D`:
-
-- `LitMaterial::metallic`, `roughness` and `reflectance` replace `specular` and `shininess`. A `FinishMap` on a
-  `SurfaceMaterial` has them for each pixel, with openness; `finish_image` packs separate pictures into one.
-- `Lighting::indirect` is light from all around, an `IndirectLight`. `SurroundingsRenderer` makes it of a `SkyScene` (or of
-  an even color), and `room` of a cube picture for reflections indoors: rougher and rougher copies, and the soft
-  light. Without it, `ambient` is the same from every side.
-- `Lighting::decode_colors` takes the ambient light, the lights, the fog, and the colors in landscapes, plants, water and
-  sky as they look on a screen, and shades in linear light. Finish such a picture with `OutputEncoding::Srgb`.
-  `chosen_light` converts a color of yours.
-- `AmbientOcclusion` darkens corners after the solid things are drawn, from their depth. With
-  `IndirectLight::ambient_alpha` they leave the share of ambient light in the alpha, so direct light stays as it is.
-- `BouncedLightRenderer` finds light that bounces, with rays on the graphics card. Give it a `BounceGrid` of points and
-  the `BounceThing`s of the scene each frame, each with a `BounceMesh`, and put its `binding` into
-  `IndirectLight::bounced`. It rests while nothing changes.
-- `ScreenReflections` keeps a finished frame, and its `binding` in `IndirectLight::screen` lets smooth things mirror it
-  in the next. A `Room` in `IndirectLight::rooms` is a box with a picture of its own from `SurroundingsRenderer::room`.
-- `Tonemap::Neutral` leaves what a screen can show as it is and only fits in what is brighter.
-- `FULL_LIGHTING_WGSL` has all of it for your own shaders. `LIGHTING_WGSL` has the same functions without the
-  bindings 24 to 28, with even ambient light.
-
-The [standard renderer](realistic-lighting.md) does this with a few components.
-
-## Validation
-
-- CPU tests cover invalid light/cone data and affine normal-transform requirements.
-- GPU pixel tests cover colored/mixed lights, point falloff, spotlight rejection,
-  specular response, unlit/emissive/cutout behavior, explicit color encoding,
-  non-uniform-scale normals and custom fragment shaders.
-- Composition tests mix legacy/lit 3D, native application passes and 2D; lifetime tests
-  cover native resource retention, reversed submission order, reuse
-  cache reuse and native ownership teardown.
-- Nightwatch tests cover game rules, headless repeatability, collision/navigation,
-  weapons/reloads, enemy damage, waves/restart, visual changes and resize/teardown.
-
-```sh
-cargo test -p quasar-render-3d
-cargo test -p quasar-render-3d --test lighting -- --ignored --test-threads=1
-cargo test -p nightwatch --no-default-features
-cargo test -p nightwatch --test render -- --ignored --test-threads=1
+```toml
+[dependencies]
+quasar-render-3d = { git = "https://github.com/HungLo2020/Quasar" }
+quasar-frame = { git = "https://github.com/HungLo2020/Quasar", features = ["native", "png"] }
+quasar-math = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-GPU tests require a working backend/device and are explicitly ignored during
-ordinary CPU CI. Linux Vulkan is exercised locally. Backend-specific and native
-verification results are recorded in the Nightwatch example README; compilation
-alone does not establish Windows/macOS or hardware parity.
+In the `quasar` crate the feature is `render-3d` and the module
+`quasar::render_3d`.
+
+## A first picture
+
+This program draws a lit cube and saves it as a PNG:
+
+```rust
+use quasar_frame::{render_offscreen, rgba8_texture, Gpu};
+use quasar_math::{look_at, perspective, Mat4, Vec3};
+use quasar_render_3d::{
+    ColorSpace, Light, Lighting, LitCamera3D, LitMaterial, MeshData, PassOptions,
+    SurfaceDraw3D, SurfaceMaterial, SurfaceRenderState3D,
+};
+
+let gpu = Gpu::headless()?;
+let cube = MeshData::cube().upload(&gpu)?;
+let (_texture, white) = rgba8_texture(&gpu, "white", 1, 1, &[255; 4])?;
+// Up to 32 lights and 4 shadow maps.
+let mut renderer = SurfaceRenderState3D::new(&gpu, 32, 4)?;
+
+let eye = Vec3::new(2.0, 2.0, 4.0);
+let view = look_at(eye, Vec3::ZERO, Vec3::Y).unwrap();
+let projection = perspective(1.0, 16.0 / 9.0, 0.1, 100.0).unwrap();
+let camera = LitCamera3D { view_projection: projection * view, position: eye.to_array() };
+let sun = Light::Directional { direction: [-0.5, -1.0, -0.3], color: [1.0; 3], intensity: 1.0 };
+
+let picture = render_offscreen(&gpu, 1280, 720, |gpu, target| {
+    let mut material = LitMaterial::textured(&white);
+    material.base.tint = [0.9, 0.35, 0.25, 1.0];
+    let draws = [SurfaceDraw3D {
+        mesh: &cube,
+        model: Mat4::IDENTITY,
+        material: SurfaceMaterial::from(material),
+    }];
+    let prepared = renderer.prepare(
+        gpu,
+        target,
+        camera,
+        Lighting {
+            ambient: [0.2; 3],
+            lights: &[sun],
+            output_color_space: ColorSpace::Srgb,
+            ..Lighting::default()
+        },
+        &draws,
+        None,
+        PassOptions::default(),
+    )?;
+    Ok(vec![prepared.commands])
+})?;
+picture.write_png("cube.png")?;
+```
+
+To draw to a window, create a `FrameSurface` with `FrameSurface::for_window` and
+call its `render` with the same closure. It returns `None` while the window is
+minimized. [Windows](windows.md) shows the window loop, and
+`cargo run -p quasar-render-3d --example with_2d` draws 3D with a 2D HUD on
+top.
+
+Each `prepare` returns command buffers. The order in which you submit
+them is the order of the frame. `PassOptions::default()` clears the target, and
+`PassOptions::load()` draws over what is there.
+
+Matrices are column-major `Mat4`s in a right-handed, Y-up world, with clip depth
+from 0 to 1. The helpers in `quasar-math` produce them.
+
+## The graphics device
+
+`Gpu` holds the wgpu `instance`, `adapter`, `device` and `queue`.
+`Gpu::headless()` picks a graphics card. If your program already has a wgpu
+device, wrap it with `Gpu::from_parts`.
+
+To test another card or backend, set the environment variables
+`WGPU_ADAPTER_NAME` (part of the card's name) and `WGPU_BACKEND` (`vulkan`,
+`metal`, `dx12` or `gl`).
+
+On Vulkan, `gpu.load_pipeline_cache(folder)` and `gpu.save_pipeline_cache`
+keep compiled shaders between runs, which shortens later starts. Use a folder in
+the user's cache directory.
+
+## Choosing a renderer
+
+| Type | Draws |
+|---|---|
+| `RenderState3D` | Textured meshes with one directional light |
+| `LitRenderState3D` | Many lights and shading models |
+| `SurfaceRenderState3D` | The same, with shadows, normal maps, glow maps, transparency and realistic light |
+
+`SurfaceRenderState3D` is the right choice for most games.
+
+## Meshes
+
+`MeshData` has shapes: `cube`, `cuboid`, `plane`, `sphere`, `cylinder`, `cone`
+and `frustum`. `cuboid` takes half sizes, so `cube` is 2 units wide. Join several into one mesh with `transformed` and `append`,
+which saves draws. For your own geometry, call `Mesh::upload` with vertices
+(position, normal, UV) and triangle indices, or `Mesh::upload_colored` to add a
+linear RGBA color per vertex.
+
+## Lights
+
+| Light | Fields |
+|---|---|
+| `Directional` | `direction` the light travels in, `color`, `intensity` |
+| `Point` | `position`, `color`, `intensity`, `range`, `attenuation` |
+| `Spot` | As `Point`, plus `direction`, `inner_angle`, `outer_angle` and `cookie` |
+
+Spot angles are half angles in radians: full brightness inside `inner_angle`,
+none beyond `outer_angle`. `attenuation` is `Smooth`, `InverseSquare` or
+`Curve { exponent }`, and always reaches zero at `range`. A `LightCookie`
+projects a pattern such as rings, bars or leaves; use `LightCookie::NONE` for
+none.
+
+The renderer sorts lights into screen clusters when a scene has a dozen or
+more, so each pixel only computes the lights near it. A renderer can be created
+for up to 4096.
+
+### Color spaces
+
+Light is computed in linear color. Set `output_color_space` to `Srgb` when
+you draw solid objects straight to the screen. Use `Linear` for a
+[`SceneTarget`](#hdr-bloom-and-tone-mapping), and whenever you draw transparent
+objects, because blending needs linear values.
+
+## Materials
+
+`LitMaterial::textured(&view)` starts from sensible values. Change `base.tint`,
+`specular`, `shininess`, `emissive` and `alpha_cutoff`, and pick a
+`ShadingModel`:
+
+- `Unlit`, `Diffuse` and `BlinnPhong` (the default) are the classic models.
+- `Toon` draws in bands, adjusted with `set_toon`.
+- `Realistic` uses `metallic` and `roughness`. See
+  [Realistic light](#realistic-light).
+
+`SurfaceMaterial::from(lit)` adds a `normal_map`, an `emissive_map`, a
+`finish_map` (occlusion in red, roughness in green, metal in blue), a `blend`
+mode and `receives_shadows`. If normal maps look inside out, set `flip_y`.
+
+## Shadows
+
+Draw shadow maps with `ShadowRenderState3D`, then pass them to the renderer:
+
+<!-- sample: use quasar_render_3d::*; let gpu = quasar_frame::Gpu::headless()?; let light_view_projection = quasar_math::Mat4::IDENTITY; let draws: Vec<SurfaceDraw3D> = vec![]; let (target, camera, lighting): (quasar_frame::RenderTarget, LitCamera3D, Lighting) = todo!(); let mut renderer = SurfaceRenderState3D::new(&gpu, 32, 4)?; -->
+```rust
+let mut shadows = ShadowRenderState3D::new(&gpu, ShadowConfig::default())?;
+
+// Every frame:
+let casters: Vec<_> = draws.iter().map(|draw| draw.shadow_caster()).collect();
+let maps = shadows.prepare(&gpu, &[ShadowView {
+    light_index: 0,
+    view_projection: light_view_projection,
+    settings: ShadowSettings::default(),
+    casters: &casters,
+}])?;
+let scene = renderer.prepare(
+    &gpu, &target, camera, lighting, &draws, Some(&maps.binding()), PassOptions::default(),
+)?;
+gpu.queue.submit([maps.commands, scene.commands]);
+```
+
+`light_index` is the light's position in `Lighting::lights`. For a sun, use an
+orthographic matrix around the area you want shadowed. For a spotlight, use a
+perspective matrix with a field of view of twice `outer_angle`. Submit the
+shadow maps before the pass that reads them.
+
+A light can have several views, such as cascades for a sun or six cube faces for
+a point light. List the most detailed view first.
+
+`ShadowConfig` sets the size and number of maps:
+
+| Field | Default | Range |
+|---|---|---|
+| `resolution` | 1024 | 32 to 4096 |
+| `max_maps` | 2 | 1 to 16 |
+| `max_casters` | 4096 | |
+| `max_depth_bytes` | 64 MiB | |
+
+`ShadowSettings` controls the look of each view. Raise `bias` (0.001) or
+`normal_bias` (0.015) if surfaces shadow themselves in stripes, and lower them
+if shadows separate from their objects. `filter` goes from `Hard` over `Pcf3`
+(the default) and `Pcf5` to `Smooth`.
+
+## Transparency
+
+Give transparent objects to `prepare_transparent` after the solid ones. It sorts
+them from far to near. The blend modes are `Alpha`, `Additive` and
+`Premultiplied`. Draw into a linear target.
+
+## HDR, bloom and tone mapping
+
+Draw the scene into a `SceneTarget`, which stores brightness above 1, and let a
+`PostChain` bring it to the screen:
+
+<!-- sample: use quasar_render_3d::*; let gpu = quasar_frame::Gpu::headless()?; let target: quasar_frame::RenderTarget = todo!(); -->
+```rust
+let scene = SceneTarget::new(&gpu, 1280, 720)?;
+let mut post = PostChain::new(&gpu)?;
+
+// Every frame, draw into `scene.target()` with `ColorSpace::Linear`. Then:
+let settings = PostSettings {
+    exposure: 1.2,
+    tonemap: Tonemap::Aces,
+    ..PostSettings::default()
+};
+let commands = post.prepare_scene(&gpu, &scene, &target, &settings)?;
+```
+
+`PostSettings` also has `bloom`, `vignette`, `grade` and `smooth_edges`. Resize
+the scene target with the window. `SceneLook` stores fog, light and color
+settings together and blends between two sets with `lerp`, for example when a
+player enters a cave.
+
+## Fog and effects
+
+`set_fog` on a renderer fogs everything it draws:
+
+<!-- sample: use quasar_render_3d::*; let gpu = quasar_frame::Gpu::headless()?; let mut renderer = SurfaceRenderState3D::new(&gpu, 32, 4)?; -->
+```rust
+renderer.set_fog(Some(
+    Fog::distance([0.6, 0.7, 0.8], 20.0, 120.0)
+        .with_height(HeightFog { base: 0.0, density: 0.05, falloff: 0.3 }),
+));
+```
+
+`with_scattering` makes lights glow in the fog. More effects have a type each:
+
+| Type | Effect |
+|---|---|
+| `VolumetricFog` | Fog with visible light beams |
+| `ScreenEffects` | Ink outlines on edges, and sun rays |
+| `OutlineRenderer` | Outlines around chosen meshes, also behind walls |
+| `DecalRenderer` | Images projected onto surfaces: bullet marks, dirt, blob shadows |
+| `ParticleSystem` | [GPU particles](particles.md) |
+
+Run them after the solid objects, on the same `SceneTarget`. A decal is a
+unit box that projects its image along its local Y axis; place it so that the
+box crosses the surface.
+
+## Loading models
+
+The `model-assets` feature uploads models that
+[`quasar-assets`](asset-management.md) loaded. Turn on the `gltf` feature of
+`quasar-assets` too:
+
+<!-- sample: use quasar::assets::*; use quasar_render_3d::*; let gpu = quasar_frame::Gpu::headless()?; let mut renderer = SurfaceRenderState3D::new(&gpu, 32, 4)?; let place = quasar_math::Mat4::IDENTITY; -->
+```rust
+let mut assets = AssetServer::default();
+assets.mount_file("", "assets")?;
+assets.register(GltfLoader::lenient());
+let model = assets.load::<GltfLoader>("models/crate.glb")?;
+
+let uploaded = UploadedModel::upload(&gpu, &model, ModelUploadOptions {
+    material_conversion: MaterialConversion::Realistic,
+    ..ModelUploadOptions::default()
+})?;
+uploaded.bind_samplers(&gpu, &mut renderer)?;
+
+// Every frame:
+let draws = uploaded.draws(place);
+```
+
+`draws` go into `SurfaceRenderState3D::prepare`. `bounds()` returns the size of
+the model. When models have cut-out materials, also call `bind_shadow_samplers`
+with the shadow renderer. If you call `clear_bindings` on a renderer, bind the
+samplers again.
+
+Pick a loader for how strict it should be:
+
+| Loader | Accepts |
+|---|---|
+| `GltfLoader::default()` | Models without skeletons. Reports an error for anything unsupported |
+| `GltfLoader::animated()` | Skeletons and clips too |
+| `GltfLoader::lenient()` | Everything it can use. Leaves out the rest and lists it in `warnings` |
+
+And a material conversion for the look you want:
+
+| `MaterialConversion` | Result |
+|---|---|
+| `RejectPbr` (default) | An error for models with metal and roughness |
+| `ClassicApproximation` | Converts them to `BlinnPhong` |
+| `Realistic` | Keeps them, for `ShadingModel::Realistic` |
+
+## Animated characters
+
+`SkinnedMesh` holds a mesh with joints. Compute a pose with
+[`quasar-animation`](animation.md), give the joint matrices to
+`SkinningPass::prepare` and submit its commands before the draws. The skinned
+mesh then draws like any other. For many characters that share a mesh, use
+`SkinnedCrowd` with `prepare_crowds`. A skeleton can have 1024 joints.
+
+## Realistic light
+
+With `ShadingModel::Realistic` and an HDR target, these add what the
+[`Lighting3d` component](realistic-lighting.md) does:
+
+| Type | Adds |
+|---|---|
+| `SurroundingsRenderer` | Ambient light and reflections from a sky or a cube picture of a room |
+| `AmbientOcclusion` | Darker corners and contact points |
+| `BouncedLightRenderer` | Light reflected between surfaces |
+| `ScreenReflections` | Reflections of what is on the screen |
+
+Set `decode_colors: true` in `Lighting`, so that sRGB material colors become
+linear, and pass the results in `Lighting::indirect` as an `IndirectLight`.
+
+## Drawing many objects
+
+Turn on instancing to merge draws that share a mesh and textures, and frustum
+culling to skip what the camera can't see:
+
+<!-- sample: use quasar_render_3d::*; let gpu = quasar_frame::Gpu::headless()?; -->
+```rust
+let mut renderer = SurfaceRenderState3D::with_submission(&gpu, 32, 4, SubmissionConfig {
+    instancing: true,
+    frustum_culling: true,
+    max_instances: 4096,
+})?;
+```
+
+Culling needs the `visibility` feature. Only draws next to each other in the
+list are merged, so sort them by mesh and material. `max_instances` can be up to
+65,536, and `work_stats()` reports how many objects were culled and drawn.
+
+For thousands of plants, stones or props, use `PropRenderer`. It keeps instances
+in a `PropSet` on the GPU, culls them there and picks from up to four
+levels of detail.
+
+Terrain, foliage, sky, weather and water have renderers here as well; see
+[Outdoor worlds](outdoor-worlds.md).
+
+## Picking
+
+`LitCamera3D` converts between the screen and the world: `project` finds
+where a point appears, `unproject` goes back, and `pick_ray` returns the ray
+under the mouse. Test the ray with [`quasar-spatial`](spatial.md) or
+[physics](physics.md).
+
+## Your own shaders
+
+`with_fragment_shader` on a renderer replaces its fragment shader with WGSL.
+Start from `DEFAULT_SURFACE_FRAGMENT_SHADER` or `DEFAULT_LIT_FRAGMENT_SHADER`,
+which show the bindings and inputs, and keep the entry point `main`.
+
+For complete control over vertices and pipelines, `RecordRenderer` draws your
+own programs with a small record of data per instance: beams, debug lines,
+grass, a vertex format from an existing game. You write a record as bytes and
+read it in the vertex shader. Programs can be WGSL, GLSL (feature `glsl`) or
+SPIR-V (feature `spirv`), and `warm_up` compiles pipelines before they are first
+needed. The [API docs of `records`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-3d/src/records.rs)
+have an example.
+
+Command buffers from raw wgpu work in the same frame, since `Gpu` exposes the
+`device` and `queue`. For full-screen passes, use
+[`GamePasses` or a shader pack](render-graph.md).
+
+## Features
+
+| Feature | Adds |
+|---|---|
+| `native` (default) | The backends `vulkan`, `metal`, `dx12` and `gles`. Each is also a feature |
+| `model-assets` | `UploadedModel` |
+| `visibility` | Frustum culling |
+| `terrain` | Terrain rendering |
+| `glsl`, `spirv` | Shaders in those formats |
+| `config` | Read `SubmissionConfig` from [configuration](configuration.md) |
+| `diagnostics` | Trace spans for [diagnostics](diagnostics.md) |
+
+[Nightwatch](https://github.com/HungLo2020/Quasar/tree/main/examples/nightwatch)
+uses most of this page in one game.

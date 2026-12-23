@@ -1,106 +1,116 @@
 # Your first 2D game
 
-A platform game with your own levels, art, an enemy and a title screen, made in
-the [editor](editor.md) and then built into a program you can give to someone.
-It takes about an hour. You write around 40 lines of code.
+In this tutorial you make a platform game with your own level, art, an enemy and
+a title screen, and build it into a program you can give to someone. You work in
+the [editor](editor.md) and write about 40 lines of code. It takes about an
+hour.
 
-The editor saves plain text files and a normal Cargo project. Each step says
-which files it changed, so you can also do it in a text editor.
+The editor saves text files in a normal Cargo project. Each step names the files
+it changed, so you can also do the same in a text editor.
 
 ![The finished game in the editor](assets/first-2d-game-editor.png)
 
 ## 1. Start a project
 
-[Install the editor](editor.md#starting-a-project-the-launcher-and-new), run
-`quasar-editor`, choose a 2D game, give it a name and press **Create and open**. Or:
+[Install the editor](getting-started.md#install), run `quasar-editor`, choose
+**2D game**, enter a name and press **Create and open**. Or use the command
+line:
 
 ```sh
 quasar-editor new ~/games/lantern-run --name "Lantern Run" --kind 2d
 quasar-editor open ~/games/lantern-run
 ```
 
-The first build takes a few minutes. After it you have a small game that works:
-a player, a level, coins, and a door into a cave.
+The first build takes a few minutes. The new project is already a small game,
+with a player, a level, coins and a door into a cave.
 
-Press **F5** to play. A and D walk, Space jumps, W climbs a ladder. **F8**
-stops, and everything is as it was before.
+Press **F5** to play. A and D walk, Space jumps, and W climbs a ladder. **F8**
+stops the game and puts the scene back as it was.
 
 ## 2. Change the level
 
 Click the ground in the scene, then **Edit tiles** in the inspector. The
-**Tiles** panel opens with the brush in your hand.
+**Tiles** panel opens.
 
 - Click a tile in the panel, then drag in the scene to paint with it.
-- Hold Shift to erase, and Ctrl to fill a rectangle.
-- The map grows as far as you paint.
+- Hold Shift to erase, or Ctrl to fill a rectangle.
+- The map grows when you paint outside it.
 
-Press F5 to try it. What you stand on is up to the tile: choose **Solid**,
-**Platform** or **Ladder** above the tiles, and click the ones that are.
+To set which tiles the player can stand on, choose **Solid**, **Platform** or
+**Ladder** above the tiles and click the ones it applies to. Press F5 to try the
+level.
 
-*Changed: `assets/maps/main.tilemap.json`, which has a line for each row of tiles.*
-More: [Tile maps](editor.md#tile-maps).
+Changed: `assets/maps/main.tilemap.json`, with one line per row of tiles. More
+about [tile maps](editor.md#tile-maps).
 
 ## 3. Use your own art
 
-Copy your pictures into the project's `assets` folder. They show up in
-**Assets** at once. This project draws 16 pixels as one tile. Change
-`pixels_per_unit` in `quasar.toml` if your art has another size.
+Copy your images into the project's `assets` folder. They appear in the
+**Assets** panel right away. The template draws 16 pixels as one unit, the width
+of a tile. If your art uses another size, change `pixels_per_unit` in
+`quasar.toml`.
 
-- **A picture that doesn't move**: drag it from Assets into the scene.
-- **One that moves**: right-click it and choose **Cut into frames…**. Say how
-  large a frame is, make a clip, click its frames, and give it a speed. With a
-  node selected, **Show on** puts it there.
-- **Tiles**: right-click in Assets, choose **New tile map…** and give it the picture.
+- For a still image, drag it from Assets into the scene.
+- For an animated one, right-click it and choose **Cut into frames…**. Enter the
+  size of a frame, create a clip, click its frames and set the speed. With a
+  node selected, **Show on** assigns the sheet to it.
+- For tiles, right-click in Assets, choose **New tile map…** and select the
+  image.
 
-The player shows the clips `idle`, `run`, `jump` and `climb` of its sheet
-(`game/src/systems/walk.rs` picks them), so give yours the same names.
+The player plays the clips `idle`, `run`, `jump` and `climb`, chosen in
+`game/src/systems/walk.rs`. Give the clips of your own character the same names.
 
-*Changed: a `.sprites.json` beside each picture.*
-More: [Sprite sheets](editor.md#sprite-sheets).
+Changed: a `.sprites.json` file next to each image you cut. More about [sprite
+sheets](editor.md#sprite-sheets).
 
 ## 4. Add an enemy
 
-First the values it has. Choose **Code > New component…**, name it `Beetle`, and
-give it the fields `speed: f32 = 2` and `reach: f32 = 3`. The editor writes
-`game/src/components/beetle.rs`, builds, and comes back knowing the component.
+Start with a component for its settings. Choose **Code > New component…**, name
+it `Beetle`, and add the fields `speed: f32 = 2` and `reach: f32 = 3`. The
+editor writes `game/src/components/beetle.rs` and rebuilds the game.
 
-Then what it does. Choose **Code > New system…**, name it `crawl`, and
-replace what is in `game/src/systems/crawl.rs`:
+Then add its behavior. Choose **Code > New system…**, name it `crawl`, and
+replace the contents of `game/src/systems/crawl.rs` with:
 
+<!-- sample: skip, uses the components of the tutorial's project -->
 ```rust
 //! The `crawl` system.
 use crate::components::*;
 use quasar::math::Vec3;
 use quasar::prelude::*;
 
-/// Where something was at first, and which way it goes.
+/// Where a beetle or the player started.
 #[derive(Component)]
-pub struct Start(Vec3, f32);
+pub struct Start(Vec3);
 
-/// Moves beetles to and fro. Who touches one starts over.
+/// The direction a beetle walks in: 1 is right, -1 is left.
+#[derive(Component)]
+pub struct Heading(f32);
+
+/// Moves beetles back and forth. Touching one sends the player to the start.
 pub fn crawl(
     clock: Res<Clock>,
     new: Query<(Entity, &Transform), (Or<(With<Beetle>, With<Player>)>, Without<Start>)>,
     mut beetles: Query<
-        (&Beetle, &mut Transform, &mut Start, &mut Sprite, &Touching),
+        (&Beetle, &Start, &mut Heading, &mut Transform, &mut Sprite, &Touching),
         Without<Player>,
     >,
     mut players: Query<(&mut Transform, &Start), With<Player>>,
     mut commands: Commands,
 ) {
-    for (entity, place) in &new {
-        commands.entity(entity).insert(Start(place.translation, 1.0));
+    for (entity, transform) in &new {
+        commands.entity(entity).insert((Start(transform.translation), Heading(1.0)));
     }
     let dt = clock.step_duration().as_secs_f32();
-    for (beetle, mut place, mut start, mut sprite, touching) in &mut beetles {
-        place.translation.x += beetle.speed * start.1 * dt;
-        if (place.translation.x - start.0.x).abs() > beetle.reach {
-            place.translation.x = start.0.x + beetle.reach * start.1;
-            start.1 = -start.1;
+    for (beetle, start, mut heading, mut transform, mut sprite, touching) in &mut beetles {
+        transform.translation.x += beetle.speed * heading.0 * dt;
+        if (transform.translation.x - start.0.x).abs() > beetle.reach {
+            transform.translation.x = start.0.x + beetle.reach * heading.0;
+            heading.0 = -heading.0;
         }
-        sprite.flip_x = start.1 < 0.0;
-        for other in touching.iter() {
-            if let Ok((mut player, start)) = players.get_mut(*other) {
+        sprite.flip_x = heading.0 < 0.0;
+        for entity in touching.iter() {
+            if let Ok((mut player, start)) = players.get_mut(*entity) {
                 player.translation = start.0;
             }
         }
@@ -113,87 +123,88 @@ pub fn register(app: &mut App) {
 }
 ```
 
-Now put one in the level:
+Put a beetle in the level:
 
-1. Drag its picture, or the sheet you cut from it, into the scene onto the ground.
+1. Drag its image or sprite sheet into the scene, onto the ground.
 2. In the inspector, choose **Add component** and add `Beetle`.
-3. Add a `Collider`, and turn on its `trigger`. It then notices what touches it
-   without being in the way.
+3. Add a `Collider` and turn on `trigger`, so that it detects the player without
+   blocking them.
 
-Press F5. The editor sees that the code changed and builds it first. Change
-`speed` in the inspector until it feels right. For more beetles, select it and
-press Ctrl+D, or right-click it and choose **Save as prefab** to change
-[all of them at once](editor.md#prefabs).
+Press F5; the editor rebuilds the game first because the code has changed.
+Adjust `speed` in the inspector until it feels right. Ctrl+D duplicates the
+beetle. To change all copies at once later, right-click it and choose **Save as
+prefab** ([Prefabs](editor.md#prefabs)).
 
-*Changed: `game/src/`, and the beetle in `scenes/main.scene.json`.*
+Changed: files in `game/src/`, and `scenes/main.scene.json`.
 
 ## 5. Light and sound
 
-Open `scenes/cave.scene.json` from Assets or with Ctrl+O. It is dark because of
-its `Lighting2d`, and a `Light2d` goes with the player. **Add > 2D light** puts a torch
-where you want one, and **Add > Particles** gives it a flame.
+Open `scenes/cave.scene.json` from Assets or with Ctrl+O. The cave is dark
+because the scene has a `Lighting2d` component, and the player carries a
+`Light2d`. Add torches with **Add > 2D light** and flames with **Add >
+Particles**.
 
-Double-click a sound in Assets to hear it. To play one from code, as the coins do:
+Double-click a sound in Assets to hear it. The coins play theirs from code:
 
 ```rust
 commands.spawn(Sound::once("sounds/coin.wav"));
 ```
 
-More: [Particle effects](editor.md#particle-effects),
-[Sounds](editor.md#sounds).
+More about [2D light](tile-worlds.md#light-and-darkness),
+[particles](particles.md) and [audio](audio.md).
 
 ## 6. A title screen
 
-1. **File > New scene**, and save it as `title` with Ctrl+S.
-2. **Add > 2D camera**. Drag a picture in for the background.
-3. **Add > Label**, and type the name of your game in its `text`. Set its
-   `size` and its place on the screen.
-4. **Add > Menu**, and with it selected **Add > Button**, twice. A menu can be used with the
-   mouse, the arrow keys and a gamepad (which needs a
-   [feature](controller-input.md#in-a-game-made-of-components)).
-5. Give the first button the text `Play` and the action `open:main`. Give the
-   other the text `Quit` and the action `quit`.
+1. Choose **File > New scene** and save it as `title` with Ctrl+S.
+2. Choose **Add > 2D camera**, and drag in an image for the background.
+3. Choose **Add > Label** and enter the name of your game as its `text`. Set its
+   `size` and position.
+4. Choose **Add > Menu**. With the menu selected, choose **Add > Button** twice.
+   A menu works with the mouse and the arrow keys, and with a gamepad if you
+   turn on the [`gamepads` feature](input.md#gamepads).
+5. Set the first button's text to `Play` and its action to `open:main`. Set the
+   second one's to `Quit` and `quit`.
 
-`game/src/systems/menu.rs` does what the actions say: `open:` and the name of a
-scene opens it, and `quit` ends the game. Add your own there.
+The code for these actions is in `game/src/systems/menu.rs`: `open:` followed by
+the name of a scene opens it, and `quit` ends the game. Add your own actions
+there.
 
-**File > Start the game with this scene** makes it the first thing a player
-sees (`main_scene` in `quasar.toml`).
+**File > Start the game with this scene** makes the title screen the first scene
+(`main_scene` in `quasar.toml`).
 
 ![The title screen](assets/first-2d-game-title.png)
 
-More: [Menus, scenes, levels and saves](whole-games.md) has pausing, loading
-screens and saved games.
+[Scenes, levels and saves](whole-games.md) explains pause menus, loading screens
+and saved games.
 
 ## 7. More levels
 
-Open the level you have, and use **File > Save as…** to make another from it.
-Give the new one its own map: right-click in Assets, **New tile map…**, and
-choose it in the inspector. The map's solid tiles stay solid.
+Open the first level and choose **File > Save as…** to start another one from
+it. Give the new level its own map: right-click in Assets, choose **New tile
+map…**, and select the map in the inspector.
 
-A door goes to the scene that its `to` says.
+To connect the levels, set the `to` field of a `Door` to the name of the scene
+it leads to.
 
-The camera follows the player with a `FollowCamera`. It stays inside the map,
-and `open_sky` lets it look above it. **Add > 2D follow camera** makes one for
-[any scene](components.md#a-camera-for-2d).
+The camera follows the player through its `FollowCamera` component and stays
+inside the map. For a scene without one, use **Add > 2D follow camera**
+([Following the player](rendering-2d.md#following-the-player)).
 
 ## 8. Build it
 
-**File > Build finished game**, or `cargo editor build`. The folder `dist` has the
-program with its scenes and assets. It runs from anywhere, and there is no
-editor in it.
+Choose **File > Build finished game**, or run `cargo editor build`. The `dist`
+folder then contains the program, its scenes and its assets, without the editor.
+You can move the folder anywhere.
 
 ![The finished game](assets/first-2d-game-level.png)
 
-## Without the editor
+## Next steps
 
-All of this is files: `cargo run` plays the game, `cargo test` plays it with
-its keys and no window, and a scene is readable JSON. A script or an AI can do every
-step with [the editor's actions](editor.md#one-command-list-three-front-ends),
-such as `tilemap.fill`, `sprites.clip.add` and `node.create`.
-
-## See also
-
-- [Game components](components.md): everything you can add to a node.
-- [Tile worlds](tile-worlds.md): edges that fit, big worlds, water and digging.
-- [Examples](examples.md): `delve` and `gearworks` are larger 2D games.
+- `cargo test` plays the template's game without a window. Extend
+  `game/tests/play.rs` to test your own levels.
+- [Game components](components.md) lists everything you can add to a node.
+- [Tile worlds](tile-worlds.md) covers automatic edges, water, digging and large
+  worlds.
+- The [examples](examples.md) `delve` and `island-chase` are larger 2D games.
+- [Scripting the editor](editor-automation.md) does all of these steps from a
+  script.

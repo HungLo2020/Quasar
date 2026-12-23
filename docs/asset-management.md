@@ -1,237 +1,246 @@
-# Asset management
+# Assets
 
-Everything a game draws, plays and loads comes through one thing: its `AssetFiles`. They are a
-folder while you work on the game, and can be a packed file with packs and mods on top when you ship it.
-Nothing else in the game changes.
+A game's pictures, models, sounds, scenes and other files are its assets. While you work
+on the game they are a folder. A released game can read the same files from a zip file,
+with resource packs and mods on top. Nothing else in the game changes. The code is in the
+`quasar-assets` crate, and most of it works without components.
 
-## The files of a game
+## Where the files are
 
-`AssetRoot` is the resource that holds them. Pictures, models, materials, sounds, scenes, UI, tile maps,
-landscapes, blocks, content lists and shader packs are all read from there. Without it, it is the folder
-`assets` in the working directory.
+The `AssetRoot` resource says where all parts of Quasar read files. Without it, that is
+the folder `assets` in the working directory:
 
 ```rust
-app.insert_resource(AssetRoot::folder("assets"));
+app.insert_resource(AssetRoot::folder("my-game/assets"));
 ```
 
-Paths are the same on every system: relative, with `/` between the parts, such as
-`textures/moss.png`. They can't lead out of the files with `..` or a link.
+Paths in scenes and components are relative to this folder and use `/` on every system,
+such as `textures/moss.png`. They can't leave the folder with `..` or a link.
 
-**Ship one packed file**, with the player's mods on top (`ZipSource` needs the feature `zip`):
+Materials, tile maps, sprite sheets, weather and other text files are checked once a
+second and read again when you save them. Pictures are read once, until the
+source changes or the game restarts.
+
+## Shipping one packed file
+
+`ZipSource` reads a zip file without unpacking it:
 
 ```rust
-use quasar::assets::{AssetFiles, FileSource, LayeredSource, ZipSource};
+use quasar::assets::{AssetFiles, ZipSource};
+use std::sync::Arc;
+
+let packed = ZipSource::open("game.zip")?;
+app.insert_resource(AssetRoot(AssetFiles::new(Arc::new(packed))));
+```
+
+It leaves out links, encrypted files and files with unsafe names, and lists them in
+`skipped()`. [Bundles](#bundles) are an alternative for very large files.
+
+## Resource packs and mods
+
+A `LayeredSource` is a stack of sources. Each file comes from the highest layer that has
+it, so a pack can replace a single texture or sound:
+
+```rust
+use quasar::assets::{AssetFiles, FileSource, Layer, LayeredSource, ZipSource};
+use std::sync::Arc;
 
 let mut stack = LayeredSource::new("game");
-stack.push("base", Arc::new(ZipSource::open("game.zip")?));
-stack.push("mods", Arc::new(FileSource::new("mods")?));
+stack.push("base", Arc::new(FileSource::new("assets")?));
+stack.push_layer(
+    Layer::new("winter", Arc::new(ZipSource::open("packs/winter.zip")?))
+        .hide("textures/leaves_*")?,
+);
 app.insert_resource(AssetRoot(AssetFiles::new(Arc::new(stack))));
 ```
 
-**Change packs while the game runs** with `set`. Everyone who holds a clone reads from the new source, and what
-was made of the old files is made again:
+`hide` removes files of the layers below, as if they weren't there. In the pattern, `*` is
+any part of a name, `?` one character and `**` any number of folders.
+`stack.provider(&path)` says which layer a file comes from.
 
+To turn packs on or off while the game runs, build a new stack and set it. Everything made
+from the old files is made again:
+
+<!-- sample: use quasar::assets::LayeredSource; use std::sync::Arc; -->
 ```rust
-world.resource::<AssetRoot>().set(Arc::new(new_stack));
+fn use_packs(root: &AssetRoot, stack: LayeredSource) {
+    root.set(Arc::new(stack));
+}
 ```
 
-`add_folder("packs/mine", source)` adds files from elsewhere as one more folder. [Resource
-packs](content-packs.md#resource-packs-quasar_assetslayeredsource) says what a stack can do.
+`root.add_folder("packs/mine", source)` puts files from elsewhere on the disk into a
+folder of the game. Packs that add blocks, items or creatures are described in
+[content in files](content.md).
 
-## Files of your own
+## Reading your own files
 
-Read them the same way, and they come out of packs and mods too:
-
-```rust
-let text = root.read_text("quests/intro.json")?;
-let all = root.list("quests", true)?;
-```
-
-`AssetCache` keeps what you made of files. It makes it again when a file changes, which it looks at once a
-second at most, so you can call it in every frame:
+`AssetRoot` has `read`, `read_text`, `exists` and `list`. For files you use all the time,
+keep the result in an `AssetCache`. You can call `get` every frame: it reads the file the
+first time and after a change.
 
 ```rust
+use quasar::assets::AssetCache;
+
+struct Quest {
+    lines: Vec<String>,
+}
+
 #[derive(Resource, Default)]
 struct Quests(AssetCache<Quest>);
 
-fn show(root: Res<AssetRoot>, mut quests: ResMut<Quests>) {
-    let quest = quests.0.get(&root, "quests/intro.json", |files, path| {
-        let text = files.read_text(path).map_err(|e| e.to_string())?;
-        serde_json::from_str(&text).map_err(|e| e.to_string())
+fn show_quest(root: Res<AssetRoot>, mut quests: ResMut<Quests>) {
+    let quest = quests.0.get(&root, "quests/intro.txt", |files, path| {
+        let text = files.read_text(path).map_err(|error| error.to_string())?;
+        Ok(Quest { lines: text.lines().map(str::to_string).collect() })
     });
     match quest.content {
-        Ok(quest) => { /* ... */ }
-        Err(e) if quest.is_new => eprintln!("intro: {e}"),
+        Ok(quest) => println!("{}", quest.lines.join("\n")),
+        // Report a mistake once, not every frame.
+        Err(error) if quest.is_new => eprintln!("intro: {error}"),
         Err(_) => {}
     }
 }
 ```
 
-What you read inside counts too: if the quest reads a second file through `files`, a change to that one makes
-the quest again. `AssetCache::lasting()` looks again only at what it could not read, for files that are many
-and large. `ReadAhead` holds what another thread read before it is needed; `Preloads` uses it while
-[a scene loads](whole-games.md#going-from-scene-to-scene).
+If the closure reads other files through `files`, a change to any of them makes the value
+again. For many large files, `AssetCache::lasting()` stops checking the ones it could read.
 
-All of this is in `quasar-assets` and works without components.
+Files that take long to load can be read on another thread while
+[a scene loads](scenes.md). Register a function for their endings in the `Preloads`
+resource, and keep what it makes in a `ReadAhead`, from which your cache then takes it.
 
-## Loaders, handles and budgets
+## Loaders and handles
 
-`AssetServer` is the layer for tools and games that want typed loaders, a memory budget and a graph of what
-needs what. It reads from the same sources: `server.mount("", files.source())`. It does not require assets in
-Git, a build script, editor, renderer or application runner.
+`AssetServer` is a separate, more complete asset system for programs that manage their own
+loading. It has typed loaders, reference-counted handles, dependencies and a memory
+budget. Components don't use it.
 
-Decisions:
+```rust
+use quasar_assets::{Asset, AssetError, AssetLoader, AssetServer, CacheBudget, LoadContext};
 
-- Validate paths at construction and at serde deserialization, not at every use.
-- Keep mounts file-system-agnostic through a small `AssetSource` trait; ship
-  `FileSource` and `MemorySource`.
-- Use explicit typed loader registration. Guessing a decoder from an extension
-  would hide conflicts and make failures less deterministic.
-- Keep a strong `Arc<T>` in `Handle<T>`. Eviction can then free cache bookkeeping
-  without invalidating a value a game still holds.
-- Store dependency metadata per loaded path and expose deterministic
-  dependency/load-order queries and cycle errors.
-- Make cache budgets soft while handles/dependents are live. Eviction is
-  least-recently-used among safe candidates, never a dangling resource.
-- Keep the core dependency-free. `serde`, `quasar-storage`, `diagnostics`,
-  `async` and `hot-reload` are opt-in features.
+struct Dialogue(Vec<String>);
+impl Asset for Dialogue {}
 
-### Public API
+struct DialogueLoader;
+impl AssetLoader for DialogueLoader {
+    type Asset = Dialogue;
+    fn load(&self, context: &LoadContext<'_>) -> Result<Dialogue, AssetError> {
+        let text = String::from_utf8_lossy(context.bytes());
+        Ok(Dialogue(text.lines().map(str::to_string).collect()))
+    }
+}
 
-| Type | Purpose |
-|---|---|
-| `AssetFiles` | All files of a game behind one handle, whatever source they come from |
-| `AssetCache` / `ReadAhead` | What was made of files, made again when they change; what was read ahead |
-| `InFolder` | A source as a folder of another one |
-| `AssetPath` | Validated portable relative path; joins and prefix stripping |
-| `AssetSource` | Read-only mounted source contract |
-| `FileSource` | Canonicalized root with symlink-escape and size checks |
-| `MemorySource` | Embedded/generated bytes and deterministic fixtures |
-| `ZipSource` | A zip file, read without unpacking it (feature `zip`) |
-| `LayeredSource` / `Layer` | Several sources over the same paths, for packs and mods ([Resource packs](content-packs.md#resource-packs-quasar_assetslayeredsource)) |
-| `Asset` | Dependencies, schema version and approximate memory size |
-| `AssetLoader` / `LoadContext` | Typed synchronous loading and schema helpers |
-| `Bytes` / `BytesLoader` | Baseline raw-byte asset and loader |
-| `AssetServer` | Mounts, loader registry, cache, budgets and graph queries |
-| `Handle<T>` | Cheap typed strong handle with path/id/schema metadata |
-| `CacheBudget` / `CacheStats` | Entry/byte limits and current usage |
-| `AssetError` / `AssetErrorKind` | Explicit path, mount, I/O, schema, loader, budget, dependency and busy errors |
+fn load_dialogue() -> Result<(), AssetError> {
+    let mut server = AssetServer::new();
+    server.register(DialogueLoader);
+    server.mount_file("", "assets")?;
+    server.set_budget(CacheBudget::new(64 << 20, 1000)); // 64 MiB, 1000 assets
+    let intro = server.load::<DialogueLoader>("dialogue/intro.txt")?;
+    println!("{}", intro.0[0]);
+    Ok(())
+}
+```
 
-Lifecycle: register loaders, mount sources, call `load::<Loader>(path)`, use the
-returned handle, and optionally set a budget. `dependencies`, `dependents` and
-`load_order` inspect recorded graphs. `list` names the files under a folder,
-`read_all` reads every layer's copy of a file, and `remount` swaps a source and
-drops only the cached assets that this changes. `unload` refuses live handles/dependents;
-`clear_cache` is always safe because live handles own their values.
+- `mount` puts a source at a path prefix. The longest matching prefix wins.
+- A `Handle` keeps its value alive, also after the cache has dropped it. The cache drops
+  the assets that weren't used for longest, and never one with a live handle, so it can
+  exceed the budget. There is no limit until you set one.
+- A loader reads files next to its own with `read_relative`. They become dependencies of
+  the asset, and `invalidate(path, true)` then also drops everything that depends on a
+  file.
+- `LoadContext::copies` and `AssetServer::read_all` return every layer's copy of a file,
+  for files that packs add to instead of replacing, such as translations.
+- `register_named` and `load_named` keep several configurations of one loader apart.
+- `remount(prefix, source)` swaps a stack of packs. It drops only the cached assets that
+  now come from other files, and returns their paths so that you can load them again.
+  Change a clone of the old stack (`server.layers(prefix)`): sources count as unchanged if
+  they are the same `Arc`.
+- `BytesLoader` loads raw bytes and `GltfLoader` (feature `gltf`) loads
+  [3D models](render-3d-library.md).
 
-A checkout and a finished game are both ordinary directories. `mount_file` works from a Cargo
-checkout; with `storage`, `mount_game_paths`/`FileSource::from_game_paths` resolve the
-packaged `app/<relative>` directory and fall back to the game's root folder.
+### Loading on another thread
 
-## Async extension
+With the `async` feature of `quasar-assets`, `AsyncAssetServer` moves a server to a worker
+thread:
 
-Optional `async` and `hot-reload` features add a bounded worker and `notify`
-watcher. `AsyncAssetServer::reload` invalidates dependent cache entries, loads a
-new typed handle, and reports a server revision. Old handles remain valid because
-they own their values. See [async assets](async-assets.md) for queue bounds,
-cancellation, conflict handling, watcher events and the explicit GPU-adapter
-boundary.
+<!-- sample: skip, needs the async feature of quasar-assets -->
+```rust
+use quasar_assets::{AsyncAssetServer, AsyncConfig};
 
-## Verification
+let assets = AsyncAssetServer::new(server, AsyncConfig::default())?;
+let mut request = assets.load::<DialogueLoader>("dialogue/intro.txt")?;
+
+// Each frame, until it is there:
+if let Some(result) = request.try_take() {
+    let dialogue = result?.handle;
+}
+```
+
+Loads run one after another. The queue holds 64 requests, and `load` fails with
+`QueueFull` when there is no room, so try again in a later frame. Dropping a request
+cancels it if it hasn't started. `assets.run(|server| ...)` runs any other work on the
+server's thread, for example a `remount`.
+
+### Reloading changed files
+
+The `hot-reload` feature adds `AssetWatcher`, which reports files that changed. You
+decide which loader reads them again:
+
+<!-- sample: skip, needs the hot-reload feature of quasar-assets -->
+```rust
+let watcher = AssetWatcher::new("assets", "")?;
+
+// Each frame:
+for path in watcher.poll().paths {
+    if path.as_str().starts_with("dialogue/") {
+        reloads.push(assets.reload::<DialogueLoader>(path.as_str(), true)?);
+    }
+}
+```
+
+Handles from before the reload keep the old value, so replace them with the new one.
+`watchers_for_server` watches every folder that a server has mounted, including those of
+packs.
+
+## Bundles
+
+A bundle (feature `bundle` of `quasar-assets`) packs many files into one. Unlike a zip
+file, it can read a part of a large file without the rest, and it checks what it reads
+against checksums. The command-line tool makes and inspects them:
 
 ```sh
-cargo test -p quasar-assets
-cargo test -p quasar-assets --features serde,storage
-cargo test -p quasar-assets --features async,hot-reload,serde,storage,diagnostics
-cargo clippy -p quasar-assets --all-targets -- -D warnings
-cargo clippy -p quasar-assets --all-targets --features async,hot-reload,serde,storage,diagnostics -- -D warnings
+cargo run -p quasar-assets --features bundle-lz4 --bin quasar-bundle -- pack assets game.qbundle --lz4
+cargo run -p quasar-assets --features bundle-lz4 --bin quasar-bundle -- list game.qbundle
 ```
 
-Headless tests cover path rejection (absolute, empty, dot, traversal, backslash,
-colon, control/NUL), longest-prefix mounts, duplicate mounts, symlink escape
-rejection, file/memory reads, typed cache hits, entry-budget eviction, live
-handles after cache clear, busy/dependency unload failures, dependency ordering
-and cycles, schema mismatch, missing mounts/content/loaders, serde path
-validation and mounts from the game's folders.
+`verify` checks a bundle and `extract` unpacks it. `manifest` writes a list of the bundles
+in a folder with their sizes and checksums, and `check-manifest` compares a folder with
+it, for a launcher or an update check.
 
-## Stable IDs
+In the game, `BundleSource::new(Bundle::open("game.qbundle")?)` is a source like
+`ZipSource`. `Bundle::read_range` reads part of a file.
 
-`AssetPath::stable_id()` (and `Handle::stable_id()`) is the 64-bit FNV-1a
-hash of the validated path: the same on every run, machine and platform, so
-saves, scenes, network messages and bundles can name assets by it.
-`AssetId` stays the per-run cache identity. Bundles reject two paths with
-one stable ID.
+## Streaming
 
-## Bundles (feature `bundle`)
+`stream::Streamer` keeps the most important files in memory within a budget, for worlds
+that are larger than memory. Each frame, tell it what is wanted and how much:
 
-`quasar_assets::bundle` writes and reads cooked bundles (`*.qbundle`). The
-format is documented in the module: a 64-byte header, chunks, and an index
-sorted by path. Properties:
+```rust
+use quasar_assets::{AssetPath, FileSource, AssetSource, stream::{StreamBudget, Streamer}};
 
-- Deterministic: the same files and options give the same bytes.
-- Chunked random access: `Bundle::read_range` reads only the chunks a range
-  needs; only the index is kept in memory and chunks are read from the file
-  on demand.
-- Checksums (FNV-1a 64) on the index, every chunk and every entry. They
-  detect corruption; they are not signatures.
-- Limits (`BundleLimits`: entries, entry size, index size, chunk size) are
-  checked before allocating; paths are validated `AssetPath`s, so a bundle
-  cannot name a file outside its root when extracted.
-- Optional LZ4 chunk compression (feature `bundle-lz4`), kept only where it
-  makes a chunk smaller.
-- Versions: readers accept every version up to `VERSION` (currently 1) and
-  reject newer ones with a message naming both; future layouts are
-  migrated in `Bundle::open`.
+let source = FileSource::new("assets")?;
+let mut streamer = Streamer::new(StreamBudget::default());
 
-`BundleSource` mounts a bundle like a directory, so loaders do not change:
-`server.mount("game", Arc::new(BundleSource::new(Bundle::open(path)?)))`.
-
-## Manifests and external stores
-
-`Manifest` (`assets.manifest.json`) lists a game's bundles with size,
-checksum, entry count and an optional `location` (for example a URL in a
-large-asset store), so big assets never have to live in Git. After a
-download, `Manifest::verify(dir)` reports missing, mismatched and corrupt
-bundles. In a finished game, ship the bundles and manifest in the app directory and
-mount them from `FileSource::from_game_paths`'s root; no build step is needed.
-
-## The `quasar-bundle` CLI
-
-```
-cargo run -p quasar-assets --features bundle-lz4 --bin quasar-bundle -- pack DIR OUT.qbundle [--chunk BYTES] [--lz4]
-quasar-bundle list B | verify B | extract B DIR
-quasar-bundle manifest DIR [OUT] | check-manifest MANIFEST DIR
+// Each frame:
+let region = AssetPath::parse("world/region_3_4.bin")?;
+streamer.request(region.clone(), 1.0);
+let report = streamer.update(|path| source.read(path));
+if let Some(bytes) = streamer.get(&region) {
+    println!("{} bytes, {} loaded now", bytes.len(), report.loaded.len());
+}
 ```
 
-`verify` and `check-manifest` exit with code 1 when they find a problem.
-
-## Streaming (`quasar_assets::stream`)
-
-`Streamer` keeps wanted assets resident by priority within a
-`StreamBudget` (resident bytes, bytes read per update, loads per update).
-Each `update(read)` evicts down to the memory budget, then loads the most
-important missing assets that fit. A load may evict resident assets only
-if they rank lower (released assets first, then by priority); pinned
-assets are never evicted. Sizes from `set_size` (a bundle index) let it
-plan before reading; unknown sizes are learned on first load. Ties break
-by path, so a run streams in the same order every time. It holds bytes;
-decode them with any loader.
-
-Verified on Linux x86-64 only (like the rest of the crate); the format is
-little-endian and has no platform-dependent fields.
-
-## Limitations
-
-- The default server is synchronous. The `async` feature adds a bounded worker,
-  but loader/file reads inside it remain synchronous; there is no async streaming
-  or memory map (bundles read chunks on demand instead). `hot-reload` reports filesystem paths but requires explicit typed
-  reload requests. No automatic dependency prefetch.
-- The cache budget uses source bytes or `Asset::memory_size`; it is an
-  approximation, not an allocator measurement.
-- `FileSource` has a default 256 MiB per-file limit and requires canonical paths
-  that remain under its root; unusual filesystems that cannot canonicalize are
-  unsupported.
-- Dependencies are metadata from `Asset::dependencies`; the server verifies
-  ordering and safety, not semantic correctness of a loader's list.
-- No content addressing, network download client or editor integration;
-  manifests record external locations, and games download them.
+By default it keeps 256 MiB and reads up to 8 MiB and 16 files per update. When memory is
+full, higher priorities replace lower ones. `pin` keeps a file in memory, and `release`
+says that it is no longer wanted. `set_size` tells it a file's size beforehand, so that it
+can plan reads. `update` reads on the thread that calls it.

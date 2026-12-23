@@ -1,32 +1,36 @@
 # quasar-terrain
 
-Large smooth landscapes, kilometres wide: from a height picture or a function,
-made of up to eight kinds of ground, dug and painted while the game runs. It draws
-nothing and knows no entities.
+Heightmap terrain and vegetation for [Quasar](../../README.md), editable at
+runtime and with no size limit. It does not depend on the ECS or a renderer.
 
-* `Land` answers how high the ground is anywhere, which way it faces and what it
-  is made of. Its shape is a `HeightPicture` or any function of x and z
-  (`TerrainShape`), and nothing of it has to be loaded.
-* `Grounds` is a readable JSON file: grass, rock, snow, each with the heights and
-  slopes it lies on.
-* `apply` changes the land with a `Brush` and a `Stroke`: raise, flatten, smooth,
-  roughen, paint, cut holes. `Changes` keeps that apart from the shape, in small
-  readable files.
-* `Plants` are grown by the rules of `PlantKinds`, the same ones every time, and can be
-  felled and planted one by one or with a brush.
-* `Detail` picks the squares to draw from where the camera is, fine nearby and
-  coarser further away, and tells which `Tile`s to make on other threads.
+```rust
+use quasar_terrain::{Brush, Grounds, Land, LandSettings, Stroke};
+use std::sync::Arc;
 
-## Using it
+let shape = Arc::new(|x: f32, _z: f32| (x * 0.05).sin() * 4.0);
+let mut land = Land::new(shape, Grounds::default(), LandSettings::default());
+
+let brush = Brush { at: [10.0, 0.0], radius: 6.0, ..Brush::default() };
+land.apply(&brush, &Stroke::Raise(3.0));
+
+println!("{:?} {:?}", land.height(10.0, 0.0), land.ground(10.0, 0.0));
+```
+
+- `Land`: height, normal and material at any point, raycasts, and brushes that
+  raise, flatten, smooth, paint and cut holes. Heights come from a
+  `HeightPicture` or a function.
+- `Grounds`: up to eight materials, placed by height and slope from a JSON file.
+- `Plants`: vegetation placed by the rules in `PlantKinds`, which can be removed
+  and added one by one.
+- `Detail` and `Tile`: level of detail. Selects the tiles to draw, and builds
+  them on any thread.
+- `Changes`: edits, stored as JSON apart from the original heights.
 
 ```toml
-[dependencies]
 quasar-terrain = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is
-the `terrain` feature (`quasar::terrain`), and the component `Terrain` does all
-of this for a game.
+In the `quasar` crate, use the `terrain` feature, which also adds the `Terrain`
+and `Foliage` components.
 
-Guide: [Outdoor worlds](../../docs/outdoor-worlds.md).
-All crates: [docs/crates.md](../../docs/crates.md).
+Guide: [Outdoor worlds](../../docs/outdoor-worlds.md)

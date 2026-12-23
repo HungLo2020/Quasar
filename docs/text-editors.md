@@ -1,34 +1,34 @@
 # Text editors and terminals
 
-A code editor, a notes program, an in-game console or a tool with a script box
-needs the same parts: text that can be edited, colours, help from a language
-server, a terminal. Quasar has each as its own crate. None of them needs a
-window, so they also work in a test, and all but the view in a command-line
-program. A script or an AI agent can do everything a person can. The
-[Quasar editor](editor.md#writing-the-games-code) is built from them.
+Quasar has the parts to build a code editor, a notes program, an in-game script
+editor or a terminal into your program. The [Quasar editor's](editor.md) own code
+panel is made of them.
 
-| You want | Use |
+| For | Crate and feature of `quasar` |
 |---|---|
-| Text with undo, several cursors, search and folding | [`quasar-document`](#editing-text) |
-| To show that text and edit it by mouse and keyboard | [`quasar-text-view`](#showing-the-text) |
-| Syntax colours | [`quasar-syntax`](#colours) |
-| Completion, errors, go to definition | [`quasar-lsp`](#language-servers) |
-| A shell or another program in a terminal | [`quasar-terminal`](#terminals) |
-| To start other programs safely | [`quasar-process`](#other-programs) |
+| Text with undo, several cursors, search and folding | `quasar-document`, `document` |
+| Showing and editing that text in a window | `quasar-text-view`, `text-view` |
+| Syntax highlighting | `quasar-syntax`, `syntax` |
+| Completion, errors and go to definition from language servers | `quasar-lsp`, `lsp` |
+| A shell or another terminal program | `quasar-terminal`, `terminal` |
 
-For a plain text box in a form, a [`TextField` or `TextArea`](ui.md#widgets) is
-enough.
+Only `quasar-text-view` draws anything, so you can also use the others in
+command-line programs and tests. Terminals and language servers are tested on Linux;
+on Windows and macOS the code compiles but has not been run.
+
+For a plain text box in a form, use the `TextField` or `TextArea` of
+[`quasar-ui`](ui.md) instead.
 
 ## Editing text
 
-`TextEditor` is a text with cursors. Keys, menus, scripts and agents all send it
-the same commands, which are also plain JSON:
+A `TextEditor` is a `Document` with cursors. Keyboard shortcuts, menus and scripts
+all send it `TextCommand`s, which can also be read from JSON:
 
 ```rust
 use quasar_document::{Document, TextCommand, TextEditor};
 
 let bytes = std::fs::read("notes.txt")?;
-let (document, notice) = Document::from_bytes(bytes)?; // finds the encoding
+let (document, warning) = Document::from_bytes(bytes)?;
 let mut editor = TextEditor::new(document);
 
 editor.run(TextCommand::Type { text: "Hello".into() });
@@ -39,39 +39,51 @@ std::fs::write("notes.txt", editor.document().to_bytes()?)?;
 editor.document_mut().mark_saved();
 ```
 
-`notice` is something to tell the person, such as mixed line endings. Saving
-keeps the file's encoding, byte order mark and line endings.
+`from_bytes` detects the encoding, and `to_bytes` writes the same encoding, byte
+order mark and line endings back. `warning` is a message for the user, for example
+about mixed line endings. To save without overwriting another program's changes, see
+[Saving documents](desktop-programs.md#saving-documents).
 
-Other parts follow the text by its `version()`: `changes_since(version)` lists the
-edits after it, and `map_since(version)` moves a remembered place, such as a
-bookmark, along with them. `Folds` and `WrapCache` do this for folded regions and
-wrapped lines.
+Positions are byte offsets. `Document::pos` and `Document::offset` convert between
+those and lines and columns, which count from 0.
+
+To keep something in step with the text, remember `Document::version()`.
+`changes_since(version)` returns the edits made after it, and `map_since(version)`
+moves an old position, such as a bookmark, to where it is now.
+
+`Search` finds and replaces plain text, whole words and regular expressions.
+`expand_snippet` expands snippets such as `for ${1:x} in $2`.
 
 ## Showing the text
 
-`TextView` lays out the part of the text that is on screen, in any font and
-script, and says what to draw. Files of 100 MB scroll and take typing without a
-hitch.
+`TextView` lays out the visible part of a text with your fonts. It handles any
+script, emoji, word wrap, folding, line numbers and smooth scrolling, and stays fast
+with files of 100 MB.
 
+<!-- sample:
+use quasar_document::{TextCommand, TextEditor};
+let mut editor: TextEditor = todo!(); let command: TextCommand = todo!(); let point = [0.0f32; 2]; let (clicks, shift, alt) = (1u32, false, false);
+let (x, y, width, height, dt) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32); -->
 ```rust
 use quasar_text::{FontStack, TextStyle};
 use quasar_text_view::{Decorations, TextView, ViewColors, ViewOptions};
+use std::sync::{Arc, Mutex};
 
 let mut stack = FontStack::new();
 stack.add_bytes("My Mono", std::fs::read("assets/mono.ttf")?);
 let fonts = Arc::new(Mutex::new(stack.build("en-US")?));
 
-let mut view = TextView::new(fonts.clone(), TextStyle::new(14.0).with_family("My Mono"))?;
+let mut view = TextView::new(fonts, TextStyle::new(14.0).with_family("My Mono"))?;
 view.set_options(ViewOptions { wrap: true, ..Default::default() });
 
-// Commands go through the view, so that Down goes a row down on screen:
+// Keys. Go through the view, so that Down follows wrapped lines:
 view.run(&mut editor, command);
 
-// The pointer, in pixels from the view's corner:
+// The mouse, in pixels from the view's corner:
 view.press(&mut editor, point, clicks, shift, alt);
 view.drag(&mut editor, point);
 view.release();
-view.glide_by([0.0, 60.0]); // the wheel, smoothly
+view.glide_by([0.0, 60.0]); // the wheel
 
 // Each frame:
 view.set_size([width, height]);
@@ -79,59 +91,66 @@ let scrolling = view.update(&editor, dt); // true: draw another frame
 let paint = view.paint(&editor, [x, y], &ViewColors::DARK, &Decorations::default());
 ```
 
-`paint` is a list of rectangles and glyphs. With feature `render-2d`,
-`TextViewPainter` draws it on a `quasar-render-2d` canvas; clip the canvas to the
-view first.
+`paint` returns a list of rectangles and glyphs. The `render-2d` feature has a
+`TextViewPainter` that draws it on a `quasar-render-2d` canvas; clip the canvas to
+the view first. `Decorations` adds syntax colors, search results, underlines for
+errors and marks beside the line numbers.
 
-`Decorations` adds syntax colours, search results, underlines and marks beside the
-line numbers. Folding is on the view: people click the marks, and code calls
-`toggle_fold`, `fold_all` and `unfold_all`.
+Use one `TextView` for each document. Lines longer than 10,000 bytes
+(`ViewOptions::long_line`) are laid out on a fixed grid, left to right, which keeps
+minified files usable.
 
-For Chinese, Japanese, Korean and other input methods, call
-`GameWindow::set_ime_area` each frame with `view.ime_area(&editor)` (moved to
-where the view is in the window), and `view.set_preedit` with the text being
-composed (`UiInput::preedit`). For the text fields of `quasar-ui`, `Ui::focused_text`
-gives the area.
+**In a `quasar-ui` interface**, draw the view in a `Widget::Custom`. With the `ui`
+feature, pass `view.access_text(..)` to `Ui::set_access_text` for screen readers, and
+use `view.select_places` for what they select.
 
-In a `quasar-ui` interface, draw the view in a `Widget::Custom` cell. With feature
-`ui`, `view.access_text` gives `Ui::set_access_text` what a screen reader should
-read, and `view.select_places` follows what the person selects there.
+**For Chinese, Japanese, Korean and other input methods**, call
+`GameWindow::set_ime_area` every frame with `view.ime_area(&editor)`, moved to the
+view's place in the window. Pass the text being composed (`UiInput::preedit`) to
+`view.set_preedit`.
 
-Lines of more than 10,000 bytes are laid out on a grid of equal cells, left to
-right.
+## Syntax highlighting
 
-## Colours
+`Highlights` says what each piece of a line is, such as a keyword, string or comment.
+You choose the colors with a function of your own, `color` here, which returns RGBA:
 
+<!-- sample:
+let path = std::path::Path::new("a.rs"); let editor: quasar_document::TextEditor = todo!(); let view: quasar_text_view::TextView = todo!();
+fn color(t: quasar_syntax::Token) -> [u8; 4] { todo!() } -->
 ```rust
-use quasar_syntax::{Highlights, Language};
+use quasar_syntax::{Highlights, Language, Span};
+use quasar_text_view::Decorations;
 
-let mut colours = Highlights::new(Language::for_path(path));
+let mut highlights = Highlights::new(Language::for_path(path));
 
-// Each frame, with the lines on screen:
-colours.update(editor.document(), &[first..last]);
+// Each frame:
+let document = editor.document();
+highlights.update(document, &view.shown_ranges(document));
 let of_line = |line| {
-    let spans = colours.line(line).unwrap_or_default();
-    let coloured = |s: &Span| (s.start as usize..s.end as usize, theme(s.token));
-    spans.iter().map(coloured).collect()
+    let spans = highlights.line(line).unwrap_or_default();
+    let colored = |s: &Span| (s.start as usize..s.end as usize, color(s.token));
+    spans.iter().map(colored).collect()
 };
 let decorations = Decorations { text: Some(&of_line), ..Default::default() };
 ```
 
-`theme` is your own: a colour for each `Token`. `view.shown_ranges(document)` gives
-the lines on screen for `update`.
+Rust, TOML, JSON, WGSL and Markdown are built in. The `grammars` feature
+(`syntax-grammars` in `quasar`) adds about 200 languages.
 
-For files of many megabytes, share one `HighlightWorker` between all texts and
-use `Highlights::with_worker`. The work then happens on its thread, which wakes the
-window when colours are ready. Feature `grammars` adds about 200 languages.
+For files of many megabytes, create one `HighlightWorker` for the program and use
+`Highlights::with_worker`, which moves the work to a thread.
 
-`Language::editor_options()` gives a `TextEditor` the language's comments and
-usual indentation.
+`Language::editor_options()` gives a `TextEditor` the comment style and usual
+indentation of a language.
 
 ## Language servers
 
-`LanguageTools` knows which server and formatter each language has and whether
-they are installed. `Client` talks to one server:
+`LanguageTools` lists the servers and formatters of about 20 languages and finds the
+installed ones. `Client` talks to one server:
 
+<!-- sample:
+use quasar_lsp::{Completions, Diagnostic}; fn show(c: Completions) {} fn show_problems(d: &[Diagnostic]) {}
+let path = std::path::Path::new("a.rs"); let project = path; let editor: quasar_document::TextEditor = todo!(); -->
 ```rust
 use quasar_lsp::{Answer, Client, ClientOptions, Event, LanguageTools};
 
@@ -140,11 +159,11 @@ let rust = LanguageTools::find(&tools, path, "Rust").unwrap();
 let mut client = Client::start(&rust.server()?, project, ClientOptions::default())?;
 client.open(path, &rust.id(), editor.document());
 
-// After each edit; only what changed is sent:
+// After each edit:
 client.sync(path, editor.document());
 let asked = client.complete(path, editor.document(), editor.primary().head)?;
 
-// Each frame, or when woken:
+// Each frame:
 for event in client.poll() {
     match event {
         Event::Answer(id, Ok(Answer::Completions(list))) if id == asked => show(list),
@@ -154,49 +173,47 @@ for event in client.poll() {
 }
 ```
 
-`server()` says what to install when there is none. A command-line tool or an
-agent can call `client.wait(asked, timeout)` instead of polling.
+If no server is installed, the error of `server()` says how to get one. Requests
+don't block; set `ClientOptions::wake` to wake a sleeping window when an answer
+arrives. A command-line tool can block on `client.wait(asked, timeout)`.
+
+`Client` also has hover, definitions, references, rename, formatting, symbols and
+code actions.
 
 ## Terminals
 
+`Terminal` runs a shell, or any other program, in a pseudo-terminal and keeps its
+screen and history:
+
+<!-- sample:
+let project = std::path::Path::new("."); use std::time::Duration; -->
 ```rust
 use quasar_terminal::{Terminal, TerminalOptions};
 
 let mut terminal = Terminal::start(TerminalOptions { cwd: project.into(), ..Default::default() })?;
 terminal.write("cargo test\r")?;
 
-// To draw it:
+// To draw it, each frame:
 if terminal.poll() {
-    let view = terminal.view(); // lines of cells with colours, and the cursor
+    let view = terminal.view(); // lines of cells with colors, and the cursor
 }
 
-// Or to read it:
+// To read it from a script or a test:
 terminal.settle(Duration::from_millis(500), Duration::from_secs(60));
-let output = terminal.text(40);
+let output = terminal.text(40); // the last 40 lines
 ```
 
-`key`, `paste` and `pointer` send what the person does the way terminal programs
-expect it. The [crate's page](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-terminal)
-has the rest.
+`settle` waits until the program has been quiet for the first duration, at most for
+the second.
 
-## Other programs
+**Drawing.** `TerminalOptions::wake` is called when something changed. Call `resize`
+with the number of columns and lines that fit your view. `Palette` sets the colors.
 
-```rust
-use quasar_process::Run;
-use std::process::Command;
+**Input.** `key` sends a key press, and `paste` sends text without control
+characters, so that pasted text can't press keys. `pointer` offers a mouse event to
+the program. If it returns false, use the event yourself to scroll or to select, with
+`select_start`, `select_to` and `select_end`. Shift always selects.
 
-let mut rustfmt = Command::new("rustfmt");
-rustfmt.args(["--emit", "stdout"]);
-let done = Run::new(rustfmt)
-    .input(document.text())
-    .time_limit(Duration::from_secs(10))
-    .run()?;
-```
-
-Live output, cancelling and the rest are in
-[Running other programs](desktop-programs.md#running-other-programs), and
-[Saving the person's files](desktop-programs.md#saving-the-persons-files) is
-about writing the text back.
-
-All of this runs on Linux, and compiles for Windows and macOS, where it has not
-been run yet.
+**Clipboard and state.** The program can ask to change the clipboard, which you
+apply, or not, after `take_clipboard`. It can never read it. `title`, `cwd`, `bells`
+and `exit_code` return the rest. Dropping the `Terminal` ends the program.

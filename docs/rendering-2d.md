@@ -1,222 +1,342 @@
-# Indexed 2D rendering, pixel priority and live tilemaps
+# 2D scenes
 
-Native graphics APIs now use unmodified wgpu through VulkanicGAL. See
-[native migration](history/native-wgpu-migration.md) for native views/command buffers, WGSL, Drop ownership,
-backend selection and replacement of old slot/receipt APIs. Historical benchmark
-figures describe their recorded release.
+A 2D scene is made of sprites and tile maps, seen through an orthographic
+camera. You describe them with components, in code or in a scene file. The
+[second half](#without-components) of this page covers `quasar-render-2d`, which
+draws shapes, pictures and text from code with or without the ECS.
 
-These APIs use the existing `Canvas`, immutable `Textures`, GAL resource
-registration, `DynamicTexture`, `AnimationClip`, asset server and tilemap runtime.
-They require no ECS, window, editor, application runner or game-specific asset
-format. CPU drawing/data operations work with renderer/tilemap defaults disabled.
+This page is about sprites and cameras. Related pages:
 
-## API audit and ownership
+- [Tile worlds](tile-worlds.md): maps, 2D light and liquids
+- [Game UI](game-ui.md): menus and HUDs
+- [Physics](physics.md): colliders for sprites, with `PhysicsPlugin::two_d()`
 
-Before this change, `LoadedTilesets::load` always opened PNG files even when the
-application already owned the pixels or GPU image. `Image` already shared its
-pixel allocation through `Arc`; `Textures::declare_external` and
-`RenderState2D::register_texture` already described and registered caller-owned
-GAL images. The new `LoadedTilesets::from_textures` connects these APIs rather
-than introducing another texture owner/uploader.
+## Setup
 
-```rust,ignore
-// Existing image service handle, e.g. server.load::<ImageLoader>("atlas.png")?.
-let texture = textures.insert((*image_asset).clone()); // Arc clone, no pixel copy
-let tiles = LoadedTilesets::from_textures(&map, &textures, |_| Ok(texture))?;
+Turn on the feature `render` in `quasar` and add the standard renderer:
+
+```rust
+app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
 ```
 
-The resolver receives the normalized tileset image path and runs once per unique
-path. It may return an identity already used elsewhere in the application. The
-constructor validates the map, image dimensions and atlas declarations without
-file access or changes to the texture store. Multiple tilesets may share one
-identity. Atlas metadata has no texture ownership: removing the identity makes
-future canvases invalid. Dropping `LoadedTilesets` does not remove caller images.
+A camera with an orthographic projection shows the X and Y plane. `height` is
+the number of world units from the top of the view to the bottom:
 
-For GAL images, call `RenderState2D::register_texture(gal, textures, source_view)`
-and pass the returned identity to `from_textures`. The existing registration
-rules apply: sampled 2D RGBA8/BGRA8, one mip/layer, same GAL; the renderer owns its
-view/samplers/bindings while the source texture remains caller-owned. Order
-producer writes before shader reads. No GPU texture or pixel upload is duplicated.
-The CPU reference renderer explicitly rejects GPU-only images without CPU pixels.
-
-`quasar-render-2d/assets` provides the optional `ImageLoader` and an `Asset`
-implementation for `Image`. This reuses the bounded PNG decoder (and, with the feature `pictures`, reads what
-`quasar-pictures` reads) and the mounted
-asset service's cache, dependency metadata, async loading and invalidation model.
-Source and decoded pixels each have a 64 MiB limit. It adds no dependency unless
-selected. Tilequest now loads its atlas through this service and builds preloaded
-tilesets. `quasar-tilemap` separates `render-2d` (atlas submission only) and `png`
-(file loading, previews and PNG output); both remain enabled by default.
-
-A `Canvas` can also have [lamps, shadows and daylight](tile-worlds.md#light-without-components),
-with the feature `lights`. In pixel art, `LightSettings::pixel` and `levels` draw them in squares and
-steps.
-
-## Indexed images, banks and animation
-
-`IndexedImage::new(width, height, indices)` validates one byte per pixel and
-encodes index bytes into an ordinary immutable `Image`. Insert its shared
-`image().clone()` once. The GPU representation is deliberately RGBA8 with the
-index in red, so this needs no new GAL format, integer texture capability or
-backend-specific upload path. Storage is four bytes per index on CPU/GPU after
-encoding; this API optimizes reuse and palette changes, not compressed storage.
-
-`Palette::new` accepts 1..256 `Color`s. `Palette::image()` makes a 256x1 RGBA
-lookup texture, padding unused entries transparent. Insert each bank once.
-`Canvas::set_palette(Some(PaletteBinding { texture, transparent_index }))`
-captures the bank for subsequent draws; `None` restores ordinary RGBA sampling.
-Transparent indices are discarded *before* lookup, tinting, blending or masking.
-Thus index zero can be universal background color for one draw and transparent
-for another. Identical RGB values do not imply identical occupancy.
-
-Indexed source and palette lookup always use nearest texels, even when global or
-sprite RGBA filtering is linear. UV regions, flips, transpose, camera, tint,
-alpha blending, clipping, text and ordinary RGBA draws otherwise retain their
-existing behavior. The palette itself can also be a registered GAL image.
-
-`Palette::cycled(range, steps)` rotates a checked half-open range, retaining
-other entries. Supply integer game time, e.g. `elapsed_ms / 100`. For a repeating
-cycle, precompute/insert its small set of banks and select a texture identity.
-For timed sequences, reuse `AnimationClip::frame_at(elapsed_ms)` as an index into
-that bank list; the animation clip does not own textures or a clock.
-For continuously changing colors, create a 256x1 `DynamicTexture` and stage
-`palette.image().rgba()` through the existing update API. Both index and palette
-resources use normal immutable dynamic upload generations retained by native
-command buffers. Updating a palette uploads 1,024 bytes; it never reuploads the index
-image. CPU snapshots use corresponding immutable palette images.
-
-## Per-pixel masks and priority
-
-`Canvas::set_pixel_state(PixelState)` captures an eight-bit mask rule per draw:
-
-1. Rasterize the transformed, clipped quad and sample its color/index.
-2. Discard a transparent/excluded index or a texel below `alpha_min` after tint.
-3. Pass when `(stored & read_mask) == (reference & read_mask)`.
-4. Replace `write_mask` bits with `reference` bits on covered, passing pixels.
-5. Alpha-blend only when `color_write` is true.
-
-`exclude_index` requires an indexed draw and operates independently of palette
-color. `alpha_min` is an inclusive byte threshold. Defaults preserve ordinary
-RGBA drawing, including its original blending rules. For custom mask writers,
-set `alpha_min: 1` to exclude zero-alpha coverage (the default threshold is zero);
-the priority helpers already do this. A mask-only sprite can
-write a nonrectangular window from alpha/index coverage. A rectangle can clear
-selected mask bits mid-canvas. Read and write comparisons use the same reference,
-matching GAL stencil semantics; split a test and a conflicting write into draws.
-
-`Priority2D::default()` reserves bit 0 for background occupancy and bit 1 for
-sprite occupancy. `Priority2D::new` permits different distinct single bits;
-remaining bits are available for other windows/groups. Two convenience methods
-capture rules and restore the previous pixel state:
-
-- `background_sprite(sprite, pose, priority, zero_index)` draws background color,
-  clears occupancy for covered pixels, then marks its nonzero/index-opaque pixels.
-  Use an indexed binding with `transparent_index: None` to draw the universal
-  zero color. Existing background remains behind transparent RGBA texels.
-- `priority_sprite(sprite, pose, priority, behind_background)` draws sprites in
-  **highest-priority-first** order. Covered pixels claim sprite occupancy even
-  when scenery hides their color. Holes claim nothing, so a later sprite can
-  appear through them. Game-owned priority/OAM sorting stays outside Quasar.
-
-Each helper emits two quads. Adjacent quads with identical texture, palette,
-filter and pixel state batch, including mask writers. A passing replacement
-writes the same reference bits used by its comparison, so another identical
-writer sees the same pass/fail result; color blending retains primitive order.
-A new priority group can clear its sprite bit using a mask-only rectangle before
-drawing more sprites. All rules operate in final logical-screen space after the
-existing transforms.
-
-The CPU implementation uses a private byte plane allocated only for masked
-canvases. GPU execution uses existing GAL stencil pipelines and a private
-Depth24PlusStencil8 attachment per cached target size. The original color
-attachment is reused; caller depth/stencil is untouched. Ordinary canvases need
-no mask target. Mask state starts at zero for *each prepare/rasterize*, including
-`LoadOp::Load`; color-load semantics are independent. To share masks, place the
-operations in one canvas. This is not persistent cross-pass stencil state.
-
-Private stencil targets are cached (up to eight sizes) and cleared each prepared
-pass, then released by `release_targets`/`release` or owner Drop. Native command
-buffers retain needed resources after cache invalidation. Quad storage remains
-80 bytes with two integer effect words in axis padding. Source/palette native view
-identities key bindings. Ordinary draws bind their source as the unused palette
-input and need no fallback allocation/upload. All enabled backends use the same
-WGSL/stencil declarations. Backend availability and native validation still depend
-on driver features; GLES currently cannot compile these storage buffers on this
-host's upstream-selected GLSL 3.3 target.
-
-## Transactional live edits
-
-`Runtime::set_tiles(&[TileEdit { layer, x, y, gid }, ...])` validates every edit
-before mutating anything. Duplicate coordinates use the last GID; even overridden
-entries must be valid. Checks include layers, GID ranges, diagonal-transform
-shape restrictions, finite/infinite coordinates, aggregate cells and chunk
-limits. Batches are bounded by `MAX_CELLS`. An invalid batch leaves document,
-collision/query results, animation tables and indexes unchanged.
-
-Existing cells are written in place, including empty GIDs. New sparse cells
-append one-cell chunks and insert only their row/span entries. The row index now
-uses ordered maps of spans, so insertion does not shift/rebuild all row spans.
-There is no whole-map clone, cell scan, animation rebuild or index rebuild for a
-runtime edit. `EditStats` reports changed existing cells, inserted cells and
-newly indexed spans. Clearing a stored cell retains its allocation; this is not
-chunk compaction. `Runtime::into_map()` transfers the edited document for export
-without copying cells.
-
-For `E` edits, preparation costs roughly `O(E log E + E log L + E log T + E log R
-+ E log S)` with `O(E)` temporary mutation metadata: `L` layers, `T` tilesets,
-`R` rows and `S` spans in a touched row. Existing-cell application is constant
-work per unique edit; sparse insertion updates a row tree. The cost does not
-scale with unrelated stored cells. Chunk-vector append remains amortized.
-
-Public `Map` fields remain freely editable. `Map::set_tiles` therefore validates
-that document once before its transactional batch, with no full-map clone; its
-lookup scans affected layers' chunks. Use `Runtime` for repeated live edits.
-Structural edits to layers, tilesets or chunk shapes still require a new Runtime.
-The on-disk map schema and ordinary CLI behavior remain compatible.
-
-## MicroMages and Jackal comparison (read-only)
-
-The audit inspected these local revisions without changing either repository:
-
-| Project | Revision | Relevant source and requirement |
-| --- | --- | --- |
-| MicroMages | `9740d30a6241a9e7e0e265e2f00adbf17fba3eeb` | `src/assets.rs` encodes four shades; `src/video.rs` tracks nonzero background occupancy separately from universal background color, discards sprite shade zero, flips atlas tiles and hides players behind doorway pixels; `src/enemy.rs` swaps palettes for freeze/hit feedback. |
-| Jackal | `b6d90a1c999dcb9d6f82cdc0e88ef876aac4ee77` | `src/renderer.rs` computes rotating OAM priorities, sorts scene parts and restores opaque background under behind-background sprites. Its explicit regression proves that a hidden high-priority sprite also hides lower sprites, while transparent sprite pixels allow them through. |
-
-Synthetic conformance tests reproduce these rules without copying game assets or
-changing game renderers. The API accepts source indices directly, so an adapter
-can retain MicroMages' four-shade assets and game-owned palette selection. Jackal
-can retain its verified airbase background-color-to-occupancy mapping and OAM
-rotation; submit its sorted parts highest first. Existing RGBA sprite assets can
-use alpha coverage. Mapping game-specific levels, collision semantics, timing,
-OAM rotation, sprite limits, scanline effects or hardware emulation remains the
-application's responsibility. This validates the required compositing rules,
-not an end-to-end port or golden-image equivalence for either external game.
-
-## Reproducing checks and examples
-
-```sh
-python3 tools/full_checks.py -s retro-2d
-cargo test --locked --workspace
-cargo check --locked --workspace --all-targets --all-features
-cargo clippy --locked -p quasar-render-2d -p quasar-tilemap -p tilequest -p quasar-composition --all-targets --all-features -- -D warnings
-cargo test --locked -p quasar-render-2d --all-features -p quasar-composition -p tilequest --lib -- --include-ignored --test-threads=1
-WGPU_BACKEND=vulkan cargo test --locked -p quasar-render-2d --all-features --lib -- --include-ignored --test-threads=1
-cargo test --locked -p quasar-tilemap --release benchmark_live_edits -- --ignored --nocapture
-python3 tools/verify_tilemap.py
-python3 tools/benchmark_tilemap.py --output /tmp/quasar-map-benchmark.json
-cargo run --locked -p tilequest --no-default-features --example retro -- /tmp/quasar-retro.png
-cargo run --locked -p tilequest --example retro -- --gpu /tmp/quasar-retro-gpu.png
+```rust
+commands.spawn((
+    Camera::orthographic(12.0),
+    Transform::from_xyz(0.0, 0.0, 100.0),
+));
+commands.spawn((
+    Sprite { image: "sprites/ship.png".into(), size: [2.0, 1.0], ..Default::default() },
+    Transform::from_xyz(3.0, 1.0, 0.0),
+));
 ```
 
-Tests cover mounted asset-cache/Arc sharing, preloaded metadata errors, real GAL
-atlas reuse with no upload, palette validation/cycling/switching/animation,
-transparent indices, all eight tile orientations, pixel masks and clipping,
-MicroMages/Jackal priority cases, reverse prepared-frame submission and palette
-native retention, zero-image-upload unchanged preparations, incremental-vs-rebuilt randomized
-queries, finite/negative coordinates, duplicate edits, pointer-stable existing
-cell buffers and all-or-nothing limits. GPU output is compared to independent CPU
-reference pixels (exact opaque colors; at most one byte for blended channels).
+The camera looks along negative Z and sees what is up to 1,000 units in front of
+it, so at Z 100 it covers everything a flat scene needs. Its `clear_color` is
+the background.
 
-See [the implementation report](history/retro-rendering-report.md) for completed checks,
-measured edit/culling changes, GPU resource counters and remaining limitations.
+The same scene in a file:
+
+```json
+{ "id": "camera", "components": {
+    "Transform": { "translation": [0, 0, 100] },
+    "Camera": { "projection": { "kind": "orthographic", "height": 12 } } } },
+{ "id": "ship", "components": {
+    "Transform": { "translation": [3, 1, 0] },
+    "Sprite": { "image": "sprites/ship.png", "size": [2, 1] } } }
+```
+
+## Sprites
+
+| Field | Default | Meaning |
+|---|---|---|
+| `image` | none | A picture or a sprite sheet in the asset folder. Without one, the sprite is a plain rectangle |
+| `size` | `[1, 1]` | Width and height in world units |
+| `area` | whole picture | The part of the picture to show: left, top, width and height in pixels |
+| `frame` | 0 | The frame of a sprite sheet to show |
+| `tint` | white | Multiplied with the picture's color |
+| `layer` | 0 | Sprites on higher layers are drawn in front |
+| `smooth` | true | Set to false for pixel art, so that enlarged pixels stay sharp |
+| `flip_x`, `flip_y` | false | Mirror the picture |
+| `glow` | 0 | How visible the sprite stays in the dark, in scenes with [2D light](tile-worlds.md#light-and-darkness) |
+
+Within a layer, sprites closer to the camera are drawn in front, so you can also
+order them with Z. Neighbors in that order with the same picture, tint and
+`smooth` share a draw call. A few large sheets are therefore faster than many
+small files.
+
+PNG always works. For other formats, turn on `jpeg`, `webp`, `gif` or `bmp`.
+
+## Sprite sheets
+
+A sprite sheet is a picture with many frames, plus a `.sprites.json` file that
+says how to cut it up and which frames make each animation clip:
+
+```json
+{
+  "image": "sprites/hero.png",
+  "frame": [16, 24],
+  "clips": {
+    "idle": { "frames": [0, 1], "fps": 3 },
+    "run": { "frames": [4, 5, 6, 7], "events": { "1": "step", "3": "step" } }
+  }
+}
+```
+
+`image` is a path in the asset folder. Frames are numbered from 0 at the top
+left, row by row. Use the sheet's file name as a sprite's `image`, and add an
+`Animation` to play a clip:
+
+```json
+"Sprite": { "image": "sprites/hero.sprites.json", "smooth": false },
+"Animation": { "clip": "idle" }
+```
+
+Change clips from a system:
+
+```rust
+fn animate(mut heroes: Query<(&CharacterState, &mut Animation)>) {
+    for (state, mut animation) in &mut heroes {
+        let moving = state.velocity.x.abs() > 0.1;
+        animation.play(if moving { "run" } else { "idle" });
+    }
+}
+```
+
+`play_once` plays a clip without looping, and `AnimationState::finished()` tells
+you when it is over. An [`Animator`](animation.md) can choose clips by rules
+instead. Sprites change clips at once; the `fade` field only affects models.
+
+Other fields of a sheet:
+
+- `margin` and `spacing`: pixels around the sheet and between frames.
+- `columns` and `count`: how many frames there are. By default, as many as fit.
+- `areas`: a list of `[left, top, width, height]` for frames of different sizes.
+  It replaces the grid.
+- `times` in a clip: seconds for each frame, instead of `fps`. The last number
+  also applies to the frames after it.
+
+To build a sheet visually, use the [editor](editor.md). Sheets and pictures
+that change while the game runs are reloaded.
+
+### Events in a clip
+
+`events` maps a position in `frames`, counted from 0, to a name. When the clip
+gets there, the entity sends an `AnimationEvent`, which is the right moment for
+a footstep or a sword hit:
+
+```rust
+fn footsteps(mut events: MessageReader<AnimationEvent>) {
+    for event in events.read().filter(|e| e.event == "step") {
+        println!("{} took a step", event.entity);
+    }
+}
+```
+
+Clips advance in fixed ticks, so a server without a renderer gets the same
+events. It needs the feature `sprites` and `SpritePlugin`.
+
+## Following the player
+
+Make the camera a child of the player and add `FollowCamera`. It then follows
+smoothly instead of moving rigidly with its parent:
+
+```json
+{ "id": "camera", "parent": "player", "components": {
+    "Transform": { "translation": [0, 0, 100] },
+    "Camera": { "projection": { "kind": "orthographic", "height": 12 } },
+    "FollowCamera": { "room": [1.5, 1], "offset": [0, 1.5] } } }
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `speed` | 6 | How quickly the camera catches up. 0 locks it to the player |
+| `room` | `[0, 0]` | How far the player can move from the center, sideways and up or down, before the camera follows |
+| `offset` | `[0, 0]` | Where the center of the view is, relative to the player |
+| `inside_maps` | true | Never show what is outside the level's tile maps. Maps with a `Collider` count, or all maps if none has one |
+| `open_sky` | true | Allow the space above the maps to be seen. Turn it off for caves and top-down maps |
+| `area` | none | Left, bottom, width and height of what the camera may show, instead of the maps |
+
+If the view is larger than the allowed area, the camera centers on it. When you
+teleport the player with `Motion::jump`, the camera jumps along.
+
+## Without components
+
+`quasar-render-2d` draws to a window, to an image, or into the same frame as a 3D
+renderer. Use it for games that draw everything themselves, for tools, and for
+custom drawing in a component-based game. In `quasar` it is the feature
+`render-2d`, available as `quasar::render_2d`.
+
+Drawing goes to a `Canvas` with a fixed size in its own units, with the origin at
+the top left. The renderer scales it to the window:
+
+```rust
+use quasar_render_2d::{Canvas, Image, Rect, Renderer2D, Sprite, Textures};
+
+let mut textures = Textures::default();
+let ship = textures.insert(Image::load_png("assets/ship.png")?);
+
+let mut canvas = Canvas::new(320, 180)?;
+canvas.rect(Rect::new(0.0, 0.0, 320.0, 180.0), [16, 20, 40, 255]);
+canvas.sprite(Sprite::new(ship, Rect::new(144.0, 74.0, 32.0, 32.0)));
+canvas.text([8.0, 8.0], "SCORE 1200", 1.0, [255; 4]);
+
+let mut renderer = Renderer2D::headless()?;
+let pixels = renderer.render_to_image(&canvas, &textures)?; // RGBA, 320 x 180
+```
+
+For a window, create the renderer with `Renderer2D::for_window(window, size,
+options)`, call `present(&canvas, &textures)` every frame and `resize` when the
+window changes size. `present` returns `PresentOutcome::Deferred` when nothing
+could be shown, for example because the window is minimized. The
+[app runner](app-runner.md) gives you the window and the loop.
+
+`DisplayOptions` decides how the canvas fills the window:
+
+- `aspect` adds black bars to keep a ratio, such as `Some((16, 9))`.
+- `scaling` is `Scaling::Fit`, or `Scaling::Integer` for whole multiples of the
+  canvas size. A window smaller than the canvas uses `Fit`.
+- `filter` is `Filter::Nearest` for sharp pixels or `Filter::Linear`.
+
+`renderer.viewport(&canvas)` converts mouse positions to canvas positions.
+
+### What a canvas can draw
+
+Everything is drawn in the order you add it. Neighboring draws with the same
+texture and blend mode are batched, so group them where the order allows. A
+canvas holds up to 65,536 quads.
+
+| To draw | Use |
+|---|---|
+| Shapes | `rect`, `outline_rect`, `line`, `polyline`, `circle_outline`, `gradient_rect`, `vertical_gradient` |
+| Pictures | `sprite`, `sprite_flipped`, `sprite_transformed` for quarter turns, `sprite_with_corners` for any quad |
+| Text | `text` with a built-in 5x7 font of capitals, digits and some symbols. For more, see [Text](text.md) |
+| Another canvas | `append_canvas` |
+
+A `Sprite` has a `source` rectangle in pixels, a `tint` and its own `filter`.
+`SpriteAtlas::grid` cuts a sheet into frames, and `AnimationClip` gives the frame
+for a time in milliseconds:
+
+```rust
+use quasar_render_2d::{AnimationClip, AnimationFrame, Canvas, Image, Rect, SpriteAtlas, Textures};
+
+let mut textures = Textures::default();
+let mut canvas = Canvas::new(320, 180)?;
+let sheet = textures.insert(Image::new(64, 24, vec![255; 64 * 24 * 4])?);
+let atlas = SpriteAtlas::grid(sheet, [64, 24], [16, 24], 0, 0)?;
+let run = AnimationClip::new(vec![
+    AnimationFrame { frame: 2, duration_ms: 100 },
+    AnimationFrame { frame: 3, duration_ms: 100 },
+])?;
+canvas.sprite(atlas.sprite(run.frame_at(250), Rect::new(20.0, 20.0, 16.0, 24.0))?);
+```
+
+These settings apply to everything drawn after them:
+
+- `set_camera(Camera2D { center, zoom, rotation })`: scroll, zoom and turn the
+  world. Set the default camera again before drawing the HUD.
+- `set_transform(Transform2D)`: move, scale and rotate a group of draws.
+- `set_clip`: draw only inside a rectangle.
+- `set_blend(BlendMode)`: `Alpha` (default), `Additive` for glows, `Multiply`,
+  `Invert`, `Replace` and more, including `Custom`.
+- `set_mask(Some(Mask { texture, destination, source }))`: show draws through the
+  alpha of a picture, for a round minimap for example.
+
+`quasar_render_2d::lights` adds [2D light with
+shadows](tile-worlds.md#light-without-components) to a canvas.
+
+### Palettes
+
+A retro game can store pictures as color indices and choose the colors while
+drawing. Changing the palette recolors everything that uses it:
+
+```rust
+use quasar_render_2d::{
+    Canvas, Color, IndexedImage, Palette, PaletteBinding, Rect, Sprite, Textures,
+};
+
+let mut textures = Textures::default();
+let mut canvas = Canvas::new(16, 16)?;
+
+// Four pixels that use colors 0 to 3.
+let picture = IndexedImage::new(2, 2, vec![0, 1, 2, 3])?;
+let picture = textures.insert(picture.image().clone());
+let colors = vec![
+    Color([0; 4]),
+    Color([255, 0, 0, 255]),
+    Color([0, 80, 255, 255]),
+    Color([0, 160, 255, 255]),
+];
+let palette = textures.insert(Palette::new(colors)?.image());
+
+canvas.set_palette(Some(PaletteBinding { texture: palette, transparent_index: Some(0) }));
+canvas.sprite(Sprite::new(picture, Rect::new(0.0, 0.0, 16.0, 16.0)));
+canvas.set_palette(None);
+```
+
+A palette has 1 to 256 colors. `Palette::cycled(range, steps)` returns a copy with
+part of the colors rotated, for flowing water and similar effects.
+
+### Per-pixel priority
+
+Old consoles decide for each pixel whether a sprite is in front of the
+background. `Canvas::background_sprite` and `priority_sprite` reproduce that
+with the bits in `Priority2D`. Draw backgrounds first, then sprites from the
+highest priority to the lowest.
+
+`set_pixel_state` is the general form. Each pixel has 8 bits that a draw can test
+and write, and draws can also skip pixels by alpha or by color index. See
+[`PixelState`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-2d/src/pixel.rs).
+
+### Showing a framebuffer
+
+An emulator, or a game with its own software renderer, already has the finished
+pixels. `FramebufferPresenter` scales them to the window:
+
+<!-- sample: use quasar_render_2d::DisplayOptions; let (window, pixels): (quasar::window::GameWindow, Vec<u8>) = todo!(); -->
+```rust
+use quasar_render_2d::FramebufferPresenter;
+
+let options = DisplayOptions::default();
+let mut screen =
+    FramebufferPresenter::new(window.shared_native(), (1280, 960), (320, 240), options)?;
+// Every frame, with 320 x 240 RGBA pixels:
+screen.present(&pixels)?;
+```
+
+Run `cargo run -p quasar-render-2d --example framebuffer` for a complete program.
+
+### Sharing a frame with 3D
+
+`Renderer2D` owns its GPU device and window. To draw a canvas over a 3D scene, use
+`RenderState2D` with the device you already have:
+
+<!-- sample: use quasar_render_2d::{Gpu, RenderState2D, Canvas, Textures, DisplayOptions};
+let (gpu, state, canvas, textures, target, options): (&Gpu, &mut RenderState2D, &Canvas, &Textures, &quasar::frame::RenderTarget, DisplayOptions) = todo!();
+let mut command_buffers = vec![]; -->
+```rust
+use quasar_render_2d::LoadOp;
+
+// Once: let mut state = RenderState2D::new(&gpu)?;
+let overlay = state.prepare(gpu, canvas, textures, target, options, LoadOp::Load)?;
+command_buffers.push(overlay.commands); // submit after the 3D scene's
+```
+
+`LoadOp::Load` keeps the picture that is already in the target. `encode` records
+into a command encoder of yours instead. `register_texture` makes a texture
+that you rendered yourself usable in a sprite, for a 3D model in a menu or a
+minimap. Run `cargo run -p quasar-render-3d --example with_2d` for a complete
+program.
+
+To run your own GPU commands between two draws, put `canvas.custom_pass(key)`
+where they belong and use `present_with`, `render_to_image_with` or
+`prepare_with`. The closure gets the encoder, the target and the canvas's place
+in it.
+
+### Without a GPU
+
+With `default-features = false`, `quasar-render-2d` has no GPU code.
+`reference::rasterize(&canvas, &textures)` draws a canvas on the CPU and returns
+RGBA pixels. It suits thumbnails and tests, but is too slow for a game.

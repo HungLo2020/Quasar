@@ -1,31 +1,33 @@
 # quasar-outdoors
 
-Skies, weather and water with waves: what they look like at any moment, and how
-deep something is in the water. It draws nothing and knows no entities.
+Skies, weather and water with waves for [Quasar](../../README.md), computed for
+any moment in time. It does not depend on the ECS or a renderer.
 
-* `Sky` has the colors of a day hour by hour, the sun, moons and planets, and the
-  stars. `SkyNow::at` gives everything a renderer needs at one hour in some
-  weather.
-* `Weather` says what the weather is and what it may change into. `WeatherRun`
-  blends one kind into the next, takes random turns, lets lightning strike, and
-  tells which sounds are heard. `read_weather` reads a game's own kinds.
-* `Water` is a sea, a lake or a river. `WaterSurface` is where it is at one
-  moment: `depth` and `wave` at a point, and `soak` for how deep a box is in and
-  where the water carries it.
+```rust
+use quasar_math::Vec3;
+use quasar_outdoors::{Sky, SkyNow, Water, WaterSurface, WeatherKind};
 
-`quasar-render-3d` draws all of it (`SkyScene::new`, `Falling::of`,
-`WaterScene`). The components `Sky`, `Weather` and `Water` hold the types of this
-crate, so a game with entities uses the same ones.
+let rain = WeatherKind::built_in("rain").unwrap();
+let evening = SkyNow::at(&Sky::default(), 18.5, Some(&rain), 0.0);
+println!("sky {:?}, light {:?}", evening.top, evening.light);
 
-## Using it
+let surface = WaterSurface::new(&Water::sea(), Vec3::ZERO, [rain.wind, 0.0], 12.0);
+println!("{} units under water", surface.depth(Vec3::new(3.0, -1.0, 5.0)));
+```
+
+- `Sky` and `SkyNow`: colors, sun and moons, stars, clouds and lighting at an
+  hour of the day.
+- `Weather` and `WeatherRun`: blending between kinds of weather, random changes,
+  lightning and sounds. `read_weather` loads custom kinds from JSON.
+- `Water` and `WaterSurface`: seas, lakes and rivers with waves, and the depth,
+  current and buoyancy of a box in them (`soak`).
 
 ```toml
-[dependencies]
 quasar-outdoors = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is
-`quasar::outdoors`, with the feature `sky`, `water` or `render-3d`.
+`quasar-render-3d` draws the results. In the `quasar` crate, use the `sky` and
+`water` features, which also add the `Sky`, `DayTime`, `Weather` and `Water`
+components.
 
-Guide: [Outdoor worlds](../../docs/outdoor-worlds.md).
-All crates: [docs/crates.md](../../docs/crates.md).
+Guide: [Outdoor worlds](../../docs/outdoor-worlds.md)

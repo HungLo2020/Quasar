@@ -1,112 +1,155 @@
-# Scenes (`quasar-scene`)
+# Scene files
 
-`quasar-scene` stores authored content: nodes with stable IDs, a hierarchy,
-components, asset references and nested scenes (prefabs) with overrides. It
-is plain data. The core needs no ECS, window or GPU, so build tools, CLIs and
-agents can load, validate and edit scenes headlessly. The optional `ecs`
-feature spawns a scene into a `quasar-ecs` world and captures it back.
+A scene file describes a part of the game: its entities, their hierarchy and
+their components. It is JSON, usually written by the [editor](editor.md) and
+easy to edit by hand or from a script. To open scenes while the game runs, see
+[Scenes, levels and saves](whole-games.md).
 
-## Document
+## Format
 
 ```json
 {
   "format": 1,
-  "schema": 3,
   "name": "dock",
-  "metadata": {"music": "night"},
   "nodes": [
-    {"id": "player", "name": "Player",
-     "components": {"Transform": {"translation": [0, 1, 0]},
-                    "Model": {"mesh": {"$asset": "models/player.glb"}}}},
-    {"id": "camera", "parent": "player", "components": {"Camera": {"fov": 70}}},
-    {"id": "crate1", "instance": {"scene": "prefabs/crate.scene.json",
-                                  "overrides": {"box:Health.max": 50}}}
+    {
+      "id": "player",
+      "name": "Player",
+      "components": {
+        "Transform": { "translation": [0, 1, 0] },
+        "Mesh": { "shape": { "model": "models/player.glb" } }
+      }
+    },
+    {
+      "id": "camera",
+      "parent": "player",
+      "components": {
+        "Transform": { "translation": [0, 2, 6] },
+        "Camera": { "projection": { "kind": "perspective", "fov_y": 60 } }
+      }
+    },
+    {
+      "id": "crate-1",
+      "components": { "Transform": { "translation": [3, 0, 0] } },
+      "instance": {
+        "scene": "prefabs/crate.scene.json",
+        "overrides": { "box:Mesh.color": [0.8, 0.2, 0.2, 1] }
+      }
+    }
   ]
 }
 ```
 
-* `format` is the document format (`Scene::FORMAT`); newer formats are
-  refused. `schema` is the game's own version, upgraded by `Migrations`, which
-  rewrite the raw JSON one version at a time before parsing.
-* Node `id`s are unique within a document and never contain `/` or `:`.
-  `parent` names another node of the same document.
-* Components are keyed by the name a game registered with `quasar-reflect`
-  (for example `Health`), and hold that type's serde JSON.
-* `{"$asset": "path"}` anywhere in a component is an asset reference.
-* `instance` expands another scene under the node. Override keys are
-  `id:Component.field` for a node of that scene, or `inner/id:...` to reach
-  into a scene it instances in turn. `Scene::apply_overrides` writes them into
-  the scene that is instanced.
-* Unknown fields, on the document or on nodes, are kept and written back, so
-  older tools do not drop data from newer ones.
-* `Scene::to_text` writes sorted keys with two-space indentation and a final
-  newline: saving twice gives the same bytes, and diffs show real changes.
+- `format` is the version of the file format. Quasar refuses files with a newer
+  one.
+- `id` identifies a node within the file. It must be unique and can't contain
+  `/` or `:`. `parent` is the `id` of another node, and `name` is an optional
+  display name.
+- `components` uses the names that the types are registered under. For your own
+  components, that is the name of the type once you have [registered
+  it](components.md#your-own-components). Fields you leave out get their default
+  value.
+- `schema` and `metadata` are optional and belong to your game: a version number
+  for [migrations](#changing-your-components), and any JSON you like.
+
+Unknown fields are kept when the file is saved. Saving always produces the same
+key order and indentation, so version control shows only what changed.
+
+## Prefabs
+
+Any scene can be placed inside another one with `instance`. The nodes of the
+prefab become children of the node that has the `instance`.
+
+`overrides` changes values in this copy only. A key has the form
+`node:Component.field`. To reach into a prefab inside the prefab, put the path
+in front: `inner/node:Component.field`. The component must already exist in the
+prefab. If both levels override the same value, the outer scene wins.
+
+The nodes of a prefab are addressed by their path, such as `crate-1/box`. The
+path is the same wherever the scene is loaded, so it can be used in code, for
+example with `SceneReady::node("crate-1/box")`.
 
 ## Validation
 
-`Scene::validate(&resolver)` reports every problem at once: duplicate or
-malformed IDs, missing parents, parent cycles (each once), broken asset
-references, prefabs that cannot be loaded, prefab cycles and overrides that
-name nothing. `validate_with` also reports components the caller does not
-know. Resolvers: `NoAssets`, `MemoryAssets` (tests and tools) and
-[`AssetFiles`](asset-management.md), the game's own files.
+`Scene::validate` reports every problem in a scene at once: duplicate IDs,
+missing parents, cycles, prefabs that can't be loaded and overrides without a
+target. It also checks that files exist where a component of yours stores a
+reference as `{ "$asset": "path" }`. The built-in components store plain paths,
+which are not checked.
 
-## Flattening and portable IDs
+From a checkout of Quasar, the same is available on the command line:
 
-`Scene::flatten` expands prefabs and applies overrides, outermost last, so an
-enclosing scene wins. Each flattened node has a path such as
-`crate1/box`: the instance node's ID, then the prefab's node ID. Paths are
-relative to the root document, so they stay the same wherever the scene is
-loaded and can address saves, network replication and remote-control edits.
+```sh
+cargo run -p quasar-scene --example scene -- validate dock.scene.json --root assets
+cargo run -p quasar-scene --example scene -- flatten dock.scene.json --root assets
+cargo run -p quasar-scene --example scene -- get dock.scene.json player:Transform.translation
+cargo run -p quasar-scene --example scene -- set dock.scene.json camera:Camera.projection.fov_y 80
+cargo run -p quasar-scene --example scene -- fmt dock.scene.json
+```
 
-## ECS binding (`ecs` feature)
+`flatten` prints the scene with every prefab expanded. These commands don't know
+your game's components. To check those too, run the game for one tick, which
+loads its scene and fails if a component can't be read: `cargo run -- --ticks 1`
+in a project made from a template.
+
+## Changing your components
+
+A new field with a `#[serde(default)]` needs no change to existing files. If you
+rename something or change its meaning, increase `schema` and add a migration
+that edits the JSON before it is read:
 
 ```rust
-use quasar_scene::{AssetFiles, Scene, ecs::{instantiate, capture}};
+use quasar::scene::Migrations;
 
-let spawned = instantiate(world, &scene, &AssetFiles::folder("assets"))?;
+let migrations = Migrations::new().step(0, |scene| {
+    // Speed became Walker in schema 1.
+    for node in scene["nodes"].as_array_mut().into_iter().flatten() {
+        if let Some(speed) = node["components"].as_object_mut().and_then(|c| c.remove("Speed")) {
+            node["components"]["Walker"] = serde_json::json!({ "speed": speed });
+        }
+    }
+});
+app.add_plugins(ScenesPlugin::new("scenes").with_migrations(migrations));
+```
+
+## Scenes in code
+
+The format is implemented in the `quasar-scene` crate, which works without an
+ECS, window or GPU. Build tools can use it to read, check and write scenes:
+
+```rust
+use quasar::scene::{AssetFiles, Scene};
+use serde_json::json;
+
+let mut scene = Scene::builder("arena")
+    .node("floor", |node| node.component("Mesh", json!({ "shape": "cube" })))
+    .node("lamp", |node| node.parent("floor").component("Light", json!({})))
+    .build();
+scene.set("floor:Mesh.color", json!([0.2, 0.2, 0.2, 1]));
+if let Err(problems) = scene.validate(&AssetFiles::folder("assets")) {
+    eprintln!("{problems}");
+}
+std::fs::write("arena.scene.json", scene.to_text())?;
+```
+
+With the `ecs` feature, `ecs::instantiate` spawns a scene into a world and
+`ecs::capture` writes a world back to a scene:
+
+```rust
+use quasar::scene::{AssetFiles, Scene, ecs};
+
+let world = app.world_mut();
+let scene = Scene::from_text(&std::fs::read_to_string("scenes/dock.scene.json")?)?;
+let spawned = ecs::instantiate(world, &scene, &AssetFiles::folder("assets"))?;
 let player = spawned.entities["player"];
-let saved = capture(world, "dock").to_text();
+let copy = ecs::capture(world, "dock").to_text();
 ```
 
-`instantiate` refuses a scene with an unregistered component before spawning
-anything. Spawned entities get a `SceneId` with their path, a `Name`, and a
-`ChildOf` link to their parent. `capture` writes every entity with a
-`SceneId` and its registered components back into a flat scene (paths use
-`~` in place of `/` as node IDs).
+Every spawned entity has a `SceneId` with its path. If the scene contains a
+component that isn't registered, `instantiate` returns an error and spawns
+nothing. In a captured scene, prefabs are flattened and the `/` in their node
+paths becomes `~`.
 
-To go from one scene to the next while a game runs, use `Scenes`:
-[Going from scene to scene](whole-games.md#going-from-scene-to-scene).
-
-## Headless editing
-
-```
-cargo run -p quasar-scene --example scene -- validate dock.scene.json --root assets
-cargo run -p quasar-scene --example scene -- flatten  dock.scene.json
-cargo run -p quasar-scene --example scene -- get      dock.scene.json player:Transform.translation
-cargo run -p quasar-scene --example scene -- set      dock.scene.json camera:Camera.fov 80
-cargo run -p quasar-scene --example scene -- fmt      dock.scene.json
-```
-
-The same operations are `Scene::get`, `Scene::set`, `validate` and `flatten`
-in code, which the editor (#105) uses too.
-
-## Using or bypassing scenes
-
-Scenes are for authored, hand-placed content. Bulk or generated world data
-belongs to the world backends.
-
-* **FPS map** (the shooter fixture, Black Ops): the brush geometry, BSP and
-  portals live in the game's own map format. A scene holds what a
-  designer places on top: spawn points, triggers, script origins and props,
-  with prefabs for repeated setups (a guard post with its cover and weapons).
-  Entity slots in the 1,024-slot pool are assigned at spawn time, not stored.
-* **2D level** (Starfall, Tilequest): the tile layers stay in
-  `quasar-tilemap`'s data; the scene holds the level's objects (player start,
-  crystals, enemies, doors) and references the tilemap as an asset
-  (`{"$asset": "levels/1.tmx"}`).
-* **Voxel world** (the voxel fixture): a scene has the
-  [`VoxelWorld`](block-worlds.md) component, which names the block file, the
-  terrain and the file with what was built. The blocks themselves are never
-  scene nodes. A game with its own chunk storage is free to bypass this and
-  use scenes for structures, UI and menu layouts only.
+Scene files are meant for content that someone places by hand. Terrain, tile
+maps and blocks have files of their own, and a scene only refers to them, for
+example through [`VoxelWorld`](block-worlds.md) or [`TileMap`](tile-worlds.md).

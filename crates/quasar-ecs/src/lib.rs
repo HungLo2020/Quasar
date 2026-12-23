@@ -8,7 +8,7 @@
 //! through the re-exported modules below.
 //!
 //! On top of that, Quasar adds what parity simulations need and no ECS keeps
-//! on its own (see `docs/engine-layer.md`):
+//! on its own (see `docs/runtime.md`):
 //!
 //! * [`order`]: insertion-ordered entity lists that never reorder when other
 //!   entities despawn, and an entity-major ordered walk

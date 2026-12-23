@@ -1,10 +1,9 @@
 # quasar-ecs-macros
 
-Derive macros for `quasar-ecs`.
+The derive macros of [`quasar-ecs`](../quasar-ecs/README.md): `Component`,
+`Resource`, `States` and the others. They work like Bevy's, but the generated
+code refers to `quasar_ecs` or `quasar`, so games don't need `bevy_ecs` in their
+`Cargo.toml`.
 
-These produce the same trait implementations as Bevy's own derives, but
-the generated code names `quasar_ecs` (or the umbrella `quasar` crate)
-instead of `bevy_ecs`, so games never need `bevy_ecs` in their
-`Cargo.toml`. Use them through `quasar_ecs::prelude` or `quasar::prelude`.
-
-All crates: [docs/crates.md](../../docs/crates.md).
+Don't depend on this crate directly. The macros are in `quasar_ecs::prelude` and
+`quasar::prelude`.

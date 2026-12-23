@@ -1,49 +1,35 @@
 # quasar-process
 
-Running other programs safely.
-
-- `Run` runs a program to its end: input, output line by line as it comes, a time
-  limit, and a way to cancel.
-- `prepare` readies a `std::process::Command`: it gets a clean environment and a
-  process group of its own.
-- `stop` ends it together with everything it started. It is asked first, then
-  made to.
-- `find_program` finds a program on the search path. Relative folders on the path
-  are skipped, so opening a stranger's project never runs a program from it.
-
-## Using it
-
-```toml
-[dependencies]
-quasar-process = { git = "https://github.com/HungLo2020/Quasar" }
-```
-
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is
-the `process` feature (`quasar::process`).
+Runs other programs from [Quasar](../../README.md) tools: output line by line, input, a
+time limit, and cancelling that also stops everything the program started.
 
 ```rust,no_run
 use quasar_process::Run;
 use std::{process::Command, time::Duration};
 
-let done = Run::new(Command::new("make"))
-    .on_line(|_stream, line| println!("{line}"))
-    .time_limit(Duration::from_secs(60))
-    .run()?;
-println!("make {done}"); // "make ended with exit status: 0"
+fn main() -> std::io::Result<()> {
+    let done = Run::new(Command::new("make"))
+        .on_line(|_stream, line| println!("{line}"))
+        .time_limit(Duration::from_secs(60))
+        .run()?; // `start()` doesn't block
+    println!("make {done}"); // "make ended with exit status: 0"
 
-// Or by hand, for a program that keeps running:
-let mut child = quasar_process::prepare(&mut Command::new("server")).spawn()?;
-quasar_process::stop(&mut child, Duration::from_secs(1));
-# Ok::<(), std::io::Error>(())
+    // For a program that keeps running:
+    let mut server = quasar_process::prepare(&mut Command::new("server")).spawn()?;
+    quasar_process::stop(&mut server, Duration::from_secs(1));
+    Ok(())
+}
 ```
 
-On Windows a program cannot be asked to end, so it is ended at once. That part has
-been compiled but not run.
+`stop` asks the program to end and kills it after the given time. `find_program` looks a
+program up in `PATH` and skips relative entries, so that opening an untrusted folder
+can't run a program from it.
 
-## Tests
-
-```sh
-cargo test -p quasar-process
+```toml
+quasar-process = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-All crates: [docs/crates.md](../../docs/crates.md).
+On Windows a program is killed at once, because it can't be asked to end. That code
+compiles but has not been run. In the `quasar` crate, use the `process` feature.
+
+Guide: [Desktop programs](../../docs/desktop-programs.md#running-other-programs)

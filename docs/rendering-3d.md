@@ -1,0 +1,315 @@
+# 3D rendering
+
+A 3D scene in Quasar needs a camera, some meshes and usually a light. You
+place them as components, in code or in scene files, and the standard renderer
+draws them. This page covers those components, animated models, shadows, fog,
+bloom and color.
+
+For reflections, normal maps and bounced light, see
+[Realistic lighting](realistic-lighting.md). To draw 3D without the ECS, use
+the [3D rendering library](render-3d-library.md).
+
+## Setup
+
+Turn on the `render` feature of `quasar`, then add the renderer and the folder
+that holds your files:
+
+```rust
+app.insert_resource(AssetRoot::folder("assets"));
+app.add_plugins(StandardRenderPlugin::default());
+```
+
+`run_windowed` opens the window; [Getting started](getting-started.md) has a
+complete `main`. This system puts a lit cube on a floor:
+
+```rust
+fn scene(mut commands: Commands) {
+    commands.spawn((
+        Camera::default(),
+        Transform::from_xyz(0.0, 2.0, 5.0).with_rotation(Quat::from_rotation_x(-0.3)),
+    ));
+    commands.spawn((
+        Light::default(),
+        Transform::default().with_rotation(Quat::from_rotation_x(-0.9)),
+    ));
+    commands.spawn((
+        Mesh { color: [0.9, 0.35, 0.25, 1.0], ..Mesh::default() },
+        Transform::from_xyz(0.0, 0.5, 0.0),
+    ));
+    commands.spawn((
+        Mesh { shape: Shape::Plane, ..Mesh::default() },
+        Transform::default().with_scale(Vec3::new(20.0, 1.0, 20.0)),
+    ));
+}
+app.add_systems(Startup, scene);
+```
+
+The coordinate system is right-handed with +Y up. Cameras, directional lights
+and spotlights all point along their own -Z axis.
+
+Terrain, skies, water, block worlds and tile maps have components of their own
+and need extra features of `quasar`:
+
+| Feature | Adds |
+|---|---|
+| `sky` | `Sky`, `Weather`, `DayTime` ([Outdoor worlds](outdoor-worlds.md)) |
+| `terrain` | `Terrain`, `Foliage` ([Outdoor worlds](outdoor-worlds.md)) |
+| `water` | `Water` ([Outdoor worlds](outdoor-worlds.md)) |
+| `particles` | `Particles` ([Particles](particles.md)) |
+| `voxel-world` | `VoxelWorld` ([Block worlds](block-worlds.md)) |
+
+If a scene uses a component whose feature is off, the renderer prints which
+feature to turn on.
+
+## Camera
+
+```json
+{
+  "id": "camera",
+  "components": {
+    "Transform": { "translation": [0, 2, 6] },
+    "Camera": {
+      "projection": { "kind": "perspective", "fov_y": 60, "near": 0.1, "far": 500 },
+      "clear_color": [0.5, 0.75, 0.95, 1],
+      "ambient": [0.3, 0.32, 0.36]
+    }
+  }
+}
+```
+
+`fov_y` is the vertical field of view in degrees. `ambient` is the light that
+reaches every surface from all sides. If the scene has a `Sky`, the sky
+supplies the background and the ambient light, and the camera's two fields are
+ignored.
+
+For an orthographic view, use `Camera::orthographic(height)` or
+`{"kind": "orthographic", "height": 10, "near": 0, "far": 1000}`. `height` is
+the number of world units between the top and bottom of the window.
+
+The window shows one camera: of those with `active` set, the one with the
+lowest `order`. Switch views by changing `active`. A scene without a camera is
+drawn from a default position looking at the origin.
+
+`Camera::ray` turns a point in the window into a ray, for picking what is under
+the mouse:
+
+```rust
+fn look_under_mouse(
+    input: Res<Input>,
+    window: Res<WindowSize>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+) {
+    let Some((x, y)) = input.0.cursor_physical() else { return };
+    let size = [window.width as f32, window.height as f32];
+    for (camera, place) in &cameras {
+        let (origin, direction) = camera.ray(place, [x as f32, y as f32], size);
+        println!("from {origin} toward {direction}");
+    }
+}
+```
+
+Cast the ray against colliders with [physics](physics.md).
+
+## Meshes
+
+`shape` is one of the built-in shapes, or a model file:
+
+| Shape | Size at scale 1 |
+|---|---|
+| `cube` (default) | 1 x 1 x 1 |
+| `sphere` | Diameter 1 |
+| `cylinder` | Diameter 1, height 1 along Y |
+| `plane` | 1 x 1 in X and Z, facing +Y |
+| `quad` | 1 x 1 in X and Y, facing +Z |
+| `{"model": "ship.glb"}` | The model's own size |
+
+| Field | Default | Meaning |
+|---|---|---|
+| `color` | `[0.8, 0.8, 0.8, 1]` | Linear RGBA, multiplied with the texture |
+| `texture` | none | An image under the asset folder |
+| `emissive` | `[0, 0, 0]` | Light the surface gives off. Values above 1 bloom |
+| `unlit` | `false` | Draw at full color, ignoring lights |
+| `shadows` | `true` | Cast and receive shadows |
+
+An alpha below 1 in `color` makes a built-in shape transparent. Transparent
+shapes are sorted from far to near and cast no shadow.
+
+PNG textures always work. JPEG, WebP, GIF and BMP need the `jpeg`, `webp`,
+`gif` and `bmp` features.
+
+To give a surface metal, roughness or a normal map, add a
+[`Material`](realistic-lighting.md#materials).
+
+## Models
+
+Point `shape` at a `.glb` or `.gltf` file under the asset folder:
+
+```rust
+commands.spawn((
+    Mesh { shape: Shape::Model("fox.glb".into()), ..Mesh::default() },
+    Animation { clip: "Walk".into(), ..Animation::default() },
+    Transform::default(),
+));
+```
+
+A model keeps the materials in its file. `color` on the `Mesh` tints all of
+them, and `unlit` works as usual, but `texture` and `emissive` have no effect
+on models. Use a `Material` to replace a model's surface.
+
+`Animation` plays a clip of the model. [Animation](animation.md) covers
+changing clips, fading and state machines.
+
+glTF models face +Z, while Quasar's forward direction is -Z. If a character
+walks backwards, put the model on a child entity turned by 180° around Y.
+
+Morph targets, line and point primitives, and extra UV sets are left out, with
+a warning on the console. Joints are limited to four per vertex, so export
+characters with that setting.
+
+## Lights
+
+```json
+{
+  "id": "lamp",
+  "components": {
+    "Transform": { "translation": [0, 3, 0] },
+    "Light": { "kind": "point", "color": [1, 0.8, 0.5], "intensity": 2, "range": 8 }
+  }
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `kind` | `directional` | `directional` (a sun), `point` or `spot` |
+| `color` | `[1, 0.97, 0.92]` | Linear RGB |
+| `intensity` | `1` | Multiplies the color |
+| `range` | `10` | How far point and spot lights reach |
+| `angle` | `45` | Full angle of a spot's cone, in degrees |
+| `shadows` | `true` | Whether the light casts shadows |
+| `shadow_distance` | `60` | How far from the camera a sun's shadows are drawn |
+
+A scene with no lights and no `Sky` gets a default sun. A scene can have up to 32
+lights; any beyond that are not drawn.
+
+## Shadows
+
+Lights cast shadows unless you set `shadows` to `false`. All lights share 16
+shadow maps per frame. A sun uses three, a spotlight one and a point light six,
+so two shadowed point lights take most of the budget. Suns are served first,
+then the lights nearest to the camera.
+
+If shadows are missing or slow, turn them off on small lights first. If a sun's
+shadows look blurry, lower `shadow_distance`: the same maps then cover less
+ground. Shadow maps are 2048 pixels wide while a frame uses six or fewer, and
+1024 above that.
+
+## Fog, bloom and color
+
+`Look` changes the finished picture. This one adds haze, bloom and slightly
+richer color to the whole scene:
+
+```json
+{
+  "id": "look",
+  "components": {
+    "Look": {
+      "tone": "film",
+      "bloom": 0.4,
+      "saturation": 1.1,
+      "fog": { "color": [0.6, 0.7, 0.8], "start": 20, "end": 120 }
+    }
+  }
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `exposure` | `1` | Brightness before tone mapping |
+| `tone` | `none` | How bright colors are fitted to the screen: `none`, `natural`, `soft` or `film` |
+| `bloom` | `0` | Strength of the glow around bright areas |
+| `bloom_from` | `1` | Brightness at which bloom starts |
+| `bloom_reach` | `5` | Width of the glow, 1 to 8 |
+| `saturation`, `contrast` | `1` | |
+| `tint` | `[1, 1, 1]` | Multiplies the picture |
+| `vignette` | `0` | Darkens the corners |
+| `ambient` | `[1, 1, 1]` | Multiplies the ambient light |
+| `sun_rays` | `0` | Visible rays from the first directional light |
+| `outline` | `0` | Width in pixels of lines around objects, up to 4 |
+| `outline_color` | nearly black | Color of those lines |
+
+`fog` has its own fields:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `color` | `[0.6, 0.65, 0.7]` | |
+| `start`, `end` | `0`, `0` | Distance where fog begins and where it hides everything. `end: 0` turns distance fog off |
+| `ground` | `0` | Density of a layer of ground fog, per unit |
+| `ground_height` | `0` | World height of that layer |
+| `ground_falloff` | `0.3` | How quickly it thins out above |
+| `glow` | `0` | How strongly lights show in the fog; `1` is natural |
+
+### Areas with their own look
+
+Give a `Look` an `area` to limit it to a box around its entity, such as a cave
+or a swamp. The picture changes over as the camera crosses the edge, across
+`blend` units (2 by default):
+
+```json
+{
+  "id": "cave look",
+  "components": {
+    "Transform": { "translation": [40, 0, 0] },
+    "Look": { "area": [30, 10, 30], "blend": 4, "exposure": 0.6, "ambient": [0.2, 0.2, 0.3] }
+  }
+}
+```
+
+Inside the box, this look replaces the scene's look entirely, so repeat the
+fields you want to keep. Where areas overlap, the higher `priority` wins.
+
+### Quality setting
+
+`LookQuality` is a resource you can connect to a graphics option:
+
+| Value | Effect |
+|---|---|
+| `High` (default) | Everything |
+| `Medium` | No sun rays, narrower bloom, cheaper ambient occlusion and reflections |
+| `Low` | Fog and color only. Also turns off ambient occlusion, screen reflections and bounced light |
+
+```rust
+app.insert_resource(LookQuality::Medium);
+```
+
+## Smooth edges
+
+The `EdgeSmoothing` resource removes jagged edges with one pass over the
+picture, before the UI is drawn. By default (`Auto`) it runs only in scenes
+with [`Lighting3d`](realistic-lighting.md). Set it to `On` or `Off` to decide
+yourself:
+
+```rust
+app.insert_resource(EdgeSmoothing::On);
+```
+
+It can't recover details thinner than a pixel, so distant wires and fences
+still shimmer. Leave it off for pixel art.
+
+## Text in the world
+
+`Text` draws a line of text in the scene, facing +Z and unaffected by lights:
+
+```rust
+commands.spawn((
+    Text { text: "Shop".into(), size: 0.5, ..Text::default() },
+    Transform::from_xyz(0.0, 3.0, 0.0),
+));
+```
+
+For text on the screen, use the [game UI](game-ui.md).
+
+## Going further
+
+- [The renderer](render-graph.md): add your own passes, run shader packs, take
+  screenshots.
+- [Profiling](profiling.md): find out what a frame spends its time on.

@@ -1,174 +1,317 @@
-# Controller input, hotplugging and multiplayer mapping
+# Input
 
-Implements issue #7 in `quasar-input` without adding a mandatory native
-dependency or changing the crate's independent, headless use.
+Quasar reads keyboard, mouse and gamepads into one snapshot per frame. A game made
+of components finds it in the `Input` resource. You can ask for keys directly, or
+name actions such as `jump` and bind keys and buttons to them, which players can
+then change. The code is in the `quasar-input` crate and works [without
+components](#without-components) too.
 
-## Audit and decisions
+## Reading keys
 
-Before this change `quasar-input` had keyboard/mouse `Button` sources, named
-actions, digital axes/chords and serde bindings. `quasar-window::input` fed winit
-events into one `InputState`; there was no controller state, hotplug or player
-routing. The existing action model already handles alternate sources and
-press/release edges, so the controller layer extends it rather than introducing a
-second action system.
-
-Decisions:
-
-- Keep the core pure Rust. `GamepadEvent`, `GamepadHub`, `GamepadSet`,
-  `GamepadState`, `PlayerInput`, `GamepadConfig` and all bindings work with no
-  native library.
-- Add `gilrs` only behind the optional `gilrs` feature. `gilrs` covers Linux
-  evdev, Windows Gaming Input/XInput and macOS Game Controller hotplug.
-- One `PlayerInput` owns one `InputState`. This makes keyboard + gamepad actions
-  compose, keeps multiplayer state isolated, and avoids global device state.
-- `GamepadHub` allocates session ids and routes events to the assigned player.
-  Player preferences use fingerprints (UUID, vendor/product, name), not session
-  ids, so they survive reconnect and can be persisted.
-- Analog axes are separate from digital `Button` values. Sticks are radial
-  deadzoned; triggers have configurable rest/pressed ranges. Binding a
-  `GamepadAxis` uses the processed value.
-
-## Public API
-
-| Type | Purpose |
-|---|---|
-| `GamepadButton` | Face/shoulder/trigger/stick/d-pad/menu buttons |
-| `GamepadAxis` | Left/right stick X/Y and analog triggers |
-| `Button::Gamepad` | Digital gamepad source usable by `Button`, `Axis`, `Chord` bindings |
-| `Binding::gamepad_button` / `gamepad_axis` | Digital or analog named-action sources |
-| `GamepadId` | Stable session identity; not reused for another device |
-| `PlayerId` | Game-assigned local player slot |
-| `GamepadFingerprint` | Persisted identity for reconnect matching |
-| `GamepadConfig` | Stick/trigger deadzones, calibration, inversion, trigger threshold |
-| `GamepadState` | Raw buttons/axes and processed stick/trigger values |
-| `GamepadSet` | Connected-device registry and id allocation |
-| `GamepadPreferences` | Serializable player-to-fingerprint preferences |
-| `PlayerInput` | Player input state, assigned device and gamepad state |
-| `GamepadHub` | Hotplug, assignment, reconnect and event routing |
-| `GamepadEvent` | Backend-neutral connected/disconnected/button/axis event |
-| `GilrsGamepads` | Optional native hotplug/event adapter, and vibration |
-| `Vibration` | How strongly the heavy and the light motor run, and for how long |
-
-`InputState::gamepad_button`, `gamepad_axis` and `gamepad_axes` provide the
-per-player bridge. `release_gamepad` releases only controller-derived input;
-`release_all` still handles focus loss. Existing `Bindings` JSON remains valid;
-the new variant is additive.
-
-## Lifecycle
-
-1. Create a `GamepadHub`, add players, and install each player's `Bindings`.
-   A game using `GameWindow` can either keep its existing keyboard-only input or
-   route the same winit events into `player.input` with
-   `quasar_window::input::process_window_event`; the latter makes the player's
-   keyboard and gamepad sources share one action state.
-2. Poll `GilrsGamepads::poll` once per frame (or feed `GamepadEvent` yourself).
-3. Assign a device (`assign`) or set a preference (`prefer`); reconnects matching
-   the fingerprint are assigned automatically.
-4. Run the simulation from `hub.player(id).input`, then call `consume_edges`.
-5. Persist `hub.preferences()` and reapply it on the next launch.
-
-Disconnect clears the active assignment and releases controller input while
-retaining the preference. Assigning a new device to a player releases the old
-device's input first. Ids allocated by `GamepadSet` are monotonic and skipped if
-already present; the gilrs adapter remembers its backend-to-Quasar map so a
-reconnected controller keeps the same `GamepadId`.
-
-## Vibration
+`Input` wraps a `FrameInput`, so the methods are on `input.0`:
 
 ```rust
-use quasar_input::{GilrsGamepads, Vibration};
-
-gamepads.vibrate(id, Vibration::new(0.7, Duration::from_millis(200)));
-gamepads.vibrate(id, Vibration { strong: 0.0, weak: 0.3, duration: Duration::from_secs(2) });
-gamepads.vibrate(id, Vibration::STOP);
+fn fly(input: Res<Input>, mut ships: Query<&mut Transform, With<Camera>>) {
+    let axis = |plus, minus| f32::from(input.0.held(plus)) - f32::from(input.0.held(minus));
+    for mut ship in &mut ships {
+        ship.translation.x += 0.1 * axis(Key::KeyD, Key::KeyA);
+        if input.0.pressed(Key::Space) {
+            println!("boost!");
+        }
+    }
+}
+app.add_systems(FixedTick, fly);
 ```
 
-`strong` is the heavy motor (a deep rumble) and `weak` the light one (a fine buzz),
-from 0 to 1. Each controller plays one vibration at a time, and a new one replaces
-it. It ends by itself, when the controller is unplugged, and when the
-`GilrsGamepads` is dropped. It starts within about 50 ms, and times are rounded up
-to 50 ms.
+| | Keyboard | Mouse | Any `Button` |
+|---|---|---|---|
+| Down now | `held` | `mouse_held` | `button_held` |
+| Went down | `pressed` | `mouse_pressed` | `button_pressed` |
+| Went up | `released` | `mouse_released` | `button_released` |
 
-`can_vibrate(id)` tells whether the controller has motors that can be reached.
-`vibrate` returns `false` and does nothing where it has none, so a game can ask
-without checking.
+`pressed` works in both kinds of system. A `Frame` system sees it for one frame, and
+a `FixedTick` system for exactly one tick, so a quick tap is never missed or counted
+twice.
 
-| | |
+A `Key` is a position on the keyboard, named after the US layout: `Key::KeyW` is the
+same place on every keyboard, whatever is printed on it. To show the player the right
+letter, use [`display_name_for_layout`](#showing-the-right-button).
+
+Other things on the snapshot:
+
+- `cursor_physical()`: the pointer in physical window pixels, or `None` outside the
+  window.
+- `relative_motion()`: how far the mouse moved, for mouse look. [Capture the
+  cursor](windows.md#capturing-the-cursor) first.
+- `scroll_lines()` and `scroll_pixels()`: mouse wheels report lines, touchpads
+  pixels.
+- `gamepad_axis(GamepadAxis::LeftStickX)`: sticks from -1 to 1 (up and right are
+  positive), triggers from 0 to 1.
+- `modifiers()`: Shift, Ctrl, Alt and the Windows/Command key.
+- `hovered_files()` and `take_dropped_files()`: [files dragged onto the
+  window](desktop-programs.md).
+
+Clicks on [game UI](game-ui.md) and keys typed into a text box don't reach your tick
+systems, because the UI removes what it uses. Your own code can do the same with
+`consume_button`, `consume_action`, `consume_pointer`, `consume_all` and similar
+methods on `ResMut<Input>`.
+
+## Actions
+
+Name what the player can do and bind any number of sources to it. Insert the bindings
+before you start the app:
+
+```rust
+use quasar::input::{Binding, Bindings};
+
+let mut bindings = Bindings::default();
+bindings
+    .bind("move_x", Binding::axis(Key::KeyA, Key::KeyD))
+    .bind("move_x", Binding::gamepad_axis(GamepadAxis::LeftStickX))
+    .bind("jump", Binding::key(Key::Space))
+    .bind("jump", Binding::gamepad_button(GamepadButton::South))
+    .bind("fullscreen", Binding::chord([Key::AltLeft, Key::Enter]));
+app.insert_resource(ActionBindings::new(bindings));
+
+fn control(input: Res<Input>, mut players: Query<(&mut Character, &CharacterState)>) {
+    for (mut character, state) in &mut players {
+        character.walk.x = 5.0 * input.0.action("move_x").value;
+        if input.0.action("jump").pressed && state.on_ground {
+            character.jump = 6.0;
+        }
+    }
+}
+```
+
+`action` returns a `value` from -1 to 1, `pressed` and `released`, and `held()`. The
+sources are added together and clamped. An action that isn't bound returns zero, so
+check the spelling if one does nothing.
+
+| Binding | Value |
 |---|---|
-| Linux | yes, with write access to `/dev/input/event*` |
-| Windows | yes, through Windows Gaming Input, while the window has focus |
-| macOS | no: `gilrs` cannot |
+| `Binding::key`, `gamepad_button` | 1 while held |
+| `Binding::axis`, `gamepad_button_axis` | -1 or 1 for two opposing buttons |
+| `Binding::chord` | 1 while all keys are held |
+| `Binding::gamepad_axis`, `gamepad_axis_scaled` | The stick or trigger; scale by -1 to invert |
 
-## In a game made of components
+For a mouse button, write `Binding::Button { button: Button::Mouse(MouseButton::Left) }`.
+Mouse movement and the wheel can't be bound to actions.
 
-With the `gamepads` feature of `quasar`, a windowed game (`run_windowed`) connects
-controllers by itself:
+## Changing and saving controls
+
+`Bindings` serializes with serde. In JSON, one action looks like this:
+
+```json
+{
+  "actions": {
+    "jump": [
+      { "type": "button", "button": { "Key": "Space" } },
+      { "type": "button", "button": { "Gamepad": "south" } }
+    ]
+  }
+}
+```
+
+For a controls screen, wait for a button and replace the binding. `ActionBindings::set`
+takes effect from the next frame:
+
+```rust
+use quasar::input::Binding;
+
+fn rebind_jump(input: Res<Input>, mut actions: ResMut<ActionBindings>) {
+    let Some(&button) = input.0.pressed_buttons().first() else {
+        return;
+    };
+    let mut bindings = actions.get().clone();
+    // Replaces the first keyboard or the first gamepad binding, whichever was pressed.
+    bindings.rebind("jump", button.device(), 0, Binding::Button { button });
+    for clash in bindings.conflicts_among(&["jump", "fire", "use"]) {
+        println!("{:?} is used by {:?}", clash.button, clash.actions);
+    }
+    actions.set(bindings);
+}
+```
+
+When you load saved bindings, call `saved.merged_with_defaults(&defaults)`. Actions
+that a game update added then get their default keys, and removed ones disappear.
+[Settings](configuration.md#saving-settings) shows where to put the file.
+
+### Showing the right button
+
+`last_active_device()` says whether the player last used the keyboard and mouse or a
+gamepad, and `format_prompt` fills in the binding for it:
+
+```rust
+use quasar::input::{DeviceFamily, InputDevice};
+
+fn show_prompt(input: Res<Input>, actions: Res<ActionBindings>, mut labels: Query<&mut UiLabel>) {
+    if input.0.active_device_changed() {
+        let family = match input.0.last_active_device() {
+            Some(InputDevice::Gamepad) => DeviceFamily::Xbox,
+            _ => DeviceFamily::KeyboardMouse,
+        };
+        for mut label in &mut labels {
+            // "Press Space to jump" or "Press A to jump"
+            label.text = actions.get().format_prompt("Press {jump} to jump", family);
+        }
+    }
+}
+```
+
+`Key::display_name_for_layout(layout)` gives the letter that a key types on the
+player's own keyboard, for example `Z` for `Key::KeyY` on a German one. The layout is
+in the window's input state (`key_layout()`), which only games [without
+components](#without-components) can reach.
+
+## Gamepads
+
+Turn on the `gamepads` feature of `quasar`. It is not part of `full`, because it needs
+`libudev-dev` to build on Linux.
 
 ```toml
-quasar = { version = "*", features = ["gamepads"] }
+quasar = { git = "https://github.com/HungLo2020/Quasar", features = ["gamepads"] }
 ```
 
-What their sticks and buttons do is in the `Input` resource, with the keyboard and
-mouse, and in the actions of `ActionBindings`. They all play the same `Input`. A
-game in which each player holds a controller of their own uses a `GamepadHub`
-itself, as above.
+Controllers then work as soon as they are plugged in. They all feed the same `Input`,
+together with the keyboard and mouse. If one is unplugged, its buttons are released.
+Buttons are named by position: `South` is A on an Xbox controller and Cross on a
+PlayStation one. Sticks have a dead zone of 0.15.
 
-The `Gamepads` resource shakes the one used last:
+`Gamepads` makes the controller that was used last vibrate:
 
 ```rust
+use std::time::Duration;
+
 fn hurt(mut gamepads: ResMut<Gamepads>) {
     gamepads.vibrate(Vibration::new(0.6, Duration::from_millis(250)));
 }
 ```
 
-It stays still while the player uses the keyboard or mouse, or another window.
-`Gamepads::can_vibrate` is for a settings screen. Every app has the resource, also
-without a window or the feature, where it does nothing; a test reads what was asked
-for with `take_vibration`. The game in the editor's own play mode does not get
-controllers yet; start it on its own to use one.
+The strength is from 0 to 1. `Vibration` has separate `strong` (deep rumble) and
+`weak` (fine buzz) motors, and `Vibration::STOP` ends it. A new vibration replaces the
+current one. Nothing happens while the player uses the keyboard or another window, so
+you don't have to check. Use `can_vibrate` to decide whether to show the setting.
 
-The feature is off by default, also in `full`, because it needs `libudev-dev` to
-build on Linux.
+Vibration works on Linux and Windows. macOS doesn't support it. The editor's play mode
+doesn't read controllers; run the game itself to test them.
 
-## Verification
+### Several players on one machine
 
-```sh
-cargo test -p quasar-input
-cargo test -p quasar-input --features gilrs
-cargo clippy -p quasar-input --all-targets -- -D warnings
-cargo clippy -p quasar-input --all-targets --features gilrs -- -D warnings
-cargo run -p quasar-input --example gamepad_probe --features gilrs
+The `Input` resource combines all controllers. When each player has their own, use a
+`GamepadHub` instead, as described [below](#players-and-controllers).
+
+## Typing text
+
+Read `text()` for what the player typed, not key presses. It follows the keyboard
+layout and includes text from input methods (IME). For single-line text boxes in a
+game, use [`UiTextBox`](game-ui.md), which does all of this.
+
+For your own text field:
+
+- `repeated(key)` and `pressed_or_repeated(key)` report auto-repeat, for Backspace and
+  the arrow keys. `pressed` and actions ignore it.
+- `preedit()` is what the player is composing in an input method. Set
+  `WindowRequests::ime_allowed` while the field has focus.
+- `events()` lists every key, text and pointer event of the frame in order.
+
+## Input from scripts
+
+Tests, remote control and the editor play a game with one-line commands such as
+`press KeyW`, `tap Space`, `click Left` and `padaxis left_stick_x 0.5`. [Playing the
+game](tools.md#playing-the-game) lists them all. From code, give them to the
+`VirtualInput` resource:
+
+```rust
+app.init_resource::<VirtualInput>();
+let command = "tap Space".parse()?;
+app.world_mut().resource_mut::<VirtualInput>().apply(&command);
 ```
 
-Headless tests cover combined keyboard/gamepad actions, alternate-source press
-edges, deadzone/calibration/trigger math, per-player isolation, preferences
-serialization, disconnect release, explicit and reconnecting ids, assignment
-errors, invalid configuration and binding serialization.
+## Common problems
 
-`tests/vibration.rs` plays on a controller that it makes with Linux's uinput, so
-events and vibration go through the kernel, udev and `gilrs`. It checks the strength
-of each motor, the time it lasts, replacing and stopping, two controllers at once,
-one without motors, and unplugging one while it shakes. It needs access to
-`/dev/uinput` and `/dev/input`:
+- **An action does nothing.** Check that `ActionBindings` was inserted before
+  `run_windowed`, and the action's name.
+- **Keys stick or are lost when switching windows.** They aren't: when the window loses
+  focus, everything is released. If the game should pause, watch
+  `WindowState::focused`.
+- **Mouse look stops after switching windows.** The cursor is released on focus loss.
+  [Capture it again](windows.md#capturing-the-cursor).
+- **No controllers on Linux.** The user needs read access to `/dev/input/event*`, and
+  write access for vibration. Desktops normally give both to the person logged in. In
+  a container or over SSH they may be missing.
 
-```sh
-cargo test -p quasar-input --features gilrs --test vibration -- --ignored
+## Without components
+
+`InputState` holds the devices of one player. A window feeds it, or you call its
+methods yourself:
+
+```rust
+use quasar_input::{Binding, Bindings, InputState, Key};
+
+let mut bindings = Bindings::default();
+bindings.bind("move", Binding::axis(Key::KeyW, Key::KeyS));
+let mut input = InputState::default();
+input.set_bindings(bindings)?;
+
+input.key(Key::KeyW, true);
+assert_eq!(input.action("move").value, -1.0);
+
+// After each tick:
+input.consume_edges();
 ```
 
-It passed on Linux 6.8 on 2026-12-22. No real controller has been tried yet, on any
-system. On Windows and macOS the code is only known to compile. To try one, run the
-probe with more time: A is a long rumble, B a short buzz and X stops it.
+- `GameWindow` has one as `window.input` and fills it from its events. In a winit loop
+  without `GameWindow`, call `quasar_window::input::process_window_event`.
+- Presses collect until `consume_edges`, so call it once after every tick.
+- `take_pressed("menu")` takes one action's press and leaves the rest.
+- Call `release_all` when the window loses focus. `GameWindow` does it for you.
 
-```sh
-QUASAR_GAMEPAD_SECONDS=60 cargo run -p quasar-input --example gamepad_probe --features gilrs
+With the [app runner](app-runner.md#input) you get a `FrameInput` in
+`context.input` and don't manage any of this. Code that takes `impl InputRead` works
+with both types.
+
+### Players and controllers
+
+`GamepadHub` gives each player their own `InputState` and assigns controllers to them.
+The `gilrs` feature of `quasar-input` adds `GilrsGamepads`, which reads the real
+devices:
+
+<!-- sample: skip, needs the gilrs feature -->
+```rust
+use quasar_input::{Binding, Bindings, GamepadButton, GamepadHub, GilrsGamepads, PlayerId};
+
+let mut bindings = Bindings::default();
+bindings.bind("fire", Binding::gamepad_button(GamepadButton::South));
+
+let mut hub = GamepadHub::new();
+let (one, two) = (PlayerId::new(0), PlayerId::new(1));
+hub.add_player_with_bindings(one, bindings.clone())?;
+hub.add_player_with_bindings(two, bindings)?;
+let mut gamepads = GilrsGamepads::new()?;
+
+// Each frame:
+gamepads.poll(&mut hub)?;
+// When a player presses a button on the join screen:
+if let Some(info) = hub.devices().iter().next() {
+    hub.assign(one, info.id)?;
+}
+// Each tick:
+if hub.player(one).unwrap().input.action("fire").pressed { /* ... */ }
+for player in hub.players_mut() {
+    player.input.consume_edges();
+}
 ```
 
-## Most recent device across input states
+- An unassigned controller is listed in `hub.devices()`, but its input goes nowhere.
+- When a controller is unplugged and comes back, it returns to its player.
+  `hub.preferences()` can be saved, so this also works the next time the game starts.
+- `PlayerInput::set_config` takes a `GamepadConfig` with dead zones, calibration,
+  inverted axes and the point at which a trigger counts as pressed (0.5).
+- To let the keyboard belong to one of the players, pass the window's events to
+  `process_window_event(&mut player.input, event)`.
+- `gamepads.vibrate(id, vibration)` shakes one controller.
+- `info.fingerprint.family()` tells Xbox, PlayStation and Nintendo controllers apart,
+  for prompts.
 
-The window's keyboard/mouse state and each `GamepadHub` player keep separate
-`InputState`s. Every state stamps its activity from one process-wide counter
-(`InputState::last_activity`, `FrameInput::last_activity`,
-`GamepadHub::last_activity`), so
-`most_recent_device([frame.last_activity(), hub.last_activity()])` answers
-which device was used last overall, for example to switch button prompts.
-`GamepadHub::last_active_player` names the player who used it.
+To see what a controller sends, run
+`cargo run -p quasar-input --example gamepad_probe --features gilrs`.

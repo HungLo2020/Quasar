@@ -3,7 +3,7 @@
 //!
 //!     cargo run --release -p quasar-voxel --example voxel_benchmark -- --check
 //!
-//! Prints JSON. With `--check`, exits non-zero when a spec §11 target is
+//! Prints JSON. With `--check`, exits non-zero when a time target is
 //! missed (meaningful only in release builds). Timing and the gate come from
 //! `quasar_profile::micro` (best-of-batch timings, retried passes and
 //! slowdown normalisation, so a busy desktop does not fail the gate).

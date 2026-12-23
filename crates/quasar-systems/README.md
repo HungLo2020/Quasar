@@ -1,42 +1,45 @@
 # quasar-systems
 
-What makes the components of `quasar-components` work in a game on
-`quasar-runtime`. `quasar-physics`, `quasar-nav`, `quasar-tilemap`, `quasar-voxel-world`,
-`quasar-audio` and `quasar-ui` do the work and stay usable on their own, without entities; this crate joins them
-to a game's entities.
+Makes the components of [`quasar-components`](../quasar-components/README.md)
+work: it moves bodies, plays sounds, loads scenes, saves the game and so on. The
+actual work is done by libraries such as `quasar-physics` and `quasar-audio`,
+which can also be used without entities. This crate connects them to the ECS.
 
-| Feature | Adds |
-|---|---|
-| `physics-2d`, `physics-3d` | `physics::PhysicsPlugin`: `Body`, `Collider`, `Character`, `Joint` |
-| `vehicles` | with it, in 3D: `Vehicle`, `Wheel`, `Seat`, `ChaseCamera` |
-| `navigation` (with a physics feature) | `navigation::NavigationPlugin`: `Agent`, in 3D, seen from above, or jumping and climbing in 2D with gravity |
-| `tilemap` | `tilemap::TileMapPlugin`: `TileMap`, whose tiles are in a `TileGrid`; `TileWorld`, for worlds too big for memory, made by a `TileGenerator`; with `liquid` also liquids, and what `Floats` in them. Physics makes its solid tiles solid; the standard renderer draws it. |
-| `voxel` | `voxel::VoxelPlugin`: `VoxelWorld`, whose blocks are in a `Voxels`. Physics makes them solid, or moves them as ships of blocks that come apart (`VoxelSplit`), and lets them land on ground that the game keeps itself (`physics::SolidBlocks`); ships and the world light each other (`VoxelLight`); `VoxelGrids` finds the block under a ray; the standard renderer draws them. |
-| `voxel-tools` | the remote query `voxel.inspect`, and what the editor needs to edit block worlds |
-| `sprites` | `sprites::SpritePlugin`: plays the clips of sprite sheets and sends their `AnimationEvent`s, and lets an `Animator` choose clips, of models too. The standard renderer adds it and draws them. |
-| `particles` | `particles::ParticlePlugin`: `Particles`. The standard renderer adds and draws it. |
-| `terrain` | `terrain::TerrainPlugin`: `Terrain`, whose ground is in a `TerrainLand`, and `Foliage`, whose plants are in a `TerrainPlants`. Physics makes both solid. |
-| `sky` | `sky::SkyPlugin`: `Sky`, `DayTime` and `Weather`, and the `Wind` |
-| `water` | `water::WaterPlugin`: `Water`, and what `Floats` in it; `Waters` answers how deep it is |
-| `sound`, `sound-device` | `sound::SoundPlugin`: `Sound`, heard on the computer's speakers with `sound-device` |
-| `scenes` | `scenes::ScenesPlugin`: `Scenes`, which goes from one scene file to the next, loading in the background, and `LoadingState` |
-| `saves` | `saves::SavesPlugin`: `Saves`, save slots with everything that is `Persistent`, and `Sleepers`, what sleeps while its part of the world is unloaded, ships with their blocks too. `ThingSaves` saves single things when the game wants |
-| `multiplayer` | `multiplayer::MultiplayerPlugin`: `Multiplayer`, which hosts and joins; what is `Shared` is seen by all, and there is one of `EachPlayer` for everyone. `multiplayer::friends`: join by name through a store |
-| `content` | `content::ContentPlugin`: `Content`, objects (`Kind`), blocks and other lists from the files of packs, read again when they change |
-| `scene-tools`, `content-tools`, `save-tools`, `multiplayer-tools` | the same for the editor and remote control |
-| `ui` | `ui::UiPlugin`: `UiPanel`, `UiButton` and the rest, and `UiSlots`, whose pictures can be dragged. `quasar-render-standard` adds and draws it. |
+```rust
+use quasar_components::physics::{Body, Collider};
+use quasar_components::{ComponentsPlugin, Transform};
+use quasar_runtime::App;
+use quasar_systems::physics::PhysicsPlugin;
 
-None is on by default.
-
-## Using it
+let mut app = App::new();
+app.add_plugins((ComponentsPlugin, PhysicsPlugin::three_d()));
+let ball = (Body::default(), Collider::sphere(0.5), Transform::from_xyz(0.0, 5.0, 0.0));
+app.world_mut().spawn(ball);
+app.run_ticks(20);
+```
 
 ```toml
-[dependencies]
 quasar-systems = { git = "https://github.com/HungLo2020/Quasar", features = ["physics-3d"] }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate the
-features are `physics-2d`, `physics-3d`, `vehicles`, `navigation`, `tilemap`, `liquid`, `particles`, `voxel-world`, `terrain`, `sky`, `water`, `sound`, `scene`, `saves`, `multiplayer`, `content`, `check` and `game-ui`
-(`quasar::systems`), and the names are in `quasar::prelude`.
+No feature is on by default.
 
-Guides: [Game components](../../docs/components.md), [Menus, scenes, levels and saves](../../docs/whole-games.md), [Playing together](../../docs/multiplayer.md), [Content in files](../../docs/content.md), [Swap a part, keep the game exact](../../docs/exact-games.md), [Big 2D worlds](../../docs/tile-worlds.md), [Outdoor worlds](../../docs/outdoor-worlds.md), [Vehicles](../../docs/vehicles.md). All crates: [docs/crates.md](../../docs/crates.md).
+| Feature | Plugin |
+|---|---|
+| `physics-2d`, `physics-3d`, `vehicles` | [`PhysicsPlugin`](../../docs/physics.md) |
+| `navigation` | [`NavigationPlugin`](../../docs/nav.md) |
+| `voxel` | [`VoxelPlugin`](../../docs/block-worlds.md) |
+| `tilemap`, `liquid` | [`TileMapPlugin`](../../docs/tile-worlds.md) |
+| `terrain`, `sky`, `water` | [`TerrainPlugin`, `SkyPlugin`, `WaterPlugin`](../../docs/outdoor-worlds.md) |
+| `sprites` | [`SpritePlugin`](../../docs/rendering-2d.md) |
+| `particles` | [`ParticlePlugin`](../../docs/particles.md) |
+| `sound`, `sound-device` | [`SoundPlugin`](../../docs/audio.md); `sound-device` plays on the speakers |
+| `ui` | [`UiPlugin`](../../docs/game-ui.md) |
+| `scenes`, `saves` | [`ScenesPlugin`, `SavesPlugin`](../../docs/whole-games.md) |
+| `multiplayer` | [`MultiplayerPlugin`](../../docs/multiplayer.md) |
+| `content` | [`ContentPlugin`](../../docs/content.md) |
+
+The features ending in `-tools` add support for the editor and remote control.
+Drawing is in [`quasar-render-standard`](../quasar-render-standard/README.md).
+
+Guide: [Game components](../../docs/components.md)
