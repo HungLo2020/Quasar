@@ -93,24 +93,26 @@ impl Sprites {
 
     fn arrange(&mut self, frame: &StandardFrame, ctx: &StepContext<'_>) -> GraphicsResult<()> {
         self.sprites.clear();
+        self.pictures.problems.sweep();
         for item in &frame.sprites {
             let world = item.world;
             if !world.is_finite() || item.sprite.tint[3] <= 0.0 {
                 continue;
             }
-            if !item.picture.is_empty() {
-                self.pictures
-                    .need(ctx.gpu, &item.picture, item.sprite.smooth);
+            let smooth = item.sprite.smooth;
+            if !item.picture.is_empty()
+                && self.pictures.need(ctx.gpu, &item.picture, smooth)
+                && !smooth
+                && let Some(picture) = self.pictures.get(&item.picture, smooth)
+            {
+                self.surface
+                    .set_texture_sampler(ctx.gpu, &picture.view, &self.sharp, false)?;
             }
             let at = SeeThrough {
                 layer: item.sprite.layer,
                 distance: ctx.view.distance(world.w_axis.truncate()),
             };
             self.sprites.push((at, item.clone()));
-        }
-        for picture in self.pictures.sharp() {
-            self.surface
-                .set_texture_sampler(ctx.gpu, picture, &self.sharp, false)?;
         }
         Ok(())
     }

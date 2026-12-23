@@ -98,12 +98,15 @@ struct One {
     entity: Entity,
     renderer: TerrainRenderer,
     grounds: Option<Arc<Grounds>>,
-    /// The pictures' files, as they were when they were read.
     /// Notes when the pictures of the grounds change.
     pictures: AssetCache<()>,
     item: TerrainItem,
+    /// Which of them can't be read.
+    wrong: Vec<String>,
     /// The light that each ground gives back.
     lights: Vec<[f32; 3]>,
+    /// How much there is of each ground in the light of `near`.
+    amounts: Vec<f32>,
     /// The squares around the camera that light bounces off.
     near: HashMap<*const Tile, Near>,
 }
@@ -119,12 +122,16 @@ struct Near {
 const BOUNCES: f32 = 96.0;
 /// Every how many points of a square light bounces.
 const COARSE: usize = 4;
+/// How many points a square has along a side.
+const WIDE: usize = 33;
+/// A change in how much there is of a ground that shows in its light.
+const SHOWS: f32 = 1.0 / 16.0;
 
 impl Near {
     fn new(tile: &Arc<Tile>, spacing: f32, amounts: &[f32], lights: &[[f32; 3]]) -> Self {
         let node = tile.node;
         let from = node.area().from;
-        let wide = 33;
+        let wide = WIDE;
         let step = node.step() as f32 * spacing;
         let mut corners = Vec::new();
         for j in (0..wide).step_by(COARSE) {
@@ -150,9 +157,18 @@ impl Near {
                 indices.extend([a, a + row, a + 1, a + 1, a + row, a + row + 1]);
             }
         }
+        Self {
+            tile: tile.clone(),
+            shape: Sorted::new(corners, indices),
+            light: Self::light(tile, amounts, lights),
+        }
+    }
+
+    /// The light that a square gives back on average.
+    fn light(tile: &Tile, amounts: &[f32], lights: &[[f32; 3]]) -> [f32; 3] {
         // Each ground lies over those before it.
         let mut light = [0.0; 3];
-        let points = wide * wide;
+        let points = WIDE * WIDE;
         for p in (0..points).step_by(7) {
             let mut here = lights.first().copied().unwrap_or([0.0; 3]);
             for (k, ground) in lights.iter().enumerate().skip(1) {
@@ -162,11 +178,7 @@ impl Near {
             light = std::array::from_fn(|i| light[i] + here[i]);
         }
         let count = points.div_ceil(7) as f32;
-        Self {
-            tile: tile.clone(),
-            shape: Sorted::new(corners, indices),
-            light: light.map(|l| l / count),
-        }
+        light.map(|l| l / count)
     }
 }
 
@@ -183,11 +195,20 @@ impl One {
             away(at.x, area.from.0, area.to.0).max(away(at.z, area.from.1, area.to.1)) < BOUNCES
         });
         let mut old = std::mem::take(&mut self.near);
+        let amounts = &item.amounts[..];
+        let same = self.amounts.len() == amounts.len()
+            && (self.amounts.iter().zip(amounts)).all(|(a, b)| (a - b).abs() < SHOWS);
+        if !same {
+            self.amounts = amounts.to_vec();
+            for near in old.values_mut() {
+                near.light = Near::light(&near.tile, amounts, &self.lights);
+            }
+        }
         for d in near {
             let key = Arc::as_ptr(&d.tile);
             let known = old.remove(&key);
             let near = known
-                .unwrap_or_else(|| Near::new(&d.tile, item.spacing, &item.amounts, &self.lights));
+                .unwrap_or_else(|| Near::new(&d.tile, item.spacing, &self.amounts, &self.lights));
             self.near.insert(key, near);
         }
     }
@@ -228,6 +249,7 @@ impl Terrains {
 
     fn update(&mut self, ctx: &StepContext<'_>) -> GraphicsResult<()> {
         let mut old = std::mem::take(&mut self.terrains);
+        self.problems.sweep();
         for item in ctx.snapshot.get::<TerrainFrame>().map_or(&[][..], |f| &f.0) {
             let mut one = match old.iter().position(|o| o.entity == item.entity) {
                 Some(i) => old.swap_remove(i),
@@ -237,12 +259,15 @@ impl Terrains {
                     grounds: None,
                     pictures: AssetCache::default(),
                     item: item.clone(),
+                    wrong: Vec::new(),
                     lights: Vec::new(),
+                    amounts: Vec::new(),
                     near: HashMap::new(),
                 },
             };
             one.item = item.clone();
             self.pictures(&mut one, ctx.gpu)?;
+            one.wrong.iter().for_each(|e| self.problems.keep(e));
             one.renderer.update(
                 ctx.gpu,
                 &TerrainScene {
@@ -272,11 +297,13 @@ impl Terrains {
             one.grounds = Some(grounds.clone());
         }
         let mut pictures = Vec::new();
+        let wrong = &mut one.wrong;
         let read = one.pictures.get(&self.files, "", |files, _| {
+            wrong.clear();
             pictures.extend(grounds.grounds.iter().map(|g| {
                 let path = Some(&g.picture).filter(|p| !p.is_empty())?;
                 let read = read_picture(files, path);
-                self.problems.note(path, &read);
+                wrong.extend(read.as_ref().err().map(|e| format!("{path}: {e}")));
                 read.ok()
             }));
             Ok(())

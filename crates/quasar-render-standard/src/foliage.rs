@@ -1,5 +1,6 @@
 //! The built-in part `foliage`: what grows on landscapes.
-use super::models::{Models, SceneModel};
+use super::models::{Models, RETRY, SceneModel};
+use super::pictures::Problems;
 use super::{FOLIAGE_ORDER, StandardPart, StandardParts, Step, StepContext};
 use quasar_assets::model::ModelAlpha;
 use quasar_components::{AssetRoot, DrawnTransforms, GlobalTransform, InLevel, ViewedLevel};
@@ -71,6 +72,10 @@ pub(super) fn install(app: &mut App, parts: &StandardParts, models: Models) {
     });
 }
 
+/// The loose plants of the last frame, by file and kind. A list that is still
+/// right is passed on as it is, and isn't sent to the GPU again.
+pub type LooseGroups = BTreeMap<(String, usize), Arc<Vec<Plant>>>;
+
 /// `Extract`: lists what is seen of foliage in a [`FoliageFrame`].
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn extract_foliage(
@@ -90,6 +95,7 @@ pub fn extract_foliage(
     sky: Option<Res<SkyNow>>,
     root: Res<AssetRoot>,
     mut files: ResMut<PlantFiles>,
+    mut before: Local<LooseGroups>,
 ) {
     let quality = quality.map_or_else(FoliageQuality::default, |q| *q);
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
@@ -153,18 +159,23 @@ pub fn extract_foliage(
         let kinds = by_file.entry(&plant.plants).or_default();
         kinds.entry(kind).or_default().push(one);
     }
+    let mut old = std::mem::take(&mut *before);
     for (file, by_kind) in by_file {
         let Some(kinds) = files.get(&root, file) else {
             continue;
         };
         let group = |(kind, plants): (usize, Vec<Plant>)| {
+            let key = (file.to_owned(), kind);
+            let same = old.remove(&key).filter(|old| **old == plants);
+            let plants = same.unwrap_or_else(|| Arc::new(plants));
+            before.insert(key, plants.clone());
             let first = plants[0].at;
             let (min, max) = plants.iter().fold((first, first), |(min, max), p| {
                 (min.min(p.at), max.max(p.at))
             });
             PlantGroup {
                 kind,
-                plants: Arc::new(plants),
+                plants,
                 min,
                 max,
             }
@@ -195,7 +206,9 @@ struct One {
     kinds: Option<Arc<PlantKinds>>,
     renderer: FoliageRenderer,
     /// Models that were not there; they may come.
-    missing: bool,
+    missing: Vec<String>,
+    /// Why they were not.
+    wrong: Vec<String>,
     looked: Instant,
     loading: bool,
 }
@@ -205,7 +218,7 @@ pub(super) struct FoliagePart {
     models: Models,
     drawing: FoliageDrawing,
     all: Vec<One>,
-    problems: Vec<String>,
+    problems: Problems,
 }
 
 /// A model as a plant, with its pictures added to `pictures`.
@@ -271,7 +284,7 @@ impl FoliagePart {
             models,
             drawing,
             all: Vec::new(),
-            problems: Vec::new(),
+            problems: Problems::default(),
         }
     }
 
@@ -281,11 +294,15 @@ impl FoliagePart {
             .kinds
             .as_ref()
             .is_some_and(|k| Arc::ptr_eq(k, kinds) || k == kinds);
-        if same && !(one.missing && one.looked.elapsed() >= super::models::RETRY) {
+        let look = !same || (!one.missing.is_empty() && one.looked.elapsed() >= RETRY);
+        if look {
+            one.looked = Instant::now();
+        }
+        if !look || (same && !one.missing.iter().any(|path| self.models.get(path).is_ok())) {
             return Ok(());
         }
-        (one.looked, one.missing) = (Instant::now(), false);
-        self.problems.clear();
+        one.missing.clear();
+        one.wrong.clear();
         let mut pictures = Vec::new();
         let mut looks = Vec::new();
         for kind in &kinds.plants {
@@ -293,10 +310,8 @@ impl FoliagePart {
                 PlantShape::Model(path) => match self.models.get(path) {
                     Ok(model) => [plant_of(&model, &mut pictures), PlantMesh::default()],
                     Err(e) => {
-                        let e = format!("{path}: {e}");
-                        eprintln!("standard renderer: {e}");
-                        self.problems.push(e);
-                        one.missing = true;
+                        one.wrong.push(format!("{path}: {e}"));
+                        one.missing.push(path.clone());
                         Default::default()
                     }
                 },
@@ -324,6 +339,7 @@ impl FoliagePart {
 
     fn update(&mut self, ctx: &StepContext<'_>) -> GraphicsResult<()> {
         let mut old = std::mem::take(&mut self.all);
+        self.problems.sweep();
         let Some(frame) = ctx.snapshot.get::<FoliageFrame>() else {
             return Ok(());
         };
@@ -339,13 +355,15 @@ impl FoliagePart {
                     entity: item.entity,
                     kinds: None,
                     renderer: FoliageRenderer::new(ctx.gpu)?,
-                    missing: false,
+                    missing: Vec::new(),
+                    wrong: Vec::new(),
                     looked: Instant::now(),
                     loading: false,
                 },
             };
             one.loading = item.loading;
             self.shapes(&mut one, &item.kinds, ctx.gpu)?;
+            one.wrong.iter().for_each(|e| self.problems.keep(e));
             one.renderer.update(
                 ctx.gpu,
                 &FoliageScene {

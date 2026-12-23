@@ -106,13 +106,13 @@ impl Materials {
             let text = files.read_text(path).map_err(|e| e.message().to_owned())?;
             serde_json::from_str::<MaterialFile>(&text).map_err(|e| e.to_string())
         });
-        if found.is_new {
+        if found.is_new || found.content.is_err() {
             self.problems.note(&m.file, found.content);
             if let Ok(read) = found.content {
                 self.good.insert(m.file.clone(), read.clone());
             }
         }
-        // While someone writes it, as it was.
+        // A file that is broken, perhaps half written, keeps its last content.
         self.good.get(&m.file).cloned().unwrap_or_default()
     }
 
@@ -129,7 +129,7 @@ impl Materials {
         let found = pictures.get(&self.root, path, |files, path| {
             upload(gpu, surface, &read_image(files, path)?, color)
         });
-        if found.is_new {
+        if found.is_new || found.content.is_err() {
             self.problems.note(path, found.content);
         }
     }
@@ -148,29 +148,35 @@ impl Materials {
         let Some(key) = finish_key(m) else {
             return;
         };
-        self.finishes.get(&self.root, &key, |files, _| {
+        // What went wrong is a line for each picture.
+        let found = self.finishes.get(&self.root, &key, |files, _| {
             let paths = [&m.occlusion_map, &m.roughness_map, &m.metal_map];
             // The same picture is often all three.
             let mut images = HashMap::new();
             for path in paths.into_iter().filter(|p| !p.is_empty()) {
-                images.entry(path).or_insert_with(|| {
-                    let read = read_image(files, path);
-                    self.problems.note(path, &read);
-                    read
-                });
+                images
+                    .entry(path)
+                    .or_insert_with(|| read_image(files, path));
             }
-            if images.values().any(Result::is_err) {
-                return Err("one of its pictures can't be read".into());
+            let wrong = |(path, read): (&&String, &Result<_, String>)| {
+                let e = read.as_ref().err()?;
+                Some(format!("{path}: {e}"))
+            };
+            let wrong: Vec<_> = images.iter().filter_map(wrong).collect();
+            if !wrong.is_empty() {
+                return Err(wrong.join("\n"));
             }
             let [occlusion, roughness, metal] =
                 paths.map(|path| images.get(path).and_then(|image| image.as_ref().ok()));
             let first = paths.into_iter().find(|p| !p.is_empty());
-            let made = finish_image(occlusion, roughness, metal)
+            finish_image(occlusion, roughness, metal)
                 .ok_or_else(|| "has no size".to_owned())
-                .and_then(|image| upload(gpu, surface, &image, MipColor::Linear));
-            self.problems.note(first.map_or("", |p| p), &made);
-            made
+                .and_then(|image| upload(gpu, surface, &image, MipColor::Linear))
+                .map_err(|e| format!("{}: {e}", first.map_or("", |p| p)))
         });
+        if let Err(wrong) = found.content {
+            wrong.lines().for_each(|e| self.problems.keep(e));
+        }
     }
 
     fn picture(&self, path: &str, bumps: bool) -> Option<&TextureView> {

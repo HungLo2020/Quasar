@@ -394,6 +394,7 @@ impl StandardPart for ParticlePart {
     fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
         if step == Step::Prepare {
             self.clear(ctx.gpu)?;
+            self.pictures.problems.sweep();
             if let Some(frame) = ctx.snapshot.get::<ParticleFrame>() {
                 self.arrange(frame, ctx)?;
             }

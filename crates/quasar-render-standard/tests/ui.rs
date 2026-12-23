@@ -229,8 +229,14 @@ fn a_menu_with_every_control() {
     assert!((400_000..800_000).contains(&blue), "{blue} pixels are free");
     // The list opens in front of the buttons.
     let down = "tap ArrowDown";
-    play(&mut app, &[down, down, down, down, "tap Enter"]);
-    draw(&mut app, (1920, 1080), "menu-list.png");
+    play(&mut app, &[down, down, down, down]);
+    let closed = draw(&mut app, (1280, 720), "menu-closed.png");
+    play(&mut app, &["tap Enter"]);
+    let open = draw(&mut app, (1280, 720), "menu-list.png");
+    let changed = closed.1.chunks(4).zip(open.1.chunks(4));
+    let changed = changed.filter(|(a, b)| a != b).count();
+    // Three lines of the list, but not the whole menu.
+    assert!((5_000..100_000).contains(&changed), "{changed} changed");
 }
 
 #[test]

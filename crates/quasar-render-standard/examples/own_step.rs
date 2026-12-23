@@ -3,7 +3,7 @@
 //! Everything else is drawn as always.
 //!
 //! ```sh
-//! cargo run -p quasar-render-graph --features standard --example own_step -- comic.png
+//! cargo run -p quasar-render-standard --example own_step -- comic.png
 //! ```
 use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape};
 use quasar_components::{ComponentsPlugin, Transform};

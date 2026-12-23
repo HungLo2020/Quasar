@@ -56,7 +56,7 @@ pub enum Step {
     /// [`StandardPart::see_through`] and [`StandardPart::draw_see_through`]
     /// instead of [`StandardPart::draw`].
     SeeThrough,
-    /// Over see-through things: particles, outlines.
+    /// Over see-through things: rain and snow, outlines.
     AfterSeeThrough,
     /// The finished picture, before the UI: exposure, bloom, a colour look.
     Post,
@@ -416,20 +416,23 @@ impl StandardParts {
 }
 
 /// Most times the see-through step switches between parts. Beyond it, what
-/// is farthest away is drawn part by part.
+/// is farthest away on each layer is drawn part by part.
 const MAX_RUNS: usize = 48;
 
-/// Splits sorted things (their part, far to near) into runs of one part.
+/// Something see-through: its layer, its part and which of the part's it is.
+type Thing = (i32, usize, usize);
+
+/// Splits sorted things (by layer, then far to near) into runs of one part.
 /// Returns the order to draw them in and where each run ends.
-fn runs(sorted: &mut [(usize, usize)], max: usize) -> Vec<std::ops::Range<usize>> {
+fn runs(sorted: &mut [Thing], max: usize) -> Vec<std::ops::Range<usize>> {
     let mut starts: Vec<usize> = (0..sorted.len())
-        .filter(|&i| i == 0 || sorted[i].0 != sorted[i - 1].0)
+        .filter(|&i| i == 0 || sorted[i].1 != sorted[i - 1].1)
         .collect();
     if starts.len() > max {
         let near = starts[starts.len() - max];
-        sorted[..near].sort_by_key(|(part, _)| *part);
+        sorted[..near].sort_by_key(|(layer, part, _)| (*layer, *part));
         starts = (0..sorted.len())
-            .filter(|&i| i == 0 || i == near || sorted[i].0 != sorted[i - 1].0)
+            .filter(|&i| i == 0 || i == near || sorted[i].1 != sorted[i - 1].1)
             .collect();
     }
     let ends = starts.iter().skip(1).copied().chain([sorted.len()]);
@@ -593,7 +596,7 @@ impl RenderFeature for StandardFeature {
         let frame = ctx.snapshot.get::<StandardFrame>();
         let aspect = ctx.target.width as f32 / ctx.target.height.max(1) as f32;
         let view = super::view_of(ctx.snapshot, frame, aspect);
-        let items = super::lights_of(frame);
+        let items = super::lights_of(frame, view.eye);
         let lights: Vec<Light> = {
             let realistic = lighting_of(ctx.snapshot).is_some();
             items.iter().map(|l| light_of(l, realistic)).collect()
@@ -711,15 +714,19 @@ impl RenderFeature for StandardFeature {
         let shadows = binding.as_ref();
         let own: Vec<ShadowMap> = parts.iter().flat_map(|p| p.shadow_maps()).collect();
         self.own_shadows.resize_with(own.len(), Default::default);
+        let casters: Vec<ShadowCaster<'_>> = if own.is_empty() {
+            Vec::new()
+        } else {
+            parts.iter().flat_map(|p| p.shadow_casters()).collect()
+        };
         for (map, state) in own.iter().zip(&mut self.own_shadows) {
-            let casters: Vec<ShadowCaster<'_>> =
-                parts.iter().flat_map(|p| p.shadow_casters()).collect();
             let (work, draws) = state.prepare(gpu, map, &casters)?;
             let start = steps.start(&commands);
             commands.extend(work);
             steps.end(start, &mut commands, "shadows");
             stats.draws += draws;
         }
+        drop(casters);
         if !own.is_empty() {
             for part in parts.iter_mut().filter(|p| p.casts_shadows()) {
                 timed(part, Step::Shadows, step!(&scene, &scene, None, &own))?;
@@ -822,10 +829,13 @@ impl RenderFeature for StandardFeature {
         things.sort_by(|(a, _), (b, _)| {
             (a.layer.cmp(&b.layer)).then(b.distance.total_cmp(&a.distance))
         });
-        let mut order: Vec<(usize, usize)> = things.into_iter().map(|(_, at)| at).collect();
+        let mut order: Vec<Thing> = things
+            .into_iter()
+            .map(|(at, (part, i))| (at.layer, part, i))
+            .collect();
         for run in runs(&mut order, MAX_RUNS) {
-            let part = order[run.start].0;
-            let items: Vec<usize> = order[run].iter().map(|(_, i)| *i).collect();
+            let part = order[run.start].1;
+            let items: Vec<usize> = order[run].iter().map(|(.., i)| *i).collect();
             let start = steps.start(&commands);
             let part = &mut parts[part];
             part.draw_see_through(&items, step!(&scene, &scene, shadows, &[]))?;
@@ -879,15 +889,22 @@ mod tests {
 
     #[test]
     fn runs_keep_the_order_and_merge_only_what_is_far() {
-        let mut order = [(0, 0), (0, 1), (1, 0), (0, 2)];
+        let mut order = [(0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 0, 2)];
         assert_eq!(runs(&mut order, 8), [0..2, 2..3, 3..4]);
         assert_eq!(runs(&mut [], 8), []);
         // 0 and 1 take turns 20 times: the 4 nearest stay as they are.
-        let mut order: Vec<_> = (0..20).map(|i| (i % 2, i)).collect();
-        let runs = runs(&mut order, 4);
-        assert_eq!(runs, [0..8, 8..16, 16..17, 17..18, 18..19, 19..20]);
-        assert_eq!(order[16..], [(0, 16), (1, 17), (0, 18), (1, 19)]);
-        assert!(order[..8].iter().all(|(part, _)| *part == 0));
+        let mut order: Vec<_> = (0..20).map(|i| (0, i % 2, i)).collect();
+        let merged = runs(&mut order, 4);
+        assert_eq!(merged, [0..8, 8..16, 16..17, 17..18, 18..19, 19..20]);
+        assert_eq!(
+            order[16..],
+            [(0, 0, 16), (0, 1, 17), (0, 0, 18), (0, 1, 19)]
+        );
+        assert!(order[..8].iter().all(|(_, part, _)| *part == 0));
+        // A higher layer stays in front, whatever its part.
+        let mut order: Vec<_> = (0..20).map(|i| (i as i32 / 4, i % 2, i)).collect();
+        runs(&mut order, 4);
+        assert!(order.is_sorted_by_key(|(layer, ..)| *layer), "{order:?}");
     }
 
     #[test]
