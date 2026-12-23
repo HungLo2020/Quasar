@@ -32,7 +32,7 @@ pub fn default_layout_for(editor: &Editor) -> DockLayout {
     layout_with(&panels)
 }
 
-pub(super) fn layout_with(extra: &[&str]) -> DockLayout {
+fn layout_with(extra: &[&str]) -> DockLayout {
     let mut bottom = vec![CONSOLE, TERMINAL, HISTORY, PROFILER, MEMORY];
     bottom.extend(extra.iter().filter(|p| !PANELS.contains(p)));
     DockLayout::new(DockNode::split(

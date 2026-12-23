@@ -163,7 +163,7 @@ impl Workbench {
     }
 
     /// Swaps float `i`'s surface with the main window's (twice restores).
-    pub(super) fn swap_surface(&mut self, i: usize) {
+    fn swap_surface(&mut self, i: usize) {
         let f = &mut self.floats[i];
         std::mem::swap(&mut self.ui, &mut f.ui);
         std::mem::swap(&mut self.parts, &mut f.parts);
@@ -230,7 +230,7 @@ impl Workbench {
     }
 
     /// Applies what a float's update asked of the main layout.
-    pub(super) fn after_float(&mut self, editor: &mut Editor, i: usize) {
+    fn after_float(&mut self, editor: &mut Editor, i: usize) {
         let id = self.floats[i].id;
         let mut changed = false;
         if std::mem::take(&mut self.float_dirty) {
@@ -260,13 +260,7 @@ impl Workbench {
     /// A tab dragged out of float `id` and let go at `at` (in that
     /// window): over the main window it docks where it was let go; else
     /// it gets a window of its own (unless it is alone in its float).
-    pub(super) fn tear_from_float(
-        &mut self,
-        id: u32,
-        panel: &str,
-        at: Vec2,
-        origin: Option<Vec2>,
-    ) -> bool {
+    fn tear_from_float(&mut self, id: u32, panel: &str, at: Vec2, origin: Option<Vec2>) -> bool {
         let Some(origin) = origin else {
             return false;
         };

@@ -236,7 +236,7 @@ pub(super) fn menus(
 
 /// What the Assets panel's menu makes: the action (offered if the editor has
 /// it), what the menu calls it and the file's name to start from.
-pub(super) const NEW_ASSETS: &[(&str, &str, &str)] = &[
+const NEW_ASSETS: &[(&str, &str, &str)] = &[
     ("tilemap.new", "New tile map…", "level.tilemap.json"),
     (
         "particles.new",

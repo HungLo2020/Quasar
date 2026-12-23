@@ -96,7 +96,7 @@ pub(super) enum Drag {
 pub(super) type WorldKey = ((u64, u64), Vec<String>, Option<String>);
 pub(super) type SharedWorld = std::sync::Arc<BTreeMap<String, Xform>>;
 
-pub(super) fn apply_camera(cam: &mut CameraState, action: &EditorAction) {
+fn apply_camera(cam: &mut CameraState, action: &EditorAction) {
     match *action {
         EditorAction::CameraOrbit { yaw, pitch } => cam.orbit(yaw, pitch),
         EditorAction::CameraPan { right, up } => cam.pan(right, up),
@@ -106,7 +106,7 @@ pub(super) fn apply_camera(cam: &mut CameraState, action: &EditorAction) {
 }
 
 /// The gizmo's settings, with snapping the other way round while Ctrl is held.
-pub(super) fn snapping(editor: &Editor, held: quasar_ui::Modifiers) -> crate::GizmoState {
+fn snapping(editor: &Editor, held: quasar_ui::Modifiers) -> crate::GizmoState {
     let mut gizmo = editor.state().gizmo;
     gizmo.snap ^= held.control;
     gizmo
@@ -210,11 +210,7 @@ impl Workbench {
     }
 
     /// The shown nodes that have only a marker.
-    pub(super) fn bare(
-        &self,
-        view: &ViewCamera,
-        world: &BTreeMap<String, Xform>,
-    ) -> BTreeMap<String, Xform> {
+    fn bare(&self, view: &ViewCamera, world: &BTreeMap<String, Xform>) -> BTreeMap<String, Xform> {
         let mut bare = world.clone();
         if view.mode == ViewMode::TwoD {
             let flat = self.flat_view.borrow();
@@ -226,13 +222,7 @@ impl Workbench {
 
     /// A press at `p` in the 2D view: takes a sprite's handle, or what is
     /// there, or starts a box.
-    pub(super) fn press_flat(
-        &mut self,
-        editor: &mut Editor,
-        view: &ViewCamera,
-        p: [f32; 2],
-        additive: bool,
-    ) {
+    fn press_flat(&mut self, editor: &mut Editor, view: &ViewCamera, p: [f32; 2], additive: bool) {
         let world = self.world(editor);
         let state = editor.state();
         let primary = state.primary().map(str::to_owned);
@@ -306,7 +296,7 @@ impl Workbench {
     }
 
     /// A press at `p` on the game's on-screen UI, if it is on it.
-    pub(super) fn press_ui(&mut self, editor: &mut Editor, p: [f32; 2], additive: bool) -> bool {
+    fn press_ui(&mut self, editor: &mut Editor, p: [f32; 2], additive: bool) -> bool {
         let (picked, drag) = {
             let ui = self.ui_view.borrow();
             let state = editor.state();
@@ -429,7 +419,7 @@ impl Workbench {
     }
 
     /// A tool gesture's rays and ground points for window points.
-    pub(super) fn tool_input(
+    fn tool_input(
         &self,
         editor: &Editor,
         points: &[[f32; 2]],
@@ -793,7 +783,7 @@ impl Workbench {
 
     /// Looks around with the pointer and flies with the keys; all of it is
     /// one `camera.set`.
-    pub(super) fn continue_look(
+    fn continue_look(
         &mut self,
         editor: &mut Editor,
         input: &UiInput,
@@ -820,7 +810,7 @@ impl Workbench {
     }
 
     /// Selects what is in the rectangle, or nothing after a mere click.
-    pub(super) fn continue_box(
+    fn continue_box(
         &mut self,
         editor: &mut Editor,
         down: bool,
@@ -857,7 +847,7 @@ impl Workbench {
     }
 
     /// The node a click at `p` picks.
-    pub(super) fn pick(
+    fn pick(
         &self,
         editor: &Editor,
         view: &ViewCamera,

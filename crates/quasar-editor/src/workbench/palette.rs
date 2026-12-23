@@ -30,7 +30,7 @@ pub fn palette_matches(actions: &[crate::ActionInfo], text: &str) -> Vec<crate::
 }
 
 /// Required argument names of an action.
-pub(super) fn required_args(info: &crate::ActionInfo) -> Vec<String> {
+fn required_args(info: &crate::ActionInfo) -> Vec<String> {
     info.args
         .get("required")
         .and_then(Value::as_array)

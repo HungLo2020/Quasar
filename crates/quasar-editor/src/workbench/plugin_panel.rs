@@ -250,7 +250,7 @@ pub(super) fn field_request(
 pub const IMAGE_BASE: u64 = 0x494d_0000_0000; // "IM"
 
 /// A stable image ID for a picture file.
-pub(super) fn image_id(file: &std::path::Path) -> u64 {
+fn image_id(file: &std::path::Path) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     file.hash(&mut h);
@@ -258,7 +258,7 @@ pub(super) fn image_id(file: &std::path::Path) -> u64 {
 }
 
 /// How tall a plugin item is in a panel with rows `row` units tall.
-pub(super) fn item_height(item: &PanelItem, row: f32) -> f32 {
+fn item_height(item: &PanelItem, row: f32) -> f32 {
     match item {
         PanelItem::Image { size, label, .. } => {
             let text = if label.is_empty() {

@@ -141,7 +141,7 @@ impl Workbench {
         std::mem::take(&mut self.out)
     }
 
-    pub(super) fn press_chord(&mut self, editor: &mut Editor, chord: &str) {
+    fn press_chord(&mut self, editor: &mut Editor, chord: &str) {
         if self.flying() {
             return;
         }

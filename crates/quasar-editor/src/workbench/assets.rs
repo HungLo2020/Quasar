@@ -71,7 +71,7 @@ pub(super) fn asset_items(browser: &AssetBrowser, folder: &str) -> Vec<AssetItem
 
 /// The edit that makes `id` of the material `file`: if that is a material,
 /// and the node is a mesh.
-pub(super) fn made_of(editor: &Editor, id: &str, file: &str) -> Option<EditorAction> {
+fn made_of(editor: &Editor, id: &str, file: &str) -> Option<EditorAction> {
     let node = editor.scene().node(id)?;
     let fits = Placeable::of(file) == Some(Placeable::Material);
     (fits && node.components.contains_key("Mesh")).then(|| {

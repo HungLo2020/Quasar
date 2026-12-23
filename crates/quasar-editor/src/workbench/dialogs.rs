@@ -231,7 +231,7 @@ pub(super) fn build_help(
     help_close(ui, dialog, close, row);
 }
 
-pub(super) fn help_close(ui: &mut Ui, dialog: NodeId, close: ActionId, row: f32) {
+fn help_close(ui: &mut Ui, dialog: NodeId, close: ActionId, row: f32) {
     let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
     let buttons = add(ui, dialog, hstack(8.0, Edges::ZERO), line);
     add(ui, buttons, Widget::Spacer, LayoutItem::fill());

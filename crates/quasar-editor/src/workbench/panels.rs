@@ -20,7 +20,7 @@ pub(super) struct PanelState<'a> {
 
 /// A column that fills `parent` and scrolls. It keeps its place while the UI
 /// is rebuilt with the same `key`.
-pub(super) fn scroll_panel(ui: &mut Ui, parent: NodeId, key: &str) -> NodeId {
+fn scroll_panel(ui: &mut Ui, parent: NodeId, key: &str) -> NodeId {
     let panel = Widget::Panel {
         layout: PanelLayout::Stack {
             direction: StackDirection::Vertical,
