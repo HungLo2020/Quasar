@@ -698,7 +698,8 @@ impl Loop<'_> {
 
 /// Runs a server app until a system requests exit, its [`ServerHandle`]
 /// asks it to stop or [`ServerRun::max_ticks`] ticks ran, then runs
-/// `Shutdown`. Returns the exit code.
+/// `Shutdown`. Returns the exit code; an error passed to `AppExit::fail` is
+/// printed to standard error.
 ///
 /// Each iteration runs [`ServerRun::order`] (by default `Input`, the due
 /// ticks, then `BetweenTicks` until the [`TickDeadline`]) and then sleeps
@@ -755,6 +756,7 @@ pub fn run_server(mut app: App, run: ServerRun) -> i32 {
     }
     handle.set_status(ServerStatus::Stopping);
     app.shutdown();
+    crate::run::print_error(&app);
     let code = app.exit_requested().unwrap_or(0);
     handle.set_status(match app.exit_error() {
         Some(error) => ServerStatus::Failed(error.to_owned()),

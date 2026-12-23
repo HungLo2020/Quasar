@@ -130,7 +130,9 @@ impl AppExit {
 
     /// Asks the app to exit with code 1 because of `error` (unless an exit
     /// was already requested). [`run_windowed`](crate::run_windowed) returns
-    /// the error; headless hosts read it with [`App::exit_error`].
+    /// the error, [`run_headless`](crate::run_headless) and
+    /// [`run_server`](crate::run_server) print it; a host with a loop of its
+    /// own reads it with [`App::exit_error`].
     pub fn fail(&mut self, error: impl std::fmt::Display) {
         if self.code.is_none() {
             self.code = Some(1);
@@ -149,8 +151,8 @@ impl AppExit {
     }
 }
 
-/// The network role of an app (a resource). Transports and replication
-/// arrive with `quasar-replicate`; the role is the switch they read.
+/// The network role of an app (a resource), which `quasar-replicate` and
+/// multiplayer games go by.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Role {
     /// A standalone game with no networking.
@@ -185,15 +187,27 @@ pub trait Plugin: Send + Sync + 'static {
     /// Called once after every plugin was built, before the first frame.
     fn finish(&self, _app: &mut App) {}
 
-    /// Unique name; a plugin with the same name is only added once.
+    /// The name for [`App::has_plugin`].
     fn name(&self) -> &str {
         type_name::<Self>()
+    }
+
+    /// Whether adding a plugin of this type with the same name again does
+    /// nothing.
+    fn is_unique(&self) -> bool {
+        true
     }
 }
 
 impl<F: Fn(&mut App) + Send + Sync + 'static> Plugin for F {
     fn build(&self, app: &mut App) {
         self(app)
+    }
+
+    // Two function pointers, or two closures that captured something, may do
+    // different things although they have the same type.
+    fn is_unique(&self) -> bool {
+        size_of::<F>() == 0
     }
 }
 
@@ -250,7 +264,8 @@ plugin_tuples!(A, B, C, D, E, F, G, H);
 /// ```
 pub struct App {
     world: World,
-    plugin_names: HashSet<String>,
+    /// By type and name.
+    plugin_names: HashSet<(TypeId, String)>,
     plugins: Vec<Box<dyn Plugin>>,
     modes: HashMap<InternedScheduleLabel, ScheduleMode>,
     ordered_next: HashMap<InternedScheduleLabel, u32>,
@@ -451,15 +466,18 @@ impl App {
         self
     }
 
-    /// Adds a plugin, or a tuple of plugins. A plugin whose
-    /// [`Plugin::name`] was already added is skipped.
+    /// Adds a plugin, or a tuple of plugins. One of the same type and
+    /// [`Plugin::name`] as an earlier one is skipped, so several plugins can
+    /// add what they all need. Function pointers and closures that captured
+    /// something are always added.
     pub fn add_plugins<M>(&mut self, plugins: impl Plugins<M>) -> &mut Self {
         plugins.add_to(self);
         self
     }
 
     fn add_plugin<P: Plugin>(&mut self, plugin: P) {
-        if !self.plugin_names.insert(plugin.name().to_owned()) {
+        let key = (TypeId::of::<P>(), plugin.name().to_owned());
+        if !self.plugin_names.insert(key) && plugin.is_unique() {
             return;
         }
         plugin.build(self);
@@ -468,7 +486,7 @@ impl App {
 
     /// Whether a plugin with this name was added.
     pub fn has_plugin(&self, name: &str) -> bool {
-        self.plugin_names.contains(name)
+        self.plugin_names.iter().any(|(_, known)| known == name)
     }
 
     /// Inserts a resource.
@@ -583,11 +601,12 @@ impl App {
             return;
         }
         self.started = true;
-        let plugins = std::mem::take(&mut self.plugins);
-        for plugin in &plugins {
-            plugin.finish(self);
+        // One that is finished may add others.
+        while !self.plugins.is_empty() {
+            for plugin in std::mem::take(&mut self.plugins) {
+                plugin.finish(self);
+            }
         }
-        self.plugins = plugins;
         self.world.run_schedule(Startup);
         states::apply(&mut self.world);
     }
@@ -718,13 +737,8 @@ impl App {
 
     /// The second half of a frame: `Frame`, `Extract` and `Render`.
     pub fn end_frame(&mut self) {
-        self.world.run_schedule(PreFrame);
-        self.world.run_schedule(Frame);
-        states::apply(&mut self.world);
-        self.keep_input_for_tick();
-        self.world.run_schedule(Extract);
-        self.world.run_schedule(Render);
-        self.world.clear_trackers();
+        self.end_frame_without_render();
+        self.render();
     }
 
     /// The second half of a frame without `Render` (the windowed runner calls
@@ -735,17 +749,18 @@ impl App {
         states::apply(&mut self.world);
         self.keep_input_for_tick();
         self.world.run_schedule(Extract);
+        // Not in `render`, which a hidden window skips.
+        self.world.clear_trackers();
     }
 
     /// Runs the `Render` schedule.
     pub fn render(&mut self) {
         self.world.run_schedule(Render);
-        self.world.clear_trackers();
     }
 
     /// Runs exactly one fixed tick (`PreTick`, `FixedTick`, `PostTick`)
-    /// regardless of the clock's timing. Lock-step drivers and tests call
-    /// this directly.
+    /// regardless of the clock's timing. Messages and removals are kept until
+    /// a frame passes; without frames, use [`App::step_tick`].
     pub fn fixed_tick(&mut self) {
         self.startup();
         self.world.resource_mut::<Clock>().begin_tick();
@@ -755,6 +770,19 @@ impl App {
         self.world.run_schedule(TickEnd);
         states::apply(&mut self.world);
         self.world.run_schedule(AfterTick);
+    }
+
+    /// Runs one fixed tick for a game that has no frames (lock-step sessions,
+    /// comparisons): it also moves messages on and forgets old removals, as a
+    /// frame would. What a tick sends or removes can be read until the end of
+    /// the next one.
+    pub fn step_tick(&mut self) {
+        self.startup();
+        self.world
+            .run_system_cached(message_update_system)
+            .expect("messages move on");
+        self.world.clear_trackers();
+        self.fixed_tick();
     }
 
     /// Runs the `FrozenTick` schedule once (the work that continues while the

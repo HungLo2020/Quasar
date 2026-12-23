@@ -1,3 +1,4 @@
+use crate::app::CombinedError;
 use crate::{AppContext, AppPhase, Application, Flow, TimingInfo};
 use quasar_input::{FrameInput, InputState};
 use std::{error::Error, time::Duration};
@@ -207,19 +208,3 @@ fn context<'a>(
         wakes,
     }
 }
-
-#[derive(Debug)]
-struct CombinedError {
-    primary: Box<dyn Error>,
-    cleanup: Box<dyn Error>,
-}
-impl std::fmt::Display for CombinedError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "{}; shutdown also failed: {}",
-            self.primary, self.cleanup
-        )
-    }
-}
-impl Error for CombinedError {}

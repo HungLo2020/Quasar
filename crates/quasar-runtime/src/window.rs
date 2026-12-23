@@ -18,7 +18,8 @@ pub struct WindowSize {
 /// Window state that systems read (a resource).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowState {
-    /// The cursor is captured (hidden and locked to the window).
+    /// The cursor is captured (hidden and locked to the window). A window
+    /// that loses focus lets go of it.
     pub cursor_captured: bool,
     /// The window has keyboard focus.
     pub focused: bool,
@@ -81,6 +82,5 @@ pub fn init_window_resources(app: &mut App) {
         .init_resource::<WindowRequests>();
     #[cfg(feature = "desktop")]
     app.init_resource::<crate::run::WindowEvents>()
-        .init_resource::<crate::run::DeviceEvents>()
-        .init_resource::<crate::run::NativeEvents>();
+        .init_resource::<crate::run::DeviceEvents>();
 }

@@ -1,3 +1,4 @@
+use crate::app::CombinedError;
 use crate::wake::Wakes;
 use crate::windows::{Request, Secondary, WindowKey, Windows};
 use crate::{
@@ -119,16 +120,6 @@ enum Clock {
     Variable,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Lifecycle {
-    Uninitialized,
-    SettingUp,
-    Ready,
-    Suspended,
-    Failed,
-    Shutdown,
-}
-
 /// Runs a desktop application using an ordinary winit event loop.
 ///
 /// The runner owns one `GameWindow`; applications own their GAL, renderer,
@@ -177,7 +168,7 @@ pub fn run<A: DesktopApplication>(application: A, config: AppConfig) -> Result<(
         focus_changed: None,
         redraw_pending: false,
         setup_attempted: false,
-        lifecycle: Lifecycle::Uninitialized,
+        shut_down: false,
         error: None,
     };
     let event_loop_result = event_loop.run_app(&mut runner);
@@ -211,7 +202,7 @@ struct Runner<A> {
     focus_changed: Option<bool>,
     redraw_pending: bool,
     setup_attempted: bool,
-    lifecycle: Lifecycle,
+    shut_down: bool,
     error: Option<Box<dyn Error>>,
 }
 
@@ -260,9 +251,6 @@ impl<A: DesktopApplication> Runner<A> {
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: impl Into<Box<dyn Error>>) {
         if self.error.is_none() {
             self.error = Some(error.into());
-        }
-        if self.lifecycle != Lifecycle::Shutdown {
-            self.lifecycle = Lifecycle::Failed;
         }
         event_loop.exit();
     }
@@ -448,16 +436,12 @@ fn defer_tick(clock: &mut Clock) {
 /// over one of its windows.
 const FILE_DRAG_FRAME: Duration = Duration::from_millis(16);
 
-/// Wait until the next tick/deadline, bounded by `max_frame_wait`, and padded to
-/// the configured minimum frame interval.
+/// How long after the start of one frame the next one is due: at the next
+/// tick/deadline, bounded by `max_frame_wait`, but not before the configured
+/// minimum frame interval.
 /// With [`FramePacing::Poll`] only the frame interval pads. `asked` is the time
 /// until the frame the application asked for; `None` waits for an event.
-fn next_wait(
-    clock: &Clock,
-    last_elapsed: Duration,
-    asked: Option<Duration>,
-    config: &AppConfig,
-) -> Option<Duration> {
+fn next_wait(clock: &Clock, asked: Option<Duration>, config: &AppConfig) -> Option<Duration> {
     let wait = match (config.pacing, clock) {
         (FramePacing::Idle, Clock::Fixed(clock)) => clock.until_next_tick(),
         (FramePacing::Idle, Clock::Variable) => asked?,
@@ -468,9 +452,13 @@ fn next_wait(
         (FramePacing::Wait, Clock::Variable) => config.max_frame_wait,
     };
     let wait = asked.map_or(wait, |asked| wait.min(asked));
-    Some(config.frame_interval.map_or(wait, |interval| {
-        wait.max(interval.saturating_sub(last_elapsed))
-    }))
+    Some(wait.max(config.frame_interval.unwrap_or_default()))
+}
+
+/// When the next frame may start, if an event came before that.
+fn too_early(config: &AppConfig, last_frame: Option<Instant>, now: Instant) -> Option<Instant> {
+    let next = last_frame?.checked_add(config.frame_interval?)?;
+    (now < next).then_some(next)
 }
 
 impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
@@ -495,7 +483,6 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
         }
         let first_window = !self.setup_attempted;
         self.window = Some(window);
-        self.lifecycle = Lifecycle::SettingUp;
         self.frame_input
             .capture(&self.window.as_ref().unwrap().input, 0);
         let timing = self.timing(0, None);
@@ -521,7 +508,6 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
         self.last_elapsed = Duration::ZERO;
         self.focus_changed = None;
         self.redraw_pending = false;
-        self.lifecycle = Lifecycle::Ready;
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -617,6 +603,10 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
         }
 
         let now = Instant::now();
+        if let Some(next) = too_early(&self.config, self.last_frame, now) {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+            return;
+        }
         self.wakes.begin_frame(now);
         self.last_elapsed = self
             .last_frame
@@ -764,12 +754,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
             self.wakes.after(now, FILE_DRAG_FRAME);
         }
 
-        let wait = next_wait(
-            &self.clock,
-            self.last_elapsed,
-            self.wakes.until(now),
-            &self.config,
-        );
+        let wait = next_wait(&self.clock, self.wakes.until(now), &self.config);
         event_loop.set_control_flow(match wait {
             None => ControlFlow::Wait,
             Some(Duration::ZERO) => ControlFlow::Poll,
@@ -801,7 +786,6 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
         self.last_frame = None;
         self.last_elapsed = Duration::ZERO;
         self.redraw_pending = false;
-        self.lifecycle = Lifecycle::Suspended;
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
@@ -810,7 +794,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
         {
             self.error = Some(Box::new(error));
         }
-        if self.setup_attempted && self.lifecycle != Lifecycle::Shutdown {
+        if self.setup_attempted && !self.shut_down {
             let timing = self.timing(0, None);
             let shutdown_result = self.with_context(timing, AppPhase::Shutdown, |app, context| {
                 app.shutdown(context)
@@ -826,26 +810,10 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
                 }
             }
         }
-        self.lifecycle = Lifecycle::Shutdown;
+        self.shut_down = true;
         self.window.take();
     }
 }
-
-#[derive(Debug)]
-struct CombinedError {
-    primary: Box<dyn Error>,
-    cleanup: Box<dyn Error>,
-}
-impl std::fmt::Display for CombinedError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "{}; cleanup also failed: {}",
-            self.primary, self.cleanup
-        )
-    }
-}
-impl Error for CombinedError {}
 
 fn make_context<'a>(
     window: Option<&'a GameWindow>,
@@ -1010,12 +978,9 @@ mod tests {
             pacing: FramePacing::Poll,
             ..AppConfig::default()
         };
+        assert_eq!(next_wait(&clock, None, &poll), Some(Duration::ZERO));
         assert_eq!(
-            next_wait(&clock, Duration::ZERO, None, &poll),
-            Some(Duration::ZERO)
-        );
-        assert_eq!(
-            next_wait(&Clock::Variable, Duration::ZERO, None, &poll),
+            next_wait(&Clock::Variable, None, &poll),
             Some(Duration::ZERO)
         );
         let limited = AppConfig {
@@ -1023,8 +988,8 @@ mod tests {
             ..poll
         };
         assert_eq!(
-            next_wait(&clock, Duration::from_millis(1), None, &limited),
-            Some(Duration::from_millis(3))
+            next_wait(&clock, None, &limited),
+            Some(Duration::from_millis(4))
         );
     }
 
@@ -1040,23 +1005,23 @@ mod tests {
             Clock::Fixed(clock) => clock.step(),
             Clock::Variable => unreachable!(),
         };
-        // A fresh accumulator would wait one step (16.6 ms), but the minimum
-        // frame interval pads it to 35 ms.
+        // A fresh accumulator would wait one step (16.6 ms).
         assert_eq!(
-            next_wait(&clock, Duration::from_millis(5), None, &framed),
-            Some(Duration::from_millis(35))
+            next_wait(&clock, None, &framed),
+            Some(Duration::from_millis(40))
         );
-        // Elapsed time already exceeds the interval: do not add a negative delay.
-        assert_eq!(
-            next_wait(&clock, Duration::from_millis(45), None, &framed),
-            Some(step)
-        );
+        // An interval shorter than that adds nothing.
+        let faster = AppConfig {
+            frame_interval: Some(Duration::from_millis(5)),
+            ..framed
+        };
+        assert_eq!(next_wait(&clock, None, &faster), Some(step));
         let capped = AppConfig {
             max_frame_wait: Duration::from_millis(16),
             ..AppConfig::default()
         };
         assert_eq!(
-            next_wait(&clock, Duration::ZERO, None, &capped),
+            next_wait(&clock, None, &capped),
             Some(Duration::from_millis(16))
         );
         let variable = AppConfig {
@@ -1064,25 +1029,36 @@ mod tests {
             ..AppConfig::default()
         };
         assert_eq!(
-            next_wait(&Clock::Variable, Duration::ZERO, None, &variable),
+            next_wait(&Clock::Variable, None, &variable),
             Some(Duration::from_millis(4))
         );
     }
 
     #[test]
+    fn an_event_does_not_start_a_frame_before_the_interval_is_over() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let limited = AppConfig {
+            frame_interval: Some(ms(40)),
+            ..AppConfig::default()
+        };
+        let last = Some(now);
+        assert_eq!(too_early(&limited, last, now + ms(10)), Some(now + ms(40)));
+        assert_eq!(too_early(&limited, last, now + ms(40)), None);
+        assert_eq!(too_early(&limited, None, now), None);
+        assert_eq!(too_early(&AppConfig::default(), last, now), None);
+    }
+
+    #[test]
     fn idle_pacing_sleeps_until_something_is_due() {
         let idle = AppConfig::for_program(WindowConfig::default());
-        let none = Duration::ZERO;
-        assert_eq!(next_wait(&Clock::Variable, none, None, &idle), None);
+        assert_eq!(next_wait(&Clock::Variable, None, &idle), None);
         let blink = Duration::from_millis(500);
-        assert_eq!(
-            next_wait(&Clock::Variable, none, Some(blink), &idle),
-            Some(blink)
-        );
+        assert_eq!(next_wait(&Clock::Variable, Some(blink), &idle), Some(blink));
         // A game's timer also cuts an ordinary wait short.
         let soon = Duration::from_millis(1);
         assert_eq!(
-            next_wait(&Clock::Variable, none, Some(soon), &AppConfig::default()),
+            next_wait(&Clock::Variable, Some(soon), &AppConfig::default()),
             Some(soon)
         );
         let error = run(

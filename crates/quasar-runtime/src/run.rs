@@ -34,8 +34,9 @@ impl HeadlessRun {
 }
 
 /// Runs the app without a window or GPU (dedicated servers, bots, CI).
-/// Returns the exit code requested by a system, or 0. With real time the loop
-/// sleeps until the next tick is due instead of spinning.
+/// Returns the exit code requested by a system, or 0; an error passed to
+/// [`AppExit::fail`](crate::AppExit::fail) is printed to standard error. With
+/// real time the loop sleeps until the next tick is due instead of spinning.
 pub fn run_headless(mut app: App, run: HeadlessRun) -> i32 {
     app.set_time_source(run.time);
     let mut frames = 0;
@@ -60,13 +61,19 @@ pub fn run_headless(mut app: App, run: HeadlessRun) -> i32 {
         }
     };
     app.shutdown();
+    print_error(&app);
     code
 }
 
+/// Prints why the app ended, for a runner that returns only a code.
+pub(crate) fn print_error(app: &App) {
+    if let Some(error) = app.exit_error() {
+        eprintln!("quasar-runtime: {error}");
+    }
+}
+
 #[cfg(feature = "desktop")]
-pub use desktop::{
-    DeviceEvents, NativeEvent, NativeEvents, PrimaryWindow, WindowEvents, run_windowed,
-};
+pub use desktop::{DeviceEvents, PrimaryWindow, WindowEvents, run_windowed};
 
 #[cfg(feature = "desktop")]
 mod desktop {
@@ -103,22 +110,6 @@ mod desktop {
     /// [`WindowState::focused`].
     #[derive(Resource, Clone, Debug, Default)]
     pub struct DeviceEvents(pub Vec<DeviceEvent>);
-
-    /// One native event, window or device.
-    #[derive(Clone, Debug)]
-    pub enum NativeEvent {
-        /// An event for the window.
-        Window(WindowEvent),
-        /// A raw device event.
-        Device(DeviceEvent),
-    }
-
-    /// Window and device events since the previous frame in the order they
-    /// arrived (a resource), for systems that need their relative order
-    /// (a click between two raw motions). [`WindowEvents`] and
-    /// [`DeviceEvents`] hold the same events split by kind.
-    #[derive(Resource, Clone, Debug, Default)]
-    pub struct NativeEvents(pub Vec<NativeEvent>);
 
     /// An error from the windowed runner (invalid bindings).
     #[derive(Debug)]
@@ -162,9 +153,10 @@ mod desktop {
                 .copied()
                 .unwrap_or_default();
             state.focused = context.focused;
-            if context.focus_changed.is_some() {
-                state.focus_changed = context.focus_changed;
-            }
+            // The window lets go of the cursor by itself when it loses focus.
+            state.cursor_captured = context
+                .window
+                .is_some_and(|window| window.cursor_capture().is_captured());
             state.fullscreen = context.window.is_some_and(GameWindow::fullscreen);
             state.drawable = context.drawable();
             world.insert_resource(state);
@@ -226,6 +218,8 @@ mod desktop {
 
         fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, WindowedError> {
             self.sync(context);
+            let world = self.app.world_mut();
+            world.resource_mut::<WindowState>().focus_changed = context.focus_changed;
             // Swap the runner's snapshot in and out: no per-frame copies.
             std::mem::swap(
                 &mut self.app.world_mut().resource_mut::<Input>().0,
@@ -246,14 +240,9 @@ mod desktop {
                 &mut self.app.world_mut().resource_mut::<Input>().0,
                 context.input,
             );
-            self.app
-                .world_mut()
-                .resource_mut::<WindowState>()
-                .focus_changed = None;
             let world = self.app.world_mut();
             world.resource_mut::<WindowEvents>().0.clear();
             world.resource_mut::<DeviceEvents>().0.clear();
-            world.resource_mut::<NativeEvents>().0.clear();
             self.apply_requests(context);
             context.request_redraw();
             Ok(self.flow())
@@ -316,10 +305,6 @@ mod desktop {
             }
             let world = self.app.world_mut();
             world.resource_mut::<WindowEvents>().0.push(event.clone());
-            world
-                .resource_mut::<NativeEvents>()
-                .0
-                .push(NativeEvent::Window(event.clone()));
             Ok(())
         }
 
@@ -330,10 +315,6 @@ mod desktop {
         ) -> Result<(), WindowedError> {
             let world = self.app.world_mut();
             world.resource_mut::<DeviceEvents>().0.push(event.clone());
-            world
-                .resource_mut::<NativeEvents>()
-                .0
-                .push(NativeEvent::Device(event.clone()));
             Ok(())
         }
     }
@@ -365,5 +346,67 @@ mod desktop {
             return Err(error.into());
         }
         Ok(code.load(Ordering::Relaxed))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::app::Frame;
+        use quasar_app::{HeadlessConfig, run_headless};
+
+        #[derive(Resource, Default)]
+        struct Seen(Vec<Option<bool>>);
+
+        /// Gives a windowed app the contexts of a window that lost its focus
+        /// before the first frame.
+        struct Unfocused(Windowed);
+
+        impl Application for Unfocused {
+            type Error = WindowedError;
+
+            fn setup(&mut self, context: &mut AppContext<'_>) -> Result<(), WindowedError> {
+                self.0.setup(context)
+            }
+
+            fn frame_update(
+                &mut self,
+                context: &mut AppContext<'_>,
+            ) -> Result<Flow, WindowedError> {
+                context.focus_changed = (context.frame == 1).then_some(false);
+                self.0.frame_update(context)?;
+                self.0.render(context)
+            }
+
+            fn shutdown(&mut self, _: &mut AppContext<'_>) -> Result<(), WindowedError> {
+                let seen = &self.0.app.world().resource::<Seen>().0;
+                assert_eq!(seen[..], [Some(false), None, None]);
+                Ok(())
+            }
+        }
+
+        #[test]
+        fn a_change_of_focus_is_seen_in_one_frame() {
+            let mut app = App::new();
+            init_window_resources(&mut app);
+            app.init_resource::<Seen>().add_systems(
+                Frame,
+                |window: Res<WindowState>, mut seen: ResMut<Seen>| {
+                    seen.0.push(window.focus_changed)
+                },
+            );
+            let windowed = Windowed {
+                app,
+                #[cfg(feature = "gamepads")]
+                gamepads: None,
+                bindings_generation: 0,
+                code: Arc::default(),
+                error: Arc::default(),
+            };
+            let config = HeadlessConfig {
+                ticks: 3,
+                ..HeadlessConfig::default()
+            };
+            run_headless(Unfocused(windowed), config).unwrap();
+        }
     }
 }

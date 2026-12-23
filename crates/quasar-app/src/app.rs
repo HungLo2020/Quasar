@@ -2,6 +2,23 @@ use quasar_core::FixedStepConfig;
 use quasar_input::FrameInput;
 use std::{error::Error, time::Duration};
 
+/// Two errors: why the application ended, and what went wrong after that.
+#[derive(Debug)]
+pub(crate) struct CombinedError {
+    pub primary: Box<dyn Error>,
+    pub cleanup: Box<dyn Error>,
+}
+impl std::fmt::Display for CombinedError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{}; cleanup also failed: {}",
+            self.primary, self.cleanup
+        )
+    }
+}
+impl Error for CombinedError {}
+
 /// Result of a frame update, fixed tick, or lifecycle request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Flow {

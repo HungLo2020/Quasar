@@ -1,5 +1,5 @@
-//! Deterministic mode: ordered tick schedules, RNG streams, a math policy and
-//! per-tick state hashing with divergence reports.
+//! Deterministic mode: ordered tick schedules, RNG streams and per-tick state
+//! hashing with divergence reports.
 //!
 //! Add the [`Determinism`] plugin, then register what makes up the
 //! simulation state with [`DeterminismExt::hash_component`] and
@@ -10,9 +10,11 @@
 
 use crate::app::{App, FixedTick, Plugin, PostTick, PreTick, ScheduleMode, TickEnd};
 use crate::clock::Clock;
-use quasar_core::{MathPolicy, OrderedMap, RandomSource, Rng, StdMath};
+use quasar_core::{OrderedMap, RandomSource, Rng};
+use quasar_ecs::entity_disabling::DefaultQueryFilters;
 use quasar_ecs::ids::{GameUuid, NetworkId};
 use quasar_ecs::prelude::*;
+use quasar_ecs::query::FilteredAccess;
 use quasar_sim::{StateHash, StateHasher};
 use std::fmt;
 use std::time::Duration;
@@ -208,16 +210,6 @@ impl StableHash for RngStreams {
     }
 }
 
-/// The simulation's math policy (a resource); [`StdMath`] by default.
-#[derive(Resource)]
-pub struct Math(pub Box<dyn MathPolicy>);
-
-impl Default for Math {
-    fn default() -> Self {
-        Self(Box::new(StdMath))
-    }
-}
-
 type HashFn = Box<dyn FnMut(&mut World, &mut StateHasher) + Send + Sync>;
 
 /// The registered parts of the simulation state (a resource).
@@ -238,39 +230,48 @@ pub struct TickHash {
 }
 
 /// Per-tick state hashes (a resource).
-#[derive(Resource, Debug, Default, Clone)]
+#[derive(Resource, Debug, Clone)]
 pub struct TickJournal {
+    /// Up to twice as many as `limit`, so that the old ones go all at once.
     records: Vec<TickHash>,
-    limit: Option<usize>,
+    limit: usize,
+}
+
+impl Default for TickJournal {
+    /// Keeps the last [`TickJournal::LIMIT`] ticks.
+    fn default() -> Self {
+        Self::with_limit(Self::LIMIT)
+    }
 }
 
 impl TickJournal {
-    /// Keeps at most `limit` most recent ticks (unbounded by default).
+    /// How many ticks a journal keeps unless told otherwise: an hour at 20
+    /// ticks a second.
+    pub const LIMIT: usize = 72_000;
+
+    /// Keeps the last `limit` ticks (`usize::MAX`: all of them).
     pub fn with_limit(limit: usize) -> Self {
         Self {
             records: Vec::new(),
-            limit: Some(limit),
+            limit,
         }
     }
 
     /// The recorded ticks, oldest first.
     pub fn records(&self) -> &[TickHash] {
-        &self.records
+        &self.records[self.records.len().saturating_sub(self.limit)..]
     }
 
     /// The most recent tick's hash.
     pub fn last(&self) -> Option<&TickHash> {
-        self.records.last()
+        self.records().last()
     }
 
     /// Adds a record (used by the runtime; also for loading a saved journal).
     pub fn push(&mut self, record: TickHash) {
         self.records.push(record);
-        if let Some(limit) = self.limit
-            && self.records.len() > limit
-        {
-            let excess = self.records.len() - limit;
-            self.records.drain(..excess);
+        if self.records.len() >= self.limit.saturating_mul(2) {
+            self.records.drain(..self.records.len() - self.limit);
         }
     }
 
@@ -278,8 +279,8 @@ impl TickJournal {
     /// comparing ticks both journals recorded.
     pub fn first_divergence(&self, actual: &TickJournal) -> Option<Divergence> {
         let theirs: std::collections::HashMap<u64, &TickHash> =
-            actual.records.iter().map(|r| (r.tick, r)).collect();
-        for expected in &self.records {
+            actual.records().iter().map(|r| (r.tick, r)).collect();
+        for expected in self.records() {
             let Some(got) = theirs.get(&expected.tick) else {
                 continue;
             };
@@ -336,8 +337,8 @@ impl fmt::Display for Divergence {
 /// Deterministic mode.
 ///
 /// * `PreTick`, `FixedTick` and `PostTick` become [`ScheduleMode::Ordered`].
-/// * Inserts [`RngStreams`] seeded with `seed`, [`Math`], [`StateParts`] and
-///   a [`TickJournal`], and hashes the registered state after every tick.
+/// * Inserts [`RngStreams`] seeded with `seed`, [`StateParts`] and a
+///   [`TickJournal`], and hashes the registered state after every tick.
 #[derive(Clone, Copy, Debug)]
 pub struct Determinism {
     /// The world seed.
@@ -350,16 +351,13 @@ impl Plugin for Determinism {
             .set_schedule_mode(FixedTick, ScheduleMode::Ordered)
             .set_schedule_mode(PostTick, ScheduleMode::Ordered)
             .insert_resource(RngStreams::new(self.seed))
-            .init_resource::<Math>()
             .init_resource::<StateParts>()
             .init_resource::<TickJournal>()
             .add_systems(TickEnd, record_tick_hash);
     }
 }
 
-/// Hashes the registered state into the journal.
-pub fn record_tick_hash(world: &mut World) {
-    let tick = world.resource::<Clock>().tick();
+fn hash_parts(world: &mut World) -> (StateHash, Vec<(&'static str, StateHash)>) {
     let mut parts = world.remove_resource::<StateParts>().unwrap_or_default();
     let mut total = StateHasher::new();
     let mut hashes = Vec::with_capacity(parts.parts.len());
@@ -372,28 +370,26 @@ pub fn record_tick_hash(world: &mut World) {
         hashes.push((*name, part));
     }
     world.insert_resource(parts);
-    world.resource_mut::<TickJournal>().push(TickHash {
-        tick,
-        total: total.finish(),
-        parts: hashes,
-    });
+    (total.finish(), hashes)
 }
 
-/// Hashes the whole registered state now (outside the per-tick journal).
+/// Hashes the registered state into the journal.
+pub fn record_tick_hash(world: &mut World) {
+    let tick = world.resource::<Clock>().tick();
+    let (total, parts) = hash_parts(world);
+    let mut journal = world.resource_mut::<TickJournal>();
+    journal.push(TickHash { tick, total, parts });
+}
+
+/// Hashes the whole registered state now, as [`TickHash::total`].
 pub fn state_hash(world: &mut World) -> StateHash {
-    let mut parts = world.remove_resource::<StateParts>().unwrap_or_default();
-    let mut total = StateHasher::new();
-    for (name, hash) in &mut parts.parts {
-        total.write(name.as_bytes());
-        hash(world, &mut total);
-    }
-    world.insert_resource(parts);
-    total.finish()
+    hash_parts(world).0
 }
 
 /// Registration of state parts on [`App`].
 pub trait DeterminismExt {
-    /// Hashes every entity's `C` each tick, in entity order.
+    /// Hashes every entity's `C` each tick, in entity order, also of those
+    /// that queries leave out because they rest.
     fn hash_component<C: Component + StableHash>(&mut self) -> &mut Self;
     /// Hashes the resource `R` each tick (if present).
     fn hash_resource<R: Resource + StableHash>(&mut self) -> &mut Self;
@@ -409,7 +405,18 @@ impl DeterminismExt for App {
     fn hash_component<C: Component + StableHash>(&mut self) -> &mut Self {
         let mut state: Option<QueryState<(Entity, &C)>> = None;
         self.hash_state(std::any::type_name::<C>(), move |world, h| {
-            let q = state.get_or_insert_with(|| world.query::<(Entity, &C)>());
+            let q = state.get_or_insert_with(|| {
+                // Asking for whether they rest makes a query leave none out.
+                let mut access = FilteredAccess::default();
+                if let Some(filters) = world.get_resource::<DefaultQueryFilters>() {
+                    for resting in filters.disabling_ids() {
+                        access.access_mut().add_archetypal(resting);
+                    }
+                }
+                let mut query = QueryBuilder::new(world);
+                query.extend_access(access);
+                query.build()
+            });
             let mut rows: Vec<(u64, StateHash)> = q
                 .iter(world)
                 .map(|(e, c)| {

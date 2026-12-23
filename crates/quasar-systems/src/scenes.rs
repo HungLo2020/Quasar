@@ -106,7 +106,7 @@ pub struct SceneSystems;
 impl Plugin for ScenesPlugin {
     fn build(&self, app: &mut App) {
         if !app.world().contains_resource::<EngineJobs>() {
-            app.add_plugins(JobsPlugin { workers: Some(0) });
+            app.add_plugins(JobsPlugin::default());
         }
         let mut scenes = Scenes::default();
         scenes.files.folder = self.folder.clone();
