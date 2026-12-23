@@ -174,6 +174,28 @@ On a `Character` it makes a swimmer: set `Character::swim` to go up and down. `I
 tells how deep something is in, and `LiquidTouched` that it went in or came out.
 `Waters` in a system answers for places: `waters.surface(x, z)` and `waters.depth(point)`.
 
+## Sky and water without components
+
+What all of this looks like at a moment is in
+[`quasar-outdoors`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-outdoors/README.md),
+which knows no entities. The components hold its types.
+
+```rust
+use quasar_math::Vec3;
+use quasar_outdoors::{Sky, SkyNow, Water, WaterSurface, WeatherKind};
+
+let rain = WeatherKind::built_in("rain").unwrap();
+let evening = SkyNow::at(&Sky::default(), 18.5, Some(&rain), seconds);
+
+let sea = Water::sea();
+let surface = WaterSurface::new(&sea, Vec3::ZERO, evening.wind, seconds.into());
+let deep = surface.depth(boat);
+```
+
+`WeatherRun` does what `Weather` does over time, and `WaterSurface::soak` tells how deep a
+box is in. To draw it with `quasar-render-3d`, make a `SkyScene::new` of the `SkyNow`,
+let `Falling::of` make the rain, and give `WaterRenderer` a `WaterScene`.
+
 ## Worlds that change
 
 Every field of these components may change while the game runs: the colors of the sky,

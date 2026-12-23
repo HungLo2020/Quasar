@@ -2173,6 +2173,11 @@ impl Voxels {
         &self.pool
     }
 
+    /// Those of all kinds of light. The shut sides are the same in each.
+    fn light_tables(&self) -> impl Iterator<Item = &LightTable> {
+        self.lights.iter().map(|l| &l.rules).chain(&self.whole_sky)
+    }
+
     fn light_table(&self, light: LightKind) -> Option<&LightTable> {
         let sky = light == LightKind::Sky;
         let mut lights = self.lights.iter().filter(|l| l.sky == sky);
@@ -2197,5 +2202,12 @@ impl LightProperties for Voxels {
     fn emission(&self, block: u32, channel: usize) -> u8 {
         let table = self.light_table(LightKind::Block(channel));
         table.map_or(0, |t| t.emission_of(block as u16))
+    }
+    fn blocks_face(&self, block: u32, face: Face) -> bool {
+        let mut tables = self.light_tables();
+        tables.next().is_some_and(|t| t.is_shut(block as u16, face))
+    }
+    fn has_face_blocking(&self) -> bool {
+        self.light_tables().any(LightTable::has_shut_sides)
     }
 }

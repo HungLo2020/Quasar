@@ -2,6 +2,7 @@
 use crate::props::ModelId;
 use quasar_assets::{AssetServer, CacheBudget, GltfLoader, Handle as AssetHandle, model::Model3D};
 use quasar_frame::{Gpu, GraphicsError, GraphicsResult, error};
+use quasar_math::Mat4;
 use quasar_physics::dim3::{Bounds3, RigidPose3, model_bounds, model_bounds_selected};
 use quasar_render_3d::*;
 use std::{
@@ -134,8 +135,8 @@ impl Models {
         Ok(())
     }
     pub fn fit(&self, id: ModelId, pose: RigidPose3, half: [f32; 3]) -> Mat4 {
-        Mat4(
-            self.bounds[&id]
+        Mat4::from_cols_array_2d(
+            &self.bounds[&id]
                 .fit_matrix(pose, half)
                 .expect("validated prop/model fit"),
         )

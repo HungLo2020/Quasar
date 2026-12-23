@@ -29,6 +29,12 @@ pub trait VoxelLight: Send + Sync {
     /// The light `block` gives off: white, or `channel` 0 red, 1 green and
     /// 2 blue.
     fn emission(&self, block: u16, channel: usize) -> u8;
+    /// Whether no light gets through this side of `block`, in or out, such as
+    /// the bottom of a slab. No side does this unless you say so.
+    fn blocks_face(&self, block: u16, face: Face) -> bool {
+        let _ = (block, face);
+        false
+    }
 }
 
 /// Light loses 1 on each step, or what the block dims if that is more. Full
@@ -71,6 +77,9 @@ pub(super) struct LightTable {
     dimmed: Vec<u8>,
     full: Vec<u8>,
     emission: Vec<u8>,
+    /// One bit for each side that light can't get through. Empty if no block
+    /// has such a side.
+    sides: Vec<u8>,
 }
 
 impl LightTable {
@@ -86,6 +95,14 @@ impl LightTable {
             let cost = |b| rules.cost(b, kind, fall).unwrap_or(STOPS);
             ids.clone().map(cost).collect()
         };
+        let sides_of = |b| {
+            let shut = Face::ALL.into_iter().filter(|f| rules.blocks_face(b, *f));
+            shut.fold(0, |bits, f| bits | 1 << f.index())
+        };
+        let mut sides: Vec<u8> = ids.clone().map(sides_of).collect();
+        if sides.iter().all(|s| *s == 0) {
+            sides = Vec::new();
+        }
         Self {
             block,
             sky: kind == LightKind::Sky,
@@ -101,6 +118,7 @@ impl LightTable {
                     .collect(),
                 LightKind::Sky => vec![0; blocks],
             },
+            sides,
         }
     }
 
@@ -116,6 +134,17 @@ impl LightTable {
         cost.filter(|c| *c != STOPS)
     }
 
+    /// Whether some block has a side that light can't get through.
+    pub fn has_shut_sides(&self) -> bool {
+        !self.sides.is_empty()
+    }
+
+    /// Whether light can't get through this side of `block`.
+    pub fn is_shut(&self, block: u16, face: Face) -> bool {
+        let sides = self.sides.get(usize::from(block)).copied().unwrap_or(0);
+        sides & 1 << face.index() != 0
+    }
+
     /// Whether any block gives off light.
     pub fn has_emission(&self) -> bool {
         self.emission.iter().any(|e| *e > 0)
@@ -125,6 +154,7 @@ impl LightTable {
     pub fn is_clear(&self, block: u16) -> bool {
         self.full.get(usize::from(block)) == Some(&0)
             && self.side.get(usize::from(block)) == Some(&1)
+            && self.sides.get(usize::from(block)).is_none_or(|s| *s == 0)
     }
 
     /// Whether light at `level` going to `to` along `travel` would raise it.
@@ -170,8 +200,16 @@ impl PropagationRules<Cube16> for LightTable {
             (true, _) => &self.dimmed,
             _ => &self.side,
         };
-        let block = usize::from(volume.get_with(cursor, self.block, to));
-        table.get(block).copied().filter(|c| *c != STOPS)
+        let block = volume.get_with(cursor, self.block, to);
+        let cost = table.get(usize::from(block)).copied();
+        let cost = cost.filter(|c| *c != STOPS)?;
+        if self.has_shut_sides() {
+            let from = volume.get_with(cursor, self.block, to - travel.normal());
+            if self.is_shut(block, travel.opposite()) || self.is_shut(from, travel) {
+                return None;
+            }
+        }
+        Some(cost)
     }
 
     fn emission(&self, volume: &Volume<Cube16>, cursor: &mut Cursor, at: IVec3) -> u8 {

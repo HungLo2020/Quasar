@@ -1,107 +1,47 @@
-//! GPU particles: CPU-described bursts, compute integration and billboards.
+//! Particles that the graphics card moves, for tens of thousands and more.
 //!
-//! A [`ParticleSystem`] owns a fixed ring of particle slots on the GPU.
-//! [`ParticleSystem::emit`] turns a [`ParticleBurst`] into particles with a
-//! seeded generator (the same bursts always produce the same particles) and
-//! queues them; [`ParticleSystem::prepare`] uploads the queued slots, runs
-//! one compute step over every slot and draws the live ones as camera-facing
-//! quads in one instanced draw. When the ring is full, new particles replace
-//! the oldest ones.
+//! A [`ParticleSystem`] shows the particles of one [`ParticleEffect`]. It has a
+//! fixed ring of slots on the GPU. [`emit`](ParticleSystem::emit) queues new
+//! particles, which [`Particle::new`] or the `Clouds` of `quasar-particles`
+//! make; when the ring is full, they replace the oldest ones.
+//! [`simulate`](ParticleSystem::simulate) moves all of them in one compute
+//! step, by the rules of [`Particle::step`], and
+//! [`draw`](ParticleSystem::draw) shows them as quads that face the camera, in
+//! one instanced draw. A system with nothing in the air costs nothing.
 //!
-//! Draw particles into a linear target after the opaque pass, normally the
-//! [`SceneTarget`]: they depth-test against its depth without writing it.
-//! Additive particles (sparks, glows) are order-independent; alpha-blended
-//! particles are drawn in slot order, which suits small soft particles such
-//! as dust and smoke puffs.
+//! Draw them after the opaque pass, normally into the [`SceneTarget`]: they
+//! are tested against its depth without writing it. Those that glow look the
+//! same in any order; others are drawn in the order of their slots, which suits
+//! small soft ones such as dust.
 use super::*;
 use quasar_frame::StagingBatch;
+use quasar_math::{Affine3A, Mat4, Vec3};
+use quasar_particles::{Particle, ParticleEffect, size_of};
+use std::sync::Arc;
 
-/// Bytes of one particle slot (five `vec4<f32>`).
-const PARTICLE_BYTES: u64 = 80;
+/// Bytes of one particle slot (three `vec4<f32>`).
+const PARTICLE_BYTES: u64 = 48;
+const FLOATS: usize = PARTICLE_BYTES as usize / 4;
+/// Colors that the shader goes through.
+const COLORS: usize = 16;
 
-/// One spawn request: `count` particles from a point with randomised
-/// direction, speed, lifetime and placement.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ParticleBurst {
-    pub position: [f32; 3],
-    /// Random offset radius around `position`.
-    pub position_jitter: f32,
-    pub count: u32,
-    /// Main emission direction (normalised internally).
-    pub direction: [f32; 3],
-    /// Cone half-angle around `direction` in radians; π emits in all
-    /// directions.
-    pub spread: f32,
-    /// Speed range in units per second.
-    pub speed: [f32; 2],
-    /// Lifetime range in seconds.
-    pub life: [f32; 2],
-    /// Full quad width at birth and at death.
-    pub size: [f32; 2],
-    /// Linear RGBA at birth and at death; alpha fades the particle.
-    pub color_start: [f32; 4],
-    pub color_end: [f32; 4],
+fn encode(p: &Particle) -> [f32; FLOATS] {
+    let ([x, y, z], [vx, vy, vz]) = (p.at.to_array(), p.velocity.to_array());
+    let life = p.life.max(0.);
+    [
+        x, y, z, p.age, vx, vy, vz, life, p.angle, p.spin, p.scale, 0.,
+    ]
 }
 
-impl Default for ParticleBurst {
-    fn default() -> Self {
-        Self {
-            position: [0.; 3],
-            position_jitter: 0.,
-            count: 16,
-            direction: [0., 1., 0.],
-            spread: std::f32::consts::PI,
-            speed: [1., 2.],
-            life: [0.5, 1.],
-            size: [0.1, 0.02],
-            color_start: [1., 0.8, 0.4, 1.],
-            color_end: [1., 0.2, 0., 0.],
-        }
-    }
-}
-
-impl ParticleBurst {
-    fn valid(&self) -> bool {
-        let finite = self
-            .position
-            .iter()
-            .chain(&self.direction)
-            .chain(&self.speed)
-            .chain(&self.life)
-            .chain(&self.size)
-            .chain(&self.color_start)
-            .chain(&self.color_end)
-            .chain([&self.position_jitter, &self.spread])
-            .all(|v| v.is_finite());
-        finite
-            && self.direction.iter().map(|v| v * v).sum::<f32>() > 1e-12
-            && self.position_jitter >= 0.
-            && (0. ..=std::f32::consts::PI).contains(&self.spread)
-            && self.speed[0] >= 0.
-            && self.speed[0] <= self.speed[1]
-            && self.life[0] > 0.
-            && self.life[0] <= self.life[1]
-            && self.size.iter().all(|s| *s >= 0.)
-    }
-}
-
-/// Forces applied to every particle of a system.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ParticleSettings {
-    /// Acceleration in units per second squared.
-    pub gravity: [f32; 3],
-    /// Fraction of velocity lost per second (0 = none).
-    pub drag: f32,
-    pub blend: BlendMode,
-}
-
-impl Default for ParticleSettings {
-    fn default() -> Self {
-        Self {
-            gravity: [0., -9.81, 0.],
-            drag: 0.5,
-            blend: BlendMode::Additive,
-        }
+fn decode(v: &[f32; FLOATS]) -> Particle {
+    Particle {
+        at: Vec3::new(v[0], v[1], v[2]),
+        age: v[3],
+        velocity: Vec3::new(v[4], v[5], v[6]),
+        life: v[7],
+        angle: v[8],
+        spin: v[9],
+        scale: v[10],
     }
 }
 
@@ -117,7 +57,7 @@ pub struct ParticleCamera {
 impl ParticleCamera {
     /// From a world-to-view matrix and a projection.
     pub fn from_view(view: Mat4, projection: Mat4) -> Self {
-        let m = view.0;
+        let m = view.to_cols_array_2d();
         Self {
             view_projection: projection * view,
             right: [m[0][0], m[1][0], m[2][0]],
@@ -126,126 +66,29 @@ impl ParticleCamera {
     }
 }
 
-/// One particle slot as stored on the GPU (for tools and tests).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Particle {
-    pub position: [f32; 3],
-    pub age: f32,
-    pub velocity: [f32; 3],
-    /// Lifetime in seconds; zero for a slot never used.
-    pub life: f32,
-    pub color_start: [f32; 4],
-    pub color_end: [f32; 4],
-    pub size: [f32; 2],
-}
-
-impl Particle {
-    pub fn alive(&self) -> bool {
-        self.life > 0. && self.age < self.life
-    }
-    fn encode(&self) -> [f32; 20] {
-        let p = self;
-        [
-            p.position[0],
-            p.position[1],
-            p.position[2],
-            p.age,
-            p.velocity[0],
-            p.velocity[1],
-            p.velocity[2],
-            p.life,
-            p.color_start[0],
-            p.color_start[1],
-            p.color_start[2],
-            p.color_start[3],
-            p.color_end[0],
-            p.color_end[1],
-            p.color_end[2],
-            p.color_end[3],
-            p.size[0],
-            p.size[1],
-            0.,
-            0.,
-        ]
-    }
-    fn decode(v: &[f32]) -> Self {
-        Self {
-            position: [v[0], v[1], v[2]],
-            age: v[3],
-            velocity: [v[4], v[5], v[6]],
-            life: v[7],
-            color_start: [v[8], v[9], v[10], v[11]],
-            color_end: [v[12], v[13], v[14], v[15]],
-            size: [v[16], v[17]],
-        }
-    }
-    /// One integration step with the GPU's maths (semi-implicit Euler with
-    /// linear drag). Dead particles do not move.
-    pub fn step(&mut self, settings: &ParticleSettings, dt: f32) {
-        if !self.alive() {
-            return;
-        }
-        let damping = (1. - settings.drag * dt).max(0.);
-        for a in 0..3 {
-            self.velocity[a] = (self.velocity[a] + settings.gravity[a] * dt) * damping;
-            self.position[a] += self.velocity[a] * dt;
-        }
-        self.age += dt;
-    }
-}
-
-/// Small deterministic generator for burst randomisation.
-#[derive(Clone, Debug)]
-struct Random(u64);
-impl Random {
-    fn next(&mut self) -> f32 {
-        // SplitMix64.
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
-    }
-    fn range(&mut self, [lo, hi]: [f32; 2]) -> f32 {
-        lo + (hi - lo) * self.next()
-    }
-}
-
-fn normalize(v: [f32; 3]) -> [f32; 3] {
-    let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    v.map(|x| x / length)
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
 /// A ring of GPU particle slots with its compute and draw pipelines.
 pub struct ParticleSystem {
     capacity: u32,
-    settings: ParticleSettings,
+    effect: Arc<ParticleEffect>,
     particles: Buffer,
     step: Buffer,
     view: Buffer,
-    random: Random,
     cursor: u32,
-    /// Slots written since the last prepare, with their encoded particle.
-    pending: Vec<(u32, [f32; 20])>,
-    /// CPU mirror of each slot's death time on this system's clock.
+    /// Slots that were ever written.
+    used: u32,
+    /// Slots written since the last step.
+    pending: Vec<(u32, [f32; FLOATS])>,
+    /// When the particle in each slot dies, on this system's clock.
     deaths: Vec<f64>,
+    last_death: f64,
     clock: f64,
-    /// Zero every slot before the next upload ([`ParticleSystem::clear`]).
-    clear_pending: bool,
+    shift: Vec3,
     simulate: ComputePipeline,
     simulate_group: BindGroup,
     draw_layout: BindGroupLayout,
     draw_pipeline_layout: PipelineLayout,
     draw_module: ShaderModule,
-    pipelines: HashMap<(TextureFormat, bool), RenderPipeline>,
+    pipelines: HashMap<(TextureFormat, bool, bool), RenderPipeline>,
     sprite: Option<TextureView>,
     white: TextureView,
     sampler: Sampler,
@@ -253,22 +96,18 @@ pub struct ParticleSystem {
     no_depth: TextureView,
     /// Fade distance against scene depth (0 = hard intersections).
     soft_distance: f32,
+    decode_colors: bool,
     /// The depth view `draw_group` was built with.
     group_depth: Option<TextureView>,
 }
 
-/// View uniform: view-projection, its inverse, right, up, soft settings.
-const VIEW_BYTES: u64 = 176;
+/// Three matrices, five vectors and the colors.
+const VIEW_BYTES: u64 = (3 * 16 + 5 * 4 + 4 * COLORS as u64) * 4;
 
 impl ParticleSystem {
-    /// A system with `capacity` slots (1..=1,048,576) and a seed for burst
-    /// randomisation.
-    pub fn new(
-        gpu: &Gpu,
-        capacity: u32,
-        settings: ParticleSettings,
-        seed: u64,
-    ) -> GraphicsResult<Self> {
+    /// Shows `effect`, with room for `capacity` particles (up to 1,048,576)
+    /// at once. [`ParticleEffect::most`] says how many it can have.
+    pub fn new(gpu: &Gpu, effect: Arc<ParticleEffect>, capacity: u32) -> GraphicsResult<Self> {
         let size = u64::from(capacity) * PARTICLE_BYTES;
         if !(1..=1 << 20).contains(&capacity)
             || size > gpu.device.limits().max_storage_buffer_binding_size
@@ -277,12 +116,11 @@ impl ParticleSystem {
                 "particle capacity must be 1..=1048576 and fit storage",
             ));
         }
-        Self::check_settings(&settings)?;
         let source = include_str!("particles.wgsl");
-        let (common, rest) = source
-            .split_once("// --- simulate ---")
-            .expect("particle shader sections");
-        let (simulate_src, draw_src) = rest.split_once("// --- draw ---").expect("draw section");
+        let sections: Vec<&str> = source.split("// --- ").collect();
+        let [common, simulate_src, draw_src] = sections[..] else {
+            unreachable!("particles.wgsl has three sections");
+        };
         let particles = gpu.device.create_buffer(&BufferDescriptor {
             label: Some("particles"),
             size,
@@ -297,7 +135,7 @@ impl ParticleSystem {
                 mapped_at_creation: false,
             })
         };
-        let step = uniform("particle step", 32);
+        let step = uniform("particle step", 48);
         let view = uniform("particle view", VIEW_BYTES);
         let simulate_layout = gpu
             .device
@@ -329,7 +167,7 @@ impl ParticleSystem {
         let simulate = checked(gpu, || {
             let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
                 label: Some("particle simulate"),
-                source: ShaderSource::Wgsl(format!("{common}{simulate_src}").into()),
+                source: ShaderSource::Wgsl(format!("{common}// {simulate_src}").into()),
             });
             let layout = gpu
                 .device
@@ -387,7 +225,7 @@ impl ParticleSystem {
         let draw_module = checked(gpu, || {
             gpu.device.create_shader_module(ShaderModuleDescriptor {
                 label: Some("particle draw"),
-                source: ShaderSource::Wgsl(format!("{common}{draw_src}").into()),
+                source: ShaderSource::Wgsl(format!("{common}// {draw_src}").into()),
             })
         })?;
         let white = texture_2d(
@@ -424,16 +262,17 @@ impl ParticleSystem {
         )?;
         Ok(Self {
             capacity,
-            settings,
+            effect,
             particles,
             step,
             view,
-            random: Random(seed),
             cursor: 0,
+            used: 0,
             pending: Vec::new(),
             deaths: vec![f64::NEG_INFINITY; capacity as usize],
-            clear_pending: false,
+            last_death: f64::NEG_INFINITY,
             clock: 0.,
+            shift: Vec3::ZERO,
             simulate,
             simulate_group,
             draw_layout,
@@ -446,48 +285,42 @@ impl ParticleSystem {
             draw_group: None,
             no_depth: no_depth.create_view(&Default::default()),
             soft_distance: 0.,
+            decode_colors: false,
             group_depth: None,
         })
     }
 
-    fn check_settings(settings: &ParticleSettings) -> GraphicsResult<()> {
-        if !settings.gravity.iter().all(|g| g.is_finite())
-            || !settings.drag.is_finite()
-            || settings.drag < 0.
-        {
-            return Err(error(
-                "particle gravity must be finite and drag non-negative",
-            ));
-        }
-        Ok(())
+    /// What the particles look like and how they move from now on, those in
+    /// the air too.
+    pub fn set_effect(&mut self, effect: Arc<ParticleEffect>) {
+        self.effect = effect;
     }
-
-    pub fn settings(&self) -> ParticleSettings {
-        self.settings
-    }
-    pub fn set_settings(&mut self, settings: ParticleSettings) -> GraphicsResult<()> {
-        Self::check_settings(&settings)?;
-        self.settings = settings;
-        Ok(())
+    pub fn effect(&self) -> &Arc<ParticleEffect> {
+        &self.effect
     }
     pub fn capacity(&self) -> u32 {
         self.capacity
     }
-    /// Uses the alpha channel of `sprite` as the particle shape instead of
-    /// the default soft disc; `None` restores the disc.
+    /// The picture of a particle, instead of a soft round dot. The caller
+    /// loads the effect's `image`.
     pub fn set_sprite(&mut self, sprite: Option<&TextureView>) {
-        self.sprite = sprite.cloned();
-        self.draw_group = None;
+        if self.sprite.as_ref() != sprite {
+            self.sprite = sprite.cloned();
+            self.draw_group = None;
+        }
     }
-    /// Removes every particle, live and queued (for example on a scene
-    /// change or when a save loads). Takes effect at the next
-    /// [`Self::prepare`] or [`Self::step`]; bursts emitted after the call
-    /// still appear.
+    /// Turns the colors of the effect and its picture, which people chose on
+    /// a screen, into light ([`chosen_light`]), for a target that holds light.
+    pub fn set_decode_colors(&mut self, decode: bool) {
+        self.decode_colors = decode;
+    }
+    /// Removes every particle, in the air and queued.
     pub fn clear(&mut self) {
         self.pending.clear();
         self.deaths.fill(f64::NEG_INFINITY);
+        self.last_death = f64::NEG_INFINITY;
         self.cursor = 0;
-        self.clear_pending = true;
+        self.used = 0;
     }
     /// Soft particles: fade each particle out over `distance` metres where
     /// it meets scene geometry (read from the target's depth), so dust and
@@ -509,150 +342,123 @@ impl ParticleSystem {
         self.deaths.iter().filter(|d| **d > self.clock).count()
     }
 
-    /// Queues the particles of one burst. They appear at the next
-    /// [`Self::prepare`]; a full ring replaces its oldest slots.
-    pub fn emit(&mut self, burst: &ParticleBurst) -> GraphicsResult<()> {
-        if !burst.valid() {
-            return Err(error("invalid particle burst"));
-        }
-        let axis = normalize(burst.direction);
-        let helper = if axis[1].abs() < 0.9 {
-            [0., 1., 0.]
-        } else {
-            [1., 0., 0.]
-        };
-        let tangent = normalize(cross(axis, helper));
-        let bitangent = cross(axis, tangent);
-        let spread_cos = burst.spread.cos();
-        for _ in 0..burst.count {
-            let r = &mut self.random;
-            // Uniform direction in the cone around `axis`.
-            let cos = 1. - r.next() * (1. - spread_cos);
-            let sin = (1. - cos * cos).max(0.).sqrt();
-            let angle = r.next() * std::f32::consts::TAU;
-            let direction: [f32; 3] = std::array::from_fn(|a| {
-                axis[a] * cos + (tangent[a] * angle.cos() + bitangent[a] * angle.sin()) * sin
-            });
-            let speed = r.range(burst.speed);
-            let jitter = [r.next() - 0.5, r.next() - 0.5, r.next() - 0.5];
-            let life = r.range(burst.life);
-            let particle = Particle {
-                position: std::array::from_fn(|a| {
-                    burst.position[a] + jitter[a] * 2. * burst.position_jitter
-                }),
-                age: 0.,
-                velocity: direction.map(|d| d * speed),
-                life,
-                color_start: burst.color_start,
-                color_end: burst.color_end,
-                size: burst.size,
-            };
+    /// Whether nothing is in the air. There is nothing to simulate or draw
+    /// then.
+    pub fn is_empty(&self) -> bool {
+        self.last_death <= self.clock
+    }
+
+    /// Queues new particles, which appear with the next
+    /// [`simulate`](Self::simulate) as they are.
+    pub fn emit(&mut self, particles: impl IntoIterator<Item = Particle>) {
+        for p in particles {
+            let sound = p.at.is_finite() && p.velocity.is_finite() && p.scale.is_finite();
+            if !sound || p.life.is_nan() || p.age >= p.life {
+                continue;
+            }
             let slot = self.cursor;
             self.cursor = (self.cursor + 1) % self.capacity;
-            self.deaths[slot as usize] = self.clock + f64::from(life);
-            self.pending.push((slot, particle.encode()));
+            self.used = self.used.max(slot + 1);
+            let death = self.clock + f64::from(p.life - p.age);
+            self.deaths[slot as usize] = death;
+            self.last_death = self.last_death.max(death);
+            self.pending.push((slot, encode(&p)));
         }
-        Ok(())
     }
 
-    /// Uploads queued particles, advances every slot by `dt` seconds and
-    /// draws the live particles into `target` (depth-tested against
-    /// `target.depth` when present).
-    pub fn prepare(
+    /// All numbers get smaller by `by` with the next step; nothing moves. For
+    /// games that move their origin. Not for what is emitted meanwhile.
+    pub fn shift(&mut self, by: Vec3) {
+        self.shift += by;
+    }
+
+    /// Moves the particles by `steps` steps of `dt` seconds, and adds the new
+    /// ones. `pull` is the effect's, in the space that places are measured in.
+    /// `None` if there is nothing in the air.
+    pub fn simulate(
         &mut self,
         gpu: &Gpu,
-        target: &RenderTarget,
-        camera: ParticleCamera,
+        pull: Vec3,
         dt: f32,
-    ) -> GraphicsResult<CommandBuffer> {
-        if !dt.is_finite() || !(0. ..=1.).contains(&dt) || !camera.view_projection.finite() {
-            return Err(error(
-                "particle step needs 0 <= dt <= 1 and a finite camera",
-            ));
+        steps: u32,
+    ) -> GraphicsResult<Option<CommandBuffer>> {
+        if !dt.is_finite() || dt < 0. || !pull.is_finite() {
+            return Err(error("a particle step needs dt >= 0 and a finite pull"));
         }
-        checked(gpu, || {
-            let mut encoder = gpu.encoder("particles");
-            let mut uploads = quasar_frame::StagingBatch::new();
-            self.record_uploads(&mut encoder, &mut uploads);
-            self.record_step(gpu, &mut encoder, &mut uploads, dt);
-            self.record_draw(gpu, &mut encoder, target, camera)?;
-            Ok(encoder.finish())
-        })?
-    }
-
-    /// Uploads queued particles and advances the simulation without drawing
-    /// (for headless simulation and tests).
-    pub fn step(&mut self, gpu: &Gpu, dt: f32) -> GraphicsResult<CommandBuffer> {
-        if !dt.is_finite() || !(0. ..=1.).contains(&dt) {
-            return Err(error("particle step needs 0 <= dt <= 1"));
+        let shift = std::mem::take(&mut self.shift);
+        // The new ones are measured from the time after the step.
+        let passed = f64::from(dt) * f64::from(steps);
+        for (slot, _) in &self.pending {
+            self.deaths[*slot as usize] += passed;
         }
-        let mut encoder = gpu.encoder("particle step");
-        let mut uploads = quasar_frame::StagingBatch::new();
-        self.record_uploads(&mut encoder, &mut uploads);
-        self.record_step(gpu, &mut encoder, &mut uploads, dt);
-        Ok(encoder.finish())
-    }
-
-    /// Clears the ring if asked and queues spawned particles into `uploads`;
-    /// [`Self::record_step`] encodes them before the simulation pass.
-    fn record_uploads(&mut self, encoder: &mut CommandEncoder, uploads: &mut StagingBatch) {
-        if std::mem::take(&mut self.clear_pending) {
-            // An all-zero slot has lifetime 0, which the shaders treat as empty.
-            encoder.clear_buffer(&self.particles, 0, None);
+        if !self.pending.is_empty() {
+            self.last_death += passed;
         }
-        if self.pending.is_empty() {
-            return;
+        self.clock += passed;
+        if self.is_empty() {
+            self.cursor = 0;
+            self.used = 0;
+            return Ok(None);
         }
-        // A burst larger than the ring only keeps its newest particles.
-        let mut latest: BTreeMap<u32, [f32; 20]> = BTreeMap::new();
-        for (slot, data) in self.pending.drain(..) {
-            latest.insert(slot, data);
-        }
-        let mut runs: Vec<(u32, Vec<u8>)> = Vec::new();
-        for (slot, data) in latest {
-            match runs.last_mut() {
-                Some((start, bytes))
-                    if *start + (bytes.len() as u64 / PARTICLE_BYTES) as u32 == slot =>
-                {
-                    bytes.extend(data.iter().flat_map(|v| v.to_ne_bytes()));
-                }
-                _ => runs.push((slot, data.iter().flat_map(|v| v.to_ne_bytes()).collect())),
-            }
-        }
-        for (slot, bytes) in runs {
-            uploads.write(&self.particles, u64::from(slot) * PARTICLE_BYTES, &bytes);
-        }
-    }
-
-    fn record_step(
-        &mut self,
-        gpu: &Gpu,
-        encoder: &mut CommandEncoder,
-        uploads: &mut StagingBatch,
-        dt: f32,
-    ) {
-        let s = &self.settings;
-        let data = bytes([
-            s.gravity[0],
-            s.gravity[1],
-            s.gravity[2],
-            dt,
-            s.drag,
-            self.capacity as f32,
-            0.,
-            0.,
-        ]);
+        let mut encoder = gpu.encoder("particles");
+        let e = &self.effect;
+        let mut uploads = StagingBatch::new();
+        let flat = f32::from(e.flat);
+        let [px, py, pz] = pull.to_array();
+        let [sx, sy, sz] = shift.to_array();
+        let rules = [e.drag.max(0.), e.sway, flat, self.used as f32];
+        let data = bytes(
+            [px, py, pz, dt, sx, sy, sz, steps as f32]
+                .into_iter()
+                .chain(rules),
+        );
         uploads.write(&self.step, 0, &data);
-        uploads.encode(gpu, encoder, "particle uploads");
+        uploads.encode(gpu, &mut encoder, "particle step");
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("particle simulate"),
             timestamp_writes: None,
         });
         pass.set_pipeline(&self.simulate);
         pass.set_bind_group(0, &self.simulate_group, &[]);
-        pass.dispatch_workgroups(self.capacity.div_ceil(64), 1, 1);
+        pass.dispatch_workgroups(self.used.div_ceil(64), 1, 1);
         drop(pass);
-        self.clock += f64::from(dt);
+        if !self.pending.is_empty() {
+            // More than there is room for: only the newest.
+            let extra = self.pending.len().saturating_sub(self.capacity as usize);
+            let mut uploads = StagingBatch::new();
+            let new = &self.pending[extra..];
+            for run in new.chunk_by(|a, b| a.0 + 1 == b.0) {
+                let data = bytes(run.iter().flat_map(|(_, p)| *p));
+                uploads.write(&self.particles, u64::from(run[0].0) * PARTICLE_BYTES, &data);
+            }
+            uploads.encode(gpu, &mut encoder, "new particles");
+            self.pending.clear();
+        }
+        Ok(Some(encoder.finish()))
+    }
+
+    /// Draws the particles into `target`, tested against `target.depth` when
+    /// present. `space` is what their places are measured in: the entity's
+    /// for an effect that follows it, else [`Affine3A::IDENTITY`]. `None` if
+    /// there is nothing in the air.
+    pub fn draw(
+        &mut self,
+        gpu: &Gpu,
+        target: &RenderTarget,
+        camera: ParticleCamera,
+        space: &Affine3A,
+    ) -> GraphicsResult<Option<CommandBuffer>> {
+        if !camera.view_projection.is_finite() || !space.is_finite() {
+            return Err(error("particles need a finite camera and space"));
+        }
+        if self.is_empty() || self.used == 0 {
+            return Ok(None);
+        }
+        checked(gpu, || {
+            let mut encoder = gpu.encoder("particle draw");
+            self.record_draw(gpu, &mut encoder, target, camera, space)?;
+            Ok(Some(encoder.finish()))
+        })?
     }
 
     fn record_draw(
@@ -661,8 +467,15 @@ impl ParticleSystem {
         encoder: &mut CommandEncoder,
         target: &RenderTarget,
         camera: ParticleCamera,
+        space: &Affine3A,
     ) -> GraphicsResult<()> {
-        let key = (target.format, target.depth.is_some());
+        let glow = self.effect.glow;
+        let key = (target.format, target.depth.is_some(), glow);
+        let blend = if glow {
+            BlendMode::Additive
+        } else {
+            BlendMode::Alpha
+        };
         if !self.pipelines.contains_key(&key) {
             let pipeline = gpu
                 .device
@@ -690,7 +503,7 @@ impl ParticleSystem {
                         compilation_options: Default::default(),
                         targets: &[Some(ColorTargetState {
                             format: target.format,
-                            blend: Some(self.settings.blend.state()),
+                            blend: Some(blend.state()),
                             write_mask: ColorWrites::ALL,
                         })],
                     }),
@@ -701,34 +514,43 @@ impl ParticleSystem {
         }
         let soft = self.soft_distance > 0. && target.depth.is_some();
         let inverse = if soft {
-            camera
-                .view_projection
-                .inverse()
-                .filter(|m| m.finite())
+            crate::inverse(camera.view_projection)
                 .ok_or_else(|| error("soft particles need an invertible camera"))?
         } else {
             Mat4::IDENTITY
         };
-        let mut values: Vec<f32> = camera.view_projection.0.iter().flatten().copied().collect();
-        values.extend([camera.right[0], camera.right[1], camera.right[2], 0.]);
-        values.extend([
-            camera.up[0],
-            camera.up[1],
-            camera.up[2],
-            f32::from(self.sprite.is_some()),
-        ]);
-        values.extend(inverse.0.iter().flatten().copied());
+        let e = &self.effect;
         let (width, height) = target.size();
-        values.extend([
-            if soft { self.soft_distance } else { 0. },
-            width as f32,
-            height as f32,
-            0.,
-        ]);
+        let (right, up) = (Vec3::from(camera.right), Vec3::from(camera.up));
+        let soft = if soft { self.soft_distance } else { 0. };
+        let space_matrix = Mat4::from(*space);
+        // More colors than fit are taken at even distances.
+        let colors: Vec<[f32; 4]> = match e.colors.len() {
+            0 => vec![[1.; 4]],
+            1..=COLORS => e.colors.clone(),
+            _ => (0..COLORS)
+                .map(|i| e.color(i as f32 / (COLORS - 1) as f32))
+                .collect(),
+        };
+        let mut values: Vec<f32> = camera.view_projection.to_cols_array().to_vec();
+        values.extend(inverse.to_cols_array());
+        values.extend(space_matrix.to_cols_array());
+        values.extend(right.extend(size_of(space)).to_array());
+        values.extend(up.extend(f32::from(self.sprite.is_some())).to_array());
+        values.extend(up.cross(right).extend(e.stretch).to_array());
+        values.extend([soft, width as f32, height as f32, 0.]);
+        let decode = f32::from(self.decode_colors);
+        values.extend([e.size[0], e.size[1], colors.len() as f32, decode]);
+        values.extend(colors.iter().flatten());
+        values.resize(VIEW_BYTES as usize / 4, 0.);
         let data = bytes(values);
         let upload = quasar_frame::staging_buffer(gpu, "particle view upload", &data);
         encoder.copy_buffer_to_buffer(&upload, 0, &self.view, 0, VIEW_BYTES);
-        let depth = if soft { target.depth.as_ref() } else { None };
+        let depth = if soft > 0. {
+            target.depth.as_ref()
+        } else {
+            None
+        };
         if self.group_depth.as_ref() != depth {
             self.draw_group = None;
             self.group_depth = depth.cloned();
@@ -771,11 +593,11 @@ impl ParticleSystem {
         });
         pass.set_pipeline(&self.pipelines[&key]);
         pass.set_bind_group(0, self.draw_group.as_ref(), &[]);
-        pass.draw(0..6, 0..self.capacity);
+        pass.draw(0..6, 0..self.used);
         Ok(())
     }
 
-    /// Reads every slot back (tests and tools; never needed to render).
+    /// Reads the slots in use back (tests and tools; never needed to render).
     pub fn read_particles(&self, gpu: &Gpu) -> GraphicsResult<Vec<Particle>> {
         let size = u64::from(self.capacity) * PARTICLE_BYTES;
         let staging = gpu.device.create_buffer(&BufferDescriptor {
@@ -810,10 +632,11 @@ impl ParticleSystem {
         drop(mapped);
         staging.unmap();
         Ok(floats
-            .as_chunks::<20>()
+            .as_chunks::<FLOATS>()
             .0
             .iter()
-            .map(|p| Particle::decode(p))
+            .take(self.used as usize)
+            .map(decode)
             .collect())
     }
 

@@ -109,7 +109,7 @@ jobs:
       - run: cargo check --locked -p quasar-audio --all-features
 
       - run: cargo check --locked -p vulkanic-gal -p quasar-frame -p quasar-render-2d -p quasar-render-3d --all-targets --all-features
-      - run: cargo check --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-render-graph -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory --all-targets --all-features
+      - run: cargo check --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-render-graph -p quasar-render-standard -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory --all-targets --all-features
       # Every workspace package with default features, so new crates and
       # examples are covered without editing this list.
       - run: cargo check --locked --workspace --all-targets

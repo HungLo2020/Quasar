@@ -1,6 +1,7 @@
 //! CPU mesh primitives: closed, counter-clockwise outward winding, normals
 //! and UVs. No GPU needed.
-use quasar_render_3d::{Mat4, MeshData};
+use quasar_math::{Mat4, Vec3};
+use quasar_render_3d::MeshData;
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -106,15 +107,18 @@ fn plane_faces_up_and_bounds_match_extents() {
 
 #[test]
 fn transforms_keep_winding_and_normals_even_when_mirrored() {
-    let moved = MeshData::cube()
-        .transformed(Mat4::translation(10.0, 0.0, 0.0) * Mat4::scale(1.0, 2.0, 1.0));
+    let moved = MeshData::cube().transformed(
+        Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0))
+            * Mat4::from_scale(Vec3::new(1.0, 2.0, 1.0)),
+    );
     assert_eq!(moved.bounds(), Some(([9.0, -2.0, -1.0], [11.0, 2.0, 1.0])));
-    let back = moved.transformed(Mat4::translation(-10.0, 0.0, 0.0));
+    let back = moved.transformed(Mat4::from_translation(Vec3::new(-10.0, 0.0, 0.0)));
     assert_closed_outward("scaled cube", &back, Some(16.0));
-    let mirrored = MeshData::sphere(1.0, 8, 16).transformed(Mat4::scale(-1.0, 1.0, 1.0));
+    let mirrored =
+        MeshData::sphere(1.0, 8, 16).transformed(Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)));
     assert_closed_outward("mirrored sphere", &mirrored, None);
     let mut merged = MeshData::cube();
-    merged.append(&MeshData::cube().transformed(Mat4::translation(5.0, 0.0, 0.0)));
+    merged.append(&MeshData::cube().transformed(Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0))));
     assert_eq!(merged.vertices.len(), 48);
     assert!(merged.indices[36..].iter().all(|i| *i >= 24));
     let (vertices, indices): (Vec<_>, Vec<_>) = merged.into();

@@ -1,5 +1,6 @@
 //! Realistic materials, and light from the surroundings.
 use quasar_frame::{Gpu, OffscreenTarget};
+use quasar_math::Mat4;
 use quasar_math::Vec3;
 use quasar_render_3d::*;
 
@@ -40,8 +41,8 @@ impl Studio {
     /// A ball seen from +Z, as light (not encoded for a screen).
     fn picture(&mut self, material: SurfaceMaterial, lighting: Lighting<'_>) -> Picture {
         let camera = LitCamera3D {
-            view_projection: Mat4::orthographic(-1.2, 1.2, -1.2, 1.2, 0.0, 10.0).unwrap()
-                * Mat4::translation(0., 0., -5.),
+            view_projection: quasar_math::orthographic(-1.2, 1.2, -1.2, 1.2, 0.0, 10.0).unwrap()
+                * Mat4::from_translation(Vec3::new(0., 0., -5.)),
             position: [0., 0., 500.],
         };
         let draws = [SurfaceDraw3D {

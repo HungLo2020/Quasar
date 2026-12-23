@@ -61,7 +61,7 @@ nav:
       - Reference fixtures: engine-fixtures.md
       - World model: world.md
       - Scenes: scenes.md
-      - Frame composer: render-graph.md
+      - Frame composer and standard renderer: render-graph.md
       - Networking: networking.md
       - Console, cvars and remote control: tools.md
       - Editor: editor.md

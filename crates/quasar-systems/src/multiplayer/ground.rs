@@ -87,7 +87,7 @@ impl Grounds {
         &self,
         world: &World,
         known: &mut FxHashMap<NetworkId, Known>,
-        roots: &FxHashSet<NetworkId>,
+        roots: &quasar_replicate::Known<NetworkId>,
         eye: Option<Vec3>,
     ) -> News {
         let _ = world;
@@ -95,8 +95,8 @@ impl Grounds {
             texts: Vec::new(),
             is_there: true,
         };
-        known.retain(|id, _| self.of.get(id).is_some_and(|g| roots.contains(&g.root)));
-        for (id, ground) in self.of.iter().filter(|(_, g)| roots.contains(&g.root)) {
+        known.retain(|id, _| self.of.get(id).is_some_and(|g| roots.has(&g.root)));
+        for (id, ground) in self.of.iter().filter(|(_, g)| roots.has(&g.root)) {
             let known = known.entry(*id).or_default();
             let mut texts = Vec::new();
             #[allow(unreachable_patterns)]

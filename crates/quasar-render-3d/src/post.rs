@@ -20,6 +20,7 @@
 //! records into the caller's encoder, so raw VulkanicGAL passes can run
 //! between any two stages on the same device and frame.
 use super::*;
+use quasar_math::{Mat4, Vec3};
 
 /// Colour format of [`SceneTarget`]: linear, HDR, blendable and filterable.
 pub const SCENE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -166,15 +167,10 @@ pub fn sort_back_to_front(
         .into_iter()
         .enumerate()
         .map(|(index, (model, (min, max)))| {
-            let center = [
-                (min[0] + max[0]) * 0.5,
-                (min[1] + max[1]) * 0.5,
-                (min[2] + max[2]) * 0.5,
-                1.0,
-            ];
-            let clip = (view_projection * model).transform(center);
-            let depth = if clip[3] > f32::EPSILON && (clip[2] / clip[3]).is_finite() {
-                clip[2] / clip[3]
+            let center = (Vec3::from(min) + Vec3::from(max)) * 0.5;
+            let clip = view_projection * model * center.extend(1.0);
+            let depth = if clip.w > f32::EPSILON && (clip.z / clip.w).is_finite() {
+                clip.z / clip.w
             } else {
                 f32::NEG_INFINITY
             };

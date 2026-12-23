@@ -591,6 +591,8 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                 """
                     cargo test --locked -p quasar-voxel
                     cargo test --locked -p quasar-liquid
+                    cargo test --locked -p quasar-outdoors
+                    cargo test --locked -p quasar-particles
                     cargo test --locked -p quasar-voxel --no-default-features
                     cargo test --locked -p quasar-voxel --all-features
                     cargo test --locked -p quasar-voxel-mesh
@@ -601,6 +603,8 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-nav --features voxel
                     cargo test --locked -p quasar-assets --features voxel
                     cargo clippy --locked -p quasar-liquid --all-targets -- -D warnings
+                    cargo clippy --locked -p quasar-outdoors --all-targets -- -D warnings
+                    cargo clippy --locked -p quasar-particles --all-targets -- -D warnings
                     cargo clippy --locked -p quasar-voxel --all-targets --all-features -- -D warnings
                     cargo clippy --locked -p quasar-voxel --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-voxel-mesh --all-targets --all-features -- -D warnings
@@ -739,14 +743,14 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             named(
                 "Test the render graph",
                 """
-                    xvfb-run -a cargo test --locked -p quasar-render-graph --all-features -- --include-ignored --test-threads=1
+                    xvfb-run -a cargo test --locked -p quasar-render-graph -p quasar-render-standard --all-features -- --include-ignored --test-threads=1
                 """,
                 3.5,
             ),
             named(
                 "Lint the engine layer crates",
                 """
-                    cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-render-graph -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory -p host-driven -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor --all-targets --all-features -- -D warnings
+                    cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-render-graph -p quasar-render-standard -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory -p host-driven -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor --all-targets --all-features -- -D warnings
                     cargo clippy --locked -p quasar-ecs -p quasar-runtime --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-editor --all-targets --features content -- -D warnings
                 """,
@@ -779,13 +783,13 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                 "Run the shooter fixture's and other engine gates",
                 """
                     cargo test --locked -p nightwatch --no-default-features --test brush --test map --test slots
-                    cargo run --locked -p quasar-render-graph --features standard --example own_step -- /tmp/own-step.png
+                    cargo run --locked -p quasar-render-standard --example own_step -- /tmp/own-step.png
                     cargo test --locked -p nightwatch --no-default-features --test editor
                     for f in voxel gui,voxel tilemap animation; do cargo clippy --locked -p quasar-editor --all-targets --features $f -- -D warnings || exit 1; done
                     xvfb-run -a cargo test --locked -p nightwatch --test props -- --include-ignored --nocapture --test-threads=1
                     cargo test --locked -p pong --bin pong scripted
                     cargo test --locked -p nightwatch --no-default-features --test net
-                    cargo test --locked -p quasar-config --test packs
+                    cargo test --locked -p quasar-config --features content,toml --test packs
                     cargo run --locked -p nightwatch --no-default-features -- --net-bots 64 --ticks 300
                     cargo test --locked -p quasar-jobs --test scaling
                 """,

@@ -24,6 +24,7 @@ pub use crate::machines::{
     BeltId, BeltKind, Doing, MachineError, MachineId, MachineKind, MachineRules, Machines, Power,
     Recipe,
 };
+use quasar::assets::AssetCache;
 use quasar::components::Resting;
 use quasar::ecs::ids::GameUuid;
 use quasar::ecs::query::Allow;
@@ -33,9 +34,7 @@ use quasar::systems::saves::Sleepers;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
-use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 /// All machines of a level. It is a [`Machines`], with all that can be asked
 /// of it and done to it.
@@ -208,47 +207,11 @@ impl Plugin for MachinesPlugin {
     }
 }
 
-/// A file of rules, as it was when it was read.
-struct RuleFile {
-    looked: Instant,
-    text: String,
-    rules: Option<Arc<MachineRules>>,
-}
-
 /// The files of rules, and which rules a factory has of them.
 #[derive(Resource, Default)]
 struct RuleFiles {
-    files: HashMap<String, RuleFile>,
+    files: AssetCache<Arc<MachineRules>>,
     known: HashMap<Entity, Arc<MachineRules>>,
-}
-
-/// The rules in a file, which is looked at again every second.
-fn rules_of<'a>(
-    files: &'a mut HashMap<String, RuleFile>,
-    root: &Path,
-    name: &str,
-) -> Option<&'a Arc<MachineRules>> {
-    let old = files.get(name);
-    if old.is_none_or(|f| f.looked.elapsed() >= Duration::from_secs(1)) {
-        let read = std::fs::read_to_string(root.join(name));
-        let text = read.unwrap_or_else(|e| e.to_string());
-        let same = old.is_some_and(|f| f.text == text);
-        let mut rules = old.and_then(|f| f.rules.clone());
-        if !same {
-            match MachineRules::from_json(&text) {
-                Ok(new) => rules = Some(Arc::new(new)),
-                Err(e) => eprintln!("machines {name}: {e}: {text:.80}"),
-            }
-        }
-        let looked = Instant::now();
-        let file = RuleFile {
-            looked,
-            text,
-            rules,
-        };
-        files.insert(name.to_owned(), file);
-    }
-    files.get(name)?.rules.as_ref()
 }
 
 type Anywhere = Allow<Resting>;
@@ -291,7 +254,15 @@ fn read(
         if factory.rules.is_empty() {
             continue;
         }
-        let Some(new) = rules_of(files, &root.0, &factory.rules) else {
+        let read = files.get(&root, &factory.rules, |files, path| {
+            let text = files.read_text(path).map_err(|e| e.to_string())?;
+            let rules = MachineRules::from_json(&text).map_err(|e| e.to_string())?;
+            Ok(Arc::new(rules))
+        });
+        if let (Err(e), true) = (read.content, read.is_new) {
+            eprintln!("machines {}: {e}", factory.rules);
+        }
+        let Ok(new) = read.content else {
             continue;
         };
         // Another factory may be on the entity by now, after loading.

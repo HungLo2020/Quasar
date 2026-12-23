@@ -1,0 +1,329 @@
+//! What meshes are made of: reads [`Material`]s and their pictures.
+use super::pictures::{Problems, read_picture};
+use quasar_assets::model::{MipColor, ModelImage, ModelSampler};
+use quasar_assets::{AssetCache, AssetFiles};
+use quasar_components::render::Mesh;
+use quasar_components::{Material, MaterialFile};
+use quasar_frame::Gpu;
+use quasar_render_3d::{
+    ColorSpace, EmissiveMap, FinishMap, LitMaterial, NormalMap, ShadingModel, SurfaceMaterial,
+    SurfaceRenderState3D, UploadedTexture, chosen_light, classic_shine, finish_image,
+};
+use std::collections::HashMap;
+use vulkanic_gal::TextureView;
+
+/// Most bytes a picture takes with its smaller copies.
+const MOST: usize = 512 * 1024 * 1024;
+
+/// A picture on the GPU, and what its colors are on average.
+struct Picture {
+    texture: UploadedTexture,
+    mean: [f32; 3],
+    /// The same as light.
+    light: [f32; 3],
+}
+
+/// The materials of a part's meshes, read when they are first drawn. Files
+/// are read again when they change.
+pub(super) struct Materials {
+    root: AssetFiles,
+    files: AssetCache<MaterialFile>,
+    /// What the files last said when they could be read.
+    good: HashMap<String, MaterialFile>,
+    /// Those for colors, and those that are bumps.
+    pictures: [AssetCache<Picture>; 2],
+    /// Openness, roughness and metal, by [`finish_key`].
+    finishes: AssetCache<Picture>,
+    pub problems: Problems,
+}
+
+fn upload(
+    gpu: &Gpu,
+    surface: &mut SurfaceRenderState3D,
+    image: &ModelImage,
+    color: MipColor,
+) -> Result<Picture, String> {
+    let texture = UploadedTexture::upload(gpu, image, ModelSampler::default(), color, MOST)
+        .map_err(|e| e.to_string())?;
+    let bumps = color == MipColor::Normal;
+    surface
+        .set_texture_sampler(gpu, texture.view(), texture.sampler(), bumps)
+        .map_err(|e| e.to_string())?;
+    Ok(Picture {
+        texture,
+        mean: average(&image.rgba, |c| c),
+        light: average(&image.rgba, chosen_light),
+    })
+}
+
+/// What `of` makes of the colors of a picture, on average.
+fn average(rgba: &[u8], of: impl Fn([f32; 3]) -> [f32; 3]) -> [f32; 3] {
+    // A few of the pixels are plenty.
+    let pixels = rgba.as_chunks::<4>().0;
+    let step = (pixels.len() / 4096).max(1);
+    let mut sum = [0f32; 3];
+    for [r, g, b, _] in pixels.iter().step_by(step) {
+        let color = of([r, g, b].map(|c| f32::from(*c) / 255.0));
+        for (sum, c) in sum.iter_mut().zip(color) {
+            *sum += c;
+        }
+    }
+    let count = pixels.len().div_ceil(step).max(1) as f32;
+    sum.map(|s| s / count)
+}
+
+/// The light a picture gives back on average, of the light it gets.
+pub(super) fn average_light(rgba: &[u8]) -> [f32; 3] {
+    average(rgba, chosen_light)
+}
+
+/// `v`, or `other` where it isn't a number, from `least` to `most`.
+fn within(v: f32, other: f32, least: f32, most: f32) -> f32 {
+    if v.is_finite() { v } else { other }.clamp(least, most)
+}
+
+impl Materials {
+    pub fn new(root: AssetFiles) -> Self {
+        Self {
+            root,
+            files: AssetCache::default(),
+            good: HashMap::new(),
+            pictures: [AssetCache::lasting(), AssetCache::lasting()],
+            finishes: AssetCache::lasting(),
+            problems: Problems::default(),
+        }
+    }
+
+    /// The material `m` is, with what its file says.
+    pub fn resolve(&mut self, m: &Material) -> MaterialFile {
+        if m.file.is_empty() {
+            return MaterialFile {
+                material: m.clone(),
+                ..Default::default()
+            };
+        }
+        let found = self.files.get(&self.root, &m.file, |files, path| {
+            let text = files.read_text(path).map_err(|e| e.message().to_owned())?;
+            serde_json::from_str::<MaterialFile>(&text).map_err(|e| e.to_string())
+        });
+        if found.is_new {
+            self.problems.note(&m.file, found.content);
+            if let Ok(read) = found.content {
+                self.good.insert(m.file.clone(), read.clone());
+            }
+        }
+        // While someone writes it, as it was.
+        self.good.get(&m.file).cloned().unwrap_or_default()
+    }
+
+    fn need(&mut self, gpu: &Gpu, surface: &mut SurfaceRenderState3D, path: &str, bumps: bool) {
+        if path.is_empty() {
+            return;
+        }
+        let color = if bumps {
+            MipColor::Normal
+        } else {
+            MipColor::Srgb
+        };
+        let pictures = &mut self.pictures[usize::from(bumps)];
+        let found = pictures.get(&self.root, path, |files, path| {
+            upload(gpu, surface, &read_image(files, path)?, color)
+        });
+        if found.is_new {
+            self.problems.note(path, found.content);
+        }
+    }
+
+    /// Reads the pictures `m` needs, with `texture` for its color.
+    pub fn load(
+        &mut self,
+        gpu: &Gpu,
+        surface: &mut SurfaceRenderState3D,
+        m: &Material,
+        texture: &str,
+    ) {
+        self.need(gpu, surface, texture, false);
+        self.need(gpu, surface, &m.glow_map, false);
+        self.need(gpu, surface, &m.normal_map, true);
+        let Some(key) = finish_key(m) else {
+            return;
+        };
+        self.finishes.get(&self.root, &key, |files, _| {
+            let paths = [&m.occlusion_map, &m.roughness_map, &m.metal_map];
+            // The same picture is often all three.
+            let mut images = HashMap::new();
+            for path in paths.into_iter().filter(|p| !p.is_empty()) {
+                images.entry(path).or_insert_with(|| {
+                    let read = read_image(files, path);
+                    self.problems.note(path, &read);
+                    read
+                });
+            }
+            if images.values().any(Result::is_err) {
+                return Err("one of its pictures can't be read".into());
+            }
+            let [occlusion, roughness, metal] =
+                paths.map(|path| images.get(path).and_then(|image| image.as_ref().ok()));
+            let first = paths.into_iter().find(|p| !p.is_empty());
+            let made = finish_image(occlusion, roughness, metal)
+                .ok_or_else(|| "has no size".to_owned())
+                .and_then(|image| upload(gpu, surface, &image, MipColor::Linear));
+            self.problems.note(first.map_or("", |p| p), &made);
+            made
+        });
+    }
+
+    fn picture(&self, path: &str, bumps: bool) -> Option<&TextureView> {
+        let picture = self.pictures[usize::from(bumps)].peek(path)?;
+        Some(picture.texture.view())
+    }
+
+    /// The picture of a mesh's color, read by [`Self::load`].
+    pub fn color(&self, path: &str) -> Option<&TextureView> {
+        self.picture(path, false)
+    }
+
+    /// The light that the picture at `path` gives back on average: all of it
+    /// without one.
+    pub fn light(&self, path: &str) -> [f32; 3] {
+        let picture = self.pictures[0].peek(path);
+        picture.map_or([1.0; 3], |p| p.light)
+    }
+
+    /// Makes `to` of the material `m`. `color` is that of the mesh, as light
+    /// if the scene is `realistic`.
+    pub fn apply(&self, to: &mut SurfaceMaterial, m: &Material, color: [f32; 3], realistic: bool) {
+        let finish = finish_key(m).and_then(|key| self.finishes.peek(&key));
+        let metal = within(m.metal, 0.0, 0.0, 1.0);
+        let roughness = within(m.roughness, 0.6, 0.0, 1.0);
+        let lit = &mut to.lit;
+        if m.cutout > 0.0 {
+            lit.alpha_cutoff = m.cutout.min(1.0);
+        }
+        if lit.shading == ShadingModel::Unlit {
+            return;
+        }
+        if realistic {
+            lit.shading = ShadingModel::Realistic;
+            (lit.metallic, lit.roughness) = (metal, roughness);
+            to.finish_map = finish.map(|f| FinishMap {
+                texture_view: f.texture.view().clone(),
+                occlusion: 1.0,
+            });
+        } else {
+            let [_, rough, metallic] = finish.map_or([1.0; 3], |f| f.mean);
+            (lit.specular, lit.shininess) =
+                classic_shine(color, metal * metallic, roughness * rough);
+        }
+        if let Some(view) = self.picture(&m.normal_map, true) {
+            to.normal_map = Some(NormalMap {
+                strength: within(m.normal_strength, 1.0, 0.0, 8.0),
+                ..NormalMap::new(view)
+            });
+        }
+        if let Some(view) = self.picture(&m.glow_map, false) {
+            to.emissive_map = Some(EmissiveMap {
+                srgb: realistic,
+                ..EmissiveMap::new(view)
+            });
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.files.clear();
+        self.pictures.iter_mut().for_each(AssetCache::clear);
+        self.finishes.clear();
+    }
+}
+
+/// Names the pictures of how open, rough and metal `m` is, if it has any.
+fn finish_key(m: &Material) -> Option<String> {
+    let maps = [&m.occlusion_map, &m.roughness_map, &m.metal_map];
+    let any = maps.iter().any(|path| !path.is_empty());
+    any.then(|| maps.map(String::as_str).join("\n"))
+}
+
+fn read_image(files: &AssetFiles, path: &str) -> Result<ModelImage, String> {
+    read_picture(files, path).map(|(width, height, rgba)| ModelImage {
+        width,
+        height,
+        rgba,
+    })
+}
+
+/// How often the pictures of a material repeat, as numbers that make sense.
+pub(super) fn tiles(m: &Material) -> [f32; 2] {
+    m.tiles.map(|t| within(t, 1.0, -1.0e4, 1.0e4))
+}
+
+/// Makes a material whose colors are as people chose them one for a scene
+/// with `Lighting3d`. One that is light already, like those of glTF models,
+/// stays.
+pub(super) fn as_light(lit: &mut LitMaterial, map: Option<&mut EmissiveMap>) {
+    if lit.texture_color_space == ColorSpace::Srgb {
+        return;
+    }
+    lit.texture_color_space = ColorSpace::Srgb;
+    let [r, g, b, a] = lit.base.tint;
+    let [r, g, b] = chosen_light([r, g, b]);
+    lit.base.tint = [r, g, b, a];
+    lit.emissive = chosen_light(lit.emissive);
+    if let Some(map) = map {
+        map.srgb = true;
+    }
+}
+
+/// The color of a mesh that a model is multiplied with.
+pub(super) fn tint_of(mesh: &Mesh, more: [f32; 4], realistic: bool) -> [f32; 4] {
+    let [r, g, b, a]: [f32; 4] = std::array::from_fn(|i| (mesh.color[i] * more[i]).max(0.0));
+    if realistic {
+        let [r, g, b] = chosen_light([r, g, b]);
+        return [r, g, b, a];
+    }
+    [r, g, b, a]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn odd_numbers_make_a_sensible_material() {
+        let m = Material {
+            tiles: [f32::NAN, 1.0e9],
+            ..Default::default()
+        };
+        assert_eq!(tiles(&m), [1.0, 1.0e4]);
+        assert_eq!(within(f32::NAN, 0.6, 0.0, 1.0), 0.6);
+        assert_eq!(within(7.0, 0.6, 0.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn files_are_read_again_when_they_change() {
+        let root = std::env::temp_dir().join(format!("materials-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("oak.material.json");
+        std::fs::write(&path, r#"{ "roughness": 0.9, "color": [1, 0.5, 0.2, 1] }"#).unwrap();
+        let mut materials = Materials::new(AssetFiles::folder(&root));
+        let oak = Material::file("oak.material.json");
+        let read = materials.resolve(&oak);
+        assert_eq!((read.material.roughness, read.color[1]), (0.9, 0.5));
+        // Half written: it stays as it was, and says so.
+        let write = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        };
+        write(r#"{ "roughness": "#);
+        assert_eq!(materials.resolve(&oak).material.roughness, 0.9);
+        assert_eq!(materials.problems.len(), 1, "{:?}", &*materials.problems);
+        write(r#"{ "roughness": 0.3 }"#);
+        assert_eq!(materials.resolve(&oak).material.roughness, 0.3);
+        assert!(materials.problems.is_empty());
+        // An editor's unsaved changes show at once.
+        quasar_assets::drafts::set(&path, Some(br#"{ "roughness": 0.1 }"#.to_vec()));
+        assert_eq!(materials.resolve(&oak).material.roughness, 0.1);
+        quasar_assets::drafts::set(&path, None);
+        assert_eq!(materials.resolve(&oak).material.roughness, 0.3);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

@@ -1,4 +1,4 @@
-# Frame composer (`quasar-render-graph`)
+# Frame composer and standard renderer
 
 `quasar-render-graph` draws one frame on one GPU device from ordered
 *features* supplied by any renderer: a `quasar-render-3d` world pass, a
@@ -41,8 +41,9 @@ app.world_mut().insert_non_send(renderer);
 
 ## Standard renderer
 
-Feature `standard` adds `standard::StandardRenderPlugin`, which draws the
-scene components of `quasar-components` with no game code:
+`StandardRenderPlugin` of
+[`quasar-render-standard`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-standard/README.md)
+draws the scene components of `quasar-components` with no game code:
 
 | Component | Draws |
 |---|---|
@@ -64,23 +65,23 @@ scene components of `quasar-components` with no game code:
 
 A scene without lights or a `Sky` gets a default sun; without a camera, a default
 view. Things that move in ticks are drawn [smoothly in between](components.md#smooth-movement).
-Transparent draws are sorted back to front. Textures, models and
-fonts load from the `AssetRoot` resource (default `assets`). Problems (a
+Transparent draws are sorted back to front. Textures and
+models load from the `AssetRoot` resource: [the files of the game](asset-management.md). Problems (a
 missing file) are printed once each.
 
-Feature `window` presents the composed frame to the game's window
+Feature `window` of `quasar-render-graph` presents the composed frame to the game's window
 (`quasar-runtime`'s `PrimaryWindow`), resizing with it and releasing the
 GPU on suspend. The umbrella crate's `render` feature turns both on. Landscapes, sky,
 water, tile maps, particles, 2D light and blocks are drawn with
 [features of their own](components.md):
 
 ```rust
-app.insert_resource(AssetRoot("assets".into()))
+app.insert_resource(AssetRoot::folder("assets"))
     .add_plugins(StandardRenderPlugin::default());
 quasar::runtime::run_windowed(app, quasar::app::AppConfig::for_window(window));
 ```
 
-The template game does this in `game/src/render.rs`. `standard::screenshot(&mut
+The template game does this in `game/src/render.rs`. `render_standard::screenshot(&mut
 app, (960, 540))` draws the app's current state without a window.
 [Game components](components.md) shows how to use all of these.
 
@@ -104,7 +105,7 @@ meshes, models and text), `sprites` (1), `particles` (10), `weather` (20), `wate
 and `looks` (100: fog, bloom and colours). A game or a plugin adds its own to the `StandardParts` resource:
 
 ```rust
-use quasar::render_graph::standard::{StandardPart, StandardParts, Step, StepContext};
+use quasar::render_standard::{StandardPart, StandardParts, Step, StepContext};
 
 impl StandardPart for Sky {
     fn name(&self) -> &str {
@@ -146,12 +147,12 @@ StandardParts::of(app.world_mut()).add(10, "sky", |gpu| Ok(Box::new(Sky::new(gpu
   Quasar's. `set_enabled` turns one off, and `remove` takes it out. All of
   this can change while the game runs, and the editor's viewport follows.
 
-[`own_step.rs`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-graph/examples/own_step.rs)
+[`own_step.rs`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-standard/examples/own_step.rs)
 puts a shader of its own in the place of `looks` and turns the scene into a
 comic, in some 40 lines:
 
 ```sh
-cargo run -p quasar-render-graph --features standard --example own_step -- comic.png
+cargo run -p quasar-render-standard --example own_step -- comic.png
 ```
 
 To draw after the whole frame instead, add features to the composer with

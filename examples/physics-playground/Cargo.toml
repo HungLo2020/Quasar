@@ -25,6 +25,7 @@ quasar-input.workspace = true
 quasar-nav = { workspace = true, features = ["spatial"] }
 quasar-physics = { workspace = true, features = ["dim3", "dynamics", "events", "spatial"] }
 quasar-profile = { workspace = true, features = ["json", "frame"] }
+quasar-math.workspace = true
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }
 quasar-render-3d = { workspace = true, features = ["native"] }
 quasar-sim.workspace = true

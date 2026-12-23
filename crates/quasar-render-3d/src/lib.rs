@@ -10,7 +10,6 @@ mod indirect;
 mod lighting;
 mod lit_group;
 mod look;
-mod math;
 #[cfg(feature = "model-assets")]
 mod model_assets;
 mod models;
@@ -58,7 +57,6 @@ pub use lighting::{
 };
 pub use lit_group::LitGroup;
 pub use look::SceneLook;
-pub use math::Mat4;
 #[cfg(feature = "model-assets")]
 pub use model_assets::{
     MaterialConversion, ModelUploadOptions, UploadedModel, UploadedTexture, classic_shine,
@@ -67,7 +65,7 @@ pub use model_assets::{
 pub use models::{ModelBuffer, ModelDraws, ModelId, ModelRange, VertexLayout};
 pub use occlusion::{AmbientOcclusion, OcclusionSettings};
 pub use outline::{MAX_OUTLINE_STYLES, OutlineDraw, OutlineRenderer, OutlineStyle};
-pub use particles::{Particle, ParticleBurst, ParticleCamera, ParticleSettings, ParticleSystem};
+pub use particles::{ParticleCamera, ParticleSystem};
 pub use picture_array::{Pixels, picture_array};
 pub use pipelines::{BuildFailure, BuiltPipelines, Installed, PipelineBuild, PipelineRequest};
 pub use post::{
@@ -84,6 +82,7 @@ pub use props::{
 use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget, bind_entries, error, texture_2d};
 /// Shared math types and conventions (re-exported for convenience).
 pub use quasar_math;
+use quasar_math::Mat4;
 pub use records::{
     PassDepth, PassFormats, RecordBatch, RecordDraw, RecordPass, RecordProgram, RecordProgramId,
     RecordRenderer, RecordStats, RecordVertices,
@@ -97,10 +96,7 @@ pub use shadows::{
 pub use skinning::{
     MAX_JOINTS, SkinInfluence, SkinnedCrowd, SkinnedMesh, SkinningPass, skin_vertices,
 };
-pub use sky::{
-    Falling, FallingKind, FallingRenderer, MAX_SKY_BODIES, RoofMap, SKY_WGSL, SkyRenderer,
-    SkyScene, SkySphere,
-};
+pub use sky::{Falling, FallingKind, FallingRenderer, RoofMap, SKY_WGSL, SkyRenderer, SkyScene};
 use std::collections::{BTreeMap, HashMap};
 use submission::Visibility;
 pub use submission::{MAX_INSTANCES, RenderWork, SubmissionConfig};
@@ -113,7 +109,7 @@ pub use terrain::{TerrainRenderer, TerrainScene, TerrainStats};
 pub use volumetric::{VolumetricFog, VolumetricFogSettings};
 use vulkanic_gal::util::DeviceExt;
 use vulkanic_gal::*;
-pub use water::{WaterArea, WaterPoint, WaterRenderer, WaterScene};
+pub use water::{WaterRenderer, WaterScene};
 #[derive(Clone, Copy, Debug)]
 pub struct Vertex {
     pub position: [f32; 3],
@@ -309,6 +305,10 @@ pub struct Draw3D<'a> {
     pub model: Mat4,
     pub material: Material,
 }
+/// `None` when singular or not finite.
+fn inverse(matrix: Mat4) -> Option<Mat4> {
+    matrix.try_inverse().filter(Mat4::is_finite)
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Camera3D {
     pub view_projection: Mat4,
@@ -319,11 +319,11 @@ impl Camera3D {
     /// depth; `None` behind the camera. Use it for off-screen markers and
     /// world-anchored HUD labels.
     pub fn project(&self, world: [f32; 3], viewport: quasar_math::Viewport) -> Option<[f32; 3]> {
-        self.view_projection.project(world, viewport)
+        quasar_math::project(self.view_projection, world.into(), viewport).map(Into::into)
     }
     /// Screen pixels plus `[0,1]` depth back to world space.
     pub fn unproject(&self, screen: [f32; 3], viewport: quasar_math::Viewport) -> Option<[f32; 3]> {
-        self.view_projection.unproject(screen, viewport)
+        quasar_math::unproject(self.view_projection, screen.into(), viewport).map(Into::into)
     }
     /// Picking ray `(origin, unit direction)` through a cursor position.
     pub fn pick_ray(
@@ -331,7 +331,8 @@ impl Camera3D {
         screen: [f32; 2],
         viewport: quasar_math::Viewport,
     ) -> Option<([f32; 3], [f32; 3])> {
-        self.view_projection.screen_ray(screen, viewport)
+        quasar_math::screen_ray(self.view_projection, screen.into(), viewport)
+            .map(|(from, to)| (from.into(), to.into()))
     }
     /// Picking ray as a [`quasar_spatial::Ray3`] for spatial-index and voxel
     /// queries.
@@ -350,8 +351,8 @@ pub(crate) fn screen_ray_spatial(
     screen: [f32; 2],
     viewport: quasar_math::Viewport,
 ) -> Option<quasar_spatial::Ray3> {
-    let (origin, direction) = view_projection.screen_ray(screen, viewport)?;
-    quasar_spatial::Ray3::new(origin.map(f64::from), direction.map(f64::from)).ok()
+    let (origin, direction) = quasar_math::screen_ray(view_projection, screen.into(), viewport)?;
+    quasar_spatial::Ray3::new(origin.as_dvec3().into(), direction.as_dvec3().into()).ok()
 }
 #[derive(Clone, Copy, Debug)]
 pub struct PassOptions {
@@ -761,8 +762,12 @@ impl Core3D {
     ) -> GraphicsResult<Prepared3D> {
         checked(gpu, || {
             if self.released
-                || !camera.view_projection.finite()
-                || camera.view_projection.0.iter().flatten().all(|v| *v == 0.)
+                || !camera.view_projection.is_finite()
+                || camera
+                    .view_projection
+                    .to_cols_array()
+                    .iter()
+                    .all(|v| *v == 0.)
                 || draws.len() > self.submission.max_instances
                 || options
                     .clear_color
@@ -813,10 +818,9 @@ impl Core3D {
                 self.pipeline(gpu, key)?;
                 let mut values: Vec<_> = camera
                     .view_projection
-                    .0
+                    .to_cols_array()
                     .iter()
-                    .flatten()
-                    .chain(d.model.0.iter().flatten())
+                    .chain(&d.model.to_cols_array())
                     .copied()
                     .chain(d.base.tint)
                     .collect();
@@ -1253,7 +1257,7 @@ pub(crate) fn pack_vertex_color(color: [f32; 4]) -> (f32, f32) {
     (rgb as f32, 1. + color[3].clamp(0., 1.))
 }
 fn mirrored(m: Mat4) -> bool {
-    let a = m.0;
+    let a = m.to_cols_array_2d();
     a[0][0] * (a[1][1] * a[2][2] - a[2][1] * a[1][2])
         - a[1][0] * (a[0][1] * a[2][2] - a[2][1] * a[0][2])
         + a[2][0] * (a[0][1] * a[1][2] - a[1][1] * a[0][2])

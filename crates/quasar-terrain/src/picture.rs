@@ -1,6 +1,5 @@
 //! Height maps: grey pictures where white is high.
 use crate::grounds::{TerrainError, problem};
-use std::path::Path;
 
 /// A grey picture as heights from 0 (black) to 1 (white).
 #[derive(Clone, Debug, PartialEq)]
@@ -51,12 +50,6 @@ impl HeightPicture {
             .flat_map(line)
             .collect();
         Self::new(info.width as usize, info.height as usize, values)
-    }
-
-    pub fn load(path: &Path) -> Result<Self, TerrainError> {
-        std::fs::read(path)
-            .map_err(|e| TerrainError(e.to_string()))
-            .and_then(|bytes| Self::read(&bytes))
     }
 
     /// It as a 16-bit PNG.

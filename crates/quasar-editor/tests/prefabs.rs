@@ -61,7 +61,7 @@ fn refused(e: &mut Editor, action: &str, args: Value) -> String {
 
 /// What the game would see: each node with where it is.
 fn world(e: &Editor) -> Vec<(String, Value)> {
-    let assets = quasar_scene::DirAssets(e.assets_root().to_owned());
+    let assets = quasar_scene::AssetFiles::folder(e.assets_root());
     let nodes = e.scene().flatten(&assets).unwrap();
     let x = |n: &quasar_scene::FlatNode| n.components["Transform"]["translation"][0].clone();
     nodes.iter().map(|n| (n.path.clone(), x(n))).collect()

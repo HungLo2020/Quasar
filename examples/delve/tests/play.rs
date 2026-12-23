@@ -286,7 +286,7 @@ fn it_can_be_seen() {
     let lava = lake(Tile::Lava);
     let bright = |game: &mut Game, name: &str| {
         let (w, h) = (960, 540);
-        let rgba = quasar::render_graph::standard::screenshot(&mut game.0, (w, h)).unwrap();
+        let rgba = quasar::render_standard::screenshot(&mut game.0, (w, h)).unwrap();
         if let Ok(folder) = std::env::var("DELVE_SHOTS") {
             let image = quasar::frame::Image::new(w, h, rgba.clone()).unwrap();
             let path = std::path::Path::new(&folder).join(format!("{name}.png"));

@@ -109,11 +109,7 @@ impl<'a> Marks<'a> {
 
     /// The picture shows this node, so that it needs no icon.
     fn visible(&self, node: &Node) -> bool {
-        self.drawn
-            && self
-                .editor
-                .shapes()
-                .visible(self.editor.assets_root(), node)
+        self.drawn && self.editor.shapes().visible(self.editor.assets(), node)
     }
 
     fn on_screen(&self, at: [f32; 2]) -> bool {
@@ -149,7 +145,7 @@ impl<'a> Marks<'a> {
         nodes
             .iter()
             .filter_map(|(id, x, node)| {
-                let parts = self.editor.shapes().of(self.editor.assets_root(), node, x);
+                let parts = self.editor.shapes().of(self.editor.assets(), node, x);
                 let near = parts.iter().filter_map(|p| p.hit(from, way));
                 Some((id, near.min_by(f32::total_cmp)?))
             })
@@ -170,7 +166,7 @@ impl<'a> Marks<'a> {
                 let Some(node) = index.get(id.as_str()) else {
                     return false;
                 };
-                let parts = self.editor.shapes().of(self.editor.assets_root(), node, x);
+                let parts = self.editor.shapes().of(self.editor.assets(), node, x);
                 let middle = match shapes::bounds(&parts) {
                     Some((low, high)) => xform::mul(xform::add(low, high), 0.5),
                     None => x.translation,
@@ -319,7 +315,7 @@ fn solid_in(
     world: &BTreeMap<String, Xform>,
     id: &str,
 ) -> Vec<Placed> {
-    let (shapes, assets) = (editor.shapes(), editor.assets_root());
+    let (shapes, assets) = (editor.shapes(), editor.assets());
     let one = |id: &str| match (nodes.get(id), world.get(id)) {
         (Some(node), Some(x)) => shapes.of(assets, node, x),
         _ => Vec::new(),
@@ -340,7 +336,7 @@ pub fn meets(
     (from, way): (V3, V3),
     except: &[String],
 ) -> Option<(f32, String)> {
-    let (shapes, assets) = (editor.shapes(), editor.assets_root());
+    let (shapes, assets) = (editor.shapes(), editor.assets());
     let nodes = editor.scene().nodes.iter();
     nodes
         .filter(|node| !except.contains(&node.id))
@@ -366,7 +362,7 @@ pub fn above_ground(
     let parts = own
         .iter()
         .flat_map(|id| match (nodes.get(id), world.get(id)) {
-            (Some(node), Some(x)) => editor.shapes().of(editor.assets_root(), node, x),
+            (Some(node), Some(x)) => editor.shapes().of(editor.assets(), node, x),
             _ => Vec::new(),
         });
     let at = world.get(id).map_or([0.0; 3], |x| x.translation);

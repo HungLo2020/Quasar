@@ -8,7 +8,7 @@ use quasar_editor::workbench::Workbench;
 use quasar_editor::{ActionRequest, Editor, ViewMode};
 use quasar_frame::{Gpu, Image, OffscreenTarget};
 use quasar_reflect::TypeRegistry;
-use quasar_render_graph::standard::StandardRenderPlugin;
+use quasar_render_standard::StandardRenderPlugin;
 use quasar_runtime::App;
 use quasar_scene::Scene;
 use quasar_ui::{MonospaceMeasure, Rect, UiInput, Vec2};
@@ -31,7 +31,7 @@ struct Window {
 
 impl Window {
     fn open(scene: Scene, assets: &std::path::Path) -> Self {
-        let root = quasar_components::AssetRoot(assets.into());
+        let root = quasar_components::AssetRoot::folder(assets);
         let make: quasar_editor::play::AppFactory = Arc::new(move || {
             let mut app = App::new();
             app.insert_resource(root.clone());

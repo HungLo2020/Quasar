@@ -35,7 +35,9 @@
 //! ```
 #[cfg(feature = "async")]
 mod async_runtime;
+pub mod drafts;
 mod error;
+mod files;
 #[cfg(feature = "gltf")]
 mod gltf_loader;
 #[cfg(feature = "hot-reload")]
@@ -62,13 +64,14 @@ pub use async_runtime::{
     AsyncAssetServer, AsyncConfig, AsyncInvalidation, AsyncLoaded, AsyncRequest, AsyncTask,
 };
 pub use error::{AssetError, AssetErrorKind};
+pub use files::{AssetCache, AssetFiles, Cached, ReadAhead, Seen};
 #[cfg(feature = "hot-reload")]
 pub use hot_reload::{AssetWatcher, WatchBatch, source_root, watchers_for_server};
 pub use layers::{AssetCopy, Layer, LayeredSource};
 pub use loader::{Asset, AssetLoader, Bytes, BytesLoader, LoadContext};
 pub use path::{AssetPath, StableId};
 pub use server::{AssetId, AssetServer, CacheBudget, CacheStats, Handle, InvalidationReport};
-pub use source::{AssetSource, FileSource, MemorySource};
+pub use source::{AssetSource, FileSource, InFolder, MemorySource};
 #[cfg(feature = "zip")]
 pub use zip_source::ZipSource;
 

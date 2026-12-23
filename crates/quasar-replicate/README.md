@@ -1,6 +1,7 @@
 # quasar-replicate
 
-Client/server networking for the Quasar engine layer.
+Client/server networking, for games with and without the ECS. The components for
+playing together (`quasar_systems::multiplayer`) are built from it.
 
 * Endpoints (`Server`, `Client`) over any `quasar_net::Transport`:
   UDP, TCP (`TcpServerTransport`, `TcpClientTransport`, feature `streams`) or the
@@ -12,14 +13,14 @@ Client/server networking for the Quasar engine layer.
   wrap packet bodies; `LinkStats` reports round trip, resends and
   bandwidth.
 
-* Replication (`ReplicationServer`, `ReplicationClient`): entities
-  marked `Replicate` with registered components go to each client that
-  finds them relevant (`Interest`), as deltas within a byte budget, in
-  priority order, through a pluggable `Codec`.
+* Things that move (`Moves`, `HostClock`, `Following`, `Known`): the host tells
+  each player where the things near them moved to, in few bytes, and there
+  they follow smoothly, however late or lost the news are.
 
-* Prediction (`Prediction`, `InputQueue`): clients apply inputs
-  locally and rewind and replay when the server disagrees; servers take
-  one buffered input per tick.
+* One's own player: moves at once, and is put right if the host saw it
+  otherwise, exactly by running its inputs again (`Prediction`) or in small
+  steps (`SmoothPrediction`). The host takes one input a tick out of an
+  `InputLine`.
 
 * Lag compensation (`HitboxHistory`): hit checks against hitboxes as
   they were at the shooter's view time.

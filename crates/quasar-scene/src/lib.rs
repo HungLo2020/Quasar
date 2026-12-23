@@ -40,6 +40,7 @@ pub mod ecs;
 #[cfg(feature = "tools")]
 pub mod remote;
 
+pub use quasar_assets::AssetFiles;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -244,33 +245,17 @@ impl AssetResolver for MemoryAssets {
     }
 }
 
-/// Resolves assets as files under a root directory.
-pub struct DirAssets(pub std::path::PathBuf);
-
-impl AssetResolver for DirAssets {
+/// The scenes among a game's files.
+impl AssetResolver for AssetFiles {
     fn exists(&self, path: &str) -> bool {
-        safe_join(&self.0, path).is_some_and(|p| p.is_file())
+        AssetFiles::exists(self, path)
     }
     fn scene(&self, path: &str) -> Result<Scene, SceneError> {
-        let file = safe_join(&self.0, path)
-            .ok_or_else(|| SceneError::Corrupt(format!("bad asset path '{path}'")))?;
-        let text = std::fs::read_to_string(&file)
-            .map_err(|e| SceneError::Corrupt(format!("{}: {e}", file.display())))?;
+        let text = self
+            .read_text(path)
+            .map_err(|e| SceneError::Corrupt(e.to_string()))?;
         Scene::from_text(&text)
     }
-}
-
-/// Joins a relative asset path under `root`, refusing absolute paths and `..`.
-fn safe_join(root: &std::path::Path, path: &str) -> Option<std::path::PathBuf> {
-    let rel = std::path::Path::new(path);
-    if rel.is_absolute()
-        || rel
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
-        return None;
-    }
-    Some(root.join(rel))
 }
 
 /// Schema migrations: each rewrites the raw JSON of a document from one

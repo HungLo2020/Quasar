@@ -1,7 +1,13 @@
 //! Several sources stacked over the same paths: a base game with packs and
 //! mods on top.
 use crate::{AssetError, AssetErrorKind, AssetPath, AssetSource, SharedSource};
-use std::{collections::BTreeSet, fmt, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    fmt,
+    hash::{DefaultHasher, Hash, Hasher},
+    path::PathBuf,
+    sync::Arc,
+};
 
 type HideRule = Arc<dyn Fn(&AssetPath) -> bool + Send + Sync>;
 
@@ -257,6 +263,37 @@ impl AssetSource for LayeredSource {
             visible.extend(layer.source.list(folder, recursive)?);
         }
         Ok(visible.into_iter().collect())
+    }
+    fn folders(&self, folder: Option<&AssetPath>) -> Result<Vec<AssetPath>, AssetError> {
+        let mut all = BTreeSet::new();
+        for layer in &self.layers {
+            all.extend(layer.source.folders(folder)?);
+        }
+        if self.layers.iter().any(|layer| !layer.hides.is_empty()) {
+            // Not those of which nothing is left.
+            let mut left = Vec::new();
+            for folder in all {
+                if !self.list(Some(&folder), true)?.is_empty() {
+                    left.push(folder);
+                }
+            }
+            return Ok(left);
+        }
+        Ok(all.into_iter().collect())
+    }
+    fn stamp(&self, path: &AssetPath) -> Option<u64> {
+        // A layer above that gets the file is a change too.
+        let layer = self.find(path)?;
+        let mut hasher = DefaultHasher::new();
+        (&layer.name, layer.source.stamp(path)?).hash(&mut hasher);
+        Some(hasher.finish())
+    }
+    /// Where it is read from, or the lowest layer that is a folder.
+    fn disk_path(&self, path: &AssetPath) -> Option<PathBuf> {
+        match self.find(path) {
+            Some(layer) => layer.source.disk_path(path),
+            None => self.layers.iter().find_map(|l| l.source.disk_path(path)),
+        }
     }
     fn as_layers(&self) -> Option<&LayeredSource> {
         Some(self)

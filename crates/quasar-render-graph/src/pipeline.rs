@@ -843,6 +843,19 @@ pub struct ImageData {
     pub rgba: Vec<u8>,
 }
 
+impl ImageData {
+    /// Reads a PNG and, with the feature `pictures`, what `quasar-pictures`
+    /// reads.
+    pub fn decode(file: &[u8]) -> Result<Self, String> {
+        let (width, height, rgba) = decode_picture(file)?;
+        Ok(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
 /// Reads a pack's files: shaders by path, and images.
 pub trait PackFiles {
     fn shader(&self, path: &str) -> GraphicsResult<String>;
@@ -858,12 +871,9 @@ impl PackFiles for PackDir {
             .map_err(|e| error(format!("read shader {path}: {e}")))
     }
     fn image(&self, path: &str) -> GraphicsResult<ImageData> {
-        let (width, height, rgba) = read_picture(&self.0.join(path)).map_err(error)?;
-        Ok(ImageData {
-            width,
-            height,
-            rgba,
-        })
+        let bytes = std::fs::read(self.0.join(path)).map_err(|e| e.to_string());
+        ImageData::decode(&bytes.map_err(|e| error(format!("{path}: {e}")))?)
+            .map_err(|e| error(format!("{path}: {e}")))
     }
 }
 
@@ -882,63 +892,27 @@ impl<F: Fn(&str) -> GraphicsResult<String>> PackFiles for ShaderFn<F> {
 }
 
 /// A picture: its width, height and RGBA8 pixels.
-type Picture = (u32, u32, Vec<u8>);
-
-/// Pictures that a scene on its way will need.
-#[cfg(feature = "standard")]
-static AHEAD: quasar_components::assets::ReadAhead<Picture> =
-    quasar_components::assets::ReadAhead::new(256);
-
-/// The endings of what [`read_picture`] reads.
-#[cfg(feature = "standard")]
-pub(crate) const PICTURES: &[&str] = if cfg!(feature = "pictures") {
-    &["png", "jpg", "jpeg", "webp", "gif", "bmp"]
-} else {
-    &["png"]
-};
-
-/// Reads a picture that [`read_picture`] will be asked for.
-#[cfg(feature = "standard")]
-pub(crate) fn read_picture_ahead(path: &Path) {
-    AHEAD.read(path, |p| decode_picture(p).ok());
-}
+pub type Picture = (u32, u32, Vec<u8>);
 
 /// Reads a picture as RGBA8: a PNG and, with the feature `pictures`, what
 /// `quasar-pictures` reads.
-pub(crate) fn read_picture(path: &Path) -> Result<Picture, String> {
-    #[cfg(feature = "standard")]
-    if let Some(picture) = AHEAD.take(path) {
-        return Ok(picture);
-    }
-    decode_picture(path)
-}
-
-fn decode_picture(path: &Path) -> Result<Picture, String> {
+pub fn decode_picture(bytes: &[u8]) -> Result<Picture, String> {
     #[cfg(feature = "pictures")]
-    {
-        let named = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
-        let bytes = std::fs::read(path).map_err(|e| named(&e))?;
-        if !bytes.starts_with(b"\x89PNG") {
-            // More than any texture needs.
-            let limit = 1024 * 1024 * 1024;
-            let picture = quasar_pictures::decode(&bytes, limit).map_err(|e| named(&e))?;
-            return Ok((picture.width, picture.height, picture.rgba));
-        }
+    if !bytes.starts_with(b"\x89PNG") {
+        // More than any texture needs.
+        let limit = 1024 * 1024 * 1024;
+        let picture = quasar_pictures::decode(bytes, limit).map_err(|e| e.to_string())?;
+        return Ok((picture.width, picture.height, picture.rgba));
     }
-    read_png(path)
+    decode_png(bytes)
 }
 
-fn read_png(path: &Path) -> Result<Picture, String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+fn decode_png(bytes: &[u8]) -> Result<Picture, String> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut reader = decoder
-        .read_info()
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
     let mut buf = vec![0; reader.output_buffer_size()];
-    let info = reader
-        .next_frame(&mut buf)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
     let px = (info.width * info.height) as usize;
     let rgba = match info.color_type {
         png::ColorType::Rgba => buf[..px * 4].to_vec(),
@@ -955,7 +929,7 @@ fn read_png(path: &Path) -> Result<Picture, String> {
             .flat_map(|c| [c[0], c[0], c[0], c[1]])
             .collect(),
         png::ColorType::Grayscale => buf[..px].iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        png::ColorType::Indexed => return Err(format!("{}: unexpanded palette", path.display())),
+        png::ColorType::Indexed => return Err("unexpanded palette".into()),
     };
     Ok((info.width, info.height, rgba))
 }

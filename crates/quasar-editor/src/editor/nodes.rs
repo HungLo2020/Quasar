@@ -221,7 +221,7 @@ impl Editor {
             .get(TRANSFORM)
             .map_or(Xform::IDENTITY, Xform::from_value);
         around.translation = [0.0; 3];
-        let parts = self.shapes().of(self.assets_root(), &node, &around);
+        let parts = self.shapes().of(self.assets(), &node, &around);
         let low = crate::shapes::bounds(&parts).map_or(0.0, |(low, _)| low[1]);
         let components = kinds::placed(kind.components(), at.unwrap_or_default(), low);
         let complete = |components: serde_json::Map<String, Value>| {

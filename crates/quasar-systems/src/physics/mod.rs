@@ -64,6 +64,7 @@ pub use blocks::{BlockSource, Cell, Solid, SolidBlocks, solid_cell, solid_chunk}
 pub use quasar_components::physics::*;
 
 pub(crate) use crate::global;
+use quasar_assets::AssetFiles;
 use quasar_components::level::running_levels;
 use quasar_components::multiplayer::{Mine, Replica};
 use quasar_components::render::{Mesh, Sprite};
@@ -77,7 +78,6 @@ use quasar_reflect::TypeRegistry;
 use quasar_runtime::{App, Clock, Plugin, PostTick};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 
 /// Finds the body that an entity is part of, and whose it is.
 type BodyOf<'a, H> = &'a dyn Fn(&World, Entity) -> Option<(Entity, H)>;
@@ -579,7 +579,7 @@ fn close(a: Vec3, b: Vec3) -> bool {
 fn run(world: &mut World) {
     let dt = world.resource::<Clock>().step_duration().as_secs_f32();
     let settings = *world.resource::<PhysicsSettings>();
-    let root: PathBuf = world.resource::<AssetRoot>().0.clone();
+    let root: AssetFiles = world.resource::<AssetRoot>().0.clone();
     propagate_transforms(world);
     let mut gone = std::mem::take(&mut world.resource_mut::<Gone>().0);
     // Those that went to another level are gone from the one they were in.
@@ -711,7 +711,7 @@ impl Physics {
         world: &mut World,
         settings: &PhysicsSettings,
         dt: f32,
-        root: &Path,
+        root: &AssetFiles,
         mut changes: Changes,
     ) {
         let mut problems = Vec::new();

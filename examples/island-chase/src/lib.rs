@@ -3,7 +3,7 @@
 //! swamp are all components in it. What is left for code are the rules.
 use quasar::math::Vec3;
 use quasar::prelude::*;
-use quasar::scene::{DirAssets, Scene};
+use quasar::scene::{AssetFiles, Scene};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -46,7 +46,7 @@ pub struct IslandChase;
 impl Plugin for IslandChase {
     fn build(&self, app: &mut App) {
         app.add_plugins(ComponentsPlugin)
-            .insert_resource(AssetRoot(assets()))
+            .insert_resource(AssetRoot::folder(assets()))
             .add_plugins((
                 PhysicsPlugin::two_d(),
                 NavigationPlugin,
@@ -80,7 +80,7 @@ pub fn app() -> Result<App, String> {
     let scene = Scene::from_text(&text).map_err(|e| format!("{path}: {e}"))?;
     let mut app = App::new();
     app.add_plugins(IslandChase);
-    quasar::scene::ecs::instantiate(app.world_mut(), &scene, &DirAssets(assets()))
+    quasar::scene::ecs::instantiate(app.world_mut(), &scene, &AssetFiles::folder(assets()))
         .map_err(|e| e.to_string())?;
     Ok(app)
 }

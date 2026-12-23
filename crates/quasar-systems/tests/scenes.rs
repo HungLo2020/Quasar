@@ -361,14 +361,14 @@ fn a_level_loads_in_the_background() {
     let mut app = app();
     with_states(&mut app);
     in_a_window(&mut app);
-    app.insert_resource(AssetRoot(folder.path().into()));
+    app.insert_resource(AssetRoot::folder(folder.path()));
     let read = Arc::new(AtomicU32::new(0));
     let threads = Arc::new(Mutex::new(Vec::new()));
     let (count, on) = (read.clone(), threads.clone());
     app.world_mut()
         .resource_mut::<Preloads>()
-        .add(&["slow"], move |file| {
-            assert!(file.is_file());
+        .add(&["slow"], move |files, path| {
+            assert!(files.exists(path));
             std::thread::sleep(Duration::from_millis(40));
             on.lock().unwrap().push(std::thread::current().id());
             count.fetch_add(1, Ordering::Relaxed);
@@ -470,7 +470,7 @@ fn a_scene_waits_for_its_blocks() {
     std::fs::write(folder.path().join("blocks.toml"), blocks).unwrap();
     let mut app = app();
     in_a_window(&mut app);
-    app.insert_resource(AssetRoot(folder.path().into()))
+    app.insert_resource(AssetRoot::folder(folder.path()))
         .add_plugins(VoxelPlugin);
     let world = json!({"blocks": "blocks.toml", "terrain": "hills", "distance": 6});
     let land = Scene::builder("land")

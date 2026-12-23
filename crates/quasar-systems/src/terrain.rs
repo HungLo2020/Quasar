@@ -21,8 +21,8 @@
 //! }
 //! # let _ = (explode, dunes);
 //! ```
-use crate::files::Files;
 use crate::foliage;
+use quasar_assets::{AssetFiles, Seen};
 use quasar_components::{AssetRoot, GlobalTransform, InLevel, MotionSystems};
 use quasar_ecs::prelude::*;
 use quasar_jobs::{JobError, JobHandle};
@@ -31,9 +31,9 @@ use quasar_runtime::{App, EngineJobs, Extract, FrameTime, JobsPlugin, Plugin, Pr
 use quasar_terrain::{Changes, Detail, DetailSettings, LandSettings, Node, PictureShape, Squares};
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 pub use quasar_components::Terrain;
 pub use quasar_terrain::Tile;
@@ -96,8 +96,8 @@ impl TerrainGenerators {
 pub struct TerrainLand {
     land: Land,
     from: Terrain,
-    /// The files it was made of, as they were.
-    files: Vec<(PathBuf, Option<SystemTime>)>,
+    /// The files it was made of.
+    files: Seen,
     looked: Instant,
     saves: Option<PathBuf>,
     since: Option<Instant>,
@@ -188,17 +188,19 @@ impl TerrainLand {
 
     /// Writes everything that was changed into the folder
     /// [`Terrain::changes`], which is what a tool does that edits the scene.
-    pub fn write_changes(&mut self, root: &Path) -> Result<(), String> {
+    pub fn write_changes(&mut self, files: &AssetFiles) -> Result<(), String> {
         if self.from.changes.is_empty() {
             return Err("the terrain has no folder for its changes".into());
         }
-        let folder = root.join(&self.from.changes);
+        let folder = files
+            .disk_path(&self.from.changes)
+            .ok_or("the game's files are packed and can't be written")?;
         let which = self.land.take_unsaved();
         let written = self
             .land
             .changes()
             .save(&folder, &which, self.land.grounds());
-        self.files = files_of(&self.from, root);
+        self.files.renew(files);
         written.map_err(|e| format!("{}: {e}", folder.display()))
     }
 }
@@ -209,28 +211,13 @@ fn next_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
-}
-
-/// The files a terrain is made of, and when each last changed.
-fn files_of(terrain: &Terrain, root: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
-    let named = [&terrain.heights, &terrain.grounds, &terrain.changes];
-    let mut files: Vec<PathBuf> = named
-        .into_iter()
-        .filter(|f| !f.is_empty())
-        .map(|f| root.join(f))
-        .collect();
-    if !terrain.changes.is_empty() {
-        let folder = std::fs::read_dir(root.join(&terrain.changes));
-        files.extend(folder.into_iter().flatten().flatten().map(|f| f.path()));
-        files.sort_unstable();
+/// A file or folder that is not among the game's files, but where the game
+/// saves.
+pub(crate) fn elsewhere(path: &str) -> (AssetFiles, &str) {
+    match path.trim_end_matches('/').rsplit_once('/') {
+        Some((folder, name)) => (AssetFiles::folder(format!("{folder}/")), name),
+        None => (AssetFiles::folder("."), path),
     }
-    let with_time = |f: PathBuf| {
-        let time = modified(&f);
-        (f, time)
-    };
-    files.into_iter().map(with_time).collect()
 }
 
 /// The parts that decide what the land is, and not how it is drawn.
@@ -246,12 +233,31 @@ fn makes_another(a: &Terrain, b: &Terrain) -> bool {
     land(a) != land(b)
 }
 
-fn start(
+fn start(terrain: &Terrain, files: &AssetFiles, generators: &TerrainGenerators) -> TerrainLand {
+    let ((land, problems), seen) = files.watch(|files| read(terrain, files, generators));
+    for problem in &problems {
+        eprintln!("terrain: {problem}");
+    }
+    TerrainLand {
+        land,
+        from: terrain.clone(),
+        files: seen,
+        looked: Instant::now(),
+        saves: (!terrain.saves.is_empty()).then(|| PathBuf::from(&terrain.saves)),
+        since: None,
+        problems,
+        changed: Vec::new(),
+        forgotten: 0,
+        id: next_id(),
+    }
+}
+
+/// The land of a terrain, and what could not be used for it.
+fn read(
     terrain: &Terrain,
-    root: &Path,
+    files: &AssetFiles,
     generators: &TerrainGenerators,
-    grounds: &mut Files<Grounds>,
-) -> TerrainLand {
+) -> (Land, Vec<String>) {
     let mut problems = Vec::new();
     let flat: Arc<dyn TerrainShape> = Arc::new(|_: f32, _: f32| 0.0);
     let shape = if terrain.heights.is_empty() {
@@ -263,7 +269,8 @@ fn start(
             }
         }
     } else {
-        match HeightPicture::load(&root.join(&terrain.heights)) {
+        let file = files.read(&terrain.heights).map_err(|e| e.to_string());
+        match file.and_then(|f| HeightPicture::read(&f).map_err(|e| e.to_string())) {
             Ok(picture) => {
                 let pixels = picture.size().map(|n| (n - 1) as f32);
                 let whole = terrain.size.iter().all(|s| *s > 0.0);
@@ -282,25 +289,23 @@ fn start(
     let grounds = if terrain.grounds.is_empty() {
         Grounds::default()
     } else {
-        let read = |text: &str| Grounds::from_json(text).map_err(|e| e.to_string());
-        match grounds.get(root, &terrain.grounds, "terrain", read) {
-            Some(grounds) => grounds.clone(),
-            None => {
-                problems.push(format!("{} can't be used", terrain.grounds));
-                Grounds::default()
-            }
-        }
+        let text = files.read_text(&terrain.grounds).map_err(|e| e.to_string());
+        let grounds = text.and_then(|t| Grounds::from_json(&t).map_err(|e| e.to_string()));
+        grounds.unwrap_or_else(|e| {
+            problems.push(format!("{}: {e}", terrain.grounds));
+            Grounds::default()
+        })
     };
     let settings = LandSettings {
         size: terrain.size,
         spacing: terrain.spacing,
     };
     let mut land = Land::new(shape, grounds, settings);
-    let saves = (!terrain.saves.is_empty()).then(|| PathBuf::from(&terrain.saves));
     let mut changes = Changes::default();
-    let built = (!terrain.changes.is_empty()).then(|| root.join(&terrain.changes));
-    for folder in built.iter().chain(&saves) {
-        let (more, wrong) = Changes::load(folder, land.grounds());
+    let built = (!terrain.changes.is_empty()).then(|| (files.clone(), &*terrain.changes));
+    let saved = (!terrain.saves.is_empty()).then(|| elsewhere(&terrain.saves));
+    for (files, path) in built.into_iter().chain(saved) {
+        let (more, wrong) = Changes::load(&files, path, land.grounds());
         changes.lay(more);
         problems.extend(wrong);
     }
@@ -309,21 +314,7 @@ fn start(
         land.take_changed();
     }
     set_amounts(&mut land, terrain);
-    for problem in &problems {
-        eprintln!("terrain: {problem}");
-    }
-    TerrainLand {
-        land,
-        from: terrain.clone(),
-        files: files_of(terrain, root),
-        looked: Instant::now(),
-        saves,
-        since: None,
-        problems,
-        changed: Vec::new(),
-        forgotten: 0,
-        id: next_id(),
-    }
+    (land, problems)
 }
 
 fn set_amounts(land: &mut Land, terrain: &Terrain) {
@@ -333,10 +324,6 @@ fn set_amounts(land: &mut Land, terrain: &Terrain) {
         land.set_amount(k, amount);
     }
 }
-
-/// The ground files that were read (a resource).
-#[derive(Resource, Default)]
-struct GroundFiles(Files<Grounds>);
 
 /// Runs [`Terrain`]s. The physics and standard render plugins add it.
 pub struct TerrainPlugin;
@@ -353,7 +340,6 @@ impl Plugin for TerrainPlugin {
         }
         app.init_resource::<AssetRoot>()
             .init_resource::<TerrainGenerators>()
-            .init_resource::<GroundFiles>()
             .init_resource::<foliage::PlantFiles>()
             .add_systems(
                 PreTick,
@@ -382,7 +368,6 @@ impl Plugin for TerrainPlugin {
 fn load_terrains(
     root: Res<AssetRoot>,
     generators: Res<TerrainGenerators>,
-    mut grounds: ResMut<GroundFiles>,
     mut terrains: Query<(
         Entity,
         &Terrain,
@@ -402,7 +387,7 @@ fn load_terrains(
         // One with other changes on the way starts over.
         let land = land.filter(|_| restored.as_ref().is_none_or(Vec::is_empty));
         let Some(mut land) = land else {
-            let mut land = start(terrain, &root.0, &generators, &mut grounds.0);
+            let mut land = start(terrain, &root, &generators);
             for squares in restored.iter().flatten() {
                 let wrong = land.land.restore(squares);
                 wrong.iter().for_each(|w| eprintln!("terrain: saved: {w}"));
@@ -417,16 +402,15 @@ fn load_terrains(
         }
         let mut again = makes_another(&land.from, terrain);
         if !again && land.looked.elapsed() >= RECHECK {
-            let fresh = files_of(terrain, &root.0);
             let land = land.bypass_change_detection();
             land.looked = Instant::now();
-            again = fresh != land.files && !land.land.has_unsaved();
+            again = !land.land.has_unsaved() && !land.files.is_current(&root);
         }
         if again {
             if let Err(e) = land.save() {
                 eprintln!("terrain: {e}");
             }
-            *land = start(terrain, &root.0, &generators, &mut grounds.0);
+            *land = start(terrain, &root, &generators);
         }
         if land.from.amounts != terrain.amounts {
             set_amounts(&mut land.land, terrain);

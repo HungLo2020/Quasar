@@ -13,12 +13,11 @@ use crate::xform::Xform;
 use crate::{ActionRequest, CameraState, Editor, PlayMode, ViewMode};
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_render_2d::{RenderState2D, Textures};
-use quasar_scene::{AssetResolver, DirAssets, Scene};
+use quasar_scene::{AssetFiles, AssetResolver, Scene};
 use quasar_ui::viewport_target::ViewportTarget;
 use quasar_ui::{Rect, UiRenderer};
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::time::SystemTime;
 use vulkanic_gal::CommandBuffer;
 
@@ -250,7 +249,7 @@ impl AssetPictures {
     /// large it is). `None` for what has nothing to see.
     fn pose(&mut self, editor: &Editor, path: &str) -> Option<(CameraState, Option<Xform>)> {
         let kind = Placeable::of(path)?;
-        let assets = editor.assets_root();
+        let assets = editor.assets();
         let mut flat = matches!(kind, Placeable::Sheet | Placeable::TileMap);
         if kind == Placeable::Scene {
             flat = prefab_is_flat(assets, path)?;
@@ -259,7 +258,9 @@ impl AssetPictures {
             Some(studio) => studio,
             none => {
                 let schema = editor.schema().clone();
-                none.insert(Editor::new(Scene::new("asset pictures"), schema, assets).ok()?)
+                none.insert(
+                    Editor::new(Scene::new("asset pictures"), schema, editor.assets_root()).ok()?,
+                )
             }
         };
         let mut perform = |action: &str, args| studio.perform(ActionRequest::new(action, args));
@@ -387,9 +388,8 @@ impl AssetPictures {
 
 /// Whether the scene at `path` is seen from the front, as 2D things are.
 /// `None` for one that is no prefab: a level, or without anything to see.
-fn prefab_is_flat(assets: &Path, path: &str) -> Option<bool> {
-    let files = DirAssets(assets.to_owned());
-    let nodes = files.scene(path).ok()?.flatten(&files).ok()?;
+fn prefab_is_flat(files: &AssetFiles, path: &str) -> Option<bool> {
+    let nodes = files.scene(path).ok()?.flatten(files).ok()?;
     let has = |names: &[&str]| {
         let mut all = nodes.iter().flat_map(|n| n.components.keys());
         all.any(|name| names.contains(&name.as_str()))
@@ -499,7 +499,7 @@ mod tests {
             });
             let file = format!("{name}.scene.json");
             std::fs::write(folder.path().join(&file), scene.to_text()).unwrap();
-            prefab_is_flat(folder.path(), &file)
+            prefab_is_flat(&AssetFiles::folder(folder.path()), &file)
         };
         assert_eq!(scene("crate", json!({"Mesh": {}})), Some(false));
         assert_eq!(scene("coin", json!({"Sprite": {}})), Some(true));

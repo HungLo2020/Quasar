@@ -68,6 +68,10 @@ pub use quasar_memory as memory;
 pub use quasar_nav as nav;
 #[cfg(feature = "net")]
 pub use quasar_net as net;
+#[cfg(any(feature = "render-3d", feature = "sky"))]
+pub use quasar_outdoors as outdoors;
+#[cfg(any(feature = "particles", feature = "render-3d"))]
+pub use quasar_particles as particles;
 #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
 pub use quasar_physics as physics;
 #[cfg(feature = "pictures")]
@@ -84,6 +88,8 @@ pub use quasar_render_2d as render_2d;
 pub use quasar_render_3d as render_3d;
 #[cfg(feature = "render-graph")]
 pub use quasar_render_graph as render_graph;
+#[cfg(feature = "render")]
+pub use quasar_render_standard as render_standard;
 #[cfg(feature = "render-voxel")]
 pub use quasar_render_voxel as render_voxel;
 #[cfg(feature = "replicate")]
@@ -134,6 +140,8 @@ pub use vulkanic_gal as gal;
 /// The runtime prelude (which includes the ECS prelude), plus the tools and
 /// test harness when enabled.
 pub mod prelude {
+    #[cfg(any(feature = "render", feature = "sprites"))]
+    pub use quasar_components::animator::{Animator, AnimatorClip, AnimatorState};
     #[cfg(feature = "render")]
     pub use quasar_components::light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
     #[cfg(feature = "render")]
@@ -174,10 +182,14 @@ pub mod prelude {
     pub use quasar_input::{GamepadAxis, GamepadButton, Key, MouseButton, Vibration};
     #[cfg(feature = "math")]
     pub use quasar_math::{Quat, Vec2, Vec3};
+    #[cfg(any(feature = "render-3d", feature = "sky"))]
+    pub use quasar_outdoors as outdoors;
+    #[cfg(any(feature = "particles", feature = "render-3d"))]
+    pub use quasar_particles as particles;
     #[cfg(feature = "reflect")]
     pub use quasar_reflect::{ReflectExt, ReflectRemotePlugin, TypeRegistry};
     #[cfg(feature = "render")]
-    pub use quasar_render_graph::standard::StandardRenderPlugin;
+    pub use quasar_render_standard::StandardRenderPlugin;
     pub use quasar_runtime::prelude::*;
     #[cfg(feature = "content")]
     pub use quasar_systems::content::{Content, ContentPlugin};

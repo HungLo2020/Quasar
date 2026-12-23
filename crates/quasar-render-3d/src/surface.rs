@@ -1,5 +1,6 @@
 //! Normal-mapped materials on the same native forward-lighting pipeline.
 use super::*;
+use quasar_math::Mat4;
 pub const DEFAULT_SURFACE_FRAGMENT_SHADER: &str = crate::DEFAULT_LIT_FRAGMENT_SHADER;
 #[derive(Clone, Debug)]
 pub struct NormalMap {

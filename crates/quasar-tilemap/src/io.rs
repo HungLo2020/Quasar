@@ -1,68 +1,97 @@
 use crate::*;
+use quasar_assets::{AssetErrorKind, AssetFiles, AssetPath};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    io::Read,
     path::{Path, PathBuf},
 };
 const MAX_JSON: usize = 64 * 1024 * 1024;
-/// All declared files resolve inside this canonical root, including symlinks.
+/// Where the files that a map names are, and how far its paths may lead. They
+/// can't leave the files, also not through links.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetRoot {
-    root: PathBuf,
-    /// Where paths start: the root, or a folder in it.
-    folder: PathBuf,
+    files: AssetFiles,
+    /// Where paths start: a folder in the files, or `""`.
+    folder: String,
 }
 impl AssetRoot {
+    /// For a map in the folder `path`, whose files are all in there.
     pub fn new(path: impl AsRef<Path>) -> Result<Self> {
-        let root = std::fs::canonicalize(path).map_err(|e| error("path", e.to_string()))?;
-        if !root.is_dir() {
-            return Err(error("path", "asset root is not a directory"));
-        }
-        Ok(Self {
-            folder: root.clone(),
-            root,
-        })
+        Ok(Self::of(&AssetFiles::folder(real_folder(path)?), ""))
     }
     /// For a map in `folder` that may use files of all of `root`, such as
     /// `../sprites/tiles.png`.
     pub fn within(root: impl AsRef<Path>, folder: impl AsRef<Path>) -> Result<Self> {
-        let (root, folder) = (Self::new(root)?.root, Self::new(folder)?.root);
-        if !folder.starts_with(&root) {
-            return Err(error("path", "the map's folder is outside the asset root"));
+        let (root, folder) = (real_folder(root)?, real_folder(folder)?);
+        let folder = folder
+            .strip_prefix(&root)
+            .map_err(|_| error("path", "the map's folder is outside the asset root"))?;
+        let folder = folder.to_string_lossy().replace('\\', "/");
+        Ok(Self::of(&AssetFiles::folder(root), &folder))
+    }
+    /// For a map in `folder` of a game's files, wherever those are.
+    pub fn of(files: &AssetFiles, folder: &str) -> Self {
+        Self {
+            files: files.clone(),
+            folder: folder.trim_matches('/').to_owned(),
         }
-        Ok(Self { root, folder })
+    }
+    /// All the files that the map may use.
+    pub fn files(&self) -> &AssetFiles {
+        &self.files
     }
     /// Refuses a path that leads out of the root.
     fn check(&self, path: &str) -> Result<()> {
         let up = path.split('/').take_while(|p| *p == "..").count();
-        let inside = self
-            .folder
-            .strip_prefix(&self.root)
-            .map_or(0, |f| f.components().count());
+        let inside = self.folder.split('/').filter(|p| !p.is_empty()).count();
         if up > inside {
             return Err(error("path", "asset path escapes root"));
         }
         Ok(())
     }
-    pub fn resolve(&self, path: &str) -> Result<PathBuf> {
-        let rel = relative("", path)?;
-        self.check(&rel)?;
-        let resolved = std::fs::canonicalize(self.folder.join(rel))
-            .map_err(|e| error("asset", format!("{path}: {e}")))?;
-        if !resolved.starts_with(&self.root) || !resolved.is_file() {
-            return Err(error(
-                "path",
-                format!("asset escapes root or is not a file: {path}"),
-            ));
-        }
-        Ok(resolved)
+    /// What a path in the map is called in the files.
+    pub fn resolve(&self, path: &str) -> Result<String> {
+        self.check(&relative("", path)?)?;
+        relative(&self.folder, path)
     }
-    /// The folder that paths start in.
-    pub fn path(&self) -> &Path {
-        &self.folder
+    /// The file that a path in the map leads to.
+    pub fn read(&self, path: &str) -> Result<Vec<u8>> {
+        self.read_limited(path, usize::MAX)
     }
+    fn read_limited(&self, path: &str, most: usize) -> Result<Vec<u8>> {
+        let file = AssetPath::parse(self.resolve(path)?).map_err(|e| error("path", e.message()))?;
+        let read = self.files.source().read_limited(&file, most);
+        read.map_err(|e| match e.kind() {
+            AssetErrorKind::Budget if most != usize::MAX => {
+                error("bounds", "JSON inputs exceed the aggregate 64 MiB limit")
+            }
+            AssetErrorKind::InvalidPath => error("path", format!("{path}: {}", e.message())),
+            _ => error("asset", format!("{path}: {}", e.message())),
+        })
+    }
+    pub(crate) fn read_text(&self, path: &str) -> Result<String> {
+        String::from_utf8(self.read(path)?)
+            .map_err(|_| error("asset", format!("{path}: is not UTF-8 text")))
+    }
+    /// Whether the file is there.
+    pub fn has(&self, path: &str) -> bool {
+        self.resolve(path).is_ok_and(|p| self.files.exists(&p))
+    }
+    /// Where the file is on the disk, if it is there and not in a packed file.
+    pub fn disk_path(&self, path: &str) -> Option<PathBuf> {
+        let file = self.resolve(path).ok()?;
+        self.files
+            .exists(&file)
+            .then(|| self.files.disk_path(&file))?
+    }
+}
+fn real_folder(path: impl AsRef<Path>) -> Result<PathBuf> {
+    let path = std::fs::canonicalize(path).map_err(|e| error("path", e.to_string()))?;
+    if !path.is_dir() {
+        return Err(error("path", "asset root is not a directory"));
+    }
+    Ok(path)
 }
 /// `path` from the folder `base`, without detours. One that leads out of the
 /// folder the map is in starts with `..`; [`AssetRoot`] says how far it may.
@@ -97,37 +126,26 @@ pub(crate) fn relative(base: &str, path: &str) -> Result<String> {
     }
     Ok(parts.join("/"))
 }
-fn read_json(path: &Path, budget: &mut usize) -> Result<Value> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(|e| error("io", format!("{}: {e}", path.display())))?
-        .take(*budget as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| error("io", e.to_string()))?;
-    if bytes.len() > *budget {
-        return Err(error(
-            "bounds",
-            "JSON inputs exceed the aggregate 64 MiB limit",
-        ));
-    }
+fn read_json(path: &str, root: &AssetRoot, budget: &mut usize) -> Result<Value> {
+    let bytes = root.read_limited(path, *budget)?;
     *budget -= bytes.len();
     serde_json::from_slice(&bytes).map_err(json_error)
 }
+/// Loads a map whose files are all in its folder.
 pub fn load(path: impl AsRef<Path>) -> Result<(Map, AssetRoot)> {
     let path = std::fs::canonicalize(path).map_err(|e| error("io", e.to_string()))?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| error("path", "map path has no parent directory"))?;
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(error("path", "map path has no parent directory"));
+    };
     let root = AssetRoot::new(parent)?;
-    Ok((read(&path, &root)?, root))
+    let name = name.to_str();
+    let name = name.ok_or_else(|| error("path", "map file name must be UTF-8"))?;
+    Ok((load_from(&root, name)?, root))
 }
-/// Loads a map that may use what `root` lets it, see [`AssetRoot::within`].
-pub fn load_from(root: &AssetRoot, path: impl AsRef<Path>) -> Result<Map> {
-    read(path.as_ref(), root)
-}
-fn read(path: &Path, root: &AssetRoot) -> Result<Map> {
+/// Loads the map `name` that is where the paths of `root` start.
+pub fn load_from(root: &AssetRoot, name: &str) -> Result<Map> {
     let mut budget = MAX_JSON;
-    let value = read_json(path, &mut budget)?;
+    let value = read_json(name, root, &mut budget)?;
     decode(value, root, &mut budget)
 }
 pub fn parse(bytes: &[u8], root: &AssetRoot) -> Result<Map> {
@@ -394,7 +412,7 @@ fn from_tiled(value: Value, root: &AssetRoot, budget: &mut usize) -> Result<Map>
                 .map(|v| v.0)
                 .unwrap_or("")
                 .to_owned();
-            (read_json(&root.resolve(&source)?, budget)?, base)
+            (read_json(&source, root, budget)?, base)
         } else {
             (value, String::new())
         };
@@ -743,6 +761,16 @@ pub fn to_tiled_json(map: &Map) -> Result<Vec<u8>> {
     v.insert("layers".into(), json!(layers));
     serde_json::to_vec_pretty(&v).map_err(json_error)
 }
+/// The file at `path` in `folder`, not through a link that leads out of it.
+fn inside(folder: &Path, path: &str) -> Result<PathBuf> {
+    let file = std::fs::canonicalize(folder.join(path))
+        .map_err(|e| error("asset", format!("{path}: {e}")))?;
+    if !file.starts_with(folder) || !file.is_file() {
+        let what = format!("asset escapes root or is not a file: {path}");
+        return Err(error("path", what));
+    }
+    Ok(file)
+}
 /// Writes a portable package: canonical map and all declared image/file assets.
 pub fn write_bundle(
     map: &Map,
@@ -757,9 +785,10 @@ pub fn write_bundle(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent).map_err(|e| error("io", e.to_string()))?;
-    let dest = AssetRoot::new(parent)?;
+    let dest = real_folder(parent)?;
     if std::fs::symlink_metadata(output).is_ok() {
-        dest.resolve(
+        inside(
+            &dest,
             output
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -769,11 +798,13 @@ pub fn write_bundle(
     let assets = map.asset_paths();
     for asset in assets {
         let rel = relative("", &asset)?;
-        dest.check(&rel)?;
-        let source = root.resolve(&asset)?;
-        let target = dest.path().join(&rel);
+        if rel.starts_with("../") {
+            return Err(error("path", "asset path escapes root"));
+        }
+        let content = root.read(&asset)?;
+        let target = dest.join(&rel);
         if target
-            == dest.path().join(
+            == dest.join(
                 output
                     .file_name()
                     .ok_or_else(|| error("path", "missing output file name"))?,
@@ -794,17 +825,18 @@ pub fn write_bundle(
         std::fs::create_dir_all(dir).map_err(|e| error("io", e.to_string()))?;
         if !std::fs::canonicalize(dir)
             .map_err(|e| error("io", e.to_string()))?
-            .starts_with(dest.path())
+            .starts_with(&dest)
         {
             return Err(error("path", "output directory escapes root"));
         }
         if std::fs::symlink_metadata(&target).is_ok() {
-            let existing = dest.resolve(&rel)?;
-            if existing == source {
+            let existing = inside(&dest, &rel)?;
+            let source = root.disk_path(&asset);
+            if source.is_some_and(|s| s.canonicalize().is_ok_and(|s| s == existing)) {
                 continue;
             }
         }
-        std::fs::copy(source, target).map_err(|e| error("io", e.to_string()))?;
+        std::fs::write(target, content).map_err(|e| error("io", e.to_string()))?;
     }
     let bytes = if tiled {
         to_tiled_json(map)?

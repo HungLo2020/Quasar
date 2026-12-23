@@ -29,7 +29,7 @@ fn game() -> Game {
     std::fs::write(dir.path().join("blocks.toml"), BLOCKS).unwrap();
     let mut app = App::new();
     app.set_time_source(TimeSource::Fixed(std::time::Duration::from_millis(50)));
-    app.insert_resource(AssetRoot(dir.path().to_owned()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     app.add_plugins(VoxelPlugin);
     app.startup();
     Game { app, _dir: dir }
@@ -133,8 +133,12 @@ fn what_was_built_stays() {
 
     // Saved, and opened in another game.
     let text = game.voxels(world).changes().to_json();
-    let dir = game.app.world().resource::<AssetRoot>().0.clone();
-    std::fs::write(dir.join("built.json"), text).unwrap();
+    let file = game
+        .app
+        .world()
+        .resource::<AssetRoot>()
+        .disk_path("built.json");
+    std::fs::write(file.unwrap(), text).unwrap();
     game.set(world, |w| w.changes = "built.json".into());
     assert_eq!(game.voxels(world).name(at), "lamp");
     // A look at it does not start it again.

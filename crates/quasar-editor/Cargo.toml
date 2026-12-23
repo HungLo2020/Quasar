@@ -53,7 +53,6 @@ gui = [
     "terminal",
     "tools",
     "quasar-runtime/desktop",
-    "dep:quasar-assets",
     "quasar-assets/hot-reload",
     "quasar-text/system-fonts",
     "quasar-text-view/render-2d",
@@ -107,7 +106,7 @@ quasar-systems = { workspace = true, optional = true }
 quasar-app = { workspace = true, optional = true }
 quasar-text.workspace = true
 quasar-text-view = { workspace = true, features = ["ui"] }
-quasar-assets = { workspace = true, optional = true }
+quasar-assets.workspace = true
 quasar-window = { workspace = true, optional = true }
 quasar-input.workspace = true
 quasar-icons = { workspace = true, optional = true }
@@ -134,7 +133,7 @@ quasar-ecs.workspace = true
 quasar-runtime.workspace = true
 quasar-components.workspace = true
 tempfile.workspace = true
-quasar-render-graph = { workspace = true, features = ["standard", "terrain", "water", "liquid", "lights-2d"] }
+quasar-render-standard = { workspace = true, features = ["terrain", "water", "liquid", "lights-2d"] }
 quasar-math.workspace = true
 quasar-systems = { workspace = true, features = ["voxel-tools", "terrain"] }
 quasar-voxel.workspace = true

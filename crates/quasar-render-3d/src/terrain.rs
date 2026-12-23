@@ -491,7 +491,7 @@ impl TerrainRenderer {
         shadows: Option<&ShadowBinding>,
         fog: Option<Fog>,
     ) -> GraphicsResult<Option<(CommandBuffer, TerrainStats)>> {
-        let view = camera.view_projection.to_glam();
+        let view = camera.view_projection;
         let Some((group, count)) = self.group(gpu, view, camera.position.into()) else {
             return Ok(None);
         };
@@ -540,7 +540,7 @@ impl TerrainRenderer {
             return Ok(None);
         };
         let camera = LitCamera3D {
-            view_projection: crate::Mat4::from_glam(view_projection),
+            view_projection,
             position: eye.to_array(),
         };
         let nothing = Lighting {

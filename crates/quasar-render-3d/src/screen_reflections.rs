@@ -1,7 +1,7 @@
 //! Reflections of what the camera sees: smooth things mirror the last frame.
 use super::*;
 use crate::indirect::FORMAT;
-use quasar_math::Mat4 as GMat4;
+use quasar_math::Mat4;
 
 /// The sharp picture and its smaller copies, for rougher surfaces.
 const LEVELS: u32 = 6;
@@ -11,7 +11,7 @@ const LEVELS: u32 = 6;
 pub struct ScreenReflectionsBinding {
     pub picture: TextureView,
     /// World to clip space of the frame it shows.
-    pub view_projection: GMat4,
+    pub view_projection: Mat4,
     /// How much it replaces rooms and the sky, from 0 to 1.
     pub strength: f32,
     /// How many places each pixel looks at on the way, up to 64.
@@ -33,12 +33,12 @@ pub struct ScreenReflections {
 struct Kept {
     texture: Texture,
     all: TextureView,
-    view_projection: Option<GMat4>,
+    view_projection: Option<Mat4>,
 }
 
 /// How to turn a depth into a distance along the view: `y / (depth - x)`.
 /// `None` for a view without perspective.
-fn lens(view_projection: &GMat4) -> Option<[f32; 2]> {
+fn lens(view_projection: &Mat4) -> Option<[f32; 2]> {
     let (z, w) = (view_projection.row(2), view_projection.row(3));
     let long = w.truncate().length_squared();
     let x = z.truncate().dot(w.truncate()) / long;
@@ -145,7 +145,7 @@ impl ScreenReflections {
         &mut self,
         gpu: &Gpu,
         target: &RenderTarget,
-        view_projection: GMat4,
+        view_projection: Mat4,
     ) -> GraphicsResult<Option<CommandBuffer>> {
         let Some(depth) = target.depth.as_ref().filter(|_| Self::fits(target)) else {
             return Err(error("reflections need light and a depth to read"));
@@ -252,6 +252,6 @@ mod tests {
             let away = y / (clip.z / clip.w - x);
             assert!((away - clip.w).abs() < clip.w * 1e-3, "{away} {}", clip.w);
         }
-        assert_eq!(lens(&GMat4::IDENTITY), None);
+        assert_eq!(lens(&Mat4::IDENTITY), None);
     }
 }

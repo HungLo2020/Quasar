@@ -235,7 +235,7 @@ fn each_level_has_its_own_blocks() {
     let blocks = "[[block]]\nname = \"stone\"\ncolor = \"#808080\"\n";
     std::fs::write(dir.path().join("blocks.toml"), blocks).unwrap();
     let mut app = game();
-    app.insert_resource(AssetRoot(dir.path().to_owned()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     app.add_plugins(VoxelPlugin);
     let other = level(&mut app, Level::new("other"));
     let ground = VoxelWorld {
@@ -291,7 +291,7 @@ fn only_the_level_of_the_camera_is_heard() {
     }
     file.finalize().unwrap();
     let mut app = game();
-    app.insert_resource(AssetRoot(dir.path().to_owned()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     app.add_plugins(SoundPlugin);
     let other = level(&mut app, Level::new("other"));
     let hum = Sound {

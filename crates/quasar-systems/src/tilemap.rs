@@ -30,21 +30,16 @@ pub use world::{
     TileWorldStats,
 };
 
+use quasar_assets::{AssetCache, AssetFiles, Cached};
 use quasar_components::{AssetRoot, GlobalTransform};
 use quasar_ecs::prelude::*;
 use quasar_math::Vec3;
 use quasar_runtime::{App, EngineJobs, Extract, JobsPlugin, Plugin, PreTick, Shutdown};
-use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime};
 
 /// The property that makes a tile or a layer solid.
 pub const SOLID: &str = "solid";
-
-/// How long a file is trusted before it is looked at again.
-const RECHECK: Duration = Duration::from_secs(1);
 
 /// The tiles of the [`TileMap`] on the same entity as they are now. Change
 /// them with [`Grid::set_tile`]; what is drawn and solid follows.
@@ -56,7 +51,8 @@ pub struct TileGrid {
     /// As it was loaded.
     loaded: Grid,
     map: String,
-    from: Source,
+    /// Which reading of the file.
+    from: u64,
     /// Of this loading of the map.
     id: u64,
 }
@@ -115,8 +111,8 @@ impl TileGrid {
 
     /// The folder in the asset folder that the map's pictures are found
     /// from: the one its file is in.
-    pub fn folder(&self) -> &Path {
-        Path::new(&self.map).parent().unwrap_or(Path::new(""))
+    pub fn folder(&self) -> &str {
+        self.map.rsplit_once('/').map_or("", |(folder, _)| folder)
     }
 }
 
@@ -125,123 +121,36 @@ impl TileGrid {
 #[derive(Component)]
 pub struct RestoredTiles(pub(crate) GridChanges);
 
-/// Which file, as it was when.
-#[derive(Clone, Debug, PartialEq)]
-struct Source {
-    path: PathBuf,
-    changed: Option<SystemTime>,
-    /// The draft of it, see [`drafts`](crate::drafts).
-    draft: u64,
-}
-
-struct File {
-    source: Source,
-    looked: Instant,
-    /// How often drafts had changed when it was looked at.
-    drafts: u64,
-    grid: Result<Grid, String>,
-}
-
 /// The map files that were read (a resource).
 #[derive(Resource, Default)]
-pub struct TileMapFiles {
-    files: HashMap<String, File>,
-}
+pub struct TileMapFiles(AssetCache<Grid>);
 
 impl TileMapFiles {
-    fn get(&mut self, root: &Path, map: &str) -> &File {
-        let path = root.join(map);
-        let now = Instant::now();
-        let drafts = crate::drafts::changes();
-        if let Some(file) = self.files.get_mut(map)
-            && file.source.path == path
-            && file.drafts == drafts
-            && now - file.looked < RECHECK
-        {
-            return &self.files[map];
+    fn get(&mut self, files: &AssetFiles, map: &str) -> Cached<'_, Grid> {
+        let read = |files: &AssetFiles, map: &str| load(files, map).map_err(|e| e.to_string());
+        let found = self.0.get(files, map, read);
+        if let (Err(e), true) = (found.content, found.is_new) {
+            eprintln!("tile maps: {map}: {e}");
         }
-        // Tilesets in files of their own count too.
-        let source = Source {
-            changed: changed(&path),
-            draft: crate::drafts::version(&path),
-            path,
-        };
-        match self.files.get_mut(map) {
-            Some(file) if file.source == source => (file.looked, file.drafts) = (now, drafts),
-            old => {
-                let grid = load(root, &source.path)
-                    .and_then(|(map, root)| {
-                        let grid = Grid::new(&map, SOLID)?.with_liquids_of(&map, &root)?;
-                        Ok(match Autotile::of(&map, &root)? {
-                            Some(rules) => grid.with_rules(rules),
-                            None => grid,
-                        })
-                    })
-                    .map_err(|e| e.to_string());
-                if let Err(e) = &grid
-                    && old.is_none_or(|f| f.grid.as_ref().err() != Some(e))
-                {
-                    eprintln!("tile maps: {map}: {e}");
-                }
-                let file = File {
-                    source,
-                    looked: now,
-                    drafts,
-                    grid,
-                };
-                self.files.insert(map.to_owned(), file);
-            }
-        }
-        &self.files[map]
+        found
     }
 
     /// Why maps could not be loaded, by file.
     pub fn problems(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.files
-            .iter()
-            .filter_map(|(map, f)| Some((map.as_str(), f.grid.as_ref().err()?.as_str())))
+        self.0.problems()
     }
 }
 
-/// Reads a map, which may use files of all of the asset folder `root`.
-fn load(
-    root: &Path,
-    path: &Path,
-) -> quasar_tilemap::Result<(quasar_tilemap::Map, quasar_tilemap::AssetRoot)> {
-    use quasar_tilemap::AssetRoot;
-    let folder = path.parent().unwrap_or(root);
-    // One from elsewhere has its own folder.
-    let folder = AssetRoot::within(root, folder).or_else(|_| AssetRoot::new(folder))?;
-    let map = match crate::drafts::get(path) {
-        Some(draft) => quasar_tilemap::parse(&draft, &folder)?,
-        None => quasar_tilemap::load_from(&folder, path)?,
-    };
-    Ok((map, folder))
-}
-
-/// When a map file, or a tileset, the rules or the liquids that it names, last changed.
-fn changed(path: &Path) -> Option<SystemTime> {
-    let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let own = time(path);
-    let map = std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    let sets = map.as_ref().and_then(|v| v.get("tilesets")?.as_array());
-    let folder = path.parent().unwrap_or(Path::new(""));
-    let rules = map.as_ref().and_then(|v| v.get("properties")?.as_array());
-    let rules = rules.into_iter().flatten().filter_map(|p| {
-        let name = p.get("name")?.as_str()?;
-        [quasar_tilemap::RULES, quasar_tilemap::LIQUIDS]
-            .contains(&name)
-            .then_some(p.get("value")?.as_str()?)
-    });
-    sets.into_iter()
-        .flatten()
-        .filter_map(|s| s.get("source")?.as_str())
-        .chain(rules)
-        .filter_map(|file| time(&folder.join(file)))
-        .chain(own)
-        .max()
+/// Reads a map with its tilesets, rules and liquids.
+fn load(files: &AssetFiles, path: &str) -> quasar_tilemap::Result<Grid> {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let root = quasar_tilemap::AssetRoot::of(files, folder);
+    let map = quasar_tilemap::load_from(&root, name)?;
+    let grid = Grid::new(&map, SOLID)?.with_liquids_of(&map, &root)?;
+    Ok(match Autotile::of(&map, &root)? {
+        Some(rules) => grid.with_rules(rules),
+        None => grid,
+    })
 }
 
 /// Loads tile maps. The physics and standard render plugins add it.
@@ -309,8 +218,8 @@ pub fn load_tile_maps(
             continue;
         }
         let file = files.get(&root.0, &map.map);
-        match &file.grid {
-            Ok(_) if same && grid.is_some_and(|g| g.from == file.source) => {}
+        match file.content {
+            Ok(_) if same && grid.is_some_and(|g| g.from == file.revision) => {}
             Ok(loaded) => {
                 let mut grid = loaded.clone();
                 if let Some(restored) = restored {
@@ -324,7 +233,7 @@ pub fn load_tile_maps(
                     grid,
                     loaded: loaded.clone(),
                     map: map.map.clone(),
-                    from: file.source.clone(),
+                    from: file.revision,
                     id: next_id(),
                 });
             }

@@ -43,6 +43,7 @@
 //! for as long as the game is in a state, and [`LoadingState`] goes on to the
 //! next state when everything is there.
 
+use quasar_assets::AssetFiles;
 use quasar_components::level::move_to_level;
 use quasar_components::position::{Origins, WorldPosition, catch_up, set_origin};
 use quasar_components::sound::Sound;
@@ -63,11 +64,10 @@ use quasar_runtime::{
     TickEnd, TimeSource, WindowState,
 };
 use quasar_scene::ecs::SceneId;
-use quasar_scene::{DirAssets, Migrations, Scene};
+use quasar_scene::{Migrations, Scene};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -77,16 +77,17 @@ const ENDING: &str = ".scene.json";
 /// Lets [`Scenes`] open the scene files of a folder.
 #[derive(Clone, Debug, Default)]
 pub struct ScenesPlugin {
-    folder: PathBuf,
+    folder: Option<AssetFiles>,
     migrations: Migrations,
 }
 
 impl ScenesPlugin {
-    /// Scenes are the files in `folder` that end with `.scene.json`. What
-    /// they refer to is in the [`AssetRoot`].
-    pub fn new(folder: impl Into<PathBuf>) -> Self {
+    /// Scenes are the files in `folder` that end with `.scene.json`: a path,
+    /// or [`AssetFiles`] that may be packed. What they refer to is in the
+    /// [`AssetRoot`].
+    pub fn new(folder: impl Into<AssetFiles>) -> Self {
         Self {
-            folder: folder.into(),
+            folder: Some(folder.into()),
             migrations: Migrations::new(),
         }
     }
@@ -108,7 +109,7 @@ impl Plugin for ScenesPlugin {
             app.add_plugins(JobsPlugin { workers: Some(0) });
         }
         let mut scenes = Scenes::default();
-        scenes.files.folder.clone_from(&self.folder);
+        scenes.files.folder = self.folder.clone();
         scenes.files.migrations = self.migrations.clone();
         app.init_resource::<TypeRegistry>()
             .init_resource::<AssetRoot>()
@@ -187,7 +188,7 @@ pub struct SceneFailed {
 /// Where scenes come from.
 #[derive(Clone, Debug, Default)]
 struct Files {
-    folder: PathBuf,
+    folder: Option<AssetFiles>,
     migrations: Migrations,
     made: BTreeMap<String, Arc<Scene>>,
 }
@@ -486,21 +487,10 @@ impl Scenes {
     /// The names of all scenes there are to open, in order.
     pub fn all(&self) -> Vec<String> {
         let mut found: BTreeSet<String> = self.files.made.keys().cloned().collect();
-        find_files(&self.files.folder, "", &mut found);
+        let files = self.files.folder.iter().flat_map(|f| f.list("", true));
+        let names = files.flatten();
+        found.extend(names.filter_map(|f| Some(f.strip_suffix(ENDING)?.to_owned())));
         found.into_iter().collect()
-    }
-}
-
-fn find_files(folder: &Path, before: &str, found: &mut BTreeSet<String>) {
-    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    for entry in entries {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if let Some(name) = name.strip_suffix(ENDING) {
-            found.insert(format!("{before}{name}"));
-        } else if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            find_files(&entry.path(), &format!("{before}{name}/"), found);
-        }
     }
 }
 
@@ -508,7 +498,7 @@ fn find_files(folder: &Path, before: &str, found: &mut BTreeSet<String>) {
 struct Read {
     nodes: Vec<Node>,
     /// The files it names.
-    files: Vec<PathBuf>,
+    files: Vec<String>,
 }
 
 struct Node {
@@ -524,7 +514,7 @@ struct Node {
 #[derive(Clone)]
 struct Reader {
     files: Files,
-    assets: PathBuf,
+    assets: AssetFiles,
     types: TypeRegistry,
 }
 
@@ -543,14 +533,15 @@ impl Reader {
         let made = match self.files.made.get(scene) {
             Some(made) => made.clone(),
             None => {
-                let path = self.files.folder.join(format!("{scene}{ENDING}"));
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let path = format!("{scene}{ENDING}");
+                let files = self.files.folder.as_ref();
+                let files = files.ok_or("the ScenesPlugin has no folder")?;
+                let text = files.read_text(&path).map_err(|e| e.to_string())?;
                 let scene = Scene::from_text_migrated(&text, &self.files.migrations);
                 Arc::new(scene.map_err(|e| e.to_string())?)
             }
         };
-        let flat = made.flatten(&DirAssets(self.assets.clone()));
+        let flat = made.flatten(&self.assets);
         let mut files = BTreeSet::new();
         let mut nodes = Vec::new();
         for node in flat.map_err(|e| e.to_string())? {
@@ -573,7 +564,7 @@ impl Reader {
         }
         Ok(Read {
             nodes,
-            files: files.iter().map(|f| self.assets.join(f)).collect(),
+            files: files.into_iter().collect(),
         })
     }
 }
@@ -758,9 +749,10 @@ fn advance(request: &mut Request, reader: &Reader, preloads: &Preloads, pool: &J
                 let jobs: Vec<_> = known
                     .filter_map(|file| {
                         let (preloads, file) = (preloads.clone(), file.clone());
+                        let assets = reader.assets.clone();
                         // One that finds no room is read when it is needed.
                         pool.spawn(move |_| {
-                            preloads.read(&file);
+                            preloads.read(&assets, &file);
                             Ok::<_, std::io::Error>(())
                         })
                         .ok()
@@ -972,7 +964,7 @@ fn forget_saves(world: &mut World, only: Option<&str>, going: &[Entity]) {
 /// tests and tools. Returns its entities, by the ID of their node.
 pub fn open_now(world: &mut World, scene: &str) -> Result<BTreeMap<String, Entity>, String> {
     let scenes = world.get_resource::<Scenes>();
-    let scenes = scenes.ok_or("the game has no ScenesPlugin")?;
+    let scenes = scenes.ok_or("the ScenesPlugin has no folder")?;
     let scene = scene.strip_suffix(ENDING).unwrap_or(scene);
     let read = Reader::of(world, scenes).read(scene)?;
     let mut request = Scenes::default();
@@ -995,7 +987,7 @@ pub fn open_now(world: &mut World, scene: &str) -> Result<BTreeMap<String, Entit
 #[cfg(feature = "multiplayer")]
 pub(crate) fn copy_node(world: &mut World, scene: &str, node: &str) -> Result<Entity, String> {
     let scenes = world.get_resource::<Scenes>();
-    let scenes = scenes.ok_or("the game has no ScenesPlugin")?;
+    let scenes = scenes.ok_or("the ScenesPlugin has no folder")?;
     let read = Reader::of(world, scenes).read(scene)?;
     let mut made: BTreeMap<String, Entity> = BTreeMap::new();
     for part in read.nodes {
@@ -1046,7 +1038,7 @@ impl SceneAppExt for App {
         let only = OnlyIn::state(state.clone());
         self.add_systems(OnEnter(state), move |world: &mut World| {
             let scenes = world.get_resource::<Scenes>();
-            let read = scenes.map_or(Err("the game has no ScenesPlugin".into()), |s| {
+            let read = scenes.map_or(Err("the ScenesPlugin has no folder".into()), |s| {
                 Reader::of(world, s).read(&scene)
             });
             match read {

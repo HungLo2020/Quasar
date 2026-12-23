@@ -63,6 +63,7 @@
 //! fields of an object that are different in its file. A mistake is
 //! printed, kept in [`Content::problem`], and leaves everything as it was.
 //! [`reload`] does the same at once.
+use quasar_assets::AssetFiles;
 use quasar_components::{AssetRoot, Kind};
 use quasar_config::content::{ContentRecord, ContentRegistry, ContentSnapshot, ContentTable};
 use quasar_config::packs::{Pack, PackLoad, PackStack};
@@ -73,9 +74,9 @@ use quasar_runtime::{App, Plugin, PreFrame, Startup};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// The table of blocks.
 pub const BLOCKS: &str = "blocks";
@@ -90,10 +91,11 @@ const LOOK: Duration = Duration::from_millis(500);
 pub enum PackSource {
     /// Files inside the program.
     Pack(Pack),
-    /// A folder; one that isn't absolute is in the asset folder.
-    Folder(PathBuf),
+    /// A folder of the game's files. For one from elsewhere, see
+    /// [`AssetFiles::add_folder`].
+    Folder(String),
     /// All folders in this one, by name. It may be missing.
-    Folders(PathBuf),
+    Folders(String),
 }
 
 type Register = Arc<dyn Fn(&mut ContentRegistry) + Send + Sync>;
@@ -117,15 +119,14 @@ impl ContentPlugin {
         self.with(PackSource::Pack(pack))
     }
 
-    /// Adds a pack above the others: a folder in the asset folder, or
-    /// anywhere.
-    pub fn with_folder(self, folder: impl Into<PathBuf>) -> Self {
+    /// Adds a pack above the others: a folder of the game's files.
+    pub fn with_folder(self, folder: impl Into<String>) -> Self {
         self.with(PackSource::Folder(folder.into()))
     }
 
     /// Adds every folder in this one above the others, by name. It may be
     /// missing: for the packs of players.
-    pub fn with_folders_in(self, folder: impl Into<PathBuf>) -> Self {
+    pub fn with_folders_in(self, folder: impl Into<String>) -> Self {
         self.with(PackSource::Folders(folder.into()))
     }
 
@@ -217,7 +218,7 @@ pub struct Content {
     tables: Vec<Register>,
     is_watched: bool,
     looked: Instant,
-    stamps: Vec<(PathBuf, Option<SystemTime>, usize)>,
+    stamps: Vec<u64>,
     tried: bool,
     problem: Option<String>,
     now: Arc<Loaded>,
@@ -302,39 +303,26 @@ impl Content {
         self.blocks.as_ref()
     }
 
-    fn stacked(&self, root: &Path) -> Result<Vec<Pack>, String> {
-        let folder = |place: PathBuf| {
-            let name = place.to_string_lossy().replace('\\', "/");
-            Pack::dir(root.join(&place)).with_place(name)
-        };
+    fn stacked(&self, files: &AssetFiles) -> Result<Vec<Pack>, String> {
+        let folder = |place: &str| Pack::in_files(files, place).with_place(place);
         let mut packs = Vec::new();
         for source in &self.sources {
             match source {
                 PackSource::Pack(pack) => packs.push(pack.clone()),
-                PackSource::Folder(place) => packs.push(folder(place.clone())),
+                PackSource::Folder(place) => packs.push(folder(place)),
                 PackSource::Folders(place) => {
-                    let all = match std::fs::read_dir(root.join(place)) {
-                        Ok(all) => all,
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                        Err(e) => return Err(format!("{}: {e}", place.display())),
-                    };
-                    let mut names: Vec<_> = all
-                        .flatten()
-                        .filter(|entry| entry.path().is_dir())
-                        .map(|entry| entry.file_name())
-                        .collect();
-                    names.sort();
-                    packs.extend(names.into_iter().map(|name| folder(place.join(name))));
+                    let all = files.folders(place).map_err(|e| format!("{place}: {e}"))?;
+                    packs.extend(all.iter().map(|place| folder(place)));
                 }
             }
         }
         Ok(packs)
     }
 
-    fn load(&mut self, root: &Path, types: &TypeRegistry) -> Result<Loaded, String> {
+    fn load(&mut self, files: &AssetFiles, types: &TypeRegistry) -> Result<Loaded, String> {
         self.tried = true;
         self.looked = Instant::now();
-        let packs = self.stacked(root)?;
+        let packs = self.stacked(files)?;
         self.stamps = stamps(&packs);
         let mut registry = ContentRegistry::new();
         registry.register::<Written>(KINDS);
@@ -380,14 +368,8 @@ impl Content {
     }
 }
 
-fn stamps(packs: &[Pack]) -> Vec<(PathBuf, Option<SystemTime>, usize)> {
-    let folders = packs.iter().filter_map(|p| Some((p, p.root()?)));
-    folders
-        .map(|(pack, root)| {
-            let (time, files) = pack.stamp();
-            (root.to_path_buf(), time, files)
-        })
-        .collect()
+fn stamps(packs: &[Pack]) -> Vec<u64> {
+    packs.iter().map(Pack::stamp).collect()
 }
 
 /// A record that is only looked at as it is written.

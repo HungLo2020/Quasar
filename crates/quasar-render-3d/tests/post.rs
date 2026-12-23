@@ -2,6 +2,7 @@
 mod support;
 
 use quasar_frame::{Gpu, OffscreenTarget, RenderTarget, read_rgba, texture_2d};
+use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::*;
 use support::upload_color;
 use vulkanic_gal::*;
@@ -20,8 +21,8 @@ fn plane(gpu: &Gpu) -> Mesh {
 
 fn camera() -> LitCamera3D {
     LitCamera3D {
-        view_projection: Mat4::perspective(1., 1., 0.1, 20.).unwrap()
-            * Mat4::translation(0., 0., -3.),
+        view_projection: quasar_math::perspective(1., 1., 0.1, 20.).unwrap()
+            * Mat4::from_translation(Vec3::new(0., 0., -3.)),
         position: [0., 0., 3.],
     }
 }
@@ -138,15 +139,15 @@ fn sorting_orders_farthest_first_and_keeps_ties_stable() {
     let vp = camera().view_projection;
     let bounds = ([-1., -1., 0.], [1., 1., 0.]);
     let items = [
-        (Mat4::translation(0., 0., 0.5), bounds),
-        (Mat4::translation(0., 0., -2.), bounds),
-        (Mat4::translation(0., 0., -0.5), bounds),
-        (Mat4::translation(0., 0., 10.), bounds), // behind the camera
-        (Mat4::translation(1., 0., -0.5), bounds),
+        (Mat4::from_translation(Vec3::new(0., 0., 0.5)), bounds),
+        (Mat4::from_translation(Vec3::new(0., 0., -2.)), bounds),
+        (Mat4::from_translation(Vec3::new(0., 0., -0.5)), bounds),
+        (Mat4::from_translation(Vec3::new(0., 0., 10.)), bounds), // behind the camera
+        (Mat4::from_translation(Vec3::new(1., 0., -0.5)), bounds),
     ];
     assert_eq!(sort_back_to_front(vp, items), vec![1, 2, 4, 0, 3]);
-    let ortho =
-        Mat4::orthographic(-2., 2., -2., 2., 0.1, 20.).unwrap() * Mat4::translation(0., 0., -5.);
+    let ortho = quasar_math::orthographic(-2., 2., -2., 2., 0.1, 20.).unwrap()
+        * Mat4::from_translation(Vec3::new(0., 0., -5.));
     assert_eq!(
         sort_back_to_front(ortho, [items[0], items[1]]),
         vec![1, 0],
@@ -184,10 +185,15 @@ fn transparent_draws_blend_back_to_front_in_linear_space() {
     let green = unlit(&white, [0., 1., 0., 0.5]);
     // Submitted near-first: only sorting puts green underneath red.
     let draws = [
-        TransparentDraw3D::new(&mesh, Mat4::translation(0., 0., 0.5), red, BlendMode::Alpha),
         TransparentDraw3D::new(
             &mesh,
-            Mat4::translation(0., 0., -0.5),
+            Mat4::from_translation(Vec3::new(0., 0., 0.5)),
+            red,
+            BlendMode::Alpha,
+        ),
+        TransparentDraw3D::new(
+            &mesh,
+            Mat4::from_translation(Vec3::new(0., 0., -0.5)),
             green,
             BlendMode::Alpha,
         ),
@@ -206,13 +212,13 @@ fn transparent_draws_blend_back_to_front_in_linear_space() {
     let additive = [
         TransparentDraw3D::new(
             &mesh,
-            Mat4::translation(0., 0., -0.5),
+            Mat4::from_translation(Vec3::new(0., 0., -0.5)),
             red,
             BlendMode::Additive,
         ),
         TransparentDraw3D::new(
             &mesh,
-            Mat4::translation(0., 0., 0.5),
+            Mat4::from_translation(Vec3::new(0., 0., 0.5)),
             green,
             BlendMode::Additive,
         ),
@@ -227,12 +233,12 @@ fn transparent_draws_blend_back_to_front_in_linear_space() {
     // Depth testing still hides transparent work behind opaque surfaces.
     let wall = LitDraw3D {
         mesh: &mesh,
-        model: Mat4::translation(0., 0., 0.2),
+        model: Mat4::from_translation(Vec3::new(0., 0., 0.2)),
         material: unlit(&white, [0., 0., 1., 1.]),
     };
     let hidden = [TransparentDraw3D::new(
         &mesh,
-        Mat4::translation(0., 0., -0.5),
+        Mat4::from_translation(Vec3::new(0., 0., -0.5)),
         unlit(&white, [1., 0., 0., 1.]),
         BlendMode::Additive,
     )];
@@ -265,7 +271,7 @@ fn the_chain_encodes_srgb_exactly_once_for_unorm_and_srgb_outputs() {
     let (mut s, mesh, _texture, white) = setup();
     let grey = [LitDraw3D {
         mesh: &mesh,
-        model: Mat4::scale(3., 3., 1.),
+        model: Mat4::from_scale(Vec3::new(3., 3., 1.)),
         material: unlit(&white, [0.5, 0.5, 0.5, 1.]),
     }];
     let unorm = pixel(&s.render(&grey, &[], PostSettings::passthrough()), 32, 32);
@@ -309,7 +315,7 @@ fn tonemapping_exposure_and_grading_map_hdr_values() {
     let (mut s, mesh, _texture, white) = setup();
     let hot = [LitDraw3D {
         mesh: &mesh,
-        model: Mat4::scale(3., 3., 1.),
+        model: Mat4::from_scale(Vec3::new(3., 3., 1.)),
         material: unlit(&white, [4., 4., 4., 1.]),
     }];
     let settings = |tonemap| PostSettings {
@@ -347,7 +353,7 @@ fn tonemapping_exposure_and_grading_map_hdr_values() {
     };
     let colorful = [LitDraw3D {
         mesh: &mesh,
-        model: Mat4::scale(3., 3., 1.),
+        model: Mat4::from_scale(Vec3::new(3., 3., 1.)),
         material: unlit(&white, [1., 0., 0., 1.]),
     }];
     let c = pixel(&s.render(&colorful, &[], grey), 32, 32);
@@ -371,7 +377,7 @@ fn bloom_spreads_bright_pixels_and_vignette_darkens_corners() {
     let (mut s, mesh, _texture, white) = setup();
     let spark = [LitDraw3D {
         mesh: &mesh,
-        model: Mat4::scale(0.05, 0.05, 1.),
+        model: Mat4::from_scale(Vec3::new(0.05, 0.05, 1.)),
         material: unlit(&white, [8., 8., 8., 1.]),
     }];
     let no_bloom = PostSettings {
@@ -407,7 +413,7 @@ fn bloom_spreads_bright_pixels_and_vignette_darkens_corners() {
 
     let grey = [LitDraw3D {
         mesh: &mesh,
-        model: Mat4::scale(3., 3., 1.),
+        model: Mat4::from_scale(Vec3::new(3., 3., 1.)),
         material: unlit(&white, [0.5, 0.5, 0.5, 1.]),
     }];
     let vignette = PostSettings {
@@ -454,8 +460,7 @@ fn slanted_edges_are_smoothed() {
     let turned = |angle: f32| {
         [LitDraw3D {
             mesh: &mesh,
-            model: Mat4::from_glam(quasar_math::Mat4::from_rotation_z(angle))
-                * Mat4::scale(0.8, 0.8, 1.),
+            model: (Mat4::from_rotation_z(angle)) * Mat4::from_scale(Vec3::new(0.8, 0.8, 1.)),
             material: unlit(&white, [1.; 4]),
         }]
     };

@@ -1,7 +1,9 @@
-use crate::{AssetError, AssetErrorKind, AssetPath, LayeredSource};
+use crate::{AssetError, AssetErrorKind, AssetPath, LayeredSource, drafts};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -45,10 +47,44 @@ pub trait AssetSource: Send + Sync {
             format!("source {} can't list its files", self.name()),
         ))
     }
+    /// The folders right in `folder`, sorted. A source that knows its folders
+    /// need not go through its files, as this default does.
+    fn folders(&self, folder: Option<&AssetPath>) -> Result<Vec<AssetPath>, AssetError> {
+        let mut found: Vec<_> = self
+            .list(folder, true)?
+            .iter()
+            .filter_map(|file| {
+                let rest = match folder {
+                    Some(folder) => file.strip_prefix(folder)?,
+                    None => file.as_str(),
+                };
+                let (name, _) = rest.split_once('/')?;
+                match folder {
+                    Some(folder) => folder.join(name).ok(),
+                    None => AssetPath::parse(name).ok(),
+                }
+            })
+            .collect();
+        found.sort();
+        found.dedup();
+        Ok(found)
+    }
     /// The stack behind this source, if it is one. A source that wraps
     /// another should pass this on, so that all copies of a path can be read
     /// and a remount can tell what changed.
     fn as_layers(&self) -> Option<&LayeredSource> {
+        None
+    }
+    /// A number that is another one when the file is: none if it isn't
+    /// there. Sources whose files never change need not say more than this
+    /// default does.
+    fn stamp(&self, path: &AssetPath) -> Option<u64> {
+        self.exists(path).then_some(0)
+    }
+    /// Where `path` is on the disk, or would be if it isn't there yet, for
+    /// tools that change files. Archives and memory return `None`.
+    fn disk_path(&self, path: &AssetPath) -> Option<PathBuf> {
+        let _ = path;
         None
     }
     /// Optional filesystem root for the `hot-reload` watcher. Memory and
@@ -186,6 +222,9 @@ impl AssetSource for FileSource {
         use std::io::Read;
         let max_bytes = max_bytes.min(self.max_file_bytes);
         let joined = self.root.join(path.to_path_buf());
+        if let Some(draft) = drafts::get(&joined) {
+            return Ok(draft.to_vec());
+        }
         let canonical = fs::canonicalize(&joined).map_err(|error| {
             let kind = match error.kind() {
                 std::io::ErrorKind::NotFound => AssetErrorKind::NotFound,
@@ -236,7 +275,11 @@ impl AssetSource for FileSource {
         Ok(bytes)
     }
     fn exists(&self, path: &AssetPath) -> bool {
-        let Ok(joined) = fs::canonicalize(self.root.join(path.to_path_buf())) else {
+        let joined = self.root.join(path.to_path_buf());
+        if drafts::version(&joined).is_some() {
+            return true;
+        }
+        let Ok(joined) = fs::canonicalize(joined) else {
             return false;
         };
         joined.starts_with(&self.root) && joined.is_file()
@@ -266,8 +309,110 @@ impl AssetSource for FileSource {
         paths.sort();
         Ok(paths)
     }
+    fn folders(&self, folder: Option<&AssetPath>) -> Result<Vec<AssetPath>, AssetError> {
+        let inside = folder.map_or_else(PathBuf::new, AssetPath::to_path_buf);
+        let Ok(entries) = fs::read_dir(self.root.join(inside)) else {
+            return Ok(Vec::new());
+        };
+        let mut found: Vec<_> = entries
+            .flatten()
+            .filter_map(|entry| {
+                // Not a link that leads out of the root.
+                let real = fs::canonicalize(entry.path()).ok()?;
+                let name = entry.file_name();
+                let name = name.to_str()?;
+                let path = match folder {
+                    Some(folder) => folder.join(name),
+                    None => AssetPath::parse(name),
+                };
+                let is_ours = real.is_dir() && real.starts_with(&self.root);
+                path.ok().filter(|_| is_ours)
+            })
+            .collect();
+        found.sort();
+        Ok(found)
+    }
+    fn stamp(&self, path: &AssetPath) -> Option<u64> {
+        let file = self.root.join(path.to_path_buf());
+        let mut hasher = DefaultHasher::new();
+        if let Some(draft) = drafts::version(&file) {
+            ("draft", draft).hash(&mut hasher);
+        } else {
+            let data = fs::metadata(&file).ok().filter(fs::Metadata::is_file)?;
+            (data.modified().ok(), data.len()).hash(&mut hasher);
+        }
+        Some(hasher.finish())
+    }
+    fn disk_path(&self, path: &AssetPath) -> Option<PathBuf> {
+        Some(self.root.join(path.to_path_buf()))
+    }
     fn watch_root(&self) -> Option<&Path> {
         Some(&self.root)
+    }
+}
+
+/// The files of a source, as if they were in a folder: a pack from anywhere on
+/// the disk that a game finds in its `packs/mine`.
+pub struct InFolder {
+    folder: AssetPath,
+    source: SharedSource,
+}
+impl InFolder {
+    pub fn new(folder: impl AsRef<str>, source: Arc<dyn AssetSource>) -> Result<Self, AssetError> {
+        let folder = AssetPath::parse(folder)?;
+        Ok(Self { folder, source })
+    }
+    fn inner(&self, path: &AssetPath) -> Option<AssetPath> {
+        AssetPath::parse(path.strip_prefix(&self.folder)?).ok()
+    }
+    fn inner_or_missing(&self, path: &AssetPath) -> Result<AssetPath, AssetError> {
+        let missing = || AssetError::at(AssetErrorKind::NotFound, path, "not in this folder");
+        self.inner(path).ok_or_else(missing)
+    }
+}
+impl AssetSource for InFolder {
+    fn name(&self) -> &str {
+        self.source.name()
+    }
+    fn read(&self, path: &AssetPath) -> Result<Vec<u8>, AssetError> {
+        self.source.read(&self.inner_or_missing(path)?)
+    }
+    fn read_limited(&self, path: &AssetPath, max_bytes: usize) -> Result<Vec<u8>, AssetError> {
+        let path = self.inner_or_missing(path)?;
+        self.source.read_limited(&path, max_bytes)
+    }
+    fn exists(&self, path: &AssetPath) -> bool {
+        self.inner(path).is_some_and(|p| self.source.exists(&p))
+    }
+    fn list(
+        &self,
+        folder: Option<&AssetPath>,
+        recursive: bool,
+    ) -> Result<Vec<AssetPath>, AssetError> {
+        let below = folder.and_then(|f| f.strip_prefix(&self.folder));
+        let found = match below {
+            Some("") => self.source.list(None, recursive)?,
+            Some(below) => {
+                let below = AssetPath::parse(below)?;
+                self.source.list(Some(&below), recursive)?
+            }
+            // Asked for a folder that this one is in.
+            None if recursive && folder.is_none_or(|f| self.folder.starts_with(f)) => {
+                self.source.list(None, true)?
+            }
+            None => return Ok(Vec::new()),
+        };
+        found.iter().map(|path| self.folder.join(path)).collect()
+    }
+    fn stamp(&self, path: &AssetPath) -> Option<u64> {
+        self.source.stamp(&self.inner(path)?)
+    }
+    fn disk_path(&self, path: &AssetPath) -> Option<PathBuf> {
+        self.source.disk_path(&self.inner(path)?)
+    }
+    fn watch_root(&self) -> Option<&Path> {
+        // Its paths are other ones.
+        None
     }
 }
 

@@ -136,8 +136,8 @@ fn saved_maps_are_easy_to_read() {
     let file = dir.join("maps").join("a.tilemap.json");
     std::fs::write(&file, map("../art/cave.png")).unwrap();
     let root = quasar_tilemap::AssetRoot::within(&dir, dir.join("maps")).unwrap();
-    let load = |file| quasar_tilemap::load_from(&root, file);
-    let loaded = load(&file).unwrap();
+    let load = || quasar_tilemap::load_from(&root, "a.tilemap.json");
+    let loaded = load().unwrap();
     let text = String::from_utf8(loaded.canonical_json().unwrap()).unwrap();
     assert!(
         text.contains("[\n              1, 2, 0,\n              2, 2, 1\n"),
@@ -145,10 +145,10 @@ fn saved_maps_are_easy_to_read() {
     );
     assert!(text.contains("\"parallax\": [1.0, 1.0]"), "{text}");
     std::fs::write(&file, &text).unwrap();
-    assert_eq!(load(&file).unwrap(), loaded);
+    assert_eq!(load().unwrap(), loaded);
     // Not from its folder alone, nor out of the asset folder.
     assert!(quasar_tilemap::load(&file).is_err());
     std::fs::write(&file, map("../../cave.png")).unwrap();
-    assert!(load(&file).is_err());
+    assert!(load().is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -1,18 +1,84 @@
-# Asset management core
+# Asset management
 
-Implements issue #9 as a new independently usable `quasar-assets` crate. It
-does not require assets in Git, a build script, editor, renderer or application
-runner.
+Everything a game draws, plays and loads comes through one thing: its `AssetFiles`. They are a
+folder while you work on the game, and can be a packed file with packs and mods on top when you ship it.
+Nothing else in the game changes.
 
-## Audit and decisions
+## The files of a game
 
-Existing Quasar modules already load domain-specific data:
-`quasar-tilemap::io` validates map-relative files with an `AssetRoot`;
-`quasar-audio` decodes bytes and paths; `quasar-storage` resolves the
-game's folders. None provides generic virtual paths, mounts, typed handles, cache
-budgets or dependency graphs. `quasar-assets` supplies that layer and leaves
-format-specific parsing in loaders. The tilemap's stricter map-relative
-`AssetRoot` remains intact to preserve its existing behavior and limits.
+`AssetRoot` is the resource that holds them. Pictures, models, materials, sounds, scenes, UI, tile maps,
+landscapes, blocks, content lists and shader packs are all read from there. Without it, it is the folder
+`assets` in the working directory.
+
+```rust
+app.insert_resource(AssetRoot::folder("assets"));
+```
+
+Paths are the same on every system: relative, with `/` between the parts, such as
+`textures/moss.png`. They can't lead out of the files with `..` or a link.
+
+**Ship one packed file**, with the player's mods on top (`ZipSource` needs the feature `zip`):
+
+```rust
+use quasar::assets::{AssetFiles, FileSource, LayeredSource, ZipSource};
+
+let mut stack = LayeredSource::new("game");
+stack.push("base", Arc::new(ZipSource::open("game.zip")?));
+stack.push("mods", Arc::new(FileSource::new("mods")?));
+app.insert_resource(AssetRoot(AssetFiles::new(Arc::new(stack))));
+```
+
+**Change packs while the game runs** with `set`. Everyone who holds a clone reads from the new source, and what
+was made of the old files is made again:
+
+```rust
+world.resource::<AssetRoot>().set(Arc::new(new_stack));
+```
+
+`add_folder("packs/mine", source)` adds files from elsewhere as one more folder. [Resource
+packs](content-packs.md#resource-packs-quasar_assetslayeredsource) says what a stack can do.
+
+## Files of your own
+
+Read them the same way, and they come out of packs and mods too:
+
+```rust
+let text = root.read_text("quests/intro.json")?;
+let all = root.list("quests", true)?;
+```
+
+`AssetCache` keeps what you made of files. It makes it again when a file changes, which it looks at once a
+second at most, so you can call it in every frame:
+
+```rust
+#[derive(Resource, Default)]
+struct Quests(AssetCache<Quest>);
+
+fn show(root: Res<AssetRoot>, mut quests: ResMut<Quests>) {
+    let quest = quests.0.get(&root, "quests/intro.json", |files, path| {
+        let text = files.read_text(path).map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    });
+    match quest.content {
+        Ok(quest) => { /* ... */ }
+        Err(e) if quest.is_new => eprintln!("intro: {e}"),
+        Err(_) => {}
+    }
+}
+```
+
+What you read inside counts too: if the quest reads a second file through `files`, a change to that one makes
+the quest again. `AssetCache::lasting()` looks again only at what it could not read, for files that are many
+and large. `ReadAhead` holds what another thread read before it is needed; `Preloads` uses it while
+[a scene loads](whole-games.md#going-from-scene-to-scene).
+
+All of this is in `quasar-assets` and works without components.
+
+## Loaders, handles and budgets
+
+`AssetServer` is the layer for tools and games that want typed loaders, a memory budget and a graph of what
+needs what. It reads from the same sources: `server.mount("", files.source())`. It does not require assets in
+Git, a build script, editor, renderer or application runner.
 
 Decisions:
 
@@ -30,10 +96,13 @@ Decisions:
 - Keep the core dependency-free. `serde`, `quasar-storage`, `diagnostics`,
   `async` and `hot-reload` are opt-in features.
 
-## Public API
+### Public API
 
 | Type | Purpose |
 |---|---|
+| `AssetFiles` | All files of a game behind one handle, whatever source they come from |
+| `AssetCache` / `ReadAhead` | What was made of files, made again when they change; what was read ahead |
+| `InFolder` | A source as a folder of another one |
 | `AssetPath` | Validated portable relative path; joins and prefix stripping |
 | `AssetSource` | Read-only mounted source contract |
 | `FileSource` | Canonicalized root with symlink-escape and size checks |

@@ -75,7 +75,7 @@ fn game() -> Game {
         std::fs::write(file, scene(size)).unwrap();
     }
     let mut app = App::new();
-    app.insert_resource(AssetRoot(assets.path().to_owned()))
+    app.insert_resource(AssetRoot::folder(assets.path()))
         .add_plugins((ComponentsPlugin, PhysicsPlugin::three_d(), BuildPlugin))
         .insert_resource(PieceKinds::from_json(KINDS).unwrap())
         .init_resource::<Log>()

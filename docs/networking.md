@@ -59,10 +59,11 @@ paused to keep peers informed).
 
 Implement `Transport` for other carriers (relays, platform sockets).
 
-## Client/server replication (quasar-replicate)
+## Client and server (quasar-replicate)
 
 `quasar-replicate` is the authoritative client/server counterpart to the
-peer-to-peer sessions above. It has two layers:
+peer-to-peer sessions above. The components of [Playing together](multiplayer.md) are
+built from these parts, and a game without entities uses the same ones:
 
 - **Endpoints.** `Server` and `Client` run a connection handshake
   (connect, accept or deny), per-connection timeouts and a small link layer:
@@ -72,22 +73,50 @@ peer-to-peer sessions above. It has two layers:
   `LinkStats` per connection. Connection stages (for example loading, then
   playing) travel on a control channel. Call `update(now_ms)` each frame; it
   returns `Event`s. No threads are created.
-- **ECS replication.** Mark entities with `Replicate` (and optionally
-  `ReplicationPriority`); they are keyed by their `NetworkId`. Register
-  component kinds with `Registry::register::<C>()` (postcard encoding), or
-  supply your own `Codec` (`QuasarCodec` writes varint-packed changes).
-  `ReplicationServer::update(world, interest)` computes, for each client, the
-  spawns, component deltas and despawns that its `Interest` filter allows,
-  within a byte budget filled in priority order; anything left over goes out
-  next update. `ReplicationClient::apply` mirrors the changes into a client
-  world. Late joiners receive a full snapshot of what is in their interest.
+- **[Things that move](#things-that-move)**, [one's own
+  player](#ones-own-player) and [hits](#hits-where-the-shooter-saw-them).
 
 Transports: the quasar-net `MemoryNetwork` (seeded loss and latency),
 `UdpTransport`, and `TcpServerTransport`/`TcpClientTransport` with
 length-prefixed framing for games that want a stream socket. The tests in
 `crates/quasar-replicate/tests` cover a lossy simulated network, determinism,
-deny and timeout paths, UDP and TCP, late joins, interest changes and budget
-priority, large messages over full and lossy lines, and damaged packets.
+deny and timeout paths, UDP and TCP, prediction and rewound hits, large
+messages over full and lossy lines, and damaged packets.
+
+### Things that move
+
+At the host, each player has a `Known`: what they know of. Once a tick, `look`
+compares it with what there is, by how far away each thing is and up to where one gets
+it. It gives what the player is to forget, and what is new, the nearest first. Tell of as much
+as the line takes and `add` that; the rest comes again next time.
+
+Where things moved to goes into `Moves`: the host's tick, the last input it used of this
+player, and a `Moved` for each thing with its number and place. `write` makes packets
+of a size that fits, `read` reads one. Send them unreliably. `Moves::is_due` says what
+to put in: what moved within the last ticks, and everything else now and then.
+
+At the player, one `HostClock` hears the tick of every packet, and a `Following` for each
+thing hears where it was:
+
+```rust
+clock.hear(moves.tick);
+for from in &moves.from {
+    for moved in &from.moved {
+        let place = from.origin + moved.at.translation.as_dvec3();
+        ways.entry(moved.id).or_default().hear(moves.tick, place, moved);
+    }
+}
+// Once a tick:
+if let Some(now) = clock.tick() {
+    for way in ways.values_mut() {
+        let at = way.at(now); // place, rotation, scale, and whether it jumped
+    }
+}
+```
+
+The clock shows the others a little in the past, just enough for the line's delay to
+vary and for a packet to get lost, so they move smoothly. A thing with another number in
+`jumps` than before is there at once.
 
 ### Large messages
 
@@ -249,21 +278,36 @@ then on (packets already on their way keep their due time), and
 `send_delayed(packet, extra_ms)` / `send_buffered_delayed` use the game's own
 extra delay in place of the drawn jitter, for its own range and random source.
 
-### Prediction and lag compensation
+### One's own player
 
-`Prediction<M>` runs a game's `PredictionModel` (state, input, `step`) on
-the client: `predict(tick, input)` applies input at once and keeps it until
-the server confirms it; `reconcile(tick, server_state)` either confirms the
-prediction or rewinds to the server state and replays the unconfirmed
-inputs, returning the state shown before so games can smooth the snap.
-Clients send the newest few `unconfirmed()` inputs in every unreliable
-packet; the server's `InputQueue` drops duplicates and late arrivals and
-hands out one input per tick, repeating the last one when an input is lost.
+It moves at once, and is put right when the host saw it otherwise. There are two ways:
 
-`HitboxHistory<K>` keeps a few ticks of hitboxes on the server.
-`raycast(view_time, ...)` checks a shot against the boxes at the fractional
-tick the shooter was looking at (interpolated between recorded ticks and
-clamped to the window), so a hit on screen is a hit on the server.
+- `Prediction<M>` is exact. It runs a game's `PredictionModel` (state, input, `step`):
+  `predict(tick, input)` applies input at once and keeps it until the server confirms it;
+  `reconcile(tick, server_state)` either confirms the prediction or rewinds to the server
+  state and replays the unconfirmed inputs, returning the state shown before so games can
+  smooth the snap. The rules have to be a function of the state and the input.
+- `SmoothPrediction` works with any rules, also with physics that others take part in. The
+  game moves the player as always and notes where it got to (`note`). `correct` compares
+  that with the host and says how far to move it, a part of the mistake each
+  time, or to put it there at once if it is far off. The components use this one.
+
+What the player did goes to the host as `Inputs`: the last few ticks in every packet, so that a
+lost one costs nothing. `InputLine` at the host takes them in, leaves out what it
+had already, and gives one a tick with `take`. When more wait than are needed, it drops those
+that repeat the one before, so a delay doesn't stay and no press of a button is missed.
+With `Prediction`, give it more room (`InputLine::new(64)`), because there each input
+that is left out is a correction.
+
+### Hits where the shooter saw them
+
+Others are seen a little in the past, so a shot that hits on the screen would miss at the server.
+`HitboxHistory<K>` keeps a few ticks of hitboxes there.
+`raycast(seen, ...)` checks a shot against the boxes at the fractional tick the shooter was
+looking at, interpolated between recorded ticks and clamped to the window.
+`InputLine::seen` is that tick for the input in use. With the components it is
+[`Multiplayer::seen_by`](multiplayer.md#shots).
+
 `tests/prediction.rs` runs both over the lossy simulated network: server-only
 wind and knockback force rewinds that end with the client exactly where the
 server is, and shots aimed at the interpolated target hit after rewind and
@@ -291,8 +335,8 @@ clients and an authoritative server over the simulated network (about
 50 ms each way, jitter, 2% loss, 1% duplication). Commands go out
 unreliably with the last four repeated; clients predict their movement and
 reconcile with the server's echo of their last processed command; the server
-broadcasts unreliable snapshots and checks shots against `HitboxHistory`
-at the shooter's view time. `cargo test -p nightwatch --no-default-features
+sends everyone `Moves` and checks shots against `HitboxHistory`
+at the tick the shooter saw. `cargo test -p nightwatch --no-default-features
 --test net` (and `nightwatch --net-bots 64 --ticks 600`) checks that every
 bot connects and converges on the server's state, that shots hit after
 rewind, far fewer would hit the same player without it, the server tick

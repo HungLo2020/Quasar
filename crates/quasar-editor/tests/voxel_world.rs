@@ -10,7 +10,7 @@ use quasar_editor::{ActionRequest, Editor, ViewMode};
 use quasar_math::IVec3;
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::App;
-use quasar_scene::{DirAssets, Scene};
+use quasar_scene::{AssetFiles, Scene};
 use quasar_systems::voxel::{VoxelPlugin, VoxelTerrains, Voxels};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -33,7 +33,7 @@ light = 12
 fn game(root: &Path) -> App {
     let mut app = App::new();
     app.add_plugins((ComponentsPlugin, VoxelPlugin));
-    app.insert_resource(AssetRoot(root.to_owned()));
+    app.insert_resource(AssetRoot::folder(root));
     let mut terrains = app.world_mut().resource_mut::<VoxelTerrains>();
     terrains.add("floor", |_, setup| {
         use quasar_voxel::{ChannelId, Chunk, Cube16, Schema, VoxelSource};
@@ -130,7 +130,7 @@ impl Project {
     /// The blocks when the saved scene runs without the editor.
     fn played(&self) -> App {
         let mut app = game(self.dir.path());
-        let assets = DirAssets(self.dir.path().to_owned());
+        let assets = AssetFiles::folder(self.dir.path());
         quasar_scene::ecs::instantiate(app.world_mut(), self.editor.scene(), &assets).unwrap();
         app.world_mut().spawn(VoxelViewer::default());
         app.startup();

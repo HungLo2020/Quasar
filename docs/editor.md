@@ -736,8 +736,8 @@ editor, from `cli::Context::setup`). A plugin can add:
   `Ctrl+S` saves the scene and every changed document (see *Autosave,
   recovery and outside changes* below). A kind can name the panel that
   opens with it (`with_panel`). With `live()` the scene shows its unsaved
-  changes, for files that `quasar-systems` or the standard renderer reads: it writes them to
-  `quasar_systems::drafts`;
+  changes, for every file that is read through the game's asset files: it
+  writes them to `quasar_assets::drafts`;
 - **panels**: dock tabs (beside the Console) built from the editor's
   state, whose buttons and fields perform actions. `PanelItem` has texts,
   buttons, fields for numbers, words and colors, pictures (also moving

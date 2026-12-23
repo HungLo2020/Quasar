@@ -13,7 +13,7 @@ use items::*;
 use quasar::input::{Button, GamepadAxis, GamepadButton};
 use quasar::math::{Quat, Vec3};
 use quasar::prelude::*;
-use quasar::scene::{DirAssets, Scene};
+use quasar::scene::{AssetFiles, Scene};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -95,7 +95,7 @@ pub struct Outpost;
 impl Plugin for Outpost {
     fn build(&self, app: &mut App) {
         app.add_plugins(ComponentsPlugin)
-            .insert_resource(AssetRoot(assets()))
+            .insert_resource(AssetRoot::folder(assets()))
             .insert_resource(ItemKinds::read(assets().join("items.json")).expect("the items"))
             .insert_resource(PieceKinds::read(assets().join("pieces.json")).expect("the pieces"))
             .insert_resource(recipes().expect("the recipes"))
@@ -150,7 +150,7 @@ pub fn app() -> Result<App, String> {
     let scene = Scene::from_text(&text).map_err(|e| format!("{path}: {e}"))?;
     let mut app = App::new();
     app.add_plugins(Outpost);
-    quasar::scene::ecs::instantiate(app.world_mut(), &scene, &DirAssets(assets()))
+    quasar::scene::ecs::instantiate(app.world_mut(), &scene, &AssetFiles::folder(assets()))
         .map_err(|e| e.to_string())?;
     Ok(app)
 }

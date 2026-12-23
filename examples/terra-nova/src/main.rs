@@ -48,7 +48,7 @@ fn run() -> Result<i32, String> {
         app.frame(tick);
     }
     let size = (1280, 720);
-    let rgba = quasar::render_graph::standard::screenshot(&mut app, size)?;
+    let rgba = quasar::render_standard::screenshot(&mut app, size)?;
     quasar::frame::Image::new(size.0, size.1, rgba)
         .and_then(|image| image.write_png(path))
         .map_err(|e| format!("{path}: {e}"))?;

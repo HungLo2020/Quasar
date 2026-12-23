@@ -2,50 +2,36 @@
 use crate::lit_group::LitGroup;
 use crate::sky::{SKY_WGSL, SkyScene};
 use crate::*;
-use quasar_math::{Mat4 as GMat4, Vec3};
+use quasar_math::Vec3;
+use quasar_outdoors::{RiverPoint, Water, WaterSurface};
 
-/// What a [`WaterScene`] covers.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum WaterArea<'a> {
-    /// A rectangle around a middle, with half its size along X and Z; 0 has
-    /// no end.
-    Flat { middle: Vec3, half: [f32; 2] },
-    /// Points along the middle of a river, from a place.
-    River {
-        place: Vec3,
-        points: &'a [WaterPoint],
-    },
-}
-
-/// A point in the middle of a river.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WaterPoint {
-    pub at: Vec3,
-    pub width: f32,
-    /// The way it flows, flat, one unit long.
-    pub along: Vec3,
-}
-
-/// Water as it is this frame. Colors are linear.
+/// Water as it is this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterScene<'a> {
-    pub area: WaterArea<'a>,
-    /// What it colors things in it with.
-    pub color: [f32; 3],
-    /// Its own color, where one can't see the ground.
-    pub deep: [f32; 3],
-    /// How far one can see into it.
-    pub clear: f32,
-    pub foam: f32,
-    /// The way still water flows, and how fast it all does.
-    pub direction: [f32; 2],
-    pub flow: f32,
-    /// Of each wave: its way along X and Z times the radians to a unit, how
-    /// high it is, and how many radians it has gone.
-    pub waves: [[f32; 4]; 4],
+    pub water: &'a Water,
+    pub surface: &'a WaterSurface,
     pub time: f64,
-    /// Whether the eye is in it.
-    pub under: bool,
+}
+
+impl Fog {
+    /// What one sees through at some depth under water. `light` is how
+    /// bright it is above.
+    pub fn under_water(water: &Water, depth: f32, light: [f32; 3]) -> Self {
+        let clear = water.clear.max(0.1) * 3.0;
+        // Darker further down.
+        let dim = 0.35 + 0.65 * (-depth / clear).exp();
+        Self {
+            color: std::array::from_fn(|i| {
+                let own = water.deep[i] * 1.6 + water.color[i] * 0.03;
+                own * light[i] * dim
+            }),
+            start: 0.0,
+            end: clear,
+            height: None,
+            scattering: 0.0,
+            shafts: 0,
+        }
+    }
 }
 
 /// Around the eye: how many corners a ring has, how many rings there are,
@@ -120,7 +106,7 @@ fn rings(gpu: &Gpu) -> Shape {
     shape(gpu, &vertices, &indices)
 }
 
-fn river(gpu: &Gpu, points: &[WaterPoint]) -> Shape {
+fn river(gpu: &Gpu, points: &[RiverPoint]) -> Shape {
     let mut vertices = Vec::new();
     for (i, p) in points.iter().enumerate() {
         let side = Vec3::new(-p.along.z, 0.0, p.along.x);
@@ -160,7 +146,7 @@ pub struct WaterRenderer {
     pipeline: Option<(TextureFormat, bool, RenderPipeline)>,
     rings: Shape,
     /// Rivers that were drawn, by their points.
-    rivers: Vec<(Vec<WaterPoint>, Shape, bool)>,
+    rivers: Vec<(Vec<RiverPoint>, Shape, bool)>,
     behind: Option<Texture>,
     no_color: TextureView,
     no_depth: TextureView,
@@ -328,47 +314,51 @@ impl WaterRenderer {
         shadows: Option<&ShadowBinding>,
         fog: Option<Fog>,
         sky: &SkyScene,
-        water: &WaterScene<'_>,
+        scene: &WaterScene<'_>,
     ) -> GraphicsResult<CommandBuffer> {
         self.pipeline(gpu, target.format, target.depth.is_some())?;
         let eye = Vec3::from(camera.position);
-        let (origin, lake, is_river) = match water.area {
-            WaterArea::Flat { middle, half } => (
-                Vec3::new(eye.x, middle.y, eye.z),
-                [middle.x, middle.z, half[0], half[1]],
-                false,
-            ),
-            WaterArea::River { place, points } => {
-                match self.rivers.iter_mut().find(|r| r.0 == points) {
-                    Some(old) => old.2 = true,
-                    None => {
-                        let made = river(gpu, points);
-                        self.rivers.push((points.to_vec(), made, true));
-                    }
+        let WaterScene { water, surface, .. } = *scene;
+        let (place, points) = (surface.place, &surface.river[..]);
+        let is_river = !points.is_empty();
+        let (origin, lake) = if is_river {
+            match self.rivers.iter_mut().find(|r| r.0 == points) {
+                Some(old) => old.2 = true,
+                None => {
+                    let made = river(gpu, points);
+                    self.rivers.push((points.to_vec(), made, true));
                 }
-                (place, [0.0; 4], true)
             }
+            (place, [0.0; 4])
+        } else {
+            let [x, z] = surface.half;
+            (Vec3::new(eye.x, place.y, eye.z), [place.x, place.z, x, z])
         };
         let depth = target.depth.as_ref();
         let known = depth.filter(|d| d.texture().usage().contains(TextureUsages::TEXTURE_BINDING));
         let flag = |b: bool| f32::from(u8::from(b));
-        let view: GMat4 = camera.view_projection.to_glam();
+        let view = camera.view_projection;
         let rgb = |c: [f32; 3], w: f32| [c[0], c[1], c[2], w];
-        let time = water.time.rem_euclid(3600.0) as f32;
+        let time = scene.time.rem_euclid(3600.0) as f32;
         let mut data: Vec<f32> = view.to_cols_array().to_vec();
         data.extend(view.inverse().to_cols_array());
         data.extend(rgb(origin.to_array(), flag(is_river)));
         data.extend(lake);
         data.extend(rgb(water.color, water.clear.max(0.01)));
         data.extend(rgb(water.deep, water.foam.clamp(0.0, 1.0)));
-        data.extend([water.direction[0], water.direction[1], water.flow, time]);
+        data.extend([
+            surface.direction[0],
+            surface.direction[1],
+            surface.flow,
+            time,
+        ]);
         data.extend([
             flag(self.behind.is_some()),
             flag(known.is_some()),
-            flag(water.under),
+            flag(surface.depth(eye) > 0.0),
             0.0,
         ]);
-        data.extend(water.waves.as_flattened());
+        data.extend(surface.waves.as_flattened());
         let data: Vec<u8> = data.iter().flat_map(|v| v.to_ne_bytes()).collect();
         let uniform = |contents: &[u8]| {
             gpu.device.create_buffer_init(&util::BufferInitDescriptor {
@@ -400,12 +390,11 @@ impl WaterRenderer {
             ]),
         });
         let lights = self.lights.bind(gpu, camera, lighting, shadows, fog)?;
-        let shape = match water.area {
-            WaterArea::Flat { .. } => &self.rings,
-            WaterArea::River { points, .. } => {
-                let made = self.rivers.iter().find(|r| r.0 == points);
-                &made.expect("made above").1
-            }
+        let shape = if is_river {
+            let made = self.rivers.iter().find(|r| r.0 == points);
+            &made.expect("made above").1
+        } else {
+            &self.rings
         };
         let mut encoder = gpu.encoder("water");
         {

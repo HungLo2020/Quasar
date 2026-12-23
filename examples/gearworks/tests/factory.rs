@@ -69,7 +69,7 @@ fn factory_scene() -> Scene {
 fn game(folder: &Path) -> App {
     std::fs::write(folder.join("machines.json"), RULES).unwrap();
     let mut app = App::new();
-    app.insert_resource(AssetRoot(folder.to_owned()))
+    app.insert_resource(AssetRoot::folder(folder))
         .add_plugins((ComponentsPlugin, ScenesPlugin::default()))
         .add_plugins(MachinesPlugin)
         .add_plugins(SavesPlugin::new(folder.join("saves")));

@@ -64,6 +64,7 @@ buffers cap at 64 MiB per image; loaded atlas pixels cap at 256 MiB total. APNG 
 rejected. Asset resolution rejects absolute paths, root escape and symlink escape.
 Paths start at the map's folder. `AssetRoot::new(folder)` keeps them in it;
 `AssetRoot::within(assets, folder)` lets `../` go as far as `assets`.
+`AssetRoot::of(&files, folder)` is for a map in a game's [`AssetFiles`](../../docs/asset-management.md), which may be packed.
 An atlas may have pixels left over at its right and bottom, as in Tiled.
 `Map::canonical_json` writes a line for each row of tiles.
 Build outputs must not alias an asset. Images are shared by normalized path.

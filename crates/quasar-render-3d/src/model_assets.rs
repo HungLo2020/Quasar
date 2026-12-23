@@ -1,6 +1,7 @@
 //! Native GPU generations for renderer-neutral asset data.
 use super::*;
 use quasar_assets::model::*;
+use quasar_math::{Mat4, Vec3};
 pub struct UploadedTexture {
     texture: Texture,
     view: TextureView,
@@ -288,11 +289,10 @@ impl UploadedModel {
                 }
             }
         }
-        if model
-            .instances
-            .iter()
-            .any(|i| i.primitive >= model.primitives.len() || !Mat4(i.transform).finite())
-        {
+        if model.instances.iter().any(|i| {
+            i.primitive >= model.primitives.len()
+                || !Mat4::from_cols_array_2d(&i.transform).is_finite()
+        }) {
             return Err(error("invalid model instance"));
         }
         let mut result = Self {
@@ -488,7 +488,10 @@ impl UploadedModel {
     }
     pub fn draw(&self, index: usize, root: Mat4) -> Option<SurfaceDraw3D<'_>> {
         let instance = self.instances.get(index)?;
-        self.primitive_draw(instance.primitive, root * Mat4(instance.transform))
+        self.primitive_draw(
+            instance.primitive,
+            root * Mat4::from_cols_array_2d(&instance.transform),
+        )
     }
     pub fn draws(&self, root: Mat4) -> Vec<SurfaceDraw3D<'_>> {
         (0..self.instances.len())
@@ -529,12 +532,11 @@ impl UploadedModel {
         for i in &self.instances {
             let (a, b) = self.primitives[i.primitive].mesh.local_bounds();
             for bits in 0..8 {
-                let p = Mat4(i.transform).transform([
+                let p = Mat4::from_cols_array_2d(&i.transform).transform_point3(Vec3::new(
                     if bits & 1 == 0 { a[0] } else { b[0] },
                     if bits & 2 == 0 { a[1] } else { b[1] },
                     if bits & 4 == 0 { a[2] } else { b[2] },
-                    1.,
-                ]);
+                ));
                 for axis in 0..3 {
                     min[axis] = min[axis].min(p[axis]);
                     max[axis] = max[axis].max(p[axis]);

@@ -22,7 +22,12 @@ fn frames(app: &mut App, n: u32, ms: u64) {
 
 fn live(app: &App, e: Entity) -> Vec<Particle> {
     let state = app.world().get::<ParticleState>(e).unwrap();
-    state.parts().iter().flat_map(|p| p.live.clone()).collect()
+    state
+        .0
+        .clouds()
+        .iter()
+        .flat_map(|p| p.live.clone())
+        .collect()
 }
 
 fn still() -> ParticleEffect {
@@ -167,7 +172,7 @@ fn files_hold_one_effect_or_several_and_are_read_again() {
     )
     .unwrap();
     let mut app = app();
-    app.insert_resource(AssetRoot(dir.path().into()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     let e = app
         .world_mut()
         .spawn(Particles::new("fire.particles.json"))

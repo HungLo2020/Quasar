@@ -11,6 +11,7 @@ use crate::showcase::FLOW_INTERVAL;
 use crate::terrain::{Shape, Terrain};
 use crate::world::{self, EDGE, Player, Rules, Site, Steering, Water};
 use crate::{BlocksError, Result, hud};
+use quasar_assets::{AssetFiles, FileSource};
 use quasar_components::{
     AssetRoot, BehaviourSystems, Camera, ComponentsPlugin, Elsewhere, InLevel, Light, Look, Mine,
     Origins, Projection, Resting, ShaderPack, Transform, ViewedLevel,
@@ -20,7 +21,7 @@ use quasar_input::{Key, MouseButton};
 use quasar_jobs::{JobPool, JobPoolConfig};
 use quasar_math::Vec3;
 use quasar_reflect::TypeRegistry;
-use quasar_render_graph::standard::{StandardRenderPlugin, VoxelDrawing};
+use quasar_render_standard::{StandardRenderPlugin, VoxelDrawing};
 use quasar_runtime::prelude::*;
 use quasar_scene::Scene;
 use quasar_systems::content::{Content as Files, ContentLoaded, ContentPlugin};
@@ -164,15 +165,21 @@ pub(crate) fn show_opened(world: &mut World) {
 impl Plugin for VoxelBlocks {
     fn build(&self, app: &mut App) {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let files = AssetFiles::folder(&self.settings.assets);
+        let mut packs = ContentPlugin::new().with_folder(content::BASE).watched();
+        // The player's packs are anywhere on the disk.
+        for (i, pack) in self.settings.packs.iter().enumerate() {
+            let name = format!("packs/{i}");
+            let source = FileSource::new(pack);
+            match source.and_then(|source| files.add_folder(&name, Arc::new(source))) {
+                Ok(()) => packs = packs.with_folder(name),
+                Err(e) => eprintln!("voxel-blocks: {}: {e}", pack.display()),
+            }
+        }
         app.set_clock(Clock::new(60.0, 8))
             .add_plugins(ComponentsPlugin)
-            .insert_resource(AssetRoot(folder.join("assets")))
+            .insert_resource(AssetRoot(files))
             .add_plugins((VoxelPlugin, ScenesPlugin::new(folder.join("scenes"))));
-        let mut packs = ContentPlugin::new().with_folder(content::BASE).watched();
-        for pack in &self.settings.packs {
-            let pack = std::path::absolute(pack).unwrap_or_else(|_| pack.clone());
-            packs = packs.with_folder(pack);
-        }
         app.add_plugins(packs).add_observer(take_content);
         creatures::add(app);
         app.add_plugins(MultiplayerPlugin {
@@ -326,7 +333,13 @@ fn show_as(world: &mut World, settings: &Settings) -> Result<()> {
             let missing = format!("pipeline: there is no file {}", path.display());
             return Err(BlocksError::invalid(missing));
         }
-        world.spawn(ShaderPack::new(file.to_string_lossy()));
+        // It can be anywhere on the disk.
+        let source = FileSource::new(file.parent().unwrap_or(&file)).map_err(crate::err)?;
+        let files = &world.resource::<AssetRoot>().0;
+        let added = files.add_folder("pipeline", Arc::new(source));
+        added.map_err(crate::err)?;
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        world.spawn(ShaderPack::new(format!("pipeline/{name}")));
     }
     Ok(())
 }

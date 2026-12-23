@@ -10,6 +10,75 @@ pub enum ParameterValue {
     Float(f32),
 }
 
+impl From<bool> for ParameterValue {
+    fn from(value: bool) -> Self {
+        Self::Bool(value)
+    }
+}
+
+impl From<f32> for ParameterValue {
+    fn from(value: f32) -> Self {
+        Self::Float(value)
+    }
+}
+
+/// What a game tells its [`Condition`]s, by name.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Parameters(BTreeMap<String, ParameterValue>);
+
+impl Parameters {
+    pub fn get(&self, name: &str) -> Option<ParameterValue> {
+        self.0.get(name).copied()
+    }
+
+    pub fn set(&mut self, name: &str, value: impl Into<ParameterValue>) {
+        let value = value.into();
+        match self.0.get_mut(name) {
+            Some(known) => *known = value,
+            None => {
+                self.0.insert(name.to_owned(), value);
+            }
+        }
+    }
+
+    /// Sets `name` until a transition uses it.
+    pub fn trigger(&mut self, name: &str) {
+        self.set(name, true);
+    }
+
+    pub fn clear_trigger(&mut self, name: &str) {
+        if let Some(value) = self.0.get_mut(name) {
+            *value = ParameterValue::Bool(false);
+        }
+    }
+
+    /// The first of `transitions` that leads out of the state `current` now,
+    /// after `state_time` seconds in it. Call [`used`](Self::used) for one
+    /// that is taken.
+    pub fn choose<'t>(
+        &self,
+        transitions: &'t [Transition],
+        current: &str,
+        state_time: f32,
+    ) -> Option<&'t Transition> {
+        transitions.iter().find(|t| {
+            t.from.as_deref().is_none_or(|from| from == current)
+                && t.to != current
+                && t.condition.matches(self, state_time)
+        })
+    }
+
+    /// Clears the triggers that made `transition` happen.
+    pub fn used(&mut self, transition: &Transition) {
+        let mut names = Vec::new();
+        transition.condition.triggers(&mut names);
+        for name in names {
+            self.clear_trigger(&name);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Compare {
@@ -79,22 +148,22 @@ impl Condition {
         }
     }
 
-    fn matches(&self, parameters: &BTreeMap<String, ParameterValue>, state_time: f32) -> bool {
+    fn matches(&self, parameters: &Parameters, state_time: f32) -> bool {
         match self {
             Self::Always => true,
             Self::Bool { parameter, equals } => {
-                matches!(parameters.get(parameter), Some(ParameterValue::Bool(value)) if value == equals)
+                parameters.get(parameter) == Some(ParameterValue::Bool(*equals))
             }
             Self::Float {
                 parameter,
                 compare,
                 value,
             } => match parameters.get(parameter) {
-                Some(ParameterValue::Float(current)) => compare.test(*current, *value),
+                Some(ParameterValue::Float(current)) => compare.test(current, *value),
                 _ => false,
             },
             Self::Trigger(parameter) => {
-                matches!(parameters.get(parameter), Some(ParameterValue::Bool(true)))
+                parameters.get(parameter) == Some(ParameterValue::Bool(true))
             }
             Self::StateTimeGreater(value) => state_time > *value,
             Self::All(conditions) => conditions
@@ -213,7 +282,7 @@ impl Layer {
 /// character or object and advances it from its simulation tick.
 pub struct StateMachine {
     layers: Vec<Layer>,
-    parameters: BTreeMap<String, ParameterValue>,
+    parameters: Parameters,
 }
 
 impl Default for StateMachine {
@@ -226,7 +295,7 @@ impl StateMachine {
     pub fn new() -> Self {
         Self {
             layers: Vec::new(),
-            parameters: BTreeMap::new(),
+            parameters: Parameters::default(),
         }
     }
 
@@ -307,23 +376,20 @@ impl StateMachine {
         Ok(())
     }
 
-    pub fn set_parameter(&mut self, name: impl Into<String>, value: ParameterValue) {
-        self.parameters.insert(name.into(), value);
+    pub fn set_parameter(&mut self, name: &str, value: impl Into<ParameterValue>) {
+        self.parameters.set(name, value);
     }
 
     pub fn parameter(&self, name: &str) -> Option<ParameterValue> {
-        self.parameters.get(name).copied()
+        self.parameters.get(name)
     }
 
-    pub fn trigger(&mut self, name: impl Into<String>) {
-        self.parameters
-            .insert(name.into(), ParameterValue::Bool(true));
+    pub fn trigger(&mut self, name: &str) {
+        self.parameters.trigger(name);
     }
 
     pub fn clear_trigger(&mut self, name: &str) {
-        if let Some(value) = self.parameters.get_mut(name) {
-            *value = ParameterValue::Bool(false);
-        }
+        self.parameters.clear_trigger(name);
     }
 
     pub fn set_layer_weight(&mut self, layer: usize, weight: f32) -> AnimationResult<()> {
@@ -365,7 +431,7 @@ impl StateMachine {
         }
         let parameters = &self.parameters;
         let mut result = Playback::default();
-        let mut used_triggers = Vec::new();
+        let mut used: Vec<Transition> = Vec::new();
         for layer in &mut self.layers {
             let Some(player) = &mut layer.player else {
                 continue;
@@ -380,28 +446,11 @@ impl StateMachine {
                 }
             }
             if layer.fade.is_none()
-                && let Some(current) = layer.current.clone()
+                && let Some(current) = &layer.current
             {
                 let state_time = layer.player.as_ref().map_or(0.0, Player::time);
-                let mut selected = None;
-                for transition in &layer.transitions {
-                    if transition
-                        .from
-                        .as_ref()
-                        .is_some_and(|from| from != &current)
-                    {
-                        continue;
-                    }
-                    if transition.to == current {
-                        continue;
-                    }
-                    if transition.condition.matches(parameters, state_time) {
-                        transition.condition.triggers(&mut used_triggers);
-                        selected = Some(transition.clone());
-                        break;
-                    }
-                }
-                if let Some(transition) = selected {
+                let selected = parameters.choose(&layer.transitions, current, state_time);
+                if let Some(transition) = selected.cloned() {
                     let target = layer
                         .states
                         .get(&transition.to)
@@ -410,7 +459,7 @@ impl StateMachine {
                     target_player.set_speed(target.speed)?;
                     let old_player = layer.player.take();
                     layer.player = Some(target_player);
-                    layer.current = Some(transition.to);
+                    layer.current = Some(transition.to.clone());
                     if transition.duration > 0.0 {
                         if let Some(old_player) = old_player {
                             layer.fade = Some(Fade {
@@ -422,12 +471,13 @@ impl StateMachine {
                     } else {
                         layer.fade = None;
                     }
+                    used.push(transition);
                 }
             }
             merge_playback(&mut result, layer_playback);
         }
-        for trigger in used_triggers {
-            self.clear_trigger(&trigger);
+        for transition in &used {
+            self.parameters.used(transition);
         }
         Ok(result)
     }

@@ -9,6 +9,7 @@
 //! visible or occluded colour) and a translucent fill over occluded parts, so
 //! enemies behind walls stay readable.
 use super::*;
+use quasar_math::Mat4;
 
 /// Colours (linear RGBA, alpha-blended) and width of one outline look.
 /// Zero alpha disables a part.
@@ -231,8 +232,10 @@ impl OutlineRenderer {
             ));
         }
         if draws.iter().any(|d| {
-            usize::from(d.style) >= styles.len() || d.mesh.vertices.is_none() || !d.model.finite()
-        }) || !view_projection.finite()
+            usize::from(d.style) >= styles.len()
+                || d.mesh.vertices.is_none()
+                || !d.model.is_finite()
+        }) || !view_projection.is_finite()
         {
             return Err(error("outline draws need a valid style, mesh and model"));
         }
@@ -266,7 +269,7 @@ impl OutlineRenderer {
             let mut data = Vec::with_capacity(draws.len() * 20);
             let mut runs: Vec<(usize, u32)> = Vec::new();
             for (index, d) in draws.iter().enumerate() {
-                data.extend((view_projection * d.model).0.iter().flatten().copied());
+                data.extend((view_projection * d.model).to_cols_array());
                 data.extend([d.mesh.vertex_base as f32, f32::from(d.style), 0., 0.]);
                 match runs.last_mut() {
                     Some((start, count)) if draws[*start].mesh.shares_buffers(d.mesh) => {

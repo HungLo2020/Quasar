@@ -1994,7 +1994,7 @@ impl VoxelRenderer {
         // Lights rebased to the camera so positions stay precise; fog height
         // moves with it (positions in the shader are camera-relative).
         let camera = LitCamera3D {
-            view_projection: quasar_render_3d::Mat4::from_glam(view_projection),
+            view_projection,
             position: [0.0; 3],
         };
         let options = LightingOptions {

@@ -147,18 +147,28 @@ lit, surface, transparent and shadow passes. Use it for hordes; a
 
 ## Particles
 
-`ParticleSystem` keeps a ring of GPU particle slots. `emit(&ParticleBurst)`
-spawns particles with a seeded generator (cone direction, speed, lifetime,
-size and colour ranges). `prepare` uploads them, integrates every slot in
-one compute step (gravity and drag) and draws live particles as
-camera-facing quads in one instanced draw. Particles depth-test against the
-target's depth without writing it. Additive particles are
-order-independent. `set_sprite` replaces the default soft disc with a
-texture's alpha. `set_soft_distance(metres)` turns on soft particles: each
-quad fades out where it nears the geometry behind it (read from the
-target's depth), so dust and mist sit in the air without hard intersection
-lines. `clear()` removes every live and queued particle at the next
-prepare, for scene changes and loads.
+In a game with entities, use the [`Particles`](components.md#particles) component,
+with `many` for tens of thousands. `ParticleSystem` is the same without entities:
+the graphics card moves and draws the particles of one `ParticleEffect`
+([`quasar-particles`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-particles/README.md)).
+
+```rust
+let effect = Arc::new(ParticleEffect { speed: [3.0, 9.0], glow: true, ..Default::default() });
+let mut sparks = ParticleSystem::new(&gpu, effect.clone(), 4096)?; // room for 4096
+let place = Affine3A::from_translation(hit);
+sparks.emit((0..90).map(|_| Particle::new(&effect, &place, &mut rng)));
+// each frame; both give `None` while nothing is in the air
+let step = sparks.simulate(&gpu, Vec3::from(effect.pull), dt, 1)?;
+let draw = sparks.draw(&gpu, scene.target(), camera, &Affine3A::IDENTITY)?;
+```
+
+When there is no more room, new particles replace the oldest. They are tested
+against the target's depth and don't write it. Ones that `glow` look the same in any
+order; others are drawn in the order of their slots, so keep those small and soft.
+`set_sprite` gives them a picture instead of a soft dot.
+`set_soft_distance(metres)` fades each out where it nears the geometry behind it,
+so dust and mist have no hard edges there. `clear()` removes all of them, for scene
+changes and loads, and `shift` moves them along when a game moves its origin.
 
 For effects whose particles the game moves itself, or any other batch of small
 records with its own vertex program (weather, sky, clouds, trails), use

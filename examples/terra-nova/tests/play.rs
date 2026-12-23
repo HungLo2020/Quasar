@@ -219,7 +219,7 @@ fn it_is_brown_first_and_green_and_blue_later() {
         let mut game = Game::new(None);
         measure::set(&mut game.0, Some(life), Some(12.0));
         game.ticks(5);
-        let rgba = quasar::render_graph::standard::screenshot(&mut game.0, (320, 180)).unwrap();
+        let rgba = quasar::render_standard::screenshot(&mut game.0, (320, 180)).unwrap();
         // The top and the bottom of the picture, right of the panel.
         [40..50, 165..178].map(|rows: std::ops::Range<usize>| {
             let mut sum = [0u64; 3];

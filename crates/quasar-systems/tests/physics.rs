@@ -718,7 +718,7 @@ fn colliders_take_the_shape_that_is_drawn() {
     let dir = std::env::temp_dir().join(format!("quasar-physics-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut app = app(PhysicsPlugin::three_d());
-    app.insert_resource(AssetRoot(dir.clone()));
+    app.insert_resource(AssetRoot::folder(dir.clone()));
     let mut spawn = |x: f32, shape: Shape, scale: f32| {
         app.world_mut()
             .spawn((
@@ -768,6 +768,8 @@ fn colliders_take_the_shape_that_is_drawn() {
         "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"uri":"wedge.bin","byteLength":36}]}"#,
     )
     .unwrap();
+    // Files are looked at once a second.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     ticks(&mut app, 1);
     assert!(app.world().resource::<Physics>().problems().is_empty());
     assert_eq!(top(&app, 30.5), Some(0.5));

@@ -39,7 +39,7 @@ use quasar::ecs::prelude::*;
 use quasar::math::{DVec3, Quat, Vec3};
 use quasar::prelude::*;
 use quasar::scene::ecs::SceneId;
-use quasar::scene::{AssetResolver, DirAssets, FlatNode};
+use quasar::scene::{AssetResolver, FlatNode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -997,8 +997,8 @@ impl Workshop {
     /// The entities of a piece's scene.
     fn nodes(&mut self, world: &World, scene: &str) -> Option<&[FlatNode]> {
         let read = || {
-            let assets = DirAssets(world.resource::<AssetRoot>().0.clone());
-            let nodes = assets.scene(scene).and_then(|s| s.flatten(&assets));
+            let assets = &world.resource::<AssetRoot>().0;
+            let nodes = assets.scene(scene).and_then(|s| s.flatten(assets));
             nodes
                 .inspect_err(|e| eprintln!("pieces: {scene}: {e}"))
                 .ok()

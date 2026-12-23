@@ -16,7 +16,7 @@ use tempfile::TempDir;
 
 fn game(root: &Path) -> App {
     let mut app = App::new();
-    app.insert_resource(AssetRoot(root.join("assets")))
+    app.insert_resource(AssetRoot::folder(root.join("assets")))
         .add_plugins((
             ComponentsPlugin,
             ContentPlugin::new()
@@ -93,7 +93,7 @@ fn kinds_are_listed_and_placed() {
     assert_eq!(node.components.len(), 2);
     assert_eq!(node.components["Transform"]["scale"], json!([1, 0.8, 1.2]));
     let mut app = game(root.path());
-    let assets = quasar_scene::DirAssets(root.path().join("assets"));
+    let assets = quasar_scene::AssetFiles::folder(root.path().join("assets"));
     quasar_scene::ecs::instantiate(app.world_mut(), editor.scene(), &assets).unwrap();
     let world = app.world_mut();
     let (kind, mesh) = world.query::<(&Kind, &Mesh)>().single(world).unwrap();

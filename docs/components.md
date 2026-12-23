@@ -60,7 +60,7 @@ feature reads it. The sound decoders for these formats come from
 
 | What for | Components |
 |---|---|
-| Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Particles`, `Look`, `ShaderPack`, `FollowCamera` ([the standard renderer](render-graph.md#standard-renderer)) |
+| Drawing | `Camera`, `Mesh`, `Sprite`, `TileMap`, `Light`, `Text`, `Animation`, `Animator`, `Particles`, `Look`, `ShaderPack`, `FollowCamera` ([the standard renderer](render-graph.md#standard-renderer)) |
 | Realistic light | `Material`, `Lighting3d`, `BouncedLight`, `ReflectionProbe` ([guide](realistic-lighting.md)) |
 | Big 2D worlds | `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
 | Outdoor worlds | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats` ([guide](outdoor-worlds.md)) |
@@ -140,6 +140,46 @@ model's clips in a drop-down; `cargo editor` action `asset.clips {"path":
 "fox.glb"}` lists them.
 Press **Preview** there to [watch a clip](editor.md#animations-of-models) without playing
 the game.
+
+## Choosing animations by rules
+
+Once a character has more than a few clips, `Animator` beside the `Animation` keeps the
+rules in one place: states, and what leads from one to another. It works for models and
+for sprites.
+
+```json
+"Animator": {
+  "start": "idle",
+  "states": {
+    "idle": { "clip": "Survey" },
+    "run": { "clip": "Run", "speed": 1.2 },
+    "jump": { "clip": "Jump", "looping": false }
+  },
+  "transitions": [
+    { "to": "jump", "duration": 0.1, "condition": { "Trigger": "jump" } },
+    { "from": "jump", "to": "idle", "duration": 0.2, "condition": { "StateTimeGreater": 0.8 } },
+    { "from": "idle", "to": "run", "duration": 0.2,
+      "condition": { "Float": { "parameter": "speed", "compare": "Greater", "value": 0.1 } } },
+    { "from": "run", "to": "idle", "duration": 0.2,
+      "condition": { "Float": { "parameter": "speed", "compare": "LessOrEqual", "value": 0.1 } } }
+  ]
+}
+```
+
+The game only says what is going on:
+
+```rust
+animator.set("speed", velocity.linear.length());
+animator.set("swimming", true);
+animator.trigger("jump"); // counts until a transition uses it
+```
+
+The first transition that fits is taken; one without `from` leads out of any state.
+`duration` is how many seconds the clips fade over, and nothing else changes until then.
+Conditions can be joined with `All` and `Any`. `AnimatorState` says which state it is in,
+and a mistake in the rules is printed when the entity appears. In code, write the same with
+`Animator::new("idle").with_state(…).with_transition(…)`. Playing parts of two clips at once,
+such as waving while walking, needs [`StateMachine`](animation.md) without components.
 
 ## Sprite sheets
 
@@ -299,13 +339,18 @@ value, so a file only says what is different:
 Two numbers are the least and the most, except for `size`, which goes from the
 first to the second while a particle lives, as `colors` do. `rate` is how many
 appear a second and `burst` how many at once. Set `flat` in a 2D game.
-[`ParticleEffect`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-components/src/particles.rs)
+[`ParticleEffect`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-particles/src/effect.rs)
 explains every field. An effect can also be written in the component itself, as
 `effect`.
 
 ```rust
 commands.spawn((Particles::once("effects/explosion.particles.json"), place)); // gone when it is over
 ```
+
+An effect can have up to 20,000 particles in the air. With `"many": true` the graphics
+card moves them, and there can be a million: for a snowstorm or a waterfall. Those
+are not sorted, so ones that glow or are small look best, and they don't light up a
+2D scene.
 
 `playing` turns one on and off. Particles are only for show: they don't bump
 into anything, and a server without a renderer doesn't move them. The editor

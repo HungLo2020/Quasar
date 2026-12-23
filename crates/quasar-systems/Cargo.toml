@@ -17,7 +17,7 @@ vehicles = ["physics-3d", "quasar-physics/vehicles"]
 # What both have in common; does nothing alone.
 physics = [
     "dep:quasar-physics",
-    "dep:quasar-assets",
+    "quasar-assets/gltf",
     "dep:quasar-math",
     "dep:serde",
 ]
@@ -43,9 +43,9 @@ liquid = ["quasar-tilemap?/liquid"]
 # physics.
 terrain = ["dep:quasar-terrain", "dep:quasar-math", "dep:quasar-jobs"]
 # `Sky`, `DayTime` and `Weather`.
-sky = ["dep:quasar-math", "dep:serde_json"]
+sky = ["dep:quasar-outdoors"]
 # `Water`: waves, and what floats on them with 3D physics.
-water = ["dep:quasar-math"]
+water = ["dep:quasar-math", "dep:quasar-outdoors"]
 # `VoxelWorld`: blocks that load, light and mesh around the camera.
 voxel = [
     "dep:quasar-jobs",
@@ -61,7 +61,7 @@ voxel-tools = ["voxel", "dep:quasar-scene", "dep:quasar-tools", "dep:serde_json"
 # `Agent`: finds its way between the colliders. Needs one of the physics parts.
 navigation = ["dep:quasar-nav", "dep:quasar-math", "physics"]
 # `Particles`: smoke, sparks and rain.
-particles = ["dep:quasar-core", "dep:quasar-math", "dep:serde_json"]
+particles = ["dep:quasar-particles"]
 # `Sprite`s from a sheet, their `Animation`, and `FollowCamera`.
 sprites = ["dep:quasar-math", "dep:serde_json"]
 
@@ -95,7 +95,7 @@ quasar-components.workspace = true
 quasar-ecs.workspace = true
 quasar-reflect.workspace = true
 quasar-runtime.workspace = true
-quasar-assets = { workspace = true, optional = true, features = ["gltf"] }
+quasar-assets.workspace = true
 quasar-audio = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
 quasar-config = { workspace = true, optional = true, features = ["content", "toml"] }
@@ -105,6 +105,8 @@ quasar-math = { workspace = true, optional = true }
 quasar-physics = { workspace = true, optional = true, features = ["dynamics", "events"] }
 quasar-net = { workspace = true, optional = true }
 quasar-nav = { workspace = true, optional = true }
+quasar-outdoors = { workspace = true, optional = true }
+quasar-particles = { workspace = true, optional = true }
 quasar-terrain = { workspace = true, optional = true }
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
 quasar-pictures = { workspace = true, optional = true }
@@ -124,6 +126,7 @@ serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 quasar-input.workspace = true
+quasar-math.workspace = true
 quasar-reflect = { workspace = true, features = ["tools"] }
 hound = "3.5"
 serde_json.workspace = true

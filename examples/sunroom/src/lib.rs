@@ -77,7 +77,7 @@ impl Plugin for Sunroom {
     fn build(&self, app: &mut App) {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
         app.add_plugins((ComponentsPlugin, ScenesPlugin::new(folder.join("scenes"))))
-            .insert_resource(AssetRoot(assets()))
+            .insert_resource(AssetRoot::folder(assets()))
             .init_resource::<Without>()
             .add_plugins((PhysicsPlugin::three_d(), StandardRenderPlugin::default()))
             .add_systems(

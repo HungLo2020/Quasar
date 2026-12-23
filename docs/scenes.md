@@ -49,7 +49,7 @@ malformed IDs, missing parents, parent cycles (each once), broken asset
 references, prefabs that cannot be loaded, prefab cycles and overrides that
 name nothing. `validate_with` also reports components the caller does not
 know. Resolvers: `NoAssets`, `MemoryAssets` (tests and tools) and
-`DirAssets(root)`, which refuses absolute paths and `..`.
+[`AssetFiles`](asset-management.md), the game's own files.
 
 ## Flattening and portable IDs
 
@@ -62,9 +62,9 @@ loaded and can address saves, network replication and remote-control edits.
 ## ECS binding (`ecs` feature)
 
 ```rust
-use quasar_scene::{Scene, DirAssets, ecs::{instantiate, capture}};
+use quasar_scene::{AssetFiles, Scene, ecs::{instantiate, capture}};
 
-let spawned = instantiate(world, &scene, &DirAssets("assets".into()))?;
+let spawned = instantiate(world, &scene, &AssetFiles::folder("assets"))?;
 let player = spawned.entities["player"];
 let saved = capture(world, "dock").to_text();
 ```

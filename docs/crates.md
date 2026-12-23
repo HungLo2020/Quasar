@@ -20,7 +20,8 @@ wiki page that explains how to use it.
 | [`quasar-scene`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-scene) | Versioned scene documents, prefabs, migrations and deterministic JSON | [Scenes](scenes.md) |
 | [`quasar-reflect`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-reflect) | Read and write registered components and resources by name and field path | - |
 | [`quasar-render-graph`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-graph) | Frame composer: features draw from an extracted snapshot, optional submit thread | [Frame composer](render-graph.md) |
-| [`quasar-replicate`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-replicate) | Client/server networking with ECS replication, prediction and lag compensation | [Networking](networking.md) |
+| [`quasar-render-standard`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-standard) | The standard renderer: draws a scene of components in named steps, which a game can add to | [Standard renderer](render-graph.md#standard-renderer) |
+| [`quasar-replicate`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-replicate) | Client/server networking: connections, things that move, prediction and lag compensation | [Networking](networking.md) |
 | [`quasar-systems`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-systems) | Goes from scene to scene, saves games, lets friends join, reads objects, blocks and other lists from files, compares two versions of a game, and makes the physics, pathfinding, tile map, particle, block world, sound and on-screen UI components work, on `quasar-physics`, `quasar-nav`, `quasar-tilemap`, `quasar-audio` and `quasar-ui` | [Game components](components.md) |
 | [`quasar-tools`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tools) | Cvars, console commands and a JSON-lines remote-control API | [Console, cvars and remote control](tools.md) |
 | [`quasar-test`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-test) | Parity harness: scripted input, lock-step stepping, golden images, state diffs | [Engine fixtures](engine-fixtures.md) |
@@ -80,6 +81,8 @@ wiki page that explains how to use it.
 | [`quasar-physics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-physics) | Optional Rapier integration: collision worlds, dynamics, filters, events | [Physics](physics.md) |
 | [`quasar-animation`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-animation) | Clips, tracks, blending, events and layered state machines | [Animation](animation.md) |
 | [`quasar-liquid`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-liquid) | Liquids that flow in any grid of cells, for tiles and voxels | [Big 2D worlds](tile-worlds.md#water-lava-and-honey) |
+| [`quasar-outdoors`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-outdoors) | Skies by the hour, weather that changes, and water with waves, for a renderer and for a game's rules | [Outdoor worlds](outdoor-worlds.md) |
+| [`quasar-particles`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-particles) | What particles look like and how they move, for both the processor and the graphics card | [Particles](components.md#particles) |
 | [`quasar-terrain`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-terrain) | Smooth landscapes: heights, kinds of ground, digging and painting, plants that grow by rules | [Outdoor worlds](outdoor-worlds.md) |
 | [`quasar-nav`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-nav) | A*/Dijkstra, grids, flow fields and navmesh paths | [Navigation](nav.md) |
 

@@ -1,9 +1,10 @@
 //! One shared native device for raw wgpu commands, 3D and 2D drawing.
 use quasar_frame::{FrameReport, Gpu, GraphicsResult, OffscreenTarget, RenderTarget};
+use quasar_math::{Mat4, Vec3};
 use quasar_render_2d::{
     Canvas, DisplayOptions, LoadOp, Rect, RenderState2D, Sprite, TextureId, Textures,
 };
-use quasar_render_3d::{Camera3D, Draw3D, Mat4, Material, Mesh, PassOptions, RenderState3D};
+use quasar_render_3d::{Camera3D, Draw3D, Material, Mesh, PassOptions, RenderState3D};
 use vulkanic_gal::{CommandBuffer, SubmissionIndex, Texture, TextureView};
 pub struct Demo {
     pub two_d: RenderState2D,
@@ -54,17 +55,18 @@ impl Demo {
         overlay: bool,
     ) -> GraphicsResult<Vec<CommandBuffer>> {
         let projection =
-            Mat4::perspective(0.9, target.width as f32 / target.height as f32, 0.1, 100.).unwrap();
+            quasar_math::perspective(0.9, target.width as f32 / target.height as f32, 0.1, 100.)
+                .unwrap();
         let world = self.three_d.prepare(
             gpu,
             target,
             Camera3D {
-                view_projection: projection * Mat4::translation(0., 0., -5.),
+                view_projection: projection * Mat4::from_translation(Vec3::new(0., 0., -5.)),
                 light_direction: [0.4, 0.8, 1.],
             },
             &[Draw3D {
                 mesh: &self.mesh,
-                model: Mat4::rotation_y(angle) * Mat4::rotation_x(-0.35),
+                model: Mat4::from_rotation_y(angle) * Mat4::from_rotation_x(-0.35),
                 material: Material::textured(&self.image_view),
             }],
             PassOptions::default(),

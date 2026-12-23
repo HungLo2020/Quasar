@@ -5,7 +5,7 @@ use crate::world::{Player, Rules};
 use quasar_components::ui::{UiAlign, UiLabel, UiLayout, UiPanel, UiPlace};
 use quasar_components::{Elsewhere, InLevel, Origins, Transform};
 use quasar_ecs::prelude::*;
-use quasar_render_graph::standard::VoxelDrawing;
+use quasar_render_standard::VoxelDrawing;
 use quasar_systems::voxel::Voxels;
 
 /// One slot of the hotbar.

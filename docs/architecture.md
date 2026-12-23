@@ -60,22 +60,24 @@ library, not a pattern to follow.
 |---|---|---|---|
 | `quasar-physics` | `Body`, `Velocity`, `Force`, `Collider`, `Touching`, `Joint`, `Character`, `CharacterState`, `Vehicle`, `VehicleState`, `Wheel`, `WheelState`, `Seat`, `Sitting` | Raw Rapier handles, snapshots, smooth ground of voxels | |
 | `quasar-nav` | `Agent`, `AgentState` | Navigation meshes, flow fields | |
-| `quasar-animation` | `Animation`, `AnimationState` | State machines, blending by a value | |
+| `quasar-animation` | `Animation`, `AnimationState`, `Animator`, `AnimatorState` | State machines with layers that blend, clips of any values | |
 | `quasar-audio` | `Sound`, `SoundState`, `SoundListener` | Limiter, headphone sound, random variation | |
-| `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera` | Decals, volumetric fog, thousands of copies of a prop | `Particles`: a second simulation, on the processor. |
+| `quasar-render-3d` | `Mesh`, `Material`, `Light`, `Lighting3d`, `BouncedLight`, `ReflectionProbe`, `Look`, `ShaderPack`, `Sprite`, `Text`, `Camera` | Decals, volumetric fog, thousands of copies of a prop | |
 | `quasar-render-2d` | `Lighting2d`, `Light2d`, `BlocksLight` | Canvas, palettes, masks | |
 | `quasar-terrain` | `Terrain`, `Foliage`, `LoosePlant` | | |
 | `quasar-tilemap` | `TileMap`, `TileWorld`, `TileViewer` | | |
-| `quasar-liquid` | `InLiquid`, `Floats`; liquid tiles | Liquid in blocks | `Water`: waves and rivers |
+| `quasar-outdoors` | `Sky`, `Weather`, `WeatherNow`, `Water` | | |
+| `quasar-particles` | `Particles` | | |
+| `quasar-liquid` | `InLiquid`, `Floats`; liquid tiles | Liquid in blocks | |
 | `quasar-voxel`, `quasar-voxel-mesh`, `quasar-voxel-view`, `quasar-voxel-world`, `quasar-render-voxel` | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` | Smooth ground, cut edges | Some rules for light |
 | `quasar-ui` | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiTip`, `UiEffect`, `UiSlot`, `UiSlots`, `UiStacks` | Translated text, controls screen, docks, console | |
-| `quasar-replicate`, `quasar-net` | `Shared`, `Owner`, `Mine`, `Replica`, `PlayerId`, `EachPlayer`, `Elsewhere`, `SeenByOthers` | Byte streams, lockstep, lag compensation | What each player is told, and correcting one's own player |
+| `quasar-replicate`, `quasar-net` | `Shared`, `Owner`, `Mine`, `Replica`, `PlayerId`, `EachPlayer`, `Elsewhere`, `SeenByOthers` | Byte streams, lockstep, exact prediction | |
 | `quasar-storage`, `quasar-world` | `Persistent`, `Resting`, `Rests`, `KeepsAwake` | | |
-| `quasar-assets` | Content lists, block pictures | Packs and mods for everything else | Most files are read without it |
+| `quasar-assets` | Everything with a file: `AssetRoot` is its `AssetFiles` | Typed loaders with handles and memory budgets, bundles, streaming | |
 
 These components are the entity side itself and have no library under them: `Transform`,
 `GlobalTransform`, `WorldPosition`, `Synced`, `MovingOrigin`, `Motion`, `Level`, `InLevel`, `Kind`,
-`Turn`, `Dice`, `FollowCamera`, `ChaseCamera`, `Sky`, `DayTime`, `Weather` and `WeatherNow`.
+`Turn`, `Dice`, `FollowCamera`, `ChaseCamera` and `DayTime`.
 
 These crates are tools that code calls, with nothing to put on an entity: `quasar-app`, `quasar-config`,
 `quasar-core`, `quasar-desktop`, `quasar-diagnostics`, `quasar-document`, `quasar-frame`,
@@ -158,6 +160,15 @@ games own decision-making and movement. See [navigation](nav.md).
 `quasar-liquid` moves liquids through any grid of cells. `quasar-tilemap` and
 `quasar-voxel` lend it theirs; it knows neither. See
 [big 2D worlds](tile-worlds.md#water-lava-and-honey).
+
+`quasar-outdoors` says what a sky, the weather and water with waves look like at any
+moment, and how deep something is in. `quasar-render-3d` draws them; the components hold
+the same types. See [outdoor worlds](outdoor-worlds.md).
+
+`quasar-particles` says what particles look like and how they move. The
+standard renderer draws them as squares, and `ParticleSystem` of `quasar-render-3d`
+moves and draws very many of them on the graphics card by the same rules. See
+[particles](components.md#particles).
 
 `quasar-terrain` holds smooth landscapes and what grows on them, and picks what to
 draw how finely. It draws nothing and knows no entities. See
@@ -267,6 +278,10 @@ Focus loss releases devices and clears stale action presses, motion and text. Th
 window layer releases/shows the cursor; pausing simulation remains game policy.
 
 ## Asset loading and caching
+
+A game's files are one `AssetFiles`: a folder, a packed file or a stack of packs. All systems, both renderers' parts
+and the editor read through it, and keep what they made of files in an `AssetCache`. No crate above `quasar-assets`
+opens an asset file by itself.
 
 `quasar-assets` is a headless, synchronous layer between filesystems/archives and
 games. `AssetPath` is validated and portable; `AssetServer` resolves the longest
@@ -418,7 +433,6 @@ conversion, so games never copy fields by hand:
 
 | Types | Conversion |
 |---|---|
-| `quasar_render_3d::Mat4` ↔ `quasar_math::Mat4` | `From` both ways (`Mat4::from_glam`) |
 | `quasar_ui::Rect` / `Color` ↔ `quasar_render_2d::Rect` / `Color` | `From` both ways (`quasar-ui` feature `render2d`) |
 | `quasar_animation::Transform` ↔ glam / `quasar_components::Transform` | `to_glam`, `from_glam`, `From<Transform> for Mat4` (`quasar-animation` feature `math`) |
 | `quasar_spatial::Aabb3` / `Ray3` ↔ glam | `from_vec3`, `min_vec3`, `max_vec3` (`quasar-spatial` feature `math`) |

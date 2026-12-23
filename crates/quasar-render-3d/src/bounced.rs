@@ -3,7 +3,7 @@
 use super::*;
 use crate::bounce_mesh::{Around, DEEPEST, Node, sorted};
 use crate::indirect::{FORMAT, views};
-use quasar_math::{Affine3A, IVec3, Mat3, Quat, Vec3};
+use quasar_math::{Affine3A, IVec3, Mat3, Mat4, Quat, Vec3};
 
 /// Rays from each point each time; the shader has the same number.
 const RAYS: u64 = 64;

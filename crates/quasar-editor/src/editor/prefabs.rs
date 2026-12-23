@@ -4,7 +4,7 @@ use super::nodes::Names;
 use crate::action::EditorAction;
 use crate::command::EditCommand;
 use crate::xform::{Finder, TRANSFORM};
-use quasar_scene::{AssetResolver, DirAssets, FlatNode, Node, Scene};
+use quasar_scene::{AssetResolver, FlatNode, Node, Scene};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -37,7 +37,7 @@ impl Editor {
     }
 
     fn prefab_scene(&self, path: &str) -> Result<Scene, String> {
-        let scene = DirAssets(self.assets_root.clone()).scene(path);
+        let scene = self.assets().scene(path);
         scene.map_err(|e| e.to_string())
     }
 
@@ -53,8 +53,8 @@ impl Editor {
             instance: node.instance.clone(),
             ..Node::default()
         });
-        let assets = DirAssets(self.assets_root.clone());
-        let mut nodes = alone.flatten(&assets).unwrap_or_default();
+        let assets = self.assets();
+        let mut nodes = alone.flatten(assets).unwrap_or_default();
         nodes.retain(|n| n.path != id);
         nodes
     }

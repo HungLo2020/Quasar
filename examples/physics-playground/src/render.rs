@@ -1,11 +1,10 @@
 //! Shared-GAL 3D scene plus optional 2D HUD.
 use crate::world::{Playground, PropKind, StaticBox};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
+use quasar_math::{Mat4, Vec3};
 use quasar_profile::RendererStats;
 use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, Rect, RenderState2D, Textures};
-use quasar_render_3d::{
-    Camera3D, Draw3D, Mat4, Material, Mesh, PassOptions, RenderState3D, Vertex,
-};
+use quasar_render_3d::{Camera3D, Draw3D, Material, Mesh, PassOptions, RenderState3D, Vertex};
 use quasar_spatial::{Aabb, Frustum, Plane};
 use vulkanic_gal::{CommandBuffer, Texture, TextureView};
 
@@ -80,17 +79,17 @@ impl Graphics {
         let aspect = size.width as f32 / size.height.max(1) as f32;
         let eye = world.camera_eye();
         let forward = world.forward();
-        let view = Mat4::look_at(
-            eye,
-            [
+        let view = quasar_math::look_at(
+            eye.into(),
+            Vec3::new(
                 eye[0] + forward[0],
                 eye[1] + forward[1],
                 eye[2] + forward[2],
-            ],
-            [0.0, 1.0, 0.0],
+            ),
+            Vec3::new(0.0, 1.0, 0.0),
         )
         .ok_or_else(|| quasar_frame::error("invalid playground camera"))?;
-        let projection = Mat4::perspective(90.0_f32.to_radians(), aspect, 0.05, 90.0)
+        let projection = quasar_math::perspective(90.0_f32.to_radians(), aspect, 0.05, 90.0)
             .ok_or_else(|| quasar_frame::error("invalid playground projection"))?;
         let view_projection = projection * view;
         let frustum = frustum(view_projection);
@@ -103,12 +102,15 @@ impl Graphics {
             let extents = bounds.extents();
             draws.push(Draw3D {
                 mesh: &self.cube,
-                model: Mat4::translation(center[0] as f32, center[1] as f32, center[2] as f32)
-                    * Mat4::scale(
-                        extents[0] as f32 * 0.5,
-                        extents[1] as f32 * 0.5,
-                        extents[2] as f32 * 0.5,
-                    ),
+                model: Mat4::from_translation(Vec3::new(
+                    center[0] as f32,
+                    center[1] as f32,
+                    center[2] as f32,
+                )) * Mat4::from_scale(Vec3::new(
+                    extents[0] as f32 * 0.5,
+                    extents[1] as f32 * 0.5,
+                    extents[2] as f32 * 0.5,
+                )),
                 material: Material {
                     texture_view: self.texture_view.clone(),
                     tint: *tint,
@@ -129,9 +131,9 @@ impl Graphics {
                 } else {
                     &self.cube
                 },
-                model: Mat4::translation(position[0], position[1], position[2])
+                model: Mat4::from_translation(Vec3::new(position[0], position[1], position[2]))
                     * quaternion(rotation[0], rotation[1], rotation[2], rotation[3])
-                    * Mat4::scale(scale[0], scale[1], scale[2]),
+                    * Mat4::from_scale(Vec3::new(scale[0], scale[1], scale[2])),
                 material: Material {
                     texture_view: self.texture_view.clone(),
                     tint: prop.kind.tint(),
@@ -152,11 +154,11 @@ impl Graphics {
             let scale = crate::world::AGENT_RADIUS * (1.7 * pulse);
             draws.push(Draw3D {
                 mesh: &self.sphere,
-                model: Mat4::translation(
+                model: Mat4::from_translation(Vec3::new(
                     agent.position[0],
                     crate::world::AGENT_RADIUS,
                     agent.position[1],
-                ) * Mat4::scale(scale, scale, scale),
+                )) * Mat4::from_scale(Vec3::new(scale, scale, scale)),
                 material: Material {
                     texture_view: self.texture_view.clone(),
                     tint,
@@ -175,8 +177,8 @@ impl Graphics {
                         ];
                         draws.push(Draw3D {
                             mesh: &self.cube,
-                            model: Mat4::translation(center[0], 0.05, center[1])
-                                * Mat4::scale(0.18, 0.04, 0.18),
+                            model: Mat4::from_translation(Vec3::new(center[0], 0.05, center[1]))
+                                * Mat4::from_scale(Vec3::new(0.18, 0.04, 0.18)),
                             material: Material {
                                 texture_view: self.texture_view.clone(),
                                 tint: [1.0, 0.9, 0.25, 1.0],
@@ -193,12 +195,15 @@ impl Graphics {
         let sensor_extents = sensor_bounds.extents();
         draws.push(Draw3D {
             mesh: &self.cube,
-            model: Mat4::translation(sensor[0] as f32, sensor[1] as f32, sensor[2] as f32)
-                * Mat4::scale(
-                    sensor_extents[0] as f32 * 0.5,
-                    sensor_extents[1] as f32 * 0.5,
-                    sensor_extents[2] as f32 * 0.5,
-                ),
+            model: Mat4::from_translation(Vec3::new(
+                sensor[0] as f32,
+                sensor[1] as f32,
+                sensor[2] as f32,
+            )) * Mat4::from_scale(Vec3::new(
+                sensor_extents[0] as f32 * 0.5,
+                sensor_extents[1] as f32 * 0.5,
+                sensor_extents[2] as f32 * 0.5,
+            )),
             material: Material {
                 texture_view: self.texture_view.clone(),
                 tint: if world.zone_active() {
@@ -346,7 +351,7 @@ fn frustum(view_projection: Mat4) -> Frustum<3> {
     let mut rows = [[0.0f64; 4]; 4];
     for (row, values) in rows.iter_mut().enumerate() {
         for (column, value) in values.iter_mut().enumerate() {
-            *value = f64::from(view_projection.0[column][row]);
+            *value = f64::from(view_projection.col(column)[row]);
         }
     }
     let mut planes = Vec::with_capacity(6);
@@ -401,7 +406,7 @@ fn quaternion(x: f32, y: f32, z: f32, w: f32) -> Mat4 {
     let wx = w * x;
     let wy = w * y;
     let wz = w * z;
-    Mat4([
+    Mat4::from_cols_array_2d(&[
         [1.0 - 2.0 * (yy + zz), 2.0 * (xy + wz), 2.0 * (xz - wy), 0.0],
         [2.0 * (xy - wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz + wx), 0.0],
         [2.0 * (xz + wy), 2.0 * (yz - wx), 1.0 - 2.0 * (xx + yy), 0.0],

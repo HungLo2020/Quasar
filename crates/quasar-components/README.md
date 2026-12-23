@@ -8,8 +8,8 @@ so tools, scenes, streaming and replication can work with any game.
 * `save`: save and load of registered components for persistent
   entities, keyed by stable game IDs.
 * `render`: what entities look like (`Camera`, `Mesh`, `Sprite`,
-  `Light`, `Text`, `Animation`), drawn by the standard render plugin in
-  `quasar-render-graph`, as are `sprites` (`SpriteSheet`), `tilemap` (`TileMap`,
+  `Light`, `Text`, `Animation`, chosen by an `Animator`), drawn by the standard render plugin in
+  `quasar-render-standard`, as are `sprites` (`SpriteSheet`), `tilemap` (`TileMap`,
   `TileWorld`), `light2d` (`Lighting2d`, `Light2d`), `particles`
   (`Particles`) and `look` (`Look`: fog, bloom and colors; `ShaderPack`).
 * `voxel`: `VoxelWorld`, a world of blocks, with `VoxelViewer` and

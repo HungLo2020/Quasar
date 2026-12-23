@@ -1,6 +1,6 @@
 //! GPU tests for the voxel renderer (`--include-ignored` on a Vulkan device).
 use quasar_frame::{Gpu, OffscreenTarget};
-use quasar_math::{DQuat, DVec3, IVec3, Vec3};
+use quasar_math::{DQuat, DVec3, IVec3, Mat4, Vec3};
 use quasar_render_3d::{Light, Lighting, ShadingModel};
 use quasar_render_voxel::*;
 use quasar_voxel::{
@@ -471,8 +471,13 @@ fn voxels_cast_into_render_3d_shadow_maps_and_memory_is_reused() {
     };
     let mut shadows = ShadowRenderState3D::new(&gpu, config).unwrap();
     let shadow_target = ShadowTarget::new(&gpu, config).unwrap();
-    let light_vp = Mat4::orthographic(-12., 12., -12., 12., 0.1, 40.).unwrap()
-        * Mat4::look_at([8., 20., 8.], [8., 0., 8.], [0., 0., 1.]).unwrap();
+    let light_vp = quasar_math::orthographic(-12., 12., -12., 12., 0.1, 40.).unwrap()
+        * quasar_math::look_at(
+            Vec3::new(8., 20., 8.),
+            Vec3::new(8., 0., 8.),
+            Vec3::new(0., 0., 1.),
+        )
+        .unwrap();
     let floor_mesh = MeshData::plane(8.0, 8.0, 1).upload(&gpu).unwrap();
     let (_white_texture, white) = {
         let texture = quasar_frame::texture_2d(
@@ -506,8 +511,13 @@ fn voxels_cast_into_render_3d_shadow_maps_and_memory_is_reused() {
         intensity: 1.,
     }];
     let camera = LitCamera3D {
-        view_projection: Mat4::orthographic(-10., 10., -10., 10., 0.1, 50.).unwrap()
-            * Mat4::look_at([8., 30., 8.], [8., 0., 8.], [0., 0., 1.]).unwrap(),
+        view_projection: quasar_math::orthographic(-10., 10., -10., 10., 0.1, 50.).unwrap()
+            * quasar_math::look_at(
+                Vec3::new(8., 30., 8.),
+                Vec3::new(8., 0., 8.),
+                Vec3::new(0., 0., 1.),
+            )
+            .unwrap(),
         position: [8., 30., 8.],
     };
     let target = OffscreenTarget::new(&gpu, SIZE, SIZE).unwrap();
@@ -540,7 +550,7 @@ fn voxels_cast_into_render_3d_shadow_maps_and_memory_is_reused() {
                             .prepare_depth(
                                 gpu,
                                 shadow_target.layer_view(0).unwrap(),
-                                light_vp.to_glam().as_dmat4(),
+                                light_vp.as_dmat4(),
                                 DVec3::ZERO,
                                 false,
                             )?
@@ -549,7 +559,7 @@ fn voxels_cast_into_render_3d_shadow_maps_and_memory_is_reused() {
                 }
                 let draws = [SurfaceDraw3D {
                     mesh: &floor_mesh,
-                    model: Mat4::translation(8., 0., 8.),
+                    model: Mat4::from_translation(Vec3::new(8., 0., 8.)),
                     material: lit.clone().into(),
                 }];
                 commands.push(

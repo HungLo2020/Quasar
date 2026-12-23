@@ -24,7 +24,7 @@
 //! the same thing. Physics and sound are plugins too: take out what the
 //! game does not use, here and in `Cargo.toml`, for a faster build.
 use quasar::prelude::*;
-use quasar::scene::{DirAssets, Scene};
+use quasar::scene::{AssetFiles, Scene};
 use std::path::Path;
 
 pub mod components;
@@ -77,7 +77,7 @@ pub fn assets_dir() -> std::path::PathBuf {
 pub fn app_with_scene(scene: &Scene, assets: &Path) -> Result<App, String> {
     let mut app = App::new();
     app.add_plugins(HelloGame);
-    quasar::scene::ecs::instantiate(app.world_mut(), scene, &DirAssets(assets.into()))
+    quasar::scene::ecs::instantiate(app.world_mut(), scene, &AssetFiles::folder(assets))
         .map_err(|e| e.to_string())?;
     Ok(app)
 }

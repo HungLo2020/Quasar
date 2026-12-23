@@ -2,11 +2,12 @@
 use crate::world::{HALF, Kind, Piece, World};
 use quasar_core::noise::{Fractal, Noise};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
+use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::{
     Attenuation, ColorGrade, CookiePattern, Light, LightClusters, LightCookie, Lighting,
-    LitCamera3D, LitMaterial, Mat4, Mesh, MeshData, PassOptions, PostChain, PostSettings,
-    SceneTarget, ShadingModel, SurfaceDraw3D, SurfaceMaterial, SurfaceRenderState3D, Tonemap,
-    VignetteSettings, VolumetricFog, VolumetricFogSettings,
+    LitCamera3D, LitMaterial, Mesh, MeshData, PassOptions, PostChain, PostSettings, SceneTarget,
+    ShadingModel, SurfaceDraw3D, SurfaceMaterial, SurfaceRenderState3D, Tonemap, VignetteSettings,
+    VolumetricFog, VolumetricFogSettings,
 };
 use vulkanic_gal::{CommandBuffer, Texture, TextureView};
 
@@ -66,15 +67,16 @@ struct Part {
 const LANTERN_HEIGHT: f32 = 2.3;
 
 fn place(piece: &Piece) -> Mat4 {
-    Mat4::translation(piece.at[0], 0.0, piece.at[1])
-        * Mat4::rotation_y(piece.yaw)
-        * Mat4::rotation_x(piece.tilt)
-        * Mat4::scale(piece.scale, piece.scale, piece.scale)
+    Mat4::from_translation(Vec3::new(piece.at[0], 0.0, piece.at[1]))
+        * Mat4::from_rotation_y(piece.yaw)
+        * Mat4::from_rotation_x(piece.tilt)
+        * Mat4::from_scale(Vec3::new(piece.scale, piece.scale, piece.scale))
 }
 
 /// A unit shape stretched to `size` with its centre at `at` (local space).
 fn local(at: [f32; 3], size: [f32; 3]) -> Mat4 {
-    Mat4::translation(at[0], at[1], at[2]) * Mat4::scale(size[0], size[1], size[2])
+    Mat4::from_translation(Vec3::new(at[0], at[1], at[2]))
+        * Mat4::from_scale(Vec3::new(size[0], size[1], size[2]))
 }
 
 fn parts(pieces: &[Piece]) -> Vec<Part> {
@@ -160,9 +162,9 @@ fn parts(pieces: &[Piece]) -> Vec<Part> {
                 // A low earth mound in front.
                 push(
                     Shape::Sphere,
-                    Mat4::translation(piece.at[0], -0.05, piece.at[1] + 0.9)
-                        * Mat4::rotation_y(piece.yaw)
-                        * Mat4::scale(0.8, 0.25, 1.6),
+                    Mat4::from_translation(Vec3::new(piece.at[0], -0.05, piece.at[1] + 0.9))
+                        * Mat4::from_rotation_y(piece.yaw)
+                        * Mat4::from_scale(Vec3::new(0.8, 0.25, 1.6)),
                     Surface::Ground,
                 );
             }
@@ -216,9 +218,9 @@ fn parts(pieces: &[Piece]) -> Vec<Part> {
                 for (i, height) in [1.8f32, 2.4, 3.0, 3.4].into_iter().enumerate() {
                     let turn = i as f32 * 2.1;
                     let branch = m
-                        * Mat4::translation(0.0, height, 0.0)
-                        * Mat4::rotation_y(turn)
-                        * Mat4::rotation_x(0.95 - i as f32 * 0.12)
+                        * Mat4::from_translation(Vec3::new(0.0, height, 0.0))
+                        * Mat4::from_rotation_y(turn)
+                        * Mat4::from_rotation_x(0.95 - i as f32 * 0.12)
                         * local([0.0, 0.8, 0.0], [0.08, 1.6, 0.08]);
                     push(
                         Shape::Cone,
@@ -392,7 +394,7 @@ impl Graphics {
             (
                 Shape::Pyramid,
                 MeshData::cone(0.72, 1.0, 4)
-                    .transformed(Mat4::rotation_y(std::f32::consts::FRAC_PI_4)),
+                    .transformed(Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4)),
             ),
             (Shape::Ground, MeshData::plane(0.5, 0.5, 1)),
         ]
@@ -447,15 +449,15 @@ impl Graphics {
     fn camera(world: &World, target: &RenderTarget) -> (Mat4, Mat4, [f32; 3]) {
         let eye = world.eye();
         let f = world.forward();
-        let view = Mat4::look_at(
-            eye,
-            [eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]],
-            [0.0, 1.0, 0.0],
+        let view = quasar_math::look_at(
+            eye.into(),
+            Vec3::new(eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]),
+            Vec3::new(0.0, 1.0, 0.0),
         )
         .unwrap_or(Mat4::IDENTITY);
         let aspect = target.width as f32 / target.height.max(1) as f32;
         let projection =
-            Mat4::perspective(1.05, aspect.max(0.1), 0.05, 140.0).unwrap_or(Mat4::IDENTITY);
+            quasar_math::perspective(1.05, aspect.max(0.1), 0.05, 140.0).unwrap_or(Mat4::IDENTITY);
         (view, projection, eye)
     }
 

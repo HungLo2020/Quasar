@@ -340,6 +340,19 @@ pub struct Model3D {
     pub dependencies: Vec<AssetPath>,
 }
 impl Model3D {
+    /// Reads the glTF model at `path`, also if it lacks some of its pictures
+    /// (see [`missing_images`](Self::missing_images)).
+    #[cfg(feature = "gltf")]
+    pub fn read(
+        files: &crate::AssetFiles,
+        path: &str,
+    ) -> Result<crate::Handle<Self>, crate::AssetError> {
+        let mut server = crate::AssetServer::new();
+        server.register(crate::GltfLoader::lenient());
+        server.mount("", files.source())?;
+        server.load::<crate::GltfLoader>(path)
+    }
+
     /// Node index by name.
     pub fn node_index(&self, name: &str) -> Option<usize> {
         self.nodes.iter().position(|node| node.name == name)

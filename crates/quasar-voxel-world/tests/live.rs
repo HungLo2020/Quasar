@@ -1,11 +1,13 @@
 //! The running block world: loading, light, edits and geometry.
 #![cfg(feature = "live")]
 use quasar_math::{IVec3, Vec3};
-use quasar_voxel::{AIR, ChannelId, Chunk, Cube16, Orientation, Schema, VoxelSource};
+use quasar_voxel::{AIR, ChannelId, Chunk, Cube16, Face, Orientation, Schema, VoxelSource};
 use quasar_voxel_world::live::{
-    BlockSet, ChunkState, EDGE, MeshUpdate, Viewer, VoxelChanges, VoxelSetup, Voxels, VoxelsConfig,
+    BlockSet, ChunkState, EDGE, Fall, MeshUpdate, Viewer, VoxelChanges, VoxelLight, VoxelSetup,
+    Voxels, VoxelsConfig,
 };
 use quasar_voxel_world::sculpt::{Brush, Mode};
+use quasar_voxel_world::{LightKind, LightProperties};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -76,7 +78,10 @@ fn hills(colored: bool, config: VoxelsConfig) -> Voxels {
 }
 
 fn hills_of(blocks: BlockSet, config: VoxelsConfig) -> Voxels {
-    let setup = VoxelSetup::new(blocks);
+    hills_with(VoxelSetup::new(blocks), config)
+}
+
+fn hills_with(setup: VoxelSetup, config: VoxelsConfig) -> Voxels {
     let id = |name| setup.blocks.find(name).unwrap();
     let source = Hills {
         block: setup.channels.block,
@@ -158,6 +163,77 @@ fn light_is_right_after_loading_edits_and_moving() {
             check_light(&world, &format!("step {step}, edited"));
         }
     }
+}
+
+/// The rules of the block set, and light doesn't get through the bottom of a
+/// slab.
+struct ShutSlabs(BlockSet);
+
+impl VoxelLight for ShutSlabs {
+    fn cost(&self, block: u16, light: LightKind, fall: Fall) -> Option<u8> {
+        self.0.cost(block, light, fall)
+    }
+    fn emission(&self, block: u16, channel: usize) -> u8 {
+        self.0.emission(block, channel)
+    }
+    fn blocks_face(&self, block: u16, face: Face) -> bool {
+        self.0.name(block) == "slab" && face == Face::NegY
+    }
+}
+
+fn shut_slabs() -> VoxelSetup {
+    VoxelSetup::new(blocks(false)).with_light(ShutSlabs(blocks(false)))
+}
+
+#[test]
+fn light_stops_at_the_shut_side_of_a_block() {
+    let mut world = hills_with(shut_slabs(), config(true));
+    let mut random = Random(3);
+    for x in [0.0, 30.0, 0.0] {
+        world.set_viewers(&[Viewer::new(Vec3::new(x, 8.0, 0.0), 2)]);
+        world.settle();
+        check_light(&world, "loaded");
+        for i in 0..150 {
+            let mut below = |n| random.below(n);
+            let at = IVec3::new(x as i32 + below(40) - 20, below(56) - 8, below(40) - 20);
+            world
+                .set(at, ["slab", "slab", "lamp", "air"][i % 4])
+                .unwrap();
+        }
+        check_light(&world, "edited");
+    }
+    // A roof of slabs: the sky is on them, and what is below is in shade.
+    let roof = IVec3::new(-4, 40, -4);
+    world
+        .fill(roof - IVec3::Y * 4, roof + IVec3::new(8, 4, 8), "air")
+        .unwrap();
+    world
+        .fill(roof, roof + IVec3::new(8, 0, 8), "slab")
+        .unwrap();
+    let middle = roof + IVec3::new(4, 0, 4);
+    assert_eq!(world.light(middle).sky, 15);
+    assert_eq!(world.light(middle - IVec3::Y).sky, 10);
+    check_light(&world, "under a roof");
+    // A lamp on it shines around its edge only.
+    world.set(middle + IVec3::Y, "lamp").unwrap();
+    assert_eq!(world.light(middle).block, 13);
+    assert!(world.light(middle - IVec3::Y).block < 8);
+    check_light(&world, "with a lamp");
+}
+
+#[test]
+fn a_ship_knows_the_shut_sides_of_its_blocks() {
+    let ship = Voxels::new(
+        shut_slabs(),
+        VoxelsConfig {
+            whole: true,
+            ..config(true)
+        },
+    );
+    let slab = u32::from(ship.blocks().find("slab").unwrap());
+    let shut = |face| LightProperties::blocks_face(&ship, slab, face);
+    assert!(ship.has_face_blocking() && shut(Face::NegY) && !shut(Face::PosY));
+    assert!(!whole().has_face_blocking());
 }
 
 #[test]

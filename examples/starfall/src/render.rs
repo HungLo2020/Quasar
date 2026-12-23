@@ -6,11 +6,12 @@
 use crate::content::TextureData;
 use crate::world::{GameWorld, Vec3};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
+use quasar_math::Mat4;
 use quasar_profile::RendererStats;
 use quasar_render_2d::RenderStats as Stats2D;
 use quasar_render_2d::{Canvas, DisplayOptions, LoadOp, Rect, RenderState2D, Textures};
 use quasar_render_3d::RenderStats as Stats3D;
-use quasar_render_3d::{Camera3D, Draw3D, Mat4, Material, Mesh, PassOptions, RenderState3D};
+use quasar_render_3d::{Camera3D, Draw3D, Material, Mesh, PassOptions, RenderState3D};
 use quasar_render_graph::{
     Composer, FeatureContext, FeatureOutput, FeatureStats, OwnedSnapshot, RenderFeature,
     RenderSnapshot,
@@ -82,18 +83,19 @@ impl WorldFeature {
         );
         let eye = world.camera_eye() + shake;
         let focus = world.player + Vec3::new(0., 0.6, 0.) + shake;
-        let view = Mat4::look_at(
-            [eye.x, eye.y, eye.z],
-            [focus.x, focus.y, focus.z],
-            [0., 1., 0.],
+        let view = quasar_math::look_at(
+            quasar_math::Vec3::new(eye.x, eye.y, eye.z),
+            quasar_math::Vec3::new(focus.x, focus.y, focus.z),
+            quasar_math::Vec3::new(0., 1., 0.),
         )
         .ok_or_else(|| quasar_frame::error("invalid game camera"))?;
-        let projection = Mat4::perspective(0.9, aspect, 0.1, 120.)
+        let projection = quasar_math::perspective(0.9, aspect, 0.1, 120.)
             .ok_or_else(|| quasar_frame::error("invalid game projection"))?;
         let mut draws = Vec::with_capacity(32 + world.crystals.len() + world.drones.len());
         draws.push(Draw3D {
             mesh: &self.mesh,
-            model: Mat4::translation(0., -0.55, 0.) * Mat4::scale(25., 0.6, 25.),
+            model: Mat4::from_translation(quasar_math::Vec3::new(0., -0.55, 0.))
+                * Mat4::from_scale(quasar_math::Vec3::new(25., 0.6, 25.)),
             material: Material {
                 texture_view: self.texture_view.clone(),
                 tint: [0.16, 0.20, 0.30, 1.],
@@ -104,8 +106,8 @@ impl WorldFeature {
         for line in -6..=6 {
             draws.push(Draw3D {
                 mesh: &self.mesh,
-                model: Mat4::translation(line as f32 * 2.0, 0.01, 0.)
-                    * Mat4::scale(0.018, 0.012, 23.),
+                model: Mat4::from_translation(quasar_math::Vec3::new(line as f32 * 2.0, 0.01, 0.))
+                    * Mat4::from_scale(quasar_math::Vec3::new(0.018, 0.012, 23.)),
                 material: Material {
                     texture_view: self.texture_view.clone(),
                     tint: [0.22, 0.55, 0.72, 1.],
@@ -115,8 +117,8 @@ impl WorldFeature {
             });
             draws.push(Draw3D {
                 mesh: &self.mesh,
-                model: Mat4::translation(0., 0.01, line as f32 * 2.0)
-                    * Mat4::scale(23., 0.012, 0.018),
+                model: Mat4::from_translation(quasar_math::Vec3::new(0., 0.01, line as f32 * 2.0))
+                    * Mat4::from_scale(quasar_math::Vec3::new(23., 0.012, 0.018)),
                 material: Material {
                     texture_view: self.texture_view.clone(),
                     tint: [0.22, 0.55, 0.72, 1.],
@@ -129,12 +131,12 @@ impl WorldFeature {
             let bob = (world.tick as f32 * 0.06 + index as f32).sin() * 0.12;
             draws.push(Draw3D {
                 mesh: &self.mesh,
-                model: Mat4::translation(
+                model: Mat4::from_translation(quasar_math::Vec3::new(
                     crystal.position.x,
                     crystal.position.y + 0.7 + bob,
                     crystal.position.z,
-                ) * Mat4::rotation_y(world.tick as f32 * 0.035 + index as f32)
-                    * Mat4::scale(0.38, 0.75, 0.38),
+                )) * Mat4::from_rotation_y(world.tick as f32 * 0.035 + index as f32)
+                    * Mat4::from_scale(quasar_math::Vec3::new(0.38, 0.75, 0.38)),
                 material: Material {
                     texture_view: self.texture_view.clone(),
                     tint: [0.25, 1.0, 0.7, 1.],
@@ -146,9 +148,12 @@ impl WorldFeature {
         for (index, drone) in world.drones.iter().filter(|d| d.active).enumerate() {
             draws.push(Draw3D {
                 mesh: &self.mesh,
-                model: Mat4::translation(drone.position.x, drone.position.y, drone.position.z)
-                    * Mat4::rotation_y(world.tick as f32 * 0.05 + index as f32)
-                    * Mat4::scale(0.55, 0.55, 0.55),
+                model: Mat4::from_translation(quasar_math::Vec3::new(
+                    drone.position.x,
+                    drone.position.y,
+                    drone.position.z,
+                )) * Mat4::from_rotation_y(world.tick as f32 * 0.05 + index as f32)
+                    * Mat4::from_scale(quasar_math::Vec3::new(0.55, 0.55, 0.55)),
                 material: Material {
                     texture_view: self.texture_view.clone(),
                     tint: [1.0, 0.22, 0.28, 1.],
@@ -163,9 +168,10 @@ impl WorldFeature {
                 let position = world.portal + Vec3::new(angle.cos() * 1.0, 0.9, angle.sin() * 1.0);
                 draws.push(Draw3D {
                     mesh: &self.mesh,
-                    model: Mat4::translation(position.x, position.y, position.z)
-                        * Mat4::rotation_y(-angle)
-                        * Mat4::scale(0.18, 1.6, 0.18),
+                    model: Mat4::from_translation(quasar_math::Vec3::new(
+                        position.x, position.y, position.z,
+                    )) * Mat4::from_rotation_y(-angle)
+                        * Mat4::from_scale(quasar_math::Vec3::new(0.18, 1.6, 0.18)),
                     material: Material {
                         texture_view: self.texture_view.clone(),
                         tint: [0.3, 0.9, 1.0, 1.],
@@ -177,9 +183,12 @@ impl WorldFeature {
         }
         draws.push(Draw3D {
             mesh: &self.mesh,
-            model: Mat4::translation(world.player.x, 0.65, world.player.z)
-                * Mat4::rotation_y(world.yaw)
-                * Mat4::scale(0.72, 1.15, 0.72),
+            model: Mat4::from_translation(quasar_math::Vec3::new(
+                world.player.x,
+                0.65,
+                world.player.z,
+            )) * Mat4::from_rotation_y(world.yaw)
+                * Mat4::from_scale(quasar_math::Vec3::new(0.72, 1.15, 0.72)),
             material: Material {
                 texture_view: self.texture_view.clone(),
                 tint: [0.25, 0.6, 1.0, 1.],
@@ -189,10 +198,13 @@ impl WorldFeature {
         });
         draws.push(Draw3D {
             mesh: &self.mesh,
-            model: Mat4::translation(world.player.x, 0.8, world.player.z)
-                * Mat4::rotation_y(world.yaw)
-                * Mat4::translation(0., 0., 0.55)
-                * Mat4::scale(0.28, 0.28, 0.55),
+            model: Mat4::from_translation(quasar_math::Vec3::new(
+                world.player.x,
+                0.8,
+                world.player.z,
+            )) * Mat4::from_rotation_y(world.yaw)
+                * Mat4::from_translation(quasar_math::Vec3::new(0., 0., 0.55))
+                * Mat4::from_scale(quasar_math::Vec3::new(0.28, 0.28, 0.55)),
             material: Material {
                 texture_view: self.texture_view.clone(),
                 tint: [0.55, 0.9, 1.0, 1.],
@@ -203,9 +215,12 @@ impl WorldFeature {
         for shot in &world.shots {
             draws.push(Draw3D {
                 mesh: &self.mesh,
-                model: Mat4::translation(shot.position.x, shot.position.y, shot.position.z)
-                    * Mat4::rotation_y(shot.yaw())
-                    * Mat4::scale(0.13, 0.13, 0.45),
+                model: Mat4::from_translation(quasar_math::Vec3::new(
+                    shot.position.x,
+                    shot.position.y,
+                    shot.position.z,
+                )) * Mat4::from_rotation_y(shot.yaw())
+                    * Mat4::from_scale(quasar_math::Vec3::new(0.13, 0.13, 0.45)),
                 material: Material {
                     texture_view: self.texture_view.clone(),
                     tint: [0.5, 1.0, 1.0, 1.],

@@ -10,7 +10,8 @@
 //!
 //! `--root` is the asset root (default: the scene file's directory).
 
-use quasar_scene::{DirAssets, Scene};
+use quasar_assets::AssetFiles;
+use quasar_scene::Scene;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -40,7 +41,7 @@ fn run() -> Result<(), String> {
     let path = PathBuf::from(file);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
     let mut scene = Scene::from_text(&text).map_err(|e| e.to_string())?;
-    let assets = DirAssets(root.unwrap_or_else(|| {
+    let assets = AssetFiles::folder(root.unwrap_or_else(|| {
         path.parent()
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."))

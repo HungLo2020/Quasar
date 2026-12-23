@@ -76,7 +76,7 @@ fn land() -> Scene {
 fn game(folder: &Path) -> App {
     write_map(folder);
     let mut app = App::new();
-    app.insert_resource(AssetRoot(folder.into()))
+    app.insert_resource(AssetRoot::folder(folder))
         .add_plugins((ComponentsPlugin, ScenesPlugin::default(), TileMapPlugin))
         .register_component::<Bat>()
         .add_plugins(SavesPlugin::new(folder.join("saves")));

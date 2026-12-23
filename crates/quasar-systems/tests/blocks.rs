@@ -41,7 +41,7 @@ fn game(world: VoxelWorld, at: Transform) -> Game {
     std::fs::write(dir.path().join("blocks.toml"), BLOCKS).unwrap();
     let mut app = App::new();
     app.set_time_source(TimeSource::Fixed(Duration::from_millis(50)));
-    app.insert_resource(AssetRoot(dir.path().to_owned()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     app.add_plugins((VoxelPlugin, PhysicsPlugin::three_d()));
     let world = app.world_mut().spawn((world, at)).id();
     app.world_mut().spawn(VoxelViewer::default());
@@ -413,7 +413,7 @@ fn own(blocks: Arc<Own>) -> Game {
     std::fs::write(dir.path().join("blocks.toml"), BLOCKS).unwrap();
     let mut app = App::new();
     app.set_time_source(TimeSource::Fixed(Duration::from_millis(50)));
-    app.insert_resource(AssetRoot(dir.path().to_owned()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     app.add_plugins((VoxelPlugin, PhysicsPlugin::three_d()));
     let world = app.world_mut().spawn(SolidBlocks::new(blocks)).id();
     app.startup();
@@ -529,7 +529,7 @@ fn far_groups_are_exact_with_a_level_for_each_over_the_same_ground() {
     std::fs::write(dir.path().join("blocks.toml"), BLOCKS).unwrap();
     let mut app = App::new();
     app.set_time_source(TimeSource::Fixed(Duration::from_millis(50)));
-    app.insert_resource(AssetRoot(dir.path().to_owned()));
+    app.insert_resource(AssetRoot::folder(dir.path()));
     app.add_plugins((ComponentsPlugin, VoxelPlugin, PhysicsPlugin::three_d()));
     // One block world of the game's own, that every level asks.
     let ground = Shared(RwLock::new({

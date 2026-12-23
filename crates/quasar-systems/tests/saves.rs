@@ -451,7 +451,7 @@ const BLOCKS: &str = "[[block]]\nname = \"grass\"\ncolor = \"#50a040\"\n\
 fn big_game(folder: &Path) -> App {
     std::fs::write(folder.join("blocks.toml"), BLOCKS).unwrap();
     let mut app = game(SavesPlugin::new(folder.join("saves")));
-    app.insert_resource(AssetRoot(folder.into()))
+    app.insert_resource(AssetRoot::folder(folder))
         .add_plugins((VoxelPlugin, TileMapPlugin));
     let ground = VoxelWorld {
         blocks: "blocks.toml".into(),
@@ -897,18 +897,23 @@ fn a_ship_on_a_long_way() {
     for round in 0..40 {
         let x = [0.0, 300.0, 640.0, 300.0][round % 4];
         look_from(&mut app, x);
-        // The land below a ship is made on other threads, and it sleeps
-        // until that is there.
-        let expected = usize::from(x < 600.0);
-        for _ in 0..500 {
-            if ships(&mut app).len() == expected {
-                break;
-            }
+        // Its file may still be read in the background.
+        let there = [Some("ann"), Some("bob"), None, Some("bob")][round % 4];
+        let slept = Instant::now();
+        while there.is_some_and(|name| !ships(&mut app).contains_key(name)) {
+            assert!(
+                slept.elapsed() < Duration::from_secs(20),
+                "{there:?} sleeps on"
+            );
             std::thread::sleep(Duration::from_millis(2));
             app.run_ticks(1);
         }
         let awake = ships(&mut app);
-        assert_eq!(awake.len(), expected, "{awake:?} from {x}");
+        assert_eq!(
+            awake.len(),
+            usize::from(there.is_some()),
+            "{awake:?} from {x}"
+        );
         for (name, ship) in awake {
             let marks = marks.entry(name).or_default();
             let blocks = app.world_mut().get_mut::<Voxels>(ship);

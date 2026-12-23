@@ -1,3 +1,4 @@
+use quasar_assets::AssetFiles;
 use quasar_math::Vec3;
 use quasar_terrain::*;
 use std::collections::BTreeSet;
@@ -64,7 +65,7 @@ fn strokes_change_the_land_and_are_saved_readably() {
     land.changes()
         .save(folder.path(), &which, land.grounds())
         .unwrap();
-    let (again, problems) = Changes::load(folder.path(), land.grounds());
+    let (again, problems) = Changes::load(&AssetFiles::folder(folder.path()), "", land.grounds());
     assert_eq!(problems, Vec::<String>::new());
     let mut copy = flat(256.0);
     copy.set_changes(again);

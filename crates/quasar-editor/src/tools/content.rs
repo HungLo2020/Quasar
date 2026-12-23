@@ -94,7 +94,7 @@ impl Lists {
             if let Some(content) = game.remove_resource::<Content>() {
                 world.insert_resource(content);
                 world.insert_resource(game.remove_resource::<TypeRegistry>().unwrap_or_default());
-                world.insert_resource(AssetRoot(editor.assets_root().to_owned()));
+                world.insert_resource(AssetRoot(editor.assets().clone()));
             }
         }
         Self(Mutex::new(State { world, revision: 0 }))

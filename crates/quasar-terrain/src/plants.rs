@@ -3,6 +3,7 @@
 use crate::changes::Squares;
 use crate::grounds::{TerrainError, problem};
 use crate::land::{Brush, Land};
+use quasar_assets::AssetFiles;
 use quasar_core::Noise;
 use quasar_math::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -929,9 +930,9 @@ impl Plants {
 
     /// Reads all squares of a folder or a file of [`Squares`](crate::Squares),
     /// which need not be there, over what is here. Returns what could not be used.
-    pub fn load(&mut self, folder: &Path) -> Vec<String> {
+    pub fn load(&mut self, files: &AssetFiles, path: &str) -> Vec<String> {
         let mut problems = Vec::new();
-        for (at, name, text) in crate::changes::texts(folder) {
+        for (at, name, text) in crate::changes::texts(files, path) {
             if let Err(e) = text.and_then(|text| self.read_json(at, &text)) {
                 problems.push(format!("{name}: {e}"));
             }

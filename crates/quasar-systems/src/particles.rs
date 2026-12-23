@@ -6,311 +6,38 @@
 //! so a server that draws nothing spends no time on them; only
 //! [`Particles::despawn`] works there too.
 pub use quasar_components::particles::{ParticleEffect, Particles};
+pub use quasar_particles::{Cloud, Clouds, MOST, MOST_MANY, Particle, read_effects, size_of};
 
-use crate::files::Files;
+use crate::files::text;
+use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::{AssetRoot, DrawnTransforms, GlobalTransform, MotionSystems, OriginAppExt};
-use quasar_core::Rng;
 use quasar_ecs::prelude::*;
-use quasar_math::{Affine3A, Quat, Vec3, Vec3A};
 use quasar_runtime::{App, Clock, Extract, FrameTime, Plugin, PostTick};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// The most particles one effect has at a time.
-pub const MOST: usize = 20_000;
-
-/// The longest step they are moved by at once.
-const STEP: f32 = 1.0 / 30.0;
 
 /// The most time made up for when nothing was drawn for a while.
 const LONGEST: f32 = 5.0;
 
-/// The particles of the [`Particles`] on the same entity, one part for each
-/// effect in its file.
+/// The particles of the [`Particles`] on the same entity, a [`Cloud`] for
+/// each effect in its file.
 #[derive(Component, Clone, Debug, Default)]
-pub struct ParticleState {
-    parts: Vec<Part>,
-    playing: bool,
-    /// Where the entity was in the last frame.
-    before: Option<Affine3A>,
-}
-
-/// The particles of one effect.
-#[derive(Clone, Debug)]
-pub struct Part {
-    pub effect: Arc<ParticleEffect>,
-    pub live: Vec<Particle>,
-    /// What places and sizes are measured in: the entity's space for an
-    /// effect that follows it.
-    pub space: Affine3A,
-    /// Since the start, or since it last repeated.
-    time: f32,
-    /// Parts of particles that are due.
-    owed: f32,
-    burst: bool,
-    rng: Rng,
-}
-
-/// One particle.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Particle {
-    pub at: Vec3,
-    pub velocity: Vec3,
-    /// Seconds since it appeared, and how many it lives.
-    pub age: f32,
-    pub life: f32,
-    /// In radians.
-    pub angle: f32,
-    spin: f32,
-    /// Times the effect's size.
-    pub scale: f32,
-}
-
-impl Part {
-    fn new(effect: Arc<ParticleEffect>, seed: u64) -> Self {
-        Self {
-            effect,
-            live: Vec::new(),
-            space: Affine3A::IDENTITY,
-            time: 0.0,
-            owed: 0.0,
-            burst: false,
-            rng: Rng::seed_from_u64(seed),
-        }
-    }
-
-    /// Moves on by `dt` seconds, while the entity goes from `before` to
-    /// `now`.
-    fn advance(&mut self, dt: f32, before: &Affine3A, now: &Affine3A, playing: bool) {
-        let effect = self.effect.clone();
-        let pull = Vec3::from_array(effect.pull);
-        // What pulls them does so along the world's axes.
-        let pull = if effect.follow {
-            turn_of(now).inverse() * pull
-        } else {
-            pull
-        };
-        self.space = if effect.follow {
-            *now
-        } else {
-            Affine3A::IDENTITY
-        };
-        for particle in &mut self.live {
-            particle.step(&effect, pull, dt);
-        }
-        if playing {
-            self.let_out(&effect, pull, dt, before, now);
-        }
-        self.live.retain(|p| p.age < p.life);
-    }
-
-    fn let_out(
-        &mut self,
-        effect: &ParticleEffect,
-        pull: Vec3,
-        dt: f32,
-        before: &Affine3A,
-        now: &Affine3A,
-    ) {
-        let start = self.time;
-        self.time += dt;
-        let begin = effect.delay.max(0.0);
-        if self.time <= begin {
-            return;
-        }
-        if !self.burst {
-            self.burst = true;
-            for _ in 0..effect.burst.min(MOST as u32) {
-                self.appear(effect, pull, (self.time - begin).min(dt), now);
-            }
-        }
-        let end = if effect.duration > 0.0 {
-            begin + effect.duration
-        } else {
-            f32::MAX
-        };
-        let (from, to) = (start.max(begin), self.time.min(end));
-        if effect.rate > 0.0 && to > from {
-            // Spread over the step, and over the way the entity went.
-            let rate = effect.rate.min(1e6);
-            let due = self.owed + (to - from) * rate;
-            let count = due.floor();
-            for i in 0..(count as usize).min(MOST) {
-                let born = from + (i as f32 + 1.0 - self.owed) / rate;
-                let part = ((born - start) / dt).clamp(0.0, 1.0);
-                let place = Affine3A {
-                    translation: before.translation.lerp(now.translation, part),
-                    ..*now
-                };
-                self.appear(effect, pull, (self.time - born).max(0.0), &place);
-            }
-            self.owed = due - count;
-        }
-        if self.time >= end && effect.repeat {
-            self.time = begin;
-            self.burst = false;
-        }
-    }
-
-    /// Adds one that appeared `ago` seconds ago.
-    fn appear(&mut self, effect: &ParticleEffect, pull: Vec3, ago: f32, place: &Affine3A) {
-        if self.live.len() >= MOST {
-            return;
-        }
-        let rng = &mut self.rng;
-        let mut between = |[a, b]: [f32; 2]| a + (b - a) * rng.next_f32();
-        let mut at = Vec3::from_array(effect.area.map(|size| between([-size / 2.0, size / 2.0])));
-        let ahead = Vec3::from_array(effect.direction).normalize_or(Vec3::Y);
-        let spread = effect.spread.clamp(0.0, 180.0).to_radians();
-        let mut way = if effect.flat {
-            at.z = 0.0;
-            Quat::from_rotation_z(between([-spread, spread])) * ahead
-        } else {
-            // Evenly over the cap of a sphere.
-            let up = between([spread.cos(), 1.0]).clamp(-1.0, 1.0);
-            let side = (1.0 - up * up).sqrt();
-            let around = between([0.0, std::f32::consts::TAU]);
-            Quat::from_rotation_arc(Vec3::Y, ahead)
-                * Vec3::new(side * around.cos(), up, side * around.sin())
-        } * between(effect.speed);
-        let mut scale = 1.0 + between([-1.0, 1.0]) * effect.size_varies.clamp(0.0, 1.0);
-        if !effect.follow {
-            at = place.transform_point3(at);
-            way = turn_of(place) * way;
-            scale *= size_of(place);
-        }
-        let spin = between(effect.spin).to_radians();
-        let angle = if effect.spin == [0.0; 2] {
-            0.0
-        } else {
-            between([0.0, std::f32::consts::TAU])
-        };
-        let mut particle = Particle {
-            at,
-            velocity: way,
-            age: 0.0,
-            life: between(effect.life),
-            angle,
-            spin,
-            scale,
-        };
-        if !(at.is_finite() && way.is_finite() && scale.is_finite()) {
-            return;
-        }
-        particle.step(effect, pull, ago);
-        self.live.push(particle);
-    }
-
-    /// Whether there is nothing more to come.
-    fn over(&self) -> bool {
-        self.live.is_empty() && self.effect.length().is_some_and(|l| self.time >= l)
-    }
-}
-
-impl Particle {
-    /// One that hangs in the air.
-    pub fn still(at: Vec3, life: f32) -> Self {
-        Self {
-            at,
-            velocity: Vec3::ZERO,
-            age: 0.0,
-            life,
-            angle: 0.0,
-            spin: 0.0,
-            scale: 1.0,
-        }
-    }
-
-    fn step(&mut self, effect: &ParticleEffect, pull: Vec3, dt: f32) {
-        self.velocity += pull * dt;
-        self.velocity *= (-effect.drag.max(0.0) * dt).exp();
-        self.at += self.velocity * dt;
-        if effect.sway != 0.0 {
-            // Each in its own time, from what it was born with.
-            let own = self.life * 97.0 + self.scale * 31.0;
-            let t = self.age * 2.5 + own;
-            let sway = Vec3::new(t.sin(), 0.0, (t * 0.8 + 1.7).cos());
-            let flat = if effect.flat { 0.0 } else { 1.0 };
-            self.at += sway * Vec3::new(1.0, 1.0, flat) * effect.sway * dt;
-        }
-        self.angle += self.spin * dt;
-        self.age += dt;
-    }
-}
-
-fn turn_of(place: &Affine3A) -> Quat {
-    place.to_scale_rotation_translation().1
-}
-
-/// How large something is made by a transform, on average.
-pub fn size_of(place: &Affine3A) -> f32 {
-    place.matrix3.determinant().abs().cbrt()
-}
-
-impl ParticleState {
-    pub fn parts(&self) -> &[Part] {
-        &self.parts
-    }
-
-    /// All numbers got smaller by `by`; nothing moved.
-    fn shift(&mut self, by: Vec3) {
-        if let Some(before) = &mut self.before {
-            before.translation -= Vec3A::from(by);
-        }
-        for part in &mut self.parts {
-            if part.effect.follow {
-                part.space.translation -= Vec3A::from(by);
-            } else {
-                part.live.iter_mut().for_each(|p| p.at -= by);
-            }
-        }
-    }
-
-    /// Whether every effect ended and every particle is gone.
-    pub fn over(&self) -> bool {
-        self.parts.iter().all(Part::over)
-    }
-
-    fn advance(&mut self, dt: f32, now: &Affine3A, playing: bool) {
-        let start = self.before.unwrap_or(*now);
-        let steps = (dt / STEP).ceil().clamp(1.0, 1000.0);
-        let mut from = start;
-        for i in 1..=steps as u32 {
-            let mut to = *now;
-            to.translation = start.translation.lerp(now.translation, i as f32 / steps);
-            for part in &mut self.parts {
-                part.advance(dt / steps, &from, &to, playing);
-            }
-            from = to;
-        }
-        self.before = Some(*now);
-    }
-}
+pub struct ParticleState(pub Clouds);
 
 type Effects = Arc<[Arc<ParticleEffect>]>;
 
 /// The effect files that were read (a resource).
 #[derive(Resource, Default)]
 pub struct ParticleFiles {
-    files: Files<Effects>,
-}
-
-/// Reads an effect file: one effect or a list of them.
-pub fn read_effects(json: &str) -> Result<Vec<ParticleEffect>, String> {
-    let value: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let effects = if value.is_array() {
-        serde_json::from_value(value)
-    } else {
-        serde_json::from_value(value).map(|effect| vec![effect])
-    };
-    effects.map_err(|e| e.to_string())
+    files: AssetCache<Effects>,
 }
 
 impl ParticleFiles {
-    fn get(&mut self, root: &Path, name: &str) -> Option<Effects> {
-        let read = |json: &str| Ok(read_effects(json)?.into_iter().map(Arc::new).collect());
-        self.files.get(root, name, "particles", read).cloned()
+    fn get(&mut self, files: &AssetFiles, name: &str) -> Option<Effects> {
+        let read = |_: &AssetFiles, json: &str| {
+            Ok(read_effects(json)?.into_iter().map(Arc::new).collect())
+        };
+        text(&mut self.files, files, name, "particles", read).cloned()
     }
 
     /// Why files could not be used, by file.
@@ -331,7 +58,7 @@ impl Plugin for ParticlePlugin {
         app.init_resource::<AssetRoot>()
             .init_resource::<ParticleFiles>()
             .init_resource::<Shown>()
-            .follow_origin(ParticleState::shift)
+            .follow_origin(|state: &mut ParticleState, by| state.0.shift(by))
             .add_systems(PostTick, end_effects)
             .add_systems(
                 Extract,
@@ -373,9 +100,8 @@ fn end_effects(
         lasted.0 += dt;
         let over = |effect: &ParticleEffect| {
             // One that never ends does when it is stopped.
-            let most = effect.life[0].max(effect.life[1]);
-            let length = effect.length();
-            length.map_or(!particles.playing && lasted.0 > most, |l| lasted.0 > l)
+            let stopped = !particles.playing && lasted.0 > effect.longest_life();
+            effect.length().map_or(stopped, |l| lasted.0 > l)
         };
         let done = if particles.file.is_empty() {
             over(&particles.effect)
@@ -433,7 +159,7 @@ fn move_particles(
         let effects: Effects = if particles.file.is_empty() {
             match &state {
                 Some(state) if !particles.is_changed() => {
-                    state.parts.iter().map(|p| p.effect.clone()).collect()
+                    state.0.clouds().iter().map(|c| c.effect.clone()).collect()
                 }
                 _ => [Arc::new(particles.effect.clone())].into(),
             }
@@ -442,36 +168,15 @@ fn move_particles(
         };
         let mut new = None;
         let mut old = state;
-        let state = match &mut old {
-            Some(state) => &mut **state,
-            None => new.insert(ParticleState::default()),
+        let clouds = match &mut old {
+            Some(state) => &mut state.0,
+            None => &mut new.insert(ParticleState::default()).0,
         };
-        let restart = particles.playing && !state.playing;
-        state.playing = particles.playing;
-        let fresh = state.parts.is_empty();
-        let same = state.parts.len() == effects.len();
-        for (i, effect) in effects.iter().enumerate() {
-            let start = |shown: &mut Shown| {
-                shown.seed += 1;
-                Part::new(effect.clone(), shown.seed)
-            };
-            match state.parts.get_mut(i) {
-                Some(part) if same => {
-                    // The ones in the air go on as they are.
-                    part.effect = effect.clone();
-                    if restart {
-                        let live = std::mem::take(&mut part.live);
-                        *part = Part {
-                            live,
-                            ..start(&mut shown)
-                        };
-                    }
-                }
-                Some(part) => *part = start(&mut shown),
-                None => state.parts.push(start(&mut shown)),
-            }
-        }
-        state.parts.truncate(effects.len());
+        let fresh = clouds.clouds().is_empty();
+        clouds.play(effects.iter().cloned(), particles.playing, || {
+            shown.seed += 1;
+            shown.seed
+        });
         let ahead = if preview && fresh {
             // As it looks once it is going.
             let end = effects.iter().filter_map(|e| Some(e.length()? * 0.3));
@@ -484,9 +189,9 @@ fn move_particles(
         } else {
             0.0
         };
-        state.advance(dt + ahead, &now, particles.playing);
-        if preview && state.over() {
-            state.parts.clear();
+        clouds.advance(dt + ahead, &now);
+        if preview && clouds.over() {
+            clouds.clear();
         }
         if let Some(new) = new {
             commands.entity(entity).insert(new);

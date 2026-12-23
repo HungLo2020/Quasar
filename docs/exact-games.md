@@ -37,6 +37,9 @@ impl VoxelLight for OldLight {
 }
 ```
 
+A third method, `blocks_face(block, face)`, says which sides of a block no light gets
+through, such as the bottom of a slab. Leave it out if there are none.
+
 The light rules are asked once for each block when the world is made, so your own cost
 nothing while the game runs.
 

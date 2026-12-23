@@ -2,6 +2,7 @@
 use quasar_assets::model::*;
 use quasar_frame::Gpu;
 use quasar_frame::OffscreenTarget;
+use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::*;
 fn model(color: [u8; 4], unlit: bool) -> Model3D {
     let vertices = [[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]]
@@ -26,7 +27,7 @@ fn model(color: [u8; 4], unlit: bool) -> Model3D {
             node: 0,
             name: "part".into(),
             primitive: 0,
-            transform: Mat4::IDENTITY.0,
+            transform: Mat4::IDENTITY.to_cols_array_2d(),
             skin: None,
         }],
         materials: vec![ModelMaterial {
@@ -53,8 +54,8 @@ fn gal() -> Gpu {
 fn camera() -> LitCamera3D {
     LitCamera3D {
         position: [0., 0., 3.],
-        view_projection: Mat4::orthographic(-1., 1., -1., 1., 0.1, 10.).unwrap()
-            * Mat4::translation(0., 0., -3.),
+        view_projection: quasar_math::orthographic(-1., 1., -1., 1., 0.1, 10.).unwrap()
+            * Mat4::from_translation(Vec3::new(0., 0., -3.)),
     }
 }
 fn center(image: &[u8]) -> [u8; 4] {
@@ -161,7 +162,7 @@ fn uploaded_mips_and_sampler_overrides_preserve_linear_color_energy() {
                         t,
                         camera(),
                         Lighting::default(),
-                        &uploaded.draws(Mat4::scale(0.05, 0.05, 1.)),
+                        &uploaded.draws(Mat4::from_scale(Vec3::new(0.05, 0.05, 1.))),
                         None,
                         PassOptions::default(),
                     )?
@@ -249,7 +250,7 @@ fn face_policies_and_mirrored_transforms_match_authored_materials() {
             &mut gal,
             &mut renderer,
             &single,
-            Mat4::rotation_y(std::f32::consts::PI)
+            Mat4::from_rotation_y(std::f32::consts::PI)
         ))[0]
             < 30
     );
@@ -258,7 +259,7 @@ fn face_policies_and_mirrored_transforms_match_authored_materials() {
             &mut gal,
             &mut renderer,
             &double,
-            Mat4::rotation_y(std::f32::consts::PI)
+            Mat4::from_rotation_y(std::f32::consts::PI)
         ))[0]
             > 200
     );
@@ -267,7 +268,7 @@ fn face_policies_and_mirrored_transforms_match_authored_materials() {
             &mut gal,
             &mut renderer,
             &single,
-            Mat4::scale(-1., 1., 1.)
+            Mat4::from_scale(Vec3::new(-1., 1., 1.))
         ))[0]
             > 200
     );

@@ -5,6 +5,7 @@ use crate::{
     world::{Weapon, World},
 };
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, error};
+use quasar_math::{Mat4, Vec3};
 use quasar_profile::RendererStats;
 use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, Rect, RenderState2D, Textures};
 use quasar_render_3d::*;
@@ -64,8 +65,8 @@ struct Instance {
 impl Instance {
     fn cube(center: [f32; 3], half: [f32; 3], color: [f32; 3]) -> Self {
         Self {
-            model: Mat4::translation(center[0], center[1], center[2])
-                * Mat4::scale(half[0], half[1], half[2]),
+            model: Mat4::from_translation(Vec3::new(center[0], center[1], center[2]))
+                * Mat4::from_scale(Vec3::new(half[0], half[1], half[2])),
             color,
             emissive: [0.; 3],
             unlit: false,
@@ -268,15 +269,16 @@ impl Graphics {
     ) -> GraphicsResult<Vec<CommandBuffer>> {
         let extent = target;
         let aspect = extent.width as f32 / extent.height as f32;
-        let projection = Mat4::perspective(80.0f32.to_radians(), aspect, 0.04, 100.).unwrap();
+        let projection =
+            quasar_math::perspective(80.0f32.to_radians(), aspect, 0.04, 100.).unwrap();
         self.models
             .bind(gal, &mut self.world, &mut self.weapon, &mut self.shadows)?;
         let eye = w.player;
         let f = w.forward();
-        let view = Mat4::look_at(
-            eye,
-            [eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]],
-            [0., 1., 0.],
+        let view = quasar_math::look_at(
+            eye.into(),
+            Vec3::new(eye[0] + f[0], eye[1] + f[1], eye[2] + f[2]),
+            Vec3::new(0., 1., 0.),
         )
         .unwrap();
         let mut lights = vec![Light::Directional {
@@ -355,8 +357,13 @@ impl Graphics {
             .collect();
         let mut views = vec![];
         if self.options.shadows {
-            let vp = Mat4::orthographic(-23., 23., -23., 23., 0.1, 90.).unwrap()
-                * Mat4::look_at([-12.5, 50., 15.], [0., 0., 0.], [0., 0., -1.]).unwrap();
+            let vp = quasar_math::orthographic(-23., 23., -23., 23., 0.1, 90.).unwrap()
+                * quasar_math::look_at(
+                    Vec3::new(-12.5, 50., 15.),
+                    Vec3::new(0., 0., 0.),
+                    Vec3::new(0., 0., -1.),
+                )
+                .unwrap();
             views.push(ShadowView {
                 light_index: 0,
                 view_projection: vp,
@@ -370,7 +377,7 @@ impl Graphics {
             if let Some(light_index) = flashlight_index {
                 views.push(ShadowView {
                     light_index,
-                    view_projection: Mat4::perspective(0.96, 1., 0.08, 24.).unwrap() * view,
+                    view_projection: quasar_math::perspective(0.96, 1., 0.08, 24.).unwrap() * view,
                     settings: ShadowSettings {
                         normal_bias: 0.02,
                         bias: 0.0002,
@@ -434,11 +441,11 @@ impl Graphics {
             0.75
         };
         let gun_root = root
-            * Mat4::translation(0., 0., -0.14 + w.recoil * 0.035)
-            * Mat4::scale(gun_scale, gun_scale, gun_scale);
+            * Mat4::from_translation(Vec3::new(0., 0., -0.14 + w.recoil * 0.035))
+            * Mat4::from_scale(Vec3::new(gun_scale, gun_scale, gun_scale));
         for (i, instance) in self.models.gpu[&gun_id].instances().iter().enumerate() {
             let parent = if instance.name == "magazine" {
-                gun_root * Mat4::translation(0., -reload * 0.28, reload * 0.08)
+                gun_root * Mat4::from_translation(Vec3::new(0., -reload * 0.28, reload * 0.08))
             } else {
                 gun_root
             };
@@ -566,7 +573,9 @@ fn scene(w: &World) -> Vec<Instance> {
             } else {
                 Instance::cube([0.; 3], half, color)
             };
-            instance = instance.transformed(Mat4(prop.pose.matrix().expect("validated prop pose")));
+            instance = instance.transformed(Mat4::from_cols_array_2d(
+                &prop.pose.matrix().expect("validated prop pose"),
+            ));
             out.push(instance);
         }
     }
@@ -576,9 +585,9 @@ fn scene(w: &World) -> Vec<Instance> {
         } else {
             (z.dead_ticks as f32 / 35.).min(1.)
         };
-        let root = Mat4::translation(z.position[0], z.feet_y + 0.08, z.position[1])
-            * Mat4::rotation_y(z.yaw)
-            * Mat4::rotation_x(dead * 1.5);
+        let root = Mat4::from_translation(Vec3::new(z.position[0], z.feet_y + 0.08, z.position[1]))
+            * Mat4::from_rotation_y(z.yaw)
+            * Mat4::from_rotation_x(dead * 1.5);
         let skin = if z.hit_ticks > 0 {
             [0.8, 0.23, 0.12]
         } else {
@@ -597,8 +606,8 @@ fn scene(w: &World) -> Vec<Instance> {
         );
         for side in [-1., 1.] {
             let leg = root
-                * Mat4::translation(side * 0.17, 0.65, 0.)
-                * Mat4::rotation_x(z.gait.sin() * side * 0.5 * (1. - dead));
+                * Mat4::from_translation(Vec3::new(side * 0.17, 0.65, 0.))
+                * Mat4::from_rotation_x(z.gait.sin() * side * 0.5 * (1. - dead));
             out.push(
                 Instance::cube([0., -0.31, 0.], [0.13, 0.31, 0.15], [0.10, 0.13, 0.14])
                     .transformed(leg),
@@ -608,8 +617,8 @@ fn scene(w: &World) -> Vec<Instance> {
                     .transformed(leg),
             );
             let arm = root
-                * Mat4::translation(side * 0.43, 1.28, 0.)
-                * Mat4::rotation_x(-0.9 + z.gait.cos() * side * 0.18);
+                * Mat4::from_translation(Vec3::new(side * 0.43, 1.28, 0.))
+                * Mat4::from_rotation_x(-0.9 + z.gait.cos() * side * 0.18);
             out.push(Instance::cube([0., -0.28, 0.], [0.11, 0.29, 0.12], cloth).transformed(arm));
             out.push(Instance::cube([0., -0.59, 0.], [0.10, 0.12, 0.10], skin).transformed(arm));
             out.push(
@@ -646,8 +655,11 @@ fn weapon_pose(w: &World) -> (Mat4, f32) {
         0.
     };
     let bob = (w.distance_walked * 7.).sin() * 0.008;
-    let root = Mat4::translation(0.23 + bob, -0.20 - reload * 0.35, -0.46 + w.recoil * 0.08)
-        * Mat4::rotation_x(w.recoil * 0.17 + reload * 0.65);
+    let root = Mat4::from_translation(Vec3::new(
+        0.23 + bob,
+        -0.20 - reload * 0.35,
+        -0.46 + w.recoil * 0.08,
+    )) * Mat4::from_rotation_x(w.recoil * 0.17 + reload * 0.65);
     (root, reload)
 }
 fn weapon(w: &World) -> Vec<Instance> {

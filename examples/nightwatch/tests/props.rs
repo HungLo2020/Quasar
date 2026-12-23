@@ -6,7 +6,7 @@ use nightwatch::brush::{BrushMap, frustum};
 use nightwatch::clutter;
 use quasar_frame::{Gpu, OffscreenTarget};
 use quasar_math::Vec3;
-use quasar_render_3d::{Mat4, PropCull, PropPassOptions, PropRenderer, PropShading, PropView};
+use quasar_render_3d::{PropCull, PropPassOptions, PropRenderer, PropShading, PropView};
 use quasar_test::image::{GoldenImage, RgbaImage, Tolerance};
 use std::time::Instant;
 
@@ -40,8 +40,13 @@ fn render(cull: PropCull, eye: Vec3, look: Vec3, frames: usize) -> Frame {
     let forward = (look - eye).normalize();
     let planes = frustum(eye, forward, Vec3::Y, FOV, aspect);
     let cells = map.visible_cells(eye, Some(&planes));
-    let projection = Mat4::perspective(FOV, aspect, 0.05, 200.0).unwrap();
-    let view = Mat4::look_at(eye.to_array(), look.to_array(), [0.0, 1.0, 0.0]).unwrap();
+    let projection = quasar_math::perspective(FOV, aspect, 0.05, 200.0).unwrap();
+    let view = quasar_math::look_at(
+        eye.to_array().into(),
+        look.to_array().into(),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
     let mut rgba = Vec::new();
     let mut visible = None;
     let mut times = Vec::new();

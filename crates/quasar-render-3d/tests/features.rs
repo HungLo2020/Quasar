@@ -2,8 +2,12 @@
 //! crowd skinning.
 mod support;
 
+use quasar_core::Rng;
 use quasar_frame::{Gpu, OffscreenTarget};
+use quasar_math::{Affine3A, Mat4, Vec3};
+use quasar_particles::{Particle, ParticleEffect};
 use quasar_render_3d::*;
+use std::sync::Arc;
 use support::upload_color;
 
 const SIZE: u32 = 64;
@@ -24,8 +28,8 @@ fn quad_vertices(half: f32, x: f32, z: f32) -> Vec<Vertex> {
 
 fn camera() -> LitCamera3D {
     LitCamera3D {
-        view_projection: Mat4::perspective(1., 1., 0.1, 100.).unwrap()
-            * Mat4::translation(0., 0., -3.),
+        view_projection: quasar_math::perspective(1., 1., 0.1, 100.).unwrap()
+            * Mat4::from_translation(Vec3::new(0., 0., -3.)),
         position: [0., 0., 3.],
     }
 }
@@ -478,7 +482,7 @@ fn crowds_skin_many_instances_in_one_dispatch_and_one_draw() {
     let offsets = [-0.9f32, 0., 0.9];
     let palettes: Vec<[Mat4; 1]> = offsets
         .iter()
-        .map(|x| [Mat4::translation(*x, 0., 0.)])
+        .map(|x| [Mat4::from_translation(Vec3::new(*x, 0., 0.))])
         .collect();
     let refs: Vec<&[Mat4]> = palettes.iter().map(|p| p.as_slice()).collect();
     let mut pass = SkinningPass::new(&gpu).unwrap();
@@ -603,117 +607,98 @@ fn opaque_scene(
 
 #[test]
 #[ignore = "requires Vulkan"]
-fn particles_integrate_on_the_gpu_and_draw_while_alive() {
+fn particles_move_on_the_gpu_and_draw_while_alive() {
     let gpu = Gpu::headless().unwrap();
     let scene = SceneTarget::new(&gpu, SIZE, SIZE).unwrap();
     let output = OffscreenTarget::new(&gpu, SIZE, SIZE).unwrap();
     let mut post = PostChain::new(&gpu).unwrap();
-    let settings = ParticleSettings {
-        gravity: [0., -2., 0.],
-        drag: 0.25,
-        blend: BlendMode::Additive,
-    };
-    let mut particles = ParticleSystem::new(&gpu, 64, settings, 7).unwrap();
-    let burst = ParticleBurst {
-        count: 40,
+    let effect = ParticleEffect {
+        spread: 180.0,
         speed: [0.2, 0.4],
         life: [0.5, 0.5],
         size: [0.3, 0.3],
-        color_start: [1., 1., 1., 1.],
-        color_end: [1., 1., 1., 1.],
-        ..ParticleBurst::default()
+        size_varies: 0.4,
+        spin: [-90.0, 90.0],
+        pull: [0.0, -2.0, 0.0],
+        drag: 0.25,
+        sway: 0.3,
+        glow: true,
+        colors: vec![[1.0; 4]],
+        ..Default::default()
     };
-    particles.emit(&burst).unwrap();
-    assert!(
-        particles
-            .emit(&ParticleBurst {
-                life: [0., 1.],
-                ..burst
-            })
-            .is_err()
-    );
-    // Same seed, same bursts: identical particles.
-    let mut twin = ParticleSystem::new(&gpu, 64, settings, 7).unwrap();
-    twin.emit(&burst).unwrap();
-    gpu.queue.submit([
-        particles.step(&gpu, 0.).unwrap(),
-        twin.step(&gpu, 0.).unwrap(),
-    ]);
-    let start = particles.read_particles(&gpu).unwrap();
-    assert_eq!(start, twin.read_particles(&gpu).unwrap());
-    assert_eq!(start.iter().filter(|p| p.alive()).count(), 40);
-    // GPU integration matches the CPU reference step.
-    let mut expected = start.clone();
-    for _ in 0..5 {
-        gpu.queue.submit([particles.step(&gpu, 0.05).unwrap()]);
+    let mut rng = Rng::seed_from_u64(7);
+    let burst: Vec<Particle> = (0..40)
+        .map(|_| Particle::new(&effect, &Affine3A::IDENTITY, &mut rng))
+        .collect();
+    let shared = Arc::new(effect.clone());
+    let mut particles = ParticleSystem::new(&gpu, shared.clone(), 64).unwrap();
+    let simulate = |particles: &mut ParticleSystem, dt: f32, steps| {
+        let pull = Vec3::from(effect.pull);
+        particles.simulate(&gpu, pull, dt, steps).unwrap()
+    };
+    assert!(simulate(&mut particles, 0.1, 1).is_none(), "nothing to do");
+    particles.emit(burst.iter().copied());
+    // New ones appear as they are, and move from the next step on.
+    gpu.queue.submit(simulate(&mut particles, 0.1, 1));
+    assert_eq!(particles.read_particles(&gpu).unwrap(), burst);
+    let mut expected = burst.clone();
+    let origin = Vec3::new(1.0, 0.0, -2.0);
+    particles.shift(origin);
+    expected.iter_mut().for_each(|p| p.at -= origin);
+    for steps in [1, 3, 1] {
+        gpu.queue.submit(simulate(&mut particles, 0.04, steps));
         for p in &mut expected {
-            p.step(&settings, 0.05);
+            (0..steps).for_each(|_| p.step(&effect, Vec3::from(effect.pull), 0.04));
         }
     }
-    for (gpu_p, cpu_p) in particles
-        .read_particles(&gpu)
-        .unwrap()
-        .iter()
-        .zip(&expected)
-    {
-        for a in 0..3 {
-            assert!((gpu_p.position[a] - cpu_p.position[a]).abs() < 1e-5);
-        }
-        assert!((gpu_p.age - cpu_p.age).abs() < 1e-6);
+    let moved = particles.read_particles(&gpu).unwrap();
+    assert_eq!(moved.len(), 40);
+    for (gpu_p, cpu_p) in moved.iter().zip(&expected) {
+        assert!(gpu_p.at.abs_diff_eq(cpu_p.at, 1e-4), "{gpu_p:?} {cpu_p:?}");
+        assert!(gpu_p.velocity.abs_diff_eq(cpu_p.velocity, 1e-4));
+        assert!((gpu_p.age - cpu_p.age).abs() < 1e-5);
+        assert!((gpu_p.angle - cpu_p.angle).abs() < 1e-4);
     }
-    assert_eq!(particles.live_count(), 40);
-    let view = Mat4::translation(0., 0., -3.);
-    let projection = Mat4::perspective(1., 1., 0.1, 100.).unwrap();
+    particles.shift(-origin);
+    let view = Mat4::from_translation(Vec3::new(0., 0., -3.));
+    let projection = quasar_math::perspective(1., 1., 0.1, 100.).unwrap();
     let cam = ParticleCamera::from_view(view, projection);
-    let mut render = |particles: &mut ParticleSystem, dt: f32| {
-        output
+    let render = |particles: &mut ParticleSystem, dt: f32| {
+        let rgba = output
             .render(&gpu, |gpu, target| {
-                Ok(vec![
-                    scene_clear(gpu, &scene),
-                    particles.prepare(gpu, scene.target(), cam, dt)?,
-                    post.prepare_scene(gpu, &scene, target, &PostSettings::passthrough())?,
-                ])
+                let mut all = vec![scene_clear(gpu, &scene)];
+                all.extend(simulate(particles, dt, 1));
+                let space = Affine3A::IDENTITY;
+                all.extend(particles.draw(gpu, scene.target(), cam, &space)?);
+                all.push(post.prepare_scene(gpu, &scene, target, &PostSettings::passthrough())?);
+                Ok(all)
             })
             .unwrap()
-            .rgba
-    };
-    let lit = render(&mut particles, 0.01);
-    let bright = lit.as_chunks::<4>().0.iter().filter(|p| p[0] > 100).count();
-    assert!(bright > 20, "live particles draw ({bright} px)");
-    // `clear` removes live and queued particles at the next prepare.
-    twin.emit(&burst).unwrap();
-    twin.clear();
-    assert_eq!(twin.live_count(), 0);
-    let cleared = render(&mut twin, 0.0);
-    assert!(
-        cleared.as_chunks::<4>().0.iter().all(|p| p[0] == 0),
-        "cleared particles vanish at once"
-    );
-    assert!(
-        twin.read_particles(&gpu)
-            .unwrap()
-            .iter()
-            .all(|p| !p.alive())
-    );
-    twin.emit(&burst).unwrap();
-    let again = render(&mut twin, 0.01);
-    assert!(
-        again
-            .as_chunks::<4>()
+            .rgba;
+        rgba.as_chunks::<4>()
             .0
             .iter()
             .filter(|p| p[0] > 100)
             .count()
-            > 20,
-        "bursts after a clear still draw"
+    };
+    let mut render = render;
+    assert_eq!(particles.live_count(), 40);
+    let bright = render(&mut particles, 0.01);
+    assert!(bright > 20, "live particles draw ({bright} px)");
+    particles.clear();
+    assert_eq!(
+        (particles.live_count(), render(&mut particles, 0.0)),
+        (0, 0)
     );
-    // After their lifetime the slots stop drawing.
-    let gone = render(&mut particles, 0.5);
+    // More than there is room for: the newest stay.
+    particles.emit(burst.iter().chain(&burst).copied());
+    assert_eq!(particles.live_count(), 64);
     assert!(
-        gone.as_chunks::<4>().0.iter().all(|p| p[0] == 0),
-        "dead particles vanish"
+        render(&mut particles, 0.01) > 20,
+        "new ones after a clear draw"
     );
-    assert_eq!(particles.live_count(), 0);
+    assert_eq!(render(&mut particles, 0.6), 0, "dead particles vanish");
+    assert!(particles.is_empty());
 }
 
 fn scene_clear(gpu: &Gpu, scene: &SceneTarget) -> vulkanic_gal::CommandBuffer {
@@ -756,10 +741,11 @@ fn decals_project_onto_scene_depth_inside_their_box_only() {
     let mut surfaces = SurfaceRenderState3D::new(&gpu, 1, 0).unwrap();
     let mut decals = DecalRenderer::new(&gpu).unwrap();
     // The wall faces +Z; rotate the box so its projection axis (Y) is Z.
-    let onto_wall = Mat4::translation(0., 0., 0.)
-        * Mat4::rotation_x(std::f32::consts::FRAC_PI_2)
-        * Mat4::scale(1., 0.5, 1.);
-    let floating = Mat4::translation(0., 0., 1.5) * Mat4::rotation_x(std::f32::consts::FRAC_PI_2);
+    let onto_wall = Mat4::from_translation(Vec3::new(0., 0., 0.))
+        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)
+        * Mat4::from_scale(Vec3::new(1., 0.5, 1.));
+    let floating = Mat4::from_translation(Vec3::new(0., 0., 1.5))
+        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
     let mut render = |list: &[Decal<'_>]| {
         output
             .render(&gpu, |gpu, target| {
@@ -812,7 +798,7 @@ fn decals_project_onto_scene_depth_inside_their_box_only() {
                 &gpu,
                 &scene,
                 camera().view_projection,
-                &[Decal::new(Mat4::scale(0., 1., 1.), &red)],
+                &[Decal::new(Mat4::from_scale(Vec3::new(0., 1., 1.)), &red)],
                 BlendMode::Alpha
             )
             .is_err()

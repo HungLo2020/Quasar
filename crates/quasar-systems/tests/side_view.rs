@@ -32,7 +32,7 @@ fn game(rows: &[&str]) -> (App, Entity) {
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("m.tilemap.json"), map.to_string()).unwrap();
     let mut app = App::new();
-    app.insert_resource(AssetRoot(folder.path().into()));
+    app.insert_resource(AssetRoot::folder(folder.path()));
     app.add_plugins((ComponentsPlugin, PhysicsPlugin::two_d(), NavigationPlugin));
     // So that the tests don't depend on how busy the computer is.
     app.insert_resource(NavigationSettings {

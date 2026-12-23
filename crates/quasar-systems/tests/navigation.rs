@@ -372,7 +372,7 @@ fn solid_tiles_are_walls_until_they_are_dug_out() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("cave.tilemap.json"), map.to_string()).unwrap();
     let mut app = app(PhysicsPlugin::two_d().with_gravity([0.0; 3]));
-    app.insert_resource(quasar_components::AssetRoot(dir.path().into()));
+    app.insert_resource(quasar_components::AssetRoot::folder(dir.path()));
     let cave = app
         .world_mut()
         .spawn((

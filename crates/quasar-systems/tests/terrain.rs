@@ -136,7 +136,7 @@ fn files_make_it_and_mistakes_are_told() {
     )
     .unwrap();
     let mut app = App::new();
-    app.insert_resource(AssetRoot(folder.path().into()))
+    app.insert_resource(AssetRoot::folder(folder.path()))
         .add_plugins((ComponentsPlugin, TerrainPlugin));
     let mut terrain = Terrain::picture("h.png", [320.0, 320.0], 50.0);
     terrain.grounds = "g.json".into();

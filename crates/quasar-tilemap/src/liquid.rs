@@ -69,7 +69,7 @@ fn liquids_of(map: &Map, root: &AssetRoot) -> Result<Option<LiquidRules>> {
         return Ok(None);
     }
     let wrong = |e: String| error("liquids", format!("{path}: {e}"));
-    let text = std::fs::read_to_string(root.resolve(path)?).map_err(|e| wrong(e.to_string()))?;
+    let text = root.read_text(path)?;
     LiquidRules::parse(&text)
         .map(Some)
         .map_err(|e| wrong(e.to_string()))

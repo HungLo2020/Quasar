@@ -587,7 +587,7 @@ fn tile_maps_are_painted_erased_and_filled() {
 #[test]
 fn painted_terrain_joins_as_it_does_in_the_game() {
     use quasar_editor::tools::tilemap::{TileMapDoc, TilemapPlugin, gid_at};
-    use quasar_tilemap::{AssetRoot, Autotile, Grid};
+    use quasar_tilemap::{Autotile, Grid};
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("t.png"), []).unwrap();
     std::fs::write(
@@ -620,7 +620,7 @@ fn painted_terrain_joins_as_it_does_in_the_game() {
         "tilemap.paint",
         json!({"cells": [[0, 0], [1, 0]], "terrain": "dirt"}),
     );
-    let rules = Autotile::of(&blank, &AssetRoot::new(root.path()).unwrap());
+    let rules = Autotile::of(&blank, &root);
     let rules = rules.unwrap().unwrap();
     let dirt = rules.terrain("dirt").unwrap();
     let mut grid = Grid::new(&blank, "solid").unwrap().with_rules(rules);

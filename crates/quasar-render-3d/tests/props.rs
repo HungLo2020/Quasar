@@ -1,5 +1,6 @@
 //! GPU-driven props (`--include-ignored` on a Vulkan device).
 use quasar_frame::{Gpu, OffscreenTarget};
+use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::*;
 
 fn set() -> (PropSet, PropKindId, PropKindId) {
@@ -20,8 +21,8 @@ fn instances(crates: PropKindId, balls: PropKindId) -> Vec<PropInstance> {
             let (fx, fz) = (x as f32 * 1.5 - 45.0, z as f32 * -1.5 + 5.0);
             let cell = u32::from(x >= 30) + 2 * u32::from(z >= 30);
             out.push(PropInstance {
-                transform: Mat4::translation(fx, 0.0, fz)
-                    * Mat4::rotation_y((x * 7 + z) as f32 * 0.1),
+                transform: Mat4::from_translation(Vec3::new(fx, 0.0, fz))
+                    * Mat4::from_rotation_y((x * 7 + z) as f32 * 0.1),
                 color: [
                     0.2 + (x % 5) as f32 * 0.15,
                     0.3 + (z % 4) as f32 * 0.15,
@@ -44,9 +45,14 @@ fn render(cull: PropCull, cells: Option<&[usize]>) -> (Vec<u8>, usize, PropStats
         .set_instances(&gpu, &instances(crates, balls))
         .unwrap();
     let target = OffscreenTarget::new(&gpu, 256, 160).unwrap();
-    let proj = Mat4::perspective(1.0, 1.6, 0.1, 150.0).unwrap();
+    let proj = quasar_math::perspective(1.0, 1.6, 0.1, 150.0).unwrap();
     let eye = [0.0, 6.0, 12.0];
-    let view = Mat4::look_at(eye, [0.0, 0.0, -20.0], [0.0, 1.0, 0.0]).unwrap();
+    let view = quasar_math::look_at(
+        eye.into(),
+        Vec3::new(0.0, 0.0, -20.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
     let mut stats = PropStats::default();
     let report = target
         .render(&gpu, |gpu, t| {

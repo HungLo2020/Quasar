@@ -5,7 +5,7 @@
 use factory::*;
 use quasar::math::{Quat, Vec3};
 use quasar::prelude::*;
-use quasar::scene::{DirAssets, Scene};
+use quasar::scene::{AssetFiles, Scene};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -119,7 +119,7 @@ struct Drawn {
 impl Plugin for Gearworks {
     fn build(&self, app: &mut App) {
         app.add_plugins(ComponentsPlugin)
-            .insert_resource(AssetRoot(assets()))
+            .insert_resource(AssetRoot::folder(assets()))
             .add_plugins((MachinesPlugin, StandardRenderPlugin::default()))
             .init_resource::<Hands>()
             .init_resource::<Drawn>()
@@ -146,7 +146,7 @@ pub fn app(saves: Option<&Path>) -> Result<App, String> {
     let scene = Scene::from_text(&text).map_err(|e| format!("{path}: {e}"))?;
     let mut app = App::new();
     app.add_plugins(Gearworks);
-    let assets = DirAssets(assets());
+    let assets = AssetFiles::folder(assets());
     quasar::scene::ecs::instantiate(app.world_mut(), &scene, &assets).map_err(|e| e.to_string())?;
     if let Some(folder) = saves {
         app.add_plugins(SavesPlugin::new(folder))

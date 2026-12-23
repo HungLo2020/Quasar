@@ -253,10 +253,7 @@ impl VolumetricFog {
         if !settings.valid() || !time.is_finite() {
             return Err(error("invalid volumetric fog settings"));
         }
-        let inverse = camera
-            .view_projection
-            .inverse()
-            .filter(|m| m.finite())
+        let inverse = crate::inverse(camera.view_projection)
             .ok_or_else(|| error("volumetric fog camera must be invertible"))?;
         let lights = encode_lighting_with(
             camera,
@@ -271,7 +268,7 @@ impl VolumetricFog {
         let s = settings;
         // Keep the drift coordinate small so noise stays precise.
         let time = time.rem_euclid(4096.);
-        let mut params: Vec<f32> = inverse.0.iter().flatten().copied().collect();
+        let mut params: Vec<f32> = inverse.to_cols_array().to_vec();
         params.extend([width as f32, height as f32, time, s.steps as f32]);
         params.extend([
             camera.position[0],

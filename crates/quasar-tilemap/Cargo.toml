@@ -16,6 +16,7 @@ lights = ["render-2d", "quasar-render-2d/lights", "dep:quasar-math"]
 png = ["render-2d", "dep:png", "quasar-render-2d/png"]
 
 [dependencies]
+quasar-assets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 quasar-liquid = { workspace = true, optional = true }

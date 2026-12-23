@@ -171,12 +171,12 @@ fn depth_test_rejects_far_geometry_drawn_after_near_geometry() {
                         &[
                             Draw3D {
                                 mesh: &mesh,
-                                model: Mat4::translation(0., 0., 0.2),
+                                model: Mat4::from_translation(Vec3::new(0., 0., 0.2)),
                                 material: near,
                             },
                             Draw3D {
                                 mesh: &mesh,
-                                model: Mat4::translation(0., 0., 0.8),
+                                model: Mat4::from_translation(Vec3::new(0., 0., 0.8)),
                                 material: far,
                             },
                         ],

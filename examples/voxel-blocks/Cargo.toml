@@ -25,6 +25,7 @@ desktop = [
 ]
 
 [dependencies]
+quasar-assets.workspace = true
 quasar-app = { workspace = true, optional = true }
 quasar-components.workspace = true
 quasar-config = { workspace = true, features = ["content", "toml"] }
@@ -40,7 +41,8 @@ quasar-memory = { workspace = true, features = ["counting-alloc"] }
 quasar-math.workspace = true
 quasar-profile = { workspace = true, optional = true, features = ["json", "frame"] }
 quasar-reflect.workspace = true
-quasar-render-graph = { workspace = true, features = ["saves", "standard", "voxel"] }
+quasar-render-graph.workspace = true
+quasar-render-standard = { workspace = true, features = ["saves", "voxel"] }
 quasar-scene = { workspace = true, features = ["ecs"] }
 quasar-storage.workspace = true
 quasar-systems = { workspace = true, features = ["content", "multiplayer", "saves", "voxel"] }

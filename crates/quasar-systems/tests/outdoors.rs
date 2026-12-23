@@ -42,9 +42,10 @@ fn every_level_has_a_land_a_sea_and_a_sky_of_its_own() {
     let mut app = app();
     let world = app.world_mut();
     let moon = world.spawn((Level::new("moon"), Transform::IDENTITY)).id();
-    let weather = |from: f32| Weather {
-        wind_from: from,
-        ..Weather::new("storm")
+    let weather = |from: f32| {
+        let mut storm = Weather::new("storm");
+        storm.wind_from = from;
+        storm
     };
     // Land at 0 and a sea at 5 here; land at 20 and no sea there.
     world.spawn((Terrain::default(), Transform::IDENTITY));
@@ -124,10 +125,8 @@ fn land_and_waves_stay_where_they_are_when_the_origin_moves() {
         ..Terrain::default()
     };
     world.spawn((hills, Foliage::default(), Transform::IDENTITY));
-    let sea = Water {
-        waves: 1.0,
-        ..Water::sea()
-    };
+    let mut sea = Water::sea();
+    sea.waves = 1.0;
     world.spawn((sea, Transform::from_xyz(0.0, 300.0, 0.0)));
     let far = DVec3::new(2500.0, 400.0, 40.0);
     let ball = world

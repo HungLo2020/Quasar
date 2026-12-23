@@ -64,7 +64,7 @@ impl Plugin for TerraNova {
     fn build(&self, app: &mut App) {
         let scenes = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes");
         app.add_plugins((ComponentsPlugin, ScenesPlugin::new(scenes)))
-            .insert_resource(AssetRoot(assets()))
+            .insert_resource(AssetRoot::folder(assets()))
             .add_plugins((PhysicsPlugin::three_d(), StandardRenderPlugin::default()))
             .insert_resource(
                 ValueRules::read(&assets().join("planet.values.json")).expect("the values"),

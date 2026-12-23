@@ -181,7 +181,7 @@ fn make(editor: &Editor, of: &VoxelWorld) -> Result<Voxels, String> {
             app
         }
     };
-    app.insert_resource(AssetRoot(editor.assets_root().to_owned()));
+    app.insert_resource(AssetRoot(editor.assets().clone()));
     quasar_systems::content::ready(app.world_mut());
     let bare = VoxelWorld {
         changes: String::new(),

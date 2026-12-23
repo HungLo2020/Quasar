@@ -10,14 +10,14 @@
 //!   wrap packet bodies; [`LinkStats`] reports round trip, resends and
 //!   bandwidth.
 //!
-//! * Replication ([`ReplicationServer`], [`ReplicationClient`]): entities
-//!   marked [`Replicate`] with registered components go to each client that
-//!   finds them relevant ([`Interest`]), as deltas within a byte budget, in
-//!   priority order, through a pluggable [`Codec`].
+//! * Things that move ([`moves`], [`follow`], [`Known`]): the host tells each
+//!   player where the things near them moved to, in few bytes, and there
+//!   they follow smoothly, however late or lost the news are.
 //!
-//! * Prediction ([`Prediction`], [`InputQueue`]): clients apply inputs
-//!   locally and rewind and replay when the server disagrees; servers take
-//!   one buffered input per tick.
+//! * One's own player ([`prediction`]): moves at once, and is put right if
+//!   the host saw it otherwise, exactly ([`Prediction`]) or in small steps
+//!   ([`SmoothPrediction`]). The host takes one input a tick out of an
+//!   [`InputLine`].
 //!
 //! * Lag compensation ([`HitboxHistory`]): hit checks against hitboxes as
 //!   they were at the shooter's view time.
@@ -41,11 +41,13 @@ mod connection;
 #[cfg(feature = "streams")]
 mod driver;
 mod endpoint;
+pub mod follow;
+mod known;
 pub mod lagcomp;
 mod link;
 mod listen;
+pub mod moves;
 pub mod prediction;
-pub mod replication;
 #[cfg(feature = "streams")]
 pub mod stream;
 #[cfg(feature = "streams")]
@@ -62,18 +64,17 @@ pub use endpoint::{
     Client, ClientState, Compression, ConnectionId, Encryption, EndpointConfig, Event, Server,
     Stage,
 };
+pub use follow::{Followed, Following, HostClock};
+pub use known::{Known, Look};
 pub use lagcomp::{Hitbox, HitboxHistory, RewindHit, view_time};
 pub use link::{Channel, FRAGMENT, LinkStats, MAX_PACKET};
 pub use listen::ListenLink;
+pub use moves::{Inputs, Moved, MovedFrom, Moves, Place};
 pub use prediction::{
-    InputQueue, InputStats, Prediction, PredictionModel, PredictionStats, Reconcile,
+    Correction, InputLine, Prediction, PredictionModel, PredictionStats, Reconcile,
+    SmoothPrediction,
 };
 pub use quasar_net::{LinkConditions, MemoryNetwork, MemoryTransport, Transport, UdpTransport};
-pub use replication::{
-    ApplyStats, Change, Codec, ComponentKind, Decoded, Everyone, Interest, QuasarCodec, Registry,
-    Replica, Replicate, ReplicateError, ReplicationClient, ReplicationPriority, ReplicationServer,
-    Value, ViewStats,
-};
 #[cfg(feature = "streams")]
 pub use stream::{
     ByteStream, Frame, Framing, LengthPrefix, LengthPrefixed, MemoryConnector, MemoryListener,

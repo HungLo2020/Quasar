@@ -56,7 +56,7 @@ are separate from world/weapon depth. No framebuffer copies are involved.
 ## Shadow contract
 
 Directional shadows use caller-selected orthographic bounds, supported by
-`Mat4::orthographic`. Spotlight shadows use a perspective projection with a
+`quasar_math::orthographic`. Spotlight shadows use a perspective projection with a
 field of view covering twice the light's outer cone half-angle. Matrices use
 right-handed coordinates and [0,1] clip depth, with the same GAL raster convention
 as receiver passes. Keep each matrix aligned with its referenced light.

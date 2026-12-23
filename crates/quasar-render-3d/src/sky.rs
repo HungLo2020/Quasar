@@ -1,33 +1,15 @@
 //! Skies, and what falls out of them.
 use super::*;
-use quasar_math::{Mat4 as GMat4, Vec3};
+use quasar_math::{Mat4, Vec3};
+use quasar_outdoors::{BodyNow, MAX_BODIES, SkyNow};
 
 /// The WGSL functions that give a sky's color in any direction, for shaders
 /// that reflect it: `sky_soft(direction, cloud_steps)`. Bind
 /// [`SkyScene::bytes`] as a uniform `var<uniform> sky: Sky`.
 pub const SKY_WGSL: &str = include_str!("sky.wgsl");
 
-/// Most bodies of a [`SkyScene`]; more are left out.
-pub const MAX_SKY_BODIES: usize = 6;
-
-/// The sun, a moon or something else in a [`SkyScene`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SkySphere {
-    /// Where it is seen, as a unit vector.
-    pub direction: Vec3,
-    pub color: [f32; 3],
-    /// In radians.
-    pub radius: f32,
-    /// How far it shines around itself. More than 0.5 is a sun, whose face
-    /// is one bright disk; less is a moon.
-    pub glow: f32,
-    /// How much of a moon is lit.
-    pub phase: f32,
-    /// How clearly it is seen, from 0 to 1.
-    pub clear: f32,
-}
-
-/// What a sky looks like. Colors are linear.
+/// A sky to draw. Colors are linear. [`SkyScene::new`] makes it of a
+/// [`SkyNow`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SkyScene {
     pub top: [f32; 3],
@@ -35,7 +17,7 @@ pub struct SkyScene {
     /// The color along the horizon, and how far up it reaches, 0 to 1.
     pub haze: [f32; 3],
     pub covered: f32,
-    pub bodies: Vec<SkySphere>,
+    pub bodies: Vec<BodyNow>,
     /// How bright the stars are, and how far they have turned.
     pub stars: f32,
     pub stars_turned: f32,
@@ -56,13 +38,36 @@ pub struct SkyScene {
 }
 
 impl SkyScene {
+    /// The sky of `now`. `fog` is what the scene is drawn in, and
+    /// `decode_colors` is for a target that holds light.
+    pub fn new(now: &SkyNow, fog: Option<&Fog>, decode_colors: bool) -> Self {
+        let fog = fog.filter(|f| f.end.is_finite());
+        Self {
+            top: now.top,
+            horizon: now.horizon,
+            haze: fog.map_or(now.horizon, |f| f.color),
+            // Thick fog hides also what is above.
+            covered: fog.map_or(0.0, |f| (250.0 / f.end.max(1.0)).powf(1.3).clamp(0.0, 1.0)),
+            bodies: now.bodies.clone(),
+            stars: now.stars,
+            stars_turned: now.stars_turned,
+            clouds: now.clouds,
+            cloud_colors: now.cloud_colors,
+            drifted: now.drifted,
+            light: now.light.map_or(Vec3::Y, |l| -l.direction),
+            turn: now.turn,
+            picture_light: now.picture_light,
+            decode_colors,
+        }
+    }
+
     /// How large [`Self::bytes`] are.
-    pub const SIZE: u64 = 16 * (7 + 3 * MAX_SKY_BODIES as u64);
+    pub const SIZE: u64 = 16 * (7 + 3 * MAX_BODIES as u64);
 
     /// The uniform that [`SKY_WGSL`] reads.
     pub fn bytes(&self, picture: bool) -> Vec<u8> {
         let with = |c: [f32; 3], w: f32| [c[0], c[1], c[2], w];
-        let count = self.bodies.len().min(MAX_SKY_BODIES);
+        let count = self.bodies.len().min(MAX_BODIES);
         let mut all = vec![
             with(self.top, self.stars),
             with(self.horizon, self.stars_turned),
@@ -259,7 +264,7 @@ impl SkyRenderer {
         &mut self,
         gpu: &Gpu,
         target: &RenderTarget,
-        view_projection: GMat4,
+        view_projection: Mat4,
         eye: Vec3,
         scene: &SkyScene,
     ) -> GraphicsResult<CommandBuffer> {
@@ -286,7 +291,7 @@ impl SkyRenderer {
         }
         // Around the eye, so that far from the middle of the world nothing
         // shakes.
-        let back = (view_projection * GMat4::from_translation(eye)).inverse();
+        let back = (view_projection * Mat4::from_translation(eye)).inverse();
         let view = floats(back.to_cols_array().into_iter().chain([0.0; 4]));
         let (sky, view) = (
             uniform(gpu, "sky", &scene.bytes(self.picture.is_some())),
@@ -362,12 +367,44 @@ pub struct Falling {
     pub time: f64,
 }
 
+impl Falling {
+    /// What falls in the weather of `now`, with how much light there is for
+    /// it. `ambient` is the scene's.
+    pub fn of(now: &SkyNow, ambient: [f32; 3]) -> Vec<Self> {
+        let Some(weather) = &now.weather else {
+            return Vec::new();
+        };
+        let light = now
+            .light
+            .map_or([0.0; 3], |l| l.color.map(|c| c * l.intensity * 0.5));
+        let lit = |c: [f32; 4]| {
+            let rgb = |i: usize| c[i] * (ambient[i] * 1.4 + light[i]).min(1.6);
+            [rgb(0), rgb(1), rgb(2), c[3]]
+        };
+        [
+            (FallingKind::Rain, weather.rain, weather.rain_color),
+            (FallingKind::Snow, weather.snow, weather.snow_color),
+            (FallingKind::Dust, weather.dust, weather.dust_color),
+        ]
+        .into_iter()
+        .filter(|(_, amount, _)| *amount > 0.0)
+        .map(|(kind, amount, color)| Self {
+            kind,
+            amount,
+            color: lit(color),
+            wind: now.wind,
+            time: now.time,
+        })
+        .collect()
+    }
+}
+
 /// The highest things around the camera, seen from above: a map of their
 /// depth, and what turns a place of the world into one of the map.
 #[derive(Clone, Debug)]
 pub struct RoofMap {
     pub depth: TextureView,
-    pub view_projection: GMat4,
+    pub view_projection: Mat4,
 }
 
 /// Draws [`Falling`] things.
@@ -422,7 +459,7 @@ impl FallingRenderer {
         &mut self,
         gpu: &Gpu,
         target: &RenderTarget,
-        view_projection: GMat4,
+        view_projection: Mat4,
         eye: Vec3,
         [right, up]: [Vec3; 2],
         falling: &Falling,
@@ -481,7 +518,7 @@ impl FallingRenderer {
             FallingKind::Dust => 2.0,
         };
         let time = falling.time.rem_euclid(600.0) as f32;
-        let place = roof.map_or(GMat4::IDENTITY, |r| r.view_projection);
+        let place = roof.map_or(Mat4::IDENTITY, |r| r.view_projection);
         let c = falling.color;
         let data = view_projection
             .to_cols_array()
@@ -518,5 +555,19 @@ impl FallingRenderer {
             pass.draw(0..4, 0..(drops + splashes) as u32);
         }
         Ok(encoder.finish())
+    }
+}
+
+impl Fog {
+    /// The haze of a sky that hides what is far away.
+    pub fn haze(sky: &SkyNow) -> Option<Self> {
+        (sky.sight > 0.0).then_some(Self {
+            color: sky.haze,
+            start: sky.sight * 0.02,
+            end: sky.sight,
+            height: None,
+            scattering: 0.0,
+            shafts: 0,
+        })
     }
 }

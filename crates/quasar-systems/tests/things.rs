@@ -22,12 +22,11 @@ color = "#806040"
 fn game(folder: &Path) -> App {
     fs::write(folder.join("blocks.toml"), BLOCKS).unwrap();
     let mut app = App::new();
-    app.insert_resource(AssetRoot(folder.to_owned()))
-        .add_plugins((
-            ComponentsPlugin,
-            VoxelPlugin,
-            SavesPlugin::new(folder.join("saves")),
-        ));
+    app.insert_resource(AssetRoot::folder(folder)).add_plugins((
+        ComponentsPlugin,
+        VoxelPlugin,
+        SavesPlugin::new(folder.join("saves")),
+    ));
     app
 }
 

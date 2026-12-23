@@ -47,7 +47,7 @@ fn game(rows: &[&str]) -> Game {
     let folder = tempfile::tempdir().unwrap();
     write_map(folder.path(), rows);
     let mut app = App::new();
-    app.insert_resource(AssetRoot(folder.path().into()));
+    app.insert_resource(AssetRoot::folder(folder.path()));
     app.add_plugins((ComponentsPlugin, PhysicsPlugin::two_d()));
     let map = (TileMap::new("m.tilemap.json"), Collider::default());
     let map = app.world_mut().spawn(map).id();

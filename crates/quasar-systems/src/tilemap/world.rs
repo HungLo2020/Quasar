@@ -10,6 +10,7 @@ use quasar_world::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Fills in the tiles of one chunk of a [`TileWorld`].
 ///
