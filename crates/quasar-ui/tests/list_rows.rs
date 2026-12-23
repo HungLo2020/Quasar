@@ -76,6 +76,29 @@ fn rows_are_indented_and_have_icons() {
 }
 
 #[test]
+fn only_the_icons_of_rows_in_view_are_asked_for() {
+    let row = |name: &str| ListRow {
+        icon: Some(Icon::new(name)),
+        ..ListRow::default()
+    };
+    let (mut ui, id) = list((0..100).map(|i| row(&format!("icon{i:02}"))).collect());
+    let names = |ui: &Ui| -> Vec<String> { ui.icons().into_iter().map(|i| i.name).collect() };
+    let drawn = |ui: &Ui| {
+        let list = ui.paint_list(&Measure);
+        let sprite = |c: &&PaintCommand| matches!(c, PaintCommand::Sprite { .. });
+        list.iter().filter(sprite).count()
+    };
+    assert_eq!(names(&ui)[0], "icon00");
+    assert!(names(&ui).len() < 20);
+    assert_eq!(names(&ui).len(), drawn(&ui));
+    ui.set_list_scroll(id, 50).unwrap();
+    assert_eq!(names(&ui)[0], "icon50");
+    assert_eq!(names(&ui).len(), drawn(&ui));
+    ui.set_visible(id, false).unwrap();
+    assert_eq!(names(&ui), [String::new(); 0]);
+}
+
+#[test]
 fn the_parts_of_a_row_are_told_apart() {
     let (ui, id) = list(tree());
     let row = ui.theme().row_height;

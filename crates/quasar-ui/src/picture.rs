@@ -1,7 +1,7 @@
 //! Pictures from files on [`Widget::Image`] nodes.
 //!
 //! A node names its picture; [`Ui::pictures`] lists those in view at the size
-//! they are shown, and [`Ui::set_picture_state`] says how far each one is.
+//! they are shown, and [`Ui::set_picture_progress`] says how far each one is.
 //! Feature `pictures` does both with `quasar-pictures`
 //! ([`Ui::load_pictures`]), and `pictures-gpu` uploads what is ready
 //! (`UiRenderer::prepare_pictures`).

@@ -47,26 +47,25 @@ pub(crate) struct ListRows {
     drop: Option<(usize, TreeDrop)>,
 }
 
-impl ListRows {
-    pub(crate) fn icons(&self) -> impl Iterator<Item = Icon> + '_ {
-        let own = self.rows.iter().flat_map(|row| {
-            let arrow = row.open.map(arrow);
-            arrow
-                .into_iter()
-                .chain(row.icon.clone())
-                .chain(row.end.clone())
-        });
-        own.filter(|icon| icon.size.is_finite() && icon.size > 0.0)
+impl ListRow {
+    /// The name and size of each icon it shows.
+    pub(crate) fn icons(&self) -> impl Iterator<Item = (&str, f32)> {
+        let arrow = self.open.map(|open| (arrow(open), ARROW));
+        let own = self.icon.iter().chain(&self.end);
+        let own = own.map(|icon| (icon.name.as_str(), icon.size));
+        arrow
+            .into_iter()
+            .chain(own)
+            .filter(|(_, size)| size.is_finite() && *size > 0.0)
     }
 }
 
-fn arrow(open: bool) -> Icon {
-    Icon::new(if open {
+fn arrow(open: bool) -> &'static str {
+    if open {
         "chevron-down"
     } else {
         "chevron-right"
-    })
-    .sized(ARROW)
+    }
 }
 
 impl Ui {
@@ -146,7 +145,7 @@ impl Ui {
         let color = row.color.filter(|_| node.enabled).unwrap_or(color);
         let mut x = rect.x + (theme.padding + row.indent) * scale;
         if let Some(open) = row.open {
-            self.paint_icon(out, &arrow(open), rect, x, color);
+            self.paint_icon(out, &Icon::new(arrow(open)).sized(ARROW), rect, x, color);
         }
         x += (ARROW + GAP) * scale;
         if let Some(icon) = &row.icon {
