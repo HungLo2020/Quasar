@@ -638,6 +638,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo run --locked --release -p quasar-voxel --example voxel_benchmark -- --check
                     cargo run --locked --release -p quasar-voxel --example propagation_benchmark -- --check
                     cargo run --locked --release -p quasar-voxel --features liquid --example liquid_benchmark -- --check
+                    cargo run --locked --release -p quasar-voxel-world --example grid_light_benchmark -- --check
                     cargo run --locked --release -p quasar-voxel-mesh --example mesh_benchmark -- --check
                     cargo run --locked --release -p quasar-voxel-view --example traversal_benchmark -- --check
                     CARGO_PROFILE_RELEASE_LTO=off cargo run --locked --release -p quasar-voxel-view --example traversal_benchmark -- --check
@@ -650,6 +651,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                 """
                     cargo test --locked -p quasar-render-3d --features glsl --test records --test models -- --ignored --test-threads=1
                     cargo test --locked -p quasar-render-voxel --test render -- --ignored --test-threads=1
+                    cargo test --locked -p quasar-render-voxel --test cell_light -- --ignored --test-threads=1
                     cargo test --locked -p quasar-render-voxel --features glsl,spirv --test pass -- --ignored --test-threads=1
                     cargo run --locked --release -p quasar-render-3d --example model_benchmark -- --check
                     cargo run --locked --release -p quasar-render-voxel --example render_benchmark -- --check

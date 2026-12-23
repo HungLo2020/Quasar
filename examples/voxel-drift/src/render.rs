@@ -257,6 +257,20 @@ impl Graphics {
                 GeometryUpdate::Remove { grid, chunk, level } => {
                     self.voxels.remove(ChunkKey { grid, chunk, level });
                 }
+                GeometryUpdate::Light { grid, chunk, light } => {
+                    let key = ChunkKey {
+                        grid,
+                        chunk,
+                        level: 0,
+                    };
+                    match light {
+                        Some(light) => self.voxels.set_chunk_light(gal, key, &light)?,
+                        None => {
+                            self.voxels.clear_chunk_light(key);
+                        }
+                    }
+                }
+                GeometryUpdate::Reaches(reaches) => self.voxels.set_light_reaches(reaches),
             }
         }
         Ok(())

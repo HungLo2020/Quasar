@@ -5,15 +5,16 @@ use quasar_assets::{AssetFiles, Seen};
 use quasar_components::{DrawnTransforms, GlobalTransform, InLevel, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::{Affine3A, DMat4, DVec3, IVec3, Mat4};
+use quasar_math::{Affine3A, DMat4, DVec3, IVec3, Mat4, Vec3};
 use quasar_render_graph::runtime::Extracted;
 use quasar_render_voxel::{
-    ChunkKey, ChunkPlacement, CullMode, FarStats, FarTerrain, GridLook, MaterialDef,
+    ChunkKey, ChunkPlacement, CullMode, FarStats, FarTerrain, GridLook, LightReach, MaterialDef,
     MaterialFilter, OverlayBox, VoxelCamera, VoxelMaterials, VoxelPassOptions, VoxelRenderer,
     VoxelRendererConfig, VoxelShading, VoxelStats, colored_light_format,
 };
 use quasar_systems::voxel::{
-    BlockSet, CellSpace, FarGround, MeshFeed, VoxelOutline, VoxelProblem, VoxelWorld, Voxels,
+    BlockSet, CellSpace, FarGround, MeshFeed, VoxelLight, VoxelOutline, VoxelProblem, VoxelWorld,
+    Voxels,
 };
 use quasar_voxel::{GridId, GridTransform};
 use quasar_voxel_view::{ChunkFrustum, FarConfig, TraversalPolicy, VisibilityGraph};
@@ -49,6 +50,19 @@ pub struct RunningVoxels {
     pub far: Option<FarGround>,
     /// Chunks from bottom to top.
     pub layers: usize,
+    /// The light of a ship, which counts on what is around it.
+    pub light: Option<ShipLight>,
+}
+
+/// How the light of a ship and that of the world around it reach each other.
+#[derive(Clone, Copy, Debug)]
+pub struct ShipLight {
+    /// The ship's chunks that have light: the first and one past the last.
+    pub chunks: (IVec3, IVec3),
+    /// The way to the sky, in the ship's own space.
+    pub up: Vec3,
+    /// The world it is in, and the chunks of that around it.
+    pub world: Option<(Entity, (IVec3, IVec3))>,
 }
 
 /// How the standard renderer draws block worlds, and what that took (a
@@ -129,6 +143,7 @@ type Found<'a> = (
     &'a GlobalTransform,
     &'a InLevel,
     Option<&'a Voxels>,
+    Option<&'a VoxelLight>,
     Option<&'a VoxelProblem>,
 );
 
@@ -152,7 +167,7 @@ pub fn extract_voxels(
         })
         .collect();
     marks.sort_by_key(|(of, outline)| (*of, outline.from, outline.to));
-    for (entity, settings, at, level, voxels, problem) in &worlds {
+    for (entity, settings, at, level, voxels, light, problem) in &worlds {
         if !viewed.shows(Some(level)) {
             continue;
         }
@@ -166,6 +181,13 @@ pub fn extract_voxels(
                 feed: v.feed().clone(),
                 far: v.far().cloned(),
                 layers: v.layers().len(),
+                light: light.and_then(|light| {
+                    Some(ShipLight {
+                        chunks: light.grid()?.chunks(),
+                        up: light.up(),
+                        world: light.world(),
+                    })
+                }),
             }),
             outlines: marks
                 .iter()
@@ -353,6 +375,7 @@ impl VoxelWorlds {
             drawn.update_far(ctx, &mut shared.voxels, &mut self.stats, running)?;
             self.worlds.insert(item.entity, drawn);
         }
+        self.reach(frame);
         for gone in old.into_values() {
             if let Some(shared) = self.shared.get_mut(&gone.shared) {
                 shared.voxels.remove_grid(gone.grid);
@@ -391,6 +414,40 @@ impl VoxelWorlds {
             }
         }
         Ok(())
+    }
+
+    /// Lets the light of ships and that around them count on each other,
+    /// among those with the same blocks.
+    fn reach(&mut self, frame: &VoxelFrame) {
+        let mut reaches: BTreeMap<u64, Vec<LightReach>> = BTreeMap::new();
+        for item in &frame.worlds {
+            let light = item.running.as_ref().and_then(|r| r.light);
+            let (Some(light), Some(drawn)) = (light, self.worlds.get(&item.entity)) else {
+                continue;
+            };
+            let list = reaches.entry(drawn.shared).or_default();
+            list.push(LightReach {
+                of: drawn.grid,
+                on: None,
+                chunks: light.chunks,
+                sky: Some(light.up),
+            });
+            if let Some((world, chunks)) = light.world
+                && let Some(world) = self.worlds.get(&world)
+                && world.shared == drawn.shared
+            {
+                list.push(LightReach {
+                    of: world.grid,
+                    on: Some(drawn.grid),
+                    chunks,
+                    sky: None,
+                });
+            }
+        }
+        for shared in self.shared.values_mut() {
+            let reaches = reaches.remove(&shared.id).unwrap_or_default();
+            shared.voxels.set_light_reaches(reaches);
+        }
     }
 
     /// Draws what one [`Shared`] has.
@@ -661,6 +718,15 @@ impl Drawn {
                     }
                     self.graph.remove(chunk);
                     voxels.remove(key);
+                }
+            }
+        }
+        for (chunk, light) in self.reader.take_light() {
+            let key = ChunkKey::new(self.grid, chunk);
+            match light {
+                Some(light) => voxels.set_chunk_light(ctx.gpu, key, &light)?,
+                None => {
+                    voxels.clear_chunk_light(key);
                 }
             }
         }

@@ -87,8 +87,9 @@ pub struct DrawStep {
 /// (`texture_2d_array`), `1` their sampler, `2` material records, `3` lights,
 /// `5` the shadow map (empty here), `6` shadow records, `7` instances, `8`
 /// the geometry page being drawn, `9` the frame uniform (view-projection of
-/// this pass's camera, camera relative, then shading), `10` grid transforms
-/// and `21` a comparison sampler. The pass's own bind groups follow from
+/// this pass's camera, camera relative, then shading), `10` grid transforms,
+/// `11` [light per cell](VoxelRenderer::set_chunk_light) and `21` a
+/// comparison sampler. The pass's own bind groups follow from
 /// group 1: uniform blocks the game fills, shadow maps, earlier passes'
 /// colour targets, noise and custom textures.
 #[derive(Clone, Debug)]

@@ -67,6 +67,58 @@ chunks from emitters, the sky and light already in loaded neighbors;
 `on_edit` relights after block changes. `LightRules` (the per-channel
 `PropagationRules`) is public for games that drive a `Propagator` directly.
 
+### Light on ships and other moving grids
+
+In a game with the [`VoxelWorld`](block-worlds.md#ships-and-other-things-made-of-blocks)
+component this works by itself. What follows is for games that use the crates
+directly.
+
+A ship, a lift or a falling rock is a grid of its own. Its `GridLight` holds
+three things for each of its cells: the light of its own lamps, how much sky
+light its blocks leave, and how far light from outside gets in. None of that
+depends on where the grid is, so a ship that flies needs no new light:
+
+```rust
+use quasar_voxel_world::{GridLight, LightConfig};
+
+// One for each ship, kept between ticks.
+let mut light = GridLight::new(LightConfig::default());
+
+// Each tick. Quick unless its blocks changed or it tipped onto another side.
+light.update(&ship, block, &ship_blocks, transform.rotation.inverse() * up);
+```
+
+The renderer puts the light of all grids together where they are. Shade adds
+up. A lamp of another grid counts as far as light from outside gets in, so a
+closed cabin stays dark until someone opens the door.
+
+| To do this | Use |
+| --- | --- |
+| draw it | `light.take_changed()`, then `light.brick(chunk)` for [`VoxelRenderer::set_chunk_light`](voxel.md#light-without-new-geometry), and [`set_light_reaches`](voxel.md#light-from-one-grid-on-another) each frame |
+| light a ship by the world | give the renderer `engine.brick(...)` for the world's chunks around it; `NearLight` tells which are due |
+| light a character | `light.at(point)` for each ship and `LightAt::baked` for the world, put together with `LightAt::with` |
+| light a large ship on another thread | `read` looks at the blocks, `spread` does the rest and doesn't need them |
+| use other rules | `LightProperties` for each grid, `LightConfig` for the levels |
+| use the live [`Voxels`](block-worlds.md) | `read_light`, `show_light` and `show_near_light`, which hand it to its `MeshReader`s (`take_light`) |
+
+Two things to know: the world's own light, as in `LightEngine::level`, doesn't
+have the ships in it, and a ship's lamp shines through thin walls of *other*
+grids. Sky light and a grid's own lamps never go through walls.
+
+What it costs, on one core of a cloud machine, for five hollow ships of
+200x50x50 cells (80,838 blocks each) that fly at 50 cells a second and turn
+(`cargo run --release -p quasar-voxel-world --example grid_light_benchmark`):
+
+| | Time |
+| --- | --- |
+| all five, each tick, with 8 chunks of the world's light around them | 1 ms |
+| a new ship, once | 200 ms, on another thread |
+| a ship that tips onto another side | 80 ms, on another thread |
+| one block placed or taken | 0.1 ms |
+
+`examples/voxel-drift --walk` has a lander that hovers over a planet with a
+lamp in its floor.
+
 ## Generation pipeline
 
 `Pipeline` is a status pyramid: stage `s` on a cell needs every cell within

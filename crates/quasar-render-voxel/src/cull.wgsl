@@ -15,6 +15,7 @@ struct CullRecord {
 struct GridData {
     model: mat4x4<f32>,
     look: vec4<f32>,
+    light: vec4<u32>,
 };
 struct Planes {
     planes: array<vec4<f32>, 6>,

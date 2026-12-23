@@ -1,7 +1,10 @@
 //! Bodies and characters in block worlds.
-use quasar_components::{AssetRoot, Transform};
+use quasar_components::{
+    AssetRoot, ComponentsPlugin, InLevel, Level, MovingOrigin, Origins, Transform, WorldPosition,
+    level::move_to_level,
+};
 use quasar_ecs::prelude::*;
-use quasar_math::{IVec3, Quat, Vec3};
+use quasar_math::{DVec3, IVec3, Quat, Vec3};
 use quasar_runtime::{App, TimeSource};
 use quasar_systems::physics::*;
 use quasar_systems::voxel::*;
@@ -500,4 +503,100 @@ fn a_character_walks_up_stairs_of_several_boxes() {
     }
     // Its middle is 0.9 above its feet.
     near(top, 3.9, 0.15);
+}
+
+/// Ground without end that costs nothing to keep.
+struct Plain;
+
+impl BlockSource for Plain {
+    fn layers(&self) -> std::ops::Range<i32> {
+        -1..1
+    }
+    fn is_loaded(&self, _: IVec3) -> bool {
+        true
+    }
+    fn chunk(&self, chunk: IVec3) -> Solid {
+        if chunk.y < 0 {
+            Solid::FULL
+        } else {
+            Solid::OPEN
+        }
+    }
+    fn cell(&self, cell: IVec3) -> Cell {
+        if cell.y < 0 { Cell::Full } else { Cell::Open }
+    }
+}
+
+#[test]
+fn far_groups_are_exact_with_a_level_for_each_over_the_same_ground() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("blocks.toml"), BLOCKS).unwrap();
+    let mut app = App::new();
+    app.set_time_source(TimeSource::Fixed(Duration::from_millis(50)));
+    app.insert_resource(AssetRoot::folder(dir.path()));
+    app.add_plugins((ComponentsPlugin, VoxelPlugin, PhysicsPlugin::three_d()));
+    let ground = Arc::new(Plain);
+    let places = [DVec3::ZERO, DVec3::new(29_000_000.25, 0.0, -1_000_000.0)];
+    let groups = places.map(|at| {
+        let level = app.world_mut().spawn(Level::new("group")).id();
+        let world = app.world_mut();
+        world.spawn((
+            SolidBlocks::new(ground.clone()),
+            WorldPosition(DVec3::ZERO),
+            ChildOf(level),
+        ));
+        world.spawn((WorldPosition(at), MovingOrigin::default(), ChildOf(level)));
+        let ship = (
+            VoxelWorld::grid("blocks.toml"),
+            Body::default(),
+            WorldPosition(at + DVec3::Y * 4.0),
+            ChildOf(level),
+        );
+        let ship = world.spawn(ship).id();
+        (InLevel::new(level), ship)
+    });
+    app.startup();
+    load_now(app.world_mut());
+    for (_, ship) in groups {
+        let mut hull = app.world_mut().get_mut::<Voxels>(ship).unwrap();
+        hull.fill(IVec3::ZERO, IVec3::new(9, 1, 9), "stone")
+            .unwrap();
+    }
+    let place = |app: &App, ship| app.world().get::<WorldPosition>(ship).unwrap().0;
+    app.run_ticks(80);
+    for ((_, ship), at) in groups.into_iter().zip(places) {
+        let off = place(&app, ship) - at;
+        assert!(off.abs().max_element() < 0.03, "{off} from {at}");
+    }
+
+    // One flies off, and on into the level of a group near by.
+    let near_by = app.world_mut().spawn(Level::new("group")).id();
+    let start = places[1] + DVec3::X * 900.0;
+    let world = app.world_mut();
+    world.spawn((
+        WorldPosition(start),
+        MovingOrigin::default(),
+        ChildOf(near_by),
+    ));
+    let ship = groups[1].1;
+    let speed = DVec3::new(20.0, 8.0, 0.0);
+    world.entity_mut(ship).insert(Velocity {
+        linear: speed.as_vec3(),
+        ..Velocity::default()
+    });
+    app.run_ticks(1);
+    let mut before = place(&app, ship);
+    for tick in 0..6 {
+        if tick == 3 {
+            let (to, at) = (InLevel::new(near_by), app.world().get::<Transform>(ship));
+            let mut at = *at.unwrap();
+            at.translation = app.world().resource::<Origins>().to_local(to, before);
+            move_to_level(app.world_mut(), ship, to, at);
+        }
+        app.run_ticks(1);
+        let (now, fall) = (place(&app, ship), 9.81 * 0.05 * f64::from(tick + 2));
+        let off = now - before - (speed - DVec3::Y * fall) * 0.05;
+        assert!(off.abs().max_element() < 0.02, "tick {tick}: {off}");
+        before = now;
+    }
 }

@@ -2,16 +2,17 @@ use super::light::{FULL, LightTable};
 use super::mesh::{MeshFeed, MeshInput, MeshUpdate, VoxelMesher};
 use super::versions::Versions;
 use super::{BlockMesher, BlockSet, VoxelChanges, VoxelLight};
-use crate::light::LightKind;
+use crate::grid_light::{GridLight, NearLight};
+use crate::light::{LightConfig, LightKind, LightProperties, brick_of};
 use crate::sculpt::{Brush, Mode};
 use crate::structure::Structure;
 use quasar_jobs::{JobPool, JobPoolConfig};
 use quasar_math::{DVec3, IVec3, Vec3};
 use quasar_voxel::{
     AIR, BlockChannels, CellHit, Change, ChannelId, Chunk, ChunkLayout, Cube16, Cursor, EditBatch,
-    EditOp, EditOptions, EditResult, Face, FxHashMap, FxHasher, GenerationQueue, Orientation,
-    PlaceError, PropagationRules, Propagator, QueueDiscipline, RayHit, Schema, Snapshot, Storage,
-    StorageKind, TieBreak, Volume, VoxelSource, loose_pieces, traverse,
+    EditOp, EditOptions, EditResult, Face, FxHashMap, FxHasher, GenerationQueue, LightBrick,
+    Orientation, PlaceError, PropagationRules, Propagator, QueueDiscipline, RayHit, Schema,
+    Snapshot, Storage, StorageKind, TieBreak, Volume, VoxelSource, loose_pieces, traverse,
 };
 use quasar_voxel_mesh::{ColumnSampler, LayerSampler, MeshBuffers, RemeshQueue};
 use quasar_voxel_view::{StreamBudget, StreamPlan, StreamingPlanner, Viewer, chunk_connectivity};
@@ -289,6 +290,16 @@ pub struct Voxels {
     columns: Columns,
     /// In the order asked for.
     loading: Vec<Loading>,
+    /// What the blocks of a [whole](VoxelsConfig::whole) grid do to sky
+    /// light, for a [`GridLight`].
+    whole_sky: Option<LightTable>,
+    /// Light that readers have apart from the geometry.
+    apart: BTreeMap<Key, Arc<LightBrick>>,
+    /// That of a world, for ships in these boxes of chunks, and whether it
+    /// is all there.
+    near: NearLight,
+    near_boxes: Vec<(IVec3, IVec3)>,
+    near_done: bool,
     generation: GenerationQueue<Cube16>,
     pool: Arc<JobPool>,
     /// Whether anyone reads `feed`.
@@ -373,6 +384,7 @@ impl Voxels {
             Arc::new(JobPool::new(config).expect("threads"))
         });
         let mut lights = Vec::new();
+        let whole_sky = (config.sky && config.whole).then(|| table(LightKind::Sky));
         // There is no top that light could come in at.
         if config.sky && !config.whole {
             lights.push(Light {
@@ -397,6 +409,11 @@ impl Voxels {
         Self {
             volume,
             lights,
+            whole_sky,
+            apart: BTreeMap::new(),
+            near: NearLight::default(),
+            near_boxes: Vec::new(),
+            near_done: false,
             channels,
             blocks: setup.blocks,
             layers,
@@ -1167,6 +1184,8 @@ impl Voxels {
         if self.drawn {
             self.dirty.insert(chunk);
         }
+        self.near.forget(chunk.into());
+        self.near_done = false;
     }
 
     // ── Loading ────────────────────────────────────────────────────────
@@ -1301,6 +1320,7 @@ impl Voxels {
                 continue;
             }
             self.columns.remove(&at);
+            self.near_done = false;
             for y in self.layers.clone() {
                 let c = (at.0, y, at.1);
                 self.versions.note(c, self.volume.chunk_count());
@@ -1310,6 +1330,7 @@ impl Voxels {
                 if self.drawn {
                     self.feed.send(c, &MeshUpdate::Remove);
                 }
+                self.apart.remove(&c);
             }
         }
         let layers = self.layers.clone();
@@ -1427,6 +1448,7 @@ impl Voxels {
     /// between it and its neighbours.
     fn add_column(&mut self, cx: i32, cz: i32) {
         self.columns.insert((cx, cz));
+        self.near_done = false;
         for y in self.layers.clone() {
             self.versions.note((cx, y, cz), self.volume.chunk_count());
         }
@@ -1669,6 +1691,9 @@ impl Voxels {
                 self.dirty
                     .extend(self.volume.chunk_coords().into_iter().map(key));
             }
+            for (chunk, light) in &self.apart {
+                self.feed.send_light(*chunk, Some(light.clone()));
+            }
         }
         let done = self.remesh.poll();
         self.finish_meshes(done);
@@ -1797,7 +1822,12 @@ impl Voxels {
             &|b: u16| opaque.get(usize::from(b)).copied().unwrap_or(false),
             &mut self.scratch,
         );
+        let empty = mesh.is_none();
         self.feed.send(c, &MeshUpdate::Show { connectivity, mesh });
+        // Without geometry, a renderer forgets the light too.
+        if empty && let Some(light) = self.apart.get(&c) {
+            self.feed.send_light(c, Some(light.clone()));
+        }
     }
 
     /// Waits until everything around the viewers is loaded and lit, and
@@ -1880,4 +1910,131 @@ fn border(cx: i32, cz: i32, face: Face, y: i32, i: i32) -> IVec3 {
 
 fn ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1e3
+}
+
+// ── Light between grids ────────────────────────────────────────────────
+
+impl Voxels {
+    /// The levels for a [`GridLight`] of a ship or another
+    /// [whole](VoxelsConfig::whole) grid.
+    pub fn light_config(&self) -> LightConfig {
+        let sky = self.config.sky;
+        LightConfig {
+            max_level: FULL,
+            block_channels: self.channels.block_light.len(),
+            sky: LightConfig::default().sky.filter(|_| sky),
+            ..LightConfig::default()
+        }
+    }
+
+    /// Lets `light` look at the blocks: [`GridLight::read`]. `up` is where
+    /// the sky is, in the grid's own space.
+    pub fn read_light(&self, light: &mut GridLight<Cube16>, up: Vec3) -> bool {
+        light.read(&self.volume, self.channels.block, self, up)
+    }
+
+    /// Gives the readers of the [`feed`](Self::feed) other light for a chunk
+    /// than its geometry has, or that again with `None`.
+    pub fn show_light(&mut self, chunk: IVec3, light: Option<LightBrick>) {
+        let (chunk, light) = (key(chunk), light.map(Arc::new));
+        let had = match &light {
+            Some(light) => self.apart.insert(chunk, light.clone()),
+            None => self.apart.remove(&chunk),
+        };
+        if light.is_some() || had.is_some() {
+            self.feed.send_light(chunk, light);
+        }
+    }
+
+    /// Lets all chunks have the light of their geometry again.
+    pub fn clear_light(&mut self) {
+        for (chunk, _) in std::mem::take(&mut self.apart) {
+            self.feed.send_light(chunk, None);
+        }
+    }
+
+    /// Gives the readers of the [`feed`](Self::feed) the light of the chunks
+    /// that ships are near: `boxes` have the first chunk and one past the
+    /// last around each. At most `most` chunks are made, the nearest first;
+    /// call it every tick. Costs nothing while no ship comes near other
+    /// chunks and the light stays as it is.
+    pub fn show_near_light(&mut self, boxes: &[(IVec3, IVec3)], most: usize) {
+        if !self.drawn || self.near_done && self.near_boxes == boxes {
+            return;
+        }
+        self.near_boxes = boxes.to_vec();
+        let mut near = std::mem::take(&mut self.near);
+        let (new, gone) = near.update(boxes, most, |c| {
+            let here = self.layers.contains(&c.y) && self.has_column(c.x, c.z);
+            here.then(|| self.volume.chunk(c).map(|c| c.revision()))?
+        });
+        self.near = near;
+        self.near_done = new.len() < most;
+        for chunk in gone {
+            self.show_light(chunk, None);
+        }
+        for chunk in new {
+            self.show_light(chunk, self.light_brick(chunk));
+        }
+        self.set_light_pending(!self.near_done);
+    }
+
+    /// Tells the readers of the [`feed`](Self::feed) whether there is more
+    /// [light](Self::show_light) to come.
+    pub fn set_light_pending(&self, pending: bool) {
+        self.feed.set_light_pending(pending);
+    }
+
+    /// The light in and around a chunk, for a renderer that lights geometry
+    /// without making it again (`VoxelRenderer::set_chunk_light`). `None` if
+    /// the chunk isn't loaded.
+    pub fn light_brick(&self, chunk: IVec3) -> Option<LightBrick> {
+        let stops = |b: u32| self.lights.iter().all(|l| l.rules.dims(b as u16).is_none());
+        let sky = self.config.sky.then_some(self.channels.sky_light);
+        let lights = (&self.channels.block_light[..], sky);
+        brick_of(
+            &self.volume,
+            self.channels.block,
+            lights,
+            FULL,
+            stops,
+            chunk,
+        )
+    }
+
+    /// Whether anyone reads the [`feed`](Self::feed), as of the last step.
+    pub fn is_drawn(&self) -> bool {
+        self.drawn
+    }
+
+    /// Threads for work that takes longer than a tick.
+    pub fn jobs(&self) -> &Arc<JobPool> {
+        &self.pool
+    }
+
+    fn light_table(&self, light: LightKind) -> Option<&LightTable> {
+        let sky = light == LightKind::Sky;
+        let mut lights = self.lights.iter().filter(|l| l.sky == sky);
+        match light {
+            LightKind::Sky => lights.next().map(|l| &l.rules).or(self.whole_sky.as_ref()),
+            LightKind::Block(channel) => lights.nth(channel).map(|l| &l.rules),
+        }
+    }
+}
+
+/// What the blocks do to light.
+impl LightProperties for Voxels {
+    fn opacity(&self, block: u32, light: LightKind) -> u8 {
+        match self.light_table(light).map(|t| t.dims(block as u16)) {
+            None => 0,
+            Some(None) => u8::MAX,
+            // Every step costs 1 anyway.
+            Some(Some(1)) => 0,
+            Some(Some(cost)) => cost,
+        }
+    }
+    fn emission(&self, block: u32, channel: usize) -> u8 {
+        let table = self.light_table(LightKind::Block(channel));
+        table.map_or(0, |t| t.emission_of(block as u16))
+    }
 }

@@ -5,6 +5,7 @@ use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape};
 use quasar_components::{AssetRoot, Projection, ShaderPack, Transform};
 use quasar_math::{IVec3, Quat, Vec3};
 use quasar_render_standard::{StandardParts, StandardRenderPlugin, VoxelDrawing, screenshot};
+use quasar_runtime::Extract;
 use quasar_runtime::prelude::*;
 use quasar_systems::voxel::{VoxelOutline, VoxelWorld, Voxels, placed};
 
@@ -502,11 +503,12 @@ fn a_ship_turns_and_flies_with_its_light_and_shadow() {
     // The ground, seen from above at an angle, and a ship over it.
     game.fill([-16, -4, -16], [15, -4, 5], "white");
     let still = game.picture();
-    let far = Vec3::new(0.0, 100.0, 0.0);
+    // Beside the ground: over it, it would take some of its sky light.
+    let far = Vec3::new(100.0, 0.0, 0.0);
     let ship = ship(&mut game, far, Quat::IDENTITY, IVec3::new(4, 1, 4));
     game.app.run_ticks(1);
     let without = game.picture();
-    assert_eq!(still.0, without.0);
+    assert!(still.0 == without.0);
     let fly = |game: &mut Game, shadows: bool| {
         let world = game.app.world_mut();
         world.get_mut::<Transform>(ship).unwrap().translation = Vec3::new(-2.0, -1.0, -4.0);
@@ -521,4 +523,55 @@ fn a_ship_turns_and_flies_with_its_light_and_shadow() {
     let (casts, does_not) = (fly(&mut game, true), fly(&mut game, false));
     let shadow = darker(&casts, &does_not);
     assert!(shadow > 200, "{shadow}");
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_ship_carries_its_lamp_through_the_night() {
+    let blocks = format!("{BLOCKS}\n[[block]]\nname = \"lamp\"\ncolor = \"#ffffff\"\nlight = 14\n");
+    let mut game = game(&blocks, false);
+    // A wall in the dark, and a ship with a lamp at one end before it.
+    game.fill([-16, -16, -3], [15, 15, -3], "red");
+    let ship = ship(
+        &mut game,
+        Vec3::new(-6.0, 0.0, -1.0),
+        Quat::IDENTITY,
+        IVec3::new(4, 1, 1),
+    );
+    let world = game.app.world_mut();
+    let mut voxels = world.get_mut::<Voxels>(ship).unwrap();
+    voxels.set(IVec3::new(0, 1, 0), "lamp").unwrap();
+    for mut settings in world.query::<&mut VoxelWorld>().iter_mut(world) {
+        (settings.sky_brightness, settings.darkness) = (0.0, 0.0);
+    }
+    game.app.run_ticks(2);
+    let red = |p: &Picture, x: f32| p.at(x, 3.0, -2.0)[0];
+    let picture = game.picture();
+    let (left, right) = (red(&picture, -4.0), red(&picture, 4.0));
+    assert!(left > right + 60, "{left} {right}");
+    // The ship itself is brighter where the lamp is.
+    let along = |p: &Picture, x: f32| p.at(x, 0.5, 0.0)[1];
+    let (lamp, end) = (along(&picture, -4.7), along(&picture, -2.3));
+    assert!(lamp > end + 10, "{lamp} {end}");
+
+    // It moves with its light, and nothing new goes to who draws it.
+    let readers = [ship, game.world].map(|e| {
+        let voxels = game.app.world().get::<Voxels>(e).unwrap();
+        voxels.feed().subscribe()
+    });
+    let frame = |game: &mut Game| {
+        game.app.run_ticks(1);
+        game.app.world_mut().run_schedule(Extract);
+        let new = readers.each_ref();
+        new.map(|r| (r.take().len(), r.take_light().len()))
+    };
+    while frame(&mut game) != [(0, 0); 2] {}
+    let mut at = game.app.world_mut().get_mut::<Transform>(ship).unwrap();
+    at.translation.x = 4.0;
+    // The light of the world where it comes near other chunks.
+    let [ship, (wall, _)] = frame(&mut game);
+    assert_eq!((ship, wall), ((0, 0), 0));
+    let picture = game.picture();
+    let (left, right) = (red(&picture, -4.0), red(&picture, 4.0));
+    assert!(right > left + 60, "{left} {right}");
 }

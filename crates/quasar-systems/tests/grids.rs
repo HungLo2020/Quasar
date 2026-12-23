@@ -22,6 +22,10 @@ density = 9.0
 name = "slab"
 color = "#a0a0a0"
 height = 0.5
+[[block]]
+name = "lamp"
+color = "#ffffff"
+light = 14
 "##;
 
 struct Game {
@@ -422,6 +426,122 @@ fn ships_collide_with_each_other() {
     assert!(b - a > 3.95 && b > 15.0, "{a} {b}");
     let speeds = [one, other].map(|e| game.get::<Velocity>(e).linear.x);
     assert!((speeds[0] + speeds[1] - 8.0).abs() < 0.1, "{speeds:?}");
+}
+
+/// Red light and sky light at a point.
+fn light_here(game: &mut Game, point: Vec3) -> (u8, u8) {
+    let world = game.app.world_mut();
+    let mut grids = world.query::<(&Voxels, &GlobalTransform, Option<&VoxelLight>)>();
+    let light = light_at(point, grids.iter(world));
+    (light[0], light[3])
+}
+
+#[test]
+fn ships_and_the_world_light_each_other() {
+    let mut game = no_gravity();
+    game.ground();
+    // A closed room with a lamp on its roof, turned, over the ground.
+    let turned = Transform::from_xyz(0.0, 4.0, 0.0).with_rotation(Quat::from_rotation_y(0.5));
+    let ship = game.grid(IVec3::new(5, 4, 5), turned);
+    let mut blocks = game.blocks(ship);
+    blocks.fill(IVec3::ONE, IVec3::new(3, 2, 3), "air").unwrap();
+    blocks.set(IVec3::new(2, 4, 2), "lamp").unwrap();
+    game.app.run_ticks(2);
+    let to = |game: &Game, cell: [f32; 3]| {
+        let at = game.get::<GlobalTransform>(ship);
+        at.0.transform_point3(Vec3::from(cell))
+    };
+    // Dark inside, bright on the roof, and light from the sides below.
+    let (room, roof) = (to(&game, [2.5, 1.5, 2.5]), to(&game, [1.5, 4.5, 2.5]));
+    assert_eq!(light_here(&mut game, room), (0, 0));
+    assert_eq!(light_here(&mut game, roof), (13, 15));
+    let below = to(&game, [2.5, -0.5, 2.5]);
+    let shade = light_here(&mut game, below).1;
+    assert!((8..15).contains(&shade), "{shade}");
+    // The ground is in its shadow, and the lamp shines around it.
+    let ground = to(&game, [2.5, -3.5, 2.5]);
+    assert!(light_here(&mut game, ground).1 < 13);
+    let beside = to(&game, [7.5, 4.5, 2.5]);
+    assert_eq!(light_here(&mut game, beside), (9, 15));
+
+    // A door: light comes in.
+    let mut blocks = game.blocks(ship);
+    blocks.set(IVec3::new(0, 1, 2), "air").unwrap();
+    game.app.run_ticks(1);
+    assert!(light_here(&mut game, room).1 > 5);
+
+    // It goes, and its light with it, at once and without any work.
+    let old = game.app.world().get::<VoxelLight>(ship).unwrap();
+    let (_, around) = old.world().unwrap();
+    let world = game.app.world_mut();
+    world.get_mut::<Transform>(ship).unwrap().translation.x = 24.0;
+    game.app.run_ticks(1);
+    assert_eq!(light_here(&mut game, ground), (0, 15));
+    assert_eq!(light_here(&mut game, beside), (0, 15));
+    let there = to(&game, [7.5, 4.5, 2.5]);
+    assert_eq!(light_here(&mut game, there), (9, 15));
+    let new = game.app.world().get::<VoxelLight>(ship).unwrap();
+    assert_ne!(new.world().unwrap().1, around);
+    // On its side, the sky is on another side of it.
+    let world = game.app.world_mut();
+    let mut at = world.get_mut::<Transform>(ship).unwrap();
+    at.rotation = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    game.app.run_ticks(1);
+    let up = game.app.world().get::<VoxelLight>(ship).unwrap().up();
+    assert!(up.distance(Vec3::X) < 1e-3, "{up}");
+    let under = to(&game, [-3.5, 1.5, 1.5]);
+    assert!(light_here(&mut game, under).1 < 14);
+    game.app.world_mut().despawn(ship);
+    game.app.run_ticks(1);
+    assert_eq!(light_here(&mut game, under), (0, 15));
+}
+
+#[test]
+fn a_ship_keeps_its_light_when_worlds_come_and_go() {
+    let mut game = no_gravity();
+    let ship = game.grid(IVec3::new(3, 1, 3), Transform::from_xyz(0.0, 3.0, 0.0));
+    game.blocks(ship).set(IVec3::Y, "lamp").unwrap();
+    game.app.run_ticks(2);
+    let (below, beside) = (Vec3::new(1.5, 2.5, 1.5), Vec3::new(1.5, 4.5, 0.5));
+    let world_of = |game: &Game| game.app.world().get::<VoxelLight>(ship).unwrap().world();
+    assert_eq!(world_of(&game), None);
+    assert_eq!(light_here(&mut game, below).1, 13);
+    assert_eq!(light_here(&mut game, beside), (13, 15));
+    let ground = game.ground();
+    game.app.run_ticks(3);
+    assert_eq!(world_of(&game).unwrap().0, ground);
+    assert_eq!(light_here(&mut game, beside), (13, 15));
+    game.app.world_mut().despawn(ground);
+    game.app.run_ticks(1);
+    assert_eq!(world_of(&game), None);
+    // Its blocks are read again.
+    let mut settings = game.app.world_mut().get_mut::<VoxelWorld>(ship).unwrap();
+    settings.seed = 7;
+    game.app.run_ticks(3);
+    game.blocks(ship).set(IVec3::Y, "lamp").unwrap();
+    game.app.run_ticks(1);
+    assert_eq!(light_here(&mut game, beside).0, 13);
+    game.app.world_mut().resource_mut::<VoxelLighting>().on = false;
+    game.app.run_ticks(2);
+    assert!(game.app.world().get::<VoxelLight>(ship).is_none());
+}
+
+#[test]
+fn a_large_ship_gets_its_light_from_another_thread() {
+    let mut game = no_gravity();
+    let size = IVec3::new(100, 10, 40);
+    let ship = game.grid(size, Transform::IDENTITY);
+    let deck = Vec3::new(50.5, -0.5, 20.5);
+    for _ in 0..2000 {
+        game.app.run_ticks(1);
+        if light_here(&mut game, deck).1 == 0 {
+            let light = game.app.world().get::<VoxelLight>(ship).unwrap();
+            assert!(light.grid().is_some());
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("no light");
 }
 
 /// An arm of grids, each tied to the one before it and the first to the

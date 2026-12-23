@@ -285,8 +285,27 @@ a long one.
 it, as fast as before. Whoever only stands on it is not below it: the game
 decides who comes along, and moves them too.
 
-**Not yet.** A lamp in a ship lights the ship, not the ground beside it, and
-the sky lights all of a ship the same: inside a hull it is as bright as outside.
+**Light.** A ship is lit by the place where it is, as it moves and turns: dark
+in a cave, and dark in a closed hull until someone opens the door. Its lamps
+light the ground and the other ships around it, and it takes their sky light
+like a roof does, however high it flies. This needs no code, makes no geometry
+again and costs the same whether it flies or rests
+([numbers](voxel-world.md#light-on-ships-and-other-moving-grids)).
+
+For the light on a spot, with all that is around it, ask `light_at`:
+
+```rust
+use quasar_systems::voxel::{VoxelLight, Voxels, light_at};
+
+fn dark_places(grids: Query<(&Voxels, &GlobalTransform, Option<&VoxelLight>)>) {
+    let [red, green, blue, sky] = light_at(player, &grids); // 0 to 15
+}
+```
+
+`Voxels::light` is that of the world alone, without the ships. Worlds and ships
+light each other when they are in one level and made of the same block file. A
+ship's lamp shines through thin walls of other ships and of the world; sky
+light doesn't. The resource `VoxelLighting` turns all of it off.
 
 ## A game's own terrain
 

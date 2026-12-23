@@ -27,10 +27,11 @@
 //! chunks from their emitters, the sky and their loaded neighbors;
 //! [`LightEngine::on_edit`] relights after blocks change.
 
+use crate::grid_light::Words;
 use quasar_math::IVec3;
 use quasar_voxel::{
-    ChannelId, ChunkLayout, Cursor, Face, PropagationRules, PropagationStats, Propagator,
-    QueueDiscipline, Up, Volume,
+    ChannelId, ChunkLayout, Cursor, Face, LightBrick, PropagationRules, PropagationStats,
+    Propagator, QueueDiscipline, Raw, Storage, Up, Value, Volume,
 };
 
 /// Which light a property query is about.
@@ -473,6 +474,26 @@ impl LightEngine {
         stats
     }
 
+    /// The light in and around a chunk, for a renderer that lights geometry
+    /// without making it again (`VoxelRenderer::set_chunk_light`). `None` if
+    /// the chunk isn't loaded.
+    pub fn brick<L: ChunkLayout, P: LightProperties>(
+        &self,
+        volume: &Volume<L>,
+        channels: &LightChannels,
+        props: &P,
+        chunk: IVec3,
+    ) -> Option<LightBrick> {
+        let kinds = self.kinds(channels);
+        let max = self.config.max_level;
+        let stops = |block: u32| {
+            let mut kinds = kinds.iter();
+            kinds.all(|(kind, _)| props.opacity(block, *kind) >= max)
+        };
+        let lights = (&channels.block_light[..], channels.sky_light);
+        brick_of(volume, channels.block, lights, max, stops, chunk)
+    }
+
     /// Relights after the blocks at `cells` changed.
     pub fn on_edit<L: ChunkLayout, P: LightProperties>(
         &mut self,
@@ -494,6 +515,50 @@ impl LightEngine {
         self.propagator = propagator;
         stats
     }
+}
+
+/// The light in and around a chunk from the channels of its volume: those of
+/// block light and of sky light, up to `max`. `stops` tells whether no light
+/// gets into a block.
+pub(crate) fn brick_of<L: ChunkLayout, B: Value>(
+    volume: &Volume<L>,
+    block: ChannelId<B>,
+    (lamps, sky): (&[ChannelId<u8>], Option<ChannelId<u8>>),
+    max: u8,
+    stops: impl Fn(u32) -> bool,
+    chunk: IVec3,
+) -> Option<LightBrick> {
+    volume.chunk(chunk)?;
+    let words = Words::new(max);
+    let around: [_; 27] = std::array::from_fn(|n| {
+        let n = n as i32;
+        let there = volume.chunk(chunk + IVec3::new(n % 3, n / 3 % 3, n / 9) - 1)?;
+        let mut colors = [None; 3];
+        for (color, channel) in colors.iter_mut().zip(lamps) {
+            *color = Some(there.storage(*channel));
+        }
+        let sky = sky.map(|c| there.storage(c));
+        Some((there.storage(block), colors, sky))
+    });
+    let mut last = None;
+    let mut blocked = |block: u32| match last {
+        Some((id, bit)) if id == block => bit,
+        _ => {
+            let bit = if stops(block) { LightBrick::BLOCKED } else { 0 };
+            last = Some((block, bit));
+            bit
+        }
+    };
+    Some(LightBrick::from_chunks::<L>(|n, i| {
+        let Some((blocks, [red, green, blue], sky)) = &around[n] else {
+            return LightBrick::BLOCKED;
+        };
+        let level = |c: &Option<&Storage<u8>>| c.map(|c| c.get(i));
+        let red = level(red).unwrap_or(0);
+        let [green, blue] = [green, blue].map(|c| level(c).unwrap_or(red));
+        let light = [red, green, blue, level(sky).unwrap_or(0)];
+        words.of(light, max) | blocked(blocks.get(i).to_u32())
+    }))
 }
 
 /// The cells of `chunk` where sky light can enter: per line along the sky's

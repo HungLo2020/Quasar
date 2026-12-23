@@ -7,6 +7,7 @@ use quasar_physics::rapier3d::prelude::{
     ColliderBuilder, PhysicsWorld as RapierWorld, Pose, RigidBodyBuilder, RigidBodyHandle,
 };
 use quasar_physics::voxel3::{Cell, EDGE, Solid, VoxelGrid, VoxelMass, set_weight};
+use quasar_render_voxel::LightReach;
 use quasar_voxel::{
     AIR, BlockChannels, ChannelId, Cube16, EditBatch, EditOptions, Face, Grid, GridId, GridKind,
     GridTransform, Orientation, RayHit, Schema, Snapshot, StorageKind, TieBreak, Volume,
@@ -16,6 +17,7 @@ use quasar_voxel_mesh::{
     CatalogFaces, CatalogLayers, CatalogModels, CulledInput, CulledModelExtractor, MeshBuffers,
     VertexShade,
 };
+use quasar_voxel_world::{GridLight, LightConfig, LightKind, LightProperties};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -25,6 +27,10 @@ pub struct Ship {
     pub grid: Grid<Cube16>,
     pub body: RigidBodyHandle,
     solid: VoxelGrid<()>,
+    /// The light of its own lamps and its shade.
+    pub light: GridLight<Cube16>,
+    /// The way to the sky, in its own space.
+    up: Vec3,
     meshed: BTreeSet<(i32, i32, i32)>,
     dirty: BTreeSet<(i32, i32, i32)>,
 }
@@ -88,6 +94,17 @@ fn key(c: IVec3) -> (i32, i32, i32) {
     (c.x, c.y, c.z)
 }
 
+/// Solid blocks stop light, lamps give it. Slopes and windows let it by.
+impl LightProperties for ShipContent {
+    fn opacity(&self, block: u32, _: LightKind) -> u8 {
+        let solid = self.opaque.get(block as usize).copied().unwrap_or(false);
+        if solid { u8::MAX } else { 0 }
+    }
+    fn emission(&self, block: u32, _: usize) -> u8 {
+        self.catalog.get(block as u16).map_or(0, |b| b.emission)
+    }
+}
+
 impl Fleet {
     pub fn new(content: Arc<ShipContent>) -> Self {
         let mut schema = Schema::new();
@@ -133,6 +150,8 @@ impl Fleet {
             grid,
             body,
             solid: VoxelGrid::on_body(Vec3::splat(SHIP_CELL as f32), body, Pose::IDENTITY),
+            light: GridLight::new(LightConfig::default()),
+            up: Vec3::Y,
             meshed: BTreeSet::new(),
             dirty: chunks.iter().copied().map(key).collect(),
         };
@@ -229,6 +248,53 @@ impl Fleet {
             Vec3::ZERO,
             Vec3::new(0.0, 0.02, 0.0),
         )
+    }
+
+    /// Builds a small lander that hovers at `position`, turning slowly, with
+    /// `up` above it: a plate with a lamp in its middle and a cabin on top.
+    pub fn spawn_lander(&mut self, world: &mut RapierWorld, position: DVec3, up: Vec3) -> usize {
+        let b = self.content.blocks;
+        let mut volume = Volume::<Cube16>::with_schema(self.schema.clone());
+        let mut batch = EditBatch::new();
+        for z in -1..=1 {
+            for x in -1..=1 {
+                let middle = x == 0 && z == 0;
+                let block = if middle { b.light } else { b.armor };
+                batch.set(self.ch.block, IVec3::new(x, 0, z), block);
+            }
+        }
+        for z in 0..=1 {
+            let block = if z == 1 { b.window } else { b.dark };
+            batch.set(self.ch.block, IVec3::new(0, 1, z), block);
+        }
+        volume.apply(&batch, EditOptions::default());
+        let turn = DQuat::from_rotation_arc(DVec3::Y, up.as_dvec3());
+        let transform = GridTransform::new(position, turn);
+        self.add_ship(world, volume, transform, Vec3::ZERO, up * 0.2)
+    }
+
+    /// Follows the light of the ships' own lamps and shade. `up` tells the
+    /// way to the sky at a place. It only changes with their blocks and when
+    /// one tips over: the renderer puts it together with the light of the
+    /// planet and the other ships where they are ([`reaches`](Self::reaches)).
+    pub fn update_light(&mut self, up: impl Fn(DVec3) -> Vec3) {
+        for ship in &mut self.ships {
+            let at = ship.grid.transform;
+            ship.up = (at.rotation.inverse() * up(at.position).as_dvec3()).as_vec3();
+            let volume = &ship.grid.volume;
+            ship.light
+                .update(volume, self.ch.block, &*self.content, ship.up);
+        }
+    }
+
+    /// The light of each ship on all that is around it.
+    pub fn reaches(&self) -> impl Iterator<Item = LightReach> {
+        self.ships.iter().map(|ship| LightReach {
+            of: ship.grid.id,
+            on: None,
+            chunks: ship.light.chunks(),
+            sky: Some(ship.up),
+        })
     }
 
     /// Copies body poses into grid transforms.
@@ -383,7 +449,8 @@ impl Fleet {
         true
     }
 
-    /// Meshes dirty chunks of every ship and reports grid transforms.
+    /// Meshes dirty chunks of every ship and reports grid transforms and
+    /// light.
     pub fn update_meshes(&mut self, out: &mut Vec<GeometryUpdate>) {
         let content = self.content.clone();
         for ship in &mut self.ships {
@@ -392,6 +459,7 @@ impl Fleet {
                 transform: ship.grid.transform,
                 cell_size: SHIP_CELL,
             });
+            let relit = ship.light.take_changed();
             let dirty: Vec<_> = std::mem::take(&mut ship.dirty).into_iter().collect();
             for c in dirty {
                 let coord = IVec3::new(c.0, c.1, c.2);
@@ -403,21 +471,13 @@ impl Fleet {
                 ship.grid
                     .volume
                     .snapshot(self.ch.orientation, coord, 1, &mut orientation);
-                // Ships are lit by the sun, not baked light: full sky light.
-                let mut sky = Snapshot::new();
-                sky.fill_with(
-                    blocks.edge(),
-                    blocks.pad(),
-                    coord,
-                    vec![15u8; blocks.data().len()],
-                );
                 let mut mesh = MeshBuffers::new();
                 self.extractor.extract(
                     CulledInput {
                         blocks: &blocks,
                         orientation: Some(&orientation),
                         block_light: None,
-                        sky_light: Some(&sky),
+                        sky_light: None,
                         colour_light: None,
                         opaque: &content.opaque,
                     },
@@ -454,6 +514,13 @@ impl Fleet {
                         mesh,
                     });
                 }
+            }
+            for chunk in relit {
+                out.push(GeometryUpdate::Light {
+                    grid: ship.grid.id,
+                    chunk,
+                    light: ship.light.brick(chunk),
+                });
             }
         }
     }

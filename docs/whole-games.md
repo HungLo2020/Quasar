@@ -329,7 +329,12 @@ player, and zero follows them:
   `app.follow_origin(|home: &mut Home, by| home.0 -= by)`. Everything else can
   listen for `OriginMoved`.
 * On a server with players far apart in one level, only what is near the first
-  of them has fine numbers.
+  of them has fine numbers. Give each group that is far from the others a
+  `Level` of its own, with its own `MovingOrigin`: a level has its own physics
+  and its own zero. They can share ground that the game keeps, by a
+  `SolidBlocks` over the same `BlockSource` in each. When groups meet,
+  `move_to_level` brings things over, to
+  `Origins::to_local(level, world_position.0)`, and they keep their speed.
 
 Games that don't use it pay nothing.
 

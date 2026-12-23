@@ -1,7 +1,7 @@
 //! From blocks to geometry, and from the world to whoever draws it.
 use super::BlockSet;
 use quasar_math::IVec3;
-use quasar_voxel::{ChannelId, Snapshot};
+use quasar_voxel::{ChannelId, LightBrick, Snapshot};
 use quasar_voxel_mesh::{
     CatalogFaces, CatalogLayers, CatalogModels, CulledInput, CulledModelExtractor, MeshBuffers,
     VertexShade,
@@ -100,8 +100,11 @@ struct Queue {
     /// Nothing was sent to this reader yet.
     fresh: bool,
     updates: BTreeMap<Key, MeshUpdate>,
+    lights: BTreeMap<Key, Option<Arc<LightBrick>>>,
     /// Chunks still being meshed.
     pending: usize,
+    /// There is more light to come.
+    dark: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -151,10 +154,22 @@ impl MeshFeed {
         }
     }
 
+    pub(super) fn send_light(&self, chunk: Key, light: Option<Arc<LightBrick>>) {
+        for reader in self.readers() {
+            lock(&reader).lights.insert(chunk, light.clone());
+        }
+    }
+
     /// The most updates a reader has not taken yet.
     pub(super) fn backlog(&self) -> usize {
         let backlog = |r: &Arc<Mutex<Queue>>| lock(r).updates.len();
         self.readers().iter().map(backlog).max().unwrap_or(0)
+    }
+
+    pub(super) fn set_light_pending(&self, pending: bool) {
+        for reader in self.readers() {
+            lock(&reader).dark = pending;
+        }
     }
 
     pub(super) fn set_pending(&self, pending: usize) {
@@ -178,9 +193,20 @@ impl MeshReader {
         updates.into_iter().map(update).collect()
     }
 
-    /// Whether loaded chunks are still on their way.
+    /// Takes the light that is new since the last time, of a ship's chunks
+    /// and of a world's where [ships are near](crate::grid_light), also of
+    /// chunks without geometry. It counts instead of what is in the
+    /// geometry until there is `None` for the chunk or it is removed. Call
+    /// it after [`take`](Self::take).
+    pub fn take_light(&self) -> Vec<(IVec3, Option<Arc<LightBrick>>)> {
+        let lights = std::mem::take(&mut lock(&self.queue).lights);
+        let light = |((x, y, z), l)| (IVec3::new(x, y, z), l);
+        lights.into_iter().map(light).collect()
+    }
+
+    /// Whether loaded chunks or their light are still on their way.
     pub fn is_waiting(&self) -> bool {
         let queue = lock(&self.queue);
-        queue.fresh || queue.pending > 0 || !queue.updates.is_empty()
+        queue.fresh || queue.dark || queue.pending > 0 || !queue.updates.is_empty()
     }
 }
