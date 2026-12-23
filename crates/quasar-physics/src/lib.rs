@@ -22,6 +22,9 @@
 //! - `events` (default): collect Rapier collision/contact-force events during
 //!   stepping through `std::sync::mpsc` channels.
 //! - `model-assets`: optional decoded-model bounds and explicit cylinder fitting (3D).
+//! - `vehicles`: wheels and tracks for a body in 3D, `vehicle3::Vehicle`.
+//! - `voxel`: worlds of blocks as ground, and bodies made of blocks, in
+//!   `voxel3`.
 //! - `spatial`: opt-in conversions and collider index construction using
 //!   `quasar-spatial`. No dependency exists in the other direction.
 //! - `enhanced-determinism`: forwards Rapier's feature of the same name.
@@ -53,4 +56,6 @@ pub use rapier2d;
 #[cfg(feature = "dim3")]
 pub use rapier3d;
 
-pub use common::{MAX_FIXED_DT, PhysicsError, PhysicsEvents, StepConfig, StepReport, WorldConfig};
+pub use common::{
+    MAX_FIXED_DT, PhysicsError, PhysicsEvents, StepConfig, StepReport, WorldConfig, same_place,
+};

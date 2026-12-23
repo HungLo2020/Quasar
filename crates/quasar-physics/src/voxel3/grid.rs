@@ -1,5 +1,6 @@
 use super::VoxelMass;
 use crate::dim3::{Moved, Mover};
+use crate::same_place;
 use quasar_math::{Affine3A, DVec3, IVec3, Mat3, Quat, Vec3};
 use quasar_voxel::{CellHit, Face, TieBreak, moved_bounds, traverse};
 use rapier3d::dynamics::{MassProperties, RigidBody, RigidBodyHandle, RigidBodySet};
@@ -302,6 +303,7 @@ struct Chunk {
 
 /// The chunks that something near needs.
 struct Claim {
+    /// Within the layers that there were.
     first: IVec3,
     last: IVec3,
     /// The chunk it is in.
@@ -312,10 +314,10 @@ struct Claim {
     seen: u64,
 }
 
-/// The chunks a claim is about, within the layers that there are.
-fn chunks_of(claim: &Claim, layers: &Range<i32>) -> impl Iterator<Item = [i32; 3]> + use<> {
+/// The chunks a claim is about.
+fn chunks_of(claim: &Claim) -> impl Iterator<Item = [i32; 3]> + use<> {
     let (first, last) = (claim.first, claim.last);
-    (first.y.max(layers.start)..=last.y.min(layers.end - 1)).flat_map(move |y| {
+    (first.y..=last.y).flat_map(move |y| {
         (first.z..=last.z).flat_map(move |z| (first.x..=last.x).map(move |x| [x, y, z]))
     })
 }
@@ -830,8 +832,8 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         self.place * Pose::from_translation((first - self.base).as_vec3() * self.scale)
     }
 
-    /// What `mover` can reach, unless it is nowhere.
-    fn claim(&self, mover: &Mover<K>, inside: &Affine3A) -> Option<Claim> {
+    /// What `mover` can reach in `layers`, unless it is nowhere.
+    fn claim(&self, mover: &Mover<K>, inside: &Affine3A, layers: &Range<i32>) -> Option<Claim> {
         let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
         for corner in 0..8 {
             let pick = |bit: u32, axis: usize| {
@@ -851,7 +853,10 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         let center = self.base + inside.transform_point3(mover.center).floor().as_ivec3();
         let (middle, _) = split(center);
         let cells = [lo - AHEAD, hi + AHEAD].map(|v| self.base + v.floor().as_ivec3());
-        let [first, last] = cells.map(|c| split(c).0.clamp(middle - FARTHEST, middle + FARTHEST));
+        let [mut first, mut last] =
+            cells.map(|c| split(c).0.clamp(middle - FARTHEST, middle + FARTHEST));
+        first.y = first.y.max(layers.start);
+        last.y = last.y.min(layers.end - 1);
         Some(Claim {
             first,
             last,
@@ -881,7 +886,7 @@ impl<K: Copy + Ord> VoxelGrid<K> {
                 old.seen = self.round;
                 continue;
             }
-            let Some(new) = self.claim(mover, &inside) else {
+            let Some(new) = self.claim(mover, &inside, &layers) else {
                 continue;
             };
             if missing(&new) {
@@ -895,7 +900,7 @@ impl<K: Copy + Ord> VoxelGrid<K> {
             }
             if old.is_none_or(|old| (old.first, old.last) != (new.first, new.last)) {
                 self.busy = true;
-                for at in chunks_of(&new, &layers) {
+                for at in chunks_of(&new) {
                     let stale = || Chunk {
                         stale: true,
                         ..Chunk::default()
@@ -904,7 +909,7 @@ impl<K: Copy + Ord> VoxelGrid<K> {
                     chunk.near += 1;
                     chunk.idle = 0;
                 }
-                for at in old.into_iter().flat_map(|old| chunks_of(old, &layers)) {
+                for at in old.into_iter().flat_map(|old| chunks_of(old)) {
                     if let Some(chunk) = self.chunks.get_mut(&at) {
                         chunk.near -= 1;
                     }
@@ -918,7 +923,7 @@ impl<K: Copy + Ord> VoxelGrid<K> {
                 return true;
             }
             self.busy = true;
-            for at in chunks_of(claim, &layers) {
+            for at in chunks_of(claim) {
                 if let Some(chunk) = self.chunks.get_mut(&at) {
                     chunk.near -= 1;
                 }
@@ -1176,8 +1181,8 @@ fn ask(source: &dyn BlockSource, chunk: IVec3) -> Solid {
 }
 
 fn is_near(a: &Pose, b: &Pose) -> bool {
-    let room = 1e-4 * a.translation.abs().max_element().max(1.0);
-    a.translation.abs_diff_eq(b.translation, room) && a.rotation.dot(b.rotation).abs() > 1.0 - 1e-6
+    same_place(a.translation.to_array(), b.translation.to_array(), 1e-4)
+        && a.rotation.dot(b.rotation).abs() > 1.0 - 1e-6
 }
 
 /// Gives a body the weight of its grids, instead of that of its colliders. It
