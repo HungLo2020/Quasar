@@ -99,7 +99,9 @@ chunk columns), so a large streamed world is not hundreds of thousands of
 small files. The format is Quasar's own; cell bytes come from the game's
 codec, so compression stays the codec's choice. Writes are copy-on-write per
 cell (new data goes to free sectors first, then the table entry moves), so a
-crash mid-write leaves the old cell intact. Each cell keeps a last-write
+game that crashes in the middle of a write leaves the old cell or the new one.
+What was synced also survives a power cut: old data is only overwritten after
+the next sync. Each cell keeps a last-write
 timestamp, and a cell larger than `max_in_region` goes to its own overflow
 file.
 
@@ -109,7 +111,7 @@ queued writes), `save` and `delete` are queued and coalesced (a cell saved
 many times between writes is written once), a load of a cell with a write
 still waiting is answered from that write, `prefetch` warms cells ahead of
 need, `flush` is a barrier for save points and shutdown, failed writes come
-back through `take_errors`, and `stats` counts the work.
+back through `take_errors` (also when the store or an encoder panicked), and `stats` counts the work.
 
 Encoding can move to the worker too. `save_with(level, cell, encode)` takes
 a closure that builds the bytes on the worker thread, so the tick only hands

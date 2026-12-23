@@ -103,6 +103,20 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The folder of a level, for a name that is safe to be one.
+pub(crate) fn level_dir(root: &Path, level: &str) -> Result<PathBuf, StoreError> {
+    let ok = !level.is_empty()
+        && level != "."
+        && level != ".."
+        && level
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    if !ok {
+        return Err(StoreError::BadLevelName(level.to_owned()));
+    }
+    Ok(root.join(level))
+}
+
 /// Writes a whole file so that a crash leaves the old one or the new one: a
 /// temporary file beside it, synced, then renamed over it.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -180,21 +194,8 @@ impl DirStore {
         &self.root
     }
 
-    fn level_dir(&self, level: &str) -> Result<PathBuf, StoreError> {
-        let ok = !level.is_empty()
-            && level != "."
-            && level != ".."
-            && level
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
-        if !ok {
-            return Err(StoreError::BadLevelName(level.to_owned()));
-        }
-        Ok(self.root.join(level))
-    }
-
     fn path(&self, level: &str, cell: Cell) -> Result<PathBuf, StoreError> {
-        Ok(self.level_dir(level)?.join(format!(
+        Ok(level_dir(&self.root, level)?.join(format!(
             "{}.{}.{}.{}",
             cell.x, cell.y, cell.z, self.extension
         )))
@@ -233,7 +234,7 @@ impl CellStore for DirStore {
     }
 
     fn cells(&self, level: &str) -> Result<Vec<Cell>, StoreError> {
-        let dir = self.level_dir(level)?;
+        let dir = level_dir(&self.root, level)?;
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),

@@ -37,7 +37,8 @@
 //!   and the store has synced.
 //! * Failed writes are kept for the tick to read
 //!   ([`take_errors`](StoreWorker::take_errors)); failed loads come back in
-//!   their handle.
+//!   their handle. A panic in the store or in a closure that builds bytes
+//!   is such a failure too, and the worker goes on.
 //!
 //! The worker is format-agnostic: a game that must read or write an
 //! existing save format implements [`CellStore`] for it and gets the same
@@ -47,28 +48,47 @@ use crate::cell::Cell;
 use crate::store::{CellStore, StoreError};
 use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::{
+    Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard,
+    RwLockWriteGuard,
+};
 use std::thread::{self, JoinHandle};
 
 type Key = (String, Cell);
 
 type Encode = Box<dyn FnOnce() -> Vec<u8> + Send>;
 
+/// Runs code of the store or the game, with a panic as an error.
+fn guarded<T>(run: impl FnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
+    panic::catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|panic| {
+        let text = panic.downcast_ref::<String>().map(String::as_str);
+        let text = text.or(panic.downcast_ref::<&str>().copied());
+        Err(other(format!("a panic: {}", text.unwrap_or("no message"))))
+    })
+}
+
+fn other(text: String) -> StoreError {
+    StoreError::Io(std::io::Error::other(text))
+}
+
 /// A write whose bytes are built on demand, once.
 struct Deferred {
     encode: Mutex<Option<Encode>>,
-    bytes: OnceLock<Arc<Vec<u8>>>,
+    /// The bytes, or why there are none.
+    bytes: OnceLock<Result<Arc<Vec<u8>>, String>>,
     value: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl Deferred {
-    fn bytes(&self) -> Arc<Vec<u8>> {
-        self.bytes
-            .get_or_init(|| {
-                let encode = self.encode.lock().expect("deferred write").take();
-                Arc::new(encode.map(|encode| encode()).unwrap_or_default())
-            })
-            .clone()
+    fn bytes(&self) -> Result<Arc<Vec<u8>>, StoreError> {
+        let bytes = self.bytes.get_or_init(|| {
+            let encode = self.encode.lock().expect("deferred write").take();
+            guarded(|| Ok(encode.map(|encode| encode()).unwrap_or_default()))
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        });
+        bytes.clone().map_err(other)
     }
 }
 
@@ -96,9 +116,17 @@ enum LoadedInner {
 impl Loaded {
     /// The cell's bytes. For a deferred write this builds them if neither
     /// the worker nor an earlier call has (each write is encoded once).
+    ///
+    /// # Panics
+    ///
+    /// If building them panics or did.
     pub fn bytes(&self) -> Arc<Vec<u8>> {
+        self.try_bytes().unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    fn try_bytes(&self) -> Result<Arc<Vec<u8>>, StoreError> {
         match &self.0 {
-            LoadedInner::Bytes(bytes) => bytes.clone(),
+            LoadedInner::Bytes(bytes) => Ok(bytes.clone()),
             LoadedInner::Pending(deferred) => deferred.bytes(),
         }
     }
@@ -124,7 +152,8 @@ impl std::fmt::Debug for Loaded {
         match &self.0 {
             LoadedInner::Bytes(bytes) => write!(f, "Loaded::Bytes({} bytes)", bytes.len()),
             LoadedInner::Pending(deferred) => match deferred.bytes.get() {
-                Some(bytes) => write!(f, "Loaded::Pending({} bytes)", bytes.len()),
+                Some(Ok(bytes)) => write!(f, "Loaded::Pending({} bytes)", bytes.len()),
+                Some(Err(error)) => write!(f, "Loaded::Pending({error})"),
                 None => f.write_str("Loaded::Pending(not encoded)"),
             },
         }
@@ -132,6 +161,10 @@ impl std::fmt::Debug for Loaded {
 }
 
 type LoadResult = Result<Option<Loaded>, StoreError>;
+
+fn bytes_of(loaded: LoadResult) -> Result<Option<Arc<Vec<u8>>>, StoreError> {
+    loaded?.map(|loaded| loaded.try_bytes()).transpose()
+}
 
 struct Slot {
     result: Mutex<Option<LoadResult>>,
@@ -182,14 +215,12 @@ impl LoadHandle {
     /// has no such cell, or the store's error. Takes the result: later
     /// calls return `None`.
     pub fn try_take(&self) -> Option<Result<Option<Arc<Vec<u8>>>, StoreError>> {
-        self.try_take_loaded()
-            .map(|result| result.map(|loaded| loaded.map(|loaded| loaded.bytes())))
+        self.try_take_loaded().map(bytes_of)
     }
 
     /// Waits for the result and takes it.
     pub fn wait(self) -> Result<Option<Arc<Vec<u8>>>, StoreError> {
-        self.wait_loaded()
-            .map(|loaded| loaded.map(|loaded| loaded.bytes()))
+        bytes_of(self.wait_loaded())
     }
 
     /// Like [`try_take`](Self::try_take), but a cell answered from a
@@ -299,6 +330,17 @@ struct Shared<S> {
     work: Condvar,
     /// Signals waiters (flush).
     done: Condvar,
+}
+
+impl<S> Shared<S> {
+    // A store that panicked goes on with what it has.
+    fn read(&self) -> RwLockReadGuard<'_, S> {
+        self.store.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, S> {
+        self.store.write().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// A [`CellStore`] run on a background thread (see the module docs).
@@ -484,8 +526,8 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
             self.lock().stats.loads_from_pending += 1;
             return Ok(waiting);
         }
-        let store = self.shared.store.read().expect("store");
-        store
+        self.shared
+            .read()
             .read(level, cell)
             .map(|bytes| bytes.map(|bytes| Loaded(LoadedInner::Bytes(Arc::new(bytes)))))
     }
@@ -495,7 +537,7 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
     /// finished, not the waiting ones: check [`pending`](Self::pending)
     /// first for a cell that may have one.
     pub fn read_with<R>(&self, f: impl FnOnce(&S) -> R) -> R {
-        f(&self.shared.store.read().expect("store"))
+        f(&self.shared.read())
     }
 
     /// Starts loading many cells (in the order given).
@@ -525,21 +567,28 @@ impl<S: CellStore + Send + Sync + 'static> StoreWorker<S> {
     }
 
     /// Runs `f` on the store on the worker thread after every write queued
-    /// so far, and waits for its result (listings, maintenance).
+    /// so far, and waits for its result (listings, maintenance). A panic of
+    /// `f` comes out here.
     pub fn with_store<R: Send + 'static>(&self, f: impl FnOnce(&mut S) -> R + Send + 'static) -> R {
         let slot = Arc::new((Mutex::new(None), Condvar::new()));
         let result = slot.clone();
         let mut state = self.lock();
         state.jobs.push_back(Box::new(move |store| {
-            *result.0.lock().expect("job") = Some(f(store));
+            let value = panic::catch_unwind(AssertUnwindSafe(|| f(store)));
+            *result.0.lock().expect("job") = Some(value);
             result.1.notify_all();
         }));
         drop(state);
         self.shared.work.notify_one();
         let mut value = slot.0.lock().expect("job");
         loop {
-            if let Some(value) = value.take() {
-                return value;
+            match value.take() {
+                Some(Ok(value)) => return value,
+                Some(Err(panic)) => {
+                    drop(value);
+                    panic::resume_unwind(panic);
+                }
+                None => {}
             }
             value = slot.1.wait(value).expect("job");
         }
@@ -615,22 +664,18 @@ impl<S: CellStore + Send + Sync + 'static> Drop for StoreWorker<S> {
     }
 }
 
-fn read<S: CellStore>(store: &RwLock<S>, load: &LoadHandle) {
-    let result = store
-        .read()
-        .expect("store")
-        .read(load.level(), load.cell())
+fn read<S: CellStore>(shared: &Shared<S>, load: &LoadHandle) {
+    let result = guarded(|| shared.read().read(load.level(), load.cell()))
         .map(|bytes| bytes.map(|bytes| Loaded(LoadedInner::Bytes(Arc::new(bytes)))));
     load.resolve(result);
 }
 
 fn run<S: CellStore>(shared: &Shared<S>) {
-    let store = &shared.store;
     let mut state = shared.state.lock().expect("store worker");
     loop {
         if let Some(load) = state.loads.pop_front() {
             drop(state);
-            read(store, &load);
+            read(shared, &load);
             state = shared.state.lock().expect("store worker");
             state.stats.loads += 1;
             continue;
@@ -639,7 +684,7 @@ fn run<S: CellStore>(shared: &Shared<S>) {
             let (key, write) = match op {
                 Op::Load(load) => {
                     drop(state);
-                    read(store, &load);
+                    read(shared, &load);
                     state = shared.state.lock().expect("store worker");
                     state.stats.loads += 1;
                     continue;
@@ -664,18 +709,19 @@ fn run<S: CellStore>(shared: &Shared<S>) {
             drop(state);
             // Encode before taking the lock, so readers don't wait on it.
             let bytes = match &write {
-                Write::Deferred(deferred) => Some(deferred.bytes()),
-                _ => None,
+                Write::Bytes(bytes) => Ok(Some(bytes.clone())),
+                Write::Deferred(deferred) => deferred.bytes().map(Some),
+                Write::Delete => Ok(None),
             };
-            let result = {
-                let mut store = store.write().expect("store");
-                match (&write, &bytes) {
-                    (Write::Bytes(bytes), _) | (_, Some(bytes)) => {
-                        store.write(&key.0, key.1, bytes)
+            let result = bytes.and_then(|bytes| {
+                guarded(|| {
+                    let mut store = shared.write();
+                    match bytes {
+                        Some(bytes) => store.write(&key.0, key.1, &bytes),
+                        None => store.delete(&key.0, key.1).map(|_| ()),
                     }
-                    _ => store.delete(&key.0, key.1).map(|_| ()),
-                }
-            };
+                })
+            });
             state = shared.state.lock().expect("store worker");
             state.in_flight -= 1;
             state.flying = None;
@@ -687,14 +733,14 @@ fn run<S: CellStore>(shared: &Shared<S>) {
         }
         if let Some(job) = state.jobs.pop_front() {
             drop(state);
-            job(&mut store.write().expect("store"));
+            job(&mut shared.write());
             state = shared.state.lock().expect("store worker");
             continue;
         }
         if state.synced < state.sync_requested {
             let target = state.sync_requested;
             drop(state);
-            let result = store.write().expect("store").sync();
+            let result = guarded(|| shared.write().sync());
             state = shared.state.lock().expect("store worker");
             if let Err(error) = result {
                 state.errors.push((String::new(), Cell::default(), error));
