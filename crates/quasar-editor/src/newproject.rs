@@ -439,9 +439,18 @@ pub fn check_name(name: &str) -> Result<(), String> {
 /// The template's text with `mygame` renamed to `name`.
 pub fn rename(text: &str, name: &str) -> String {
     let ident = name.replace('-', "_");
-    text.replace("mygame-editor", &format!("{name}-editor"))
-        .replace("mygame::", &format!("{ident}::"))
-        .replace("mygame", name)
+    let mut pieces = text.split("mygame");
+    let mut out = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        // A path in code; everywhere else the package's name.
+        out.push_str(if piece.starts_with("::") {
+            &ident
+        } else {
+            name
+        });
+        out.push_str(piece);
+    }
+    out
 }
 
 /// Makes the project. Refuses a folder that has files in it.
@@ -504,11 +513,8 @@ pub fn create(new: &NewProject) -> Result<Created, String> {
                     .replace("parry3d", "parry2d");
             }
         }
-        if path == "README.md" {
-            text = text.replace("mygame", &name);
-            if title != name {
-                text = text.replacen(&format!("# {name}"), &format!("# {title}"), 1);
-            }
+        if path == "README.md" && title != name {
+            text = text.replacen(&format!("# {name}"), &format!("# {title}"), 1);
         }
         if path == "game/src/main.rs" && title != name {
             text = text.replacen(
@@ -623,11 +629,8 @@ impl RecentProjects {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+        crate::docs::save(path, (text + "\n").as_bytes())
     }
 
     /// Puts `root` first (once).
@@ -958,6 +961,16 @@ mod tests {
             rename("run -p mygame-editor --", "space-game"),
             "run -p space-game-editor --"
         );
+    }
+
+    #[test]
+    fn a_name_may_hold_the_templates_own() {
+        let text = "mygame = 1; mygame-editor; mygame::root()";
+        for name in ["mygame2", "my-mygame", "mygame-demo"] {
+            let code = name.replace('-', "_");
+            let expected = format!("{name} = 1; {name}-editor; {code}::root()");
+            assert_eq!(rename(text, name), expected);
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Read-only views of a scene: the hierarchy and the inspector's fields.
-use quasar_scene::Scene;
+use quasar_scene::{Node, Scene};
 use serde_json::{Number, Value, json};
+use std::collections::HashMap;
 
 /// One row of the hierarchy (tree order: each node, then its children in
 /// document order).
@@ -32,26 +33,25 @@ impl HierarchyRow {
 
 /// The scene's hierarchy in tree order.
 pub fn hierarchy(scene: &Scene) -> Vec<HierarchyRow> {
-    fn visit(scene: &Scene, parent: Option<&str>, depth: usize, out: &mut Vec<HierarchyRow>) {
-        for node in scene.nodes.iter().filter(|n| n.parent.as_deref() == parent) {
-            out.push(HierarchyRow {
-                depth,
-                id: node.id.clone(),
-                name: node.name.clone(),
-                instance: node.instance.as_ref().map(|i| i.scene.clone()),
-                children: scene
-                    .nodes
-                    .iter()
-                    .filter(|n| n.parent.as_deref() == Some(node.id.as_str()))
-                    .count(),
-            });
-            if depth < 256 {
-                visit(scene, Some(&node.id), depth + 1, out);
-            }
-        }
+    let mut children: HashMap<Option<&str>, Vec<&Node>> = HashMap::new();
+    for node in &scene.nodes {
+        let of = children.entry(node.parent.as_deref()).or_default();
+        of.push(node);
     }
-    let mut rows = Vec::new();
-    visit(scene, None, 0, &mut rows);
+    let mut rows = Vec::with_capacity(scene.nodes.len());
+    let top = children.get(&None).into_iter().flatten();
+    let mut next: Vec<(usize, &Node)> = top.rev().map(|n| (0, *n)).collect();
+    while let Some((depth, node)) = next.pop() {
+        let below = children.get(&Some(&node.id)).map_or(&[][..], Vec::as_slice);
+        rows.push(HierarchyRow {
+            depth,
+            id: node.id.clone(),
+            name: node.name.clone(),
+            instance: node.instance.as_ref().map(|i| i.scene.clone()),
+            children: below.len(),
+        });
+        next.extend(below.iter().rev().map(|n| (depth + 1, *n)));
+    }
     rows
 }
 
@@ -184,5 +184,32 @@ pub fn parse_input(kind: FieldKind, old: &Value, text: &str) -> Result<Value, St
         FieldKind::String => Ok(Value::String(text.to_owned())),
         FieldKind::Asset => Ok(json!({ "$asset": text })),
         FieldKind::Json => serde_json::from_str(text).map_err(|e| e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_big_and_deep_scene_is_listed_whole() {
+        let mut scene = Scene::new("deep");
+        let count = 20_000;
+        for i in 0..count {
+            scene.nodes.push(Node {
+                id: format!("n{i}"),
+                // A chain, and leaves on its first node.
+                parent: match i {
+                    0 => None,
+                    1..=1000 => Some(format!("n{}", i - 1)),
+                    _ => Some("n0".into()),
+                },
+                ..Node::default()
+            });
+        }
+        let rows = hierarchy(&scene);
+        assert_eq!(rows.len(), count);
+        assert_eq!((rows[0].children, rows[1000].depth), (count - 1000, 1000));
+        assert_eq!(rows[1001].id, "n1001");
     }
 }

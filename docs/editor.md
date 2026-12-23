@@ -1064,3 +1064,4 @@ The bench drives the same `Workbench` the window shows, so it measures the
 CPU side of a frame; the GPU then draws only the frames the redraw check
 lets through (`idle_redraws` counts those). The idle and overlay numbers
 are timed on the CPU, not on a GPU.
+| One field, as a drag in the inspector sets it (10,000 nodes) | `field_p99_ms` | 1 ms | 0.08 ms |
