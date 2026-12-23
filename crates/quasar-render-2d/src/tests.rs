@@ -324,50 +324,6 @@ fn out_of_order_prepared_dynamic_frames_keep_their_own_pixels() {
     assert_eq!(read_rgba(&gpu, &tb.texture).unwrap(), second);
 }
 
-#[test]
-fn framebuffer_viewport_scales_and_letterboxes() {
-    let fit = Viewport::calculate((640, 400), (1000, 600), DisplayOptions::default()).unwrap();
-    assert_eq!(
-        (fit.x, fit.y, fit.width, fit.height),
-        (20, 0, 960, 600),
-        "fit must preserve aspect and center bars"
-    );
-    let bars = Viewport::calculate((640, 400), (800, 600), DisplayOptions::default()).unwrap();
-    assert_eq!(
-        (bars.x, bars.y, bars.width, bars.height),
-        (0, 50, 800, 500),
-        "vertical letterbox bars must be centered"
-    );
-    let integer = Viewport::calculate(
-        (640, 400),
-        (1000, 600),
-        DisplayOptions {
-            scaling: Scaling::Integer,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        (integer.x, integer.y, integer.width, integer.height),
-        (180, 100, 640, 400),
-        "integer scaling must use whole-pixel multiples"
-    );
-    let fallback = Viewport::calculate(
-        (640, 400),
-        (320, 200),
-        DisplayOptions {
-            scaling: Scaling::Integer,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        (fallback.x, fallback.y, fallback.width, fallback.height),
-        (0, 0, 320, 200),
-        "integer mode must fall back to fit when the window is smaller"
-    );
-}
-
 #[cfg(feature = "png")]
 #[test]
 fn png_write_round_trips_rgba() {

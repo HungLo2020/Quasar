@@ -1,4 +1,4 @@
-use crate::canvas::{MaskId, QuadMask};
+use crate::canvas::{MAX_QUADS, MaskId, QuadMask};
 use crate::{
     BlendMode, Canvas, CustomPass, DisplayOptions, Filter, PixelState, Rect, Sprite, TextureId,
     Textures, Transform2D, Viewport,
@@ -8,7 +8,7 @@ use quasar_frame::{
     RenderTarget, error, texture_2d,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 use vulkanic_gal as gpu;
@@ -189,7 +189,12 @@ struct Batch {
 }
 /// Image, palette, mask and whether the sampler is linear.
 type BindingKey = (TextureId, TextureId, TextureId, bool);
+/// The most combinations of images that are kept from one frame to the next.
+const MAX_BINDINGS: usize = 4096;
 type PipelineKey = (gpu::TextureFormat, bool, PixelState, BlendMode);
+/// Draws canvases, with what it keeps on the graphics card for that. Use one
+/// for each [`Textures`] store: it forgets every image that the store it draws
+/// from doesn't have.
 pub struct RenderState2D {
     layout: gpu::PipelineLayout,
     geometry_layout: gpu::BindGroupLayout,
@@ -438,7 +443,7 @@ impl RenderState2D {
         }
         self.images.remove(&id);
         assets.remove(id);
-        self.bindings.clear();
+        self.unbind(id);
         Ok(())
     }
     pub fn create_dynamic_texture(
@@ -505,7 +510,7 @@ impl RenderState2D {
         self.images.remove(&texture.id);
         self.pending.remove(&texture.id);
         assets.remove(texture.id);
-        self.bindings.clear();
+        self.unbind(texture.id);
         Ok(())
     }
     fn image(&mut self, gpu: &Gpu, assets: &Textures, id: TextureId) -> GraphicsResult<()> {
@@ -541,7 +546,7 @@ impl RenderState2D {
                     initialized: true,
                 },
             );
-            self.bindings.clear();
+            self.unbind(id);
         }
         if let Some(texture) = self.images.get(&id) {
             return if texture.initialized {
@@ -741,8 +746,13 @@ impl RenderState2D {
             self.encode_inner(gpu, encoder, canvas, assets, target, options, load, record)
         })?
     }
+    /// Forgets what was bound together with an image.
+    fn unbind(&mut self, id: TextureId) {
+        self.bindings
+            .retain(|(image, palette, mask, _), _| ![*image, *palette, *mask].contains(&id));
+    }
     /// Drops cached images `assets` no longer holds. Only looks again after
-    /// `assets` changed (or another store is used).
+    /// `assets` changed.
     fn forget_removed(&mut self, assets: &Textures) {
         if self.checked == Some(assets.revision()) {
             return;
@@ -775,7 +785,7 @@ impl RenderState2D {
             return Err(error("2D renderer released"));
         }
         options.validate().map_err(error)?;
-        if canvas.quads.len() > 1_000_000
+        if canvas.quads.len() > MAX_QUADS
             || (canvas.quads.len().max(1) * QUAD_BYTES) as u64
                 > gpu.device.limits().max_storage_buffer_binding_size
         {
@@ -937,7 +947,7 @@ impl RenderState2D {
             .iter()
             .any(|b| !self.pipelines.contains_key(&key(b)))
         {
-            let required: std::collections::HashSet<_> = batches.iter().map(key).collect();
+            let required: HashSet<_> = batches.iter().map(key).collect();
             if required.len() > 256 {
                 return Err(error(
                     "2D pipeline state budget exceeded in one preparation",
@@ -989,8 +999,15 @@ impl RenderState2D {
                 })
             });
         }
-        if self.bindings.len() > 4096 {
-            return Err(error("2D image binding budget exceeded"));
+        if self.bindings.len() > MAX_BINDINGS {
+            let used: HashSet<_> = batches
+                .iter()
+                .map(|b| (b.texture, b.palette, b.mask, b.linear))
+                .collect();
+            self.bindings.retain(|key, _| used.contains(key));
+            if self.bindings.len() > MAX_BINDINGS {
+                return Err(error("2D image binding budget exceeded"));
+            }
         }
         if data.is_empty() {
             data.resize(QUAD_BYTES, 0);

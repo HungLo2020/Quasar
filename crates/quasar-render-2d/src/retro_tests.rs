@@ -96,7 +96,7 @@ fn priority_scene() -> (Canvas, Textures) {
     (canvas, textures)
 }
 #[test]
-fn micromages_doorway_and_jackal_hidden_oam_sprite_claim_pixels() {
+fn hidden_sprites_claim_pixels_of_those_behind() {
     let (canvas, textures) = priority_scene();
     // High sprite behind scenery blocks lower sprite at x=1. Its hole at x=2
     // allows the lower sprite through. Background index zero at x=0 is nonopaque.
