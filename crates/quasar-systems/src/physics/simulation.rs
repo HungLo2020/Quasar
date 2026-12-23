@@ -281,21 +281,21 @@ impl Simulation {
                 continue;
             };
             entry.handle = handle;
-            let mut handles = vec![handle];
-            #[cfg(feature = "tilemap")]
-            for extra in entry.extras.values_mut().flatten() {
-                if let Some(new) = moved.collider(*extra) {
-                    *extra = new;
-                    handles.push(new);
-                }
-            }
             // The other level numbers its layers in its own way.
             let groups = to.groups(&entry.source.collider);
-            for handle in handles {
+            let mut regroup = |handle| {
                 if let Some(collider) = to.world.raw_mut().colliders.get_mut(handle)
                     && collider.collision_groups() != InteractionGroups::none()
                 {
                     collider.set_collision_groups(groups);
+                }
+            };
+            regroup(handle);
+            #[cfg(feature = "tilemap")]
+            for extra in entry.extras.values_mut().flatten() {
+                if let Some(new) = moved.collider(*extra) {
+                    *extra = new;
+                    regroup(new);
                 }
             }
             to.colliders.insert(e, entry);

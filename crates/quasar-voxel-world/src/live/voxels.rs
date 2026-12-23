@@ -621,7 +621,7 @@ impl Voxels {
     }
 
     /// The boxes things bump into in `cell`, from 0 to 1 within the cell. A
-    /// block that is [solid higher than its cell](BlockDef::with_solid_boxes)
+    /// block that is [solid higher than its cell](quasar_voxel::BlockDef::with_solid_boxes)
     /// reaches up to 2.
     pub fn solid_boxes(&self, cell: IVec3) -> impl Iterator<Item = [Vec3; 2]> + '_ {
         let def = self.blocks.catalog.get(self.block(cell));
