@@ -3787,24 +3787,11 @@ impl Workbench {
         }
     }
 
-    /// Opens a popup menu under `anchor` (or above it when there is no room
-    /// below), kept inside the window.
+    /// Opens a popup menu under `anchor`, or above it when there is no room
+    /// below.
     fn open_menu_near(&mut self, items: Vec<MenuItem>, anchor: Rect) {
-        let row = self.theme.row_height;
-        let lines = items.iter().filter(|i| i.separator).count();
-        let height = items.len() as f32 * row + lines as f32 * 9.0 + 12.0;
-        let width = 240.0;
-        let below = anchor.y + anchor.height + 2.0;
-        let y = if below + height <= self.rect.y + self.rect.height {
-            below
-        } else {
-            (anchor.y - height - 2.0).max(self.rect.y)
-        };
-        let x = anchor
-            .x
-            .min(self.rect.x + self.rect.width - width)
-            .max(self.rect.x);
-        self.context = Some(ContextMenu::new(items, Vec2::new(x, y)));
+        let anchor = Rect::new(anchor.x, anchor.y - 2.0, anchor.width, anchor.height + 4.0);
+        self.context = Some(ContextMenu::beside(items, anchor));
         self.popup_in = self.current_float;
         self.generation += 1;
     }
@@ -3812,21 +3799,18 @@ impl Workbench {
     /// Where a popup menu item is on screen (for tests and agents that drive
     /// the window by pointer).
     pub fn menu_item_point(&self, label: &str) -> Option<Vec2> {
-        let context = self.context.as_ref()?;
-        let mut y = context.at.y + 5.0;
-        for item in &context.items {
-            if item.separator {
-                y += 9.0;
-            }
-            if item.label == label {
-                return Some(Vec2::new(
-                    context.at.x + 40.0,
-                    y + self.theme.row_height / 2.0,
-                ));
-            }
-            y += self.theme.row_height;
-        }
-        None
+        let items = &self.context.as_ref()?.items;
+        let index = items.iter().position(|item| item.label == label)?;
+        let item = ActionId::new(quasar_ui::menu::MENU_ACTION_BASE | index as u64);
+        let is_item = |id| match self.ui.node(id).map(|node| &node.widget) {
+            Some(Widget::Button { action, .. }) => *action == Some(item),
+            _ => false,
+        };
+        let entry = self.ui.layout_entries().iter().find(|e| is_item(e.id))?;
+        Some(Vec2::new(
+            entry.rect.x + 35.0,
+            entry.rect.y + entry.rect.height / 2.0,
+        ))
     }
 
     /// Opens the menu of an asset, or that of the open folder.
@@ -4136,6 +4120,7 @@ impl Workbench {
                 ui,
                 bar,
                 MENU_HEIGHT,
+                measure,
                 Some(&|n: NodeId| {
                     old.layout_entries()
                         .iter()
@@ -4592,7 +4577,7 @@ impl Workbench {
         }
         if self.popup_in == self.current_float {
             if let Some(context) = &self.context {
-                let _ = context.build(ui, row);
+                let _ = context.build(ui, row, rect, measure);
             }
             if let Some(adding) = &self.adding {
                 let (panel, input, list) = add::build(ui, editor, adding, rect, row);

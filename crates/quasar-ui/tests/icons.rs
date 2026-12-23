@@ -164,7 +164,10 @@ fn a_menu_item_shows_its_icon_or_its_tick() {
         MenuItem::new("Close", "close").icon("close").enabled(false),
     ];
     let menu = ContextMenu::new(items, Vec2::new(10.0, 10.0));
-    let ui = laid_out(1.0, |ui, _| menu.build(ui, 28.0).unwrap());
+    let ui = laid_out(1.0, |ui, _| {
+        let window = Rect::new(0.0, 0.0, 400.0, 300.0);
+        menu.build(ui, 28.0, window, &Mono).unwrap();
+    });
     let names: Vec<_> = ui.icons().into_iter().map(|icon| icon.name).collect();
     assert_eq!(names, ["close", "save"]);
     let tints: Vec<_> = sprites(&ui).into_iter().map(|s| s.2).collect();
