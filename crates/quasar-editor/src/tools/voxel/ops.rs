@@ -49,11 +49,16 @@ fn cell(v: &Value, key: &str) -> Result<Cell, String> {
 /// A box of cells that is not too large for one step.
 fn area(v: &Value) -> Result<(Cell, Cell), String> {
     let (from, to) = (cell(v, "from")?, cell(v, "to")?);
-    let count = cells_in(from, to);
-    if count > MAX_FILL {
-        return Err(format!("a box of {count} cells is over {MAX_FILL}"));
-    }
+    fits(from, to)?;
     Ok((from, to))
+}
+
+/// Fails for a box with more cells than one step may have.
+pub(super) fn fits(from: Cell, to: Cell) -> Result<(), String> {
+    match cells_in(from, to) {
+        count if count > MAX_FILL => Err(format!("a box of {count} cells is over {MAX_FILL}")),
+        _ => Ok(()),
+    }
 }
 
 impl Op {

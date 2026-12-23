@@ -52,12 +52,14 @@ use crate::view::{HOT, ImageFlip, Rgba, ViewCamera, ViewPaint};
 use crate::xform::Xform;
 use crate::{ActionInfo, ActionRequest, Editor};
 use quasar_tilemap::{
-    AssetRoot, Autotile, FLIP_X, FLIP_Y, GID_MASK, LayerContent, Map, Object, TRANSPOSE, TileEdit,
-    Tileset,
+    AssetRoot, Autotile, FLIP_X, FLIP_Y, GID_MASK, LayerContent, MAX_CELLS, Map, Object, TRANSPOSE,
+    TileEdit, Tileset,
 };
 use quasar_ui::property::PropertyValue;
 use serde_json::{Map as JsonMap, Value, json};
 use std::any::Any;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const KIND: &str = "tilemap";
@@ -385,23 +387,28 @@ fn first_object_layer(map: &Map) -> Option<u32> {
         .map(|l| l.id)
 }
 
+/// The layer in `args`, or the brush's, or the first with tiles.
 fn layer_of(editor: &Editor, doc: &TileMapDoc, args: &Value) -> Result<u32, String> {
-    args.get("layer")
-        .or_else(|| setting(editor, TOOL, "layer"))
+    if let Some(layer) = number(args, "layer")? {
+        layer_index(&doc.map, layer)?;
+        return Ok(layer);
+    }
+    setting(editor, TOOL, "layer")
         .and_then(Value::as_u64)
-        .map(|l| l as u32)
+        .and_then(|l| u32::try_from(l).ok())
         .filter(|l| doc.map.layer(*l).is_some())
         .or_else(|| first_tile_layer(&doc.map))
         .ok_or_else(|| "the map has no tile layer".into())
 }
 
-fn flag(editor: &Editor, key: &str) -> bool {
-    setting(editor, TOOL, key).and_then(Value::as_bool) == Some(true)
+/// Whether a map has a tile there, or gets one when it is painted.
+fn has_tile(map: &Map, [x, y]: [i32; 2]) -> bool {
+    let in_size = |v: i32, size: u32| u32::try_from(v).is_ok_and(|v| v < size);
+    map.infinite || (in_size(x, map.width) && in_size(y, map.height))
 }
 
-/// A view toggle that is on unless turned off.
-fn toggle_on(editor: &Editor, key: &str) -> bool {
-    shown_or(editor, key, true)
+fn flag(editor: &Editor, key: &str) -> bool {
+    setting(editor, TOOL, key).and_then(Value::as_bool) == Some(true)
 }
 
 /// A view toggle that is `default` until it is switched.
@@ -493,6 +500,9 @@ fn rules_of(doc: &TileMapDoc) -> Result<Option<Autotile>, String> {
 
 /// The tile to paint with: of the terrain in `args`, or as [`gid_of`].
 fn brush_gid(editor: &Editor, args: &Value) -> Result<u32, String> {
+    if let Some(gid) = number(args, "gid")? {
+        return Ok(gid);
+    }
     let Some(name) = args.get("terrain").and_then(Value::as_str) else {
         return Ok(gid_of(editor, args));
     };
@@ -544,8 +554,8 @@ fn set_cells(
     )
 }
 
-/// The cells a paint at `cells` sets: each cell, or the stamp placed with
-/// its top-left corner there.
+/// The cells a paint at `cells` sets: each cell, or what is in the map of
+/// the stamp placed with its top-left corner there.
 fn painted(
     editor: &Editor,
     args: &Value,
@@ -560,7 +570,9 @@ fn painted(
         let gid = brush_gid(editor, args)?;
         return Ok(cells.iter().map(|&[x, y]| (x, y, gid)).collect());
     };
+    let map = &doc_for(editor, args)?.map;
     let mut out: Vec<(i32, i32, u32)> = Vec::new();
+    let mut places: HashMap<(i32, i32), usize> = HashMap::new();
     for &[x, y] in cells {
         for (i, &g) in stamp.gids.iter().enumerate() {
             if g == 0 {
@@ -570,11 +582,16 @@ fn painted(
                 (i as u32 % stamp.width) as i32,
                 (i as u32 / stamp.width) as i32,
             );
-            let c = (x + dx, y + dy);
-            if let Some(o) = out.iter_mut().find(|o| (o.0, o.1) == c) {
-                o.2 = g;
-            } else {
-                out.push((c.0, c.1, g));
+            let (x, y) = (x.saturating_add(dx), y.saturating_add(dy));
+            if !has_tile(map, [x, y]) {
+                continue;
+            }
+            match places.entry((x, y)) {
+                Entry::Occupied(at) => out[*at.get()].2 = g,
+                Entry::Vacant(at) => {
+                    at.insert(out.len());
+                    out.push((x, y, g));
+                }
             }
         }
     }
@@ -780,6 +797,7 @@ fn stroke(place: &Place, input: &ToolInput) -> Vec<[i32; 2]> {
         .map(|g| tile_of(place, input.mode, *g))
         .collect();
     let mut out: Vec<[i32; 2]> = Vec::new();
+    let mut seen = HashSet::new();
     for (i, t) in tiles.iter().enumerate() {
         let seg = if i == 0 {
             vec![*t]
@@ -787,7 +805,7 @@ fn stroke(place: &Place, input: &ToolInput) -> Vec<[i32; 2]> {
             cell_line(tiles[i - 1], *t)
         };
         for c in seg {
-            if !out.contains(&c) {
+            if seen.insert(c) {
                 out.push(c);
             }
         }
@@ -802,7 +820,7 @@ fn ends(place: &Place, input: &ToolInput) -> Option<([i32; 2], [i32; 2])> {
 }
 
 fn gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
-    active(editor)?;
+    let map = &active(editor)?.map;
     let place = Place::of(editor);
     let mode = match mode_of(editor) {
         "paint" if input.control && input.dragged => "rect",
@@ -811,7 +829,17 @@ fn gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
     };
     match mode {
         "rect" => {
-            let (a, b) = ends(&place, input)?;
+            let (mut a, mut b) = ends(&place, input)?;
+            if !map.infinite {
+                // What is in the map of it.
+                for (i, size) in [map.width, map.height].into_iter().enumerate() {
+                    let last = i32::try_from(size).unwrap_or(i32::MAX) - 1;
+                    if a[i].max(b[i]) < 0 || a[i].min(b[i]) > last {
+                        return None;
+                    }
+                    (a[i], b[i]) = (a[i].clamp(0, last), b[i].clamp(0, last));
+                }
+            }
             let mut args = json!({"from": a, "to": b});
             if input.shift {
                 args["gid"] = json!(0);
@@ -841,7 +869,10 @@ fn gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
             ))
         }
         m => {
-            let cells = stroke(&place, input);
+            let mut cells = stroke(&place, input);
+            if m == "erase" || stamp_of(editor).is_none() {
+                cells.retain(|c| has_tile(map, *c));
+            }
             if cells.is_empty() {
                 return None;
             }
@@ -950,9 +981,9 @@ fn paint_layers(editor: &Editor, doc: &TileMapDoc, view: &ViewCamera, out: &mut 
     let place = Place::of(editor);
     let drawn_by_game = place.node.is_some();
     let active_layer = layer_of(editor, doc, &Value::Null).ok();
-    let all = toggle_on(editor, "all_layers");
+    let all = shown_or(editor, "all_layers", true);
     let parallax = flag(editor, "parallax");
-    let animate = toggle_on(editor, "animate");
+    let animate = shown_or(editor, "animate", true);
     let collision = shown_or(editor, "collision", marking(editor).is_some())
         .then(|| collision_properties(editor));
     let ms = preview_ms();
@@ -1222,7 +1253,7 @@ fn paint(editor: &Editor, view: &ViewCamera, input: Option<&ToolInput>) -> Vec<V
         ViewMode::TwoD => paint_layers(editor, doc, view, &mut out),
         ViewMode::ThreeD => paint_outlines(editor, doc, view, &mut out),
     }
-    if toggle_on(editor, "objects") {
+    if shown_or(editor, "objects", true) {
         paint_objects(editor, doc, view, &mut out);
     }
     if !map.infinite && map.width > 0 && map.height > 0 {
@@ -1281,7 +1312,8 @@ fn paint(editor: &Editor, view: &ViewCamera, input: Option<&ToolInput>) -> Vec<V
             } else {
                 cells
             };
-            for t in shown.into_iter().take(8000) {
+            let shown = shown.into_iter().filter(|t| has_tile(map, *t));
+            for t in shown.take(8000) {
                 let (a, b) = tile_rect(&place, view.mode, t, t);
                 wire_rect(view, a, b, HOT, &mut out);
             }
@@ -1292,7 +1324,7 @@ fn paint(editor: &Editor, view: &ViewCamera, input: Option<&ToolInput>) -> Vec<V
 
 fn animation(editor: &Editor) -> Option<u32> {
     let doc = active(editor)?;
-    if editor.state().camera.mode != ViewMode::TwoD || !toggle_on(editor, "animate") {
+    if editor.state().camera.mode != ViewMode::TwoD || !shown_or(editor, "animate", true) {
         return None;
     }
     shortest_frame(&doc.map)
@@ -1331,18 +1363,10 @@ fn layer_index(map: &Map, layer: u32) -> Result<usize, String> {
         .ok_or_else(|| format!("no layer {layer}"))
 }
 
-fn object_layer_arg(
-    editor: &Editor,
-    doc: &TileMapDoc,
-    args: &Value,
-) -> Result<(usize, u32), String> {
-    let id = args
-        .get("layer")
-        .and_then(Value::as_u64)
-        .map(|l| l as u32)
+fn object_layer_arg(doc: &TileMapDoc, args: &Value) -> Result<(usize, u32), String> {
+    let id = number(args, "layer")?
         .or_else(|| first_object_layer(&doc.map))
         .ok_or("the map has no object layer (tilemap.layer.add kind=objects)")?;
-    let _ = editor;
     let i = layer_index(&doc.map, id)?;
     match doc.map.layers[i].content {
         LayerContent::Objects { .. } => Ok((i, id)),
@@ -1476,10 +1500,7 @@ fn property_action(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 
 fn layer_action(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let doc = doc_for(editor, args)?;
-    let id = args
-        .get("layer")
-        .and_then(Value::as_u64)
-        .ok_or("give the 'layer' id")? as u32;
+    let id = number(args, "layer")?.ok_or("give the 'layer' id")?;
     let i = layer_index(&doc.map, id)?;
     let mut entries = Vec::new();
     for key in ["visible", "opacity", "name", "offset", "parallax", "tint"] {
@@ -1653,9 +1674,12 @@ fn new_map(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 /// An empty tile layer; one without a size grows as tiles are set.
 fn tile_layer(size: [Option<u32>; 2]) -> Value {
     match size {
-        [Some(w), Some(h)] if w > 0 && h > 0 => json!({"kind": "tiles", "chunks": [
-            {"x": 0, "y": 0, "width": w, "height": h, "cells": vec![0; (w * h) as usize]}
-        ]}),
+        // One that is too large to be all there grows as well.
+        [Some(w), Some(h)] if (1..=MAX_CELLS as u64).contains(&(u64::from(w) * u64::from(h))) => {
+            json!({"kind": "tiles", "chunks": [
+                {"x": 0, "y": 0, "width": w, "height": h, "cells": vec![0; (w * h) as usize]}
+            ]})
+        }
         _ => json!({"kind": "tiles", "chunks": []}),
     }
 }
@@ -1784,10 +1808,7 @@ fn layer_add(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 
 fn layer_remove(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let doc = doc_for(editor, args)?;
-    let id = args
-        .get("layer")
-        .and_then(Value::as_u64)
-        .ok_or("give the 'layer' id")? as u32;
+    let id = number(args, "layer")?.ok_or("give the 'layer' id")?;
     let i = layer_index(&doc.map, id)?;
     set_op(
         editor,
@@ -1798,10 +1819,7 @@ fn layer_remove(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 
 fn layer_move(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let doc = doc_for(editor, args)?;
-    let id = args
-        .get("layer")
-        .and_then(Value::as_u64)
-        .ok_or("give the 'layer' id")? as u32;
+    let id = number(args, "layer")?.ok_or("give the 'layer' id")?;
     let i = layer_index(&doc.map, id)?;
     let to = args
         .get("index")
@@ -1828,7 +1846,7 @@ const OBJECT_FIELDS: [&str; 8] = [
 
 fn object_add(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let doc = doc_for(editor, args)?;
-    let (li, layer) = object_layer_arg(editor, doc, args)?;
+    let (li, layer) = object_layer_arg(doc, args)?;
     let id = doc
         .map
         .layers
@@ -1863,10 +1881,7 @@ fn object_add(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 }
 
 fn object_index(doc: &TileMapDoc, li: usize, args: &Value) -> Result<usize, String> {
-    let id = args
-        .get("id")
-        .and_then(Value::as_u64)
-        .ok_or("give the object's 'id'")? as u32;
+    let id = number(args, "id")?.ok_or("give the object's 'id'")?;
     objects_of(doc, li)
         .iter()
         .position(|o| o.id == id)
@@ -1875,10 +1890,11 @@ fn object_index(doc: &TileMapDoc, li: usize, args: &Value) -> Result<usize, Stri
 
 fn object_set(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let doc = doc_for(editor, args)?;
-    let (li, _) = object_layer_arg(editor, doc, args)?;
+    let (li, _) = object_layer_arg(doc, args)?;
     let oi = object_index(doc, li, args)?;
     let entries = OBJECT_FIELDS
         .iter()
+        .chain(&["properties"])
         .filter_map(|k| {
             args.get(*k).map(|v| {
                 json!({"pointer": format!("/layers/{li}/content/objects/{oi}/{k}"), "value": v})
@@ -1890,7 +1906,7 @@ fn object_set(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 
 fn object_remove(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let doc = doc_for(editor, args)?;
-    let (li, _) = object_layer_arg(editor, doc, args)?;
+    let (li, _) = object_layer_arg(doc, args)?;
     let oi = object_index(doc, li, args)?;
     set_op(
         editor,
@@ -2186,23 +2202,25 @@ fn register(editor: &mut Editor) -> Result<(), String> {
         ),
         tileset_remove,
     )?;
-    let object_props = json!({"path": path, "layer": int, "id": int, "name": {"type": "string"},
+    let new_object = json!({"path": path, "layer": int, "name": {"type": "string"},
         "class": {"type": "string"}, "x": num, "y": num, "width": num, "height": num,
         "point": {"type": "boolean"}, "visible": {"type": "boolean"}, "properties": {"type": "array"}});
     editor.register_action(
         ActionInfo::new(
             "tilemap.object.add",
             "Adds an object (x, y, width, height in pixels; class 'trigger' marks a trigger) to an object layer (default: the first); returns its id; undoable.",
-            obj(object_props.clone(), &[]),
+            obj(new_object.clone(), &[]),
             false,
         ),
         object_add,
     )?;
+    let mut known_object = new_object;
+    known_object["id"] = int.clone();
     editor.register_action(
         ActionInfo::new(
             "tilemap.object.set",
-            "Changes an object's name, class, position, size, point or visible flag; undoable.",
-            obj(object_props, &["id"]),
+            "Changes an object's name, class, position, size, point or visible flag, or all its properties; undoable.",
+            obj(known_object, &["id"]),
             false,
         ),
         object_set,
@@ -2245,7 +2263,6 @@ fn tool_set(settings: Value) -> ActionRequest {
     ActionRequest::new("tool.set", json!({"tool": TOOL, "settings": settings}))
 }
 
-/// The palette: one tileset's tiles as pictures, a page at a time.
 /// What a click on a tile of the palette does: chooses it for the brush, or
 /// switches a property of it.
 const MARKS: [(&str, &str); 4] = [
@@ -2264,6 +2281,7 @@ fn marking(editor: &Editor) -> Option<&str> {
     mark.filter(|m| *m != "brush")
 }
 
+/// The palette: one tileset's tiles as pictures, a page at a time.
 fn palette(editor: &Editor, doc: &TileMapDoc, items: &mut Vec<PanelItem>) {
     let map = &doc.map;
     if map.tilesets.is_empty() {

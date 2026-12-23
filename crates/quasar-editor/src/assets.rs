@@ -465,7 +465,7 @@ pub fn make_sheet(
         ..sheet
     };
     let json = sheet_text(&written);
-    std::fs::write(root.join(&file), json).map_err(|e| format!("{file}: {e}"))?;
+    crate::docs::save(&root.join(&file), json.as_bytes())?;
     Ok((file, count))
 }
 

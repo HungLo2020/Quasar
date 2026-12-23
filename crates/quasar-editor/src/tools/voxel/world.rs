@@ -489,11 +489,7 @@ pub fn open(editor: &mut Editor, node: &str) -> Result<String, String> {
     };
     let path = editor.assets_root().join(&file);
     if !editor.documents().is_open(&file) && !path.exists() {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        std::fs::write(&path, VoxelChanges::default().to_json())
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::docs::save(&path, VoxelChanges::default().to_json().as_bytes())?;
     }
     if editor.state().document.as_deref() != Some(&file) || !editor.documents().is_open(&file) {
         editor.perform(ActionRequest::new(

@@ -306,6 +306,9 @@ fn areas_are_copied_turned_and_kept_as_files() {
         json!({"from": [3, 2, 1], "to": [0, 0, 0], "path": "parts/hut.structure.json"}),
     );
     assert_eq!(copied["blocks"], 9);
+    // Not even looked at: that alone would take all the memory there is.
+    let all = json!({"from": [0, 0, 0], "to": [1_000_000, 0, 1_000_000]});
+    assert!(p.try_act("voxel.copy", all).unwrap_err().contains("over"));
     let refused = p.try_act(
         "voxel.copy",
         json!({"from": [0, 0, 0], "to": [1, 1, 1], "path": "parts/hut.structure.json"}),

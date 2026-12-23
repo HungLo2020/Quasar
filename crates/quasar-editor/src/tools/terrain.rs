@@ -36,7 +36,7 @@ use quasar_systems::terrain::TerrainLand;
 use quasar_terrain::{Brush, Changes, Land, PlantKinds, Plants, Squares, Stroke};
 use serde_json::{Map, Value, json};
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -170,6 +170,8 @@ struct Live {
     /// Goes up with every change.
     version: u64,
     problems: Vec<String>,
+    /// The squares of each part that could not be read, and why.
+    unread: [BTreeMap<(i32, i32), String>; 2],
 }
 
 /// The landscapes of the edited scene. An extension of the [`Editor`].
@@ -268,6 +270,7 @@ fn make(editor: &Editor, of: &(Terrain, Option<Foliage>)) -> Result<Live, String
         seen: [Seen::Nothing; 2],
         version: 0,
         problems,
+        unread: Default::default(),
     })
 }
 
@@ -299,8 +302,32 @@ impl Live {
                 text.map_or(Ok(()), |t| plants.read_json(at, &t))
             }
         };
-        if let Err(e) = read {
-            self.problems.push(format!("{} {}: {e}", at.0, at.1));
+        let unread = &mut self.unread[part as usize];
+        match read {
+            Ok(()) => drop(unread.remove(&at)),
+            Err(e) => drop(unread.insert(at, e.to_string())),
+        }
+    }
+
+    /// What is wrong with it and with what was changed in it.
+    fn problems(&self) -> Vec<String> {
+        let unread = self.unread.iter().flatten();
+        let unread = unread.map(|(at, e)| format!("{} {}: {e}", at.0, at.1));
+        self.problems.iter().cloned().chain(unread).collect()
+    }
+
+    /// The names that its changes to a part can have: other ones are of
+    /// something that is gone for now.
+    fn names(&self, part: Part) -> BTreeSet<String> {
+        match part {
+            Part::Ground => {
+                let grounds = self.land.grounds().grounds.iter();
+                grounds.map(|g| g.name.clone()).collect()
+            }
+            Part::Plants => {
+                let kinds = self.plants.iter().flat_map(|p| &p.kinds().plants);
+                kinds.map(|p| p.name.clone()).collect()
+            }
         }
     }
 
@@ -313,6 +340,7 @@ impl Live {
             (Part::Plants, Some(plants)) => plants.patches().collect(),
             (Part::Plants, None) => return,
         };
+        self.unread[part as usize].clear();
         old.into_iter().for_each(|at| self.read(part, at, None));
         for (at, square) in &squares.0 {
             self.read(part, *at, Some(square));
@@ -450,24 +478,57 @@ pub fn open(editor: &mut Editor, node: &str, part: Part) -> Result<String, Strin
 }
 
 fn write_new(path: &Path, squares: &Squares) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(failed)?;
-    }
-    std::fs::write(path, squares.to_json()).map_err(failed)
+    crate::docs::save(path, squares.to_json().as_bytes())
 }
 
-/// Puts new squares into the document as one undo step.
+/// Puts new squares into the document as one undo step. What the old ones
+/// say of grounds and plants that are gone for now stays in them.
 fn commit(
     editor: &mut Editor,
     node: &str,
     part: Part,
-    squares: Map<String, Value>,
+    mut squares: Map<String, Value>,
 ) -> Result<Value, String> {
+    let known = with(editor, node, |live| {
+        for at in squares.keys() {
+            let unread = &live.unread[part as usize];
+            if let Some(e) = Squares::place(at).and_then(|at| unread.get(&at)) {
+                return Err(format!(
+                    "the changes to square {at} can't be read and would be lost: {e}"
+                ));
+            }
+        }
+        Ok(live.names(part))
+    })??;
     let path = open(editor, node, part)?;
+    if let Some(doc) = editor.documents().get_as::<SquaresDoc>(&path) {
+        for (at, new) in &mut squares {
+            let old = Squares::place(at).and_then(|at| doc.squares.0.get(&at));
+            if let Some(old) = old {
+                keep_unknown(old, new, &known);
+            }
+        }
+    }
     let count = squares.len();
     editor.edit_document(Some(&path), &json!({ "squares": squares }))?;
     Ok(json!({"path": path, "node": node, "squares": count}))
+}
+
+/// Gives `new` what the square `old` says of names that are not `known`.
+fn keep_unknown(old: &Value, new: &mut Value, known: &BTreeSet<String>) {
+    // The first is of the ground, the others are of plants.
+    for list in ["painted", "removed", "added"] {
+        let named = old.get(list).and_then(Value::as_object);
+        for (name, what) in named.into_iter().flatten() {
+            if known.contains(name) {
+                continue;
+            }
+            if new.is_null() {
+                *new = json!({"format": 1});
+            }
+            new[list][name] = what.clone();
+        }
+    }
 }
 
 /// What a square is after a stroke.
@@ -518,9 +579,8 @@ impl Settings<'_> {
     }
 }
 
-/// The places of a stroke: those given, with more between them so that it
-/// has no gaps.
-fn dabs(args: &Value, radius: f32) -> Result<Vec<[f32; 2]>, String> {
+/// The places an action names.
+fn centers(args: &Value) -> Result<Vec<[f32; 2]>, String> {
     let given = args.get("centers").cloned().or_else(|| {
         let one = args.get("center").or_else(|| args.get("at"))?;
         Some(json!([one]))
@@ -530,6 +590,20 @@ fn dabs(args: &Value, radius: f32) -> Result<Vec<[f32; 2]>, String> {
     if given.is_empty() || !given.iter().flatten().all(|v| v.is_finite()) {
         return Err("'centers' must be a list of [x, z]".into());
     }
+    if given.len() > MOST {
+        return Err(too_many());
+    }
+    Ok(given)
+}
+
+fn too_many() -> String {
+    format!("a stroke can have {MOST} places at most")
+}
+
+/// The places of a stroke: those given, with more between them so that it
+/// has no gaps.
+fn dabs(args: &Value, radius: f32) -> Result<Vec<[f32; 2]>, String> {
+    let given = centers(args)?;
     let step = (radius / 3.0).max(0.25);
     let mut out = vec![given[0]];
     for next in &given[1..] {
@@ -545,7 +619,7 @@ fn dabs(args: &Value, radius: f32) -> Result<Vec<[f32; 2]>, String> {
             ];
             out.push(last);
             if out.len() > MOST {
-                return Err(format!("a stroke can have {MOST} places at most"));
+                return Err(too_many());
             }
         }
     }
@@ -634,7 +708,7 @@ fn plant(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let kind = set.text("kind").filter(|k| !k.is_empty());
     let places = if mode == "add" {
         // Just those: there is one plant for each.
-        dabs(args, f32::INFINITY)?
+        centers(args)?
     } else {
         dabs(args, radius * 1.5)?
     };
@@ -707,7 +781,7 @@ fn inspect(editor: &mut Editor, args: &Value) -> Result<Value, String> {
             "ground": land.ground(x, z),
             "hole": land.height(x, z).is_none(),
             "plants": near,
-            "problems": live.problems,
+            "problems": live.problems(),
         })
     })
 }
@@ -888,7 +962,7 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
         let grounds: Vec<_> = grounds.map(|g| g.name.clone()).collect();
         let kinds = live.plants.as_ref().map(|p| p.kinds().plants.clone());
         let kinds = kinds.map(|k| k.into_iter().map(|p| p.name).collect::<Vec<_>>());
-        (grounds, kinds, live.problems.clone())
+        (grounds, kinds, live.problems())
     });
     let (grounds, kinds, problems) = match about {
         Ok(about) => about,

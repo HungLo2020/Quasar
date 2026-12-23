@@ -183,6 +183,8 @@ impl Target {
         let (a, b) = (IVec3::from(from), IVec3::from(to));
         match self {
             Self::World(node) => {
+                // Before all of it is loaded.
+                ops::fits(from, to)?;
                 let shared = world::live(editor, node)?;
                 let mut world = shared.lock().unwrap_or_else(|e| e.into_inner());
                 let voxels = world.voxels()?;
@@ -791,10 +793,7 @@ fn write_structure(
     if editor.documents().is_dirty(path) {
         return Err(format!("'{path}' has unsaved changes"));
     }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&file, structure.to_json()).map_err(|e| e.to_string())
+    crate::docs::save(&file, structure.to_json().as_bytes())
 }
 
 fn copy(editor: &mut Editor, args: &Value) -> Result<Value, String> {

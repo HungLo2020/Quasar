@@ -106,6 +106,9 @@ fn what_the_brushes_do_is_in_the_game() {
     let tree = json!({"center": [80, 80], "mode": "add", "kind": "tree", "size": 1.5});
     p.act("terrain.plant", tree);
     assert_eq!(p.at(80.0, 80.0)["plants"][0]["kind"], "tree");
+    let row = json!({"centers": [[80, 80], [140, 80], [80, 140]], "mode": "add", "kind": "tree"});
+    assert_eq!(p.act("terrain.plant", row)["plants"], 3);
+    p.act("undo", json!({}));
 
     // Each is one step, there and back.
     p.act("undo", json!({}));
@@ -132,6 +135,77 @@ fn what_the_brushes_do_is_in_the_game() {
     let foot = Vec3::new(-20.0, land.height(-20.0, 80.0).unwrap(), 80.0);
     let near = plants.near(land, foot, 3.0, None);
     assert!(near.len() == 1 && near[0].size == 1.5);
+}
+
+/// Kinds of ground and plants can be gone for a while: renamed in one file
+/// and not yet in the other.
+#[test]
+fn a_stroke_keeps_what_it_can_not_read() {
+    let mut p = Project::new();
+    let write = |p: &Project, file: &str, text: Value| {
+        std::fs::write(p.dir.path().join(file), text.to_string()).unwrap();
+    };
+    for (file, names) in [("a", ["grass", "rock"]), ("b", ["grass", "stone"])] {
+        let mut grounds = names.map(|n| json!({ "name": n }));
+        grounds[1]["slope"] = json!([80, 90]);
+        write(
+            &p,
+            &format!("{file}.grounds.json"),
+            json!({"format": 1, "grounds": grounds}),
+        );
+        let plants = names.map(|n| json!({"name": n, "density": 0}));
+        write(
+            &p,
+            &format!("{file}.kinds.json"),
+            json!({"format": 1, "plants": plants}),
+        );
+    }
+    let set = |p: &mut Project, field: &str, value: &str| {
+        let address = format!("land:{field}");
+        p.act(
+            "edit",
+            json!({"op": "set_field", "address": address, "value": value}),
+        );
+    };
+    let kinds = |p: &mut Project, file: &str| {
+        set(p, "Terrain.grounds", &format!("{file}.grounds.json"));
+        set(p, "Foliage.plants", &format!("{file}.kinds.json"));
+    };
+    kinds(&mut p, "a");
+    let rock = json!({"center": [100, 0], "mode": "paint", "ground": "rock", "radius": 4});
+    p.act("terrain.sculpt", rock);
+    let plant = json!({"center": [100, 0], "mode": "add", "kind": "rock"});
+    p.act("terrain.plant", plant);
+    kinds(&mut p, "b");
+    assert_eq!(p.at(100.0, 0.0)["ground"], "grass");
+    p.act("terrain.sculpt", json!({"center": [104, 0], "strength": 2}));
+    let plant = json!({"center": [104, 0], "mode": "add", "kind": "stone"});
+    p.act("terrain.plant", plant);
+    kinds(&mut p, "a");
+    let there = p.at(100.0, 0.0);
+    assert_eq!(there["ground"], "rock");
+    let plants = there["plants"].as_array().unwrap();
+    assert!(plants.iter().any(|p| p["kind"] == "rock"), "{there}");
+
+    // A square with a mistake in it stays as it is until that is mended.
+    let path = "lands/land.terrain.json";
+    p.act("doc.save", json!({}));
+    let file = p.dir.path().join(path);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut all: Value = serde_json::from_str(&text).unwrap();
+    for (_, square) in all["squares"].as_object_mut().unwrap() {
+        square["format"] = json!(2);
+    }
+    std::fs::write(&file, all.to_string()).unwrap();
+    p.act("doc.reload", json!({ "path": path }));
+    let hill = ActionRequest::new("terrain.sculpt", json!({"center": [100, 0]}));
+    let refused = p.editor.perform(hill.clone()).unwrap_err().to_string();
+    assert!(refused.contains("newer"), "{refused}");
+    assert!(!p.editor.documents().is_dirty(path));
+    std::fs::write(&file, text).unwrap();
+    p.act("doc.reload", json!({ "path": path }));
+    assert_eq!(p.at(100.0, 0.0)["problems"], json!([]));
+    p.editor.perform(hill).unwrap();
 }
 
 #[test]
