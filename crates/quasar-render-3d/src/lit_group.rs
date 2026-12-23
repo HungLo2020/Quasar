@@ -15,6 +15,10 @@ pub struct LitGroup {
 
 impl LitGroup {
     pub fn new(gpu: &Gpu) -> GraphicsResult<Self> {
+        checked(gpu, || Self::create(gpu))?
+    }
+
+    fn create(gpu: &Gpu) -> GraphicsResult<Self> {
         let d = &gpu.device;
         let buffer = |binding| BindGroupLayoutEntry {
             binding,
@@ -64,13 +68,7 @@ impl LitGroup {
         Ok(Self {
             layout,
             nothing_around: indirect::Views::nothing(gpu)?,
-            sampler: d.create_sampler(&SamplerDescriptor {
-                label: Some("shadows"),
-                mag_filter: FilterMode::Linear,
-                min_filter: FilterMode::Linear,
-                compare: Some(CompareFunction::LessEqual),
-                ..Default::default()
-            }),
+            sampler: shadow_sampler(gpu),
             empty: empty.create_view(&TextureViewDescriptor {
                 dimension: Some(TextureViewDimension::D2Array),
                 ..Default::default()

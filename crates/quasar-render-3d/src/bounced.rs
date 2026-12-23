@@ -71,19 +71,19 @@ pub struct BounceScene<'a> {
 #[derive(Clone, Copy)]
 struct Point {
     cell: IVec3,
-    /// How often it has looked since it is there.
-    looked: u32,
+    /// How many samples it has taken since it moved here.
+    samples: u32,
     /// Whether the pictures have nothing for it.
     blank: bool,
 }
 
-/// How much the next look counts, after `looked` of them. Early ones count at
+/// How much the next sample counts, after `samples` of them. Early ones count at
 /// least `least`.
-fn share(looked: u32, least: f32) -> f32 {
-    if looked < EARLY {
-        (1.0 / (looked + 1) as f32).max(least)
+fn share(samples: u32, least: f32) -> f32 {
+    if samples < EARLY {
+        (1.0 / (samples + 1) as f32).max(least)
     } else {
-        1.0 / ((looked - EARLY + 1) as f32 + 1.0 / least)
+        1.0 / ((samples - EARLY + 1) as f32 + 1.0 / least)
     }
 }
 
@@ -197,7 +197,7 @@ impl Field {
             points: vec![
                 Point {
                     cell: IVec3::MAX,
-                    looked: 0,
+                    samples: 0,
                     blank: true,
                 };
                 count as usize
@@ -236,7 +236,7 @@ impl Field {
             let cell = wanted + (slot - wanted).rem_euclid(size);
             if point.cell != cell {
                 point.cell = cell;
-                point.looked = 0;
+                point.samples = 0;
             }
         }
     }
@@ -245,17 +245,18 @@ impl Field {
     /// those that only forget.
     fn pick(&mut self, most: usize) -> (Vec<[f32; 4]>, usize) {
         let count = self.points.len();
+        let most = most.min(count);
         let ring = |start: usize| (0..count).map(move |i| (start + i) % count);
         let mut picked: Vec<usize> = Vec::with_capacity(most);
         picked.extend(
             ring(self.next)
-                .filter(|&i| self.points[i].looked == 0)
+                .filter(|&i| self.points[i].samples == 0)
                 .take(most),
         );
         let space = most - picked.len();
-        let tired = |i: &usize| (1..ENOUGH).contains(&self.points[*i].looked);
+        let unsettled = |i: &usize| (1..ENOUGH).contains(&self.points[*i].samples);
         let before = picked.len();
-        picked.extend(ring(self.next).filter(tired).take(space));
+        picked.extend(ring(self.next).filter(unsettled).take(space));
         if let (true, Some(last)) = (picked.len() > before, picked.last()) {
             self.next = (last + 1) % count;
         }
@@ -269,13 +270,13 @@ impl Field {
         let mut lines = Vec::with_capacity(picked.len());
         for i in picked {
             let point = &mut self.points[i];
-            lines.push(line(i, share(point.looked, self.least)));
-            point.looked += 1;
+            lines.push(line(i, share(point.samples, self.least)));
+            point.samples += 1;
             point.blank = false;
         }
         let looking = lines.len();
         for (i, point) in self.points.iter_mut().enumerate() {
-            if point.looked == 0 && !point.blank {
+            if point.samples == 0 && !point.blank {
                 point.blank = true;
                 lines.push(line(i, -1.0));
             }
@@ -305,7 +306,7 @@ impl Field {
 pub struct BouncedLightRenderer {
     layouts: [BindGroupLayout; 2],
     look: ComputePipeline,
-    soak: [ComputePipeline; 2],
+    mix: [ComputePipeline; 2],
     shapes: Shapes,
     field: Option<Field>,
     /// What the light was found with.
@@ -354,7 +355,7 @@ impl BouncedLightRenderer {
             visibility: ShaderStages::COMPUTE,
             ..entry
         }));
-        let soaks = [
+        let mixes = [
             uniform,
             read(3),
             read(8),
@@ -364,7 +365,7 @@ impl BouncedLightRenderer {
             picture(12),
             picture(13),
         ];
-        let layouts = [&looks[..], &soaks].map(|entries| {
+        let layouts = [&looks[..], &mixes].map(|entries| {
             d.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("bounced light"),
                 entries,
@@ -379,7 +380,7 @@ impl BouncedLightRenderer {
                 label: Some("bounced light"),
                 source: ShaderSource::Wgsl(source.into()),
             });
-            let steps = [("look", 0), ("soak_light", 1), ("soak_distance", 1)];
+            let steps = [("look", 0), ("mix_light", 1), ("mix_distance", 1)];
             steps.map(|(entry, layout): (_, usize)| {
                 let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
                     label: Some("bounced light"),
@@ -399,7 +400,7 @@ impl BouncedLightRenderer {
         Ok(Self {
             layouts,
             look,
-            soak: [light, distance],
+            mix: [light, distance],
             shapes: Shapes::new(gpu, 1024, 1024),
             field: None,
             things: Vec::new(),
@@ -600,7 +601,7 @@ impl BouncedLightRenderer {
             field.least = least;
             self.quiet = 0;
             for point in &mut field.points {
-                point.looked = point.looked.min(trust);
+                point.samples = point.samples.min(trust);
             }
         }
         self.quiet = self.quiet.saturating_add(1);
@@ -632,7 +633,7 @@ impl BouncedLightRenderer {
         };
         let lights = encode_lighting_with(camera, lighting, MAX_LIGHTS, &options)?;
         self.frame = self.frame.wrapping_add(1);
-        // A few numbers that never come round to the same turn again.
+        // Irrational steps, so that no two frames turn the rays the same way.
         let turn = |k: f32| (self.frame as f32 * k).fract() * std::f32::consts::TAU;
         let turn = Mat3::from_quat(
             Quat::from_rotation_y(turn(0.618_034))
@@ -683,7 +684,7 @@ impl BouncedLightRenderer {
                 })
             };
             let look = group(0, &bind_entries(entries));
-            let soak = group(
+            let mix = group(
                 1,
                 &bind_entries([
                     (0, looks.as_entire_binding()),
@@ -703,8 +704,8 @@ impl BouncedLightRenderer {
                 pass.set_bind_group(0, &look, &[]);
                 pass.dispatch_workgroups(looking as u32, 1, 1);
             }
-            pass.set_bind_group(0, &soak, &[]);
-            for pipeline in &self.soak {
+            pass.set_bind_group(0, &mix, &[]);
+            for pipeline in &self.mix {
                 pass.set_pipeline(pipeline);
                 pass.dispatch_workgroups(listed.len() as u32, 1, 1);
             }
@@ -718,19 +719,19 @@ impl BouncedLightRenderer {
         self.field.as_ref().map(|f| f.binding(strength))
     }
 
-    /// Whether every point has looked around often enough for a good picture.
+    /// Whether every point has enough samples for a good picture.
     pub fn is_ready(&self) -> bool {
         let good = |f: &Field| {
             // While things keep changing they never get further than this.
             let enough = if f.least == STEADY { DOUBT } else { GOOD };
-            f.points.iter().all(|p| p.looked >= enough)
+            f.points.iter().all(|p| p.samples >= enough)
         };
         self.field.as_ref().is_some_and(good)
     }
 
     /// Whether it has nothing to do until something changes.
     pub fn is_resting(&self) -> bool {
-        let done = |f: &Field| f.points.iter().all(|p| p.looked >= ENOUGH);
+        let done = |f: &Field| f.points.iter().all(|p| p.samples >= ENOUGH);
         self.field.as_ref().is_some_and(done)
     }
 }

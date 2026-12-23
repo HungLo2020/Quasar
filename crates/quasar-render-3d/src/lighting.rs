@@ -24,7 +24,7 @@ pub const LIGHTING_WGSL: &str = concat!(
     include_str!("indirect_none.wgsl")
 );
 /// [`LIGHTING_WGSL`] with the light of an [`IndirectLight`](crate::IndirectLight):
-/// the sky and rooms mirrored in things, and bounced light. It has four more
+/// the sky and rooms mirrored in things, and bounced light. It has five more
 /// bindings in group 0, 24 to 28, which [`LitGroup`](crate::LitGroup) binds.
 pub const FULL_LIGHTING_WGSL: &str = concat!(
     include_str!("lighting.wgsl"),
@@ -179,7 +179,9 @@ impl ToonSettings {
 /// grid of cubic cells; every positional (point or spot) light is listed in
 /// the cells its range touches, and each fragment shades only its cell's
 /// lights plus every directional light. Fragments outside the grid shade
-/// every light, so clustering never changes the image, only its cost.
+/// every light, so clustering never changes how surfaces are lit, only its cost.
+/// The one difference: with [`Fog::scattering`], fog glows only from the
+/// positional lights of the cell that the surface behind it is in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightClusters {
     /// Positional lights needed before clustering is used; with fewer,
@@ -750,7 +752,9 @@ impl Light {
                         range,
                         color,
                         intensity,
-                        inner_angle.cos(),
+                        // A cone without a soft edge still needs one that
+                        // the shader can tell from none.
+                        inner_angle.cos().max(outer_angle.cos() + 1e-5),
                         outer_angle.cos(),
                         attenuation,
                     )
@@ -1025,7 +1029,7 @@ mod tests {
     }
 }
 
-/// Native pass load/clear choices; wgpu owns attachment synchronization.
+/// What a pass clears first.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LitPassOptions {
     pub pass: PassOptions,
@@ -1058,7 +1062,7 @@ impl LitRenderState3D {
             options: LightingOptions::default(),
         })
     }
-    /// A WGSL fragment entry point using the documented native surface binding layout.
+    /// A WGSL fragment entry point that uses the binding layout documented in the guide.
     pub fn with_fragment_shader(
         gpu: &Gpu,
         max_lights: usize,
@@ -1200,6 +1204,11 @@ impl LitRenderState3D {
     ) -> GraphicsResult<()> {
         self.core.samplers.insert(view.clone(), sampler.clone());
         Ok(())
+    }
+    /// Forgets the samplers of a texture and what was bound with it, so that
+    /// its memory is free once nothing else holds it.
+    pub fn remove_texture_sampler(&mut self, view: &TextureView) {
+        self.core.remove_texture(view);
     }
     pub fn work_stats(&self) -> RenderWork {
         self.core.work

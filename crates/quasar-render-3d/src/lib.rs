@@ -276,7 +276,7 @@ impl Mesh {
                 && self.face_policy == other.face_policy
                 && self.opaque_alpha == other.opaque_alpha)
     }
-    /// Drops this owner's references. Encoded/submitted native commands retain their own.
+    /// Drops this owner's references. Commands that were recorded keep their own.
     pub fn release(&mut self, _gpu: &Gpu) -> GraphicsResult<()> {
         self.vertices = None;
         self.indices = None;
@@ -453,7 +453,8 @@ struct Core3D {
     nothing_around: indirect::Views,
     samplers: BTreeMap<TextureView, Sampler>,
     normal_samplers: BTreeMap<TextureView, Sampler>,
-    depths: HashMap<TextureView, Texture>,
+    /// For targets without a depth of their own, by size.
+    depths: HashMap<(u32, u32), TextureView>,
     submission: SubmissionConfig,
     work: RenderWork,
     released: bool,
@@ -470,6 +471,16 @@ fn buffer(gpu: &Gpu, label: &str, data: &[u8], usage: BufferUsages) -> Buffer {
 }
 fn bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
     values.into_iter().flat_map(f32::to_ne_bytes).collect()
+}
+/// Compares with shadow maps, smoothly between their texels.
+fn shadow_sampler(gpu: &Gpu) -> Sampler {
+    gpu.device.create_sampler(&SamplerDescriptor {
+        label: Some("shadows"),
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        compare: Some(CompareFunction::LessEqual),
+        ..Default::default()
+    })
 }
 fn storage_entry(binding: u32, visibility: ShaderStages) -> BindGroupLayoutEntry {
     BindGroupLayoutEntry {
@@ -555,13 +566,13 @@ impl Core3D {
         let bindings = gpu
             .device
             .create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: Some("3D native resources"),
+                label: Some("3D resources"),
                 entries: &entries,
             });
         let layout = gpu
             .device
             .create_pipeline_layout(&PipelineLayoutDescriptor {
-                label: Some("3D native layout"),
+                label: Some("3D layout"),
                 bind_group_layouts: &[Some(&bindings)],
                 immediate_size: 0,
             });
@@ -604,10 +615,7 @@ impl Core3D {
             address_mode_v: AddressMode::Repeat,
             ..Default::default()
         });
-        let comparison = gpu.device.create_sampler(&SamplerDescriptor {
-            compare: Some(CompareFunction::LessEqual),
-            ..Default::default()
-        });
+        let comparison = shadow_sampler(gpu);
         let normal = texture_2d(
             &gpu.device,
             "flat normal",
@@ -781,7 +789,7 @@ impl Core3D {
                 && (camera.light_direction.iter().any(|v| !v.is_finite())
                     || camera.light_direction.iter().map(|v| v * v).sum::<f32>() < 1e-20)
             {
-                return Err(error("invalid legacy light direction"));
+                return Err(error("invalid light direction"));
             }
             for d in draws {
                 if d.mesh.vertices.is_none()
@@ -850,7 +858,12 @@ impl Core3D {
                     values.extend([
                         d.mesh.vertex_base as f32,
                         f32::from(d.emissive.is_some_and(|e| e.srgb)),
-                        0.,
+                        // How fog adds to it.
+                        match key.blend {
+                            None | Some(BlendMode::Alpha) => 0.,
+                            Some(BlendMode::Additive) => 1.,
+                            Some(BlendMode::Premultiplied) => 2.,
+                        },
                         0.,
                     ]);
                 } else {
@@ -1093,12 +1106,13 @@ impl Core3D {
             let depth = if let Some(d) = &target.depth {
                 d.clone()
             } else {
-                if !self.depths.contains_key(&target.color) {
-                    if self.depths.len() >= 8 {
+                let size = (target.width, target.height);
+                if !self.depths.contains_key(&size) {
+                    if self.depths.len() >= 4 {
                         self.depths.clear();
                     }
                     self.depths.insert(
-                        target.color.clone(),
+                        size,
                         texture_2d(
                             &gpu.device,
                             "3D depth",
@@ -1106,10 +1120,11 @@ impl Core3D {
                             target.height,
                             TextureFormat::Depth32Float,
                             TextureUsages::RENDER_ATTACHMENT,
-                        )?,
+                        )?
+                        .create_view(&Default::default()),
                     );
                 }
-                self.depths[&target.color].create_view(&Default::default())
+                self.depths[&size].clone()
             };
             {
                 let mut colors = vec![Some(RenderPassColorAttachment {
@@ -1175,6 +1190,16 @@ impl Core3D {
                 stats,
             })
         })?
+    }
+    /// Forgets a texture that is not drawn any more.
+    fn remove_texture(&mut self, view: &TextureView) {
+        self.samplers.remove(view);
+        self.normal_samplers.remove(view);
+        self.groups.retain(|key, _| {
+            [&key.image, &key.normal, &key.emissive, &key.finish]
+                .iter()
+                .all(|v| *v != view)
+        });
     }
     fn release(&mut self) {
         self.groups.clear();

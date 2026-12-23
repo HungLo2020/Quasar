@@ -125,10 +125,7 @@ impl AmbientOcclusion {
     /// Whether it can work on `target`: it needs an alpha with fine steps, and
     /// a depth that shaders can read.
     pub fn fits(target: &RenderTarget) -> bool {
-        let format = matches!(
-            target.format,
-            TextureFormat::Rgba16Float | TextureFormat::Rgba32Float
-        );
+        let format = target.format == TextureFormat::Rgba16Float;
         let readable = |d: &TextureView| {
             let usage = d.texture().usage();
             usage.contains(TextureUsages::TEXTURE_BINDING)

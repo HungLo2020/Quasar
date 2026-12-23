@@ -126,11 +126,15 @@ impl Materials {
             MipColor::Srgb
         };
         let pictures = &mut self.pictures[usize::from(bumps)];
+        let old = pictures.peek(path).map(|p| p.texture.view().clone());
         let found = pictures.get(&self.root, path, |files, path| {
             upload(gpu, surface, &read_image(files, path)?, color)
         });
         if found.is_new {
             self.problems.note(path, found.content);
+            if let Some(old) = old {
+                surface.remove_texture_sampler(&old);
+            }
         }
     }
 
@@ -148,7 +152,8 @@ impl Materials {
         let Some(key) = finish_key(m) else {
             return;
         };
-        self.finishes.get(&self.root, &key, |files, _| {
+        let old = self.finishes.peek(&key).map(|p| p.texture.view().clone());
+        let found = self.finishes.get(&self.root, &key, |files, _| {
             let paths = [&m.occlusion_map, &m.roughness_map, &m.metal_map];
             // The same picture is often all three.
             let mut images = HashMap::new();
@@ -171,6 +176,9 @@ impl Materials {
             self.problems.note(first.map_or("", |p| p), &made);
             made
         });
+        if let (true, Some(old)) = (found.is_new, old) {
+            surface.remove_texture_sampler(&old);
+        }
     }
 
     fn picture(&self, path: &str, bumps: bool) -> Option<&TextureView> {

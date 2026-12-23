@@ -365,6 +365,7 @@ impl StandardPart for Terrains {
                         sum.squares += stats.squares;
                         sum.triangles += stats.triangles;
                         sum.uploaded += stats.uploaded;
+                        sum.missing += stats.missing;
                     }
                 }
                 *self.drawing.0.lock().unwrap_or_else(|e| e.into_inner()) = sum;

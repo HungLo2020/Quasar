@@ -2,7 +2,7 @@
 use crate::foliage_shapes::{PlantMesh, WHITE};
 use crate::lit_group::LitGroup;
 use crate::picture_array::{Pixels, picture_array};
-use crate::{FULL_LIGHTING_WGSL, Fog, Lighting, LitCamera3D, ShadowBinding};
+use crate::{FULL_LIGHTING_WGSL, Fog, Lighting, LitCamera3D, ShadowBinding, checked};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries};
 use quasar_math::{Frustum, Mat4, Vec3};
 use quasar_terrain::{MAX_PLANTS, Plant};
@@ -93,6 +93,8 @@ struct Uploaded {
     buffer: Buffer,
     /// Keeps its address its own.
     _plants: Arc<Vec<Plant>>,
+    /// The size of the largest plant.
+    largest: f32,
     frame: u64,
 }
 
@@ -155,6 +157,10 @@ fn plants_bytes(plants: &[Plant]) -> Vec<u8> {
 
 impl FoliageRenderer {
     pub fn new(gpu: &Gpu) -> GraphicsResult<Self> {
+        checked(gpu, || Self::create(gpu))?
+    }
+
+    fn create(gpu: &Gpu) -> GraphicsResult<Self> {
         let d = &gpu.device;
         let entry = |binding, visibility, ty| BindGroupLayoutEntry {
             binding,
@@ -307,13 +313,13 @@ impl FoliageRenderer {
                         usage: BufferUsages::VERTEX,
                     }),
                     _plants: group.plants.clone(),
+                    largest: group.plants.iter().map(|p| p.size).fold(0.0, f32::max),
                     frame: 0,
                 }
             });
             there.frame = self.frame;
-            let largest = group.plants.iter().map(|p| p.size).fold(0.0, f32::max);
-            let [side, low, high] = kind.reach.map(|r| r * largest);
-            // They may lean, and lie.
+            let [side, low, high] = kind.reach.map(|r| r * there.largest);
+            // Plants lean in the wind, and fallen ones lie on their side.
             let around = side.max(high).max(-low);
             let above = around.max(high);
             self.groups.push(Group {

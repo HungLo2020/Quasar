@@ -10,7 +10,8 @@ The shared lighting module (`LIGHTING_WGSL`, used by meshes and voxels)
 clusters positional lights in a world-space grid around the camera. Each
 cell lists the point and spot lights whose range touches it, so a fragment
 shades only nearby lights plus every directional light. Fragments outside
-the grid shade every light, so clustering never changes the image.
+the grid shade every light, so clustering never changes how surfaces are
+lit. Only fog that scatters light differs (see below).
 
 ```rust
 renderer.set_light_clusters(LightClusters { min_lights: 8, cell_size: 4.0, dims: [16, 4, 16] })?;
@@ -126,14 +127,13 @@ rays and `apply` sets fog and toon bands on a surface renderer.
 channel) in otherwise unused vertex slots, so the vertex size is unchanged.
 Every pass multiplies it into the texture and tint. glTF `COLOR_0` imports
 into `ModelPrimitive::colors` and uploads automatically, and skinning
-carries colours through. One mesh can now hold a multi-material character.
+carries colours through. One mesh can hold a multi-material character.
 
 ## Transparency on normal-mapped surfaces
 
 `SurfaceRenderState3D::prepare_transparent` draws `SurfaceTransparentDraw3D`s
 (normal maps, shadow receiving, any `BlendMode`) back to front into a linear
-target after the opaque pass. Games no longer need a second lit state for
-blended draws.
+target after the opaque pass, with the same lit state.
 
 ## Skinned crowds
 
