@@ -154,6 +154,48 @@ fn a_shadow_lies_behind_all_letters() {
     assert_eq!(right_edge(&rows), 8);
 }
 
+/// A shadow has the shape of its letters, also when they lean, and wherever
+/// the pixels are.
+#[test]
+fn the_shadow_of_italic_letters_is_the_letters_moved() {
+    let mut textures = Textures::default();
+    let mut font = font(&mut textures);
+    // The shadow of a page is moved by its own step.
+    for (text, step) in [("lm l", 1.0), ("éé", 0.5)] {
+        for (scale, whole_pixels, bold) in [
+            (3.0, true, false),
+            (3.0, false, true),
+            (4.0, true, true),
+            (2.5, false, false),
+        ] {
+            if whole_pixels && (step * scale) % 1.0 != 0.0 {
+                // Drawn by hand between pixels, it would not be the same letter.
+                continue;
+            }
+            font.whole_pixels = whole_pixels;
+            let mut look = LetterLook::new(WHITE);
+            (look.italic, look.bold) = (true, bold);
+            let mut dark = look;
+            let shadow = LetterShadow::new(ShadowColor::Darker(0.25));
+            dark.color = shadow.color_for(WHITE);
+            let picture = |draw: &dyn Fn(&mut Canvas)| {
+                let mut canvas = Canvas::new(80, 48).unwrap();
+                canvas.set_transform(Transform2D::scale(scale, scale));
+                draw(&mut canvas);
+                rasterize(&canvas, &textures).unwrap()
+            };
+            let by_hand = picture(&|canvas| {
+                font.draw(canvas, text, [1.0 + step, 1.0 + step], 8.0, &dark);
+                font.draw(canvas, text, [1.0, 1.0], 8.0, &look);
+            });
+            let mut shaded = look;
+            shaded.shadow = Some(shadow);
+            let shaded = picture(&|canvas| font.draw(canvas, text, [1.0, 1.0], 8.0, &shaded));
+            assert!(by_hand == shaded, "{text} at {scale}, {whole_pixels}");
+        }
+    }
+}
+
 #[test]
 fn lines_go_under_and_through_the_text() {
     let mut look = LetterLook::new(WHITE);
