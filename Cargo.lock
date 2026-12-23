@@ -4170,6 +4170,7 @@ dependencies = [
  "quasar-voxel",
  "quasar-voxel-world",
  "quasar-window",
+ "rustix 1.1.5",
  "serde",
  "serde_json",
  "tempfile",

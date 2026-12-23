@@ -675,7 +675,10 @@ By default the server runs its own headless editor on the project's main
 scene (`--scene FILE` for another). With `--remote ADDR` it attaches to an
 editor that is already open with `gui --remote ADDR` (or `serve`), so a
 person and an agent work in the same window. Either way each call is one
-`editor.do`, like every other front end. To add it to an MCP client:
+`editor.do`, like every other front end. In its own editor a playing game goes
+on between two calls. Unsaved changes get a [recovery
+copy](#autosave-recovery-and-outside-changes) every 20 seconds and when the
+client goes away, but only the save actions write the files. To add it to an MCP client:
 
 ```json
 {"mcpServers": {"mygame-editor": {"command": "cargo", "args": ["editor", "mcp"], "cwd": "/path/to/mygame"}}}
@@ -929,7 +932,7 @@ While the scene or a plugin document has unsaved changes, the window writes a
 recovery copy every 20 seconds (`scene.autosave` and `doc.autosave` do it at
 once) to `.quasar/recovery` in the project folder (without a project,
 `.quasar-recovery` in the asset folder); the files themselves are only
-written by a save. Saving deletes the copy, and so do closing a document,
+written by a save. `serve` and `mcp` do the same. Saving deletes the copy, and so do closing a document,
 opening another scene and closing the window normally.
 
 If the editor stops with unsaved changes (a crash, a killed process, a power
@@ -1065,6 +1068,7 @@ rebuild after a game change:
 | The shipped game never builds the editor | `game_editor_crates` | 0 | 0 |
 | Open to first frame (10,000 nodes) | `first_frame_ms` | 1,500 ms | 100 to 190 ms |
 | One action, and its undo (10,000 nodes) | `action_p99_ms`, `undo_p99_ms` | 1 ms | 0.35 ms, 0.04 ms |
+| One field, as a drag in the inspector sets it (10,000 nodes) | `field_p99_ms` | 1 ms | 0.08 ms |
 | Idle: no drawing, near-zero CPU | `idle_redraws`, `idle_frame_ms` | 0, 1 ms | 0, 0.15 ms |
 | Viewport overlays (1,000 shown nodes) | `overlay_ms` | 1 ms | 0.2 ms |
 | Scene tree, 100,000 nodes, 60 fps scrolling | `tree_frame_p99_ms` | 16.7 ms | 1.2 ms |
@@ -1075,4 +1079,3 @@ The bench drives the same `Workbench` the window shows, so it measures the
 CPU side of a frame; the GPU then draws only the frames the redraw check
 lets through (`idle_redraws` counts those). The idle and overlay numbers
 are timed on the CPU, not on a GPU.
-| One field, as a drag in the inspector sets it (10,000 nodes) | `field_p99_ms` | 1 ms | 0.08 ms |
