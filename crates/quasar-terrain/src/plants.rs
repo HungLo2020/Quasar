@@ -2,7 +2,7 @@
 //! follows from rules, so that only what was changed has to be kept.
 use crate::changes::Squares;
 use crate::grounds::{TerrainError, problem};
-use crate::land::{Brush, Land};
+use crate::land::{Brush, Land, facing_of, surface_of};
 use quasar_assets::AssetFiles;
 use quasar_core::Noise;
 use quasar_math::{Quat, Vec3};
@@ -15,6 +15,8 @@ use std::sync::Arc;
 pub const MAX_PLANTS: usize = 64;
 /// Changes are kept in squares of so many units.
 pub const PLANT_PATCH: f32 = 128.0;
+/// How large a plant has to be to have a trunk, of the smallest of its kind.
+const SOLID: f32 = 0.3;
 /// How far a plant grows from nothing to its size, of the amount that there
 /// is of its kind.
 const GROWS: f32 = 0.15;
@@ -352,21 +354,8 @@ impl<'a> Known<'a> {
 
     /// The same as [`Land::surface`].
     fn surface(&mut self, x: f32, z: f32) -> (f32, Vec3) {
-        let spacing = self.land.spacing();
-        let (x, z) = (x / spacing, z / spacing);
-        let (i, j) = (x.floor() as i32, z.floor() as i32);
-        let (u, v) = (x - x.floor(), z - z.floor());
-        let near = self.point(i, j);
-        let far = self.point(i + 1, j + 1);
-        let (along_x, along_z) = if u > v {
-            let side = self.point(i + 1, j);
-            (side - near, far - side)
-        } else {
-            let side = self.point(i, j + 1);
-            (far - side, side - near)
-        };
-        let normal = Vec3::new(-along_x, spacing, -along_z).normalize();
-        (near + along_x * u + along_z * v, normal)
+        let cell = self.land.cell(x, z);
+        surface_of(self.land.spacing(), cell, |i, j| self.point(i, j))
     }
 
     /// How much of the ground at a place is one of `grounds`.
@@ -375,9 +364,7 @@ impl<'a> Known<'a> {
         let (i, j) = ((x / spacing).round() as i32, (z / spacing).round() as i32);
         let at = self.index(i, j);
         if self.good[at].is_nan() {
-            let across = self.point(i + 1, j) - self.point(i - 1, j);
-            let along = self.point(i, j + 1) - self.point(i, j - 1);
-            let normal = Vec3::new(-across, 2.0 * spacing, -along).normalize();
+            let normal = facing_of(spacing, (i, j), 1, |i, j| self.point(i, j));
             let height = self.point(i, j);
             let cover = self.land.whole_cover(i, j, height, normal);
             self.good[at] = grounds.iter().map(|g| cover[*g]).sum();
@@ -634,7 +621,7 @@ impl Plants {
             }
             for plant in self.in_square(land, &PlantSquare { kind, from, to }) {
                 let size = plant.grown(self.amount_at(land, kind, plant.at.x, plant.at.z));
-                if size >= rules.size[0] * 0.3 {
+                if size >= rules.size[0] * SOLID {
                     out.push((plant, rules.trunk.map(|v| v * size)));
                 }
             }
@@ -642,7 +629,8 @@ impl Plants {
         out
     }
 
-    /// The first trunk that a ray hits, and how far away.
+    /// The first trunk that a ray hits, and how far away: at most 1000 units.
+    /// What has only begun to grow has none yet.
     pub fn cast_ray(
         &self,
         land: &Land,
@@ -670,6 +658,9 @@ impl Plants {
                 };
                 for plant in self.in_square(land, &square) {
                     let size = plant.grown(self.amount_at(land, k, plant.at.x, plant.at.z));
+                    if size < kind.size[0] * SOLID {
+                        continue;
+                    }
                     let hit = trunk_hit(&plant, kind.trunk.map(|v| v * size), origin, along);
                     if let Some(t) = hit.filter(|t| *t <= furthest)
                         && best.is_none_or(|(_, d)| t < d)
@@ -719,7 +710,8 @@ impl Plants {
         Some(id)
     }
 
-    /// Takes away all plants under a brush, or those of one kind.
+    /// Takes away all plants under a brush, or those of one kind. The brush
+    /// reaches 500 units at most.
     pub fn clear(&mut self, land: &Land, brush: &Brush, kind: Option<usize>) -> usize {
         let [x, z] = brush.at;
         let mut gone = 0;
@@ -739,7 +731,8 @@ impl Plants {
     }
 
     /// Plants more of a kind under a brush, wherever it is less dense than
-    /// `share` of the kind's own density, whatever the rules say.
+    /// `share` of the kind's own density, whatever the rules say. The brush
+    /// reaches 200 units at most.
     pub fn sow(&mut self, land: &Land, brush: &Brush, kind: usize, share: f32) -> usize {
         let Some(cell) = self.cell(kind) else {
             return 0;

@@ -4578,6 +4578,7 @@ dependencies = [
  "quasar-assets",
  "quasar-core",
  "quasar-math",
+ "quasar-storage",
  "serde",
  "serde_json",
  "tempfile",

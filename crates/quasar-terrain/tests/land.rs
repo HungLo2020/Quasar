@@ -265,3 +265,76 @@ fn less_of_a_ground_shows_what_is_below_in_patches() {
     }
     assert_eq!(last, 0.0);
 }
+
+#[test]
+fn a_file_of_changes_that_cannot_be_read_is_not_overwritten() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("changes.json");
+    let mut land = flat(256.0);
+    land.apply(&brush(0.0, 0.0, 5.0), &Stroke::Raise(1.0));
+    let save = |land: &Land| {
+        land.changes()
+            .save(&file, land.unsaved(), land.grounds())
+            .map_err(|e| e.to_string())
+    };
+    save(&land).unwrap();
+    let broken = "<<<<<<< ours\n".to_owned() + &std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, &broken).unwrap();
+    assert!(save(&land).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+}
+
+#[test]
+fn runs_that_are_too_long_are_refused() {
+    let text = r#"{"format": 1, "raised": ["5 5 x18446744073709551615"]}"#;
+    let mut changes = Changes::default();
+    let read = changes.read_json((0, 0), text, &Grounds::default());
+    assert!(read.unwrap_err().to_string().contains("raised: line 1"));
+}
+
+#[test]
+fn a_brush_reaches_as_far_to_every_side() {
+    let mut land = flat(64.0);
+    let sharp = Brush {
+        soft: 0.0,
+        ..brush(0.0, 0.0, 5.0)
+    };
+    let area = land.apply(&sharp, &Stroke::Raise(1.0)).unwrap();
+    assert_eq!((area.from, area.to), ((-5, -5), (5, 5)));
+    for (i, j) in [(-5, 0), (5, 0), (0, -5), (0, 5)] {
+        assert_eq!(land.point(i, j), 3.0, "{i} {j}");
+    }
+    assert_eq!(land.point(6, 0), 2.0);
+}
+
+#[test]
+fn beyond_the_end_the_ground_stays_as_it_is_there() {
+    let mut land = flat(20.0);
+    let all = Brush {
+        soft: 0.0,
+        ..brush(0.0, 0.0, 50.0)
+    };
+    land.apply(&all, &Stroke::Raise(30.0));
+    assert_eq!(land.point(10, 0), 32.0);
+    assert_eq!(land.point(11, 0), 32.0);
+    assert_eq!(land.surface(10.0, 0.0).1, Vec3::Y);
+}
+
+#[test]
+fn roughening_does_not_depend_on_what_was_saved() {
+    let (mut a, mut b) = (flat(64.0), flat(64.0));
+    for land in [&mut a, &mut b] {
+        land.apply(&brush(0.0, 0.0, 9.0), &Stroke::Raise(1.0));
+    }
+    b.take_unsaved();
+    for land in [&mut a, &mut b] {
+        land.apply(&brush(0.0, 0.0, 9.0), &Stroke::Roughen(1.0));
+    }
+    assert_eq!(a.changes(), b.changes());
+}
+
+#[test]
+fn a_ray_into_the_sky_ends() {
+    let sky = flat(0.0).cast_ray(Vec3::Y * 9.0, Vec3::Y, f32::INFINITY);
+    assert_eq!(sky, None);
+}

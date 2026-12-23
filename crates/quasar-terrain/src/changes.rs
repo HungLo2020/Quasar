@@ -2,6 +2,7 @@
 //! was done to.
 use crate::grounds::{Grounds, Layers, MAX_GROUNDS, TerrainError, problem, set_ground};
 use quasar_assets::AssetFiles;
+use quasar_storage::{SaveOptions, save_file};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -226,13 +227,14 @@ pub(crate) fn write(
     text: impl Fn((i32, i32)) -> Option<String>,
 ) -> std::io::Result<()> {
     if is_one_file(folder) {
-        let old = std::fs::read_to_string(folder).unwrap_or_default();
-        let mut all = Squares::from_json(&old).unwrap_or_default();
+        // A file that can't be read holds squares that would be lost.
+        let mut all = match std::fs::read_to_string(folder) {
+            Ok(old) => Squares::from_json(&old).map_err(std::io::Error::other)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Squares::default(),
+            Err(e) => return Err(e),
+        };
         for &at in which {
             all.set(at, text(at).and_then(|t| serde_json::from_str(&t).ok()));
-        }
-        if let Some(parent) = folder.parent() {
-            std::fs::create_dir_all(parent)?;
         }
         return whole(folder, &all.to_json());
     }
@@ -250,9 +252,9 @@ pub(crate) fn write(
 
 /// Writes a file whole or not at all, also when the power goes.
 fn whole(path: &Path, text: &str) -> std::io::Result<()> {
-    let new = path.with_extension("json.new");
-    std::fs::write(&new, text)?;
-    std::fs::rename(new, path)
+    save_file(path, text.as_bytes(), &SaveOptions::default())
+        .map(drop)
+        .map_err(std::io::Error::other)
 }
 
 /// Whether changes are in one file, and not in a folder.
@@ -468,7 +470,7 @@ fn unpack(
             };
             let last = (values.len() > n * PATCH as usize).then(|| values[values.len() - 1]);
             match (times, last) {
-                (Some(times), Some(last)) if values.len() + times <= end => {
+                (Some(times), Some(last)) if times <= end.saturating_sub(values.len()) => {
                     values.extend(std::iter::repeat_n(last, times));
                 }
                 _ => return problem(format!("{what}: line {} has a wrong '{word}'", n + 1)),
