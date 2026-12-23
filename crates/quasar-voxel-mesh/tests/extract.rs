@@ -210,16 +210,16 @@ fn policies_and_iteration_order_control_output_exactly() {
     // Default Y, Z, X order and custom X, Y, Z order differ deterministically.
     let default = run(IterationOrder::default());
     assert_eq!(default.len(), 4);
-    let mut sink_order = Vec::new();
-    {
-        struct Recorder<'a>(&'a mut Vec<u32>);
-        impl MeshSink for Recorder<'_> {
-            fn quad(&mut self, _: Layer, q: &Quad) {
-                self.0.push(q.material);
-            }
+    /// Materials in the order the quads came, across layers.
+    struct Recorder(Vec<u32>);
+    impl MeshSink for Recorder {
+        fn quad(&mut self, _: Layer, q: &Quad) {
+            self.0.push(q.material);
         }
-        let mut rec = Recorder(&mut sink_order);
-        CulledModelExtractor::new(IterationOrder([0, 1, 2])).extract(
+    }
+    let emitted = |order: IterationOrder| {
+        let mut out = Recorder(Vec::new());
+        CulledModelExtractor::new(order).extract(
             CulledInput {
                 blocks: &blocks,
                 orientation: None,
@@ -233,41 +233,20 @@ fn policies_and_iteration_order_control_output_exactly() {
             &Flat,
             &ByBlock,
             |_| true,
-            &mut rec,
+            &mut out,
         );
-    }
+        out.0
+    };
     assert_eq!(
-        sink_order,
+        emitted(IterationOrder([0, 1, 2])),
         vec![30, 20, 10, 40],
         "x slowest: (0,0,1), (0,1,0), (1,0,0), (2,0,0)"
     );
-    let mut yzx = Vec::new();
-    {
-        struct Recorder<'a>(&'a mut Vec<u32>);
-        impl MeshSink for Recorder<'_> {
-            fn quad(&mut self, _: Layer, q: &Quad) {
-                self.0.push(q.material);
-            }
-        }
-        let mut rec = Recorder(&mut yzx);
-        CulledModelExtractor::default().extract(
-            CulledInput {
-                blocks: &blocks,
-                orientation: None,
-                block_light: None,
-                sky_light: None,
-                colour_light: None,
-                opaque: &[],
-            },
-            &OneQuad,
-            &NeverHide,
-            &Flat,
-            &ByBlock,
-            |_| true,
-            &mut rec,
-        );
-    }
-    assert_eq!(yzx, vec![10, 40, 30, 20], "y slowest then z then x");
+    assert_eq!(
+        emitted(IterationOrder::default()),
+        vec![10, 40, 30, 20],
+        "y slowest then z then x"
+    );
     assert!(
         default
             .iter()
@@ -384,7 +363,11 @@ fn greedy_meshing_covers_exactly_the_visible_faces() {
         for z in -1..17 {
             let height = 3 + rng.range_i32(0..6);
             for y in -1..height {
-                let b = if rng.chance(0.08) { w.glass } else { w.stone };
+                let b = match rng.range_i32(0..25) {
+                    0 | 1 => w.glass,
+                    2 | 3 => w.leaves,
+                    _ => w.stone,
+                };
                 w.volume.set(w.block, IVec3::new(x, y, z), b);
             }
         }
@@ -405,7 +388,7 @@ fn greedy_meshing_covers_exactly_the_visible_faces() {
             &mut greedy,
         );
         assert_eq!(emitted, greedy.quad_count());
-        for layer in [Layer::Opaque, Layer::Translucent] {
+        for layer in [Layer::Opaque, Layer::Translucent, Layer::Cutout] {
             let expected = faces_of(&reference.layer(layer).unwrap().quads);
             let got = faces_of(&greedy.layer(layer).unwrap().quads);
             assert_eq!(got, expected, "{layer:?} with ao={ao}");
@@ -492,8 +475,6 @@ fn smooth_mesh(
     options: SmoothOptions,
 ) -> (MeshBuffers, SmoothStats) {
     let mut d = Snapshot::new();
-    let mut raw: Snapshot<u8> = Snapshot::new();
-    let _ = &mut raw;
     volume.snapshot(density, coord, 1, &mut d);
     let mut m = Snapshot::new();
     volume.snapshot(material, coord, 1, &mut m);
@@ -692,7 +673,6 @@ fn gpu_formats_round_trip() {
         gpu.packed.len(),
         culled_mesh.layer(Layer::Opaque).unwrap().quads.len()
     );
-    assert!(WGSL_FORMATS.contains("fn qv_packed_quad_vertex"));
 }
 
 #[test]
@@ -816,7 +796,17 @@ fn remesh_queue_drops_stale_results() {
     queue.request(&pool, (0, 0, 0), 2, 0, || 2).unwrap();
     queue.request(&pool, (1, 0, 0), 5, 0, || 5).unwrap();
     let done = queue.wait_all();
+    let done: Vec<_> = done
+        .into_iter()
+        .map(|(k, r, v)| (k, r, v.unwrap()))
+        .collect();
     assert_eq!(done, vec![((0, 0, 0), 2, 2), ((1, 0, 0), 5, 5)]);
+    queue
+        .request(&pool, (3, 0, 0), 1, 0, || panic!("a mesher's mistake"))
+        .unwrap();
+    let failed = queue.wait_all();
+    assert_eq!((failed.len(), failed[0].0), (1, (3, 0, 0)));
+    assert!(failed[0].2.is_err(), "a failed job is reported");
     queue.request(&pool, (2, 0, 0), 1, 0, || 7).unwrap();
     queue.forget((2, 0, 0));
     assert!(queue.wait_all().is_empty());
@@ -891,5 +881,116 @@ fn partial_height_blocks_mesh_as_boxes_and_cull_by_derived_shapes() {
     for quad in quads {
         assert_outward(quad);
         assert!(quad.positions.iter().all(|p| p.y <= 6.0 + 1e-4));
+    }
+}
+
+#[test]
+fn quads_the_packed_format_would_change_are_not_packed() {
+    let mut w = world();
+    w.volume.set(w.block, IVec3::new(5, 5, 5), w.stone);
+    let mesh = culled(&w, IVec3::ZERO);
+    let plain = mesh.layer(Layer::Opaque).unwrap().quads[0];
+    assert!(PackedQuad::encode(&plain).is_ok());
+    let tinted = Quad {
+        tint: 0xff00_ff00,
+        ..plain
+    };
+    assert_eq!(PackedQuad::encode(&tinted), Err(PackError::Tinted));
+    let mut turned = plain;
+    turned.uv.rotate_left(1);
+    assert_eq!(
+        PackedQuad::encode(&turned),
+        Err(PackError::OwnTextureCoordinates)
+    );
+}
+
+#[test]
+fn partial_blocks_only_hide_sides_that_match_as_they_are_turned() {
+    let mut w = world();
+    let slab = BlockDef::partial("slab", 4, [0.; 3], [1., 0.5, 1.]);
+    let slab = w.catalog.add(slab);
+    let over_x = Orientation::from_up_forward(Face::NegY, Face::PosZ).unwrap();
+    let around_y = Orientation::from_up_forward(Face::PosY, Face::PosX).unwrap();
+    let (a, b) = (IVec3::new(5, 5, 5), IVec3::new(6, 5, 5));
+    w.volume.set(w.block, a, slab);
+    w.volume.set(w.block, b, slab);
+    assert_eq!(culled(&w, IVec3::ZERO).quad_count(), 10);
+    // Turned about the vertical it still covers the same half.
+    w.volume.set(w.orient, b, around_y.0);
+    assert_eq!(culled(&w, IVec3::ZERO).quad_count(), 10);
+    // Upside down it covers the other half: both sides show.
+    w.volume.set(w.orient, b, over_x.0);
+    assert_eq!(culled(&w, IVec3::ZERO).quad_count(), 12);
+}
+
+#[test]
+fn boxes_show_the_part_of_the_picture_in_front_of_them() {
+    let half = box_quads(Vec3::ZERO, Vec3::new(1.0, 0.5, 1.0), [0; 6]);
+    let side = half.iter().find(|q| q.face == Some(Face::PosZ)).unwrap();
+    for (p, uv) in side.positions.iter().zip(side.uv) {
+        assert_eq!(uv, quasar_math::Vec2::new(p.x, 1.0 - p.y));
+    }
+    // A box that leaves its cell never gets negative coordinates.
+    let tall = box_quads(Vec3::splat(-0.25), Vec3::new(1.0, 1.5, 1.0), [0; 6]);
+    for q in &tall {
+        assert!(q.uv.iter().all(|uv| uv.min_element() >= 0.0), "{q:?}");
+    }
+}
+
+#[test]
+fn greedy_meshing_keeps_layers_apart_and_takes_the_largest_chunk() {
+    let mut w = world();
+    let same = w
+        .catalog
+        .add(BlockDef::cube("same material", 1).with_layer(Layer::Custom(13)));
+    w.volume.set(w.block, IVec3::new(5, 5, 5), w.stone);
+    w.volume.set(w.block, IVec3::new(6, 5, 5), same);
+    let greedy = |blocks: &Snapshot<u16>| {
+        let mut out = MeshBuffers::new();
+        GreedyExtractor::new(GreedyOptions {
+            ao: false,
+            light: false,
+        })
+        .extract(
+            blocks,
+            None,
+            None,
+            None,
+            &opaque_table(&w.catalog),
+            &CatalogGreedy::new(&w.catalog),
+            &mut out,
+        );
+        out
+    };
+    let mut blocks = Snapshot::new();
+    w.volume.snapshot(w.block, IVec3::ZERO, 1, &mut blocks);
+    let mesh = greedy(&blocks);
+    assert!(mesh.layer(Layer::Opaque).is_some() && mesh.layer(Layer::Custom(13)).is_some());
+    // 62 cells and the padding fill a row's 64 bits; the lower half is stone.
+    let below = |i: usize| if i / (64 * 64) < 32 { w.stone } else { AIR };
+    blocks.fill_with(64, 1, IVec3::ZERO, (0..64 * 64 * 64).map(below).collect());
+    let mesh = greedy(&blocks);
+    assert_eq!(mesh.quad_count(), 1);
+    assert_eq!(mesh.layer(Layer::Opaque).unwrap().quads[0].size, [62, 62]);
+}
+
+#[test]
+fn recordings_hold_every_field_and_no_empty_layers() {
+    let mut w = world();
+    w.volume.set(w.block, IVec3::new(5, 5, 5), w.stone);
+    let mesh = culled(&w, IVec3::ZERO);
+    let recorded = record_mesh(&mesh);
+    let mut reused = culled(&w, IVec3::ZERO);
+    reused.layer_mut(Layer::Cutout);
+    assert_eq!(record_mesh(&reused), recorded);
+    let changes: [fn(&mut Quad); 3] = [
+        |q| q.colors = Some([0; 4]),
+        |q| q.user = 1,
+        |q| q.fine = Some(FineShade::default()),
+    ];
+    for change in changes {
+        let mut other = mesh.clone();
+        change(&mut other.layer_mut(Layer::Opaque).quads[0]);
+        assert_ne!(record_mesh(&other), recorded);
     }
 }

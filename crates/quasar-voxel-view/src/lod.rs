@@ -150,22 +150,16 @@ impl LodSelector {
             }
         }
         self.split_last = split;
-        let level_of = Self::level_map(&leaves);
         leaves
             .iter()
             .map(|node| SelectedNode {
                 node: *node,
-                seam_faces: Self::seams(*node, &level_of, self.config.cells),
+                seam_faces: self.seams(*node, &leaves),
             })
             .collect()
     }
-    fn level_map(leaves: &BTreeSet<LodNode>) -> BTreeMap<(i32, i32, i32, u32), ()> {
-        leaves
-            .iter()
-            .map(|n| ((n.coord.x, n.coord.y, n.coord.z, n.level), ()))
-            .collect()
-    }
-    fn seams(node: LodNode, leaves: &BTreeMap<(i32, i32, i32, u32), ()>, cells: u32) -> u8 {
+    fn seams(&self, node: LodNode, leaves: &BTreeSet<LodNode>) -> u8 {
+        let cells = self.config.cells;
         let mut mask = 0;
         let size = node.size(cells);
         for face in Face::ALL {
@@ -177,22 +171,22 @@ impl LodSelector {
             } else {
                 node.origin(cells)[face.axis()] - 1
             };
-            let same = leaves.contains_key(&{
-                let n = node.coord + face.normal();
-                (n.x, n.y, n.z, node.level)
-            });
-            if same {
+            let same = LodNode {
+                level: node.level,
+                coord: node.coord + face.normal(),
+            };
+            if leaves.contains(&same) {
                 continue;
             }
             // Any leaf covering the probe at another level makes a seam.
-            let covered = (0..=16u32).any(|level| {
+            let covered = (0..=self.config.max_level).any(|level| {
                 let s = (cells << level) as i32;
-                let c = IVec3::new(
+                let coord = IVec3::new(
                     probe.x.div_euclid(s),
                     probe.y.div_euclid(s),
                     probe.z.div_euclid(s),
                 );
-                level != node.level && leaves.contains_key(&(c.x, c.y, c.z, level))
+                level != node.level && leaves.contains(&LodNode { level, coord })
             });
             if covered {
                 mask |= face.bit();
@@ -232,7 +226,7 @@ pub fn sample_lod<L: ChunkLayout, M: Value>(
                 let voxel = origin + IVec3::new(x, y, z) * stride;
                 values.push(volume.get_with(&mut cursor, density, voxel) as u8);
                 if let Some(m) = material {
-                    mats.push(volume.get(m, voxel).to_raw());
+                    mats.push(volume.get_with(&mut cursor, m, voxel).to_raw());
                 }
             }
         }

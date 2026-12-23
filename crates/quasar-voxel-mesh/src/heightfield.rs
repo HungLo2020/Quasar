@@ -6,11 +6,11 @@
 //! (`2^level`), heights are rounded to whole cells, and side faces on the
 //! tile's border reach `skirt` cells further down so tiles of different
 //! levels meet without cracks. Output is chunk-local axis quads in cell
-//! units that pack as [`crate::PackedQuad`]s; place them with a scale of
-//! `step` at [`HeightTile::origin`].
-use crate::format::{canonical_corners, packed_uv};
-use crate::quad::{MeshBuffers, MeshSink, Quad};
-use quasar_math::{IVec3, Vec3};
+//! units that pack as [`crate::PackedQuad`]s; place each slice of the
+//! [`LayeredTile`] with a scale of `step` at its origin. A tile is one slice
+//! unless its ground is more than 64 cells from lowest to highest.
+use crate::layered::{LAYER_SLICE, LayeredTile, Pending, Slicer, round_cells};
+use quasar_math::IVec3;
 use quasar_voxel::{Face, Layer};
 
 /// One sampled column.
@@ -60,20 +60,8 @@ impl Default for HeightfieldMesher {
     }
 }
 
-/// A meshed tile.
-#[derive(Clone, Debug, Default)]
-pub struct HeightTile {
-    pub mesh: MeshBuffers,
-    /// Block coordinate of local `(0, 0, 0)`.
-    pub origin: IVec3,
-    /// Blocks per local unit.
-    pub step: i32,
-    pub quads: usize,
-}
-
-/// Tallest packed quad side and highest packed coordinate.
-const MAX_SPAN: i32 = 32;
-const MAX_LOCAL: i32 = 63;
+/// Cells per slice: as many as packed quads can start at.
+const SLICE: i32 = 64;
 
 impl HeightfieldMesher {
     /// Meshes the tile whose minimum corner is block `(x0, z0)`, with cells
@@ -84,7 +72,7 @@ impl HeightfieldMesher {
         z0: i32,
         step: i32,
         sampler: &(impl ColumnSampler + ?Sized),
-    ) -> HeightTile {
+    ) -> LayeredTile {
         let n = self.cells as i32;
         let edge = (n + 2) as usize;
         // Samples with a one-cell border; heights in cells (column occupies
@@ -96,31 +84,17 @@ impl HeightfieldMesher {
                 let top = if c.height == i32::MIN {
                     i32::MIN
                 } else {
-                    (c.height + 1).div_euclid(step)
-                        + i32::from((c.height + 1).rem_euclid(step) * 2 >= step)
+                    round_cells(c.height + 1, step)
                 };
                 cols.push((top, c));
             }
         }
         let at = |cx: i32, cz: i32| cols[((cz + 1) as usize) * edge + (cx + 1) as usize];
         let present = cols.iter().filter(|c| c.0 != i32::MIN);
-        let (lo, hi) = present.fold((i32::MAX, i32::MIN), |(lo, hi), c| {
-            (lo.min(c.0), hi.max(c.0))
-        });
-        let mut tile = HeightTile {
-            step,
-            ..HeightTile::default()
-        };
-        if lo > hi {
-            tile.origin = IVec3::new(x0, 0, z0);
-            return tile;
-        }
-        // Local y 0 sits `skirt` cells below the lowest surface; surfaces
-        // above the packable range are clamped.
-        let base = (lo - self.skirt).max(hi - MAX_LOCAL);
-        tile.origin = IVec3::new(x0, base * step, z0);
-        let local = |top: i32| (top - base).clamp(0, MAX_LOCAL);
-        let mut sink = Collect(&mut tile.mesh, self.layer, 0);
+        let lowest = present.map(|c| c.0).min().unwrap_or(0);
+        // The first slice starts `skirt` cells below the lowest surface.
+        let base = lowest - self.skirt;
+        let mut faces = Vec::new();
         // Top faces, merged along x while height and material match.
         for cz in 0..n {
             let mut cx = 0;
@@ -131,21 +105,20 @@ impl HeightfieldMesher {
                     continue;
                 }
                 let mut w = 1;
-                while cx + w < n && w < MAX_SPAN {
+                while cx + w < n && w < LAYER_SLICE {
                     let (t2, c2) = at(cx + w, cz);
                     if t2 != top || c2.top != c.top {
                         break;
                     }
                     w += 1;
                 }
-                let y = local(top);
-                sink.quad(self.face(
-                    Face::PosY,
-                    Vec3::new(cx as f32, y as f32, cz as f32),
+                faces.push(Pending {
+                    face: Face::PosY,
+                    min: IVec3::new(cx, top, cz),
                     w,
-                    1,
-                    c.top,
-                ));
+                    h: 1,
+                    material: c.top,
+                });
                 cx += w;
             }
         }
@@ -156,7 +129,6 @@ impl HeightfieldMesher {
                 if top == i32::MIN {
                     continue;
                 }
-                let y_top = local(top);
                 for (face, dx, dz) in [
                     (Face::NegX, -1, 0),
                     (Face::PosX, 1, 0),
@@ -167,66 +139,35 @@ impl HeightfieldMesher {
                     let neighbour = at(nx, nz).0;
                     let border = nx < 0 || nz < 0 || nx >= n || nz >= n;
                     let mut floor = if neighbour == i32::MIN {
-                        0
+                        base
                     } else {
-                        local(neighbour)
+                        neighbour
                     };
                     if border {
-                        floor = (floor.min(y_top) - self.skirt).max(0);
+                        floor = (floor.min(top) - self.skirt).max(base);
                     }
-                    let mut y = floor;
-                    while y < y_top {
-                        let h = (y_top - y).min(MAX_SPAN);
+                    if floor < top {
                         // The plane sits on the cell's own boundary.
                         let px = if face == Face::PosX { cx + 1 } else { cx };
                         let pz = if face == Face::PosZ { cz + 1 } else { cz };
-                        let min = Vec3::new(px as f32, y as f32, pz as f32);
-                        let (w, hh) = if face.axis() == 0 { (h, 1) } else { (1, h) };
-                        sink.quad(self.face(face, min, w, hh, c.side));
-                        y += h;
+                        faces.push(Pending {
+                            face,
+                            min: IVec3::new(px, floor, pz),
+                            w: 1,
+                            h: top - floor,
+                            material: c.side,
+                        });
                     }
                 }
             }
         }
-        tile.quads = sink.2;
-        tile
-    }
-
-    /// An axis quad with its minimum corner at `min`, `w × h` cells along
-    /// the face's tangent axes.
-    fn face(&self, face: Face, min: Vec3, w: i32, h: i32, material: u32) -> Quad {
-        let (ua, va) = match face.axis() {
-            0 => (1, 2),
-            1 => (0, 2),
-            _ => (0, 1),
-        };
-        let positions = canonical_corners(face, min, w as f32, h as f32);
-        let uv = positions
-            .map(|p| packed_uv(face, p[ua] - min[ua], p[va] - min[va], w as f32, h as f32));
-        Quad {
-            positions,
-            normal: face.normal().as_vec3(),
-            face: Some(face),
-            uv,
-            material,
-            ao: [3; 4],
-            light: [self.light; 4],
-            tint: u32::MAX,
-            colors: None,
-            user: 0,
-            flipped: false,
-            size: [w as u8, h as u8],
-            fine: None,
+        Slicer {
+            origin: IVec3::new(x0, base, z0),
+            height: SLICE,
+            light: self.light,
+            layer: self.layer,
         }
-    }
-}
-
-struct Collect<'a>(&'a mut MeshBuffers, Layer, usize);
-
-impl Collect<'_> {
-    fn quad(&mut self, quad: Quad) {
-        self.0.quad(self.1, &quad);
-        self.2 += 1;
+        .slice(step, faces)
     }
 }
 
@@ -249,7 +190,7 @@ mod tests {
         let mesher = HeightfieldMesher::default();
         for step in [1, 2, 4, 16] {
             let tile = mesher.mesh(-64, 32, step, &hills);
-            let quads = &tile.mesh.layers[0].1.quads;
+            let quads = &tile.slices[0].mesh.layers[0].1.quads;
             assert_eq!(quads.len(), tile.quads);
             let mut area = 0;
             for q in quads {
@@ -259,8 +200,8 @@ mod tests {
                 }
             }
             assert_eq!(area, 16 * 16, "step {step}");
-            assert_eq!(tile.origin.x, -64);
-            assert_eq!(tile.origin.y % step, 0);
+            assert_eq!(tile.slices[0].origin.x, -64);
+            assert_eq!(tile.slices[0].origin.y % step, 0);
         }
     }
 
@@ -272,7 +213,7 @@ mod tests {
             side: 1,
         };
         let tile = HeightfieldMesher::default().mesh(0, 0, 4, &flat);
-        let quads = &tile.mesh.layers[0].1.quads;
+        let quads = &tile.slices[0].mesh.layers[0].1.quads;
         let sides: Vec<_> = quads
             .iter()
             .filter(|q| q.face != Some(Face::PosY))
@@ -286,7 +227,7 @@ mod tests {
             assert_eq!(hi - lo, 2.0);
         }
         // 41 blocks tall at step 4 rounds to 10 cells; local 0 is 2 below.
-        assert_eq!(tile.origin.y, 8 * 4);
+        assert_eq!(tile.slices[0].origin.y, 8 * 4);
     }
 
     #[test]
@@ -298,5 +239,27 @@ mod tests {
         };
         let tile = HeightfieldMesher::default().mesh(0, 0, 1, &none);
         assert_eq!(tile.quads, 0);
+    }
+
+    #[test]
+    fn a_tower_far_above_low_ground_leaves_the_ground_where_it_is() {
+        let tower = |x: i32, z: i32, _s: i32| Column {
+            height: if (x, z) == (5, 5) { 200 } else { 0 },
+            top: 1,
+            side: 1,
+        };
+        let tile = HeightfieldMesher::default().mesh(0, 0, 1, &tower);
+        assert!(tile.slices.len() > 1);
+        let mut tops = std::collections::BTreeMap::new();
+        for slice in &tile.slices {
+            for q in &slice.mesh.layers[0].1.quads {
+                PackedQuad::encode(q).expect("far quads pack");
+                if q.face == Some(Face::PosY) {
+                    let y = slice.origin.y + q.positions[0].y as i32;
+                    *tops.entry(y).or_insert(0) += i32::from(q.size[0]);
+                }
+            }
+        }
+        assert_eq!(tops.into_iter().collect::<Vec<_>>(), [(1, 255), (201, 1)]);
     }
 }

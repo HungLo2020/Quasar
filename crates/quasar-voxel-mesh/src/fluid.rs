@@ -272,12 +272,13 @@ impl FluidExtractor {
         if flow.length_squared() < 1e-6 {
             return (style.still, base);
         }
-        // Rotate so the texture's +v axis points downhill.
+        // Rotate so the texture's +v axis points downhill, one tile further
+        // on: vertex formats hold no negative coordinates.
         let dir = flow.normalize();
         let (s, c) = (dir.x, dir.y);
         let uv = base.map(|p| {
             let q = p - Vec2::splat(0.5);
-            Vec2::new(q.x * c - q.y * s, q.x * s + q.y * c) + Vec2::splat(0.5)
+            Vec2::new(q.x * c - q.y * s, q.x * s + q.y * c) + Vec2::splat(1.5)
         });
         (style.flowing, uv)
     }

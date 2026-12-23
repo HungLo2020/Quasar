@@ -18,10 +18,10 @@
 //! instead of the game's data. "one visit" is the fixed cost of a traversal.
 //! Both must visit the same sections in the same order. Prints JSON; with
 //! `--check`, exits non-zero when the visits differ, one visit takes over 2 us
-//! or the graph is more than 1.3x slower (medians, run in alternating order; it is 1.0x to 1.15x
-//! on a quiet machine). The full checks also run it with
-//! `CARGO_PROFILE_RELEASE_LTO=off`, the build in which hooks that are not
-//! inlined show most.
+//! or the graph is more than 1.3x slower (medians, run in
+//! alternating order; it is 1.0x to 1.15x on a quiet machine). The full checks
+//! also run it with `CARGO_PROFILE_RELEASE_LTO=off`, the build in which hooks
+//! that are not inlined show most.
 use quasar_core::Rng;
 use quasar_math::{IVec3, Vec3, look_at, perspective};
 use quasar_voxel::Face;

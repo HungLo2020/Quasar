@@ -1,7 +1,8 @@
 //! GPU memory bookkeeping without GPU types.
 //!
-//! [`RangeAllocator`] sub-allocates large buffers with best-fit, O(log n)
-//! allocation and coalescing frees. Frees are *deferred*: a range released
+//! [`RangeAllocator`] sub-allocates large buffers with best-fit allocation
+//! and coalescing frees, both O(log n) unless alignment padding rules out
+//! many blocks. Frees are *deferred*: a range released
 //! while a submission may still read it is parked until the caller reports
 //! that submission complete. [`PagedArena`] spreads allocations over fixed
 //! pages so buffers never need to move. Callers with any GPU abstraction
@@ -74,55 +75,28 @@ impl RangeAllocator {
             return Some(Allocation { offset: 0, size: 0 });
         }
         let align = align.max(1);
-        // Smallest block that fits even after alignment padding.
-        let candidates: Vec<(u64, u64)> = self
+        // The smallest block that fits even after alignment padding.
+        let padding = |offset| align_up(offset, align) - offset;
+        let (block_size, offset) = self
             .free_by_size
             .range((size, 0)..)
-            .take(8)
             .copied()
-            .collect();
-        for (block_size, offset) in candidates {
-            let start = align_up(offset, align);
-            let padding = start - offset;
-            if padding + size > block_size {
-                continue;
-            }
-            self.remove_free(offset, block_size);
-            if padding > 0 {
-                self.insert_free(offset, padding);
-            }
-            let tail = block_size - padding - size;
-            if tail > 0 {
-                self.insert_free(start + size, tail);
-            }
-            self.used += size;
-            return Some(Allocation {
-                offset: start,
-                size,
-            });
+            .find(|&(block_size, offset)| padding(offset) + size <= block_size)?;
+        let padding = padding(offset);
+        self.remove_free(offset, block_size);
+        if padding > 0 {
+            self.insert_free(offset, padding);
         }
-        // Fall back to a scan for heavily aligned requests.
-        let blocks: Vec<(u64, u64)> = self.free_by_offset.iter().map(|(o, s)| (*o, *s)).collect();
-        for (offset, block_size) in blocks {
-            let start = align_up(offset, align);
-            let padding = start - offset;
-            if block_size >= padding + size {
-                self.remove_free(offset, block_size);
-                if padding > 0 {
-                    self.insert_free(offset, padding);
-                }
-                let tail = block_size - padding - size;
-                if tail > 0 {
-                    self.insert_free(start + size, tail);
-                }
-                self.used += size;
-                return Some(Allocation {
-                    offset: start,
-                    size,
-                });
-            }
+        let start = offset + padding;
+        let tail = block_size - padding - size;
+        if tail > 0 {
+            self.insert_free(start + size, tail);
         }
-        None
+        self.used += size;
+        Some(Allocation {
+            offset: start,
+            size,
+        })
     }
     /// Frees immediately (the range is not in use by the GPU).
     pub fn free(&mut self, allocation: Allocation) {

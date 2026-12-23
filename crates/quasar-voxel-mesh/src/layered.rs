@@ -5,8 +5,8 @@
 //! bridges. [`LayeredMesher`] meshes columns made of stacked
 //! [`Segment`]s instead: every span gets its top and bottom faces and the
 //! parts of its sides that the neighbouring column does not cover. Cells are
-//! `step` blocks wide; span ends are rounded to whole cells (a span never
-//! vanishes: it keeps at least one cell). On the tile border, side openings
+//! `step` blocks wide; span ends are rounded to whole cells. A span
+//! thinner than a cell keeps one, unless the span below already fills it. On the tile border, side openings
 //! reach `skirt` cells further down (below the lowest span too) and a band
 //! of `skirt` cells under each top is always drawn, so tiles of different
 //! levels meet without cracks.
@@ -14,6 +14,7 @@
 //! Output is split into vertical slices of [`LAYER_SLICE`] cells so any
 //! world height packs as [`crate::PackedQuad`]s: each [`LayeredSlice`] is
 //! placed with a scale of `step` at its own origin.
+use crate::culled::tangents;
 use crate::format::{canonical_corners, packed_uv};
 use crate::quad::{MeshBuffers, MeshSink, Quad};
 use quasar_math::{IVec3, Vec3};
@@ -90,17 +91,19 @@ impl Default for LayeredMesher {
     }
 }
 
-/// One vertical slice of a meshed tile.
+/// One vertical slice of a meshed tile. Its place is a scale of `step` at
+/// `origin`.
 #[derive(Clone, Debug, Default)]
 pub struct LayeredSlice {
-    /// Slice index (`origin.y = (index * LAYER_SLICE) * step`).
+    /// Which slice of the tile this is, from the bottom ([`LayeredMesher`]
+    /// counts from height 0, so slices below it are negative).
     pub index: i32,
     /// Block coordinate of local `(0, 0, 0)`.
     pub origin: IVec3,
     pub mesh: MeshBuffers,
 }
 
-/// A meshed layered tile.
+/// A meshed tile of far terrain.
 #[derive(Clone, Debug, Default)]
 pub struct LayeredTile {
     /// Non-empty slices, bottom to top.
@@ -118,18 +121,21 @@ struct Span {
     seg: Segment,
 }
 
-fn round_cells(block: i32, step: i32) -> i32 {
+/// The cell boundary nearest to a block boundary.
+pub(crate) fn round_cells(block: i32, step: i32) -> i32 {
     block.div_euclid(step) + i32::from(block.rem_euclid(step) * 2 >= step)
 }
 
 /// A face before slicing: plane position and span along y in cells.
-struct Pending {
-    face: Face,
+pub(crate) struct Pending {
+    pub face: Face,
     /// Minimum corner in tile cells (y in absolute cells).
-    min: IVec3,
-    w: i32,
-    h: i32,
-    material: u32,
+    pub min: IVec3,
+    /// Cells along x (tops and bottoms; 1 on sides).
+    pub w: i32,
+    /// Cells along y (sides; 1 on tops and bottoms).
+    pub h: i32,
+    pub material: u32,
 }
 
 impl LayeredMesher {
@@ -268,22 +274,40 @@ impl LayeredMesher {
                 }
             }
         }
-        self.slice(x0, z0, step, faces)
+        Slicer {
+            origin: IVec3::new(x0, 0, z0),
+            height: LAYER_SLICE,
+            light: self.light,
+            layer: self.layer,
+        }
+        .slice(step, faces)
     }
+}
 
-    fn slice(&self, x0: i32, z0: i32, step: i32, faces: Vec<Pending>) -> LayeredTile {
+/// Cuts a tile's faces into slices that pack.
+pub(crate) struct Slicer {
+    /// Minimum corner: blocks in x and z, cells in y.
+    pub origin: IVec3,
+    /// Cells per slice, at most the 64 that packed quads can start at.
+    pub height: i32,
+    pub light: u8,
+    pub layer: Layer,
+}
+
+impl Slicer {
+    pub fn slice(&self, step: i32, faces: Vec<Pending>) -> LayeredTile {
         let mut slices: std::collections::BTreeMap<i32, MeshBuffers> = Default::default();
         let mut quads = 0;
         for f in faces {
-            let mut y = f.min.y;
-            let end = f.min.y + f.h;
+            let mut y = f.min.y - self.origin.y;
+            let end = y + f.h;
             loop {
-                let index = y.div_euclid(LAYER_SLICE);
-                let local = y - index * LAYER_SLICE;
+                let index = y.div_euclid(self.height);
+                let local = y - index * self.height;
                 let h = if f.face.axis() == 1 {
                     1
                 } else {
-                    (end - y).min(LAYER_SLICE - local)
+                    (end - y).min(self.height - local).min(LAYER_SLICE)
                 };
                 let min = Vec3::new(f.min.x as f32, local as f32, f.min.z as f32);
                 let quad = if f.face.axis() == 1 {
@@ -306,7 +330,11 @@ impl LayeredMesher {
                 .into_iter()
                 .map(|(index, mesh)| LayeredSlice {
                     index,
-                    origin: IVec3::new(x0, index * LAYER_SLICE * step, z0),
+                    origin: IVec3::new(
+                        self.origin.x,
+                        (self.origin.y + index * self.height) * step,
+                        self.origin.z,
+                    ),
                     mesh,
                 })
                 .collect(),
@@ -318,11 +346,7 @@ impl LayeredMesher {
     /// An axis quad with its minimum corner at `min`, `w × h` cells along
     /// the face's tangent axes.
     fn face(&self, face: Face, min: Vec3, w: i32, h: i32, material: u32) -> Quad {
-        let (ua, va) = match face.axis() {
-            0 => (1, 2),
-            1 => (0, 2),
-            _ => (0, 1),
-        };
+        let (ua, va) = tangents(face.axis());
         let positions = canonical_corners(face, min, w as f32, h as f32);
         let uv = positions
             .map(|p| packed_uv(face, p[ua] - min[ua], p[va] - min[va], w as f32, h as f32));
@@ -401,6 +425,17 @@ mod tests {
         out.clear();
         uncovered(3, 5, &[span(0, 8)], &mut out);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_thin_span_on_another_joins_it() {
+        let two = |_: i32, _: i32, _: i32, out: &mut Vec<Segment>| {
+            out.extend([Segment::solid(0, 0, 1), Segment::solid(1, 1, 2)]);
+        };
+        let tile = LayeredMesher::default().mesh(0, 0, 4, &two);
+        let quads = &tile.slices.last().unwrap().mesh.layers[0].1.quads;
+        let mut tops = quads.iter().filter(|q| q.face == Some(Face::PosY));
+        assert!(tops.all(|q| q.material == 1 && q.positions[0].y == 1.0));
     }
 
     #[test]

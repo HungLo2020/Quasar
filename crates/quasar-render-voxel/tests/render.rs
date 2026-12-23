@@ -1757,3 +1757,62 @@ fn grids_have_looks_of_their_own() {
     renderer.upload(&gpu, key, at, &mesh).unwrap();
     assert_eq!(look(&mut renderer), [DARK, DARK]);
 }
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn far_tiles_stay_until_all_that_replace_them_are_there() {
+    use quasar_voxel_view::{FarConfig, FarTile};
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer =
+        VoxelRenderer::new(&gpu, materials(&gpu), VoxelRendererConfig::default()).unwrap();
+    let ground = |_x: i32, _z: i32, _step: i32| Column {
+        height: 3,
+        top: 2,
+        side: 2,
+    };
+    let config = FarConfig {
+        max_level: 3,
+        radius: 2,
+        ..FarConfig::default()
+    };
+    let mut far = FarTerrain::new(&mut renderer, GRID, config);
+    let start = [8.0, 8.0];
+    far.update(&gpu, &mut renderer, start, |_, _| false, &ground)
+        .unwrap();
+    while far
+        .update(&gpu, &mut renderer, start, |_, _| false, &ground)
+        .unwrap()
+        .pending
+        > 0
+    {}
+    // The camera moves, and only one tile is made per update.
+    far.budget = 1;
+    let near = |x: i32, z: i32| FarTile { level: 0, x, z };
+    let mut updates = 0;
+    loop {
+        let stats = far
+            .update(&gpu, &mut renderer, [100.0, 8.0], |_, _| false, &ground)
+            .unwrap();
+        for x in -8..16 {
+            for z in -8..8 {
+                let covering = far.tiles().iter().filter(|t| t.overlaps(near(x, z)));
+                assert_eq!(
+                    covering.count(),
+                    1,
+                    "column {x}, {z} after {updates} updates"
+                );
+            }
+        }
+        updates += 1;
+        if stats.pending == 0 {
+            break;
+        }
+    }
+    assert!(updates > 3, "it took several updates");
+    far.clear(&mut renderer);
+    assert!(far.tiles().is_empty());
+    let again = far
+        .update(&gpu, &mut renderer, start, |_, _| false, &ground)
+        .unwrap();
+    assert_eq!(again.uploaded, 1);
+}

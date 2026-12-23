@@ -14,7 +14,7 @@ use quasar_voxel::{
     Orientation, PlaceError, PropagationRules, Propagator, QueueDiscipline, RayHit, Schema,
     Snapshot, Storage, StorageKind, TieBreak, Volume, VoxelSource, loose_pieces, traverse,
 };
-use quasar_voxel_mesh::{ColumnSampler, LayerSampler, MeshBuffers, RemeshQueue};
+use quasar_voxel_mesh::{ColumnSampler, LayerSampler, MeshBuffers, RemeshQueue, Remeshed};
 use quasar_voxel_view::{StreamBudget, StreamPlan, StreamingPlanner, Viewer, chunk_connectivity};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::BuildHasherDefault;
@@ -1964,8 +1964,14 @@ impl Voxels {
         }
     }
 
-    fn finish_meshes(&mut self, done: Vec<(Key, u64, MeshBuffers)>) {
+    fn finish_meshes(&mut self, done: Vec<Remeshed<Key, MeshBuffers>>) {
         for (c, _, mesh) in done {
+            // Trying again would fail the same way: the chunk has no geometry
+            // until it changes.
+            let mesh = mesh.unwrap_or_else(|e| {
+                eprintln!("the geometry of chunk {c:?} could not be made: {e}");
+                MeshBuffers::default()
+            });
             self.built += 1;
             if mesh.is_empty() {
                 self.meshed.remove(&c);
