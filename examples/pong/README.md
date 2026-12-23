@@ -1,66 +1,53 @@
 # Pong
 
-Quasar's first consumer and the workspace's default package: a 2D game on
-`quasar-app`, `quasar-render-2d` draw lists, `quasar-input` rebindable
-controls and portable storage, with a headless CLI, input recording and
-replay, and packaging.
+The classic, for one or two players. It is the smallest whole game here that
+doesn't use the ECS, only a few of Quasar's crates.
 
 ```sh
 cargo run -p pong
-cargo run -p pong -- --help
-python3 tools/verify_pong.py   # CLI, replay, pixels and malformed input, headless
+cargo run -p pong -- --two-player
 ```
 
-The game's simulation and software renderer live in the library (`src/lib.rs`)
-and need no window or GPU; `src/desktop.rs` is the windowed front end.
+W and S move the left paddle, the up and down arrows the right one. Space serves,
+P or Escape pauses, R starts again and Q quits. F11 is fullscreen, F2 changes how
+pixels are scaled, and F3 keeps them whole. `--write-default-bindings` writes the
+controls to a file, and `--bindings` plays with a changed one.
 
-The native exercise changes size, enters and leaves fullscreen, changes
-sampling, and checks that a zero-sized surface defers rendering and then
-recovers:
+| File | What is in it |
+|---|---|
+| [src/lib.rs](src/lib.rs) | the rules |
+| [src/render.rs](src/render.rs) | the picture, as a list of 2D shapes that a GPU or the CPU can draw |
+| [src/controls.rs](src/controls.rs) | keys that can be changed |
+| [src/desktop.rs](src/desktop.rs) | the window |
+| [src/cli.rs](src/cli.rs) | the command line |
 
-```sh
-cargo run -p pong -- --autoplay --no-save --smoke-frames 30 --exercise-window
-```
+## Record and replay
 
-## Headless execution and replay
-
-No window or GPU is initialized by `--headless`. For a build that also excludes
-windowing/Vulkan dependencies, disable the example's default features:
+A game can be recorded and played back, with or without a window, and ends the
+same way:
 
 ```sh
 cargo run -p pong --no-default-features -- --headless --autoplay --ticks 12000 \
-  --record /tmp/pong-inputs.json --state /tmp/pong-state.json --screenshot /tmp/pong.png
+  --record /tmp/inputs.json --state /tmp/state.json --screenshot /tmp/pong.png
 cargo run -p pong --no-default-features -- --headless \
-  --replay /tmp/pong-inputs.json --state /tmp/pong-replayed.json
-cmp /tmp/pong-state.json /tmp/pong-replayed.json
+  --replay /tmp/inputs.json --state /tmp/replayed.json
+cmp /tmp/state.json /tmp/replayed.json
 ```
 
-`--record` also records real keyboard play. Replays contain per-tick game inputs,
-mode, version, and simulation rate. Native and headless playback use the same
-simulation. Determinism is checked within this implementation; replay compatibility
-across future gameplay changes or all floating-point architectures is not promised.
-Native screenshots use GPU readback at the logical game resolution. Headless
-screenshots use the renderer's CPU reference path with the same draw list.
-`cargo run -p pong -- --help` lists all options.
+`--no-default-features` builds it without any window or graphics crate. Recordings
+belong to one version of the game.
 
-## Packaging and storage
+## Files it keeps
+
+Controls, window settings and records go to `data/` in the current folder, or to
+the folders a launcher sets in `GAME_*_DIR`. A broken file is kept and not
+overwritten. `--no-save` leaves them alone, and so does `--headless`.
 
 ```sh
-python3 tools/package_pong.py
-# Or package an already-built desktop executable during development:
-python3 tools/package_pong.py --binary target/debug/pong
+cargo test -p pong
+# Resizes the window, goes to fullscreen and back, and hides it, then quits
+cargo run -p pong -- --autoplay --no-save --smoke-frames 30 --exercise-window
 ```
 
-The ZIP contains only `app/bin/pong`, box art, and runtime notes. Normal play
-writes `data/config/display.json`, `data/config/shared/controls.json`, and
-`data/save/records.json`, relative to the
-installation, and honors the `GAME_*_DIR` folders a launcher sets. Checkout runs use this
-repository's `data/` directory. Missing data initializes automatically; corrupt
-or unsupported files are preserved. `--no-save` skips these settings and records;
-headless execution never loads or writes them. Explicit CLI output paths are
-always honored.
-
-[packaging/Pong.json](../../packaging/Pong.json) is a proposed Linux x64 Basalt catalog
-entry. The package command does not publish a release or install the catalog
-entry. Packages use the build host's libc baseline; a portable Linux baseline
-and other platforms' runtime bundling still need release validation.
+Guide: [App runner](../../docs/app-runner.md). All examples:
+[docs/examples.md](../../docs/examples.md).

@@ -34,4 +34,10 @@ vulkanic-gal = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
 
 [dev-dependencies]
+quasar-app = { workspace = true, features = ["desktop"] }
+quasar-window.workspace = true
 tempfile.workspace = true
+
+[[example]]
+name = "framebuffer"
+required-features = ["native"]

@@ -95,9 +95,6 @@ cargo run -p quasar-animation --example skeletal_blend
 cargo run --release -p quasar-animation --example animation_benchmark
 ```
 
-`physics-playground` also uses the state machine for AI agent idle/move/alert
-transitions and a sampled pulse used by the renderer.
-
 ## Measured baseline
 
 Development host, release, 200,000 samples of a clip with 128 properties × 128

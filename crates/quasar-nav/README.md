@@ -61,11 +61,10 @@ assert_eq!(path.nodes.first(), Some(&GridCell::new2(0, 0)));
 - `grid_from_tilemap(runtime, layer, predicate)` reads `quasar-tilemap` tiles and
   never pulls in its renderer feature.
 - `set_aabb_blocked` marks cells covered by `quasar-spatial::Aabb<2>`.
-- Physics Playground converts Rapier/Quasar-Physics collider AABBs into
-  `quasar-spatial` bounds, blocks grid cells, replans agents and shows debug
-  paths. The default `quasar-nav` build does not depend on Rapier.
-- Steering and agent bodies remain game-owned; Physics Playground uses
-  kinematic Rapier bodies for its visual agents.
+- To plan around physics bodies, convert their collider bounds to
+  `quasar-spatial` boxes and block those cells. The default `quasar-nav` build
+  does not depend on Rapier.
+- Steering and agent bodies belong to the game.
 
 - With optional `physics3d`, `CollisionGrid3` bakes nodes and swept-capsule edges
   against a caller-owned `quasar-physics::dim3::CollisionWorld`. Thin obstacles

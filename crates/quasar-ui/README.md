@@ -329,13 +329,9 @@ claim. Layout is O(nodes) per update and allocates only event/measure buffers.
 
 ## Demo usage
 
-- [Falling Sand](../../examples/falling-sand) uses `Theme::retro()`, a retro
-  pixel menu stack and a TOML-persisted game-owned UI settings file.
-- [Starfall](../../examples/starfall) uses `Theme::modern()` with real TTF text:
-  `DejaVu Sans` plus a Devanagari fallback, Greek/Cyrillic/Hebrew/Arabic bidi
-  labels, a Unicode callsign text field with IME preedit, and persisted options.
-- [Falling Sand](../../examples/falling-sand) deliberately retains the bitmap
-  5×7 retro path, proving the font dependencies are optional.
+[Desktop Notes](../../examples/desktop-notes/README.md) and
+[Picture Shelf](../../examples/picture-shelf/README.md) are whole programs made
+with this crate.
 
 ## Limitations
 

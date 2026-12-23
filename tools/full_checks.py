@@ -78,39 +78,19 @@ SECTIONS: list[tuple[str, list[Step]]] = [
         "headless",
         [
             step("cargo check --locked -p quasar-window --all-targets"),
-            step("cargo check --locked -p quasar-app --all-targets"),
-            step("cargo check --locked -p quasar-app --no-default-features --all-targets"),
-            step("cargo check --locked -p quasar-jobs --all-targets"),
-            step("cargo check --locked -p quasar-jobs --no-default-features --all-targets"),
-            step("cargo check --locked -p quasar-sim --all-targets"),
-            step("cargo check --locked -p quasar-sim --no-default-features --all-targets"),
-            step("cargo check --locked -p quasar-sim --all-targets --features serde,jobs"),
             step("cargo check --locked -p quasar-sim --all-targets --features serde"),
             step("cargo check --locked -p quasar-sim --all-targets --features jobs"),
-            step("cargo check --locked -p quasar-config --all-targets"),
-            step("cargo check --locked -p quasar-config --no-default-features --all-targets"),
-            step("cargo check --locked -p quasar-config --no-default-features --all-targets --features toml"),
-            step("cargo check --locked -p quasar-config --no-default-features --all-targets --features json"),
-            step("cargo check --locked -p quasar-config --all-targets --features storage"),
             step("cargo check --locked -p quasar-config --no-default-features --all-targets --features content"),
             step("cargo test --locked -p quasar-config --all-features --test content"),
             step("cargo test --locked -p quasar-net"),
             step("cargo run --locked -p quasar-net --example net_duel"),
-            step("cargo check --locked -p quasar-profile --all-targets"),
-            step("cargo check --locked -p quasar-profile --no-default-features --all-targets"),
-            step("cargo check --locked -p quasar-spatial --all-targets"),
-            step("cargo check --locked -p quasar-physics --all-targets"),
             step("cargo check --locked -p quasar-physics --no-default-features --all-targets"),
-            step("cargo check --locked -p quasar-physics --no-default-features --features dim2 --all-targets"),
             step("cargo check --locked -p quasar-physics --no-default-features --features dim3 --all-targets"),
             step("cargo check --locked -p quasar-animation --all-targets"),
-            step("cargo check --locked -p quasar-animation --no-default-features --all-targets"),
             step("cargo check --locked -p quasar-animation --features serde,sprite --all-targets"),
             step("cargo check --locked -p quasar-nav --all-targets"),
-            step("cargo check --locked -p quasar-nav --no-default-features --all-targets"),
             step("cargo check --locked -p quasar-nav --no-default-features --features crowd2d --all-targets"),
             step("cargo check --locked -p quasar-nav --no-default-features --features crowd3d --all-targets"),
-            step("cargo check --locked -p quasar-nav --all-features --all-targets"),
             step("cargo check --locked -p quasar-ui --lib"),
             step("cargo check --locked -p quasar-ui --lib --no-default-features"),
             step("cargo check --locked -p quasar-ui --lib --features input,config,serde"),
@@ -125,7 +105,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             step("cargo check --locked -p quasar-assets --features serde,storage"),
             step("cargo check --locked -p quasar-assets --features async,hot-reload"),
             step("cargo check --locked -p quasar-diagnostics --features timing,serde"),
-            step("cargo test --locked -p quasar-input -p pong -p quasar-tilemap -p tilequest -p quasar-audio --no-default-features"),
+            step("cargo test --locked -p quasar-input -p pong -p quasar-tilemap -p quasar-audio --no-default-features"),
             step("cargo test --locked -p quasar-audio --no-default-features --features settings --test settings"),
             step("cargo test --locked -p quasar-workspace-checks"),
             step("python3 tools/check_backend_features.py"),
@@ -133,8 +113,6 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                 "python3 tools/changelog.py check --tags",
                 "python3 tools/changelog.py self-test && python3 tools/changelog.py check --tags",
             ),
-            step("python3 tools/verify_pong.py"),
-            step("python3 tools/verify_tilemap.py"),
         ],
     ),
     (
@@ -159,7 +137,6 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-nav --no-default-features --features physics3d
                     cargo test --locked -p nightwatch --no-default-features
                     cargo test --locked -p nightwatch --no-default-features --features quasar-physics/enhanced-determinism
-                    cargo test --locked -p physics-playground --features quasar-physics/enhanced-determinism
                     cargo clippy --locked -p nightwatch --all-targets --all-features -- -D warnings
                     cargo clippy --locked -p nightwatch --all-targets --no-default-features -- -D warnings
                 """,
@@ -233,12 +210,6 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-text --no-default-features
                     cargo test --locked -p quasar-text --features serde
                     cargo test --locked -p quasar-text --features system-fonts
-                    cargo test --locked -p starfall
-                    cargo test --locked -p starfall --no-default-features
-                    cargo test --locked -p falling-sand
-                    cargo test --locked -p falling-sand --no-default-features
-                    cargo test --locked -p physics-playground
-                    cargo test --locked -p physics-playground --no-default-features
                 """,
                 6,
             ),
@@ -290,12 +261,6 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo clippy --locked -p quasar-text --all-targets --all-features -- -D warnings
                     cargo clippy --locked -p quasar-text --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-render-2d --all-targets --features text -- -D warnings
-                    cargo clippy --locked -p starfall --all-targets -- -D warnings
-                    cargo clippy --locked -p starfall --all-targets --no-default-features -- -D warnings
-                    cargo clippy --locked -p falling-sand --all-targets -- -D warnings
-                    cargo clippy --locked -p falling-sand --all-targets --no-default-features -- -D warnings
-                    cargo clippy --locked -p physics-playground --all-targets -- -D warnings
-                    cargo clippy --locked -p physics-playground --all-targets --no-default-features -- -D warnings
                 """,
                 3,
             ),
@@ -373,9 +338,6 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo check --locked -p quasar-physics --no-default-features --features dim3
                     cargo check --locked -p quasar-animation --no-default-features
                     cargo check --locked -p quasar-nav --no-default-features
-                    cargo check --locked -p starfall --no-default-features
-                    cargo check --locked -p falling-sand --no-default-features
-                    cargo check --locked -p physics-playground --no-default-features
                     cargo clippy --locked -p quasar-window --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-sim --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-jobs --all-targets --no-default-features -- -D warnings
@@ -439,27 +401,15 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-tilemap --no-default-features --features png
                     cargo test --locked -p quasar-tilemap --no-default-features --features lights,liquid
                     cargo clippy --locked -p quasar-tilemap -p quasar-render-2d --all-targets --features quasar-tilemap/lights,quasar-render-2d/lights -- -D warnings
-                    cargo test --locked -p tilequest --no-default-features
-                    cargo check --locked -p quasar-render-2d --no-default-features --features gpu
-                    cargo check --locked -p quasar-render-2d --no-default-features --features gpu,vulkan
-                    cargo check --locked -p quasar-render-2d --no-default-features --features gpu,metal,dx12
-                    cargo check --locked -p quasar-render-2d --no-default-features --features gpu,gles
                 """,
             ),
             named(
                 "Native Vulkan indexed pixels, palette lifetimes and shared atlases",
-                "WGPU_BACKEND=vulkan cargo test --locked -p quasar-render-2d --all-features -p quasar-composition -p tilequest --lib -- --include-ignored --test-threads=1",
+                "WGPU_BACKEND=vulkan cargo test --locked -p quasar-render-2d --all-features --lib -- --include-ignored --test-threads=1",
             ),
             named(
                 "GLES rendering or explicit upstream capability error",
                 "WGPU_BACKEND=gl WGPU_VALIDATION_INDIRECT_CALL=0 cargo test --locked -p quasar-render-2d --all-features --lib gpu_backend_capability_errors_are_explicit -- --ignored --test-threads=1 --nocapture",
-            ),
-            named(
-                "CPU-only retro example and GPU example parity",
-                """
-                    cargo run --locked -p tilequest --no-default-features --example retro -- /tmp/quasar-retro-cpu.png
-                    cargo run --locked -p tilequest --example retro -- --gpu /tmp/quasar-retro-gpu.png
-                """,
             ),
         ],
     ),
@@ -469,7 +419,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             named(
                 "Run GPU lifetime and pixel tests",
                 """
-                    xvfb-run -a cargo test --locked -p quasar-composition -p quasar-render-2d -p tilequest -p vulkanic-gal -p pong --lib -- --include-ignored --test-threads=1
+                    xvfb-run -a cargo test --locked -p quasar-render-2d -p vulkanic-gal -p pong --lib -- --include-ignored --test-threads=1
                     cargo test --locked -p quasar-render-3d --all-features --test post --test skinning --test primitives -- --include-ignored --test-threads=1
                     cargo test --locked -p quasar-frame --features vulkan,png --test native -- --include-ignored --test-threads=1
                 """,
@@ -487,15 +437,11 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             ),
             named(
                 "Exercise native resize and failed-frame recovery",
-                "xvfb-run -a cargo run --locked -p quasar-composition -- --frames 40 --exercise-window",
+                "QUASAR_X11_TESTS=1 xvfb-run -a cargo test --locked -p quasar-frame --features vulkan --test surface_x11",
             ),
             named(
                 "Exercise native Pong window recovery",
                 "xvfb-run -a cargo run --locked -p pong -- --autoplay --no-save --smoke-frames 30 --exercise-window",
-            ),
-            named(
-                "Exercise native tilemap window recovery",
-                "xvfb-run -a cargo run --locked -p tilequest -- --autoplay --smoke-frames 40 --exercise-window",
             ),
             named(
                 "Exercise native quasar-app lifecycle",
@@ -506,53 +452,8 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                 "cargo run --locked -p quasar-app --example desktop -- --headless",
             ),
             named(
-                "Exercise runner stress harness",
-                """
-                    cargo run --locked -p app-stress -- --headless --ticks 120
-                    xvfb-run -a cargo run --locked -p app-stress -- --frames 40 --exercise-window
-                """,
-            ),
-            named(
                 "Exercise deterministic simulation replay",
                 "cargo run --locked -p quasar-sim --example replay",
-            ),
-            named(
-                "Exercise Starfall headless replay and screenshot",
-                """
-                    cargo run --locked -p starfall -- --headless --ticks 120 --record /tmp/starfall.json
-                    cargo run --locked -p starfall -- --headless --replay /tmp/starfall.json
-                    cargo run --locked -p starfall -- --headless --ticks 30 --screenshot /tmp/starfall.png
-                """,
-            ),
-            named(
-                "Test shared 3D+2D Starfall rendering",
-                "xvfb-run -a cargo test --locked -p starfall --test render -- --ignored --test-threads=1",
-            ),
-            named(
-                "Exercise Starfall benchmark",
-                "xvfb-run -a cargo run --locked -p starfall -- --benchmark --benchmark-frames 30 --benchmark-file /tmp/starfall-profile.json",
-            ),
-            named(
-                "Exercise Falling Sand headless simulation and screenshot",
-                """
-                    cargo run --locked -p falling-sand -- --headless --ticks 240 --autoplay
-                    cargo run --locked -p falling-sand -- --headless --ticks 120 --autoplay --screenshot /tmp/falling-sand.png
-                """,
-            ),
-            named(
-                "Test Falling Sand shared-GAL rendering",
-                "xvfb-run -a cargo test --locked -p falling-sand --test sand -- --ignored --test-threads=1",
-            ),
-            named(
-                "Exercise Falling Sand benchmark",
-                "xvfb-run -a cargo run --locked -p falling-sand -- --benchmark --benchmark-frames 20 --benchmark-file /tmp/falling-sand-profile.json",
-            ),
-            named(
-                "Exercise Physics Playground headless simulation and screenshot",
-                """
-                    cargo run --locked -p physics-playground -- --headless --ticks 240 --autoplay
-                    cargo run --locked -p physics-playground -- --headless --ticks 120 --autoplay --screenshot /tmp/physics-playground.png
-                """,
             ),
             named(
                 "Test Nightwatch shape-aware scene on native wgpu Vulkan",
@@ -562,24 +463,11 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                 """,
             ),
             named(
-                "Test Physics Playground shared-GAL rendering",
-                "xvfb-run -a cargo test --locked -p physics-playground --test playground -- --ignored --test-threads=1",
-            ),
-            named(
-                "Exercise Physics Playground benchmark",
-                "xvfb-run -a cargo run --locked -p physics-playground -- --benchmark --benchmark-frames 20 --benchmark-file /tmp/physics-playground-profile.json",
-            ),
-            named(
-                "Exercise native software-framebuffer presentation",
-                "xvfb-run -a cargo run --locked -p framebuffer -- --frames 30 --exercise-window",
-            ),
-            named(
-                "Render a headless software-framebuffer screenshot",
-                "xvfb-run -a cargo run --locked -p framebuffer -- --headless --screenshot /tmp/framebuffer.png",
-            ),
-            named(
-                "Render deterministic offline audio",
-                "cargo run --locked -p audio-example -- --offline /tmp/audio-example.wav --benchmark /tmp/audio-benchmark.json",
+                "Run the rendering examples",
+                """
+                    xvfb-run -a cargo run --locked -p quasar-render-2d --features native --example framebuffer -- --frames 30
+                    xvfb-run -a cargo run --locked -p quasar-render-3d --example with_2d -- --frames 30
+                """,
             ),
         ],
     ),
@@ -679,12 +567,12 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             named(
                 "Test the engine layer crates",
                 """
-                    cargo test --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor
+                    cargo test --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar -p editor-hello -p editor-hello-editor -p voxel-blocks-editor
                     cargo test --locked -p quasar-components
                     cargo test --locked -p quasar-components --all-features
                     cargo test --locked -p quasar-world --all-features
                     cargo test --locked -p quasar-voxel-world --all-features
-                    cargo test --locked -p host-driven -p quasar-replicate --all-features
+                    cargo test --locked -p quasar-replicate --all-features
                     cargo clippy --locked -p quasar-replicate --all-targets -- -D warnings
                     cargo test --locked -p quasar-test --all-features
                     for f in check voxel; do cargo clippy --locked -p quasar-test --all-targets --features $f -- -D warnings || exit 1; done
@@ -694,7 +582,6 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-reflect -p quasar-scene --all-features
                     cargo test --locked -p quasar-ecs --no-default-features
                     cargo test --locked -p quasar-runtime --no-default-features
-                    cargo test --locked -p quasar-workspace-checks
                 """,
                 4,
             ),
@@ -733,8 +620,6 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo clippy --locked -p terra-nova --all-targets -- -D warnings
                     cargo test --locked -p sunroom -- --include-ignored --test-threads=1
                     cargo clippy --locked -p sunroom --all-targets -- -D warnings
-                    cargo test --locked -p gearworks -- --include-ignored --test-threads=1
-                    cargo clippy --locked -p gearworks --all-targets -- -D warnings
                     cargo test --locked -p outpost -- --include-ignored --test-threads=1
                     cargo clippy --locked -p outpost --all-targets -- -D warnings
                 """,
@@ -750,7 +635,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             named(
                 "Lint the engine layer crates",
                 """
-                    cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-render-graph -p quasar-render-standard -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory -p host-driven -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor --all-targets --all-features -- -D warnings
+                    cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-render-graph -p quasar-render-standard -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory -p quasar -p editor-hello -p editor-hello-editor -p voxel-blocks-editor --all-targets --all-features -- -D warnings
                     cargo clippy --locked -p quasar-ecs -p quasar-runtime --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-editor --all-targets --features content -- -D warnings
                 """,
@@ -798,17 +683,17 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             named(
                 "Run the engine examples headless",
                 """
-                    cargo run --locked -p engine-hello
+                    cargo run --locked -p quasar --example hello --features tools
                     cargo run --locked -p editor-hello -- --ticks 20
                     cargo run --locked -p quasar-runtime --example runtime-headless
                     cargo build --locked -p quasar-tools --example remote
-                    target/debug/engine-hello --remote 127.0.0.1:7799 & PID=$!
+                    target/debug/examples/hello --remote 127.0.0.1:7799 & PID=$!
                     sleep 1
                     OUT=$(target/debug/examples/remote 127.0.0.1:7799 '{"cmd":"ping"}' '{"cmd":"step","ticks":5}' '{"cmd":"quit"}')
                     echo "$OUT"
                     case "$OUT" in *'"result":"pong"'*) ;; *) kill $PID; exit 1;; esac
                     wait $PID
-                    cargo run --locked -p host-driven -- --frames 20
+                    cargo run --locked -p quasar-runtime --example own_loop
                 """,
             ),
         ],

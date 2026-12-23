@@ -196,4 +196,4 @@ such as `tilemap.fill`, `sprites.clip.add` and `node.create`.
 
 - [Game components](components.md): everything you can add to a node.
 - [Tile worlds](tile-worlds.md): edges that fit, big worlds, water and digging.
-- [Examples](examples.md): `delve` and `gearworks` are larger 2D games.
+- [Examples](examples.md): `delve` is a larger 2D game.

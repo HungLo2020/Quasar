@@ -365,9 +365,7 @@ painter.draw(&mut canvas, &ui);
 
 The adapter creates no device, swapchain, target or submission. The caller still
 owns the canvas, textures, render pass and submission, so UI is composited in the
-same GAL frame as 2D/3D/custom passes in whatever order the game chooses. This
-was verified in Falling Sand and Starfall, where the menu is drawn onto the
-shared 2D canvas between the game pass and presentation.
+same GAL frame as 2D/3D/custom passes in whatever order the game chooses.
 
 ## Feature matrix
 
@@ -385,8 +383,7 @@ shared 2D canvas between the game pass and presentation.
 Core has no graphics, window or ECS dependency. Text features are additive;
 the default `UiRenderer` and every existing widget API remain bitmap-backed. Every adapter is optional and
 additive. `quasar-config` bridging converts only values; games own persistence,
-schema and validation. Falling Sand and Starfall both persist a game-owned TOML
-file outside the engine config schema.
+schema and validation.
 
 ## Measurements
 
@@ -421,9 +418,6 @@ measurable rather than anecdotal.
 - 1 `render2d` unit test: slider value precision follows its step.
 - 3 Vulkan render tests (ignored without a device): bitmap UI, shaped UI at 2×
   DPI, clipping/resizing/unchanged-page reuse and resource balance.
-- Native verification under Xvfb/Xephyr in both demos: menus render at 1× and
-  2× DPI, keyboard apply/cancel, fullscreen/UI-scale persistence and teardown
-  balances. Starfall also exercises Unicode fallback and interactive text entry.
 
 ## Limitations
 
@@ -531,7 +525,7 @@ re-format dynamic text, and `Localization::format` / `format_count` fill
 QA hooks: `Ui::missing_keys` lists keys without a translation in the
 current tree, `StringTable::missing_from` compares tables, and
 `StringTable::pseudo` builds an accented, ~40% longer pseudo-locale that
-exposes clipping. Starfall's menu ships English and Spanish tables.
+exposes clipping.
 
 ## Controls screen
 
@@ -551,7 +545,7 @@ the reset button restores defaults. With `controls-file`, `save_bindings`
 and `load_bindings` persist TOML or JSON, merging saved files over the
 current defaults so actions added by an update get their default binding.
 Desktop apps install changed bindings through
-`DesktopApplication::take_bindings`. Starfall's options screen uses it.
+`DesktopApplication::take_bindings`.
 
 ## Fixes in 0.2.25
 
@@ -706,5 +700,4 @@ and names the problem in the command that matched furthest; `suggest` lists
 completions for the word being typed plus the usage of every command the
 line still matches. `Console` keeps the line (a `LineEditor`), a log,
 history (Up/Down on an empty line), suggestion selection and Tab
-completion, and `build`s its widgets into any `Ui` each frame. Starfall's
-backquote console uses it.
+completion, and `build`s its widgets into any `Ui` each frame.

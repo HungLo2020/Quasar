@@ -78,8 +78,8 @@ python3 .agents/skills/update-and-push/scripts/bump_version.py
 
 For an explicit major/minor bump, pass `major` or `minor`. For an exact version,
 pass `--version X.Y.Z`. The script updates the `version` field under
-`[workspace.package]` and the checked-in release references (root README, render
-crate READMEs, and the Pong runtime note), then runs
+`[workspace.package]` and the version in the root README and the render crates'
+READMEs, then runs
 `python3 tools/changelog.py prepare X.Y.Z` to start the release's changelog
 section (step 3).
 
@@ -122,8 +122,8 @@ cargo check --workspace --all-targets
 git diff -- Cargo.lock
 ```
 
-The lock diff should contain only the workspace package versions (`pong`,
-`tilequest`, `quasar-*`, `vulkanic-gal`). If dependencies changed unexpectedly,
+The lock diff should contain only the workspace package versions (`quasar-*`,
+`vulkanic-gal` and the examples). If dependencies changed unexpectedly,
 stop and investigate instead of hand-editing the lockfile.
 
 ### 4. Quick local checks

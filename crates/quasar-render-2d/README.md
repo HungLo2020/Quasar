@@ -27,7 +27,8 @@ For composition, `RenderState2D::new(&gpu)` owns renderer resources only.
 single-use `CommandBuffer` plus draw/upload statistics. Use `Clear` for the
 canvas clear color. Order 3D, raw native passes and 2D buffers on the same queue;
 wgpu derives transitions and lifetimes. The 2D renderer leaves caller depth
-unchanged. [Composition](../../examples/composition/README.md) exercises this.
+unchanged. See
+[with_2d.rs](../quasar-render-3d/examples/with_2d.rs).
 
 `Canvas::append_canvas` appends recorded quads in order with a translation and
 nonnegative axis-aligned scale, a destination clip and texture-ID resolver. It

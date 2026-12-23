@@ -208,3 +208,7 @@ quasar-editor = { path = "../quasar-editor", optional = true }
 quasar-memory = { path = "../quasar-memory", optional = true }
 quasar-voxel-world = { path = "../quasar-voxel-world", optional = true }
 quasar-test = { path = "../quasar-test", optional = true }
+
+[[example]]
+name = "hello"
+required-features = ["tools"]

@@ -132,9 +132,7 @@ property contract, migration examples and validation procedure.
 configuration and writes no user files. See [configuration](configuration.md).
 `quasar-profile` standardizes bounded CPU/GPU frame, upload, resource and
 synchronization measurements; it owns no GAL or renderer. See
-[profiling](profiling.md). The [Starfall reference game](https://github.com/HungLo2020/Quasar/blob/main/examples/starfall/README.md)
-combines these layers with the existing window, input, jobs, assets, audio and
-renderers.
+[profiling](profiling.md).
 
 `quasar-spatial` is a dependency-free 2D/3D geometry and spatial-index crate.
 `Aabb`, `Ray`, `Plane` and `Frustum` are usable alone; `SpatialGrid<N, T>` is a

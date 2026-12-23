@@ -651,8 +651,7 @@ why in red and shows the overlay alone. The same composer draws the game's
 own frames: `cargo run -p mygame -- --screenshot shot.png`.
 
 `ViewportTarget` is an ordinary `quasar-ui` control: any game can use it
-for minimaps, security cameras or character previews (see
-`examples/composition/src/inset.rs`). Several share one device; each
+for minimaps, security cameras or character previews. Several share one device; each
 follows its cell's size and DPI scale.
 
 Games can also draw 2D content over the scene with a

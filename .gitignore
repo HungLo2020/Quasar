@@ -1,8 +1,6 @@
 /target/
-/dist/
 /data/
 __pycache__/
-/tools/ecs-bench/target/
 /site/
 /.venv-wiki/
 .quasar/

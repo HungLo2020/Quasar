@@ -29,7 +29,7 @@ references; `release` clears state and marks the renderer released.
 
 Compose world, raw native commands and 2D HUD on one queue. Native wgpu derives
 transitions; 2D leaves world depth unchanged. The renderer never acquires or
-presents a surface. See [composition](../../examples/composition/README.md).
+presents a surface. See [with_2d.rs](examples/with_2d.rs).
 
 ## Opt-in per-pixel lighting
 

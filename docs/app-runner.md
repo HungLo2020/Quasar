@@ -96,9 +96,8 @@ a `FrameInput` snapshot once per frame; the same snapshot is passed to
 - `quasar_ui::from_frame_input` maps a snapshot into a UI event struct.
 
 Game code can accept `impl quasar_input::InputRead` to work with either an
-`InputState` (lower-level loops) or a `FrameInput` (runner callbacks). The
-action-mapped built-in games (Pong, Tilequest, Starfall) use this for their
-control mapping; the direct-key examples read `context.input` instead.
+`InputState` (lower-level loops) or a `FrameInput` (runner callbacks). Pong does this for its
+control mapping.
 
 Focus loss releases held actions (emitting release edges through `GameWindow`)
 and resets the fixed clock; `focus_changed` reports the transition on the
@@ -266,18 +265,8 @@ are:
 | Example | Timing | Notes |
 |---|---|---|
 | Pong | 120 Hz fixed | Runner owns the window; game owns the 2D presenter |
-| Tilequest | Fixed | Caller-owned GAL, frame surface, map traversal and screenshots |
-| Starfall | Fixed | 3D+2D frame, assets, audio, UI menus, replay, profiling |
-| Falling Sand | Fixed | Cellular update in `tick`, menu/UI in `frame_update` |
-| Physics Playground | Fixed | First-person input, Rapier physics and renderer |
-| `app-stress` | Fixed | Internal integration harness: jobs, async assets, Deferred pause, input consumption, resize/fullscreen exercise |
-
-`examples/framebuffer` and `examples/composition` intentionally keep their direct
-`winit` + `quasar-window` loops. They are lower-level graphics examples: one
-exercises `FramebufferPresenter`/raw allocation accounting and the other explicit
-single-GAL 3D+2D composition submission. The runner would only add a layer between
-those APIs and the example without exercising anything they test. They remain the
-documented escape hatch for applications that need their own event loop.
+| Nightwatch | 60 Hz fixed | A fixed step also in benchmarks |
+| Voxel Drift | Fixed | 3D+2D frame, jobs and physics |
 
 ## Configuration reference
 
@@ -299,21 +288,6 @@ AppConfig {
 }
 ```
 
-## Local measurements
-
-Release build, Linux/X11 on an RTX 2070 host, `app-stress` (one variable
-`frame_update`, fixed 60 Hz `tick`, input snapshot, job/channel poll per frame):
-
-| Mode | Work | Wall time | Notes |
-|---|---|---|---|
-| Headless | 1,000,000 frames / 499,999 ticks | 0.86 s | ~0.86 µs per frame incl. one fixed tick; 8.7 MB RSS |
-| Native (Xvfb) | 120 frames / 58 ticks | 1.48 s | includes Vulkan device/surface creation and teardown; frame-to-tick ratio follows presentation cadence |
-
-These are single-host observations for scheduling overhead, not comparative
-benchmarks against a hand-written loop. `frame_update` intentionally runs at the
-display/event cadence while `tick` stays at the configured simulation rate, so
-the frame-to-tick ratio depends on presentation rate.
-
 ## Verification
 
 ```sh
@@ -325,8 +299,6 @@ xvfb-run -a env QUASAR_X11_TESTS=1 cargo test -p quasar-app --features accesskit
 cargo clippy -p quasar-app --all-targets -- -D warnings
 cargo run -p quasar-app --example desktop
 cargo run -p quasar-app --example desktop -- --headless
-cargo run -p app-stress -- --headless --ticks 120
-cargo run -p app-stress -- --frames 40 --exercise-window
 cargo test -p quasar-input --lib
 cargo test -p quasar-core --lib
 ```
