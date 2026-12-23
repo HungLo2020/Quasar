@@ -1,7 +1,7 @@
 # Fixed-step timing
 
 `quasar-core::FixedStep` remains the small, device-independent accumulator used by
-Pong, Tilequest, MissileCommand, MicroMages and Quasar-Snake. No application
+Pong, MissileCommand, MicroMages and Quasar-Snake. No application
 runner, renderer, ECS or global clock is required.
 
 ## API and compatibility
@@ -142,8 +142,8 @@ Limitations:
 the game): skip ticks while `frozen()`, or scale `dt` with `scale_dt`.
 `Trauma` is trauma camera shake: events add trauma, it decays linearly, and
 the shake is smooth seeded noise scaled by `trauma^exponent`, as a camera
-offset and rotation. Starfall uses both (interactive play only, so headless
-recordings are unchanged).
+offset and rotation. Use both in interactive play
+only, so recordings stay unchanged.
 
 ## Noise and hashes
 

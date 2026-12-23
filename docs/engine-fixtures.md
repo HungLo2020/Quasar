@@ -39,7 +39,7 @@ after its gate passes.
 
 | Phase | Gate | Command |
 |---|---|---|
-| 1 | Pong and Starfall run on `quasar-runtime` with unchanged replays | `cargo test -p pong -p starfall` |
+| 1 | Pong runs on `quasar-runtime` with unchanged replays | `cargo test -p pong` |
 | 1 | Voxel fixture replays bit-identically across runs and 1, 2 and 4 worker threads | `cargo test -p voxel-blocks --test runtime_replay` |
 | 2 | Voxel fixture's blocks pass the light conformance kit | `cargo test -p voxel-blocks --test conformance` |
 | 2 | Shooter runs a 1,024-slot pool in slot order with snapshot hashes | `cargo test -p nightwatch --no-default-features --test slots` (and `--test map` for the brush map) |

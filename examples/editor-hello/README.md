@@ -1,8 +1,8 @@
 # Editor Hello
 
-The project template (`templates/game`) as a workspace member: a small game
-on the `quasar` umbrella crate and its own editor binary. CI uses it to test
-the editor end to end.
+A small game with its own editor, the way [templates/game](../../templates/game/README.md)
+starts one. It is here because the template itself is not part of the workspace:
+the editor's tests, measurements and screenshots use this copy.
 
 | Task | Command (from the repository root) |
 | --- | --- |

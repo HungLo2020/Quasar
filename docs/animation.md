@@ -110,8 +110,6 @@ an `Animation` plays.
 
 ## Integration
 
-- **Physics Playground:** AI agents use layered state machines for idle/move/
-  alert animation; sampled pulse drives sphere scale.
 - **2D games:** use `sprite.frame` plus the optional render-2d adapter, or map
   a pose to any sprite/atlas index.
 - **3D games:** sample bone properties and send the resulting transforms to a

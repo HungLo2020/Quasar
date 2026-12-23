@@ -106,14 +106,12 @@ cargo clippy -p quasar-app --all-targets -- -D warnings
 DISPLAY=:99 cargo run -p quasar-app --example desktop
 DISPLAY=:99 cargo run -p quasar-app --example desktop -- --headless
 cargo run -p quasar-app --example headless
-cargo run -p app-stress -- --headless --ticks 120
 ```
 
 The same `Demo` type runs through `run` or `run_headless`, demonstrating a normal
 `main` with both desktop and headless paths. Headless tests cover phase ordering,
 early exit, zero/one/many ticks, deferred ticks, bounded catch-up, setup/shutdown
-deduplication and combined errors. `app-stress` exercises the native and headless
-paths together, including jobs, async assets, pause/resume and resize.
+deduplication and combined errors.
 
 ## Limitations
 

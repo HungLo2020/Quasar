@@ -296,7 +296,7 @@ from the child environment so winit must use Wayland, and KWin must report
 `resourceClass` equal to `WindowConfig.application_id`:
 
 ```sh
-cargo build -p framebuffer
+cargo build -p quasar-render-2d --features native --example framebuffer
 python3 tools/wayland_window_smoke.py --timeout 20
 ```
 
@@ -336,7 +336,7 @@ running desktop theme and capture permissions.
 | Jackal / BlackOps distinct instance/class | Implemented; verified with equivalent values |
 | BlackOps PID/opacity/opaque region and resize updates | Implemented; covered by the same native tests |
 | MicroMages SDL class identity | Representable via `X11Identity::with_names`; Wayland app-id delivery verified end-to-end |
-| Existing Pong/Snake/Tilequest/Framebuffer callers | `WindowConfig` unchanged; workspace tests pass |
+| Existing Pong/Snake/framebuffer callers | `WindowConfig` unchanged; workspace tests pass |
 | Metadata before graphics initialization | Properties applied inside `create_with_desktop` before return |
 | DPI, fullscreen, minimize/restore, recreation | Reconciliation on resize/scale/fullscreen; scale-2 physical size verified; zero-size keeps last valid region; recreation repeats creation |
 | No X11 dependency on Windows/macOS | Target-specific `x11rb`/`raw-window-handle`; compile checks configured in the matrix |
@@ -351,7 +351,7 @@ Per-game view:
 | BlackOps | `blackops-native`/`BlackOpsNative`, PID, opacity, opaque region, resize | `X11Identity::with_names`; `process` replaces resize hook | Native identity/property/resize test |
 | MicroMages | `MicroMagesRust` X11 class, application name | `X11Identity::with_names`; `application_id` for Wayland | X11 class path plus mapped Wayland app-id test |
 | MattMC | GLFW-owned identity; no custom X11 properties | No change required; not a Quasar consumer | Read-only audit |
-| Pong/Snake/Tilequest/Framebuffer | Existing `WindowConfig.application_id` | `GameWindow::create` default policy | Workspace tests |
+| Pong/Snake/framebuffer | Existing `WindowConfig.application_id` | `GameWindow::create` default policy | Workspace tests |
 
 ### Results in this environment
 

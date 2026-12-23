@@ -156,5 +156,4 @@ of the way to the current tick at draw time, using the clock's
 interpolation factor. New entities, stale snapshots and teleports (a
 `with_snap` test) draw their current value, and the simulation itself is
 never changed, so recordings and replays are unaffected. `blend_angle`
-blends headings the short way. Starfall draws its craft and drones this
-way.
+blends headings the short way.

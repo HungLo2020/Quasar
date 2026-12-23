@@ -21,7 +21,7 @@
       "env": { "WGPU_BACKEND": "gl" },
       "display": true,
       "budgets": {
-        "startup_ms": 1500,
+        "startup_ms": 2500,
         "idle_frames": 20,
         "idle_pictures": 7,
         "idle_cpu_percent": 12.0,

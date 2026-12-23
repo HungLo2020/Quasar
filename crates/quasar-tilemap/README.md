@@ -6,9 +6,9 @@ policy. `render-2d` (default) consumes `quasar-render-2d` without its GPU featur
 Disable defaults for a serde-only parser/query library and conversion CLI.
 
 ```sh
-cargo run -p quasar-tilemap -- validate examples/tilequest/assets/island.tmj --assets
-cargo run -p quasar-tilemap -- inspect examples/tilequest/assets/island.tmj
-cargo run -p quasar-tilemap -- build examples/tilequest/assets/island.tmj --output /tmp/island/map.json
+cargo run -p quasar-tilemap -- validate examples/island-chase/assets/island.tmj --assets
+cargo run -p quasar-tilemap -- inspect examples/island-chase/assets/island.tmj
+cargo run -p quasar-tilemap -- build examples/island-chase/assets/island.tmj --output /tmp/island/map.json
 cargo run -p quasar-tilemap -- convert /tmp/island/map.json --tiled --output /tmp/tiled/map.tmj
 cargo run -p quasar-tilemap -- preview /tmp/island/map.json --camera 100 100 --size 480 320 --time 800 --output /tmp/island.png
 cargo run -p quasar-tilemap -- set /tmp/island/map.json --layer 1 --cell 10 10 --gid 2 --output /tmp/edited/map.json
@@ -92,19 +92,17 @@ The optional `png` feature enables file loading and previews; `render-2d` alone
 needs no decoder or GPU. `draw_layer` appends visible tiles to a caller-owned Canvas, culls before
 emitting quads, restores its previous camera, and returns traversal counts. The
 caller decides layer/actor ordering and submits through its existing renderer/GAL.
-The Tilequest example inserts actors between collision and foreground layers.
+A game draws its characters between the layers below and above them.
 Runtime animation requires no texture upload or map mutation each frame.
 
 ```sh
 cargo test -p quasar-tilemap
 cargo test -p quasar-tilemap --no-default-features
-python tools/verify_tilemap.py
-cargo run --release -p quasar-tilemap -- benchmark examples/tilequest/assets/island.tmj --size 480 320 --iterations 1000
+cargo run --release -p quasar-tilemap -- benchmark examples/island-chase/assets/island.tmj --size 480 320 --iterations 1000
 ```
 
 The benchmark reports CPU load/index time and indexed culling/draw-list p50/p95;
 PNG decoding is excluded from the draw-list timing. It does not measure GPU time.
-Tilequest's separate native benchmark measures GPU rendering/presentation.
 
 See [indexed rendering and live tilemaps](../../docs/retro-rendering.md) for palette
 animation, pixel priority, ownership, complexity, game audits and validation.

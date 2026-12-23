@@ -334,12 +334,3 @@ let commands = passes.run(gpu, (width, height), &[
 - `GamePasses::new` compiles everything and names the pass, the shader's
   variable and its binding in each error. `with_cache` takes a pipeline cache
   ([Render submission](render-submission.md)).
-
-## Starfall
-
-Starfall renders through the composer: `starfall::render::WorldFeature`
-(order 0) and `HudFeature` (order 100) read a `Shown` world and, when a menu
-or console is open, a borrowed `Ui`. The headless screenshots
-(`--ticks 1200 --screenshot`, `--replay ... --screenshot`) are byte-identical
-to the pre-composer renderer, and `tests/render.rs` checks that submit-thread
-frames match inline frames pixel for pixel with a measured frame time.

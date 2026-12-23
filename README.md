@@ -68,27 +68,18 @@ Losing focus releases held input and pauses an active human-controlled match.
 | `quasar-voxel-mesh` | Policy-driven culled-model (position- and neighbour-aware models, per-cell emitters, per-vertex colours and game payloads, optional fractional and coloured shading), fluid surfaces, binary greedy and Surface Nets (with LOD seam skirts) extraction, heightfield and layered far-terrain meshers, 12/20/16-byte GPU formats with WGSL decoders, translucency sorters and a revision-aware remesh queue | quasar-voxel; optional quasar-jobs |
 | `quasar-voxel-view` | Chunk connectivity and dense-grid visibility traversal (cave culling with policy-chosen exits, entry accumulation and seeds), far-terrain tile selection with ready-gated swaps, streaming planner, LOD selection and downsampling, GPU range/page allocation with deferred frees and wgpu-layout indirect draw lists (no wgpu types) | quasar-voxel, quasar-spatial |
 | `quasar-render-voxel` | wgpu voxel renderer: paged arenas, vertex pulling, GPU frustum culling into multi-draw indirect, connectivity filters, sorted translucency, texture-array/triplanar materials, game-defined vertex formats (uploadable pre-encoded from meshing workers), face-direction groups skipped when they cannot face the camera, shader-pack geometry passes (`prepare_pass`), light per cell that changes without new geometry, render-3d lighting and shadow casting, outlines, and `HybridFrame` for ordering voxel and mesh passes on one scene | quasar-voxel-mesh, quasar-voxel-view, quasar-render-3d, quasar-frame |
-| `examples/tilequest` | Scrolling top-down quest, layered maps, collision, replays and headless/native verification | Selected crates |
 | `examples/delve` | 2D digging game in a generated world of 8,400 by 2,400 tiles: caves, darkness, water and lava, ladders, and crawlers that find their way to you | quasar (umbrella) |
 | `examples/terra-nova` | A bare planet that turns green: land without an end, an alien sky with days and weather, a sea that rises, plants that grow, machines and rafts | quasar (umbrella) |
 | `examples/sunroom` | A small house to walk through that shows realistic materials and light: bounced light, reflections, lamps and a shutter, and keys that turn off each part | quasar (umbrella) |
-| `examples/gearworks` | 2D factory game seen from above: drills, furnaces, belts and power, and a benchmark with 50,000 machines | quasar (umbrella) |
 | `examples/outpost` | Small 3D building game: gather and craft with a backpack, chest and hotbar, and snap floors, walls and doors together | quasar (umbrella) |
 | `examples/cellar-key` | A tiny game that is whole: a menu, a loading bar, a pause, two scenes, a cellar that is a level of its own with a cat that walks in and out, saved games, and friends who join, in 400 lines | quasar (umbrella) |
 | `examples/island-chase` | Small 2D game whose world is a scene file: tile map, a warden that hunts you around walls, campfire and moods as components, with only the rules in code | quasar (umbrella) |
-| `examples/framebuffer` | CPU-rendered RGBA8 framebuffer presented through `quasar-render-2d`, with headless screenshots, window exercises and benchmarks | quasar-render-2d |
-| `examples/audio` | Music, overlapping/spatial effects, buses, voice groups, procedural audio, offline WAV output and audio benchmarks | quasar-audio |
 | `examples/desktop-notes` | A desktop program: menus, icons, file pickers, the desktop's look and fonts, and a window that sleeps | quasar-app, desktop, frame, icons, render-2d, storage, text, ui, window |
 | `examples/picture-shelf` | A thousand covers loaded while you scroll, and a long job with a progress bar and a cancel button | quasar-app, frame, jobs, pictures, render-2d, storage, text, ui, window |
 | `examples/pong` | Game rules, 2D draw lists, desktop application, headless CLI and replay | Selected crates |
-| `examples/starfall` | Playable 3D reference game: shared 3D+2D frame, jobs/assets/audio, deterministic replay, config, localised in-game menus (English/Spanish) with a controls screen, sounds from validated content tables and profiling | quasar-app, input, sim, jobs, assets, diagnostics, audio, render-2d/3d, config, ui, profile |
-| `examples/falling-sand` | Interactive cellular sand with Rapier 2D obstacles, dynamic ball, spatial queries and retro menus | quasar-app, input, physics, spatial, render-2d, ui, profile |
-| `examples/physics-playground` | First-person Rapier 3D playground with character control, blocks, balls, triggers, raycasts, animated AI agents and navigation | quasar-app, input, physics, spatial, animation, nav, render-2d/3d, profile |
 | `examples/nightwatch` | First-person zombie survival: directional/spotlight shadows, normal maps, clustered per-pixel 3D lights/materials, night fog, animated weapons/enemies, obstacle navigation, shared GAL world/weapon/HUD passes and independent headless simulation | Selected rendering/input/nav/audio crates; optional app runner |
-| `examples/graveyard` | Walkable foggy night scene: height fog, lantern light scattering, drifting mist and a cookie flashlight | quasar-app, core, frame, input, render-3d, optional window |
 | `examples/voxel-blocks` | A block game made of scene files and Quasar's components, with a menu, saved worlds, a second dimension, and an editor of its own; its blocks and creatures are readable files that packs can change; streamed 16³ terrain, per-block models with AO, native half-height slabs, block and sky light, cutout/translucent layers, connectivity culling, first-person place/remove and a hotbar; friends can join and build along; also a 20 Hz server, data packs and the voxel stress test (`budgets.json`). `--showcase` turns on coloured light through a custom vertex format, flowing water, plant variants, coarse-channel biomes, layered far terrain and a rock arch made with the editor's sculpt brush | voxel crates, quasar-app, input, jobs, render-2d |
 | `examples/voxel-drift` | Space Engineers-style scene: diggable smooth asteroid with LOD and seam skirts, ship grids of oriented/multi-cell/sloped blocks that split into drifting Rapier bodies; voxels and meshes composed on one HDR scene with mining particles, scorch decals and an outlined drone; a walkable cube planet with radial up, sky light from every side and glowing tunnels, and a lander whose lamp and shadow move over the ground (`G` / `--walk`) | voxel crates, quasar-physics (`voxel`), quasar-app, input, jobs, render-2d/3d |
-| `examples/app-stress` | Internal integration harness: frame/fixed phases, explicit input consumption, jobs/async assets, paused ticks, resize/fullscreen and deterministic headless hashes | quasar-app, input, jobs, render-2d, window |
 
 Controller support lives in `quasar-input`: pure gamepad types, hotplug/player
 routing, deadzones, calibration and combined keyboard/gamepad actions, plus an
@@ -113,11 +104,7 @@ animation in [animation](docs/animation.md), navigation in [nav](docs/nav.md),
 in-game menus/HUDs in [UI](docs/ui.md), fonts and shaped text in [text](docs/text.md),
 putting a world of blocks into a game in [block worlds](docs/block-worlds.md), big 2D worlds with light, water and ladders in [big 2D worlds](docs/tile-worlds.md), landscapes, sky, weather, water and plants in [outdoor worlds](docs/outdoor-worlds.md), cars and rovers in [vehicles](docs/vehicles.md), voxel storage, meshing and rendering in [voxels](docs/voxel.md) (design: [voxel spec](docs/voxel-spec.md)),
 and edge/focus behavior in [input hardening](docs/input-hardening.md). New
-human-editable configuration defaults to TOML with JSON compatibility; the
-[Starfall](examples/starfall/README.md) reference game demonstrates the combined
-stack, while [Falling Sand](examples/falling-sand/README.md) and the
-[Physics Playground](examples/physics-playground/README.md) demonstrate spatial
-indexing, Rapier 2D/3D and headless/native verification.
+human-editable configuration defaults to TOML with JSON compatibility.
 
 ### Desktop window identity
 
@@ -179,7 +166,7 @@ the ECS measurements in [docs/benchmarks/ecs.md](docs/benchmarks/ecs.md).
 | Crate | Responsibility |
 |---|---|
 | `quasar-ecs` | Facade over standalone `bevy_ecs` (games never name it) with insertion-ordered entity lists, an entity-major ordered walk, never-recycled game IDs, fixed-slot pools and game states |
-| `quasar` | Umbrella crate: runtime and ECS always, every other crate behind a feature of the same name (`full` for all); see `examples/engine-hello` |
+| `quasar` | Umbrella crate: runtime and ECS always, every other crate behind a feature of the same name (`full` for all); see `crates/quasar/examples/hello.rs` |
 | `quasar-runtime` | App builder, plugins, standard schedules (`Startup`, `Input`, `PreTick`/`FixedTick`/`PostTick` per tick, `Frame`, `Extract`, `Render`), parallel and ordered executors, a clock with freeze/step/sprint, roles and headless/windowed/host-driven run modes |
 | `quasar-ecs-macros` | Derive macros behind `quasar-ecs` (`Component`, `Resource`, ...); use them through `quasar-ecs` or `quasar` |
 | `quasar-world` | Shared world model: levels, cells, tickets with immediate or budgeted deferred distance propagation, budgeted deterministic streaming and pluggable cell persistence with a background worker ([docs/world.md](docs/world.md)) |
@@ -201,7 +188,7 @@ ordered, adds seeded RNG streams and a math policy, and hashes registered
 state every tick so two runs can be compared tick by tick.
 
 ```sh
-cargo run -p engine-hello                      # the integrated path in 60 lines
+cargo run -p quasar --features tools --example hello   # the integrated path in 60 lines
 cargo run -p cellar-key                        # a small whole game: menu, scenes, levels, saves, friends who join
 cargo run --release -p terra-nova              # a bare planet that turns green
 cargo run -p editor-hello-editor               # a game project's own editor (templates/game)
@@ -224,13 +211,10 @@ their API and synchronous retirement by default; native targets are cached and
 completion polling can be enabled with `set_frame_overlap(true)`.
 
 ```sh
-cargo run -p quasar-composition
-cargo run -p quasar-composition -- --frames 40 --exercise-window
-cargo run -p quasar-composition -- --headless --screenshot /tmp/composition.png
+cargo run -p quasar-render-3d --example with_2d   # 3D and a 2D overlay in one frame
 ```
 
-See the [composition example](examples/composition/README.md),
-[2D API](crates/quasar-render-2d/README.md),
+See the [2D API](crates/quasar-render-2d/README.md),
 [3D API](crates/quasar-render-3d/README.md), and
 [optional frame helper](crates/quasar-frame/README.md) for ownership, cleanup,
 GPU tests and reproducible synchronous/overlap measurements. Renderer crates
@@ -283,16 +267,13 @@ deferral, and completion polling match `Renderer2D`. `write_png` and
 `render_to_image` remain available for headless output.
 
 ```sh
-cargo run -p framebuffer -- --frames 30 --exercise-window
-cargo run -p framebuffer -- --headless --screenshot /tmp/framebuffer.png
-cargo run -p framebuffer -- --frames 364 --benchmark /tmp/framebuffer-bench.json
+cargo run -p quasar-render-2d --features native --example framebuffer
 ```
 
 For shared-device composition, `RenderState2D::create_dynamic_texture` and
 `update_dynamic_texture` provide the same snapshot-preserving path without owning
 a window, so software framebuffers can be drawn alongside 3D, native 2D, and
-direct VulkanicGAL passes in one submission. See the
-[framebuffer example](examples/framebuffer/README.md).
+direct VulkanicGAL passes in one submission.
 
 ## Audio
 
@@ -302,13 +283,7 @@ priority/limit policies, spatial attenuation and pan, HRTF, surround output,
 procedural sources, and an optional native backend (PulseAudio/PipeWire or CPAL). The same mixer renders offline PCM/WAV for tests and
 benchmarks, so audio verification does not require speakers.
 
-```sh
-cargo run -p audio-example -- --offline /tmp/audio-example.wav
-cargo run -p audio-example -- --devices
-cargo run -p audio-example -- --play
-```
-
-See the [audio example](examples/audio/README.md), [audit and feature
+See the [crate's README](crates/quasar-audio/README.md), [audit and feature
 matrix](docs/history/audio-audit.md), and [implementation
 report](docs/history/audio-implementation-report.md).
 
@@ -351,15 +326,12 @@ cargo run --release -p quasar-text --example text_benchmark
 cargo test -p quasar-ui --features text-render2d --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo doc --workspace --no-deps --locked
-python3 tools/verify_pong.py
 ```
 
 Audio can be verified without a sound device:
 
 ```sh
-cargo run -p audio-example -- --offline /tmp/audio-example.wav
-cargo run -p audio-example -- --devices
-cargo run -p audio-example -- --play   # requires a working output device
+cargo test -p quasar-audio --all-features
 ```
 
 Imported OpenGL/GPU checks and the 2D renderer conformance tests are explicitly ignored in ordinary tests because
@@ -381,7 +353,7 @@ success alone does not establish native graphics correctness.
 
 Every example and what it shows is listed in [docs/examples.md](docs/examples.md).
 [Pong](examples/pong/README.md), the default package, documents headless runs,
-input recording and replay, and packaging.
+input recording and replay.
 
 See [architecture and extension guidance](docs/architecture.md) and
 [VulkanicGAL provenance](crates/vulkanic-gal/UPSTREAM.md).
@@ -389,12 +361,11 @@ See [architecture and extension guidance](docs/architecture.md) and
 ## Tilemaps and scrolling 2D game
 
 ```sh
-cargo run -p tilequest
-cargo run -p quasar-tilemap -- validate examples/tilequest/assets/island.tmj --assets
-python tools/verify_tilemap.py
+cargo run -p island-chase
+cargo run -p quasar-tilemap -- validate examples/island-chase/assets/island.tmj --assets
 ```
 
-[Tilequest](examples/tilequest/README.md) exercises animated PNG atlases, flipped
+[Island Chase](examples/island-chase/README.md) shows animated PNG atlases, flipped
 sprites, ordered foreground/parallax layers, camera culling, collision properties
 and object markers. [quasar-tilemap](crates/quasar-tilemap/README.md) provides the
 versioned runtime format, supported Tiled JSON interchange, spatial queries,

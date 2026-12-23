@@ -101,7 +101,7 @@ belongs to the world backends.
   designer places on top: spawn points, triggers, script origins and props,
   with prefabs for repeated setups (a guard post with its cover and weapons).
   Entity slots in the 1,024-slot pool are assigned at spawn time, not stored.
-* **2D level** (Starfall, Tilequest): the tile layers stay in
+* **2D level** (Island Chase): the tile layers stay in
   `quasar-tilemap`'s data; the scene holds the level's objects (player start,
   crystals, enemies, doors) and references the tilemap as an asset
   (`{"$asset": "levels/1.tmx"}`).

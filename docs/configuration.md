@@ -56,10 +56,8 @@ matching `PREFIX_*` variables; game config keys use explicit mappings through
 application and `examples/server.rs` is a headless server. They share
 the primitives but define distinct player/server flags.
 
-`examples/starfall` demonstrates the same APIs in a real desktop/headless game:
-its default `config.toml` (with comments), optional JSON compatibility,
-environment overrides, `--resolution`, `--set`, controls, recording, replay,
-screenshots and benchmarks. Existing JSON files are never converted.
+Nightwatch uses the same APIs in a game, in `examples/nightwatch/src/settings.rs`.
+Existing JSON files are never converted.
 
 ## Acceptance criteria
 
@@ -82,7 +80,6 @@ cargo test -p quasar-config --features storage
 cargo run -p quasar-config --example desktop -- --help
 cargo run -p quasar-config --example server -- --help
 cargo clippy -p quasar-config --all-targets -- -D warnings
-cargo run -p starfall -- --help
 ```
 
 ## Limitations
@@ -115,8 +112,7 @@ out an immutable `Arc` view of every table. `reload_str` and `reload_paths`
 (fed by an asset watcher) validate the new data against every other table
 before swapping it in, so a broken edit keeps the running game on the
 previous content. Holders of older snapshots stay consistent until they
-fetch a new one (`ContentSnapshot::revision`). Starfall loads its sounds and
-event cues this way.
+fetch a new one (`ContentSnapshot::revision`).
 
 Field errors and dangling references are reported in one pass: a table
 whose records fail validation still contributes the ids and references of

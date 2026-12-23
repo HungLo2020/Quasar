@@ -47,7 +47,7 @@ visible cells. Results are sorted.
 `prop_regions(size)` groups props into `quasar_world` volume cells by their
 bounds' center, ready for a `quasar_world::Streamer`.
 
-## Fixture
+## The map of the game
 
 [src/map.rs](src/map.rs) builds the compound (the courtyard, a
 two-room bunker and a shed) and `assets/maps/compound.json` stores it;

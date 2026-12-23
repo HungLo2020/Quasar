@@ -7,7 +7,7 @@ window-only process. `DISPLAY` is removed from the child environment to force
 winit's Wayland backend; KWin's `resourceClass` must then equal the
 `WindowConfig.application_id`.
 
-    cargo build -p framebuffer
+    cargo build -p quasar-render-2d --features native --example framebuffer
     python3 tools/wayland_window_smoke.py --timeout 20
 """
 
@@ -24,7 +24,7 @@ from x11_window_smoke import Failure, inspect_kwin  # noqa: E402
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", default="target/debug/framebuffer")
+    parser.add_argument("--binary", default="target/debug/examples/framebuffer")
     parser.add_argument("--app-id", default="quasar-framebuffer")
     parser.add_argument("--frames", type=int, default=1000000)
     parser.add_argument("--timeout", type=float, default=20.0)
@@ -33,7 +33,7 @@ def main():
     if not os.environ.get("WAYLAND_DISPLAY"):
         raise Failure("WAYLAND_DISPLAY is not set")
     if not os.path.exists(args.binary):
-        raise Failure(f"{args.binary} is missing; build it with cargo build -p framebuffer")
+        raise Failure(f"{args.binary} is missing; build it with cargo build -p quasar-render-2d --features native --example framebuffer")
     for tool in ("qdbus6", "journalctl"):
         if shutil.which(tool) is None:
             raise Failure(f"Wayland KWin validation requires {tool}")

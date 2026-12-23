@@ -14,7 +14,6 @@ REFERENCE_FILES = (
     "crates/quasar-render-2d/README.md",
     "crates/quasar-render-3d/README.md",
     "crates/quasar-frame/README.md",
-    "packaging/PONG-RUNTIME.txt",
 )
 
 

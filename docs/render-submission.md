@@ -168,28 +168,6 @@ options. Hold `WGPU_VALIDATION`/`WGPU_DEBUG` and adapter selection fixed across
 matched runs. Compare CPU preparation/submission and GPU work separately from
 presentation. No cross-device thresholds are implied.
 
-## Repeated command runner
-
-`tools/benchmark_runs.py` is application-independent: it runs argument lists
-without a shell, substitutes an artifact path, repeats cases and collects the
-raw profile JSON/logs plus a comparison file. It does not build code, create a
-window server, change validation or infer game flags. Supply an existing DISPLAY
-or wrap it in the environment used for native tests.
-
-```json
-{"cases":[{"name":"optimized","command":["target/release/nightwatch",
-"--autoplay","--no-audio","--frames","180","--benchmark-file","{output}"],
-"env":{"WGPU_VALIDATION":"1"}}]}
-```
-
-```sh
-python3 tools/benchmark_runs.py --spec cases.json --output /tmp/render-runs --repeats 3
-```
-
-The runner rejects empty measurements, failed processes and existing output
-files. Raw runs remain available for inspecting variance; it does not silently
-average away outliers or impose timing limits across machines.
-
 ## Imported model generations
 
 Optional [model assets](model-assets-3d.md) use this same draw/instance path with
