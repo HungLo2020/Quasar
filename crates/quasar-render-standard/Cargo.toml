@@ -30,6 +30,8 @@ voxel = [
     "dep:quasar-voxel-world",
     "dep:quasar-render-voxel",
 ]
+# Text boxes on the screen copy to and paste from other programs, in a window.
+clipboard = ["dep:quasar-window", "quasar-window/clipboard"]
 # Pictures can be more than PNG: what `quasar-pictures` reads.
 pictures = ["quasar-render-graph/pictures", "quasar-render-2d/pictures", "quasar-systems/pictures"]
 # Each save of `quasar_systems::saves` gets a picture.
@@ -55,6 +57,7 @@ quasar-ui.workspace = true
 quasar-voxel = { workspace = true, optional = true }
 quasar-voxel-view = { workspace = true, optional = true }
 quasar-voxel-world = { workspace = true, optional = true, features = ["live"] }
+quasar-window = { workspace = true, optional = true }
 vulkanic-gal.workspace = true
 serde.workspace = true
 serde_json.workspace = true

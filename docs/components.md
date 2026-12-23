@@ -572,6 +572,8 @@ To show something else, change the component: `label.text = "Score 10".into()`,
   someone types or picks from a list, the keyboard and the gamepad's directions, A
   and B belong to the UI; sticks and other buttons still play. `UiScreen` tells what is going on:
   `pointer_over()`, `typing()`, `menu()`.
+* Text boxes copy to and paste from other programs when the game runs in a window with
+  the `render` feature. Without one, text stays in the game.
 * Systems in the `Input` schedule that read input themselves run `after(UiSystems)`.
 * Boxes can have round corners, a border or a stretched picture (`image` with
   `slice` for the edges). The font is DejaVu Sans, or
