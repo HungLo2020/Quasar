@@ -83,7 +83,9 @@ your side.
 * **Physics:** the host moves bodies, the others see it.
 * **Saves:** the host saves the game, with everyone in it. Who comes back under
   the same name has what they had, where they were. `"remember": false` on
-  `EachPlayer` turns that off.
+  `EachPlayer` turns that off. Two who play never have the same name: the second
+  "Player" becomes "Player 2". A name proves nothing, though: whoever joins with
+  the name of somebody who left gets their things.
 * **The pause menu** stops time only for who plays alone.
 
 ## Asking and telling
@@ -104,13 +106,14 @@ fn sell(mut asked: MessageReader<Asked<Buy>>, mut tell: Tell<Sold>) {
 }
 ```
 
-Both always arrive, in order. Something that lasts, like a door that is open, is
+Both always arrive, in order, also while the host opens another scene. Something that lasts, like a door that is open, is
 better a component of a `Shared` entity, because who joins later gets that too.
 A resource such as the score or the time of day goes to everyone with
 `app.share_resource::<Score>()`.
 
 Never believe what a player sends. It may come from a changed game. Check it at
-the host, as `sell` does.
+the host, as `sell` does. A number in it can also be none: `Steering { x: NaN }` would put
+the player nowhere, so look with `is_finite()` before you calculate with it.
 
 ## Things to know
 
@@ -141,7 +144,7 @@ multiplayer.host_on_port(7600)?;
 multiplayer.without_me();
 ```
 
-Nobody plays at that computer then, and it needs no window:
+Nobody plays at that computer then, so one more can join, and it needs no window:
 
 ```sh
 voxel-blocks --headless --host 7600 --ticks 100000

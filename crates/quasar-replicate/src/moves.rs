@@ -240,9 +240,9 @@ pub struct Inputs<T> {
 impl<T> Inputs<T> {
     /// With their ticks, oldest first.
     pub fn each(self) -> impl Iterator<Item = (u32, T)> {
-        // This way round, the numbers never count past the last tick.
-        let ticks = self.ticks.into_iter().zip(self.first..);
-        ticks.map(|(input, tick)| (tick, input))
+        let first = self.first;
+        let ticks = (0..).zip(self.ticks);
+        ticks.map_while(move |(i, input)| Some((first.checked_add(i)?, input)))
     }
 }
 
@@ -400,6 +400,12 @@ mod tests {
         assert!(packet(u32::MAX).is_none());
         let last = packet(u32::MAX - 1).unwrap();
         assert_eq!(last.each().collect::<Vec<_>>(), [(u32::MAX - 1, 1)]);
+        let past = Inputs {
+            first: u32::MAX,
+            ticks: vec![1, 2],
+            ..Inputs::default()
+        };
+        assert_eq!(past.each().collect::<Vec<_>>(), [(u32::MAX, 1)]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The side that runs the game.
 use super::follow::to_place;
-use super::ground::{self, Grounds};
+use super::ground::{self, Grounds, ToldGround};
 use super::wire::{self, FromHost, FromPlayer, Input, Moved, MovedFrom, Moves, NetFormat, Thing};
 use super::{Kinds, MultiplayerSettings, Outbox, PlayerJoined, PlayerLeft, players};
 use crate::saves::record::{self, Record};
@@ -74,12 +74,16 @@ struct Peer {
     name: String,
     /// It has the scenes of this round open.
     ready: bool,
+    /// It plays: it was ready once.
+    is_in: bool,
+    /// It was told all shared resources.
+    has_resources: bool,
     /// It was told everything there is.
     complete: bool,
     /// The [`Shared`] entities it has.
     known: Known<NetworkId>,
     /// The blocks and tiles it has.
-    ground: FxHashMap<NetworkId, ground::Known>,
+    ground: FxHashMap<NetworkId, ToldGround>,
     line: InputLine<Input>,
 }
 
@@ -148,6 +152,11 @@ impl Host {
         }
     }
 
+    /// So many can join.
+    pub fn set_most_guests(&mut self, most: usize) {
+        self.server.set_max_connections(most);
+    }
+
     pub fn close(&mut self) {
         for conn in self.server.connections() {
             self.server.disconnect(conn, "the host left");
@@ -190,7 +199,7 @@ impl Host {
         }
         for event in self.server.take_events() {
             match event {
-                Event::Connected(conn) => self.welcome(conn),
+                Event::Connected(conn) => self.welcome(conn, names),
                 Event::Disconnected(conn, why) => {
                     let Some(peer) = self.peers.remove(&conn) else {
                         continue;
@@ -215,16 +224,25 @@ impl Host {
         }
     }
 
-    fn welcome(&mut self, conn: ConnectionId) {
+    fn welcome(&mut self, conn: ConnectionId, names: &BTreeMap<PlayerId, String>) {
         let player = PlayerId(self.next_player);
         self.next_player += 1;
         let name = self.server.name(conn).unwrap_or_default();
         // As others see it on their screens.
         let name: String = name.chars().filter(|c| !c.is_control()).take(32).collect();
+        // What players had is kept by name, so no two who play have the same.
+        let is_taken = |name: &String| {
+            names.values().any(|n| n == name) || self.peers.values().any(|p| p.name == *name)
+        };
+        let others = (2..).map(|number| format!("{name} {number}"));
+        let mut names = std::iter::once(name.clone()).chain(others);
+        let name = names.find(|name| !is_taken(name)).expect("one is free");
         let peer = Peer {
             player,
             name,
             ready: false,
+            is_in: false,
+            has_resources: false,
             complete: false,
             known: Known::default(),
             ground: FxHashMap::default(),
@@ -273,6 +291,7 @@ impl Host {
             Some((&wire::SAID, rest)) => match self.format.read_from_player(rest) {
                 Some(FromPlayer::Ready { round }) if round == self.round && !peer.ready => {
                     peer.ready = true;
+                    peer.is_in = true;
                     let name = peer.name.clone();
                     players::make(world, player, &name);
                     if names.insert(player, name.clone()).is_none() {
@@ -280,7 +299,7 @@ impl Host {
                     }
                     self.say_names(names);
                 }
-                Some(FromPlayer::Ask { name, what }) if peer.ready => {
+                Some(FromPlayer::Ask { name, what }) if peer.is_in => {
                     let handler = world.resource::<Kinds>().requests.get(&name).copied();
                     if let Some(handler) = handler {
                         handler(world, player, &what);
@@ -334,9 +353,11 @@ impl Host {
             self.grounds.clear();
         } else {
             let roots = find_roots(world);
-            let changes = self.find_changes(world, &roots);
+            let this_run = world.increment_change_tick();
+            let since = [std::mem::replace(&mut self.last_run, this_run), this_run];
+            let changes = self.find_changes(world, &roots, since);
             self.grounds.look(world, &roots, self.tick);
-            self.send_resources(world);
+            self.send_resources(world, since);
             let conns: Vec<ConnectionId> = self.peers.keys().copied().collect();
             let mut written = FxHashMap::default();
             for conn in conns {
@@ -370,6 +391,7 @@ impl Host {
             let peer = self.peers.get_mut(&conn).expect("just listed");
             peer.ready = false;
             peer.complete = false;
+            peer.has_resources = false;
             peer.known.clear();
             peer.ground.clear();
             peer.line.clear();
@@ -385,7 +407,7 @@ impl Host {
                 what: sent.what,
             };
             let all = self.peers.iter();
-            let to = all.filter(|(_, p)| p.ready && sent.to.is_none_or(|to| to == p.player));
+            let to = all.filter(|(_, p)| p.is_in && sent.to.is_none_or(|to| to == p.player));
             let to: Vec<ConnectionId> = to.map(|(c, _)| *c).collect();
             for conn in to {
                 self.say(conn, &message);
@@ -393,27 +415,42 @@ impl Host {
         }
     }
 
-    fn send_resources(&mut self, world: &World) {
-        let names = &world.resource::<Kinds>().resources;
-        for name in names {
-            let Ok(value) = reflect_resource(world, name) else {
-                continue;
-            };
-            let value = value.to_string();
-            let is_new = self.resources.get(name) != Some(&value);
-            let peers = self.peers.iter();
-            let to = peers.filter(|(_, p)| p.ready && (is_new || !p.complete));
-            let to: Vec<ConnectionId> = to.map(|(c, _)| *c).collect();
-            for conn in to {
-                let message = FromHost::Resource {
-                    name: name.clone(),
-                    value: value.clone(),
+    fn send_resources(&mut self, world: &World, [last_run, this_run]: [Tick; 2]) {
+        let types = world.resource::<TypeRegistry>();
+        for name in &world.resource::<Kinds>().resources {
+            let known = self.resources.get(name);
+            let id = types.get(name);
+            let id = id.and_then(|t| world.components().get_id(t.type_id()));
+            let ticks = id.and_then(|id| world.get_resource_change_ticks_by_id(id));
+            let changed = ticks.is_some_and(|t| t.is_changed(last_run, this_run));
+            let is_missing = known.is_none();
+            let mut is_new = false;
+            if changed || is_missing {
+                let Ok(value) = reflect_resource(world, name) else {
+                    continue;
                 };
+                let value = value.to_string();
+                is_new = known != Some(&value);
+                if is_new {
+                    self.resources.insert(name.clone(), value);
+                }
+            }
+            let peers = self.peers.iter();
+            let to = peers.filter(|(_, p)| p.ready && (is_new || !p.has_resources));
+            let to: Vec<ConnectionId> = to.map(|(c, _)| *c).collect();
+            if to.is_empty() {
+                continue;
+            }
+            let message = FromHost::Resource {
+                name: name.clone(),
+                value: self.resources[name].clone(),
+            };
+            for conn in to {
                 self.say(conn, &message);
             }
-            if is_new {
-                self.resources.insert(name.clone(), value);
-            }
+        }
+        for peer in self.peers.values_mut().filter(|p| p.ready) {
+            peer.has_resources = true;
         }
     }
 
@@ -444,11 +481,10 @@ impl Host {
     /// What changed since the last tick, by [`Shared`] entity.
     fn find_changes(
         &mut self,
-        world: &mut World,
+        world: &World,
         roots: &[Root],
+        since: [Tick; 2],
     ) -> FxHashMap<NetworkId, Vec<Thing>> {
-        let this_run = world.increment_change_tick();
-        let last_run = std::mem::replace(&mut self.last_run, this_run);
         let types = world.resource::<TypeRegistry>().len();
         if types != self.types {
             self.types = types;
@@ -470,7 +506,7 @@ impl Host {
                 }
             };
             for (entity, id) in &root.all {
-                self.look_at(world, root, *entity, *id, [last_run, this_run], &mut news);
+                self.look_at(world, root, *entity, *id, since, &mut news);
             }
             if !news.is_empty() {
                 changes.insert(root.id, news);
@@ -726,11 +762,15 @@ impl Host {
                     },
                     moved: Vec::new(),
                 });
-                part.moved.push(Moved {
-                    id: id.0,
-                    at: to_place(&at),
-                    jumps: known.jumps,
-                });
+                let at = to_place(&at);
+                // A body that blew up is nowhere, so there is nothing to tell.
+                if at.is_sound() {
+                    part.moved.push(Moved {
+                        id: id.0,
+                        at,
+                        jumps: known.jumps,
+                    });
+                }
             }
         }
         let moves = Moves {
