@@ -205,9 +205,11 @@ impl FarPolicy for LogDistancePolicy {
 }
 
 impl FarConfig {
-    /// Far edge of the covered area, in blocks from the camera (at least).
+    /// Far edge of the covered area, in blocks from the camera (at least, also
+    /// while the ring waits to [`recenter`](Self::recenter)).
     pub fn reach(&self) -> f64 {
-        (f64::from(self.radius) * f64::from(self.tile_cells)) * f64::from(1u32 << self.max_level)
+        let tiles = (f64::from(self.radius) - self.recenter.max(0.0)).max(0.0);
+        tiles * f64::from(self.tile_cells) * f64::from(1u32 << self.max_level)
     }
 }
 
@@ -353,11 +355,14 @@ impl FarSelector {
         if policy.exclude_loaded() {
             let (xs, zs) = tile.columns();
             let mut all = true;
-            for z in zs[0]..zs[1] {
+            'columns: for z in zs[0]..zs[1] {
                 for x in xs[0]..xs[1] {
                     let l = loaded(x, z);
                     any |= l;
                     all &= l;
+                    if any && !all {
+                        break 'columns;
+                    }
                 }
             }
             if all {
@@ -762,6 +767,9 @@ mod tests {
         // One top tile is 256 blocks: just past its edge the ring stays.
         sel.update([300.0, 10.0], none);
         assert_eq!(sel.ring_center(), Some([0, 0]));
+        // The far edge is at 768 blocks, one and a half tiles beyond the edge
+        // of the last place where the ring stays.
+        assert_eq!(sel.config.reach(), 1.5 * 256.0);
         sel.update([400.0, 10.0], none);
         assert_eq!(sel.ring_center(), Some([1, 0]));
         // Back across the edge, still inside the margin: no move.
