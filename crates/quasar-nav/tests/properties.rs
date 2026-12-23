@@ -7,12 +7,16 @@ proptest! {
     #[test]
     fn astar_matches_dijkstra_cost_on_random_grids(
         blocked in proptest::collection::vec(any::<bool>(), 10 * 10),
+        costs in proptest::collection::vec(0.05f32..4.0, 10 * 10),
         start_x in 0i32..10,
         start_y in 0i32..10,
         goal_x in 0i32..10,
         goal_y in 0i32..10,
     ) {
-        let grid = Grid::<2>::from_blocked([10, 10], blocked).unwrap();
+        let mut grid = Grid::<2>::from_blocked([10, 10], blocked).unwrap();
+        for (i, cost) in costs.into_iter().enumerate() {
+            grid.set_cost(GridCell::new2(i as i32 % 10, i as i32 / 10), cost).unwrap();
+        }
         let start = GridCell::new2(start_x, start_y);
         let goal = GridCell::new2(goal_x, goal_y);
         if grid.is_blocked(start) || grid.is_blocked(goal) {

@@ -237,14 +237,6 @@ impl Graph for NavMesh {
     }
 }
 
-/// Builds a [`NavMesh`]; kept for callers of the earlier adapter.
-pub fn mesh_from_triangles(
-    vertices: Vec<[f32; 3]>,
-    triangles: Vec<[u32; 3]>,
-) -> NavResult<NavMesh> {
-    NavMesh::new(vertices, triangles)
-}
-
 /// Twice the signed area of `abc` projected on XZ.
 fn area2_xz(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
     (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2])
@@ -288,10 +280,14 @@ mod tests {
     /// A 3x3 square of unit cells (two triangles each) with the middle
     /// cell removed: a ring around a hole.
     fn ring() -> NavMesh {
+        ring_with_heights(|_| 0.0)
+    }
+
+    fn ring_with_heights(height: impl Fn(f32) -> f32) -> NavMesh {
         let mut vertices = Vec::new();
         for z in 0..4 {
             for x in 0..4 {
-                vertices.push([x as f32, 0.0, z as f32]);
+                vertices.push([x as f32, height(x as f32), z as f32]);
             }
         }
         let at = |x: u32, z: u32| z * 4 + x;
@@ -358,12 +354,19 @@ mod tests {
 
     #[test]
     fn heights_follow_the_mesh() {
-        let mesh = NavMesh::new(
-            vec![[0.0, 0.0, 0.0], [4.0, 2.0, 0.0], [0.0, 0.0, 4.0]],
-            vec![[0, 1, 2]],
-        )
-        .unwrap();
-        let triangle = mesh.locate([2.0, 1.0, 1.0]).unwrap();
-        assert_eq!(triangle, 0);
+        let mesh = ring_with_heights(|x| x * 2.0);
+        let (from, to) = ([0.5, 1.0, 1.5], [2.5, 5.0, 1.5]);
+        let path = mesh.find_path(from, to, SearchOptions::default()).unwrap();
+        let heights: Vec<f32> = path.iter().map(|p| p[1]).collect();
+        assert_eq!(heights, [1.0, 2.0, 4.0, 5.0], "{path:?}");
+    }
+
+    #[test]
+    fn a_point_is_on_the_nearest_of_two_floors() {
+        let floor = |y: f32| [[0.0, y, 0.0], [4.0, y, 0.0], [0.0, y, 4.0]];
+        let vertices = [floor(0.0), floor(3.0)].concat();
+        let mesh = NavMesh::new(vertices, vec![[0, 1, 2], [3, 4, 5]]).unwrap();
+        assert_eq!(mesh.locate([1.0, 1.0, 1.0]), Some(0));
+        assert_eq!(mesh.locate([1.0, 2.0, 1.0]), Some(1));
     }
 }

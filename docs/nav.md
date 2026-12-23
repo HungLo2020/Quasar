@@ -25,8 +25,8 @@ coordinates, and steering. `quasar-nav` returns paths and reason codes.
 
 - Generic `Graph::neighbors` supplies `Neighbor { node, cost }`.
 - A* accepts a heuristic closure; Dijkstra is A* with a zero heuristic.
-- 2D grids use an admissible octile heuristic; 3D/multi-dimensional grids use
-  Chebyshev-max, which is admissible for the grid's step costs.
+- 2D grids estimate with the octile distance and others with the longest axis,
+  times the lowest cost that was set on the grid, so A* finds the cheapest way.
 - `astar_toward` returns the way to the place nearest the goal when there is
   none to the goal itself, and `Toward::reached` says which it is.
 - The open set breaks ties by `f64` total, node order then insertion sequence,
@@ -45,9 +45,11 @@ They support:
 - 4/8-neighbor 2D or 6/26-neighbor 3D movement;
 - optional corner cutting (without it, diagonal moves require both adjacent
   axis cells to be free);
-- dynamic `set_blocked`/`set_cost` with a monotonically increasing `version`;
+- dynamic `set_blocked`/`set_cost`; every change gives the grid a new `version`,
+  and no two different grids have the same one;
 - `set_blocked_many` and spatial AABB blocking;
-- line-of-sight and greedy string-pulled smoothing.
+- line-of-sight and greedy string-pulled smoothing, which never cuts a corner the
+  grid forbids and never goes over dearer ground than the way it straightens.
 
 `Grid` dimensions are validated with a 16M-cell cap. A cell search can be
 bounded or cancelled; a blocked start or goal returns `NotFound` immediately.
@@ -63,7 +65,8 @@ caller's predicate.
 
 ### Spatial and physics
 
-`Grid::<2>::set_aabb_blocked` marks cells covered by a `quasar-spatial` AABB.
+`Grid::<2>::set_aabb_blocked` blocks every cell that a `quasar-spatial` AABB
+reaches into.
 To plan around physics bodies, convert their collider bounds to such boxes and
 update the grid when a body has moved.
 
@@ -159,11 +162,9 @@ binary heap and neighbour generation.
 ## Limitations
 
 - Dense grids, not hierarchical/streaming navigation.
-- No steering, local avoidance, flow fields or dynamic replanning policy; the
-  game decides when to replan.
-- Line-of-sight is conservative cell sampling; smoothed paths are not guaranteed
-  to be globally optimal, only collision-free under that predicate.
-- Navmesh generation is out of scope and delegated to `navmesh`/external tools.
+- Outside of a `Crowd`, the game decides when to look for a new way.
+- Smoothed paths are not always the shortest, only free of blocked cells.
+- Navmesh generation is out of scope and left to external tools.
 - Cost/visited limits return `LimitReached` rather than partial paths.
 
 ## Agents in a physics world
@@ -187,7 +188,7 @@ Each tick:
 
 In a 2D world seen from the side, give an agent `falls`. Then it walks, jumps, lets
 itself fall and climbs, and plans only jumps that it can make. `find_path` answers
-right away, without an agent. The documentation of the module `crowd` has an
+right away; the agent it is for need not be there. The documentation of the module `crowd` has an
 example.
 
 ## Moving goals and steering

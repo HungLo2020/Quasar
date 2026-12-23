@@ -136,6 +136,12 @@ struct Move<const N: usize> {
     sides: u64,
 }
 
+impl<const N: usize> Move<N> {
+    fn corners(&self) -> &[isize] {
+        &self.corners[..self.corner_count as usize]
+    }
+}
+
 fn strides<const N: usize>(dimensions: [u32; N]) -> [isize; N] {
     let mut strides = [0isize; N];
     let mut stride = 1isize;
@@ -193,6 +199,78 @@ fn moves<const N: usize>(grid: &Grid<N>) -> Vec<Move<N>> {
             }
         })
         .collect()
+}
+
+/// The legal moves of a grid. `visit` gets a move's place among [`moves`],
+/// the cell at its other end and the move.
+trait Steps<const N: usize> {
+    /// The moves that enter `cell`, which is open.
+    fn into_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>));
+    /// The moves that leave `cell`, which is open.
+    fn out_of_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>));
+}
+
+/// [`Steps`] that looks at the grid for every move.
+struct CheckedSteps<'a, const N: usize> {
+    grid: &'a Grid<N>,
+    moves: Vec<Move<N>>,
+    sides: std::sync::Arc<[u64]>,
+}
+
+impl<const N: usize> CheckedSteps<'_, N> {
+    /// `way` is -1 for moves into `cell` and 1 for those out of it: corners
+    /// are beside the cell that a move comes from.
+    #[inline(always)]
+    fn each(&self, cell: usize, way: isize, mut visit: impl FnMut(usize, usize, &Move<N>)) {
+        for (i, m) in self.moves.iter().enumerate() {
+            let Some(other) = step(&self.sides, cell, m) else {
+                continue;
+            };
+            let from = if way < 0 { other } else { cell } as isize;
+            let blocked = |delta: &isize| self.grid.blocked_at((from + way * delta) as usize);
+            if !self.grid.blocked_at(other) && !m.corners().iter().any(blocked) {
+                visit(i, other, m);
+            }
+        }
+    }
+}
+
+impl<const N: usize> Steps<N> for CheckedSteps<'_, N> {
+    fn into_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
+        self.each(cell, -1, visit);
+    }
+    fn out_of_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
+        self.each(cell, 1, visit);
+    }
+}
+
+/// [`Steps`] from masks made before.
+struct MaskedSteps<'a, const N: usize> {
+    moves: Vec<Move<N>>,
+    masks: &'a LegalMasks,
+}
+
+impl<const N: usize> MaskedSteps<'_, N> {
+    #[inline(always)]
+    fn each(&self, cell: usize, mut bits: u32, mut visit: impl FnMut(usize, usize, &Move<N>)) {
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let m = &self.moves[i];
+            visit(i, (cell as isize + m.linear) as usize, m);
+        }
+    }
+}
+
+impl<const N: usize> Steps<N> for MaskedSteps<'_, N> {
+    #[inline(always)]
+    fn into_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
+        self.each(cell, self.masks.into[cell], visit);
+    }
+    #[inline(always)]
+    fn out_of_cell(&self, cell: usize, visit: impl FnMut(usize, usize, &Move<N>)) {
+        self.each(cell, self.masks.out[cell], visit);
+    }
 }
 
 impl<const N: usize> Grid<N> {
@@ -430,21 +508,20 @@ impl<const N: usize> DistanceField<N> {
     /// Re-picks parents canonically for touched cells and every cell that
     /// can step into one, so incremental changes match a rebuild exactly.
     fn settle_touched(&mut self, grid: &Grid<N>) {
-        let moves = moves(grid);
-        let sides = self.side_table(grid);
+        let steps = self.steps(grid);
         let mut cells = std::mem::take(&mut self.touched);
         let direct = cells.len();
         for i in 0..direct {
             let index = cells[i] as usize;
-            for m in &moves {
-                if let Some(from) = step(&sides, index, m) {
+            for m in &steps.moves {
+                if let Some(from) = step(&steps.sides, index, m) {
                     cells.push(from as u32);
                 }
             }
         }
         cells.sort_unstable();
         cells.dedup();
-        self.canonical_parents(grid, cells.iter().map(|&c| c as usize));
+        self.canonical_parents(grid, &steps, cells.iter().map(|&c| c as usize));
         cells.clear();
         self.touched = cells;
     }
@@ -468,13 +545,18 @@ impl<const N: usize> DistanceField<N> {
                 // reproduces the heap search exactly.
                 let seeds: Vec<Open> = heap.drain().collect();
                 self.heap = heap;
-                if let Some(legal) = self.legal_masks(grid) {
-                    self.propagate_masked(grid, &legal, &seeds, width, slots);
-                    self.canonical_parents_masked(grid, &legal);
+                let steps = self.steps(grid);
+                let cells = 0..self.distances.len();
+                if let Some(masks) = self.legal_masks(grid) {
+                    let steps = MaskedSteps {
+                        moves: steps.moves,
+                        masks: &masks,
+                    };
+                    self.propagate_buckets(grid, &steps, &seeds, width, slots);
+                    self.canonical_parents(grid, &steps, cells);
                 } else {
-                    self.propagate_buckets(grid, &seeds, width, slots);
-                    let len = self.distances.len();
-                    self.canonical_parents(grid, 0..len);
+                    self.propagate_buckets(grid, &steps, &seeds, width, slots);
+                    self.canonical_parents(grid, &steps, cells);
                 }
             }
             None => {
@@ -486,207 +568,14 @@ impl<const N: usize> DistanceField<N> {
     /// Label-correcting search over a circular bucket queue of `slots`
     /// buckets `width` wide (width <= the cheapest move, so a bucket's cells
     /// cannot improve each other). Sets distances only.
-    fn propagate_buckets(&mut self, grid: &Grid<N>, seeds: &[Open], width: f32, slots: usize) {
-        let moves = moves(grid);
-        let sides = self.side_table(grid);
-        let max_cost = self.options.max_cost;
-        let inverse = 1.0 / width;
-        let mut buckets = std::mem::take(&mut self.buckets);
-        if buckets.len() < slots {
-            buckets.resize_with(slots, Vec::new);
-        }
-        for bucket in &mut buckets {
-            bucket.clear();
-        }
-        let mut queued = 0usize;
-        for seed in seeds {
-            buckets[0].push(*seed);
-            queued += 1;
-        }
-        let mut slot = 0usize;
-        let mut scratch: Vec<Open> = Vec::new();
-        while queued > 0 {
-            if buckets[slot].is_empty() {
-                slot = (slot + 1) & (slots - 1);
-                continue;
-            }
-            std::mem::swap(&mut scratch, &mut buckets[slot]);
-            while let Some(Open { cost, index }) = scratch.pop() {
-                queued -= 1;
-                let index = index as usize;
-                if cost > self.distances[index] {
-                    continue;
-                }
-                let enter = grid.cost_at(index);
-                for m in &moves {
-                    let Some(from) = step(&sides, index, m) else {
-                        continue;
-                    };
-                    if grid.blocked_at(from) {
-                        continue;
-                    }
-                    let candidate = cost + enter * m.multiplier;
-                    if candidate > max_cost || candidate >= self.distances[from] {
-                        continue;
-                    }
-                    if m.corner_count > 0
-                        && m.corners[..m.corner_count as usize]
-                            .iter()
-                            .any(|delta| grid.blocked_at((from as isize - delta) as usize))
-                    {
-                        continue;
-                    }
-                    self.distances[from] = candidate;
-                    let target = (candidate * inverse) as usize & (slots - 1);
-                    let entry = Open {
-                        cost: candidate,
-                        index: from as u32,
-                    };
-                    if target == slot {
-                        scratch.push(entry);
-                    } else {
-                        buckets[target].push(entry);
-                    }
-                    queued += 1;
-                }
-            }
-            std::mem::swap(&mut scratch, &mut buckets[slot]);
-        }
-        self.buckets = buckets;
-    }
-
-    /// Picks each cell's parent as the binary-heap search would: the legal
-    /// neighbour minimising `(distance + step, neighbour distance, index)`.
-    fn canonical_parents(&mut self, grid: &Grid<N>, cells: impl IntoIterator<Item = usize>) {
-        let moves = moves(grid);
-        let sides = self.side_table(grid);
-        for cell in cells {
-            let distance = self.distances[cell];
-            if !distance.is_finite() || grid.blocked_at(cell) {
-                self.parents[cell] = NO_PARENT;
-                continue;
-            }
-            if distance == 0.0 && self.is_goal(grid, cell) {
-                self.parents[cell] = NO_PARENT;
-                continue;
-            }
-            let mut best = (f32::INFINITY, f32::INFINITY, NO_PARENT);
-            for m in &moves {
-                // Forward move cell -> cell + offset.
-                let Some(next) = step(&sides, cell, m) else {
-                    continue;
-                };
-                if grid.blocked_at(next) {
-                    continue;
-                }
-                let base = self.distances[next];
-                if !base.is_finite() {
-                    continue;
-                }
-                if m.corner_count > 0
-                    && m.corners[..m.corner_count as usize]
-                        .iter()
-                        .any(|delta| grid.blocked_at((cell as isize + delta) as usize))
-                {
-                    continue;
-                }
-                let candidate = base + grid.cost_at(next) * m.multiplier;
-                let key = (candidate, base, next as u32);
-                if key.0 < best.0
-                    || (key.0 == best.0 && (key.1 < best.1 || (key.1 == best.1 && key.2 < best.2)))
-                {
-                    best = key;
-                }
-            }
-            self.parents[cell] = best.2;
-        }
-    }
-
-    /// Boundary masks for `grid`, rebuilt only when its size changes.
-    fn side_table(&mut self, grid: &Grid<N>) -> std::sync::Arc<[u64]> {
-        if self.sides.len() != grid.len() || self.dimensions != grid.dimensions() {
-            let mut masks = Vec::new();
-            side_masks(grid.dimensions(), &mut masks);
-            self.sides = std::sync::Arc::from(masks);
-        }
-        self.sides.clone()
-    }
-
-    /// Legal-move masks for `grid`, rebuilt when the grid changed; `None`
-    /// for grids too large to cache or with more than 32 moves.
-    fn legal_masks(&mut self, grid: &Grid<N>) -> Option<std::sync::Arc<LegalMasks>> {
-        let len = grid.len();
-        if len > LEGAL_MASK_CELLS {
-            return None;
-        }
-        if let Some(legal) = &self.legal
-            && legal.version == grid.version()
-            && legal.len == len
-        {
-            return Some(legal.clone());
-        }
-        let moves = moves(grid);
-        if moves.len() > 32 {
-            return None;
-        }
-        let sides = self.side_table(grid);
-        let mut out = vec![0u32; len];
-        for (cell, slot) in out.iter_mut().enumerate() {
-            if grid.blocked_at(cell) {
-                continue;
-            }
-            let mut bits = 0u32;
-            for (bit, m) in moves.iter().enumerate() {
-                let Some(next) = step(&sides, cell, m) else {
-                    continue;
-                };
-                if grid.blocked_at(next) {
-                    continue;
-                }
-                if m.corner_count > 0
-                    && m.corners[..m.corner_count as usize]
-                        .iter()
-                        .any(|delta| grid.blocked_at((cell as isize + delta) as usize))
-                {
-                    continue;
-                }
-                bits |= 1 << bit;
-            }
-            *slot = bits;
-        }
-        // Moves are symmetric, so move `m` into a cell is the opposite move
-        // (`count - 1 - m`) out of its neighbour.
-        let count = moves.len();
-        let mut into = vec![0u32; len];
-        for (cell, &mask) in out.iter().enumerate() {
-            let mut bits = mask;
-            while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let next = (cell as isize + moves[bit].linear) as usize;
-                into[next] |= 1 << (count - 1 - bit);
-            }
-        }
-        let legal = std::sync::Arc::new(LegalMasks {
-            version: grid.version(),
-            len,
-            into,
-            out,
-        });
-        self.legal = Some(legal.clone());
-        Some(legal)
-    }
-
-    /// [`Self::propagate_buckets`] driven by cached legal-move masks.
-    fn propagate_masked(
+    fn propagate_buckets(
         &mut self,
         grid: &Grid<N>,
-        legal: &LegalMasks,
+        steps: &impl Steps<N>,
         seeds: &[Open],
         width: f32,
         slots: usize,
     ) {
-        let moves = moves(grid);
         let max_cost = self.options.max_cost;
         let inverse = 1.0 / width;
         let mut buckets = std::mem::take(&mut self.buckets);
@@ -714,14 +603,10 @@ impl<const N: usize> DistanceField<N> {
                     continue;
                 }
                 let enter = grid.cost_at(index);
-                let mut bits = legal.into[index];
-                while bits != 0 {
-                    let m = &moves[bits.trailing_zeros() as usize];
-                    bits &= bits - 1;
-                    let from = (index as isize + m.linear) as usize;
+                steps.into_cell(index, |_, from, m| {
                     let candidate = cost + enter * m.multiplier;
                     if candidate > max_cost || candidate >= distances[from] {
-                        continue;
+                        return;
                     }
                     distances[from] = candidate;
                     let target = (candidate * inverse) as usize & (slots - 1);
@@ -735,33 +620,34 @@ impl<const N: usize> DistanceField<N> {
                         buckets[target].push(entry);
                     }
                     queued += 1;
-                }
+                });
             }
             std::mem::swap(&mut scratch, &mut buckets[slot]);
         }
         self.buckets = buckets;
     }
 
-    /// [`Self::canonical_parents`] for every cell, using legal-move masks.
-    fn canonical_parents_masked(&mut self, grid: &Grid<N>, legal: &LegalMasks) {
-        let moves = moves(grid);
+    /// Picks each cell's parent as the binary-heap search would: the legal
+    /// neighbour minimising `(distance + step, neighbour distance, index)`.
+    fn canonical_parents(
+        &mut self,
+        grid: &Grid<N>,
+        steps: &impl Steps<N>,
+        cells: impl Iterator<Item = usize>,
+    ) {
         let goals: Vec<usize> = self
             .goals
             .iter()
             .filter_map(|goal| grid.index(*goal).ok())
             .collect();
-        for cell in 0..self.distances.len() {
+        for cell in cells {
             let distance = self.distances[cell];
             if !distance.is_finite() || (distance == 0.0 && goals.contains(&cell)) {
                 self.parents[cell] = NO_PARENT;
                 continue;
             }
             let mut best = (f32::INFINITY, f32::INFINITY, NO_PARENT);
-            let mut bits = legal.out[cell];
-            while bits != 0 {
-                let m = &moves[bits.trailing_zeros() as usize];
-                bits &= bits - 1;
-                let next = (cell as isize + m.linear) as usize;
+            steps.out_of_cell(cell, |_, next, m| {
                 let base = self.distances[next];
                 let candidate = base + grid.cost_at(next) * m.multiplier;
                 if candidate < best.0
@@ -770,15 +656,75 @@ impl<const N: usize> DistanceField<N> {
                 {
                     best = (candidate, base, next as u32);
                 }
-            }
+            });
             self.parents[cell] = best.2;
         }
     }
 
-    fn is_goal(&self, grid: &Grid<N>, cell: usize) -> bool {
-        self.goals
-            .iter()
-            .any(|goal| grid.index(*goal).ok() == Some(cell))
+    /// The legal moves of `grid`, each worked out when it is asked for.
+    fn steps<'a>(&mut self, grid: &'a Grid<N>) -> CheckedSteps<'a, N> {
+        CheckedSteps {
+            grid,
+            moves: moves(grid),
+            sides: self.side_table(grid),
+        }
+    }
+
+    /// Boundary masks for `grid`, rebuilt only when its size changes.
+    fn side_table(&mut self, grid: &Grid<N>) -> std::sync::Arc<[u64]> {
+        if self.sides.len() != grid.len() || self.dimensions != grid.dimensions() {
+            let mut masks = Vec::new();
+            side_masks(grid.dimensions(), &mut masks);
+            self.sides = std::sync::Arc::from(masks);
+        }
+        self.sides.clone()
+    }
+
+    /// Legal-move masks for `grid`, rebuilt when the grid changed; `None`
+    /// for grids too large to cache or with more than 32 moves.
+    fn legal_masks(&mut self, grid: &Grid<N>) -> Option<std::sync::Arc<LegalMasks>> {
+        let len = grid.len();
+        if len > LEGAL_MASK_CELLS {
+            return None;
+        }
+        if let Some(legal) = &self.legal
+            && legal.version == grid.version()
+            && legal.len == len
+        {
+            return Some(legal.clone());
+        }
+        let steps = self.steps(grid);
+        let moves = &steps.moves;
+        if moves.len() > 32 {
+            return None;
+        }
+        let mut out = vec![0u32; len];
+        for (cell, slot) in out.iter_mut().enumerate() {
+            if !grid.blocked_at(cell) {
+                steps.out_of_cell(cell, |bit, _, _| *slot |= 1 << bit);
+            }
+        }
+        // Moves are symmetric, so move `m` into a cell is the opposite move
+        // (`count - 1 - m`) out of its neighbour.
+        let count = moves.len();
+        let mut into = vec![0u32; len];
+        for (cell, &mask) in out.iter().enumerate() {
+            let mut bits = mask;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let next = (cell as isize + moves[bit].linear) as usize;
+                into[next] |= 1 << (count - 1 - bit);
+            }
+        }
+        let legal = std::sync::Arc::new(LegalMasks {
+            version: grid.version(),
+            len,
+            into,
+            out,
+        });
+        self.legal = Some(legal.clone());
+        Some(legal)
     }
 
     fn seed_goals(&mut self, grid: &Grid<N>, only: Option<&[bool]>, heap: &mut BinaryHeap<Open>) {
@@ -834,10 +780,9 @@ impl<const N: usize> DistanceField<N> {
                 if candidate > max_cost || candidate >= self.distances[from] {
                     continue;
                 }
-                if m.corner_count > 0
-                    && m.corners[..m.corner_count as usize]
-                        .iter()
-                        .any(|delta| grid.blocked_at((from as isize - delta) as usize))
+                if m.corners()
+                    .iter()
+                    .any(|delta| grid.blocked_at((from as isize - delta) as usize))
                 {
                     continue;
                 }

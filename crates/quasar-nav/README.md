@@ -20,15 +20,20 @@ quasar-nav = { path = "crates/quasar-nav" }
 - `Grid<N>` / `GridCell<N>`: N-dimensional grid with per-cell costs, diagonal and
   corner-cutting policy, dynamic blocking, version invalidation and ray-like
   line-of-sight.
-- `find_path`, `find_path_dijkstra`, `find_smoothed_path`: grid searches.
+- `find_path`, `find_path_dijkstra`, `find_smoothed_path`: grid searches. The
+  last keeps only the corners of the way.
+- `DistanceField`: the way to the nearest goal from every cell at once, for any
+  number of agents (a flow field), repaired when goals or cells change.
+- `Steering`: what one agent on such a field heads for next.
+- `crowd::Crowd` (`crowd2d`, `crowd3d`): agents that find their way through a
+  `quasar-physics` world and go around each other.
 - `smooth_path`: generic greedy string-pulling with caller line-of-sight.
 - `spawn_grid_path` (`jobs`): optional background search on `quasar-jobs`.
 - `grid_from_tilemap` (`tilemap`): consume tile GIDs from `quasar-tilemap`
   without enabling its renderer.
 - `set_aabb_blocked` (`spatial`): convert `quasar-spatial` AABBs into blocked
   cells.
-- `navmesh_support` (`navmesh`): built-in triangle navmesh with funnel-straightened paths; formerly a wrapper over the `navmesh`
-  crate.
+- `navmesh_support` (`navmesh`): walkable triangles, and straight paths through them.
 
 ```rust
 use quasar_nav::{Grid, GridCell, SearchOptions};
@@ -53,19 +58,18 @@ assert_eq!(path.nodes.first(), Some(&GridCell::new2(0, 0)));
 - A blocked start/goal returns `NotFound` without searching.
 - `Path::visited` reports closed nodes; `SearchOptions { max_visited, max_cost,
   cancel }` bounds adverse searches.
-- Dynamic changes increment `Grid::version`; agents can replan only when the
-  version changes.
+- Every change gives a grid a new `Grid::version`, and no two different grids
+  have the same one; agents can replan only when it changes.
 
 ## Tilemap, spatial and physics integration
 
 - `grid_from_tilemap(runtime, layer, predicate)` reads `quasar-tilemap` tiles and
   never pulls in its renderer feature.
-- `set_aabb_blocked` marks cells covered by `quasar-spatial::Aabb<2>`.
+- `set_aabb_blocked` blocks every cell that a `quasar-spatial::Aabb<2>` reaches
+  into.
 - To plan around physics bodies, convert their collider bounds to
   `quasar-spatial` boxes and block those cells. The default `quasar-nav` build
   does not depend on Rapier.
-- Steering and agent bodies belong to the game.
-
 - With optional `physics3d`, `CollisionGrid3` bakes nodes and swept-capsule edges
   against a caller-owned `quasar-physics::dim3::CollisionWorld`. Thin obstacles
   and curved surfaces use their actual collision shapes. Nightwatch demonstrates
@@ -89,39 +93,12 @@ edge adjacency, point location (closest floor when several overlap), A* over
 triangles through the crate's own search, and a funnel pass that returns a
 straight path. It adds no dependencies. Quasar does not generate navigation
 meshes; bake them in an external pipeline (Recast, a level editor, a brush
-compiler) and pass vertices and triangles to `NavMesh::new`. Until December
-2026 this feature wrapped the `navmesh` crate, which has not been updated
-since 2021 and pulled in old versions of spade, cgmath, nalgebra and rand.
+compiler) and pass vertices and triangles to `NavMesh::new`.
 
 ## Measured baseline
 
-`cargo run --release -p quasar-nav --example nav_benchmark` on the development
-host, 256×256 grids, 20 paths per reachable case:
-
-| Case | Found | Mean | p50 | p99 | Visited nodes |
-|---|---:|---:|---:|---:|---:|
-| Easy (open) | 20/20 | 0.36 ms | 0.35 ms | 0.48 ms | 252 |
-| Typical (12% blocked) | 20/20 | 10.7 ms | 10.2 ms | 12.8 ms | 13,673 |
-| Difficult (28% blocked) | 20/20 | 13.0 ms | 12.4 ms | 15.9 ms | 22,167 |
-| Unreachable barrier | 0/5 | 24.7 ms | 24.7 ms | 25.0 ms | 32,768 |
-| Dijkstra (typical) | 1/1 | 36.5 ms | — | — | 57,722 |
-
-The heuristic bug that previously explored the entire easy grid is fixed: an
-open 256×256 path now closes only the 252 nodes on the path. The A* result and
-cost match Dijkstra on the same grid while exploring fewer nodes. The random
-maps are adverse; single-host observations only.
-
-Allocation probe (same example, counting global allocator; one easy and one
-typical search):
-
-| Case | Allocations | Total allocated | Peak live | Dense grid storage |
-|---|---:|---:|---:|---:|
-| Easy | 47 | 218 KB | 122 KB | 328 KB |
-| Typical | 62 | 2.66 MB | 1.61 MB | 328 KB |
-
-The search reuses a caller-owned neighbor buffer; allocations are primarily
-open-set/heap growth and score/parent maps. The typical result is not
-allocation-dominated at this scale; the dominant cost is graph exploration.
+`cargo run --release -p quasar-nav --example nav_benchmark` measures searches
+on 256×256 grids. The results are in [docs/nav.md](../../docs/nav.md#measured-baseline).
 
 ## Verification
 
@@ -140,10 +117,9 @@ tilemap metadata, spatial AABBs, jobs and navmesh adapters.
 
 - Grids are dense arrays capped at 16M cells; very large worlds need streaming
   chunks or hierarchical graphs (not yet provided).
-- No built-in agent steering, local avoidance, flow fields, hierarchical
-  pathfinding or navmesh generation.
-- Ordinary grid line-of-sight uses conservative cell sampling; the optional
-  physics adapter uses actual swept-capsule clearance.
+- No hierarchical pathfinding or navmesh generation.
+- A grid's line of sight knows cells, not shapes; the optional physics adapter
+  uses actual swept-capsule clearance.
 - Path smoothing is greedy and preserves the path endpoints.
 - A limited cost makes the search return `LimitReached` when an edge would
   exceed the budget and the goal was not reached.
