@@ -568,17 +568,16 @@ Desktop apps install changed bindings through
   follow `Theme::modal_outline`.
 - Slider contents sit inside `Theme::control_inset`, clear of the focus
   outline.
-- `quasar_ui::TextWrap` is now `LabelWrap` (the old name is a deprecated
-  alias) so it no longer collides with `quasar_text::TextWrap`; `From`
-  converts between them.
 
 ## Per-widget colours and styles
 
 `Ui::set_colors(node, Some(WidgetColors { .. }))` overrides the colours a
 widget paints with: text (labels of any style and control text), accent,
-a button's fill at rest, hovered and pressed, and track/fill for checkboxes,
-sliders, progress bars and fields. `Ui::set_text_color` sets just the text,
-for example rarity-coloured item names. A node's `NodeStyle` background now
+the fill of a button, select or binding at rest, hovered or focused, and pressed,
+and track/fill for checkboxes, sliders, progress bars and fields.
+`Ui::set_text_color` sets just the text, for example rarity-coloured item names.
+A widget turned off with `Ui::set_enabled` paints its text in `Theme::disabled`,
+whatever its colours are. A node's `NodeStyle` background now
 paints beneath the widget and its border above it, so a coloured button
 border is always visible; a button whose style has a background paints no
 theme fill at rest, so the style shows through with hover and press tints

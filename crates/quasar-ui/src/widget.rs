@@ -176,29 +176,12 @@ pub enum LabelWrap {
     Shorten { lines: u32 },
 }
 
-/// Former name of [`LabelWrap`]. It clashed with `quasar_text::TextWrap`, a
-/// different type with overlapping variants.
-#[deprecated(since = "0.2.25", note = "renamed to `LabelWrap`")]
-pub type TextWrap = LabelWrap;
-
 #[cfg(feature = "text")]
 impl From<LabelWrap> for quasar_text::TextWrap {
     fn from(wrap: LabelWrap) -> Self {
         match wrap {
             LabelWrap::None => quasar_text::TextWrap::None,
             LabelWrap::Word | LabelWrap::Shorten { .. } => quasar_text::TextWrap::WordOrGlyph,
-        }
-    }
-}
-
-#[cfg(feature = "text")]
-impl From<quasar_text::TextWrap> for LabelWrap {
-    /// Any wrapping policy maps to [`LabelWrap::Word`], which already breaks
-    /// overlong words between characters.
-    fn from(wrap: quasar_text::TextWrap) -> Self {
-        match wrap {
-            quasar_text::TextWrap::None => LabelWrap::None,
-            _ => LabelWrap::Word,
         }
     }
 }
@@ -659,7 +642,8 @@ impl WidgetColors {
 }
 
 /// The colours one node paints with: the theme merged with the node's
-/// [`WidgetColors`] and style.
+/// [`WidgetColors`] and style, and its text in [`crate::Theme::disabled`] if
+/// it is not enabled.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Paint {
     pub text: Color,
@@ -680,14 +664,20 @@ impl Paint {
         theme: &crate::Theme,
         colors: Option<&WidgetColors>,
         style: Option<&NodeStyle>,
+        enabled: bool,
     ) -> Self {
         let c = colors.copied().unwrap_or_default();
+        // Text that is not to be seen stays so.
+        let ink = |color: Color| match enabled || color.a == 0 {
+            true => color,
+            false => theme.disabled,
+        };
         let styled_background =
             style.is_some_and(|s| s.background.is_some() || s.gradient.is_some());
         Self {
-            text: c.text.unwrap_or(theme.text),
-            dim_text: c.text.unwrap_or(theme.dim_text),
-            accent: c.accent.unwrap_or(theme.accent),
+            text: ink(c.text.unwrap_or(theme.text)),
+            dim_text: ink(c.text.unwrap_or(theme.dim_text)),
+            accent: ink(c.accent.unwrap_or(theme.accent)),
             button: c.background.unwrap_or(if styled_background {
                 Color::TRANSPARENT
             } else {

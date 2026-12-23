@@ -106,8 +106,6 @@ pub use ui::{
     DirectionalNavigator, FocusAnchor, FocusDirection, FocusNavigation, FocusNavigator,
     HoverPolicy, Ui, UiError, UiNode, UiResult,
 };
-#[allow(deprecated)]
-pub use widget::TextWrap;
 pub use widget::{
     ActionId, Align, Anchor, Border, Gradient, LabelWrap, Layer, LayoutEntry, LayoutItem, Length,
     MonospaceMeasure, NodeId, NodeStyle, PanelLayout, RichSpan, StackDirection, TextLook,

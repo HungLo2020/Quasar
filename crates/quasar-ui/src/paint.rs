@@ -374,7 +374,7 @@ impl Ui {
         self.text(
             out,
             rect.x + (rect.width - width).max(0.0) * 0.5,
-            rect.y + (rect.height - size).max(0.0) * 0.5,
+            line_top(measure, rect, style, size),
             text,
             size,
             style,
@@ -400,7 +400,6 @@ impl Ui {
         }
     }
 
-    /// The widget's own visuals (between the style background and border).
     /// The filled part of a progress bar. Without a total (`max` 0) it is a
     /// quarter of the bar, going to and fro every two seconds.
     pub(crate) fn progress_fill(&self, rect: Rect, value: f32, max: f32) -> Rect {
@@ -414,6 +413,7 @@ impl Ui {
         Rect::new(x, rect.y, width, rect.height)
     }
 
+    /// The widget's own visuals, between the style background and border.
     pub(crate) fn paint_widget(
         &self,
         node: &UiNode,
@@ -428,7 +428,8 @@ impl Ui {
         let small = self.text_size(node, TextStyle::Small) * scale;
         let heading = self.text_size(node, TextStyle::Heading) * scale;
         let padding = theme.padding * scale;
-        let paint = Paint::new(theme, node.colors.as_ref(), node.style.as_ref());
+        let enabled = node.enabled || !node.widget.focusable();
+        let paint = Paint::new(theme, node.colors.as_ref(), node.style.as_ref(), enabled);
         let rect = entry.rect;
         let nine = |out: &mut Vec<PaintCommand>, rect: Rect, slice: SpriteSlice| {
             out.push(PaintCommand::slice(rect, slice, scale));
@@ -469,23 +470,16 @@ impl Ui {
                 let text = self.resolve_text(text);
                 let rect = self.paint_label_icon(out, node, rect, text, paint.color(*style));
                 let line_height = measure.measure_style("M", *style, size).y;
-                // Beside an icon and in cut text the last line is as high as
-                // the others; else only its letters count.
-                let mut last = match node.icon {
-                    Some(_) => line_height,
-                    None => size,
-                };
                 let lines = match wrap {
                     crate::LabelWrap::None => text.split('\n').map(str::to_owned).collect(),
                     crate::LabelWrap::Word => {
                         measure.wrap_lines(text, *style, size, rect.width + 0.5)
                     }
                     crate::LabelWrap::Shorten { lines } => {
-                        last = line_height;
                         crate::shorten_lines(measure, text, *style, size, rect.width, *lines)
                     }
                 };
-                let total = line_height * lines.len().saturating_sub(1) as f32 + last;
+                let total = line_height * lines.len() as f32;
                 let top = rect.y + (rect.height - total).max(0.0) * 0.5;
                 for (index, line) in lines.iter().enumerate() {
                     self.text(
@@ -501,48 +495,24 @@ impl Ui {
             }
             Widget::Button { text, .. } => {
                 let sprite = self.sprite_for(node, &sprites.button);
-                if let Some(slice) = sprite {
-                    nine(out, rect, slice);
-                } else {
-                    let fill = if node.state.pressed {
-                        paint.button_active
-                    } else if node.state.hovered || node.state.focus_t > 0.5 {
-                        paint.button_hover
-                    } else {
-                        paint.button
-                    };
-                    fill_rounded(out, rect, fill, paint.radius * scale);
-                }
+                self.paint_button_box(out, node, rect, &paint, sprite);
                 let text = self.resolve_text(text);
-                let color = if node.enabled || paint.text.a == 0 {
-                    paint.text
-                } else {
-                    theme.disabled
-                };
                 let mut text_rect = rect;
                 if node.icon.is_some() {
-                    let line = measure.measure_style(text, TextStyle::Body, font);
+                    let width = measure.measure_style(text, TextStyle::Body, font).x;
                     // Text that is cut or slides leaves the icon in the button.
                     let width = match node.text_overflow {
-                        crate::TextOverflow::Keep => line.x,
-                        _ => line
-                            .x
-                            .min((rect.width - self.icon_room(node, text).x).max(0.0)),
+                        crate::TextOverflow::Keep => width,
+                        _ => width.min((rect.width - self.icon_room(node, text).x).max(0.0)),
                     };
-                    text_rect = self.paint_button_icon(out, node, rect, text, width, color);
-                    // Centre the whole line beside the icon, not only its
-                    // font size.
-                    text_rect.y -= (line.y - font).max(0.0) * 0.5;
+                    text_rect = self.paint_button_icon(out, node, rect, text, width, paint.text);
                 }
                 let look = (TextStyle::Body, font);
                 let fitted = self.fit_centered(node, measure, text, look, text_rect);
-                let y = text_rect.y + (text_rect.height - font).max(0.0) * 0.5;
-                self.fitted(out, entry, &fitted, y, look, color);
+                let y = line_top(measure, rect, look.0, font);
+                self.fitted(out, entry, &fitted, y, look, paint.text);
                 if sprite.is_none() && node.state.focus_t > 0.01 {
-                    focus(
-                        out,
-                        theme.focus.with_alpha((255.0 * node.state.focus_t) as u8),
-                    );
+                    focus(out, theme.focus);
                 }
             }
             Widget::Slider {
@@ -622,14 +592,9 @@ impl Ui {
                 let label = self.resolve_text(label);
                 if node.slider.centered {
                     let look = (TextStyle::Body, font);
-                    let color = if node.enabled || paint.text.a == 0 {
-                        paint.text
-                    } else {
-                        theme.disabled
-                    };
                     let fitted = self.fit_centered(node, measure, label, look, rect);
-                    let y = rect.y + (rect.height - font).max(0.0) * 0.5;
-                    self.fitted(out, entry, &fitted, y, look, color);
+                    let y = line_top(measure, rect, look.0, font);
+                    self.fitted(out, entry, &fitted, y, look, paint.text);
                 } else {
                     let look = (TextStyle::Small, small);
                     let value_text = format_slider_value(*value, *step);
@@ -695,7 +660,7 @@ impl Ui {
                     out,
                     entry,
                     &self.fit_text(node, measure, label, look, x, room, false),
-                    rect.y + (rect.height - font).max(0.0) * 0.5,
+                    line_top(measure, rect, look.0, font),
                     look,
                     paint.text,
                 );
@@ -770,7 +735,7 @@ impl Ui {
                         out,
                         entry,
                         &self.fit_centered(node, measure, text, look, tab_rect),
-                        tab_rect.y + (tab_rect.height - font).max(0.0) * 0.5,
+                        line_top(measure, tab_rect, look.0, font),
                         look,
                         if index == *selected {
                             paint.accent
@@ -799,24 +764,18 @@ impl Ui {
                         color: paint.track,
                     }),
                 }
-                let value = if text.is_empty() {
-                    self.resolve_text(placeholder).to_owned()
-                } else if *password {
-                    "*".repeat(text.chars().count())
+                let shown = crate::line::shown_text(text, *password);
+                // The hint gives way to what is typed, also with an input
+                // method.
+                let (value, color, scroll) = if !text.is_empty() {
+                    (&*shown, paint.text, node.text_scroll)
+                } else if node.preedit.is_empty() {
+                    // It sits between dim text and the field, so that it never
+                    // reads as a typed value.
+                    let color = paint.dim_text.lerp(paint.track, 0.45);
+                    (self.resolve_text(placeholder), color, 0.0)
                 } else {
-                    text.clone()
-                };
-                let color = if text.is_empty() {
-                    // Placeholders sit between dim text and the field, so
-                    // they never read as a typed value.
-                    paint.dim_text.lerp(paint.track, 0.45)
-                } else {
-                    paint.text
-                };
-                let scroll = if text.is_empty() {
-                    0.0
-                } else {
-                    node.text_scroll
+                    ("", paint.text, 0.0)
                 };
                 let inner = Rect::new(
                     rect.x + padding,
@@ -826,17 +785,11 @@ impl Ui {
                 );
                 let origin = Vec2::new(
                     rect.x + padding - scroll,
-                    rect.y + (rect.height - font).max(0.0) * 0.5,
+                    line_top(measure, rect, TextStyle::Body, font),
                 );
-                let shown = if text.is_empty() { "" } else { value.as_str() };
                 let count = shown.chars().count();
                 let x_of = |index: usize| {
-                    measure
-                        .caret_x(shown, TextStyle::Body, font, index)
-                        .unwrap_or_else(|| {
-                            let prefix: String = shown.chars().take(index).collect();
-                            measure.measure_style(&prefix, TextStyle::Body, font).x
-                        })
+                    crate::line::line_caret_x(measure, &shown, TextStyle::Body, font, index)
                 };
                 let cursor_index = (*cursor).min(count);
                 let anchor_index = (*anchor).min(count);
@@ -851,15 +804,7 @@ impl Ui {
                 if let Some(selected) = selected.filter(|_| !over) {
                     self.paint_selection(selected, out);
                 }
-                self.text(
-                    out,
-                    origin.x,
-                    origin.y,
-                    &value,
-                    font,
-                    TextStyle::Body,
-                    color,
-                );
+                self.text(out, origin.x, origin.y, value, font, TextStyle::Body, color);
                 if let Some(selected) = selected.filter(|_| over) {
                     self.paint_selection(selected, out);
                 }
@@ -868,6 +813,12 @@ impl Ui {
                 let caret_visible = node.state.focus_t > 0.5 && self.caret_visible(node.id);
                 if caret_visible {
                     self.paint_caret(caret, out);
+                }
+                if node.state.focus_t > 0.5 {
+                    let line = measure.measure_style("M", TextStyle::Body, font).y;
+                    let at = Rect::new(caret.x, origin.y, 0.0, line);
+                    let preedit = crate::line::shown_text(&node.preedit, *password);
+                    self.paint_preedit(&preedit, at, inner, font, &paint, measure, out);
                 }
                 out.push(PaintCommand::TextField {
                     id: node.id,
@@ -900,17 +851,11 @@ impl Ui {
                 }
                 let center = Vec2::new(rect.x + padding + 4.0 * scale, rect.center().y);
                 arrow(out, center, *open, scale, paint.dim_text);
-                let color = if node.enabled {
-                    paint.text
-                } else {
-                    theme.disabled
-                };
-                let line = measure.measure_style("M", TextStyle::Body, font).y;
                 let x = center.x + 4.0 * scale + padding;
                 self.text(
                     out,
                     x,
-                    rect.y + (rect.height - line).max(0.0) * 0.5,
+                    line_top(measure, rect, TextStyle::Body, font),
                     &crate::shorten_text(
                         measure,
                         self.resolve_text(title),
@@ -920,7 +865,7 @@ impl Ui {
                     ),
                     font,
                     TextStyle::Body,
-                    color,
+                    paint.text,
                 );
                 if sprite.is_none() && node.state.focus_t > 0.01 {
                     focus(out, theme.focus);
@@ -1018,7 +963,7 @@ impl Ui {
                     self.text(
                         out,
                         row_rect.x + padding,
-                        row_rect.y + (row - font).max(0.0) * 0.5,
+                        line_top(measure, row_rect, TextStyle::Body, font),
                         &shown,
                         font,
                         TextStyle::Body,
@@ -1215,17 +1160,12 @@ impl Ui {
         let padding = theme.padding * scale;
         let size = self.text_size(node, TextStyle::Body) * scale;
         let line = measure.measure_style("M", TextStyle::Body, size).y;
-        let y = rect.y + (rect.height - line).max(0.0) * 0.5;
+        let y = line_top(measure, rect, TextStyle::Body, size);
         let label = self.resolve_text(label);
         let parts = self.number_parts(rect, !label.is_empty());
-        let color = if node.enabled {
-            paint.text
-        } else {
-            theme.disabled
-        };
         let room = parts.field.x - rect.x - padding;
         let label = crate::shorten_text(measure, label, TextStyle::Body, size, room);
-        self.text(out, rect.x, y, &label, size, TextStyle::Body, color);
+        self.text(out, rect.x, y, &label, size, TextStyle::Body, paint.text);
 
         self.paint_text_box(node, parts.field, paint, out);
         let edit = self.number_edit.as_ref().filter(|edit| edit.id == node.id);
@@ -1248,7 +1188,7 @@ impl Ui {
         if let Some(selected) = selected.filter(|_| !over) {
             self.paint_selection(selected, out);
         }
-        self.text(out, x, y, &shown, size, TextStyle::Body, color);
+        self.text(out, x, y, &shown, size, TextStyle::Body, paint.text);
         if let Some(selected) = selected.filter(|_| over) {
             self.paint_selection(selected, out);
         }
@@ -1275,11 +1215,7 @@ impl Ui {
                 rect: part,
                 color: fill,
             });
-            let color = if usable && node.enabled {
-                paint.text
-            } else {
-                theme.disabled
-            };
+            let color = if usable { paint.text } else { theme.disabled };
             // A minus, and a second bar across it for the plus.
             let (long, thin) = (9.0 * scale, 1.5 * scale);
             let center = part.center();
@@ -1331,7 +1267,7 @@ impl Ui {
         let inner = self.area_inner(entry.rect);
         self.paint_text_box(node, entry.rect, paint, out);
         out.push(PaintCommand::PushClip(inner.intersection(entry.clip)));
-        if text.is_empty() {
+        if text.is_empty() && node.preedit.is_empty() {
             let color = paint.dim_text.lerp(paint.track, 0.45);
             let hint = measure.wrap_lines(
                 self.resolve_text(placeholder),
@@ -1347,11 +1283,6 @@ impl Ui {
         let focused = node.state.focus_t > 0.01;
         let over = theme.text_selection.over_text;
         let selected = (*cursor.min(anchor), *cursor.max(anchor));
-        let color = if node.enabled {
-            paint.text
-        } else {
-            theme.disabled
-        };
         for row in self.area_rows(node, entry.rect) {
             let (start, end) = row.range;
             let mut marked = None;
@@ -1379,7 +1310,7 @@ impl Ui {
                 row.text,
                 size,
                 TextStyle::Body,
-                color,
+                paint.text,
             );
             if let Some(marked) = marked.filter(|_| over) {
                 self.paint_selection(marked, out);
@@ -1391,64 +1322,42 @@ impl Ui {
             if self.caret_visible(node.id) {
                 self.paint_caret(caret, out);
             }
-            if !node.preedit.is_empty() {
-                // What an input method is composing, over the text after it.
-                let width = measure
-                    .measure_style(&node.preedit, TextStyle::Body, size)
-                    .x;
-                let mut place = Rect::new(caret.x, caret.y, width, caret.height);
-                out.push(PaintCommand::Rect {
-                    rect: place,
-                    color: paint.track,
-                });
-                self.text(
-                    out,
-                    place.x,
-                    place.y,
-                    &node.preedit,
-                    size,
-                    TextStyle::Body,
-                    paint.accent,
-                );
-                place.y = place.bottom() - self.scale;
-                place.height = self.scale;
-                out.push(PaintCommand::Rect {
-                    rect: place,
-                    color: paint.accent,
-                });
-            }
+            self.paint_preedit(&node.preedit, caret, inner, size, paint, measure, out);
         }
         out.push(PaintCommand::PopClip);
         self.paint_focus(node, entry.rect, out);
     }
 
-    /// Whether the node paints any sprite background (its own or the
-    /// theme's for its kind).
-    #[cfg(feature = "text-render2d")]
-    pub(crate) fn node_uses_sprites(&self, node: &UiNode) -> bool {
-        if node.sprites.is_some() {
-            return true;
+    /// What an input method is composing, from the caret `at` on and over the
+    /// text after it. At the end of the field it moves back to be seen.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_preedit(
+        &self,
+        text: &str,
+        at: Rect,
+        inner: Rect,
+        size: f32,
+        paint: &Paint,
+        measure: &dyn TextMeasure,
+        out: &mut Vec<PaintCommand>,
+    ) {
+        if text.is_empty() {
+            return;
         }
-        let sprites = &self.theme.sprites;
-        match &node.widget {
-            Widget::Panel { .. } => !sprites.panel.is_empty(),
-            Widget::Button { .. } => !sprites.button.is_empty(),
-            Widget::Select { .. } | Widget::Binding { .. } => {
-                !sprites.select.is_empty() || !sprites.button.is_empty()
-            }
-            Widget::TextInput { .. } | Widget::TextArea { .. } | Widget::NumberInput { .. } => {
-                !sprites.text_input.is_empty()
-            }
-            Widget::Slider { .. } => !sprites.slider_track.is_empty(),
-            Widget::Checkbox { .. } => {
-                !sprites.checkbox.is_empty() || !sprites.checkbox_checked.is_empty()
-            }
-            Widget::Progress { .. } => {
-                !sprites.progress_track.is_empty() || !sprites.progress_fill.is_empty()
-            }
-            Widget::List { .. } | Widget::VirtualList { .. } => !sprites.list.is_empty(),
-            _ => false,
-        }
+        let width = measure.measure_style(text, TextStyle::Body, size).x;
+        let x = at.x.min(inner.right() - width).max(inner.x);
+        let mut place = Rect::new(x, at.y, width, at.height);
+        out.push(PaintCommand::Rect {
+            rect: place,
+            color: paint.track,
+        });
+        self.text(out, x, at.y, text, size, TextStyle::Body, paint.accent);
+        place.y = place.bottom() - self.scale;
+        place.height = self.scale;
+        out.push(PaintCommand::Rect {
+            rect: place,
+            color: paint.accent,
+        });
     }
 
     fn select_sprite(&self, node: &UiNode) -> Option<SpriteSlice> {
@@ -1461,6 +1370,7 @@ impl Ui {
         self.sprite_for(node, style)
     }
 
+    /// A button's background, also behind a select and a binding.
     fn paint_button_box(
         &self,
         out: &mut Vec<PaintCommand>,
@@ -1469,11 +1379,18 @@ impl Ui {
         paint: &Paint,
         sprite: Option<SpriteSlice>,
     ) {
-        let _ = node;
-        match sprite {
-            Some(slice) => out.push(PaintCommand::slice(rect, slice, self.scale)),
-            None => fill_rounded(out, rect, paint.button, paint.radius * self.scale),
+        if let Some(slice) = sprite {
+            out.push(PaintCommand::slice(rect, slice, self.scale));
+            return;
         }
+        let fill = if node.state.pressed {
+            paint.button_active
+        } else if node.state.hovered || node.state.focus_t > 0.5 {
+            paint.button_hover
+        } else {
+            paint.button
+        };
+        fill_rounded(out, rect, fill, paint.radius * self.scale);
     }
 
     /// The tooltip and the drag preview.
@@ -1522,8 +1439,7 @@ impl Ui {
             color: theme.button_hover,
         });
         let hover = self.last_pointer.filter(|p| rect.contains(*p));
-        let paint = Paint::new(theme, None, None);
-        let _ = measure;
+        let paint = Paint::new(theme, None, None, true);
         for (index, option) in options.iter().enumerate() {
             let row_rect = Rect::new(
                 rect.x + pad,
@@ -1545,7 +1461,7 @@ impl Ui {
             self.text(
                 out,
                 row_rect.x + padding,
-                row_rect.y + (row - font).max(0.0) * 0.5,
+                line_top(measure, row_rect, TextStyle::Body, font),
                 self.resolve_text(option),
                 font,
                 TextStyle::Body,
@@ -1589,7 +1505,7 @@ impl Ui {
                 &crate::widget::RichRoom::new(measure, TextStyle::Body, size, scale, tooltip.wrap),
             );
             let padding = theme.padding * scale;
-            let paint = Paint::new(theme, None, None);
+            let paint = Paint::new(theme, None, None, true);
             for item in &layout.items {
                 let (x, y) = (
                     tooltip.rect.x + padding + item.x,
@@ -1659,6 +1575,12 @@ impl UiNode {
         let blend = self.style.as_ref()?.blend;
         (blend != Blend::Alpha).then_some(blend)
     }
+}
+
+/// Where a line of text begins to stand in the middle of `rect`'s height.
+pub(crate) fn line_top(measure: &dyn TextMeasure, rect: Rect, style: TextStyle, size: f32) -> f32 {
+    let line = measure.measure_style("M", style, size).y;
+    rect.y + (rect.height - line).max(0.0) * 0.5
 }
 
 /// Fills `rect` with rounded corners of `radius` (square at 0).

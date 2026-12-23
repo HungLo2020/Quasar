@@ -38,7 +38,7 @@ cargo test -p quasar-ui --features input,config
 | `config` | no | `quasar-config` | `config_to_value` / `value_to_config` bridges. |
 | `serde` | no | `serde` | `Theme` serialization. |
 | `text` | no | `quasar-text` | `ShapedTextMeasure`, `UiTextStyles`, shaped caret/hit and grapheme editing. |
-| `text-render2d` | no | `text` + `quasar-render-2d/text` | `TextRenderer` for widget text, selection, carets and IME preedit. |
+| `text-render2d` | no | `text` + `quasar-render-2d/text` | `TextRenderer`: `UiRenderer` draws text in shaped fonts. |
 | `icons` | no | `quasar-icons`, `render2d` | Named icons on buttons, labels, menu items and list rows (`Ui::set_icon`, `Ui::set_list_rows`, `UiRenderer::prepare_icons`). |
 | `pictures` | no | `quasar-pictures` | `Ui::load_pictures` fills `Image` nodes from files in the background (`Ui::set_picture`). |
 | `pictures-gpu` | no | `pictures`, `render2d` | `UiRenderer::prepare_pictures` uploads them and frees the old ones. |
@@ -200,10 +200,9 @@ game owns; its word boundaries (`with_word_boundary`), paste line-break policy
 With feature `text`, `ShapedTextMeasure` uses `quasar-text` for styled
 measurement, fallback and bidi. Its caret/hit methods and the renderer's glyph
 positions come from the same shaped layout. With `text-render2d`,
-`TextRenderer` warms layouts, keeps a cached glyph atlas and draws labels,
-buttons, sliders, lists, text fields and HUD-style labels without replacing the
-existing widget API. `UiRenderer::prepare_text` uploads only changed atlas pages;
-`UiRenderer::draw` keeps the bitmap path unchanged unless text was enabled.
+`UiRenderer::enable_text` takes a `TextRenderer`, which draws all text of the
+paint list from a glyph atlas. `UiRenderer::prepare_text` uploads only changed
+atlas pages.
 
 ### Themes and accessibility
 

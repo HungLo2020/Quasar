@@ -2854,9 +2854,10 @@ impl Ui {
     ) -> Option<usize> {
         let entry = self.layout.iter().find(|entry| entry.id == id)?;
         let node = self.nodes.get(&id)?;
-        let Widget::TextInput { text, .. } = &node.widget else {
+        let Widget::TextInput { text, password, .. } = &node.widget else {
             return None;
         };
+        let text = &crate::line::shown_text(text, *password);
         let size = self.text_size(node, crate::TextStyle::Body) * self.scale;
         let padding = self.theme.padding * self.scale;
         let x = pointer.x - (entry.rect.x + padding) + node.text_scroll;
@@ -2876,9 +2877,16 @@ impl Ui {
         let Some(node) = self.nodes.get(&id) else {
             return;
         };
-        let Widget::TextInput { text, cursor, .. } = &node.widget else {
+        let Widget::TextInput {
+            text,
+            cursor,
+            password,
+            ..
+        } = &node.widget
+        else {
             return;
         };
+        let text = &crate::line::shown_text(text, *password);
         let size = self.text_size(node, crate::TextStyle::Body) * self.scale;
         let caret = crate::line::line_caret_x(measure, text, crate::TextStyle::Body, size, *cursor);
         let padding = self.theme.padding * self.scale;

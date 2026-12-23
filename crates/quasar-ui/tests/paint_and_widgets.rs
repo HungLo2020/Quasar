@@ -1495,3 +1495,224 @@ fn images_have_a_tint_and_sprites_need_no_size() {
         ]
     );
 }
+
+/// Letters of different widths, in lines higher than the font.
+struct Letters;
+impl TextMeasure for Letters {
+    fn measure(&self, text: &str, size: f32) -> Vec2 {
+        let width = |ch| if ch == 'i' { 0.2 } else { 1.0 };
+        let sum: f32 = text.chars().map(width).sum();
+        Vec2::new(sum * size, size * 1.5)
+    }
+}
+
+fn single(widget: Widget, width: f32, height: f32) -> (Ui, NodeId) {
+    let mut ui = Ui::new(Theme::modern());
+    let item = LayoutItem::size(Length::fixed(width), Length::fixed(height));
+    let id = ui.add_root(widget, item, Layer::Normal, false);
+    update_with(&mut ui, UiInput::default(), 1.0, &Letters);
+    (ui, id)
+}
+
+fn select() -> Widget {
+    Widget::Select {
+        label: UiText::literal("Mode"),
+        options: vec![UiText::literal("Easy")],
+        selected: 0,
+        action: None,
+    }
+}
+
+fn checkbox() -> Widget {
+    Widget::Checkbox {
+        label: UiText::literal("Sound"),
+        checked: false,
+        action: None,
+    }
+}
+
+fn tabs() -> Widget {
+    Widget::Tabs {
+        tabs: vec![UiText::literal("One"), UiText::literal("Two")],
+        selected: 0,
+        action: None,
+    }
+}
+
+fn binding() -> Widget {
+    Widget::Binding {
+        action: "jump".into(),
+        label: UiText::literal("Jump"),
+        value: "Space".into(),
+    }
+}
+
+#[test]
+fn text_stands_in_the_middle_by_the_height_of_its_line() {
+    let label = Widget::label(UiText::literal("Hi"), TextStyle::Body);
+    let input = text_input("Hi", false);
+    for widget in [label, button("Hi"), checkbox(), tabs(), input] {
+        let (ui, id) = single(widget, 200.0, 60.0);
+        let line = Letters.measure("M", ui.theme().font_size).y;
+        let list = ui.paint_list(&Letters);
+        let texts = texts(&list);
+        assert!(!texts.is_empty());
+        for (text, at) in texts {
+            assert_eq!(at.y + line * 0.5, rect(&ui, id).center().y, "{text}");
+        }
+    }
+}
+
+fn text_colors(ui: &Ui) -> Vec<Color> {
+    let list = ui.paint_list(&Letters);
+    let color = |command| match command {
+        PaintCommand::Text { color, .. } => Some(color),
+        _ => None,
+    };
+    list.into_iter().filter_map(color).collect()
+}
+
+#[test]
+fn everything_that_can_be_disabled_shows_it() {
+    let slider = Widget::Slider {
+        label: UiText::literal("Volume"),
+        value: 0.5,
+        min: 0.0,
+        max: 1.0,
+        step: 0.1,
+        action: None,
+    };
+    let list = Widget::List {
+        items: vec![UiText::literal("One")],
+        selected: 0,
+        scroll: 0,
+        action: None,
+    };
+    let input = text_input("Hi", false);
+    let all = [
+        button("Hi"),
+        checkbox(),
+        select(),
+        tabs(),
+        binding(),
+        slider,
+        list,
+        input,
+    ];
+    for widget in all {
+        let (mut ui, id) = single(widget, 200.0, 60.0);
+        let disabled = ui.theme().disabled;
+        assert!(!text_colors(&ui).contains(&disabled));
+        ui.set_enabled(id, false).unwrap();
+        update_with(&mut ui, UiInput::default(), 1.0, &Letters);
+        let colors = text_colors(&ui);
+        assert!(!colors.is_empty());
+        assert!(colors.iter().all(|color| *color == disabled), "{colors:?}");
+    }
+    // Plain text has nothing to disable.
+    let label = Widget::label(UiText::literal("Hi"), TextStyle::Body);
+    let (mut ui, id) = single(label, 200.0, 60.0);
+    ui.set_enabled(id, false).unwrap();
+    assert_eq!(text_colors(&ui), [ui.theme().text]);
+}
+
+#[test]
+fn selects_and_bindings_light_up_like_buttons() {
+    for widget in [button("Hi"), select(), binding()] {
+        let (mut ui, id) = single(widget, 200.0, 60.0);
+        ui.set_hover_policy(quasar_ui::HoverPolicy::Independent);
+        ui.focus(None);
+        update_with(&mut ui, UiInput::default(), 1.0, &Letters);
+        let fill = |ui: &Ui| {
+            let list = ui.paint_list(&Letters);
+            list.into_iter().find_map(|command| match command {
+                PaintCommand::Rect { color, .. } => Some(color),
+                _ => None,
+            })
+        };
+        assert_eq!(fill(&ui), Some(ui.theme().button));
+        let over = UiInput {
+            pointer: Some(center(&ui, id)),
+            ..UiInput::default()
+        };
+        update_with(&mut ui, over, 1.0, &Letters);
+        assert_eq!(fill(&ui), Some(ui.theme().button_hover));
+    }
+}
+
+#[test]
+fn a_password_is_measured_as_the_asterisks_it_shows() {
+    let (mut ui, id) = single(text_input("iiiiiiiiii", true), 80.0, 30.0);
+    let (font, padding) = (ui.theme().font_size, ui.theme().padding);
+    ui.focus(Some(id));
+    // At the end of ten asterisks, the caret is in view.
+    let end = UiInput {
+        end: true,
+        ..UiInput::default()
+    };
+    update_with(&mut ui, end, 1.0, &Letters);
+    let scroll = ui.node(id).unwrap().text_scroll;
+    assert!(scroll >= 10.0 * font - (80.0 - 2.0 * padding), "{scroll}");
+    let home = UiInput {
+        home: true,
+        ..UiInput::default()
+    };
+    update_with(&mut ui, home, 1.0, &Letters);
+    let at = rect(&ui, id);
+    let click = UiInput {
+        pointer: Some(Vec2::new(at.x + padding + 2.0 * font, at.center().y)),
+        primary_down: true,
+        primary_pressed: true,
+        ..UiInput::default()
+    };
+    update_with(&mut ui, click, 1.0, &Letters);
+    let Widget::TextInput { cursor, .. } = ui.node(id).unwrap().widget else {
+        unreachable!()
+    };
+    assert_eq!(cursor, 2);
+}
+
+#[test]
+fn what_an_input_method_composes_is_painted_at_the_caret() {
+    let area = Widget::TextArea {
+        text: String::new(),
+        placeholder: UiText::literal("Notes"),
+        cursor: 0,
+        anchor: 0,
+        max_len: usize::MAX,
+        rows: 2,
+        action: None,
+    };
+    let mut field = text_input("", false);
+    if let Widget::TextInput { placeholder, .. } = &mut field {
+        *placeholder = UiText::literal("Name");
+    }
+    for widget in [field, area] {
+        let (mut ui, id) = single(widget, 200.0, 60.0);
+        ui.focus(Some(id));
+        let compose = UiInput {
+            preedit: "ka".into(),
+            ..UiInput::default()
+        };
+        update_with(&mut ui, compose, 1.0, &Letters);
+        let list = ui.paint_list(&Letters);
+        // It takes the place of the hint.
+        let x = rect(&ui, id).x + ui.theme().padding;
+        let shown = texts(&list);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!((shown[0].0, shown[0].1.x), ("ka", x));
+    }
+    // At the end of a full field it moves back to be seen.
+    let (mut ui, id) = single(text_input("aaaaaaaaaa", false), 80.0, 30.0);
+    ui.focus(Some(id));
+    let end = UiInput {
+        end: true,
+        preedit: "ka".into(),
+        ..UiInput::default()
+    };
+    update_with(&mut ui, end, 1.0, &Letters);
+    let list = ui.paint_list(&Letters);
+    let (_, at) = *texts(&list).last().unwrap();
+    let right = rect(&ui, id).right() - ui.theme().padding;
+    assert_eq!(at.x + 2.0 * ui.theme().font_size, right);
+}

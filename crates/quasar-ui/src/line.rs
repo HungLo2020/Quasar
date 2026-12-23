@@ -354,6 +354,15 @@ pub(crate) fn index_at(
     best.0
 }
 
+/// What a text field shows for `text`: a password as asterisks.
+pub(crate) fn shown_text(text: &str, password: bool) -> std::borrow::Cow<'_, str> {
+    if password {
+        "*".repeat(text.chars().count()).into()
+    } else {
+        text.into()
+    }
+}
+
 /// The caret's x in one line of text, for a position at most its length.
 pub(crate) fn line_caret_x(
     measure: &dyn TextMeasure,
