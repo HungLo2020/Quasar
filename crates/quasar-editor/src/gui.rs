@@ -2,10 +2,11 @@
 //! `quasar-render-2d` and shaped text, its viewport (grid, markers,
 //! gizmos, and whatever the game's [`ViewportPainter`] draws), remote
 //! control while the window is open, and offscreen screenshots.
-//!
-//! [`EditorView`] and [`screenshot`] draw the older, embeddable
-//! [`EditorShell`] with a top-down schematic of the scene.
-use crate::{EditSession, EditorShell, ShellPart};
+use crate::Editor;
+use crate::remote::EditorHandle;
+use crate::view::{ViewCamera, ViewPaint};
+use crate::workbench::{VIEWPORT_KIND, Workbench};
+use crate::xform::Xform;
 use quasar_app::{
     AppConfig, AppContext, Application, DesktopApplication, Flow, RenderPolicy, TimingConfig,
 };
@@ -13,212 +14,20 @@ use quasar_frame::{CompletionPolicy, FrameSurface, Gpu, GraphicsResult, RenderTa
 use quasar_input::{Binding, Bindings, Key};
 use quasar_math::{Mat4, Vec3};
 use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, Rect, RenderState2D, Textures};
-use quasar_scene::Scene;
-use quasar_ui::{BitmapTextMeasure, PaintCommand, UiBindings, UiRenderer, from_frame_input};
+use quasar_ui::{
+    BitmapTextMeasure, PaintCommand, ShapedTextMeasure, TextMeasure, TextRenderer, UiBindings,
+    UiRenderer, from_frame_input,
+};
 use quasar_window::{DesktopConfig, WindowConfig};
-use serde_json::Value;
-
+use std::collections::BTreeMap;
 use std::time::Duration;
 use vulkanic_gal::CommandBuffer;
 
 const BACKGROUND: Color = Color([24, 26, 32, 255]);
-const VIEWPORT: Color = Color([14, 16, 22, 255]);
-const GRID: Color = Color([36, 40, 50, 255]);
-const MARKER: Color = Color([120, 200, 255, 255]);
-const SELECTED: Color = Color([255, 200, 80, 255]);
-const LABEL: Color = Color([210, 220, 235, 255]);
 /// Size of the code editor's and terminal's font.
 const MONO_SIZE: f32 = crate::code::fonts::SIZE;
 /// How often the window writes the session.
 const SESSION_EVERY: Duration = Duration::from_secs(5);
-
-/// World positions (x, z) of nodes with a `Transform.translation`,
-/// including their parents' translations.
-pub fn positions(scene: &Scene) -> Vec<(String, [f32; 2])> {
-    let local = |id: &str| -> Option<[f32; 3]> {
-        let t = scene.get(&format!("{id}:Transform.translation"))?;
-        let a = t.as_array()?;
-        let f = |i: usize| a.get(i).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-        Some([f(0), f(1), f(2)])
-    };
-    let mut out = Vec::new();
-    for node in &scene.nodes {
-        let Some(own) = local(&node.id) else {
-            continue;
-        };
-        let mut p = own;
-        let mut parent = node.parent.clone();
-        let mut guard = 0;
-        while let Some(id) = parent
-            && guard < 256
-        {
-            if let Some(t) = local(&id) {
-                p = [p[0] + t[0], p[1] + t[1], p[2] + t[2]];
-            }
-            parent = scene.node(&id).and_then(|n| n.parent.clone());
-            guard += 1;
-        }
-        out.push((node.id.clone(), [p[0], p[2]]));
-    }
-    out
-}
-
-/// Where each positioned node appears in `viewport` (fitted with a margin,
-/// at least 32 world units across).
-pub fn layout_markers(scene: &Scene, viewport: Rect) -> Vec<(String, [f32; 2])> {
-    let points = positions(scene);
-    let (mut min, mut max) = ([-16.0f32, -16.0], [16.0f32, 16.0]);
-    for (_, p) in &points {
-        min = [min[0].min(p[0]), min[1].min(p[1])];
-        max = [max[0].max(p[0]), max[1].max(p[1])];
-    }
-    let span = (max[0] - min[0]).max(max[1] - min[1]) * 1.2;
-    let centre = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0];
-    let scale = viewport.width.min(viewport.height) / span.max(1.0);
-    points
-        .into_iter()
-        .map(|(id, p)| {
-            (
-                id,
-                [
-                    viewport.x + viewport.width / 2.0 + (p[0] - centre[0]) * scale,
-                    viewport.y + viewport.height / 2.0 + (p[1] - centre[1]) * scale,
-                ],
-            )
-        })
-        .collect()
-}
-
-/// The node whose marker is within 12 pixels of `point` (screen space).
-pub fn pick(scene: &Scene, viewport: Rect, point: [f32; 2]) -> Option<String> {
-    layout_markers(scene, viewport)
-        .into_iter()
-        .map(|(id, p)| (id, (p[0] - point[0]).hypot(p[1] - point[1])))
-        .filter(|(_, d)| *d <= 12.0)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(id, _)| id)
-}
-
-/// Draws the shell and the schematic viewport.
-pub struct EditorView {
-    state: RenderState2D,
-    textures: Textures,
-    ui: UiRenderer,
-}
-
-impl EditorView {
-    pub fn new(gpu: &Gpu) -> GraphicsResult<Self> {
-        Ok(Self {
-            state: RenderState2D::new(gpu)?,
-            textures: Textures::default(),
-            ui: UiRenderer::new(),
-        })
-    }
-
-    /// Records a frame of the editor into `target`.
-    pub fn commands(
-        &mut self,
-        gpu: &Gpu,
-        target: &RenderTarget,
-        shell: &EditorShell,
-        session: &EditSession,
-    ) -> GraphicsResult<Vec<CommandBuffer>> {
-        let mut canvas = Canvas::new(target.width, target.height)
-            .map_err(|e| quasar_frame::error(e.to_string()))?;
-        canvas.clear = BACKGROUND;
-        // The bitmap font has capitals only.
-        let mut paint = shell.ui().paint_list(&BitmapTextMeasure);
-        for command in &mut paint {
-            if let PaintCommand::Text { text, .. } = command {
-                *text = text.to_uppercase();
-            }
-        }
-        self.ui.draw_commands(&mut canvas, &paint, |_, _| {});
-        if let Some(v) = shell.rect(&ShellPart::Viewport) {
-            let viewport = Rect::new(v.x, v.y, v.width, v.height);
-            canvas.rect(viewport, VIEWPORT);
-            let step = (viewport.width.min(viewport.height) / 8.0).max(8.0);
-            let mut x = viewport.x;
-            while x < viewport.x + viewport.width {
-                canvas.line(
-                    [x, viewport.y],
-                    [x, viewport.y + viewport.height],
-                    1.0,
-                    GRID,
-                );
-                x += step;
-            }
-            let mut y = viewport.y;
-            while y < viewport.y + viewport.height {
-                canvas.line([viewport.x, y], [viewport.x + viewport.width, y], 1.0, GRID);
-                y += step;
-            }
-            for (id, p) in layout_markers(session.scene(), viewport) {
-                let color = if shell.selected() == Some(id.as_str()) {
-                    SELECTED
-                } else {
-                    MARKER
-                };
-                canvas.rect(Rect::new(p[0] - 5.0, p[1] - 5.0, 10.0, 10.0), color);
-                canvas.text([p[0] + 9.0, p[1] - 6.0], &id.to_uppercase(), 1.0, LABEL);
-            }
-        }
-        let prepared = self.state.prepare(
-            gpu,
-            &canvas,
-            &self.textures,
-            target,
-            DisplayOptions::default(),
-            LoadOp::Clear,
-        )?;
-        Ok(vec![prepared.commands])
-    }
-
-    pub fn release_targets(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
-        self.state.release_targets(gpu)
-    }
-}
-
-/// Renders the editor offscreen to a PNG (for agents and docs).
-pub fn screenshot(
-    shell: &mut EditorShell,
-    session: &mut EditSession,
-    size: (u32, u32),
-    path: &std::path::Path,
-) -> Result<(), String> {
-    let gpu = Gpu::headless().map_err(|e| e.to_string())?;
-    let target =
-        quasar_frame::OffscreenTarget::new(&gpu, size.0, size.1).map_err(|e| e.to_string())?;
-    let rect = quasar_ui::Rect::new(0.0, 0.0, size.0 as f32, size.1 as f32);
-    shell.update(
-        session,
-        &Default::default(),
-        rect,
-        1.0,
-        &BitmapTextMeasure,
-        0.0,
-    );
-    let mut view = EditorView::new(&gpu).map_err(|e| e.to_string())?;
-    let report = target
-        .render(&gpu, |gpu, t| view.commands(gpu, t, shell, session))
-        .map_err(|e| e.to_string())?;
-    let image = quasar_frame::Image::new(size.0, size.1, report.rgba).map_err(|e| e.to_string())?;
-    image.write_png(path).map_err(|e| e.to_string())?;
-    drop(view);
-    target.release(&gpu).map_err(|e| e.to_string())?;
-    gpu.wait().map_err(|e| e.to_string())
-}
-
-// ---------------------------------------------------------------------
-// The workbench window.
-
-use crate::Editor;
-use crate::remote::EditorHandle;
-use crate::view::{ViewCamera, ViewPaint};
-use crate::workbench::{VIEWPORT_KIND, Workbench};
-use crate::xform::Xform;
-use quasar_ui::{ShapedTextMeasure, TextMeasure, TextRenderer};
-use std::collections::BTreeMap;
 
 const FONT: &[u8] = include_bytes!("../assets/fonts/DejaVuSans.ttf");
 

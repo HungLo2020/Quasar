@@ -1,4 +1,4 @@
-# The fixture level: the same commands the headless editor test issues.
+# The fixture level.
 {"op":"add_node","id":"arena"}
 {"op":"add_node","id":"spawn_red","parent":"arena"}
 {"op":"set_component","id":"spawn_red","component":"Transform","value":{"translation":[0.0,0.0,0.0],"yaw":0.0}}

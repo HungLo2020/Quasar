@@ -5,21 +5,18 @@
 //! undoable through an [`EditSession`]. Three front ends send the same
 //! commands:
 //!
-//! * the **editor shell** ([`EditorShell`]): hierarchy, inspector, asset
-//!   browser, toolbar and a viewport cell, built on `quasar-ui` and drawn by
-//!   the host (headless in tests);
+//! * the **window** ([`workbench::Workbench`]): scene tree, viewport with
+//!   gizmos, inspector, assets, console and history in dockable panels,
+//!   built on `quasar-ui`; feature `gui` opens and draws it, and tests
+//!   drive it without one;
 //! * the **command line** (`quasar-editor apply`): a command list, one JSON
 //!   command per line, applied to a scene file;
 //! * **remote control** (feature `tools`, `remote::EditorExt`): the
 //!   `editor.*` queries and console commands for agents and scripts.
 //!
-//! Feature `gui` adds the windowed editor: the dockable
-//! [`workbench::Workbench`] (scene tree, viewport with gizmos, inspector,
-//! assets, console, history) where every gesture is one [`EditorAction`],
-//! plus offscreen screenshots.
-//!
-//! A level built in the shell and the same command list replayed on the
-//! command line produce byte-identical scene files.
+//! Every gesture in the window is one [`EditorAction`]. A level built there
+//! and the same command list replayed on the command line produce
+//! byte-identical scene files.
 //!
 //! ```
 //! use quasar_editor::{EditCommand, EditSession, OpenSchema};
@@ -79,7 +76,6 @@ pub mod schema;
 pub mod serve;
 pub mod session;
 pub mod shapes;
-pub mod shell;
 pub mod state;
 pub mod stats;
 #[cfg(feature = "terminal")]
@@ -104,7 +100,6 @@ pub use inspect::{
 pub use plugin::{EditorPlugin, Panel, PanelItem, ToolInput, ViewportTool};
 pub use project::Project;
 pub use schema::{DataSchema, OpenSchema, Schema};
-pub use shell::{EditorShell, ShellOutput, ShellPart, VIEWPORT_KIND};
 pub use state::{
     CameraState, EditorState, GizmoMode, GizmoSpace, GizmoState, PlayMode, PlayState, PlayView,
     ViewMode, ViewSide,

@@ -601,7 +601,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                 """
                     cargo test --locked -p quasar-editor --all-features
                     cargo test --locked -p quasar-editor --features terminal --test code_panels -- --ignored
-                    xvfb-run -a cargo test --locked -p quasar-editor --all-features --test gui --test golden -- --include-ignored --test-threads=1
+                    xvfb-run -a cargo test --locked -p quasar-editor --all-features --test golden -- --include-ignored --test-threads=1
                     xvfb-run -a cargo run --locked -p quasar-editor --features gui -- gui --scene /tmp/quasar-editor-smoke.scene.json --frames 30
                 """,
                 3.5,

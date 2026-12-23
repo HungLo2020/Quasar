@@ -305,6 +305,67 @@ fn clicks_and_scripts_agree() {
 }
 
 #[test]
+fn the_window_and_the_command_line_write_the_same_level() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture");
+    let assets = fixture.join("assets");
+    let schema_file = fixture.join("schema.json");
+    let schema = std::fs::read_to_string(&schema_file).unwrap();
+    let schema = DataSchema::from_json(&schema).unwrap();
+    let empty = Scene::new("fixture");
+    let mut p = Person::with(Editor::new(empty.clone(), Arc::new(schema), &assets).unwrap());
+    p.add_node("arena", None);
+    p.add_node("lamp", Some("arena"));
+    p.click("button:Add component");
+    p.type_into("input:add", "light");
+    p.type_into("field:lamp:Light.range", "14.5");
+    p.click("asset:props");
+    p.click("asset:props");
+    let (from, to) = (p.at("asset:props/crate.scene.json"), p.at("viewport"));
+    p.drag(from, to, PointerButton::Primary);
+    let commands = p.editor.session().history();
+    let made = p.editor.scene().clone();
+
+    // Back to nothing step by step, and forth again.
+    let mut before = made.clone();
+    while p.editor.scene() != &empty {
+        p.key("ctrl+z");
+        assert_ne!(p.editor.scene(), &before);
+        before = p.editor.scene().clone();
+    }
+    while p.editor.session().history().len() < commands.len() {
+        p.key("ctrl+shift+z");
+        assert_ne!(p.editor.scene(), &before);
+        before = p.editor.scene().clone();
+    }
+    assert_eq!(p.editor.scene(), &made);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (list, out) = (dir.path().join("list"), dir.path().join("out.scene.json"));
+    let lines = commands.iter().map(|c| serde_json::to_string(c).unwrap());
+    std::fs::write(&list, lines.collect::<Vec<_>>().join("\n")).unwrap();
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_quasar-editor"))
+        .args(["apply", "--new", "fixture", "--commands"])
+        .arg(&list)
+        .arg("--schema")
+        .arg(&schema_file)
+        .arg("--assets")
+        .arg(&assets)
+        .arg("--out")
+        .arg(&out)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(written, made.to_text());
+    // It is whole with the prefab in it.
+    let flat = Scene::from_text(&written)
+        .unwrap()
+        .flatten(&quasar_scene::AssetFiles::folder(&assets))
+        .unwrap();
+    assert!(flat.iter().any(|n| n.path == "crate/body"));
+}
+
+#[test]
 fn inspector_edits_are_field_actions() {
     let mut p = Person::new();
     p.add_node("lamp", None);
