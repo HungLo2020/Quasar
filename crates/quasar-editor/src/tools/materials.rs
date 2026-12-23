@@ -10,15 +10,15 @@
 //! - `material.new {path, like?, node?}` writes a new material from one of
 //!   [`EXAMPLES`], or from what a node looks like, which then uses the file.
 //!   The file stays when that is undone.
-use super::doc_path;
-use super::particles::tidy;
+use super::fields::{self, own_fields, text_of, tidy};
+use super::{doc_path, schema};
 use crate::docs::{Document, DocumentKind};
 use crate::plugin::{EditorPlugin, Panel, PanelItem};
 use crate::{ActionInfo, ActionRequest, EditCommand, Editor};
 use quasar_components::render::{Mesh, Shape};
 use quasar_components::{Material, MaterialFile};
 use quasar_ui::property::PropertyValue;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::any::Any;
 
 pub const KIND: &str = "material";
@@ -82,17 +82,17 @@ impl Document for MaterialDoc {
         if new == self.material {
             return Ok(Value::Null);
         }
-        let old = Value::Object(own_fields(&self.material));
+        let old = Value::Object(own_fields(&self.material, field_names()));
         self.material = new;
         Ok(old)
     }
 
     fn save(&self) -> Result<Vec<u8>, String> {
-        Ok(text_of(&self.material).into_bytes())
+        Ok(file_text(&self.material).into_bytes())
     }
 
     fn summary(&self) -> Value {
-        Value::Object(own_fields(&self.material))
+        Value::Object(own_fields(&self.material, field_names()))
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -100,8 +100,13 @@ impl Document for MaterialDoc {
     }
 }
 
-fn fields() -> impl Iterator<Item = &'static Field> {
+/// Every field, in the order of the panel.
+fn fields() -> impl Iterator<Item = &'static Field> + Clone {
     FIELDS.iter().flat_map(|(_, fields)| fields.iter())
+}
+
+fn field_names() -> impl Iterator<Item = &'static str> + Clone {
+    fields().map(|(name, ..)| *name)
 }
 
 fn values_of(material: &MaterialFile) -> Value {
@@ -113,49 +118,18 @@ fn tidy_object(value: &Value) -> Value {
     fields.map(|(name, v)| (name.clone(), tidy(v))).collect()
 }
 
-/// What a material says other than the defaults, in the order of the panel.
-fn own_fields(material: &MaterialFile) -> Map<String, Value> {
-    let (own, usual) = (values_of(material), values_of(&MaterialFile::default()));
-    fields()
-        .filter(|(name, ..)| own[name] != usual[name])
-        .map(|(name, ..)| ((*name).to_owned(), own[name].clone()))
-        .collect()
-}
-
 /// A material's file: what isn't as usual, one field on each line.
-fn text_of(material: &MaterialFile) -> String {
-    let own = own_fields(material);
-    let lines: Vec<String> = fields()
-        .filter_map(|(name, ..)| Some((name, own.get(*name)?)))
-        .map(|(name, value)| match value {
-            Value::Array(_) => {
-                format!("  \"{name}\": {}", value.to_string().replace(',', ", "))
-            }
-            value => format!("  \"{name}\": {value}"),
-        })
-        .collect();
-    match lines.is_empty() {
-        true => "{}\n".into(),
-        false => format!("{{\n{}\n}}\n", lines.join(",\n")),
-    }
+fn file_text(material: &MaterialFile) -> String {
+    text_of(material, field_names(), "") + "\n"
 }
 
 fn example(name: &str) -> Result<MaterialFile, String> {
-    let names = || {
-        let names: Vec<&str> = EXAMPLES.iter().map(|(n, _)| *n).collect();
-        names.join(", ")
-    };
-    let (_, text) = (EXAMPLES.iter().find(|(n, _)| *n == name))
-        .ok_or_else(|| format!("no example '{name}': there are {}", names()))?;
-    serde_json::from_str(text).map_err(|e| format!("{name}: {e}"))
+    fields::example(EXAMPLES, name)
 }
 
 fn set_fields(editor: &mut Editor, args: &Value) -> Result<Value, String> {
-    let doc = match doc_path(args) {
-        Some(p) => (editor.documents()).get_as::<MaterialDoc>(&crate::docs::clean_path(p)?),
-        None => editor.active_as::<MaterialDoc>().map(|(_, d)| d),
-    }
-    .ok_or("open a material first (doc.open a .material.json)")?;
+    let hint = "open a material first (doc.open a .material.json)";
+    let doc: &MaterialDoc = super::doc_for(editor, args, hint)?;
     let mut now = values_of(&doc.material);
     for (name, ..) in fields() {
         if let Some(value) = args.get(name) {
@@ -237,7 +211,7 @@ fn new_material(editor: &mut Editor, args: &Value) -> Result<Value, String> {
         Some(like) => example(like)?,
         None => own,
     };
-    crate::docs::save(&file, text_of(&material).as_bytes())?;
+    crate::docs::save(&file, file_text(&material).as_bytes())?;
     if !edits.is_empty() {
         editor.edit(vec![EditCommand::Batch { commands: edits }])?;
     }
@@ -263,9 +237,8 @@ impl EditorPlugin for MaterialsPlugin {
                 .with_panel(PANEL)
                 .live(),
         )?;
-        let args = |mut properties: Value, required: &[&str]| {
-            properties["path"] = json!({"type": "string"});
-            json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
+        let args = |own: Value, required: &[&str]| {
+            schema(json!({"path": {"type": "string"}}), own, required)
         };
         let names: Vec<&str> = EXAMPLES.iter().map(|(name, _)| *name).collect();
         editor.register_action(
@@ -409,7 +382,7 @@ mod tests {
         assert_eq!(all, named);
         for (name, _) in EXAMPLES {
             let material = example(name).unwrap();
-            let text = text_of(&material);
+            let text = file_text(&material);
             assert_eq!(
                 serde_json::from_str::<MaterialFile>(&text).unwrap(),
                 material

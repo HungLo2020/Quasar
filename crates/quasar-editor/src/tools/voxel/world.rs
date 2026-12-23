@@ -9,6 +9,7 @@
 //! recovery, like any [document](crate::docs).
 use super::ops::Op;
 use crate::docs::{Document, clean_path};
+use crate::tools::nodes::{LOOK, free_file, lock, modified};
 use crate::xform::Xform;
 use crate::{ActionRequest, EditCommand, Editor};
 use quasar_components::AssetRoot;
@@ -24,22 +25,16 @@ use serde_json::{Value, json};
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
 
 pub const KIND: &str = "voxel-world";
 pub const SUFFIX: &str = ".world.json";
 /// The component this is about.
 pub const COMPONENT: &str = "VoxelWorld";
 
-/// How often the files of a world are looked at for changes.
-const LOOK: Duration = Duration::from_secs(1);
 /// How far a pointer reaches, in blocks.
 const REACH: f32 = 1024.0;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// The blocks of one node.
 pub struct LiveWorld {
@@ -103,14 +98,6 @@ pub struct Worlds {
 }
 
 pub use crate::tools::GameApp;
-
-fn modified(root: &Path, file: &str) -> Option<SystemTime> {
-    if file.is_empty() {
-        return None;
-    }
-    let path = root.join(file);
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
-}
 
 /// The `VoxelWorld` of a node of the edited scene.
 pub fn component(editor: &Editor, node: &str) -> Result<VoxelWorld, String> {
@@ -211,7 +198,10 @@ pub fn live(editor: &Editor, node: &str) -> Result<SharedWorld, String> {
     let root = editor.assets_root();
     let file = file_of(&of);
     let doc = (file.as_ref()).and_then(|f| editor.documents().get_as::<WorldDoc>(f));
-    let files = || [&of.blocks, &of.changes].map(|f| modified(root, f));
+    let files = || {
+        let named = [&of.blocks, &of.changes].map(|f| Some(f).filter(|f| !f.is_empty()));
+        named.map(|f| modified(&root.join(f?)))
+    };
     let known = lock(&worlds.live).get(node).cloned();
     let content = crate::tools::content::revision(editor);
     let follows = doc.is_some_and(|d| {
@@ -466,20 +456,7 @@ pub fn open(editor: &mut Editor, node: &str) -> Result<String, String> {
     let file = match file_of(&of) {
         Some(file) => file,
         None => {
-            let safe = |c: char| if c.is_alphanumeric() { c } else { '-' };
-            let name: String = node.chars().map(safe).collect();
-            let free = |n: u32| {
-                let number = if n == 1 {
-                    String::new()
-                } else {
-                    format!("-{n}")
-                };
-                format!("worlds/{name}{number}{SUFFIX}")
-            };
-            let file = (1..)
-                .map(free)
-                .find(|f| !editor.assets_root().join(f).exists())
-                .expect("numbers don't run out");
+            let file = free_file(editor.assets_root(), "worlds", node, SUFFIX);
             editor.edit(vec![EditCommand::SetField {
                 address: format!("{node}:{COMPONENT}.changes"),
                 value: json!(file),

@@ -43,7 +43,7 @@
 //! and the 2D view draws the tileset images, every visible layer with its opacity, tint
 //! and offset, animated tiles and, when `parallax` is on, each layer's
 //! parallax scrolling against the camera.
-use super::{cell_line, color_of, doc_path, setting, wire_rect};
+use super::{cell_line, color_of, doc_path, setting, whole, wire_rect};
 use crate::EditCommand;
 use crate::docs::{Document, DocumentKind};
 use crate::plugin::{EditorPlugin, Panel, PanelItem, ToolInput, ViewportTool, preview_ms};
@@ -348,13 +348,7 @@ fn active(editor: &Editor) -> Option<&TileMapDoc> {
 }
 
 fn doc_for<'a>(editor: &'a Editor, args: &Value) -> Result<&'a TileMapDoc, String> {
-    match doc_path(args) {
-        Some(p) => editor
-            .documents()
-            .get_as::<TileMapDoc>(&crate::docs::clean_path(p)?),
-        None => active(editor),
-    }
-    .ok_or_else(|| "open a tile map first (doc.open)".into())
+    super::doc_for(editor, args, "open a tile map first (doc.open)")
 }
 
 fn first_tile_layer(map: &Map) -> Option<u32> {
@@ -389,7 +383,7 @@ fn first_object_layer(map: &Map) -> Option<u32> {
 
 /// The layer in `args`, or the brush's, or the first with tiles.
 fn layer_of(editor: &Editor, doc: &TileMapDoc, args: &Value) -> Result<u32, String> {
-    if let Some(layer) = number(args, "layer")? {
+    if let Some(layer) = whole(args, "layer")? {
         layer_index(&doc.map, layer)?;
         return Ok(layer);
     }
@@ -500,7 +494,7 @@ fn rules_of(doc: &TileMapDoc) -> Result<Option<Autotile>, String> {
 
 /// The tile to paint with: of the terrain in `args`, or as [`gid_of`].
 fn brush_gid(editor: &Editor, args: &Value) -> Result<u32, String> {
-    if let Some(gid) = number(args, "gid")? {
+    if let Some(gid) = whole(args, "gid")? {
         return Ok(gid);
     }
     let Some(name) = args.get("terrain").and_then(Value::as_str) else {
@@ -1364,7 +1358,7 @@ fn layer_index(map: &Map, layer: u32) -> Result<usize, String> {
 }
 
 fn object_layer_arg(doc: &TileMapDoc, args: &Value) -> Result<(usize, u32), String> {
-    let id = number(args, "layer")?
+    let id = whole(args, "layer")?
         .or_else(|| first_object_layer(&doc.map))
         .ok_or("the map has no object layer (tilemap.layer.add kind=objects)")?;
     let i = layer_index(&doc.map, id)?;
@@ -1500,7 +1494,7 @@ fn property_action(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 
 fn layer_action(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let doc = doc_for(editor, args)?;
-    let id = number(args, "layer")?.ok_or("give the 'layer' id")?;
+    let id = whole(args, "layer")?.ok_or("give the 'layer' id")?;
     let i = layer_index(&doc.map, id)?;
     let mut entries = Vec::new();
     for key in ["visible", "opacity", "name", "offset", "parallax", "tint"] {
@@ -1526,16 +1520,6 @@ fn path_from(from: &str, file: &str) -> String {
         .join("/")
 }
 
-fn number(args: &Value, key: &str) -> Result<Option<u32>, String> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => (v.as_u64())
-            .and_then(|n| u32::try_from(n).ok())
-            .map(Some)
-            .ok_or_else(|| format!("'{key}' must be a whole number")),
-    }
-}
-
 /// The picture an action names, if it names one.
 fn image_arg(args: &Value) -> Result<Option<String>, String> {
     let image = args.get("image").and_then(Value::as_str);
@@ -1554,8 +1538,8 @@ fn tileset_of(
 ) -> Result<Tileset, String> {
     let (width, height) = crate::assets::picture_size(&assets.join(image))
         .ok_or_else(|| format!("{image}: not a picture"))?;
-    let margin = number(args, "margin")?.unwrap_or(0);
-    let spacing = number(args, "spacing")?.unwrap_or(0);
+    let margin = whole(args, "margin")?.unwrap_or(0);
+    let spacing = whole(args, "spacing")?.unwrap_or(0);
     let along = |size: u32, tile: u32| {
         (size + spacing).saturating_sub(2 * margin) / (tile + spacing).max(1)
     };
@@ -1633,14 +1617,14 @@ fn new_map(editor: &mut Editor, args: &Value) -> Result<Value, String> {
         None => [16, 16],
     };
     let tile = [
-        number(args, "tile_width")?.unwrap_or(guess[0]),
-        number(args, "tile_height")?.unwrap_or(guess[1]),
+        whole(args, "tile_width")?.unwrap_or(guess[0]),
+        whole(args, "tile_height")?.unwrap_or(guess[1]),
     ];
     let sets = match &image {
         Some(image) => vec![tileset_of(&assets, folder(&path), image, 1, tile, args)?],
         None => Vec::new(),
     };
-    let size = [number(args, "width")?, number(args, "height")?];
+    let size = [whole(args, "width")?, whole(args, "height")?];
     let map = json!({
         "quasar_version": quasar_tilemap::VERSION,
         "tile_width": tile[0], "tile_height": tile[1],
@@ -1698,8 +1682,8 @@ fn tileset_add(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     // The first one says how large the tiles are; all have the same size.
     let own = [map.tile_width, map.tile_height];
     let tile = [
-        number(args, "tile_width")?.unwrap_or(own[0]),
-        number(args, "tile_height")?.unwrap_or(own[1]),
+        whole(args, "tile_width")?.unwrap_or(own[0]),
+        whole(args, "tile_height")?.unwrap_or(own[1]),
     ];
     if tile != own && !map.tilesets.is_empty() {
         let [w, h] = own;
@@ -1731,7 +1715,7 @@ fn tileset_add(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 
 fn tileset_remove(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let map = &doc_for(editor, args)?.map;
-    let index = number(args, "tileset")?.ok_or("give the 'tileset' (0 is the first)")?;
+    let index = whole(args, "tileset")?.ok_or("give the 'tileset' (0 is the first)")?;
     let set = (map.tilesets.get(index as usize)).ok_or_else(|| format!("no tileset {index}"))?;
     let gids = set.first_gid..set.first_gid + set.tile_count;
     let used = (map.layers.iter())
@@ -1808,7 +1792,7 @@ fn layer_add(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 
 fn layer_remove(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let doc = doc_for(editor, args)?;
-    let id = number(args, "layer")?.ok_or("give the 'layer' id")?;
+    let id = whole(args, "layer")?.ok_or("give the 'layer' id")?;
     let i = layer_index(&doc.map, id)?;
     set_op(
         editor,
@@ -1819,7 +1803,7 @@ fn layer_remove(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 
 fn layer_move(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let doc = doc_for(editor, args)?;
-    let id = number(args, "layer")?.ok_or("give the 'layer' id")?;
+    let id = whole(args, "layer")?.ok_or("give the 'layer' id")?;
     let i = layer_index(&doc.map, id)?;
     let to = args
         .get("index")
@@ -1881,7 +1865,7 @@ fn object_add(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 }
 
 fn object_index(doc: &TileMapDoc, li: usize, args: &Value) -> Result<usize, String> {
-    let id = number(args, "id")?.ok_or("give the object's 'id'")?;
+    let id = whole(args, "id")?.ok_or("give the object's 'id'")?;
     objects_of(doc, li)
         .iter()
         .position(|o| o.id == id)

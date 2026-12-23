@@ -26,7 +26,11 @@ pub mod clips;
 #[cfg(feature = "content")]
 pub mod content;
 #[cfg(feature = "tools")]
+pub(crate) mod fields;
+#[cfg(feature = "tools")]
 pub mod materials;
+#[cfg(any(feature = "voxel", feature = "terrain"))]
+pub(crate) mod nodes;
 #[cfg(feature = "tools")]
 pub mod particles;
 #[cfg(any(feature = "voxel", feature = "terrain"))]
@@ -210,6 +214,42 @@ pub fn cell_arg(args: &Value, key: &str) -> Result<[i32; 3], String> {
 /// The document an action names (`path`) or the active one.
 pub fn doc_path(args: &Value) -> Option<&str> {
     args.get("path").and_then(Value::as_str)
+}
+
+/// The document an action is about; `hint` says what to open if there is
+/// none.
+#[cfg(any(feature = "tools", feature = "tilemap", feature = "animation"))]
+fn doc_for<'a, D: crate::docs::Document>(
+    editor: &'a Editor,
+    args: &Value,
+    hint: &str,
+) -> Result<&'a D, String> {
+    match doc_path(args) {
+        Some(p) => (editor.documents()).get_as(&crate::docs::clean_path(p)?),
+        None => editor.active_as().map(|(_, d)| d),
+    }
+    .ok_or_else(|| hint.into())
+}
+
+/// `args[key]` as a whole number, if it is given.
+#[cfg(any(feature = "tools", feature = "tilemap"))]
+fn whole(args: &Value, key: &str) -> Result<Option<u32>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => (v.as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| format!("'{key}' must be a whole number")),
+    }
+}
+
+/// The schema of an action with the properties `common` and `own`.
+#[cfg(feature = "tools")]
+fn schema(mut common: Value, own: Value, required: &[&str]) -> Value {
+    if let (Some(all), Value::Object(own)) = (common.as_object_mut(), own) {
+        all.extend(own);
+    }
+    serde_json::json!({"type": "object", "properties": common, "required": required, "additionalProperties": false})
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@
 //!
 //! Not undoable: `sprites.select {clip?, at?}`. `asset.sheet` makes the first
 //! sheet of a picture.
-use super::doc_path;
+use super::{doc_path, schema, whole};
 use crate::assets::{SHEET, picture_size, sheet_text};
 use crate::docs::{Document, DocumentKind};
 use crate::plugin::{EditorPlugin, Panel, PanelItem};
@@ -110,11 +110,11 @@ impl Document for SheetDoc {
 }
 
 fn doc_for<'a>(editor: &'a Editor, args: &Value) -> Result<&'a SheetDoc, String> {
-    match doc_path(args) {
-        Some(p) => (editor.documents()).get_as::<SheetDoc>(&crate::docs::clean_path(p)?),
-        None => editor.active_as::<SheetDoc>().map(|(_, d)| d),
-    }
-    .ok_or_else(|| "open a sprite sheet first (doc.open a .sprites.json)".into())
+    super::doc_for(
+        editor,
+        args,
+        "open a sprite sheet first (doc.open a .sprites.json)",
+    )
 }
 
 /// Changes the sheet as one step to undo. What does not fit the picture is
@@ -145,16 +145,6 @@ fn selected(editor: &Editor, sheet: &SpriteSheet) -> Option<(usize, usize)> {
 
 fn select(editor: &mut Editor, clip: &str, at: usize) -> Result<Value, String> {
     editor.set_tool_settings(SELECTED, json!({"clip": clip, "at": at}))
-}
-
-fn whole(args: &Value, key: &str) -> Result<Option<u32>, String> {
-    match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => (v.as_u64())
-            .and_then(|n| u32::try_from(n).ok())
-            .map(Some)
-            .ok_or_else(|| format!("'{key}' must be a whole number")),
-    }
 }
 
 fn place(args: &Value, key: &str) -> Result<usize, String> {
@@ -259,10 +249,8 @@ impl EditorPlugin for SpritesPlugin {
                 .with_panel(PANEL)
                 .live(),
         )?;
-        let args = |properties: Value, required: &[&str]| {
-            let mut properties = properties;
-            properties["path"] = json!({"type": "string"});
-            json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
+        let args = |own: Value, required: &[&str]| {
+            schema(json!({"path": {"type": "string"}}), own, required)
         };
         let (int, text, number) = (
             json!({"type": "integer", "minimum": 0}),

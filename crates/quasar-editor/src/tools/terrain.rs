@@ -20,6 +20,7 @@
 //! **Viewport tools.** Both follow the pointer of a drag. With
 //! `terrain.sculpt`, Shift does the opposite (lowers, takes paint away,
 //! closes holes) and Ctrl smooths. With `terrain.plant`, Shift clears.
+use super::nodes::{LOOK, free_file, lock, modified, set_button, tool_button};
 use super::{GameApp, setting};
 use crate::docs::{Document, DocumentKind, clean_path};
 use crate::plugin::{EditorPlugin, Panel, PanelItem, ToolInput, ViewportTool};
@@ -38,9 +39,9 @@ use serde_json::{Map, Value, json};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 pub const SCULPT: &str = "terrain.sculpt";
 pub const PLANT: &str = "terrain.plant";
@@ -53,8 +54,6 @@ pub const PLANT_MODES: [&str; 3] = ["sow", "clear", "add"];
 pub const MAX_RADIUS: f32 = 200.0;
 /// How far a pointer reaches.
 const REACH: f32 = 20_000.0;
-/// How often files are looked at for changes.
-const LOOK: Duration = Duration::from_secs(1);
 /// Most places that a stroke touches.
 const MOST: usize = 4096;
 
@@ -177,14 +176,6 @@ struct Live {
 /// The landscapes of the edited scene. An extension of the [`Editor`].
 #[derive(Default)]
 pub struct Lands(Mutex<BTreeMap<String, Live>>);
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
-}
 
 fn component<T: serde::de::DeserializeOwned>(
     editor: &Editor,
@@ -443,18 +434,7 @@ pub fn open(editor: &mut Editor, node: &str, part: Part) -> Result<String, Strin
     let file = match clean_path(&changes) {
         Ok(file) if file.ends_with(".json") => file,
         old => {
-            let safe = |c: char| if c.is_alphanumeric() { c } else { '-' };
-            let own: String = node.chars().map(safe).collect();
-            let free = |n: u32| {
-                let number = if n == 1 {
-                    String::new()
-                } else {
-                    format!("-{n}")
-                };
-                format!("lands/{own}{number}{}", part.suffix())
-            };
-            let file = (1..).map(free).find(|f| !root.join(f).exists());
-            let file = file.expect("numbers don't run out");
+            let file = free_file(&root, "lands", node, part.suffix());
             // What was in a folder so far comes along.
             let squares = old.map(|folder| Squares::load(editor.assets(), &folder).0);
             write_new(&root.join(&file), &squares.unwrap_or_default())?;
@@ -937,11 +917,6 @@ pub(crate) struct Shown(BTreeMap<String, ((u64, Option<u64>), u64)>);
 
 // ── The panel ──────────────────────────────────────────────────────────
 
-fn set_button(tool: &str, label: impl Into<String>, on: bool, settings: Value) -> PanelItem {
-    let request = json!({"tool": tool, "settings": settings});
-    PanelItem::toggle(label, on, ActionRequest::new("tool.set", request))
-}
-
 fn choices(tool: &str, key: &str, all: &[(String, Value)], now: &Value) -> Vec<PanelItem> {
     let button = |(label, value): &(String, Value)| {
         set_button(tool, label.clone(), value == now, json!({ key: value }))
@@ -984,13 +959,6 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
         all.iter().map(|m| ((*m).to_owned(), json!(m))).collect()
     };
     let args = &Value::Null;
-    let tool_button = |tool: &str, label: &str| {
-        PanelItem::toggle(
-            label,
-            editor.state().tool.as_deref() == Some(tool),
-            ActionRequest::new("tool.select", json!({ "tool": tool })),
-        )
-    };
     let radii = numbers("r", &[2.0, 4.0, 8.0, 16.0, 32.0, 64.0]);
     let at =
         |set: &Settings<'_>, key: &str, standard: Value| set.get(key).cloned().unwrap_or(standard);
@@ -1000,7 +968,7 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
         tool: SCULPT,
         args,
     };
-    items.push(tool_button(SCULPT, "Use the landscape brush"));
+    items.push(tool_button(editor, SCULPT, "Use the landscape brush"));
     let mode = at(&set, "mode", json!("raise"));
     items.extend(choices(SCULPT, "mode", &words(&MODES), &mode));
     let now = json!(f64::from(set.radius()));
@@ -1026,7 +994,7 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
         tool: PLANT,
         args,
     };
-    items.push(tool_button(PLANT, "Use the planting brush"));
+    items.push(tool_button(editor, PLANT, "Use the planting brush"));
     let mode = at(&set, "mode", json!("sow"));
     items.extend(choices(PLANT, "mode", &words(&PLANT_MODES), &mode));
     let kind = at(&set, "kind", Value::Null);
@@ -1060,16 +1028,13 @@ impl EditorPlugin for TerrainPlugin {
         let point =
             json!({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2});
         let schema = |own: Value| {
-            let mut properties = json!({
+            let all = json!({
                 "node": {"type": "string"},
                 "center": point,
                 "centers": {"type": "array", "items": point, "minItems": 1},
                 "radius": {"type": "number", "exclusiveMinimum": 0},
             });
-            if let (Some(all), Value::Object(own)) = (properties.as_object_mut(), own) {
-                all.extend(own);
-            }
-            json!({"type": "object", "properties": properties, "additionalProperties": false})
+            super::schema(all, own, &[])
         };
         editor.register_action(
             ActionInfo::new(
