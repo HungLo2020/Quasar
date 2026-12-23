@@ -1,6 +1,6 @@
 //! The UI components in a running app, used with the mouse and keyboard the
 //! way a player, a script or an AI does.
-use quasar_components::AssetRoot;
+use quasar_components::{AssetRoot, InLevel, Level, ViewedLevel};
 use quasar_input::{Binding, Bindings, Button, GamepadAxis, GamepadButton, Key, MouseButton};
 use quasar_runtime::prelude::*;
 use quasar_systems::ui::*;
@@ -885,4 +885,159 @@ fn a_long_choice_shows_the_options_around_the_chosen_one() {
     assert!(texts.len() > 5 && texts.len() < 60, "{texts:?}");
     // In the control itself and in its list.
     assert_eq!(texts.iter().filter(|t| **t == "Option 40").count(), 2);
+}
+
+#[test]
+fn text_comes_from_and_goes_to_the_clipboard() {
+    let mut app = app();
+    let m = menu(&mut app, UiPanel::default());
+    let clipboard = quasar_ui::MemoryClipboard {
+        text: Some("example.com:7777".into()),
+    };
+    let mut screen = app.world_mut().resource_mut::<UiScreen>();
+    screen.set_clipboard(Box::new(clipboard));
+    click(&mut app, m.text);
+    let command = if cfg!(target_os = "macos") {
+        "SuperLeft"
+    } else {
+        "ControlLeft"
+    };
+    play(
+        &mut app,
+        &format!("press {command}; tap V; release {command}"),
+    );
+    assert_eq!(get::<UiTextBox>(&app, m.text).text, "example.com:7777");
+}
+
+/// What a screen shows that has never seen anything else.
+fn drawn_anew(app: &mut App) -> UiDrawing {
+    let screen = std::mem::take(&mut *app.world_mut().resource_mut::<UiScreen>());
+    let drawing = drawn(app);
+    app.insert_resource(screen);
+    drawing
+}
+
+#[test]
+fn every_change_shows_at_once() {
+    let mut app = app();
+    let w = app.world_mut();
+    let stack = |image: &str| UiStack {
+        image: image.into(),
+        count: 2,
+        ..UiStack::default()
+    };
+    let bag = [stack("apple.png"), stack("sword.png")];
+    let bag = w
+        .spawn((Name::new("bag"), UiStacks(bag.map(Some).into())))
+        .id();
+    let group = w.spawn(UiPlace::default()).id();
+    let panel = w.spawn((UiPanel::default(), ChildOf(group))).id();
+    let other = w
+        .spawn((
+            UiPanel::default(),
+            UiPlace::at(UiAnchor::Center).with_size(50.0, 50.0),
+        ))
+        .id();
+    let label = w
+        .spawn((UiLabel::new("one"), UiPlace::default(), ChildOf(panel)))
+        .id();
+    let button = w.spawn((UiButton::new("Go", "go"), ChildOf(panel))).id();
+    let bar = w.spawn((UiBar::default(), ChildOf(panel))).id();
+    let slider = w
+        .spawn((UiSlider::new(2.0, 0.0, 9.0, "s"), ChildOf(panel)))
+        .id();
+    w.spawn((UiSlots::new("bag", 2), ChildOf(panel)));
+    let level = w.spawn(Level::new("cave")).id();
+    w.init_resource::<ViewedLevel>();
+    type Step = Box<dyn Fn(&mut World)>;
+    fn on<C: Component<Mutability = quasar_ecs::component::Mutable>>(
+        e: Entity,
+        change: fn(&mut C),
+    ) -> Step {
+        Box::new(move |w: &mut World| change(&mut w.get_mut::<C>(e).unwrap()))
+    }
+    let steps: Vec<Step> = vec![
+        on::<UiLabel>(label, |l| l.text = "a longer one".into()),
+        on::<UiLabel>(label, |l| l.color = [1.0, 0.0, 0.0, 1.0]),
+        on::<UiLabel>(label, |l| l.size = 40.0),
+        on::<UiPanel>(panel, |p| p.color = [0.0, 1.0, 0.0, 1.0]),
+        on::<UiPanel>(panel, |p| p.gap = 30.0),
+        on::<UiPanel>(panel, |p| p.align = UiAlign::End),
+        on::<UiButton>(button, |b| b.text = "Go on".into()),
+        on::<UiButton>(button, |b| b.enabled = false),
+        on::<UiBar>(bar, |b| b.value = 0.3),
+        on::<UiSlider>(slider, |s| s.value = 7.0),
+        on::<UiPlace>(label, |p| p.margin = 9.0),
+        on::<UiStacks>(bag, |s| s.0[0] = None),
+        Box::new(move |w| {
+            w.entity_mut(bag).insert(Name::new("box"));
+        }),
+        Box::new(move |w| {
+            w.entity_mut(bag).insert(Name::new("bag"));
+        }),
+        Box::new(move |w| {
+            w.entity_mut(bag).remove::<Name>();
+        }),
+        Box::new(move |w| {
+            w.entity_mut(panel).insert_children(0, &[slider]);
+        }),
+        on::<UiPlace>(group, |p| p.hidden = true),
+        Box::new(move |w| {
+            w.entity_mut(panel).insert(ChildOf(other));
+        }),
+        Box::new(move |w| {
+            w.entity_mut(panel).remove::<ChildOf>();
+        }),
+        Box::new(move |w| {
+            w.entity_mut(slider).remove::<UiSlider>();
+        }),
+        Box::new(move |w| {
+            w.entity_mut(other).insert(InLevel::new(level));
+        }),
+        Box::new(move |w| w.resource_mut::<ViewedLevel>().instead = Some(InLevel::new(level))),
+        Box::new(move |w| {
+            w.despawn(bar);
+        }),
+    ];
+    let mut before = drawn(&mut app);
+    for (i, step) in steps.into_iter().enumerate() {
+        step(app.world_mut());
+        // Whether input or drawing comes first after it.
+        if i % 2 == 0 {
+            frame(&mut app);
+        }
+        let now = drawn(&mut app);
+        assert!(now != before, "step {i} changes nothing");
+        let anew = drawn_anew(&mut app);
+        assert!(now == anew, "step {i}: {now:#?} {anew:#?}");
+        before = now;
+    }
+}
+
+#[test]
+fn problems_are_told_while_something_has_them() {
+    let folder = tempfile::tempdir().unwrap();
+    png(&folder.path().join("heart.png"), 30, 20);
+    let mut app = app();
+    app.insert_resource(AssetRoot::folder(folder.path()));
+    let picture = |image: &str| UiPicture {
+        image: image.into(),
+        ..UiPicture::default()
+    };
+    let e = app.world_mut().spawn(picture("hart.png")).id();
+    let problems = |app: &mut App, change: &dyn Fn(EntityWorldMut)| {
+        change(app.world_mut().entity_mut(e));
+        frame(app);
+        screen(app).problems().count()
+    };
+    assert_eq!(problems(&mut app, &|_| {}), 1);
+    let right = |mut e: EntityWorldMut| {
+        e.insert(picture("heart.png"));
+    };
+    let wrong = |mut e: EntityWorldMut| {
+        e.insert(picture("hart.png"));
+    };
+    assert_eq!(problems(&mut app, &right), 0);
+    assert_eq!(problems(&mut app, &wrong), 1);
+    assert_eq!(problems(&mut app, &|e| e.despawn()), 0);
 }
