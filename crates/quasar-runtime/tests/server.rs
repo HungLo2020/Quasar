@@ -540,3 +540,40 @@ fn listen_server_builder_names_the_thread_and_sets_its_stack() {
     assert_eq!(server.status(), ServerStatus::Stopped(0));
     assert_eq!(seen.lock().unwrap().as_deref(), Some("game-server"));
 }
+
+#[test]
+fn a_server_runs_its_ticks_at_the_speed_of_the_clock() {
+    for (speed, millis) in [(0.5, 800), (1.0, 400), (2.0, 200)] {
+        let mut app = counting_app(50.0);
+        app.world_mut().resource_mut::<Clock>().set_speed(speed);
+        app.add_systems(Shutdown, |stats: Res<ServerLoopStats>| {
+            assert_eq!(stats.skips, 0);
+        });
+        let run = ServerRun {
+            max_ticks: Some(21),
+            ..ServerRun::default()
+        };
+        let start = Instant::now();
+        assert_eq!(run_server(app, run), 0);
+        let (took, wanted) = (start.elapsed(), Duration::from_millis(millis));
+        assert!(took >= wanted, "{took:?} at {speed}");
+        assert!(took < wanted * 2, "{took:?} at {speed}");
+    }
+}
+
+#[test]
+fn a_server_that_is_sped_up_does_not_wait_for_the_slow_tick() {
+    let mut app = counting_app(50.0);
+    // A tick every 200 seconds.
+    app.world_mut().resource_mut::<Clock>().set_speed(1e-4);
+    app.add_systems(BetweenTicks, |mut clock: ResMut<Clock>| {
+        clock.set_speed(1.0);
+    });
+    let run = ServerRun {
+        max_ticks: Some(3),
+        ..ServerRun::default()
+    };
+    let start = Instant::now();
+    assert_eq!(run_server(app, run), 0);
+    assert!(start.elapsed() < Duration::from_secs(20));
+}

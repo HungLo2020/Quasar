@@ -37,6 +37,11 @@ harness = false
 required-features = ["desktop"]
 
 [[test]]
+name = "pacing_x11"
+harness = false
+required-features = ["desktop"]
+
+[[test]]
 name = "files_x11"
 harness = false
 required-features = ["desktop"]

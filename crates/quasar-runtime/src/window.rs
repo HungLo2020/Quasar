@@ -3,6 +3,7 @@
 
 use crate::App;
 use quasar_ecs::prelude::*;
+use std::time::Duration;
 
 /// Inner window size in physical pixels and the scale factor (a resource).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
@@ -46,6 +47,8 @@ pub struct WindowRequests {
     pub toggle_fullscreen: bool,
     /// Request a logical inner size.
     pub size: Option<(u32, u32)>,
+    /// Change the least time between two frames (`Some(None)`: no limit).
+    pub frame_interval: Option<Option<Duration>>,
 }
 
 impl WindowRequests {
@@ -63,6 +66,13 @@ impl WindowRequests {
     /// Requests a logical inner size.
     pub fn set_size(&mut self, width: u32, height: u32) {
         self.size = Some((width, height));
+    }
+
+    /// Requests a least time from the start of one frame to the next, for a
+    /// frame rate option or a lower rate in the background. `None` is no
+    /// limit. Ticks keep their rate.
+    pub fn set_frame_interval(&mut self, interval: Option<Duration>) {
+        self.frame_interval = Some(interval);
     }
 
     /// Requests cursor capture on or off.

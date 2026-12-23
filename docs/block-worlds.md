@@ -167,6 +167,7 @@ which blocks the ray stops at, by number; return `false` for water, for example.
 |---|---|
 | `block`, `name`, `orientation`, `light` | What is in a cell |
 | `raycast`, `is_blocked`, `solid_boxes` | Collision queries. `is_blocked` treats unloaded cells as solid |
+| `keep_tops`, `top` | The highest block at `x`, `z` that fits a rule, such as "stops rain", without searching for it |
 | `set`, `set_block` | Replace a cell, by block name or number. `"air"` clears it |
 | `place`, `remove` | Put a turned block, or one larger than a cell, into empty cells, and take a whole block out |
 | `fill` | Fill a box |

@@ -44,18 +44,32 @@ impl WakeHandle {
 pub(crate) struct Wakes {
     pub handle: WakeHandle,
     deadline: Cell<Option<Instant>>,
+    /// The least time from the start of one frame to the next; never zero.
+    interval: Cell<Option<Duration>>,
 }
 
 impl Wakes {
     #[cfg(feature = "desktop")]
-    pub fn new(proxy: quasar_window::winit::event_loop::EventLoopProxy<()>) -> Self {
+    pub fn new(
+        proxy: quasar_window::winit::event_loop::EventLoopProxy<()>,
+        interval: Option<Duration>,
+    ) -> Self {
         Self {
             handle: WakeHandle {
                 proxy: Some(proxy),
                 ..WakeHandle::default()
             },
             deadline: Cell::new(None),
+            interval: Cell::new(interval),
         }
+    }
+
+    pub fn frame_interval(&self) -> Option<Duration> {
+        self.interval.get()
+    }
+
+    pub fn set_frame_interval(&self, interval: Option<Duration>) {
+        self.interval.set(interval.filter(|i| !i.is_zero()));
     }
 
     /// The earliest request wins; a time too far away to represent is never.

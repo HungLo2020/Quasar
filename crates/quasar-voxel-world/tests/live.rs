@@ -1010,3 +1010,61 @@ fn changes_with_mistakes_change_nothing() {
         assert!(world.changes().is_empty());
     }
 }
+
+#[test]
+fn a_world_knows_its_highest_blocks() {
+    const ANY: usize = 0;
+    const LAMP: usize = 1;
+    let mut world = hills(false, config(true));
+    world.set_viewers(&[Viewer::new(Vec3::ZERO, 2)]);
+    world.settle();
+    let lamp = world.blocks().find("lamp").unwrap();
+    let check = |world: &Voxels| {
+        let mut found = 0;
+        for (cx, cz) in world.columns() {
+            for (x, z) in [(0, 0), (3, 9), (15, 15), (7, 7)] {
+                let (x, z) = (cx * 16 + x, cz * 16 + z);
+                let top = |is: &dyn Fn(u16) -> bool| {
+                    let mut down = world.height().rev();
+                    down.find(|y| is(world.block(IVec3::new(x, *y, z))))
+                };
+                assert_eq!(world.top(ANY, x, z), top(&|b| b != 0));
+                assert_eq!(world.top(LAMP, x, z), top(&|b| b == lamp));
+                found += usize::from(world.top(ANY, x, z).is_some());
+            }
+        }
+        assert!(found > 0);
+    };
+    assert_eq!(world.top(ANY, 0, 0), None, "not asked for");
+    let fits = |b: u16| u8::from(b != 0) << ANY | u8::from(b == lamp) << LAMP;
+    world.keep_tops(fits);
+    check(&world);
+    let top = world.top(ANY, 7, 7).unwrap();
+    let at = IVec3::new(7, top + 3, 7);
+    world.set(at, "lamp").unwrap();
+    assert_eq!(world.top(LAMP, 7, 7), Some(top + 3));
+    check(&world);
+    // Many at once, and back.
+    let changes = world.record(|world| {
+        world
+            .fill(
+                IVec3::new(0, top - 9, 0),
+                IVec3::new(15, top + 9, 15),
+                "air",
+            )
+            .unwrap();
+    });
+    check(&world);
+    world.apply_changes(&changes.1).unwrap();
+    assert_eq!(world.top(LAMP, 7, 7), Some(top + 3));
+    check(&world);
+    // Elsewhere, and what was changed is still there on the way back.
+    world.set_viewers(&[Viewer::new(Vec3::new(900.0, 0.0, 0.0), 2)]);
+    world.settle();
+    assert_eq!(world.top(LAMP, 7, 7), None);
+    check(&world);
+    world.set_viewers(&[Viewer::new(Vec3::ZERO, 2)]);
+    world.settle();
+    assert_eq!(world.top(LAMP, 7, 7), Some(top + 3));
+    check(&world);
+}

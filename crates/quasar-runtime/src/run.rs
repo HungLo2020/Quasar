@@ -54,7 +54,7 @@ pub fn run_headless(mut app: App, run: HeadlessRun) -> i32 {
             let clock = app.world().resource::<crate::clock::Clock>();
             if clock.sprint_remaining() == 0 {
                 let wait = clock
-                    .step_duration()
+                    .tick_interval()
                     .mul_f64((1.0 - clock.interpolation()).clamp(0.0, 1.0));
                 std::thread::sleep(wait.max(Duration::from_micros(100)));
             }
@@ -165,6 +165,9 @@ mod desktop {
         fn apply_requests(&mut self, context: &AppContext<'_>) {
             let world = self.app.world_mut();
             let requests = std::mem::take(&mut *world.resource_mut::<WindowRequests>());
+            if let Some(interval) = requests.frame_interval {
+                context.set_frame_interval(interval);
+            }
             let Some(window) = context.window else {
                 return;
             };

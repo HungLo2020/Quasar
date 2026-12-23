@@ -20,6 +20,8 @@
 //!   and dirty-chunk tracking; deterministic [`codec`] encodings.
 //! * **Queries:** DDA raycasts with tie-break policy, density hits,
 //!   AABB overlap and sweep.
+//! * **Tops:** [`TopRules`] keep the highest cell of each column that fits a
+//!   rule.
 //! * **Propagation** and **connectivity/splitting** with pluggable rules.
 //! * **Liquid** (feature `liquid`): water and lava that flow, in a channel
 //!   of a volume, with `quasar-liquid`.
@@ -61,6 +63,7 @@ mod orient;
 mod propagate;
 mod query;
 mod storage;
+mod tops;
 mod up;
 mod volume;
 
@@ -97,5 +100,6 @@ pub use storage::{
     BitPacking, FastPalette, PackedWords, PaletteGrowth, PaletteLayout, PalettePolicy, Paletted,
     Raw, Sparse, Storage, StorageKind, ThresholdPalette, Value,
 };
+pub use tops::{ColumnTops, TopRules};
 pub use up::Up;
 pub use volume::{Cursor, FxHashMap, FxHasher, Snapshot, Volume, VoxelSource};

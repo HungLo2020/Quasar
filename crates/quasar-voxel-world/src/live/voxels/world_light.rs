@@ -36,6 +36,7 @@ impl Voxels {
     /// between it and its neighbours.
     pub(super) fn add_column(&mut self, cx: i32, cz: i32) {
         self.columns.insert((cx, cz));
+        self.add_tops(cx, cz);
         self.near_done = false;
         for y in self.layers.clone() {
             self.versions.note((cx, y, cz), self.volume.chunk_count());

@@ -64,8 +64,9 @@ Put a system in `FixedTick` if it changes the simulation: movement, damage,
 timers, AI. It then behaves the same at 30 and at 240 frames per second. Things
 moved in a tick are [drawn smoothly](components.md#smooth-movement) in between.
 
-Use `Frame` for what only affects the picture. `FrameTime::delta` is the time
-since the last frame; in a tick, use `Clock::step_duration`.
+Use `Frame` for what only affects the picture. `FrameTime::delta` is the real
+time since the last frame, and `Clock::shown` turns it into game time. In a tick,
+use `Clock::step_duration`.
 
 Input works in both. A key press reaches exactly one tick, even when several
 frames pass without a tick or one frame runs several ticks. A message is also
@@ -103,11 +104,19 @@ steady after a hitch.
 | Method | |
 |---|---|
 | `tick()`, `elapsed()` | Number of ticks so far, and the simulated time |
-| `step_duration()` | The length of a tick |
+| `step_duration()` | The length of a tick in game time |
+| `set_speed(0.5)` | Slow motion: ticks come half as often |
+| `tick_interval()` | Real time between two ticks, at the current speed |
 | `interpolation()` | How far this frame is between two ticks, from 0 to 1 |
 | `freeze()`, `unfreeze()` | Stops and starts the simulation. Frames go on |
 | `step(n)` | Runs `n` ticks while frozen |
 | `sprint(n)` | Runs `n` ticks as fast as possible |
+
+A different speed leaves the simulation as it is: every tick has the same length
+in game time and the same result, and animations and particles keep up with it.
+Sounds and the UI go on at their normal pace. In multiplayer each computer has
+its own clock, so tell the players' games to change theirs too. `set_rate`, in
+contrast, changes how much happens in one tick.
 
 For a pause menu, use [`pause_in`](whole-games.md#pausing) instead of calling
 `freeze` yourself.

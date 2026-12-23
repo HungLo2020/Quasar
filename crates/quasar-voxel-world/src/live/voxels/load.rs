@@ -157,6 +157,7 @@ impl Voxels {
     /// Forgets all that was made for a column, but not its chunks.
     fn drop_column(&mut self, at: Column) {
         self.columns.remove(&at);
+        self.drop_tops(at);
         self.near_done = false;
         for y in self.layers.clone() {
             let c = (at.0, y, at.1);

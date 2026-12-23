@@ -416,9 +416,7 @@ impl<L: ChunkLayout> Chunk<L> {
             let raw: Vec<T::Raw> = values.iter().map(|v| stored(*v, def.kind)).collect();
             match def.kind {
                 StorageKind::Dense => Storage::Dense(raw.into_boxed_slice()),
-                StorageKind::Paletted => {
-                    Storage::Paletted(Box::new(Paletted::of(&raw, &*def.policy)))
-                }
+                StorageKind::Paletted => Storage::Paletted(Paletted::of(&raw, &*def.policy)),
                 _ => {
                     // A sparse chunk lists what differs from this value.
                     let mut storage = Storage::Uniform(<T::Raw as Raw>::from_u32(def.default));
@@ -469,11 +467,11 @@ mod tests {
 
     #[test]
     fn uniform_chunks_stay_small() {
-        assert!(std::mem::size_of::<ChannelData>() <= 32);
+        assert!(std::mem::size_of::<ChannelData>() <= 40);
         let mut schema = Schema::new();
         schema.channel("block", StorageKind::Paletted, 0u16);
         let chunk = Chunk::<crate::layout::Cube16>::new(&schema);
-        assert!(chunk.memory_bytes() <= 64, "{}", chunk.memory_bytes());
+        assert!(chunk.memory_bytes() <= 72, "{}", chunk.memory_bytes());
     }
 
     #[test]

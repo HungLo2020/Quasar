@@ -788,7 +788,7 @@ impl Host {
         roots: &[Root],
         settings: &MultiplayerSettings,
     ) {
-        let rate = 1.0 / world.resource::<Clock>().step_duration().as_secs_f64();
+        let rate = 1.0 / world.resource::<Clock>().tick_interval().as_secs_f64();
         let every = (rate / f64::from(settings.per_second.max(1)))
             .round()
             .max(1.0) as u32;

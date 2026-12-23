@@ -83,7 +83,7 @@ fn messages_due(
     mut waited: Local<Duration>,
 ) -> bool {
     *waited += time.delta;
-    if clock.tick() == *tick && !clock.is_frozen() && *waited <= clock.step_duration() * 2 {
+    if clock.tick() == *tick && !clock.is_frozen() && *waited <= clock.tick_interval() * 2 {
         return false;
     }
     *tick = clock.tick();
@@ -718,7 +718,7 @@ impl App {
             return;
         }
         let clock = self.world.resource::<Clock>();
-        let limit = clock.step_duration() * 2;
+        let limit = clock.tick_interval() * 2;
         let state = &mut self.tick_input;
         state.age += self.world.resource::<FrameTime>().delta;
         if clock.is_frozen() || state.age > limit {

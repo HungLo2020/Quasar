@@ -70,7 +70,8 @@ pub struct AppConfig {
     pub max_frame_wait: Duration,
     /// Optional minimum interval between application frames. This paces frame
     /// updates without changing the fixed simulation rate. `None` lets winit
-    /// and VSync determine cadence.
+    /// and VSync determine cadence. [`AppContext::set_frame_interval`]
+    /// changes it later.
     pub frame_interval: Option<Duration>,
     /// Wait between frames (the default) or poll for an uncapped loop.
     pub pacing: FramePacing,
@@ -151,11 +152,12 @@ pub fn run<A: DesktopApplication>(application: A, config: AppConfig) -> Result<(
         TimingConfig::Variable => Clock::Variable,
     };
     let event_loop = EventLoop::new()?;
+    let wakes = Wakes::new(event_loop.create_proxy(), config.frame_interval);
     let mut runner = Runner {
         application,
         config,
         clock,
-        wakes: Wakes::new(event_loop.create_proxy()),
+        wakes,
         window: None,
         windows: Windows::default(),
         frame_input: FrameInput::default(),
@@ -603,6 +605,7 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
         }
 
         let now = Instant::now();
+        self.config.frame_interval = self.wakes.frame_interval();
         if let Some(next) = too_early(&self.config, self.last_frame, now) {
             event_loop.set_control_flow(ControlFlow::WaitUntil(next));
             return;
@@ -754,6 +757,8 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
             self.wakes.after(now, FILE_DRAG_FRAME);
         }
 
+        // The frame may have changed it.
+        self.config.frame_interval = self.wakes.frame_interval();
         let wait = next_wait(&self.clock, self.wakes.until(now), &self.config);
         event_loop.set_control_flow(match wait {
             None => ControlFlow::Wait,
