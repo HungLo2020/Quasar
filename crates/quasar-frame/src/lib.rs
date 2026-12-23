@@ -10,7 +10,7 @@ mod texture;
 mod timing;
 mod upload;
 pub use error::{GraphicsError, GraphicsResult, error};
-pub use gpu::{Gpu, bind_entries, block_on, record_and_submit, validation_scope};
+pub use gpu::{Gpu, GpuOptions, bind_entries, block_on, record_and_submit, validation_scope};
 pub use offscreen::{Image, OffscreenReport, OffscreenTarget, read_rgba, render_offscreen};
 pub use spirv::split_combined_samplers;
 pub use surface::{CompletionPolicy, FrameSurface, SurfaceFrame};
