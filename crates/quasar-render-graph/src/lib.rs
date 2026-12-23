@@ -24,10 +24,10 @@ use quasar_frame::{
     RenderTarget, record_and_submit,
 };
 use std::any::{Any, TypeId};
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
-use vulkanic_gal::CommandBuffer;
+use vulkanic_gal::{CommandBuffer, Device, Queue};
 
 mod mips;
 pub mod passes;
@@ -275,7 +275,7 @@ pub trait RenderFeature: Any {
     }
 }
 
-/// A feature from a closure: raw wgpu passes (requirement 16).
+/// A feature from a closure that records its own wgpu passes.
 pub struct RawPass<F> {
     name: String,
     record: F,
@@ -438,10 +438,11 @@ impl Composer {
         })
     }
 
-    /// What the features could not draw and why.
+    /// What the enabled features could not draw and why.
     pub fn problems(&self) -> impl Iterator<Item = &str> {
         self.slots
             .iter()
+            .filter(|s| s.enabled)
             .flat_map(|s| s.feature.problems())
             .map(String::as_str)
     }
@@ -565,6 +566,7 @@ enum Job {
         readback: bool,
     },
     Resize(u32, u32),
+    Vsync(bool),
     Edit(Edit),
 }
 
@@ -591,6 +593,10 @@ pub struct SubmitThread {
     results: Receiver<GraphicsResult<FrameResult>>,
     handle: Option<JoinHandle<Owned>>,
     pending: usize,
+    device: Device,
+    queue: Queue,
+    /// The size and vsync that a surface was last asked for.
+    surface: Option<((u32, u32), bool)>,
 }
 
 impl SubmitThread {
@@ -602,8 +608,15 @@ impl SubmitThread {
         B: FnOnce(&Gpu) -> GraphicsResult<Composer> + Send + 'static,
     {
         let (jobs, job_rx) = sync_channel::<Job>(1);
-        let (result_tx, results) = sync_channel(4);
+        // Without a limit: the thread must never wait for someone to look at
+        // the results, who may be waiting for it in `submit`.
+        let (result_tx, results) = channel();
         let (ready_tx, ready_rx) = sync_channel::<GraphicsResult<()>>(1);
+        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        let surface = match &output {
+            Output::Surface(surface) => Some((surface.size(), surface.vsync())),
+            Output::Offscreen(_) => None,
+        };
         let handle = std::thread::Builder::new()
             .name("quasar-submit".into())
             .spawn(move || -> Owned {
@@ -618,18 +631,26 @@ impl SubmitThread {
                         return Err(e);
                     }
                 };
+                // What went wrong between two frames is the next one's error.
+                let mut between = Ok(());
                 while let Ok(job) = job_rx.recv() {
                     match job {
                         Job::Resize(w, h) => {
                             if let Output::Surface(surface) = &mut output {
                                 surface.resize(w, h);
                             }
-                            let _ = composer.resize(&gpu, w, h);
+                            between = between.and(composer.resize(&gpu, w, h));
+                        }
+                        Job::Vsync(on) => {
+                            if let Output::Surface(surface) = &mut output {
+                                between = between.and(surface.set_vsync(&gpu, on));
+                            }
                         }
                         Job::Edit(edit) => edit(&gpu, &mut composer),
                         Job::Frame { snapshot, readback } => {
-                            let result =
-                                run_frame(&gpu, &mut composer, &mut output, &snapshot, readback);
+                            let result = std::mem::replace(&mut between, Ok(())).and_then(|()| {
+                                run_frame(&gpu, &mut composer, &mut output, &snapshot, readback)
+                            });
                             if result_tx.send(result).is_err() {
                                 break;
                             }
@@ -645,6 +666,9 @@ impl SubmitThread {
             results,
             handle: Some(handle),
             pending: 0,
+            device,
+            queue,
+            surface,
         };
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(thread),
@@ -686,7 +710,37 @@ impl SubmitThread {
             .as_ref()
             .expect("submit thread running")
             .send(Job::Resize(width, height))
+            .map_err(|_| quasar_frame::error("submit thread stopped"))?;
+        if let Some((size, _)) = &mut self.surface {
+            *size = (width, height);
+        }
+        Ok(())
+    }
+
+    /// Whether a surface waits for the screen. Does nothing for an offscreen
+    /// target.
+    pub fn set_vsync(&mut self, vsync: bool) -> GraphicsResult<()> {
+        let Some((_, on)) = &mut self.surface else {
+            return Ok(());
+        };
+        *on = vsync;
+        self.jobs
+            .as_ref()
+            .expect("submit thread running")
+            .send(Job::Vsync(vsync))
             .map_err(|_| quasar_frame::error("submit thread stopped"))
+    }
+
+    /// The size and vsync that the surface was last asked for; `None` for an
+    /// offscreen target.
+    pub fn surface(&self) -> Option<((u32, u32), bool)> {
+        self.surface
+    }
+
+    /// The device and queue the thread draws with, to create resources on
+    /// other threads.
+    pub fn device(&self) -> (&Device, &Queue) {
+        (&self.device, &self.queue)
     }
 
     /// Frames submitted but not yet collected.
@@ -703,19 +757,24 @@ impl SubmitThread {
             }
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
-                (self.pending > 0).then(|| Err(quasar_frame::error("submit thread stopped")))
+                let lost = std::mem::take(&mut self.pending) > 0;
+                lost.then(|| Err(quasar_frame::error("submit thread stopped")))
             }
         }
     }
 
     /// Waits for the next finished frame.
     pub fn wait_result(&mut self) -> GraphicsResult<FrameResult> {
-        let r = self
-            .results
-            .recv()
-            .map_err(|_| quasar_frame::error("submit thread stopped"))?;
-        self.pending -= 1;
-        r
+        match self.results.recv() {
+            Ok(r) => {
+                self.pending -= 1;
+                r
+            }
+            Err(_) => {
+                self.pending = 0;
+                Err(quasar_frame::error("submit thread stopped"))
+            }
+        }
     }
 
     /// Waits for every pending frame, stops the thread (which releases the

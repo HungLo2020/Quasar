@@ -91,8 +91,10 @@ fn a_day_goes_by() {
 #[ignore = "requires a GPU"]
 fn weather_shows_and_roofs_keep_it_out() {
     let (mut app, sky) = scene(Terrain::default(), Vec3::new(0.0, 0.05, -1.0));
-    let clear = shoot(&mut app, "clear");
-    for kind in ["storm", "snow", "fog", "dust"] {
+    let mut clear = Vec::new();
+    // The same time passes before each picture, so that only the weather differs.
+    for kind in ["clear", "storm", "snow", "fog", "dust"] {
+        set(&mut app, sky, 12.0);
         let mut weather = Weather::new(kind);
         weather.change = 0.0;
         app.world_mut().entity_mut(sky).insert(weather);
@@ -100,7 +102,16 @@ fn weather_shows_and_roofs_keep_it_out() {
             app.frame(Duration::from_millis(50));
         }
         let rgba = shoot(&mut app, kind);
-        assert_ne!(clear, rgba);
+        if kind == "clear" {
+            clear = rgba;
+            continue;
+        }
+        let differs = clear.chunks(4).zip(rgba.chunks(4)).filter(|(a, b)| {
+            let most = a.iter().zip(*b).map(|(a, b)| a.abs_diff(*b)).max();
+            most > Some(8)
+        });
+        let differs = differs.count();
+        assert!(differs > 1000, "{kind} changes {differs} pixels");
     }
     // Rain in front of a dark wall, and the same under a roof.
     let count = |app: &mut App, name: &str| {

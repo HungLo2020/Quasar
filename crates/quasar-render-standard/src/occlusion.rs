@@ -24,7 +24,7 @@ pub(super) fn settings(snapshot: &RenderSnapshot<'_>) -> Option<OcclusionSetting
         directions,
         steps,
     };
-    // Also not for numbers that are none.
+    // False for NaN too.
     let some = settings.strength > 0.0 && settings.reach > 0.0 && settings.reach.is_finite();
     some.then_some(settings)
 }

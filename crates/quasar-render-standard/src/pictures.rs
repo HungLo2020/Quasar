@@ -50,45 +50,89 @@ impl Image {
     }
 }
 
-/// What went wrong with files. Each problem is printed once.
+/// How long a problem is listed.
+#[derive(Clone, Copy, PartialEq)]
+enum Listed {
+    /// Until it is cleared.
+    Always,
+    /// It was there since the last [`Problems::sweep`].
+    Now,
+    /// It was there before.
+    Before,
+}
+
+/// What went wrong. Each problem is printed once while it is listed.
 #[derive(Default)]
-pub(super) struct Problems(Vec<String>);
+pub(super) struct Problems {
+    texts: Vec<String>,
+    /// For each of `texts`.
+    listed: Vec<Listed>,
+}
 
 impl Problems {
     /// Notes how it went with `path`, in place of what was wrong with it.
     pub fn note<T>(&mut self, path: &str, result: &Result<T, String>) {
         let own = format!("{path}: ");
         let problem = result.as_ref().err().map(|e| own.clone() + e);
-        let known = problem.as_ref().is_some_and(|p| self.0.contains(p));
-        self.0.retain(|p| !p.starts_with(&own));
-        match problem {
-            Some(problem) if known => self.0.push(problem),
-            Some(problem) => self.add(problem),
-            None => {}
+        self.retain(|p| !p.starts_with(&own) || problem.as_deref() == Some(p));
+        if let Some(problem) = problem {
+            self.keep(&problem);
         }
     }
 
-    /// Adds one that is not about a file.
+    /// Lists one until [`Self::sweep`] is called twice without it.
+    pub fn keep(&mut self, problem: &str) {
+        self.list(problem, Listed::Now);
+    }
+
+    /// Lists one until it is cleared.
     pub fn add(&mut self, problem: String) {
-        if !self.0.contains(&problem) {
-            eprintln!("standard renderer: {problem}");
-            self.0.push(problem);
-        }
+        self.list(&problem, Listed::Always);
     }
 
-    pub fn retain(&mut self, keep: impl FnMut(&String) -> bool) {
-        self.0.retain(keep);
+    fn list(&mut self, problem: &str, how: Listed) {
+        if let Some(i) = self.texts.iter().position(|p| p == problem) {
+            self.listed[i] = how;
+            return;
+        }
+        eprintln!("standard renderer: {problem}");
+        self.texts.push(problem.to_owned());
+        self.listed.push(how);
+    }
+
+    /// Once a frame, before its problems: forgets those that the last frame
+    /// didn't have any more.
+    pub fn sweep(&mut self) {
+        let mut listed = std::mem::take(&mut self.listed);
+        let mut each = listed.iter();
+        self.texts.retain(|_| each.next() != Some(&Listed::Before));
+        listed.retain_mut(|l| {
+            let stays = *l != Listed::Before;
+            if *l == Listed::Now {
+                *l = Listed::Before;
+            }
+            stays
+        });
+        self.listed = listed;
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        let mut texts = self.texts.iter();
+        self.listed
+            .retain(|_| texts.next().is_some_and(|p| keep(p)));
+        self.texts.retain(|p| keep(p));
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.texts.clear();
+        self.listed.clear();
     }
 }
 
 impl Deref for Problems {
     type Target = [String];
     fn deref(&self) -> &[String] {
-        &self.0
+        &self.texts
     }
 }
 
@@ -109,30 +153,51 @@ impl Pictures {
         }
     }
 
-    /// Reads a picture unless it was. One that failed is tried again once
-    /// its file changes.
-    pub fn need(&mut self, gpu: &Gpu, path: &str, smooth: bool) {
+    /// Reads a picture unless it was, and returns whether it is new. One that
+    /// failed is tried again once its file changes.
+    pub fn need(&mut self, gpu: &Gpu, path: &str, smooth: bool) -> bool {
         let pictures = &mut self.pictures[usize::from(smooth)];
         let found = pictures.get(&self.files, path, |files, path| {
             let (w, h, rgba) = read_picture(files, path)?;
             Image::new(gpu, path, (w, h), &rgba).map_err(|e| e.to_string())
         });
-        if found.is_new {
+        if found.is_new || found.content.is_err() {
             self.problems.note(path, found.content);
         }
+        found.is_new
     }
 
     pub fn get(&self, path: &str, smooth: bool) -> Option<&Image> {
         self.pictures[usize::from(smooth)].peek(path)
     }
 
-    /// The views of the sharp ones.
-    pub fn sharp(&self) -> impl Iterator<Item = &vulkanic_gal::TextureView> {
-        let all = self.pictures[0].iter();
-        all.filter_map(|(_, picture)| Some(&picture.as_ref().ok()?.view))
-    }
-
     pub fn clear(&mut self) {
         self.pictures.iter_mut().for_each(AssetCache::clear);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn problems_go_when_what_had_them_does() {
+        let mut problems = Problems::default();
+        problems.add("no font".into());
+        let missing = Err::<(), _>("not found".to_owned());
+        for _ in 0..3 {
+            problems.sweep();
+            problems.note("a.png", &missing);
+        }
+        assert_eq!(*problems, ["no font", "a.png: not found"]);
+        // Nothing shows a.png any more.
+        problems.sweep();
+        problems.sweep();
+        assert_eq!(*problems, ["no font"]);
+        // It is there again, and then it loads.
+        problems.note("a.png", &missing);
+        assert_eq!(problems.len(), 2);
+        problems.note("a.png", &Ok(()));
+        assert_eq!(*problems, ["no font"]);
     }
 }

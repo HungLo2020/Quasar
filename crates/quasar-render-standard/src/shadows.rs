@@ -55,13 +55,7 @@ pub(super) fn plan(lights: &[LightItem], view: &SceneView) -> Vec<Map> {
         .iter()
         .enumerate()
         .filter(|(_, l)| l.light.shadows && l.light.intensity > 0.0)
-        .map(|(i, l)| {
-            let near = match l.light.kind {
-                LightKind::Directional => -1.0,
-                _ => (Vec3::from(l.position) - eye).length() - l.light.range,
-            };
-            (i, near)
-        })
+        .map(|(i, l)| (i, l.nearness(eye)))
         .collect();
     order.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
     let mut total = 0;

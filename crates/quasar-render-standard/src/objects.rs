@@ -15,13 +15,17 @@ use quasar_render_3d::{
     SkinnedCrowd, SkinningPass, SubmissionConfig, SurfaceDraw3D, SurfaceMaterial,
     SurfaceRenderState3D, UploadedModel,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::mem::Discriminant;
 use std::sync::Arc;
 use std::time::Instant;
 use vulkanic_gal::CommandEncoder;
 
 /// Text is rasterized at this many pixels per line.
 const TEXT_PX: f32 = 64.0;
+/// Most texts, and shapes with their own tiling, that are kept in case they
+/// are drawn again.
+const KEPT: usize = 512;
 
 /// Rasterizes one line of text, white with coverage alpha.
 fn rasterize_text(
@@ -64,6 +68,20 @@ fn rasterize_text(
         }
     }
     Some((w as u32, h as u32, rgba))
+}
+
+/// A built-in shape and how often its picture repeats.
+type ShapeKey = (Discriminant<Shape>, [u32; 2]);
+
+fn shape_key(shape: &Shape, tiles: [f32; 2]) -> ShapeKey {
+    (std::mem::discriminant(shape), tiles.map(f32::to_bits))
+}
+
+/// Makes room in a cache that is full: only what is `used` stays.
+fn make_room<K: Eq + std::hash::Hash, V>(cache: &mut HashMap<K, V>, used: impl Fn(&K) -> bool) {
+    if cache.len() > KEPT {
+        cache.retain(|k, _| used(k));
+    }
 }
 
 fn shape_data(shape: &Shape) -> Option<MeshData> {
@@ -109,9 +127,9 @@ pub(super) struct Objects {
     surface: SurfaceRenderState3D,
     solid: Vec<Placed>,
     see_through: Vec<(SeeThrough, Placed)>,
-    shapes: HashMap<String, GpuMesh>,
+    shapes: HashMap<ShapeKey, GpuMesh>,
     /// The shapes that light bounces off, and what it does now.
-    sorted_shapes: HashMap<String, Sorted>,
+    sorted_shapes: HashMap<Discriminant<Shape>, Sorted>,
     bounces: Vec<BounceThing>,
     /// Text: a double-sided quad.
     card: GpuMesh,
@@ -121,10 +139,11 @@ pub(super) struct Objects {
     /// Whether models have the materials of a scene with `Lighting3d`.
     realistic: bool,
     library: Models,
-    /// The models drawn so far, and when `library` was last asked for them.
-    models: HashMap<String, (Option<DrawnModel>, Instant)>,
+    /// The models drawn so far.
+    models: HashMap<String, Known>,
     skinning: Option<SkinningPass>,
-    texts: HashMap<String, Option<Image>>,
+    /// Nothing for one without any letters to see.
+    texts: HashMap<String, Result<Option<Image>, String>>,
     fonts: Option<(quasar_text::TextEngine, quasar_text::GlyphRasterizer)>,
     /// Those with models and text.
     own_problems: Problems,
@@ -132,15 +151,25 @@ pub(super) struct Objects {
     problems: Vec<String>,
 }
 
-const NO_CLIP: &str = "has no animation called";
-
 /// Says that the model at `path` has no clip called `clip`.
 fn no_clip(path: &str, clip: &str, model: &SceneModel) -> String {
     let names: Vec<_> = model.clips().map(|(n, _)| format!("{n:?}")).collect();
     if names.is_empty() {
-        return format!("{path} {NO_CLIP} {clip:?}: it has no animations");
+        return format!("{path} has no animation called {clip:?}: it has no animations");
     }
-    format!("{path} {NO_CLIP} {clip:?}; it has {}", names.join(", "))
+    format!(
+        "{path} has no animation called {clip:?}; it has {}",
+        names.join(", ")
+    )
+}
+
+/// What is known of a model file.
+struct Known {
+    model: Option<DrawnModel>,
+    /// What is wrong with it.
+    problem: Option<String>,
+    /// When the library was last asked for it.
+    asked: Instant,
 }
 
 /// A model on the GPU.
@@ -327,14 +356,10 @@ impl Objects {
         })
     }
 
-    fn shape_key(shape: &Shape, tiles: [f32; 2]) -> String {
-        format!("{shape:?} {tiles:?}")
-    }
-
     /// Forgets the models, whose materials depend on how the scene is lit.
     fn drop_models(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
-        for (_, (model, _)) in self.models.drain() {
-            if let Some(model) = model {
+        for (_, known) in self.models.drain() {
+            if let Some(model) = known.model {
                 model.release(gpu)?;
             }
         }
@@ -342,7 +367,7 @@ impl Objects {
     }
 
     fn ensure_shape(&mut self, gpu: &Gpu, shape: &Shape, tiles: [f32; 2]) -> GraphicsResult<()> {
-        let key = Self::shape_key(shape, tiles);
+        let key = shape_key(shape, tiles);
         if self.shapes.contains_key(&key) {
             return Ok(());
         }
@@ -360,24 +385,27 @@ impl Objects {
     }
 
     fn ensure_model(&mut self, gpu: &Gpu, path: &str) -> GraphicsResult<()> {
-        if let Some((_, asked)) = self.models.get_mut(path) {
-            if asked.elapsed() < models::RETRY {
-                return Ok(());
-            }
-            *asked = Instant::now();
+        if let Some(known) = self.models.get_mut(path)
+            && known.asked.elapsed() < models::RETRY
+        {
+            return Ok(());
         }
         let found = self.library.get(path);
-        let old = self
-            .models
-            .get_mut(path)
-            .and_then(|(model, _)| model.take());
-        if let Some(drawn) = old {
-            if found.as_ref().is_ok_and(|m| Arc::ptr_eq(m, &drawn.scene)) {
-                self.models
-                    .insert(path.to_owned(), (Some(drawn), Instant::now()));
+        if let Some(known) = self.models.get_mut(path) {
+            known.asked = Instant::now();
+            let is = |drawn: &DrawnModel| {
+                let same = |m| Arc::ptr_eq(m, &drawn.scene);
+                found.as_ref().is_ok_and(same)
+            };
+            if known.model.as_ref().is_some_and(is) {
                 return Ok(());
             }
-            drawn.release(gpu)?;
+            if let Some(problem) = known.problem.take() {
+                self.own_problems.retain(|p| p != problem);
+            }
+            if let Some(old) = known.model.take() {
+                old.release(gpu)?;
+            }
         }
         let model = found.and_then(|scene| {
             let uploaded = UploadedModel::upload(
@@ -404,18 +432,27 @@ impl Objects {
                 lights: HashMap::new(),
             })
         });
-        let lacks = model.as_ref().ok().and_then(|m| m.scene.missing());
-        match lacks {
-            Some(lacks) => self.own_problems.note::<()>(path, &Err(lacks)),
-            None => self.own_problems.note(path, &model),
-        }
-        self.models
-            .insert(path.to_owned(), (model.ok(), Instant::now()));
+        let problem = match &model {
+            Ok(model) => model.scene.missing(),
+            Err(e) => Some(e.clone()),
+        };
+        let known = Known {
+            model: model.ok(),
+            problem: problem.map(|e| format!("{path}: {e}")),
+            asked: Instant::now(),
+        };
+        self.models.insert(path.to_owned(), known);
         Ok(())
     }
 
     fn ensure_text(&mut self, gpu: &Gpu, text: &str) {
-        if text.is_empty() || self.texts.contains_key(text) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(known) = self.texts.get(text) {
+            if let Err(e) = known {
+                self.own_problems.keep(e);
+            }
             return;
         }
         if self.fonts.is_none() {
@@ -423,17 +460,21 @@ impl Objects {
                 Ok(engine) => self.fonts = Some((engine, quasar_text::GlyphRasterizer::new())),
                 Err(e) => {
                     self.own_problems.add(format!("text font: {e}"));
-                    self.texts.insert(text.to_owned(), None);
+                    self.texts.insert(text.to_owned(), Ok(None));
                     return;
                 }
             }
         }
         let (engine, raster) = self.fonts.as_mut().expect("just made");
         let image = rasterize_text(engine, raster, text)
-            .and_then(|(w, h, rgba)| Image::new(gpu, "text", (w, h), &rgba).ok());
-        // Keep the cache bounded for games with changing text.
-        if self.texts.len() > 512 {
-            self.texts.clear();
+            .map(|(w, h, rgba)| Image::new(gpu, "text", (w, h), &rgba))
+            .transpose()
+            .map_err(|e| {
+                let start: String = text.chars().take(40).collect();
+                format!("the text {start:?} can't be drawn: {e}")
+            });
+        if let Err(e) = &image {
+            self.own_problems.keep(e);
         }
         self.texts.insert(text.to_owned(), image);
     }
@@ -496,6 +537,13 @@ impl Objects {
         self.solid.clear();
         self.see_through.clear();
         self.bounces.clear();
+        for problems in [
+            &mut self.own_problems,
+            &mut self.materials.problems,
+            &mut self.pictures.problems,
+        ] {
+            problems.sweep();
+        }
         let bounces = ctx.bounces();
         let realistic = ctx.realistic().is_some();
         if realistic != self.realistic {
@@ -505,6 +553,7 @@ impl Objects {
         // What has a material, or is lit as in the world, gets pictures that
         // repeat and stay calm in the distance.
         let mut looks = Vec::with_capacity(frame.meshes.len());
+        let mut shapes = HashSet::new();
         for m in &frame.meshes {
             let look = match &m.material {
                 Some(material) => Some(self.materials.resolve(material)),
@@ -515,10 +564,18 @@ impl Objects {
                 _ => m.mesh.texture.clone(),
             };
             match (&m.mesh.shape, &look) {
-                (Shape::Model(path), _) => self.ensure_model(gpu, path)?,
-                (shape, None) => self.ensure_shape(gpu, shape, [1.0; 2])?,
-                (shape, Some(look)) => {
-                    self.ensure_shape(gpu, shape, material::tiles(&look.material))?;
+                (Shape::Model(path), _) => {
+                    self.ensure_model(gpu, path)?;
+                    let known = self.models.get(path);
+                    if let Some(problem) = known.and_then(|k| k.problem.as_ref()) {
+                        self.own_problems.keep(problem);
+                    }
+                }
+                (shape, look) => {
+                    let tiles = look.as_ref().map(|l| material::tiles(&l.material));
+                    let tiles = tiles.unwrap_or([1.0; 2]);
+                    self.ensure_shape(gpu, shape, tiles)?;
+                    shapes.insert(shape_key(shape, tiles));
                 }
             }
             if let Some(look) = &look {
@@ -530,7 +587,8 @@ impl Objects {
             if bounces {
                 match &m.mesh.shape {
                     Shape::Model(path) => {
-                        if let Some((Some(model), _)) = self.models.get_mut(path)
+                        if let Some(model) =
+                            self.models.get_mut(path).and_then(|k| k.model.as_mut())
                             && model.sorted.is_empty()
                         {
                             model.sort();
@@ -539,7 +597,7 @@ impl Objects {
                     shape => {
                         _ = self
                             .sorted_shapes
-                            .entry(format!("{shape:?}"))
+                            .entry(std::mem::discriminant(shape))
                             .or_insert_with(|| {
                                 let data = shape_data(shape).unwrap_or_default();
                                 let corners = data.vertices.iter().map(|v| v.position).collect();
@@ -550,16 +608,20 @@ impl Objects {
             }
             looks.push((look, texture));
         }
+        make_room(&mut self.shapes, |key| shapes.contains(key));
         for t in &frame.texts {
             self.ensure_text(gpu, &t.text.text);
         }
+        if self.texts.len() > KEPT {
+            let used: HashSet<&str> = frame.texts.iter().map(|t| t.text.text.as_str()).collect();
+            make_room(&mut self.texts, |text| used.contains(text.as_str()));
+        }
         // Poses: each entity gets a slot among those with the same model.
         let mut poses: HashMap<&str, Vec<Vec<[[f32; 4]; 4]>>> = HashMap::new();
-        let mut unknown = Vec::new();
         let mut slots = Vec::with_capacity(frame.meshes.len());
         for m in &frame.meshes {
             let model = match &m.mesh.shape {
-                Shape::Model(path) => self.models.get(path).and_then(|(model, _)| model.as_ref()),
+                Shape::Model(path) => self.models.get(path).and_then(|k| k.model.as_ref()),
                 _ => None,
             };
             let (Shape::Model(path), Some(model)) = (&m.mesh.shape, model) else {
@@ -569,7 +631,8 @@ impl Objects {
             if let Some(a) = &m.animation
                 && model.scene.duration(&a.clip).is_none()
             {
-                unknown.push(no_clip(path, &a.clip, &model.scene));
+                self.own_problems
+                    .keep(&no_clip(path, &a.clip, &model.scene));
             }
             let of_model = poses.entry(path).or_default();
             slots.push(of_model.len());
@@ -579,14 +642,9 @@ impl Objects {
                 Vec::new()
             });
         }
-        self.own_problems
-            .retain(|p| !p.contains(NO_CLIP) || unknown.contains(p));
-        for message in unknown {
-            self.own_problems.add(message);
-        }
         let mut encoder = None;
         for (path, poses) in &poses {
-            let Some((Some(model), _)) = self.models.get_mut(*path) else {
+            let Some(model) = self.models.get_mut(*path).and_then(|k| k.model.as_mut()) else {
                 continue;
             };
             if model.scene.data().skins.is_empty() {
@@ -616,7 +674,7 @@ impl Objects {
             let world = m.world;
             match &m.mesh.shape {
                 Shape::Model(path) => {
-                    let Some((Some(model), _)) = self.models.get(path) else {
+                    let Some(model) = self.models.get(path).and_then(|k| k.model.as_ref()) else {
                         continue;
                     };
                     let pose = &poses[path.as_str()][*slot];
@@ -672,7 +730,7 @@ impl Objects {
                     let tiles = look
                         .as_ref()
                         .map_or([1.0; 2], |l| material::tiles(&l.material));
-                    let Some(mesh) = self.shapes.get(&Self::shape_key(shape, tiles)) else {
+                    let Some(mesh) = self.shapes.get(&shape_key(shape, tiles)) else {
                         continue;
                     };
                     let color: [f32; 4] = std::array::from_fn(|i| m.mesh.color[i] * more[i]);
@@ -708,7 +766,7 @@ impl Objects {
                         self.materials
                             .apply(to, &look.material, [r, g, b], realistic);
                     }
-                    if let Some(sorted) = self.sorted_shapes.get(&format!("{shape:?}"))
+                    if let Some(sorted) = self.sorted_shapes.get(&std::mem::discriminant(shape))
                         && bounces
                     {
                         let mut lit = material.clone();
@@ -766,7 +824,7 @@ impl Objects {
             (at, placed)
         };
         for t in &frame.texts {
-            let Some(Some(image)) = self.texts.get(&t.text.text) else {
+            let Some(Ok(Some(image))) = self.texts.get(&t.text.text) else {
                 continue;
             };
             let h = t.text.size.max(0.001);
@@ -864,7 +922,7 @@ impl StandardPart for Objects {
     }
 
     fn is_loading(&self) -> bool {
-        let models = self.models.values().filter_map(|(m, _)| m.as_ref());
+        let models = self.models.values().filter_map(|k| k.model.as_ref());
         models
             .flat_map(|m| m.sorted.values())
             .any(|s| s.get().is_none())
@@ -914,6 +972,17 @@ impl StandardPart for Objects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_cache_keeps_what_is_drawn_now() {
+        let mut cache: HashMap<usize, ()> = (0..KEPT).map(|i| (i, ())).collect();
+        make_room(&mut cache, |i| *i < 3);
+        assert_eq!(cache.len(), KEPT);
+        cache.insert(KEPT, ());
+        make_room(&mut cache, |i| *i < 3 || *i == KEPT);
+        assert_eq!(cache.len(), 4);
+        assert!(cache.contains_key(&KEPT));
+    }
 
     #[test]
     fn shapes_are_one_unit_large() {

@@ -610,7 +610,7 @@ impl Shared {
             self.voxels.submitted(gpu, submission);
         }
         self.voxels.retire_completed(gpu);
-        if self.missing.is_empty() || self.looked.elapsed() <= RETRY {
+        if self.looked.elapsed() <= RETRY {
             return Ok(());
         }
         self.looked = Instant::now();

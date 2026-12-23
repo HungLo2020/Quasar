@@ -1,5 +1,5 @@
-//! What is all around a scene with `Lighting3d`: it lights things softly and
-//! mirrors in them.
+//! The surroundings of a scene with `Lighting3d`: soft light from all sides,
+//! and what things reflect.
 use super::SceneSky;
 use quasar_components::Lighting3d;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -8,7 +8,7 @@ use vulkanic_gal::{CommandBuffer, TextureView};
 
 /// How bright the ground is, next to the horizon.
 const GROUND: f32 = 0.4;
-/// A sky that changes all the time is made again once in so many frames.
+/// A sky that keeps changing is made again every this many frames.
 const PATIENCE: u64 = 8;
 
 /// What the pictures were made of.
@@ -25,7 +25,7 @@ pub(super) struct Around {
     made: Option<(Made, u64)>,
 }
 
-/// Whether two amounts of light are so different that one sees it at once.
+/// Whether two amounts of light differ enough to notice right away.
 fn jumps(a: [f32; 3], b: [f32; 3]) -> bool {
     a.iter().zip(b).any(|(a, b)| (a - b).abs() > 0.02 + a * 0.1)
 }

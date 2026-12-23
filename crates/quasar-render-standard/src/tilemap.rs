@@ -199,6 +199,7 @@ impl TileMaps {
         let gpu = ctx.gpu;
         self.frame += 1;
         self.shown.clear();
+        self.pictures.problems.sweep();
         for item in &frame.0 {
             let world = item.world;
             let [tw, th] = item.grid.tile_size();
@@ -209,7 +210,14 @@ impl TileMaps {
                 continue;
             }
             for set in item.grid.tilesets() {
-                self.pictures.need(gpu, &path(item, set), item.map.smooth);
+                let (path, smooth) = (path(item, set), item.map.smooth);
+                if self.pictures.need(gpu, &path, smooth)
+                    && !smooth
+                    && let Some(picture) = self.pictures.get(&path, smooth)
+                {
+                    self.surface
+                        .set_texture_sampler(gpu, &picture.view, &self.sharp, false)?;
+                }
             }
             // The camera's place on the map, which layers that are further
             // away follow.
@@ -278,10 +286,6 @@ impl TileMaps {
             for part in &mut old.parts {
                 part.mesh.release(gpu)?;
             }
-        }
-        for picture in self.pictures.sharp() {
-            self.surface
-                .set_texture_sampler(gpu, picture, &self.sharp, false)?;
         }
         Ok(())
     }

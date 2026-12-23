@@ -4,6 +4,7 @@
 use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape};
 use quasar_components::{AssetRoot, Projection, ShaderPack, Transform};
 use quasar_math::{IVec3, Quat, Vec3};
+use quasar_render_graph::runtime::{Extracted, RenderSetup};
 use quasar_render_standard::{StandardParts, StandardRenderPlugin, VoxelDrawing, screenshot};
 use quasar_runtime::Extract;
 use quasar_runtime::prelude::*;
@@ -295,15 +296,46 @@ fn a_missing_picture_is_told_and_shows_up_later() {
     for i in [0, 1, 4, 5] {
         pixels[i] = [0, 0, 255, 255];
     }
-    let file = std::fs::File::create(game.dir.path().join("tile.png")).unwrap();
-    let mut png = png::Encoder::new(file, 4, 4);
-    png.set_color(png::ColorType::Rgba);
-    let mut png = png.write_header().unwrap();
-    png.write_image_data(&pixels.concat()).unwrap();
-    png.finish().unwrap();
+    let file = game.dir.path().join("tile.png");
+    write_tile(&file, &pixels);
     let picture = game.picture();
     assert_eq!(picture.at(0.25, 0.75, 1.0), [0, 0, 255]);
     assert_eq!(picture.at(0.75, 0.25, 1.0), [255, 255, 0]);
+}
+
+fn write_tile(file: &std::path::Path, pixels: &[[u8; 4]; 16]) {
+    let image = quasar_frame::Image::new(4, 4, pixels.concat()).unwrap();
+    image.write_png(file).unwrap();
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_changed_picture_shows_while_the_game_runs() {
+    let mut game = game(BLOCKS, false);
+    let file = game.dir.path().join("tile.png");
+    write_tile(&file, &[[0, 0, 255, 255]; 16]);
+    game.fill([-1, -1, 0], [0, 0, 0], "picture");
+    let gpu = quasar_frame::Gpu::headless().unwrap();
+    let setup = game.app.world().resource::<RenderSetup>().clone();
+    let mut composer = setup.build(&gpu).unwrap();
+    let target = quasar_frame::OffscreenTarget::new(&gpu, 64, 64).unwrap();
+    // Draws until the middle of the picture has the colour.
+    let mut shows = |color: [u8; 3]| {
+        (0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let world = game.app.world_mut();
+            quasar_components::propagate_transforms(world);
+            world.run_schedule(Extract);
+            let snapshot = std::mem::take(&mut world.resource_mut::<Extracted>().0);
+            let report = composer.render_offscreen(&gpu, &target, &snapshot.view());
+            let i = (32 * 64 + 32) * 4;
+            report.unwrap().rgba[i..i + 3] == color
+        })
+    };
+    assert!(shows([0, 0, 255]));
+    write_tile(&file, &[[255, 255, 0, 255]; 16]);
+    assert!(shows([255, 255, 0]));
+    composer.release(&gpu).unwrap();
 }
 
 #[test]
@@ -428,6 +460,16 @@ fn a_shader_pack_draws_the_scene_with_its_own_shader() {
         .buffers
         .insert("own".into(), vec![1.0, 0.0, 0.0, 0.0]);
     assert_eq!(game.picture().at(0.0, -2.0, 1.0), [0, 255, 255]);
+    // One that the pack doesn't have leaves the others as they are.
+    let mut settings = game.app.world_mut().get_mut::<ShaderPack>(pack).unwrap();
+    settings.buffers.insert("a missing one".into(), vec![1.0]);
+    assert_eq!(game.picture().at(0.0, -2.0, 1.0), [0, 255, 255]);
+    let mut settings = game.app.world_mut().get_mut::<ShaderPack>(pack).unwrap();
+    settings.buffers.clear();
+    // A shader that can't run doesn't stop the game.
+    let broken = SHOW.replace("quasar_shadow", "no_such_function");
+    std::fs::write(dir.join("show.wgsl"), broken).unwrap();
+    assert!(game.picture().at(0.0, -2.0, 1.0)[0] > 200);
     // A mistake is told, and the scene is drawn without the pack.
     let mut settings = game.app.world_mut().get_mut::<ShaderPack>(pack).unwrap();
     settings.file = "pack/other.json".into();

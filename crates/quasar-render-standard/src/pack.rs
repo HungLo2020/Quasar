@@ -62,6 +62,8 @@ pub(super) struct Pack {
     seen: Option<Seen>,
     looked: Instant,
     loaded: Option<Loaded>,
+    /// What it could not draw with. It tries again when that changes.
+    failed: Option<ShaderPack>,
     shadow: Option<ShadowMap>,
     normals: Option<TextureView>,
     problems: Problems,
@@ -102,11 +104,13 @@ impl Loaded {
         })
     }
 
-    /// Takes on the settings of `pack`.
-    fn set(&mut self, gpu: &Gpu, files: &AssetFiles, pack: &ShaderPack) -> GraphicsResult<()> {
-        if self.set == *pack {
-            return Ok(());
-        }
+    /// Takes on the settings of `pack` that it has. Returns what is wrong with
+    /// the others.
+    fn set(&mut self, gpu: &Gpu, files: &AssetFiles, pack: &ShaderPack) -> Vec<String> {
+        let mut wrong = Vec::new();
+        let mut check = |result: GraphicsResult<()>| {
+            wrong.extend(result.err().map(|e| e.to_string()));
+        };
         let gone = self
             .set
             .buffers
@@ -119,11 +123,12 @@ impl Loaded {
                 .any(|k| !pack.options.contains_key(k));
         if gone {
             // Back to what the file says.
-            *self = Self::new(gpu, files, &pack.file)?;
+            check(Self::new(gpu, files, &pack.file).map(|new| *self = new));
         }
         for (name, values) in &pack.buffers {
-            if self.set.buffers.get(name) != Some(values) {
-                self.pipeline.set_buffer(gpu, name, values)?;
+            let buffers = &self.pipeline.desc().buffers;
+            if !(buffers.iter()).any(|b| b.name == *name && b.values == *values) {
+                check(self.pipeline.set_buffer(gpu, name, values));
             }
         }
         for (name, value) in &pack.options {
@@ -131,10 +136,10 @@ impl Loaded {
                 PackValue::Switch(on) => OptionValue::Bool(on),
                 PackValue::Number(n) => OptionValue::Number(n),
             };
-            self.pipeline.set_option(name, value)?;
+            check(self.pipeline.set_option(name, value));
         }
         self.set = pack.clone();
-        Ok(())
+        wrong
     }
 }
 
@@ -146,6 +151,7 @@ impl Pack {
             seen: None,
             looked: Instant::now(),
             loaded: None,
+            failed: None,
             shadow: None,
             normals: None,
             problems: Problems::default(),
@@ -154,37 +160,51 @@ impl Pack {
 
     /// Makes `loaded` what `pack` asks for, or `None` if it can't be.
     fn update(&mut self, gpu: &Gpu, pack: &ShaderPack) {
-        let other = self.file != pack.file;
+        let other = self.file != pack.file || self.failed.as_ref().is_some_and(|p| p != pack);
         if other || self.looked.elapsed() > LOOK {
             self.looked = Instant::now();
             let current = |seen: &Seen| seen.is_current(&self.files);
             if other || !self.seen.as_ref().is_some_and(current) {
                 self.file = pack.file.clone();
                 self.problems.clear();
+                self.failed = None;
                 let read = |files: &_| Loaded::new(gpu, files, &pack.file);
                 let (loaded, seen) = self.files.watch(read);
                 self.seen = Some(seen);
                 self.loaded = match loaded {
                     Ok(loaded) => Some(loaded),
                     Err(e) => {
-                        self.problems.add(format!("shader pack {}: {e}", pack.file));
+                        self.fail(pack, &e);
                         None
                     }
                 };
             }
         }
         if let Some(loaded) = &mut self.loaded
-            && let Err(e) = loaded.set(gpu, &self.files, pack)
+            && loaded.set != *pack
         {
-            // It goes on with the settings that work.
-            loaded.set = pack.clone();
-            self.problems.add(format!("shader pack {}: {e}", pack.file));
+            let wrong = loaded.set(gpu, &self.files, pack).into_iter();
+            let wrong: Vec<_> = wrong
+                .map(|e| format!("shader pack {}: {e}", pack.file))
+                .collect();
+            self.problems.retain(|p| wrong.iter().any(|w| w == p));
+            wrong.into_iter().for_each(|w| self.problems.add(w));
         }
+    }
+
+    /// Goes on without the pack.
+    fn fail(&mut self, pack: &ShaderPack, why: &dyn std::fmt::Display) {
+        self.loaded = None;
+        self.failed = Some(pack.clone());
+        self.problems.clear();
+        self.problems
+            .add(format!("shader pack {}: {why}", pack.file));
     }
 
     fn drop_pack(&mut self) {
         self.file.clear();
         self.loaded = None;
+        self.failed = None;
         self.problems.clear();
     }
 }
@@ -209,12 +229,19 @@ impl StandardPart for Pack {
         let Some(loaded) = &mut self.loaded else {
             return Ok(None);
         };
-        let (width, height) = ctx.target.size();
-        let format = ctx.target.format;
-        let target = loaded
-            .pipeline
-            .scene_target(ctx.gpu, width, height, format)?;
-        Ok(Some(target))
+        let (gpu, output) = (ctx.gpu, ctx.target);
+        let (width, height) = output.size();
+        let pipeline = &mut loaded.pipeline;
+        let target = pipeline
+            .prepare(gpu, output)
+            .and_then(|()| pipeline.scene_target(gpu, width, height, output.format));
+        match target {
+            Ok(target) => Ok(Some(target)),
+            Err(e) => {
+                self.fail(&frame.pack, &e);
+                Ok(None)
+            }
+        }
     }
 
     fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {

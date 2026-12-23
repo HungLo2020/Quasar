@@ -552,7 +552,8 @@ impl Target {
         }
     }
 
-    fn resize(&mut self, gpu: &Gpu, (width, height): (u32, u32)) -> GraphicsResult<()> {
+    /// Returns whether it has new textures.
+    fn resize(&mut self, gpu: &Gpu, (width, height): (u32, u32)) -> GraphicsResult<bool> {
         let size = match self.desc.size {
             TargetSize::Fixed(w, h) => (w, h),
             TargetSize::Scale(s) => (
@@ -561,7 +562,7 @@ impl Target {
             ),
         };
         if self.size == size {
-            return Ok(());
+            return Ok(false);
         }
         let limit = gpu.device.limits().max_texture_dimension_2d;
         if size.0 > limit || size.1 > limit {
@@ -616,7 +617,7 @@ impl Target {
         self.copies = copies;
         self.size = size;
         self.front = 0;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -1196,9 +1197,13 @@ impl GamePasses {
     /// too; call it first to draw into a target before the passes. Targets
     /// that change size start empty.
     pub fn resize(&mut self, gpu: &Gpu, size: (u32, u32)) -> GraphicsResult<()> {
-        self.targets
-            .iter_mut()
-            .try_for_each(|t| t.resize(gpu, size))
+        for i in 0..self.targets.len() {
+            if self.targets[i].resize(gpu, size)? {
+                // They would keep the old textures alive.
+                self.passes.iter_mut().for_each(|p| p.cached.clear());
+            }
+        }
+        Ok(())
     }
 
     /// One side of a target, for the game to draw into or copy. `None` before

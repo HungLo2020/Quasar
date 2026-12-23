@@ -1,14 +1,9 @@
 # Instancing, visibility and reusable benchmarks
 
-Native graphics APIs now use unmodified wgpu through VulkanicGAL. See
-[native migration](history/native-wgpu-migration.md) for native views/command buffers, WGSL, Drop ownership,
-backend selection and replacement of old slot/receipt APIs. Historical benchmark
-figures describe their recorded release.
-
-Render submission remains an optional layer over a caller-owned GAL. Games
-supply borrowed mesh/material/model values; no object identity, scene, ECS,
-window, runner or frame owner is introduced. A future adapter can extract the
-same values from components or nodes.
+The renderers of `quasar-render-3d` can draw many copies of a mesh in one call
+and leave out what the camera can't see. Both are optional. Games pass borrowed
+mesh, material and model values; no scene, ECS or window is needed. Benchmark
+figures below describe the release they were recorded with.
 
 ## Opt-in rendering policy
 

@@ -20,14 +20,12 @@ The default features forward `vulkan`, `metal`, `dx12` and `gles`. Select only
 needed backends with `default-features = false`. Additional upstream forwarding
 features are `webgpu`, `webgl`, `spirv`, `glsl`, `naga-ir`, `counters` and `trace`.
 Backend availability still depends on the OS, adapter and enabled features.
-Native Quasar shaders use WGSL; Shaderc and a native C++ shader build are gone.
+Native Quasar shaders use WGSL.
 
 `WGPU_BACKEND=vulkan`, `metal`, `dx12` or `gl` and `WGPU_ADAPTER_NAME` work with
 Quasar's optional startup helpers. Low-level callers can instead supply native
 `InstanceDescriptor`, `RequestAdapterOptions` and `DeviceDescriptor` themselves.
 Inspect `Adapter::get_info()`, `features()` and `limits()` for actual capabilities.
-The old `VULKANIC_BACKEND`, `GalOptions`, `VulkanicGal`, numeric handles, barriers,
-retirement receipts and separate `wgpu`/`opengl` Cargo features are removed.
 
 [`quasar-frame`](../quasar-frame/README.md) provides optional setup, surface,
 readback and timing helpers. Neither VulkanicGAL nor the renderers requires an

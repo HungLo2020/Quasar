@@ -15,7 +15,7 @@ pub(super) struct Shape {
 
 impl Shape {
     /// The area from `left` to `right` between a top and a bottom that are
-    /// given for both ends. In tiles, down is up.
+    /// given for both ends. In tiles, y grows downwards.
     fn add(&mut self, [left, right]: [f32; 2], top: [f32; 2], bottom: [f32; 2], size: [f32; 2]) {
         let first = self.vertices.len() as u32;
         let corners = [
@@ -33,10 +33,13 @@ impl Shape {
     }
 }
 
-/// What a chunk's shapes depend on: its own liquid, and that beside it.
-pub(super) fn versions(grid: &Grid, (x, y): (i32, i32)) -> [u64; 4] {
-    [(x, y), (x, y - 1), (x - 1, y), (x + 1, y)]
-        .map(|at| grid.liquid_chunk(at).map_or(0, |c| c.version()))
+/// What a chunk's shapes depend on: its own liquid and that beside it, both
+/// with the liquid above.
+pub(super) fn versions(grid: &Grid, (x, y): (i32, i32)) -> [u64; 6] {
+    std::array::from_fn(|i| {
+        let at = (x - 1 + i as i32 % 3, y - i as i32 / 3);
+        grid.liquid_chunk(at).map_or(0, |c| c.version())
+    })
 }
 
 /// The shapes in a chunk by kind, each with the line on top of it. `size` is
@@ -100,8 +103,8 @@ pub(super) fn shapes(grid: &Grid, at: (i32, i32), size: [f32; 2]) -> BTreeMap<u8
 
 /// The liquid in a chunk.
 pub(super) struct Pool {
-    grid: u64,
-    versions: [u64; 4],
+    /// The grid, the size of a tile and [`versions`].
+    made_of: (u64, [u32; 2], [u64; 6]),
     /// Each with its color.
     parts: Vec<(GpuMesh, [u8; 4])>,
     seen: u64,
@@ -155,13 +158,9 @@ impl TileMaps {
             if !in_view(ctx.view.view_projection * model, [0.0, 0.0], most) {
                 continue;
             }
-            let versions = versions(&item.grid, at);
+            let made_of = (item.id, size.map(f32::to_bits), versions(&item.grid, at));
             let key = (item.entity, at);
-            if self
-                .pools
-                .get(&key)
-                .is_none_or(|p| (p.grid, p.versions) != (item.id, versions))
-            {
+            if self.pools.get(&key).is_none_or(|p| p.made_of != made_of) {
                 let mut parts = Vec::new();
                 for (kind, [body, surface]) in shapes(&item.grid, at, size) {
                     let Some((_, look)) = rules.kind(kind) else {
@@ -179,8 +178,7 @@ impl TileMaps {
                     }
                 }
                 let new = Pool {
-                    grid: item.id,
-                    versions,
+                    made_of,
                     parts,
                     seen: self.frame,
                 };

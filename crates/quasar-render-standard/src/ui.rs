@@ -143,11 +143,13 @@ impl UiFeature {
             let image = Image::new(w, h, rgba).map_err(|e| e.to_string())?;
             Ok((self.textures.insert(image), w as f32, h as f32))
         });
-        if found.is_new {
+        if found.is_new || found.content.is_err() {
             self.problems.note(path, found.content);
-            if let Some(old) = old {
-                self.textures.remove(old);
-            }
+        }
+        if found.is_new
+            && let Some(old) = old
+        {
+            self.textures.remove(old);
         }
     }
 
@@ -178,6 +180,7 @@ impl UiFeature {
         let full = |w: &Words| w.glyphs.atlas().pages().len() >= PAGES;
         if (self.words.as_ref()).is_none_or(|w| w.font != drawing.font || full(w)) {
             (self.atlas).release(&mut self.state, gpu, &mut self.textures)?;
+            self.problems.retain(|p| !p.starts_with("font: "));
             match Words::new(drawing.font.clone()) {
                 Ok(words) => self.words = Some(words),
                 Err(e) => {
@@ -426,6 +429,7 @@ impl RenderFeature for UiFeature {
         if ctx.snapshot.contains::<ForPicture>() {
             return Ok(FeatureOutput::default());
         }
+        self.problems.sweep();
         let Some(drawing) = ctx.snapshot.get::<UiDrawing>() else {
             return Ok(FeatureOutput::default());
         };
