@@ -1,6 +1,7 @@
 //! One connection's reliability layer: packet sequence numbers and acks,
 //! a reliable ordered channel with fragmentation and resends, and an
 //! unreliable channel.
+use crate::EndpointConfig;
 use quasar_net::{Reader, Writer};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -28,7 +29,8 @@ pub enum Channel {
     /// [`EndpointConfig::max_message`](crate::EndpointConfig) bytes.
     Reliable,
     /// Delivered at most once, possibly out of order or not at all; at most
-    /// [`FRAGMENT`] bytes.
+    /// [`FRAGMENT`] bytes. A larger one is not sent
+    /// ([`LinkStats::refused`]).
     Unreliable,
 }
 
@@ -41,6 +43,9 @@ pub struct LinkStats {
     pub bytes_received: u64,
     /// Reliable fragments sent again after no acknowledgement.
     pub resent: u64,
+    /// Unreliable messages that were not sent because they are larger than
+    /// [`FRAGMENT`].
+    pub refused: u64,
     /// Messages delivered to the application.
     pub delivered: u64,
     /// Smoothed round trip, milliseconds (0 until measured).
@@ -67,6 +72,10 @@ impl Pending {
     /// Bytes in a packet, with the frame's header.
     fn size(&self) -> usize {
         5 + self.payload.len()
+    }
+    /// Bytes in memory.
+    fn weight(&self) -> usize {
+        size_of::<Self>() + self.payload.len()
     }
 }
 
@@ -126,6 +135,10 @@ pub(crate) struct Link {
     /// Fragment ID of the first of `pending`; the others follow it.
     first_pending: u16,
     pending: VecDeque<Pending>,
+    /// What those of `pending` that did not arrive yet weigh together, and
+    /// how much they may.
+    backlog: usize,
+    max_backlog: usize,
     unreliable: VecDeque<Vec<u8>>,
     /// The last packets, up to `next_seq`.
     sent: VecDeque<Sent>,
@@ -155,8 +168,10 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    pub fn new(now: u64, resend: bool, send_window: usize, max_message: usize) -> Self {
-        let max_window = send_window.clamp(SMALL_WINDOW, MAX_FLYING * FRAGMENT);
+    pub fn new(now: u64, config: &EndpointConfig) -> Self {
+        let max_window = config
+            .send_window
+            .clamp(SMALL_WINDOW, MAX_FLYING * FRAGMENT);
         Self {
             next_seq: 0,
             // Before the first packet, so acknowledging it says nothing.
@@ -167,6 +182,8 @@ impl Link {
             owed: Vec::new(),
             first_pending: 0,
             pending: VecDeque::new(),
+            backlog: 0,
+            max_backlog: config.max_backlog,
             unreliable: VecDeque::new(),
             sent: VecDeque::new(),
             max_window,
@@ -174,12 +191,12 @@ impl Link {
             held_back: false,
             lost: 0,
             lost_since: now,
-            max_message,
+            max_message: config.max_message,
             too_large: false,
             expected: 0,
             out_of_order: BTreeMap::new(),
             assembling: Vec::new(),
-            resend,
+            resend: config.resend,
             stats: LinkStats {
                 send_window: SMALL_WINDOW,
                 ..LinkStats::default()
@@ -206,22 +223,26 @@ impl Link {
                     self.push_reliable(channel | flag, chunk.to_vec());
                 }
             }
+            // A part of it would be taken for the whole.
+            Channel::Unreliable if payload.len() > FRAGMENT => self.stats.refused += 1,
             Channel::Unreliable => {
                 let mut frame = vec![channel | UNRELIABLE_BIT];
-                frame.extend_from_slice(&payload[..payload.len().min(FRAGMENT)]);
+                frame.extend_from_slice(payload);
                 self.unreliable.push_back(frame);
             }
         }
     }
 
     fn push_reliable(&mut self, channel: u8, payload: Vec<u8>) {
-        self.stats.unacked += 1;
-        self.pending.push_back(Pending {
+        let pending = Pending {
             channel,
             payload,
             sent_at: None,
             arrived: false,
-        });
+        };
+        self.stats.unacked += 1;
+        self.backlog += pending.weight();
+        self.pending.push_back(pending);
     }
 
     fn resend_after(&self) -> u64 {
@@ -384,6 +405,7 @@ impl Link {
                 && !p.arrived
             {
                 bytes += p.size();
+                self.backlog -= p.weight();
                 p.arrived = true;
                 p.payload = Vec::new();
                 self.stats.unacked -= 1;
@@ -515,6 +537,8 @@ impl Link {
     pub fn ended(&self, now: u64, timeout_ms: u64) -> Option<&'static str> {
         if self.too_large {
             Some("message too large")
+        } else if self.backlog > self.max_backlog {
+            Some("doesn't keep up")
         } else if now > self.last_received + timeout_ms {
             Some("timed out")
         } else {

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Goes up when old and new versions of the engine can't play together.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// What the first byte of a message says it is.
 pub(super) const SAID: u8 = 0;

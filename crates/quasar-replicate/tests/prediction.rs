@@ -371,4 +371,24 @@ fn rewind_interpolates_and_clamps_to_the_window() {
             .is_none(),
         "ignored key"
     );
+    // What a client says may be no number: that hits nothing.
+    let away = Vec3::Y;
+    for (time, from) in [(f64::NAN, Vec3::ZERO), (4.0, Vec3::splat(f32::NAN))] {
+        assert_eq!(h.raycast(time, from, away, 10.0, None), None);
+    }
+    assert!(h.at(f64::NAN).is_none());
+}
+
+#[test]
+fn boxes_are_found_in_any_order() {
+    let mut h = HitboxHistory::new(4);
+    let at = |key, x| Hitbox::centered(key, Vec3::X * x, Vec3::ONE);
+    h.record(1, vec![at('a', 0.0), at('b', 10.0)]);
+    h.record(2, vec![at('b', 20.0), at('c', 5.0), at('a', 1.0)]);
+    let x = |time| -> Vec<(char, f32)> {
+        let boxes = h.at(time).unwrap();
+        boxes.iter().map(|b| (b.key, b.min.x + 1.0)).collect()
+    };
+    assert_eq!(x(1.25), [('a', 0.25), ('b', 12.5)]);
+    assert_eq!(x(1.75), [('b', 17.5), ('c', 5.0), ('a', 0.75)]);
 }

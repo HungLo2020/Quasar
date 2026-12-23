@@ -27,6 +27,15 @@ impl Default for Place {
     }
 }
 
+impl Place {
+    /// Whether this is a place at all. A body that blew up may be nowhere:
+    /// it has numbers that aren't finite, or no rotation.
+    pub fn is_sound(&self) -> bool {
+        let turn = self.rotation.length_squared();
+        self.translation.is_finite() && self.scale.is_finite() && turn.is_finite() && turn > 1e-6
+    }
+}
+
 /// Where something moved to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Moved {
@@ -80,7 +89,8 @@ impl Moves {
     }
 
     /// Packets of up to `most` bytes that can each be read alone. There is
-    /// always one: it tells the time, and which input was used.
+    /// always one: it tells the time, and which input was used. What has no
+    /// [place](Place::is_sound) is left out.
     pub fn write(&self, most: usize) -> Vec<Vec<u8>> {
         let head = |out: &mut Vec<u8>| {
             let mut w = Writer(out);
@@ -98,10 +108,10 @@ impl Moves {
         let mut out = start();
         head(&mut out);
         let empty = out.len();
-        for part in self.from.iter().filter(|p| !p.moved.is_empty()) {
+        for part in self.from.iter().filter(|p| p.origin.is_finite()) {
             // Where the number of things in this part is written.
             let mut count: Option<usize> = None;
-            for moved in &part.moved {
+            for moved in part.moved.iter().filter(|m| m.at.is_sound()) {
                 if out.len() + moved.size() + FROM > most && out.len() > empty {
                     packets.push(std::mem::replace(&mut out, start()));
                     head(&mut out);
@@ -169,8 +179,8 @@ impl Moved {
         w.u8(self.jumps);
         write_vector(&mut w, self.at.translation);
         if turned {
-            for v in self.at.rotation.to_array() {
-                w.u16((v.clamp(-1.0, 1.0) * 32767.0).round() as i16 as u16);
+            for v in self.at.rotation.normalize().to_array() {
+                w.u16((v * 32767.0).round() as i16 as u16);
             }
         }
         if scaled {
@@ -230,7 +240,9 @@ pub struct Inputs<T> {
 impl<T> Inputs<T> {
     /// With their ticks, oldest first.
     pub fn each(self) -> impl Iterator<Item = (u32, T)> {
-        (self.first..).zip(self.ticks)
+        // This way round, the numbers never count past the last tick.
+        let ticks = self.ticks.into_iter().zip(self.first..);
+        ticks.map(|(input, tick)| (tick, input))
     }
 }
 
@@ -335,6 +347,59 @@ mod tests {
         }
         let nothing = Moves::default().write(MOST);
         assert_eq!(Moves::read(&nothing[0]), Some(Moves::default()));
+    }
+
+    #[test]
+    fn what_is_nowhere_is_left_out_and_the_rest_arrives() {
+        let at = |change: fn(&mut Place)| {
+            let mut at = Place::default();
+            change(&mut at);
+            at
+        };
+        let places = [
+            at(|p| p.translation.x = 1.0),
+            at(|p| p.translation.y = f32::NAN),
+            at(|p| p.scale.z = f32::INFINITY),
+            at(|p| p.rotation = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0)),
+            at(|p| p.rotation = Quat::from_xyzw(0.0, f32::NAN, 0.0, 1.0)),
+            // Not of length 1, but it can be made so.
+            at(|p| p.rotation = Quat::from_xyzw(0.0, 0.3, 0.0, 0.0)),
+        ];
+        let moved = |(id, at): (usize, &Place)| Moved {
+            id: id as u32,
+            at: *at,
+            jumps: 0,
+        };
+        let from = |origin: DVec3| MovedFrom {
+            level: 0,
+            origin,
+            moved: places.iter().enumerate().map(moved).collect(),
+        };
+        let all = Moves {
+            from: vec![from(DVec3::ZERO), from(DVec3::splat(f64::NAN))],
+            ..Moves::default()
+        };
+        let packets = all.write(MOST);
+        let read = Moves::read(&packets[0]).expect("it can be read");
+        let came: Vec<u32> = read.from[0].moved.iter().map(|m| m.id).collect();
+        assert_eq!((packets.len(), read.from.len(), came), (1, 1, vec![0, 5]));
+        let turn = read.from[0].moved[1].at.rotation;
+        assert!(turn.dot(Quat::from_xyzw(0.0, 1.0, 0.0, 0.0)) > 0.9999);
+    }
+
+    #[test]
+    fn inputs_at_the_end_of_time_are_read() {
+        let packet = |first| {
+            let inputs = Inputs {
+                first,
+                ticks: vec![1u8],
+                ..Inputs::default()
+            };
+            Inputs::<u8>::read(&inputs.write(MOST))
+        };
+        assert!(packet(u32::MAX).is_none());
+        let last = packet(u32::MAX - 1).unwrap();
+        assert_eq!(last.each().collect::<Vec<_>>(), [(u32::MAX - 1, 1)]);
     }
 
     #[test]
