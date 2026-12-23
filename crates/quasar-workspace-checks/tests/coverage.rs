@@ -1,4 +1,4 @@
-//! Every crate is documented in the README and exercised by
+//! Every crate is listed in `docs/crates.md` and exercised by
 //! `tools/full_checks.py`, and every library and component has its place in
 //! the table of `docs/architecture.md`, so a new one cannot silently miss them.
 
@@ -29,13 +29,13 @@ fn crate_names() -> Vec<String> {
 }
 
 #[test]
-fn readme_lists_every_crate() {
-    let readme = fs::read_to_string(root().join("README.md")).expect("README.md");
+fn crate_list_has_every_crate() {
+    let list = fs::read_to_string(root().join("docs/crates.md")).expect("crates.md");
     let missing: Vec<_> = crate_names()
         .into_iter()
-        .filter(|name| !readme.contains(&format!("`{name}`")))
+        .filter(|name| !list.contains(&format!("`{name}`")))
         .collect();
-    assert!(missing.is_empty(), "README.md does not list: {missing:?}");
+    assert!(missing.is_empty(), "docs/crates.md does not list: {missing:?}");
 }
 
 #[test]

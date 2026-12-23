@@ -747,6 +747,96 @@ fn neighbouring_draws_share_a_call_and_keep_the_games_order() {
     assert!(images[0][0] != images[0][1], "the order shows");
 }
 
+/// A pass that comes back unchanged takes its draws from the last one, and
+/// notices whatever could change them.
+#[test]
+#[ignore = "requires Vulkan"]
+fn an_unchanged_sequence_is_worked_out_once() {
+    use quasar_voxel::Face as Side;
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = flat_renderer(&gpu, CullMode::Auto);
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let [a, b] = [0, 1].map(|x| ChunkKey::new(GRID, IVec3::new(x, 0, 0)));
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    let both = [square(Layer::Opaque, 0), square(Layer::Opaque, 1)];
+    for chunk in [a, b] {
+        renderer.upload_encoded(&gpu, chunk, place, &both).unwrap();
+    }
+    let step = |chunk, variant| DrawStep {
+        chunk,
+        layer: Layer::Opaque,
+        variant,
+    };
+    let mut pass = VoxelGeometryPass::new("kept", camera());
+    pass.shading = unlit();
+    pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+    pass.layers[0] = Some(paint("1.0, 0.0, 0.0, 1.0"));
+    pass.variants = vec![LayerVariant {
+        layer: Layer::Opaque,
+        variant: 1,
+        program: Some(paint("0.0, 1.0, 0.0, 1.0")),
+    }];
+    pass.sequence = Some(vec![step(a, 1), step(b, 1), step(a, 0), step(b, 0)]);
+    let beyond = |by: DVec3| {
+        let camera = camera();
+        VoxelCamera::looking(camera.position + by, Vec3::Z, Vec3::Y, camera.projection).unwrap()
+    };
+    let show = |renderer: &mut VoxelRenderer, pass: &VoxelGeometryPass| {
+        let stats = run(&gpu, renderer, pass);
+        let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+        (pixel(&rgba, 32, 32), draws(&stats), stats.reused_draws)
+    };
+    assert_eq!(show(&mut renderer, &pass), (RED, 4, 0));
+    // A pass that is prepared but never submitted leaves nothing half done.
+    drop(renderer.prepare_pass(&gpu, &pass).unwrap());
+    for _ in 0..2 {
+        assert_eq!(show(&mut renderer, &pass), (RED, 4, 4));
+    }
+    // The camera doesn't matter, and neither do other passes in between.
+    let mut away = pass.clone();
+    away.camera = beyond(DVec3::X * 100.0);
+    assert_eq!(show(&mut renderer, &away), (NOTHING, 4, 4));
+    away.label = "another".into();
+    away.sequence = Some(vec![step(a, 1)]);
+    assert_eq!(show(&mut renderer, &away), (NOTHING, 1, 0));
+    assert_eq!(show(&mut renderer, &pass), (RED, 4, 4));
+
+    // Another order, another program, another corner order, other chunks.
+    pass.sequence.as_mut().unwrap().reverse();
+    assert_eq!(show(&mut renderer, &pass), (GREEN, 4, 0));
+    assert_eq!(show(&mut renderer, &pass), (GREEN, 4, 4));
+    pass.variants[0].program = Some(paint("0.0, 0.0, 1.0, 1.0"));
+    assert_eq!(show(&mut renderer, &pass).0, BLUE);
+    pass.variants[0].program = None;
+    assert_eq!(show(&mut renderer, &pass), (RED, 2, 0));
+    pass.variants.clear();
+    assert_eq!(show(&mut renderer, &pass), (RED, 4, 0));
+    pass.quad_indices = QuadIndices::new([1, 2, 3, 1, 3, 0]).unwrap();
+    assert_eq!(show(&mut renderer, &pass), (RED, 4, 4));
+    renderer.remove(b);
+    assert_eq!(show(&mut renderer, &pass), (RED, 2, 0));
+    let order = pass.sequence.take().unwrap();
+    pass.order = Some(vec![a]);
+    assert_eq!(show(&mut renderer, &pass), (RED, 2, 0));
+    assert_eq!(show(&mut renderer, &pass), (RED, 2, 2));
+    pass.order = None;
+    pass.sequence = Some(order);
+
+    // Face groups are skipped by the camera, so they are looked at each time.
+    let mut faces = square(Layer::Opaque, 0);
+    faces.groups[0].facing = Some(Side::NegZ);
+    renderer.upload_encoded(&gpu, a, place, &[faces]).unwrap();
+    pass.layers[0].as_mut().unwrap().cull = Some(Face::Back);
+    let seen = show(&mut renderer, &pass).1;
+    pass.camera = beyond(DVec3::Z * 100.0);
+    let behind = show(&mut renderer, &pass);
+    assert_eq!((seen + behind.1, behind.2), (1, 0));
+    pass.face_groups = false;
+    assert_eq!(show(&mut renderer, &pass).1, 1);
+    pass.camera = camera();
+    assert_eq!(show(&mut renderer, &pass).2, 1);
+}
+
 /// Material classes that a game lists apart but draws alike cost nothing.
 #[test]
 #[ignore = "requires Vulkan"]

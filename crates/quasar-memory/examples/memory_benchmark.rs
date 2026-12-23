@@ -2,7 +2,7 @@
 //!
 //! `cargo run --release -p quasar-memory --example memory_benchmark`
 //! (`-- --quick` for a fast smoke run). Prints a Markdown table of
-//! nanoseconds per operation; docs/memory.md records a run.
+//! nanoseconds per operation.
 use quasar_memory::{Arena, MemoryBudget, Pool, VecPool};
 use std::collections::HashMap;
 use std::hint::black_box;

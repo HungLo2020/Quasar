@@ -480,6 +480,10 @@ pub struct VoxelStats {
     /// neighbours. Those passes draw this many plus
     /// [`direct_draws`](Self::direct_draws).
     pub batched_draws: usize,
+    /// Draws taken over from the last pass with the same label, order or
+    /// sequence, programs and chunks
+    /// ([`VoxelGeometryPass::sequence`]): they cost next to no CPU time.
+    pub reused_draws: usize,
     pub resorted_chunks: usize,
     /// Records skipped by a [`VoxelRenderer::set_visible_chunks`] filter.
     pub occlusion_culled: usize,
@@ -536,8 +540,38 @@ struct ChunkData {
     allocations: Vec<(u8, PageAllocation)>,
     /// Copies of the chunk's records in the draw list, so that passes in
     /// the game's order find them with one lookup.
+    /// Sorted by [`listed_order`].
     records: Vec<DrawRecord>,
+    /// The runs of `records` with one layer and variant.
+    classes: Vec<Class>,
     translucent: Vec<Translucent>,
+}
+
+/// The records of one layer and variant in [`ChunkData::records`].
+#[derive(Clone, Copy)]
+struct Class {
+    code: u32,
+    first: u32,
+    count: u32,
+}
+
+/// A layer and variant as one number, in the order of both.
+fn class_code(layer: Layer, variant: u8) -> u32 {
+    let layer = match layer {
+        Layer::Opaque => 0,
+        Layer::Cutout => 1,
+        Layer::Translucent => 2,
+        Layer::Custom(own) => 3 + u32::from(own),
+    };
+    layer << 8 | u32::from(variant)
+}
+
+/// The order of a chunk's records: a layer's variants stay together, and
+/// quads that face any way come after those that face one.
+fn listed_order(r: &DrawRecord) -> (Layer, u8, u8, usize) {
+    let k = &r.key;
+    let facing = encoded::group_index(k.facing);
+    (k.layer, k.variant, k.stream, facing)
 }
 
 /// Formats of the attachments after the colour.
@@ -657,6 +691,8 @@ pub struct VoxelRenderer {
     translucent_keys: std::collections::BTreeSet<ChunkKey>,
     pass_modules: HashMap<u64, pass::ProgramModules>,
     pass_pipelines: HashMap<pass::ProgramPipelineKey, RenderPipeline>,
+    /// The draws of the last passes in the game's order.
+    listed: Vec<pass::Listed>,
     cell_lights: cell_light::CellLights,
 }
 
@@ -980,6 +1016,7 @@ impl VoxelRenderer {
             translucent_keys: std::collections::BTreeSet::new(),
             pass_modules: HashMap::new(),
             pass_pipelines: HashMap::new(),
+            listed: Vec::new(),
             cell_lights: Default::default(),
         })
     }
@@ -1240,12 +1277,25 @@ impl VoxelRenderer {
             instance,
             allocations: Vec::new(),
             records: Vec::new(),
+            classes: Vec::new(),
             translucent: Vec::new(),
         })
     }
 
-    fn finish_chunk(&mut self, key: ChunkKey, data: ChunkData) {
+    fn finish_chunk(&mut self, key: ChunkKey, mut data: ChunkData) {
         self.draw_version += 1;
+        data.records.sort_unstable_by_key(listed_order);
+        for (first, r) in (0..).zip(&data.records) {
+            let code = class_code(r.key.layer, r.key.variant);
+            match data.classes.last_mut() {
+                Some(class) if class.code == code => class.count += 1,
+                _ => data.classes.push(Class {
+                    code,
+                    first,
+                    count: 1,
+                }),
+            }
+        }
         if !data.translucent.is_empty() {
             self.translucent_keys.insert(key);
         }

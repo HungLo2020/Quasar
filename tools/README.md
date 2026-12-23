@@ -13,6 +13,7 @@ Python 3 and the Rust toolchain; run them from the repository root.
 | `check_budgets.py` | Checks example fixtures against their frame-time and memory budgets (`examples/*/budgets.json`). |
 | `check_backend_features.py` | Checks that the render crates keep a consumer's GPU backend choice (`default-features = false` + one backend turns on only that wgpu backend). |
 | `check_docs.py` | Checks the wiki's directory indexes and local links without building it. |
+| `check_doc_samples.py` | Compiles every Rust sample in the wiki and the READMEs. |
 | `run_wiki.py` | Checks, builds, previews or sets up the wiki ([docs/wiki.md](../docs/wiki.md)). |
 
 ## Windows on a real desktop

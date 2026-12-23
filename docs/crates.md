@@ -1,99 +1,105 @@
 # Crates
 
-Every crate is usable on its own: depend on the ones a game needs, or on the
-`quasar` umbrella crate for the integrated engine layer, which turns each
-subsystem on with a feature of the same name (`full` enables everything).
-The crate link opens its source and README on GitHub; the guide is the
-wiki page that explains how to use it.
+A game normally depends on `quasar` alone and turns on the parts it uses as
+features:
 
-## Engine layer
+```toml
+quasar = { git = "https://github.com/HungLo2020/Quasar", tag = "vX.Y.Z", features = ["render", "physics-3d", "sound"] }
+```
 
-| Crate | What it is for | Guide |
+[Game components](components.md) lists the features. Every library below can
+also be a dependency of its own, without the engine. Quasar isn't on crates.io,
+so use a git dependency and pin a
+[release tag](https://github.com/HungLo2020/Quasar/releases).
+
+## Engine
+
+| Crate | What it does | Guide |
 |---|---|---|
-| [`quasar`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar) | Umbrella crate: runtime and ECS always, every other crate behind a feature | [Engine layer](engine-layer.md) |
-| [`quasar-runtime`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-runtime) | App builder, plugins, standard schedules, simulation clock, run modes and roles | [Engine layer](engine-layer.md) |
-| [`quasar-ecs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ecs) | ECS facade over standalone `bevy_ecs` with ordered entity lists, game IDs, fixed-slot pools and game states | [ECS benchmark](benchmarks/ecs.md) |
-| [`quasar-ecs-macros`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ecs-macros) | Derive macros behind `quasar-ecs`; use them through `quasar-ecs` or `quasar` | - |
-| [`quasar-world`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-world) | Levels, cells, tickets, budgeted deterministic streaming and cell persistence | [World model](world.md) |
-| [`quasar-voxel-world`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel-world) | Voxel backend for the world model: section policies, configurable light (colour channels, any sky direction, per-side blocking), generation pipeline, and running block worlds with edits and undo | [Block worlds](block-worlds.md), [voxel backend](voxel-world.md) |
-| [`quasar-components`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-components) | Transforms with hierarchy, levels, what entities look like, tile maps, block worlds, sprite sheets, particles, fog and colours, agents, physics, sound and on-screen UI as data, small behaviours in an exact order | [Game components](components.md) |
-| [`quasar-scene`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-scene) | Versioned scene documents, prefabs, migrations and deterministic JSON | [Scenes](scenes.md) |
-| [`quasar-reflect`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-reflect) | Read and write registered components and resources by name and field path | - |
-| [`quasar-render-graph`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-graph) | Frame composer: features draw from an extracted snapshot, optional submit thread | [Frame composer](render-graph.md) |
-| [`quasar-render-standard`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-standard) | The standard renderer: draws a scene of components in named steps, which a game can add to | [Standard renderer](render-graph.md#standard-renderer) |
-| [`quasar-replicate`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-replicate) | Client/server networking: connections, things that move, prediction and lag compensation | [Networking](networking.md) |
-| [`quasar-systems`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-systems) | Goes from scene to scene, saves games, lets friends join, reads objects, blocks and other lists from files, compares two versions of a game, and makes the physics, pathfinding, tile map, particle, block world, sound and on-screen UI components work, on `quasar-physics`, `quasar-nav`, `quasar-tilemap`, `quasar-audio` and `quasar-ui` | [Game components](components.md) |
-| [`quasar-tools`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tools) | Cvars, console commands and a JSON-lines remote-control API | [Console, cvars and remote control](tools.md) |
-| [`quasar-test`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-test) | Parity harness: scripted input, lock-step stepping, golden images, state diffs | [Engine fixtures](engine-fixtures.md) |
-| [`quasar-editor`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-editor) | Optional editor a game builds as its own binary (`cargo editor`) | [Editor](editor.md) |
+| [`quasar`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar) | One dependency for games. Every other crate is a feature of it | [Getting started](getting-started.md) |
+| [`quasar-runtime`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-runtime) | App, plugins, schedules, clock, windowed and headless runs | [Apps and schedules](runtime.md) |
+| [`quasar-ecs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ecs) | The ECS: `bevy_ecs`, plus ordered entity lists, stable game IDs and states | [Apps and schedules](runtime.md) |
+| [`quasar-ecs-macros`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ecs-macros) | The derive macros of `quasar-ecs` |  |
+| [`quasar-components`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-components) | The built-in components, as plain data | [Game components](components.md) |
+| [`quasar-systems`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-systems) | The systems behind the components: physics, sound, UI, saves, multiplayer and more | [Game components](components.md) |
+| [`quasar-scene`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-scene) | Scene files, prefabs and migrations | [Scene files](scenes.md) |
+| [`quasar-reflect`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-reflect) | Reads and writes components by name, for scenes, the editor and remote control | [Console and remote control](tools.md) |
+| [`quasar-render-standard`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-standard) | The renderer for the built-in components | [The renderer](render-graph.md) |
+| [`quasar-render-graph`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-graph) | Composes a frame from render passes, and runs shader packs | [The renderer](render-graph.md) |
+| [`quasar-tools`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tools) | Console variables, commands and remote control | [Console and remote control](tools.md) |
+| [`quasar-test`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-test) | Test helpers: scripted input, golden images, comparing two versions of a game | [Replacing engine parts](exact-games.md) |
+| [`quasar-editor`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-editor) | The editor, built into a binary of each game's own | [Editor](editor.md) |
+
+## Graphics
+
+| Crate | What it does | Guide |
+|---|---|---|
+| [`vulkanic-gal`](https://github.com/HungLo2020/Quasar/tree/main/crates/vulkanic-gal) | Re-exports wgpu, so that everything uses the same version | [3D renderer library](render-3d-library.md) |
+| [`quasar-frame`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-frame) | GPU setup, window surfaces, offscreen rendering and GPU timing | [3D renderer library](render-3d-library.md) |
+| [`quasar-render-2d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-2d) | Batched sprites, shapes, text, palettes and 2D lights | [2D scenes](rendering-2d.md) |
+| [`quasar-render-3d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-3d) | Meshes, PBR materials, lights, shadows, particles and post-processing | [3D renderer library](render-3d-library.md) |
+| [`quasar-particles`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-particles) | Particle effect definitions and simulation | [Particles](particles.md) |
+| [`quasar-text`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text) | Fonts, text shaping, layout and glyph atlases | [Text](text.md) |
+| [`quasar-ui`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ui) | Retained UI: layout, widgets, focus, themes, docking, localization | [UI library](ui.md) |
+| [`quasar-icons`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-icons) | SVG icons rendered at any size | [Desktop programs](desktop-programs.md) |
+| [`quasar-pictures`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-pictures) | Loads and downsizes many images in the background | [Desktop programs](desktop-programs.md) |
+| [`quasar-profile`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-profile) | CPU and GPU frame timing | [Profiling](profiling.md) |
+
+## Simulation and gameplay
+
+| Crate | What it does | Guide |
+|---|---|---|
+| [`quasar-physics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-physics) | Rapier integration, characters, vehicles, voxel colliders | [Physics](physics.md) |
+| [`quasar-nav`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-nav) | A*, flow fields, navmesh paths and agent steering | [Pathfinding](nav.md) |
+| [`quasar-animation`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-animation) | Clips, blending and state machines | [Animation](animation.md) |
+| [`quasar-audio`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-audio) | Decoding, mixing, spatial audio and streaming | [Audio](audio.md) |
+| [`quasar-spatial`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-spatial) | AABBs, rays, frustums and a spatial hash | [Spatial queries](spatial.md) |
+| [`quasar-sim`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-sim) | Fixed-step simulation with journals, snapshots and replays | [Deterministic simulation](simulation.md) |
+| [`quasar-net`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-net) | Peer-to-peer lockstep and rollback for `quasar-sim` | [Networking](networking.md) |
+| [`quasar-replicate`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-replicate) | Client/server networking with prediction and lag compensation | [Networking](networking.md) |
+
+## Worlds
+
+| Crate | What it does | Guide |
+|---|---|---|
+| [`quasar-voxel`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel) | Voxel chunks, block catalogs, edits, raycasts and light propagation | [Voxel library](voxel.md) |
+| [`quasar-voxel-mesh`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel-mesh) | Turns voxels into meshes: block models, greedy and Surface Nets | [Voxel library](voxel.md) |
+| [`quasar-voxel-view`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel-view) | Chunk visibility, streaming, LOD and GPU memory | [Voxel library](voxel.md) |
+| [`quasar-render-voxel`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-voxel) | Draws voxel meshes with GPU culling | [Voxel library](voxel.md) |
+| [`quasar-voxel-world`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel-world) | Lighting, terrain generation and complete running block worlds | [Block worlds](block-worlds.md) |
+| [`quasar-world`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-world) | Decides which parts of a large world to load, and saves them | [World streaming](world.md) |
+| [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tilemap) | Tile maps, Tiled import, autotiles and chunked 2D worlds | [Tile worlds](tile-worlds.md) |
+| [`quasar-liquid`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-liquid) | Flowing liquids on any grid | [Tile worlds](tile-worlds.md) |
+| [`quasar-terrain`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-terrain) | Heightfield terrain, digging, painting and plant placement | [Outdoor worlds](outdoor-worlds.md) |
+| [`quasar-outdoors`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-outdoors) | Sky, weather and waves | [Outdoor worlds](outdoor-worlds.md) |
 
 ## Foundations
 
-| Crate | What it is for | Guide |
+| Crate | What it does | Guide |
 |---|---|---|
-| [`quasar-core`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-core) | Fixed-step timing, viewport and scaling math, seeded deterministic `Rng` | [Fixed-step timing](timing.md) |
-| [`quasar-math`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-math) | glam re-export with Quasar's coordinate conventions and projection helpers | - |
-| [`quasar-app`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-app) | Optional winit/headless lifecycle runner with explicit phases | [App runner](app-runner.md) |
-| [`quasar-config`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-config) | Typed TOML/JSON settings, env/CLI precedence, migrations, content tables | [Configuration](configuration.md) |
-| [`quasar-storage`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-storage) | Folders of a portable game, standard per-user program folders, atomic JSON persistence, save slots and safe saving of the user's files | [Desktop programs](desktop-programs.md#saving-the-persons-files) |
-| [`quasar-desktop`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-desktop) | Dark/light, accent colour and fonts from the desktop, its own file pickers, and one running copy | [Desktop programs](desktop-programs.md) |
-| [`quasar-pictures`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-pictures) | Many pictures from files, loaded and shrunk in the background within a memory limit | [Desktop programs](desktop-programs.md#pictures-from-files) |
-| [`quasar-document`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-document) | A text editor without a window: text, undo, cursors, commands, search, folding, wrapping and encodings | [Text editors](text-editors.md) |
-| [`quasar-syntax`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-syntax) | Syntax colours for texts that are being edited, worked out in the background; about 200 languages as an option | [Text editors](text-editors.md) |
-| [`quasar-lsp`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-lsp) | A language server client: completion, problems, hover, definitions, rename, formatting | [Text editors](text-editors.md) |
-| [`quasar-terminal`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-terminal) | A shell or program in a terminal, as cells to draw and text to read | [Text editors](text-editors.md) |
-| [`quasar-process`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-process) | Runs other programs: found safely, with live output, a time limit and cancelling, and stopped with everything they started | [Desktop programs](desktop-programs.md#running-other-programs) |
-| [`quasar-assets`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-assets) | Virtual paths, mounts, stacked packs and mods, typed loaders, dependency graphs, cache, hot reload, glTF | [Asset management](asset-management.md) |
-| [`quasar-diagnostics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-diagnostics) | Structured logs, spans, counters and optional CPU frame timing | [Diagnostics](diagnostics.md) |
-| [`quasar-jobs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-jobs) | Bounded worker pool with progress, cancellation, dependencies, priorities and a deterministic mode | [Background jobs](jobs.md) |
-| [`quasar-memory`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-memory) | Generational pools, epoch arenas, scratch vectors, budgets, counting allocator | [Memory tools](memory.md) |
-| [`quasar-profile`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-profile) | Bounded CPU/GPU frame, upload and renderer profiling | [Graphics profiling](profiling.md) |
-| [`quasar-sim`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-sim) | Fixed-step coordination, journals, snapshots and replay verification | [Simulation](simulation.md) |
-| [`quasar-net`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-net) | Peer-to-peer lockstep and rollback input sync for `quasar-sim` games | [Networking](networking.md) |
+| [`quasar-core`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-core) | Fixed timestep, seeded random numbers, noise, camera shake | [App runner](app-runner.md) |
+| [`quasar-math`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-math) | glam, with Quasar's coordinate conventions and projection helpers | [Architecture](architecture.md) |
+| [`quasar-app`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-app) | Window and game loop without the ECS | [App runner](app-runner.md) |
+| [`quasar-window`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-window) | Windows, fullscreen, cursor and DPI | [Windows](windows.md) |
+| [`quasar-input`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-input) | Keyboard, mouse and gamepads, with rebindable actions | [Input](input.md) |
+| [`quasar-assets`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-assets) | Asset loading, packs, hot reload, glTF | [Assets](asset-management.md) |
+| [`quasar-config`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-config) | Settings from files, environment and command line, and content tables | [Settings](configuration.md) |
+| [`quasar-storage`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-storage) | Game and user folders, atomic saving, save slots | [Settings](configuration.md) |
+| [`quasar-jobs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-jobs) | Worker pool with priorities, dependencies and cancellation | [Background jobs](jobs.md) |
+| [`quasar-memory`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-memory) | Pools, arenas, memory budgets and a counting allocator | [Memory tools](memory.md) |
+| [`quasar-diagnostics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-diagnostics) | Structured logging, spans and counters | [Logging](diagnostics.md) |
 
-## Input, windows and audio
+## Desktop programs
 
-| Crate | What it is for | Guide |
+| Crate | What it does | Guide |
 |---|---|---|
-| [`quasar-input`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-input) | Keyboard, mouse and gamepad state, actions, bindings, hotplug, vibration and prompts | [Controller input](controller-input.md) |
-| [`quasar-window`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-window) | Native windows, desktop identity, fullscreen, DPI, cursor capture and pointer shapes | [Window identity](window-identity.md) |
-| [`quasar-audio`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-audio) | WAV/Ogg decoding (MP3, FLAC and AAC as features), deterministic mixing, buses, spatial audio, HRTF, surround, streaming | [Audio audit](history/audio-audit.md) |
+| [`quasar-desktop`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-desktop) | System theme and fonts, file dialogs, single instance | [Desktop programs](desktop-programs.md) |
+| [`quasar-process`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-process) | Runs other programs, with live output and cancellation | [Desktop programs](desktop-programs.md) |
+| [`quasar-document`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-document) | Text editing without a UI: undo, cursors, search, folding | [Text editors and terminals](text-editors.md) |
+| [`quasar-text-view`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text-view) | Draws and edits a `quasar-document` | [Text editors and terminals](text-editors.md) |
+| [`quasar-syntax`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-syntax) | Syntax highlighting for text being edited | [Text editors and terminals](text-editors.md) |
+| [`quasar-lsp`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-lsp) | Language server client | [Text editors and terminals](text-editors.md) |
+| [`quasar-terminal`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-terminal) | Terminal emulator | [Text editors and terminals](text-editors.md) |
 
-## Rendering and UI
-
-| Crate | What it is for | Guide |
-|---|---|---|
-| [`vulkanic-gal`](https://github.com/HungLo2020/Quasar/tree/main/crates/vulkanic-gal) | Thin re-export of upstream wgpu, so games never import wgpu directly | [Architecture](architecture.md) |
-| [`quasar-frame`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-frame) | Recording transactions, target caching, acquire/present and offscreen renders | [Render submission](render-submission.md) |
-| [`quasar-render-2d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-2d) | Instanced quads, sprites, atlases, bitmap text, cameras, clipping, and light and shadows in 2D | [Indexed 2D rendering](retro-rendering.md), [2D light](tile-worlds.md#light-without-components) |
-| [`quasar-render-3d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-3d) | Meshes, lighting, materials, shadows, transparency, post effects, particles, record batches, models with your own shader | [3D lighting](lighting-3d.md) |
-| [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tilemap) | Versioned and Tiled maps, tile queries, tiles that pick their own edges, chunks of big worlds, atlases, animation and culled draw lists | [Big 2D worlds](tile-worlds.md), [Indexed 2D rendering](retro-rendering.md) |
-| [`quasar-text`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text) | Fonts, shaping, bidi, wrapping, caret/selection and glyph atlases | [Text](text.md) |
-| [`quasar-text-view`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text-view) | What a text editor shows: huge files, any font and script, wrapping, folding, several cursors, input methods | [Text editors](text-editors.md#showing-the-text) |
-| [`quasar-ui`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ui) | Retained menus and HUDs: layout, focus, themes, localisation, controls screen | [UI](ui.md) |
-| [`quasar-icons`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-icons) | Named SVG icons, built in or a program's own, drawn at any pixel size | [Desktop programs](desktop-programs.md#icons) |
-
-## Gameplay systems
-
-| Crate | What it is for | Guide |
-|---|---|---|
-| [`quasar-spatial`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-spatial) | 2D/3D geometry and a deterministic spatial-hash index | [Spatial indexing](spatial.md) |
-| [`quasar-physics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-physics) | Optional Rapier integration: collision worlds, dynamics, filters, events | [Physics](physics.md) |
-| [`quasar-animation`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-animation) | Clips, tracks, blending, events and layered state machines | [Animation](animation.md) |
-| [`quasar-liquid`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-liquid) | Liquids that flow in any grid of cells, for tiles and voxels | [Big 2D worlds](tile-worlds.md#water-lava-and-honey) |
-| [`quasar-outdoors`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-outdoors) | Skies by the hour, weather that changes, and water with waves, for a renderer and for a game's rules | [Outdoor worlds](outdoor-worlds.md) |
-| [`quasar-particles`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-particles) | What particles look like and how they move, for both the processor and the graphics card | [Particles](components.md#particles) |
-| [`quasar-terrain`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-terrain) | Smooth landscapes: heights, kinds of ground, digging and painting, plants that grow by rules | [Outdoor worlds](outdoor-worlds.md) |
-| [`quasar-nav`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-nav) | A*/Dijkstra, grids, flow fields and navmesh paths | [Navigation](nav.md) |
-
-## Voxels
-
-| Crate | What it is for | Guide |
-|---|---|---|
-| [`quasar-voxel`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel) | Voxel chunks, storage policies, block catalogs, edits, raycasts, propagation | [Voxels](voxel.md) |
-| [`quasar-voxel-mesh`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel-mesh) | Culled, greedy and Surface Nets meshing with compact GPU formats | [Voxels](voxel.md) |
-| [`quasar-voxel-view`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-voxel-view) | Visibility traversal, streaming, LOD and indirect draw lists | [Voxels](voxel.md) |
-| [`quasar-render-voxel`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-voxel) | wgpu voxel renderer with GPU culling and multi-draw indirect | [Voxels](voxel.md) |
-
-`quasar-workspace-checks` is test-only: it enforces workspace-wide rules such
-as keeping wgpu and `bevy_ecs` behind their facades.
+`quasar-workspace-checks` only holds tests for rules that apply to the whole
+workspace; see [Architecture](architecture.md#rules-for-code).

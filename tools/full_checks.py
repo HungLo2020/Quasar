@@ -706,6 +706,11 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                 "Check and build the wiki (docs/, mkdocs.yml)",
                 "python3 tools/run_wiki.py build",
             ),
+            named(
+                "Compile the Rust samples in the docs",
+                "python3 tools/check_doc_samples.py",
+                3,
+            ),
         ],
     ),
 ]

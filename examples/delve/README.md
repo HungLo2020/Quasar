@@ -51,5 +51,5 @@ cargo run --release -p delve -- --measure hunt   # 60 crawlers after one player
 `tools/check_budgets.py` runs the last two and holds them to
 [budgets.json](budgets.json).
 
-Guide: [Big worlds of tiles](../../docs/components.md#big-worlds-of-tiles) and
+Guide: [Big worlds of tiles](../../docs/tile-worlds.md) and
 the sections after it. All examples: [docs/examples.md](../../docs/examples.md).

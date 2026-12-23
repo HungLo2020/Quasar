@@ -3,7 +3,7 @@
 A small block game, put together the way a large one on Quasar would be: a scene
 file with a `VoxelWorld`, the engine's loading, light and drawing, and code only
 for what is special about this game. The guide walks through it:
-[Block worlds](../../docs/block-worlds.md#putting-a-large-game-together).
+[Block worlds](../../docs/block-worlds.md#a-complete-game).
 
 It is also Quasar's voxel stress test ([below](#stress-testing-and-budgets)).
 

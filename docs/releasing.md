@@ -10,7 +10,7 @@ Three GitHub Actions workflows check every commit on `main`:
 
 **Full checks is the release gate.** It runs the feature-permutation checks,
 optional-feature tests, native X11 window tests under Xvfb, GPU tests and
-demos on Mesa's software Vulkan (lavapipe) and GL (llvmpipe), the voxel and
+examples on Mesa's software Vulkan (lavapipe) and GL (llvmpipe), the voxel and
 engine benchmarks and frame/memory budgets, the editor's GUI and golden-image
 tests, and the wiki build. Every commit gets it, not just releases, so a
 broken step shows up on the commit that broke it.

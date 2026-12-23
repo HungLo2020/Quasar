@@ -564,6 +564,10 @@ For a shader pack that draws terrain several times per frame, `prepare_pass` rec
 `VoxelProgram` per layer with blend, depth and cull state. Programs are WGSL, or GLSL and
 SPIR-V with the `glsl` and `spirv` features of `quasar-render-voxel`.
 
+A pass with an `order` or `sequence` is cached under its `label`: while the list, programs and
+chunks stay the same, the next pass with that label reuses its draws. Give each pass in a frame its
+own label. Passes with `face_groups` depend on the camera and are not cached.
+
 By default a pass culls against its camera and sorts translucent chunks. Set `order` or
 `sequence` to control exactly what is drawn and when. `EncodedLayer::with_variant` splits a
 layer into more material classes, each with its own program in `variants`. The fields are

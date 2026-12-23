@@ -240,7 +240,9 @@ world.step_fixed();
 
 `CollisionWorld` holds colliders and answers queries, with no bodies or
 stepping. Call `update` after changing colliders. In 3D, `CapsuleController3`
-moves a capsule through one; you handle gravity and jumping.
+moves a capsule through one; you handle gravity and jumping. `Shape3` and
+`PlacedShape3` describe boxes, cylinders, capsules and compounds of them, with
+validation.
 
 ### Voxels
 
