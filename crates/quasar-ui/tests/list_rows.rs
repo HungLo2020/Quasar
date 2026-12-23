@@ -95,7 +95,7 @@ fn only_the_icons_of_rows_in_view_are_asked_for() {
     assert_eq!(names(&ui)[0], "icon50");
     assert_eq!(names(&ui).len(), drawn(&ui));
     ui.set_visible(id, false).unwrap();
-    assert_eq!(names(&ui), [String::new(); 0]);
+    assert!(names(&ui).is_empty());
 }
 
 #[test]
