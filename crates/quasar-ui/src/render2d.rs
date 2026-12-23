@@ -1,9 +1,8 @@
 //! Optional `quasar-render-2d` painter. The caller owns the canvas, textures,
 //! target, passes and submission; this adapter only appends ordered quads.
 //!
-//! It draws the renderer-neutral paint list from [`Ui::paint`]: every quad
-//! comes from a [`PaintCommand`], so a game drawing the same list with its
-//! own renderer gets the same widget visuals. Text runs use the built-in
+//! It draws the paint list from [`Ui::paint`] and nothing else, so a game
+//! drawing the same list with its own renderer gets the same widgets. Text runs use the built-in
 //! bitmap font, shaped fonts after [`UiRenderer::enable_text`], or the game's
 //! own letters after [`UiRenderer::set_picture_text`].
 use crate::paint::PaintCommand;

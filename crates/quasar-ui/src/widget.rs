@@ -103,8 +103,9 @@ pub struct LayoutItem {
     pub margin: Edges,
     pub offset: Vec2,
     pub align: Align,
-    /// Optional anchor for roots and absolute-panel children. When `None`,
-    /// `align` keeps its previous meaning.
+    /// The point of the screen or of an absolute panel that this keeps to.
+    /// With `None` a root is at the top left, and what is in an absolute panel
+    /// goes by `align`.
     pub anchor: Option<Anchor>,
 }
 
@@ -1427,7 +1428,8 @@ pub struct UiInput {
     pub home: bool,
     pub end: bool,
     pub shift: bool,
-    /// Committed IME preedit text, rendered but not yet inserted into the field.
+    /// Text that an input method is still composing: painted at the caret, not
+    /// yet part of the field's text.
     pub preedit: String,
     /// Preedit cursor as a character index.
     pub preedit_cursor: usize,

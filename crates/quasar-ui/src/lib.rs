@@ -31,7 +31,7 @@
 //!     },
 //!     LayoutItem::auto(),
 //! )?;
-//! let frame = ui.update(
+//! ui.update(
 //!     &UiInput::default(),
 //!     Rect::new(0.0, 0.0, 320.0, 200.0),
 //!     1.0,
@@ -39,7 +39,7 @@
 //!     &MonospaceMeasure,
 //!     1.0 / 60.0,
 //! );
-//! assert!(!frame.events.is_empty() || ui.layout_entries().len() >= 2);
+//! assert_eq!(ui.layout_entries().len(), 2);
 //! # Ok::<(), quasar_ui::UiError>(())
 //! ```
 pub mod access;

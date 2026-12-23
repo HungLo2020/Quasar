@@ -201,7 +201,7 @@ fn buttons_emit_actions_from_keyboard_and_mouse() {
         0.016,
     );
     assert_eq!(ui.focused(), Some(button));
-    assert!(!frame.events.is_empty() || frame.consumed);
+    assert!(frame.consumed && frame.consumed_keyboard);
     input = UiInput {
         activate: true,
         ..UiInput::default()
@@ -440,7 +440,7 @@ fn modal_scope_traps_focus_and_rebinding_consumes_input() {
         &MonospaceMeasure,
         0.016,
     );
-    assert!(frame.capturing || ui.is_capturing());
+    assert!(frame.capturing);
     assert!(
         frame
             .events

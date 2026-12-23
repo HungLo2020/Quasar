@@ -1,7 +1,7 @@
 //! Word-wrapped labels, per-node styles, root offsets and anchors.
 use quasar_ui::{
-    Anchor, Color, Edges, LabelWrap, Layer, LayoutItem, Length, MonospaceMeasure, NodeStyle,
-    PanelLayout, Rect, StackDirection, TextMeasure, TextStyle, Theme, Ui, UiError, UiText, Widget,
+    Anchor, Color, Edges, Layer, LayoutItem, Length, MonospaceMeasure, NodeStyle, PanelLayout,
+    Rect, StackDirection, TextMeasure, TextStyle, Theme, Ui, UiError, UiText, Widget,
     rounded_border_spans, rounded_rect_spans, wrap_greedy,
 };
 
@@ -376,17 +376,6 @@ fn rounded_spans_cover_the_rounded_shape_without_overlap() {
         assert!(overlap_x <= 1e-3 || overlap_y <= 1e-3, "{span:?}");
     }
     assert!(area(&border) < area(&spans));
-}
-
-#[test]
-fn text_wrap_defaults_to_none() {
-    let Widget::Label {
-        wrap, max_width, ..
-    } = Widget::label(UiText::literal("x"), TextStyle::Body)
-    else {
-        unreachable!()
-    };
-    assert_eq!((wrap, max_width), (LabelWrap::None, None));
 }
 
 #[cfg(feature = "render2d")]

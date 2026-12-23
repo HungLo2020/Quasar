@@ -37,6 +37,7 @@ cargo test -p quasar-ui --features input,config
 | `render2d` | no | `quasar-render-2d` | `UiRenderer` painter and `BitmapTextMeasure`. |
 | `config` | no | `quasar-config` | `config_to_value` / `value_to_config` bridges. |
 | `serde` | no | `serde` | `Theme` serialization. |
+| `math` | no | `quasar-math` | `Vec2` to and from `quasar_math::Vec2`, `Rect::min`, `max` and `from_min_max`. On in the `quasar` crate with its `math`. |
 | `text` | no | `quasar-text` | `ShapedTextMeasure`, `UiTextStyles`, shaped caret/hit and grapheme editing. |
 | `text-render2d` | no | `text` + `quasar-render-2d/text` | `TextRenderer`: `UiRenderer` draws text in shaped fonts. |
 | `icons` | no | `quasar-icons`, `render2d` | Named icons on buttons, labels, menu items and list rows (`Ui::set_icon`, `Ui::set_list_rows`, `UiRenderer::prepare_icons`). |
@@ -72,10 +73,7 @@ let panel = ui.add_root(
 );
 ui.add_child(
     panel,
-    Widget::Label {
-        text: UiText::literal("PAUSED"),
-        style: quasar_ui::TextStyle::Heading,
-    },
+    Widget::label(UiText::literal("PAUSED"), quasar_ui::TextStyle::Heading),
     LayoutItem::auto(),
 )?;
 ui.add_child(

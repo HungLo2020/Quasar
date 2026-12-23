@@ -381,6 +381,7 @@ shared 2D canvas between the game pass and presentation.
 | `render2d` | no | `UiRenderer`, `BitmapTextMeasure`, `PictureText` |
 | `config` | no | `config_to_value`, `value_to_config` |
 | `serde` | no | `Theme` serialization |
+| `math` | no | `Vec2` to and from `quasar_math::Vec2`, `Rect::min`, `max` and `from_min_max`; on in the `quasar` crate with its `math` |
 | `text` | no | `ShapedTextMeasure`, `UiTextStyles` |
 | `text-render2d` | no | `TextRenderer` GPU widget text |
 | `icons` | no | Named icons on buttons, labels and menu items ([guide](desktop-programs.md#icons)) |
