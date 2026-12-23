@@ -43,8 +43,9 @@ fn rasterize_text(
         let Some(r) = raster.rasterize(engine, glyph) else {
             continue;
         };
-        let gx = glyph.x.round() as i64 + r.left as i64 + 1;
-        let gy = glyph.baseline.round() as i64 - r.top as i64 + 1;
+        let [x, baseline] = glyph.pixel().map(i64::from);
+        let gx = x + r.left as i64 + 1;
+        let gy = baseline - r.top as i64 + 1;
         for y in 0..r.height as i64 {
             for x in 0..r.width as i64 {
                 let (px, py) = (gx + x, gy + y);

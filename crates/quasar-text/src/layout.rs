@@ -2,8 +2,8 @@ use crate::TextResult;
 use crate::style::{TextAlign, TextStyle, TextWrap};
 use cosmic_text::fontdb;
 use cosmic_text::{
-    Align, Attrs, Buffer, Cursor, Family, FontSystem, Metrics, Shaping, Style as FontStyle, Weight,
-    Wrap,
+    Align, Attrs, Buffer, Cursor, Family, FontSystem, LineEnding, LineIter, Metrics, Shaping,
+    Style as FontStyle, Weight, Wrap,
 };
 use std::borrow::Cow;
 use std::ops::Range;
@@ -29,6 +29,7 @@ pub struct Glyph {
     pub width: f32,
     pub line_top: f32,
     pub line_height: f32,
+    /// The bytes of the whole text it stands for.
     pub byte_range: Range<usize>,
     pub char_range: Range<usize>,
     pub rtl: bool,
@@ -53,6 +54,7 @@ pub struct Caret {
     pub x: f32,
     pub top: f32,
     pub height: f32,
+    /// The line it is on, in [`TextLayout::lines`].
     pub line: usize,
 }
 
@@ -79,6 +81,8 @@ pub struct TextLayout {
     lines: Vec<Line>,
     glyphs: Vec<Glyph>,
     char_offsets: Vec<usize>,
+    /// The byte each paragraph starts at.
+    paragraphs: Vec<usize>,
 }
 
 /// The text with the characters that end a paragraph for bidi, other than line
@@ -142,29 +146,24 @@ impl TextLayout {
         buffer.shape_until_scroll(font_system, false);
 
         let char_offsets: Vec<usize> = text.char_indices().map(|(offset, _)| offset).collect();
+        let paragraphs = paragraph_starts(text);
         let mut lines = Vec::new();
         let mut glyphs = Vec::new();
         let mut max_width: f32 = 0.0;
         for run in buffer.layout_runs() {
-            let char_start = run
-                .glyphs
-                .iter()
-                .map(|glyph| byte_to_char_offsets(&char_offsets, glyph.start))
-                .min()
-                .unwrap_or(0);
-            let char_end = run
-                .glyphs
-                .iter()
-                .map(|glyph| byte_to_char_offsets(&char_offsets, glyph.end))
-                .max()
-                .unwrap_or(char_start);
+            // cosmic-text counts bytes from the start of the paragraph.
+            let start = paragraphs[run.line_i];
+            let char_at = |byte: usize| byte_to_char_offsets(&char_offsets, start + byte);
+            let first = run.glyphs.iter().map(|glyph| glyph.start).min();
+            let last = run.glyphs.iter().map(|glyph| glyph.end).max();
+            let (first, last) = (first.unwrap_or(0), last.unwrap_or(0));
             lines.push(Line {
                 top: run.line_top,
                 baseline: run.line_y,
                 height: run.line_height,
                 width: run.line_w,
                 rtl: run.rtl,
-                char_range: char_start..char_end,
+                char_range: char_at(first)..char_at(last),
             });
             max_width = max_width.max(run.line_w);
             for glyph in run.glyphs {
@@ -178,9 +177,8 @@ impl TextLayout {
                     width: glyph.w,
                     line_top: run.line_top,
                     line_height: run.line_height,
-                    byte_range: glyph.start..glyph.end,
-                    char_range: byte_to_char_offsets(&char_offsets, glyph.start)
-                        ..byte_to_char_offsets(&char_offsets, glyph.end),
+                    byte_range: start + glyph.start..start + glyph.end,
+                    char_range: char_at(glyph.start)..char_at(glyph.end),
                     rtl: glyph.level.is_rtl(),
                     raster_flags: glyph.cache_key_flags.bits(),
                 });
@@ -199,6 +197,7 @@ impl TextLayout {
             lines,
             glyphs,
             char_offsets,
+            paragraphs,
         })
     }
 
@@ -260,10 +259,11 @@ impl TextLayout {
             };
         }
         let byte = self.char_to_byte(char_index);
-        let (line, line_start) = line_of_byte(&self.text, byte);
-        let line = line.min(self.buffer.lines.len().saturating_sub(1));
-        let index = byte.saturating_sub(line_start);
-        let cursor = Cursor::new(line, index);
+        let paragraph = self.paragraphs.partition_point(|start| *start <= byte) - 1;
+        // Between the two characters of a line break is the end of the line.
+        let end = self.buffer.lines[paragraph].text().len();
+        let index = (byte - self.paragraphs[paragraph]).min(end);
+        let cursor = Cursor::new(paragraph, index);
         let (x, top) = self.buffer.cursor_position(&cursor).unwrap_or_else(|| {
             let glyph = self
                 .glyphs
@@ -271,11 +271,9 @@ impl TextLayout {
                 .rfind(|glyph| glyph.char_range.start <= char_index);
             glyph.map_or((0.0, 0.0), |glyph| (glyph.x + glyph.width, glyph.line_top))
         });
-        let height = self
-            .lines
-            .iter()
-            .find(|candidate| (candidate.top - top).abs() < 0.5)
-            .map_or(self.style.line_height, |line| line.height);
+        let on_line = |line: &Line| (line.top - top).abs() < 0.5;
+        let line = self.lines.iter().position(on_line).unwrap_or(0);
+        let height = (self.lines.get(line)).map_or(self.style.line_height, |line| line.height);
         Caret {
             x,
             top,
@@ -297,8 +295,7 @@ impl TextLayout {
                 self.char_count()
             };
         };
-        let line_start = self.line_start(cursor.line);
-        self.byte_to_char(line_start + cursor.index)
+        self.byte_to_char(self.paragraphs[cursor.line] + cursor.index)
     }
 
     /// Returns a character range for a dragged selection, ordered logically.
@@ -360,29 +357,17 @@ impl TextLayout {
         }
         self.char_count()
     }
+}
 
-    fn line_start(&self, line: usize) -> usize {
-        let mut offset = 0;
-        for (index, segment) in self.text.split('\n').enumerate() {
-            if index == line {
-                return offset;
-            }
-            offset += segment.len() + 1;
-        }
-        self.text.len()
-    }
+/// Where each paragraph starts, divided as cosmic-text does it.
+fn paragraph_starts(text: &str) -> Vec<usize> {
+    let ended = LineIter::new(text).filter(|(_, ending)| *ending != LineEnding::None);
+    let next = ended.map(|(range, ending)| range.end + ending.as_str().len());
+    std::iter::once(0).chain(next).collect()
 }
 
 fn byte_to_char_offsets(offsets: &[usize], byte: usize) -> usize {
     offsets.partition_point(|offset| *offset < byte)
-}
-
-fn line_of_byte(text: &str, byte: usize) -> (usize, usize) {
-    let byte = byte.min(text.len());
-    let before = &text[..byte];
-    let line = before.bytes().filter(|byte| *byte == b'\n').count();
-    let start = before.rfind('\n').map_or(0, |index| index + 1);
-    (line, start)
 }
 
 /// Cached layout statistics for diagnostics and benchmarks.

@@ -189,7 +189,7 @@ and bidirectional text, exposes caret/hit/selection geometry, and rasterizes
 glyphs into reusable CPU atlas pages. It owns no window, GPU object, ECS or
 application runner. `quasar-render-2d` can upload changed atlas pages through
 persistent dynamic textures, and `quasar-ui` can use the same shaped layouts for
-widget measurement, editing and drawing. See [text](text.md) for audits,
+widget measurement, editing and drawing. See [text](text.md) for
 fallback/licensing policy, measurements and limitations.
 
 `quasar-ui` is the shared retained UI foundation for games, development tools

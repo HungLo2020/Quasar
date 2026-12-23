@@ -17,7 +17,7 @@ TextEngine (cosmic-text: harfrust shaping + fontdb fallback + unicode-bidi)
         │      glyphs, lines, caret, hit-test, selection rectangles
         ▼
 GlyphCache (swash rasterizer + shelf-packed CPU atlas pages)
-        │  TextFrame { quads, dirty pages }
+        │  TextFrame { quads }, atlas pages with a version
         │
         ├────► any custom renderer / software framebuffer
         │
@@ -34,26 +34,9 @@ quasar-ui::TextRenderer ──► widget text, editing carets and selection
 UiRenderer::draw / caller-owned Canvas / caller-owned submission
 ```
 
-## Audited implementations
-
-These audits were read-only. No files in the audited repositories were changed.
-
-| Project | Font implementation | Layout / editing | Unicode and scaling |
-|---|---|---|---|
-| **MattMC** | Minecraft 1.21 Java client. `font/*.json` provider stacks reference bitmap atlases (`nonlatin_european.png`, `accented.png`), unihex `unifont`/`unifont_jp` packs and a FreeType-backed TrueType/OpenType provider (the checked-in default stack uses bitmap + unihex; TTF/OTF provider support is present with no bundled TTF required). `GlyphStitcher` bakes glyphs into font textures. | `Font.lineHeight = 9`; `StringSplitter` wraps by advance; `TextFieldHelper` implements codepoint cursor/selection; `Font.bidirectionalShaping` uses ICU `Bidi` + `ArabicShaping`. | Providers can cover a very large Unicode range. TTF/OTF glyphs are rasterized by FreeType, oversampled, then baked. Font fallback is an ordered provider list with optional filters. |
-| **MicroMages** | `src/font.rs` is a hard-coded 5×7 bitmap table; menu/HUD draw scaled rectangles. No font file, atlas or shaping library. | 6-pixel advance, integer scale, uppercase/ASCII subset, manual centered helpers. | No Unicode beyond the table; no kerning, wrapping or bidi. Crisp pixel output at integer scales. |
-| **Jackal** | `assets/fonts/hud.png` is a 96×16 sheet of twelve 8×16 score/label glyphs extracted from the original HUD; a separate 5×7 table drives menu text. | HUD draws fixed 8×16 sprite regions; menu text uses a 6-pixel advance and 8-pixel line step. | ASCII uppercase/digits only, no shaping. Palette/atlas fidelity was the priority. |
-| **MissileCommand** | Hard-coded 8×8 bit patterns in `src/render.rs`; no font asset or atlas. | 8-pixel advance, integer scale, manual centering; uppercase/digits/punctuation. | ASCII only; 256×240 software framebuffer. |
-| **BlackOps** | Not present on this host. No audit is claimed. | — | — |
-
-The common pattern is a lightweight pixel font with integer scaling for the
-retro games and a provider/atlas system for the large Java client. MicroMages,
-Jackal and MissileCommand are uppercase ASCII/digit workloads with fixed cell
-advances; they need crisp integer scaling, not shapes. MattMC needs broad
-Unicode coverage, ordered fallback, TTF/OTF rasterization, ICU bidi and a
-multi-line editor. Quasar therefore keeps both paths: bitmap text remains the
-default, while TTF/OTF shaping and fallback are opt-in. The unavailable BlackOps
-repository is not represented in the audit.
+Use the bitmap font for a few ASCII words at whole-number sizes, and
+`quasar-text` for any other text: other scripts, fonts of your own, many lines,
+or text that people type.
 
 ## Library choice
 
@@ -130,7 +113,8 @@ let layout = engine.layout("Hello, नमस्ते", &TextStyle::new(20.0), S
   metrics, byte/char cluster ranges and RTL level.
 - `lines()`: visual-line top/baseline/height/width, direction and character
   range.
-- `caret(char_index)`: visual caret x/top/height, including RTL runs.
+- `caret(char_index)`: visual caret x/top/height and its index in `lines()`,
+  including RTL runs.
 - `hit(x, y)`: character index at a layout point.
 - `selection_rects(anchor, cursor)`: visual rectangles for mixed-direction text.
 - `previous_boundary` / `next_boundary`: grapheme-cluster boundaries.
@@ -176,18 +160,22 @@ it to UI.
   quantized x/y subpixel bin.
 - `GlyphKey` includes font ID, glyph ID, size bits, weight, cache flags and
   subpixel bins. Unchanged keys reuse the existing atlas entry; no rerasterizing
-  or atlas write occurs.
+  or atlas write occurs. The atlas has the only copy of the pictures.
 - `GlyphAtlas` uses shelf packing with configurable page size (default
   1024×1024), padding and page cap (8). Alpha masks are expanded to white RGBA
   with coverage in alpha; color glyphs copy RGBA. Quads are tinted at draw time.
-- Pages track a monotonically increasing version. A caller that only needs CPU
-  output can consume `TextFrame { quads, pages_dirty }` and upload pages itself.
+- `AtlasPage::version` changes with a page's pixels. A caller with its own
+  renderer draws the quads of a `TextFrame` and uploads a page when its version
+  is not the one uploaded last.
+- When the atlas is full (`GlyphAtlas::is_full`), clear it and warm it with what
+  shows. `GpuTextAtlas::prepare` does that.
 - `GpuTextAtlas` creates one `RenderState2D::DynamicTexture` per atlas page and
   uploads a page only when its version changes. This preserves texture identity
   and avoids per-frame glyph uploads. It is integrated into the same GAL frame
   and submission as the existing 2D/3D renderers.
-- `Canvas` draws glyphs as ordinary fractional-position sprites with linear
-  filtering and straight alpha blending. Clip rectangles are captured per
+- Glyphs are drawn on whole pixels, because the part of a pixel in their position
+  is in their picture. `GpuTextAtlas::draw` makes them ordinary sprites with
+  straight alpha blending. Clip rectangles are captured per
   draw, so UI panel clipping applies to glyphs, carets and selection.
 - Batches are formed by texture (atlas page) and filter; glyphs on one page are
   one instanced batch in the normal case.

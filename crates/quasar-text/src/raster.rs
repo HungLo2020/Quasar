@@ -1,7 +1,7 @@
 use crate::layout::{FontId, Glyph, TextLayout};
 use crate::{TextEngine, TextError, TextResult};
 use cosmic_text::{CacheKey, CacheKeyFlags, SubpixelBin, SwashCache, SwashContent, Weight};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Stable key for a rasterized glyph at a specific size, weight and subpixel
 /// position. Equivalent key values reuse one atlas entry and one swash bitmap.
@@ -16,13 +16,22 @@ pub struct GlyphKey {
     pub y_bin: u8,
 }
 
+impl Glyph {
+    /// The pixel its picture ([`GlyphRasterizer::rasterize`]) belongs at: the
+    /// part of a pixel in `x` is in the picture, and the baseline is rounded.
+    pub fn pixel(&self) -> [i32; 2] {
+        GlyphKey::from_glyph(self).2
+    }
+}
+
 impl GlyphKey {
-    fn from_glyph(glyph: &Glyph) -> (Self, CacheKey, i32, i32) {
+    fn from_glyph(glyph: &Glyph) -> (Self, CacheKey, [i32; 2]) {
         let (cache_key, x, y) = CacheKey::new(
             glyph.font.0,
             glyph.glyph_id,
             glyph.font_size,
-            (glyph.x, glyph.baseline),
+            // Hinted glyphs are sharp only with their baseline on a pixel.
+            (glyph.x, glyph.baseline.round()),
             Weight(glyph.font_weight),
             CacheKeyFlags::from_bits_truncate(glyph.raster_flags),
         );
@@ -37,8 +46,7 @@ impl GlyphKey {
                 y_bin: bin(cache_key.y_bin),
             },
             cache_key,
-            x,
-            y,
+            [x, y],
         )
     }
 }
@@ -64,20 +72,18 @@ pub struct RasterGlyph {
     pub data: Vec<u8>,
 }
 
-/// Rasterizes glyphs through swash while retaining swash's own key cache.
+/// Rasterizes glyphs through swash. It keeps no pictures; [`GlyphCache`] does.
 #[derive(Debug)]
 pub struct GlyphRasterizer {
-    cache: SwashCache,
+    swash: SwashCache,
     rasterized: u64,
-    cache_hits: u64,
 }
 
 impl Default for GlyphRasterizer {
     fn default() -> Self {
         Self {
-            cache: SwashCache::new(),
+            swash: SwashCache::new(),
             rasterized: 0,
-            cache_hits: 0,
         }
     }
 }
@@ -87,41 +93,30 @@ impl GlyphRasterizer {
         Self::default()
     }
 
-    pub fn stats(&self) -> (u64, u64) {
-        (self.rasterized, self.cache_hits)
+    /// How many glyphs it was asked for.
+    pub fn stats(&self) -> u64 {
+        self.rasterized
     }
 
     pub fn rasterize(&mut self, engine: &mut TextEngine, glyph: &Glyph) -> Option<RasterGlyph> {
-        let (key, cache_key, _, _) = GlyphKey::from_glyph(glyph);
-        let existed = self.cache.image_cache.contains_key(&cache_key);
-        let image = self
-            .cache
-            .get_image(engine.font_system_mut(), cache_key)
-            .clone();
-        if existed {
-            self.cache_hits += 1;
-        } else {
-            self.rasterized += 1;
-        }
-        let image = image.as_ref()?;
+        let (key, cache_key, _) = GlyphKey::from_glyph(glyph);
+        self.rasterized += 1;
+        let image = (self.swash).get_image_uncached(engine.font_system_mut(), cache_key)?;
         let (width, height) = (image.placement.width, image.placement.height);
         if width == 0 || height == 0 {
             return None;
         }
-        let color = matches!(image.content, SwashContent::Color);
-        let data = match image.content {
-            SwashContent::Mask => image.data.clone(),
-            SwashContent::Color => image.data.clone(),
-            SwashContent::SubpixelMask => return None,
-        };
+        if image.content == SwashContent::SubpixelMask {
+            return None;
+        }
         Some(RasterGlyph {
             key,
             left: image.placement.left,
             top: image.placement.top,
             width,
             height,
-            color,
-            data,
+            color: image.content == SwashContent::Color,
+            data: image.data,
         })
     }
 }
@@ -166,15 +161,14 @@ impl AtlasConfig {
     }
 }
 
-/// One immutable atlas page. Pages grow before the frame is drawn and are only
-/// uploaded again when their version changes.
+/// One atlas page. Its version changes with its pixels, and no page has had it
+/// before: upload a page again when it differs from the one last uploaded.
 #[derive(Clone, Debug)]
 pub struct AtlasPage {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
     pub version: u64,
-    pub dirty: bool,
     shelf_x: u32,
     shelf_y: u32,
     shelf_height: u32,
@@ -187,7 +181,6 @@ impl AtlasPage {
             height: config.size,
             rgba: vec![0; (config.size * config.size * 4) as usize],
             version: 0,
-            dirty: false,
             shelf_x: config.padding,
             shelf_y: config.padding,
             shelf_height: 0,
@@ -255,22 +248,11 @@ impl GlyphAtlas {
         self.cache_hits
     }
 
-    /// Marks one page clean after its pixels have been uploaded.
-    pub fn mark_clean(&mut self, page: u32) {
-        if let Some(page) = self.pages.get_mut(page as usize) {
-            page.dirty = false;
-        }
-    }
-
     /// Returns the pixels of one atlas page, or `None` when out of range.
     pub fn page_rgba(&self, page: u32) -> Option<&[u8]> {
         self.pages
             .get(page as usize)
             .map(|page| page.rgba.as_slice())
-    }
-
-    pub fn page_version(&self, page: u32) -> Option<u64> {
-        self.pages.get(page as usize).map(|page| page.version)
     }
 
     pub fn bytes(&self) -> usize {
@@ -295,15 +277,13 @@ impl GlyphAtlas {
             self.cache_hits += 1;
             return Ok(*entry);
         }
-        let (entry, inserted) = self.allocate(&glyph)?;
+        let entry = self.allocate(&glyph)?;
         self.entries.insert(glyph.key, entry);
-        if inserted {
-            self.rasterized += 1;
-        }
+        self.rasterized += 1;
         Ok(entry)
     }
 
-    fn allocate(&mut self, glyph: &RasterGlyph) -> TextResult<(AtlasEntry, bool)> {
+    fn allocate(&mut self, glyph: &RasterGlyph) -> TextResult<AtlasEntry> {
         let padding = self.config.padding;
         let width = glyph.width + padding * 2;
         let height = glyph.height + padding * 2;
@@ -325,21 +305,17 @@ impl GlyphAtlas {
                     page.shelf_height = page.shelf_height.max(height);
                     self.changes += 1;
                     page.version = self.changes;
-                    page.dirty = true;
                     write_glyph(page, glyph, x + padding, y + padding);
-                    return Ok((
-                        AtlasEntry {
-                            page: page_index as u32,
-                            x: x + padding,
-                            y: y + padding,
-                            width: glyph.width,
-                            height: glyph.height,
-                            left: glyph.left,
-                            top: glyph.top,
-                            color: glyph.color,
-                        },
-                        true,
-                    ));
+                    return Ok(AtlasEntry {
+                        page: page_index as u32,
+                        x: x + padding,
+                        y: y + padding,
+                        width: glyph.width,
+                        height: glyph.height,
+                        left: glyph.left,
+                        top: glyph.top,
+                        color: glyph.color,
+                    });
                 }
             }
             if self.pages.len() >= self.config.max_pages {
@@ -390,6 +366,9 @@ pub struct TextQuad {
 pub struct GlyphCache {
     rasterizer: GlyphRasterizer,
     atlas: GlyphAtlas,
+    /// Glyphs that never get into the atlas: those without ink, such as
+    /// spaces, and those larger than a page.
+    without: HashSet<GlyphKey>,
     cache_hits: u64,
     density: f32,
 }
@@ -400,13 +379,11 @@ pub struct GlyphFrameStats {
     pub quads: usize,
     pub rasterized: u64,
     pub cache_hits: u64,
-    pub pages_dirty: usize,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct TextFrame {
     pub quads: Vec<TextQuad>,
-    pub pages_dirty: Vec<u32>,
     pub stats: GlyphFrameStats,
 }
 
@@ -415,6 +392,7 @@ impl GlyphCache {
         Ok(Self {
             rasterizer: GlyphRasterizer::new(),
             atlas: GlyphAtlas::new(config)?,
+            without: HashSet::new(),
             cache_hits: 0,
             density: 1.0,
         })
@@ -428,7 +406,7 @@ impl GlyphCache {
     pub fn set_density(&mut self, density: f32) {
         if density.is_finite() && density > 0.0 && density != self.density {
             self.density = density;
-            self.atlas.clear();
+            self.clear();
         }
     }
 
@@ -457,6 +435,7 @@ impl GlyphCache {
 
     pub fn clear(&mut self) {
         self.atlas.clear();
+        self.without.clear();
     }
 
     /// Warms the cache for a layout without producing quads. UI renderers call
@@ -471,48 +450,41 @@ impl GlyphCache {
         }
         stats.rasterized = self.atlas.rasterized();
         stats.cache_hits = self.cache_hits.saturating_add(self.atlas.cache_hits());
-        stats.pages_dirty = self.atlas.pages().iter().filter(|page| page.dirty).count();
         stats
     }
 
-    /// Builds tinted quads for one layout. Missing glyphs are rasterized on
-    /// demand, so call [`Self::warm`] before a GPU upload phase.
+    /// Builds tinted quads for one layout with its top left corner at
+    /// `origin`, in layout units. Like those of [`Self::quad`], they are on
+    /// whole pixels. Missing glyphs are rasterized on demand, so call
+    /// [`Self::warm`] before a GPU upload phase.
     pub fn frame(
         &mut self,
         engine: &mut TextEngine,
         layout: &TextLayout,
+        origin: [f32; 2],
         color: [u8; 4],
     ) -> TextFrame {
         let mut frame = TextFrame::default();
+        let [left, top] = origin.map(|v| v * self.density);
         for glyph in layout.glyphs() {
-            let glyph = self.in_pixels(glyph);
-            let entry = self.ensure(engine, &glyph);
-            let at = [glyph.x, glyph.baseline];
-            frame
-                .quads
-                .extend(entry.map(|e| entry_quad(&e, at, self.density, color)));
+            let mut glyph = self.in_pixels(glyph);
+            glyph.baseline += top;
+            let quad = self.pixel_quad(engine, &glyph, left.round(), color);
+            frame.quads.extend(quad);
         }
-        frame.pages_dirty = self
-            .atlas
-            .pages()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, page)| page.dirty.then_some(index as u32))
-            .collect();
         frame.stats = GlyphFrameStats {
             glyphs: layout.glyphs().len(),
             quads: frame.quads.len(),
             rasterized: self.atlas.rasterized(),
             cache_hits: self.cache_hits.saturating_add(self.atlas.cache_hits()),
-            pages_dirty: frame.pages_dirty.len(),
         };
         frame
     }
 
     /// The quad of one glyph, for text in several colours; `None` for a
     /// glyph without ink. It is on whole pixels, with the part of a pixel in
-    /// `glyph.x` in the picture itself: sample it with the nearest filter
-    /// for the sharpest text. A glyph with colours of its own keeps them.
+    /// `glyph.x` in the picture itself. A glyph with colours of its own keeps
+    /// them.
     pub fn quad(
         &mut self,
         engine: &mut TextEngine,
@@ -520,24 +492,39 @@ impl GlyphCache {
         color: [u8; 4],
     ) -> Option<TextQuad> {
         let glyph = self.in_pixels(glyph);
-        let (_, _, x, _) = GlyphKey::from_glyph(&glyph);
-        let entry = self.ensure(engine, &glyph)?;
-        Some(entry_quad(
-            &entry,
-            [x as f32, glyph.baseline.round()],
-            self.density,
-            color,
-        ))
+        self.pixel_quad(engine, &glyph, 0.0, color)
+    }
+
+    /// The quad of a glyph in pixels, `right` whole pixels further right.
+    fn pixel_quad(
+        &mut self,
+        engine: &mut TextEngine,
+        glyph: &Glyph,
+        right: f32,
+        color: [u8; 4],
+    ) -> Option<TextQuad> {
+        let entry = self.ensure(engine, glyph)?;
+        let [x, baseline] = glyph.pixel().map(|v| v as f32);
+        let at = [right + x, baseline];
+        Some(entry_quad(&entry, at, self.density, color))
     }
 
     fn ensure(&mut self, engine: &mut TextEngine, glyph: &Glyph) -> Option<AtlasEntry> {
-        let (key, _, _, _) = GlyphKey::from_glyph(glyph);
+        let (key, ..) = GlyphKey::from_glyph(glyph);
         if let Some(entry) = self.atlas.entries.get(&key) {
             self.cache_hits += 1;
             return Some(*entry);
         }
-        let raster = self.rasterizer.rasterize(engine, glyph)?;
-        self.atlas.insert(raster).ok()
+        // In a full atlas, trying again for every frame would only cost time.
+        if self.without.contains(&key) || self.atlas.is_full() {
+            return None;
+        }
+        let raster = self.rasterizer.rasterize(engine, glyph);
+        let entry = raster.and_then(|raster| self.atlas.insert(raster).ok());
+        if entry.is_none() && !self.atlas.is_full() {
+            self.without.insert(key);
+        }
+        entry
     }
 }
 
@@ -561,5 +548,32 @@ fn entry_quad(
         ]
         .map(|v| v / density),
         color: if entry.color { [255; 4] } else { color },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FontStack, TextStyle};
+
+    #[test]
+    fn glyphs_that_never_get_into_the_atlas_are_tried_once() {
+        let mut fonts = FontStack::new();
+        let font = include_bytes!("../tests/fonts/DejaVuSans.ttf").as_slice();
+        fonts.add_bytes("DejaVuSans.ttf", font);
+        let mut engine = fonts.build("en-US").unwrap();
+        let config = AtlasConfig {
+            size: 64,
+            ..AtlasConfig::default()
+        };
+        let mut cache = GlyphCache::new(config).unwrap();
+        // The space has no ink, and the W is larger than a page.
+        let layout = engine.layout(" W.", &TextStyle::new(100.0), None).unwrap();
+        for _ in 0..3 {
+            let frame = cache.frame(&mut engine, &layout, [0.0; 2], [255; 4]);
+            assert_eq!(frame.quads.len(), 1);
+        }
+        assert_eq!(cache.rasterizer.stats(), 3);
+        assert!(!cache.atlas().is_full());
     }
 }

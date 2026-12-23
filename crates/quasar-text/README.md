@@ -44,7 +44,7 @@ The GPU adapter lives in `quasar-render-2d/text`; the widget adapter lives in
   hit testing, grapheme boundaries and selection rectangles.
 - `GlyphRasterizer` / `GlyphAtlas` / `GlyphCache`: swash rasterization keyed by
   face, glyph, size, weight, cache flags and subpixel bins; shelf-packed pages;
-  versioned dirty-page reporting.
+  a version for each page that changes with its pixels.
 - `TextQuad`/`TextFrame`: renderer-neutral tinted atlas quads in physical pixels, or
   in layout units with `GlyphCache::set_density`, which draws glyphs finer for an
   interface that is shown larger.
@@ -65,9 +65,8 @@ The GPU adapter lives in `quasar-render-2d/text`; the widget adapter lives in
 - **Renderer-neutral output:** CPU atlases and quads can feed a software
   framebuffer or a GPU adapter. No draw submission is hidden.
 
-See [docs/text.md](../../docs/text.md) for the audit of MattMC, MicroMages,
-Jackal, MissileCommand and the unavailable BlackOps repository, plus licensing,
-supported scripts, measurements, integration examples and limitations.
+See [docs/text.md](../../docs/text.md) for licensing, supported scripts,
+measurements, integration examples and limitations.
 
 ## Tests and benchmark
 
