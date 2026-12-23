@@ -2,7 +2,7 @@
 //! and text.
 //!
 //! These are plain data. A renderer draws them; Quasar's own is the
-//! standard render plugin in `quasar-render-graph` (feature `standard`,
+//! standard render plugin in `quasar-render-standard` (the
 //! umbrella feature `render`), which the game window and the editor's
 //! viewport both use, so a scene looks the same in both. Sizes are in
 //! world units, angles in degrees, colours linear RGBA, and asset paths

@@ -259,7 +259,7 @@ fn it_is_drawn() {
     game.look([7.0, 1.0, 9.0], [2.0, 1.4, 0.0]);
     let (w, h) = (640, 360);
     let shot = |game: &mut Game| {
-        let rgba = quasar::render_graph::standard::screenshot(&mut game.0, (w, h)).unwrap();
+        let rgba = quasar::render_standard::screenshot(&mut game.0, (w, h)).unwrap();
         if let Ok(folder) = std::env::var("OUTPOST_SHOTS") {
             let n = std::fs::read_dir(&folder).unwrap().count();
             let image = quasar::frame::Image::new(w, h, rgba.clone()).unwrap();

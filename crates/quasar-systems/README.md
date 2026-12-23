@@ -24,7 +24,7 @@ to a game's entities.
 | `multiplayer` | `multiplayer::MultiplayerPlugin`: `Multiplayer`, which hosts and joins; what is `Shared` is seen by all, and there is one of `EachPlayer` for everyone. `multiplayer::friends`: join by name through a store |
 | `content` | `content::ContentPlugin`: `Content`, objects (`Kind`), blocks and other lists from the files of packs, read again when they change |
 | `scene-tools`, `content-tools`, `save-tools`, `multiplayer-tools` | the same for the editor and remote control |
-| `ui` | `ui::UiPlugin`: `UiPanel`, `UiButton` and the rest, and `UiSlots`, whose pictures can be dragged. The standard renderer of `quasar-render-graph` adds and draws it. |
+| `ui` | `ui::UiPlugin`: `UiPanel`, `UiButton` and the rest, and `UiSlots`, whose pictures can be dragged. `quasar-render-standard` adds and draws it. |
 
 None is on by default.
 

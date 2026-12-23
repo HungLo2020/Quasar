@@ -10,7 +10,7 @@ use quasar_ecs::prelude::With;
 use quasar_frame::{Gpu, Image};
 use quasar_math::{IVec3, Vec3};
 use quasar_render_graph::pipeline::DataPipeline;
-use quasar_render_graph::standard::{VoxelDrawStats, VoxelDrawing};
+use quasar_render_standard::{VoxelDrawStats, VoxelDrawing};
 use quasar_systems::voxel::{VoxelWorld, Voxels};
 use quasar_test::image::{GoldenImage, RgbaImage, Tolerance};
 use quasar_voxel::EditBatch;

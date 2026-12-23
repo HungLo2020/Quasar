@@ -7,7 +7,7 @@
 //! and sends [`UiAction`]s. What the UI uses, the game does not see: a
 //! click on a button is taken out of the app's `Input`.
 //!
-//! The standard renderer of `quasar-render-graph` adds this plugin and draws
+//! `quasar-render-standard` adds this plugin and draws
 //! the UI. A game with its own renderer adds the plugin and draws
 //! [`UiScreen::draw`].
 //!

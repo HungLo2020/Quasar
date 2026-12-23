@@ -6,7 +6,7 @@ use quasar_diagnostics::{Diagnostics, Field, Level};
 use quasar_input::Key;
 use quasar_profile::{FrameProfiler, FrameSample, RendererStats};
 use quasar_render_graph::runtime::{LastFrame, RenderRequests, Vsync};
-use quasar_render_graph::standard::VoxelDrawing;
+use quasar_render_standard::VoxelDrawing;
 use quasar_runtime::prelude::*;
 use quasar_systems::voxel::Voxels;
 use quasar_window::WindowConfig;

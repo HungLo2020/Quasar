@@ -21,7 +21,7 @@ use quasar_input::{Key, MouseButton};
 use quasar_jobs::{JobPool, JobPoolConfig};
 use quasar_math::Vec3;
 use quasar_reflect::TypeRegistry;
-use quasar_render_graph::standard::{StandardRenderPlugin, VoxelDrawing};
+use quasar_render_standard::{StandardRenderPlugin, VoxelDrawing};
 use quasar_runtime::prelude::*;
 use quasar_scene::Scene;
 use quasar_systems::content::{Content as Files, ContentLoaded, ContentPlugin};

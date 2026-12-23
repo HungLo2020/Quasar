@@ -49,7 +49,7 @@ impl Game {
     fn brightness(&mut self) -> f32 {
         let size = (320, 180);
         let app = &mut self.0;
-        let rgba = quasar::render_graph::standard::screenshot(app, size).unwrap();
+        let rgba = quasar::render_standard::screenshot(app, size).unwrap();
         let seen = rgba[..320 * 90 * 4].as_chunks::<4>().0;
         let sum: f32 = seen
             .iter()

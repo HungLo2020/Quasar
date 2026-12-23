@@ -25,7 +25,8 @@ CRATES = [
 ]
 # Crates with no backend features of their own: they must add none.
 NO_BACKEND = [
-    ("quasar-render-graph", ["standard"]),
+    ("quasar-render-graph", ["runtime"]),
+    ("quasar-render-standard", []),
 ]
 BACKENDS = ("vulkan", "gles", "metal", "dx12")
 

@@ -1,0 +1,234 @@
+//! The standard renderer draws the UI components in front of the game.
+
+use quasar_components::ui::*;
+use quasar_components::{ComponentsPlugin, Transform, render::*};
+use quasar_input::InputCommand;
+use quasar_render_standard::{AssetRoot, StandardRenderPlugin, screenshot};
+use quasar_runtime::prelude::*;
+use std::time::Duration;
+
+fn app() -> App {
+    let mut app = App::new();
+    app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
+    app
+}
+
+fn camera(app: &mut App) {
+    app.world_mut().spawn((
+        Transform::from_xyz(0.0, 0.0, 6.0),
+        Camera {
+            clear_color: [0.0, 0.0, 1.0, 1.0],
+            ..Camera::default()
+        },
+    ));
+}
+
+type Picture = ((u32, u32), Vec<u8>);
+
+fn draw(app: &mut App, size: (u32, u32), name: &str) -> Picture {
+    let rgba = screenshot(app, size).unwrap();
+    // Set QUASAR_UI_SHOTS to a folder to look at the pictures.
+    if let Some(dir) = std::env::var_os("QUASAR_UI_SHOTS") {
+        let path = std::path::Path::new(&dir).join(name);
+        let image = quasar_frame::Image::new(size.0, size.1, rgba.clone());
+        image.unwrap().write_png(path).unwrap();
+    }
+    (size, rgba)
+}
+
+fn pixel(p: &Picture, x: u32, y: u32) -> [u8; 3] {
+    let at = ((y * p.0.0 + x) * 4) as usize;
+    [p.1[at], p.1[at + 1], p.1[at + 2]]
+}
+
+/// A picture with a red frame of 4 pixels around green.
+fn frame_png(path: &std::path::Path) {
+    let edge = |i: u32| !(4..12).contains(&i);
+    let pixels: Vec<u8> = (0..16 * 16)
+        .flat_map(|i| {
+            if edge(i % 16) || edge(i / 16) {
+                [255, 0, 0, 255]
+            } else {
+                [0, 255, 0, 255]
+            }
+        })
+        .collect();
+    let image = quasar_frame::Image::new(16, 16, pixels).unwrap();
+    image.write_png(path).unwrap();
+}
+
+#[test]
+#[ignore = "needs a graphics device"]
+fn panels_pictures_and_bars_are_where_they_should_be() {
+    let dir = tempfile::tempdir().unwrap();
+    frame_png(&dir.path().join("frame.png"));
+    let mut app = App::new();
+    app.insert_resource(AssetRoot::folder(dir.path()))
+        .add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
+    camera(&mut app);
+    let w = app.world_mut();
+    let green = [0.0, 1.0, 0.0, 1.0];
+    let box_of = |color| UiPanel {
+        color,
+        radius: 20.0,
+        ..UiPanel::default()
+    };
+    let place = |x, y, width, height| {
+        UiPlace::default()
+            .with_offset(x, y)
+            .with_size(width, height)
+    };
+    w.spawn((box_of(green), place(100.0, 100.0, 200.0, 100.0)));
+    // In front of it, half see-through.
+    let front = place(200.0, 100.0, 50.0, 100.0).with_order(1);
+    w.spawn((box_of([1.0, 0.0, 0.0, 0.5]), front));
+    let mut bar = UiBar::new(25.0, 100.0).with_color(green);
+    bar.back_color = [1.0, 0.0, 0.0, 1.0];
+    w.spawn((bar, place(400.0, 100.0, 200.0, 40.0)));
+    let picture = UiPicture {
+        slice: 4.0,
+        ..UiPicture::new("frame.png")
+    };
+    w.spawn((picture, place(700.0, 100.0, 200.0, 100.0)));
+
+    let p = draw(&mut app, (1280, 720), "boxes.png");
+    let (red, green, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
+    assert_eq!(pixel(&p, 120, 150), green);
+    assert_eq!(pixel(&p, 99, 150), blue);
+    assert_eq!(pixel(&p, 102, 102), blue, "the corner is round");
+    let mixed = pixel(&p, 225, 150);
+    assert!(mixed[0].abs_diff(128) < 3 && mixed[1].abs_diff(127) < 3);
+    assert_eq!(pixel(&p, 440, 120), green);
+    assert_eq!(pixel(&p, 460, 120), red);
+    // The frame's edge keeps its width of 4, though the picture is large.
+    assert_eq!(pixel(&p, 701, 150), red);
+    assert_eq!(pixel(&p, 710, 150), green);
+    assert_eq!(pixel(&p, 800, 110), green);
+
+    // Half the size: everything is half as large.
+    let p = draw(&mut app, (640, 360), "boxes-small.png");
+    assert_eq!(pixel(&p, 60, 75), green);
+    assert_eq!(pixel(&p, 160, 75), blue);
+}
+
+/// A white disc, and nothing around it.
+fn disc_png(path: &std::path::Path) {
+    let inside = |i: u32| (i % 64).abs_diff(32).pow(2) + (i / 64).abs_diff(32).pow(2) < 900;
+    let pixels: Vec<u8> = (0..64 * 64)
+        .flat_map(|i| [255, 255, 255, if inside(i) { 255 } else { 0 }])
+        .collect();
+    let image = quasar_frame::Image::new(64, 64, pixels).unwrap();
+    image.write_png(path).unwrap();
+}
+
+#[test]
+#[ignore = "needs a graphics device"]
+fn a_round_map_turns_in_its_frame_under_an_inverting_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    disc_png(&dir.path().join("disc.png"));
+    let mut app = App::new();
+    app.insert_resource(AssetRoot::folder(dir.path()))
+        .add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
+    camera(&mut app);
+    let w = app.world_mut();
+    let of = |color| UiPanel {
+        color,
+        layout: UiLayout::Free,
+        radius: 0.0,
+        padding: 0.0,
+        ..UiPanel::default()
+    };
+    let place = |x, y, width, height| {
+        UiPlace::default()
+            .with_offset(x, y)
+            .with_size(width, height)
+    };
+    let frame = (of([0.0; 4]), place(100.0, 100.0, 200.0, 200.0));
+    let frame = w.spawn((frame, UiEffect::masked("disc.png"))).id();
+    // Green, and red on its left half.
+    let map = (of([0.0, 1.0, 0.0, 1.0]), place(0.0, 0.0, 200.0, 200.0));
+    let map = w.spawn((map, UiEffect::turned(0.0))).id();
+    let left = (of([1.0, 0.0, 0.0, 1.0]), place(0.0, 0.0, 100.0, 200.0));
+    let left = w.spawn(left).id();
+    w.entity_mut(frame).add_child(map);
+    w.entity_mut(map).add_child(left);
+    let mark = (of([1.0; 4]), place(190.0, 190.0, 20.0, 20.0).with_order(1));
+    w.spawn((mark, UiEffect::blended(UiBlend::Invert)));
+
+    let (red, green, blue) = ([255, 0, 0], [0, 255, 0], [0, 0, 255]);
+    let p = draw(&mut app, (1280, 720), "map.png");
+    assert_eq!(pixel(&p, 140, 200), red);
+    assert_eq!(pixel(&p, 260, 200), green);
+    assert_eq!(pixel(&p, 104, 104), blue, "the frame is round");
+    assert_eq!(pixel(&p, 195, 200), [0, 255, 255], "the opposite of red");
+    assert_eq!(pixel(&p, 205, 200), [255, 0, 255], "the opposite of green");
+
+    // A quarter turn clockwise: what was on the left is above.
+    let w = app.world_mut();
+    w.get_mut::<UiEffect>(map).unwrap().angle = 90.0;
+    let p = draw(&mut app, (1280, 720), "map-turned.png");
+    assert_eq!(pixel(&p, 200, 140), red);
+    assert_eq!(pixel(&p, 200, 260), green);
+    assert_eq!(pixel(&p, 104, 104), blue, "the frame doesn't turn");
+}
+
+#[test]
+#[ignore = "needs a graphics device"]
+fn a_menu_with_every_control() {
+    let mut app = app();
+    camera(&mut app);
+    app.init_resource::<VirtualInput>();
+    let w = app.world_mut();
+    let score = UiLabel::new("Score 1200").with_size(32.0).with_shadow();
+    w.spawn((score, UiPlace::at(UiAnchor::TopLeft).with_margin(20.0)));
+    let health = UiBar::new(70.0, 100.0).with_color([0.85, 0.2, 0.2, 1.0]);
+    let place = UiPlace::at(UiAnchor::BottomLeft).with_margin(20.0);
+    w.spawn((health, place.with_size(300.0, 24.0)));
+    let menu = (UiPanel::menu(), UiPlace::at(UiAnchor::Center));
+    w.spawn(menu).with_children(|menu| {
+        menu.spawn(UiLabel {
+            align: UiAlign::Center,
+            ..UiLabel::new("Options").with_size(36.0)
+        });
+        menu.spawn(UiLabel::new("Volume"));
+        menu.spawn(UiSlider::new(0.6, 0.0, 1.0, "volume"));
+        menu.spawn(UiToggle::new("Shadows", true, "shadows"));
+        menu.spawn(UiToggle::new("Shake the camera", false, "shake"));
+        menu.spawn(UiTextBox {
+            text: "Matilda".into(),
+            ..UiTextBox::new("Your name", "name")
+        });
+        menu.spawn(UiTextBox::new("Server address", "server"));
+        menu.spawn(UiChoice::new(["Easy", "Normal", "Hard"], 1, "level"));
+        let gray = [0.3, 0.33, 0.4, 1.0];
+        menu.spawn(UiButton::new("Back", "back").with_color(gray));
+        menu.spawn(UiButton {
+            enabled: false,
+            ..UiButton::new("Continue", "continue")
+        });
+        menu.spawn(UiButton::new("Play", "play"));
+    });
+    let play = |app: &mut App, commands: &[&str]| {
+        for c in commands {
+            let command: InputCommand = c.parse().unwrap();
+            app.world_mut()
+                .resource_mut::<VirtualInput>()
+                .apply(&command);
+            VirtualInput::fill(app.world_mut());
+            app.frame(Duration::from_millis(16));
+        }
+    };
+    play(&mut app, &["tap ArrowDown", "tap ArrowDown"]);
+    let p = draw(&mut app, (1280, 720), "menu.png");
+    let mut blue = 0;
+    for y in 0..720 {
+        for x in 0..1280 {
+            blue += u32::from(pixel(&p, x, y) == [0, 0, 255]);
+        }
+    }
+    assert!((400_000..800_000).contains(&blue), "{blue} pixels are free");
+    // The list opens in front of the buttons.
+    let down = "tap ArrowDown";
+    play(&mut app, &[down, down, down, down, "tap Enter"]);
+    draw(&mut app, (1920, 1080), "menu-list.png");
+}

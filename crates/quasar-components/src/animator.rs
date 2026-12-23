@@ -1,4 +1,4 @@
-//! Choosing an entity's [`Animation`](crate::Animation) by rules.
+//! Choosing an entity's [`Animation`] by rules.
 pub use quasar_animation::{Compare, Condition, ParameterValue, Parameters, Transition};
 
 use crate::render::Animation;

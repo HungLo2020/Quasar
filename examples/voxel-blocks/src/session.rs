@@ -9,7 +9,7 @@ use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, Image};
 use quasar_math::{IVec3, Mat4, Vec3};
 use quasar_render_graph::runtime::{LastFrame, RenderRequests, RenderSetup, Renderer};
-use quasar_render_graph::standard::{VoxelDrawStats, VoxelDrawing};
+use quasar_render_standard::{VoxelDrawStats, VoxelDrawing};
 use quasar_runtime::{App, Clock, WindowSize};
 use quasar_systems::voxel::{VoxelLoading, Voxels};
 use quasar_voxel::EditBatch;

@@ -74,7 +74,7 @@ fn libraries_and_components() -> String {
 #[test]
 fn every_library_says_which_component_uses_it() {
     // The engine layer itself, which is what the components are made with.
-    const LAYER: [&str; 14] = [
+    const LAYER: [&str; 15] = [
         "quasar",
         "quasar-components",
         "quasar-ecs",
@@ -82,6 +82,7 @@ fn every_library_says_which_component_uses_it() {
         "quasar-editor",
         "quasar-reflect",
         "quasar-render-graph",
+        "quasar-render-standard",
         "quasar-runtime",
         "quasar-scene",
         "quasar-systems",

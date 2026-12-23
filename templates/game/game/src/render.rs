@@ -19,5 +19,5 @@ pub fn add_renderer(app: &mut App, assets: PathBuf) {
 /// Renders `app`'s current state offscreen as RGBA pixels (the game
 /// binary's `--screenshot`).
 pub fn screenshot(app: &mut App, size: (u32, u32)) -> Result<Vec<u8>, String> {
-    quasar::render_graph::standard::screenshot(app, size)
+    quasar::render_standard::screenshot(app, size)
 }

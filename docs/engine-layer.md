@@ -28,6 +28,7 @@ games keep owning ordinary Cargo projects.
 | `quasar` | Umbrella crate with a feature per subsystem | Phase 1 |
 | `quasar-reflect`, `quasar-scene`, `quasar-world` | Registration, scene documents, levels and streaming with a voxel backend | Phase 2 |
 | `quasar-render-graph` | Frame composer, extract step, submit thread | Phase 3 |
+| `quasar-render-standard` | [The standard renderer](render-graph.md#standard-renderer) of a scene's components | After phase 3 |
 | `quasar-replicate` | Transports, sessions, replication core, codecs, prediction | Phase 4 |
 | `quasar-systems` | Joins physics, pathfinding, tile maps, sprite sheets, particles, sound and UI to a game's entities ([Game components](components.md)) | After phase 7 |
 | `quasar-editor` | Undoable scene commands shared by an editor shell on `quasar-ui`, a CLI and remote control | Phase 6 |

@@ -88,6 +88,8 @@ pub use quasar_render_2d as render_2d;
 pub use quasar_render_3d as render_3d;
 #[cfg(feature = "render-graph")]
 pub use quasar_render_graph as render_graph;
+#[cfg(feature = "render")]
+pub use quasar_render_standard as render_standard;
 #[cfg(feature = "render-voxel")]
 pub use quasar_render_voxel as render_voxel;
 #[cfg(feature = "replicate")]
@@ -187,7 +189,7 @@ pub mod prelude {
     #[cfg(feature = "reflect")]
     pub use quasar_reflect::{ReflectExt, ReflectRemotePlugin, TypeRegistry};
     #[cfg(feature = "render")]
-    pub use quasar_render_graph::standard::StandardRenderPlugin;
+    pub use quasar_render_standard::StandardRenderPlugin;
     pub use quasar_runtime::prelude::*;
     #[cfg(feature = "content")]
     pub use quasar_systems::content::{Content, ContentPlugin};

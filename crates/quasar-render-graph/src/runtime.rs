@@ -103,6 +103,10 @@ pub struct RenderRequests {
     pub picture: Option<(u32, u32)>,
 }
 
+/// In the snapshot of a frame that is drawn for [`RenderRequests::picture`]:
+/// a feature that draws the on-screen UI leaves it out.
+pub struct ForPicture;
+
 /// Whether the game's window waits for the screen, which stops the picture
 /// from tearing (a resource). Without it, it does. A game's settings screen
 /// can offer it.
@@ -399,8 +403,7 @@ pub fn render_frame(world: &mut World) {
         && error.is_none()
         && renderer.takes_pictures()
     {
-        #[cfg(feature = "standard")]
-        snapshot.remove::<quasar_systems::ui::UiDrawing>();
+        snapshot.insert(ForPicture);
         world.resource_mut::<RenderRequests>().picture = None;
         match renderer.take_picture(size, &snapshot) {
             Ok(image) => world.resource_mut::<LastFrame>().picture = Some(image),

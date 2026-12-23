@@ -21,12 +21,9 @@ features from any renderer, from one extracted snapshot.
   WGSL. For shaders that already exist, such as GLSL packs.
 * `runtime` (feature): `Extract` systems fill `runtime::Extracted`,
   the `Render` schedule composes it inline or on the submit thread.
-* `standard` (feature): `StandardRenderPlugin` draws the scene components
-  with shadows, animated models and the on-screen UI, with no game code.
-  Games add their own drawing to its steps with `standard::StandardParts`,
-  or replace any of them (`examples/own_step.rs`).
-* `terrain`, `sky`, `water`, `tilemap`, `liquid`, `particles`, `lights-2d`, `voxel`
-  (features): the standard renderer draws these too.
+
+[`quasar-render-standard`](../quasar-render-standard/README.md) composes frames of
+Quasar's own components with it.
 
 ## Using it
 

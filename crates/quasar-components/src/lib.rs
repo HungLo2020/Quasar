@@ -15,7 +15,7 @@
 //!   entities, keyed by stable game IDs.
 //! * [`render`]: what entities look like (`Camera`, `Mesh`, `Animation`, `Sprite`,
 //!   `Light`, `Text`), drawn by the standard render plugin in
-//!   `quasar-render-graph`.
+//!   `quasar-render-standard`.
 //! * [`animator`]: which animation plays, by rules (`Animator`).
 //! * [`physics`]: how entities move and collide (`Body`, `Collider`,
 //!   `Character`, `Joint`), acted on by the physics plugin in

@@ -667,7 +667,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo clippy --locked -p gearworks --all-targets -- -D warnings
                     cargo test --locked -p outpost -- --include-ignored --test-threads=1
                     cargo clippy --locked -p outpost --all-targets -- -D warnings
-                    xvfb-run -a cargo test --locked -p quasar-render-graph --all-features -- --include-ignored --test-threads=1
+                    xvfb-run -a cargo test --locked -p quasar-render-graph -p quasar-render-standard --all-features -- --include-ignored --test-threads=1
                     cargo test --locked -p quasar-ecs --all-features
                     cargo test --locked -p quasar-scene
                     cargo test --locked -p quasar-reflect -p quasar-scene --all-features
@@ -679,7 +679,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
             named(
                 "Lint the engine layer crates",
                 """
-                    cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-render-graph -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory -p host-driven -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor --all-targets --all-features -- -D warnings
+                    cargo clippy --locked -p quasar-ecs -p quasar-ecs-macros -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-render-graph -p quasar-render-standard -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory -p host-driven -p quasar -p engine-hello -p editor-hello -p editor-hello-editor -p voxel-blocks-editor --all-targets --all-features -- -D warnings
                     cargo clippy --locked -p quasar-ecs -p quasar-runtime --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-editor --all-targets --features content -- -D warnings
                 """,
@@ -697,7 +697,7 @@ SECTIONS: list[tuple[str, list[tuple[str, str]]]] = [
                     cargo test --locked -p nightwatch --no-default-features --test brush --test map --test slots
                     cargo test --locked -p voxel-blocks --test editor
                     cargo test --locked -p voxel-blocks-editor --test world -- --include-ignored
-                    cargo run --locked -p quasar-render-graph --features standard --example own_step -- /tmp/own-step.png
+                    cargo run --locked -p quasar-render-standard --example own_step -- /tmp/own-step.png
                     cargo test --locked -p voxel-blocks --test editor_stress -- --ignored --nocapture
                     cargo test --locked -p nightwatch --no-default-features --test editor
                     for f in voxel gui,voxel tilemap animation; do cargo clippy --locked -p quasar-editor --all-targets --features $f -- -D warnings || exit 1; done

@@ -892,11 +892,11 @@ impl<F: Fn(&str) -> GraphicsResult<String>> PackFiles for ShaderFn<F> {
 }
 
 /// A picture: its width, height and RGBA8 pixels.
-pub(crate) type Picture = (u32, u32, Vec<u8>);
+pub type Picture = (u32, u32, Vec<u8>);
 
 /// Reads a picture as RGBA8: a PNG and, with the feature `pictures`, what
 /// `quasar-pictures` reads.
-pub(crate) fn decode_picture(bytes: &[u8]) -> Result<Picture, String> {
+pub fn decode_picture(bytes: &[u8]) -> Result<Picture, String> {
     #[cfg(feature = "pictures")]
     if !bytes.starts_with(b"\x89PNG") {
         // More than any texture needs.

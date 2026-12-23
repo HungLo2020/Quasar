@@ -22,7 +22,7 @@
 //!   plugins add by themselves
 //! - `tilemap`: `tilemap::TileMapPlugin`, which the physics and render plugins
 //!   add by themselves
-//! - `ui`: `ui::UiPlugin`, drawn by `quasar-render-graph`'s standard renderer
+//! - `ui`: `ui::UiPlugin`, drawn by `quasar-render-standard`
 //! - `voxel`: `voxel::VoxelPlugin`
 //! - `water`: `water::WaterPlugin`, which the 3D physics and the render
 //!   plugin add by themselves

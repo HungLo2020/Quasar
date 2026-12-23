@@ -37,7 +37,7 @@ desktop-services = ["dep:quasar-desktop"]
 icons = ["dep:quasar-icons", "quasar-ui?/icons"]
 pictures = ["dep:quasar-pictures", "quasar-ui?/pictures-gpu"]
 # More picture formats than PNG, for `pictures` and everything a game draws.
-jpeg = ["pictures", "quasar-render-2d?/pictures", "quasar-render-graph?/pictures", "quasar-systems?/pictures", "quasar-editor?/pictures"]
+jpeg = ["pictures", "quasar-render-2d?/pictures", "quasar-render-graph?/pictures", "quasar-render-standard?/pictures", "quasar-systems?/pictures", "quasar-editor?/pictures"]
 webp = ["jpeg", "quasar-pictures/webp"]
 gif = ["jpeg", "quasar-pictures/gif"]
 bmp = ["jpeg", "quasar-pictures/bmp"]
@@ -63,7 +63,7 @@ animation = ["dep:quasar-animation"]
 nav = ["dep:quasar-nav"]
 # Flowing water and lava, also in blocks with `voxel` and in tiles with
 # `tilemap`.
-liquid = ["dep:quasar-liquid", "quasar-voxel?/liquid", "quasar-tilemap?/liquid", "quasar-systems?/liquid", "quasar-render-graph?/liquid"]
+liquid = ["dep:quasar-liquid", "quasar-voxel?/liquid", "quasar-tilemap?/liquid", "quasar-systems?/liquid", "quasar-render-standard?/liquid"]
 # The Agent component. Needs `physics-2d` or `physics-3d` too.
 navigation = ["nav", "systems", "quasar-systems/navigation"]
 text = ["dep:quasar-text"]
@@ -89,17 +89,17 @@ render-3d = ["dep:quasar-render-3d", "dep:quasar-outdoors", "dep:quasar-particle
 # Sprite sheets and their animations. `render` includes it.
 sprites = ["systems", "quasar-systems/sprites"]
 # Tile maps and tile worlds.
-tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap", "quasar-render-graph?/tilemap", "quasar-editor?/tilemap"]
+tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap", "quasar-render-standard?/tilemap", "quasar-editor?/tilemap"]
 # Smoke, sparks and rain.
-particles = ["dep:quasar-particles", "systems", "quasar-systems/particles", "quasar-render-graph?/particles"]
+particles = ["dep:quasar-particles", "systems", "quasar-systems/particles", "quasar-render-standard?/particles"]
 # Light and darkness in 2D scenes: `render_2d::lights`, and with `render` the
 # components that use it.
-lights-2d = ["render-2d", "quasar-render-2d/lights", "quasar-tilemap?/lights", "quasar-render-graph?/lights-2d"]
+lights-2d = ["render-2d", "quasar-render-2d/lights", "quasar-tilemap?/lights", "quasar-render-standard?/lights-2d"]
 # Outdoor worlds: landscapes with plants, the sky with days and weather,
 # water.
-terrain = ["dep:quasar-terrain", "sky", "quasar-systems/terrain", "quasar-render-graph?/terrain"]
-sky = ["dep:quasar-outdoors", "systems", "quasar-systems/sky", "quasar-render-graph?/sky"]
-water = ["sky", "quasar-systems/water", "quasar-render-graph?/water"]
+terrain = ["dep:quasar-terrain", "sky", "quasar-systems/terrain", "quasar-render-standard?/terrain"]
+sky = ["dep:quasar-outdoors", "systems", "quasar-systems/sky", "quasar-render-standard?/sky"]
+water = ["sky", "quasar-systems/water", "quasar-render-standard?/water"]
 voxel = ["dep:quasar-voxel"]
 voxel-mesh = ["dep:quasar-voxel-mesh"]
 voxel-bevel = ["voxel-mesh", "quasar-voxel-mesh/bevel"]
@@ -109,7 +109,7 @@ tools = ["dep:quasar-tools", "quasar-components?/tools"]
 reflect = ["dep:quasar-reflect", "quasar-reflect/tools", "tools"]
 scene = ["dep:quasar-scene", "assets", "quasar-scene/ecs", "quasar-scene/tools", "reflect", "systems", "quasar-systems/scene-tools"]
 # Save slots, and things that sleep with their part of a big world.
-saves = ["scene", "storage", "quasar-systems/save-tools", "quasar-render-graph?/saves"]
+saves = ["scene", "storage", "quasar-systems/save-tools", "quasar-render-standard?/saves"]
 # Games for several players: `Shared` things, and a player for everyone who
 # joins.
 multiplayer = ["saves", "net", "replicate", "quasar-systems/multiplayer-tools"]
@@ -127,13 +127,13 @@ systems = ["dep:quasar-systems", "components"]
 world = ["dep:quasar-world"]
 # Block worlds: the `VoxelWorld` component, what runs it, and with `render`
 # what draws it.
-voxel-world = ["dep:quasar-voxel-world", "quasar-voxel-world/live", "math", "world", "voxel", "systems", "quasar-systems/voxel-tools", "quasar-test?/voxel", "quasar-render-graph?/voxel", "quasar-editor?/voxel"]
+voxel-world = ["dep:quasar-voxel-world", "quasar-voxel-world/live", "math", "world", "voxel", "systems", "quasar-systems/voxel-tools", "quasar-test?/voxel", "quasar-render-standard?/voxel", "quasar-editor?/voxel"]
 render-graph = ["dep:quasar-render-graph", "quasar-render-graph/runtime", "frame"]
 # The standard renderer: draws the built-in Camera, Mesh, Sprite, Light and
 # Text components and the on-screen UI in the game window and the editor's viewport.
 # `terrain`, `sky`, `water`, `tilemap`, `particles`, `lights-2d` and
 # `voxel-world` add what they are called.
-render = ["render-graph", "quasar-render-graph/standard", "quasar-render-graph/window", "components", "game-ui", "sprites", "render-3d", "window", "app"]
+render = ["render-graph", "dep:quasar-render-standard", "quasar-render-graph/window", "components", "game-ui", "sprites", "render-3d", "window", "app"]
 # The renderers and `render_graph::passes` take SPIR-V programs.
 spirv = ["quasar-render-graph?/spirv", "quasar-render-3d?/spirv", "quasar-render-voxel?/spirv"]
 replicate = ["dep:quasar-replicate", "net"]
@@ -197,6 +197,7 @@ quasar-reflect = { path = "../quasar-reflect", optional = true }
 quasar-scene = { path = "../quasar-scene", optional = true }
 quasar-components = { path = "../quasar-components", optional = true }
 quasar-world = { path = "../quasar-world", optional = true }
+quasar-render-standard = { path = "../quasar-render-standard", optional = true }
 quasar-render-graph = { path = "../quasar-render-graph", optional = true }
 quasar-replicate = { path = "../quasar-replicate", optional = true }
 quasar-systems = { path = "../quasar-systems", optional = true }

@@ -3891,6 +3891,7 @@ dependencies = [
  "quasar-render-2d",
  "quasar-render-3d",
  "quasar-render-graph",
+ "quasar-render-standard",
  "quasar-render-voxel",
  "quasar-replicate",
  "quasar-runtime",
@@ -4107,6 +4108,7 @@ dependencies = [
  "quasar-render-2d",
  "quasar-render-3d",
  "quasar-render-graph",
+ "quasar-render-standard",
  "quasar-runtime",
  "quasar-scene",
  "quasar-storage",
@@ -4334,6 +4336,21 @@ name = "quasar-render-graph"
 version = "0.2.77"
 dependencies = [
  "png 0.17.16",
+ "quasar-ecs",
+ "quasar-frame",
+ "quasar-math",
+ "quasar-pictures",
+ "quasar-runtime",
+ "serde",
+ "serde_json",
+ "vulkanic-gal",
+]
+
+[[package]]
+name = "quasar-render-standard"
+version = "0.2.77"
+dependencies = [
+ "png 0.17.16",
  "quasar-animation",
  "quasar-assets",
  "quasar-components",
@@ -4342,10 +4359,10 @@ dependencies = [
  "quasar-input",
  "quasar-math",
  "quasar-outdoors",
- "quasar-pictures",
  "quasar-reflect",
  "quasar-render-2d",
  "quasar-render-3d",
+ "quasar-render-graph",
  "quasar-render-voxel",
  "quasar-runtime",
  "quasar-systems",
@@ -6178,6 +6195,7 @@ dependencies = [
  "quasar-profile",
  "quasar-reflect",
  "quasar-render-graph",
+ "quasar-render-standard",
  "quasar-render-voxel",
  "quasar-replicate",
  "quasar-runtime",

@@ -134,7 +134,7 @@ fn a_big_one_makes_the_same_unwatched() {
 fn it_draws() {
     let mut game = Game::new(None);
     game.ticks(600);
-    let rgba = quasar::render_graph::standard::screenshot(&mut game.0, (320, 180)).unwrap();
+    let rgba = quasar::render_standard::screenshot(&mut game.0, (320, 180)).unwrap();
     let colors: std::collections::HashSet<_> = rgba.as_chunks::<4>().0.iter().collect();
     assert!(colors.len() > 60, "{}", colors.len());
 }

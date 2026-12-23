@@ -10,49 +10,8 @@ description = "Quasar's frame composer: ordered render features from any rendere
 [features]
 default = []
 runtime = ["dep:quasar-ecs", "dep:quasar-runtime"]
-# Draws quasar-components' Camera, Mesh, Sprite, Light, Text and UI (see
-# `standard`).
-standard = [
-    "runtime",
-    "dep:quasar-components",
-    "dep:quasar-reflect",
-    "dep:quasar-render-3d",
-    "quasar-render-3d/model-assets",
-    "quasar-render-3d/visibility",
-    "dep:quasar-assets",
-    "quasar-assets/gltf",
-    "dep:quasar-animation",
-    "quasar-animation/model",
-    "dep:quasar-text",
-    "dep:quasar-systems",
-    "dep:quasar-ui",
-    "dep:quasar-render-2d",
-]
-# With `standard`: also draws these components.
-# Landscapes, and what grows on them in the wind.
-terrain = ["sky", "quasar-systems?/terrain", "quasar-render-3d?/terrain"]
-# The sky, and weather.
-sky = ["dep:quasar-outdoors", "quasar-systems?/sky"]
-# Water, which mirrors the sky.
-water = ["sky", "quasar-systems?/water"]
-tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap"]
-# With `tilemap`: also the liquid in tiles.
-liquid = ["quasar-systems?/liquid", "quasar-tilemap?/liquid"]
-particles = ["quasar-systems?/particles"]
-# Light in 2D scenes, which tiles stop and glowing particles give.
-lights-2d = ["tilemap", "particles", "quasar-render-2d?/lights", "quasar-tilemap?/lights"]
 # Pictures can be more than PNG: what `quasar-pictures` reads.
-pictures = ["dep:quasar-pictures", "quasar-render-2d?/pictures", "quasar-systems?/pictures"]
-# With `standard`: also draws `VoxelWorld`s, together with everything else.
-voxel = [
-    "quasar-systems/voxel",
-    "dep:quasar-voxel",
-    "dep:quasar-voxel-view",
-    "dep:quasar-voxel-world",
-    "dep:quasar-render-voxel",
-]
-# With `standard`: each save of `quasar_systems::saves` gets a picture.
-saves = ["quasar-systems/saves", "quasar-frame/png"]
+pictures = ["dep:quasar-pictures"]
 # `passes` takes SPIR-V programs.
 spirv = ["vulkanic-gal/spirv"]
 # Composes into the window of `quasar_runtime::run_windowed`.
@@ -66,30 +25,9 @@ serde.workspace = true
 serde_json.workspace = true
 quasar-ecs = { workspace = true, optional = true }
 quasar-runtime = { workspace = true, optional = true }
-quasar-components = { workspace = true, optional = true }
-quasar-reflect = { workspace = true, optional = true }
-quasar-render-3d = { workspace = true, optional = true }
-quasar-assets = { workspace = true, optional = true }
-quasar-animation = { workspace = true, optional = true }
-quasar-text = { workspace = true, optional = true }
-quasar-systems = { workspace = true, optional = true, features = ["ui", "sprites"] }
-quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }
-quasar-ui = { workspace = true, optional = true }
-quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "text"] }
-quasar-outdoors = { workspace = true, optional = true }
 quasar-pictures = { workspace = true, optional = true }
-quasar-voxel = { workspace = true, optional = true }
-quasar-voxel-view = { workspace = true, optional = true }
-quasar-voxel-world = { workspace = true, optional = true, features = ["live"] }
-quasar-render-voxel = { workspace = true, optional = true }
 png.workspace = true
 
-[[example]]
-name = "own_step"
-required-features = ["standard"]
-
 [dev-dependencies]
-tempfile.workspace = true
-quasar-input.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan", "png"] }
 quasar-math.workspace = true

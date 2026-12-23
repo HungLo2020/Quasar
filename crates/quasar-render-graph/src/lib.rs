@@ -34,8 +34,6 @@ pub mod passes;
 pub mod pipeline;
 #[cfg(feature = "runtime")]
 pub mod runtime;
-#[cfg(feature = "standard")]
-pub mod standard;
 
 enum Entry<'a> {
     Owned(Box<dyn Any + Send + Sync>),
@@ -261,7 +259,7 @@ pub trait RenderFeature: Any {
         &[]
     }
     /// Whether something it should draw is still on its way, so that the
-    /// next frame may show more. [`standard::screenshot`] waits for it.
+    /// next frame may show more.
     fn is_loading(&self) -> bool {
         false
     }

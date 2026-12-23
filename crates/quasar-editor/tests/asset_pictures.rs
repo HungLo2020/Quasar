@@ -7,7 +7,7 @@ use quasar_editor::scene_view::GameViewport;
 use quasar_editor::workbench::Workbench;
 use quasar_frame::{Gpu, OffscreenTarget};
 use quasar_reflect::TypeRegistry;
-use quasar_render_graph::standard::StandardRenderPlugin;
+use quasar_render_standard::StandardRenderPlugin;
 use quasar_runtime::App;
 use quasar_scene::{Node, Scene};
 use quasar_ui::{MonospaceMeasure, Rect};
