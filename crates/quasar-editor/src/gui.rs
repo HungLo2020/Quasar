@@ -833,12 +833,14 @@ impl WorkbenchView {
     }
 
     /// Goes on with the pictures that the asset panel shows of models and
-    /// other things. One that can't be made is left out.
+    /// other things. One that can't be made is left out, and only the window
+    /// that has the panel makes them.
     fn draw_pictures(
         &mut self,
         gpu: &Gpu,
         bench: &Workbench,
         editor: &Editor,
+        float: Option<u32>,
     ) -> Vec<CommandBuffer> {
         let mut host = crate::asset_pictures::Host {
             gpu,
@@ -848,8 +850,23 @@ impl WorkbenchView {
             zoom: self.zoom,
             wait: self.still,
         };
-        let wanted = bench.drawn_thumbnails();
+        let wanted = match bench.shows_assets(float) {
+            true => bench.drawn_thumbnails(),
+            false => Vec::new(),
+        };
         (self.pictures.draw(&mut host, editor, &wanted)).unwrap_or_default()
+    }
+
+    /// Lets the Assets panel show models and other things, drawn by the
+    /// game's renderer: for a floating window, which has no viewport.
+    /// [`Self::set_content`] does it too.
+    pub fn set_pictures(&mut self, factory: Option<crate::scene_view::RendererFactory>) {
+        self.pictures.set_factory(factory);
+    }
+
+    /// Whether pictures for the Assets panel are still being drawn.
+    pub fn draws_pictures(&self) -> bool {
+        self.pictures.is_working()
     }
 
     pub fn set_painter(&mut self, painter: Option<Box<dyn ViewportPainter>>) {
@@ -877,7 +894,7 @@ impl WorkbenchView {
     /// that fails to build is reported in the viewport instead.
     pub fn set_content(&mut self, gpu: &Gpu, content: &ViewportContent) -> GraphicsResult<()> {
         self.set_painter(content.painter.as_ref().map(|f| f()));
-        self.pictures.set_factory(content.renderer.clone());
+        self.set_pictures(content.renderer.clone());
         match content.renderer.as_ref().map(|f| f(gpu)).transpose() {
             Ok(renderer) => self.set_renderer(gpu, renderer),
             Err(e) => {
@@ -1039,7 +1056,7 @@ impl WorkbenchView {
         float: Option<u32>,
     ) -> GraphicsResult<Vec<CommandBuffer>> {
         self.load_thumbnails(bench, editor);
-        let mut commands = self.draw_pictures(gpu, bench, editor);
+        let mut commands = self.draw_pictures(gpu, bench, editor, float);
         let (ui, code_node, term_node) = match float {
             Some(id) => {
                 let Some(ui) = bench.float_ui(id) else {
@@ -1810,6 +1827,9 @@ impl WorkbenchApp {
                 f.drawn = key;
                 f.draw = 2;
             }
+            if f.view.as_ref().is_some_and(WorkbenchView::draws_pictures) {
+                f.draw = f.draw.max(1);
+            }
             if f.draw > 0 {
                 context.request_redraw();
             }
@@ -1857,6 +1877,7 @@ impl WorkbenchApp {
             let (_, text) = editor_text()?;
             let mut view = WorkbenchView::new(gpu, Some(text)).map_err(|e| e.to_string())?;
             view.set_zoom(self.zoom)?;
+            view.set_pictures(self.content.renderer.clone());
             Ok((surface, view))
         })();
         match made {
@@ -1917,7 +1938,13 @@ impl WorkbenchApp {
     fn release(&mut self) -> Result<(), GuiError> {
         if let Some(gpu) = self.gpu.take() {
             gpu.wait().map_err(|e| GuiError(e.to_string()))?;
-            if let Some(mut view) = self.view.take() {
+            let floats = self.floats.values_mut();
+            for mut view in self
+                .view
+                .take()
+                .into_iter()
+                .chain(floats.filter_map(|f| f.view.take()))
+            {
                 let _ = view.release(&gpu);
             }
             self.surface = None;
@@ -1974,7 +2001,8 @@ impl Application for WorkbenchApp {
         self.asset_folder = folder;
         if changed {
             self.bench.refresh_assets();
-            if let Some(view) = self.view.as_mut() {
+            let floats = self.floats.values_mut().filter_map(|f| f.view.as_mut());
+            for view in self.view.iter_mut().chain(floats) {
                 view.forget_thumbnails();
             }
         }

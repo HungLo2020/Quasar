@@ -2,7 +2,8 @@
 //! and putting things down on it. No GPU: a [`Shape`] is triangles, of a
 //! built-in mesh or read from a model file.
 //!
-//! [`Shapes`] reads each model once, and again when its file changes.
+//! [`Shapes`] reads each model once, and again when its file changes; so it
+//! does for the names of a model's clips.
 use crate::view::{Rgba, ViewCamera, ViewPaint};
 use crate::xform::{self, V3, Xform};
 use quasar_assets::{AssetCache, AssetFiles};
@@ -12,6 +13,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 type Triangle = [V3; 3];
+/// The names of clips, and when their file changed and how long it was.
+type Clips = (Option<(std::time::SystemTime, u64)>, Vec<String>);
 
 /// Triangles in a node's own space, and the box around them.
 #[derive(Clone, Debug, PartialEq)]
@@ -149,6 +152,7 @@ pub fn bounds(parts: &[Placed]) -> Option<(V3, V3)> {
 pub struct Shapes {
     models: Mutex<AssetCache<Arc<Shape>>>,
     prefabs: Mutex<AssetCache<Arc<Scene>>>,
+    clips: Mutex<BTreeMap<std::path::PathBuf, Clips>>,
 }
 
 impl std::fmt::Debug for Shapes {
@@ -163,6 +167,23 @@ impl Shapes {
         let read = |files: &AssetFiles, path: &str| files.scene(path).map(Arc::new);
         let found = all.get(files, path, |f, p| read(f, p).map_err(|e| e.to_string()));
         found.content.clone()
+    }
+
+    /// The names of the clips in the model or sprite sheet at `file`; none
+    /// when it can't be read.
+    pub fn clip_names(&self, file: &std::path::Path) -> Vec<String> {
+        let about = std::fs::metadata(file).ok();
+        let stamp = about.and_then(|m| Some((m.modified().ok()?, m.len())));
+        let mut all = self.clips.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((seen, names)) = all.get(file)
+            && *seen == stamp
+        {
+            return names.clone();
+        }
+        let clips = crate::assets::clips(file).unwrap_or_default();
+        let names: Vec<String> = clips.into_iter().map(|clip| clip.name).collect();
+        all.insert(file.to_owned(), (stamp, names.clone()));
+        names
     }
 }
 

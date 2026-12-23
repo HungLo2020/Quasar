@@ -201,7 +201,7 @@ impl UiDrag {
 
     /// Whether the pointer went far enough for a drag, not a click.
     pub fn moved(&self, point: [f32; 2]) -> bool {
-        (point[0] - self.start[0]).hypot(point[1] - self.start[1]) >= 3.0
+        crate::view::dragged(self.start, point)
     }
 
     /// The edges that follow the pointer.

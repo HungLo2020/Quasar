@@ -834,12 +834,21 @@ fn words(name: &str) -> String {
     }
 }
 
+/// Whether `component` is one of Quasar's: what its fields mean is known. A
+/// game's own may use the same words for something else.
+fn is_ours(component: &str) -> bool {
+    crate::about::about(component).is_some()
+}
+
 /// Whether three or four numbers called `name` are a colour.
-fn is_color(name: &str) -> bool {
-    const COLORS: &[&str] = &[
-        "ambient", "daylight", "deep", "emissive", "haze", "horizon", "tint", "top",
+fn is_color(component: &str, name: &str) -> bool {
+    const OURS: &[&str] = &[
+        "ambient", "daylight", "deep", "emissive", "haze", "horizon", "top",
     ];
-    name.contains("color") || name.contains("colour") || COLORS.contains(&name)
+    name.contains("color")
+        || name.contains("colour")
+        || name == "tint"
+        || (OURS.contains(&name) && is_ours(component))
 }
 
 /// Whether the text at `field` (`Mesh.shape.model`) names a file.
@@ -851,8 +860,10 @@ fn takes_file(component: &str, field: &str, value: &PropertyValue) -> bool {
     let known = match name {
         // A label's, and what else is written out.
         "text" | "title" | "name" | "action" | "hint" | "tip" => false,
-        "file" | "font" | "grounds" | "heights" | "image" | "map" | "material" | "model"
-        | "picture" | "plants" | "rules" | "scene" | "texture" | "thunder" => true,
+        "file" | "font" | "image" | "material" | "model" | "picture" | "texture" => true,
+        "grounds" | "heights" | "map" | "plants" | "rules" | "scene" | "thunder" => {
+            is_ours(component)
+        }
         "sound" => component != "Sound",
         _ => name.ends_with("_map") || name.ends_with("_texture"),
     };
@@ -868,28 +879,30 @@ pub(super) fn file_fits(address: &str, path: &str) -> bool {
     let field = address.split(':').next_back().unwrap_or(address);
     let component = field.split('.').next().unwrap_or(field);
     let name = field.rsplit('.').next().unwrap_or(field);
+    // A plugin's panel names the field alone.
+    let known = component == name || is_ours(component);
     let low = path.to_ascii_lowercase();
     let ends = |ends: &[&str]| ends.iter().any(|end| low.ends_with(end));
     let sound = || ends(&[".ogg", ".wav", ".mp3", ".flac"]);
     match name {
-        // A plugin's panel names the field alone; only a component's may be
-        // a sheet.
+        // Only a component's may be a sheet.
         "image" => is_picture(path) || (component != name && low.ends_with(crate::assets::SHEET)),
         "texture" | "picture" => is_picture(path),
         "model" => ends(&[".glb", ".gltf"]),
         "font" => ends(&[".ttf", ".otf", ".fnt"]),
-        "sound" | "thunder" => sound(),
-        "scene" => ends(&[".scene.json"]),
+        "sound" => sound(),
         "material" => ends(&[".material.json"]),
-        "map" => ends(&[".tmj", ".tilemap.json"]),
         "file" => match component {
             "Sound" => sound(),
             "Particles" => ends(&[".particles.json"]),
             "Material" => ends(&[".material.json"]),
             _ => !is_picture(path) && !sound(),
         },
-        "heights" => is_picture(path) || ends(&[".json"]),
-        "grounds" | "plants" | "rules" => ends(&[".json"]),
+        "thunder" if known => sound(),
+        "scene" if known => ends(&[".scene.json"]),
+        "map" if known => ends(&[".tmj", ".tilemap.json"]),
+        "heights" if known => is_picture(path) || ends(&[".json"]),
+        "grounds" | "plants" | "rules" if known => ends(&[".json"]),
         _ if name.ends_with("_map") || name.ends_with("_texture") => is_picture(path),
         _ => true,
     }
@@ -916,6 +929,7 @@ pub fn property_rows(
         /// Whether the field at a path takes a list of names.
         names: &'a dyn Fn(&str) -> bool,
         order: Order,
+        component: &'a str,
     }
     fn walk(
         fields: &Fields<'_>,
@@ -987,7 +1001,7 @@ pub fn property_rows(
                 push(PropertyValue::Numbers {
                     values: a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect(),
                     speed: 0.05,
-                    color: a.len() > 2 && is_color(key),
+                    color: a.len() > 2 && is_color(fields.component, key),
                 });
             }
             Value::Array(a) if (1..=4).contains(&a.len()) && a.iter().all(Value::is_boolean) => {
@@ -1032,6 +1046,7 @@ pub fn property_rows(
         options: &options,
         names: &names,
         order: Order::new(schema.field_order(component, value)),
+        component,
     };
     match value {
         Value::Object(o) => {
@@ -1086,11 +1101,9 @@ pub fn clip_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
     let PropertyValue::Text(now) = &row.value else {
         return;
     };
-    let clips = model.and_then(|m| crate::assets::clips(&editor.assets_root().join(m)).ok());
-    let mut options: Vec<String> = (clips.unwrap_or_default().into_iter())
-        .map(|c| c.name)
-        .filter(|n| !n.is_empty())
-        .collect();
+    let clips = model.map(|m| editor.shapes().clip_names(&editor.assets_root().join(m)));
+    let mut options = clips.unwrap_or_default();
+    options.retain(|name| !name.is_empty());
     if options.is_empty() {
         return;
     }

@@ -7,8 +7,6 @@ use quasar_ui::{Icon, ListRow, ListRowPart};
 /// How far a row is inset for each level, in logical units.
 const INDENT: f32 = 14.0;
 const ICON: f32 = 14.0;
-/// How far the pointer moves before a press on a row drags it, in pixels.
-const DRAG_START: f32 = 5.0;
 
 /// A drag of nodes in the tree.
 #[derive(Clone, Debug)]
@@ -206,7 +204,7 @@ impl Workbench {
             self.drag = None;
             return;
         };
-        drag.active |= (p[0] - drag.start[0]).hypot(p[1] - drag.start[1]) > DRAG_START;
+        drag.active |= view::dragged(drag.start, p);
         let landing = drag.active.then(|| self.row_landing(editor, p)).flatten();
         if down {
             if drag.active {

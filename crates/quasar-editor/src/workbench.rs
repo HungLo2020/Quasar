@@ -1,10 +1,11 @@
 //! The editor window's interface: a menu bar, a toolbar and dockable
-//! panels (Scene, Viewport, Inspector, Assets, Console, History) on
-//! `quasar-ui`, working on an [`Editor`].
+//! panels ([`PANELS`], and those of plugins) on `quasar-ui`, working on an
+//! [`Editor`].
 //!
 //! The workbench owns no window or renderer. The host feeds it a
-//! [`UiInput`] per frame, draws [`Workbench::ui`] and the viewport's
-//! [`Workbench::viewport_paint`], and turns key presses into
+//! [`UiInput`] per frame, draws [`Workbench::ui`], in the viewport the grid
+//! ([`view::ground_grid`]) with [`Workbench::overlay_paint`] and
+//! [`Workbench::tool_paint`] over it, and turns key presses into
 //! [`Workbench::shortcut`] chords. Every change a person makes is one
 //! [`ActionRequest`] performed on the editor, the same request an agent
 //! sends over remote control or a script lists, so
@@ -51,10 +52,10 @@ pub const INSPECTOR: &str = "Inspector";
 pub const ASSETS: &str = "Assets";
 pub const CONSOLE: &str = "Console";
 pub const HISTORY: &str = "History";
-/// Every panel.
 pub const PROFILER: &str = "Profiler";
 pub const MEMORY: &str = "Memory";
 pub use crate::code_panel::{CODE, TERMINAL};
+/// Every panel.
 pub const PANELS: [&str; 10] = [
     SCENE, VIEWPORT, INSPECTOR, ASSETS, CONSOLE, HISTORY, PROFILER, MEMORY, CODE, TERMINAL,
 ];
@@ -590,6 +591,10 @@ impl Command {
     }
 }
 
+fn as_text(value: &impl serde::Serialize) -> String {
+    serde_json::to_string(value).unwrap_or_default()
+}
+
 fn act(action: EditorAction) -> Command {
     Command::Act(action.into())
 }
@@ -702,6 +707,8 @@ struct AssetItem {
     path: String,
     folder: bool,
     scene: bool,
+    /// Width and height of a picture.
+    size: Option<(u32, u32)>,
 }
 
 /// See the module docs.
@@ -751,6 +758,8 @@ pub struct Workbench {
     picking: Option<inspector::Picking>,
     asset_index: usize,
     asset_items: Vec<AssetItem>,
+    /// The folder that `asset_items` is of.
+    asset_folder: Option<String>,
     browser: Option<AssetBrowser>,
     assets_dirty: bool,
     thumbs: BTreeMap<String, u64>,
@@ -909,6 +918,7 @@ impl Workbench {
             picking: None,
             asset_index: 0,
             asset_items: Vec::new(),
+            asset_folder: None,
             browser: None,
             assets_dirty: true,
             thumbs: BTreeMap::new(),
@@ -1311,8 +1321,7 @@ impl Workbench {
         self.node_rect(self.parts.viewport?)
     }
 
-    /// The asset being dragged and the pointer, while an asset drag is on
-    /// (for drawing its label).
+    /// The path of the asset that is being dragged (for drawing its label).
     pub fn asset_drag(&self) -> Option<&str> {
         match &self.drag {
             Some(Drag::Asset {
@@ -1344,6 +1353,16 @@ impl Workbench {
         all.filter(|i| drawn(&i.path))
             .filter_map(|i| Some((*self.thumbs.get(&i.path)?, i.path.clone())))
             .collect()
+    }
+
+    /// Whether the main window (`float` `None`) or a floating one shows the
+    /// Assets panel.
+    pub fn shows_assets(&self, float: Option<u32>) -> bool {
+        let parts = match float {
+            None => Some(&self.parts),
+            Some(id) => self.floats.iter().find(|f| f.id == id).map(|f| &f.parts),
+        };
+        parts.is_some_and(|p| p.assets.is_some())
     }
 
     /// Image IDs and files of the pictures plugin panels show.
@@ -1759,9 +1778,7 @@ impl Workbench {
     ) -> Option<crate::plugin::ToolInput> {
         let view = self.view(editor)?;
         let first = *points.first()?;
-        let dragged = points
-            .iter()
-            .any(|p| (p[0] - first[0]).hypot(p[1] - first[1]) > 4.0);
+        let dragged = points.iter().any(|p| view::dragged(first, *p));
         Some(crate::plugin::ToolInput {
             mode: view.mode,
             rays: points.iter().map(|p| view.ray(*p)).collect(),
@@ -3057,8 +3074,7 @@ impl Workbench {
                 active,
             } => {
                 if input.primary_down {
-                    let moved = (p[0] - start[0]).hypot(p[1] - start[1]) > 6.0;
-                    if moved && !active {
+                    if view::dragged(start, p) && !active {
                         self.drag = Some(Drag::Asset {
                             index,
                             start,
@@ -3965,6 +3981,56 @@ impl Workbench {
         }
     }
 
+    /// A number that changes when what the panels show besides the edited
+    /// scene does. The camera and the layout are not in it, nor is the tick
+    /// of the running game: only what the panels show of the game.
+    fn view_key(&self, editor: &Editor) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let crate::EditorState {
+            camera: _,
+            layout: _,
+            scene_path,
+            selection,
+            gizmo,
+            play,
+            filter,
+            asset_folder,
+            hidden,
+            hide_ui,
+            level,
+            locked,
+            document,
+            tool,
+            tools,
+            theme,
+            shortcuts,
+        } = editor.state();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (scene_path, selection, filter, asset_folder, hidden, hide_ui).hash(&mut h);
+        (level, locked, document, tool, theme, shortcuts).hash(&mut h);
+        let mode = PlayState { tick: 0, ..*play };
+        as_text(&(gizmo, mode, tools)).hash(&mut h);
+        if play.mode != PlayMode::Stopped {
+            for s in editor.play_states() {
+                (&s.kind, &s.now, &s.all).hash(&mut h);
+            }
+        }
+        if let Some(live) = editor.live_scene() {
+            view::levels(live).hash(&mut h);
+            let node = editor.state().primary().and_then(|id| live.node(id));
+            node.map(|n| as_text(&n.components)).hash(&mut h);
+            // Nobody knows what a plugin's panel shows of the game.
+            let mut stacks = self.dock.frame().stacks.iter();
+            if stacks.any(|s| {
+                let panel = s.active.as_deref();
+                panel.is_some_and(|p| editor.plugins().panel(p).is_some())
+            }) {
+                play.tick.hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
     fn ensure_built(&mut self, editor: &Editor, measure: &dyn TextMeasure) {
         let state = editor.state();
         let theme = if state.theme.is_empty() {
@@ -3975,20 +4041,9 @@ impl Workbench {
         if self.theme.name != theme {
             self.theme = editor_theme_named(theme);
         }
-        let mut view_state = serde_json::to_value(state).unwrap_or_default();
-        if let Some(o) = view_state.as_object_mut() {
-            o.remove("camera");
-            o.remove("layout");
-        }
-        let hash = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            view_state.to_string().hash(&mut h);
-            h.finish()
-        };
         let key = (
             editor.session().revision(),
-            hash,
+            self.view_key(editor),
             editor.log().len(),
             self.generation,
         );
@@ -4026,7 +4081,7 @@ impl Workbench {
             self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
         }
         // The person's click, drag or half-typed text goes on in the new
-        // panels: they are rebuilt often, on every tick while playing.
+        // panels: they are rebuilt often, also while the game plays.
         for (name, node) in &self.parts.named {
             let name = match name.as_str() {
                 "input:name" => format!("{name}:{}", editor.state().primary().unwrap_or("")),
@@ -4496,6 +4551,7 @@ impl Workbench {
                     link_scale: self.link_scale,
                     asset_index: &mut self.asset_index,
                     asset_items: &mut self.asset_items,
+                    asset_folder: &mut self.asset_folder,
                     browser: &mut self.browser,
                     assets_dirty: &mut self.assets_dirty,
                     thumbs: &mut self.thumbs,
@@ -4950,7 +5006,6 @@ fn gizmo_mode(mode: GizmoMode) -> EditorAction {
     }
 }
 
-/// The pointer over an edge or a corner of a UI part.
 /// The gizmo's settings, with snapping the other way round while Ctrl is held.
 fn snapping(editor: &Editor, held: quasar_ui::Modifiers) -> crate::GizmoState {
     let mut gizmo = editor.state().gizmo;
@@ -4958,6 +5013,7 @@ fn snapping(editor: &Editor, held: quasar_ui::Modifiers) -> crate::GizmoState {
     gizmo
 }
 
+/// The pointer over an edge or a corner of a UI part.
 fn edge_cursor(edges: crate::ui_view::UiEdges) -> CursorHint {
     match edges {
         [_, 0] => CursorHint::ResizeHorizontal,
@@ -5208,6 +5264,7 @@ struct PanelState<'a> {
     link_scale: Option<bool>,
     asset_index: &'a mut usize,
     asset_items: &'a mut Vec<AssetItem>,
+    asset_folder: &'a mut Option<String>,
     browser: &'a mut Option<AssetBrowser>,
     assets_dirty: &'a mut bool,
     thumbs: &'a mut BTreeMap<String, u64>,
@@ -5339,17 +5396,23 @@ fn build_panel(
                 .browser
                 .as_ref()
                 .is_some_and(|b| b.root() != editor.assets_root());
+            let folder = state.asset_folder.trim_matches('/');
+            let mut stale = s.asset_folder.as_deref() != Some(folder);
             if s.browser.is_none() || root_changed {
                 *s.browser = Some(AssetBrowser::new(editor.assets_root()));
+                stale = true;
             } else if *s.assets_dirty
                 && let Some(b) = s.browser.as_mut()
             {
                 b.refresh();
+                stale = true;
             }
             *s.assets_dirty = false;
-            let browser = s.browser.as_ref().expect("browser");
-            let folder = state.asset_folder.trim_matches('/');
-            *s.asset_items = asset_items(browser, folder);
+            if stale {
+                let browser = s.browser.as_ref().expect("browser");
+                *s.asset_items = asset_items(browser, folder);
+                *s.asset_folder = Some(folder.to_owned());
+            }
             let tools = add(ui, content, hstack(4.0, Edges::ZERO), line);
             for (name, text, command) in [
                 ("Up", "↑", Command::AssetsUp),
@@ -5430,8 +5493,7 @@ fn build_panel(
                     let id = image();
                     // In its own proportions, in the middle.
                     let room = (TILE.0 - 8.0, 64.0);
-                    let file = browser.root().join(&item.path);
-                    let (w, h) = crate::assets::picture_size(&file).unwrap_or((1, 1));
+                    let (w, h) = item.size.unwrap_or((1, 1));
                     let scale = (room.0 / w as f32).min(room.1 / h as f32);
                     let size = Vec2::new(w as f32 * scale, h as f32 * scale);
                     let mut place = fixed(size.x, size.y);
@@ -6042,10 +6104,14 @@ fn asset_items(browser: &AssetBrowser, folder: &str) -> Vec<AssetItem> {
                         path,
                         folder: true,
                         scene: false,
+                        size: None,
                     });
                 }
             }
             None => files.push(AssetItem {
+                size: crate::assets::is_picture(&e.path)
+                    .then(|| crate::assets::picture_size(&browser.root().join(&e.path)))
+                    .flatten(),
                 path: e.path.clone(),
                 folder: false,
                 scene: e.scene,
@@ -6206,12 +6272,12 @@ fn text_input(text: &str, placeholder: &str) -> Widget {
     }
 }
 
-/// Clears the keyboard part of `input`, leaving pointer and modifiers.
 /// The viewport is the screen of the game that plays inside the editor.
 fn plays_in_view(play: &PlayState) -> bool {
     play.mode != PlayMode::Stopped && !play.process && play.view == PlayView::Game
 }
 
+/// Clears the keyboard part of `input`, leaving pointer and modifiers.
 fn strip_keys(input: &mut UiInput) {
     input.up = false;
     input.down = false;
@@ -6239,6 +6305,68 @@ fn strip_keys(input: &mut UiInput) {
 mod tests {
     use super::*;
     use quasar_scene::Scene;
+
+    /// Runs nothing; the node `a` moves at every tick.
+    struct Moving(Scene, u64);
+
+    impl crate::PlayHost for Moving {
+        fn start(&mut self, scene: &Scene) -> Result<(), String> {
+            self.0 = scene.clone();
+            Ok(())
+        }
+        fn set_paused(&mut self, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn step(&mut self, _: u64) -> Result<(), String> {
+            Ok(())
+        }
+        fn advance(&mut self, _: f64) -> Result<(), String> {
+            self.1 += 1;
+            Ok(())
+        }
+        fn tick(&self) -> u64 {
+            self.1
+        }
+        fn capture(&mut self) -> Result<Scene, String> {
+            let mut now = self.0.clone();
+            let at = json!({"translation": [self.1, 0.0, 0.0]});
+            let a = now.nodes.iter_mut().find(|n| n.id == "a").unwrap();
+            a.components.insert("Transform".into(), at);
+            Ok(now)
+        }
+        fn stop(&mut self) {}
+        fn inspect(&mut self, _: &str) -> Option<BTreeMap<String, Value>> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_tick_rebuilds_the_panels_only_for_what_they_show() {
+        let mut scene = Scene::new("s");
+        for id in ["a", "b"] {
+            scene.nodes.push(quasar_scene::Node {
+                id: id.into(),
+                ..Default::default()
+            });
+        }
+        let mut editor = Editor::new(scene, std::sync::Arc::new(crate::OpenSchema), ".").unwrap();
+        editor.set_play_host(Some(Box::new(Moving(Scene::new("s"), 0))));
+        editor.act(EditorAction::Play { process: false }).unwrap();
+        let mut bench = Workbench::default();
+        let mut built = |editor: &mut Editor| {
+            editor.advance(0.1).unwrap();
+            let screen = Rect::new(0.0, 0.0, 1600.0, 960.0);
+            bench.prepare(editor, screen, 1.0, &quasar_ui::MonospaceMeasure);
+            bench.built
+        };
+        for (id, rebuilds) in [("b", false), ("a", true)] {
+            let ids = vec![id.to_owned()];
+            let mode = SelectMode::Replace;
+            editor.act(EditorAction::Select { ids, mode }).unwrap();
+            let before = built(&mut editor);
+            assert_eq!(built(&mut editor) != before, rebuilds, "{id} is inspected");
+        }
+    }
 
     /// The window has no powers of its own: every menu item that changes
     /// the project performs a named action, which scripts, the command line

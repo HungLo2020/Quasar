@@ -9,8 +9,6 @@ const FLY_SPEED: f32 = 5.0;
 const FLY_FAST: f32 = 3.0;
 /// How far the camera turns for each pixel, in radians.
 const LOOK: f32 = 0.004;
-/// How far the pointer moves before a press is a drag, in pixels.
-const DRAG_START: f32 = 4.0;
 
 /// Which way the keys fly the camera while the right mouse button is down,
 /// each from -1 to 1.
@@ -109,8 +107,7 @@ impl Workbench {
             return;
         }
         self.drag = None;
-        let click = (to[0] - start[0]).hypot(to[1] - start[1]) < DRAG_START;
-        if click {
+        if !view::dragged(start, to) {
             if !editor.state().selection.is_empty() {
                 self.perform_action(editor, view::click_action(None, additive));
             }

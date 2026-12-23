@@ -1117,6 +1117,27 @@ fn typing_in_a_floating_window_runs_no_shortcuts() {
     assert_eq!(p.editor.scene().node("lamp").unwrap().name, "");
 }
 
+/// The engine's words for colours and files mean nothing in a game's own
+/// component.
+#[test]
+fn a_games_fields_are_not_taken_for_the_engines() {
+    use quasar_editor::workbench::property_rows;
+    use quasar_ui::property::PropertyValue;
+    let value = json!({"top": [1.0, 2.0, 3.0], "tint": [1.0, 1.0, 1.0], "rules": "", "model": ""});
+    let shows = |component: &str| {
+        let rows = property_rows(&quasar_editor::OpenSchema, "n", component, &value);
+        let special = rows.into_iter().filter(|r| {
+            let color = matches!(r.value, PropertyValue::Numbers { color: true, .. });
+            color || r.file
+        });
+        let mut names: Vec<_> = special.map(|r| r.label).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(shows("Sky"), ["Model", "Rules", "Tint", "Top"]);
+    assert_eq!(shows("Tower"), ["Model", "Tint"]);
+}
+
 /// A form does what the menu does: the assets it moves show at once.
 #[test]
 fn an_asset_renamed_in_a_form_shows_at_once() {

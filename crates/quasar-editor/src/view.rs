@@ -1030,6 +1030,15 @@ pub fn overlay(
     out
 }
 
+/// How far the pointer moves before a press is a drag and not a click, in
+/// pixels.
+pub(crate) const DRAG_START: f32 = 4.0;
+
+/// Whether the pointer went far enough from `start` for a drag.
+pub(crate) fn dragged(start: [f32; 2], point: [f32; 2]) -> bool {
+    (point[0] - start[0]).hypot(point[1] - start[1]) >= DRAG_START
+}
+
 pub(crate) fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let len = dx * dx + dy * dy;

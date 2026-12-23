@@ -328,7 +328,7 @@ fn handles(quad: &Quad) -> Vec<([f32; 2], FlatEdges)> {
 
 /// Whether the pointer went far enough for a drag, not a click.
 pub fn moved(start: [f32; 2], point: [f32; 2]) -> bool {
-    (point[0] - start[0]).hypot(point[1] - start[1]) >= 3.0
+    crate::view::dragged(start, point)
 }
 
 /// A drag that moves nodes in the 2D view.
