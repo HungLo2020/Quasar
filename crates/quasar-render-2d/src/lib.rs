@@ -17,7 +17,7 @@ pub use indexed::{IndexedImage, Palette, PaletteBinding};
 pub use picture_font::{
     FontPage, Letter, LetterLook, LetterPicture, LetterShadow, PictureFont, ShadowColor,
 };
-pub use pixel::{PixelState, Priority2D};
+pub use pixel::PixelState;
 pub mod reference;
 mod texture;
 pub use atlas::{AnimationClip, AnimationFrame, SpriteAtlas};

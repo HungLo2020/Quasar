@@ -175,10 +175,11 @@ impl DecalRenderer {
     ) -> GraphicsResult<CommandBuffer> {
         let inverse = crate::inverse(view_projection)
             .ok_or_else(|| error("decal camera must be invertible"))?;
+        let premultiplied = f32::from(blend == BlendMode::Premultiplied);
         let mut data = Vec::with_capacity(decals.len() * 36);
         for decal in decals {
             let local = crate::inverse(decal.transform)
-                .filter(|_| lighting::invertible_affine(decal.transform))
+                .filter(|_| mesh::invertible_affine(decal.transform))
                 .ok_or_else(|| error("decal transforms must be invertible affine matrices"))?;
             if decal.tint.iter().any(|v| !v.is_finite() || *v < 0.)
                 || !(0. ..=1.).contains(&decal.fade)
@@ -188,7 +189,7 @@ impl DecalRenderer {
             data.extend(decal.transform.to_cols_array());
             data.extend(local.to_cols_array());
             data.extend(decal.tint);
-            data.extend([decal.fade, 0., 0., 0.]);
+            data.extend([decal.fade, premultiplied, 0., 0.]);
         }
         checked(gpu, || {
             let mut encoder = gpu.encoder("decals");

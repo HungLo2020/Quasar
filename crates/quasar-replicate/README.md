@@ -1,21 +1,39 @@
 # quasar-replicate
 
-Client/server networking, for games with and without the ECS. The components for
-playing together (`quasar_systems::multiplayer`) are built from it.
+Client/server networking for [Quasar](../../README.md): connections with reliable
+and unreliable messages, interpolation, client-side prediction and lag
+compensation. It works without the rest of the engine, and is what the
+multiplayer components are built on.
 
-A server and its clients over UDP, TCP or a simulated network; moving things and
-inputs in few bytes; smooth following, prediction of one's own player and lag
-compensation; and, with the feature `streams`, connections that speak a game's
-own byte protocol. The crate's documentation (`src/lib.rs`) lists the parts.
+```rust
+use quasar_replicate::{Channel, EndpointConfig, Event, Server, UdpTransport};
 
-## Using it
+let mut server = Server::new(UdpTransport::bind("0.0.0.0:7600")?, EndpointConfig::default());
+
+// Each tick, with a clock in milliseconds:
+server.update(0)?;
+for event in server.take_events() {
+    if let Event::Connected(player) = event {
+        server.send(player, Channel::Reliable, b"welcome");
+    }
+}
+```
 
 ```toml
-[dependencies]
 quasar-replicate = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `replicate` feature (`quasar::replicate`),
-and `streams` for the byte streams and TCP.
+- `Server`, `Client`: connections over UDP, TCP or a simulated network
+- `Moves`, `Following`, `HostClock`, `Known`: compact positions and smooth playback
+- `Prediction`, `SmoothPrediction`, `InputLine`: move the local player without delay
+- `HitboxHistory`: test shots against what the shooter saw
+- `ListenLink`: server and client in one process
 
-Guide: [Networking](../../docs/networking.md). All crates: [docs/crates.md](../../docs/crates.md).
+The feature `streams` (off by default) adds the TCP transport and
+`StreamConnection`, for speaking your own or an existing TCP protocol, also on a
+separate thread.
+
+In the `quasar` crate, `replicate` and `streams` are this library, and
+`multiplayer` adds the components.
+
+Guide: [Networking](../../docs/networking.md)

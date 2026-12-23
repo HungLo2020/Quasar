@@ -709,6 +709,7 @@ impl VoxelMesher for Mesher {
             })
             .extract(
                 BevelInput {
+                    orientation: input.orientation.as_ref(),
                     block_light: input.block_light.first(),
                     sky_light: input.sky_light.as_ref(),
                     ..BevelInput::new(&input.blocks, &content.opaque)

@@ -310,7 +310,7 @@ fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> {
 
 #[test]
 #[ignore = "requires Vulkan"]
-fn the_game_orders_chunks_and_translucent_quads() {
+fn the_game_lists_the_chunks_it_draws() {
     let gpu = Gpu::headless().unwrap();
     let mut renderer = renderer(&gpu);
     let color = texture(&gpu, TextureFormat::Rgba8Unorm);
@@ -337,18 +337,12 @@ fn the_game_orders_chunks_and_translucent_quads() {
 
     // The glass block has 6 translucent faces.
     let order: Vec<u32> = (0..6).rev().collect();
-    assert!(renderer.set_translucent_order(&gpu, key(), &order).unwrap());
-    assert!(
-        renderer
-            .set_translucent_order(&gpu, key(), &[0, 1])
-            .is_err()
-    );
+    assert!(renderer.set_translucent_order(key(), &order).unwrap());
+    assert!(renderer.set_translucent_order(key(), &[0, 1]).is_err());
+    let twice = [0, 0, 1, 2, 3, 4];
+    assert!(renderer.set_translucent_order(key(), &twice).is_err());
     let missing = ChunkKey::new(GRID, IVec3::new(5, 0, 0));
-    assert!(
-        !renderer
-            .set_translucent_order(&gpu, missing, &order)
-            .unwrap()
-    );
+    assert!(!renderer.set_translucent_order(missing, &order).unwrap());
     // Culled passes still draw it; a fixed order is not re-sorted.
     pass.order = None;
     let culled = run(&gpu, &mut renderer, &pass);

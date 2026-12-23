@@ -94,7 +94,13 @@ impl AmbientOcclusion {
         let (module, openness) = checked(gpu, || {
             let module = d.create_shader_module(ShaderModuleDescriptor {
                 label: Some("ambient occlusion"),
-                source: ShaderSource::Wgsl(include_str!("occlusion.wgsl").into()),
+                source: ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("fullscreen.wgsl"),
+                        include_str!("occlusion.wgsl")
+                    )
+                    .into(),
+                ),
             });
             let target = ColorTargetState {
                 format: FORMAT,
@@ -125,10 +131,7 @@ impl AmbientOcclusion {
     /// Whether it can work on `target`: it needs an alpha with fine steps, and
     /// a depth that shaders can read.
     pub fn fits(target: &RenderTarget) -> bool {
-        let format = matches!(
-            target.format,
-            TextureFormat::Rgba16Float | TextureFormat::Rgba32Float
-        );
+        let format = target.format == TextureFormat::Rgba16Float;
         let readable = |d: &TextureView| {
             let usage = d.texture().usage();
             usage.contains(TextureUsages::TEXTURE_BINDING)

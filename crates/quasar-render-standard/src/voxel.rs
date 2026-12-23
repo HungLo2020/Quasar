@@ -610,7 +610,7 @@ impl Shared {
             self.voxels.submitted(gpu, submission);
         }
         self.voxels.retire_completed(gpu);
-        if self.missing.is_empty() || self.looked.elapsed() <= RETRY {
+        if self.looked.elapsed() <= RETRY {
             return Ok(());
         }
         self.looked = Instant::now();
@@ -839,7 +839,6 @@ fn add_far(sum: &mut FarStats, far: FarStats) {
 fn add(sum: &mut VoxelStats, pass: VoxelStats) {
     sum.records += pass.records;
     sum.cpu_culled += pass.cpu_culled;
-    sum.gpu_culled_records += pass.gpu_culled_records;
     sum.triangles += pass.triangles;
     sum.indirect_batches += pass.indirect_batches;
     sum.direct_draws += pass.direct_draws;

@@ -875,3 +875,138 @@ fn stairs_are_two_boxes() {
     world.place(at, id, turn).unwrap();
     assert!(blocked(&world, 0.1, 0.6) && !blocked(&world, 0.7, 0.6));
 }
+
+#[test]
+fn a_mesher_that_panics_costs_only_its_chunk() {
+    use quasar_voxel_mesh::MeshBuffers;
+    use quasar_voxel_world::live::{BlockMesher, MeshInput, VoxelMesher};
+    struct Broken;
+    impl VoxelMesher for Broken {
+        fn mesh(&self, blocks: &BlockSet, input: &MeshInput, out: &mut MeshBuffers) {
+            assert_ne!(input.chunk, IVec3::ZERO, "a mesher's mistake");
+            BlockMesher.mesh(blocks, input, out);
+        }
+    }
+    let setup = VoxelSetup::new(blocks(false)).with_mesher(Broken);
+    let mut world = hills_with(setup, config(false));
+    world.set_viewers(&[Viewer::new(Vec3::new(8.0, 20.0, 8.0), 2)]);
+    let reader = world.feed().subscribe();
+    world.settle();
+    let mut shown = BTreeMap::new();
+    for (at, update) in reader.take() {
+        if let MeshUpdate::Show { mesh, .. } = update {
+            shown.insert(at.to_array(), mesh.is_some());
+        }
+    }
+    assert_eq!(shown.get(&[0, 0, 0]), Some(&false));
+    assert_eq!(shown.get(&[1, 0, 0]), Some(&true));
+}
+
+/// [`blocks`] with a door, two cells high, and its number.
+fn blocks_with_door() -> (BlockSet, u16) {
+    let mut blocks = blocks(false);
+    let door = quasar_voxel::BlockDef::cube("door", 1).with_footprint(vec![IVec3::ZERO, IVec3::Y]);
+    let door = blocks.catalog.add(door);
+    (blocks, door)
+}
+
+#[test]
+fn restoring_half_a_door_takes_out_all_of_it() {
+    let (blocks, door) = blocks_with_door();
+    let mut world = hills_of(blocks, config(true));
+    // Its upper half is in another chunk.
+    let low = IVec3::new(3, 31, 3);
+    world.place(low, door, Orientation::IDENTITY).unwrap();
+    assert_eq!(world.restore(low, low), 2);
+    assert_eq!(world.name(low + IVec3::Y), "air");
+    assert_eq!(world.remove(low + IVec3::Y), None);
+    assert!(world.changes().is_empty());
+}
+
+#[test]
+fn terrain_nobody_loaded_is_there_to_place_and_remove() {
+    let at = IVec3::new(400, -20, 400);
+    let mut known = hills(false, config(true));
+    known.load_box(at, at + 15);
+    let solid = (0..16)
+        .map(|x| at + IVec3::X * x)
+        .find(|c| known.name(*c) == "stone")
+        .unwrap();
+    let mut world = hills(false, config(true));
+    let lamp = world.blocks().find("lamp").unwrap();
+    assert!(world.place(solid, lamp, Orientation::IDENTITY).is_err());
+    let mut world = hills(false, config(true));
+    assert_eq!(world.remove(solid), world.blocks().find("stone"));
+}
+
+#[test]
+fn a_brush_makes_no_chunks_above_the_world() {
+    let mut setup = VoxelSetup::new(blocks(false));
+    let dense = quasar_voxel::StorageKind::Dense;
+    let density = setup.schema.channel("density", dense, (-127i8) as u8);
+    let mut world = Voxels::new(setup, config(true));
+    let top = world.height().end;
+    let mut batch = quasar_voxel::EditBatch::new();
+    batch
+        .ops
+        .push(quasar_voxel::EditOp::Brush(quasar_voxel::Brush {
+            shape: quasar_voxel::BrushShape::Sphere {
+                center: Vec3::new(8.0, top as f32, 8.0),
+                radius: 5.0,
+            },
+            op: quasar_voxel::BrushOp::Add,
+            density: density.index() as u16,
+            material: None,
+        }));
+    assert!(world.edit(&batch).changed > 0);
+    assert!(world.volume().contains(IVec3::new(0, top / EDGE - 1, 0)));
+    assert!(!world.volume().contains(IVec3::new(0, top / EDGE, 0)));
+}
+
+#[test]
+fn cells_split_off_do_not_hide_what_is_loose() {
+    let mut ship = whole();
+    ship.fill(IVec3::ZERO, IVec3::new(9, 0, 0), "stone")
+        .unwrap();
+    ship.split();
+    ship.set(IVec3::new(7, 0, 0), "air").unwrap();
+    ship.split_off(&[IVec3::ZERO]);
+    let pieces = ship.split();
+    assert_eq!(pieces.len(), 1);
+    assert_eq!(pieces[0].name(IVec3::new(9, 0, 0)), "stone");
+    assert!(!ship.is_cut());
+}
+
+#[test]
+fn a_small_job_queue_only_makes_loading_slower() {
+    let pool = quasar_jobs::JobPool::new(quasar_jobs::JobPoolConfig::new(1, 2)).unwrap();
+    let mut setup = VoxelSetup::new(blocks(false));
+    setup.pool = Some(Arc::new(pool));
+    let mut world = hills_with(setup, config(false));
+    world.set_viewers(&[Viewer::new(Vec3::ZERO, 1)]);
+    let started = std::time::Instant::now();
+    while !world.is_settled() {
+        world.load();
+        assert!(started.elapsed().as_secs() < 60, "it never ends");
+    }
+    assert!(world.has_column(0, 0));
+}
+
+#[test]
+fn changes_with_mistakes_change_nothing() {
+    let mut world = hills(false, config(true));
+    let max = i32::MAX;
+    for (channel, corner, value) in [
+        ("orientation", 0, 300),
+        ("orientation", 0, 24),
+        ("part", max, 1),
+    ] {
+        let mut changes = VoxelChanges::default();
+        changes.add_blocks(IVec3::ZERO, IVec3::ONE, "lamp");
+        changes.add_values(channel, IVec3::ZERO, IVec3::splat(corner), value);
+        assert!(world.apply_changes(&changes).is_err(), "{channel} {value}");
+        assert!(changes.is_same(&changes.clone()));
+        assert!(corner == 0 || !changes.is_same(&VoxelChanges::default()));
+        assert!(world.changes().is_empty());
+    }
+}

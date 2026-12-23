@@ -1,139 +1,199 @@
-# Swap a part, keep the game exact
+# Replacing engine parts
 
-Every large part of Quasar can be replaced alone. You keep the rest: the loop, loading,
-drawing, saved games, multiplayer. This matters most when you bring over a game
-that exists. Its worlds, its saves and its light have to stay as they are.
+Several parts of the engine can be replaced with your own while the rest stays
+in place: how light spreads through blocks, the format of save files, the
+messages sent over the network and more. This is mostly useful when you port an
+existing game whose worlds, saves or rules must not change. The `check` feature
+compares two versions of a game tick by tick, so you can test that they behave
+the same.
 
-And you can prove that nothing changed. Quasar compares two versions of a game
-after every tick and names the first thing that is different, down to one block.
-
-## Your own part
+## What you can replace
 
 | Part | How |
 |---|---|
-| The ground | `VoxelTerrains::add` with your `VoxelSource` ([terrain](block-worlds.md#a-games-own-terrain)) |
-| How light spreads | `VoxelSetup::with_light` with your `VoxelLight` |
-| The shape of blocks on the screen | `VoxelSetup::with_mesher` with your `VoxelMesher` |
-| The ground far away | `VoxelSetup::with_far` |
-| Files of a saved game | `SavesPlugin::with_format` with your `SaveFormat` |
-| What goes over the network | `MultiplayerPlugin::format` with your `NetFormat` |
-| How long a tick is, and when they happen | `App::set_clock`, or a `FramePlanner` for a rule of your own |
-| The order in which objects act | `add_behaviour` and `Behaviours::set_order` ([behaviours](behaviours.md)) |
-| Objects and blocks | files ([content](content.md)) |
-| How things look | a [shader pack](render-graph.md) |
+| Block world generation | `VoxelTerrains::add` with a [`VoxelSource`](block-worlds.md) |
+| Block light | `VoxelSetup::with_light` with a `VoxelLight` |
+| Block meshes | `VoxelSetup::with_mesher` with a `VoxelMesher` |
+| Distant ground in block worlds | `VoxelSetup::with_far` |
+| Save files | `SavesPlugin::with_format` with a [`SaveFormat`](#a-save-format) |
+| Network messages | `MultiplayerPlugin::format` with a [`NetFormat`](#a-network-format) |
+| Tick length and timing | `App::set_clock` or a [`FramePlanner`](runtime.md#the-clock) |
+| The order in which entities act | [Behaviours](behaviours.md#order) |
+| Rendering | A [custom pass or shader pack](render-graph.md) |
 
-Light, geometry and far ground are the same for all block worlds of a game if you say it
-once with `always`:
+### Block light
+
+`VoxelTerrains::always` changes the setup of every block world in the game. This
+example makes light lose two levels per block instead of one:
 
 ```rust
-let mut terrains = app.world_mut().resource_mut::<VoxelTerrains>();
-terrains.always(|_, setup| Ok(setup.with_light(OldLight)));
+use quasar::voxel_world::light::LightKind;
+use quasar::voxel_world::live::{Fall, VoxelLight};
 
-struct OldLight;
-impl VoxelLight for OldLight {
-    /// How much light loses on its way into a block. `None` stops it.
-    fn cost(&self, block: u16, light: LightKind, fall: Fall) -> Option<u8> { … }
-    fn emission(&self, block: u16, channel: usize) -> u8 { … }
+struct ShortLight;
+
+impl VoxelLight for ShortLight {
+    /// Levels lost on the way into a block. `None` stops the light.
+    fn cost(&self, block: u16, _light: LightKind, _fall: Fall) -> Option<u8> {
+        if block == 0 { Some(2) } else { None }
+    }
+
+    /// The light a block gives off, for channel 0 (red), 1 (green) or 2 (blue).
+    fn emission(&self, block: u16, _channel: usize) -> u8 {
+        if block == 7 { 14 } else { 0 }
+    }
 }
+
+app.world_mut()
+    .resource_mut::<VoxelTerrains>()
+    .always(|_, setup| Ok(setup.with_light(ShortLight)));
 ```
 
-A third method, `blocks_face(block, face)`, says which sides of a block no light gets
-through, such as the bottom of a slab. Leave it out if there are none.
-
-The light rules are asked once for each block when the world is made, so your own cost
-nothing while the game runs.
+The rules are read once per block type when the world is created, so they don't
+slow down the light updates. A third method, `blocks_face`, stops light at
+single sides of a block, such as the bottom of a slab.
 
 ### A save format
 
-Implement only what is different. This one changes the blocks and leaves the rest readable:
+A `SaveFormat` decides the name and contents of each file in a save. Every
+method has a default, so implement only what differs. This one keeps the file
+names and stores the text as UTF-16:
 
 ```rust
-struct OldFiles;
+use quasar::systems::saves::{SaveFormat, SavePart};
 
-impl SaveFormat for OldFiles {
-    fn write_blocks(&self, part: &SavePart, blocks: &VoxelChanges) -> Result<Vec<u8>, String> {
-        for (from, to, name) in blocks.blocks() { … }
+struct Utf16;
+
+impl SaveFormat for Utf16 {
+    fn write(&self, _part: &SavePart, text: String) -> Result<Vec<u8>, String> {
+        Ok(text.encode_utf16().flat_map(u16::to_le_bytes).collect())
     }
-    fn read_blocks(&self, part: &SavePart, bytes: Vec<u8>) -> Result<VoxelChanges, String> { … }
+
+    fn read(&self, _part: &SavePart, bytes: Vec<u8>) -> Result<String, String> {
+        let units: Vec<u16> =
+            bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        String::from_utf16(&units).map_err(|e| e.to_string())
+    }
 }
 
-SavesPlugin::new("saves").with_format(OldFiles)
+app.add_plugins(SavesPlugin::new("saves").with_format(Utf16));
 ```
 
-`file` and `part` give the files other names. The other two, `write` and `read`, get
-everything else as text. The game also chooses the
-[folder](whole-games.md#where-saves-go). Older copies, `save.json` and the picture stay Quasar's: they are
-what makes sure that a half-written save never replaces a good one.
+| Methods | Handle |
+|---|---|
+| `write`, `read` | The text of a file: JSON, with one entity per line for entities |
+| `write_blocks`, `read_blocks` | Changed blocks, as `VoxelChanges` |
+| `file`, `part` | File names, in both directions |
+
+`save.json`, the screenshot and the handling of [older
+copies](saves.md#files-on-disk) stay the same, because they are what
+protects a save from being half written.
 
 ### A network format
 
-A `NetFormat` writes four kinds of messages: what the host says, what players say, where things
-moved to, and input. Quasar still does the sending, joining, and repeating of what got lost.
-So the *messages* are yours, but the packets around them are not: programs
-that weren't made with Quasar can't join. For that, use the parts in
-[Networking](networking.md).
-
-Put `Checked(…)` around a new format, for files (`saves::Checked`) and for messages
-(`multiplayer::wire::Checked`). It reads everything back at once and complains if something is lost.
-
-## Is it still the same?
-
-It needs the feature `check` of the `quasar` crate; the names are in
-`quasar::test::check`.
-
-**Both versions in one test:**
+A `NetFormat` converts the four kinds of multiplayer message to bytes and back:
+events from the host, events from players, movement, and input. Quasar still
+handles connections and resends lost messages. This changes only what is inside
+the packets, so programs that don't use Quasar still can't join. To implement
+another protocol, use the [networking crates](networking.md) directly.
 
 ```rust
+use quasar::systems::multiplayer::wire::{Checked, NetFormat};
+
+#[derive(Debug)]
+struct OurMessages;
+
+impl NetFormat for OurMessages {
+    // Override write_from_host and read_from_host, for example.
+}
+
+app.add_plugins(MultiplayerPlugin {
+    version: 2, // raise it so that older versions of the game can't join
+    format: std::sync::Arc::new(Checked(OurMessages)),
+    ..Default::default()
+});
+```
+
+`Checked` reads back everything it writes and fails if something was lost. Use
+it in tests and while you develop a format. There is one for save formats too,
+in `quasar::systems::saves`.
+
+## Comparing two versions
+
+The `check` feature compares two versions of a game after every tick. It looks
+at every registered component of every entity and at every block and light
+level, and reports the first difference:
+
+```text
+tick 5: Transform.translation[0] of ball is 10.5, should be 10.0
+```
+
+### Both versions in one test
+
+<!-- sample: fn old_game() -> App { App::new() } fn new_game() -> App { App::new() } -->
+```rust
+use quasar::test::check::{Compared, SideBySide};
+
 let mut both = SideBySide::new(old_game(), new_game(), Compared::new());
-if let Err(wrong) = both.run(2000) {
-    panic!("{wrong}");
+if let Err(difference) = both.run(2000) {
+    panic!("{difference}");
 }
 ```
 
-```text
-tick 1: block of the cell (3, 1, -2) of land is stone, should be dirt
-```
+`run_with` also lets you feed the same input to both.
 
-`run_with` presses the same keys in both.
+### Against a recording
 
-**Against a recording**, when the old version isn't there any more:
+If you can't run both versions in one program, record the old one and compare
+the new one with the file:
 
+<!-- sample: let recording = true; -->
 ```rust
-app.add_plugins(CheckPlugin::record("fox.jsonl", Compared::new()));   // before the change
-app.add_plugins(CheckPlugin::against("fox.jsonl", Compared::new()));  // after it
+use quasar::test::check::{CheckPlugin, Compared};
+
+if recording {
+    app.add_plugins(CheckPlugin::record("run.jsonl", Compared::new()));
+} else {
+    app.add_plugins(CheckPlugin::against("run.jsonl", Compared::new()));
+}
 ```
 
-The first difference is printed, and `Check::result()` has it for a test. A recording is
-readable text: a line for each tick with what changed in it.
+The first difference is printed, and `Check::result()` returns it for a test. A
+recording is a text file with the changes of each tick on one line.
 
-**What is compared** is every registered component of every entity, and each block and light
-level of the block worlds, to the last digit. Tell `Compared` what else counts
-(`resource`), or what doesn't (`without`, `only`, `without_light`). When the two versions call their
-things differently, `named` gives them names. Give what is random a fixed seed in both,
-and let nothing go by the real clock.
+### What is compared
 
-**An old game that has nothing of Quasar** can take part too. Tell with `with` what its
-things are like in the words of the new one. The
-[test game](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-systems/tests/parts)
-does it: `old.rs` is a game in one struct that works out its light by hand, and the new one has
-the same rules on Quasar's plugins. They are the same in every block, light level and step for 60
-ticks, after which one wrong block is put in and found.
+Both versions need the same random seed and must not depend on real time. Adjust
+the comparison with `Compared`:
 
-## Checking one part while you play
+| Method | Effect |
+|---|---|
+| `only`, `without` | Compares only these components, or leaves some out |
+| `resource` | Also compares a resource |
+| `without_blocks`, `without_light` | Leaves out block worlds, or just their light |
+| `named` | Gives entities the same name in both versions, if Quasar can't match them itself |
+| `with` | Describes the state of a game that doesn't use Quasar's components |
 
-You have a faster terrain generator and want to be sure of it:
+With `with`, even a game that was written without Quasar can be compared with
+its port. The [test
+game](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-test/tests/parts)
+does this.
 
+### Checking one part
+
+To test a new terrain generator, light rule or mesher on its own, run the old
+one next to it. `check_source` makes every chunk with both and records where
+they differ:
+
+<!-- sample: skip, OldGround and NewGround stand for two VoxelSource types -->
 ```rust
 let found = Mismatches::default();
-terrains.always(move |_, setup| Ok(setup.check_source(OldGround, &found)));
+let report = found.clone();
+terrains.always(move |_, setup| {
+    Ok(setup.with_source(NewGround).check_source(OldGround, &report))
+});
 ```
 
-Both now make every chunk. The world gets yours, and `found` gets the first cell of each chunk where
-they don't agree. `check_light` and `check_mesher` do the same for the
-others. It takes twice the time, so leave it out of the finished game.
-
-## What it costs
-
-Comparing is for tests: it looks at everything, every tick. A chunk that didn't change is not
-looked at again. Without the plugin there is no cost at all, and your own format or light rules are
-one call away from the engine's.
+The world uses the new one. `found.all()` lists the mismatches, up to 100.
+`check_light` and `check_mesher` work the same way. Everything is computed
+twice, so remove the check from the finished game.

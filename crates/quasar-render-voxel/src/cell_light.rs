@@ -1,8 +1,11 @@
 //! Light per cell for uploaded geometry ([`VoxelRenderer::set_chunk_light`])
 //! and for other grids ([`VoxelRenderer::set_light_reaches`]).
-use super::*;
-use quasar_math::DMat3;
-use quasar_voxel::LightBrick;
+use crate::{ChunkKey, VoxelRenderer};
+use quasar_frame::{Gpu, GraphicsResult, error};
+use quasar_math::{DMat3, DVec3, IVec3, Vec3};
+use quasar_voxel::{FxHashMap, GridId, GridTransform, LightBrick};
+use std::collections::HashMap;
+use vulkanic_gal::*;
 
 /// The light of one grid as it counts on others: see
 /// [`VoxelRenderer::set_light_reaches`].
@@ -10,7 +13,8 @@ use quasar_voxel::LightBrick;
 pub struct LightReach {
     /// The grid that has the light. It has to be [placed](VoxelRenderer::set_grid).
     pub of: GridId,
-    /// The only grid it counts on, or `None` for all others.
+    /// The only grid it counts on, or `None` for all others. Of several for
+    /// the same grid, the first one in the list counts.
     pub on: Option<GridId>,
     /// Which chunks of `of`, the first one and one past the last. Those
     /// without [light](VoxelRenderer::set_chunk_light) are open sky.
@@ -53,6 +57,8 @@ pub(crate) struct CellLights {
     /// with where each begins. Made again after `slots` changed.
     tables: Vec<u32>,
     starts: Vec<u32>,
+    /// The cells along a chunk's edge, for each of `reaches`.
+    edges: Vec<u32>,
     tables_old: bool,
 }
 
@@ -85,17 +91,23 @@ impl CellLights {
     fn look_up(&mut self) {
         self.tables.clear();
         self.starts.clear();
+        self.edges.clear();
         for reach in &self.reaches {
             self.starts.push(self.tables.len() as u32);
             let (min, max) = reach.chunks;
+            let mut edge = 0;
             for z in min.z..max.z {
                 for y in min.y..max.y {
                     for x in min.x..max.x {
                         let key = ChunkKey::new(reach.of, IVec3::new(x, y, z));
-                        self.tables.push(self.instance(key)[0]);
+                        let [first, cells] = self.instance(key);
+                        self.tables.push(first);
+                        edge = edge.max(cells);
                     }
                 }
             }
+            // Without any light the size makes no difference.
+            self.edges.push(edge.max(1));
         }
         self.tables_old = false;
     }
@@ -121,8 +133,7 @@ impl CellLights {
             let Some((at, cell)) = place(reach.of) else {
                 continue;
             };
-            let key = |c| ChunkKey::new(reach.of, c);
-            let edge = self.slots.get(&key(reach.chunks.0)).map_or(16, |s| s.edge);
+            let edge = self.edges[i];
             let turn = DMat3::from_quat(at.rotation.inverse()) * cell.recip();
             let from = turn * (camera - at.position) - (reach.chunks.0 * edge as i32).as_dvec3();
             for row in 0..3 {
@@ -161,8 +172,9 @@ impl CellLights {
         }
     }
 
-    fn make_room(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
-        let need = u64::from(self.end) * 4;
+    /// Makes the buffer hold `words` words.
+    fn make_room(&mut self, gpu: &Gpu, words: u32) -> GraphicsResult<()> {
+        let need = u64::from(words) * 4;
         let have = self.buffer.as_ref().map_or(0, |b| b.size());
         if need <= have {
             return Ok(());
@@ -196,7 +208,7 @@ impl VoxelRenderer {
     /// moving grid, `LightEngine::brick` for the world around it.
     ///
     /// The light counts for one unit of the geometry each (a cell, or 2, 4,
-    /// ... in a [coarser level](ChunkPlacement::scale)), from the chunk's
+    /// ... in a [coarser level](crate::ChunkPlacement::scale)), from the chunk's
     /// corner. It may come before the geometry, and stays when that is
     /// uploaded again. [`remove`](Self::remove) and
     /// [`clear_chunk_light`](Self::clear_chunk_light) take it away.
@@ -204,9 +216,12 @@ impl VoxelRenderer {
     /// It is also what other grids get, if it [reaches](Self::set_light_reaches)
     /// them.
     ///
-    /// The built-in shading and all [programs](VoxelPrograms) see it in the
+    /// The built-in shading and all [programs](crate::VoxelPrograms) see it in the
     /// same places as baked light: see [`VoxelPrograms`]. As with baked
     /// light, the built-in shading needs [`VoxelShading::voxel_light`].
+    ///
+    /// [`VoxelPrograms`]: crate::VoxelPrograms
+    /// [`VoxelShading::voxel_light`]: crate::VoxelShading::voxel_light
     pub fn set_chunk_light(
         &mut self,
         gpu: &Gpu,
@@ -219,20 +234,20 @@ impl VoxelRenderer {
         let slot = match lights.slots.get(&key) {
             Some(slot) if slot.edge == edge => *slot,
             _ => {
+                let first = match lights.free.get_mut(&size).and_then(Vec::pop) {
+                    Some(first) => first,
+                    None => {
+                        let first = lights.end.max(HEAD);
+                        let had = lights.buffer.clone();
+                        lights.make_room(gpu, first.saturating_add(size))?;
+                        lights.end = first + size;
+                        if had != lights.buffer {
+                            self.resources_generation += 1;
+                        }
+                        first
+                    }
+                };
                 lights.drop_slot(key, self.frame);
-                let first = lights.free.get_mut(&size).and_then(Vec::pop);
-                let first = first.unwrap_or_else(|| {
-                    lights.end = lights.end.max(HEAD) + size;
-                    lights.end - size
-                });
-                let had = lights.buffer.clone();
-                if let Err(e) = lights.make_room(gpu) {
-                    lights.free.entry(size).or_default().push(first);
-                    return Err(e);
-                }
-                if had != lights.buffer {
-                    self.resources_generation += 1;
-                }
                 let slot = Slot { first, edge };
                 lights.slots.insert(key, slot);
                 lights.tables_old = true;

@@ -48,7 +48,7 @@ tempfile.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 quasar-icons.workspace = true
 quasar-pictures.workspace = true
-quasar-frame = { workspace = true, features = ["vulkan", "diagnostics"] }
+quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }
 vulkanic-gal = { workspace = true, features = ["vulkan"] }
 

@@ -67,6 +67,6 @@ The models are by [Kenney](https://kenney.nl) (CC0); [assets/README.md](assets/R
 lists them. `--asset-root PATH` plays with a changed copy. Sounds, walls and
 floors are made in code.
 
-Guides: [3D lighting](../../docs/lighting-3d.md), [Shadows](../../docs/shadows-3d.md),
-[3D collision](../../docs/collision-3d.md) and [Networking](../../docs/networking.md).
+Guides: [3D lighting](../../docs/render-3d-library.md), [Shadows](../../docs/render-3d-library.md),
+[3D collision](../../docs/physics.md) and [Networking](../../docs/networking.md).
 All examples: [docs/examples.md](../../docs/examples.md).

@@ -13,8 +13,6 @@ gles = ["vulkanic-gal/gles"]
 metal = ["vulkanic-gal/metal"]
 dx12 = ["vulkanic-gal/dx12"]
 native = ["vulkanic-gal/vulkan", "vulkanic-gal/metal", "vulkanic-gal/dx12", "vulkanic-gal/gles"]
-# Kept for compatibility; frame diagnostics need no extra crate.
-diagnostics = []
 png = ["dep:png"]
 
 [dependencies]

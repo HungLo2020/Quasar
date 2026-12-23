@@ -1,37 +1,45 @@
 # quasar-render-graph
 
-The frame composer: one frame on one GPU device, drawn by ordered
-features from any renderer, from one extracted snapshot.
+Combines several renderers into one frame for [Quasar](../../README.md). A
+`Composer` runs features in order, such as a 3D world, a shader pack and a HUD.
+Each feature reads a snapshot of the frame's data, so the frame can be drawn on
+another thread while the game simulates the next one.
 
-* `RenderSnapshot`: per-frame data extracted from the simulation,
-  keyed by type. Features read only the snapshot, never the game state,
-  so the next tick can run while the GPU work is recorded.
-* `RenderFeature`: one step of the frame (a 3D world pass, a voxel
-  terrain pass, a 2D HUD, a raw wgpu pass via `RawPass`). Features run
-  in `(order, insertion)` order and return command buffers.
-* `Composer`: the ordered features, with a per-feature report of
-  command buffers, CPU time and stats.
-* `SubmitThread`: an optional thread that owns the GPU, the composer
-  and the output and does every GPU call, one frame in flight. The
-  composer is built on that thread, so features need not be `Send`.
-* `pipeline`: data-defined full-screen pass pipelines (shader packs)
-  loaded from JSON and WGSL, run after the features.
-* `passes`: full-screen passes with the game's own programs, binding
-  numbers and uniform bytes: SPIR-V (feature `spirv`), a naga module or
-  WGSL. For shaders that already exist, such as GLSL packs.
-* `runtime` (feature): `Extract` systems fill `runtime::Extracted`,
-  the `Render` schedule composes it inline or on the submit thread.
+```rust
+use quasar_frame::{Gpu, OffscreenTarget};
+use quasar_render_graph::{Composer, OwnedSnapshot, RawPass};
 
-[`quasar-render-standard`](../quasar-render-standard/README.md) composes frames of
-Quasar's own components with it.
+struct Score(u32);
 
-## Using it
+let gpu = Gpu::headless()?;
+let target = OffscreenTarget::new(&gpu, 1280, 720)?;
+let mut composer = Composer::new();
+composer.add(100, RawPass::new("hud", |ctx| {
+    let _score = ctx.snapshot.get::<Score>();
+    let encoder = ctx.gpu.encoder("hud");
+    // Record passes into `ctx.target`.
+    Ok(vec![encoder.finish()])
+}));
+
+let mut snapshot = OwnedSnapshot::new(0);
+snapshot.insert(Score(3));
+let picture = composer.render_offscreen(&gpu, &target, &snapshot.view())?;
+```
 
 ```toml
-[dependencies]
 quasar-render-graph = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `render-graph` feature (`quasar::render_graph`).
+The `pipeline` module runs shader packs written in JSON and WGSL. The `passes`
+module runs full-screen passes with shaders you already have.
 
-Guide: [Frame composer](../../docs/render-graph.md). All crates: [docs/crates.md](../../docs/crates.md).
+| Feature | Adds |
+|---|---|
+| `runtime` | A plugin for `quasar-runtime` apps |
+| `window` | The same, drawing to the app's window |
+| `spirv` | SPIR-V shaders in `passes` |
+| `pictures` | JPEG, WebP, GIF and BMP images besides PNG |
+
+In the `quasar` crate, use the `render-graph` feature.
+
+Guide: [The renderer](../../docs/render-graph.md)

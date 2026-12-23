@@ -95,7 +95,9 @@ pub struct CellVisit {
 }
 
 /// DDA traversal (Amanatides–Woo) through unit cells. `visit` decides hits;
-/// traversal is exact and deterministic under `tie`.
+/// traversal is exact and deterministic under `tie`. A direction, origin or
+/// distance that is not finite hits nothing, and no ray is followed for more
+/// than 2^24 units.
 pub fn traverse(
     origin: Vec3,
     direction: Vec3,
@@ -107,6 +109,8 @@ pub fn traverse(
     if !(length.is_finite() && length > 0.0 && origin.is_finite() && max_distance.is_finite()) {
         return None;
     }
+    // Further out, an `f32` can't tell one cell from the next.
+    let max_distance = max_distance.min(16_777_215.0);
     let dir = direction / length;
     let mut cell = origin.floor().as_ivec3();
     let step = IVec3::new(sign(dir.x), sign(dir.y), sign(dir.z));
@@ -182,7 +186,9 @@ fn axis_t(distance: f32, d: f32) -> f32 {
 
 impl<L: ChunkLayout> Volume<L> {
     /// First voxel along the ray for which `solid(voxel, value)` holds.
-    /// Chunks whose channel is uniform and not solid are skipped quickly.
+    /// In a chunk with the same value everywhere, `solid` is asked once and
+    /// the chunk skipped if it says no. So it may only go by the position
+    /// where values differ; use [`traverse`] to go by the position alone.
     pub fn raycast<T: Value>(
         &self,
         channel: ChannelId<T>,
@@ -263,7 +269,7 @@ impl<L: ChunkLayout> Volume<L> {
         step: f32,
     ) -> Option<(RayHit, Vec3)> {
         let dir = direction.normalize_or_zero();
-        if dir == Vec3::ZERO || step.is_nan() || step <= 0.0 {
+        if dir == Vec3::ZERO || !max_distance.is_finite() || step.is_nan() || step <= 0.0 {
             return None;
         }
         let mut t = 0.0;
@@ -282,6 +288,9 @@ impl<L: ChunkLayout> Volume<L> {
         }
         while t < max_distance {
             let next = (t + step).min(max_distance);
+            if next == t {
+                return None; // the steps are lost in rounding this far out
+            }
             let value = self.sample_density(channel, origin + dir * next);
             if value >= 0.0 {
                 let (mut lo, mut hi) = (t, next);
@@ -326,7 +335,7 @@ impl<L: ChunkLayout> Volume<L> {
     ) -> bool {
         let mut cursor = Cursor::default();
         let lo = min.floor().as_ivec3();
-        let hi = (max - Vec3::splat(1e-5)).floor().as_ivec3();
+        let hi = max.ceil().as_ivec3() - IVec3::ONE;
         for y in lo.y..=hi.y {
             for z in lo.z..=hi.z {
                 for x in lo.x..=hi.x {
@@ -341,7 +350,9 @@ impl<L: ChunkLayout> Volume<L> {
     }
 
     /// Sweeps the box `[min, max)` by `delta` and returns the first contact
-    /// fraction in `[0, 1]` with the face of the solid cell that was hit.
+    /// fraction in `[0, 1]` with the face of the solid cell that was hit. A
+    /// cell that the box touches and moves into is hit at 0; one that it
+    /// already overlaps is not hit.
     pub fn sweep_aabb<T: Value>(
         &self,
         channel: ChannelId<T>,
@@ -385,12 +396,16 @@ impl<L: ChunkLayout> Volume<L> {
                             std::mem::swap(&mut t0, &mut t1);
                             f = Face::from_index(axis * 2 + 1).unwrap();
                         }
-                        if t0 > t_enter {
+                        // Resting against the cell, but for rounding.
+                        if t0 < 0.0 && t0 * d.abs() >= -1e-6 * (1.0 + s.abs()) {
+                            t0 = 0.0;
+                        }
+                        if t0 > t_enter || (t0 == t_enter && face.is_none()) {
                             t_enter = t0;
                             face = Some(f);
                         }
                         t_exit = t_exit.min(t1);
-                        if t_enter > t_exit {
+                        if t_enter >= t_exit {
                             hit = false;
                             break;
                         }
@@ -524,7 +539,7 @@ impl<L: ChunkLayout> Volume<L> {
         mut boxes: impl FnMut(IVec3, T, &mut Vec<DAabb>),
     ) -> Option<BoxHit> {
         let length = direction.length();
-        if length == 0.0 || !length.is_finite() || max_distance.is_nan() {
+        if length == 0.0 || !length.is_finite() || !max_distance.is_finite() {
             return None;
         }
         let dir = direction / length;
@@ -673,6 +688,30 @@ mod tests {
         let mut schema = Schema::new();
         let block = schema.channel("block", StorageKind::Paletted, 0u16);
         (Volume::new(schema), block)
+    }
+
+    #[test]
+    fn rays_without_an_end_come_back() {
+        let mut schema = crate::Schema::new();
+        let block = schema.channel("block", crate::StorageKind::Paletted, 0u16);
+        let density = schema.channel("density", crate::StorageKind::Dense, -127i8);
+        let volume = Volume::<crate::Cube16>::new(schema);
+        let from = Vec3::splat(0.5);
+        for far in [f32::INFINITY, f32::NAN] {
+            let hit = volume.raycast_density(density, from, Vec3::X, far, 0.25);
+            assert_eq!(hit, None);
+            let boxes = |_, _, _: &mut Vec<DAabb>| {};
+            let hit = volume.raycast_boxes(block, from.as_dvec3(), DVec3::X, f64::from(far), boxes);
+            assert_eq!(hit, None);
+        }
+        // Past 2^24, adding 1 to a distance does nothing.
+        let mut cells = 0;
+        let hit = traverse(from, Vec3::X, f32::MAX, TieBreak::default(), |_| {
+            cells += 1;
+            CellHit::Miss
+        });
+        assert_eq!(hit, None);
+        assert!(cells < 17_000_000, "{cells}");
     }
 
     #[test]
@@ -935,5 +974,32 @@ mod tests {
         );
         assert_eq!(count, 4);
         assert_eq!(order[1], IVec3::new(1, 0, 0), "x fastest");
+    }
+
+    #[test]
+    fn a_box_against_a_wall_does_not_go_through_it() {
+        let mut schema = Schema::new();
+        let block = schema.channel("block", StorageKind::Paletted, 0u16);
+        let mut volume = Volume::<Cube16>::new(schema);
+        for x in [1, 300] {
+            volume.set(block, IVec3::new(x, 0, 0), 1);
+        }
+        let solid = |_: IVec3, v: u16| v != 0;
+        for wall in [1.0f32, 300.0] {
+            for size in [1.0f32, 0.6, 0.3] {
+                let max = Vec3::new(wall, 0.9, 0.9);
+                let min = Vec3::new(wall - size, 0.1, 0.1);
+                let sweep = |delta| volume.sweep_aabb(block, min, max, delta, solid);
+                assert_eq!(sweep(Vec3::X), Some((0.0, Face::NegX)));
+                assert_eq!(sweep(-Vec3::X * 0.1), None);
+                assert_eq!(sweep(Vec3::Y), None, "along it");
+                assert!(
+                    !volume.overlaps(block, min, max, solid),
+                    "{wall} only touches"
+                );
+                let into = Vec3::X * 0.01;
+                assert!(volume.overlaps(block, min + into, max + into, solid));
+            }
+        }
     }
 }

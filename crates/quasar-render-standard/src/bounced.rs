@@ -124,7 +124,7 @@ impl Bounced {
         Ok((renderer.binding(light.strength.min(1.0)), work))
     }
 
-    /// Whether the light changes no more, as far as one can see.
+    /// Whether the light has stopped changing visibly.
     pub fn is_settled(&self) -> bool {
         !self.is_loading()
     }

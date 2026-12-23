@@ -302,14 +302,18 @@ pub fn write_png(
     }
     let file = std::fs::File::create(path.as_ref())
         .map_err(|e| invalid(format!("{}: {e}", path.as_ref().display())))?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    let mut file = std::io::BufWriter::new(file);
+    let mut encoder = png::Encoder::new(&mut file, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder
         .write_header()
-        .and_then(|mut writer| writer.write_image_data(rgba))
+        .and_then(|mut writer| {
+            writer.write_image_data(rgba)?;
+            writer.finish()
+        })
         .map_err(|e| invalid(format!("PNG write: {e}")))?;
-    Ok(())
+    std::io::Write::flush(&mut file).map_err(|e| invalid(format!("PNG write: {e}")))
 }
 
 #[cfg(feature = "assets")]

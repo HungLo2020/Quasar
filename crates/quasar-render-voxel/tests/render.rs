@@ -245,8 +245,7 @@ fn translucent_chunks_blend_and_resort_when_the_camera_crosses_planes() {
         &[],
     );
     let c = pixel(&rgba, 32, 32);
-    // Linear 0.5 glass over red, written to a UNORM target as linear values.
-    // Linear 0.5 white glass (front face only) over red: (1, 0.5, 0.5).
+    // Written to a UNORM target as linear values: 0.5 white glass (front face only) over red: (1, 0.5, 0.5).
     assert!(
         c[0] == 255 && (120..=135).contains(&c[1]) && c[1] == c[2],
         "glass blends over red: {c:?}"
@@ -1176,6 +1175,31 @@ fn fs_program(in: VertexOutput, @builtin(front_facing) front: bool) -> PackOut {
         Ok(vec![prepared.commands])
     });
     assert!(result.is_err(), "compile errors come back as errors");
+
+    // What changed before the failed pass is drawn by the next one.
+    let aside = GridTransform::new(DVec3::new(300.0, 0.0, 0.0), DQuat::IDENTITY);
+    let mut renderer =
+        VoxelRenderer::new(&gpu, materials(&gpu), VoxelRendererConfig::default()).unwrap();
+    renderer.set_grid(GridId(7), aside, 1.0);
+    renderer.set_grid(GRID, GridTransform::default(), 1.0);
+    let mesh = greedy_mesh(&b, IVec3::ZERO);
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    let other = ChunkKey::new(GridId(7), IVec3::ZERO);
+    renderer.upload(&gpu, other, place, &mesh).unwrap();
+    let whole = VoxelPassOptions::default();
+    render(&gpu, &mut renderer, &cam, &unlit(), &whole, &[]);
+    let key = ChunkKey::new(GRID, IVec3::ZERO);
+    renderer.upload(&gpu, key, place, &mesh).unwrap();
+    let failed = OffscreenTarget::new(&gpu, SIZE, SIZE)
+        .unwrap()
+        .render(&gpu, |gpu, target| {
+            let light = Lighting::default();
+            let prepared = renderer.prepare(gpu, target, &cam, light, None, &unlit(), &broken)?;
+            Ok(vec![prepared.commands])
+        });
+    assert!(failed.is_err());
+    let (rgba, _) = render(&gpu, &mut renderer, &cam, &unlit(), &whole, &[]);
+    assert_eq!(pixel(&rgba, 32, 32), [255, 0, 0, 255], "the chunk is there");
 }
 
 #[test]
@@ -1629,16 +1653,8 @@ fn pre_encoded_uploads_from_worker_threads_draw_like_quad_uploads() {
     );
     assert_eq!(s.resorted_chunks, 0, "no sort keys: never re-sorted");
     let reversed: Vec<u32> = (0..quads).rev().collect();
-    assert!(
-        by_words
-            .set_translucent_order(&gpu, key, &reversed)
-            .unwrap()
-    );
-    assert!(
-        by_words
-            .set_translucent_order(&gpu, key, &reversed[1..])
-            .is_err()
-    );
+    assert!(by_words.set_translucent_order(key, &reversed).unwrap());
+    assert!(by_words.set_translucent_order(key, &reversed[1..]).is_err());
 }
 
 /// The same scene a very long way out looks the same.
@@ -1756,4 +1772,91 @@ fn grids_have_looks_of_their_own() {
     let at = ChunkPlacement::new(IVec3::ZERO);
     renderer.upload(&gpu, key, at, &mesh).unwrap();
     assert_eq!(look(&mut renderer), [DARK, DARK]);
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn far_tiles_stay_until_all_that_replace_them_are_there() {
+    use quasar_voxel_view::{FarConfig, FarTile};
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer =
+        VoxelRenderer::new(&gpu, materials(&gpu), VoxelRendererConfig::default()).unwrap();
+    let ground = |_x: i32, _z: i32, _step: i32| Column {
+        height: 3,
+        top: 2,
+        side: 2,
+    };
+    let config = FarConfig {
+        max_level: 3,
+        radius: 2,
+        ..FarConfig::default()
+    };
+    let mut far = FarTerrain::new(&mut renderer, GRID, config);
+    let start = [8.0, 8.0];
+    far.update(&gpu, &mut renderer, start, |_, _| false, &ground)
+        .unwrap();
+    while far
+        .update(&gpu, &mut renderer, start, |_, _| false, &ground)
+        .unwrap()
+        .pending
+        > 0
+    {}
+    // The camera moves, and only one tile is made per update.
+    far.budget = 1;
+    let near = |x: i32, z: i32| FarTile { level: 0, x, z };
+    let mut updates = 0;
+    loop {
+        let stats = far
+            .update(&gpu, &mut renderer, [100.0, 8.0], |_, _| false, &ground)
+            .unwrap();
+        for x in -8..16 {
+            for z in -8..8 {
+                let covering = far.tiles().iter().filter(|t| t.overlaps(near(x, z)));
+                assert_eq!(
+                    covering.count(),
+                    1,
+                    "column {x}, {z} after {updates} updates"
+                );
+            }
+        }
+        updates += 1;
+        if stats.pending == 0 {
+            break;
+        }
+    }
+    assert!(updates > 3, "it took several updates");
+    far.clear(&mut renderer);
+    assert!(far.tiles().is_empty());
+    let again = far
+        .update(&gpu, &mut renderer, start, |_, _| false, &ground)
+        .unwrap();
+    assert_eq!(again.uploaded, 1);
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn an_overlay_on_an_unknown_grid_is_not_drawn() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer =
+        VoxelRenderer::new(&gpu, materials(&gpu), VoxelRendererConfig::default()).unwrap();
+    renderer.set_grid(GRID, GridTransform::default(), 1.0);
+    let cam = camera(DVec3::new(8.0, 8.0, -12.0), DVec3::splat(8.0));
+    let mut lines = |grids: &[GridId]| {
+        let outline = |grid: &GridId| OverlayBox {
+            grid: *grid,
+            min: DVec3::splat(4.0),
+            max: DVec3::splat(12.0),
+            color: [1.0, 1.0, 0.0, 1.0],
+        };
+        let options = VoxelPassOptions {
+            overlays: grids.iter().map(outline).collect(),
+            ..Default::default()
+        };
+        let (rgba, _) = render(&gpu, &mut renderer, &cam, &unlit(), &options, &[]);
+        rgba.chunks(4).filter(|p| p[0] > 200).count()
+    };
+    let drawn = lines(&[GRID]);
+    assert!(drawn > 40);
+    assert_eq!(lines(&[GridId(99)]), 0);
+    assert_eq!(lines(&[GridId(99), GRID]), drawn);
 }

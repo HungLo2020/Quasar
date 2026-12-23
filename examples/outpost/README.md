@@ -43,6 +43,6 @@ cargo test -p outpost                      # builds a hut and fills a chest
 cargo test -p outpost -- --include-ignored # also draws it (needs a GPU)
 ```
 
-Guide: [Slots to drag from](../../docs/components.md#slots-to-drag-from) and
+Guide: [Slots to drag from](../../docs/game-ui.md#item-slots) and
 [Building](BUILDING.md). All examples:
 [docs/examples.md](../../docs/examples.md).

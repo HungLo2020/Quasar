@@ -1,6 +1,6 @@
 //! What to load, keep and unload around viewers.
 use quasar_math::{DVec3, IVec3, Vec3};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One viewer of a grid: position in grid voxel space plus ranges in chunks.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,7 +57,7 @@ pub struct StreamPlan {
 }
 
 /// Plans chunk residency for a set of viewers. Deterministic: priorities
-/// are distance (scaled down for chunks ahead of a viewer), then coordinate.
+/// are the distance to the nearest viewer (scaled down for chunks ahead of a viewer), then coordinate.
 #[derive(Clone, Debug, Default)]
 pub struct StreamingPlanner {
     pub budget: StreamBudget,
@@ -72,8 +72,8 @@ impl StreamingPlanner {
         let edge = edge as f64;
         let loaded_set: BTreeSet<(i32, i32, i32)> =
             loaded.iter().map(|c| (c.x, c.y, c.z)).collect();
-        let mut wanted: Vec<(i64, (i32, i32, i32))> = Vec::new();
-        let mut desired = BTreeSet::new();
+        // How urgent each missing chunk is, for the viewer that needs it most.
+        let mut wanted: BTreeMap<(i32, i32, i32), i64> = BTreeMap::new();
         for viewer in viewers {
             let centre = (viewer.position / edge).floor().as_ivec3();
             let (ylo, yhi) = viewer
@@ -90,9 +90,6 @@ impl StreamingPlanner {
                             continue;
                         }
                         let key = (x, y, z);
-                        if !desired.insert(key) {
-                            continue;
-                        }
                         if loaded_set.contains(&key) {
                             continue;
                         }
@@ -103,12 +100,17 @@ impl StreamingPlanner {
                             let ahead = forward.dot(offset.normalize());
                             distance *= 1.25 - 0.5 * ahead.max(0.0);
                         }
-                        wanted.push(((distance * 16.0) as i64, key));
+                        let priority = (distance * 16.0) as i64;
+                        wanted
+                            .entry(key)
+                            .and_modify(|p| *p = priority.min(*p))
+                            .or_insert(priority);
                     }
                 }
             }
         }
-        wanted.sort();
+        let mut wanted: Vec<_> = wanted.into_iter().map(|(key, p)| (p, key)).collect();
+        wanted.sort_unstable();
         let remaining = wanted.len().saturating_sub(self.budget.max_loads);
         let load = wanted
             .into_iter()

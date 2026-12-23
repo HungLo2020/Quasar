@@ -130,7 +130,7 @@ impl std::fmt::Debug for Land {
     }
 }
 
-/// How often one brush can reach across, in points. More would take seconds.
+/// The widest radius of a brush, in points. More would take seconds.
 const WIDEST: f32 = 1024.0;
 
 impl Land {
@@ -251,15 +251,20 @@ impl Land {
 
     /// The height of a point.
     pub fn point(&self, i: i32, j: i32) -> f32 {
-        let (x, z) = self.held(i, j);
+        let (i, j) = self.held(i, j);
+        let (x, z) = self.place(i, j);
         self.shape.height(x, z) + self.changes.raised(i, j)
     }
 
-    /// Where a point is. Beyond the end it is where the end is.
-    fn held(&self, mut i: i32, mut j: i32) -> (f32, f32) {
-        if let Some([w, d]) = self.half {
-            (i, j) = (i.clamp(-w, w), j.clamp(-d, d));
+    /// The nearest point that is part of it: beyond the end, the last one.
+    fn held(&self, i: i32, j: i32) -> (i32, i32) {
+        match self.half {
+            Some([w, d]) => (i.clamp(-w, w), j.clamp(-d, d)),
+            None => (i, j),
         }
+    }
+
+    fn place(&self, i: i32, j: i32) -> (f32, f32) {
         (i as f32 * self.spacing, j as f32 * self.spacing)
     }
 
@@ -272,7 +277,7 @@ impl Land {
         self.shape.hole(middle(i), middle(j))
     }
 
-    fn cell(&self, x: f32, z: f32) -> (i32, i32, f32, f32) {
+    pub(crate) fn cell(&self, x: f32, z: f32) -> (i32, i32, f32, f32) {
         let (x, z) = (x / self.spacing, z / self.spacing);
         let (i, j) = (x.floor(), z.floor());
         (i as i32, j as i32, x - i, z - j)
@@ -287,34 +292,20 @@ impl Land {
     /// The height at a place, whether or not a hole is there, and which way
     /// the ground faces.
     pub fn surface(&self, x: f32, z: f32) -> (f32, Vec3) {
-        let (i, j, u, v) = self.cell(x, z);
-        let near = self.point(i, j);
-        let far = self.point(i + 1, j + 1);
-        // The cells are split from this corner to the one across, as they
-        // are drawn and collided with.
-        let (along_x, along_z) = if u > v {
-            let side = self.point(i + 1, j);
-            (side - near, far - side)
-        } else {
-            let side = self.point(i, j + 1);
-            (far - side, side - near)
-        };
-        let normal = Vec3::new(-along_x, self.spacing, -along_z).normalize();
-        (near + along_x * u + along_z * v, normal)
+        surface_of(self.spacing, self.cell(x, z), |i, j| self.point(i, j))
     }
 
     /// Which way the ground faces around a point, looking `step` points to
     /// each side.
     pub(crate) fn facing(&self, i: i32, j: i32, step: i32) -> Vec3 {
-        let across = self.point(i + step, j) - self.point(i - step, j);
-        let along = self.point(i, j + step) - self.point(i, j - step);
-        Vec3::new(-across, 2.0 * step as f32 * self.spacing, -along).normalize()
+        facing_of(self.spacing, (i, j), step, |i, j| self.point(i, j))
     }
 
     /// What lies at a point with a known height and facing, before
     /// [`Self::amounts`].
     pub(crate) fn layers(&self, i: i32, j: i32, height: f32, normal: Vec3) -> Layers {
-        let (x, z) = self.held(i, j);
+        let (i, j) = self.held(i, j);
+        let (x, z) = self.place(i, j);
         let slope = normal.y.clamp(-1.0, 1.0).acos().to_degrees();
         let mut layers = self.grounds.natural(x, z, height, slope);
         self.shape.cover(x, z, &self.grounds, &mut layers);
@@ -333,7 +324,8 @@ impl Land {
 
     /// How much of each ground there would be at a point with all of each.
     pub(crate) fn whole_cover(&self, i: i32, j: i32, height: f32, normal: Vec3) -> Cover {
-        let (x, z) = self.held(i, j);
+        let (i, j) = self.held(i, j);
+        let (x, z) = self.place(i, j);
         shown(self.layers(i, j, height, normal), &[1.0; MAX_GROUNDS], x, z)
     }
 
@@ -345,9 +337,11 @@ impl Land {
         self.grounds.grounds.get(most).map(|g| g.name.as_str())
     }
 
-    /// Where a ray first meets the ground from above.
+    /// Where a ray first meets the ground from above, at most a million units
+    /// away.
     pub fn cast_ray(&self, origin: Vec3, direction: Vec3, furthest: f32) -> Option<Hit> {
         let along = direction.try_normalize()?;
+        let furthest = furthest.min(1e6);
         let above = |t: f32| {
             let p = origin + along * t;
             p.y - self.surface(p.x, p.z).0
@@ -359,6 +353,10 @@ impl Land {
             // that is wider than this.
             let step = (gap.abs() * 0.4).clamp(self.spacing * 0.5, self.spacing * 32.0);
             let to = (from + step).min(furthest);
+            if to <= from {
+                // So far away that a step is lost in rounding.
+                break;
+            }
             let next = above(to);
             if gap >= 0.0 && next < 0.0 {
                 let (mut a, mut b) = (from, to);
@@ -384,17 +382,20 @@ impl Land {
         None
     }
 
-    /// Changes the ground, and returns where.
+    /// Changes the ground, and returns where. A stroke is one dab: heights
+    /// are kept in thousandths and paint in 255ths, so an effect smaller than
+    /// half of that is lost.
     pub fn apply(&mut self, brush: &Brush, stroke: &Stroke) -> Option<Area> {
         let radius = brush.radius.min(WIDEST * self.spacing);
         if radius.is_nan() || radius <= 0.0 || !brush.at.iter().all(|v| v.is_finite()) {
             return None;
         }
         let [x, z] = brush.at;
-        let point = |v: f32| (v / self.spacing).ceil() as i32;
+        let first = |v: f32| ((v - radius) / self.spacing).ceil() as i32;
+        let last = |v: f32| ((v + radius) / self.spacing).floor() as i32;
         let mut area = Area {
-            from: (point(x - radius), point(z - radius)),
-            to: (point(x + radius) - 1, point(z + radius) - 1),
+            from: (first(x), first(z)),
+            to: (last(x), last(z)),
         };
         if let Some([w, d]) = self.half {
             area.from = (area.from.0.max(-w), area.from.1.max(-d));
@@ -410,7 +411,7 @@ impl Land {
         };
         // Smoothing looks at how it was.
         let before = matches!(stroke, Stroke::Smooth(_)).then(|| self.clone());
-        let rough = Noise::new(self.unsaved.len() as u64 + 7);
+        let rough = Noise::new(7);
         let mut touched = false;
         for j in area.from.1..=area.to.1 {
             for i in area.from.0..=area.to.0 {
@@ -500,6 +501,41 @@ impl Land {
             self.changes.set_paint(i, j, new);
         }
     }
+}
+
+/// The height in a cell and which way the ground faces there, from the heights
+/// of its corners. `cell` is from [`Land::cell`].
+pub(crate) fn surface_of(
+    spacing: f32,
+    (i, j, u, v): (i32, i32, f32, f32),
+    mut point: impl FnMut(i32, i32) -> f32,
+) -> (f32, Vec3) {
+    let near = point(i, j);
+    let far = point(i + 1, j + 1);
+    // The cells are split from this corner to the one across, as they are
+    // drawn and collided with.
+    let (along_x, along_z) = if u > v {
+        let side = point(i + 1, j);
+        (side - near, far - side)
+    } else {
+        let side = point(i, j + 1);
+        (far - side, side - near)
+    };
+    let normal = Vec3::new(-along_x, spacing, -along_z).normalize();
+    (near + along_x * u + along_z * v, normal)
+}
+
+/// Which way the ground faces around a point, from the heights `step` points
+/// to each side.
+pub(crate) fn facing_of(
+    spacing: f32,
+    (i, j): (i32, i32),
+    step: i32,
+    mut point: impl FnMut(i32, i32) -> f32,
+) -> Vec3 {
+    let across = point(i + step, j) - point(i - step, j);
+    let along = point(i, j + step) - point(i, j - step);
+    Vec3::new(-across, 2.0 * step as f32 * spacing, -along).normalize()
 }
 
 /// What one sees of the layers when there is only some of each ground. The

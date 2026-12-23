@@ -1,38 +1,92 @@
 # Desktop programs
 
-A launcher, an editor or another tool can use Quasar the way a game does, and
-fit in with the desktop it runs on. Each part below is its own crate or
-setting; take the ones you need.
+You can use Quasar for launchers, mod managers, level tools and other desktop
+programs, not just games. This page covers what such a program needs from the
+desktop: its theme and fonts, file dialogs, icons, saving documents and running
+other programs.
+
 [Desktop Notes](https://github.com/HungLo2020/Quasar/tree/main/examples/desktop-notes)
-is a small program that uses most of them, and
-[Picture Shelf](https://github.com/HungLo2020/Quasar/tree/main/examples/picture-shelf)
-shows the pictures and the progress bar.
+is a small program that uses most of this.
 
 ![Desktop Notes: a menu, buttons with icons, a list of notes, settings and the open note](assets/desktop-notes.png)
 
-| You want | Use |
+A program like this usually runs on `quasar-app` and `quasar-ui`, without the ECS.
+See [App runner](app-runner.md) for the window and the main loop and [UI
+library](ui.md) for widgets. The other parts are separate crates, and features of
+`quasar`:
+
+| For | Crate | Feature of `quasar` |
+|---|---|---|
+| Theme, file dialogs, single instance | `quasar-desktop` | `desktop-services` |
+| Installed fonts | `quasar-text`, feature `system-fonts` | `system-fonts` |
+| Icons | `quasar-icons` | `icons` |
+| Covers and thumbnails | `quasar-pictures` | `pictures` |
+| Saving documents, standard folders | `quasar-storage` | `storage` |
+| Running other programs | `quasar-process` | `process` |
+| A text editor or a terminal | [Text editors and terminals](text-editors.md) | |
+
+**Linux is the tested platform.** The code for Windows and macOS compiles, but the
+features on this page have not been run there.
+
+## Sleeping while idle
+
+Start from `AppConfig::for_program`. It draws only when you ask and sleeps while
+nothing happens, so an open window uses no CPU:
+
+<!-- sample:
+use std::time::Duration; let mut shown = Vec::new(); let measure: &quasar_ui::ShapedTextMeasure = todo!();
+let context: &mut quasar_app::AppContext<'_> = todo!(); let ui: &quasar_ui::Ui = todo!(); -->
+```rust
+// In frame_update, after Ui::update:
+let picture = ui.paint_list(measure);
+if picture != shown {
+    shown = picture;
+    context.request_redraw();
+}
+// Wake up for the next change without input, such as a blinking caret.
+if let Some(seconds) = ui.next_change() {
+    context.wake_after(Duration::from_secs_f32(seconds.max(1.0 / 60.0)));
+}
+```
+
+Pass the full `context.elapsed` to `Ui::update`, also after a long sleep. When a
+background thread has something to show, call `wake` on a handle from
+`context.wake_handle()`. The samples below use that a lot.
+
+A window needs Vulkan or OpenGL on Linux, Direct3D 12 on Windows or Metal on macOS.
+Mesa's software renderer is fast enough for a program like this. If there is
+nothing to draw with, `FrameSurface::for_window` returns an error that says what to
+install. Show it to the user.
+
+## Standard folders
+
+`ProgramPaths` finds the user's folders for settings, data and caches on each
+system:
+
+```rust
+let paths = quasar_storage::ProgramPaths::discover("notes")?;
+let settings = paths.config.join("settings.json"); // ~/.config/notes/settings.json
+```
+
+| Field | For |
 |---|---|
-| No CPU use while nothing happens | [`AppConfig::for_program`](app-runner.md#desktop-programs) |
-| The window where it was, and an icon | [`WindowPlacement`, `WindowIcon`](window-identity.md#remembering-the-window-and-its-icon) |
-| Settings, data and cache in the usual folders | `quasar_storage::ProgramPaths` |
-| Forms, lists and long text boxes | [`quasar-ui` widgets](ui.md#widgets) |
-| Dark or light like the desktop | [`quasar_desktop::Appearance`](#dark-light-and-the-accent-colour) |
-| Fonts the person has installed | [`quasar_text::SystemFonts`](#installed-fonts) |
-| Icons on buttons and menus | [`quasar-icons`](#icons) |
-| Hundreds of covers or thumbnails | [`quasar-pictures`](#pictures-from-files) |
-| A progress bar and a cancel button | [Job progress](jobs.md#progress) |
-| A text or code editor, or a terminal | [Text editors and terminals](text-editors.md) |
-| The desktop's file picker | [`quasar_desktop::Picker`](#file-pickers) |
-| Files dropped on the window | [`FrameInput::take_dropped_files`](#files-dropped-on-the-window) |
-| One window, however often it is started | [`quasar_desktop::SingleInstance`](#one-window) |
-| To save the person's files without losing any | [`quasar_storage::save_file`](#saving-the-persons-files) |
-| To run other programs, with their output | [`quasar_process::Run`](#running-other-programs) |
+| `config` | Settings |
+| `data` | Files the program can't recreate |
+| `state` | Window size, recent files, logs |
+| `cache` | Files the program can recreate |
 
-## Dark, light and the accent colour
+`write_json` and `write_atomic` create missing folders and never leave a half-written
+file. To reopen the window where it was, save `GameWindow::placement()` and pass it
+to `WindowConfig::with_placement`.
 
-`AppearanceWatch` reads what the person chose in the desktop's settings and
-follows changes. `Theme::for_desktop` turns it into a theme.
+## Dark mode and accent color
 
+`AppearanceWatch` reads the desktop's settings and follows changes.
+`Theme::for_desktop` turns them into a UI theme:
+
+<!-- sample:
+use quasar_ui::{Color, Theme}; use quasar_desktop::{Appearance, AppearanceWatch};
+let context: &mut quasar_app::AppContext<'_> = todo!(); let ui: &mut quasar_ui::Ui = todo!(); -->
 ```rust
 let wake = context.wake_handle();
 let watch = AppearanceWatch::start(move || wake.wake());
@@ -41,113 +95,99 @@ let theme = |look: &Appearance| {
     let accent = look.accent.map(|[r, g, b]| Color::rgb(r, g, b));
     Theme::for_desktop(look.dark_or(true), accent)
 };
-ui.theme = theme(&watch.now());
+ui.set_theme(theme(&watch.now()));
 
 // In frame_update:
 if let Some(look) = watch.take_change() {
-    ui.theme = theme(&look);
+    ui.set_theme(theme(&look));
     context.request_redraw();
 }
 ```
 
-An accent that would be hard to read is moved toward the text colour until it
-is not. `Theme::light()` and `Theme::modern()` are the two bases, and
-`Theme::with_accent` works on any theme.
+If the accent color is hard to read on the background, the theme adjusts it.
+`Theme::with_accent` applies an accent to any other theme. `Appearance` also has the
+desktop's fonts and its high-contrast setting. Settings the desktop doesn't report
+are `None`.
 
-`Appearance` also has the desktop's fonts and whether it asks for high
-contrast. Anything a desktop does not say is `None`.
-
-- **Linux:** read from the desktop portal (`xdg-desktop-portal`), which KDE and
-  GNOME ship. Without one everything is `None`. A desktop that is slow to
-  answer never holds up the start: `start` waits at most 250 ms, and the look
-  then arrives as a change.
-- **Windows and macOS:** use `GameWindow::dark()` for dark or light, and winit's
-  `ThemeChanged` event for a change. `Appearance` says nothing there yet.
+On Linux this uses the desktop portal (`xdg-desktop-portal`), which KDE and GNOME
+include. On Windows and macOS use `GameWindow::dark()`, and winit's `ThemeChanged`
+event for changes; there is no accent color there yet.
 
 ## Installed fonts
 
-A game ships its fonts, so text looks the same everywhere. A desktop program
-usually wants the person's own font, and has to show file names in any script.
-Turn on `quasar-text`'s `system-fonts` feature:
+Games ship their fonts. A desktop program usually uses the user's font, and has to
+show file names in any script:
 
 ```rust
+use quasar_text::{FontStack, SystemFonts};
+
 let system = SystemFonts::scan();
 let mut fonts = FontStack::new();
 fonts.with_system_fonts(&system);
 let engine = fonts.build("en-US")?;
 ```
 
-Fonts you add yourself come first; the installed ones fill in what is missing.
-The default family is the desktop's own unless you set one.
-`system.find("Cantarell")` looks a name up, such as the one in
-`Appearance::font`, and `system.families()` lists what is installed, with
-fixed-width families marked, for a font menu. Font files are opened only when
-used. Scanning takes some milliseconds, so keep the `SystemFonts` rather than
-scan again.
+Fonts you add to the stack yourself take priority. `system.find("Cantarell")` looks
+up a family, such as the one in `Appearance::font`, and `system.families()` lists all
+of them for a font menu, with fixed-width ones marked. Scanning takes a few
+milliseconds, so keep the `SystemFonts`.
 
 ## Icons
 
-An icon has a name. Put one before the text of a button or label, on its own in
-a button without text, or on a menu item:
+`quasar-icons` has [about 70 line icons](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-icons/icons)
+for common toolbar and menu commands, and you can add SVG files of your own. Put one
+on a button, a label, a menu item or a list row by name:
 
+<!-- sample:
+use quasar_ui::{Icon, menu::MenuItem};
+let ui: &mut quasar_ui::Ui = todo!(); let save_button: quasar_ui::NodeId = todo!(); let play_button = save_button; -->
 ```rust
 ui.set_icon(save_button, Some(Icon::new("save")))?;
 ui.set_icon(play_button, Some(Icon::new("play").sized(24.0)))?;
-ui.set_access_name(play_button, Some("Play".into()))?; // no text to read out
-MenuItem::new("Open…", "open").icon("open").shortcut("Ctrl+O");
+ui.set_access_name(play_button, Some("Play".into()))?; // for screen readers
+let open = MenuItem::new("Open…", "open").icon("open").shortcut("Ctrl+O");
 ```
 
-An icon has the colour of the text beside it, also when disabled;
-`Icon::tinted` picks another. Turn on `quasar-ui`'s `icons` feature and prepare
-them where you prepare text:
+An icon takes the color of the text beside it. `Icon::tinted` sets another one; use
+`Color::WHITE` for a picture with colors of its own. Turn on `quasar-ui`'s `icons`
+feature and prepare the icons where you prepare the text:
 
+<!-- sample:
+use quasar_icons::IconSet; use quasar_window::WindowIcon;
+let ui: &quasar_ui::Ui = todo!(); let renderer: &mut quasar_ui::UiRenderer = todo!();
+let (mut state, gpu, mut textures): (quasar_render_2d::RenderState2D, &quasar_frame::Gpu, quasar_render_2d::Textures) = todo!();
+let svg: &[u8] = todo!(); let mut config: quasar_window::WindowConfig = todo!(); -->
 ```rust
 let mut icons = IconSet::builtin();
-icons.add_svg("my-app", include_bytes!("my-app.svg"))?;
+icons.add_svg("my-app", svg)?;
 
 // Each frame, after Ui::update:
 renderer.prepare_icons(&mut state, gpu, &mut textures, &ui, &mut icons)?;
-```
 
-The rows of a list can have icons too, with an indent and an arrow to fold them,
-for trees, layers and files:
-
-```rust
-ui.set_list_rows(list, vec![
-    ListRow { open: Some(true), icon: Some(Icon::new("folder")), ..ListRow::default() },
-    ListRow { indent: 16.0, icon: Some(Icon::new("file")), ..ListRow::default() },
-])?;
-```
-
-`Ui::list_row_at` says which part of which row is under the pointer, and
-`Ui::set_list_drop` shows where something dragged would land.
-
-Icons are drawn from the SVG for the window's scale, so they are sharp on every
-screen. The [built-in names](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-icons/icons)
-cover the usual toolbar and menu commands. For a picture in its own colours, use
-`.tinted(Color::WHITE)`. The window's own icon can come from the same set:
-
-```rust
+// The icon of the window:
 let picture = icons.render("my-app", 64).unwrap();
 config.icon = Some(WindowIcon::from_rgba(picture.size, picture.size, picture.rgba.clone())?);
 ```
 
-A game with its own renderer asks `Ui::icons()` which pictures to draw and finds
-them as `PaintCommand::Sprite` images.
+`Ui::set_list_rows` gives the rows of a list an icon, an indent and an arrow to fold
+them, for trees of files or layers. `Ui::list_row_at` says which part of a row is
+under the pointer, and `Ui::set_list_drop` marks where a dragged row will land.
 
 ## Pictures from files
 
-An `Image` widget can name a file. Those in view are read and shrunk to their
-size on background threads; until then, or if a file is broken, the widget shows
-a plain placeholder.
+`PictureLoader` loads and scales covers, thumbnails and screenshots in the
+background, for lists of hundreds of them. An `Image` widget shows a placeholder
+until its picture is ready:
 
 ![Picture Shelf: six covers in a row, one of them a placeholder, and a progress bar above](assets/picture-shelf.png)
 
+<!-- sample:
+use quasar_ui::Picture; use quasar_pictures::{PictureConfig, PictureLoader};
+let context: &mut quasar_app::AppContext<'_> = todo!(); let ui: &mut quasar_ui::Ui = todo!(); let image: quasar_ui::NodeId = todo!();
+let renderer: &mut quasar_ui::UiRenderer = todo!();
+let (mut state, gpu, mut textures): (quasar_render_2d::RenderState2D, &quasar_frame::Gpu, quasar_render_2d::Textures) = todo!(); -->
 ```rust
-let mut pictures = PictureLoader::new(PictureConfig {
-    memory: 64 << 20, // bytes to keep
-    ..Default::default()
-})?;
+let mut pictures = PictureLoader::new(PictureConfig::default())?;
 let wake = context.wake_handle();
 pictures.on_ready(move || wake.wake());
 
@@ -155,103 +195,97 @@ ui.set_picture(image, Some(Picture::new("covers/pong.png").cover()))?;
 
 // Each frame, after Ui::update and before painting:
 ui.load_pictures(&mut pictures);
-// Where you prepare text:
+// Where you prepare the text:
 renderer.prepare_pictures(&mut state, gpu, &mut textures, &mut pictures)?;
 ```
 
-- `cover()` fills the widget and cuts off two sides; without it the whole picture
-  shows.
-- What scrolls out of view before it is loaded is skipped. Recent pictures stay
-  until the memory limit is reached, then the ones unused for longest go. Those in
-  view always stay.
-- When the window is resized, the old size shows until the new one is ready.
-- `pictures.failures()` says which files failed and why. They are not tried again
-  until `pictures.forget(path)`; use that for a file that changed, too.
-- PNG and JPEG files work, and with the features `webp`, `gif` and `bmp` those
-  too. Photos are turned the way the camera was held. Very
-  large files are refused; the limits are in `PictureConfig`.
-- `with_reader` reads from somewhere else, such as an asset bundle.
+`cover()` fills the widget and crops the picture; without it the whole picture
+shows. Only pictures in view are loaded. Others are kept until they exceed
+`PictureConfig::memory`, 128 MB by default.
 
-Turn on `quasar-ui`'s `pictures-gpu` feature, or `pictures` if the game draws the
-interface itself. Without `quasar-ui`, call `PictureLoader::want` for each picture
-you show and draw the pixels your own way. When the GPU is replaced, call
-`pictures.clear()`.
+A broken file fails once and appears in `failures()`. Call `forget(path)` to load a
+file again, also after it changed. PNG and JPEG always work; the features `webp`,
+`gif` and `bmp` add more. `PictureLoader::with_reader` loads from something other
+than files.
+
+This needs `quasar-ui`'s `pictures-gpu` feature, which `quasar`'s `pictures` turns
+on. With your own UI, call `PictureLoader::want` for each picture you show.
+[Picture Shelf](https://github.com/HungLo2020/Quasar/tree/main/examples/picture-shelf)
+is a complete example, with a progress bar for a [background job](jobs.md).
 
 ## File pickers
 
+`Picker` opens the desktop's own dialogs. The window keeps running while one is open:
+
+<!-- sample:
+use quasar_desktop::{Pick, Picker, PickKind, PickRequest};
+fn open(p: &std::path::Path) {} fn show_error(e: quasar_desktop::PickerError) {}
+let context: &mut quasar_app::AppContext<'_> = todo!(); let window: &quasar_window::GameWindow = todo!(); -->
 ```rust
+let picker = Picker::system();
 let wake = context.wake_handle();
 let request = PickRequest::new(PickKind::OpenFile)
     .title("Open a note")
     .filter("Notes", &["txt", "md"])
     .parent(window.portal_parent());
-self.pick = Some(self.picker.ask(request, move || wake.wake()));
+let mut pick = Some(picker.ask(request, move || wake.wake()));
 
 // In frame_update:
-if let Some(answer) = self.pick.as_mut().and_then(|pick| pick.take()) {
-    self.pick = None;
+if let Some(answer) = pick.as_mut().and_then(|pick| pick.take()) {
+    pick = None;
     match answer {
-        Ok(paths) if paths.is_empty() => {} // cancelled
-        Ok(paths) => self.open(&paths[0]),
-        Err(error) => self.show_error(error),
+        Ok(paths) if paths.is_empty() => {} // canceled
+        Ok(paths) => open(&paths[0]),
+        Err(error) => show_error(error),
     }
 }
 ```
 
-`PickKind` is `OpenFile`, `OpenFiles`, `Folder` or `Save`. The window keeps
-running while the picker is open. On Linux this is the desktop's own picker,
-through the portal; on Windows and macOS it is the system's. Where there is no
-picker the answer is `PickerError::Unavailable`: offer a text box for the path.
+`PickKind` is `OpenFile`, `OpenFiles`, `Folder` or `Save`. A save dialog returns the
+path as the user typed it, so add a missing file extension yourself. If the desktop
+has no picker, the answer is `PickerError::Unavailable`; offer a text field for the
+path instead.
 
-A save picker returns the path as the person left it. Add the file extension
-yourself if it is missing.
-
-**Tests and agents** answer in advance, and no picker opens:
-
-- `Picker::scripted([vec!["/tmp/a.txt".into()], vec![]])` picks a file, then
-  cancels.
-- `QUASAR_PICKER_ANSWERS=answers.txt` does it for a finished program: one line
-  for each question, tabs between several paths, an empty line to cancel. Lines
-  can be added while the program runs.
+For tests, `Picker::scripted` takes the answers in advance. To script a finished
+program, set `QUASAR_PICKER_ANSWERS` to a text file with one answer a line: a path,
+several paths separated by tabs, or nothing to cancel.
 
 ## Files dropped on the window
 
+<!-- sample:
+fn open(p: &[std::path::PathBuf]) {} fn highlight(on: bool) {}
+let context: &mut quasar_app::AppContext<'_> = todo!(); -->
 ```rust
 // In frame_update:
 for drop in context.input.take_dropped_files() {
-    self.open(&drop.paths, drop.position);
+    open(&drop.paths); // drop.position is where they landed
 }
-self.show_target(!context.input.hovered_files().is_empty());
+highlight(!context.input.hovered_files().is_empty());
 ```
 
-`hovered_files` lists the files held over the window, and the cursor position
-follows the drag, so what is under the cursor can light up. A program that sleeps
-between events wakes up for all of this. Without `quasar-app`, call
-`GameWindow::follow_files` in each frame while `files_over` is true.
+`hovered_files` lists files that are being dragged over the window, and the cursor
+position follows the drag. If you use `quasar-window` without `quasar-app`, call
+`GameWindow::follow_files` each frame while `files_over` is true.
 
-Tests and agents write `cursor 40 30`, `hoverfile /tmp/a.txt` and
-`dropfile /tmp/a.txt` as [input commands](tools.md#playing-the-game).
+Dropping works on X11 and Wayland. On Wayland it needs `quasar-window`'s `wayland`
+feature, which is on by default.
 
-| System | |
-|---|---|
-| X11 | Works. Files that do not exist are not reported |
-| Wayland | winit 0.30 reports nothing there, so `quasar-window` listens for drags itself (feature `wayland`, on by default). Files are always copied, never moved |
-| Windows, macOS | winit names the files and Quasar asks for the pointer. Compiled, not run |
+## Single instance
 
-## One window
+`SingleInstance` lets a second launch hand its files to the window that is already
+open:
 
-A second launch can hand its files to the window that is already open:
-
+<!-- sample:
+fn open(p: &std::path::Path) {}
+let context: &mut quasar_app::AppContext<'_> = todo!(); let window: &quasar_window::GameWindow = todo!(); -->
 ```rust
 use quasar_desktop::{Claim, Launch, SingleInstance};
 
+// First thing in main:
 let instance = match SingleInstance::claim("org.example.notes", &Launch::current()) {
-    Ok(Claim::First(instance)) => Some(instance),
-    Ok(Claim::HandedOver) => return Ok(()),
-    Err(error) => {
-        eprintln!("{error}"); // better a second window than none
-        None
-    }
+    Ok(Claim::First(instance)) => instance,
+    Ok(Claim::HandedOver) => return Ok(()), // the open window has the files now
+    Err(error) => return Err(error.into()), // or open a second window
 };
 
 // Once there is a window:
@@ -261,64 +295,55 @@ instance.on_launch(move || wake.wake());
 // In frame_update:
 for launch in instance.launches() {
     for argument in &launch.arguments {
-        self.open(&launch.path(argument));
+        open(&launch.path(argument)); // relative to the second launch's folder
     }
     window.bring_forward(launch.token.as_deref());
 }
 ```
 
-- Claim before anything slow. A second launch of Desktop Notes ends after about
-  5 ms.
-- `launch.path` reads a relative path from the folder the second launch was made
-  in.
-- After a crash the next launch starts normally: the claim ends with the process.
-- Only the same person's launches are heard.
-- Use another name, or `claim_in` with a folder, for programs that may have one
-  window for each project.
+After a crash the next launch works normally. For one window per project, use a
+different name for each or `claim_in` with the project's folder. Some desktops don't
+let a program take the focus and highlight it in the taskbar instead. On macOS, files
+opened from Finder don't reach a program that is already running.
 
-`bring_forward` passes on the click that started the second launch, which is what
-desktops ask for before they let a program take the focus. Without one, for
-example from a terminal, some desktops only mark the window in the task bar. On
-macOS, files opened from Finder reach the running program in another way that
-winit 0.30 does not pass on.
+## Saving documents
 
-## Saving the person's files
+`write_json` is enough for your own settings. For the user's files, use `FileWatch`,
+which doesn't overwrite changes made by another program:
 
-A program's own settings can be written with `write_json`. A document belongs to
-the person, so more has to stay as it was:
-
+<!-- sample:
+let path = std::path::Path::new("a.txt"); let new_text: Vec<u8> = todo!(); -->
 ```rust
 use quasar_storage::{FileWatch, SaveOptions, SaveProblem};
 
-let mut file = FileWatch::new(&path)?;
-let text = std::fs::read(&path)?;
+let mut file = FileWatch::new(path)?;
+let text = std::fs::read(path)?;
+
 // About once a second, or when the window gets the focus:
 if file.check()?.is_some() {
-    // Another program changed or deleted the file.
+    // Another program changed or deleted the file: load it again or ask.
 }
+
 match file.save(&new_text, &SaveOptions::default()) {
     Ok(()) => {}
     Err(e) if e.problem == SaveProblem::Changed => {
-        // Ask: `file.overwrite(..)` keeps the program's text.
+        // Ask the user, then call `file.overwrite(..)` to keep your version.
     }
     Err(e) => eprintln!("{e}"),
 }
 ```
 
-- A failed save, for example on a full disk, leaves the old contents.
-- Permissions, owner and extended attributes stay, and links are followed.
-- What another program wrote in the meantime is not overwritten.
-- `SaveOptions` can keep a backup (`notes.txt~`) and, after asking, replace a
-  file that is marked read-only.
-- `SaveError::problem` says why it did not work: changed, removed, read-only, not
-  allowed, or failed.
-
-`save_file` does one save without watching. A file with several hard links is
-written in place, which is the one case where a power cut can leave it half
-written; a copy of the old contents then lies beside it.
+A failed save, for example on a full disk, leaves the old contents. Permissions,
+owner and symbolic links are kept. `SaveOptions` can keep a backup (`notes.txt~`)
+and replace a file that is marked read-only. `save_file` does a single save without
+a `FileWatch`.
 
 ## Running other programs
 
+`Run` starts a program without blocking and gives you its output line by line:
+
+<!-- sample:
+let (lines, output) = std::sync::mpsc::channel::<String>(); let context: &mut quasar_app::AppContext<'_> = todo!(); let wake = context.wake_handle(); let url = ""; let folder = std::path::PathBuf::new(); -->
 ```rust
 use quasar_process::{Ended, Run};
 use std::{process::Command, time::Duration};
@@ -331,74 +356,21 @@ let clone = Run::new(git)
     .on_end(move || wake.wake())
     .start()?;
 
-// On the cancel button:
-clone.stopper().stop();
-// Later:
+// In frame_update:
 if let Some(done) = clone.finished() {
     match done.ended {
         Ended::Exited if done.success() => {}
         _ => eprintln!("git {done}: {}", done.err_text()),
     }
 }
+
+// On the cancel button:
+clone.stopper().stop();
 ```
 
-- `start` returns at once; `run` waits for the end.
-- Cancelling, the time limit and dropping a running program stop everything it
-  started, not only the first process.
-- `input` gives it something to read. The output is kept too, up to a limit.
-- `find_program` finds a program without ever running one from the folder that
-  happens to be open.
+Stopping it, reaching the time limit and dropping `clone` also stop every program that
+it started. `run()` blocks until the end instead, and `input` sends text to the
+program.
 
-## Drawing only when needed
-
-`AppConfig::for_program` draws when you ask, so ask when the picture changed and
-sleep until the next change that needs no input, such as the caret's blink:
-
-```rust
-let picture = ui.paint_list(&measure);
-if picture != self.shown {
-    self.shown = picture;
-    context.request_redraw();
-}
-if let Some(seconds) = ui.next_change() {
-    context.wake_after(Duration::from_secs_f32(seconds.max(1.0 / 60.0)));
-}
-```
-
-Give `Ui::update` all of `context.elapsed`, also after a long sleep, or the caret
-blinks too slowly.
-
-## Weak or missing graphics drivers
-
-A window needs Vulkan or OpenGL on Linux, Direct3D 12 on Windows and Metal on
-macOS. Mesa's software drawing is enough for a program like this. With nothing
-at all, `FrameSurface::for_window` fails with a message that says what to
-install; print it or put it in your own error dialog.
-
-## What it costs
-
-Desktop Notes, release build, on Linux with software drawing only (no graphics
-card, 22 December 2026):
-
-| | Untouched window | Open note, caret blinking |
-|---|---:|---:|
-| Start to first picture | 0.13 to 0.3 s | 0.2 to 0.5 s |
-| CPU while idle (one core) | 0% | 3 to 6% |
-| Memory | 128 to 149 MB | 129 to 155 MB |
-
-About 55 MB of the memory is the program itself; most of the rest is Mesa's
-software driver, which a computer with a graphics card does not load. The program
-file is 23 MB. `examples/desktop-notes/budgets.json` keeps limits on all of
-these, and the full checks measure them.
-
-Picture Shelf scrolls through 1,000 covers (400 by 600 pixels each) in 600 frames
-on the same computer: half of the frames take about 17 ms and 99 of 100 under
-27 ms, drawing in software, and the covers never take more than their 32 MB.
-
-## What has been tested
-
-The Linux parts run in the full checks against a stand-in portal, and the
-window parts under X11. Dropped files and bringing the window forward were also
-tried by hand on Wayland, in Sway 1.9 with a GTK program as the other side. The
-Windows and macOS parts are compiled but have not
-been run.
+`find_program("git")` looks a program up in `PATH`. It skips relative entries, so
+opening an untrusted folder can't run a program from it.

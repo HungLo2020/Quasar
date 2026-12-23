@@ -50,62 +50,6 @@ fn indexed_validation_swaps_cycles_and_zero_are_explicit() {
     assert_eq!(&out[12..16], &[0, 0, 0, 255]); // Out of palette is transparent.
     textures.remove(a);
     assert!(canvas.validate(&textures).is_err());
-    assert!(Priority2D::new(1, 1).is_err());
-    assert!(Priority2D::new(3, 4).is_err());
-}
-fn priority_scene() -> (Canvas, Textures) {
-    let mut textures = Textures::default();
-    let bg = indexed(&mut textures, 4, 1, &[0, 1, 1, 1]);
-    let high = indexed(&mut textures, 4, 1, &[1, 1, 0, 0]);
-    let low = indexed(&mut textures, 4, 1, &[1, 1, 1, 0]);
-    let bgp = palette(&mut textures, &[[12, 16, 20, 255], [0, 100, 0, 255]]);
-    let red = palette(&mut textures, &[[0, 0, 0, 0], [255, 0, 0, 255]]);
-    let blue = palette(&mut textures, &[[0, 0, 0, 0], [0, 0, 255, 255]]);
-    let mut canvas = Canvas::new(4, 1).unwrap();
-    let pri = Priority2D::default();
-    canvas.set_palette(Some(PaletteBinding {
-        texture: bgp,
-        transparent_index: None,
-    }));
-    canvas.background_sprite(
-        Sprite::new(bg, Rect::new(0., 0., 4., 1.)),
-        SpriteTransform::default(),
-        pri,
-        Some(0),
-    );
-    canvas.set_palette(Some(PaletteBinding {
-        texture: red,
-        transparent_index: Some(0),
-    }));
-    canvas.priority_sprite(
-        Sprite::new(high, Rect::new(0., 0., 4., 1.)),
-        SpriteTransform::default(),
-        pri,
-        true,
-    );
-    canvas.set_palette(Some(PaletteBinding {
-        texture: blue,
-        transparent_index: Some(0),
-    }));
-    canvas.priority_sprite(
-        Sprite::new(low, Rect::new(0., 0., 4., 1.)),
-        SpriteTransform::default(),
-        pri,
-        false,
-    );
-    (canvas, textures)
-}
-#[test]
-fn micromages_doorway_and_jackal_hidden_oam_sprite_claim_pixels() {
-    let (canvas, textures) = priority_scene();
-    // High sprite behind scenery blocks lower sprite at x=1. Its hole at x=2
-    // allows the lower sprite through. Background index zero at x=0 is nonopaque.
-    assert_eq!(
-        reference::rasterize(&canvas, &textures).unwrap(),
-        vec![
-            255, 0, 0, 255, 0, 100, 0, 255, 0, 0, 255, 255, 0, 100, 0, 255
-        ]
-    );
 }
 fn conformance_scene(frame: u32) -> (Canvas, Textures) {
     let mut textures = Textures::default();
@@ -180,13 +124,8 @@ fn masks_are_pixel_level_clipped_and_reset_for_each_canvas() {
 #[cfg(feature = "gpu")]
 #[test]
 #[ignore = "native GPU pixel parity; run explicitly"]
-fn gpu_indexed_masks_priority_and_rgba_match_reference() {
+fn gpu_indexed_masks_and_rgba_match_reference() {
     let mut r = Renderer2D::headless().unwrap();
-    let (c, t) = priority_scene();
-    assert_eq!(
-        r.render_to_image(&c, &t).unwrap(),
-        reference::rasterize(&c, &t).unwrap()
-    );
     for frame in 0..6 {
         let (c, t) = conformance_scene(frame);
         let expected = reference::rasterize(&c, &t).unwrap();

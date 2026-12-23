@@ -1,4 +1,4 @@
-//! Normal-mapped materials on the same native forward-lighting pipeline.
+//! Normal-mapped materials on the same forward-lighting pipeline.
 use super::*;
 use quasar_math::Mat4;
 pub const DEFAULT_SURFACE_FRAGMENT_SHADER: &str = crate::DEFAULT_LIT_FRAGMENT_SHADER;
@@ -55,7 +55,8 @@ pub struct SurfaceMaterial {
     pub receives_shadows: bool,
     /// How it combines with what is behind it; `None` is
     /// [`BlendMode::Alpha`] for a transparent material and no blending for
-    /// an opaque one.
+    /// an opaque one. Draws of [`SurfaceRenderState3D::prepare_transparent`]
+    /// have their own instead.
     pub blend: Option<BlendMode>,
 }
 impl From<LitMaterial> for SurfaceMaterial {
@@ -87,7 +88,9 @@ impl<'a> SurfaceDraw3D<'a> {
     }
 }
 pub struct SurfaceRenderState3D {
-    pub(crate) lit: LitRenderState3D,
+    pub(crate) core: Core3D,
+    max_lights: usize,
+    options: LightingOptions,
     max_shadows: usize,
 }
 impl SurfaceRenderState3D {
@@ -100,35 +103,70 @@ impl SurfaceRenderState3D {
         max_shadows: usize,
         submission: SubmissionConfig,
     ) -> GraphicsResult<Self> {
-        if max_shadows > 16 {
-            return Err(error("shadow budget exceeds 16"));
-        }
-        Ok(Self {
-            lit: LitRenderState3D::with_submission(gpu, max_lights, submission)?,
-            max_shadows,
-        })
+        Self::build(gpu, max_lights, max_shadows, submission, None)
     }
+    /// A WGSL fragment entry point that uses the binding layout documented in the guide.
     pub fn with_fragment_shader(
         gpu: &Gpu,
         max_lights: usize,
         max_shadows: usize,
         fragment: &str,
     ) -> GraphicsResult<Self> {
+        let submission = SubmissionConfig::default();
+        Self::build(gpu, max_lights, max_shadows, submission, Some(fragment))
+    }
+    fn build(
+        gpu: &Gpu,
+        max_lights: usize,
+        max_shadows: usize,
+        submission: SubmissionConfig,
+        fragment: Option<&str>,
+    ) -> GraphicsResult<Self> {
+        if max_lights > 4096 {
+            return Err(error("light budget exceeds 4096"));
+        }
         if max_shadows > 16 {
             return Err(error("shadow budget exceeds 16"));
         }
         Ok(Self {
-            lit: LitRenderState3D::with_fragment_shader(gpu, max_lights, fragment)?,
+            core: Core3D::new(gpu, true, submission, fragment)?,
+            max_lights,
+            options: LightingOptions::default(),
             max_shadows,
         })
     }
-    /// Attachments after the colour written by the fragment program (see
-    /// [`LitRenderState3D::set_program_outputs`]).
+    /// Attachments after the colour that a [`with_fragment_shader`]
+    /// program writes at `@location(1)`, `@location(2)` and so on, in
+    /// order (at most 7): the G-buffers of a shader pack's geometry
+    /// program (`quasar-render-graph`'s `DataPipeline::geometry_program`
+    /// for `entities`, `hand` and the like). Cleared to zero when the pass
+    /// clears colour, kept otherwise. An empty list goes back to colour
+    /// only. Needs a program: the built-in shading writes colour only.
+    ///
+    /// [`with_fragment_shader`]: Self::with_fragment_shader
     pub fn set_program_outputs(
         &mut self,
         outputs: Vec<(TextureView, TextureFormat)>,
     ) -> GraphicsResult<()> {
-        self.lit.set_program_outputs(outputs)
+        if outputs.len() > 7 {
+            return Err(error("at most 7 program outputs after the colour"));
+        }
+        if !outputs.is_empty() && !self.core.custom_fragment {
+            return Err(error(
+                "program outputs need a fragment program (with_fragment_shader)",
+            ));
+        }
+        self.core.outputs = outputs;
+        Ok(())
+    }
+    /// The lights of the next pass; what is around goes with them.
+    pub(crate) fn light_bytes(
+        &mut self,
+        camera: LitCamera3D,
+        lighting: Lighting<'_>,
+    ) -> GraphicsResult<Vec<u8>> {
+        self.core.around = lighting.indirect.map(crate::indirect::views);
+        encode_lighting_with(camera, lighting, self.max_lights, &self.options)
     }
     #[allow(
         clippy::too_many_arguments,
@@ -145,13 +183,13 @@ impl SurfaceRenderState3D {
         options: impl Into<LitPassOptions>,
     ) -> GraphicsResult<Prepared3D> {
         let materials: Vec<&SurfaceMaterial> = draws.iter().map(|d| &d.material).collect();
-        self.validate_refs(&lighting, &materials, shadows)?;
+        self.validate(&lighting, &materials, shadows)?;
         if lighting.output_color_space == ColorSpace::Srgb && target.format.is_srgb() {
             return Err(error(
                 "use a linear target for blending; encode sRGB only once",
             ));
         }
-        let data = self.lit.light_bytes(camera, lighting)?;
+        let data = self.light_bytes(camera, lighting)?;
         let input: Vec<_> = draws
             .iter()
             .map(|d| Input {
@@ -166,7 +204,7 @@ impl SurfaceRenderState3D {
                 blend: d.material.blend,
             })
             .collect();
-        self.lit.core.prepare(
+        self.core.prepare(
             gpu,
             target,
             Camera3D {
@@ -180,15 +218,6 @@ impl SurfaceRenderState3D {
         )
     }
     pub(crate) fn validate(
-        &self,
-        lighting: &Lighting<'_>,
-        materials: &[SurfaceMaterial],
-        shadows: Option<&ShadowBinding>,
-    ) -> GraphicsResult<()> {
-        let refs: Vec<&SurfaceMaterial> = materials.iter().collect();
-        self.validate_refs(lighting, &refs, shadows)
-    }
-    fn validate_refs(
         &self,
         lighting: &Lighting<'_>,
         materials: &[&SurfaceMaterial],
@@ -212,7 +241,9 @@ impl SurfaceRenderState3D {
             ));
         }
         if lighting.output_color_space == ColorSpace::Srgb
-            && materials.iter().any(|m| m.lit.base.transparent)
+            && materials
+                .iter()
+                .any(|m| m.lit.base.transparent || m.blend.is_some())
         {
             return Err(error(
                 "use a linear target for blending; encode sRGB only once",
@@ -235,42 +266,76 @@ impl SurfaceRenderState3D {
         normal: bool,
     ) -> GraphicsResult<()> {
         if normal {
-            &mut self.lit.core.normal_samplers
+            &mut self.core.normal_samplers
         } else {
-            &mut self.lit.core.samplers
+            &mut self.core.samplers
         }
         .insert(view.clone(), sampler.clone());
         Ok(())
     }
-    pub fn work_stats(&self) -> RenderWork {
-        self.lit.work_stats()
+    /// Forgets the samplers of a texture and what was bound with it, so that
+    /// its memory is free once nothing else holds it.
+    pub fn remove_texture_sampler(&mut self, view: &TextureView) {
+        self.core.remove_texture(view);
     }
-    /// See [`LitRenderState3D::set_fog`].
+    pub fn work_stats(&self) -> RenderWork {
+        self.core.work
+    }
+    /// Fog for every later pass of this state (opaque and transparent):
+    /// distance, height and scattering (see [`Fog`]). Matches the voxel
+    /// renderer's fog so meshes fade into the same haze as blocks.
     pub fn set_fog(&mut self, fog: Option<Fog>) -> GraphicsResult<()> {
-        self.lit.set_fog(fog)
+        if fog.is_some_and(|f| !f.valid()) {
+            return Err(error(
+                "fog needs a non-negative colour, 0 <= start < end, valid height fog and scattering",
+            ));
+        }
+        self.options.fog = fog;
+        Ok(())
     }
     pub fn fog(&self) -> Option<Fog> {
-        self.lit.fog()
+        self.options.fog
     }
-    /// See [`LitRenderState3D::set_toon`].
+    /// Band settings for [`ShadingModel::Toon`] materials.
     pub fn set_toon(&mut self, toon: ToonSettings) -> GraphicsResult<()> {
-        self.lit.set_toon(toon)
+        if !toon.valid() {
+            return Err(error(
+                "toon shading needs 1..=16 bands, softness 0..=1 and rim >= 0",
+            ));
+        }
+        self.options.toon = toon;
+        Ok(())
     }
-    /// See [`LitRenderState3D::set_light_clusters`].
+    pub fn toon(&self) -> ToonSettings {
+        self.options.toon
+    }
+    /// Light clustering used once a pass has enough positional lights.
     pub fn set_light_clusters(&mut self, clusters: LightClusters) -> GraphicsResult<()> {
-        self.lit.set_light_clusters(clusters)
+        if !clusters.valid() {
+            return Err(error("invalid light cluster settings"));
+        }
+        self.options.clusters = clusters;
+        Ok(())
+    }
+    pub fn light_clusters(&self) -> LightClusters {
+        self.options.clusters
     }
     #[cfg(feature = "diagnostics")]
     pub fn set_diagnostics(&mut self, d: quasar_diagnostics::Diagnostics) {
-        self.lit.set_diagnostics(d)
+        self.core.diagnostics = d;
     }
-    pub fn clear_bindings(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
-        self.lit.clear_bindings(gpu)
+    pub fn clear_bindings(&mut self, _gpu: &Gpu) -> GraphicsResult<()> {
+        self.core.groups.clear();
+        self.core.samplers.clear();
+        self.core.normal_samplers.clear();
+        Ok(())
     }
-    pub fn release_targets(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
-        self.lit.release_targets(gpu)
+    pub fn release_targets(&mut self, _gpu: &Gpu) -> GraphicsResult<()> {
+        self.core.depths.clear();
+        Ok(())
     }
-    pub fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
-        self.lit.release(gpu)
+    pub fn release(&mut self, _gpu: &Gpu) -> GraphicsResult<()> {
+        self.core.release();
+        Ok(())
     }
 }

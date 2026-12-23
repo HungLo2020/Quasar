@@ -1,29 +1,41 @@
 # quasar-render-standard
 
-The standard renderer: `StandardRenderPlugin` draws a scene of components, 3D
-and 2D, with shadows, animated models and the on-screen UI, and no game code.
+The standard renderer of [Quasar](../../README.md). `StandardRenderPlugin`
+draws a scene made of components, in 2D and 3D, together with its UI.
 
-* It extracts the components into a `StandardFrame`, and draws that through the
-  frame composer of [`quasar-render-graph`](../quasar-render-graph/README.md).
-  The drawing itself is done by `quasar-render-3d`, `quasar-render-2d` and
-  `quasar-render-voxel`, which work without it.
-* Each frame goes through the same named steps. Games add their own drawing to
-  them with `StandardParts`, or replace any part of Quasar's
-  (`examples/own_step.rs`).
-* `screenshot` draws a game without a window.
-* The features `terrain` (also plants), `sky` (also weather), `water`, `tilemap`,
-  `liquid`, `particles`, `lights-2d` and `voxel` draw these too. `pictures` reads
-  more than PNG, and `saves` gives each saved game a picture.
+```rust
+use quasar_components::render::{Camera, Mesh};
+use quasar_components::Transform;
+use quasar_render_standard::{screenshot, StandardRenderPlugin};
+use quasar_runtime::prelude::*;
 
-## Using it
+let mut app = App::new();
+app.add_plugins(StandardRenderPlugin::default());
+app.world_mut().spawn((Camera::default(), Transform::from_xyz(0.0, 0.0, 5.0)));
+app.world_mut().spawn((Mesh::default(), Transform::default()));
+app.startup();
+let rgba = screenshot(&mut app, (1280, 720))?;
+```
 
 ```toml
-[dependencies]
 quasar-render-standard = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `render` feature
-(`quasar::render_standard`), which also opens the game's window.
+Most games turn on the `render` feature of the `quasar` crate instead, which
+also opens a window.
 
-Guide: [Standard renderer](../../docs/render-graph.md#standard-renderer).
-All crates: [docs/crates.md](../../docs/crates.md).
+| Feature | Draws |
+|---|---|
+| `sky` | `Sky` and `Weather` |
+| `terrain` | `Terrain` and `Foliage` |
+| `water` | `Water` |
+| `tilemap`, `liquid` | `TileMap`, and liquids in it |
+| `particles` | `Particles` |
+| `lights-2d` | 2D lighting |
+| `voxel` | `VoxelWorld` |
+| `pictures` | JPEG, WebP, GIF and BMP images besides PNG |
+| `saves` | A thumbnail for each saved game |
+
+Guides: [3D rendering](../../docs/rendering-3d.md) and
+[2D rendering](../../docs/rendering-2d.md) for the components,
+[The renderer](../../docs/render-graph.md) for adding your own passes

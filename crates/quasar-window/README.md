@@ -1,54 +1,40 @@
 # quasar-window
 
-Standalone native windows and device input. Applications own the event loop.
-`winit` is re-exported so callers can handle every native event and use its
-ordinary `ApplicationHandler`, rather than entering a Quasar-specific runner.
+A [winit](https://github.com/rust-windowing/winit) window that also tracks input,
+fullscreen, cursor capture and focus. It gives the desktop the right name and icon for the
+program. It doesn't draw: hand the window to a renderer.
 
-## Desktop identity and compositor hints
+```rust
+use quasar_window::{GameWindow, WindowConfig};
+use quasar_window::winit::{event::WindowEvent, event_loop::ActiveEventLoop};
 
-`GameWindow::create` preserves the existing `WindowConfig` API and applies
-an opaque desktop policy derived from `application_id`. Use
-`GameWindow::create_with_desktop` when a game needs distinct X11
-instance/class names or an actually transparent surface. On X11 the crate
-writes `WM_CLASS` through winit before the window is mapped, then applies
-`_NET_WM_PID`, `_NET_WM_WINDOW_TYPE_NORMAL`,
-`_NET_WM_WINDOW_OPACITY` and the physical-size `_NET_WM_OPAQUE_REGION`
-immediately after native creation. This happens before the caller creates a
-VulkanicGAL presenter or any other graphics API.
+fn open(event_loop: &ActiveEventLoop) -> Result<GameWindow, Box<dyn std::error::Error>> {
+    GameWindow::create(event_loop, &WindowConfig {
+        title: "Cave Diver".into(),
+        application_id: "com.example.cave-diver".into(),
+        ..WindowConfig::default()
+    })
+}
 
-Wayland uses winit's `xdg_toplevel.app_id`; Windows uses a Win32 class name;
-macOS keeps bundle identity. X11-only properties are not set on those
-platforms, and `desktop_capabilities` reports what is compiled. The default
-`x11` feature is the only path that adds `x11rb`, and its dependencies are
-target-gated to Linux.
-
-Resize, DPI and fullscreen updates are reconciled by `GameWindow::process`
-from the current physical drawable size, so games do not poll or repair
-compositor metadata themselves. `GameWindow::sync_desktop` provides the same
-reconciliation immediately after caller-owned graphics initialization.
-
-The repository document `docs/window-identity.md` lists the properties and says
-how to check them on X11 and KWin.
-
-## Remembered size and icon
-
-`GameWindow::placement` and `WindowConfig::with_placement` reopen a window as it
-was left (feature `serde` saves it). `WindowConfig::icon` sets the window icon.
-
-## Dropped files and coming to the front
-
-Files dragged onto the window arrive in `GameWindow::input` with the place they
-were let go. `GameWindow::bring_forward` raises the window for another launch of
-the program. winit does neither on Wayland, so the default feature `wayland` does.
-Guide: [Desktop programs](../../docs/desktop-programs.md#files-dropped-on-the-window).
-
-## Using it
+fn on_event(window: &mut GameWindow, event: &WindowEvent, event_loop: &ActiveEventLoop) {
+    if window.process(event).close_requested {
+        event_loop.exit();
+    }
+}
+```
 
 ```toml
-[dependencies]
 quasar-window = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `window` feature (`quasar::window`).
+[`quasar-app`](../quasar-app/README.md) runs the event loop for you.
 
-Guide: [Window identity](../../docs/window-identity.md). All crates: [docs/crates.md](../../docs/crates.md).
+| Feature | |
+|---|---|
+| `x11`, `wayland` (default) | What winit leaves out on Linux, such as X11 window properties and dropped files on Wayland |
+| `clipboard` | Copy and paste text |
+| `serde` | Save a window's size with `WindowPlacement` |
+| `accesskit` | Screen readers |
+| `diagnostics` | Logs window events |
+
+Guide: [Windows](../../docs/windows.md)

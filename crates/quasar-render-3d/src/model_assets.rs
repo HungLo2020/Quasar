@@ -1,4 +1,4 @@
-//! Native GPU generations for renderer-neutral asset data.
+//! Models from `quasar-assets` on the GPU.
 use super::*;
 use quasar_assets::model::*;
 use quasar_math::{Mat4, Vec3};
@@ -70,7 +70,7 @@ impl UploadedTexture {
             TextureWrap::Mirror => AddressMode::MirrorRepeat,
         };
         let smooth = [Some(sampler.min), Some(sampler.mag), sampler.mip];
-        let native_sampler = gpu.device.create_sampler(&SamplerDescriptor {
+        let made = gpu.device.create_sampler(&SamplerDescriptor {
             label: Some("model sampler"),
             min_filter: filter(sampler.min),
             mag_filter: filter(sampler.mag),
@@ -92,7 +92,7 @@ impl UploadedTexture {
         Ok(Self {
             view: texture.create_view(&Default::default()),
             texture,
-            sampler: native_sampler,
+            sampler: made,
             upload_bytes: levels.iter().map(|l| l.rgba.len()).sum(),
             mip_levels: levels.len() as u32,
         })
@@ -110,7 +110,7 @@ impl UploadedTexture {
         Ok(())
     }
 }
-/// What becomes of glTF's metallic/roughness materials.
+/// How glTF's metallic/roughness materials are drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaterialConversion {
     /// Only unlit materials load.

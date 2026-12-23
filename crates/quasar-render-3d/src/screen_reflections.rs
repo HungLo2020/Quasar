@@ -128,10 +128,7 @@ impl ScreenReflections {
     /// Whether it can remember `target`: its color has to be light in fine
     /// steps, and shaders have to be able to read it and its depth.
     pub fn fits(target: &RenderTarget) -> bool {
-        let format = matches!(
-            target.format,
-            TextureFormat::Rgba16Float | TextureFormat::Rgba32Float
-        );
+        let format = target.format == TextureFormat::Rgba16Float;
         let readable = |t: &TextureView| {
             let usage = t.texture().usage();
             usage.contains(TextureUsages::TEXTURE_BINDING)

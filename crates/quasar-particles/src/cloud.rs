@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 /// The longest step they are moved by at once.
 const STEP: f32 = 1.0 / 30.0;
+/// The shortest round of an effect that repeats, in seconds.
+const SHORTEST: f64 = 1e-3;
 
 /// One particle.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -123,7 +125,9 @@ pub struct Cloud {
     place: Affine3A,
     playing: bool,
     /// Since the start, or since it last repeated.
-    time: f32,
+    time: f64,
+    /// How often it repeated.
+    rounds: u32,
     /// Parts of particles that are due.
     owed: f32,
     burst: bool,
@@ -142,6 +146,7 @@ impl Cloud {
             place: Affine3A::IDENTITY,
             playing: true,
             time: 0.0,
+            rounds: 0,
             owed: 0.0,
             burst: false,
             quiet: f32::MAX,
@@ -172,44 +177,61 @@ impl Cloud {
     }
 
     fn let_out(&mut self, effect: &ParticleEffect, dt: f32, before: &Affine3A, now: &Affine3A) {
+        // When the step began; before 0 for a round that began within it.
+        let mut start = self.time;
+        self.time += f64::from(dt);
+        let duration = f64::from(effect.duration).max(SHORTEST);
+        let ends = effect.duration > 0.0;
+        let end = f64::from(effect.delay.max(0.0)) + if ends { duration } else { f64::MAX };
+        loop {
+            self.let_out_round(effect, dt, [start, end], before, now);
+            if !effect.repeat || self.time < end {
+                break;
+            }
+            self.time -= duration;
+            start -= duration;
+            self.rounds = self.rounds.saturating_add(1);
+            self.burst = false;
+        }
+    }
+
+    /// What one round lets out from `start` to now, at most until its end.
+    fn let_out_round(
+        &mut self,
+        effect: &ParticleEffect,
+        dt: f32,
+        [start, end]: [f64; 2],
+        before: &Affine3A,
+        now: &Affine3A,
+    ) {
         let most = if effect.many { effect.most() } else { MOST };
-        let start = self.time;
-        self.time += dt;
-        let begin = effect.delay.max(0.0);
+        let begin = f64::from(effect.delay.max(0.0));
         if self.time <= begin {
             return;
         }
         if !self.burst {
             self.burst = true;
             for _ in 0..effect.burst.min(most as u32) {
-                self.appear(effect, most, (self.time - begin).min(dt), now);
+                self.appear(effect, most, ((self.time - begin) as f32).min(dt), now);
             }
         }
-        let end = if effect.duration > 0.0 {
-            begin + effect.duration
-        } else {
-            f32::MAX
-        };
         let (from, to) = (start.max(begin), self.time.min(end));
         if effect.rate > 0.0 && to > from {
             // Spread over the step, and over the way the place went.
             let rate = effect.rate.min(1e6);
-            let due = self.owed + (to - from) * rate;
+            let due = self.owed + (to - from) as f32 * rate;
             let count = due.floor();
             for i in 0..(count as usize).min(most) {
-                let born = from + (i as f32 + 1.0 - self.owed) / rate;
-                let part = ((born - start) / dt).clamp(0.0, 1.0);
+                let born = from + f64::from((i as f32 + 1.0 - self.owed) / rate);
+                let part = ((born - start) as f32 / dt).clamp(0.0, 1.0);
                 let place = Affine3A {
                     translation: before.translation.lerp(now.translation, part),
                     ..*now
                 };
-                self.appear(effect, most, (self.time - born).max(0.0), &place);
+                let ago = ((self.time - born) as f32).max(0.0);
+                self.appear(effect, most, ago, &place);
             }
             self.owed = due - count;
-        }
-        if self.time >= end && effect.repeat {
-            self.time = begin;
-            self.burst = false;
         }
     }
 
@@ -230,7 +252,16 @@ impl Cloud {
     /// did not get them as they appeared ([`ParticleEffect::many`]).
     pub fn so_far(&self) -> Vec<Particle> {
         let effect = &self.effect;
-        let whole = effect.delay.max(0.0) + effect.duration.max(0.0) + effect.longest_life();
+        let life = effect.longest_life();
+        let whole = effect.delay.max(0.0) + effect.duration.max(0.0) + life;
+        // Earlier rounds may have left some in the air.
+        let round = f64::from(effect.duration).max(SHORTEST);
+        let rounds = (f64::from(life) / round).ceil().min(self.rounds.into());
+        let time = if effect.repeat {
+            self.time + rounds * round
+        } else {
+            self.time.min(whole.into())
+        };
         let mut new = Self {
             rng: self.rng.clone(),
             ..Self::new(effect.clone(), 0)
@@ -241,7 +272,7 @@ impl Cloud {
                 new.advance(seconds / steps, &self.place, &self.place, playing);
             }
         };
-        go(self.time.min(whole), true);
+        go(time as f32, true);
         if !self.playing {
             go(self.quiet.min(whole), false);
         }
@@ -252,7 +283,7 @@ impl Cloud {
     pub fn over(&self) -> bool {
         let gone =
             self.live.is_empty() && (!self.effect.many || self.quiet > self.effect.longest_life());
-        gone && self.effect.length().is_some_and(|l| self.time >= l)
+        gone && self.effect.length().is_some_and(|l| self.time >= l.into())
     }
 }
 
@@ -272,8 +303,9 @@ pub struct Clouds {
 
 impl Clouds {
     /// What is let out from now on. Playing again after a stop starts the
-    /// effects over; the particles in the air go on as they are. `seed` is
-    /// called for each effect that starts.
+    /// effects over; the particles in the air go on as they are. With another
+    /// number of effects than before, everything is taken away first. `seed`
+    /// is called for each effect that starts.
     pub fn play(
         &mut self,
         effects: impl IntoIterator<Item = Arc<ParticleEffect>>,
@@ -441,6 +473,44 @@ mod tests {
         assert!((45..=55).contains(&left), "{left}");
         clouds.advance(0.5, &Affine3A::IDENTITY);
         assert!(clouds.clouds()[0].so_far().is_empty());
+    }
+
+    #[test]
+    fn effects_repeat_as_often_at_any_frame_rate() {
+        let effect = ParticleEffect {
+            burst: 1,
+            rate: 0.0,
+            duration: 0.05,
+            repeat: true,
+            life: [100.0; 2],
+            ..Default::default()
+        };
+        for fps in [7.0, 30.0, 100.0] {
+            let mut clouds = play(effect.clone());
+            for _ in 0..(10.0 * fps) as u32 {
+                clouds.advance(1.0 / fps, &Affine3A::IDENTITY);
+            }
+            let count = clouds.clouds()[0].live.len();
+            assert!((199..=201).contains(&count), "{fps}: {count}");
+        }
+    }
+
+    #[test]
+    fn rounds_before_the_last_are_made_anew_too() {
+        let effect = ParticleEffect {
+            rate: 100.0,
+            duration: 1.0,
+            repeat: true,
+            life: [3.0; 2],
+            many: true,
+            ..Default::default()
+        };
+        let mut clouds = play(effect);
+        for _ in 0..101 {
+            clouds.advance(0.1, &Affine3A::IDENTITY);
+        }
+        let there = clouds.clouds()[0].so_far().len();
+        assert!((290..=310).contains(&there), "{there}");
     }
 
     #[test]

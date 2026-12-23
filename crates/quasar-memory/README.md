@@ -1,34 +1,26 @@
 # quasar-memory
 
-Optional memory tools for Quasar games.
+Small handles to objects that come and go, reusable buffers, and
+limits on how much memory a part of the game may use.
 
-Nothing here replaces the global allocator unless a game opts in, and
-everything but `CountingAllocator` is safe Rust.
+```rust
+use quasar_memory::{MemoryBudget, Pool};
 
-* `Pool`: a generational slot pool. `Handle`s are small `Copy`
-  values; a handle to a removed slot never reaches the slot's next
-  occupant (`Pool::get` returns `None`).
-* `Arena`: values that live until the next `Arena::reset` (a frame,
-  a level). Resetting invalidates every `ArenaIndex` at once, keeping
-  the storage.
-* `VecPool`: reusable `Vec<T>` scratch buffers, so per-frame lists stop
-  allocating once warmed up.
-* `MemoryBudget`: named byte budgets with current and peak use,
-  thread-safe, with RAII `BudgetCharge`s and over-budget reports.
-* `CountingAllocator` (feature `counting-alloc`): wraps the system
-  allocator and counts live and peak heap bytes, for budget checks.
+let mut sounds = Pool::new();
+let shot = sounds.insert("shot.ogg");
+sounds.remove(shot);
+assert_eq!(sounds.get(shot), None);
 
-When to use which is measured in `docs/memory.md`
-(`cargo run --release -p quasar-memory --example memory_benchmark`):
-plain `Vec` and `Box` win more often than one might expect.
-
-## Using it
+let budget = MemoryBudget::new();
+budget.set_limit("meshes", 64 << 20);
+let charge = budget.try_charge("meshes", 3 << 20)?; // given back when dropped
+```
 
 ```toml
-[dependencies]
 quasar-memory = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `memory` feature (`quasar::memory`).
+The feature `counting-alloc` adds a global allocator that counts allocations, for tests and
+benchmarks.
 
-Guide: [Memory tools](../../docs/memory.md). All crates: [docs/crates.md](../../docs/crates.md).
+Guide: [Memory tools](../../docs/memory.md)

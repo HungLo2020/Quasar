@@ -1,179 +1,161 @@
-# Background job scheduling
+# Background jobs
 
-Issue #39 is implemented by the independently importable `quasar-jobs` crate.
-It is a bounded, caller-owned executor for CPU/file work. It is not a global
-service, async runtime, ECS scheduler, renderer dependency, or replacement for
-`quasar-app`.
+Work that takes longer than a frame, such as generating a level or reading a large file,
+belongs on another thread. `quasar-jobs` is a pool of threads for this: you submit a
+function and collect its result in a later frame. A job can also depend on others, report
+its progress and be canceled. In `quasar`, turn on the feature `jobs`.
 
-## Why a small pool instead of Rayon?
+The systems of a component game already run in parallel. Use jobs for work that lasts
+several frames, and [scopes](#splitting-work-within-a-frame) to split one heavy
+calculation.
 
-Rayon is mature and excellent for data-parallel fork/join work, but this issue
-requires properties Rayon does not expose directly:
+## In a component game
 
-- a hard bound on outstanding submissions with explicit backpressure;
-- per-job cancellation and dependency failure propagation;
-- total FIFO ordering within equal priorities;
-- deterministic single-thread/manual execution for headless tests;
-- shutdown and metrics owned by the caller's pool rather than a global runtime.
-
-The implementation therefore uses `std` threads, `Mutex`/`Condvar`, and
-per-job `mpsc` result channels. It has no runtime dependency and no global
-singleton. Callers are free to use Rayon inside a `quasar-jobs` task when
-data-parallel algorithms are a better fit.
-
-## Architecture
-
-- `JobPool` owns a bounded worker set and a shared scheduler state.
-- `State` holds waiting/ready/running jobs, an ordered ready set, counters and
-  dependency edges.
-- Closures and results are dropped, and watchers and diagnostics sinks called,
-  with the pool unlocked, so they may use the pool.
-- `JobPriority` is ordered high-to-low; equal priorities use submission sequence.
-- `JobHandle<T>` receives one erased typed result, exposes status/cancellation and
-  can be used as a `JobDependency`.
-- `JobContext` exposes the job id, a cooperative cancellation flag and
-  [progress reports](#progress).
-- `JobError` preserves task errors as `Error::source` and classifies queue,
-  dependency, cancellation, panic and shutdown failures.
-- A manual pool uses the same scheduler but executes with `run_next`/`run_all`
-  on the caller thread. This is the deterministic test path.
-
-### Dependencies
-
-A dependency token is obtained from a submitted handle. The scheduler keeps a
-count of unresolved dependencies; a job becomes ready when all dependencies
-complete successfully. Any failed/cancelled dependency marks the dependent as
-`DependencyFailed` and propagates to its dependents. When the whole pool is
-cancelled or shut down, each queued job gets that error itself instead. Dependency tokens carry the
-owning pool identity, so a token from another pool is rejected.
-
-### Progress
-
-A job says what it is doing and how far it is. Whoever holds the handle reads
-that when it draws.
+Component games share one pool, the `EngineJobs` resource. The plugins for scenes, navigation,
+tile maps, terrain and saved games add it. To make sure it is there, add `JobsPlugin` yourself:
 
 ```rust
-let job = pool.spawn(move |context| {
-    context.step("Looking for files");                       // no known total
-    let files = find()?;
-    context.step_of("Copying", files.len() as u64, ProgressUnit::Items);
-    for file in &files {
-        context.check_cancelled()?;
-        copy(file)?;
-        context.advance(1);
+use quasar::jobs::JobHandle;
+use quasar::runtime::{EngineJobs, JobsPlugin};
+
+struct Level(Vec<u8>);
+
+#[derive(Resource)]
+struct Loading(JobHandle<Level>);
+
+fn start(jobs: Res<EngineJobs>, mut commands: Commands) {
+    let job = jobs.spawn(|_| -> Result<Level, std::io::Error> {
+        Ok(Level(std::fs::read("assets/level.bin")?))
+    });
+    match job {
+        Ok(job) => commands.insert_resource(Loading(job)),
+        Err(error) => eprintln!("level: {error}"),
     }
-    context.uncancellable(|| swap_in_the_new_version())
-})?;
-
-let wake = window_wake.clone();
-job.on_update(Duration::from_millis(100), move |_| wake.wake());
-
-// Each frame:
-if let Some(progress) = job.progress() {
-    ui.set_progress(bar, progress.fraction())?;              // None: moves to and fro
-    ui.set_text(label, UiText::literal(progress.message))?;
 }
-ui.set_enabled(cancel_button, job.can_cancel())?;
+
+fn finish(loading: Option<Res<Loading>>, mut commands: Commands) {
+    let Some(result) = loading.and_then(|loading| loading.0.try_take()) else {
+        return;
+    };
+    commands.remove_resource::<Loading>();
+    match result {
+        Ok(level) => println!("{} bytes", level.0.len()),
+        Err(error) => eprintln!("level: {error}"),
+    }
+}
+
+app.add_plugins(JobsPlugin { workers: Some(0) });
+app.add_systems(Startup, start);
+app.add_systems(Frame, finish);
 ```
 
-- Reporting writes to a few shared numbers, so it is cheap enough for every item
-  and may come from several threads. `describe` changes the message and keeps the
-  numbers. Count bytes with `ProgressUnit::Bytes`.
-- `on_update` is for a window that sleeps or a command-line program that prints.
-  It is told at once when a step begins and when the job ends, and in between at
-  most as often as you say. The function holds the job up, so it should be quick.
-- `uncancellable` marks work that must not stop halfway, such as swapping an old
-  installation for a new one. A cancel that arrives meanwhile waits for the next
-  check. A job that finishes without another check has completed, not been
-  cancelled.
-- A job that reports nothing has no progress (`None`) and works as before.
+`workers: Some(0)` divides the processor cores between the systems and the jobs. `Some(4)`
+starts four threads. With `None`, jobs only run when a scope or `run_all` runs them, which
+makes tests predictable.
 
-### Cancellation and shutdown
+A job can't use the `World`. Give it copies of what it needs, or an `Arc`, and put its
+result into the world when it is done. The order in which jobs finish differs from run to
+run, so a game that needs [exact replays](simulation.md) should apply results at a fixed
+tick and not as soon as they arrive.
 
-Queued cancellation is immediate and observable through the handle. Running
-cancellation is cooperative: tasks poll `JobContext::is_cancelled` (or use
-`check_cancelled`). A running job whose flag was set before completion is
-reported as `Cancelled`, even if its closure returned success, unless it went
-through an [uncancellable stretch](#progress). Current tasks
-cannot be forcibly pre-empted.
+## Submitting jobs
 
-`shutdown()` stops new submissions, lets queued/running work finish and joins
-workers. A manual pool cancels queued work because no worker exists to run it.
-`shutdown_cancelling()` requests cancellation first. `Drop` only signals
-cancellation and detaches workers; this avoids a self-join deadlock when a task
-holds the last `Arc<JobPool>`. Call `shutdown()` explicitly for deterministic
-teardown. A permanently blocked task can still delay that explicit shutdown.
+The function gets a `JobContext` and returns a `Result` with any error type:
 
-## Memory
+```rust
+use quasar_jobs::{JobError, JobPool, JobPoolConfig, JobPriority};
 
-Memory use is dominated by the outstanding-job bound. Each outstanding job keeps
-one closure, one result slot and dependency metadata; choose `max_outstanding`
-from the largest acceptable burst, not from the total lifetime number of jobs.
+let pool = JobPool::new(JobPoolConfig::new(4, 1024))?;
 
-## One engine pool
+let map = pool.spawn(|_| Ok::<_, JobError>(vec![0_u8; 1024]))?;
+let nearby = pool.spawn_with_priority(JobPriority::HIGH, |_| Ok::<_, JobError>("chunk 0"))?;
+let paths = pool.spawn_with_dependencies(&[map.dependency()], |_| Ok::<_, JobError>("paths"))?;
 
-ECS systems run on the executor's own worker pool
-(`quasar_runtime::init_worker_pool`), because Bevy's parallel executor
-schedules onto `bevy_tasks`. All other engine background work (assets,
-streaming, generation, meshing, lighting) shares one `quasar-jobs` pool, the
-runtime's `EngineJobs` resource (`JobsPlugin`), so subsystems do not start
-threads of their own. Systems use it with `jobs.scope(...)` and borrow straight
-from resources and queries.
+println!("{} {}", nearby.wait()?, paths.wait()?);
+```
 
-## Read-only game audit
+- `try_take` returns the result once it is there, and never waits. `wait` and
+  `wait_timeout` block, so don't call them in a frame.
+- Jobs with a higher priority start first. Among equals, the one submitted first does.
+- A job starts after all of its dependencies have finished. If one fails or is canceled, it
+  fails too. Dependencies only order the jobs; pass data between them through an `Arc`.
+- The second number of `JobPoolConfig` is how many unfinished jobs there may be. After
+  that, `spawn` returns a `QueueFull` error. `spawn_wait` waits for room instead.
+  `EngineJobs` accepts 65,536.
+- If a job panics, its handle returns an error and the pool goes on.
+- A job must not wait for another job of the same pool. This returns a `NestedBlocking`
+  error instead of a deadlock. Use dependencies or a scope.
+- Dropping the pool cancels its jobs and doesn't wait for them. Call `shutdown` first if they
+  must finish.
 
-- MissileCommand: gameplay is a 120 Hz pure state update; audio synthesis,
-  record/preferences JSON and framebuffer presentation are small and currently
-  main-thread. A job pool is not needed for its hot path. If a future wave or
-  audio asset becomes expensive, decode/generate it in a task and apply the
-  owned result at a tick boundary.
-- MicroMages: startup asset decoding (PNG/Ogg/JSON), audio setup and level data
-  are plausible CPU/file workloads. They can run in a caller-owned pool while
-  the main thread keeps the simulation and VulkanicGAL presenter. No game
-  mutation belongs in a worker, and the game remains responsible for applying
-  returned assets.
-- Neither repository was modified. `quasar-jobs` does not impose a job graph or
-  runner on either game.
+## Splitting work within a frame
 
-## Interoperability
+`scope` runs several functions on the pool and waits for all of them. They can borrow local
+variables, and the results come back in the order you started them:
 
-- Asset loading: move an `Arc<AssetServer>` clone into a task and return typed
-  handles. The asset server remains caller-owned.
-- Procgen/nav/physics: return owned results; use `quasar-sim` for deterministic
-  tick/replay coordination rather than scheduling simulation state from workers.
-- Diagnostics: enable the `diagnostics` feature and pass an explicit
-  `Diagnostics` handle to `JobPool::with_diagnostics`.
-- No mandatory `quasar-app`, window, ECS, renderer or network dependency.
+```rust
+fn total(jobs: &quasar::jobs::JobPool, heights: &[f32]) -> f32 {
+    let parts = jobs.scope(|scope| {
+        for part in heights.chunks(10_000) {
+            scope.spawn(move || part.iter().sum::<f32>());
+        }
+    });
+    parts.expect("a part panicked").iter().sum()
+}
+```
 
-## Acceptance criteria
+The thread that waits runs jobs too, so scopes also work inside a job and on a pool without
+threads. Give each part enough to do, at least some tens of microseconds. Handing out a
+smaller one costs more than it saves.
 
-- Independently usable in ordinary Cargo builds without Quasar-specific tooling.
-- Bounded outstanding work with explicit backpressure and optional blocking wait.
-- Configurable worker count, including deterministic manual execution.
-- Cancellation of queued jobs and cooperative cancellation of running jobs.
-- Panic isolation, task error source preservation and dependency failure
-  propagation.
-- Graceful and cancelling shutdown paths with no orphaned result handles.
-- Priority and FIFO ordering with deterministic manual results.
-- Metrics and optional diagnostics.
-- No global mandatory thread pool, audio-callback work or async runtime.
-- Tests for cancellation, failures, deadlocks/shutdown, dependency order, bounds,
-  concurrent submission, threaded dependency chains, nested submission/wait
-  rejection, self-join avoidance, stress and property-based ordering.
+## Progress
 
-## Limitations
+A job can say what it is doing and how far it is:
 
-- Cooperative cancellation cannot stop a task that ignores the flag or blocks
-  forever; graceful shutdown then waits indefinitely by design.
-- No work stealing, priorities across pools, NUMA/affinity policy or bulk graph
-  cycle validation.
-- One queue per pool; callers choose worker counts and must avoid accidental
-  oversubscription. Games on `quasar-runtime` can let `JobsPlugin { workers:
-  Some(0) }` split the cores between the ECS executor and the engine job pool
-  (`quasar_runtime::split_workers`), so the two pools together run about one
-  thread per core.
-- Nested blocking submission, same-pool handle waits and worker self-shutdown
-  are detected and rejected. A task that blocks on unrelated synchronization
-  still requires caller care.
-- Not intended for async I/O; use an async runtime for non-blocking network/file
-  protocols.
+```rust
+use quasar_jobs::{JobError, JobPool, ProgressUnit};
+
+fn install(pool: &JobPool, files: Vec<String>) -> Result<(), JobError> {
+    let job = pool.spawn(move |context| {
+        context.step("Preparing");
+        context.step_of("Copying", files.len() as u64, ProgressUnit::Items);
+        for file in &files {
+            context.check_cancelled()?;
+            println!("copying {file}");
+            context.advance(1);
+        }
+        context.uncancellable(|| println!("switching to the new version"));
+        Ok::<_, JobError>(())
+    })?;
+
+    // Each frame, for a progress bar and a cancel button:
+    if let Some(progress) = job.progress() {
+        println!("{} {:?}", progress.message, progress.fraction());
+    }
+    println!("can cancel: {}", job.can_cancel());
+    Ok(())
+}
+```
+
+`fraction` is `None` while the total isn't known. `ProgressUnit::Bytes` is for counting
+bytes, and `describe` changes the message and keeps the numbers. Reporting is cheap enough
+to do for every item.
+
+A program that sleeps until something happens can use
+`job.on_update(Duration::from_millis(100), function)`. The function is called at each new
+step, at most that often in between, and at the end. It runs on the job's thread, so keep
+it short.
+
+## Canceling
+
+`job.cancel()` removes a job that hasn't started. A running one has to cooperate: call
+`context.check_cancelled()?` now and then. Wrap a part that must not stop halfway in
+`context.uncancellable(...)`. Dropping a handle doesn't cancel its job.
+
+`pool.shutdown()` waits for all jobs, and `pool.shutdown_cancelling()` cancels them first.
+
+## Tests
+
+`JobPool::manual()` has no threads. `run_next` runs one job on the calling thread and
+`run_all` runs all that are ready. `metrics()` counts jobs that are queued, running,
+finished and failed. The `diagnostics` feature logs them ([logging](diagnostics.md)).

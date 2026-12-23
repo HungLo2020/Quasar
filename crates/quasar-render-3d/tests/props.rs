@@ -117,3 +117,94 @@ fn cell_visibility_hides_props_in_unseen_cells() {
     let (_, none_visible, _, _) = render(PropCull::Auto, Some(&[]));
     assert_eq!(none_visible, 0);
 }
+
+/// Draws one white cube for each of `at`, in its own cell, one camera after
+/// the other into one submission. Returns how many pixels have it.
+fn views(props: &mut PropRenderer, gpu: &Gpu, views: &[(f32, Option<&[usize]>)]) -> Vec<usize> {
+    let targets: Vec<_> = views
+        .iter()
+        .map(|_| OffscreenTarget::new(gpu, 32, 32).unwrap())
+        .collect();
+    let mut commands = Vec::new();
+    for ((x, cells), target) in views.iter().zip(&targets) {
+        let eye = Vec3::new(*x, 0.0, 5.0);
+        let view = quasar_math::look_at(eye, eye - Vec3::Z, Vec3::Y).unwrap();
+        let view = PropView {
+            view_projection: quasar_math::perspective(1.0, 1.0, 0.1, 50.0).unwrap() * view,
+            eye: eye.to_array(),
+            visible_cells: *cells,
+            lod_scale: 1.0,
+        };
+        let options = PropPassOptions {
+            clear_color: Some([0.0, 0.0, 0.0, 1.0]),
+            clear_depth: true,
+        };
+        let shading = PropShading::default();
+        let prepared = props.prepare(gpu, target.target(), &view, &shading, &options);
+        commands.push(prepared.unwrap().commands);
+    }
+    gpu.queue.submit(commands);
+    let lit = |target: OffscreenTarget| {
+        let pixels = target.render(gpu, |_, _| Ok(vec![])).unwrap().rgba;
+        pixels.chunks(4).filter(|p| p[0] > 20).count()
+    };
+    targets.into_iter().map(lit).collect()
+}
+
+fn cube(kind: PropKindId, x: f32, cell: u32) -> PropInstance {
+    PropInstance {
+        transform: Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),
+        color: [1.0; 4],
+        kind,
+        cell: Some(cell),
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn each_view_of_a_frame_keeps_its_camera_and_cells() {
+    let gpu = Gpu::headless().unwrap();
+    let (set, crates, _) = set();
+    for cull in [PropCull::Auto, PropCull::Cpu] {
+        let mut props = PropRenderer::new(&gpu, &set, cull).unwrap();
+        let placed = [cube(crates, 0.0, 0), cube(crates, 100.0, 40)];
+        props.set_instances(&gpu, &placed).unwrap();
+        let seen = views(
+            &mut props,
+            &gpu,
+            &[(0.0, None), (100.0, None), (50.0, None)],
+        );
+        assert!(seen[0] > 20 && seen[1] > 20 && seen[2] == 0, "{seen:?}");
+        // Cell 40 was seen, and then isn't. Cell 900 has no props.
+        let seen = views(
+            &mut props,
+            &gpu,
+            &[(100.0, Some(&[0, 40, 900])), (100.0, Some(&[0]))],
+        );
+        assert!(seen[0] > 20 && seen[1] == 0, "{seen:?}");
+        // A mistake changes nothing.
+        let mut broken = cube(crates, 0.0, 0);
+        broken.transform.w_axis.x = f32::NAN;
+        assert!(props.set_instances(&gpu, &[broken]).is_err());
+        assert_eq!(props.instance_count(), 2);
+        assert!(views(&mut props, &gpu, &[(0.0, None)])[0] > 20);
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_prop_is_culled_by_the_mesh_it_shows() {
+    let gpu = Gpu::headless().unwrap();
+    let mut set = PropSet::new();
+    let near = set.add_mesh(MeshData::cuboid([0.4; 3]));
+    let mut moved = MeshData::cuboid([0.4; 3]);
+    moved
+        .vertices
+        .iter_mut()
+        .for_each(|v| v.position[0] += 20.0);
+    let far = set.add_mesh(moved);
+    let kind = set.add_kind(&[(near, 0.5), (far, 100.0)]);
+    let mut props = PropRenderer::new(&gpu, &set, PropCull::Auto).unwrap();
+    props.set_instances(&gpu, &[cube(kind, 0.0, 0)]).unwrap();
+    assert!(views(&mut props, &gpu, &[(20.0, None)])[0] > 20);
+}

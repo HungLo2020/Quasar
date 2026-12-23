@@ -1,8 +1,10 @@
 //! Turns a pass's draws, in their final order, into as few GPU calls as
 //! that order allows.
-use super::*;
-use quasar_voxel_view::DrawIndexedIndirect;
+use crate::{STREAM_SMOOTH, VoxelRenderer, VoxelStats};
+use quasar_frame::{Gpu, GraphicsResult, error};
+use quasar_voxel_view::{DrawIndexedIndirect, DrawRecord};
 use std::ops::Range;
+use vulkanic_gal::*;
 
 /// Bytes of one [`DrawIndexedIndirect`].
 pub(crate) const ARGS_BYTES: u64 = 20;
@@ -15,6 +17,8 @@ pub(crate) const ARGS_BYTES: u64 = 20;
 /// pixels that lie exactly on the shared diagonal. Change the order to match
 /// another renderer pixel for pixel, or for a [`VoxelVertexFormat`] with
 /// corners stored in another order.
+///
+/// [`VoxelVertexFormat`]: crate::VoxelVertexFormat
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct QuadIndices([u32; 6]);
 
@@ -340,6 +344,10 @@ impl VoxelRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{STREAM_CUSTOM, STREAM_PACKED};
+    use quasar_math::{IVec3, Vec3};
+    use quasar_voxel::{GridId, Layer};
+    use quasar_voxel_view::DrawKey;
 
     fn record(stream: u8, page: u32, first: u32, count: u32) -> DrawRecord {
         DrawRecord {

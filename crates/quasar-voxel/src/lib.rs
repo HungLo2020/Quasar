@@ -1,8 +1,8 @@
 //! Renderer-neutral voxel volumes for block worlds, smooth deformable
 //! terrain and block grids.
 //!
-//! `quasar-voxel` is the core of Quasar's voxel stack (see
-//! `docs/voxel-spec.md`). It owns data, queries and edits; extraction,
+//! `quasar-voxel` is the core of the voxel stack (guide:
+//! `docs/voxel.md`). It owns data, queries and edits; extraction,
 //! visibility, streaming and rendering live in `quasar-voxel-mesh`,
 //! `quasar-voxel-view` and `quasar-render-voxel`.
 //!
@@ -47,6 +47,7 @@ mod chunk;
 pub mod codec;
 mod connect;
 mod dense;
+mod dirty;
 mod edit;
 #[cfg(feature = "jobs")]
 mod gen_queue;
@@ -68,7 +69,7 @@ pub use catalog::{
     box_face_shape,
 };
 pub use chunk::{ChannelData, ChannelDef, ChannelId, Chunk, RawKind, Schema};
-pub use connect::{Components, components, loose_pieces, split_check};
+pub use connect::loose_pieces;
 pub use dense::DenseView;
 pub use edit::{
     Brush, BrushOp, BrushShape, Change, DENSITY_SCALE, EditBatch, EditOp, EditOptions, EditResult,

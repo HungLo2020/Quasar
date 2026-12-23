@@ -23,7 +23,7 @@
 //! standard voxel-game results with 4-level AO and smooth light.
 use crate::quad::{FineShade, MeshSink, Quad};
 use quasar_math::{IVec3, Vec2, Vec3};
-use quasar_voxel::{AIR, BlockCatalog, Face, FaceShape, Layer, Orientation, Snapshot};
+use quasar_voxel::{AIR, BlockCatalog, BlockDef, Face, FaceShape, Layer, Orientation, Snapshot};
 
 /// One quad of a block model in block space (`0..1` per axis).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,14 +107,29 @@ pub fn cube_quad(face: Face, material: u32) -> ModelQuad {
     }
 }
 
+/// Texture coordinates at `p` (block space) on `face`, as on a whole cube:
+/// a smaller face shows the part of the picture that is in front of it.
+pub(crate) fn face_uv(face: Face, p: Vec3) -> Vec2 {
+    let c = cube_face(face);
+    let d = p - c[0];
+    Vec2::new(d.dot(c[1] - c[0]), 1.0 - d.dot(c[3] - c[0]))
+}
+
 /// A box (`min..max` in block space) as model quads, culled on faces that
-/// touch the block boundary.
+/// touch the block boundary. A face shows the part of its picture that a
+/// whole cube would show there.
 pub fn box_quads(min: Vec3, max: Vec3, materials: [u32; 6]) -> Vec<ModelQuad> {
     Face::ALL
         .into_iter()
         .map(|face| {
             let mut q = cube_quad(face, materials[face.index()]);
             q.positions = q.positions.map(|p| min + p * (max - min));
+            // Pictures repeat, so a box that leaves the cell can count from
+            // the tile it starts in (vertex formats hold no negative
+            // coordinates).
+            let uv = q.positions.map(|p| face_uv(face, p));
+            let first = uv.iter().fold(uv[0], |a, b| a.min(*b)).floor();
+            q.uv = uv.map(|c| c - first);
             let on_boundary = if face.is_positive() {
                 max[face.axis()] >= 1.0
             } else {
@@ -391,17 +406,15 @@ impl ModelSource for CatalogModels<'_> {
                 for face in Face::ALL {
                     // Material of the local face that ends up facing `face`.
                     let local = orientation.local_face(face);
-                    let mut q = cube_quad(face, def.materials[local.index()]);
-                    q.tint = u32::MAX;
-                    out.push(q);
+                    out.push(cube_quad(face, def.materials[local.index()]));
                 }
             }
         }
     }
 }
 
-/// Box quads of a block that is less than its cell (kept out of line so the cube path
-/// stays as tight as before).
+/// Box quads of a block that is less than its cell. Out of line, to keep the
+/// path of whole cubes tight.
 #[cold]
 #[inline(never)]
 fn partial_box(def: &quasar_voxel::BlockDef, orientation: Orientation, out: &mut Vec<ModelQuad>) {
@@ -426,9 +439,49 @@ pub trait FacePolicy {
     fn hidden(&self, own: CellInfo, neighbour: CellInfo, face: Face) -> bool;
 }
 
+/// Whether two sides with the same [`FaceShape::Shape`] still match where
+/// they touch, when their blocks are turned differently: a slab and the same
+/// slab upside down share a shape, but cover different halves of `face`.
+fn same_when_turned(
+    own: (&BlockDef, CellInfo),
+    neighbour: (&BlockDef, CellInfo),
+    face: Face,
+) -> bool {
+    // The box where it stands, if that is what the shape was made from.
+    let turned_box = |(def, cell): (&BlockDef, CellInfo)| {
+        let mut boxes = def.all_boxes().iter().filter(|_| def.is_partial());
+        let (Some(only), None) = (boxes.next(), boxes.next()) else {
+            return None;
+        };
+        let m = cell.orientation.matrix();
+        let [a, b] = only.map(|p| {
+            let c = Vec3::from(p) - Vec3::splat(0.5);
+            Vec3::from_array(m.map(|r| Vec3::from(r.map(|v| v as f32)).dot(c)))
+        });
+        Some((a.min(b), a.max(b)))
+    };
+    if let (Some(a), Some(b)) = (turned_box(own), turned_box(neighbour)) {
+        let (ua, va) = tangents(face.axis());
+        return [ua, va]
+            .into_iter()
+            .all(|i| (a.0[i] - b.0[i]).abs() < 1e-4 && (a.1[i] - b.1[i]).abs() < 1e-4);
+    }
+    // A shape a game numbered itself: only the same way round is safe.
+    let axes = |cell: CellInfo, side: Face| {
+        // The order `box_face_shape` lists the axes of a side in.
+        let (u, v) = match cell.orientation.local_face(side).axis() {
+            0 => (IVec3::Y, IVec3::Z),
+            1 => (IVec3::X, IVec3::Z),
+            _ => (IVec3::Y, IVec3::X),
+        };
+        [u, v].map(|axis| cell.orientation.rotate(axis))
+    };
+    axes(own.1, face) == axes(neighbour.1, face.opposite())
+}
+
 /// Default face culling from catalog face shapes and layers:
-/// opaque full faces hide what they touch; matching shaped faces of opaque
-/// blocks hide each other; identical non-opaque blocks (glass next to glass)
+/// opaque full faces hide what they touch; shaped faces of opaque blocks that
+/// match as the blocks are turned hide each other; identical non-opaque blocks (glass next to glass)
 /// hide their shared face; cutout blocks never hide neighbours.
 pub struct CatalogFaces<'a>(pub &'a BlockCatalog);
 
@@ -445,7 +498,10 @@ impl FacePolicy for CatalogFaces<'_> {
         let n_shape = n_def.faces[neighbour.orientation.local_face(face.opposite()).index()];
         match (n_def.layer, n_shape) {
             (Layer::Opaque, FaceShape::Full) => true,
-            (Layer::Opaque, shape) if shape != FaceShape::None && shape == own_shape => true,
+            (Layer::Opaque, shape) if shape != FaceShape::None && shape == own_shape => {
+                own.orientation == neighbour.orientation
+                    || same_when_turned((own_def, own), (n_def, neighbour), face)
+            }
             (Layer::Cutout, _) => false,
             (_, FaceShape::Full) => own.block == neighbour.block,
             _ => false,

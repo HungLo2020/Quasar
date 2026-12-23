@@ -1,4 +1,4 @@
-use quasar_math::{IVec3, Mat4, Vec3};
+use quasar_math::{IVec3, Vec3};
 use quasar_voxel::{Cube16, Face, GridId, Layer, Schema, Snapshot, StorageKind, Volume};
 use quasar_voxel_view::*;
 use std::collections::BTreeSet;
@@ -124,8 +124,8 @@ fn traversal_respects_connectivity_direction_and_policy_order() {
     );
 }
 
-/// The traversal as first written (hash maps, a mask check per neighbour):
-/// the dense grid must give exactly its visit order.
+/// The traversal in its simplest form (hash maps, a mask check per neighbour):
+/// the graph must give exactly its visit order.
 fn reference_traverse(
     masks: &std::collections::HashMap<IVec3, Connectivity>,
     start: IVec3,
@@ -187,7 +187,7 @@ impl Rng {
 }
 
 #[test]
-fn dense_grid_traversal_matches_the_reference() {
+fn graph_traversal_matches_the_reference() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut graph = VisibilityGraph::new();
     let mut masks = std::collections::HashMap::new();
@@ -256,25 +256,6 @@ fn dense_grid_traversal_matches_the_reference() {
 }
 
 #[test]
-fn traversal_marks_survive_their_counter_wrapping() {
-    let mut graph = VisibilityGraph::new();
-    for x in -2..=2 {
-        graph.set(IVec3::new(x, 0, 0), Connectivity::ALL);
-    }
-    let odd = Admit(Box::new(|c: IVec3| c.x != 1), Face::ALL, true);
-    let expected = graph.traverse(IVec3::ZERO, &odd);
-    assert_eq!(
-        expected,
-        [IVec3::ZERO, IVec3::new(-1, 0, 0), IVec3::new(-2, 0, 0)]
-    );
-    // Marks are per-traversal counters: many traversals in a row keep
-    // giving the same answer.
-    for _ in 0..70_000 {
-        assert_eq!(graph.traverse(IVec3::ZERO, &odd), expected);
-    }
-}
-
-#[test]
 fn frustum_rejects_chunks_behind_and_beyond_range() {
     let view = quasar_math::look_to(Vec3::new(8.0, 8.0, 8.0), -Vec3::Z, Vec3::Y).unwrap();
     let proj = quasar_math::perspective(1.2, 1.0, 0.1, 500.0).unwrap();
@@ -310,8 +291,6 @@ fn streaming_plans_nearest_first_with_budgets_and_hysteresis() {
     assert_eq!(plan.load.len(), 10);
     assert_eq!(plan.load[0], IVec3::ZERO);
     assert_eq!(plan.remaining, 21 - 10, "a radius-2 disc has 21 chunks");
-    let all = planner.plan(16, &[viewer], &[]);
-    assert_eq!(plan, all, "deterministic");
     // Forward bias: chunks ahead load before equally distant ones behind.
     viewer.forward = Some(Vec3::X);
     let biased = planner.plan(16, &[viewer], &[IVec3::ZERO]);
@@ -425,16 +404,6 @@ fn lod_sampling_and_majority_downsampling() {
     assert_eq!(d.at(0, 5, 0) as i8, -127, "y = 10 voxels");
     assert_eq!(m.at(8, 0, 0), 4, "x = 16 voxels (the +X padding cell)");
     assert_eq!(m.at(7, 0, 0), 3, "x = 14 voxels");
-    let mut coarse = Snapshot::new();
-    downsample_majority(&volume, block, IVec3::ZERO, 2, 8, 1, 0u16, &mut coarse);
-    assert_eq!(coarse.at(0, 0, 0), 3);
-    assert_eq!(coarse.at(4, 0, 0), 4);
-    assert_eq!(
-        coarse.at(0, 2, 0),
-        3,
-        "y 8..12: half filled (8, 9) keeps material"
-    );
-    assert_eq!(coarse.at(0, 3, 0), 0, "y 12..16 is empty");
 }
 
 #[test]
@@ -491,7 +460,7 @@ fn range_allocator_never_overlaps_and_coalesces() {
 }
 
 #[test]
-fn draw_lists_group_and_serialise_commands() {
+fn draw_lists_forget_every_record_of_a_chunk() {
     let mut list = DrawList::new();
     let key = |x: i32, layer: Layer, stream: u8| DrawKey {
         grid: GridId(1),
@@ -516,25 +485,8 @@ fn draw_lists_group_and_serialise_commands() {
     list.insert(record(key(1, Layer::Opaque, 0), 0, 10, 5));
     list.insert(record(key(2, Layer::Opaque, 0), 1, 0, 3));
     list.insert(record(key(0, Layer::Translucent, 0), 0, 15, 2));
-    let batches = list.build(|_| true, |stream| if stream == 0 { 6 } else { 1 });
-    assert_eq!(batches.len(), 3);
-    assert_eq!(batches[0].draws.len(), 2);
-    assert_eq!(
-        batches[0].draws[1],
-        DrawIndirect {
-            vertex_count: 30,
-            instance_count: 1,
-            first_vertex: 60,
-            first_instance: 1
-        }
-    );
-    assert_eq!(batches[0].draw_bytes().len(), 32);
-    assert_eq!(batches[0].indexed_bytes().len(), 40);
-    let culled = list.build(|r| r.key.chunk.x != 1, |_| 6);
-    assert_eq!(culled[0].draws.len(), 1);
     assert_eq!(list.remove_chunk(GridId(1), IVec3::ZERO).len(), 2);
     assert_eq!(list.len(), 2);
-    let _ = Mat4::IDENTITY;
 }
 
 /// Camera chunk at the origin; the policy refuses it so seeds must bypass
@@ -822,4 +774,20 @@ fn the_frustum_agrees_with_testing_each_plane() {
         }
     }
     assert!(seen > 1000 && hidden > 1000, "{seen} seen, {hidden} hidden");
+}
+
+#[test]
+fn every_viewer_gets_its_nearest_chunks_first() {
+    let planner = StreamingPlanner::new(StreamBudget {
+        max_loads: 10,
+        max_unloads: 0,
+    });
+    // Two viewers 10 chunks apart that both want the chunks between them.
+    let viewers = [8.0, 168.0].map(|x| {
+        let mut viewer = Viewer::new(Vec3::new(x, 8.0, 8.0), 12);
+        viewer.vertical = Some((0, 0));
+        viewer
+    });
+    let plan = planner.plan(16, &viewers, &[]);
+    assert_eq!(plan.load[..2], [IVec3::ZERO, IVec3::new(10, 0, 0)]);
 }

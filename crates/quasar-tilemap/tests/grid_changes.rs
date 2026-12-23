@@ -48,3 +48,28 @@ fn changes_come_back() {
     let gone = serde_json::from_str(gone).unwrap();
     assert_eq!(back.apply_changes(&gone), 4);
 }
+
+#[test]
+fn a_run_without_end_is_left_out_at_once() {
+    let mut grid = Grid::new(&map(), "solid").unwrap();
+    let changes = r#"{"layers":{"ground":[[0,0,2147483647,2],[3,0,1,2]]}}"#;
+    let lost = grid.apply_changes(&serde_json::from_str(changes).unwrap());
+    assert_eq!(lost, i32::MAX as usize);
+    assert_eq!([0, 3].map(|x| grid.tile(0, x, 0)), [1, 2]);
+}
+
+#[test]
+fn layers_and_tilesets_with_the_same_name_are_refused() {
+    let mut two = map();
+    let mut layer = two.layers[0].clone();
+    layer.id = 2;
+    two.layers.push(layer);
+    let wrong = Grid::new(&two, "solid").unwrap_err().message;
+    assert!(wrong.contains("two layers are called 'ground'"), "{wrong}");
+    let mut two = map();
+    let mut set = two.tilesets[0].clone();
+    set.first_gid = 5;
+    two.tilesets.push(set);
+    let wrong = Grid::new(&two, "solid").unwrap_err().message;
+    assert!(wrong.contains("two tilesets are called 't'"), "{wrong}");
+}

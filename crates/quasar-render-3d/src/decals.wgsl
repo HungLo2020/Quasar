@@ -6,6 +6,7 @@ struct Decal {
     inverse: mat4x4<f32>,
     tint: vec4<f32>,
     // x: fade distance along local Y as a fraction of the half height
+    // y: 1 if colors are multiplied with alpha already
     params: vec4<f32>,
 };
 struct Frame {
@@ -69,5 +70,5 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let fade_start = 0.5 * (1.0 - clamp(decal.params.x, 0.0, 1.0));
     let fade = 1.0 - smoothstep(fade_start, 0.5, abs(local.y));
     let color = texel * decal.tint;
-    return vec4<f32>(color.rgb, color.a * fade);
+    return vec4<f32>(color.rgb * select(1.0, fade, decal.params.y > 0.5), color.a * fade);
 }

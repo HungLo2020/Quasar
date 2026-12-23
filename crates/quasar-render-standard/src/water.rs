@@ -178,7 +178,10 @@ impl StandardPart for WaterPart {
 
     fn draw(&mut self, step: Step, ctx: &mut StepContext<'_>) -> GraphicsResult<()> {
         match step {
-            Step::Prepare => self.copied = false,
+            Step::Prepare => {
+                self.copied = false;
+                self.renderer.begin_frame();
+            }
             Step::Post => {
                 if let Some(own) = &self.own {
                     let commands = self.blit.draw(ctx.gpu, &own.target.color, ctx.output);
@@ -217,7 +220,7 @@ impl StandardPart for WaterPart {
         };
         for item in &frame.waters {
             // With what is seen of the waters before it.
-            let target = (high && !frame.waters.is_empty()).then_some(ctx.target);
+            let target = high.then_some(ctx.target);
             if !self.copied || target.is_some() {
                 if let Some(copy) = self.renderer.set_behind(ctx.gpu, target)? {
                     ctx.submit(copy);

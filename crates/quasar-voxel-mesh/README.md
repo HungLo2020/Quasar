@@ -1,38 +1,40 @@
 # quasar-voxel-mesh
 
-Renderer-neutral voxel extraction.
+Turns voxel chunks from [`quasar-voxel`](../quasar-voxel/README.md) into triangles for
+[Quasar](../../README.md) or your own renderer. There are meshers for block models,
+merged cubes, smooth terrain, liquids and distant ground, and compact vertex formats
+with WGSL code to decode them.
 
-Extractors read padded `quasar_voxel::Snapshot`s and write into a
-`MeshSink` in deterministic order:
+```rust
+use quasar_math::IVec3;
+use quasar_voxel::{BlockCatalog, BlockDef, Cube16, Schema, Snapshot, StorageKind, Volume};
+use quasar_voxel_mesh::{CatalogGreedy, GreedyExtractor, GreedyOptions, MeshBuffers, opaque_table};
 
-* `CulledModelExtractor`: per-block model quads with injectable
-  `ModelSource`, `FacePolicy`, `ShadeSource`, `LayerRouter` and
-  `IterationOrder`, neighbour-aware models (`quads_in` with a
-  `CellContext`), per-cell `CellEmitter`s in the same walk (`FluidCells`),
-  and per-vertex colours and a game payload on each quad. The path for
-  games that must reproduce a reference mesher exactly.
-* `GreedyExtractor`: binary greedy meshing of full cubes.
-* `SurfaceNetsExtractor`: smooth density surfaces with material blending
-  and LOD seam skirts.
+let mut catalog = BlockCatalog::new();
+let stone = catalog.add(BlockDef::cube("stone", 0));
+let mut schema = Schema::new();
+let block = schema.channel("block", StorageKind::Paletted, 0u16);
+let mut world = Volume::<Cube16>::new(schema);
+world.set(block, IVec3::new(3, 4, 5), stone);
 
-* `FluidExtractor`: fluid surfaces from a kind and a level per cell,
-  with sloped tops that flow downhill.
-* `HeightfieldMesher`: coarse blocky heightfields for far terrain
-  beyond the loaded area.
-* `LayeredMesher`: far terrain from columns with several solid spans
-  (overhangs, caves, floating islands), split into packable slices.
-
-Output encodes to compact GPU formats (`PackedQuad`, `ModelVertex`,
-`PackedSmoothVertex`) with matching WGSL decoders in `WGSL_FORMATS`;
-translucent quads sort with a `TranslucentSorter`.
-
-## Using it
+// A chunk with a border of one voxel.
+let mut snapshot = Snapshot::new();
+world.snapshot(block, IVec3::ZERO, 1, &mut snapshot);
+let mut mesh = MeshBuffers::new();
+GreedyExtractor::new(GreedyOptions { ao: true, light: false }).extract(
+    &snapshot, None, None, None,
+    &opaque_table(&catalog), &CatalogGreedy::new(&catalog), &mut mesh,
+);
+assert_eq!(mesh.quad_count(), 6);
+```
 
 ```toml
-[dependencies]
 quasar-voxel-mesh = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `voxel-mesh` feature (`quasar::voxel_mesh`).
+| Feature | |
+|---|---|
+| `jobs` | `RemeshQueue`, which meshes on worker threads |
+| `bevel` | `BevelExtractor`, for cubes with cut edges and corners |
 
-Guide: [Voxels](../../docs/voxel.md). All crates: [docs/crates.md](../../docs/crates.md).
+Guide: [Voxel library](../../docs/voxel.md)

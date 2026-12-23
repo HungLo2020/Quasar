@@ -25,8 +25,7 @@
 //! compositor metadata themselves. [`GameWindow::sync_desktop`] provides the same
 //! reconciliation immediately after caller-owned graphics initialization.
 //!
-//! `docs/window-identity.md` in the repository lists the properties and says how
-//! to check them on X11 and KWin.
+//! The guide is `docs/windows.md` in the repository.
 #[cfg(feature = "accesskit")]
 pub mod access;
 #[cfg(feature = "clipboard")]

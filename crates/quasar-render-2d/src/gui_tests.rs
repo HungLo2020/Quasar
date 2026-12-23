@@ -872,7 +872,7 @@ fn inventory_screen(textures: &mut Textures, grouped: bool) -> Canvas {
             &mut canvas,
             tx,
             ty + line as f32 * 10.0,
-            "Enchanted Netherite Sword of Sharpness",
+            "Sharpened Silver Sword of the Deep Woods",
         );
     }
     // Chat.
@@ -1542,55 +1542,6 @@ fn gpu_canvases_record_into_the_callers_encoder() {
         })
         .unwrap();
     assert_eq!(separate.rgba, together.rgba);
-
-    let frames = 400;
-    let mut times = [std::time::Duration::ZERO; 2];
-    for frame in 0..frames * 2 {
-        let own = frame % 2 == 0;
-        let begin = std::time::Instant::now();
-        // The game's frame: something before the UI and something after.
-        let mut encoder = gpu.encoder("frame");
-        encoder.push_debug_group("world");
-        encoder.pop_debug_group();
-        let mut commands = Vec::new();
-        if own {
-            commands.push(encoder.finish());
-            let ui = state
-                .prepare(
-                    gpu,
-                    &first,
-                    &textures,
-                    target.target(),
-                    options,
-                    LoadOp::Load,
-                )
-                .unwrap();
-            commands.push(ui.commands);
-            encoder = gpu.encoder("after");
-        } else {
-            state
-                .encode(
-                    gpu,
-                    &mut encoder,
-                    &first,
-                    &textures,
-                    target.target(),
-                    options,
-                    LoadOp::Load,
-                    &mut |_| Ok(()),
-                )
-                .unwrap();
-        }
-        commands.push(encoder.finish());
-        gpu.queue.submit(commands);
-        times[usize::from(!own)] += begin.elapsed();
-        gpu.wait().unwrap();
-    }
-    println!(
-        "70-quad HUD, CPU record and submit per frame: own command buffer {:?}, caller's encoder {:?}",
-        times[0] / frames,
-        times[1] / frames
-    );
 }
 
 /// A canvas in fractional units: `size` pixels, `size / scale` units.
@@ -1903,5 +1854,45 @@ fn gpu_normalized_sources_match_a_standard_sprite_pipeline() {
         assert_eq!(differing(true), 0, "{filter:?}");
         let texels = differing(false);
         println!("{filter:?}: {texels} pixels differ with a source in texels");
+    }
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires Vulkan; run cargo test -p quasar-render-2d -- --include-ignored"]
+fn combinations_of_images_from_earlier_frames_make_room() {
+    let mut renderer = Renderer2D::headless().unwrap();
+    let mut textures = Textures::default();
+    let images: Vec<_> = (0..70)
+        .map(|_| textures.insert(Image::new(1, 1, vec![255; 4]).unwrap()))
+        .collect();
+    let options = renderer.options();
+    let target = quasar_frame::OffscreenTarget::new(&renderer.gpu, 8, 8).unwrap();
+    let Renderer2D { gpu, state, .. } = &mut renderer;
+    let place = Rect::new(0.0, 0.0, 8.0, 8.0);
+    // Each frame has 2450 combinations of an image and a mask, all others
+    // than the last.
+    for masks in images.chunks(35).cycle().take(3) {
+        let mut canvas = Canvas::new(8, 8).unwrap();
+        for &mask in masks {
+            canvas.set_mask(Some(Mask {
+                texture: mask,
+                source: None,
+                destination: place,
+            }));
+            for &image in &images {
+                canvas.sprite(Sprite::new(image, place));
+            }
+        }
+        state
+            .prepare(
+                gpu,
+                &canvas,
+                &textures,
+                target.target(),
+                options,
+                LoadOp::Clear,
+            )
+            .unwrap();
     }
 }

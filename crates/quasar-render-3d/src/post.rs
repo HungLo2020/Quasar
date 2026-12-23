@@ -8,8 +8,8 @@
 //! 1. [`SceneTarget`] is an `Rgba16Float` colour + depth target. Render
 //!    opaque lit/surface/shadowed draws into it with
 //!    [`ColorSpace::Linear`](crate::ColorSpace::Linear) output.
-//! 2. [`LitRenderState3D::prepare_transparent`] draws [`TransparentDraw3D`]s
-//!    into the same target, sorted back to front, with alpha, additive or
+//! 2. [`SurfaceRenderState3D::prepare_transparent`] draws
+//!    [`SurfaceTransparentDraw3D`]s into the same target, sorted back to front, with alpha, additive or
 //!    premultiplied blending and (by default) no depth writes.
 //! 3. [`PostChain`] reads the scene view and writes the caller's output
 //!    target: exposure, bloom, tonemapping, colour grading and vignette, then
@@ -20,328 +20,6 @@
 //! records into the caller's encoder, so raw VulkanicGAL passes can run
 //! between any two stages on the same device and frame.
 use super::*;
-use quasar_math::{Mat4, Vec3};
-
-/// Colour format of [`SceneTarget`]: linear, HDR, blendable and filterable.
-pub const SCENE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
-
-/// How a transparent draw combines with the colour already in the target.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum BlendMode {
-    /// `src * a + dst * (1 - a)`: glass, holograms, ghost previews.
-    #[default]
-    Alpha,
-    /// `src * a + dst`: beams, flames, sparks and glows. Order-independent.
-    Additive,
-    /// `src + dst * (1 - a)` for colours already multiplied by alpha.
-    Premultiplied,
-}
-
-impl BlendMode {
-    pub(crate) fn state(self) -> BlendState {
-        match self {
-            Self::Alpha => BlendState::ALPHA_BLENDING,
-            Self::Premultiplied => BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-            Self::Additive => BlendState {
-                color: BlendComponent {
-                    src_factor: BlendFactor::SrcAlpha,
-                    dst_factor: BlendFactor::One,
-                    operation: BlendOperation::Add,
-                },
-                alpha: BlendComponent {
-                    src_factor: BlendFactor::Zero,
-                    dst_factor: BlendFactor::One,
-                    operation: BlendOperation::Add,
-                },
-            },
-        }
-    }
-}
-
-impl PassOptions {
-    /// Keeps existing colour and depth: the usual options for a transparent
-    /// pass after the opaque pass.
-    pub const fn load() -> Self {
-        Self {
-            clear_color: None,
-            clear_depth: false,
-        }
-    }
-}
-
-/// Caller-owned linear HDR colour + depth target for a 3D scene.
-pub struct SceneTarget {
-    color: Texture,
-    _depth: Texture,
-    target: RenderTarget,
-}
-
-impl SceneTarget {
-    pub fn new(gpu: &Gpu, width: u32, height: u32) -> GraphicsResult<Self> {
-        let color = texture_2d(
-            &gpu.device,
-            "HDR scene color",
-            width,
-            height,
-            SCENE_FORMAT,
-            TextureUsages::RENDER_ATTACHMENT
-                | TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_SRC,
-        )?;
-        let depth = texture_2d(
-            &gpu.device,
-            "HDR scene depth",
-            width,
-            height,
-            TextureFormat::Depth32Float,
-            TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-        )?;
-        let mut target = RenderTarget::from_texture(&color);
-        target.depth = Some(depth.create_view(&Default::default()));
-        Ok(Self {
-            color,
-            _depth: depth,
-            target,
-        })
-    }
-    /// Recreates the textures when the size changes; returns whether it did.
-    pub fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) -> GraphicsResult<bool> {
-        if self.size() == (width, height) {
-            return Ok(false);
-        }
-        *self = Self::new(gpu, width, height)?;
-        Ok(true)
-    }
-    /// Render target for 3D passes (colour plus this scene's depth).
-    pub fn target(&self) -> &RenderTarget {
-        &self.target
-    }
-    /// Sampled view for [`PostChain`] or custom passes.
-    pub fn color_view(&self) -> &TextureView {
-        &self.target.color
-    }
-    pub fn color_texture(&self) -> &Texture {
-        &self.color
-    }
-    /// Depth view, e.g. for soft particles or custom fog passes.
-    pub fn depth_view(&self) -> &TextureView {
-        self.target.depth.as_ref().expect("scene targets own depth")
-    }
-    pub fn size(&self) -> (u32, u32) {
-        self.target.size()
-    }
-}
-
-/// One sorted, blended draw for [`LitRenderState3D::prepare_transparent`].
-pub struct TransparentDraw3D<'a> {
-    pub mesh: &'a Mesh,
-    pub model: Mat4,
-    /// Lit, diffuse or unlit material; `base.tint[3]` scales alpha.
-    pub material: LitMaterial,
-    pub blend: BlendMode,
-    /// Transparent surfaces normally test depth without writing it so they
-    /// do not hide each other; enable for e.g. alpha-tested foliage.
-    pub depth_write: bool,
-}
-
-impl<'a> TransparentDraw3D<'a> {
-    pub fn new(mesh: &'a Mesh, model: Mat4, material: LitMaterial, blend: BlendMode) -> Self {
-        Self {
-            mesh,
-            model,
-            material,
-            blend,
-            depth_write: false,
-        }
-    }
-}
-
-/// Indices of `items` (model matrix, local bounds) ordered farthest first by
-/// the NDC depth of each bounds centre. Points behind the camera sort last;
-/// ties keep submission order, so the result is deterministic.
-pub fn sort_back_to_front(
-    view_projection: Mat4,
-    items: impl IntoIterator<Item = (Mat4, ([f32; 3], [f32; 3]))>,
-) -> Vec<usize> {
-    let mut keyed: Vec<(usize, f32)> = items
-        .into_iter()
-        .enumerate()
-        .map(|(index, (model, (min, max)))| {
-            let center = (Vec3::from(min) + Vec3::from(max)) * 0.5;
-            let clip = view_projection * model * center.extend(1.0);
-            let depth = if clip.w > f32::EPSILON && (clip.z / clip.w).is_finite() {
-                clip.z / clip.w
-            } else {
-                f32::NEG_INFINITY
-            };
-            (index, depth)
-        })
-        .collect();
-    keyed.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    keyed.into_iter().map(|(index, _)| index).collect()
-}
-
-impl LitRenderState3D {
-    /// Draws blended surfaces back to front into a linear target, usually a
-    /// [`SceneTarget`] after the opaque pass (pass [`PassOptions::load`]).
-    ///
-    /// Requires `lighting.output_color_space == ColorSpace::Linear`; encode
-    /// once afterwards with [`PostChain`].
-    pub fn prepare_transparent(
-        &mut self,
-        gpu: &Gpu,
-        target: &RenderTarget,
-        camera: LitCamera3D,
-        lighting: Lighting<'_>,
-        draws: &[TransparentDraw3D<'_>],
-        options: impl Into<LitPassOptions>,
-    ) -> GraphicsResult<Prepared3D> {
-        if lighting.output_color_space != ColorSpace::Linear {
-            return Err(error(
-                "transparent draws need a linear target; encode sRGB once in the post chain",
-            ));
-        }
-        let materials: Vec<LitMaterial> = draws
-            .iter()
-            .map(|d| {
-                let mut material = d.material.clone();
-                material.base.transparent = true;
-                material.base.depth_write = d.depth_write;
-                material
-            })
-            .collect();
-        if materials.iter().any(|m| !m.valid()) {
-            return Err(error("invalid lit material"));
-        }
-        let order = sort_back_to_front(
-            camera.view_projection,
-            draws.iter().map(|d| (d.model, d.mesh.local_bounds())),
-        );
-        let data = self.light_bytes(camera, lighting)?;
-        let input: Vec<_> = order
-            .iter()
-            .map(|&index| Input {
-                mesh: draws[index].mesh,
-                model: draws[index].model,
-                base: &materials[index].base,
-                lit: Some(&materials[index]),
-                normal: None,
-                emissive: None,
-                finish: None,
-                receives_shadows: false,
-                blend: Some(draws[index].blend),
-            })
-            .collect();
-        self.core.prepare(
-            gpu,
-            target,
-            Camera3D {
-                view_projection: camera.view_projection,
-                light_direction: [0., 1., 0.],
-            },
-            &input,
-            options.into().pass,
-            Some(&data),
-            None,
-        )
-    }
-}
-
-/// One sorted, blended draw for [`SurfaceRenderState3D::prepare_transparent`]:
-/// a [`SurfaceMaterial`] (normal map, shadow receiving) with a blend mode.
-pub struct SurfaceTransparentDraw3D<'a> {
-    pub mesh: &'a Mesh,
-    pub model: Mat4,
-    pub material: SurfaceMaterial,
-    pub blend: BlendMode,
-    /// See [`TransparentDraw3D::depth_write`].
-    pub depth_write: bool,
-}
-
-impl<'a> SurfaceTransparentDraw3D<'a> {
-    pub fn new(
-        mesh: &'a Mesh,
-        model: Mat4,
-        material: impl Into<SurfaceMaterial>,
-        blend: BlendMode,
-    ) -> Self {
-        Self {
-            mesh,
-            model,
-            material: material.into(),
-            blend,
-            depth_write: false,
-        }
-    }
-}
-
-impl SurfaceRenderState3D {
-    /// Draws blended, normal-mapped and shadow-receiving surfaces back to
-    /// front into a linear target, after the opaque pass. The same rules as
-    /// [`LitRenderState3D::prepare_transparent`] apply: a linear output
-    /// colour space and, normally, [`PassOptions::load`].
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Explicit caller-owned pass inputs preserve independent composition."
-    )]
-    pub fn prepare_transparent(
-        &mut self,
-        gpu: &Gpu,
-        target: &RenderTarget,
-        camera: LitCamera3D,
-        lighting: Lighting<'_>,
-        draws: &[SurfaceTransparentDraw3D<'_>],
-        shadows: Option<&ShadowBinding>,
-        options: impl Into<LitPassOptions>,
-    ) -> GraphicsResult<Prepared3D> {
-        if lighting.output_color_space != ColorSpace::Linear {
-            return Err(error(
-                "transparent draws need a linear target; encode sRGB once in the post chain",
-            ));
-        }
-        let materials: Vec<SurfaceMaterial> = draws
-            .iter()
-            .map(|d| {
-                let mut material = d.material.clone();
-                material.lit.base.transparent = true;
-                material.lit.base.depth_write = d.depth_write;
-                material
-            })
-            .collect();
-        self.validate(&lighting, &materials, shadows)?;
-        let order = sort_back_to_front(
-            camera.view_projection,
-            draws.iter().map(|d| (d.model, d.mesh.local_bounds())),
-        );
-        let data = self.lit.light_bytes(camera, lighting)?;
-        let input: Vec<_> = order
-            .iter()
-            .map(|&index| Input {
-                mesh: draws[index].mesh,
-                model: draws[index].model,
-                base: &materials[index].lit.base,
-                lit: Some(&materials[index].lit),
-                normal: materials[index].normal_map.as_ref(),
-                emissive: materials[index].emissive_map.as_ref(),
-                finish: materials[index].finish_map.as_ref(),
-                receives_shadows: materials[index].receives_shadows,
-                blend: Some(draws[index].blend),
-            })
-            .collect();
-        self.lit.core.prepare(
-            gpu,
-            target,
-            Camera3D {
-                view_projection: camera.view_projection,
-                light_direction: [0., 1., 0.],
-            },
-            &input,
-            options.into().pass,
-            Some(&data),
-            shadows,
-        )
-    }
-}
 
 /// Display mapping from HDR scene values to `[0, 1]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -443,10 +121,10 @@ impl Default for ColorGrade {
 }
 
 /// Settings for one [`PostChain`] frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostSettings {
-    /// Linear multiplier before bloom and tonemapping (1 = unchanged). The
-    /// default 0 means 1; set any positive value explicitly.
+    /// Linear multiplier before bloom and tonemapping: 1 changes nothing, 0
+    /// is black.
     pub exposure: f32,
     pub tonemap: Tonemap,
     pub bloom: BloomSettings,
@@ -458,25 +136,31 @@ pub struct PostSettings {
     pub smooth_edges: bool,
 }
 
+impl Default for PostSettings {
+    fn default() -> Self {
+        Self {
+            exposure: 1.0,
+            tonemap: Tonemap::default(),
+            bloom: BloomSettings::default(),
+            vignette: VignetteSettings::default(),
+            grade: ColorGrade::default(),
+            output: OutputEncoding::default(),
+            smooth_edges: false,
+        }
+    }
+}
+
 impl PostSettings {
     /// No bloom, tonemap, grade or vignette: the composite only encodes. Use
     /// it to present an LDR linear scene unchanged.
     pub fn passthrough() -> Self {
         Self {
-            exposure: 1.0,
             tonemap: Tonemap::None,
             bloom: BloomSettings {
                 enabled: false,
                 ..Default::default()
             },
             ..Default::default()
-        }
-    }
-    fn exposure(&self) -> f32 {
-        if self.exposure == 0.0 {
-            1.0
-        } else {
-            self.exposure
         }
     }
     /// Checks that every value is finite and in range.
@@ -538,7 +222,7 @@ impl PostSettings {
             texel[1],
             self.bloom.threshold,
             self.bloom.knee,
-            self.exposure(),
+            self.exposure,
             self.bloom.intensity,
             tonemap,
             f32::from(self.encode_in_shader(format)),
@@ -588,7 +272,9 @@ pub struct PostChain {
     finished: Option<(Texture, TextureView)>,
     params: Option<Buffer>,
     slot: u64,
-    groups: HashMap<(TextureView, TextureView), BindGroup>,
+    /// By what they read, with the frame that last used them.
+    groups: HashMap<(TextureView, TextureView), (BindGroup, u64)>,
+    frame: u64,
 }
 
 struct PostPass {
@@ -616,7 +302,14 @@ impl PostChain {
         let module = checked(gpu, || {
             gpu.device.create_shader_module(ShaderModuleDescriptor {
                 label: Some("Quasar post chain"),
-                source: ShaderSource::Wgsl(include_str!("post.wgsl").into()),
+                source: ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("fullscreen.wgsl"),
+                        include_str!("srgb.wgsl"),
+                        include_str!("post.wgsl")
+                    )
+                    .into(),
+                ),
             })
         })?;
         let texture = |binding| BindGroupLayoutEntry {
@@ -691,6 +384,7 @@ impl PostChain {
             params: None,
             slot: 256,
             groups: HashMap::new(),
+            frame: 0,
         })
     }
 
@@ -829,7 +523,6 @@ impl PostChain {
         let bloom = settings.bloom.enabled && settings.bloom.intensity > 0.0;
         if bloom {
             self.ensure_levels(gpu, size, settings.bloom.levels)?;
-            let hdr = |params| params;
             passes.push(PostPass {
                 entry: "prefilter",
                 source: scene.clone(),
@@ -838,7 +531,7 @@ impl PostChain {
                 format: SCENE_FORMAT,
                 additive: false,
                 clear: true,
-                params: hdr(settings.params(texel(size), SCENE_FORMAT, true)),
+                params: settings.params(texel(size), SCENE_FORMAT, true),
             });
             for index in 1..self.levels.len() {
                 passes.push(PostPass {
@@ -921,9 +614,11 @@ impl PostChain {
         let upload = quasar_frame::staging_buffer(gpu, "post chain upload", &data);
         let params = self.params.clone().expect("grown above");
         encoder.copy_buffer_to_buffer(&upload, 0, &params, 0, total);
-        if self.groups.len() > 64 {
-            self.groups.clear();
-        }
+        // Those of a scene that is gone would keep its textures. A few frames
+        // are enough for views that take turns.
+        self.frame += 1;
+        let frame = self.frame;
+        self.groups.retain(|_, (_, used)| *used + 4 >= frame);
         for (index, pass) in passes.iter().enumerate() {
             let key = PostPipelineKey {
                 entry: pass.entry,
@@ -950,8 +645,11 @@ impl PostChain {
                         (3, BindingResource::TextureView(&pass.bloom)),
                     ]),
                 });
-                self.groups.insert(group_key.clone(), group);
+                self.groups.insert(group_key.clone(), (group, frame));
             }
+            let used = self.groups.get_mut(&group_key).expect("made above");
+            used.1 = frame;
+            let group = &used.0;
             let mut render = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some(pass.entry),
                 color_attachments: &[Some(RenderPassColorAttachment {
@@ -970,11 +668,7 @@ impl PostChain {
                 ..Default::default()
             });
             render.set_pipeline(&self.pipelines[&key]);
-            render.set_bind_group(
-                0,
-                &self.groups[&group_key],
-                &[(index as u64 * self.slot) as u32],
-            );
+            render.set_bind_group(0, group, &[(index as u64 * self.slot) as u32]);
             render.draw(0..3, 0..1);
             drop(render);
             let step = step_name(pass.entry);

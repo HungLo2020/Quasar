@@ -41,6 +41,6 @@ cargo test -p cellar-key     # plays it from the menu to the end, saves and load
                              # and again with two players over a bad line
 ```
 
-Guide: [Menus, scenes, levels and saves](../../docs/whole-games.md) and
+Guide: [Scenes and levels](../../docs/whole-games.md), [Saved games](../../docs/saves.md) and
 [Playing together](../../docs/multiplayer.md). All examples:
 [docs/examples.md](../../docs/examples.md).

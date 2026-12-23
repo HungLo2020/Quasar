@@ -13,7 +13,6 @@ fn island() -> Map {
 fn it_has_the_maps_tiles() {
     let map = island();
     let grid = Grid::new(&map, "solid").unwrap();
-    let runtime = Runtime::new(map.clone()).unwrap();
     assert_eq!(grid.size(), Some([128, 96]));
     for (i, layer) in map.layers.iter().enumerate() {
         if grid.layers()[i].objects.is_some() {
@@ -21,10 +20,7 @@ fn it_has_the_maps_tiles() {
         }
         for y in 0..96 {
             for x in 0..128 {
-                assert_eq!(
-                    grid.tile(i, x, y),
-                    runtime.tile(layer.id, x, y).map_or(0, |c| c.gid)
-                );
+                assert_eq!(grid.tile(i, x, y), map.tile(layer.id, x, y));
             }
         }
     }

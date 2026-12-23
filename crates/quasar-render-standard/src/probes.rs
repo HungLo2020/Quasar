@@ -57,7 +57,6 @@ impl ProbeItem {
 }
 
 /// What a picture was taken of.
-#[derive(Clone, PartialEq)]
 struct Seen {
     item: ProbeItem,
     /// The things in and near the box, but not those with bones that move.
@@ -68,6 +67,30 @@ struct Seen {
 
 impl Seen {
     fn of(item: &ProbeItem, frame: &StandardFrame, lights: &[Light], ambient: [f32; 3]) -> Self {
+        Self {
+            item: *item,
+            meshes: Self::near(item, frame).cloned().collect(),
+            lights: lights.to_vec(),
+            ambient,
+        }
+    }
+
+    /// Whether a picture taken now would be of the same.
+    fn is(
+        &self,
+        item: &ProbeItem,
+        frame: &StandardFrame,
+        lights: &[Light],
+        ambient: [f32; 3],
+    ) -> bool {
+        (&self.item, &self.lights[..], self.ambient) == (item, lights, ambient)
+            && self.meshes.iter().eq(Self::near(item, frame))
+    }
+
+    fn near<'a>(
+        item: &'a ProbeItem,
+        frame: &'a StandardFrame,
+    ) -> impl Iterator<Item = &'a MeshItem> {
         let wide = item.place.matrix3;
         let half = 0.5
             * wide
@@ -75,17 +98,12 @@ impl Seen {
                 .length()
                 .max(wide.y_axis.length())
                 .max(wide.z_axis.length());
-        let near = |m: &&MeshItem| {
+        let near = move |m: &&MeshItem| {
             let world = m.world;
             let own = world.to_scale_rotation_translation().0.max_element();
             m.animation.is_none() && item.distance(world.w_axis.truncate()) <= half + own
         };
-        Self {
-            item: *item,
-            meshes: frame.meshes.iter().filter(near).cloned().collect(),
-            lights: lights.to_vec(),
-            ambient,
-        }
+        frame.meshes.iter().filter(near)
     }
 }
 
@@ -189,7 +207,7 @@ impl Probes {
     /// The rooms of this frame, the ones that cover others first.
     pub fn rooms(&mut self, snapshot: &RenderSnapshot<'_>, eye: Vec3) -> Vec<Room> {
         if !Self::wanted(snapshot) {
-            // The shadows are let go with the feature.
+            // The shadow maps are kept for the next scene with probes.
             self.slots.clear();
             self.now.clear();
             (self.taking, self.paper) = (None, None);
@@ -280,21 +298,20 @@ impl Probes {
                 let Some(slot) = &self.slots[at] else {
                     continue;
                 };
-                let seen = Seen::of(&item, frame, lights, view.ambient);
                 let due = match (&slot.seen, item.probe.refresh) {
                     (None, _) | (_, ReflectionRefresh::Always) => true,
                     (Some(old), ReflectionRefresh::Once) => {
                         old.item.place != item.place || (slot.unsettled && settled)
                     }
                     (Some(old), ReflectionRefresh::Changes) => {
-                        *old != seen || (slot.unsettled && settled)
+                        !old.is(&item, frame, lights, view.ambient) || (slot.unsettled && settled)
                     }
                 };
                 if due {
                     self.turn = (self.turn + i + 1) % self.now.len();
                     self.taking = Some(Taking {
                         slot: at,
-                        seen,
+                        seen: Seen::of(&item, frame, lights, view.ambient),
                         face: 0,
                         settled,
                     });

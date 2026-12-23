@@ -180,6 +180,7 @@ impl Lights2d {
     /// The shapes of what can be seen in the dark.
     fn glows(&mut self, ctx: &StepContext<'_>) -> Vec<Glow> {
         let mut glows = Vec::new();
+        self.pictures.problems.sweep();
         let sprites = ctx.snapshot.get::<StandardFrame>();
         for item in sprites.map_or(&[][..], |f| &f.sprites) {
             let sprite = &item.sprite;

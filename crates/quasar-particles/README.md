@@ -1,32 +1,30 @@
 # quasar-particles
 
-Smoke, sparks, rain and magic: what particles look like and how they move. It
-draws nothing and knows no entities.
+Particle effects for [Quasar](../../README.md): smoke, sparks, rain and magic.
+An effect is plain data that you write in code or load from JSON. This crate
+moves the particles, and you draw them with any renderer.
 
-* `ParticleEffect` says what an effect does: how many particles appear, how they
-  fly, how large they are and which colors they go through. It is what a
-  `.particles.json` file has (`read_effects`).
-* `Clouds` runs one or more effects at a place that may move: `play`, then
-  `advance` each frame, and draw what is in `clouds()`.
-* `Particle::new` makes one particle for a game that lets them out itself, and
-  `Particle::step` moves one.
-* An effect with `many` is for tens of thousands and more. `Clouds` then only
-  hands out the new particles, and `ParticleSystem` of `quasar-render-3d` moves
-  and draws them on the graphics card, by the same rules.
+```rust
+use quasar_math::{Affine3A, Vec3};
+use quasar_particles::{Clouds, ParticleEffect};
+use std::sync::Arc;
 
-The `Particles` component uses this crate, and the standard renderer draws it
-either way.
+let sparks = ParticleEffect { rate: 100.0, pull: [0.0, -9.0, 0.0], ..Default::default() };
+let mut clouds = Clouds::default();
+clouds.play([Arc::new(sparks)], true, || 7);
 
-## Using it
+// Every frame, with the time passed and the emitter's place.
+clouds.advance(0.25, &Affine3A::from_translation(Vec3::Y));
+assert_eq!(clouds.clouds()[0].live.len(), 25);
+```
 
 ```toml
-[dependencies]
 quasar-particles = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is
-`quasar::particles`, with the feature `particles` or `render-3d`.
+In the `quasar` crate, use the `particles` feature, which adds the `Particles`
+component. `ParticleSystem` in
+[`quasar-render-3d`](../quasar-render-3d/README.md) runs the same effects on the
+GPU, with up to a million particles.
 
-Guides: [Particles](../../docs/components.md#particles),
-[Particles on the graphics card](../../docs/effects-3d.md#particles).
-All crates: [docs/crates.md](../../docs/crates.md).
+Guide: [Particles](../../docs/particles.md)

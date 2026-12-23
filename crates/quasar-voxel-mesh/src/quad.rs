@@ -42,7 +42,7 @@ pub struct Quad {
 }
 
 /// Per-vertex shading at full precision, for vertex formats that keep more
-/// than [`Quad`]'s compact fields (see `docs/voxel.md`, "Fine shading").
+/// than [`Quad`]'s compact fields (see [`VertexShade::fine`](crate::VertexShade::fine)).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FineShade {
     /// Ambient light reaching each vertex: 0 fully occluded ..= 1 open.
@@ -218,7 +218,7 @@ impl MeshSink for CountingSink {
 }
 
 /// Deterministic bytes of extractor output in emission order (layers in
-/// order; every quad field; smooth vertices and indices) for the
+/// order, empty ones left out; every quad field; smooth vertices and indices) for the
 /// `recording` tools of `quasar-test`.
 pub fn record_mesh(mesh: &MeshBuffers) -> Vec<u8> {
     let mut out = Vec::new();
@@ -231,6 +231,10 @@ pub fn record_mesh(mesh: &MeshBuffers) -> Vec<u8> {
         }
     };
     for (layer, buffers) in &mesh.layers {
+        // Layers that `MeshBuffers::clear` left behind.
+        if buffers.quads.is_empty() && buffers.vertices.is_empty() && buffers.indices.is_empty() {
+            continue;
+        }
         out.extend(layer_tag(layer).to_le_bytes());
         out.extend((buffers.quads.len() as u32).to_le_bytes());
         for q in &buffers.quads {
@@ -253,6 +257,15 @@ pub fn record_mesh(mesh: &MeshBuffers) -> Vec<u8> {
             out.extend(q.tint.to_le_bytes());
             out.push(u8::from(q.flipped));
             out.extend(q.size);
+            out.extend(q.user.to_le_bytes());
+            out.push(u8::from(q.colors.is_some()));
+            let colors = q.colors.iter().flatten();
+            out.extend(colors.flat_map(|c| c.to_le_bytes()));
+            out.push(u8::from(q.fine.is_some()));
+            if let Some(fine) = &q.fine {
+                let numbers = fine.ao.iter().chain(fine.light.iter().flatten());
+                out.extend(numbers.flat_map(|v| v.to_bits().to_le_bytes()));
+            }
         }
         out.extend((buffers.vertices.len() as u32).to_le_bytes());
         for v in &buffers.vertices {

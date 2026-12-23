@@ -1,40 +1,35 @@
 # quasar-desktop
 
-What a desktop program asks of the desktop it runs on.
+Desktop integration for programs made with [Quasar](../../README.md): the user's
+theme settings, native file dialogs, and a single running instance.
 
-- `Appearance`, `AppearanceWatch`: dark or light, the accent colour, high
-  contrast and the chosen fonts, now and when they change.
-- `Picker`: the desktop's own dialogs to open files, pick a folder or save.
-  Asking does not block, and tests and agents can give the answers in advance.
-- `SingleInstance`: one running copy. A second launch hands its files to the
-  first and ends.
+```rust
+use quasar_desktop::{Appearance, Claim, Launch, PickKind, PickRequest, Picker, SingleInstance};
 
-On Linux the first two use the desktop portal over D-Bus, so there is no toolkit to link.
-File pickers on Windows and macOS are the system's own; dark or light there
-comes from `quasar_window::GameWindow::dark`. None of it has been run there yet,
-only compiled.
+// Dark or light, and the accent color.
+let dark = Appearance::read().dark_or(true);
 
-The crate needs no window, renderer or other Quasar crate. How to use it:
-[docs/desktop-programs.md](../../docs/desktop-programs.md).
+// A file dialog that doesn't block the window.
+let request = PickRequest::new(PickKind::OpenFile).filter("Notes", &["txt", "md"]);
+let mut pick = Picker::system().ask(request, || { /* wake the window */ });
+if let Some(answer) = pick.take() {
+    println!("{answer:?}");
+}
 
-## Using it
+// A second launch hands its files to the first and ends.
+match SingleInstance::claim("org.example.notes", &Launch::current())? {
+    Claim::First(instance) => println!("{:?}", instance.launches()),
+    Claim::HandedOver => return Ok(()),
+}
+```
 
 ```toml
-[dependencies]
 quasar-desktop = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `desktop-services` feature (`quasar::desktop_services`).
+On Linux the theme settings and file dialogs come from the desktop portal
+(`xdg-desktop-portal`) over D-Bus. On Windows and macOS there are file dialogs but no
+theme settings; that code has only been compiled, not run. In the `quasar` crate, use
+the `desktop-services` feature.
 
-All crates: [docs/crates.md](../../docs/crates.md).
-
-## Tests
-
-```sh
-cargo test -p quasar-desktop
-QUASAR_DBUS_TESTS=1 dbus-run-session --config-file crates/quasar-desktop/tests/bus.conf \
-    -- cargo test -p quasar-desktop --test portal
-```
-
-The second runs the portal client against a small portal on a private message
-bus. It never talks to your desktop.
+Guide: [Desktop programs](../../docs/desktop-programs.md)

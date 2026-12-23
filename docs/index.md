@@ -1,92 +1,83 @@
-# Quasar Wiki
+# Quasar
 
-Quasar is a modular Rust game engine. Games are ordinary Cargo projects that
-depend on the Quasar crates they need, or on the optional integrated engine
-layer (runtime, ECS, world, renderers, networking and editor) built on top of
-them. This wiki explains how to use each part, the decisions behind it, and
-what has been measured and verified.
+Quasar is a game engine for Rust, for 2D and 3D games. A game is an ordinary
+Cargo project: components and scene files describe the world, ECS systems hold
+the rules, and an optional editor works on the same files you can edit by hand.
 
-Pages describe the current `main` branch unless they say otherwise. Records
-under [History](history/index.md), [Benchmarks](benchmarks/index.md) and
-[Measurements](measurements/index.md) describe the date and version they were
-made on.
+New here? Make a small game with [Getting started](getting-started.md), or [Your
+first 2D game](first-2d-game.md) if you prefer to work in the editor. The
+[examples](examples.md) are complete games to read and run.
 
-## Start here
+## Making a game
 
-- **Try it:** `cargo run -p pong`, or `cargo run -p cellar-key` for a small game that is whole
-- **Start a game:** run `quasar-editor` for the launcher, or
-  `quasar-editor new ~/games/my-game` (install and details in the
-  [editor guide](editor.md#starting-a-project-the-launcher-and-new)); it
-  makes a project from the
-  [project template](https://github.com/HungLo2020/Quasar/tree/main/templates/game),
-  or with `--kind 2d` a small 2D platform game to change into your own.
-  `cargo run` runs the game and `cargo editor` opens its editor
-- **Make one step by step:** [Your first 2D game](first-2d-game.md) goes from a
-  new project to a finished program, mostly in the editor
-- **Build a game:** [Game components](components.md) covers movement, shadows,
-  animated models, physics, sound and the on-screen UI, in the editor, in
-  scene files and from code. [Menus, scenes, levels and
-  saves](whole-games.md) makes a whole game of it, and [Playing
-  together](multiplayer.md) lets friends join.
-  [Content in files](content.md) and
-  [behaviours](behaviours.md) fill it
-- **See examples:** the [examples](examples.md) page lists every example
-  game and demo and what it shows
-- **Pick crates:** the [crate directory](crates.md) says what each crate is for
-  and links its guide
-- **Understand the design:** [Architecture](architecture.md) and the
-  [engine layer decision record](engine-layer.md)
+- [Game components](components.md): what you can put on an entity, and how to turn it on
+- [Apps and schedules](runtime.md): when your systems run, fixed ticks and frames, running headless
+- [Scenes and levels](whole-games.md): menus, pausing, changing scenes, several places at once
+- [Saved games](saves.md)
+- [Scene files](scenes.md): the format, prefabs and validation
+- [Content files](content.md): define objects and blocks in data, and let packs change them
+- [Behaviours](behaviours.md): small reusable pieces of game logic
+- [Multiplayer](multiplayer.md): host a game and let friends join
 
-## Guides by topic
+## Graphics
 
-**Engine layer:** [game components](components.md),
-[menus, scenes, levels and saves](whole-games.md),
-[playing together](multiplayer.md),
-[content in files](content.md),
-[behaviours](behaviours.md),
-[swapping a part of a game that has to stay exact](exact-games.md),
-[decision record](engine-layer.md),
-[reference fixtures](engine-fixtures.md), [world model](world.md),
-[scenes](scenes.md), [frame composer](render-graph.md),
-[networking](networking.md),
-[console, cvars and remote control](tools.md), [editor](editor.md)
+- [3D scenes](rendering-3d.md): models, lights, shadows, fog and post-processing
+- [Realistic materials and light](realistic-lighting.md): PBR, bounced light, reflections
+- [2D scenes](rendering-2d.md): sprites, sprite sheets, cameras and drawing with code
+- [Particles](particles.md)
+- [The renderer](render-graph.md): how a frame is drawn, custom passes, shader packs
+- [3D renderer library](render-3d-library.md): `quasar-render-3d` without components
+- [Text](text.md) and fonts
 
-**Running a game:** [app runner](app-runner.md),
-[desktop programs](desktop-programs.md),
-[text editors and terminals](text-editors.md),
-[adopting the app runner](app-adoption.md), [fixed-step timing](timing.md),
-[background jobs](jobs.md), [memory tools](memory.md),
-[configuration](configuration.md), [diagnostics](diagnostics.md),
-[deterministic simulation and replay](simulation.md)
+## UI and audio
 
-**Input and windows:** [controller input](controller-input.md),
-[input edge hardening](input-hardening.md),
-[desktop window identity](window-identity.md)
+- [Game UI](game-ui.md): menus and HUDs made of components
+- [UI library](ui.md): building UI in code with `quasar-ui`
+- [Audio](audio.md)
 
-**Assets and content:** [asset management](asset-management.md),
-[async assets and hot reload](async-assets.md),
-[content registries and packs](content-packs.md)
+## Worlds
 
-**Rendering and UI:** [indexed 2D rendering and tilemaps](retro-rendering.md),
-[instancing and visibility](render-submission.md),
-[realistic materials and light](realistic-lighting.md),
-[3D lighting and materials](lighting-3d.md), [shadows](shadows-3d.md),
-[3D effects](effects-3d.md), [models](model-assets-3d.md),
-[text](text.md), [UI](ui.md), [graphics profiling](profiling.md)
+- [Block worlds](block-worlds.md): voxel terrain and building
+- [Moving voxel grids](moving-grids.md): ships and vehicles made of blocks
+- [Custom voxel worlds](custom-voxel-worlds.md): your own terrain, loading and storage
+- [Voxel library](voxel.md): the crates under block worlds
+- [Voxel rendering](voxel-rendering.md): visibility, drawing, your own shaders
+- [Outdoor worlds](outdoor-worlds.md): terrain, plants, sky, weather and water
+- [Tile worlds](tile-worlds.md): tile maps, large 2D worlds, 2D light and liquids
+- [World streaming](world.md): loading and saving parts of any large world
 
-**Gameplay systems:** [outdoor worlds](outdoor-worlds.md), [big 2D worlds](tile-worlds.md), [physics](physics.md), [vehicles](vehicles.md), [3D collision](collision-3d.md),
-[spatial indexing](spatial.md), [navigation](nav.md),
-[animation](animation.md)
+## Gameplay
 
-**Voxels:** [block worlds](block-worlds.md), [the crates](voxel.md), [specification](voxel-spec.md),
-[world-model backend](voxel-world.md)
+- [Physics](physics.md) and [vehicles](vehicles.md)
+- [Pathfinding](nav.md)
+- [Animation](animation.md)
+- [Spatial queries](spatial.md)
+- [Networking](networking.md): client/server, prediction, lockstep and rollback
+- [Deterministic simulation](simulation.md): replays and snapshots
 
-## Project records
+## Engine services
 
-- [Changelog](changelog/CHANGELOG.md): what changed in each release
-- [Checks and releases](releasing.md): what CI runs and how a release is tagged
-- [History](history/index.md): audits, migration guides and implementation reports
-- [Benchmarks](benchmarks/index.md) and [Measurements](measurements/index.md)
-- [Maintaining this wiki](wiki.md)
+- [Input](input.md): keyboard, mouse, gamepads, rebinding
+- [Windows](windows.md)
+- [Assets](asset-management.md): loading, packs, hot reload
+- [Settings](configuration.md): config files, environment and command line
+- [Console and remote control](tools.md)
+- [Background jobs](jobs.md), [memory tools](memory.md),
+  [logging](diagnostics.md) and [profiling](profiling.md)
+- [Replacing engine parts](exact-games.md)
+- [App runner](app-runner.md): a window and game loop without the ECS
 
-[Source code on GitHub](https://github.com/HungLo2020/Quasar)
+## Tools
+
+- [Editor](editor.md)
+- [Scripting the editor](editor-automation.md): from the command line, scripts and AI agents
+- [Desktop programs](desktop-programs.md): launchers and tools made with Quasar
+- [Text editors and terminals](text-editors.md)
+
+## The project
+
+- [Architecture](architecture.md): how the crates fit together, and what belongs in the engine
+- [Crates](crates.md): what each crate is for
+- [Changelog](changelog/CHANGELOG.md)
+- [Checks and releases](releasing.md)
+- [Writing documentation](wiki.md)

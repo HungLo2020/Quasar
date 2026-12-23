@@ -1,337 +1,302 @@
-# Optional application runner
+# App runner
 
-`quasar-app` composes existing Quasar pieces into one explicit desktop or
-headless lifecycle. It owns no ECS, renderer, GAL, audio device, asset runtime or
-editor, and nothing else in the workspace requires it. Applications that want
-direct control can keep using `quasar-window` and VulkanicGAL without this crate.
+`quasar-app` opens a window and runs a game loop without the ECS. You implement
+a trait, and the runner calls you for input, fixed ticks, drawing and shutdown.
+Use it for a game with its own architecture, or for a [desktop
+program](desktop-programs.md). A game made of [components](components.md) uses
+`quasar::runtime::run_windowed`, which is built on the same runner; see [Apps and
+schedules](runtime.md).
 
-The runner exists to make one thing unambiguous: every frame has a fixed
-callback order, one input snapshot, one variable-rate update, zero or more fixed
-simulation ticks and at most one render pass after the tick batch.
-
-## Callback phases
-
-`Application` is the headless-capable trait:
-
-| Method | When it runs | Owns |
-|---|---|---|
-| `setup` | Once, after the first window exists (desktop) or before the first headless iteration | Window-independent state, session loading, audio, assets |
-| `frame_update` | Exactly once per application frame, before fixed ticks | Variable-rate UI, cameras, networking, input routing, visual state |
-| `tick` | Zero or more times per frame | Deterministic simulation |
-| `render` | At most once per frame, after all of the frame's ticks | Drawing and presentation |
-| `suspended` | Before the window/surface is destroyed or the app is suspended | Releasing window-bound graphics |
-| `shutdown` | Once at final teardown, after `suspended` when applicable | Persistence, final metrics, remaining cleanup |
-
-`DesktopApplication` adds:
-
-| Method | When it runs |
-|---|---|
-| `configure_window` | Immediately after every window creation/recreation, before `setup`/`resumed` |
-| `window_event` | After `GameWindow::process`, for every native window event |
-| `close_requested` | The person asked to close the window. Return `Ok(false)` to keep it open (to ask about unsaved work, say) and exit later with `Flow::Exit`; the default closes |
-| `device_event` | After `GameWindow::process_device`, for every raw device event |
-| `resumed` | After every window creation/recreation, after `setup` on the first one |
-
-`setup` runs **once per run**. `resumed` runs on the initial window and again
-after a suspend/recreate cycle, which is where window-bound graphics belong:
-
-```rust
-fn setup(&mut self, context: &mut AppContext<'_>) -> Result<(), Self::Error> {
-    self.load_session_and_audio()?; // window-independent
-    Ok(())
-}
-
-impl DesktopApplication for MyApp {
-    fn resumed(&mut self, context: &mut AppContext<'_>) -> Result<(), Self::Error> {
-        self.create_renderer(context)?; // window/surface-bound
-        Ok(())
-    }
-}
+```toml
+[dependencies]
+quasar-app = { git = "https://github.com/HungLo2020/Quasar" }
+quasar-input = { git = "https://github.com/HungLo2020/Quasar" }
+quasar-window = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-A frame is processed in this order:
+```rust
+use quasar_app::{AppConfig, AppContext, Application, DesktopApplication, Flow, run};
+use quasar_input::Key;
+use quasar_window::WindowConfig;
 
-1. Native events update `GameWindow` input, desktop metadata and focus state.
-2. The fixed clock (if any) accepts the frame's elapsed time and reports due
-   ticks.
-3. One `FrameInput` snapshot is captured from the pending native input.
-4. `frame_update` runs exactly once and may consume UI actions or text.
-5. The frame's consumption requests are applied to the pending input state.
-6. Fixed ticks run, bounded by the clock's catch-up budget. Transient edges are
-   cleared after the first successful tick; later ticks in the same frame see
-   held state but not repeated presses.
-7. `render` runs if a redraw was requested and the window is drawable. It never
-   runs in the middle of a tick batch.
-8. The runner requests the next redraw according to `RenderPolicy` and waits
-   until the next fixed deadline or `max_frame_wait` (also respecting
-   `frame_interval`).
+#[derive(Default)]
+struct Game {
+    x: f64,
+}
 
-`Flow::Exit` from any callback stops the event loop and still runs `shutdown`
-once. `Flow::Deferred` from `tick` means "this simulation tick did not run" (for
-example, the game is paused): simulation time and tick indices do not advance,
-transient input stays pending, and the frame's accumulated clock backlog is
-discarded rather than replayed as a catch-up burst. `Flow::Deferred` from
-`frame_update` or `render` behaves like `Continue`.
+impl Application for Game {
+    type Error = std::io::Error;
 
-## Input contract
+    fn tick(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
+        if context.input.pressed(Key::Escape) {
+            return Ok(Flow::Exit);
+        }
+        if context.input.held(Key::KeyD) {
+            self.x += 0.1;
+        }
+        Ok(Flow::Continue)
+    }
 
-Native transitions accumulate in `quasar_input::InputState`. The runner captures
-a `FrameInput` snapshot once per frame; the same snapshot is passed to
-`frame_update`, every tick in that frame and `render`.
+    fn render(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
+        // Draw with context.size and context.interpolation.
+        Ok(Flow::Continue)
+    }
+}
 
-- Short taps survive frames with zero fixed ticks. A press is not lost just
-  because the frame produced no simulation step.
-- A press is delivered to the first tick and is not delivered again during
-  catch-up. Held and axis values remain visible to later ticks.
-- After the first tick, `pressed`/`released` edges, text, relative motion and
-  scroll deltas are cleared in the snapshot.
-- A tick returning `Flow::Deferred` does not clear anything, so the next tick
-  that actually runs receives the pending edges.
-- UI consumers run in `frame_update` and can claim input before gameplay:
-  `consume_action`, `consume_button`, `consume_pressed`, `consume_keyboard`,
-  `consume_pointer`, `consume_text`, `consume_relative_motion`, `consume_scroll`
-  or `consume_all`. `consume_keyboard` also takes the actions that a key drives and
-  leaves those of the mouse and gamepad; `consume_button_and_actions` does the same
-  for one button. Consumption is applied to the pending `InputState` after the
-  frame callback, so a consumed action does not fire on the next frame either.
-  `consume_all` also releases held buttons, which is what a modal menu wants.
-- `quasar_ui::from_frame_input` maps a snapshot into a UI event struct.
+impl DesktopApplication for Game {}
 
-Game code can accept `impl quasar_input::InputRead` to work with either an
-`InputState` (lower-level loops) or a `FrameInput` (runner callbacks). Pong does this for its
-control mapping.
+run(Game::default(), AppConfig::for_window(WindowConfig {
+    title: "My game".into(),
+    application_id: "my-game".into(),
+    ..Default::default()
+}))?;
+```
 
-Focus loss releases held actions (emitting release edges through `GameWindow`)
-and resets the fixed clock; `focus_changed` reports the transition on the
-callbacks for that frame. Applications can therefore pause on focus loss without
-leaving movement or fire actions stuck while the window is unfocused.
+The runner has no renderer. Create one in `resumed` from
+`context.window.unwrap().shared_native()`, for example with the [2D](rendering-2d.md)
+or [3D renderer](render-3d-library.md).
 
-## Timing
+To read the game's state after the loop ends, pass it by reference:
+`run(&mut game, config)`.
 
-`TimingConfig` selects the scheduling model:
+## Callbacks
 
-- `Fixed(FixedStepConfig)` runs `tick` zero or more times per frame from a bounded
-  accumulator. `FixedStepConfig` controls:
-  - `hz`: exact-ish fractional simulation rate;
-  - `max_catch_up_ticks`: hard per-frame tick bound;
-  - `max_elapsed`: optional clamp applied before the accumulator (suspend spikes);
-  - `backlog`: `Drop` discards time beyond the catch-up cap, `Preserve` keeps it
-    for later frames.
-- `Variable` never calls `tick`; `frame_update` owns all scheduling. This is for
-  genuinely frame-driven applications. A game that needs both should use
-  `Fixed` and put variable work in `frame_update`.
+Every method has a default that does nothing, so implement only what you need.
 
-`TimingInfo` reports `frame_elapsed`, `fixed_step`, `interpolation`,
-`frame_index`, `tick_index`, `ticks_this_frame`, `simulation_time`,
-`accepted_elapsed`, `clamped_elapsed`, `dropped_elapsed` and `backlog`. Frame and
-tick indices are 1-based and remain monotonic across a suspend/recreate cycle;
-elapsed time, the accumulator and `simulation_time`/indices restart only when the
-application is re-created (a new run). Interpolation is the fraction of a step
-before the next tick, which is what renderers need for presentation smoothing.
+| `Application` | Called | Use it for |
+|---|---|---|
+| `setup` | Once, when the first window exists | Loading, audio, everything that doesn't belong to the window |
+| `frame_update` | Once per frame, before the ticks | UI, cameras, networking |
+| `tick` | Zero or more times per frame, at a fixed rate | The simulation |
+| `render` | At most once per frame, after the ticks | Drawing. Skipped while the window is minimized |
+| `suspended` | Before the window is destroyed | Releasing the renderer |
+| `shutdown` | Once, at the end, also after an error | Saving |
 
-`RenderPolicy` selects redraw requests: `EveryFrame` (including frames with zero
-ticks), `AfterTick`, or `Manual`. With `Manual`, the application calls
-`context.request_redraw()` when it wants to render. A window that is minimized,
-zero-sized or otherwise not drawable suppresses rendering; `context.drawable()`
-reports that state.
+| `DesktopApplication` | Called |
+|---|---|
+| `configure_window` | After each window is created, before `setup` and `resumed`. Set input bindings here |
+| `resumed` | After `setup`, and again whenever the window is recreated. Create the renderer here |
+| `close_requested` | When the player closes the window. Return `false` to keep it open, for example to ask about unsaved work |
+| `window_event`, `device_event` | For every raw winit event |
+| `take_bindings` | After each frame. Return new input bindings once to install them |
 
-`AppConfig` combines the window/desktop configuration, timing, render policy,
-`max_frame_wait` (upper bound on one wait, keeps the loop responsive) and an
-optional `frame_interval` (minimum wall-clock spacing between application
-frames). Invalid timing, a zero wait or a zero frame interval is rejected before
-the event loop is created. `pacing` chooses how the loop waits between frames:
-`FramePacing::Wait` (default) sleeps until the next frame is due, `Poll` never
-sleeps but still honours `frame_interval`, and `Idle` sleeps until something
-happens (see [Desktop programs](#desktop-programs)).
+A callback that returns an error ends the loop, and `run` returns the error.
+`Flow::Exit` ends it normally. Both still call `shutdown`.
 
-`desktop_errors` decides what a failed desktop hint update does (for example
-the X11 opaque region after a resize): `DesktopErrorPolicy::Log` (default)
-prints each new error once and carries on, `Ignore` carries on silently (the
-error stays in `GameWindow::desktop_error`) and `Fail` ends the application,
-the behaviour before 0.2.33. `GameWindow` does not retry a failing size every
-frame. `GameWindow::inner_size()` is cached and kept current from resize and
-scale events, so hot paths make no X11 round trip; `refresh_size()` asks the
-platform again after changing the size outside the event stream.
+## Input
 
-`Application` and `DesktopApplication` are implemented for `&mut A`, so
-`run(&mut game, config)` leaves the game state with the caller after the loop
-ends. On the integrated engine layer, `run_windowed` also exposes raw device
-events (`DeviceEvents`: raw mouse motion for first-person look, buttons, wheel)
-and window and device events together in arrival order (`NativeEvents`), next
-to `WindowEvents`.
+`context.input` is a snapshot of the input for this frame, shared by
+`frame_update`, the ticks and `render`. It has the same methods as in a component
+game; see [Input](input.md).
+
+- A key press reaches exactly one tick. If no tick is due in the frame where it
+  happens, it waits for the next one.
+- UI in `frame_update` can claim input before the ticks see it:
+  `consume_action`, `consume_button`, `consume_pointer`, `consume_keyboard`,
+  `consume_text`, `consume_all` and others.
+- When the window loses focus, all keys are released.
+
+`quasar_ui::from_frame_input` turns the snapshot into input for the [UI
+library](ui.md).
+
+## Ticks and frames
+
+By default `tick` runs 60 times a second, whatever the frame rate. Between ticks,
+`context.interpolation` says how far the next one is, from 0 to 1, so `render` can
+blend the last two states.
+
+`AppConfig` controls the timing:
+
+| Field | Default | |
+|---|---|---|
+| `timing` | `Fixed`, 60 Hz, at most 8 ticks per frame | `TimingConfig::Fixed(FixedStepConfig)`, or `Variable` for no ticks at all |
+| `render` | `EveryFrame` | `AfterTick`, or `Manual` to draw only after `context.request_redraw()` |
+| `pacing` | `Wait` | `Poll` runs frames as fast as possible; `Idle` sleeps until something happens |
+| `frame_interval` | none | A minimum time between frames, for a frame rate limit |
+| `max_frame_wait` | 16 ms | The longest sleep with `Wait` |
+
+`context.timing` has frame and tick numbers, the simulated time, and how much time
+was dropped because the game fell behind.
+
+To pause, return `Flow::Deferred` from `tick`. The tick then doesn't count, no
+backlog builds up, and `frame_update` and `render` keep running. The game also
+keeps ticking while its window is in the background; check `context.focused` if it
+should pause there.
 
 ## Desktop programs
 
-A launcher or an editor sits open for hours with nothing to do. (For themes,
-fonts and file pickers see [Desktop programs](desktop-programs.md).)
-`AppConfig::for_program(window)` sets the runner up for that: no fixed ticks,
-drawing only on request, and `FramePacing::Idle`. An untouched window then runs
-no frames and uses no CPU. A frame runs when
-
-- the window gets an event (input, resize, focus, a redraw);
-- another thread calls `wake` on a `WakeHandle`;
-- a time asked for with `context.wake_after(duration)` arrives.
+`AppConfig::for_program(window)` sets the runner up for a tool or a launcher: no
+ticks, drawing on request, and no CPU use while nothing happens. A frame runs when
+the window gets an event, when a time you asked for with
+`context.wake_after(duration)` arrives, or when another thread wakes it:
 
 ```rust
-fn setup(&mut self, context: &mut AppContext<'_>) -> Result<(), Self::Error> {
-    let (send, receive) = std::sync::mpsc::channel();
-    self.results = Some(receive);
-    let handle = context.wake_handle();
-    std::thread::spawn(move || {
-        let _ = send.send(search_the_disk());
-        handle.wake(); // runs `frame_update`
-    });
-    Ok(())
+use quasar_app::{AppContext, Application, Flow};
+use std::sync::mpsc::{Receiver, channel};
+
+struct Search {
+    results: Option<Receiver<Vec<String>>>,
+    found: Vec<String>,
 }
 
-fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
-    if let Some(found) = self.results.as_ref().and_then(|r| r.try_recv().ok()) {
-        self.show(found);
-        context.request_redraw(); // draw only when something changed
+impl Application for Search {
+    type Error = std::io::Error;
+
+    fn setup(&mut self, context: &mut AppContext<'_>) -> Result<(), Self::Error> {
+        let (send, receive) = channel();
+        self.results = Some(receive);
+        let wake = context.wake_handle();
+        std::thread::spawn(move || {
+            let _ = send.send(vec!["notes.txt".to_owned()]); // slow work
+            wake.wake(); // after the result is in place
+        });
+        Ok(())
     }
-    Ok(Flow::Continue)
+
+    fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
+        if let Some(found) = self.results.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.found = found;
+            context.request_redraw();
+        }
+        Ok(Flow::Continue)
+    }
 }
 ```
 
-Put the result in place before calling `wake`. Many calls close together share
-one frame. `wake_after` is for one frame; ask again in that frame for a
-repeating timer. After a long sleep `context.elapsed` is just as long, so limit
-it before stepping an animation. `wake_handle` and `wake_after` also work with
-the other pacings and do nothing in headless runs. `Idle` with
-`RenderPolicy::EveryFrame` is rejected, since each redraw would ask for the next.
+`wake_after` asks for one frame. For a repeating timer, ask again in that frame.
+After a long sleep `context.elapsed` is just as long, so clamp it before you
+advance an animation.
 
-## Focus, suspend and lifecycle
+## More windows
 
-- `focus_changed` is `Some(true/false)` on callbacks associated with a focus
-  transition. The fixed clock is reset on focus loss so background time is never
-  simulated.
-- On platform suspend, `suspended` runs before the runner drops the window.
-  Graphics state is released there. The runner clears input, resets the clock and
-  the frame timer.
-- On resume, the runner recreates the window, applies `configure_window`, runs
-  `resumed` and continues with fresh input/timing state. `setup` and `shutdown`
-  are not repeated.
-- Final teardown calls `shutdown` once, drops the window after it, and combines a
-  primary callback/event-loop error with a shutdown error instead of hiding the
-  first failure.
-- A setup failure still runs `shutdown` and returns the original error.
+`context.open_window(config)` opens another window at the start of the next frame
+and returns its `WindowKey`.
 
-## Headless execution
+- `window_opened(context, key)` is called when it exists. Create its surface there
+  from `context.secondary_window(key)`.
+- `context.window_input(key)` is its input for the frame. It uses the main window's
+  bindings.
+- `window_closing(context, key)` is called before it closes, whether by
+  `context.close_window(key)`, by the player or at exit. Release its surface there.
 
-`run_headless(application, HeadlessConfig { ticks, step })` drives the same
-application without a window, winit or rendering:
+Secondary windows share the main window's frames. Draw them in the same `render`.
+Closing the main window ends the program.
 
-- one `frame_update` and one attempted `tick` per iteration, with an empty input
-  snapshot;
-- `setup` before the first iteration and `shutdown` exactly once afterwards;
-- a deferred tick does not advance simulation time or tick indices, and the
-  iteration is still consumed;
-- `Flow::Exit` stops early;
-- errors from setup/frame/tick are returned with a shutdown error appended if
-  cleanup also fails;
-- a zero `step` is rejected before any callback.
+## Running without a window
 
-Use it for deterministic replay, CI simulation and performance work. For native
-visual validation use a windowed `--frames`/`--exercise-window` path.
-
-## Secondary windows
-
-A desktop application can open more windows from any callback with
-`context.open_window(WindowConfig)`, which returns a `WindowKey` at once. The
-runner creates the window before the next frame and calls
-`DesktopApplication::window_opened(context, key)`; create that window's surface
-there with `context.secondary_window(key)` (`quasar_frame::FrameSurface::for_window_on`
-makes a surface for it on the device the main window's surface already uses). It starts
-with the main window's input bindings, so the same named actions work in it. Each
-frame, its input snapshot is in
-`context.window_input(key)` (the main window's stays in `context.input()`),
-raw events go to `secondary_window_event`, and `context.secondary_windows()`
-iterates over every open one.
-
-`context.close_window(key)` closes a window; the person closing it, the
-application suspending and the runner exiting close it too. Each case calls
-`window_closing(context, key)` first, so release its surface there. Headless
-runs have no secondary windows: `open_window` returns `None`.
-
-With feature `accesskit`, the main window gets an AccessKit adapter
-(`GameWindow::screen_reader()`), so a `quasar-ui` tree built with
-`quasar_ui::AccessBridge` reaches the platform's screen reader and its requests
-come back as `UiInput::access`.
-
-## Ownership and lower-level exceptions
-
-Applications own their VulkanicGAL device, renderer, presenter, audio and assets.
-The runner only owns the window and scheduling. The migrated built-in examples
-are:
-
-| Example | Timing | Notes |
-|---|---|---|
-| Pong | 120 Hz fixed | Runner owns the window; game owns the 2D presenter |
-| Nightwatch | 60 Hz fixed | A fixed step also in benchmarks |
-| Voxel Drift | Fixed | 3D+2D frame, jobs and physics |
-
-## Configuration reference
+`run_headless` runs the same type for a fixed number of ticks, with no window, no
+input and no `render`. Use it in tests, benchmarks and replays:
 
 ```rust
-AppConfig {
-    window: WindowConfig { /* title, application_id, size, fullscreen, ... */ },
-    desktop: DesktopConfig::for_application("my-app"),
-    timing: TimingConfig::Fixed(FixedStepConfig {
-        hz: 120.0,
-        max_catch_up_ticks: 8,
-        max_elapsed: Some(Duration::from_millis(250)),
-        backlog: BacklogPolicy::Drop,
-    }),
-    render: RenderPolicy::EveryFrame,
-    max_frame_wait: Duration::from_millis(16),
-    frame_interval: None,
-    pacing: FramePacing::Wait, // or Poll: never wait; Idle: sleep until something happens
-    desktop_errors: DesktopErrorPolicy::Log, // or Ignore, Fail
+use quasar_app::{AppContext, Application, Flow, HeadlessConfig, run_headless};
+
+#[derive(Default)]
+struct Game {
+    ticks: u64,
+}
+
+impl Application for Game {
+    type Error = std::io::Error;
+    fn tick(&mut self, _: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
+        self.ticks += 1;
+        Ok(Flow::Continue)
+    }
+}
+
+let mut game = Game::default();
+run_headless(&mut game, HeadlessConfig { ticks: 600, ..Default::default() })?;
+assert_eq!(game.ticks, 600);
+```
+
+For a program that never opens a window, turn off the `desktop` feature. That
+removes winit from the build. The feature `accesskit` connects the window to screen
+readers; see [UI library](ui.md).
+
+## Fixed steps in your own loop
+
+If you run winit or another loop yourself, `quasar_core::FixedStep` is the clock
+that the runner uses:
+
+<!-- sample: let running = false; -->
+```rust
+use quasar_core::FixedStep;
+use std::time::Instant;
+
+let mut clock = FixedStep::new(60.0, 8)?; // Hz, most ticks per frame
+let mut last = Instant::now();
+while running {
+    let now = Instant::now();
+    clock.advance(now - last);
+    last = now;
+    while clock.take_tick() {
+        // simulate clock.step()
+    }
+    let blend = clock.interpolation();
+    // draw
 }
 ```
 
-## Verification
+Call `reset` when the game resumes from a pause. If a frame would need more than
+the maximum number of ticks, the extra time is dropped and the game slows down.
+`FixedStep::with_config` changes that: `BacklogPolicy::Preserve` keeps the extra
+time for later frames, and `max_elapsed` limits how long a single frame counts.
+With `Preserve`, set `max_elapsed` too, or a game that is always too slow falls
+further behind forever. `advance_with_report` returns how much time was dropped.
 
-```sh
-cargo test -p quasar-app
-cargo test -p quasar-app --no-default-features
-xvfb-run -a env QUASAR_X11_TESTS=1 cargo test -p quasar-app --test windows_x11
-xvfb-run -a env QUASAR_X11_TESTS=1 cargo test -p quasar-app --test idle_x11
-xvfb-run -a env QUASAR_X11_TESTS=1 cargo test -p quasar-app --features accesskit --test windows_x11
-cargo clippy -p quasar-app --all-targets -- -D warnings
-cargo run -p quasar-app --example desktop
-cargo run -p quasar-app --example desktop -- --headless
-cargo test -p quasar-input --lib
-cargo test -p quasar-core --lib
+`cargo run -p quasar-runtime --example own_loop` shows a loop of your own around
+an ECS app.
+
+## Hit-stop and camera shake
+
+`quasar_core::feel` has two effects for impacts. They work in any game, also in one
+made of components (feature `core`).
+
+```rust
+use quasar_core::feel::{HitStop, Trauma, TraumaSettings};
+
+let mut stop = HitStop::new(0.3);  // seconds before another stop can start
+let mut shake = Trauma::new(TraumaSettings::default(), 7);
+
+// On a big hit:
+stop.trigger(0.08);
+stop.slow_motion(0.2, 0.4);        // then 0.2 s at 40% speed
+shake.add(0.6);
+
+// Each frame:
+let dt = 1.0 / 60.0;
+let game_dt = stop.scale_dt(dt);   // 0 while frozen
+shake.update(dt);
+let offset = shake.offset();       // add to the camera position
+let [yaw, pitch, roll] = shake.angles();
 ```
 
-Tests cover frame/tick ordering, zero/one/many ticks, catch-up bounds,
-`Flow::Deferred` pausing without replaying backlog, variable timing, short taps
-across zero-tick frames, consumption isolation, setup/shutdown deduplication and
-combined errors. Native runs verify window creation, resize, fullscreen,
-zero-size deferral, rendering and ordered GPU teardown under X11/Xvfb.
+With fixed ticks, skip them while `stop.frozen()` is true. Trauma runs from 0 to
+1 and fades by itself. The shake grows with its square, so small hits stay subtle.
+`set_enabled(false)` and `set_scale(0.0)` turn the effects off, for an accessibility
+option.
 
-## Migrating from v0.2.11
+## Random numbers and noise
 
-See [the v0.2.11 migration guide](history/app-migration-v0.2.11.md) for the old
-`tick`/`window.input` style and the mechanical changes to adopt `frame_update`
-and `FrameInput`.
+`quasar_core::Rng` is a seeded generator that gives the same numbers on every
+platform and in every version of Quasar. `quasar_core::noise` has hashes of
+coordinates, and value and Perlin noise with octaves:
 
-## Limitations
+```rust
+use quasar_core::Rng;
+use quasar_core::noise::{Fractal, Noise, hash2, unit_f32};
 
-- Secondary windows share the main window's event loop and frame cadence; they
-  have no tick or render phase of their own.
-- No automatic GPU device-loss recovery, audio ownership or asset reloading.
-- No built-in pause/menu policy: use `Flow::Deferred`, `focus_changed` and
-  explicit input consumption.
-- Render scheduling is intentionally at frame/tick granularity; offscreen or
-  multi-pass schedules belong in `render`.
-- Desktop behavior is verified on Linux/X11. Windows/macOS are compile-checked by
-  CI but not hardware-verified in this workspace.
-- Automated native runs cover window creation, resize, fullscreen, zero-size
-  recovery, rendering and GPU teardown. Platform suspend/resume and real focus
-  transitions need a window manager/session and are implemented but not
-  hardware-automated here; the input and scheduling pieces behind them are
-  unit-tested.
-- The runner adds one event-loop dispatch layer and `FixedStep` bookkeeping; it
-  makes no comparative throughput claim against a hand-written loop.
+let mut rng = Rng::seed_from_u64(42);
+let roll = rng.range_u32(1..7);
+let mut loot = rng.split(); // an independent stream
+
+let height = Noise::new(42).fbm2(10.5, 3.25, Fractal::new(0.05, 4)); // -1 to 1
+let tint = unit_f32(hash2(7, 12, -3)); // 0 to 1, always the same for this cell
+```
+
+`Rng` also has `chance`, `pick`, `shuffle` and weighted choice. For replays and
+rollback, see [Deterministic simulation](simulation.md).
+
+## Limits
+
+- `run` returns when the window closes and can be called once per process.
+- The runner doesn't recover from a lost GPU device.

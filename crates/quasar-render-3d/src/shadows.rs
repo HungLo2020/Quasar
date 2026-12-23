@@ -55,7 +55,7 @@ pub struct ShadowConfig {
     /// Total visible caster draws across all maps in one preparation.
     pub max_casters: usize,
     /// Budget per prepared depth array, including the minimum two layers.
-    /// Applications bound outstanding native frames to control total GPU memory.
+    /// Applications bound outstanding frames to control total GPU memory.
     pub max_depth_bytes: u64,
     pub raster_bias: DepthBiasState,
 }
@@ -100,7 +100,7 @@ pub struct ShadowStats {
     pub uniform_upload_bytes: usize,
     pub allocated_depth_bytes: u64,
 }
-/// Immutable atlas generation. Native texture references retain it across prepared frames.
+/// The maps of one [`ShadowRenderState3D::prepare`]. It keeps their texture alive.
 #[derive(Clone, Debug)]
 pub struct ShadowBinding {
     pub(crate) view: TextureView,
@@ -156,7 +156,7 @@ impl PreparedShadows {
         &self.binding
     }
 }
-/// Caller-owned native depth array. Reusing it requires producer/receiver frame batches
+/// Caller-owned depth array. Reusing it requires producer/receiver frame batches
 /// to remain ordered; `prepare` instead provides independent immutable generations.
 #[derive(Clone, Debug)]
 pub struct ShadowTarget {
@@ -337,7 +337,13 @@ impl ShadowRenderState3D {
         let vertex = checked(gpu, || {
             gpu.device.create_shader_module(ShaderModuleDescriptor {
                 label: Some("shadow vertex WGSL"),
-                source: ShaderSource::Wgsl(include_str!("shadow.vert.wgsl").into()),
+                source: ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("vertices.wgsl"),
+                        include_str!("shadow.vert.wgsl")
+                    )
+                    .into(),
+                ),
             })
         })?;
         let fragment = checked(gpu, || {
@@ -423,6 +429,14 @@ impl ShadowRenderState3D {
     pub fn config(&self) -> ShadowConfig {
         self.config
     }
+    /// Forgets the samplers of a texture and what was bound with it, so that
+    /// its memory is free once nothing else holds it.
+    pub fn remove_texture_sampler(&mut self, view: &TextureView) {
+        self.samplers.remove(view);
+        for layer in &mut self.layers {
+            layer.groups.retain(|key, _| key.image != *view);
+        }
+    }
     pub fn work_stats(&self) -> RenderWork {
         self.work
     }
@@ -453,7 +467,7 @@ impl ShadowRenderState3D {
         let target = self.create_target(gpu)?;
         self.prepare_into(gpu, views, &target)
     }
-    /// Encode into an explicit reusable native target. Keep each producer and its
+    /// Encode into a reusable target. Keep each producer and its
     /// receivers together on the queue before another frame writes that target.
     pub fn prepare_into(
         &mut self,
@@ -479,7 +493,7 @@ impl ShadowRenderState3D {
                     || v.casters.iter().any(|c| {
                         c.mesh.vertices.is_none()
                             || c.mesh.indices.is_none()
-                            || !lighting::invertible_affine(c.model)
+                            || !mesh::invertible_affine(c.model)
                             || !(0. ..=1.).contains(&c.alpha_cutoff)
                             || !(0. ..=1.).contains(&c.opacity)
                     })
@@ -664,6 +678,7 @@ impl ShadowRenderState3D {
     pub fn release(&mut self, _gpu: &Gpu) -> GraphicsResult<()> {
         self.released = true;
         self.samplers.clear();
+        self.layers.clear();
         Ok(())
     }
 }

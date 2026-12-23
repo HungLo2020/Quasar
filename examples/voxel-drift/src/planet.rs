@@ -36,7 +36,7 @@ pub const PLANET: GridId = GridId(2);
 pub const RADIUS: i32 = 24;
 /// Loaded chunks run from `-CHUNKS` to `CHUNKS - 1` on each axis.
 const CHUNKS: i32 = 2;
-/// The planet's up: away from the centre of the cell at the origin.
+/// The planet's up: away from the origin, where its middle cells meet.
 pub const UP: Up = Up::Radial {
     center: IVec3::ZERO,
 };

@@ -70,7 +70,9 @@ impl std::fmt::Debug for RenderSetup {
     }
 }
 
-/// The wgpu device and queue, for systems that create GPU resources.
+/// The wgpu device and queue, for systems that create GPU resources. It is
+/// there from the first frame that a [`Renderer`] draws, and changes when
+/// there is a new one (after a suspend, for example).
 #[derive(Resource, Clone)]
 pub struct RenderDevice {
     pub device: vulkanic_gal::Device,
@@ -98,8 +100,8 @@ pub struct RenderRequests {
     pub gpu_times: bool,
     /// Also draws the next frame in that size, without the on-screen UI, into
     /// [`LastFrame::picture`]: for a list of saved games, or to share. It
-    /// takes a moment, and is off again after that frame. Not on a submit
-    /// thread.
+    /// takes a moment, and is off again after that frame. Effects that build
+    /// on earlier frames start again after it. Not on a submit thread.
     pub picture: Option<(u32, u32)>,
 }
 
@@ -217,6 +219,16 @@ impl Renderer {
         })
     }
 
+    fn device(&self) -> Option<(&vulkanic_gal::Device, &vulkanic_gal::Queue)> {
+        match &self.mode {
+            Mode::Inline(i) => Some((&i.gpu.device, &i.gpu.queue)),
+            #[cfg(feature = "window")]
+            Mode::Window(w) => Some((&w.gpu.device, &w.gpu.queue)),
+            Mode::Thread(t) => Some(t.device()),
+            Mode::Stopped => None,
+        }
+    }
+
     /// Whether it heeds [`RenderRequests::picture`].
     pub fn takes_pictures(&self) -> bool {
         !matches!(self.mode, Mode::Thread(_) | Mode::Stopped)
@@ -295,6 +307,12 @@ impl Renderer {
     }
 }
 
+/// The size of the game's window, unless it is minimized.
+fn window_size(world: &World) -> Option<(u32, u32)> {
+    let size = world.get_resource::<quasar_runtime::WindowSize>()?;
+    (size.width > 0 && size.height > 0).then_some((size.width, size.height))
+}
+
 /// The `Render` system: composes the extracted snapshot.
 pub fn render_frame(world: &mut World) {
     let mut snapshot = std::mem::take(&mut world.resource_mut::<Extracted>().0);
@@ -306,6 +324,12 @@ pub fn render_frame(world: &mut World) {
     let Some(mut renderer) = world.remove_non_send::<Renderer>() else {
         return;
     };
+    if let Some((device, queue)) = renderer.device()
+        && (world.get_resource::<RenderDevice>()).is_none_or(|d| d.device != *device)
+    {
+        let (device, queue) = (device.clone(), queue.clone());
+        world.insert_resource(RenderDevice { device, queue });
+    }
     snapshot.frame = renderer.frame;
     renderer.frame += 1;
     let mut finished = Vec::new();
@@ -363,17 +387,17 @@ pub fn render_frame(world: &mut World) {
                 }
             }
             let view = snapshot.view();
-            if let Some(size) = world.get_resource::<quasar_runtime::WindowSize>()
-                && size.width > 0
-                && size.height > 0
-                && surface.size() != (size.width, size.height)
-            {
-                let _ = surface.finish(gpu);
-                surface.resize(size.width, size.height);
-                let _ = composer.resize(gpu, size.width, size.height);
-            }
-            match surface.render(gpu, quasar_frame::CompletionPolicy::Poll, |gpu, t| {
-                composer.compose(gpu, t, &view)
+            let resized = match window_size(world).filter(|size| surface.size() != *size) {
+                Some((width, height)) => surface.finish(gpu).and_then(|_| {
+                    surface.resize(width, height);
+                    composer.resize(gpu, width, height)
+                }),
+                None => Ok(()),
+            };
+            match resized.and_then(|()| {
+                surface.render(gpu, quasar_frame::CompletionPolicy::Poll, |gpu, t| {
+                    composer.compose(gpu, t, &view)
+                })
             }) {
                 Ok(Some(report)) => finished.push(FrameResult {
                     frame: snapshot.frame,
@@ -387,7 +411,20 @@ pub fn render_frame(world: &mut World) {
             }
         }
         Mode::Thread(thread) => {
-            if let Err(e) = thread.submit(std::mem::take(&mut snapshot), readback) {
+            let mut ask = || {
+                if let Some((size, vsync)) = thread.surface() {
+                    if let Some((width, height)) = window_size(world).filter(|s| *s != size) {
+                        thread.resize(width, height)?;
+                    }
+                    if let Some(Vsync(wanted)) =
+                        world.get_resource().filter(|v: &&Vsync| v.0 != vsync)
+                    {
+                        thread.set_vsync(*wanted)?;
+                    }
+                }
+                thread.submit(std::mem::take(&mut snapshot), readback)
+            };
+            if let Err(e) = ask() {
                 error = Some(e);
             }
             while let Some(r) = thread.try_result() {

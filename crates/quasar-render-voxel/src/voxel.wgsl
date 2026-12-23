@@ -8,7 +8,7 @@ struct Instance {
     origin: vec3<f32>,
     scale: f32,
     grid: u32,
-    flags: u32,
+    unused: u32,
     // Light per cell: the first word plus one (0: only baked light), and
     // the cells along the chunk's edge.
     light: u32,
@@ -363,7 +363,7 @@ fn vs_custom(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instan
 // Also called by pass programs' vertex wrappers (entry points can't be).
 fn vertex_custom(vertex: u32, instance: u32) -> VertexOutput {
     let out = custom_vertex(vertex / 4u, vertex % 4u, instance);
-    if (!has_cell_light(instance)) { return out; }
+    if (CUSTOM_READS_CELLS || !has_cell_light(instance)) { return out; }
     let across = custom_vertex(vertex / 4u, (vertex + 2u) % 4u, instance);
     return with_cell_light(out, inside_quad(out.local, across.local));
 }

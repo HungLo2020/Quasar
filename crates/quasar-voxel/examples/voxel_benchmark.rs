@@ -3,7 +3,7 @@
 //!
 //!     cargo run --release -p quasar-voxel --example voxel_benchmark -- --check
 //!
-//! Prints JSON. With `--check`, exits non-zero when a spec §11 target is
+//! Prints JSON. With `--check`, exits non-zero when a time target is
 //! missed (meaningful only in release builds). Timing and the gate come from
 //! `quasar_profile::micro` (best-of-batch timings, retried passes and
 //! slowdown normalisation, so a busy desktop does not fail the gate).
@@ -136,10 +136,12 @@ fn measure() -> Vec<Metric> {
             .count()
     }) / rays.len() as f64;
 
-    // Edit batch with a density-free sphere fill.
-    let sphere_us = time(50, || {
+    // Fill a box with one block, then with another.
+    let mut filled = 0;
+    let fill_us = time(50, || {
+        filled = 1 - filled;
         let mut b = EditBatch::new();
-        b.fill(block, IVec3::new(2, 2, 2), IVec3::new(10, 10, 10), 0);
+        b.fill(block, IVec3::new(2, 2, 2), IVec3::new(10, 10, 10), filled);
         volume
             .apply(
                 &b,
@@ -183,7 +185,7 @@ fn measure() -> Vec<Metric> {
         Metric::timed("get_ns", get_ns, None),
         Metric::timed("snapshot_16_us", snapshot_us, Some(50.0)),
         Metric::timed("raycast_us", raycast_us, None),
-        Metric::timed("fill_9x9x9_us", sphere_us, None),
+        Metric::timed("fill_9x9x9_us", fill_us, None),
         Metric::timed("light_place_remove_us", light_us, None),
         Metric::timed("encode_chunk_us", encode_us, None),
         Metric::timed("decode_chunk_us", decode_us, None),

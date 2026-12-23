@@ -11,7 +11,7 @@ use quasar_render_voxel::LightReach;
 use quasar_voxel::{
     AIR, BlockChannels, ChannelId, Cube16, EditBatch, EditOptions, Face, Grid, GridId, GridKind,
     GridTransform, Orientation, RayHit, Schema, Snapshot, StorageKind, TieBreak, Volume,
-    split_check,
+    loose_pieces,
 };
 use quasar_voxel_mesh::{
     CatalogFaces, CatalogLayers, CatalogModels, CulledInput, CulledModelExtractor, MeshBuffers,
@@ -406,26 +406,27 @@ impl Fleet {
         let solid = |v: &Volume<Cube16>, p: IVec3| v.get(ch.block, p) != AIR;
         let connected =
             |v: &Volume<Cube16>, p: IVec3, f: Face| content.catalog.connected(v, ch, p, f);
-        let Some(split) = split_check(&s.grid.volume, &removed, 1 << 20, solid, connected) else {
+        let loose = loose_pieces(&s.grid.volume, &removed, solid, connected);
+        if loose.is_empty() {
             return true;
-        };
+        }
         let body = &world.bodies[s.body];
         let (linvel, angvel) = (body.linvel(), body.angvel());
         let centroid = |cells: &[IVec3]| {
             cells.iter().map(|c| c.as_dvec3() + 0.5).sum::<DVec3>() / cells.len() as f64
         };
-        let main_centre = centroid(&split.groups[0]);
+        let cut = centroid(&removed);
         let transform = s.grid.transform;
         let mut pieces = Vec::new();
-        for group in &split.groups[1..] {
+        for group in &loose {
             let ship = &mut self.ships[ship];
             let piece = ship.grid.volume.extract_cells(group);
             for c in group {
                 ship.dirty
                     .insert(key(<Cube16 as quasar_voxel::ChunkLayout>::chunk_of(*c)));
             }
-            // Push the piece away from the main body along the cut.
-            let away = transform.rotation * (centroid(group) - main_centre).normalize_or_zero();
+            // Push the piece away from the cut.
+            let away = transform.rotation * (centroid(group) - cut).normalize_or_zero();
             pieces.push((
                 piece,
                 linvel + away.as_vec3() * 1.2,

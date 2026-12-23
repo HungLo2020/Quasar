@@ -6,9 +6,10 @@
 //! [`VoxelVertexFormat::encode_layer`]) and hands them to the render thread,
 //! which only copies them into the geometry pages.
 
-use super::*;
-use quasar_voxel::Face;
-use quasar_voxel_mesh::SortKey;
+use crate::{VoxelRenderer, VoxelVertexFormat};
+use quasar_math::Vec3;
+use quasar_voxel::{Face, Layer};
+use quasar_voxel_mesh::{MeshBuffers, Quad, SortKey};
 
 /// Group order inside a layer: `-X, +X, -Y, +Y, -Z, +Z`, then quads facing
 /// any other way.
@@ -65,6 +66,9 @@ pub struct EncodedLayer {
     /// program ([`VoxelGeometryPass::variants`]) and place in the draw order
     /// ([`VoxelGeometryPass::sequence`]). A chunk has at most one encoded layer
     /// per layer and variant.
+    ///
+    /// [`VoxelGeometryPass::variants`]: crate::VoxelGeometryPass::variants
+    /// [`VoxelGeometryPass::sequence`]: crate::VoxelGeometryPass::sequence
     pub variant: u8,
     pub words: Vec<u32>,
     /// The quads of `words` in runs, in order; the counts add up to the
@@ -72,6 +76,8 @@ pub struct EncodedLayer {
     /// and cutout groups with a `facing` are drawn only when they can face
     /// the camera ([`VoxelPassOptions::face_groups`]); translucent layers
     /// are drawn as one range whatever their groups say.
+    ///
+    /// [`VoxelPassOptions::face_groups`]: crate::VoxelPassOptions::face_groups
     pub groups: Vec<FaceGroup>,
     /// Translucent layers: one [`SortKey`] per quad, in `words` order, so
     /// the renderer can sort back to front. Empty: never sorted

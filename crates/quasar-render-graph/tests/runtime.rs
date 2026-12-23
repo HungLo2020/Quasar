@@ -59,7 +59,6 @@ fn app(threaded: bool) -> App {
             ..Default::default()
         });
     let gpu = Gpu::headless().unwrap();
-    app.insert_resource(RenderDevice::from_gpu(&gpu));
     let composer = || {
         let mut composer = Composer::new();
         composer.add(0, Clear);

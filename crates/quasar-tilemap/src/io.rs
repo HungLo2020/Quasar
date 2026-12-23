@@ -354,7 +354,8 @@ fn unsupported(extra: &Metadata, keys: &[&str]) -> Result<()> {
     }
     Ok(())
 }
-fn color(text: &str) -> Result<[u8; 4]> {
+/// A color as Tiled writes it.
+pub(crate) fn color(text: &str) -> Result<[u8; 4]> {
     let s = text
         .strip_prefix('#')
         .ok_or_else(|| error("color", "expected #RRGGBB or #AARRGGBB"))?;

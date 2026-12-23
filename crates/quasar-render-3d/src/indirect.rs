@@ -259,6 +259,10 @@ pub struct SurroundingsRenderer {
 impl SurroundingsRenderer {
     /// With space for pictures of `rooms` rooms.
     pub fn new(gpu: &Gpu, rooms: u32) -> GraphicsResult<Self> {
+        checked(gpu, || Self::create(gpu, rooms))?
+    }
+
+    fn create(gpu: &Gpu, rooms: u32) -> GraphicsResult<Self> {
         let d = &gpu.device;
         let uniform = |binding| BindGroupLayoutEntry {
             binding,

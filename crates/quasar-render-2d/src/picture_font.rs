@@ -226,8 +226,9 @@ impl PictureFont {
         }
     }
 
-    /// The letters that Quasar brings, for [`Canvas::text`]: capitals and
-    /// digits of 5 by 7 pixels.
+    /// The letters that Quasar brings, for [`Canvas::text`]: capitals, digits
+    /// and `/ : . + ? -`, of 5 by 7 pixels. Small letters look like capitals,
+    /// and all else like a question mark.
     pub fn built_in() -> &'static Self {
         static FONT: OnceLock<PictureFont> = OnceLock::new();
         FONT.get_or_init(|| {
@@ -235,13 +236,13 @@ impl PictureFont {
             font.whole_pixels = false;
             let page = font.add_page(FontPage::new(TextureId::FONT).with_filter(None));
             let place = Rect::new(0.0, 0.0, 5.0, 7.0);
-            for code in 0..128u8 {
-                let cell = Rect::new((code % 16 * 8).into(), (code / 16 * 8).into(), 5.0, 7.0);
-                let letter = match code {
-                    b' ' => Letter::space(6.0),
-                    _ => Letter::new(page, cell, place, 6.0),
-                };
-                font.set(char::from(code), letter);
+            font.set(' ', Letter::space(6.0));
+            for char in (0..128u8).map(char::from) {
+                let code = char.to_ascii_uppercase() as u8;
+                if crate::font::has(char::from(code)) {
+                    let cell = Rect::new((code % 16 * 8).into(), (code / 16 * 8).into(), 5.0, 7.0);
+                    font.set(char, Letter::new(page, cell, place, 6.0));
+                }
             }
             font.missing = font.own('?').copied();
             font

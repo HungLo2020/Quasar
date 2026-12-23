@@ -243,3 +243,46 @@ fn the_submit_thread_draws_the_same_frames() {
         t.release(&gpu).unwrap();
     }
 }
+
+fn target_thread(build: impl FnOnce(&Gpu) -> Composer + Send + 'static) -> SubmitThread {
+    let gpu = Gpu::headless().unwrap();
+    let target = OffscreenTarget::new(&gpu, 8, 8).unwrap();
+    SubmitThread::spawn(gpu, Output::Offscreen(target), |gpu| Ok(build(gpu))).unwrap()
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_submit_thread_goes_on_when_nobody_collects_its_frames() {
+    let mut thread = target_thread(|_| Composer::new());
+    for frame in 0..12 {
+        thread.submit(OwnedSnapshot::new(frame), false).unwrap();
+    }
+    assert_eq!(thread.pending(), 12);
+    // Dropping it with frames left ends too.
+    drop(thread);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_submit_thread_that_stopped_says_so_once() {
+    let mut thread = target_thread(|_| {
+        let mut composer = Composer::new();
+        composer.add(
+            0,
+            RawPass::new("broken", |_: &FeatureContext<'_>| {
+                panic!("a broken feature")
+            }),
+        );
+        composer
+    });
+    thread.submit(OwnedSnapshot::new(0), false).unwrap();
+    let first = loop {
+        match thread.try_result() {
+            Some(result) => break result,
+            None => std::thread::yield_now(),
+        }
+    };
+    assert!(first.is_err());
+    assert!(thread.try_result().is_none());
+    assert_eq!(thread.pending(), 0);
+}

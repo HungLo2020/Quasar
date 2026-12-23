@@ -158,9 +158,11 @@ impl TerrainPlants {
     }
 
     fn write(&mut self, folder: &Path) -> Result<(), String> {
-        let which = self.plants.take_unsaved();
-        let written = self.plants.save(folder, &which);
-        written.map_err(|e| format!("{}: {e}", folder.display()))
+        // They stay unsaved if that fails.
+        let written = self.plants.save(folder, self.plants.unsaved());
+        written.map_err(|e| format!("{}: {e}", folder.display()))?;
+        self.plants.take_unsaved();
+        Ok(())
     }
 }
 

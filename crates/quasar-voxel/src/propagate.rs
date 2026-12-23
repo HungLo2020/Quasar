@@ -7,10 +7,11 @@
 //! a reference implementation's observable update order. Results are
 //! deterministic for a given discipline.
 use crate::chunk::ChannelId;
+use crate::dirty::DirtyChunks;
 use crate::layout::{ChunkLayout, Face, FaceMask};
 use crate::volume::{Cursor, Volume};
 use quasar_math::IVec3;
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 
 /// Order in which queued cells are processed.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -284,60 +285,6 @@ pub struct Propagator {
     dirty_order: DirtyOrder,
     sink: LinkSink,
     dirty: DirtyChunks,
-}
-
-/// Chunks written to, with their halo neighbours, in first-write order.
-/// Propagation writes long runs in a few chunks, so each chunk's recently
-/// marked neighbours are remembered as a bit set and not listed again.
-#[derive(Debug, Default)]
-struct DirtyChunks {
-    chunks: Vec<IVec3>,
-    /// Direct-mapped by the low chunk coordinate bits: the chunk and which
-    /// of the 27 chunks around it are listed (0: empty).
-    recent: [(IVec3, u32); 32],
-}
-
-impl DirtyChunks {
-    #[inline]
-    fn mark<L: ChunkLayout>(&mut self, cell: IVec3) {
-        let chunk = L::chunk_of(cell);
-        let local = L::local_of(cell);
-        let last = L::EDGE as u32 - 1;
-        // Offsets -1, 0, 1 as three bits per axis, multiplied out to 27.
-        let near = |v: u32| u32::from(v == 0) | 2 | (u32::from(v == last) << 2);
-        let (x, y, z) = (near(local.x), near(local.y), near(local.z));
-        let plane = x * ((y & 1) | ((y & 2) << 2) | ((y & 4) << 4));
-        let around = plane * ((z & 1) | ((z & 2) << 8) | ((z & 4) << 16));
-        let slot = (chunk.x & 3) | ((chunk.z & 3) << 2) | ((chunk.y & 1) << 4);
-        let recent = &mut self.recent[slot as usize];
-        if recent.0 != chunk {
-            *recent = (chunk, 0);
-        }
-        let mut new = around & !recent.1;
-        recent.1 |= new;
-        while new != 0 {
-            let i = new.trailing_zeros() as i32;
-            new &= new - 1;
-            let offset = IVec3::new(i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1);
-            self.chunks.push(chunk + offset);
-        }
-    }
-    fn take(&mut self, order: DirtyOrder) -> Vec<IVec3> {
-        self.recent = Default::default();
-        let mut chunks = std::mem::take(&mut self.chunks);
-        match order {
-            DirtyOrder::Sorted => {
-                chunks.sort_unstable_by_key(|c| (c.x, c.y, c.z));
-                chunks.dedup();
-            }
-            DirtyOrder::FirstWrite => {
-                let mut seen = HashSet::new();
-                chunks.retain(|chunk| seen.insert(*chunk));
-            }
-            DirtyOrder::None => chunks.clear(),
-        }
-        chunks
-    }
 }
 
 /// Level storage that [`Propagator`] reads and writes: a `Volume` channel
@@ -669,7 +616,11 @@ impl Propagator {
         self.sink.links.clear();
     }
     fn finish(&mut self, mut stats: PropagationStats) -> PropagationStats {
-        stats.dirty = self.dirty.take(self.dirty_order);
+        stats.dirty = match self.dirty_order {
+            DirtyOrder::Sorted => self.dirty.take_sorted(),
+            DirtyOrder::FirstWrite => self.dirty.take_in_order(),
+            DirtyOrder::None => Vec::new(),
+        };
         stats
     }
 
@@ -718,7 +669,9 @@ impl Propagator {
     /// Recomputes levels after `cells` changed (opacity or emission edits):
     /// removes light that depended on them, then refills from surviving
     /// neighbours and emitters. Equivalent to a full rebuild of the affected
-    /// region.
+    /// region. The edited cells' own [links](PropagationRules::links) are not
+    /// followed: when one of them is the end of a link, list the linked cell
+    /// in `cells` as well.
     ///
     /// The edited cells clear their neighbours with
     /// [`Dependency::NotAbove`], because the rules now describe the cells

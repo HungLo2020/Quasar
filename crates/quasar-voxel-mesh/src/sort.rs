@@ -2,14 +2,8 @@
 use crate::quad::Quad;
 use quasar_math::Vec3;
 
-/// Produces a draw order (indices into the quads) for a camera position in
-/// the same space as the quads. Returns whether the order changed.
-pub trait TranslucentSorter {
-    fn sort(&mut self, quads: &[Quad], camera: Vec3, order: &mut Vec<u32>) -> bool;
-}
-
 /// What sorting needs of one quad: a point on its plane, its normal and
-/// its centre. A mesher on a worker thread can keep these (28 bytes a quad)
+/// its centre. A mesher on a worker thread can keep these (36 bytes a quad)
 /// instead of whole [`Quad`]s once it has encoded the quads itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SortKey {
@@ -30,7 +24,8 @@ impl SortKey {
 }
 
 impl CentroidSorter {
-    /// [`TranslucentSorter::sort`] over [`SortKey`]s.
+    /// Puts the draw order (indices into `keys`) into `order`, for a camera in
+    /// the same space as the quads. Returns whether the order changed.
     pub fn sort_keys(&mut self, keys: &[SortKey], camera: Vec3, order: &mut Vec<u32>) -> bool {
         self.keyed.clear();
         self.keyed.extend(
@@ -53,8 +48,7 @@ impl CentroidSorter {
 }
 
 impl PlaneSorter {
-    /// [`TranslucentSorter::sort`] over [`SortKey`]s: the same order for
-    /// keys made with [`SortKey::of`].
+    /// The same as [`CentroidSorter::sort_keys`], when the camera crossed a plane.
     pub fn sort_keys(&mut self, keys: &[SortKey], camera: Vec3, order: &mut Vec<u32>) -> bool {
         if self.crossed(
             keys.iter().map(|k| (k.point, k.normal)),
@@ -98,36 +92,13 @@ pub struct CentroidSorter {
     keyed: Vec<(f32, u32)>,
 }
 
-impl TranslucentSorter for CentroidSorter {
-    fn sort(&mut self, quads: &[Quad], camera: Vec3, order: &mut Vec<u32>) -> bool {
-        self.keyed.clear();
-        self.keyed.extend(
-            quads
-                .iter()
-                .enumerate()
-                .map(|(i, q)| ((q.centroid() - camera).length_squared(), i as u32)),
-        );
-        self.finish(order)
-    }
-}
-
 /// Re-sorts only when the camera crosses the plane of some quad (which is
 /// when a correct order can change for planar quads); otherwise keeps the
-/// previous order. Cheaper per frame than sorting.
+/// previous order. Cheaper per frame than sorting. It only watches the camera:
+/// when the quads change, start with a new sorter.
 #[derive(Clone, Debug, Default)]
 pub struct PlaneSorter {
     sides: Vec<bool>,
     inner: CentroidSorter,
     quad_count: usize,
-}
-
-impl TranslucentSorter for PlaneSorter {
-    fn sort(&mut self, quads: &[Quad], camera: Vec3, order: &mut Vec<u32>) -> bool {
-        let planes = quads.iter().map(|q| (q.positions[0], q.normal));
-        if self.crossed(planes, quads.len(), camera, order) {
-            self.inner.sort(quads, camera, order)
-        } else {
-            false
-        }
-    }
 }

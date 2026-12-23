@@ -102,10 +102,14 @@ fn terrains_join_and_blend() {
     assert_eq!(at(&grid, 2, 2), 64 + 1 + 2 + 8);
     assert_eq!(at(&grid, 2, 3), 80 + 1, "the stone has its own edge");
     assert_eq!(at(&grid, 2, 4), 80 + 7);
-    // With air on another side it is an edge toward air.
-    let grid = self::grid(&["...", "###", "sss", "sss"]);
-    let blob = at(&grid, 1, 1);
-    assert!((0..47).contains(&blob), "{blob}");
+    // With air on another side it is an edge toward air only:
+    // toward the stone it goes on, whichever side is looked at first.
+    let up = self::grid(&["...", "###", "sss", "sss"]);
+    let alone = self::grid(&["...", "###", "###", "###"]);
+    assert_eq!(at(&up, 1, 1), at(&alone, 1, 1));
+    let down = self::grid(&["sss", "sss", "###", "..."]);
+    let alone = self::grid(&["###", "###", "###", "..."]);
+    assert_eq!(at(&down, 1, 2), at(&alone, 1, 2));
 }
 
 #[test]

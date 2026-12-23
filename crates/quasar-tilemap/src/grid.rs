@@ -1,9 +1,8 @@
 //! A tile map to play on: its tiles in square chunks that are cheap to
 //! change, share and look at one by one.
 //!
-//! [`Runtime`](crate::Runtime) answers questions about a map document.
-//! A [`Grid`] is for a game that draws the map, collides with it and
-//! changes it while playing. Cloning one is cheap: copies share chunks until
+//! A [`Map`] is the document. A [`Grid`] is for a game that draws the map,
+//! collides with it and changes it while playing. Cloning one is cheap: copies share chunks until
 //! one of them is changed, so a renderer can hold on to last frame's.
 use crate::liquid::LiquidChunks;
 use crate::*;
@@ -74,8 +73,17 @@ pub(crate) struct Info {
     /// The end of the coordinates that may be edited, if the map ends.
     pub(crate) size: Option<[i32; 2]>,
     pub(crate) rules: Option<Autotile>,
-    #[cfg(feature = "liquid")]
     pub(crate) liquids: Option<crate::liquid::Kinds>,
+}
+
+impl Info {
+    /// Whether a tile is solid in a layer.
+    pub(crate) fn is_solid(&self, layer: usize, gid: u32) -> bool {
+        let number = (gid & GID_MASK) as usize;
+        number != 0
+            && (self.layers.get(layer).is_some_and(|l| l.solid)
+                || self.solid.get(number) == Some(&true))
+    }
 }
 
 /// `x`, `y`, how many tiles to the right, and what they are now.
@@ -121,6 +129,17 @@ fn truth(properties: &[Property], name: &str) -> Option<bool> {
     property(properties, name).and_then(serde_json::Value::as_bool)
 }
 
+fn unique<'a>(what: &str, names: impl Iterator<Item = &'a String>) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        if !seen.insert(name) {
+            let why = format!("two {what} are called '{name}'; each needs a name of its own");
+            return Err(error("name", why));
+        }
+    }
+    Ok(())
+}
+
 /// The chunk a tile is in, and its place there.
 pub(crate) fn split(x: i32, y: i32) -> ((i32, i32), usize) {
     let at = (x.div_euclid(CHUNK_SIZE), y.div_euclid(CHUNK_SIZE));
@@ -130,9 +149,14 @@ pub(crate) fn split(x: i32, y: i32) -> ((i32, i32), usize) {
 
 impl Grid {
     /// The grid of `map`. Tiles and layers whose boolean property `solid`
-    /// is true count as solid.
+    /// is true count as solid. Tilesets need different names, and so do layers
+    /// with tiles.
     pub fn new(map: &Map, solid: &str) -> Result<Self> {
         map.validate()?;
+        // Saves find layers and tilesets by name.
+        let tiles = |l: &&Layer| matches!(l.content, LayerContent::Tiles { .. });
+        unique("layers", map.layers.iter().filter(tiles).map(|l| &l.name))?;
+        unique("tilesets", map.tilesets.iter().map(|s| &s.name))?;
         let end = map
             .tilesets
             .last()
@@ -203,7 +227,6 @@ impl Grid {
                 climb,
                 size: (!map.infinite).then_some([map.width as i32, map.height as i32]),
                 rules: None,
-                #[cfg(feature = "liquid")]
                 liquids: None,
             }),
             chunks,
@@ -306,7 +329,8 @@ impl Grid {
         }
         let liquid = self.info.kind_of(gid);
         if liquid != 0 {
-            return self.pour(x, y, liquid);
+            let was_there = self.set_tile(layer, x, y, 0)?;
+            return Ok(self.pour(x, y, liquid)? || was_there);
         }
         let gid = if number == 0 { 0 } else { gid };
         let old = self.tile(layer, x, y);
@@ -562,7 +586,12 @@ impl Grid {
         for (name, runs) in &changes.layers {
             let layer = self.layer(name);
             for &(x, y, count, gid) in runs {
-                for i in 0..count.max(0) {
+                // A run never goes on into the next chunk.
+                if !(1..=CHUNK_SIZE).contains(&count) {
+                    lost += count.max(0) as usize;
+                    continue;
+                }
+                for i in 0..count {
                     let place = layer.zip(x.checked_add(i));
                     let set = place.map(|(layer, x)| self.set_tile(layer, x, y, gid));
                     if !matches!(set, Some(Ok(_))) {
@@ -587,10 +616,7 @@ impl Grid {
 
     /// Whether a tile is solid in a layer.
     pub fn solid(&self, layer: usize, gid: u32) -> bool {
-        let number = (gid & GID_MASK) as usize;
-        number != 0
-            && (self.info.layers.get(layer).is_some_and(|l| l.solid)
-                || self.info.solid.get(number) == Some(&true))
+        self.info.is_solid(layer, gid)
     }
 
     /// Whether it has layers or kinds of tiles that are solid.

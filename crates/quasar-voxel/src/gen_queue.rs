@@ -6,17 +6,13 @@
 //! jobs and hands back finished chunks without blocking, so a game can
 //! insert them over later frames.
 use crate::chunk::Chunk;
-use crate::layout::ChunkLayout;
-use crate::volume::Volume;
+use crate::layout::{ChunkLayout, sort_key};
+use crate::volume::{Volume, generated};
 use quasar_jobs::{JobError, JobHandle, JobPool, JobPriority};
 use quasar_math::IVec3;
 use std::collections::BTreeMap;
 
 type Key = (i32, i32, i32);
-
-fn key(c: IVec3) -> Key {
-    (c.x, c.y, c.z)
-}
 
 /// Chunks being generated in the background from a volume's source.
 ///
@@ -57,27 +53,22 @@ impl<L: ChunkLayout> GenerationQueue<L> {
         coord: IVec3,
         priority: i32,
     ) -> Result<bool, JobError> {
-        if volume.contains(coord) || self.pending.contains_key(&key(coord)) {
+        if volume.contains(coord) || self.pending.contains_key(&sort_key(&coord)) {
             return Ok(false);
         }
         let schema = volume.schema().clone();
         let source = volume.source().cloned();
         let handle = pool.spawn_with_priority(JobPriority::new(priority), move |ctx| {
             ctx.check_cancelled()?;
-            let mut chunk = Chunk::<L>::new(&schema);
-            if let Some(source) = source {
-                source.generate(&schema, coord, 0, &mut chunk);
-            }
-            chunk.clear_edited();
-            Ok::<_, JobError>(chunk)
+            Ok::<_, JobError>(generated::<L>(&schema, source.as_deref(), coord, 0))
         })?;
-        self.pending.insert(key(coord), handle);
+        self.pending.insert(sort_key(&coord), handle);
         Ok(true)
     }
 
     /// Whether `coord` is being generated.
     pub fn is_pending(&self, coord: IVec3) -> bool {
-        self.pending.contains_key(&key(coord))
+        self.pending.contains_key(&sort_key(&coord))
     }
 
     /// Jobs not yet taken.
@@ -102,7 +93,8 @@ impl<L: ChunkLayout> GenerationQueue<L> {
     }
 
     /// Blocks until every pending chunk is built; returns them in
-    /// coordinate order.
+    /// coordinate order. If one failed, that error is returned, and none of
+    /// the chunks: request them again.
     pub fn wait_all(&mut self) -> Result<Vec<(IVec3, Chunk<L>)>, JobError> {
         let mut done = Vec::with_capacity(self.pending.len());
         for ((x, y, z), handle) in std::mem::take(&mut self.pending) {
@@ -115,7 +107,7 @@ impl<L: ChunkLayout> GenerationQueue<L> {
     /// finished). Returns whether one was pending.
     pub fn cancel(&mut self, coord: IVec3) -> bool {
         self.pending
-            .remove(&key(coord))
+            .remove(&sort_key(&coord))
             .inspect(|h| h.cancel())
             .is_some()
     }
@@ -160,7 +152,7 @@ mod tests {
         assert_eq!(queue.pending(), 2);
         let mut done = queue.poll();
         done.extend(queue.wait_all().unwrap());
-        done.sort_by_key(|(c, _)| key(*c));
+        done.sort_by_key(|(c, _)| sort_key(c));
         assert_eq!(done.len(), 2);
         for (c, chunk) in &done {
             let expected = volume.generate(*c, 0);

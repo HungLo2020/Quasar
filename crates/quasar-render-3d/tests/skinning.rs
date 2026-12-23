@@ -121,7 +121,7 @@ fn posed_meshes_draw_and_cast_shadows_where_the_joints_put_them() {
     let mut skinned =
         SkinnedMesh::upload(&gpu, &quad(0.), &[SkinInfluence::single(0); 4], &INDICES, 1).unwrap();
     let mut pass = SkinningPass::new(&gpu).unwrap();
-    let mut lit = LitRenderState3D::new(&gpu, 1).unwrap();
+    let mut lit = SurfaceRenderState3D::new(&gpu, 1, 0).unwrap();
     let target = OffscreenTarget::new(&gpu, 64, 64).unwrap();
     let camera = LitCamera3D {
         view_projection: quasar_math::orthographic(-2., 2., -2., 2., 0.1, 10.).unwrap()
@@ -140,11 +140,12 @@ fn posed_meshes_draw_and_cast_shadows_where_the_joints_put_them() {
                     target,
                     camera,
                     Lighting::default(),
-                    &[LitDraw3D {
+                    &[SurfaceDraw3D {
                         mesh: skinned.mesh(),
                         model: Mat4::IDENTITY,
-                        material: material.clone(),
+                        material: material.clone().into(),
                     }],
+                    None,
                     PassOptions {
                         clear_color: Some([0., 0., 0., 1.]),
                         clear_depth: true,
@@ -298,4 +299,31 @@ fn gltf_skins_animate_on_the_gpu() {
         .map(|(p, v)| (p.position[0] - v.position[0]).abs() + (p.position[1] - v.position[1]).abs())
         .fold(0f32, f32::max);
     assert!(tip > 0.3, "{tip}");
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn normals_stand_upright_on_stretched_and_mirrored_joints() {
+    let gpu = Gpu::headless().unwrap();
+    let slope = Vec3::new(1., 1., 0.).normalize();
+    let mut vertices = quad(0.);
+    vertices.iter_mut().for_each(|v| v.normal = slope.into());
+    let influences = [SkinInfluence::single(0); 4];
+    let mut mesh = SkinnedMesh::upload(&gpu, &vertices, &influences, &INDICES, 1).unwrap();
+    let mut pass = SkinningPass::new(&gpu).unwrap();
+    for scale in [
+        Vec3::new(1., 0.3, 1.),
+        Vec3::new(-1., 2., 1.),
+        Vec3::splat(1e-3),
+    ] {
+        let palette = [Mat4::from_scale(scale)];
+        let upright = (slope / scale).normalize();
+        let cpu = skin_vertices(&vertices, &influences, &palette).unwrap();
+        let commands = pass.prepare(&gpu, &mut [(&mut mesh, &palette)]).unwrap();
+        gpu.queue.submit([commands]);
+        let posed = mesh.read_vertices(&gpu).unwrap();
+        for normal in [cpu[0].normal, posed[0].normal] {
+            assert!(close(normal, upright.into()), "{scale}: {normal:?}");
+        }
+    }
 }

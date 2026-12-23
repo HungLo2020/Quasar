@@ -243,13 +243,72 @@ fn faces_take_light_from_the_cell_in_front() {
     let quads = &out.layers[0].1.quads;
     let top = quads.iter().find(|q| q.normal == Vec3::Y).unwrap();
     let bottom = quads.iter().find(|q| q.normal == -Vec3::Y).unwrap();
-    // Block light 9, full sky (no sky snapshot).
-    assert_eq!(top.light, [0xf9; 4]);
-    assert_eq!(bottom.light, [0xf0; 4]);
+    // Block light 9; no sky light without a snapshot of it.
+    assert_eq!(top.light, [0x09; 4]);
+    assert_eq!(bottom.light, [0; 4]);
     // Chamfers touching the top take its light.
     assert!(
         quads
             .iter()
-            .any(|q| q.face.is_none() && q.normal.y > 0.3 && q.light[0] == 0xf9)
+            .any(|q| q.face.is_none() && q.normal.y > 0.3 && q.light[0] == 0x09)
     );
+}
+
+#[test]
+fn a_chamfer_shows_a_whole_tile_along_a_straight_edge() {
+    let mut schema = Schema::new();
+    let id = schema.channel("block", StorageKind::Paletted, AIR);
+    let mut volume = Volume::<Cube16>::new(schema);
+    for x in 4..=6 {
+        volume.set(id, IVec3::new(x, 5, 5), STONE);
+    }
+    let out = mesh(&volume, id, BevelOptions::default());
+    let middle = |q: &&Quad| {
+        let xs = q.positions.map(|p| p.x);
+        q.normal.abs().max_element() < 0.99
+            && xs.iter().all(|x| (5.0..=6.0).contains(x))
+            && xs[0] != xs[1]
+    };
+    let quads: Vec<_> = out.layers[0].1.quads.iter().filter(middle).collect();
+    assert_eq!(quads.len(), 4, "the edges along the middle block");
+    for q in quads {
+        for (p, uv) in q.positions.iter().zip(q.uv) {
+            assert!(
+                (uv.x - (p.x - q.positions[0].x).abs()).abs() < 0.05,
+                "{q:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn turned_blocks_show_their_own_sides() {
+    let mut schema = Schema::new();
+    let id = schema.channel("block", StorageKind::Paletted, AIR);
+    let turn = schema.channel("orientation", StorageKind::Paletted, 0u8);
+    let mut volume = Volume::<Cube16>::new(schema);
+    let at = IVec3::new(5, 5, 5);
+    let mut log = BlockDef::cube("log", 0);
+    log.materials[Face::PosY.index()] = 7;
+    let mut catalog = BlockCatalog::new();
+    let log = catalog.add(log);
+    let on_its_side = quasar_voxel::Orientation::from_up_forward(Face::PosX, Face::PosZ).unwrap();
+    volume.set(id, at, log);
+    volume.set(turn, at, on_its_side.0);
+    let (mut blocks, mut turned) = (Snapshot::new(), Snapshot::new());
+    volume.snapshot(id, IVec3::ZERO, 1, &mut blocks);
+    volume.snapshot(turn, IVec3::ZERO, 1, &mut turned);
+    let mut out = MeshBuffers::new();
+    BevelExtractor::default().extract(
+        BevelInput {
+            orientation: Some(&turned),
+            ..BevelInput::new(&blocks, &opaque_table(&catalog))
+        },
+        &catalog,
+        |_| Some(0.0),
+        &mut out,
+    );
+    for q in &out.layers[0].1.quads {
+        assert_eq!(q.material == 7, q.normal == Vec3::X, "{q:?}");
+    }
 }

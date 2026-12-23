@@ -79,18 +79,28 @@ fn pick<T: Copy>(a: T, b: T, t: f32) -> T {
     if t < 0.5 { a } else { b }
 }
 
+/// `fog` with its distance fog so far away that it isn't seen.
+fn distant(fog: Fog) -> Fog {
+    let start = fog.start.max(1e4);
+    let end = if fog.end.is_finite() { fog.end } else { 0. };
+    Fog {
+        start,
+        end: end.max(start + 1.),
+        ..fog
+    }
+}
 fn mix_fog(a: Option<Fog>, b: Option<Fog>, t: f32) -> Option<Fog> {
+    if t <= 0. {
+        return a;
+    }
+    if t >= 1. {
+        return b;
+    }
     // Fading to or from no fog thins the fog rather than snapping.
     let clear = |f: Fog| Fog {
         height: f.height.map(|h| HeightFog { density: 0., ..h }),
         scattering: 0.,
-        start: f.start.max(1e4),
-        end: if f.end.is_finite() {
-            f.end.max(1e4 + 1.)
-        } else {
-            f.end
-        },
-        ..f
+        ..distant(f)
     };
     let (a, b) = match (a, b) {
         (None, None) => return None,
@@ -114,11 +124,18 @@ fn mix_fog(a: Option<Fog>, b: Option<Fog>, t: f32) -> Option<Fog> {
         }),
         (None, None) => None,
     };
-    let end = match (a.end.is_finite(), b.end.is_finite()) {
-        (true, true) => mix(a.end, b.end, t),
-        _ => pick(a.end, b.end, t),
+    // Fog that is only high has no end: its distance fog comes from afar.
+    let (from, to) = match (a.end.is_finite(), b.end.is_finite()) {
+        (true, false) => (a, distant(b)),
+        (false, true) => (distant(a), b),
+        _ => (a, b),
     };
-    let start = mix(a.start, b.start, t);
+    let start = mix(from.start, to.start, t);
+    let end = if to.end.is_finite() {
+        mix(from.end, to.end, t)
+    } else {
+        f32::INFINITY
+    };
     Some(Fog {
         color: mix3(a.color, b.color, t),
         start: if end > start { start } else { end - 1. },
@@ -271,6 +288,30 @@ impl SceneLook {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quasar_math::Mat4;
+
+    #[test]
+    fn distance_fog_comes_and_goes_without_a_jump() {
+        let high = HeightFog {
+            base: 0.,
+            density: 0.4,
+            falloff: 0.8,
+        };
+        let far = Some(Fog::distance([0.5; 3], 30., 200.));
+        for other in [Some(Fog::height([0.5; 3], high)), None] {
+            let mut last = 200.;
+            for step in 1..100 {
+                let fog = mix_fog(far, other, step as f32 / 100.).unwrap();
+                assert!(
+                    fog.start < fog.end && fog.end > last && fog.end < last + 200.,
+                    "{fog:?}"
+                );
+                last = fog.end;
+            }
+            assert_eq!(mix_fog(far, other, 1.), other);
+            assert_eq!(mix_fog(other, far, 0.), other);
+        }
+    }
 
     #[test]
     fn looks_blend_and_stay_valid() {

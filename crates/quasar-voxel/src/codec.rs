@@ -8,6 +8,7 @@ use crate::chunk::{ChannelData, Chunk, RawKind, Schema};
 use crate::edit::{Brush, BrushOp, BrushShape, Change, EditBatch, EditOp};
 use crate::layout::{ChunkLayout, IndexOrder};
 use crate::storage::Storage;
+use crate::volume::FxHashMap;
 use quasar_math::{IVec3, Vec3};
 
 const CHUNK_MAGIC: &[u8; 4] = b"QVC1";
@@ -149,22 +150,34 @@ pub fn encode_chunk<L: ChunkLayout>(
             w.u(u64::from(value));
             continue;
         }
+        // Each run of equal values, and how long it is.
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        let (mut last, mut count) = (0, 0);
+        data.for_each_u32(def.stored_len::<L>(), |_, value| {
+            if value != last && count > 0 {
+                runs.push((last, count));
+                count = 0;
+            }
+            last = value;
+            count += 1;
+        });
+        if runs.is_empty() {
+            // The same value everywhere, in storage that didn't know it.
+            w.0.push(0);
+            w.u(u64::from(last));
+            continue;
+        }
+        runs.push((last, count));
         w.0.push(1);
         let mut palette: Vec<u32> = Vec::new();
-        let mut runs: Vec<(u32, u32)> = Vec::new();
-        data.for_each_u32(def.stored_len::<L>(), |_, value| {
-            let slot = match palette.iter().position(|p| *p == value) {
-                Some(slot) => slot as u32,
-                None => {
-                    palette.push(value);
-                    (palette.len() - 1) as u32
-                }
-            };
-            match runs.last_mut() {
-                Some((s, n)) if *s == slot => *n += 1,
-                _ => runs.push((slot, 1)),
-            }
-        });
+        let mut slots: FxHashMap<u32, u32> = FxHashMap::default();
+        for (value, _) in &mut runs {
+            let slot = *slots.entry(*value).or_insert_with(|| {
+                palette.push(*value);
+                (palette.len() - 1) as u32
+            });
+            *value = slot;
+        }
         w.u(palette.len() as u64);
         for p in &palette {
             w.u(u64::from(*p));
@@ -204,7 +217,7 @@ pub fn decode_chunk<L: ChunkLayout>(schema: &Schema, bytes: &[u8]) -> Result<Chu
         match r.byte()? {
             2 => {}
             0 => {
-                let value = r.u32()?;
+                let value = def.stored(r.u32()?);
                 edited |= !def.derived && value != def.default;
                 chunk.data_mut()[index] = uniform_data(def.raw, value);
             }
@@ -215,7 +228,7 @@ pub fn decode_chunk<L: ChunkLayout>(schema: &Schema, bytes: &[u8]) -> Result<Chu
                     return Err(CodecError::Invalid("palette larger than chunk"));
                 }
                 let palette = (0..palette_len)
-                    .map(|_| r.u32())
+                    .map(|_| r.u32().map(|v| def.stored(v)))
                     .collect::<Result<Vec<_>, _>>()?;
                 let runs = r.u()? as usize;
                 let mut values = Vec::with_capacity(len);
@@ -225,7 +238,7 @@ pub fn decode_chunk<L: ChunkLayout>(schema: &Schema, bytes: &[u8]) -> Result<Chu
                     let value = *palette
                         .get(slot)
                         .ok_or(CodecError::Invalid("palette index"))?;
-                    if values.len() + n > len {
+                    if n > len - values.len() {
                         return Err(CodecError::Invalid("runs exceed chunk volume"));
                     }
                     values.extend(std::iter::repeat_n(value, n));
@@ -330,6 +343,8 @@ pub fn encode_batch(batch: &EditBatch) -> Vec<u8> {
     w.0
 }
 
+/// Reads what [`encode_batch`] wrote. If it comes from another player, ask
+/// [`EditBatch::check`] before applying it.
 pub fn decode_batch(bytes: &[u8]) -> Result<EditBatch, CodecError> {
     let mut r = Reader(bytes);
     r.magic(BATCH_MAGIC)?;
@@ -472,6 +487,15 @@ mod tests {
             bytes,
             "independent of storage form"
         );
+        let fresh = Chunk::<Cube16>::new(&schema);
+        let mut back = Volume::<Cube16>::new(schema.clone());
+        back.set(block, IVec3::ZERO, 1);
+        back.set(block, IVec3::ZERO, 0);
+        assert_eq!(
+            encode_chunk(&schema, back.chunk(IVec3::ZERO).unwrap(), true),
+            encode_chunk(&schema, &fresh, true),
+            "independent of what was there before"
+        );
         let delta = encode_chunk(&schema, chunk, false);
         let without_light = decode_chunk::<Cube16>(&schema, &delta).unwrap();
         assert_eq!(without_light.storage(light).uniform(), Some(0));
@@ -484,6 +508,25 @@ mod tests {
             decode_chunk::<Cube16>(&schema, b"nope").unwrap_err(),
             CodecError::BadMagic
         );
+    }
+
+    #[test]
+    fn runs_longer_than_the_chunk_are_refused() {
+        let mut schema = Schema::new();
+        schema.channel("block", StorageKind::Paletted, 0u16);
+        for length in [u64::MAX, u64::MAX - 1, 4096] {
+            let mut w = Writer(encode_chunk(&schema, &Chunk::<Cube16>::new(&schema), true));
+            // Instead of a uniform 0: one value, in two runs.
+            w.0.truncate(w.0.len() - 2);
+            w.0.push(1);
+            for number in [1, 7, 2, 0, 1, 0, length] {
+                w.u(number);
+            }
+            assert_eq!(
+                decode_chunk::<Cube16>(&schema, &w.0).unwrap_err(),
+                CodecError::Invalid("runs exceed chunk volume")
+            );
+        }
     }
 
     #[test]

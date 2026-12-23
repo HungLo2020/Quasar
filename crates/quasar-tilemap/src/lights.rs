@@ -5,16 +5,9 @@ use quasar_render_2d::Color;
 use quasar_render_2d::lights::{LightTiles, LitTiles, Region, TileLight};
 use std::ops::Range;
 
-/// A color as Tiled writes it (`#rrggbb` or `#aarrggbb`), as linear RGB.
+/// A color as Tiled writes it, as linear RGB. How opaque it is doesn't count.
 fn color(text: &str) -> Option<[f32; 3]> {
-    let hex = text.strip_prefix('#')?;
-    let hex = match hex.len() {
-        6 => hex,
-        8 => hex.get(2..)?,
-        _ => return None,
-    };
-    let number = u32::from_str_radix(hex, 16).ok()?;
-    let [_, r, g, b] = number.to_be_bytes();
+    let [r, g, b, _] = crate::io::color(text).ok()?;
     Some(Color([r, g, b, 255]).linear())
 }
 
@@ -84,14 +77,10 @@ impl GridLight {
     /// Looks at the tiles again if they or the region changed; returns
     /// whether that makes a difference to the light.
     fn update(&mut self, grid: &Grid, region: Region) -> bool {
-        #[cfg(feature = "liquid")]
         let shining = liquid_lights(grid);
-        #[cfg(feature = "liquid")]
         let same_liquid = |g: &Grid| {
             shining.iter().all(|l| *l == [0.0; 3]) || g.liquid_version() == grid.liquid_version()
         };
-        #[cfg(not(feature = "liquid"))]
-        let same_liquid = |_: &Grid| true;
         let same = |g: &Grid| g.same(grid) && same_liquid(g);
         if region == self.tiles.region() && self.grid.as_ref().is_some_and(same) {
             return false;
@@ -127,7 +116,6 @@ impl GridLight {
                     }
                 }
             }
-            #[cfg(feature = "liquid")]
             if shining.iter().any(|l| *l != [0.0; 3]) {
                 for y in region.least[1]..region.most[1] {
                     for x in region.least[0]..region.most[0] {
@@ -154,7 +142,6 @@ impl GridLight {
 }
 
 /// What each kind of liquid gives off.
-#[cfg(feature = "liquid")]
 fn liquid_lights(grid: &Grid) -> Vec<[f32; 3]> {
     grid.liquid_rules().map_or_else(Vec::new, |rules| {
         let light = |kind: &LiquidKind| {

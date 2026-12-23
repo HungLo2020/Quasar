@@ -227,6 +227,6 @@ fn inset_faces_blend_shading_by_depth() {
     for (corner, light) in fine.light.iter().enumerate() {
         assert_eq!(light[0], 8.0, "corner {corner}");
     }
-    // The compact value keeps the old rule (the slab's own cell).
+    // The compact value is that of the slab's own cell.
     assert_eq!(top.light[0] & 15, 12);
 }

@@ -1,4 +1,4 @@
-//! Level-of-detail selection and downsampling.
+//! Level-of-detail selection and sampling.
 //!
 //! Density maps use an octree/clipmap of nodes with a fixed cell count per
 //! node (`CELLS³`, 32 by default) whose voxel size doubles per level, so a
@@ -6,8 +6,8 @@
 //! nodes around a camera with hysteresis and reports which faces border a
 //! different level (for seam skirts).
 use quasar_math::{IVec3, Vec3};
-use quasar_voxel::{ChannelId, ChunkLayout, Face, Raw, Snapshot, Value, Volume};
-use std::collections::{BTreeMap, BTreeSet};
+use quasar_voxel::{ChannelId, ChunkLayout, Face, Snapshot, Value, Volume};
+use std::collections::BTreeSet;
 
 /// One LOD node.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -150,22 +150,16 @@ impl LodSelector {
             }
         }
         self.split_last = split;
-        let level_of = Self::level_map(&leaves);
         leaves
             .iter()
             .map(|node| SelectedNode {
                 node: *node,
-                seam_faces: Self::seams(*node, &level_of, self.config.cells),
+                seam_faces: self.seams(*node, &leaves),
             })
             .collect()
     }
-    fn level_map(leaves: &BTreeSet<LodNode>) -> BTreeMap<(i32, i32, i32, u32), ()> {
-        leaves
-            .iter()
-            .map(|n| ((n.coord.x, n.coord.y, n.coord.z, n.level), ()))
-            .collect()
-    }
-    fn seams(node: LodNode, leaves: &BTreeMap<(i32, i32, i32, u32), ()>, cells: u32) -> u8 {
+    fn seams(&self, node: LodNode, leaves: &BTreeSet<LodNode>) -> u8 {
+        let cells = self.config.cells;
         let mut mask = 0;
         let size = node.size(cells);
         for face in Face::ALL {
@@ -177,22 +171,22 @@ impl LodSelector {
             } else {
                 node.origin(cells)[face.axis()] - 1
             };
-            let same = leaves.contains_key(&{
-                let n = node.coord + face.normal();
-                (n.x, n.y, n.z, node.level)
-            });
-            if same {
+            let same = LodNode {
+                level: node.level,
+                coord: node.coord + face.normal(),
+            };
+            if leaves.contains(&same) {
                 continue;
             }
             // Any leaf covering the probe at another level makes a seam.
-            let covered = (0..=16u32).any(|level| {
+            let covered = (0..=self.config.max_level).any(|level| {
                 let s = (cells << level) as i32;
-                let c = IVec3::new(
+                let coord = IVec3::new(
                     probe.x.div_euclid(s),
                     probe.y.div_euclid(s),
                     probe.z.div_euclid(s),
                 );
-                level != node.level && leaves.contains_key(&(c.x, c.y, c.z, level))
+                level != node.level && leaves.contains(&LodNode { level, coord })
             });
             if covered {
                 mask |= face.bit();
@@ -232,7 +226,7 @@ pub fn sample_lod<L: ChunkLayout, M: Value>(
                 let voxel = origin + IVec3::new(x, y, z) * stride;
                 values.push(volume.get_with(&mut cursor, density, voxel) as u8);
                 if let Some(m) = material {
-                    mats.push(volume.get(m, voxel).to_raw());
+                    mats.push(volume.get_with(&mut cursor, m, voxel).to_raw());
                 }
             }
         }
@@ -241,61 +235,4 @@ pub fn sample_lod<L: ChunkLayout, M: Value>(
     if let (Some(out), Some(_)) = (out_material, material) {
         out.fill_with(edge, pad, node.coord, mats);
     }
-}
-
-/// Majority-material downsample of a cubic volume for far LOD: each coarse
-/// cell takes the most common non-`empty` value of its `2^level`³ block
-/// (ties by lower value), or `empty` when fewer than half are filled.
-#[allow(clippy::too_many_arguments)]
-pub fn downsample_majority<L: ChunkLayout, T: Value>(
-    volume: &Volume<L>,
-    channel: ChannelId<T>,
-    origin: IVec3,
-    level: u32,
-    cells: u32,
-    pad: u32,
-    empty: T,
-    out: &mut Snapshot<T::Raw>,
-) {
-    let stride = 1i32 << level;
-    let p = pad as i32;
-    let edge = cells as usize + 2 * pad as usize;
-    let mut values = Vec::with_capacity(edge * edge * edge);
-    let mut counts: BTreeMap<u32, u32> = BTreeMap::new();
-    let mut cursor = quasar_voxel::Cursor::default();
-    let total = (stride * stride * stride) as u32;
-    for y in -p..cells as i32 + p {
-        for z in -p..cells as i32 + p {
-            for x in -p..cells as i32 + p {
-                counts.clear();
-                let base = origin + IVec3::new(x, y, z) * stride;
-                let mut filled = 0;
-                for dy in 0..stride {
-                    for dz in 0..stride {
-                        for dx in 0..stride {
-                            let v = volume.get_with(
-                                &mut cursor,
-                                channel,
-                                base + IVec3::new(dx, dy, dz),
-                            );
-                            if v != empty {
-                                filled += 1;
-                                *counts.entry(v.to_raw().to_u32()).or_insert(0) += 1;
-                            }
-                        }
-                    }
-                }
-                let value = if filled * 2 >= total {
-                    counts
-                        .iter()
-                        .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
-                        .map_or(empty.to_raw(), |(v, _)| <T::Raw as Raw>::from_u32(*v))
-                } else {
-                    empty.to_raw()
-                };
-                values.push(value);
-            }
-        }
-    }
-    out.fill_with(edge, pad, origin, values);
 }

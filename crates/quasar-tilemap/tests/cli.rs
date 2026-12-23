@@ -90,8 +90,7 @@ fn a_changed_tile_is_written() {
     ]);
     works(&["validate", text(&changed), "--assets"]);
     let (map, _) = quasar_tilemap::load(&changed).unwrap();
-    let runtime = quasar_tilemap::Runtime::new(map).unwrap();
-    assert_eq!(runtime.tile(1, 10, 10).unwrap().gid, 7);
+    assert_eq!(map.tile(1, 10, 10), 7);
 }
 
 #[test]
@@ -139,7 +138,16 @@ fn broken_and_missing_pictures_are_found() {
 }
 
 #[test]
-fn time_that_never_ends_is_measured() {
+fn any_time_can_be_previewed() {
+    let folder = tempfile::tempdir().unwrap();
+    let picture = folder.path().join("end.png");
     let time = u64::MAX.to_string();
-    works(&["benchmark", &island(), "--time", &time, "--iterations", "2"]);
+    works(&[
+        "preview",
+        &island(),
+        "--time",
+        &time,
+        "--output",
+        text(&picture),
+    ]);
 }

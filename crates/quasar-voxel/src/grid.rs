@@ -136,7 +136,7 @@ impl<L: ChunkLayout> Grid<L> {
         Some(moved_bounds(cells, |corner| self.voxel_to_world(corner)))
     }
     /// Moves `cells` into a new grid with the same transform, cell size and
-    /// kind (used after [`crate::split_check`]).
+    /// kind (used after [`crate::loose_pieces`]).
     pub fn split_off(&mut self, id: GridId, cells: &[IVec3]) -> Grid<L> {
         Grid {
             id,

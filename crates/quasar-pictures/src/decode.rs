@@ -30,7 +30,8 @@ pub fn can_read(extension: &str) -> bool {
 }
 
 /// Reads a picture, turned the way its camera says; of an animation, the
-/// first picture. `limit` is the most memory it may take, in bytes.
+/// first picture. `limit` is the most memory the result may take, in bytes;
+/// reading a picture with 16 bits a color needs up to three times as much.
 pub fn decode(bytes: &[u8], limit: u64) -> Result<Pixels, PictureError> {
     let mut decoder = decoder(Cursor::new(bytes), limit)?;
     let (width, height) = decoder.dimensions();

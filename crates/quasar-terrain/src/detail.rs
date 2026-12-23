@@ -414,7 +414,7 @@ impl Detail {
         self.kept.is_empty()
     }
 
-    /// The coarsest and finest level that is drawn.
+    /// How many squares are drawn of each level.
     pub fn levels(&self) -> BTreeMap<u32, usize> {
         let mut levels = BTreeMap::new();
         for d in &self.drawn {

@@ -6,7 +6,7 @@
 //! per block; use [`crate::CulledModelExtractor`] when a game needs per-block
 //! quads.
 use crate::culled::tangents;
-use crate::format::{canonical_swaps, packed_uv};
+use crate::format::{MAX_MATERIAL, canonical_swaps, packed_uv};
 use crate::quad::{MeshSink, Quad};
 use quasar_math::{Vec2, Vec3};
 use quasar_voxel::{AIR, BlockCatalog, Face, Layer, Orientation, Snapshot};
@@ -21,8 +21,9 @@ pub trait GreedyMaterials {
     fn layer(&self, block: u16) -> Layer;
 }
 
-/// Catalog full cubes; opaque cubes hide neighbours, identical non-opaque
-/// cubes hide their shared faces.
+/// Catalog full cubes, hidden by the same rules as [`crate::CatalogFaces`]:
+/// opaque cubes hide neighbours, identical translucent cubes their shared
+/// faces, and cutout cubes nothing.
 pub struct CatalogGreedy<'a> {
     catalog: &'a BlockCatalog,
     full: Vec<bool>,
@@ -65,7 +66,10 @@ impl GreedyMaterials for CatalogGreedy<'_> {
             .get(neighbour as usize)
             .copied()
             .unwrap_or(false);
-        opaque || (block == neighbour && self.handles(neighbour))
+        opaque
+            || (block == neighbour
+                && self.handles(neighbour)
+                && self.layer(neighbour) != Layer::Cutout)
     }
     fn layer(&self, block: u16) -> Layer {
         self.catalog.get(block).map_or(Layer::Opaque, |d| d.layer)
@@ -107,15 +111,17 @@ pub struct GreedyExtractor {
     /// Fixed size so `u16` indexing needs no bounds check.
     flags: Option<Box<[u8; 65536]>>,
     materials: Vec<[u32; 6]>,
-    layers: Vec<u64>,
+    layers: Vec<u8>,
+    /// The layers of this call's blocks; keys hold an index into it.
+    used_layers: Vec<Layer>,
 }
 
-/// Packed per-face key: material + 1 (20 bits) | layer (4) | AO (8) | light (32).
+/// Packed per-face key: material (16 bits) | layer (8) | AO (8) | light (32).
 #[inline]
-fn key(material: u32, layer: u64, ao: u8, light: [u8; 4]) -> u64 {
+fn key(material: u32, layer: u8, ao: u8, light: [u8; 4]) -> u64 {
     let light_bits = u64::from(u32::from_le_bytes(light));
-    (u64::from(material.min(GREEDY_MAX_MATERIAL)) + 1)
-        | (layer & 15) << 20
+    u64::from(material.min(GREEDY_MAX_MATERIAL))
+        | u64::from(layer) << 16
         | u64::from(ao) << 24
         | light_bits << 32
 }
@@ -145,8 +151,8 @@ const AO_BITS: [u8; 256] = {
 /// Fully open corners.
 const AO_OPEN: u8 = AO_BITS[0];
 
-/// Largest material ID greedy keys can carry.
-pub const GREEDY_MAX_MATERIAL: u32 = 0xf_fffe;
+/// Largest material greedy meshing keeps, the same as the GPU formats hold.
+pub const GREEDY_MAX_MATERIAL: u32 = MAX_MATERIAL;
 
 /// Transposes a 64×64 bit matrix: bit `c` of row `r` moves to bit `r` of
 /// row `c` (Hacker's Delight, recursive block swaps).
@@ -163,15 +169,6 @@ pub(crate) fn transpose64(a: &mut [u64; 64]) {
         }
         j >>= 1;
         m ^= m << j;
-    }
-}
-
-fn layer_bits(layer: Layer) -> u64 {
-    match layer {
-        Layer::Opaque => 0,
-        Layer::Cutout => 1,
-        Layer::Translucent => 2,
-        Layer::Custom(c) => 3 + u64::from(c),
     }
 }
 
@@ -199,7 +196,13 @@ impl GreedyExtractor {
             if block != AIR && faces.iter().all(Option::is_some) {
                 self.known[b] = 1;
                 self.materials[b] = faces.map(Option::unwrap);
-                self.layers[b] = layer_bits(materials.layer(block));
+                let layer = materials.layer(block);
+                let used = &mut self.used_layers;
+                let index = used.iter().position(|l| *l == layer).unwrap_or_else(|| {
+                    used.push(layer);
+                    used.len() - 1
+                });
+                self.layers[b] = index as u8;
             } else {
                 self.known[b] = 2;
             }
@@ -208,7 +211,8 @@ impl GreedyExtractor {
     }
 
     /// Meshes greedy cubes from padded snapshots (`pad >= 1`, edge ≤ 62).
-    /// `opaque` (per block ID) drives AO.
+    /// `opaque` (per block ID) darkens corners (AO), and hides every face in
+    /// front of it before [`GreedyMaterials::hides`] is asked.
     #[allow(clippy::too_many_arguments)]
     pub fn extract<M: GreedyMaterials>(
         &mut self,
@@ -227,18 +231,19 @@ impl GreedyExtractor {
         // Learned caches are per catalog; reset them for every call so a new
         // catalog never sees stale entries (learning is cheap).
         self.known.clear();
+        self.used_layers.clear();
         let nu = n as usize;
         let e = blocks.edge() as i32;
         let data = blocks.data();
         // Flat index of chunk-local cell (snapshot order: x, z, y).
         let base = |x: i32, y: i32, z: i32| ((x + pad) + e * ((z + pad) + e * (y + pad))) as usize;
         let stride = [1usize, (e * e) as usize, e as usize];
-        // One scan: uniform snapshots have no visible greedy faces (air
-        // emits nothing; a greedy cube hides itself).
+        // One scan: a uniform snapshot of air, or of a block that hides
+        // itself, has no visible faces.
         let (lo, hi) = data
             .iter()
             .fold((u16::MAX, 0u16), |(lo, hi), b| (lo.min(*b), hi.max(*b)));
-        if lo == hi {
+        if lo == hi && (lo == AIR || materials.hides(lo, lo)) {
             return 0;
         }
         let max_id = hi as usize;
@@ -285,7 +290,7 @@ impl GreedyExtractor {
                     && flags[first as usize] != 0
                 {
                     let f = flags[first as usize];
-                    let all = (1u64 << span) - 1;
+                    let all = u64::MAX >> (64 - span);
                     let r = (y + 1) as usize * span + (z + 1) as usize;
                     self.row_present[r] = if f & 1 != 0 { all } else { 0 };
                     self.row_opaque[r] = if f & 2 != 0 { all } else { 0 };
@@ -544,7 +549,7 @@ fn build_quad(face: Face, swap: bool, slice: i32, u: i32, v: i32, w: i32, h: i32
         normal: face.normal().as_vec3(),
         face: Some(face),
         uv,
-        material: ((k & 0xf_ffff) - 1) as u32,
+        material: (k & 0xffff) as u32,
         ao,
         light,
         tint: u32::MAX,

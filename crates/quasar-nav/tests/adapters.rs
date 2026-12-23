@@ -27,7 +27,7 @@ fn spatial_aabbs_block_cells_without_duplicating_physics_queries() {
 #[cfg(feature = "tilemap")]
 #[test]
 fn tilemap_adapter_consumes_metadata_without_a_renderer() {
-    use quasar_tilemap::{Chunk, Layer, LayerContent, Map, Runtime, Tileset};
+    use quasar_tilemap::{Chunk, Layer, LayerContent, Map, Tileset};
     let cells = vec![0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0];
     let map = Map {
         quasar_version: 1,
@@ -76,8 +76,8 @@ fn tilemap_adapter_consumes_metadata_without_a_renderer() {
         properties: vec![],
         metadata: Default::default(),
     };
-    let runtime = Runtime::new(map).unwrap();
-    let grid = quasar_nav::grid_from_tilemap(&runtime, 1, |gid| gid == 1).unwrap();
+    let tiles = quasar_tilemap::Grid::new(&map, "solid").unwrap();
+    let grid = quasar_nav::grid_from_tilemap(&tiles, 0, |gid| gid == 1).unwrap();
     assert_eq!(grid.dimensions(), [4, 3]);
     assert!(grid.is_blocked(GridCell::new2(1, 1)));
     assert!(grid.is_blocked(GridCell::new2(2, 1)));

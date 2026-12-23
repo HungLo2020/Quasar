@@ -21,23 +21,14 @@ struct Params {
 @group(0) @binding(2) var<uniform> params: Params;
 @group(0) @binding(3) var bloom: texture_2d<f32>;
 
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-};
-
-@vertex
-fn fullscreen(@builtin(vertex_index) index: u32) -> VertexOutput {
-    // One oversized triangle covering the viewport.
-    let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
-    var out: VertexOutput;
-    out.position = vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
-    out.uv = uv;
-    return out;
+// Light too bright for a half float is stored as infinite, which would become
+// NaN here and spread.
+fn finite(color: vec3<f32>) -> vec3<f32> {
+    return min(color, vec3<f32>(65504.0));
 }
 
 fn sample_source(uv: vec2<f32>) -> vec3<f32> {
-    return textureSampleLevel(source, linear_sampler, uv, 0.0).rgb;
+    return finite(textureSampleLevel(source, linear_sampler, uv, 0.0).rgb);
 }
 
 // 13-tap downsample (Jimenez, "Next Generation Post Processing in Call of
@@ -66,8 +57,8 @@ fn downsample13(uv: vec2<f32>) -> vec3<f32> {
 }
 
 @fragment
-fn prefilter(in: VertexOutput) -> @location(0) vec4<f32> {
-    let color = downsample13(in.uv) * params.b.x;
+fn prefilter(in: Fullscreen) -> @location(0) vec4<f32> {
+    let color = finite(downsample13(in.uv) * params.b.x);
     // Soft-knee threshold on the brightest channel.
     let threshold = params.a.z;
     let knee = max(threshold * params.a.w, 1e-4);
@@ -79,13 +70,13 @@ fn prefilter(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn downsample(in: VertexOutput) -> @location(0) vec4<f32> {
+fn downsample(in: Fullscreen) -> @location(0) vec4<f32> {
     return vec4<f32>(downsample13(in.uv), 1.0);
 }
 
 // 3x3 tent filter; the pipeline blends additively into the larger level.
 @fragment
-fn upsample(in: VertexOutput) -> @location(0) vec4<f32> {
+fn upsample(in: Fullscreen) -> @location(0) vec4<f32> {
     let t = params.a.xy;
     var sum = sample_source(in.uv) * 4.0;
     sum += (sample_source(in.uv + vec2<f32>(-t.x, 0.0)) + sample_source(in.uv + vec2<f32>(t.x, 0.0))
@@ -116,18 +107,12 @@ fn neutral(x: vec3<f32>) -> vec3<f32> {
     return mix(x * fit / most, vec3<f32>(fit), white);
 }
 
-fn linear_to_srgb(x: vec3<f32>) -> vec3<f32> {
-    let low = x * 12.92;
-    let high = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(high, low, x <= vec3<f32>(0.0031308));
-}
-
 @fragment
-fn composite(in: VertexOutput) -> @location(0) vec4<f32> {
+fn composite(in: Fullscreen) -> @location(0) vec4<f32> {
     let sampled = textureSampleLevel(source, linear_sampler, in.uv, 0.0);
-    var color = sampled.rgb * params.b.x;
+    var color = finite(sampled.rgb) * params.b.x;
     if (params.e.w > 0.5) {
-        color += textureSampleLevel(bloom, linear_sampler, in.uv, 0.0).rgb * params.b.y;
+        color += finite(textureSampleLevel(bloom, linear_sampler, in.uv, 0.0).rgb) * params.b.y;
     }
     let mode = params.b.z;
     if (mode > 2.5) {
@@ -175,13 +160,8 @@ fn seen_at(at: vec2<i32>) -> f32 {
     return dot(shade(picture(at)), telling);
 }
 
-fn srgb_to_linear(x: vec3<f32>) -> vec3<f32> {
-    let high = pow((x + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(high, x / 12.92, x <= vec3<f32>(0.04045));
-}
-
 @fragment
-fn smooth_edges(in: VertexOutput) -> @location(0) vec4<f32> {
+fn smooth_edges(in: Fullscreen) -> @location(0) vec4<f32> {
     let at = vec2<i32>(in.position.xy);
     let here = picture(at);
     let c = shade(here);

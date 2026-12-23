@@ -1,40 +1,39 @@
 # quasar-test
 
-Quasar's parity harness.
+Helpers for testing games made with [Quasar](../../README.md).
 
-What a game needs to prove that a change did what it should and nothing else,
-for any `quasar-runtime` game:
+| Module | Use it to |
+|---|---|
+| `script` | Play a game with input from a text script |
+| `gate` | Run an app until a condition is true, with a time limit |
+| `image` | Compare a rendered image with a stored one, with a tolerance |
+| `lockstep` | Run several apps, such as a server and its clients, tick by tick |
+| `state` | Find the first difference between two saved states |
+| `verify` | Run an old and a new implementation of one system and compare their results |
+| `check` | Compare two versions of a whole game after every tick. Feature `check` |
+| `conformance`, `recording` | Test your own block storage, light or mesher. Feature `voxel` |
 
-* `script`: scripted input, applied by frame number, headless or
-  windowed.
-* `lockstep`: advance several apps (a server and bots) tick by tick in a
-  fixed order, exchanging data between ticks.
-* `gate`: capture gates that wait until the world has settled.
-* `image`: golden-image comparison with tolerances and diff images;
-  `ImageDiff` also lists the first differing pixels (position, expected and
-  actual RGBA), so a failure reads in a terminal or CI log.
-* `state`: saved-state diffs (byte buffers, keyed dumps, tick journals).
-* `verify`: verify mode, which runs an old and a new implementation of
-  a step on the same state, compares their results and applies one. Use
-  `VerifyExt::add_verified` in an ECS schedule, or a plain `Verifier` inline
-  anywhere (a game's own server loop): `verify.step(name, tick, old, new)`.
-  `Verifier::from_env("MY_GAME_VERIFY", authority)` compares only when the
-  variable is set, so the check costs nothing when off.
-* `check` (feature `check`): `SideBySide` and `CheckPlugin` compare a game with
-  another version of it, or with a recording, after every tick
-  ([Exact games](../../docs/exact-games.md#is-it-still-the-same)).
-* `conformance` (feature `voxel`): checks that a block game's storage and light
-  follow its own rules ([Voxel worlds](../../docs/voxel-world.md#conformance-kit)).
-* `recording` (feature `voxel`): the inputs and outputs of a voxel stage as
-  bytes, to compare it with a reference.
+```rust
+use quasar_runtime::App;
+use quasar_test::{InputScript, ScriptedInputPlugin};
 
-## Using it
+let script = InputScript::parse(
+    "1 press W
+     40 release W
+     41 click Left",
+)?;
+let mut app = App::new();
+app.add_plugins(ScriptedInputPlugin(script));
+```
+
+The number at the start of a line is the frame.
 
 ```toml
-[dependencies]
+[dev-dependencies]
 quasar-test = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-Add `tag = "vX.Y.Z"` to pin a release. Through the `quasar` umbrella crate it is the `test` feature (`quasar::test`).
+In the `quasar` crate, turn on the feature `test`, and `check` for comparing
+games.
 
-Guide: [Engine fixtures](../../docs/engine-fixtures.md). All crates: [docs/crates.md](../../docs/crates.md).
+Guide: [Replacing engine parts](../../docs/exact-games.md)

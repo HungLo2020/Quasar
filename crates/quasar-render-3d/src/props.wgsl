@@ -60,12 +60,6 @@ fn vs(v: VertexIn, @builtin(instance_index) slot: u32) -> VertexOut {
     return out;
 }
 
-fn encode_srgb(c: vec3<f32>) -> vec3<f32> {
-    let lo = c * 12.92;
-    let hi = 1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055;
-    return select(hi, lo, c <= vec3<f32>(0.0031308));
-}
-
 @fragment
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
@@ -75,7 +69,7 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     let fog = 1.0 - exp(-frame.fog.w * d);
     rgb = mix(rgb, frame.fog.rgb, clamp(fog, 0.0, 1.0));
     if (frame.light_color.w > 0.5) {
-        rgb = encode_srgb(rgb);
+        rgb = linear_to_srgb(rgb);
     }
     return vec4<f32>(rgb, in.color.a);
 }

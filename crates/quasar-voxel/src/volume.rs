@@ -1,6 +1,6 @@
 //! Chunk maps, procedural sources with edit deltas, and padded snapshots.
 use crate::chunk::{ChannelId, Chunk, Schema};
-use crate::layout::ChunkLayout;
+use crate::layout::{ChunkLayout, sort_key};
 use crate::storage::{Raw, Value};
 use quasar_math::{IVec3, UVec3};
 use std::sync::Arc;
@@ -14,6 +14,21 @@ pub trait VoxelSource<L: ChunkLayout>: Send + Sync {
     /// Fills `chunk` (already at schema defaults) for chunk coordinate
     /// `coord`. `lod` is 0 for full resolution.
     fn generate(&self, schema: &Schema, coord: IVec3, lod: u32, chunk: &mut Chunk<L>);
+}
+
+/// The chunk that `source` makes for `coord`, or one of defaults.
+pub(crate) fn generated<L: ChunkLayout>(
+    schema: &Schema,
+    source: Option<&dyn VoxelSource<L>>,
+    coord: IVec3,
+    lod: u32,
+) -> Chunk<L> {
+    let mut chunk = Chunk::new(schema);
+    if let Some(source) = source {
+        source.generate(schema, coord, lod, &mut chunk);
+    }
+    chunk.clear_edited();
+    chunk
 }
 
 /// Cached chunk slot of a [`Volume`] for repeated nearby access.
@@ -105,6 +120,20 @@ impl<L: ChunkLayout> Volume<L> {
         cursor.key = Some((coord, slot));
         self.slots[slot as usize].as_ref().map(|(_, c)| c)
     }
+    /// The slot of a loaded chunk, by way of the cursor.
+    #[inline]
+    fn slot_cached(&self, cursor: &mut Cursor, coord: IVec3) -> Option<usize> {
+        if let Some((key, slot)) = cursor.key
+            && key == coord
+            && let Some(Some((k, _))) = self.slots.get(slot as usize)
+            && *k == coord
+        {
+            return Some(slot as usize);
+        }
+        let slot = *self.index.get(&coord)?;
+        cursor.key = Some((coord, slot));
+        Some(slot as usize)
+    }
     /// Inserts or replaces a chunk; returns the previous one.
     pub fn insert_chunk(&mut self, coord: IVec3, chunk: Chunk<L>) -> Option<Chunk<L>> {
         if let Some(&slot) = self.index.get(&coord) {
@@ -141,15 +170,12 @@ impl<L: ChunkLayout> Volume<L> {
     }
     /// Builds (without inserting) the source's chunk for `coord` at `lod`.
     pub fn generate(&self, coord: IVec3, lod: u32) -> Chunk<L> {
-        let mut chunk = Chunk::new(&self.schema);
-        if let Some(source) = &self.source {
-            source.generate(&self.schema, coord, lod, &mut chunk);
-        }
-        chunk.clear_edited();
-        chunk
+        generated(&self.schema, self.source.as_deref(), coord, lod)
     }
     /// Generates every missing chunk in `coords` on the job pool and inserts
     /// them in the given order (deterministic regardless of scheduling).
+    /// Returns how many were made. There may be more of them than the pool
+    /// takes at a time: this waits for room.
     #[cfg(feature = "jobs")]
     pub fn ensure_chunks_parallel(
         &mut self,
@@ -157,20 +183,17 @@ impl<L: ChunkLayout> Volume<L> {
         coords: &[IVec3],
     ) -> Result<usize, quasar_jobs::JobError> {
         let mut handles = Vec::new();
+        let mut asked = quasar_core::FxHashSet::default();
         for &coord in coords {
-            if self.contains(coord) {
+            if self.contains(coord) || !asked.insert(coord) {
                 continue;
             }
             let schema = self.schema.clone();
             let source = self.source.clone();
             handles.push((
                 coord,
-                pool.spawn(move |_| {
-                    let mut chunk = Chunk::<L>::new(&schema);
-                    if let Some(source) = source {
-                        source.generate(&schema, coord, 0, &mut chunk);
-                    }
-                    chunk.clear_edited();
+                pool.spawn_wait(move |_| {
+                    let chunk = generated::<L>(&schema, source.as_deref(), coord, 0);
                     Ok::<_, quasar_jobs::JobError>(chunk)
                 })?,
             ));
@@ -185,7 +208,7 @@ impl<L: ChunkLayout> Volume<L> {
     /// Loaded chunk coordinates in sorted (deterministic) order.
     pub fn chunk_coords(&self) -> Vec<IVec3> {
         let mut coords: Vec<IVec3> = self.index.keys().copied().collect();
-        coords.sort_by_key(|c| (c.x, c.y, c.z));
+        coords.sort_by_key(sort_key);
         coords
     }
     /// Coordinates of chunks whose non-derived channels differ from the
@@ -198,7 +221,7 @@ impl<L: ChunkLayout> Volume<L> {
             .filter(|(_, c)| c.is_edited())
             .map(|(k, _)| *k)
             .collect();
-        coords.sort_by_key(|c| (c.x, c.y, c.z));
+        coords.sort_by_key(sort_key);
         coords
     }
     /// Drops unedited chunks for which `keep` is false (they regenerate
@@ -283,18 +306,37 @@ impl<L: ChunkLayout> Volume<L> {
     }
     /// Raw write of any channel.
     pub fn set_raw(&mut self, channel: usize, voxel: IVec3, value: u32) -> u32 {
-        let coord = L::chunk_of(voxel);
-        self.ensure_chunk(coord);
-        let derived = self.schema.channels()[channel].derived;
-        let schema = self.schema.clone();
-        let chunk = self.chunk_mut(coord).expect("ensured");
-        let shift = schema.channels()[channel].shift;
-        let index = crate::chunk::coarse_index::<L>(shift, L::local_of(voxel));
-        let old = chunk.set_raw(&schema, channel, index, value);
-        if old != value && !derived {
+        self.ensure_chunk(L::chunk_of(voxel));
+        self.set_raw_with(&mut Cursor::default(), channel, voxel, value)
+            .expect("ensured")
+    }
+    /// [`Self::get_raw`] reusing a cursor's cached chunk.
+    #[inline]
+    pub(crate) fn get_raw_with(&self, cursor: &mut Cursor, channel: usize, voxel: IVec3) -> u32 {
+        match self.chunk_cached(cursor, L::chunk_of(voxel)) {
+            Some(chunk) => chunk.get_raw_local(&self.schema, channel, L::local_of(voxel)),
+            None => self.defaults[channel],
+        }
+    }
+    /// Raw write to a loaded chunk through a cursor. Returns the previous
+    /// value, or `None` for an absent chunk.
+    #[inline]
+    pub(crate) fn set_raw_with(
+        &mut self,
+        cursor: &mut Cursor,
+        channel: usize,
+        voxel: IVec3,
+        value: u32,
+    ) -> Option<u32> {
+        let slot = self.slot_cached(cursor, L::chunk_of(voxel))?;
+        let def = &self.schema.channels()[channel];
+        let index = crate::chunk::coarse_index::<L>(def.shift, L::local_of(voxel));
+        let (_, chunk) = self.slots[slot].as_mut()?;
+        let old = chunk.set_raw(&self.schema, channel, index, value);
+        if old != def.stored(value) && !def.derived {
             chunk.mark_edited();
         }
-        old
+        Some(old)
     }
     /// Writes a voxel only if its chunk is loaded (no generation). Returns
     /// the previous value, or `None` for an absent chunk.
@@ -314,29 +356,13 @@ impl<L: ChunkLayout> Volume<L> {
         voxel: IVec3,
         value: T,
     ) -> Option<T> {
-        let coord = L::chunk_of(voxel);
-        let slot = match cursor.key {
-            Some((key, slot))
-                if key == coord
-                    && self
-                        .slots
-                        .get(slot as usize)
-                        .and_then(Option::as_ref)
-                        .is_some_and(|(k, _)| *k == coord) =>
-            {
-                slot
-            }
-            _ => {
-                let slot = *self.index.get(&coord)?;
-                cursor.key = Some((coord, slot));
-                slot
-            }
-        };
+        let slot = self.slot_cached(cursor, L::chunk_of(voxel))?;
         let derived = self.schema.channels()[id.index()].derived;
         let schema = &self.schema;
-        let (_, chunk) = self.slots[slot as usize].as_mut()?;
+        let (_, chunk) = self.slots[slot].as_mut()?;
+        let revision = chunk.revision();
         let old = chunk.set(schema, id, L::local_of(voxel), value);
-        if old != value && !derived {
+        if chunk.revision() != revision && !derived {
             chunk.mark_edited();
         }
         Some(old)

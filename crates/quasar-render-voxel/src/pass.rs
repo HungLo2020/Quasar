@@ -5,10 +5,20 @@
 //! group, targets and projection. [`VoxelGeometryPass`] describes one such
 //! pass; the renderer keeps owning geometry, instances and grid transforms.
 
-use super::*;
-use quasar_voxel::FxHasher;
-use std::collections::HashSet;
+use crate::batch::{Recorder, Runs};
+use crate::color::faces_origin;
+use crate::upload::class_code;
+use crate::{
+    ChunkKey, DEPTH_FORMAT, ELEMENT_BYTES, PreparedVoxels, QuadIndices, STREAM_CUSTOM,
+    STREAM_MODEL, STREAM_PACKED, VoxelCamera, VoxelRenderer, VoxelShading, VoxelStats,
+};
+use quasar_frame::{Gpu, GraphicsResult, error};
+use quasar_math::{DVec3, Frustum};
+use quasar_voxel::{Face as VoxelFace, FxHashMap, FxHasher, Layer};
+use quasar_voxel_view::DrawRecord;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+use vulkanic_gal::*;
 
 /// Shader sources and colour attachments shared with
 /// [`RecordRenderer`](quasar_render_3d::RecordRenderer).
@@ -32,6 +42,8 @@ pub use quasar_render_3d::{PassTarget, ProgramSource, SharedSource};
 ///   triangles in [`VoxelGeometryPass::quad_indices`]), or the vertex's index in a smooth mesh.
 /// * [`ProgramSource::shared`] wraps any of them so that it is hashed once
 ///   instead of in every pass.
+///
+/// [`VoxelPrograms`]: crate::VoxelPrograms
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoxelProgram {
     pub source: ProgramSource,
@@ -62,7 +74,7 @@ impl VoxelProgram {
     }
 }
 
-/// The program of one [variant](EncodedLayer::variant) of a layer in a
+/// The program of one [variant](crate::EncodedLayer::variant) of a layer in a
 /// [`VoxelGeometryPass`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerVariant {
@@ -109,7 +121,7 @@ pub struct VoxelGeometryPass {
     /// Programs for the solid, cutout and translucent layers; a layer
     /// without one is not drawn.
     pub layers: [Option<VoxelProgram>; 3],
-    /// Programs for single [variants](EncodedLayer::variant) of a layer, in
+    /// Programs for single [variants](crate::EncodedLayer::variant) of a layer, in
     /// place of its program in [`layers`](Self::layers). Variants not listed
     /// use that one. Variants with equal programs and render state are drawn
     /// together, as if they were one. This is also how a [`Layer::Custom`] layer gets its
@@ -146,6 +158,8 @@ pub struct VoxelGeometryPass {
     /// (default `true`; see [`VoxelPassOptions::face_groups`]), in layers
     /// whose program culls back faces. Turn it off for a pass that wants
     /// every face whatever its culling.
+    ///
+    /// [`VoxelPassOptions::face_groups`]: crate::VoxelPassOptions::face_groups
     pub face_groups: bool,
     /// The corners of every quad's two triangles (default `0 1 2, 0 2 3`),
     /// for passes that must match another renderer pixel for pixel. Vertex
@@ -581,7 +595,7 @@ impl VoxelRenderer {
         gpu: &Gpu,
         pass: &VoxelGeometryPass,
     ) -> GraphicsResult<PreparedVoxels> {
-        checked(gpu, || self.prepare_pass_inner(gpu, pass))?
+        self.prepare_with(gpu, |this| this.prepare_pass_inner(gpu, pass))
     }
 
     fn prepare_pass_inner(
@@ -614,9 +628,10 @@ impl VoxelRenderer {
         let programs = Programs::new(pass);
         let ordered = pass.order.is_some() || pass.sequence.is_some();
         if !ordered && programs.all.iter().any(|p| p.layer == Layer::Translucent) {
-            stats.resorted_chunks = self.resort(gpu, origin, None);
+            stats.resorted_chunks = self.resort(origin, None);
         }
         let mut encoder = gpu.encoder(&pass.label);
+        self.upload_orders(gpu, &mut encoder);
         self.write_frame(gpu, &mut encoder, origin, vp, None, &pass.shading)?;
         let mut listed = ordered.then(|| self.take_listed(&pass.label));
         let mut culled;
@@ -763,6 +778,7 @@ impl VoxelRenderer {
         let resorts = pass.face_order != VoxelFace::ALL;
         let mut any_camera = true;
         let mut sorted: Vec<DrawRecord> = Vec::new();
+        let models = self.grid_matrices(origin);
         // Steps of one kind often follow each other.
         let mut last: Option<(u32, Option<usize>)> = None;
         // Draws what `key` has of the classes from `from` to `to`.
@@ -797,8 +813,8 @@ impl VoxelRenderer {
                 for r in records {
                     if r.key.facing.is_some() && programs.skips_facing[program] {
                         any_camera = false;
-                        let model = self.grid_matrix(self.instance_grid(r.instance), origin);
-                        if !faces_origin(&model, r) {
+                        let grid = self.instance_grid(r.instance) as usize;
+                        if !faces_origin(&models[grid], r) {
                             stats.facing_culled += 1;
                             continue;
                         }
@@ -836,6 +852,7 @@ impl VoxelRenderer {
         stats: &mut VoxelStats,
     ) -> Runs<usize> {
         let mut runs = Runs::default();
+        let models = self.grid_matrices(origin);
         for layer in LAYERS {
             let mut visible: Vec<(f32, usize, &DrawRecord)> = Vec::new();
             for r in self.draws.records().filter(|r| r.key.layer == layer) {
@@ -843,11 +860,11 @@ impl VoxelRenderer {
                     continue;
                 };
                 stats.records += 1;
-                let model = self.grid_matrix(self.instance_grid(r.instance), origin);
-                if !frustum.sees_box_in(&model, r.min, r.max) {
+                let model = &models[self.instance_grid(r.instance) as usize];
+                if !frustum.sees_box_in(model, r.min, r.max) {
                     stats.cpu_culled += 1;
                 } else if skips_facing(pass, programs.all[program].program)
-                    && !faces_origin(&model, r)
+                    && !faces_origin(model, r)
                 {
                     stats.facing_culled += 1;
                 } else {
@@ -872,21 +889,15 @@ impl VoxelRenderer {
     /// them, for engines whose pixels depend on their own sort (BSP or
     /// topological). The next [`upload`](Self::upload) of the chunk sorts
     /// automatically again. Returns `false` when the chunk has no
-    /// translucent quads of [variant](EncodedLayer::variant) 0.
-    pub fn set_translucent_order(
-        &mut self,
-        gpu: &Gpu,
-        key: ChunkKey,
-        order: &[u32],
-    ) -> GraphicsResult<bool> {
-        self.set_translucent_variant_order(gpu, key, 0, order)
+    /// translucent quads of [variant](crate::EncodedLayer::variant) 0.
+    pub fn set_translucent_order(&mut self, key: ChunkKey, order: &[u32]) -> GraphicsResult<bool> {
+        self.set_translucent_variant_order(key, 0, order)
     }
 
     /// [`Self::set_translucent_order`] for the quads of one
-    /// [variant](EncodedLayer::variant).
+    /// [variant](crate::EncodedLayer::variant).
     pub fn set_translucent_variant_order(
         &mut self,
-        gpu: &Gpu,
         key: ChunkKey,
         variant: u8,
         order: &[u32],
@@ -903,18 +914,20 @@ impl VoxelRenderer {
             stream => ELEMENT_BYTES[stream as usize] / 4,
         };
         let quads = t.words.len() / per as usize;
-        if order.len() != quads || order.iter().any(|&i| i as usize >= quads) {
+        let mut seen = vec![false; quads];
+        let is_new = |i: &u32| {
+            let seen = seen.get_mut(*i as usize);
+            seen.is_some_and(|seen| !std::mem::replace(seen, true))
+        };
+        if order.len() != quads || !order.iter().all(is_new) {
             return Err(error(
                 "set_translucent_order: give every translucent quad's index once",
             ));
         }
         t.order = order.to_vec();
         t.fixed = true;
-        let mut bytes = Vec::new();
-        Self::ordered_bytes(&t.words, order, &mut bytes);
-        let buffer = &self.streams[t.stream as usize].buffers[t.allocation.page as usize];
-        gpu.queue
-            .write_buffer(buffer, t.allocation.range.offset, &bytes);
+        t.stale = true;
+        self.stale_orders.push(key);
         Ok(true)
     }
 }

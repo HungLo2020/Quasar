@@ -160,7 +160,13 @@ fn bloom_and_colors_change_the_picture() {
         },
         ..Default::default()
     };
-    with(mood, "mood");
+    let mood = with(mood, "mood");
+    let sky = pixel(&plain, CORNER.0, CORNER.1);
+    let near = pixel(&plain, NEAR.0, NEAR.1);
+    let now = pixel(&mood, NEAR.0, NEAR.1);
+    // The tint takes from blue, and the red cube stays the red one.
+    assert!(now != near && now[0] > now[2], "{near:?} {now:?}");
+    assert_ne!(sky, pixel(&mood, CORNER.0, CORNER.1));
 }
 
 #[test]

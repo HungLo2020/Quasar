@@ -1,4 +1,4 @@
-// Native forward lighting, normal mapping and explicit directional/spot shadows.
+// Forward lighting, normal mapping and explicit directional/spot shadows.
 struct InstanceData {
     viewProjection: mat4x4<f32>, model: mat4x4<f32>, tint: vec4<f32>,
     specularShininess: vec4<f32>, emissiveCutoff: vec4<f32>, options: vec4<f32>, normalMap: vec4<f32>,
@@ -51,7 +51,7 @@ fn material_normal(n:vec3<f32>,uv:vec2<f32>,position:vec3<f32>,draw:InstanceData
     var result=lit_surface(color,n,geometric_normal,position,draw.options.x,specular,receives,open);
     var glow=textureSample(emissive_image,image_sampler,uv).rgb;if draw.extra.y>0.5 {glow=decode_srgb(glow);}
     glow*=draw.emissiveCutoff.rgb;ambient_share*=brightness(result)/max(brightness(result+glow),1e-5);
-    result+=glow;result=apply_fog(result,position);if output_srgb() {result=encode_srgb(result);}
+    result+=glow;result=blended_fog(result,position,select(1.,select(base.a,0.,draw.extra.z<1.5),draw.extra.z>0.5));if output_srgb() {result=encode_srgb(result);}
     // Solid things tell how much of their light is ambient.
     if draw.options.z>=8. && lighting.indirect.w>0.5 {base.a=solid_alpha();}
     return vec4<f32>(result,base.a);

@@ -161,13 +161,15 @@ pub fn chunk_connectivity<L: ChunkLayout, T: Value>(
         0,
         "visibility needs a full-resolution channel"
     );
-    // 0 = opaque, 1 = open and unvisited, 2 = visited.
-    let mut state = vec![0u8; L::VOLUME];
+    // The front of `scratch` holds a state per cell (0 = opaque, 1 = open and
+    // unvisited, 2 = visited), the rest the cells still to look at.
+    scratch.clear();
+    scratch.resize(L::VOLUME, 0);
     // One pass over the storage (decodes packed palettes in bulk rather
     // than per cell).
     chunk.storage(channel).for_each(L::VOLUME, |i, raw| {
         if !policy.opaque(T::from_raw(raw)) {
-            state[i] = 1;
+            scratch[i] = 1;
         }
     });
     let mut result = Connectivity::NONE;
@@ -181,15 +183,15 @@ pub fn chunk_connectivity<L: ChunkLayout, T: Value>(
         }
         mask
     };
-    scratch.clear();
     for start in 0..L::VOLUME {
-        if state[start] != 1 {
+        if scratch[start] != 1 {
             continue;
         }
         let mut touched = 0u8;
-        state[start] = 2;
+        scratch[start] = 2;
         scratch.push(start as u32);
-        while let Some(index) = scratch.pop() {
+        while scratch.len() > L::VOLUME {
+            let index = scratch.pop().expect("longer than the states");
             let p = L::local(index as usize).as_ivec3();
             touched |= faces_of(p);
             for face in Face::ALL {
@@ -198,8 +200,8 @@ pub fn chunk_connectivity<L: ChunkLayout, T: Value>(
                     continue;
                 }
                 let qi = L::index(q.x as u32, q.y as u32, q.z as u32);
-                if state[qi] == 1 {
-                    state[qi] = 2;
+                if scratch[qi] == 1 {
+                    scratch[qi] = 2;
                     scratch.push(qi as u32);
                 }
             }
@@ -226,9 +228,10 @@ pub fn chunk_connectivity<L: ChunkLayout, T: Value>(
 /// in every hook. The `_with` forms default to the plain ones; override
 /// whichever fits. Hooks run for every chunk reached, so reading game data
 /// through the payload can cost as much as the walk itself: take coordinates
-/// from `chunk`, and pack a few flags into the payload where they fit. Mark hooks (and what they call) `#[inline]` when they live
-/// in another module than the traversal's caller: they run once per chunk or
-/// neighbour, so in a build without link-time optimization the calls show.
+/// from `chunk`, and pack a few flags into the payload where they fit. Mark
+/// hooks (and what they call) `#[inline]` when they live in another module than
+/// the traversal's caller: they run once per chunk or neighbour, so in a build
+/// without link-time optimization the calls show.
 pub trait TraversalPolicy {
     /// Order in which a chunk's neighbours are queued.
     fn face_order(&self) -> [Face; 6] {
@@ -740,7 +743,8 @@ struct FrustumPlanes {
 }
 
 /// View frustum and range test for chunks of a layout, in grid voxel space
-/// relative to `camera_origin` (camera-relative matrices keep precision).
+/// relative to [`camera`](Self::camera) (camera-relative matrices keep
+/// precision).
 #[derive(Clone, Debug)]
 pub struct ChunkFrustum {
     /// A plane the matrix doesn't bound (an infinite far plane), or all six
@@ -824,5 +828,31 @@ impl TraversalPolicy for FrustumPolicy<'_> {
     }
     fn use_connectivity(&self) -> bool {
         self.connectivity
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traversals_survive_their_counter_wrapping() {
+        struct All;
+        impl TraversalPolicy for All {
+            fn admit(&self, _: IVec3) -> bool {
+                true
+            }
+        }
+        let mut graph = VisibilityGraph::new();
+        for x in 0..3 {
+            graph.set(IVec3::new(x, 0, 0), Connectivity::ALL);
+        }
+        // Marks from the first traversals, which the ones after wrapping reuse.
+        let expected = graph.traverse(IVec3::ZERO, &All);
+        graph.nodes.epoch = u32::MAX / 2 - 3;
+        for _ in 0..6 {
+            assert_eq!(graph.traverse(IVec3::ZERO, &All), expected);
+        }
+        assert!(graph.nodes.epoch < 10, "it wrapped");
     }
 }

@@ -648,7 +648,7 @@ impl<R: Raw> Storage<R> {
             if current == value {
                 return value;
             }
-            *self = Self::promoted(len, current, value, kind, policy);
+            *self = Self::promoted(len, current, kind, policy);
         }
         match self {
             Self::Uniform(_) => unreachable!(),
@@ -665,14 +665,7 @@ impl<R: Raw> Storage<R> {
             Self::Sparse(sparse) => sparse.set(index, value),
         }
     }
-    fn promoted(
-        len: usize,
-        current: R,
-        value: R,
-        kind: StorageKind,
-        policy: &dyn PalettePolicy,
-    ) -> Self {
-        let _ = value;
+    fn promoted(len: usize, current: R, kind: StorageKind, policy: &dyn PalettePolicy) -> Self {
         match kind {
             StorageKind::Dense => Self::Dense(vec![current; len].into_boxed_slice()),
             StorageKind::Nibble => {
@@ -745,10 +738,8 @@ impl<R: Raw> Storage<R> {
     /// voxels match; otherwise the palette is reduced to values in use
     /// (first-use order by index) and widths are recomputed.
     pub fn compact(&mut self, len: usize, kind: StorageKind, policy: &dyn PalettePolicy) {
-        if self.uniform().is_some() {
-            if let Some(value) = self.uniform() {
-                *self = Self::Uniform(value);
-            }
+        if let Some(value) = self.uniform() {
+            *self = Self::Uniform(value);
             return;
         }
         let mut values = vec![R::default(); len];

@@ -115,7 +115,7 @@ fn scene_look(look: &Look, quality: LookQuality) -> SceneLook {
             scattering: least(fog.glow, 0.0),
             shafts: 0,
         }),
-        exposure: least(look.exposure, 1e-3),
+        exposure: least(look.exposure, 0.0),
         tonemap: tonemap(look.tone),
         bloom: BloomSettings {
             enabled: true,

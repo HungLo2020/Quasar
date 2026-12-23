@@ -22,6 +22,8 @@ impl Region {
     /// The tiles that can be seen or whose light can. `to_clip` leads from
     /// the world to the screen and `into` from the world into tiles, where
     /// each tile is 1 wide and high. `None` if the camera doesn't look at them.
+    /// It has 24 tiles more than the view on each side, but no more than 384
+    /// from one side to the other: around the middle, if the view is larger.
     pub fn seen(to_clip: Mat4, into: Affine3A) -> Option<Self> {
         let back = Mat4::from(into) * to_clip.inverse();
         let mut least = Vec2::INFINITY;

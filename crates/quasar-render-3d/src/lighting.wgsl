@@ -21,7 +21,8 @@
 // packed 16 per `Light` record after the real lights: word 0 = global
 // (directional) light count G, words 1..=G their indices, then per cell a
 // (start word, count) pair, then the index lists. Fragments outside the grid
-// shade every light, so clustering never changes the result.
+// shade every light, so clustering never changes how surfaces are lit. Fog
+// that scatters light only asks the lights of the fragment's cell.
 struct Light { positionKind: vec4<f32>, directionRange: vec4<f32>, colorIntensity: vec4<f32>, coneAttenuation: vec4<f32> }
 // A box with a picture of its surroundings: rows of the matrix into the box
 // (-1 to 1), where the picture was taken (w: its layer), and one over how far
@@ -42,7 +43,11 @@ fn decode_srgb(c:vec3<f32>)->vec3<f32> {return mix(c/12.92,pow((c+0.055)/1.055,v
 fn encode_srgb(value:vec3<f32>)->vec3<f32> {let c=max(value,vec3<f32>(0.));return mix(c*12.92,1.055*pow(c,vec3<f32>(1./2.4))-0.055,step(vec3<f32>(0.0031308),c));}
 // A color as someone chose it on a screen, as light.
 fn decodes_colors()->bool {return lighting.info.w>0.5;}
-fn chosen_color(c:vec3<f32>)->vec3<f32> {if !decodes_colors() {return c;}return decode_srgb(max(c,vec3<f32>(0.)));}
+// Brighter ones than a screen has keep how much brighter they are.
+fn chosen_color(c:vec3<f32>)->vec3<f32> {
+    if !decodes_colors() {return c;}
+    let most=max(max(c.r,c.g),max(c.b,1.));return decode_srgb(max(c,vec3<f32>(0.))/most)*most;
+}
 // How much of the light of the last `lit_surface` was ambient.
 var<private> ambient_share: f32 = 1.;
 // The alpha of a solid thing.
@@ -318,12 +323,16 @@ fn scatter_light(i:i32,position:vec3<f32>,dither:f32,optical_depth:f32)->vec3<f3
     return radiance*phase*sum/6.*(t1-t0);
 }
 // Fog over a lit colour (linear, before any sRGB encode).
-fn apply_fog(color:vec3<f32>,position:vec3<f32>)->vec3<f32> {
+fn apply_fog(color:vec3<f32>,position:vec3<f32>)->vec3<f32> {return blended_fog(color,position,1.);}
+// `apply_fog` for a colour that is blended with what is behind it: only the
+// part `own` of the fog's own light is added, since the rest is behind it
+// already. 0 for light that is added, alpha for premultiplied colours.
+fn blended_fog(color:vec3<f32>,position:vec3<f32>,own:f32)->vec3<f32> {
     if lighting.fog.a<0.5 {return color;}
     let f=fog_amount(position);ambient_share*=1.-f;
-    var result=mix(color,lighting.fog.rgb,f);
+    var result=color*(1.-f)+lighting.fog.rgb*f*own;
     let scattering=lighting.fogHeight.w;
-    if scattering>0. && f>1e-4 {
+    if scattering>0. && f>1e-4 && own>0. {
         let dither=fract(sin(dot(position,vec3<f32>(12.9898,78.233,37.719)))*43758.547);
         let depth=-log(max(1.-f,1e-6));
         var glow=vec3<f32>(0.);
@@ -343,7 +352,7 @@ fn apply_fog(color:vec3<f32>,position:vec3<f32>)->vec3<f32> {
         if !clustered {
             for(var i=0;i<i32(lighting.info.x);i++) {glow+=scatter_light(i,position,dither,depth);}
         }
-        result+=glow*scattering;
+        result+=glow*scattering*own;
     }
     return result;
 }

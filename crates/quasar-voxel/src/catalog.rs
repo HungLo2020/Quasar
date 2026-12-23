@@ -18,13 +18,15 @@ pub const AIR: u16 = 0;
 
 /// Shape of one block face for culling. `Full` hides the neighbour's face
 /// when both touch; `Shape(n)` faces only hide `Shape(n)` faces they touch.
+/// Games number their own shapes below 2^29; [`box_face_shape`] uses the
+/// numbers from there on.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum FaceShape {
     #[default]
     None,
     Full,
-    Shape(u16),
+    Shape(u32),
 }
 
 /// Render layer of a block's geometry.
@@ -48,8 +50,8 @@ pub struct BlockDef {
     pub name: String,
     /// Occupied cells relative to the anchor (always includes the origin).
     pub footprint: Vec<IVec3>,
-    /// Face shapes of the block's bounding box in local orientation, indexed
-    /// by [`Face`].
+    /// Face shapes of each of the block's cells in local orientation, indexed
+    /// by [`Face`]. All cells of a larger block have the same ones.
     pub faces: [FaceShape; 6],
     /// Faces (bit per [`Face`]) other blocks may attach to.
     pub mounts: u8,
@@ -81,8 +83,8 @@ pub struct BlockDef {
     /// other block.
     #[cfg_attr(feature = "serde", serde(default))]
     pub solid: Vec<[[f32; 3]; 2]>,
-    /// How heavy it is for its size, where a grid has weight: 1 is like
-    /// anything else without a density of its own.
+    /// How heavy it is for its size, in games where blocks have weight. The
+    /// default is 1.
     #[cfg_attr(feature = "serde", serde(default = "unit_density"))]
     pub density: f32,
 }
@@ -127,21 +129,13 @@ pub fn box_face_shape(min: [f32; 3], max: [f32; 3], face: Face) -> FaceShape {
     if min[u] <= 0. && min[v] <= 0. && max[u] >= 1. && max[v] >= 1. {
         return FaceShape::Full;
     }
-    // Quantise the rectangle to 1/64 so equal rectangles get equal ids.
+    // The edges in 64ths, 7 bits each, and whether it is a top or bottom.
     let q = |x: f32| (x.clamp(0., 1.) * 64.).round() as u32;
-    let key = [
-        q(min[u]),
-        q(min[v]),
-        q(max[u]),
-        q(max[v]),
-        u32::from(axis == 1),
-    ];
-    let mut hash: u32 = 0x811c_9dc5;
-    for k in key {
-        hash = (hash ^ k).wrapping_mul(0x0100_0193);
-    }
-    // Keep ids away from 0..1024, which games use for hand-assigned shapes.
-    FaceShape::Shape(1024 + (hash % 64_000) as u16)
+    let edges = [min[u], min[v], max[u], max[v]];
+    let packed = edges
+        .iter()
+        .fold(u32::from(axis == 1), |id, edge| id << 7 | q(*edge));
+    FaceShape::Shape(1 << 29 | packed)
 }
 
 /// Whether `boxes` together cover the whole side of the cell at `face`.
@@ -213,8 +207,7 @@ impl BlockDef {
         self.boxes = Vec::new();
         self.faces = Face::ALL.map(|face| box_face_shape(min, max, face));
         self.full_cube = self.bounds == UNIT_BOUNDS && self.footprint.len() == 1;
-        self.opaque &= self.full_cube;
-        self
+        self.with_opacity()
     }
     /// Makes the block of several boxes (local block space): stairs, fences.
     /// Things collide with each of them, and without a
@@ -242,9 +235,9 @@ impl BlockDef {
                 false => FaceShape::None,
             });
             def.boxes = boxes;
-            (def.full_cube, def.opaque) = (false, false);
+            def.full_cube = false;
         }
-        def
+        def.with_opacity()
     }
     /// Makes the block solid in other places than it looks: a fence that is
     /// too high to jump over, or a model with a simple shape. The boxes may
@@ -319,7 +312,13 @@ impl BlockDef {
     }
     pub fn with_layer(mut self, layer: Layer) -> Self {
         self.layer = layer;
-        self.opaque = layer == Layer::Opaque && self.full_cube;
+        self.with_opacity()
+    }
+    /// A block is opaque when it is in the opaque layer and fills all of its
+    /// cells.
+    fn with_opacity(mut self) -> Self {
+        self.opaque =
+            self.layer == Layer::Opaque && !self.is_partial() && self.faces == [FaceShape::Full; 6];
         self
     }
     pub fn with_footprint(mut self, footprint: Vec<IVec3>) -> Self {
@@ -330,8 +329,7 @@ impl BlockDef {
     pub fn with_faces(mut self, faces: [FaceShape; 6]) -> Self {
         self.faces = faces;
         self.full_cube = faces.iter().all(|f| *f == FaceShape::Full) && self.footprint.len() == 1;
-        self.opaque &= self.full_cube;
-        self
+        self.with_opacity()
     }
     pub fn with_materials(mut self, materials: [u32; 6]) -> Self {
         self.materials = materials;
@@ -417,8 +415,9 @@ impl BlockCatalog {
             def.footprint.iter().all(|c| c.abs().max_element() < 512),
             "footprint offsets must be within ±511"
         );
+        let id = u16::try_from(self.defs.len()).expect("at most 65,535 blocks");
         self.defs.push(def);
-        (self.defs.len() - 1) as u16
+        id
     }
     pub fn get(&self, id: u16) -> Option<&BlockDef> {
         self.defs.get(id as usize)
@@ -541,8 +540,7 @@ impl BlockCatalog {
         Some(anchor)
     }
     /// Shape of the face of `cell`'s block that faces world direction
-    /// `face`. Interior faces between cells of one multi-cell block report
-    /// `Full` so they cull each other.
+    /// `face`.
     pub fn face_shape<L: ChunkLayout>(
         &self,
         volume: &Volume<L>,
@@ -693,6 +691,56 @@ mod tests {
             catalog.check_place(&volume, ch, 99, Orientation::IDENTITY, IVec3::ZERO),
             Err(PlaceError::UnknownBlock)
         );
+    }
+
+    #[test]
+    fn only_equal_rectangles_share_a_face_shape() {
+        let mut seen = std::collections::HashMap::new();
+        for i in 0..8u32.pow(4) {
+            let edge = |n: u32| (i / 8u32.pow(n) % 8) as f32 / 8.0;
+            let (y0, z0, y1, z1) = (edge(0), edge(1), edge(2) + 0.125, edge(3) + 0.125);
+            if y0 >= y1 || z0 >= z1 {
+                continue;
+            }
+            for (min, max, face) in [
+                ([0.0, y0, z0], [1.0, y1, z1], Face::NegX),
+                ([y0, 0.0, z0], [y1, 1.0, z1], Face::PosY),
+            ] {
+                let shape = box_face_shape(min, max, face);
+                let own = (face, [y0, z0, y1, z1].map(f32::to_bits));
+                if shape != FaceShape::Full {
+                    assert_eq!(*seen.entry(shape).or_insert(own), own);
+                }
+            }
+        }
+        assert!(seen.len() > 2000);
+    }
+
+    #[test]
+    fn opacity_does_not_depend_on_the_order_of_the_builder() {
+        let tall = || vec![IVec3::ZERO, IVec3::Y];
+        let cube = || BlockDef::cube("a", 1);
+        assert!(
+            cube()
+                .with_footprint(tall())
+                .with_layer(Layer::Opaque)
+                .opaque
+        );
+        assert!(
+            cube()
+                .with_layer(Layer::Opaque)
+                .with_footprint(tall())
+                .opaque
+        );
+        assert!(
+            !cube()
+                .with_layer(Layer::Cutout)
+                .with_footprint(tall())
+                .opaque
+        );
+        assert!(!cube().with_height(0.5).with_layer(Layer::Opaque).opaque);
+        let open = [FaceShape::None; 6];
+        assert!(!cube().with_faces(open).with_layer(Layer::Opaque).opaque);
     }
 
     #[test]

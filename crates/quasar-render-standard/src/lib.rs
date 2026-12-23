@@ -150,6 +150,16 @@ pub struct LightItem {
     pub direction: [f32; 3],
 }
 
+impl LightItem {
+    /// How far `eye` is from what it lights. Least for sunlight.
+    fn nearness(&self, eye: Vec3) -> f32 {
+        match self.light.kind {
+            LightKind::Directional => f32::NEG_INFINITY,
+            _ => Vec3::from(self.position).distance(eye) - self.light.range,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextItem {
     pub text: Text,
@@ -440,7 +450,7 @@ pub fn screenshot(app: &mut App, size: (u32, u32)) -> Result<Vec<u8>, String> {
 
 type FeatureFactory = Arc<dyn Fn(&Gpu, &mut Composer) -> GraphicsResult<()> + Send + Sync>;
 
-/// Most lights a frame is drawn with.
+/// Most lights a frame is drawn with: sunlight, then the nearest.
 const MAX_LIGHTS: usize = 32;
 
 /// Where Quasar's `objects` part is among the [`StandardParts`]. Of what is
@@ -636,6 +646,8 @@ fn needs_features(app: &mut App) {
     needs!("water": Water);
     #[cfg(not(feature = "tilemap"))]
     needs!("tilemap": TileMap, TileWorld);
+    #[cfg(not(feature = "voxel"))]
+    needs!("voxel": VoxelWorld);
     #[cfg(not(feature = "particles"))]
     needs!("particles": Particles);
     #[cfg(not(feature = "lights-2d"))]
@@ -783,8 +795,8 @@ fn light_of(item: &LightItem, realistic: bool) -> quasar_render_3d::Light {
 }
 
 /// The frame's lights, or a default sun: a scene without lights is still
-/// visible.
-fn lights_of(frame: Option<&StandardFrame>) -> Vec<LightItem> {
+/// visible. Of too many, those that matter most at `eye`.
+fn lights_of(frame: Option<&StandardFrame>, eye: Vec3) -> Vec<LightItem> {
     let lights = frame.map_or(&[][..], |f| &f.lights);
     if lights.is_empty() {
         return vec![LightItem {
@@ -793,5 +805,42 @@ fn lights_of(frame: Option<&StandardFrame>) -> Vec<LightItem> {
             direction: Vec3::new(-0.4, -0.9, -0.6).normalize().to_array(),
         }];
     }
-    lights[..lights.len().min(MAX_LIGHTS)].to_vec()
+    if lights.len() <= MAX_LIGHTS {
+        return lights.to_vec();
+    }
+    let mut nearest: Vec<usize> = (0..lights.len()).collect();
+    let nearness = |i: &usize| lights[*i].nearness(eye);
+    nearest.sort_by(|a, b| nearness(a).total_cmp(&nearness(b)));
+    nearest.truncate(MAX_LIGHTS);
+    // In the order they have in every frame.
+    nearest.sort_unstable();
+    nearest.into_iter().map(|i| lights[i]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_too_many_lights_the_sun_and_the_nearest_stay() {
+        let at = |x: f32, kind| LightItem {
+            light: Light {
+                kind,
+                range: 4.0,
+                ..Light::default()
+            },
+            position: [x, 0.0, 0.0],
+            direction: [0.0, -1.0, 0.0],
+        };
+        let mut lights: Vec<_> = (0..40).map(|i| at(i as f32, LightKind::Point)).collect();
+        lights.push(at(1000.0, LightKind::Directional));
+        let frame = StandardFrame {
+            lights,
+            ..Default::default()
+        };
+        let kept = lights_of(Some(&frame), Vec3::X * 39.0);
+        let kept: Vec<f32> = kept.iter().map(|l| l.position[0]).collect();
+        let wanted = (9..40).map(|x| x as f32).chain([1000.0]);
+        assert_eq!(kept, wanted.collect::<Vec<_>>());
+    }
 }

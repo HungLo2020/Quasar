@@ -15,8 +15,9 @@ pub enum Up {
     /// The same everywhere (`Up::Fixed(Face::PosY)` for most worlds).
     Fixed(Face),
     /// Away from a centre, like a cube-shaped planet: a cell's up is the
-    /// axis along which it lies furthest from `center` (ties go to Y, then
-    /// X, then Z, so the answer is deterministic).
+    /// axis along which its middle lies furthest from `center` (ties go to
+    /// Y, then X, then Z, so the answer is deterministic). `center` is a
+    /// point where cells meet: the least corner of the cell of that number.
     Radial { center: IVec3 },
 }
 
@@ -62,7 +63,7 @@ impl Up {
         match *self {
             Self::Fixed(face) => face.normal().as_dvec3(),
             Self::Radial { center } => {
-                let d = point - (center.as_dvec3() + DVec3::splat(0.5));
+                let d = point - center.as_dvec3();
                 d.try_normalize().unwrap_or(DVec3::Y)
             }
         }
@@ -87,7 +88,14 @@ mod tests {
         assert_eq!(up.at(IVec3::ZERO), Face::PosY);
         assert_eq!(up.at(IVec3::new(5, 5, 5)), Face::PosY);
         assert_eq!(up.at(IVec3::new(5, 0, 5)), Face::PosX);
-        assert!((up.vector(DVec3::new(0.5, 10.5, 0.5)) - DVec3::Y).length() < 1e-12);
+        assert!((up.vector(DVec3::new(0.0, 10.5, 0.0)) - DVec3::Y).length() < 1e-12);
+        // Both ways to ask agree, on every side of the centre.
+        for i in 0..12 * 12 * 12 {
+            let cell = IVec3::new(i % 12, i / 12 % 12, i / 144) - 6;
+            let smooth = up.vector(cell.as_dvec3() + 0.5);
+            let along = smooth.dot(up.at(cell).normal().as_dvec3());
+            assert!((along - smooth.abs().max_element()).abs() < 1e-12, "{cell}");
+        }
         assert_eq!(Up::default().at(IVec3::new(-4, -900, 7)), Face::PosY);
     }
 }

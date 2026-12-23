@@ -293,11 +293,10 @@ fn save_screenshot(
         .map_err(|e| BlocksError::invalid(format!("write {}: {e}", path.display())))?;
     let pass = stats.pass;
     println!(
-        "voxel-blocks render geometry_mb={:.1} records={} occlusion_culled={} gpu_culled={} cpu_culled={} batches={} direct={} triangles={}",
+        "voxel-blocks render geometry_mb={:.1} records={} occlusion_culled={} cpu_culled={} batches={} direct={} triangles={}",
         stats.geometry_bytes as f64 / 1048576.0,
         pass.records,
         pass.occlusion_culled,
-        pass.gpu_culled_records,
         pass.cpu_culled,
         pass.indirect_batches,
         pass.direct_draws,

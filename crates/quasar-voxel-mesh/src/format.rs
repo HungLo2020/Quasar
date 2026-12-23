@@ -10,7 +10,7 @@
 //! position. [`WGSL_FORMATS`] holds matching decode functions for renderers
 //! that pull vertices from storage buffers; external renderers can include it.
 use crate::culled::tangents;
-use crate::quad::{LayerBuffers, Quad, SmoothVertex};
+use crate::quad::{Quad, SmoothVertex};
 use quasar_math::{Vec2, Vec3};
 use quasar_voxel::Face;
 
@@ -21,6 +21,9 @@ pub const POSITION_BIAS: f32 = 16.0;
 /// Fixed-point units per material tile for model UVs (`0..16` tiles).
 pub const UV_SCALE: f32 = 4096.0;
 
+/// Largest material the GPU formats hold (16 bits).
+pub const MAX_MATERIAL: u32 = 0xffff;
+
 /// Why a quad cannot use [`PackedQuad`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PackError {
@@ -28,11 +31,17 @@ pub enum PackError {
     OffLattice,
     TooLarge,
     MaterialTooLarge,
+    /// It has a tint, which the format doesn't hold.
+    Tinted,
+    /// Its texture coordinates are not the ones the shader works out
+    /// ([`packed_uv`]).
+    OwnTextureCoordinates,
 }
 
-/// 12-byte axis-aligned quad, expanded to four vertices in the shader.
+/// 12-byte axis-aligned quad, expanded to four vertices in the shader, for
+/// quads without a tint whose texture lies as on a plain cube.
 ///
-/// * word 0: `x:6 y:6 z:6 face:3 (w-1):5 (h-1):5 flip:1` (min corner on the lattice, `0..=32`)
+/// * word 0: `x:6 y:6 z:6 face:3 (w-1):5 (h-1):5 flip:1` (min corner on the lattice, `0..=63`)
 /// * word 1: `material:16 ao:8 (4 × 2 bits) reserved:8`
 /// * word 2: light per corner (`block | sky << 4`), corners in canonical order
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
@@ -124,8 +133,11 @@ impl PackedQuad {
         {
             return Err(PackError::TooLarge);
         }
-        if quad.material > 0xffff {
+        if quad.material > MAX_MATERIAL {
             return Err(PackError::MaterialTooLarge);
+        }
+        if quad.tint != u32::MAX {
+            return Err(PackError::Tinted);
         }
         let corners = canonical_corners(face, min, w, h);
         let mut ao = [3u8; 4];
@@ -136,6 +148,10 @@ impl PackedQuad {
                 .iter()
                 .position(|p| (*p - *c).abs().max_element() < 1e-4)
                 .ok_or(PackError::OffLattice)?;
+            let uv = packed_uv(face, c[ua] - min[ua], c[va] - min[va], w, h);
+            if (quad.uv[source] - uv).abs().max_element() > 1e-4 {
+                return Err(PackError::OwnTextureCoordinates);
+            }
             ao[i] = quad.ao[source] & 3;
             light[i] = quad.light[source];
         }
@@ -230,6 +246,8 @@ fn unfixed(v: u32) -> f32 {
 pub struct ModelVertex(pub [u32; 5]);
 
 impl ModelVertex {
+    /// `material` is at most [`MAX_MATERIAL`], and `uv` in `0..16`: anything
+    /// below or above is clamped.
     pub fn encode(
         position: Vec3,
         normal: Vec3,
@@ -239,6 +257,10 @@ impl ModelVertex {
         light: u8,
         tint: u32,
     ) -> Self {
+        debug_assert!(
+            material <= MAX_MATERIAL,
+            "material {material} needs more than 16 bits"
+        );
         let n = oct_encode(normal);
         let uvq = |v: f32| (v * UV_SCALE).round().clamp(0.0, 65535.0) as u32;
         Self([
@@ -302,50 +324,6 @@ impl PackedSmoothVertex {
             materials: [(c & 0xffff) as u16, (c >> 16) as u16],
             blend: d as u8,
         }
-    }
-}
-
-/// One layer encoded for upload.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct GpuLayer {
-    pub packed: Vec<PackedQuad>,
-    /// Four vertices per model quad.
-    pub model: Vec<ModelVertex>,
-    pub smooth: Vec<PackedSmoothVertex>,
-    pub smooth_indices: Vec<u32>,
-}
-
-impl GpuLayer {
-    /// Encodes quads (packed where possible, model vertices otherwise) and
-    /// smooth geometry.
-    pub fn encode(layer: &LayerBuffers) -> Self {
-        let mut out = Self::default();
-        out.encode_into(layer);
-        out
-    }
-    pub fn encode_into(&mut self, layer: &LayerBuffers) {
-        self.packed.clear();
-        self.model.clear();
-        self.smooth.clear();
-        self.smooth_indices.clear();
-        for quad in &layer.quads {
-            match PackedQuad::encode(quad) {
-                Ok(packed) => self.packed.push(packed),
-                Err(_) => self.model.extend(ModelVertex::quad(quad)),
-            }
-        }
-        self.smooth
-            .extend(layer.vertices.iter().map(PackedSmoothVertex::encode));
-        self.smooth_indices.extend_from_slice(&layer.indices);
-    }
-    pub fn byte_size(&self) -> usize {
-        self.packed.len() * 12
-            + self.model.len() * 20
-            + self.smooth.len() * 16
-            + self.smooth_indices.len() * 4
-    }
-    pub fn is_empty(&self) -> bool {
-        self.packed.is_empty() && self.model.is_empty() && self.smooth_indices.is_empty()
     }
 }
 
