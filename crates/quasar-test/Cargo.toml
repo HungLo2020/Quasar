@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Quasar's parity harness: scripted input, lock-step stepping, capture gates, golden images, saved-state diffs and verify mode."
+description = "Quasar's parity harness: scripted input, lock-step stepping, capture gates, golden images and verify mode."
 
 [features]
 default = []
@@ -19,8 +19,7 @@ check = [
     "dep:serde",
     "dep:serde_json",
 ]
-# For block worlds: `conformance` and `recording`; `check` looks at blocks and
-# light too.
+# For block worlds: `conformance`; `check` looks at blocks and light too.
 voxel = [
     "dep:quasar-math",
     "dep:quasar-voxel",
@@ -50,9 +49,7 @@ quasar-net.workspace = true
 quasar-reflect = { workspace = true, features = ["tools"] }
 quasar-scene.workspace = true
 quasar-systems = { workspace = true, features = ["multiplayer", "voxel"] }
-quasar-core.workspace = true
 quasar-voxel.workspace = true
-quasar-voxel-mesh.workspace = true
 quasar-voxel-world = { workspace = true, features = ["live"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -61,7 +58,3 @@ tempfile.workspace = true
 [[test]]
 name = "parts"
 required-features = ["check", "voxel"]
-
-[[test]]
-name = "recording"
-required-features = ["voxel"]

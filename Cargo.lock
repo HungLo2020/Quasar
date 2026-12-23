@@ -4463,7 +4463,6 @@ version = "0.2.86"
 dependencies = [
  "png 0.17.16",
  "quasar-components",
- "quasar-core",
  "quasar-ecs",
  "quasar-input",
  "quasar-math",
@@ -4473,7 +4472,6 @@ dependencies = [
  "quasar-scene",
  "quasar-systems",
  "quasar-voxel",
- "quasar-voxel-mesh",
  "quasar-voxel-world",
  "serde",
  "serde_json",

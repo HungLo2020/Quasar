@@ -13,7 +13,6 @@ for any `quasar-runtime` game:
 * `image`: golden-image comparison with tolerances and diff images;
   `ImageDiff` also lists the first differing pixels (position, expected and
   actual RGBA), so a failure reads in a terminal or CI log.
-* `state`: saved-state diffs (byte buffers, keyed dumps, tick journals).
 * `verify`: verify mode, which runs an old and a new implementation of
   a step on the same state, compares their results and applies one. Use
   `VerifyExt::add_verified` in an ECS schedule, or a plain `Verifier` inline
@@ -25,8 +24,6 @@ for any `quasar-runtime` game:
   ([Exact games](../../docs/exact-games.md#is-it-still-the-same)).
 * `conformance` (feature `voxel`): checks that a block game's storage and light
   follow its own rules ([Voxel worlds](../../docs/voxel-world.md#conformance-kit)).
-* `recording` (feature `voxel`): the inputs and outputs of a voxel stage as
-  bytes, to compare it with a reference.
 
 ## Using it
 

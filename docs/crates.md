@@ -24,7 +24,7 @@ wiki page that explains how to use it.
 | [`quasar-replicate`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-replicate) | Client/server networking: connections, things that move, prediction and lag compensation | [Networking](networking.md) |
 | [`quasar-systems`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-systems) | Goes from scene to scene, saves games, lets friends join, reads objects, blocks and other lists from files, compares two versions of a game, and makes the physics, pathfinding, tile map, particle, block world, sound and on-screen UI components work, on `quasar-physics`, `quasar-nav`, `quasar-tilemap`, `quasar-audio` and `quasar-ui` | [Game components](components.md) |
 | [`quasar-tools`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tools) | Cvars, console commands and a JSON-lines remote-control API | [Console, cvars and remote control](tools.md) |
-| [`quasar-test`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-test) | Parity harness: scripted input, lock-step stepping, golden images, state diffs | [Engine fixtures](engine-fixtures.md) |
+| [`quasar-test`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-test) | Parity harness: scripted input, lock-step stepping, golden images, comparing two versions of a step | [Engine fixtures](engine-fixtures.md) |
 | [`quasar-editor`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-editor) | Optional editor a game builds as its own binary (`cargo editor`) | [Editor](editor.md) |
 
 ## Foundations

@@ -259,9 +259,8 @@ vertex format or `MeshSink` keeps the precision; it is off by default
 because it costs time per quad.
 
 **Parity.** To reproduce a reference mesher, implement its rules as policies
-for `CulledModelExtractor`. Then record both outputs with
-`quasar_test::recording::Recording` (feature `voxel`) and `quasar_voxel_mesh::record_mesh`,
-and diff them. `Recording::compare` reports the first differing byte.
+for `CulledModelExtractor`. Then turn both outputs into bytes with
+`quasar_voxel_mesh::record_mesh` and compare them.
 
 ## View
 
