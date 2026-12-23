@@ -1,7 +1,7 @@
 //! Draws the squares of a `quasar-terrain` landscape (feature `terrain`).
 use crate::lit_group::LitGroup;
 use crate::picture_array::{Pixels, picture_array};
-use crate::{FULL_LIGHTING_WGSL, Fog, Lighting, LitCamera3D, ShadowBinding};
+use crate::{FULL_LIGHTING_WGSL, Fog, Lighting, LitCamera3D, ShadowBinding, checked};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries, texture_2d};
 use quasar_math::{Frustum, Mat4, Vec3};
 use quasar_terrain::{Drawn, Grounds, MAX_GROUNDS, TILE, Tile};
@@ -38,6 +38,8 @@ pub struct TerrainStats {
     pub triangles: usize,
     /// Bytes of squares that were new.
     pub uploaded: usize,
+    /// Squares, in view or not, that are missing because there are too many.
+    pub missing: usize,
 }
 
 struct Atlas {
@@ -161,6 +163,7 @@ pub struct TerrainRenderer {
     squares: Vec<Square>,
     frame: u64,
     uploaded: usize,
+    missing: usize,
     place: Vec3,
     above: f32,
     amounts: [f32; MAX_GROUNDS],
@@ -195,6 +198,10 @@ fn indices() -> Vec<u32> {
 
 impl TerrainRenderer {
     pub fn new(gpu: &Gpu) -> GraphicsResult<Self> {
+        checked(gpu, || Self::create(gpu))?
+    }
+
+    fn create(gpu: &Gpu) -> GraphicsResult<Self> {
         let d = &gpu.device;
         let both = ShaderStages::VERTEX_FRAGMENT;
         let texture = |binding, filterable, view_dimension| BindGroupLayoutEntry {
@@ -279,6 +286,7 @@ impl TerrainRenderer {
             squares: Vec::new(),
             frame: 0,
             uploaded: 0,
+            missing: 0,
             place: Vec3::ZERO,
             above: 0.0,
             amounts: [1.0; MAX_GROUNDS],
@@ -322,6 +330,7 @@ impl TerrainRenderer {
             }
             self.atlas = Atlas::new(gpu, side)?;
         }
+        self.missing = scene.drawn.len() - self.squares.len();
         Ok(())
     }
 
@@ -521,6 +530,7 @@ impl TerrainRenderer {
             squares: count as usize,
             triangles: count as usize * self.index_count as usize / 3,
             uploaded: self.uploaded,
+            missing: self.missing,
         };
         Ok(Some((commands, stats)))
     }

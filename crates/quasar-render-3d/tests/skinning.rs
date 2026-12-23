@@ -299,3 +299,30 @@ fn gltf_skins_animate_on_the_gpu() {
         .fold(0f32, f32::max);
     assert!(tip > 0.3, "{tip}");
 }
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn normals_stand_upright_on_stretched_and_mirrored_joints() {
+    let gpu = Gpu::headless().unwrap();
+    let slope = Vec3::new(1., 1., 0.).normalize();
+    let mut vertices = quad(0.);
+    vertices.iter_mut().for_each(|v| v.normal = slope.into());
+    let influences = [SkinInfluence::single(0); 4];
+    let mut mesh = SkinnedMesh::upload(&gpu, &vertices, &influences, &INDICES, 1).unwrap();
+    let mut pass = SkinningPass::new(&gpu).unwrap();
+    for scale in [
+        Vec3::new(1., 0.3, 1.),
+        Vec3::new(-1., 2., 1.),
+        Vec3::splat(1e-3),
+    ] {
+        let palette = [Mat4::from_scale(scale)];
+        let upright = (slope / scale).normalize();
+        let cpu = skin_vertices(&vertices, &influences, &palette).unwrap();
+        let commands = pass.prepare(&gpu, &mut [(&mut mesh, &palette)]).unwrap();
+        gpu.queue.submit([commands]);
+        let posed = mesh.read_vertices(&gpu).unwrap();
+        for normal in [cpu[0].normal, posed[0].normal] {
+            assert!(close(normal, upright.into()), "{scale}: {normal:?}");
+        }
+    }
+}

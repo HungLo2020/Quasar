@@ -489,3 +489,44 @@ fn slanted_edges_are_smoothed() {
     assert!(jump(&steps) > 0.99);
     assert!(jump(&even) < 0.6, "{}", jump(&even));
 }
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn light_too_bright_for_the_target_stays_white() {
+    let (mut scene, _mesh, _texture, _white) = setup();
+    let mut show = |light: f32, settings: PostSettings| {
+        let Scene {
+            gpu,
+            lit,
+            post,
+            scene,
+            output,
+        } = &mut scene;
+        let image = output.render(gpu, |gpu, target| {
+            let options = PassOptions {
+                clear_color: Some([light, light, light, 1.]),
+                clear_depth: true,
+            };
+            let lighting = Lighting::default();
+            let clear = lit.prepare(gpu, scene.target(), camera(), lighting, &[], options)?;
+            Ok(vec![
+                clear.commands,
+                post.prepare_scene(gpu, scene, target, &settings)?,
+            ])
+        });
+        pixel(&image.unwrap().rgba, SIZE / 2, SIZE / 2)
+    };
+    for tonemap in [Tonemap::Aces, Tonemap::Reinhard, Tonemap::Neutral] {
+        let settings = PostSettings {
+            tonemap,
+            ..Default::default()
+        };
+        let seen = show(1e9, settings);
+        assert!(seen[0] > 250, "{tonemap:?}: {seen:?}");
+    }
+    let dark = PostSettings {
+        exposure: 0.,
+        ..Default::default()
+    };
+    assert_eq!(show(1., dark), [0, 0, 0, 255], "no exposure is black");
+}

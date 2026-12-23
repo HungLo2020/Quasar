@@ -213,6 +213,10 @@ pub struct SkyRenderer {
 
 impl SkyRenderer {
     pub fn new(gpu: &Gpu) -> GraphicsResult<Self> {
+        checked(gpu, || Self::create(gpu))?
+    }
+
+    fn create(gpu: &Gpu) -> GraphicsResult<Self> {
         let d = &gpu.device;
         let source = format!(
             "@group(0) @binding(0) var<uniform> sky: Sky;\n{SKY_WGSL}\n{}",
@@ -329,7 +333,9 @@ fn one_picture(gpu: &Gpu, picture: Pixels<'_>) -> GraphicsResult<TextureView> {
         "sky picture",
         width,
         height,
-        TextureFormat::Rgba8UnormSrgb,
+        // Colors as they look on a screen, like all others of a sky: the
+        // shaders decode them where that is asked for.
+        TextureFormat::Rgba8Unorm,
         TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
     )?;
     gpu.queue.write_texture(
@@ -344,6 +350,10 @@ fn one_picture(gpu: &Gpu, picture: Pixels<'_>) -> GraphicsResult<TextureView> {
     );
     Ok(texture.create_view(&Default::default()))
 }
+
+/// Seconds after which the sway of what falls starts over (the same as in
+/// `falling.wgsl`).
+const TIME_WRAP: f64 = 600.0;
 
 /// What falls or is blown about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -417,6 +427,10 @@ pub struct FallingRenderer {
 
 impl FallingRenderer {
     pub fn new(gpu: &Gpu) -> GraphicsResult<Self> {
+        checked(gpu, || Self::create(gpu))?
+    }
+
+    fn create(gpu: &Gpu) -> GraphicsResult<Self> {
         let d = &gpu.device;
         let none = texture_2d(
             d,
@@ -517,7 +531,7 @@ impl FallingRenderer {
             FallingKind::Snow => 1.0,
             FallingKind::Dust => 2.0,
         };
-        let time = falling.time.rem_euclid(600.0) as f32;
+        let time = falling.time.rem_euclid(TIME_WRAP) as f32;
         let place = roof.map_or(Mat4::IDENTITY, |r| r.view_projection);
         let c = falling.color;
         let data = view_projection

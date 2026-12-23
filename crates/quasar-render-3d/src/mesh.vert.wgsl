@@ -64,7 +64,9 @@ fn main_1() {
     let _e40: u32 = instanceIndex;
     let _e43: InstanceData = instanceData.items[_e40];
     let _e56: Vertex = v;
-    normal = normalize((transpose(_naga_inverse_3x3_f32(mat3x3<f32>(_e43.model[0].xyz, _e43.model[1].xyz, _e43.model[2].xyz))) * _e56.normal.xyz));
+    normal = (transpose(_naga_inverse_3x3_f32(mat3x3<f32>(_e43.model[0].xyz, _e43.model[1].xyz, _e43.model[2].xyz))) * _e56.normal.xyz);
+    // A vertex without a normal must not become NaN.
+    normal /= max(length(normal), 1e-20);
     let _e64: vec3<f32> = normal;
     let _e65: u32 = instanceIndex;
     let _e68: InstanceData = instanceData.items[_e65];

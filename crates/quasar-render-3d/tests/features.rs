@@ -457,11 +457,35 @@ fn surface_transparency_blends_back_to_front_over_the_opaque_pass() {
             .is_err(),
         "blending needs linear output"
     );
+    let blended = SurfaceMaterial {
+        blend: Some(BlendMode::Alpha),
+        ..unlit(&white, [1.; 4])
+    };
+    let encoded = Lighting {
+        output_color_space: ColorSpace::Srgb,
+        ..Lighting::default()
+    };
+    let draw = SurfaceDraw3D {
+        mesh: &back,
+        model: Mat4::IDENTITY,
+        material: blended,
+    };
+    let options = PassOptions::default();
+    let refused = surfaces.prepare(
+        &gpu,
+        output.target(),
+        camera(),
+        encoded,
+        &[draw],
+        None,
+        options,
+    );
+    assert!(refused.is_err(), "also when only `blend` says so");
 }
 
 #[test]
 #[ignore = "requires Vulkan"]
-fn crowds_skin_many_instances_in_one_dispatch_and_one_draw() {
+fn a_crowd_is_posed_like_on_the_cpu_and_drawn_at_once() {
     let gpu = Gpu::headless().unwrap();
     let target = OffscreenTarget::new(&gpu, SIZE, SIZE).unwrap();
     let (_texture, white) = upload_color(&gpu, [255; 4]).unwrap();
@@ -911,4 +935,58 @@ fn outlines_ring_silhouettes_and_fill_parts_hidden_behind_walls() {
             )
             .is_err()
     );
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn fog_hides_blended_things_whatever_their_blend_mode() {
+    let gpu = Gpu::headless().unwrap();
+    let (_texture, white) = upload_color(&gpu, [255; 4]).unwrap();
+    let wall = quad(&gpu, 20., -2.);
+    let glass = quad(&gpu, 20., 0.);
+    let mut surfaces = SurfaceRenderState3D::new(&gpu, 1, 0).unwrap();
+    // Everything is far inside it.
+    surfaces
+        .set_fog(Some(Fog::distance([0.2; 3], 0.1, 0.5)))
+        .unwrap();
+    let mut post = PostChain::new(&gpu).unwrap();
+    let scene = SceneTarget::new(&gpu, SIZE, SIZE).unwrap();
+    let output = OffscreenTarget::new(&gpu, SIZE, SIZE).unwrap();
+    let settings = PostSettings {
+        output: OutputEncoding::Linear,
+        ..PostSettings::passthrough()
+    };
+    for blend in [
+        BlendMode::Alpha,
+        BlendMode::Additive,
+        BlendMode::Premultiplied,
+    ] {
+        let image = output.render(&gpu, |gpu, target| {
+            let draws = [SurfaceDraw3D {
+                mesh: &wall,
+                model: Mat4::IDENTITY,
+                material: unlit(&white, [1.; 4]),
+            }];
+            let behind = opaque_scene(gpu, &mut surfaces, &scene, &draws);
+            let material = unlit(&white, [0.5; 4]);
+            let front = surfaces.prepare_transparent(
+                gpu,
+                scene.target(),
+                camera(),
+                Lighting::default(),
+                &[SurfaceTransparentDraw3D::new(
+                    &glass,
+                    Mat4::IDENTITY,
+                    material,
+                    blend,
+                )],
+                None,
+                PassOptions::load(),
+            )?;
+            let shown = post.prepare_scene(gpu, &scene, target, &settings)?;
+            Ok(vec![behind, front.commands, shown])
+        });
+        let seen = pixel(&image.unwrap().rgba, SIZE / 2, SIZE / 2);
+        assert!(near(seen, [51, 51, 51, 255], 2), "{blend:?}: {seen:?}");
+    }
 }

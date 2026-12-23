@@ -1,4 +1,4 @@
-//! Normal-mapped materials on the same native forward-lighting pipeline.
+//! Normal-mapped materials on the same forward-lighting pipeline.
 use super::*;
 use quasar_math::Mat4;
 pub const DEFAULT_SURFACE_FRAGMENT_SHADER: &str = crate::DEFAULT_LIT_FRAGMENT_SHADER;
@@ -55,7 +55,8 @@ pub struct SurfaceMaterial {
     pub receives_shadows: bool,
     /// How it combines with what is behind it; `None` is
     /// [`BlendMode::Alpha`] for a transparent material and no blending for
-    /// an opaque one.
+    /// an opaque one. Draws of [`SurfaceRenderState3D::prepare_transparent`]
+    /// have their own instead.
     pub blend: Option<BlendMode>,
 }
 impl From<LitMaterial> for SurfaceMaterial {
@@ -212,7 +213,9 @@ impl SurfaceRenderState3D {
             ));
         }
         if lighting.output_color_space == ColorSpace::Srgb
-            && materials.iter().any(|m| m.lit.base.transparent)
+            && materials
+                .iter()
+                .any(|m| m.lit.base.transparent || m.blend.is_some())
         {
             return Err(error(
                 "use a linear target for blending; encode sRGB only once",
@@ -241,6 +244,11 @@ impl SurfaceRenderState3D {
         }
         .insert(view.clone(), sampler.clone());
         Ok(())
+    }
+    /// Forgets the samplers of a texture and what was bound with it, so that
+    /// its memory is free once nothing else holds it.
+    pub fn remove_texture_sampler(&mut self, view: &TextureView) {
+        self.lit.core.remove_texture(view);
     }
     pub fn work_stats(&self) -> RenderWork {
         self.lit.work_stats()

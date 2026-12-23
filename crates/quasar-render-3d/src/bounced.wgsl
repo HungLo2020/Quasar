@@ -1,7 +1,7 @@
 // Follows light around a scene, for a grid of points, after
 // `FULL_LIGHTING_WGSL` (Majercik et al., "Dynamic Diffuse Global Illumination
 // with Ray-Traced Irradiance Fields"). `look` sends rays out from some points,
-// and `soak_light` and `soak_distance` mix what they find into what the points
+// and `mix_light` and `mix_distance` mix what they find into what the points
 // know. `lighting.bounce` has where the points are.
 struct Node { min: vec3<f32>, first: u32, max: vec3<f32>, count: u32 }
 // Rows of the matrix from the world into the shape. `color.w`: 1 if both sides
@@ -235,7 +235,7 @@ fn place_of(slot: vec3<i32>) -> i32 {
 }
 
 @compute @workgroup_size(8, 8)
-fn soak_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {
+fn mix_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {
     let point = listed[group.x];
     let slot = slot(point);
     let n = normalize(octa_way(octa_pixel(vec2<f32>(id.xy) + 0.5, 8.0)));
@@ -262,7 +262,7 @@ fn soak_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
 }
 
 @compute @workgroup_size(16, 16)
-fn soak_distance(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {
+fn mix_distance(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) id: vec3<u32>) {
     let point = listed[group.x];
     let slot = slot(point);
     let n = normalize(octa_way(octa_pixel(vec2<f32>(id.xy) + 0.5, 16.0)));

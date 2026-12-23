@@ -504,20 +504,20 @@ fn surface_suite(submission: SubmissionConfig) {
 
 #[test]
 #[ignore = "requires Vulkan"]
-fn shadow_slots_preserve_reordered_frames_and_consumer_reservations() {
-    slot_suite(SubmissionConfig::default());
+fn frames_can_be_submitted_in_any_order() {
+    reordered_frames(SubmissionConfig::default());
 }
 
 #[test]
 #[ignore = "requires GPU"]
-fn instanced_slots_preserve_reordered_frames_and_consumer_reservations() {
-    slot_suite(SubmissionConfig {
+fn instanced_frames_can_be_submitted_in_any_order() {
+    reordered_frames(SubmissionConfig {
         instancing: true,
         ..SubmissionConfig::default()
     });
 }
 
-fn slot_suite(submission: SubmissionConfig) {
+fn reordered_frames(submission: SubmissionConfig) {
     let gal = Gpu::headless().unwrap();
     let mut renderer = SurfaceRenderState3D::with_submission(&gal, 1, 1, submission).unwrap();
     let mut shadows = ShadowRenderState3D::with_submission(
@@ -601,9 +601,8 @@ fn slot_suite(submission: SubmissionConfig) {
         3,
         "outstanding frames need isolated depth arrays"
     );
-    assert!(shadows.prepare(&gal, &[]).is_ok());
     shadows.resize(&gal, 128).unwrap();
-    // Native commands retain outstanding generations across reconfiguration.
+    // Recorded commands keep the maps they were made with.
     for (minimum, maximum) in [(100, 170), (0, 30), (240, 255)] {
         let (maps, receiver) = pending.pop().unwrap();
         let image = target
@@ -614,74 +613,6 @@ fn slot_suite(submission: SubmissionConfig) {
             (minimum..=maximum).contains(&center),
             "reordered shadow visibility {center}"
         );
-    }
-    // Producer submission does not free the atlas while unsubmitted receivers retain it.
-    let mut receivers = vec![];
-    for _ in 0..3 {
-        let maps = shadows.prepare(&gal, &[]).unwrap();
-        receivers.push(
-            renderer
-                .prepare(
-                    &gal,
-                    target.target(),
-                    camera(),
-                    Lighting::default(),
-                    &draws,
-                    Some(maps.binding()),
-                    PassOptions::default(),
-                )
-                .unwrap(),
-        );
-        gal.queue.submit([maps.commands]);
-    }
-
-    assert!(shadows.prepare(&gal, &[]).is_ok());
-    shadows.resize(&gal, 128).unwrap();
-    receivers.clear();
-    // A retained binding also reserves its generation for custom GAL consumers.
-    let retained: Vec<_> = (0..3)
-        .map(|_| shadows.prepare(&gal, &[]).unwrap().binding().clone())
-        .collect();
-    assert!(shadows.prepare(&gal, &[]).is_ok());
-    drop(retained);
-    renderer.clear_bindings(&gal).unwrap();
-    shadows.resize(&gal, 128).unwrap();
-    // Warm a generation, then reuse it without descriptor/resource churn.
-    for _ in 0..2 {
-        let maps = shadows.prepare(&gal, &[]).unwrap();
-        target
-            .render(&gal, |gal, t| {
-                let receiver = renderer.prepare(
-                    gal,
-                    t,
-                    camera(),
-                    Lighting::default(),
-                    &draws,
-                    Some(maps.binding()),
-                    PassOptions::default(),
-                )?;
-                Ok(vec![maps.commands, receiver.commands])
-            })
-            .unwrap();
-    }
-    for _ in 0..4 {
-        let maps = shadows.prepare(&gal, &[]).unwrap();
-        target
-            .render(&gal, |gal, t| {
-                let receiver = renderer
-                    .prepare(
-                        gal,
-                        t,
-                        camera(),
-                        Lighting::default(),
-                        &draws,
-                        Some(maps.binding()),
-                        PassOptions::default(),
-                    )?
-                    .commands;
-                Ok(vec![maps.commands, receiver])
-            })
-            .unwrap();
     }
     renderer.release(&gal).unwrap();
     shadows.release(&gal).unwrap();

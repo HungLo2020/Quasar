@@ -266,8 +266,9 @@ impl VolumetricFog {
         )?;
         let (width, height) = scene.size();
         let s = settings;
-        // Keep the drift coordinate small so noise stays precise.
-        let time = time.rem_euclid(4096.);
+        // The noise jumps when the time starts over; a longer time would be
+        // too coarse for it.
+        let time = time.rem_euclid(16384.);
         let mut params: Vec<f32> = inverse.to_cols_array().to_vec();
         params.extend([width as f32, height as f32, time, s.steps as f32]);
         params.extend([

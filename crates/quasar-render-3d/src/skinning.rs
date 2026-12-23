@@ -8,7 +8,7 @@
 //! vertices into an ordinary [`Mesh`] vertex buffer.
 //!
 //! Because the output is a normal `Mesh`, every existing path draws it
-//! unchanged: legacy, lit, surface/normal-mapped and transparent passes, and
+//! unchanged: unlit, lit, normal-mapped and transparent passes, and
 //! [`ShadowCaster`](crate::ShadowCaster)s in the shadow pass. Skinning runs
 //! once per frame no matter how many passes (camera, shadow cascades,
 //! reflections) draw the character. Submit the skinning command buffer
@@ -18,7 +18,7 @@
 //! Draw skinned meshes with the character's own model matrix: the palette
 //! already contains the joints' model-space placement.
 use super::*;
-use quasar_math::Mat4;
+use quasar_math::{Mat4, Vec3};
 
 /// Upper bound on joints per mesh (palette entries).
 pub const MAX_JOINTS: usize = 1024;
@@ -99,7 +99,7 @@ pub fn skin_vertices(
             for (joint, weight) in influence.joints.iter().zip(influence.weights) {
                 skin += palette[*joint as usize] * weight;
             }
-            let normal = skin.transform_vector3(vertex.normal.into());
+            let normal = turned_normal(skin, vertex.normal.into());
             Vertex {
                 position: skin.project_point3(vertex.position.into()).into(),
                 normal: normal.try_normalize().map_or(vertex.normal, Into::into),
@@ -107,6 +107,19 @@ pub fn skin_vertices(
             }
         })
         .collect())
+}
+
+/// `normal` under `skin`, by its inverse transpose without the scale, which
+/// also works for flattened joints.
+fn turned_normal(skin: Mat4, normal: Vec3) -> Vec3 {
+    let [x, y, z] = [skin.x_axis, skin.y_axis, skin.z_axis].map(|c| c.truncate());
+    let sides = [y.cross(z), z.cross(x), x.cross(y)];
+    let turned = sides[0] * normal.x + sides[1] * normal.y + sides[2] * normal.z;
+    if x.dot(sides[0]) < 0. {
+        -turned
+    } else {
+        turned
+    }
 }
 
 /// A mesh posed on the GPU from a joint palette. See the module docs.
@@ -303,7 +316,8 @@ impl SkinnedMesh {
             .ok_or_else(|| error("released skinned mesh"))?;
         read_buffer_vertices(gpu, output, 0, u64::from(self.vertex_count) * 48)
     }
-    /// Drops this owner's GPU references.
+    /// Drops what draws it; it can't be posed or drawn again. The buffers it
+    /// is posed from go when it is dropped.
     pub fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
         self.group = None;
         self.mesh.release(gpu)
@@ -511,7 +525,8 @@ impl SkinnedCrowd {
             u64::from(self.vertex_count) * 48,
         )
     }
-    /// Drops this owner's GPU references.
+    /// Drops what draws it; it can't be posed or drawn again. The buffers it
+    /// is posed from go when it is dropped.
     pub fn release(&mut self, _gpu: &Gpu) -> GraphicsResult<()> {
         self.group = None;
         self.instances.clear();
@@ -663,7 +678,8 @@ impl SkinningPass {
     }
 
     /// Uploads `palette` (one matrix per joint) and records the dispatch
-    /// that poses `mesh` into `encoder`.
+    /// that poses `mesh` into `encoder`. Call [`Self::finish`] before the
+    /// encoder is finished.
     pub fn record(
         &mut self,
         gpu: &Gpu,
@@ -688,7 +704,6 @@ impl SkinningPass {
                 .write_buffer(encoder, &mesh.palette, 0, size)
                 .copy_from_slice(&self.scratch);
         }
-        self.belt.finish_and_recall_on_submit(encoder);
         if mesh.group.is_none() {
             mesh.group = Some(gpu.device.create_bind_group(&BindGroupDescriptor {
                 label: Some("skinning"),
@@ -714,7 +729,8 @@ impl SkinningPass {
     }
 
     /// Poses the first `palettes.len()` slots of `crowd` (one palette of
-    /// `joint_count` matrices each) with one upload and one dispatch.
+    /// `joint_count` matrices each) with one upload and one dispatch. Call
+    /// [`Self::finish`] before the encoder is finished.
     pub fn record_crowd(
         &mut self,
         gpu: &Gpu,
@@ -758,7 +774,6 @@ impl SkinningPass {
                 .write_buffer(encoder, &crowd.palette, 0, size)
                 .copy_from_slice(&self.scratch[16..]);
         }
-        self.belt.finish_and_recall_on_submit(encoder);
         if crowd.group.is_none() {
             crowd.group = Some(gpu.device.create_bind_group(&BindGroupDescriptor {
                 label: Some("skinned crowd"),
@@ -783,6 +798,12 @@ impl SkinningPass {
         Ok(())
     }
 
+    /// Ends the uploads of every `record` and `record_crowd` into `encoder`.
+    /// Those of one encoder share memory, so call it once, after the last.
+    pub fn finish(&mut self, encoder: &mut CommandEncoder) {
+        self.belt.finish_and_recall_on_submit(encoder);
+    }
+
     /// Poses several crowds into one command buffer.
     pub fn prepare_crowds(
         &mut self,
@@ -794,6 +815,7 @@ impl SkinningPass {
             for (crowd, palettes) in jobs.iter_mut() {
                 self.record_crowd(gpu, &mut encoder, crowd, palettes)?;
             }
+            self.finish(&mut encoder);
             Ok(encoder.finish())
         })?
     }
@@ -810,7 +832,38 @@ impl SkinningPass {
             for (mesh, palette) in jobs.iter_mut() {
                 self.record(gpu, &mut encoder, mesh, palette)?;
             }
+            self.finish(&mut encoder);
             Ok(encoder.finish())
         })?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires Vulkan"]
+    fn meshes_of_one_encoder_share_their_upload() {
+        let gpu = Gpu::headless().unwrap();
+        let vertices = [Vertex {
+            position: [0.; 3],
+            normal: [0., 0., 1.],
+            uv: [0.; 2],
+        }; 3];
+        let influences = [SkinInfluence::single(0); 3];
+        let mut meshes: Vec<_> = (0..20)
+            .map(|_| SkinnedMesh::upload(&gpu, &vertices, &influences, &[0, 1, 2], 1).unwrap())
+            .collect();
+        let pose = [Mat4::IDENTITY];
+        let mut pass = SkinningPass::new(&gpu).unwrap();
+        let mut encoder = gpu.encoder("test");
+        for mesh in &mut meshes {
+            pass.record(&gpu, &mut encoder, mesh, &pose).unwrap();
+        }
+        let belt = format!("{:?}", pass.belt);
+        assert!(belt.contains("active_chunks: 1"), "{belt}");
+        pass.finish(&mut encoder);
+        gpu.queue.submit([encoder.finish()]);
     }
 }

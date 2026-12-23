@@ -130,7 +130,7 @@ impl Visibility {
     pub(crate) fn intersects(&self, mesh: &Mesh, model: Mat4) -> bool {
         #[cfg(feature = "visibility")]
         if let Some(frustum) = &self.frustum {
-            // Invalid/projective transforms fail open, preserving legacy drawing.
+            // What can't be told is drawn.
             if let Ok(bounds) = quasar_spatial::Aabb::new(
                 mesh.bounds.0.map(f64::from),
                 mesh.bounds.1.map(f64::from),

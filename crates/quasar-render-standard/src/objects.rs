@@ -18,7 +18,7 @@ use quasar_render_3d::{
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
-use vulkanic_gal::CommandBuffer;
+use vulkanic_gal::CommandEncoder;
 
 /// Text is rasterized at this many pixels per line.
 const TEXT_PX: f32 = 64.0;
@@ -172,15 +172,16 @@ struct ModelDraw<'a> {
 }
 
 impl DrawnModel {
-    /// Records the skinning for entities in the poses `poses`.
+    /// Records the skinning for entities in the poses `poses`. Makes `encoder`
+    /// if it needs one.
     fn skin(
         &mut self,
         gpu: &Gpu,
         pass: &mut SkinningPass,
         poses: &[Vec<[[f32; 4]; 4]>],
-    ) -> GraphicsResult<Option<CommandBuffer>> {
+        encoder: &mut Option<CommandEncoder>,
+    ) -> GraphicsResult<()> {
         let data = self.scene.data();
-        let mut encoder = None;
         for (i, instance) in data.instances.iter().enumerate() {
             let Some(skin) = instance.skin.and_then(|s| data.skins.get(s)) else {
                 continue;
@@ -231,7 +232,7 @@ impl DrawnModel {
             let encoder = encoder.get_or_insert_with(|| gpu.encoder("skinned models"));
             pass.record_crowd(gpu, encoder, crowd, &palettes)?;
         }
-        Ok(encoder.map(|e| e.finish()))
+        Ok(())
     }
 
     /// Gets the parts ready that light bounces off.
@@ -583,6 +584,7 @@ impl Objects {
         for message in unknown {
             self.own_problems.add(message);
         }
+        let mut encoder = None;
         for (path, poses) in &poses {
             let Some((Some(model), _)) = self.models.get_mut(*path) else {
                 continue;
@@ -594,9 +596,11 @@ impl Objects {
                 self.skinning = Some(SkinningPass::new(gpu)?);
             }
             let pass = self.skinning.as_mut().expect("just made");
-            if let Some(commands) = model.skin(gpu, pass, poses)? {
-                ctx.submit(commands);
-            }
+            model.skin(gpu, pass, poses, &mut encoder)?;
+        }
+        if let (Some(mut encoder), Some(pass)) = (encoder, &mut self.skinning) {
+            pass.finish(&mut encoder);
+            ctx.submit(encoder.finish());
         }
 
         let texture = |path: &str| -> &vulkanic_gal::TextureView {

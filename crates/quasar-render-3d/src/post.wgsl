@@ -36,8 +36,14 @@ fn fullscreen(@builtin(vertex_index) index: u32) -> VertexOutput {
     return out;
 }
 
+// Light too bright for a half float is stored as infinite, which would become
+// NaN here and spread.
+fn finite(color: vec3<f32>) -> vec3<f32> {
+    return min(color, vec3<f32>(65504.0));
+}
+
 fn sample_source(uv: vec2<f32>) -> vec3<f32> {
-    return textureSampleLevel(source, linear_sampler, uv, 0.0).rgb;
+    return finite(textureSampleLevel(source, linear_sampler, uv, 0.0).rgb);
 }
 
 // 13-tap downsample (Jimenez, "Next Generation Post Processing in Call of
@@ -67,7 +73,7 @@ fn downsample13(uv: vec2<f32>) -> vec3<f32> {
 
 @fragment
 fn prefilter(in: VertexOutput) -> @location(0) vec4<f32> {
-    let color = downsample13(in.uv) * params.b.x;
+    let color = finite(downsample13(in.uv) * params.b.x);
     // Soft-knee threshold on the brightest channel.
     let threshold = params.a.z;
     let knee = max(threshold * params.a.w, 1e-4);
@@ -125,9 +131,9 @@ fn linear_to_srgb(x: vec3<f32>) -> vec3<f32> {
 @fragment
 fn composite(in: VertexOutput) -> @location(0) vec4<f32> {
     let sampled = textureSampleLevel(source, linear_sampler, in.uv, 0.0);
-    var color = sampled.rgb * params.b.x;
+    var color = finite(sampled.rgb) * params.b.x;
     if (params.e.w > 0.5) {
-        color += textureSampleLevel(bloom, linear_sampler, in.uv, 0.0).rgb * params.b.y;
+        color += finite(textureSampleLevel(bloom, linear_sampler, in.uv, 0.0).rgb) * params.b.y;
     }
     let mode = params.b.z;
     if (mode > 2.5) {
