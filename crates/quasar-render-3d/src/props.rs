@@ -374,7 +374,9 @@ impl PropRenderer {
         });
         let draw_module = d.create_shader_module(ShaderModuleDescriptor {
             label: Some("props"),
-            source: ShaderSource::Wgsl(include_str!("props.wgsl").into()),
+            source: ShaderSource::Wgsl(
+                concat!(include_str!("srgb.wgsl"), include_str!("props.wgsl")).into(),
+            ),
         });
         Ok(Self {
             gpu_cull,

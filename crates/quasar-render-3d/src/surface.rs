@@ -146,7 +146,7 @@ impl SurfaceRenderState3D {
         options: impl Into<LitPassOptions>,
     ) -> GraphicsResult<Prepared3D> {
         let materials: Vec<&SurfaceMaterial> = draws.iter().map(|d| &d.material).collect();
-        self.validate_refs(&lighting, &materials, shadows)?;
+        self.validate(&lighting, &materials, shadows)?;
         if lighting.output_color_space == ColorSpace::Srgb && target.format.is_srgb() {
             return Err(error(
                 "use a linear target for blending; encode sRGB only once",
@@ -181,15 +181,6 @@ impl SurfaceRenderState3D {
         )
     }
     pub(crate) fn validate(
-        &self,
-        lighting: &Lighting<'_>,
-        materials: &[SurfaceMaterial],
-        shadows: Option<&ShadowBinding>,
-    ) -> GraphicsResult<()> {
-        let refs: Vec<&SurfaceMaterial> = materials.iter().collect();
-        self.validate_refs(lighting, &refs, shadows)
-    }
-    fn validate_refs(
         &self,
         lighting: &Lighting<'_>,
         materials: &[&SurfaceMaterial],

@@ -94,7 +94,13 @@ impl AmbientOcclusion {
         let (module, openness) = checked(gpu, || {
             let module = d.create_shader_module(ShaderModuleDescriptor {
                 label: Some("ambient occlusion"),
-                source: ShaderSource::Wgsl(include_str!("occlusion.wgsl").into()),
+                source: ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("fullscreen.wgsl"),
+                        include_str!("occlusion.wgsl")
+                    )
+                    .into(),
+                ),
             });
             let target = ColorTargetState {
                 format: FORMAT,

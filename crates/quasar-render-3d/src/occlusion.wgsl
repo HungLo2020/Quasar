@@ -22,12 +22,6 @@ struct Params {
 
 const PI: f32 = 3.14159265;
 
-@vertex
-fn fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-    let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
-    return vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
-}
-
 fn depth_at(pixel: vec2<i32>) -> f32 {
     return textureLoad(scene_depth, clamp(pixel, vec2<i32>(0), vec2<i32>(params.size.xy) - 1), 0);
 }
