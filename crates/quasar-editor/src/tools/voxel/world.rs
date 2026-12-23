@@ -49,8 +49,8 @@ pub struct LiveWorld {
     looked: Instant,
     /// Which content of the game it has its blocks from.
     content: u64,
-    /// Whether an open document changes them.
-    has_doc: bool,
+    /// Which state of the open document they have, if there is one.
+    doc: Option<Arc<()>>,
     voxels: Result<Voxels, String>,
     /// What was built, when the world itself could not be made.
     kept: VoxelChanges,
@@ -201,17 +201,25 @@ fn read_changes(root: &Path, file: &str) -> Result<VoxelChanges, String> {
 
 /// The blocks of `node` as they are to be now: made if they are not there
 /// yet, and made again when the scene or a file asks for others. What an
-/// open document changed stays.
+/// open document changed stays. When several nodes have the same file, the
+/// document changes the blocks of one, and the others follow.
 pub fn live(editor: &Editor, node: &str) -> Result<SharedWorld, String> {
     let of = component(editor, node)?;
     let worlds = editor
         .extension::<Worlds>()
         .ok_or("the voxel tools are not there")?;
     let root = editor.assets_root();
-    let doc = file_of(&of).and_then(|f| editor.documents().get_as::<WorldDoc>(&f));
+    let file = file_of(&of);
+    let doc = (file.as_ref()).and_then(|f| editor.documents().get_as::<WorldDoc>(f));
     let files = || [&of.blocks, &of.changes].map(|f| modified(root, f));
     let known = lock(&worlds.live).get(node).cloned();
     let content = crate::tools::content::revision(editor);
+    let follows = doc.is_some_and(|d| {
+        let of_doc = |other: &str| component(editor, other).is_ok_and(|w| file_of(&w) == file);
+        let live = lock(&worlds.live);
+        let mut others = live.iter().filter(|(id, _)| *id != node);
+        others.any(|(id, world)| d.is_of(world) && of_doc(id))
+    });
 
     if let Some(shared) = &known {
         let linked = doc.is_some_and(|d| d.is_of(shared));
@@ -231,25 +239,30 @@ pub fn live(editor: &Editor, node: &str) -> Result<SharedWorld, String> {
             drop(live);
             return Ok(shared.clone());
         }
-        if same && !live.has_doc && live.of.changes == of.changes {
-            let Some(doc) = doc else {
+        if same && live.of.changes == of.changes {
+            let is_known = match doc {
+                None => live.doc.is_none(),
+                Some(doc) => {
+                    let seen = live.doc.as_ref();
+                    let current = follows && seen.is_some_and(|s| Arc::ptr_eq(s, &doc.state));
+                    current || (live.voxels.is_ok() && live.changes() == doc.changes())
+                }
+            };
+            if is_known {
+                live.doc = doc.map(|d| d.state.clone());
                 live.of = of;
                 drop(live);
-                return Ok(shared.clone());
-            };
-            if live.voxels.is_ok() && live.changes() == *lock(&doc.changes) {
-                live.has_doc = true;
-                drop(live);
-                doc.link(shared);
+                if let Some(doc) = doc.filter(|_| !follows) {
+                    doc.link(shared);
+                }
                 return Ok(shared.clone());
             }
         }
     }
 
-    let kept = match (doc, &known) {
-        (Some(doc), Some(shared)) if doc.is_of(shared) => Ok(lock(shared).changes()),
-        (Some(doc), _) => Ok(lock(&doc.changes).clone()),
-        (None, _) => read_changes(root, &of.changes),
+    let kept = match doc {
+        Some(doc) => Ok(doc.changes()),
+        None => read_changes(root, &of.changes),
     };
     let (kept, voxels) = match kept {
         Ok(kept) => {
@@ -267,12 +280,14 @@ pub fn live(editor: &Editor, node: &str) -> Result<SharedWorld, String> {
         files: files(),
         looked: Instant::now(),
         content,
-        has_doc: doc.is_some(),
+        doc: doc.map(|d| d.state.clone()),
         kept,
         voxels,
         of,
     };
-    // Whoever has the old one gets the new one.
+    // Whoever has the old one gets the new one, but for the document of
+    // another file: that keeps what was built in it.
+    let known = known.filter(|k| file_of(&lock(k).of) == file);
     let shared = match known {
         Some(shared) => {
             *lock(&shared) = made;
@@ -284,7 +299,7 @@ pub fn live(editor: &Editor, node: &str) -> Result<SharedWorld, String> {
             shared
         }
     };
-    if let Some(doc) = doc {
+    if let Some(doc) = doc.filter(|_| !follows) {
         doc.link(&shared);
     }
     Ok(shared)
@@ -295,6 +310,8 @@ pub struct WorldDoc {
     /// Until it is linked: what the file says.
     changes: Mutex<VoxelChanges>,
     world: Mutex<Option<SharedWorld>>,
+    /// Another one after every edit.
+    state: Arc<()>,
 }
 
 impl WorldDoc {
@@ -302,6 +319,7 @@ impl WorldDoc {
         Self {
             changes: Mutex::new(changes),
             world: Mutex::new(None),
+            state: Arc::default(),
         }
     }
 
@@ -382,10 +400,10 @@ impl Document for WorldDoc {
     /// Any [`Op`]. One that changes nothing is no step: it returns null.
     fn apply(&mut self, op: &Value) -> Result<Value, String> {
         let op = Op::parse(op)?;
-        let world = self
+        let shared = self
             .world()
             .ok_or("no node of the scene has this block world; voxel.open one")?;
-        let mut world = lock(&world);
+        let mut world = lock(&shared);
         let voxels = world.voxels()?;
         let (result, undo) = voxels.record(|v| run(v, op));
         if let Err(e) = result {
@@ -396,6 +414,8 @@ impl Document for WorldDoc {
         if undo.is_empty() {
             return Ok(Value::Null);
         }
+        drop(world);
+        self.state = Arc::default();
         let undo = serde_json::to_value(undo).map_err(|e| e.to_string())?;
         Ok(json!({ "changes": undo }))
     }
@@ -498,19 +518,20 @@ impl Lent {
         world: &mut quasar_ecs::prelude::World,
         entities: &BTreeMap<String, quasar_ecs::prelude::Entity>,
     ) -> Self {
-        let mut lent = Vec::new();
-        let nodes: Vec<String> = nodes(editor.scene()).map(str::to_owned).collect();
-        for node in nodes {
-            let Some(entity) = entities.get(&node) else {
-                continue;
-            };
-            let Ok(shared) = live(editor, &node) else {
-                continue;
-            };
+        // All are looked at before the first is away: worlds with the same
+        // file ask each other what was built.
+        let lent: Vec<_> = nodes(editor.scene())
+            .filter_map(|node| {
+                let entity = *entities.get(node)?;
+                // Without one it would not keep the blocks.
+                world.get::<VoxelWorld>(entity)?;
+                Some((entity, live(editor, node).ok()?))
+            })
+            .collect();
+        for (entity, shared) in &lent {
             let away = Err("the viewport has it".to_owned());
-            let voxels = std::mem::replace(&mut lock(&shared).voxels, away);
-            quasar_systems::voxel::lend(world, *entity, voxels.map_err(|e| e.clone()));
-            lent.push((*entity, shared));
+            let voxels = std::mem::replace(&mut lock(shared).voxels, away);
+            quasar_systems::voxel::lend(world, *entity, voxels);
         }
         Self(lent)
     }

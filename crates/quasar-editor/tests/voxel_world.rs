@@ -199,6 +199,57 @@ fn what_the_editor_builds_is_in_the_game() {
     assert!(text.lines().count() < 200, "readable:\n{text}");
 }
 
+/// What was built stays when the node gets another name, when a copy of it
+/// has the same file, and when it gets another file.
+#[test]
+fn what_was_built_outlives_its_node() {
+    const LAMP: [i32; 3] = [3, 0, 3];
+    let lamp = json!({"cell": LAMP, "block": "lamp"});
+    let mut p = Project::new("floor");
+    p.act("voxel.place", lamp.clone());
+    p.act("node.rename", json!({"id": "land", "to": "earth"}));
+    assert_eq!(p.block(LAMP), "lamp");
+    p.act("undo", json!({}));
+    assert_eq!(p.block(LAMP), "lamp");
+    p.act("doc.save", json!({}));
+    assert!(p.file().contains("lamp"));
+
+    let mut p = Project::new("floor");
+    p.act("voxel.place", lamp.clone());
+    let copy = p.act("node.duplicate", json!({"ids": ["land"]}));
+    let copy = copy["ids"][0].as_str().expect("an id").to_owned();
+    let look = |p: &mut Project, node: &str, cell: [i32; 3]| {
+        let seen = p.act("voxel.inspect", json!({"cell": cell, "node": node}));
+        seen["block"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(look(&mut p, &copy, LAMP), "lamp");
+    // Both show what is built in either.
+    for (node, x) in [("land", 5), (&copy, 6)] {
+        let cell = [x, 0, 3];
+        p.act(
+            "voxel.place",
+            json!({"node": node, "cell": cell, "block": "grass"}),
+        );
+        assert_eq!(look(&mut p, "land", cell), "grass");
+        assert_eq!(look(&mut p, &copy, cell), "grass");
+    }
+    p.act("undo", json!({}));
+    assert_eq!(look(&mut p, &copy, [6, 0, 3]), "air");
+    assert_eq!(look(&mut p, "land", [6, 0, 3]), "air");
+    p.act("node.delete", json!({"ids": ["land"]}));
+    assert_eq!(look(&mut p, &copy, LAMP), "lamp");
+    p.act("doc.save", json!({}));
+    assert!(p.file().contains("lamp"));
+
+    let mut p = Project::new("floor");
+    p.act("voxel.place", lamp);
+    let other = json!({"op": "set_field", "address": "land:VoxelWorld.changes", "value": "worlds/other.world.json"});
+    p.act("edit", other);
+    assert_eq!(look(&mut p, "land", LAMP), "air");
+    p.act("doc.save", json!({}));
+    assert!(p.file().contains("lamp"));
+}
+
 /// A script makes the same file every time, whatever was looked at before.
 #[test]
 fn the_same_script_makes_the_same_world() {
