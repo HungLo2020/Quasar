@@ -151,7 +151,9 @@ impl ScreenEffects {
         let module = checked(gpu, || {
             gpu.device.create_shader_module(ShaderModuleDescriptor {
                 label: Some("screen effects"),
-                source: ShaderSource::Wgsl(include_str!("screen.wgsl").into()),
+                source: ShaderSource::Wgsl(
+                    concat!(include_str!("fullscreen.wgsl"), include_str!("screen.wgsl")).into(),
+                ),
             })
         })?;
         let params = gpu.device.create_buffer(&BufferDescriptor {

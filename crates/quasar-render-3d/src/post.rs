@@ -302,7 +302,14 @@ impl PostChain {
         let module = checked(gpu, || {
             gpu.device.create_shader_module(ShaderModuleDescriptor {
                 label: Some("Quasar post chain"),
-                source: ShaderSource::Wgsl(include_str!("post.wgsl").into()),
+                source: ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("fullscreen.wgsl"),
+                        include_str!("srgb.wgsl"),
+                        include_str!("post.wgsl")
+                    )
+                    .into(),
+                ),
             })
         })?;
         let texture = |binding| BindGroupLayoutEntry {

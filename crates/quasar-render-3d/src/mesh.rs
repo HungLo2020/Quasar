@@ -184,12 +184,9 @@ pub(crate) fn pack_vertex_color(color: [f32; 4]) -> (f32, f32) {
     (rgb as f32, 1. + color[3].clamp(0., 1.))
 }
 
+/// Whether it turns front faces into back faces.
 pub(crate) fn mirrored(m: Mat4) -> bool {
-    let a = m.to_cols_array_2d();
-    a[0][0] * (a[1][1] * a[2][2] - a[2][1] * a[1][2])
-        - a[1][0] * (a[0][1] * a[2][2] - a[2][1] * a[0][2])
-        + a[2][0] * (a[0][1] * a[1][2] - a[1][1] * a[0][2])
-        < 0.
+    quasar_math::Mat3::from_mat4(m).determinant() < 0.
 }
 
 pub(crate) fn invertible_affine(m: Mat4) -> bool {

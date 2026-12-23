@@ -140,8 +140,9 @@ impl VolumetricFog {
                 immediate_size: 0,
             });
         let source = format!(
-            "diagnostic(off, derivative_uniformity);\n{}{}",
+            "diagnostic(off, derivative_uniformity);\n{}{}{}",
             LIGHTING_WGSL,
+            include_str!("fullscreen.wgsl"),
             include_str!("volumetric.wgsl")
         );
         let module = checked(gpu, || {

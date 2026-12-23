@@ -119,10 +119,6 @@ pub(crate) fn uniform(gpu: &Gpu, label: &str, contents: &[u8]) -> Buffer {
     })
 }
 
-pub(crate) fn floats(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
-    values.into_iter().flat_map(f32::to_ne_bytes).collect()
-}
-
 /// A pipeline that draws over `format`, behind or in front of what is there.
 pub(crate) fn over(
     gpu: &Gpu,
@@ -296,7 +292,7 @@ impl SkyRenderer {
         // Around the eye, so that far from the middle of the world nothing
         // shakes.
         let back = (view_projection * Mat4::from_translation(eye)).inverse();
-        let view = floats(back.to_cols_array().into_iter().chain([0.0; 4]));
+        let view = bytes(back.to_cols_array().into_iter().chain([0.0; 4]));
         let (sky, view) = (
             uniform(gpu, "sky", &scene.bytes(self.picture.is_some())),
             uniform(gpu, "sky view", &view),

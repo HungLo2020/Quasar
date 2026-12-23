@@ -1,5 +1,5 @@
 //! Rain, snow and dust around the camera.
-use super::sky::{begin, floats, over, uniform, uniform_entry};
+use super::sky::{begin, over, uniform, uniform_entry};
 use super::*;
 use quasar_math::{Mat4, Vec3};
 use quasar_outdoors::SkyNow;
@@ -204,7 +204,7 @@ impl FallingRenderer {
             .chain([f32::from(u8::from(roof.is_some()))])
             .chain([up.x, up.y, up.z, drops])
             .chain([shape[0], shape[1], shape[2], 0.0]);
-        let data = uniform(gpu, "falling", &floats(data));
+        let data = uniform(gpu, "falling", &bytes(data));
         let map = roof.map_or(&self.none, |r| &r.depth);
         let group = gpu.device.create_bind_group(&BindGroupDescriptor {
             label: Some("falling"),

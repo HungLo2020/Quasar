@@ -75,6 +75,36 @@ fn palette_valid(palette: &[Mat4], joint_count: usize) -> bool {
     palette.len() == joint_count && palette.iter().all(|m| m.is_finite())
 }
 
+/// Vertices and influences of a skinned `quasar-assets` primitive.
+#[cfg(feature = "model-assets")]
+fn skinned_vertices(
+    primitive: &quasar_assets::model::ModelPrimitive,
+) -> GraphicsResult<(Vec<Vertex>, Vec<SkinInfluence>)> {
+    let skin = primitive
+        .skin
+        .as_ref()
+        .ok_or_else(|| error("model primitive has no skin weights"))?;
+    let vertices: Vec<Vertex> = primitive
+        .vertices
+        .iter()
+        .map(|v| Vertex {
+            position: v.position,
+            normal: v.normal,
+            uv: v.uv,
+        })
+        .collect();
+    let influences: Vec<SkinInfluence> = skin
+        .joints
+        .iter()
+        .zip(&skin.weights)
+        .map(|(joints, weights)| SkinInfluence {
+            joints: joints.map(u32::from),
+            weights: *weights,
+        })
+        .collect();
+    Ok((vertices, influences))
+}
+
 /// CPU reference skinning with the same maths as the GPU pass, for picking,
 /// physics proxies, tests and headless tools.
 pub fn skin_vertices(
@@ -252,28 +282,7 @@ impl SkinnedMesh {
         primitive: &quasar_assets::model::ModelPrimitive,
         joint_count: usize,
     ) -> GraphicsResult<Self> {
-        let skin = primitive
-            .skin
-            .as_ref()
-            .ok_or_else(|| error("model primitive has no skin weights"))?;
-        let vertices: Vec<Vertex> = primitive
-            .vertices
-            .iter()
-            .map(|v| Vertex {
-                position: v.position,
-                normal: v.normal,
-                uv: v.uv,
-            })
-            .collect();
-        let influences: Vec<SkinInfluence> = skin
-            .joints
-            .iter()
-            .zip(&skin.weights)
-            .map(|(joints, weights)| SkinInfluence {
-                joints: joints.map(u32::from),
-                weights: *weights,
-            })
-            .collect();
+        let (vertices, influences) = skinned_vertices(primitive)?;
         Self::upload_with_colors(
             gpu,
             &vertices,
@@ -447,28 +456,7 @@ impl SkinnedCrowd {
         joint_count: usize,
         capacity: usize,
     ) -> GraphicsResult<Self> {
-        let skin = primitive
-            .skin
-            .as_ref()
-            .ok_or_else(|| error("model primitive has no skin weights"))?;
-        let vertices: Vec<Vertex> = primitive
-            .vertices
-            .iter()
-            .map(|v| Vertex {
-                position: v.position,
-                normal: v.normal,
-                uv: v.uv,
-            })
-            .collect();
-        let influences: Vec<SkinInfluence> = skin
-            .joints
-            .iter()
-            .zip(&skin.weights)
-            .map(|(joints, weights)| SkinInfluence {
-                joints: joints.map(u32::from),
-                weights: *weights,
-            })
-            .collect();
+        let (vertices, influences) = skinned_vertices(primitive)?;
         Self::upload(
             gpu,
             &vertices,

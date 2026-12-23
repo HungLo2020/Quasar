@@ -247,7 +247,11 @@ impl TerrainRenderer {
         });
         let list = indices();
         let bytes: Vec<u8> = list.iter().flat_map(|i| i.to_ne_bytes()).collect();
-        let source = format!("{FULL_LIGHTING_WGSL}\n{}", include_str!("terrain.wgsl"));
+        let source = format!(
+            "{FULL_LIGHTING_WGSL}\n{}{}",
+            include_str!("patchy.wgsl"),
+            include_str!("terrain.wgsl")
+        );
         Ok(Self {
             lights: LitGroup::new(gpu)?,
             layout,

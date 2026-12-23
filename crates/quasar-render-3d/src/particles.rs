@@ -225,7 +225,9 @@ impl ParticleSystem {
         let draw_module = checked(gpu, || {
             gpu.device.create_shader_module(ShaderModuleDescriptor {
                 label: Some("particle draw"),
-                source: ShaderSource::Wgsl(format!("{common}// {draw_src}").into()),
+                source: ShaderSource::Wgsl(
+                    format!("{}{common}// {draw_src}", include_str!("srgb.wgsl")).into(),
+                ),
             })
         })?;
         let white = texture_2d(

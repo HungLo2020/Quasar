@@ -84,6 +84,15 @@ pub fn sort_back_to_front(
     keyed.into_iter().map(|(index, _)| index).collect()
 }
 
+fn needs_linear(lighting: &Lighting<'_>) -> GraphicsResult<()> {
+    if lighting.output_color_space != ColorSpace::Linear {
+        return Err(error(
+            "transparent draws need a linear target; encode sRGB once in the post chain",
+        ));
+    }
+    Ok(())
+}
+
 impl LitRenderState3D {
     /// Draws blended surfaces back to front into a linear target, usually a
     /// [`SceneTarget`] after the opaque pass (pass [`PassOptions::load`]).
@@ -99,23 +108,43 @@ impl LitRenderState3D {
         draws: &[TransparentDraw3D<'_>],
         options: impl Into<LitPassOptions>,
     ) -> GraphicsResult<Prepared3D> {
-        if lighting.output_color_space != ColorSpace::Linear {
-            return Err(error(
-                "transparent draws need a linear target; encode sRGB once in the post chain",
-            ));
-        }
-        let materials: Vec<LitMaterial> = draws
-            .iter()
-            .map(|d| {
-                let mut material = d.material.clone();
-                material.base.transparent = true;
-                material.base.depth_write = d.depth_write;
-                material
-            })
-            .collect();
-        if materials.iter().any(|m| !m.valid()) {
+        needs_linear(&lighting)?;
+        if draws.iter().any(|d| !d.material.valid()) {
             return Err(error("invalid lit material"));
         }
+        let draws = draws.iter().map(|d| SurfaceTransparentDraw3D {
+            mesh: d.mesh,
+            model: d.model,
+            material: SurfaceMaterial {
+                receives_shadows: false,
+                ..d.material.clone().into()
+            },
+            blend: d.blend,
+            depth_write: d.depth_write,
+        });
+        self.prepare_blended(gpu, target, camera, lighting, draws, None, options.into())
+    }
+
+    /// Sorts and draws what [`Self::prepare_transparent`] and its twin of
+    /// [`SurfaceRenderState3D`] have checked.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_blended<'a>(
+        &mut self,
+        gpu: &Gpu,
+        target: &RenderTarget,
+        camera: LitCamera3D,
+        lighting: Lighting<'_>,
+        draws: impl Iterator<Item = SurfaceTransparentDraw3D<'a>>,
+        shadows: Option<&ShadowBinding>,
+        options: LitPassOptions,
+    ) -> GraphicsResult<Prepared3D> {
+        let draws: Vec<_> = draws
+            .map(|mut d| {
+                d.material.lit.base.transparent = true;
+                d.material.lit.base.depth_write = d.depth_write;
+                d
+            })
+            .collect();
         let order = sort_back_to_front(
             camera.view_projection,
             draws.iter().map(|d| (d.model, d.mesh.local_bounds())),
@@ -123,16 +152,19 @@ impl LitRenderState3D {
         let data = self.light_bytes(camera, lighting)?;
         let input: Vec<_> = order
             .iter()
-            .map(|&index| Input {
-                mesh: draws[index].mesh,
-                model: draws[index].model,
-                base: &materials[index].base,
-                lit: Some(&materials[index]),
-                normal: None,
-                emissive: None,
-                finish: None,
-                receives_shadows: false,
-                blend: Some(draws[index].blend),
+            .map(|&index| {
+                let d = &draws[index];
+                Input {
+                    mesh: d.mesh,
+                    model: d.model,
+                    base: &d.material.lit.base,
+                    lit: Some(&d.material.lit),
+                    normal: d.material.normal_map.as_ref(),
+                    emissive: d.material.emissive_map.as_ref(),
+                    finish: d.material.finish_map.as_ref(),
+                    receives_shadows: d.material.receives_shadows,
+                    blend: Some(d.blend),
+                }
             })
             .collect();
         self.core.prepare(
@@ -143,9 +175,9 @@ impl LitRenderState3D {
                 light_direction: [0., 1., 0.],
             },
             &input,
-            options.into().pass,
+            options.pass,
             Some(&data),
-            None,
+            shadows,
         )
     }
 }
@@ -197,51 +229,21 @@ impl SurfaceRenderState3D {
         shadows: Option<&ShadowBinding>,
         options: impl Into<LitPassOptions>,
     ) -> GraphicsResult<Prepared3D> {
-        if lighting.output_color_space != ColorSpace::Linear {
-            return Err(error(
-                "transparent draws need a linear target; encode sRGB once in the post chain",
-            ));
-        }
-        let materials: Vec<SurfaceMaterial> = draws
-            .iter()
-            .map(|d| {
-                let mut material = d.material.clone();
-                material.lit.base.transparent = true;
-                material.lit.base.depth_write = d.depth_write;
-                material
-            })
-            .collect();
+        needs_linear(&lighting)?;
+        let materials: Vec<_> = draws.iter().map(|d| &d.material).collect();
         self.validate(&lighting, &materials, shadows)?;
-        let order = sort_back_to_front(
-            camera.view_projection,
-            draws.iter().map(|d| (d.model, d.mesh.local_bounds())),
-        );
-        let data = self.lit.light_bytes(camera, lighting)?;
-        let input: Vec<_> = order
-            .iter()
-            .map(|&index| Input {
-                mesh: draws[index].mesh,
-                model: draws[index].model,
-                base: &materials[index].lit.base,
-                lit: Some(&materials[index].lit),
-                normal: materials[index].normal_map.as_ref(),
-                emissive: materials[index].emissive_map.as_ref(),
-                finish: materials[index].finish_map.as_ref(),
-                receives_shadows: materials[index].receives_shadows,
-                blend: Some(draws[index].blend),
-            })
-            .collect();
-        self.lit.core.prepare(
+        let draws = draws.iter().map(|d| SurfaceTransparentDraw3D {
+            material: d.material.clone(),
+            ..*d
+        });
+        self.lit.prepare_blended(
             gpu,
             target,
-            Camera3D {
-                view_projection: camera.view_projection,
-                light_direction: [0., 1., 0.],
-            },
-            &input,
-            options.into().pass,
-            Some(&data),
+            camera,
+            lighting,
+            draws,
             shadows,
+            options.into(),
         )
     }
 }
