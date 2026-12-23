@@ -483,7 +483,8 @@ fn patrol(mut guards: Query<(&mut Agent, &AgentState)>) {
   [Creatures that jump and climb](tile-worlds.md#creatures-that-jump-and-climb).
 * When there is no way, `AgentState::status` is `Unreachable` and it goes as
   near as it can.
-* `Navigation::find_path` answers the same question without an agent.
+* `Navigation::find_path` answers the same question at once, for an `Agent` that
+  need not be there. Name an entity to pass what its collider passes.
   `NavigationSettings` sets how finely and how often to look.
 
 Searches run beside the game and take a tick or more to answer. Set

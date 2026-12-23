@@ -4,6 +4,8 @@
 
 use super::models::{self, Hull, Hulls};
 use super::{Changes, Pair, PhysicsSettings, Place, RayHit, close, data, global, is_ladder, step_length};
+#[cfg(feature = "tilemap")]
+use super::{SeenTiles, seen};
 use quasar_assets::AssetFiles;
 use quasar_components::multiplayer::Replica;
 use quasar_physics::{StepConfig, WorldConfig};
@@ -96,16 +98,13 @@ enum Drawn {
     Tiles([f32; 2], u64),
 }
 
-/// Which chunks of which layers a tile map's collider was made from.
-#[cfg(feature = "tilemap")]
-type SeenTiles = BTreeMap<(usize, (i32, i32)), u64>;
-
 struct ColliderEntry {
     handle: ColliderHandle,
     source: Source,
     scale: Vec3,
     /// Where it is, from its body (or in the world).
     place: Place,
+    /// What it was made from.
     #[cfg(feature = "tilemap")]
     tiles: SeenTiles,
     /// The platforms and ladders in each chunk of a tile map.
@@ -221,6 +220,15 @@ impl Simulation {
     /// Whether an entity has a body here.
     pub fn has_body(&self, e: Entity) -> bool {
         self.bodies.contains_key(&e)
+    }
+
+    /// Whether anything here was made for an entity.
+    pub fn knows(&self, e: Entity) -> bool {
+        self.bodies.contains_key(&e)
+            || self.colliders.contains_key(&e)
+            || self.joints.contains_key(&e)
+            || self.posts.contains(&e)
+            || self.failed.contains_key(&e)
     }
 
     /// Hands bodies over to the level they went to, as they are: with their
@@ -442,10 +450,7 @@ impl Simulation {
         let mut colliders = BTreeSet::new();
         let mut joints = BTreeSet::new();
         for e in &changes.gone {
-            let known = self.bodies.contains_key(e)
-                || self.colliders.contains_key(e)
-                || self.joints.contains_key(e)
-                || self.posts.contains(e);
+            let known = self.knows(*e);
             let alive = world.get_entity(*e).ok();
             let alive = alive.filter(|_| self.is_here(world, *e));
             if !known && alive.is_none() {
@@ -1642,13 +1647,6 @@ fn drawn_tiles(world: &World, e: Entity) -> Option<Drawn> {
         .get::<crate::tilemap::TileGrid>(e)
         .map_or((1.0, u64::MAX), |g| (g.shape(), g.id()));
     Some(Drawn::Tiles([size, size * shape], id))
-}
-
-#[cfg(feature = "tilemap")]
-fn seen(grid: &quasar_tilemap::Grid) -> SeenTiles {
-    (0..grid.layers().len())
-        .flat_map(|l| grid.chunks(l).map(move |(at, c)| ((l, at), c.version())))
-        .collect()
 }
 
 /// The solid tiles in a chunk's area and whether each place is one.

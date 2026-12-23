@@ -851,3 +851,28 @@ fn scenes_can_leave_out_what_is_usual() {
     );
     assert!(world.get::<Touching>(e).is_some() && world.get::<Velocity>(e).is_some());
 }
+
+/// Rounding grows far from the origin, but not to what a game can see.
+#[test]
+fn small_moves_count_far_from_the_origin() {
+    both(|mut app, d| {
+        app.world_mut().resource_mut::<PhysicsSettings>().gravity = Vec3::ZERO;
+        let far = 1000.0;
+        let body = (Body::default(), Collider::cuboid(1.0, 1.0, 1.0));
+        let body = app.world_mut().spawn((body, at(far, 5.0, 0.0))).id();
+        let wall = (Collider::cuboid(1.0, 1.0, 1.0), at(far, 0.0, 0.0));
+        let wall = app.world_mut().spawn(wall).id();
+        ticks(&mut app, 2);
+        for _ in 0..10 {
+            for e in [body, wall] {
+                let mut place = app.world_mut().get_mut::<Transform>(e).unwrap();
+                place.translation.x += 0.04;
+            }
+            ticks(&mut app, 1);
+        }
+        near(place(&app, body).x, far + 0.4, 0.01, d);
+        let physics = app.world().resource::<Physics>();
+        let hit = physics.cast_ray(v(far - 10.0, 0.0, 0.0), Vec3::X, 20.0);
+        near(hit.unwrap().point.x, far - 0.1, 0.01, d);
+    });
+}

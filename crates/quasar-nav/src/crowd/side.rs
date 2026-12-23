@@ -213,9 +213,9 @@ pub(super) struct Side {
     columns: Mutex<FxHashMap<i32, Arc<Column>>>,
 }
 
-/// The strips that fit an agent, given what was set for how wide they are.
-pub(super) fn strips(ground: &dyn Ground, fit: &Fit, wanted: f32) -> [f32; 2] {
-    let tiles = ground.tiles();
+/// The strips that fit an agent, given [`Ground::tiles`] and what was set for
+/// how wide they are.
+pub(super) fn strips(tiles: Option<[f32; 2]>, fit: &Fit, wanted: f32) -> [f32; 2] {
     let origin = tiles.map_or(0.0, |t| t[1]);
     if wanted.is_finite() && wanted > 0.0 {
         return [wanted.max(fit.radius * 0.05), origin];

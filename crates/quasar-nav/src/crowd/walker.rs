@@ -46,6 +46,11 @@ struct Order {
     climb: f32,
 }
 
+/// How many places one search may look at. They cost more than those of a map.
+pub(super) fn most(settings: &CrowdSettings) -> usize {
+    settings.search_limit as usize / 4
+}
+
 impl<K: Copy + Ord> Crowd<K> {
     pub(super) fn walk_sides(
         &mut self,
@@ -68,7 +73,7 @@ impl<K: Copy + Ord> Crowd<K> {
             let able = able(&mover.can, mover.fit, falls.gravity, settings.step);
             let key = able.key();
             used.push(key);
-            let strips = strips(&*ground, &able.fit, settings.cell_size);
+            let strips = strips(self.tiles, &able.fit, settings.cell_size);
             let make = || Arc::new(Side::new(ground.clone(), able, strips));
             let side = self.sides.entry(key).or_insert_with(make);
             if side.strips() != strips {
@@ -239,7 +244,7 @@ impl SideWalker {
         }
         self.asked = Some(tick);
         let (from, hangs) = (now.feet, now.climbing);
-        let (most, side) = (settings.search_limit as usize / 4, side.clone());
+        let (most, side) = (most(settings), side.clone());
         let to = goal.truncate();
         let job = jobs.spawn(move |_| Ok::<_, JobError>(side.route(from, to, hangs, most)));
         if jobs.is_manual() {

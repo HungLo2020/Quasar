@@ -197,10 +197,10 @@ fn a_creature_walks_through_a_doorway_into_another_level() {
     let now = place(&app, creature);
     assert!(now.distance(Vec3::new(-6.0, now.y, 6.0)) < 1.0, "{now}");
     let paths = app.world().resource::<Navigation>().level(house).unwrap();
-    let way = paths.find_path(&Agent::default(), [5.0, 0.0, 0.0], [-5.0, 0.0, 0.0]);
+    let way = paths.find_path(&Agent::default(), None, [5.0, 0.0, 0.0], [-5.0, 0.0, 0.0]);
     assert_eq!(way.unwrap().0.len(), 2);
     let outside = app.world().resource::<Navigation>();
-    let way = outside.find_path(&Agent::default(), [5.0, 0.0, 0.0], [-5.0, 0.0, 0.0]);
+    let way = outside.find_path(&Agent::default(), None, [5.0, 0.0, 0.0], [-5.0, 0.0, 0.0]);
     assert!(way.unwrap().0.len() > 2);
 }
 

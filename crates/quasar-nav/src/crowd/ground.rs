@@ -4,6 +4,7 @@
 
 use super::map::{Fit, Ground, Tile};
 use super::{Areas, Scene, Thing};
+use quasar_physics::same_place;
 use rapier::dynamics::RigidBodyType;
 use rapier::geometry::{ColliderHandle, SharedShape};
 use std::collections::{BTreeMap, HashMap};

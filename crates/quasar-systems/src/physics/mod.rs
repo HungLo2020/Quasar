@@ -74,6 +74,7 @@ use quasar_components::{
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_math::{Quat, Vec3};
+use quasar_physics::same_place;
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::{App, Clock, Plugin, PostTick};
 use serde::{Deserialize, Serialize};
@@ -566,13 +567,30 @@ struct Place {
 
 impl Place {
     fn near(&self, other: &Self) -> bool {
-        let room = 1e-4 * self.at.abs().max_element().max(1.0);
-        self.at.abs_diff_eq(other.at, room) && self.turn.dot(other.turn).abs() > 1.0 - 1e-6
+        same_place(self.at.to_array(), other.at.to_array(), 1e-4)
+            && self.turn.dot(other.turn).abs() > 1.0 - 1e-6
     }
 }
 
 fn close(a: Vec3, b: Vec3) -> bool {
     a.abs_diff_eq(b, 1e-4 * a.abs().max_element().max(1e-3))
+}
+
+/// How a level pulls things: its own way, or as the settings say.
+pub(crate) fn gravity_of(world: &World, level: InLevel) -> Vec3 {
+    let own = level.entity().and_then(|e| world.get::<Level>(e)?.gravity);
+    own.unwrap_or_else(|| world.resource::<PhysicsSettings>().gravity)
+}
+
+/// The version of each chunk of each layer of a tile map.
+#[cfg(feature = "tilemap")]
+pub(crate) type SeenTiles = BTreeMap<(usize, (i32, i32)), u64>;
+
+#[cfg(feature = "tilemap")]
+pub(crate) fn seen(grid: &quasar_tilemap::Grid) -> SeenTiles {
+    (0..grid.layers().len())
+        .flat_map(|l| grid.chunks(l).map(move |(at, c)| ((l, at), c.version())))
+        .collect()
 }
 
 /// Runs one tick.
@@ -606,7 +624,13 @@ fn run(world: &mut World) {
                 .entity()
                 .is_some_and(|e| world.get::<Level>(e).is_some());
             if stays {
-                other.gone.extend(&gone);
+                // Only what matters to it, or a level that rests would
+                // collect all that ever leaves the others.
+                let matters = |e: &&Entity| {
+                    world.get::<InLevel>(**e) == Some(level)
+                        || each!(&other.simulation, s => s.knows(**e))
+                };
+                other.gone.extend(gone.iter().filter(matters));
             }
             if !running.contains(level) {
                 // It has no tick to notice who left.
@@ -633,9 +657,8 @@ fn run(world: &mut World) {
                     .entry(level)
                     .or_insert_with(|| Physics::new(dimensions, level)),
             };
-            let own = level.entity().and_then(|e| world.get::<Level>(e));
             let settings = PhysicsSettings {
-                gravity: own.and_then(|l| l.gravity).unwrap_or(settings.gravity),
+                gravity: gravity_of(world, level),
                 ..settings
             };
             let changes = changes.remove(&level).unwrap_or_default();
@@ -781,4 +804,41 @@ fn tell(world: &mut World, before: &[Pair], now: &[Pair]) {
         }
     }
     world.write_message_batch(touches);
+}
+
+#[cfg(all(test, feature = "physics-3d"))]
+mod tests {
+    use super::*;
+    use quasar_components::{ComponentsPlugin, Transform};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn a_level_that_rests_only_remembers_what_left_it() {
+        let mut app = App::new();
+        app.add_plugins((ComponentsPlugin, PhysicsPlugin::three_d()));
+        let world = app.world_mut();
+        let cave = world.spawn(Level::new("cave")).id();
+        let thing = (Collider::cuboid(1.0, 1.0, 1.0), Transform::IDENTITY);
+        let own = world.spawn((thing.clone(), ChildOf(cave))).id();
+        app.run_ticks(2);
+        app.world_mut().get_mut::<Level>(cave).unwrap().rests = true;
+        for _ in 0..20 {
+            let bullet = app.world_mut().spawn(thing.clone()).id();
+            app.run_ticks(1);
+            app.world_mut().despawn(bullet);
+        }
+        app.world_mut().despawn(own);
+        app.run_ticks(1);
+        let level = |app: &App| {
+            let physics = app.world().resource::<Physics>().level(InLevel::new(cave));
+            let physics = physics.unwrap();
+            let colliders = physics.dim3().unwrap().raw().colliders.len();
+            let gone: BTreeSet<Entity> = physics.gone.iter().copied().collect();
+            (gone, colliders)
+        };
+        assert_eq!(level(&app), (BTreeSet::from([own]), 1));
+        app.world_mut().get_mut::<Level>(cave).unwrap().rests = false;
+        app.run_ticks(1);
+        assert_eq!(level(&app), (BTreeSet::new(), 0));
+    }
 }

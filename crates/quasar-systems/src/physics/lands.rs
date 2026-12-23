@@ -365,7 +365,10 @@ impl Lands {
             if ground.version != land.version() {
                 match land.changed_since(ground.version) {
                     Some(areas) => areas.iter().for_each(|a| ground.changed(a)),
-                    None => ground.parts.values_mut().for_each(|p| p.stale = true),
+                    None => ground
+                        .parts
+                        .values_mut()
+                        .for_each(|p| (p.stale, p.bare) = (true, true)),
                 }
                 ground.version = land.version();
                 ground.land = (**land).clone();

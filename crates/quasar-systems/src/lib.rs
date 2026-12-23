@@ -78,7 +78,13 @@ pub mod voxel;
 pub mod water;
 
 /// The world transform right now, from the entity's parents' own.
-#[cfg(any(feature = "physics-2d", feature = "physics-3d", feature = "voxel"))]
+#[cfg(any(
+    feature = "physics-2d",
+    feature = "physics-3d",
+    feature = "sprites",
+    feature = "tilemap",
+    feature = "voxel"
+))]
 pub(crate) fn global(
     world: &quasar_ecs::prelude::World,
     entity: quasar_ecs::prelude::Entity,
