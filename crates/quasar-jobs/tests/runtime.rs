@@ -545,6 +545,67 @@ fn a_task_holding_the_last_pool_reference_does_not_self_deadlock() {
     );
 }
 
+/// Fails instead of hanging when `body` deadlocks.
+fn finishes(body: impl FnOnce() + Send + 'static) {
+    let (done, finished) = mpsc::channel();
+    let thread = thread::spawn(move || {
+        body();
+        done.send(()).unwrap();
+    });
+    if finished.recv_timeout(Duration::from_secs(5)) == Err(mpsc::RecvTimeoutError::Timeout) {
+        panic!("deadlock");
+    }
+    thread.join().unwrap();
+}
+
+#[test]
+fn cancelling_a_queued_job_that_holds_the_last_pool_reference_does_not_deadlock() {
+    finishes(|| {
+        let pool = Arc::new(JobPool::manual());
+        let task_pool = Arc::clone(&pool);
+        let handle = pool
+            .spawn(move |_| infallible(task_pool.worker_count()))
+            .unwrap();
+        drop(pool);
+        handle.cancel();
+        assert_eq!(handle.wait().unwrap_err().kind(), JobErrorKind::Cancelled);
+    });
+}
+
+#[test]
+fn a_job_run_on_the_calling_thread_cannot_wait_for_its_own_pool() {
+    finishes(|| {
+        let pool = JobPool::manual();
+        let queued = Arc::new(pool.spawn(|_| infallible(1)).unwrap());
+        let waited_for = Arc::clone(&queued);
+        let first = pool
+            .spawn_with_priority(JobPriority::HIGH, move |_| {
+                infallible(waited_for.wait().unwrap_err().kind())
+            })
+            .unwrap();
+        assert_eq!(pool.run_all(), 2);
+        assert_eq!(first.wait().unwrap(), JobErrorKind::NestedBlocking);
+        // The caller itself may wait again once the job is over.
+        assert_eq!(queued.wait().unwrap(), 1);
+    });
+}
+
+#[test]
+fn cancelling_everything_gives_every_queued_job_the_same_error() {
+    for _ in 0..16 {
+        let pool = JobPool::manual();
+        let first = pool.spawn(|_| infallible(())).unwrap();
+        let second = pool
+            .spawn_with_dependencies(&[first.dependency()], |_| infallible(()))
+            .unwrap();
+        pool.cancel_all();
+        assert_eq!(first.wait().unwrap_err().kind(), JobErrorKind::Cancelled);
+        assert_eq!(second.wait().unwrap_err().kind(), JobErrorKind::Cancelled);
+        let metrics = pool.metrics();
+        assert_eq!((metrics.cancelled, metrics.failed), (2, 0));
+    }
+}
+
 #[test]
 fn waiting_for_an_exhausted_handle_is_not_a_deadlock() {
     let pool = JobPool::manual();
@@ -575,6 +636,53 @@ fn diagnostics_receive_job_events() {
     let records = sink.records();
     assert!(records.iter().any(|record| record.name == "submitted"));
     assert!(records.iter().any(|record| record.name == "finished"));
+}
+
+#[cfg(feature = "diagnostics")]
+#[test]
+fn a_diagnostics_sink_may_read_the_pool() {
+    use quasar_diagnostics::{CallbackSink, Diagnostics, DiagnosticsConfig, Level};
+    use std::sync::OnceLock;
+    finishes(|| {
+        let slot = Arc::new(OnceLock::<Arc<JobPool>>::new());
+        let sink_slot = Arc::clone(&slot);
+        let sink = CallbackSink(move |_| {
+            sink_slot.get().unwrap().metrics();
+        });
+        let configuration = DiagnosticsConfig {
+            min_level: Level::Debug,
+            ..DiagnosticsConfig::default()
+        };
+        let diagnostics = Diagnostics::with_config(Arc::new(sink), configuration);
+        let pool = JobPool::with_diagnostics(JobPoolConfig::manual(), diagnostics).unwrap();
+        let pool = Arc::new(pool);
+        assert!(slot.set(Arc::clone(&pool)).is_ok());
+        let handle = pool.spawn(|_| infallible(())).unwrap();
+        pool.run_all();
+        handle.wait().unwrap();
+    });
+}
+
+#[cfg(feature = "diagnostics")]
+#[test]
+fn a_finished_job_has_its_result_ready() {
+    use quasar_diagnostics::{CallbackSink, Diagnostics, DiagnosticsConfig, Level};
+    // Holds the worker up while it reports the end of the job.
+    let sink = CallbackSink(|_| thread::sleep(Duration::from_millis(1)));
+    let configuration = DiagnosticsConfig {
+        min_level: Level::Debug,
+        ..DiagnosticsConfig::default()
+    };
+    let diagnostics = Diagnostics::with_config(Arc::new(sink), configuration);
+    let pool = JobPool::with_diagnostics(JobPoolConfig::new(1, 4), diagnostics).unwrap();
+    for _ in 0..5 {
+        let handle = pool.spawn(|_| infallible(())).unwrap();
+        while !handle.status().is_finished() {
+            std::hint::spin_loop();
+        }
+        assert!(handle.try_take().is_some());
+    }
+    pool.shutdown().unwrap();
 }
 
 mod properties {

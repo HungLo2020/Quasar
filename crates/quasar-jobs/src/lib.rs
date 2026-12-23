@@ -1,46 +1,4 @@
-//! Optional bounded background task scheduling for Quasar.
-//!
-//! `quasar-jobs` is a small, independently usable executor with no global pool
-//! and no async runtime. It provides:
-//!
-//! - caller-owned worker pools with configurable worker counts;
-//! - bounded outstanding work and explicit [`JobErrorKind::QueueFull`] backpressure;
-//! - FIFO/priority ordering within a worker pool;
-//! - dependency graphs with failure/cancellation propagation;
-//! - cooperative cancellation and panic containment;
-//! - progress reports: a message, the amount done and the total;
-//! - scoped jobs ([`JobPool::scope`]) that borrow from the caller's stack and
-//!   return results in spawn order;
-//! - a deterministic, single-threaded manual mode for headless tests;
-//! - graceful explicit shutdown (drop only signals cancellation and detaches);
-//! - per-pool metrics and optional `quasar-diagnostics` events.
-//!
-//! The pool owns threads but never owns game assets or simulation state.
-//! Callers move owned handles into tasks, or share their own `Arc` resources.
-//! Jobs are ordinary Rust closures returning `Result<T, E>`.
-//!
-//! # Example
-//!
-//! ```
-//! use quasar_jobs::JobPool;
-//!
-//! let pool = JobPool::manual();
-//! let a = pool.spawn(|_| Ok::<_, std::convert::Infallible>(2_u32)).unwrap();
-//! let dependency = a.dependency();
-//! let b = pool
-//!     .spawn_with_dependencies(&[dependency], |_| {
-//!         Ok::<_, std::convert::Infallible>(5_u32)
-//!     })
-//!     .unwrap();
-//! pool.run_all();
-//! assert_eq!(a.wait().unwrap(), 2);
-//! assert_eq!(b.wait().unwrap(), 5);
-//! ```
-//!
-//! Tasks are not forced onto a mandatory global thread pool. A caller can use a
-//! manual pool in tests or create one pool per subsystem/world with its own
-//! limits.
-
+#![doc = include_str!("../README.md")]
 mod progress;
 mod scope;
 pub use progress::{JobProgress, JobUpdate, ProgressUnit};
@@ -51,8 +9,8 @@ use progress::Control;
 use std::{
     any::Any,
     cell::Cell,
-    cmp::Ordering,
-    collections::{BinaryHeap, HashMap, VecDeque},
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     error::Error,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -301,7 +259,7 @@ pub struct JobHandle<T> {
     id: JobId,
     // Behind a lock so handles are `Sync` (shareable, storable in ECS
     // resources); only one waiter receives at a time anyway.
-    receiver: Mutex<Receiver<ErasedOutcome>>,
+    receiver: Mutex<Receiver<Ending>>,
     control: Arc<Control>,
     taken: AtomicBool,
     _result: std::marker::PhantomData<fn() -> T>,
@@ -334,38 +292,41 @@ impl<T> JobHandle<T> {
 impl<T: Send + 'static> JobHandle<T> {
     /// Waits for completion and returns the value or failure.
     ///
-    /// A worker of the owning pool cannot block on a job in that same pool;
-    /// it receives [`JobErrorKind::NestedBlocking`] after trying an already
-    /// completed result. Use another pool or return the handle to the caller.
+    /// A job cannot block on another job of its own pool; it receives
+    /// [`JobErrorKind::NestedBlocking`] after trying an already completed
+    /// result. Use another pool or return the handle to the caller.
     pub fn wait(&self) -> Result<T, JobError> {
-        if self.inner.is_worker_thread() {
+        if self.inner.in_own_job() {
             if let Some(result) = self.try_take() {
                 return result;
             }
             return Err(JobError::nested_blocking(
-                "a worker cannot block waiting for a job in its own pool",
+                "a job cannot block waiting for another job in its own pool",
             ));
         }
+        self.receive()
+    }
+    /// Blocks until the result is there, whichever thread this is.
+    fn receive(&self) -> Result<T, JobError> {
         if self.taken.load(AtomicOrdering::Acquire) {
             return Err(JobError::internal("job result has already been taken"));
         }
-        let outcome = self
+        let ending = self
             .receiver
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .recv()
             .map_err(|_| JobError::internal("job completion channel disconnected"))?;
-        self.taken.store(true, AtomicOrdering::Release);
-        decode::<T>(outcome)
+        self.take(ending)
     }
     /// Waits at most `timeout`. `None` means the job is still running.
-    /// Same-pool workers receive an immediate `NestedBlocking` error rather
-    /// than blocking.
+    /// A job of the same pool receives an immediate `NestedBlocking` error
+    /// rather than blocking.
     pub fn wait_timeout(&self, timeout: Duration) -> Option<Result<T, JobError>> {
-        if self.inner.is_worker_thread() {
+        if self.inner.in_own_job() {
             return Some(self.try_take().unwrap_or_else(|| {
                 Err(JobError::nested_blocking(
-                    "a worker cannot block waiting for a job in its own pool",
+                    "a job cannot block waiting for another job in its own pool",
                 ))
             }));
         }
@@ -377,15 +338,22 @@ impl<T: Send + 'static> JobHandle<T> {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         match receiver.recv_timeout(timeout) {
-            Ok(outcome) => {
-                self.taken.store(true, AtomicOrdering::Release);
-                Some(decode::<T>(outcome))
-            }
+            Ok(ending) => Some(self.take(ending)),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => Some(Err(JobError::internal(
                 "job completion channel disconnected",
             ))),
         }
+    }
+    fn take(&self, (status, outcome): Ending) -> Result<T, JobError> {
+        self.taken.store(true, AtomicOrdering::Release);
+        // The pool sets this only after sending; whoever has the result must
+        // not see a job that still runs.
+        self.control.set_status(status);
+        outcome?
+            .downcast::<T>()
+            .map(|value| *value)
+            .map_err(|_| JobError::internal("job result type mismatch"))
     }
     /// Non-blocking completion check.
     pub fn try_take(&self) -> Option<Result<T, JobError>> {
@@ -397,10 +365,7 @@ impl<T: Send + 'static> JobHandle<T> {
             return None;
         };
         match receiver.try_recv() {
-            Ok(outcome) => {
-                self.taken.store(true, AtomicOrdering::Release);
-                Some(decode::<T>(outcome))
-            }
+            Ok(ending) => Some(self.take(ending)),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err(JobError::internal(
                 "job completion channel disconnected",
@@ -449,6 +414,8 @@ impl<T> From<&JobHandle<T>> for JobDependency {
 }
 
 type ErasedOutcome = Result<Box<dyn Any + Send>, JobError>;
+/// How a job ended, as sent to its handle.
+type Ending = (JobStatus, ErasedOutcome);
 type Task = Box<dyn FnOnce(&JobContext) -> ErasedOutcome + Send>;
 
 /// Owns a bounded worker set. Create one per subsystem/world; no pool is global.
@@ -568,9 +535,9 @@ impl JobPool {
     /// Like [`Self::spawn`], but waits for outstanding capacity instead of
     /// returning [`JobErrorKind::QueueFull`].
     ///
-    /// If a worker of this same pool calls this while the pool is full, it
-    /// returns [`JobErrorKind::NestedBlocking`] rather than consuming the
-    /// worker while waiting for work that only that worker could run.
+    /// If a job of this same pool calls this while the pool is full, it
+    /// returns [`JobErrorKind::NestedBlocking`] rather than blocking the
+    /// thread that may have to run the work it waits for.
     pub fn spawn_wait<T, E, F>(&self, task: F) -> Result<JobHandle<T>, JobError>
     where
         T: Send + 'static,
@@ -606,9 +573,9 @@ impl JobPool {
             if state.jobs.len() < self.inner.config.max_outstanding {
                 break;
             }
-            if self.inner.is_worker_thread() {
+            if self.inner.in_own_job() {
                 return Err(JobError::nested_blocking(
-                    "a worker cannot block waiting for capacity in its own job pool",
+                    "a job cannot block waiting for capacity in its own pool",
                 ));
             }
             if !wait || self.is_manual() {
@@ -626,7 +593,7 @@ impl JobPool {
             if !Arc::ptr_eq(&dependency.owner, &self.inner) {
                 return Err(JobError::unknown_dependency(dependency.id));
             }
-            match dependency.status() {
+            match dependency.control.outcome() {
                 JobStatus::Completed => {}
                 JobStatus::Failed | JobStatus::Cancelled => {
                     return Err(JobError::dependency_failed(dependency.id));
@@ -646,17 +613,14 @@ impl JobPool {
             .checked_add(1)
             .ok_or_else(|| JobError::internal("job id space exhausted"))?;
         let control = Arc::new(Control::new(id));
-        let sequence = state.next_sequence;
-        state.next_sequence = state.next_sequence.wrapping_add(1);
         let job = Job {
             deps: blocking.len(),
             dependents: Vec::new(),
             priority,
-            sequence,
             status: JobStatus::Queued,
             control: Arc::clone(&control),
             task: Some(wrapped),
-            completion: Some(sender),
+            completion: sender,
         };
         state.jobs.insert(id, job);
         for dependency in blocking {
@@ -665,29 +629,23 @@ impl JobPool {
             }
         }
         if state.jobs.get(&id).is_some_and(|job| job.deps == 0) {
-            state.ready.push(ReadyJob {
-                priority,
-                sequence,
-                id,
-            });
+            state.ready.insert((Reverse(priority), id));
         }
         state.submitted = state.submitted.saturating_add(1);
         state.peak_outstanding = state.peak_outstanding.max(state.jobs.len());
         #[cfg(feature = "diagnostics")]
-        if let Some(diagnostics) = &self.inner.diagnostics {
-            diagnostics.event_with(
-                Level::Debug,
-                "quasar.jobs",
-                "submitted",
-                [
-                    Field::new("job", id.0),
-                    Field::new("priority", i64::from(priority.0)),
-                    Field::new("queued", state.jobs.len().saturating_sub(state.running)),
-                ],
-            );
-        }
+        let queued = state.jobs.len().saturating_sub(state.running);
         drop(state);
         self.inner.wake.notify_all();
+        #[cfg(feature = "diagnostics")]
+        self.inner.report(
+            "submitted",
+            [
+                Field::new("job", id.0),
+                Field::new("priority", i64::from(priority.0)),
+                Field::new("queued", queued),
+            ],
+        );
         Ok(JobHandle {
             inner: Arc::clone(&self.inner),
             id,
@@ -718,11 +676,11 @@ impl JobPool {
     }
     /// Stops accepting work and waits for queued/running jobs to finish.
     /// Manual pools cancel queued work because no worker can execute it.
-    /// A worker of this pool receives `NestedBlocking` instead of joining itself.
+    /// A job of this pool receives `NestedBlocking` instead of joining itself.
     pub fn shutdown(&self) -> Result<(), JobError> {
-        if self.inner.is_worker_thread() {
+        if self.inner.in_own_job() {
             return Err(JobError::nested_blocking(
-                "a worker cannot join its own job pool during shutdown",
+                "a job cannot shut down the pool it runs in",
             ));
         }
         let manual = self.is_manual();
@@ -770,40 +728,66 @@ struct Inner {
     diagnostics: Option<Diagnostics>,
 }
 impl Inner {
-    fn is_worker_thread(&self) -> bool {
-        WORKER_POOL.with(|current| current.get() == Some(self.id))
+    /// Whether the calling thread is a worker of this pool or runs one of its
+    /// jobs, and so must not block on the pool.
+    fn in_own_job(&self) -> bool {
+        CURRENT_POOL.get() == Some(self.id)
+    }
+    /// Runs a job's closure on this thread, as a part of this pool. A panic is
+    /// caught.
+    fn run<R>(&self, task: impl FnOnce() -> R) -> thread::Result<R> {
+        let outer = CURRENT_POOL.replace(Some(self.id));
+        let result = catch_unwind(AssertUnwindSafe(task));
+        CURRENT_POOL.set(outer);
+        result
     }
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    /// Unlocks the pool, then tells whoever watches the jobs that ended.
+    /// Unlocks the pool, then settles the jobs that ended. Everything that
+    /// may run code of the pool's user (dropping a closure or a result, a
+    /// watcher, a diagnostics sink) happens here, where it may use the pool.
     fn unlock(&self, mut state: MutexGuard<'_, State>) {
         let ended = std::mem::take(&mut state.ended);
         drop(state);
-        for control in ended {
-            control.tell(true);
+        for job in ended {
+            // The closure goes before the result is sent: a scope returns when
+            // it has the results, and closures borrow from its caller.
+            drop(job.task);
+            // The result goes before the status, so that a job that says it is
+            // finished has a result to take.
+            let unwanted = job.completion.send((job.status, job.outcome));
+            job.control.set_status(job.status);
+            drop(unwanted);
+            job.control.tell(true);
+            #[cfg(feature = "diagnostics")]
+            self.report(
+                "finished",
+                [
+                    Field::new("job", job.control.id().0),
+                    Field::new("status", format!("{:?}", job.status)),
+                    Field::new("queued", job.queued),
+                ],
+            );
+        }
+    }
+    /// Sends an event. A sink that panics must not keep a job from being
+    /// waited for, so the panic stops here.
+    #[cfg(feature = "diagnostics")]
+    fn report<const N: usize>(&self, name: &'static str, fields: [Field; N]) {
+        if let Some(diagnostics) = &self.diagnostics {
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                diagnostics.event_with(Level::Debug, "quasar.jobs", name, fields);
+            }));
         }
     }
     fn begin_shutdown(&self, cancel_queued: bool) {
         let mut state = self.lock();
         state.shutdown = true;
         if cancel_queued {
-            let ids: Vec<JobId> = state
-                .jobs
-                .iter()
-                .filter(|(_, job)| job.status == JobStatus::Queued)
-                .map(|(id, _)| *id)
-                .collect();
-            for id in ids {
-                self.finish_job(
-                    &mut state,
-                    id,
-                    Err(JobError::shutdown()),
-                    JobStatus::Cancelled,
-                );
-            }
+            state.cancel_queued(JobError::shutdown);
         }
         self.unlock(state);
         self.wake.notify_all();
@@ -817,32 +801,14 @@ impl Inner {
             false
         };
         if queued {
-            self.finish_job(
-                &mut state,
-                id,
-                Err(JobError::cancelled()),
-                JobStatus::Cancelled,
-            );
+            state.finish(id, Err(JobError::cancelled()), JobStatus::Cancelled);
         }
         self.unlock(state);
         self.wake.notify_all();
     }
     fn cancel_all(&self) {
         let mut state = self.lock();
-        let queued: Vec<JobId> = state
-            .jobs
-            .iter()
-            .filter(|(_, job)| job.status == JobStatus::Queued)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in queued {
-            self.finish_job(
-                &mut state,
-                id,
-                Err(JobError::cancelled()),
-                JobStatus::Cancelled,
-            );
-        }
+        state.cancel_queued(JobError::cancelled);
         for job in state.jobs.values() {
             if job.status == JobStatus::Running {
                 job.control.request_cancel();
@@ -854,40 +820,12 @@ impl Inner {
     fn take_ready(&self, wait: bool) -> Option<(JobId, Task, Arc<Control>)> {
         let mut state = self.lock();
         loop {
-            while let Some(ready) = state.ready.pop() {
-                let cancelled = state.jobs.get(&ready.id).is_some_and(|job| {
-                    job.status == JobStatus::Queued && job.control.cancel_requested()
-                });
-                if cancelled {
-                    self.finish_job(
-                        &mut state,
-                        ready.id,
-                        Err(JobError::cancelled()),
-                        JobStatus::Cancelled,
-                    );
-                    continue;
+            while let Some((_, id)) = state.ready.pop_first() {
+                if let Some((task, control)) = state.start(id) {
+                    self.unlock(state);
+                    control.tell(true);
+                    return Some((id, task, control));
                 }
-                let id = ready.id;
-                let (task, control) = {
-                    let Some(job) = state.jobs.get_mut(&id) else {
-                        continue;
-                    };
-                    if job.status != JobStatus::Queued {
-                        continue;
-                    }
-                    let Some(task) = job.task.take() else {
-                        continue;
-                    };
-                    job.status = JobStatus::Running;
-                    job.control
-                        .status
-                        .store(JobStatus::Running.as_u8(), AtomicOrdering::Release);
-                    (task, Arc::clone(&job.control))
-                };
-                state.running = state.running.saturating_add(1);
-                self.unlock(state);
-                control.tell(true);
-                return Some((id, task, control));
             }
             if state.shutdown && state.jobs.is_empty() {
                 self.unlock(state);
@@ -895,15 +833,7 @@ impl Inner {
             }
             if state.shutdown && state.running == 0 {
                 // No worker can make progress on an orphaned dependency graph.
-                let ids: Vec<JobId> = state.jobs.keys().copied().collect();
-                for id in ids {
-                    self.finish_job(
-                        &mut state,
-                        id,
-                        Err(JobError::shutdown()),
-                        JobStatus::Cancelled,
-                    );
-                }
+                state.cancel_queued(JobError::shutdown);
                 continue;
             }
             if !wait {
@@ -921,12 +851,27 @@ impl Inner {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
+    /// Runs the job on this thread if it is still queued.
+    fn run_queued(&self, id: JobId) {
+        let mut state = self.lock();
+        let Some(job) = state.jobs.get(&id) else {
+            return;
+        };
+        let entry = (Reverse(job.priority), id);
+        if state.ready.remove(&entry)
+            && let Some((task, control)) = state.start(id)
+        {
+            self.unlock(state);
+            control.tell(true);
+            self.execute(id, task, control);
+        }
+    }
     fn execute(&self, id: JobId, task: Task, control: Arc<Control>) {
         let context = JobContext {
             id,
             control: Arc::clone(&control),
         };
-        let result = catch_unwind(AssertUnwindSafe(|| task(&context)));
+        let result = self.run(|| task(&context));
         let (outcome, status) = match result {
             Ok(outcome) => {
                 if control.ended_cancelled() {
@@ -940,59 +885,124 @@ impl Inner {
             Err(payload) => (Err(JobError::panic(payload)), JobStatus::Failed),
         };
         let mut state = self.lock();
-        self.finish_job(&mut state, id, outcome, status);
+        state.finish(id, outcome, status);
         self.unlock(state);
         self.wake.notify_all();
     }
-    fn finish_job(&self, state: &mut State, id: JobId, outcome: ErasedOutcome, status: JobStatus) {
+}
+
+fn worker_loop(inner: Arc<Inner>) {
+    CURRENT_POOL.set(Some(inner.id));
+    while let Some((id, task, control)) = inner.take_ready(true) {
+        inner.execute(id, task, control);
+    }
+}
+
+thread_local! {
+    /// The pool this thread works for: always on its workers, elsewhere while a
+    /// job runs in place.
+    static CURRENT_POOL: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Default)]
+struct State {
+    shutdown: bool,
+    next_id: u64,
+    /// Ordered, so that shutting down goes through them in the same order
+    /// every time.
+    jobs: BTreeMap<JobId, Job>,
+    /// Jobs that can run, the next one first: ids count up in submission order.
+    ready: BTreeSet<(Reverse<JobPriority>, JobId)>,
+    running: usize,
+    submitted: u64,
+    completed: u64,
+    failed: u64,
+    cancelled: u64,
+    panicked: u64,
+    peak_outstanding: usize,
+    /// Jobs that ended but are not settled yet ([`Inner::unlock`]).
+    ended: Vec<Ended>,
+}
+impl State {
+    fn metrics(&self, config: JobPoolConfig) -> JobMetrics {
+        JobMetrics {
+            workers: config.workers,
+            max_outstanding: config.max_outstanding,
+            outstanding: self.jobs.len(),
+            queued: self.jobs.len().saturating_sub(self.running),
+            running: self.running,
+            submitted: self.submitted,
+            completed: self.completed,
+            failed: self.failed,
+            cancelled: self.cancelled,
+            panicked: self.panicked,
+            peak_outstanding: self.peak_outstanding,
+        }
+    }
+    /// Marks a queued job as running and hands out its closure.
+    fn start(&mut self, id: JobId) -> Option<(Task, Arc<Control>)> {
+        let job = self.jobs.get_mut(&id)?;
+        let task = job.task.take()?;
+        job.status = JobStatus::Running;
+        job.control.set_status(JobStatus::Running);
+        self.running += 1;
+        Some((task, Arc::clone(&job.control)))
+    }
+    /// Cancels every queued job, in the order they were submitted.
+    fn cancel_queued(&mut self, error: fn() -> JobError) {
+        let queued: Vec<JobId> = self
+            .jobs
+            .iter_mut()
+            .filter(|(_, job)| job.status == JobStatus::Queued)
+            .map(|(id, job)| {
+                // They are queued as well, so each gets this error itself.
+                job.dependents.clear();
+                *id
+            })
+            .collect();
+        for id in queued {
+            self.finish(id, Err(error()), JobStatus::Cancelled);
+        }
+    }
+    /// Takes a job out of the pool. [`Inner::unlock`] does the rest.
+    fn finish(&mut self, id: JobId, outcome: ErasedOutcome, status: JobStatus) {
         let mut queue = VecDeque::from([(id, outcome, status)]);
         while let Some((id, outcome, status)) = queue.pop_front() {
-            let Some(mut job) = state.jobs.remove(&id) else {
+            let Some(job) = self.jobs.remove(&id) else {
                 continue;
             };
             if job.status == JobStatus::Running {
-                state.running = state.running.saturating_sub(1);
+                self.running = self.running.saturating_sub(1);
             }
-            job.status = status;
-            job.control
-                .status
-                .store(status.as_u8(), AtomicOrdering::SeqCst);
-            if job.control.is_watched() {
-                state.ended.push(Arc::clone(&job.control));
-            }
+            job.control.set_outcome(status);
             match status {
-                JobStatus::Completed => state.completed = state.completed.saturating_add(1),
+                JobStatus::Completed => self.completed = self.completed.saturating_add(1),
                 JobStatus::Failed => {
-                    state.failed = state.failed.saturating_add(1);
+                    self.failed = self.failed.saturating_add(1);
                     if outcome
                         .as_ref()
                         .err()
                         .is_some_and(|error| error.kind() == JobErrorKind::Panicked)
                     {
-                        state.panicked = state.panicked.saturating_add(1);
+                        self.panicked = self.panicked.saturating_add(1);
                     }
                 }
-                JobStatus::Cancelled => state.cancelled = state.cancelled.saturating_add(1),
+                JobStatus::Cancelled => self.cancelled = self.cancelled.saturating_add(1),
                 JobStatus::Queued | JobStatus::Running => {}
             }
-            #[cfg(feature = "diagnostics")]
-            if let Some(diagnostics) = &self.diagnostics {
-                diagnostics.event_with(
-                    Level::Debug,
-                    "quasar.jobs",
-                    "finished",
-                    [
-                        Field::new("job", id.0),
-                        Field::new("status", format!("{status:?}")),
-                        Field::new("queued", state.jobs.len()),
-                    ],
-                );
-            }
-            if let Some(sender) = job.completion.take() {
-                let _ = sender.send(outcome);
-            }
+            self.ended.push(Ended {
+                task: job.task,
+                completion: job.completion,
+                outcome,
+                status,
+                control: job.control,
+                #[cfg(feature = "diagnostics")]
+                queued: self.jobs.len(),
+            });
             for dependent in job.dependents {
-                let Some(child) = state.jobs.get_mut(&dependent) else {
+                let Some(child) = self.jobs.get_mut(&dependent) else {
                     continue;
                 };
                 if child.status != JobStatus::Queued {
@@ -1011,11 +1021,7 @@ impl Inner {
                                 JobStatus::Cancelled,
                             ));
                         } else {
-                            state.ready.push(ReadyJob {
-                                priority: child.priority,
-                                sequence: child.sequence,
-                                id: dependent,
-                            });
+                            self.ready.insert((Reverse(child.priority), dependent));
                         }
                     }
                 } else {
@@ -1030,97 +1036,24 @@ impl Inner {
     }
 }
 
-fn worker_loop(inner: Arc<Inner>) {
-    WORKER_POOL.with(|current| current.set(Some(inner.id)));
-    while let Some((id, task, control)) = inner.take_ready(true) {
-        inner.execute(id, task, control);
-    }
-    WORKER_POOL.with(|current| current.set(None));
-}
-
-thread_local! {
-    /// Distinguishes a pool's own workers from unrelated worker/caller threads.
-    static WORKER_POOL: Cell<Option<u64>> = const { Cell::new(None) };
-}
-
-static NEXT_POOL_ID: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Default)]
-struct State {
-    shutdown: bool,
-    next_id: u64,
-    next_sequence: u64,
-    jobs: HashMap<JobId, Job>,
-    ready: BinaryHeap<ReadyJob>,
-    running: usize,
-    submitted: u64,
-    completed: u64,
-    failed: u64,
-    cancelled: u64,
-    panicked: u64,
-    peak_outstanding: usize,
-    /// Finished jobs whose watchers have not been told yet.
-    ended: Vec<Arc<Control>>,
-}
-impl State {
-    fn metrics(&self, config: JobPoolConfig) -> JobMetrics {
-        JobMetrics {
-            workers: config.workers,
-            max_outstanding: config.max_outstanding,
-            outstanding: self.jobs.len(),
-            queued: self.jobs.len().saturating_sub(self.running),
-            running: self.running,
-            submitted: self.submitted,
-            completed: self.completed,
-            failed: self.failed,
-            cancelled: self.cancelled,
-            panicked: self.panicked,
-            peak_outstanding: self.peak_outstanding,
-        }
-    }
-}
-
 struct Job {
     deps: usize,
     dependents: Vec<JobId>,
     priority: JobPriority,
-    sequence: u64,
     status: JobStatus,
     control: Arc<Control>,
     task: Option<Task>,
-    completion: Option<SyncSender<ErasedOutcome>>,
+    completion: SyncSender<Ending>,
 }
 
-struct ReadyJob {
-    priority: JobPriority,
-    sequence: u64,
-    id: JobId,
-}
-impl Eq for ReadyJob {}
-impl PartialEq for ReadyJob {
-    fn eq(&self, other: &Self) -> bool {
-        self.priority == other.priority && self.sequence == other.sequence && self.id == other.id
-    }
-}
-impl Ord for ReadyJob {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.priority
-            .cmp(&other.priority)
-            .then_with(|| other.sequence.cmp(&self.sequence))
-    }
-}
-impl PartialOrd for ReadyJob {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-fn decode<T: Send + 'static>(outcome: ErasedOutcome) -> Result<T, JobError> {
-    match outcome {
-        Ok(value) => value
-            .downcast::<T>()
-            .map(|value| *value)
-            .map_err(|_| JobError::internal("job result type mismatch")),
-        Err(error) => Err(error),
-    }
+/// A job that has ended, with what is left to do about it.
+struct Ended {
+    /// Still here if the job never ran.
+    task: Option<Task>,
+    completion: SyncSender<Ending>,
+    outcome: ErasedOutcome,
+    status: JobStatus,
+    control: Arc<Control>,
+    #[cfg(feature = "diagnostics")]
+    queued: usize,
 }

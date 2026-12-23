@@ -24,8 +24,10 @@ data-parallel algorithms are a better fit.
 ## Architecture
 
 - `JobPool` owns a bounded worker set and a shared scheduler state.
-- `State` holds waiting/ready/running jobs, a priority/FIFO ready heap, counters
-  and dependency edges.
+- `State` holds waiting/ready/running jobs, an ordered ready set, counters and
+  dependency edges.
+- Closures and results are dropped, and watchers and diagnostics sinks called,
+  with the pool unlocked, so they may use the pool.
 - `JobPriority` is ordered high-to-low; equal priorities use submission sequence.
 - `JobHandle<T>` receives one erased typed result, exposes status/cancellation and
   can be used as a `JobDependency`.
@@ -41,7 +43,8 @@ data-parallel algorithms are a better fit.
 A dependency token is obtained from a submitted handle. The scheduler keeps a
 count of unresolved dependencies; a job becomes ready when all dependencies
 complete successfully. Any failed/cancelled dependency marks the dependent as
-`DependencyFailed` and propagates to its dependents. Dependency tokens carry the
+`DependencyFailed` and propagates to its dependents. When the whole pool is
+cancelled or shut down, each queued job gets that error itself instead. Dependency tokens carry the
 owning pool identity, so a token from another pool is rejected.
 
 ### Progress
