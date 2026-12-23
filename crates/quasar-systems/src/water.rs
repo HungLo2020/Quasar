@@ -22,15 +22,14 @@
 //! app.add_plugins(WaterPlugin).add_systems(FixedTick, drown);
 //! app.world_mut().spawn((Water::sea(), Transform::default()));
 //! ```
-use quasar_components::physics::{Collider, ColliderShape};
+use crate::floats::{FloatsPlugin, Lying};
 use quasar_components::{GlobalTransform, InLevel, OriginAppExt, Origins, Wind};
 use quasar_ecs::prelude::*;
 // What the `SystemParam` derive writes paths with.
 use quasar_ecs::__bevy as bevy_ecs;
 use quasar_ecs::system::SystemParam;
-use quasar_math::{DVec3, Quat, Vec3};
+use quasar_math::{DVec3, Vec3};
 use quasar_runtime::{App, Clock, Plugin, PreTick};
-use std::collections::BTreeSet;
 
 pub use quasar_components::{Floats, InLiquid, LiquidTouched, Water, WaterQuality};
 pub use quasar_outdoors::{RiverPoint, Soaked, WaterSurface};
@@ -98,7 +97,7 @@ impl LevelWaters<'_> {
 
 /// Moves the waves on.
 #[allow(clippy::type_complexity)]
-fn flow(
+pub(crate) fn flow(
     clock: Res<Clock>,
     wind: Res<Wind>,
     origins: Option<Res<Origins>>,
@@ -132,54 +131,25 @@ fn flow(
     }
 }
 
-/// How something lies in the world: its middle, which way it is turned, and
-/// half its size.
-fn lies(
-    floats: &Floats,
-    place: &GlobalTransform,
-    collider: Option<&Collider>,
-) -> (Vec3, Quat, Vec3) {
-    let (scale, turn, at) = place.0.to_scale_rotation_translation();
-    let middle = collider.map_or(at, |c| place.0.transform_point3(Vec3::from_array(c.offset)));
-    let auto = ColliderShape::Auto;
-    let size = match (floats.size, collider.map_or(&auto, |c| &c.shape)) {
-        ([w, h], _) if w > 0.0 && h > 0.0 => return (at, turn, Vec3::new(w, h, w) / 2.0),
-        (_, ColliderShape::Box { size }) => Vec3::from_array(*size),
-        (_, ColliderShape::Sphere { radius }) => Vec3::splat(radius * 2.0),
-        (_, ColliderShape::Capsule { radius, height })
-        | (_, ColliderShape::Cylinder { radius, height }) => {
-            Vec3::new(radius * 2.0, *height, radius * 2.0)
-        }
-        (_, ColliderShape::Auto) => Vec3::ONE,
-    };
-    (middle, turn, size * scale.abs() / 2.0)
+/// The water that something can be in.
+#[derive(SystemParam)]
+pub(crate) struct Pools<'w, 's> {
+    waters: Query<'w, 's, (&'static Water, &'static WaterNow, &'static InLevel)>,
 }
 
-/// Tells what floats how deep it is in.
-#[allow(clippy::type_complexity)]
-fn soak(
-    waters: Query<(&Water, &WaterNow, &InLevel)>,
-    mut things: Query<(
-        Entity,
-        &Floats,
-        &mut InLiquid,
-        &GlobalTransform,
-        &InLevel,
-        Option<&Collider>,
-    )>,
-    mut wet: Local<BTreeSet<Entity>>,
-    mut touched: MessageWriter<LiquidTouched>,
-) {
-    if waters.is_empty() && wet.is_empty() {
-        return;
+impl Pools<'_, '_> {
+    pub fn is_empty(&self) -> bool {
+        self.waters.is_empty()
     }
-    for (entity, floats, mut state, place, level, collider) in &mut things {
-        let (middle, turn, half) = lies(floats, place, collider);
-        let mut now = InLiquid::default();
-        for (water, surface, _) in waters.iter().filter(|(.., l)| *l == level) {
+
+    /// Puts something into the water it is in most, if that is deeper than
+    /// what it is in.
+    pub fn soak(&self, level: InLevel, lying: &Lying, now: &mut InLiquid) {
+        for (water, surface, _) in self.waters.iter().filter(|(.., l)| **l == level) {
+            let Lying { middle, turn, half } = *lying;
             let Soaked { depth, flow, lever } = surface.surface.soak(middle, turn, half);
             if depth > now.depth {
-                now = InLiquid {
+                *now = InLiquid {
                     liquid: water.kind.clone(),
                     depth,
                     density: water.density,
@@ -189,29 +159,7 @@ fn soak(
                 };
             }
         }
-        if now.depth < 0.02 {
-            // A tile map may have put it into something else.
-            if !wet.remove(&entity) {
-                continue;
-            }
-            now = InLiquid::default();
-        } else {
-            wet.insert(entity);
-        }
-        if state.liquid != now.liquid {
-            for (liquid, entered) in [(&state.liquid, false), (&now.liquid, true)] {
-                if !liquid.is_empty() {
-                    touched.write(LiquidTouched {
-                        entity,
-                        liquid: liquid.clone(),
-                        entered,
-                    });
-                }
-            }
-        }
-        state.set_if_neq(now);
     }
-    wet.retain(|e| things.contains(*e));
 }
 
 /// The systems of [`WaterPlugin`], in `PreTick`.
@@ -223,12 +171,9 @@ pub struct WaterPlugin;
 
 impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
-        let systems = (flow, soak).chain().in_set(WaterSystems);
-        #[cfg(feature = "tilemap")]
-        let systems = systems.after(crate::tilemap::TileMapSystems);
         app.init_resource::<Wind>()
-            .add_message::<LiquidTouched>()
+            .add_plugins(FloatsPlugin)
             .follow_origin(|now: &mut WaterNow, by| now.surface.shift(by))
-            .add_systems(PreTick, systems);
+            .add_systems(PreTick, flow.in_set(WaterSystems));
     }
 }

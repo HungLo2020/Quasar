@@ -16,7 +16,7 @@
 //! }
 //! ```
 #[cfg(feature = "liquid")]
-mod liquid;
+pub(crate) mod liquid;
 pub(crate) mod world;
 
 #[cfg(feature = "liquid")]
@@ -119,7 +119,7 @@ impl TileGrid {
 /// The tiles that were changed when the game was saved.
 #[cfg_attr(not(feature = "saves"), allow(dead_code))]
 #[derive(Component)]
-pub struct RestoredTiles(pub(crate) GridChanges);
+pub(crate) struct RestoredTiles(pub GridChanges);
 
 /// The map files that were read (a resource).
 #[derive(Resource, Default)]
@@ -157,8 +157,7 @@ fn load(files: &AssetFiles, path: &str) -> quasar_tilemap::Result<Grid> {
 pub struct TileMapPlugin;
 
 /// The systems that load maps and the chunks of worlds and move liquids, in
-/// `PreTick`, and
-/// maps in `Extract`.
+/// `PreTick`, and load maps in `Extract`.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TileMapSystems;
 
@@ -184,11 +183,10 @@ impl Plugin for TileMapPlugin {
         #[cfg(feature = "liquid")]
         app.add_message::<LiquidsMet>()
             .add_message::<LiquidReached>()
-            .add_message::<LiquidTouched>()
+            .add_plugins(crate::floats::FloatsPlugin)
             .add_systems(
                 PreTick,
-                (liquid::flow_liquids, liquid::wet)
-                    .chain()
+                liquid::flow_liquids
                     .in_set(TileMapSystems)
                     .after(world::stream_tile_worlds),
             );
@@ -197,7 +195,7 @@ impl Plugin for TileMapPlugin {
 
 /// Gives every [`TileMap`] its [`TileGrid`]. A file that changed is loaded
 /// again, unless the game changed the tiles.
-pub fn load_tile_maps(
+pub(crate) fn load_tile_maps(
     root: Res<AssetRoot>,
     mut files: ResMut<TileMapFiles>,
     maps: Query<(Entity, &TileMap, Option<&TileGrid>, Option<&RestoredTiles>)>,

@@ -41,6 +41,8 @@ pub mod content;
     feature = "ui"
 ))]
 mod files;
+#[cfg(any(feature = "water", all(feature = "liquid", feature = "tilemap")))]
+mod floats;
 #[cfg(feature = "terrain")]
 pub mod foliage;
 #[cfg(any(feature = "sprites", feature = "tilemap"))]
