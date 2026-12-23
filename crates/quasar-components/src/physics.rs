@@ -292,7 +292,7 @@ impl Collider {
 /// collider's own entity when it has neither.
 ///
 /// An entity with a body lists what touches any of its colliders. The
-/// `Touch` messages of `quasar-physics` tell when touching starts and stops.
+/// `Touch` messages of `quasar-systems` tell when touching starts and stops.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Touching(pub Vec<Entity>);
 

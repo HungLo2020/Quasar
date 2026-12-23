@@ -5,8 +5,7 @@ so tools, scenes, streaming and replication can work with any game.
 
 * `transform`: `Transform` and `GlobalTransform` with deterministic
   hierarchy propagation over `ChildOf`/`Children`.
-* `save`: save and load of registered components for persistent
-  entities, keyed by stable game IDs.
+* `save`: which entities are saved with the game (`Persistent`).
 * `render`: what entities look like (`Camera`, `Mesh`, `Sprite`,
   `Light`, `Text`, `Animation`, chosen by an `Animator`), drawn by the standard render plugin in
   `quasar-render-standard`, as are `sprites` (`SpriteSheet`), `tilemap` (`TileMap`,
@@ -39,8 +38,8 @@ so tools, scenes, streaming and replication can work with any game.
   and drawn by the standard renderer.
 * `motion`: draws what ticks move smoothly in between.
 
-`ComponentsPlugin` registers the types and adds transform propagation
-and section updates.
+`ComponentsPlugin` registers the types and adds transform propagation, smooth
+movement, levels, behaviours and the moving origin.
 
 ## Using it
 
