@@ -288,6 +288,7 @@ impl SceneLook {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quasar_math::Mat4;
 
     #[test]
     fn distance_fog_comes_and_goes_without_a_jump() {

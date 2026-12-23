@@ -179,7 +179,7 @@ impl DecalRenderer {
         let mut data = Vec::with_capacity(decals.len() * 36);
         for decal in decals {
             let local = crate::inverse(decal.transform)
-                .filter(|_| lighting::invertible_affine(decal.transform))
+                .filter(|_| mesh::invertible_affine(decal.transform))
                 .ok_or_else(|| error("decal transforms must be invertible affine matrices"))?;
             if decal.tint.iter().any(|v| !v.is_finite() || *v < 0.)
                 || !(0. ..=1.).contains(&decal.fade)

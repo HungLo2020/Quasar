@@ -487,7 +487,7 @@ impl ShadowRenderState3D {
                     || v.casters.iter().any(|c| {
                         c.mesh.vertices.is_none()
                             || c.mesh.indices.is_none()
-                            || !lighting::invertible_affine(c.model)
+                            || !mesh::invertible_affine(c.model)
                             || !(0. ..=1.).contains(&c.alpha_cutoff)
                             || !(0. ..=1.).contains(&c.opacity)
                     })
