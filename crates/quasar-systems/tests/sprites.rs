@@ -1,5 +1,4 @@
 //! Sprite sheets in a running game.
-#![cfg(feature = "sprites")]
 use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
 use quasar_runtime::prelude::*;
 use quasar_systems::sprites::*;

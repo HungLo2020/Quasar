@@ -1,5 +1,4 @@
 //! The physics components in a running game, in 2D and 3D.
-#![cfg(all(feature = "physics-2d", feature = "physics-3d"))]
 use quasar_components::render::{Mesh, Shape, Sprite};
 use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
 use quasar_math::{Quat, Vec3};

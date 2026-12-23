@@ -55,7 +55,7 @@ pub use offline::OfflineRenderer;
 #[cfg(feature = "settings")]
 pub use settings::{AudioSettings, BusSettings, SCHEMA_VERSION};
 pub use spatial::{
-    Listener, MAX_RENDER_HISTORY, MultichannelMode, PanLaw, RENDER_HISTORY, RenderInput,
+    Listener, MAX_RENDER_HISTORY, MultichannelMode, PanLaw, RENDER_HISTORY, Reach, RenderInput,
     SpatialConfig, SpatialGain, SpatialModel, SpatialModelKind, evaluate as evaluate_spatial,
 };
 pub use stream::StreamSource;

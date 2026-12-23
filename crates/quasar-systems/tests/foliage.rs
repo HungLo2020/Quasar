@@ -1,6 +1,6 @@
 //! Plants on landscapes in a running game.
 use quasar_components::physics::{Character, Collider};
-use quasar_components::{AssetRoot, ComponentsPlugin, Foliage, Transform};
+use quasar_components::{AssetRoot, Camera, ComponentsPlugin, Foliage, Transform};
 use quasar_math::Vec3;
 use quasar_runtime::prelude::*;
 use quasar_systems::foliage::{FoliageView, PlantSquare, TerrainPlants};
@@ -219,4 +219,67 @@ fn trunks_stay_on_the_ground_after_many_changes_at_once() {
     run(&mut app, 2);
     let raised = trunk(&app) - before;
     assert!((raised - 20.0).abs() < 0.1, "{raised}");
+}
+
+#[test]
+fn a_felled_tree_is_gone_also_if_it_was_out_of_sight() {
+    let folder = tempfile::tempdir().unwrap();
+    let text = r#"{"format": 1, "plants": [{"name": "palm", "density": 0, "distance": 40}]}"#;
+    std::fs::write(folder.path().join("plants.json"), text).unwrap();
+    let mut app = App::new();
+    app.add_plugins((ComponentsPlugin, TerrainPlugin));
+    app.insert_resource(AssetRoot::folder(folder.path()));
+    let foliage = Foliage {
+        plants: "plants.json".into(),
+        saves: folder.path().join("plants").to_str().unwrap().into(),
+        ..Foliage::default()
+    };
+    let world = app.world_mut();
+    let land = (Terrain::default(), foliage.clone(), Transform::default());
+    let entity = world.spawn(land).id();
+    let camera = world.spawn((Camera::default(), Transform::default())).id();
+    app.startup();
+    run(&mut app, 1);
+    let mut plants = app.world_mut().get_mut::<TerrainPlants>(entity).unwrap();
+    let tree = plants.add(0, [5.0, 5.0], 0.0, 1.0).unwrap();
+    let seen = |x: f32, app: &mut App| {
+        let mut at = app.world_mut().get_mut::<Transform>(camera).unwrap();
+        at.translation.x = x;
+        run(app, 1);
+        for _ in 0..1000 {
+            app.world_mut().run_schedule(Extract);
+            let view = app.world().get::<FoliageView>(entity).unwrap();
+            if !view.is_loading() {
+                return view.tiles().map(|t| t.plants.len()).sum::<usize>();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the plants never come");
+    };
+    assert_eq!(seen(0.0, &mut app), 1);
+    // A bit too far to see, and not far enough to be forgotten.
+    seen(55.0, &mut app);
+    let mut plants = app.world_mut().get_mut::<TerrainPlants>(entity).unwrap();
+    assert!(plants.remove(tree));
+    seen(55.0, &mut app);
+    assert_eq!(seen(0.0, &mut app), 0);
+}
+
+#[test]
+fn what_was_planted_is_there_when_the_land_comes_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let foliage = Foliage {
+        saves: folder.path().join("plants").to_str().unwrap().into(),
+        ..bare()
+    };
+    let (mut app, entity) = app(foliage.clone());
+    run(&mut app, 1);
+    let mut plants = app.world_mut().get_mut::<TerrainPlants>(entity).unwrap();
+    let id = plants.add(0, [5.0, 5.0], 0.0, 1.0).unwrap();
+    run(&mut app, 1);
+    app.world_mut().despawn(entity);
+    let entity = (app.world_mut()).spawn((Terrain::default(), foliage)).id();
+    run(&mut app, 1);
+    let mut plants = app.world_mut().get_mut::<TerrainPlants>(entity).unwrap();
+    assert!(plants.remove(id));
 }

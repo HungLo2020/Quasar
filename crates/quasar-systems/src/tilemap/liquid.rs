@@ -1,9 +1,12 @@
 //! Liquid in tile maps that flows while the game plays.
 use super::*;
+use crate::floats::Lying;
 use quasar_components::multiplayer::Replica;
-use quasar_components::physics::{Collider, ColliderShape};
-use quasar_components::{Floats, InLevel, InLiquid, LiquidTouched, Sprite};
+use quasar_components::{InLevel, InLiquid};
+// What the `SystemParam` derive writes paths with.
+use quasar_ecs::__bevy as bevy_ecs;
 use quasar_ecs::message::MessageWriter;
+use quasar_ecs::system::SystemParam;
 use quasar_runtime::Clock;
 use quasar_tilemap::{Layout, LiquidRules, Liquids};
 
@@ -54,7 +57,7 @@ impl TileLiquids {
 
 /// `PreTick`, after the chunks of worlds came in: moves the liquids.
 #[allow(clippy::type_complexity)]
-pub(super) fn flow_liquids(
+pub(crate) fn flow_liquids(
     clock: Option<Res<Clock>>,
     mut maps: Query<(Entity, &mut TileGrid, Option<&mut TileLiquids>), Without<Replica>>,
     orphans: Query<Entity, (With<TileLiquids>, Without<TileGrid>)>,
@@ -134,58 +137,37 @@ pub(super) fn flow_liquids(
     }
 }
 
-/// The middle and half the size of something that floats, in the world.
-fn bounds(
-    floats: &Floats,
-    place: &GlobalTransform,
-    collider: Option<&Collider>,
-    sprite: Option<&Sprite>,
-) -> (Vec3, Vec3) {
-    let (scale, _, at) = place.0.to_scale_rotation_translation();
-    let mut middle = at;
-    let shape = collider.map_or(&ColliderShape::Auto, |c| &c.shape);
-    let size = match (floats.size, shape) {
-        ([w, h], _) if w > 0.0 && h > 0.0 => return (at, Vec3::new(w, h, 0.0) / 2.0),
-        (_, ColliderShape::Box { size }) => [size[0], size[1]],
-        (_, ColliderShape::Sphere { radius }) => [radius * 2.0; 2],
-        (_, ColliderShape::Capsule { radius, height })
-        | (_, ColliderShape::Cylinder { radius, height }) => [radius * 2.0, *height],
-        (_, ColliderShape::Auto) => sprite.map_or([1.0; 2], |s| s.size),
-    };
-    if let Some(collider) = collider {
-        middle = place.0.transform_point3(Vec3::from_array(collider.offset));
-    }
-    let half = Vec3::new(size[0], size[1], 0.0) * scale.abs() / 2.0;
-    (middle, half)
+/// The maps with liquid that something can be in.
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)]
+pub(crate) struct TilePools<'w, 's> {
+    maps: Query<
+        'w,
+        's,
+        (
+            &'static TileMap,
+            &'static TileGrid,
+            &'static GlobalTransform,
+            &'static InLevel,
+        ),
+        With<TileLiquids>,
+    >,
 }
 
-/// `PreTick`, after the liquids moved: tells what floats how deep it is in.
-#[allow(clippy::type_complexity)]
-pub(super) fn wet(
-    maps: Query<(&TileMap, &TileGrid, &GlobalTransform, &InLevel), With<TileLiquids>>,
-    mut things: Query<(
-        Entity,
-        &Floats,
-        &mut InLiquid,
-        &GlobalTransform,
-        Option<&Collider>,
-        Option<&Sprite>,
-        &InLevel,
-    )>,
-    mut touched: MessageWriter<LiquidTouched>,
-) {
-    if maps.is_empty() {
-        return;
+impl TilePools<'_, '_> {
+    pub fn is_empty(&self) -> bool {
+        self.maps.is_empty()
     }
-    for (entity, floats, mut state, place, collider, sprite, level) in &mut things {
-        let (middle, half) = bounds(floats, place, collider, sprite);
-        let mut now = InLiquid::default();
-        for (map, grid, at, _) in maps.iter().filter(|(.., l)| *l == level) {
+
+    /// Puts something into the liquid it is in most, if that is deeper than
+    /// what it is in.
+    pub fn soak(&self, level: InLevel, lying: &Lying, now: &mut InLiquid) {
+        for (map, grid, at, _) in self.maps.iter().filter(|(.., l)| **l == level) {
             let inverse = at.0.inverse();
             let size = Vec3::new(map.tile_size, map.tile_size * grid.shape(), 1.0);
-            let middle = inverse.transform_point3(middle) / size * Vec3::new(1.0, -1.0, 1.0);
+            let middle = inverse.transform_point3(lying.middle) / size * Vec3::new(1.0, -1.0, 1.0);
             let across = at.0.matrix3.x_axis.length().max(1e-6);
-            let half = half / across / size.abs();
+            let half = lying.half.with_z(0.0) / across / size.abs();
             if !(middle.is_finite() && half.is_finite()) || half.max_element() > 1e3 {
                 continue;
             }
@@ -194,7 +176,7 @@ pub(super) fn wet(
             if let Some((kind, depth)) = found.filter(|(_, depth)| *depth > now.depth)
                 && let Some((name, kind)) = grid.liquid_rules().and_then(|r| r.kind(kind))
             {
-                now = InLiquid {
+                *now = InLiquid {
                     liquid: name.to_owned(),
                     depth,
                     density: kind.density,
@@ -203,21 +185,5 @@ pub(super) fn wet(
                 };
             }
         }
-        // A film on the ground wets no feet.
-        if now.depth < 0.02 {
-            now = InLiquid::default();
-        }
-        if state.liquid != now.liquid {
-            for (liquid, entered) in [(&state.liquid, false), (&now.liquid, true)] {
-                if !liquid.is_empty() {
-                    touched.write(LiquidTouched {
-                        entity,
-                        liquid: liquid.clone(),
-                        entered,
-                    });
-                }
-            }
-        }
-        state.set_if_neq(now);
     }
 }

@@ -33,7 +33,7 @@ use quasar_components::render::{
 };
 use quasar_components::{
     BouncedLight, DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems,
-    Preloads, ReflectionProbe, SmoothMotion, ViewedLevel,
+    Preloads, ReflectionProbe, SmoothMotion, ViewedLevel, Viewpoint,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
@@ -48,6 +48,8 @@ use quasar_systems::sprites::{SHEET, SpriteSheets};
 use std::sync::Arc;
 
 mod bounced;
+#[cfg(feature = "clipboard")]
+mod clipboard;
 #[cfg(any(feature = "particles", feature = "sky"))]
 mod facing;
 #[cfg(feature = "terrain")]
@@ -214,7 +216,7 @@ pub fn extract_standard(
     mut out: ResMut<Extracted>,
     drawn: Option<Res<DrawnTransforms>>,
     viewed: Option<Res<ViewedLevel>>,
-    cameras: Query<(Entity, &Camera, &GlobalTransform, &InLevel), Without<Elsewhere>>,
+    view: Viewpoint,
     meshes: Query<
         (
             Entity,
@@ -246,19 +248,10 @@ pub fn extract_standard(
         None => *g,
     };
     let mut frame = StandardFrame {
-        camera: cameras
-            .iter()
-            .filter(|(_, c, _, l)| c.active && here(l))
-            .map(|(e, c, g, _)| CameraItem {
-                camera: *c,
-                world: matrix(&at(e, g)),
-            })
-            .min_by(|a, b| {
-                a.camera
-                    .order
-                    .cmp(&b.camera.order)
-                    .then_with(|| order(&a.world, &b.world))
-            }),
+        camera: view.camera().map(|c| CameraItem {
+            camera: *c.camera,
+            world: matrix(&c.drawn),
+        }),
         meshes: meshes
             .iter()
             .filter(|(_, _, g, l, ..)| here(l) && has_size(g))
@@ -599,6 +592,11 @@ impl Plugin for StandardRenderPlugin {
             }
             Ok(composer)
         }));
+    }
+
+    #[cfg(feature = "clipboard")]
+    fn finish(&self, app: &mut App) {
+        clipboard::give(app);
     }
 }
 

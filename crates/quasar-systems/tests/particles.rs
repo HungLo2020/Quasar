@@ -1,5 +1,4 @@
 //! Particle effects in a running game.
-#![cfg(feature = "particles")]
 use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
 use quasar_math::Vec3;
 use quasar_runtime::prelude::*;
@@ -200,4 +199,34 @@ fn an_editor_sees_effects_going_without_playing() {
     app.world_mut().run_schedule(Extract);
     // As if it had been going for a while: 20 a second for a second.
     assert!(live(&app, e).len() >= 15, "{}", live(&app, e).len());
+}
+
+#[test]
+fn a_stopped_effect_ends_when_the_last_of_it_is_gone() {
+    let mut app = app();
+    let smoke = ParticleEffect {
+        rate: 20.0,
+        life: [1.0; 2],
+        ..Default::default()
+    };
+    let effect = |effect: ParticleEffect, playing| Particles {
+        effect,
+        playing,
+        despawn: true,
+        ..Default::default()
+    };
+    let e = app.world_mut().spawn(effect(smoke, true)).id();
+    // To be set off later.
+    let waits = app.world_mut().spawn(effect(still(), false)).id();
+    frames(&mut app, 60, 50);
+    app.world_mut().get_mut::<Particles>(e).unwrap().playing = false;
+    frames(&mut app, 10, 50);
+    assert!(live(&app, e).len() > 5);
+    frames(&mut app, 15, 50);
+    assert!(app.world().get_entity(e).is_err());
+    app.world_mut().get_mut::<Particles>(waits).unwrap().playing = true;
+    frames(&mut app, 10, 50);
+    assert_eq!(live(&app, waits).len(), 10);
+    frames(&mut app, 15, 50);
+    assert!(app.world().get_entity(waits).is_err());
 }

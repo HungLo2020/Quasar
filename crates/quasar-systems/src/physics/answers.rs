@@ -99,6 +99,19 @@ impl Simulation {
         Some(vec3(body.center_of_mass()))
     }
 
+    /// The middle and half the size of an entity's collider, from the entity
+    /// and turned with it.
+    #[cfg(any(feature = "water", all(feature = "liquid", feature = "tilemap")))]
+    pub fn bounds(&self, e: Entity) -> Option<(Vec3, Vec3)> {
+        let entry = self.colliders.get(&e)?;
+        let bounds = (self.world.raw().colliders.get(entry.handle)?.shape()).compute_local_aabb();
+        let middle = offset_of(&entry.source.collider, &entry.source, entry.scale).translation;
+        Some((
+            vec3(middle) + vec3(bounds.center()),
+            vec3(bounds.half_extents()),
+        ))
+    }
+
     /// The entities in a shape, other than those.
     fn within_shape(&self, at: Pose, shape: &SharedShape) -> impl Iterator<Item = Entity> + '_ {
         let raw = self.world.raw();

@@ -1,6 +1,8 @@
 //! What floats, swims and drifts in water.
 use quasar_components::physics::{Body, Character, Collider, Velocity};
-use quasar_components::{ComponentsPlugin, Floats, InLiquid, Transform};
+use quasar_components::{
+    AssetRoot, ComponentsPlugin, Floats, InLiquid, Mesh, Shape, Sprite, Transform,
+};
 use quasar_math::{Quat, Vec3};
 use quasar_runtime::prelude::*;
 use quasar_systems::physics::PhysicsPlugin;
@@ -104,4 +106,43 @@ fn a_character_swims() {
     let y = at.y;
     run(&mut app, 1.0);
     assert!((place(&app, hero).translation.y - y).abs() < 0.15);
+}
+
+#[test]
+fn a_thing_is_as_large_as_it_looks() {
+    let mut app = app(Water::lake([40.0; 2]));
+    let dir = tempfile::tempdir().unwrap();
+    // A slope from -3 up to 3, 2 deep.
+    let mut bytes = Vec::new();
+    for p in [[0.0_f32, -3.0, -1.0], [0.0, -3.0, 1.0], [1.0, 3.0, 0.0]] {
+        p.iter().for_each(|x| bytes.extend(x.to_le_bytes()));
+    }
+    std::fs::write(dir.path().join("boat.bin"), &bytes).unwrap();
+    std::fs::write(
+        dir.path().join("boat.gltf"),
+        r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,-3,-1],"max":[1,3,1]}],
+        "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"uri":"boat.bin","byteLength":36}]}"#,
+    )
+    .unwrap();
+    app.insert_resource(AssetRoot::folder(dir.path()));
+    let world = app.world_mut();
+    let boat = Mesh {
+        shape: Shape::Model("boat.gltf".into()),
+        ..Mesh::default()
+    };
+    let sprite = Sprite {
+        size: [2.0, 6.0],
+        ..Sprite::default()
+    };
+    let told = Floats::new(0.0);
+    let at = Transform::from_xyz(0.0, -1.5, 0.0);
+    let boat = world.spawn((boat, Collider::default(), told, at)).id();
+    let sprite = world.spawn((sprite, told, at)).id();
+    run(&mut app, 0.1);
+    for e in [boat, sprite] {
+        let depth = app.world().get::<InLiquid>(e).unwrap().depth;
+        assert!((depth - 0.75).abs() < 0.01, "{depth}");
+    }
 }

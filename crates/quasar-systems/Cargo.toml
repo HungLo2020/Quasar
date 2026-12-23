@@ -202,3 +202,50 @@ required-features = ["multiplayer", "physics-3d", "tilemap", "voxel"]
 name = "vehicles"
 required-features = ["vehicles"]
 
+[[test]]
+name = "follow"
+required-features = ["tilemap"]
+
+[[test]]
+name = "liquid"
+required-features = ["liquid", "physics-2d", "tilemap", "water"]
+
+[[test]]
+name = "navigation"
+required-features = ["navigation", "physics-2d", "physics-3d"]
+
+[[test]]
+name = "particles"
+required-features = ["particles"]
+
+[[test]]
+name = "physics"
+required-features = ["physics-2d", "physics-3d"]
+
+[[test]]
+name = "platforms"
+required-features = ["physics-2d", "physics-3d", "tilemap"]
+
+[[test]]
+name = "side_view"
+required-features = ["navigation", "physics-2d", "tilemap"]
+
+[[test]]
+name = "sound"
+required-features = ["sound"]
+
+[[test]]
+name = "sprites"
+required-features = ["sprites"]
+
+[[test]]
+name = "tile_levels"
+required-features = ["liquid", "saves", "tilemap"]
+
+[[test]]
+name = "tile_world"
+required-features = ["physics-2d", "tilemap"]
+
+[[test]]
+name = "tilemap"
+required-features = ["physics-2d", "physics-3d", "tilemap"]

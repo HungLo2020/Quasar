@@ -146,6 +146,11 @@ fn change_weather(
     }
 }
 
+/// Forgets a weather that is gone, though its entity stays.
+fn end_weather(gone: On<Remove<Weather>>, mut commands: Commands) {
+    commands.entity(gone.entity).try_remove::<Changing>();
+}
+
 /// Ends the sounds of a weather that is gone.
 fn end_sounds(gone: On<Remove<Changing>>, all: Query<&Changing>, mut commands: Commands) {
     if let Ok(changing) = all.get(gone.entity) {
@@ -263,6 +268,7 @@ impl Plugin for SkyPlugin {
             .init_resource::<Wind>()
             .add_systems(PreTick, (pass_time, change_weather).chain())
             .add_systems(Extract, look_up.in_set(SkySystems));
+        app.world_mut().add_observer(end_weather);
         app.world_mut().add_observer(end_sounds);
     }
 }
@@ -332,8 +338,22 @@ mod tests {
         step(&mut app, 330.0);
         let kind = &app.world().get::<Weather>(entity).unwrap().kind;
         assert!(["clear", "snow"].contains(&kind.as_str()));
-        app.world_mut().despawn(entity);
-        step(&mut app, 0.1);
-        assert!(files(&mut app).is_empty());
+        let rain = Weather(quasar_outdoors::Weather {
+            file: "w.json".into(),
+            ..quasar_outdoors::Weather::new("rain")
+        });
+        // Whether only the weather goes, or all of it.
+        for whole in [false, true] {
+            app.world_mut().entity_mut(entity).insert(rain.clone());
+            step(&mut app, 0.2);
+            assert_eq!(files(&mut app).len(), 1);
+            if whole {
+                app.world_mut().despawn(entity);
+            } else {
+                app.world_mut().entity_mut(entity).remove::<Weather>();
+            }
+            step(&mut app, 0.1);
+            assert!(files(&mut app).is_empty());
+        }
     }
 }

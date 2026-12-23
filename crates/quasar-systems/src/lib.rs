@@ -29,10 +29,10 @@
 
 #[cfg(feature = "sprites")]
 pub mod animator;
+#[cfg(feature = "terrain")]
+mod changes;
 #[cfg(feature = "content")]
 pub mod content;
-#[cfg(feature = "terrain")]
-mod eye;
 #[cfg(any(
     feature = "particles",
     feature = "sprites",
@@ -41,6 +41,8 @@ mod eye;
     feature = "ui"
 ))]
 mod files;
+#[cfg(any(feature = "water", all(feature = "liquid", feature = "tilemap")))]
+mod floats;
 #[cfg(feature = "terrain")]
 pub mod foliage;
 #[cfg(any(feature = "sprites", feature = "tilemap"))]

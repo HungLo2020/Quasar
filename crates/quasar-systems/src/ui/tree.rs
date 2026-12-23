@@ -8,7 +8,7 @@ use quasar_ui::{
     SliderKeys, SliderOptions, StackDirection, TextMeasure, TextStyle, Theme, Ui, UiText, Vec2,
     Widget,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The component an entity is shown with.
 #[derive(Clone, Debug, PartialEq)]
@@ -170,8 +170,9 @@ pub struct Spec {
     pub tip: Option<UiTip>,
 }
 
-/// The entities to show, panels before what is in them, back to front.
-pub fn collect(entities: &UiEntities) -> Vec<Spec> {
+/// The entities to show, panels before what is in them, back to front. Also
+/// what they were found below of.
+pub fn collect(entities: &UiEntities) -> (Vec<Spec>, HashSet<Entity>) {
     struct Found<'a> {
         entity: Entity,
         parent: Option<Entity>,
@@ -291,7 +292,7 @@ pub fn collect(entities: &UiEntities) -> Vec<Spec> {
             });
         }
     }
-    specs
+    (specs, places.into_keys().collect())
 }
 
 /// A text box shows this for `text`.
@@ -429,6 +430,76 @@ fn widget(entity: Entity, kind: &Kind) -> Widget {
     }
 }
 
+/// How large text is that the layout measures, in points.
+fn text_size(kind: &Kind) -> Option<f32> {
+    let size = match kind {
+        Kind::Label(l) => l.size,
+        Kind::TextBox(t) => t.size,
+        _ => return None,
+    };
+    Some(size.clamp(1.0, 1000.0))
+}
+
+/// Whether two parts have the same place in the tree and differ at most in
+/// what [`adjust`] can change.
+fn is_alike(a: &Spec, b: &Spec) -> bool {
+    let of = |s: &Spec| (s.entity, s.part, s.parent, s.place, s.kind.enabled());
+    of(a) == of(b)
+        && match (&a.kind, &b.kind) {
+            (Kind::Panel(a), Kind::Panel(b)) => {
+                (a.align, a.menu, a.scroll_bar) == (b.align, b.menu, b.scroll_bar)
+            }
+            (Kind::Slider(a), Kind::Slider(b)) => {
+                (a.edit_first, a.key_step) == (b.edit_first, b.key_step)
+            }
+            (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+        }
+}
+
+/// Changes a tree that was built of `old` into that of `new`, if only texts
+/// and looks differ: a score counts up, a bar fills. Returns whether the
+/// layout has to be done again, or `None` if the tree has to be built anew.
+pub fn adjust(
+    ui: &mut Ui,
+    nodes: &[NodeId],
+    [old, new]: [&[Spec]; 2],
+    measure: &dyn TextMeasure,
+    image: impl Fn(&str) -> Vec2,
+) -> Option<bool> {
+    if old.len() != new.len() {
+        return None;
+    }
+    let mut moves = false;
+    for ((old, new), id) in old.iter().zip(new).zip(nodes) {
+        if old == new {
+            continue;
+        }
+        if !is_alike(old, new) {
+            return None;
+        }
+        let wanted = widget(new.entity, &new.kind);
+        if ui.node(*id)?.widget != wanted {
+            if let Widget::Label { text, .. } | Widget::Button { text, .. } = &wanted {
+                ui.set_text(*id, text.clone()).ok()?;
+                moves |= matches!(wanted, Widget::Label { .. });
+            }
+            if ui.node(*id)?.widget != wanted {
+                return None;
+            }
+        }
+        let sizes = [&old.kind, &new.kind].map(|kind| natural(kind, measure, &image));
+        if sizes[0] != sizes[1] {
+            ui.set_content_size(*id, sizes[1]).ok()?;
+            moves = true;
+        }
+        if text_size(&old.kind) != text_size(&new.kind) {
+            ui.set_text_size(*id, text_size(&new.kind)).ok()?;
+            moves = true;
+        }
+    }
+    Some(moves)
+}
+
 /// Builds the tree of `specs`; the nodes are in the same order.
 pub fn build(
     specs: &[Spec],
@@ -506,13 +577,8 @@ pub fn build(
         if let Kind::Slider(s) = &spec.kind {
             let _ = ui.set_slider(id, slider_options(s));
         }
-        let size = match &spec.kind {
-            Kind::Label(l) => Some(l.size),
-            Kind::TextBox(t) => Some(t.size),
-            _ => None,
-        };
-        if let Some(size) = size {
-            let _ = ui.set_text_size(id, Some(size.clamp(1.0, 1000.0)));
+        if let Some(size) = text_size(&spec.kind) {
+            let _ = ui.set_text_size(id, Some(size));
         }
         nodes.push(id);
     }

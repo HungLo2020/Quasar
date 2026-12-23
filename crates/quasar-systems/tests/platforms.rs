@@ -1,5 +1,4 @@
 //! Platforms to jump up onto and ladders to climb.
-#![cfg(all(feature = "tilemap", feature = "physics-2d", feature = "physics-3d"))]
 use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
 use quasar_math::Vec3;
 use quasar_runtime::prelude::*;

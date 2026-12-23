@@ -67,7 +67,7 @@ use quasar_reflect::TypeRegistry;
 use quasar_runtime::{
     App, FrameTime, Input, InputSchedule, Plugin, WindowRequests, WindowSize, WindowState,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use tree::{Kind, Spec};
 
@@ -95,6 +95,8 @@ impl Plugin for UiPlugin {
             .add_message::<UiAction>()
             .add_message::<UiStackMove>()
             .add_systems(InputSchedule, respond.in_set(UiSystems));
+        app.world_mut().add_observer(part_gone);
+        app.world_mut().add_observer(order_gone);
         let mut registry = app.world_mut().resource_mut::<TypeRegistry>();
         macro_rules! register {
             ($($c:ty),*) => {$(
@@ -125,6 +127,48 @@ type Parts = AnyOf<(
     &'static UiSlots,
 )>;
 
+type AnyPart = Or<(
+    With<UiPanel>,
+    With<UiLabel>,
+    With<UiButton>,
+    With<UiPicture>,
+    With<UiBar>,
+    With<UiSlider>,
+    With<UiToggle>,
+    With<UiTextBox>,
+    With<UiChoice>,
+    With<UiSlot>,
+    With<UiSlots>,
+    With<UiStacks>,
+)>;
+
+type ChangedPart = Or<(
+    Changed<UiPanel>,
+    Changed<UiLabel>,
+    Changed<UiButton>,
+    Changed<UiPicture>,
+    Changed<UiBar>,
+    Changed<UiSlider>,
+    Changed<UiToggle>,
+    Changed<UiTextBox>,
+    Changed<UiChoice>,
+    Changed<UiSlot>,
+    Changed<UiSlots>,
+    Changed<UiStacks>,
+    Or<(Changed<UiPlace>, Changed<UiTip>)>,
+)>;
+
+/// Where something is among the others, or what it is called.
+type Moved = Or<(
+    Changed<ChildOf>,
+    Changed<Children>,
+    Changed<InLevel>,
+    Changed<Name>,
+)>;
+
+/// A query only for whether it finds something.
+type Any<'w, 's, F> = Query<'w, 's, (), F>;
+
 /// Everything [`UiScreen`] shows (a system parameter).
 #[derive(SystemParam)]
 pub struct UiEntities<'w, 's> {
@@ -137,6 +181,9 @@ pub struct UiEntities<'w, 's> {
     tips: Query<'w, 's, &'static UiTip>,
     stacks: Query<'w, 's, (Entity, Option<&'static Name>, &'static UiStacks)>,
     effects: Query<'w, 's, &'static UiEffect>,
+    changed: Any<'w, 's, ChangedPart>,
+    moved: Any<'w, 's, (Moved, AnyPart)>,
+    moved_above: Any<'w, 's, Moved>,
 }
 
 impl UiEntities<'_, '_> {
@@ -145,6 +192,21 @@ impl UiEntities<'_, '_> {
     fn is_here(&self, entity: Entity) -> bool {
         let level = self.levels.get(entity).copied().unwrap_or_default();
         level == InLevel::MAIN || self.viewed.as_deref().is_none_or(|v| v.level() == level)
+    }
+
+    /// The level the player sees, and how many parts there are. Neither
+    /// counts as a change of a component.
+    fn seen(&self) -> (InLevel, usize) {
+        let level = self.viewed.as_deref().map_or(InLevel::MAIN, |v| v.level());
+        (level, self.shown.iter().count())
+    }
+
+    /// Whether a component of a part changed since the system that asks ran
+    /// last. `above` are the entities that parts are below of.
+    fn have_changed(&self, above: &HashSet<Entity>) -> bool {
+        !self.changed.is_empty()
+            || !self.moved.is_empty()
+            || above.iter().any(|e| self.moved_above.contains(*e))
     }
 
     fn stacks(&self, entity: Entity) -> Option<&UiStacks> {
@@ -163,6 +225,48 @@ impl UiEntities<'_, '_> {
     fn effect(&self, spec: &Spec) -> Option<&UiEffect> {
         let effect = self.effects.get(spec.entity).ok();
         effect.filter(|_| spec.part == 0)
+    }
+}
+
+/// Something is no longer a part of the UI, or is another one.
+#[allow(clippy::type_complexity)]
+fn part_gone(
+    _: On<
+        Remove<(
+            UiPanel,
+            UiLabel,
+            UiButton,
+            UiPicture,
+            UiBar,
+            UiSlider,
+            UiToggle,
+            UiTextBox,
+            UiChoice,
+            UiSlot,
+            UiSlots,
+            UiStacks,
+            UiPlace,
+            UiTip,
+        )>,
+    >,
+    screen: Option<ResMut<UiScreen>>,
+) {
+    if let Some(mut screen) = screen {
+        screen.stale = true;
+    }
+}
+
+/// Something has no parent or name any more.
+fn order_gone(
+    gone: On<Remove<(ChildOf, Name)>>,
+    parts: Any<AnyPart>,
+    screen: Option<ResMut<UiScreen>>,
+) {
+    if let Some(mut screen) = screen
+        && !screen.stale
+        && (parts.contains(gone.entity) || screen.above.contains(&gone.entity))
+    {
+        screen.stale = true;
     }
 }
 
@@ -200,6 +304,11 @@ pub struct UiPart {
 pub struct UiScreen {
     ui: Ui,
     specs: Vec<Spec>,
+    /// What `specs` were found below of.
+    above: HashSet<Entity>,
+    seen: (InLevel, usize),
+    /// The components have to be looked at again.
+    stale: bool,
     /// The node of each spec.
     nodes: Vec<NodeId>,
     font: UiFont,
@@ -232,6 +341,9 @@ impl Default for UiScreen {
         Self {
             ui,
             specs: Vec::new(),
+            above: HashSet::new(),
+            seen: (InLevel::MAIN, 0),
+            stale: true,
             nodes,
             font: UiFont::default(),
             font_from: None,
@@ -332,8 +444,9 @@ impl UiScreen {
         self.scale
     }
 
-    /// Cuts, copies and pastes text through `clipboard`, such as the
-    /// computer's. Without it, text can be moved between text boxes.
+    /// Cuts, copies and pastes text through `clipboard`. The standard
+    /// renderer gives a game in a window the computer's before `Startup`.
+    /// Without it, text can be moved between text boxes.
     pub fn set_clipboard(&mut self, clipboard: Box<dyn quasar_ui::Clipboard>) {
         self.ui.set_clipboard(clipboard);
     }
@@ -414,6 +527,26 @@ impl UiScreen {
         true
     }
 
+    /// Forgets what is wrong with pictures that `specs` don't have.
+    fn drop_problems(&mut self, specs: &[Spec]) {
+        if self.images.problems().next().is_none() {
+            return;
+        }
+        let used = specs.iter().filter_map(|s| match &s.kind {
+            Kind::Picture(p) => Some(&*p.image),
+            _ => None,
+        });
+        let used: BTreeSet<&str> = used.collect();
+        let problems = self.images.problems().map(|(file, _)| file.to_owned());
+        for file in problems.collect::<Vec<_>>() {
+            if !used.contains(&*file) {
+                self.note(&file, None);
+                // It is told again when it is used again.
+                self.images.retain(|f| f != file);
+            }
+        }
+    }
+
     /// Reads the sizes of the pictures in `specs`; whether one changed.
     fn load_images(&mut self, specs: &[Spec], files: &AssetFiles) -> bool {
         let mut any = false;
@@ -445,13 +578,23 @@ impl UiScreen {
         files: &AssetFiles,
         size: [u32; 2],
     ) {
-        let specs = tree::collect(entities);
-        if specs.is_empty() && self.specs.is_empty() {
+        let seen = entities.seen();
+        let stale = std::mem::take(&mut self.stale) || self.seen != seen;
+        self.seen = seen;
+        let fresh = (stale || entities.have_changed(&self.above)).then(|| {
+            let (specs, above) = tree::collect(entities);
+            self.drop_problems(&specs);
+            self.above = above;
+            specs
+        });
+        let old = std::mem::take(&mut self.specs);
+        let specs = fresh.as_ref().unwrap_or(&old);
+        if specs.is_empty() && old.is_empty() {
             self.size = size;
             return;
         }
         let new_font = self.load_font(settings, files);
-        let new_images = self.load_images(&specs, files);
+        let new_images = self.load_images(specs, files);
         let fit = |axis: usize| {
             let fit = size[axis] as f32 / settings.size[axis];
             if fit.is_finite() { fit } else { 1.0 }
@@ -461,30 +604,40 @@ impl UiScreen {
         (self.size, self.scale) = (size, scale);
         let viewport = Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
         let measure = self.measure.as_ref().expect("the font was loaded");
-        if new_font || new_images || specs != self.specs {
-            let images = &self.images;
-            let image = |path: &str| match path {
-                "" => Vec2::ZERO,
-                path => images.peek(path).copied().unwrap_or(Vec2::new(64.0, 64.0)),
-            };
-            let (mut ui, nodes) = tree::build(&specs, measure, image);
+        let images = &self.images;
+        let image = |path: &str| match path {
+            "" => Vec2::ZERO,
+            path => images.peek(path).copied().unwrap_or(Vec2::new(64.0, 64.0)),
+        };
+        let done = if new_font || new_images {
+            None
+        } else if fresh.is_none() {
+            Some(false)
+        } else {
+            tree::adjust(&mut self.ui, &self.nodes, [&old, specs], measure, image)
+        };
+        if let Some(moves) = done {
+            if moves || resized {
+                self.ui.layout(viewport, scale, Edges::ZERO, measure);
+            }
+        } else {
+            let (mut ui, nodes) = tree::build(specs, measure, image);
             let menu = specs
                 .iter()
                 .rposition(|s| matches!(&s.kind, Kind::Panel(p) if p.menu));
             ui.set_modal(menu.map(|i| nodes[i]));
             ui.layout(viewport, scale, Edges::ZERO, measure);
             ui.carry_from(&self.ui);
-            for (from, to) in self.same_panels(&specs, &nodes) {
+            for (from, to) in self.same_panels(&old, specs, &nodes) {
                 let scroll = self.ui.node(from).map_or(Vec2::ZERO, |n| n.scroll);
                 let _ = ui.set_scroll(to, scroll);
             }
             let unused = Box::new(quasar_ui::MemoryClipboard::default());
             ui.set_clipboard(self.ui.replace_clipboard(unused));
-            (self.ui, self.specs, self.nodes) = (ui, specs, nodes);
-            self.ui.layout(viewport, scale, Edges::ZERO, measure);
-        } else if resized {
+            (self.ui, self.nodes) = (ui, nodes);
             self.ui.layout(viewport, scale, Edges::ZERO, measure);
         }
+        self.specs = fresh.unwrap_or(old);
         self.place_effects(entities);
         self.check_held(entities);
         // Outside menus the keyboard is the game's, except while typing.
@@ -514,11 +667,14 @@ impl UiScreen {
     }
 
     /// Scrolled panels that are still there: their old and new nodes.
-    fn same_panels(&self, specs: &[Spec], nodes: &[NodeId]) -> Vec<(NodeId, NodeId)> {
+    fn same_panels(&self, old: &[Spec], specs: &[Spec], nodes: &[NodeId]) -> Vec<(NodeId, NodeId)> {
         let scrolls = |s: &Spec| matches!(&s.kind, Kind::Panel(p) if p.scroll);
         let new = specs.iter().zip(nodes).filter(|(s, _)| scrolls(s));
-        new.filter_map(|(s, to)| Some((self.node(s.entity)?, *to)))
-            .collect()
+        new.filter_map(|(s, to)| {
+            let from = old.iter().position(|o| o.entity == s.entity)?;
+            Some((*self.nodes.get(from)?, *to))
+        })
+        .collect()
     }
 
     /// Whether the focused control is a text box.
@@ -865,6 +1021,8 @@ fn respond(
         let (events, wishes) = screen.input(&mut input.0, captured, dt, &set.p0());
         moves.write_batch(wishes);
         let (sliders, toggles, boxes, choices) = &mut set.p1();
+        // This system doesn't see what it changes itself.
+        screen.stale |= !events.is_empty();
         for event in events {
             let (entity, kind) = match event {
                 UiEvent::Pressed(action) => {

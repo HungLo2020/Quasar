@@ -46,6 +46,7 @@
 //! * [`follow`]: a 2D camera that keeps up with a node (`FollowCamera`)
 //! * [`vehicle`]: cars and rovers (`Vehicle`, `Wheel`), seats and a camera
 //!   that keeps up.
+//! * [`view`]: which camera the player looks through.
 //! * [`assets`]: where the game's asset files are.
 //!
 //! [`ComponentsPlugin`] registers the types and adds transform propagation,
@@ -102,6 +103,7 @@ pub mod tilemap;
 pub mod transform;
 pub mod ui;
 pub mod vehicle;
+pub mod view;
 pub mod voxel;
 pub mod water;
 
@@ -135,6 +137,7 @@ pub use terrain::{Foliage, FoliageQuality, LoosePlant, Terrain};
 pub use tilemap::{TileMap, TileViewer, TileWorld};
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
 pub use vehicle::{ChaseCamera, Seat, Sitting, Vehicle, VehicleState, Wheel, WheelState};
+pub use view::Viewpoint;
 pub use voxel::{VoxelViewer, VoxelWorld};
 pub use water::{Water, WaterQuality};
 

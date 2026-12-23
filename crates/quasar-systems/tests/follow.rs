@@ -1,5 +1,4 @@
 //! A 2D camera comes after the player and stays in the level.
-#![cfg(feature = "tilemap")]
 use quasar_components::{
     AssetRoot, Camera, ComponentsPlugin, FollowCamera, GlobalTransform, Motion, Transform,
 };

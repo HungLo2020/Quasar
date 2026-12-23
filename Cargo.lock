@@ -4291,6 +4291,7 @@ dependencies = [
  "quasar-voxel",
  "quasar-voxel-view",
  "quasar-voxel-world",
+ "quasar-window",
  "serde",
  "serde_json",
  "tempfile",

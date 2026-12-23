@@ -1,9 +1,9 @@
 //! Liquid in tile maps, and what floats on it.
-#![cfg(all(feature = "liquid", feature = "tilemap", feature = "physics-2d"))]
 use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
 use quasar_runtime::prelude::*;
 use quasar_systems::physics::*;
 use quasar_systems::tilemap::*;
+use quasar_systems::water::Water;
 use std::path::Path;
 use std::time::Duration;
 
@@ -284,4 +284,41 @@ fn a_world_saves_what_flows_and_goes_on_later() {
     assert_eq!(grid.liquid(12, 37).amount(), FULL);
     assert!((740..=760).contains(&grid.liquid(85, 36).amount()));
     app.shutdown();
+}
+
+#[test]
+fn tiles_and_a_lake_agree_on_what_is_in_them() {
+    let dir = tempfile::tempdir().unwrap();
+    write_map(dir.path(), &["#~~~~#", "#~~~~#", "######"], false);
+    let mut app = game(dir.path());
+    let map = spawn_map(&mut app);
+    let world = app.world_mut();
+    let mut lake = Water::lake([10.0; 2]);
+    lake.kind = "lake".into();
+    world.spawn((lake, Transform::from_xyz(100.0, 0.0, 0.0)));
+    let mut thing = |x: f32| {
+        let at = Transform::from_xyz(x, -1.0, 0.0);
+        world.spawn((Floats::new(0.0), at)).id()
+    };
+    let (hero, boat) = (thing(2.5), thing(100.0));
+    app.startup();
+    let touched = |app: &mut App| {
+        let mut all = Vec::new();
+        for _ in 0..10 {
+            run(app, 1);
+            let new = messages::<LiquidTouched>(app).into_iter();
+            all.extend(new.map(|t| (t.entity, t.liquid, t.entered)));
+        }
+        all.sort_by_key(|t| t.1 != "water");
+        all
+    };
+    let into = [(hero, "water".into(), true), (boat, "lake".into(), true)];
+    assert_eq!(touched(&mut app), into);
+    // It leaves with the map.
+    app.world_mut().despawn(map);
+    assert_eq!(touched(&mut app), [(hero, "water".into(), false)]);
+    assert_eq!(
+        *app.world().get::<InLiquid>(hero).unwrap(),
+        InLiquid::default()
+    );
 }

@@ -333,6 +333,7 @@ fn spawn(world: &mut World, from: Entity, piece: Voxels, center: Option<Vec3>) -
     let started = world.get::<Started>(from).zip(settings.as_ref());
     let started = started.map(|(old, settings)| Started {
         from: settings.clone(),
+        failed: None,
         blocks: old.blocks,
         listed: old.listed.clone(),
         looked: Instant::now(),

@@ -509,6 +509,13 @@ impl Physics {
         each!(&self.simulation, s => s.center_of_mass(entity))
     }
 
+    /// The middle and half the size of an entity's [`Collider`], from the
+    /// entity and turned with it, if it has one yet.
+    #[cfg(any(feature = "water", all(feature = "liquid", feature = "tilemap")))]
+    pub(crate) fn bounds(&self, entity: Entity) -> Option<(Vec3, Vec3)> {
+        each!(&self.simulation, s => s.bounds(entity))
+    }
+
     /// Rapier's 2D world, for what the components don't cover.
     #[cfg(feature = "physics-2d")]
     pub fn dim2(&self) -> Option<&quasar_physics::dim2::PhysicsWorld> {

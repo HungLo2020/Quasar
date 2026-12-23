@@ -82,31 +82,38 @@
 //! ```
 
 mod grids;
+#[cfg(feature = "voxel-tools")]
+mod inspect;
 mod lighting;
+mod space;
+mod start;
 
 pub use grids::{VoxelGrids, VoxelHit, VoxelSplit, split_off};
+#[cfg(feature = "voxel-tools")]
+pub use inspect::{inspect, inspect_in};
 pub use lighting::{VoxelLight, VoxelLighting, light_at};
 pub use quasar_components::voxel::*;
 pub use quasar_voxel_world::live::{
     BlockSet, CellLight, ChunkState, FarGround, MeshFeed, VoxelChanges, VoxelSetup, Voxels,
     VoxelsConfig,
 };
+pub use space::{CellSpace, cell_at, placed};
+pub use start::{create, has_same_blocks, lend, take_back};
 
 use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::render::{Camera, PreviewEye};
 use quasar_components::{
-    AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Transform, ViewedLevel,
+    AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Viewpoint,
 };
 use quasar_ecs::__bevy as bevy_ecs;
 use quasar_ecs::prelude::*;
-use quasar_math::{Affine3A, DMat3, DVec3, IVec3, Vec3};
+use quasar_math::Vec3;
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::{
     App, Clock, EngineJobs, Extract, Plugin, TickDeadline, TickEnd, TimeSource, WindowState,
 };
-use quasar_voxel::{ChannelId, Chunk, ChunkLayout, Cube16, Face, Schema, VoxelSource};
-use quasar_voxel_mesh::{Column, ColumnSampler};
-use quasar_voxel_world::live::{EDGE, Viewer};
+use quasar_voxel_world::live::Viewer;
+use start::{Parts, Started, start};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -210,8 +217,8 @@ impl Default for VoxelTerrains {
         };
         terrains
             .add("", |_, setup| Ok(setup))
-            .add("flat", |_, setup| ground(setup, None))
-            .add("hills", |world, setup| ground(setup, Some(world.seed)));
+            .add("flat", |_, setup| Ok(setup.with_flat_ground()))
+            .add("hills", |world, setup| Ok(setup.with_hills(world.seed)));
         terrains
     }
 }
@@ -232,7 +239,7 @@ impl VoxelTerrains {
 
     /// Changes the setup of every world, whatever its terrain, after what
     /// [`add`](Self::add) got has made it: for a game with
-    /// [light rules](VoxelSetup::with_light), a [`VoxelSource`] or a
+    /// [light rules](VoxelSetup::with_light), a [`VoxelSource`](quasar_voxel::VoxelSource) or a
     /// [mesher](VoxelSetup::with_mesher) of its own. The other parts stay
     /// Quasar's.
     pub fn always(
@@ -308,260 +315,15 @@ pub(crate) fn begin_with(
     let blocks = files.zip(world.get_resource::<AssetRoot>());
     let started = Started {
         blocks: blocks.and_then(|(files, root)| files.revision(root, &of)),
-        listed: listed_in(world).cloned(),
+        listed: start::listed_in(world).cloned(),
         looked: Instant::now(),
         from: of,
+        failed: None,
     };
     let mut entity = world.entity_mut(entity);
     entity.remove::<(RestoredBlocks, VoxelProblem)>();
     entity.insert((started, voxels));
     Ok(())
-}
-
-/// What a [`Voxels`] was started from.
-#[derive(Component)]
-struct Started {
-    from: VoxelWorld,
-    /// Which reading of the block file it is.
-    blocks: Option<u64>,
-    /// The blocks of the game's content as they were.
-    listed: Option<Arc<BlockSet>>,
-    looked: Instant,
-}
-
-impl Started {
-    /// Whether `now` asks for another world, and not just another look.
-    fn is_other(&self, now: &VoxelWorld) -> bool {
-        !has_same_blocks(&self.from, now) || self.from.changes != now.changes
-    }
-}
-
-/// Whether two [`VoxelWorld`]s have the same ground made of the same
-/// blocks. What was built in them and how they look may differ.
-pub fn has_same_blocks(a: &VoxelWorld, b: &VoxelWorld) -> bool {
-    let made_of = |w: &VoxelWorld| {
-        let VoxelWorld {
-            blocks,
-            terrain,
-            seed,
-            bottom,
-            height,
-            sky,
-            whole,
-            ..
-        } = w.clone();
-        (blocks, terrain, seed, bottom, height, sky, whole)
-    };
-    made_of(a) == made_of(b)
-}
-
-/// Makes the blocks of a [`VoxelWorld`] without an entity for them, for
-/// tools: with the terrains and the asset folder that `world` has.
-pub fn create(world: &World, of: &VoxelWorld) -> Result<Voxels, String> {
-    let (Some(root), Some(terrains), Some(files)) = (
-        world.get_resource::<AssetRoot>(),
-        world.get_resource::<VoxelTerrains>(),
-        world.get_resource::<BlockFiles>(),
-    ) else {
-        return Err("the game has no VoxelPlugin".into());
-    };
-    let parts = Parts {
-        root: &root.0,
-        terrains,
-        pool: world.get_resource(),
-        listed: listed_in(world),
-        files,
-    };
-    start(of, &parts, false)
-}
-
-/// Gives an entity with a [`VoxelWorld`] blocks that were made elsewhere
-/// (or why there are none), instead of its own. They take part in the next
-/// `Extract` as if [`VoxelPlugin`] had started them.
-/// [`take_back`] returns them.
-pub fn lend(world: &mut World, entity: Entity, voxels: Result<Voxels, String>) {
-    let Some(from) = world.get::<VoxelWorld>(entity).cloned() else {
-        return;
-    };
-    let listed = listed_in(world).cloned();
-    let files = world.get_resource::<BlockFiles>();
-    let blocks = files
-        .zip(world.get_resource::<AssetRoot>())
-        .and_then(|(files, root)| files.revision(&root.0, &from));
-    let mut entity = world.entity_mut(entity);
-    entity.insert(Started {
-        from,
-        blocks,
-        listed,
-        looked: Instant::now(),
-    });
-    match voxels {
-        Ok(voxels) => entity.insert(voxels).remove::<VoxelProblem>(),
-        Err(e) => entity.insert(VoxelProblem(e)).remove::<Voxels>(),
-    };
-}
-
-/// Takes the blocks that [`lend`] gave away.
-pub fn take_back(world: &mut World, entity: Entity) -> Option<Voxels> {
-    let mut entity = world.get_entity_mut(entity).ok()?;
-    entity.remove::<Started>();
-    entity.take::<Voxels>()
-}
-
-/// What a tool wants to know about one cell of a block world, as JSON. As
-/// the remote query `voxel.inspect` (feature `voxel-tools`) it works in any
-/// running game.
-///
-/// `args` has a `cell`, or a ray from `origin` along `direction` for the
-/// block it hits; and the `node` of the world when there are several.
-#[cfg(feature = "voxel-tools")]
-pub fn inspect(world: &mut World, args: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let node = args.get("node").and_then(serde_json::Value::as_str);
-    let mut found = world.query::<(
-        Entity,
-        &Voxels,
-        &GlobalTransform,
-        Option<&quasar_scene::ecs::SceneId>,
-    )>();
-    let mut worlds = found
-        .iter(world)
-        .filter(|(.., id)| node.is_none_or(|n| id.is_some_and(|i| i.0 == n)));
-    let (_, voxels, at, _) = worlds
-        .next()
-        .ok_or("there is no such block world running")?;
-    if worlds.next().is_some() {
-        return Err("there are several block worlds: name the 'node' of one".into());
-    }
-    inspect_in(voxels, &at.0, args)
-}
-
-/// [`inspect`] for one block world that is at `at`.
-#[cfg(feature = "voxel-tools")]
-pub fn inspect_in(
-    voxels: &Voxels,
-    at: &Affine3A,
-    args: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    use serde_json::json;
-    let cell = match args.get("cell") {
-        Some(cell) => {
-            let cell = serde_json::from_value::<[i32; 3]>(cell.clone());
-            IVec3::from(cell.map_err(|_| "'cell' must be [x, y, z] integers")?)
-        }
-        None => {
-            let mut ray = [Vec3::ZERO; 2];
-            for (value, key) in ray.iter_mut().zip(["origin", "direction"]) {
-                let numbers = args.get(key).cloned().unwrap_or_default();
-                let numbers = serde_json::from_value::<[f32; 3]>(numbers)
-                    .ok()
-                    .ok_or("give a 'cell', or 'origin' and 'direction' [x, y, z]")?;
-                *value = numbers.into();
-            }
-            let space = CellSpace::of(&GlobalTransform(*at));
-            match space.raycast(voxels, ray[0], ray[1], 4096.0, |_| true) {
-                Some(hit) => hit.voxel,
-                None => return Ok(serde_json::Value::Null),
-            }
-        }
-    };
-    let chunk = cell.div_euclid(IVec3::splat(EDGE));
-    let light = voxels.light(cell);
-    let def = voxels.blocks().catalog.get(voxels.block(cell));
-    let anchor =
-        voxels
-            .blocks()
-            .catalog
-            .anchor_of(voxels.volume(), voxels.channels().blocks(), cell);
-    let stats = voxels.stats();
-    let data = voxels.volume().chunk(chunk);
-    Ok(json!({
-        "cell": cell.to_array(),
-        "block": voxels.name(cell),
-        "turn": voxels.orientation(cell).0,
-        "anchor": anchor.map(|a| a.to_array()),
-        "solid": def.is_some_and(|d| d.collision),
-        "light": {"block": light.block, "color": light.color, "sky": light.sky},
-        "chunk": {
-            "at": chunk.to_array(),
-            "state": match voxels.chunk_state(chunk) {
-                ChunkState::NotLoaded => "not loaded",
-                ChunkState::Loading => "loading",
-                ChunkState::Loaded => "loaded",
-            },
-            "edited": data.is_some_and(Chunk::is_edited),
-        },
-        "world": {"columns": stats.columns, "chunks": stats.chunks, "waiting": stats.pending_meshes},
-    }))
-}
-
-/// What worlds are started with.
-struct Parts<'a> {
-    root: &'a AssetFiles,
-    terrains: &'a VoxelTerrains,
-    pool: Option<&'a EngineJobs>,
-    listed: Option<&'a Arc<BlockSet>>,
-    files: &'a BlockFiles,
-}
-
-/// Starts a world.
-fn start(world: &VoxelWorld, parts: &Parts, wait: bool) -> Result<Voxels, String> {
-    let Parts {
-        root,
-        terrains,
-        pool,
-        listed,
-        files,
-    } = *parts;
-    let of = |file: &str, e: String| format!("{file}: {e}");
-    let blocks = match (world.blocks.is_empty(), listed) {
-        (true, Some(listed)) => listed.clone(),
-        (true, None) => Arc::new(BlockSet::new()),
-        _ => {
-            let (blocks, _) = files.read(root, &world.blocks);
-            blocks.map_err(|e| of(&world.blocks, e))?
-        }
-    };
-    let build = terrains.kinds.get(&world.terrain).ok_or_else(|| {
-        let known: Vec<_> = terrains.names().filter(|n| !n.is_empty()).collect();
-        format!(
-            "there is no terrain called \"{}\"; there is {}",
-            world.terrain,
-            known.join(", ")
-        )
-    })?;
-    let mut setup = build(world, VoxelSetup::new(blocks))?;
-    for change in &terrains.always {
-        setup = change(world, setup)?;
-    }
-    if setup.blocks.is_empty() {
-        return Err("the voxel world has no block file, or no blocks in it".into());
-    }
-    if setup.pool.is_none() {
-        setup.pool = pool.map(|p| p.0.clone());
-    }
-    let mut voxels = Voxels::new(
-        setup,
-        VoxelsConfig {
-            bottom: world.bottom,
-            // No more than can be loaded on any machine.
-            height: world.height.clamp(1, 4096),
-            sky: world.sky,
-            whole: world.whole,
-            wait,
-            ..VoxelsConfig::default()
-        },
-    );
-    // Without the file, nothing was built yet.
-    if !world.changes.is_empty() && root.exists(&world.changes) {
-        let text = root.read_text(&world.changes);
-        let text = text.map_err(|e| of(&world.changes, e.to_string()))?;
-        VoxelChanges::from_json(&text)
-            .and_then(|changes| voxels.apply_changes(&changes))
-            .map_err(|e| of(&world.changes, e))?;
-        // It stays as it was made.
-        voxels.keep_together();
-    }
-    Ok(voxels)
 }
 
 /// Whether no ticks go by: a tool shows the scene, or the game is paused.
@@ -574,7 +336,7 @@ fn is_still(clock: Res<Clock>, eye: Option<Res<PreviewEye>>) -> bool {
 type Viewers = Vec<(Vec3, Option<Vec3>, u32)>;
 
 type Watchers<'w, 's> = (
-    Option<Res<'w, PreviewEye>>,
+    Viewpoint<'w, 's>,
     Query<
         'w,
         's,
@@ -584,40 +346,27 @@ type Watchers<'w, 's> = (
             &'static InLevel,
         ),
     >,
-    Query<
-        'w,
-        's,
-        (
-            &'static Camera,
-            &'static GlobalTransform,
-            &'static InLevel,
-            Has<Elsewhere>,
-        ),
-    >,
-    Option<Res<'w, ViewedLevel>>,
+    Query<'w, 's, (&'static Camera, &'static GlobalTransform, &'static InLevel), With<Elsewhere>>,
+    Option<Res<'w, PreviewEye>>,
 );
 
-fn watching((eye, viewers, cameras, viewed): &Watchers, level: InLevel) -> Viewers {
+fn watching((view, viewers, others, eye): &Watchers, level: InLevel) -> Viewers {
     let place = |at: &GlobalTransform| Vec3::from(at.0.translation);
     let mut list: Viewers = viewers
         .iter()
         .filter(|(_, _, l)| **l == level)
         .map(|(v, at, _)| (place(at), None, v.distance))
         .collect();
-    let viewed = viewed.as_deref().map_or(InLevel::MAIN, ViewedLevel::level);
-    if let Some(eye) = eye.as_deref().filter(|_| viewed == level) {
+    if let Some(eye) = eye.as_deref().filter(|_| view.level() == level) {
         list.push((Vec3::from_array(eye.position), None, 0));
     }
     if list.is_empty() {
-        let active = cameras
-            .iter()
-            .filter(|(c, _, l, _)| c.active && **l == level);
-        // Through one of them we look, and through the rest other players.
-        let (others, ours): (Vec<_>, Vec<_>) = active.partition(|(.., elsewhere)| *elsewhere);
-        let first = ours.into_iter().min_by_key(|(c, ..)| c.order);
+        // Through one of ours we look, and other players through theirs.
+        let ours = view.camera_in(level).map(|c| c.place);
+        let others = others.iter().filter(|(c, _, l)| c.active && **l == level);
         let ahead = |at: &GlobalTransform| at.0.transform_vector3(Vec3::NEG_Z);
-        let all = first.into_iter().chain(others);
-        list.extend(all.map(|(_, at, ..)| (place(at), Some(ahead(at)), 0)));
+        let all = ours.into_iter().chain(others.map(|(_, at, _)| *at));
+        list.extend(all.map(|at| (place(&at), Some(ahead(&at)), 0)));
     }
     list.retain(|v| v.0.is_finite());
     // The same whatever order the entities are stored in.
@@ -638,14 +387,6 @@ type Found<'a> = (
     Option<&'a VoxelProblem>,
     Option<&'a RestoredBlocks>,
 );
-
-#[cfg_attr(not(feature = "content"), expect(unused_variables))]
-fn listed_in(world: &World) -> Option<&Arc<BlockSet>> {
-    #[cfg(feature = "content")]
-    return world.get_resource::<crate::content::Content>()?.blocks();
-    #[cfg(not(feature = "content"))]
-    None
-}
 
 /// The blocks of the game's content, for worlds that name no file.
 #[derive(quasar_ecs::system::SystemParam)]
@@ -696,7 +437,7 @@ fn load(
         return;
     }
     let real = matches!(time.as_deref(), Some(TimeSource::Real));
-    let wait = match (&watchers.0, *loading) {
+    let wait = match (&watchers.3, *loading) {
         (Some(eye), _) => eye.wait,
         (_, VoxelLoading::Automatic) => !(real && (window.is_some() || server.is_some())),
         (_, loading) => loading == VoxelLoading::Wait,
@@ -706,7 +447,7 @@ fn load(
         let viewers = &*seen
             .entry(*level)
             .or_insert_with(|| watching(&watchers, *level));
-        let mut old = None;
+        let (mut old, mut from) = (None, world.clone());
         // What was saved waits until the mistake is gone.
         if restored.is_some()
             && let Some(started) = &started
@@ -727,7 +468,7 @@ fn load(
             if fresh && !wait && started.looked.elapsed() > RETRY {
                 started.looked = Instant::now();
                 // It has a mistake in it, or was edited.
-                fresh = voxels.is_some() && files.revision(&root, world) == started.blocks;
+                fresh = problem.is_none() && files.revision(&root, world) == started.blocks;
             }
             if fresh {
                 if let Some(mut voxels) = voxels {
@@ -735,7 +476,10 @@ fn load(
                 }
                 continue;
             }
-            old = voxels.map(|v| (v.changes(), started.from.changes == world.changes));
+            if let Some(voxels) = voxels {
+                old = Some((voxels.changes(), started.from.changes == world.changes));
+                from = started.from.clone();
+            }
         }
         let blocks = files.revision(&root, world);
         let designed = match restored {
@@ -776,8 +520,14 @@ fn load(
             Ok(new)
         });
         let mut entity = commands.entity(entity);
+        // What runs stays until the mistake is gone.
+        let (from, failed) = match &made {
+            Ok(_) => (world.clone(), None),
+            Err(_) => (from, Some(world.clone())),
+        };
         entity.insert(Started {
-            from: world.clone(),
+            from,
+            failed,
             blocks,
             listed: listed.cloned(),
             looked: Instant::now(),
@@ -879,235 +629,26 @@ fn step(
     }
 }
 
-/// From the world to a voxel world's cells. All zeros for one that is
-/// squashed flat.
-fn inverse(at: &GlobalTransform) -> Affine3A {
-    let inverse = at.0.inverse();
-    if inverse.is_finite() {
-        inverse
-    } else {
-        Affine3A::ZERO
-    }
-}
-
 fn mesh(mut worlds: Query<(&mut Voxels, &GlobalTransform, &InLevel)>, watchers: Watchers) {
     if worlds.is_empty() {
         return;
     }
-    let preview = watchers.0.as_deref();
-    let viewed = watchers.3.as_deref().copied().unwrap_or_default();
-    let eye = match preview {
-        Some(eye) => Vec3::from_array(eye.position),
-        None => {
-            let all = watching(&watchers, viewed.level());
-            all.first().map_or(Vec3::ZERO, |v| v.0)
-        }
-    };
+    let (view, wait) = (&watchers.0, watchers.0.waits());
+    let eye = view.eye().filter(|e| e.is_finite());
+    let eye = eye.unwrap_or_else(|| {
+        let all = watching(&watchers, view.level());
+        all.first().map_or(Vec3::ZERO, |v| v.0)
+    });
     for (mut voxels, at, level) in &mut worlds {
         // Nobody sees the others.
-        if !viewed.shows(Some(level)) {
+        if *level != view.level() {
             continue;
         }
         let eye = CellSpace::of(at).exact(eye);
-        if preview.is_some_and(|p| p.wait) {
+        if wait {
             voxels.mesh_all(eye);
         } else {
             voxels.mesh(eye);
         }
-    }
-}
-
-/// The ground of the terrains `flat` and `hills`: the first block of the
-/// file on top, the second below it.
-struct Ground {
-    block: ChannelId<u16>,
-    top: u16,
-    below: u16,
-    /// The tiles on top of the first block and at its sides.
-    tiles: [u32; 2],
-    /// `None` is flat.
-    seed: Option<u64>,
-}
-
-fn ground(setup: VoxelSetup, seed: Option<u64>) -> Result<VoxelSetup, String> {
-    let blocks = setup.blocks.len() as u16;
-    let top = 1.min(blocks - 1);
-    let tiles = setup.blocks.catalog.get(top).map(|b| b.materials);
-    let tiles = tiles.unwrap_or_default();
-    let source = Arc::new(Ground {
-        block: setup.channels.block,
-        top,
-        below: 2.min(blocks - 1),
-        tiles: [Face::PosY, Face::PosX].map(|f| tiles[f as usize]),
-        seed,
-    });
-    Ok(VoxelSetup {
-        source: Some(source.clone()),
-        far: Some(FarGround::Heights(source)),
-        ..setup
-    })
-}
-
-impl ColumnSampler for Ground {
-    fn sample(&self, x: i32, z: i32, step: i32) -> Column {
-        Column {
-            height: self.height(x + step / 2, z + step / 2) - 1,
-            top: self.tiles[0],
-            side: self.tiles[1],
-        }
-    }
-}
-
-/// How thick the layer of the first block is.
-const TOPSOIL: i32 = 3;
-
-impl Ground {
-    /// The first cell above the ground.
-    fn height(&self, x: i32, z: i32) -> i32 {
-        let Some(seed) = self.seed else { return 0 };
-        let mut height = 0.0;
-        for (i, (size, rise)) in [(128, 26.0), (48, 10.0), (14, 2.5)].into_iter().enumerate() {
-            let corner = |x: i32, z: i32| {
-                let mut h = seed ^ (i as u64) << 60;
-                for v in [x, z] {
-                    h = (h ^ v as u32 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-                    h ^= h >> 29;
-                }
-                (h >> 40) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
-            };
-            let (cx, cz) = (x.div_euclid(size), z.div_euclid(size));
-            let smooth = |v: i32| {
-                let t = (v.rem_euclid(size) as f32 + 0.5) / size as f32;
-                t * t * (3.0 - 2.0 * t)
-            };
-            let (tx, tz) = (smooth(x), smooth(z));
-            let near = corner(cx, cz) * (1.0 - tx) + corner(cx + 1, cz) * tx;
-            let far = corner(cx, cz + 1) * (1.0 - tx) + corner(cx + 1, cz + 1) * tx;
-            height += (near * (1.0 - tz) + far * tz) * rise;
-        }
-        height.round() as i32
-    }
-}
-
-impl VoxelSource<Cube16> for Ground {
-    fn generate(&self, schema: &Schema, at: IVec3, _: u32, chunk: &mut Chunk<Cube16>) {
-        let corner = at * EDGE;
-        let heights: Vec<i32> = (0..EDGE * EDGE)
-            .map(|i| self.height(corner.x + i % EDGE, corner.z + i / EDGE) - corner.y)
-            .collect();
-        if heights.iter().all(|h| *h <= 0) {
-            return;
-        }
-        if heights.iter().all(|h| *h - TOPSOIL >= EDGE) {
-            chunk.fill(self.block, self.below);
-            return;
-        }
-        let cells: Vec<u16> = (0..Cube16::VOLUME)
-            .map(|i| {
-                let cell = Cube16::local(i).as_ivec3();
-                match heights[(cell.x + cell.z * EDGE) as usize] - cell.y {
-                    ..=0 => quasar_voxel::AIR,
-                    1..=TOPSOIL => self.top,
-                    _ => self.below,
-                }
-            })
-            .collect();
-        chunk.write_all(schema, self.block, &cells);
-    }
-}
-
-/// The cell of a voxel world that a point in the game's world is in.
-pub fn cell_at(at: &GlobalTransform, point: Vec3) -> IVec3 {
-    CellSpace::of(at).cell_at(point)
-}
-
-/// How a voxel world's cells and the numbers of the game's world belong
-/// together. Billions of cells from the first one, 32-bit numbers no longer
-/// tell one cell from the next; this counts from a [`base`](Self::base) near
-/// the game's own zero.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CellSpace {
-    /// The cell that others are counted from: a chunk's corner. It is
-    /// (0, 0, 0) unless that is far away.
-    pub base: IVec3,
-    /// From cells, counted from the base, to the game's world.
-    pub place: Affine3A,
-    /// From the game's world to cells counted from the base. All zeros for a
-    /// world that is squashed flat.
-    pub inside: Affine3A,
-}
-
-impl CellSpace {
-    /// For the voxel world at `at`.
-    pub fn of(at: &GlobalTransform) -> Self {
-        /// Closer than this, nothing is lost by counting from the first.
-        const NEAR: f64 = 4096.0;
-        let own = Self {
-            base: IVec3::ZERO,
-            place: at.0,
-            inside: inverse(at),
-        };
-        let turn = DMat3::from_cols(
-            at.0.matrix3.x_axis.as_dvec3(),
-            at.0.matrix3.y_axis.as_dvec3(),
-            at.0.matrix3.z_axis.as_dvec3(),
-        );
-        let from = at.translation().as_dvec3();
-        let middle = turn.inverse() * -from;
-        if !middle.is_finite() || middle.abs().max_element() < NEAR {
-            return own;
-        }
-        let edge = f64::from(EDGE);
-        let base = (middle / edge).round() * edge;
-        let corner = from + turn * base;
-        let place = Affine3A {
-            translation: corner.as_vec3a(),
-            ..at.0
-        };
-        Self {
-            base: base.as_ivec3(),
-            place,
-            inside: inverse(&GlobalTransform(place)),
-        }
-    }
-
-    /// The cell that a point in the game's world is in.
-    pub fn cell_at(&self, point: Vec3) -> IVec3 {
-        self.base + self.inside.transform_point3(point).floor().as_ivec3()
-    }
-
-    /// Where a point in the game's world is among the cells, exactly.
-    pub fn exact(&self, point: Vec3) -> DVec3 {
-        self.base.as_dvec3() + self.inside.transform_point3(point).as_dvec3()
-    }
-
-    /// Where the corner of a cell is in the game's world.
-    pub fn corner_of(&self, cell: IVec3) -> Vec3 {
-        self.place.transform_point3((cell - self.base).as_vec3())
-    }
-
-    /// The first cell along a ray in the game's world whose block `wanted`
-    /// says yes to. `reach` and the hit's distance are in cells.
-    pub fn raycast(
-        &self,
-        voxels: &Voxels,
-        from: Vec3,
-        direction: Vec3,
-        reach: f32,
-        wanted: impl Fn(u16) -> bool,
-    ) -> Option<quasar_voxel::RayHit> {
-        let from = self.inside.transform_point3(from);
-        let along = self.inside.transform_vector3(direction);
-        voxels.raycast_from(self.base, from, along, reach, wanted)
-    }
-}
-
-/// A [`Transform`] that puts a voxel world's cell (0, 0, 0) at `corner`,
-/// with blocks of `size`.
-pub fn placed(corner: Vec3, size: f32) -> Transform {
-    Transform {
-        translation: corner,
-        scale: Vec3::splat(size),
-        ..Transform::default()
     }
 }

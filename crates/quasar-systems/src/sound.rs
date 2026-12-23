@@ -36,13 +36,13 @@ pub use quasar_components::sound::*;
 use quasar_assets::{AssetCache, AssetFiles, ReadAhead};
 use quasar_audio::{
     AudioError, AudioResult, BusId, Clip, Listener, LoopMode, Mixer, MixerConfig, MultichannelMode,
-    PlaybackConfig, SoundSource, SpatialConfig, SpatialGain, SpatialModel, SpatialModelKind,
-    StreamSource, VoiceHandle, VoiceStatus, evaluate_spatial,
+    PlaybackConfig, Reach, SoundSource, SpatialConfig, SpatialModelKind, StreamSource, VoiceHandle,
+    VoiceStatus,
 };
 use quasar_components::multiplayer::Elsewhere;
-use quasar_components::render::{Camera, Projection};
+use quasar_components::render::Projection;
 use quasar_components::{
-    AssetRoot, DrawnTransforms, GlobalTransform, InLevel, Preloads, ViewedLevel,
+    AssetRoot, DrawnTransforms, GlobalTransform, InLevel, Preloads, ViewedLevel, Viewpoint,
 };
 use quasar_ecs::prelude::*;
 use quasar_reflect::TypeRegistry;
@@ -94,8 +94,6 @@ const STREAMED: u64 = 256 * 1024;
 /// How long a missing sound card is left alone.
 #[cfg(feature = "sound-device")]
 const RETRY: Duration = Duration::from_secs(3);
-/// The part of [`Sound::reach`] around a sound where it is at its loudest.
-const NEAR: f32 = 0.05;
 
 /// What sounds are played with.
 enum Output {
@@ -487,33 +485,6 @@ fn sane(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
-/// Quieter with distance, silent from `reach` on.
-struct Reach(f32);
-
-impl SpatialModel for Reach {
-    fn evaluate(&self, listener: &Listener, emitter: [f32; 3]) -> SpatialGain {
-        let linear = SpatialModelKind::Linear {
-            min_distance: self.0 * NEAR,
-            max_distance: self.0,
-        };
-        let mut out = evaluate_spatial(listener, emitter, &linear, 1.0);
-        out.gain *= out.gain;
-        // Something right beside a listener is still heard with both ears,
-        // and what is very near is everywhere.
-        let near = distance(listener.position, emitter) / (self.0 * NEAR).max(1e-6);
-        out.pan *= 0.8 * near.min(1.0);
-        out
-    }
-}
-
-fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a.iter()
-        .zip(b)
-        .map(|(a, b)| (a - b) * (a - b))
-        .sum::<f32>()
-        .sqrt()
-}
-
 fn spatial((position, reach): ([f32; 3], f32)) -> SpatialConfig {
     SpatialConfig {
         position,
@@ -531,23 +502,19 @@ fn ears(
         (Entity, &GlobalTransform, &InLevel),
         (With<SoundListener>, Without<Elsewhere>),
     >,
-    cameras: &Query<(Entity, &Camera, &GlobalTransform, &InLevel), Without<Elsewhere>>,
+    view: &Viewpoint,
     drawn: Option<&DrawnTransforms>,
-    level: InLevel,
 ) -> (Listener, bool) {
-    let camera = cameras
-        .iter()
-        .filter(|(_, c, _, l)| c.active && **l == level)
-        .min_by_key(|(e, c, _, _)| (c.order, *e));
+    let camera = view.camera();
     let flat =
-        camera.is_some_and(|(_, c, _, _)| matches!(c.projection, Projection::Orthographic { .. }));
-    let own = listeners.iter().filter(|(_, _, l)| **l == level);
-    let own = own.map(|(e, g, _)| (e, g)).min_by_key(|(e, _)| *e);
-    let Some((entity, global)) = own.or(camera.map(|(e, _, g, _)| (e, g))) else {
+        camera.is_some_and(|c| matches!(c.camera.projection, Projection::Orthographic { .. }));
+    let own = listeners.iter().filter(|(.., l)| **l == view.level());
+    let own = own.min_by_key(|(e, ..)| *e);
+    let own = own.map(|(e, g, _)| drawn.map_or(*g, |d| d.get(e, g)));
+    let Some(at) = own.or(camera.map(|c| c.drawn)) else {
         return (Listener::default(), flat);
     };
-    let at = drawn.map_or(*global, |d| d.get(entity, global)).0;
-    let (_, turn, position) = at.to_scale_rotation_translation();
+    let (_, turn, position) = at.0.to_scale_rotation_translation();
     if !position.is_finite() || !turn.is_finite() {
         return (Listener::default(), flat);
     }
@@ -582,7 +549,7 @@ fn play(
         (Entity, &GlobalTransform, &InLevel),
         (With<SoundListener>, Without<Elsewhere>),
     >,
-    cameras: Query<(Entity, &Camera, &GlobalTransform, &InLevel), Without<Elsewhere>>,
+    view: Viewpoint,
 ) {
     let sounds = &mut *sounds;
     if entities.is_empty() && sounds.output.is_none() {
@@ -606,7 +573,7 @@ fn play(
         });
     }
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
-    let (listener, flat) = ears(&listeners, &cameras, drawn, viewed.level());
+    let (listener, flat) = ears(&listeners, &view, drawn);
     // Fails only while the output is too busy; tried again next frame.
     let _ = sounds.settle(&settings, listener);
     let frozen = clock.is_frozen();
