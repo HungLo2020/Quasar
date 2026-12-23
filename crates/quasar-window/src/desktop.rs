@@ -5,10 +5,10 @@ use winit::window::Window;
 
 /// Desktop identity and compositor presentation policy.
 ///
-/// The default for [`GameWindow::create`] is [`DesktopConfig::for_application`],
-/// which derives X11 instance/class names from [`WindowConfig::application_id`],
+/// The default for [`GameWindow::create`](crate::GameWindow::create) is [`DesktopConfig::for_application`],
+/// which derives X11 instance/class names from [`WindowConfig::application_id`](crate::WindowConfig::application_id),
 /// requests a normal top-level window, and marks an opaque window's full drawable
-/// area as opaque. [`GameWindow::create_with_desktop`] accepts an explicit
+/// area as opaque. [`GameWindow::create_with_desktop`](crate::GameWindow::create_with_desktop) accepts an explicit
 /// policy when a game needs different names or an actually transparent surface.
 ///
 /// X11-specific fields are ignored on Windows, macOS and Wayland. On those
@@ -139,7 +139,7 @@ pub const fn desktop_capabilities() -> DesktopCapabilities {
 /// X11 identity and compositor properties.
 ///
 /// These settings are consulted only for an Xlib or XCB native window on Linux.
-/// Wayland application identity comes from [`WindowConfig::application_id`] via
+/// Wayland application identity comes from [`WindowConfig::application_id`](crate::WindowConfig::application_id) via
 /// winit and does not use X11 properties.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct X11Identity {

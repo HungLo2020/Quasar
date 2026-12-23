@@ -44,9 +44,9 @@ const NEAR: i32 = 4;
 /// So many chunks are told to a player in one tick.
 const AT_ONCE: usize = 24;
 
-/// Texts for a player, and whether all that is near has been told.
+/// Changes for a player, and whether all that is near has been told.
 pub struct News {
-    pub texts: Vec<(NetworkId, String)>,
+    pub changes: Vec<(NetworkId, Vec<u8>)>,
     pub is_there: bool,
 }
 
@@ -92,13 +92,13 @@ impl Grounds {
     ) -> News {
         let _ = world;
         let mut news = News {
-            texts: Vec::new(),
+            changes: Vec::new(),
             is_there: true,
         };
         known.retain(|id, _| self.of.get(id).is_some_and(|g| roots.has(&g.root)));
         for (id, ground) in self.of.iter().filter(|(_, g)| roots.has(&g.root)) {
             let known = known.entry(*id).or_default();
-            let mut texts = Vec::new();
+            let mut pieces = Vec::new();
             #[allow(unreachable_patterns)]
             let is_there = match &ground.kind {
                 #[cfg(feature = "voxel")]
@@ -108,28 +108,28 @@ impl Grounds {
                         let cell = crate::voxel::cell_at(&ground.at, eye);
                         cell.map(|v| v.div_euclid(16)).to_array()
                     });
-                    voxels.is_none_or(|v| told.tell(v, known, eye, &mut texts))
+                    voxels.is_none_or(|v| told.tell(v, known, eye, &mut pieces))
                 }
                 #[cfg(feature = "tilemap")]
                 Kind::Map(map) => {
-                    map.tell(world, ground.entity, known, &mut texts);
+                    map.tell(world, ground.entity, known, &mut pieces);
                     true
                 }
                 #[cfg(feature = "tilemap")]
                 Kind::Tiles(tiles) => {
                     let eye =
                         eye.and_then(|eye| tiles::chunk_at(world, ground.entity, &ground.at, eye));
-                    tiles.tell(known, eye, &mut texts)
+                    tiles.tell(known, eye, &mut pieces)
                 }
                 #[cfg(feature = "terrain")]
                 Kind::Land(told) => {
                     let eye = eye.map(|eye| crate::terrain::TerrainLand::inside(&ground.at, eye));
-                    told.tell(known, eye, &mut texts)
+                    told.tell(known, eye, &mut pieces)
                 }
                 _ => true,
             };
             news.is_there &= is_there;
-            news.texts.extend(texts.into_iter().map(|t| (*id, t)));
+            news.changes.extend(pieces.into_iter().map(|t| (*id, t)));
         }
         news
     }
@@ -193,10 +193,10 @@ fn nearest(mut chunks: Vec<Chunk>, eye: Option<Chunk>) -> (Vec<Chunk>, bool) {
 
 /// What the host said about ground that isn't there yet (at one who joined).
 #[derive(Component)]
-struct Waiting(Vec<String>);
+struct Waiting(Vec<Vec<u8>>);
 
 /// Makes what the host said about the ground of `entity`.
-pub fn change(world: &mut World, entity: Entity, changes: String) {
+pub fn change(world: &mut World, entity: Entity, changes: Vec<u8>) {
     if let Some(mut waiting) = world.get_mut::<Waiting>(entity) {
         waiting.0.push(changes);
     } else {
@@ -207,45 +207,45 @@ pub fn change(world: &mut World, entity: Entity, changes: String) {
 /// Goes on with what could not be done before.
 pub fn catch_up(world: &mut World) {
     let mut all = world.query::<(Entity, &mut Waiting)>();
-    let mut all: Vec<(Entity, Vec<String>)> = all
+    let mut all: Vec<(Entity, Vec<Vec<u8>>)> = all
         .iter_mut(world)
         .map(|(e, mut w)| (e, std::mem::take(&mut w.0)))
         .collect();
-    for (entity, texts) in &mut all {
-        let done = apply(world, *entity, texts);
+    for (entity, pieces) in &mut all {
+        let done = apply(world, *entity, pieces);
         if done {
             world.entity_mut(*entity).remove::<Waiting>();
         } else if let Some(mut waiting) = world.get_mut::<Waiting>(*entity) {
-            waiting.0 = std::mem::take(texts);
+            waiting.0 = std::mem::take(pieces);
         }
     }
 }
 
-fn apply(world: &mut World, entity: Entity, texts: &[String]) -> bool {
+fn apply(world: &mut World, entity: Entity, pieces: &[Vec<u8>]) -> bool {
     let complain = |done: Result<(), String>| {
         if let Err(e) = done {
             eprintln!("multiplayer: the ground is not like the host's: {e}");
         }
     };
-    let _ = (&texts, &complain);
+    let _ = (&pieces, &complain);
     #[cfg(feature = "voxel")]
     if world.get::<crate::voxel::VoxelWorld>(entity).is_some() {
         let Some(mut voxels) = world.get_mut::<crate::voxel::Voxels>(entity) else {
             return false;
         };
-        for text in texts {
-            let changes = crate::voxel::VoxelChanges::from_json(text);
+        for piece in pieces {
+            let changes = crate::voxel::VoxelChanges::from_bytes(piece);
             complain(changes.and_then(|c| voxels.apply_changes(&c)));
         }
         return true;
     }
     #[cfg(feature = "tilemap")]
     if world.get::<crate::tilemap::TileMap>(entity).is_some() {
-        return tiles::apply(world, entity, texts, complain);
+        return tiles::apply(world, entity, pieces, complain);
     }
     #[cfg(feature = "terrain")]
     if world.get::<quasar_components::Terrain>(entity).is_some() {
-        return land::apply(world, entity, texts, complain);
+        return land::apply(world, entity, pieces, complain);
     }
     let _ = (world, entity);
     true
@@ -273,7 +273,7 @@ mod blocks {
         version: Option<u64>,
         chunks: FxHashMap<Chunk, Cells>,
         /// What changed in this tick, for those who know the rest.
-        news: BTreeMap<Chunk, String>,
+        news: BTreeMap<Chunk, Vec<u8>>,
     }
 
     impl Told {
@@ -300,8 +300,7 @@ mod blocks {
                 {
                     let changes = voxels.difference(at, Some(&before));
                     if !changes.is_empty() {
-                        let text = serde_json::to_string(&changes).expect("plain data");
-                        self.news.insert(at.to_array(), text);
+                        self.news.insert(at.to_array(), changes.to_bytes());
                     }
                 }
             }
@@ -312,11 +311,11 @@ mod blocks {
             voxels: &Voxels,
             known: &mut ToldGround,
             eye: Option<Chunk>,
-            texts: &mut Vec<String>,
+            pieces: &mut Vec<Vec<u8>>,
         ) -> bool {
             let news = self.news.iter();
             let news = news.filter(|(at, _)| known.chunks.contains_key(*at));
-            texts.extend(news.map(|(_, text)| text.clone()));
+            pieces.extend(news.map(|(_, piece)| piece.clone()));
             if known.chunks.len() == self.chunks.len() {
                 return true;
             }
@@ -327,7 +326,7 @@ mod blocks {
             let (new, is_there) = nearest(new.copied().collect(), eye);
             for at in new {
                 let changes = voxels.difference(IVec3::from(at), None);
-                texts.push(serde_json::to_string(&changes).expect("plain data"));
+                pieces.push(changes.to_bytes());
                 known.chunks.insert(at, 0);
             }
             is_there
@@ -346,7 +345,7 @@ mod tiles {
     pub struct Map {
         id: u64,
         told: Grid,
-        news: Option<String>,
+        news: Option<Vec<u8>>,
     }
 
     impl Map {
@@ -368,7 +367,7 @@ mod tiles {
                 let changes = grid.changes_since(&self.told);
                 self.told = Grid::clone(grid);
                 if !changes.is_empty() {
-                    self.news = serde_json::to_string(&changes).ok();
+                    self.news = serde_json::to_vec(&changes).ok();
                 }
             }
         }
@@ -378,15 +377,15 @@ mod tiles {
             world: &World,
             entity: Entity,
             known: &mut ToldGround,
-            texts: &mut Vec<String>,
+            pieces: &mut Vec<Vec<u8>>,
         ) {
             let old = known.chunks.insert([0; 3], self.id);
             if old == Some(self.id) {
-                texts.extend(self.news.clone());
+                pieces.extend(self.news.clone());
             } else if let Some(grid) = world.get::<TileGrid>(entity) {
                 let changes = grid.changes();
                 if !changes.is_empty() {
-                    texts.extend(serde_json::to_string(&changes));
+                    pieces.extend(serde_json::to_vec(&changes));
                 }
             }
         }
@@ -425,7 +424,7 @@ mod tiles {
             &self,
             known: &mut ToldGround,
             eye: Option<Chunk>,
-            texts: &mut Vec<String>,
+            pieces: &mut Vec<Vec<u8>>,
         ) -> bool {
             let away = |x: i32, y: i32| {
                 let eye = eye.unwrap_or([x, y, 0]);
@@ -444,7 +443,7 @@ mod tiles {
                 chunks.push(((at[0], at[1]), chunk.clone()));
             }
             if !chunks.is_empty() {
-                texts.extend(write_chunks(&chunks));
+                pieces.extend(write_chunks(&chunks).map(String::into_bytes));
             }
             is_there
         }
@@ -465,7 +464,7 @@ mod tiles {
     pub fn apply(
         world: &mut World,
         entity: Entity,
-        texts: &[String],
+        pieces: &[Vec<u8>],
         complain: impl Fn(Result<(), String>),
     ) -> bool {
         let is_big = world.get::<crate::tilemap::TileWorld>(entity).is_some();
@@ -475,14 +474,15 @@ mod tiles {
         };
         match state {
             Some(mut state) => {
-                for text in texts {
-                    complain(state.put(&mut grid, text));
+                for piece in pieces {
+                    let text = std::str::from_utf8(piece).map_err(|e| e.to_string());
+                    complain(text.and_then(|text| state.put(&mut grid, text)));
                 }
             }
             None if is_big => return false,
             None => {
-                for text in texts {
-                    match serde_json::from_str::<GridChanges>(text) {
+                for piece in pieces {
+                    match serde_json::from_slice::<GridChanges>(piece) {
                         Ok(changes) => {
                             grid.apply_changes(&changes);
                         }
@@ -583,7 +583,7 @@ mod land {
             &self,
             known: &mut ToldGround,
             eye: Option<Vec3>,
-            texts: &mut Vec<String>,
+            pieces: &mut Vec<Vec<u8>>,
         ) -> bool {
             let mut is_there = true;
             let mut news = News::default();
@@ -613,7 +613,7 @@ mod land {
                 }
             }
             if !news.ground.is_empty() || !news.plants.is_empty() {
-                texts.extend(serde_json::to_string(&news));
+                pieces.extend(serde_json::to_vec(&news));
             }
             is_there
         }
@@ -622,7 +622,7 @@ mod land {
     pub fn apply(
         world: &mut World,
         entity: Entity,
-        texts: &[String],
+        pieces: &[Vec<u8>],
         complain: impl Fn(Result<(), String>),
     ) -> bool {
         let mut both =
@@ -633,8 +633,8 @@ mod land {
         if grows && plants.is_none() {
             return false;
         }
-        for text in texts {
-            let news: News = match serde_json::from_str(text) {
+        for piece in pieces {
+            let news: News = match serde_json::from_slice(piece) {
                 Ok(news) => news,
                 Err(e) => {
                     complain(Err(e.to_string()));

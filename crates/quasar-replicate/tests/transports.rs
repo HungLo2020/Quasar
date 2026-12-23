@@ -1,5 +1,8 @@
 //! Headless client/server tests over every transport.
+use quasar_net::{AnyAddr, AnyTransport};
 use quasar_replicate::*;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Run-length coding, to prove the compression hook.
@@ -325,10 +328,7 @@ fn udp_on_localhost() {
 #[cfg(feature = "streams")]
 #[test]
 fn tcp_on_localhost() {
-    let config = EndpointConfig {
-        resend: false,
-        ..EndpointConfig::default()
-    };
+    let config = EndpointConfig::default();
     let server_end = TcpServerTransport::bind("127.0.0.1:0").unwrap();
     let address = server_end.local_addr().unwrap();
     let mut server = Server::new(server_end, config.clone());
@@ -342,6 +342,85 @@ fn tcp_on_localhost() {
     session(&mut server, &mut clients, real_clock(1), 1, 20_000);
     assert_eq!(server.transport().peers(), 2);
     assert_eq!(server.stats(server.connections()[0]).unwrap().resent, 0);
+}
+
+/// A connection of the game's own, which brings everything in order but only
+/// so many bytes at a time.
+#[derive(Clone)]
+struct Tunnel {
+    /// What waits for the server and for the client.
+    waiting: Arc<Mutex<[VecDeque<Vec<u8>>; 2]>>,
+    /// What this end may receive now, in bytes.
+    budget: Arc<Mutex<[usize; 2]>>,
+    end: usize,
+    is_reliable: bool,
+}
+
+impl Transport for Tunnel {
+    type Addr = usize;
+    fn send(&mut self, to: &usize, bytes: &[u8]) -> std::io::Result<()> {
+        self.waiting.lock().unwrap()[*to].push_back(bytes.to_vec());
+        Ok(())
+    }
+    fn recv(&mut self) -> std::io::Result<Option<(usize, Vec<u8>)>> {
+        let budget = &mut self.budget.lock().unwrap()[self.end];
+        let waiting = &mut self.waiting.lock().unwrap()[self.end];
+        if waiting.front().is_none_or(|next| next.len() > *budget) {
+            return Ok(None);
+        }
+        let next = waiting.pop_front().unwrap();
+        *budget -= next.len();
+        Ok(Some((1 - self.end, next)))
+    }
+    fn is_reliable(&self) -> bool {
+        self.is_reliable
+    }
+}
+
+/// How much is sent again when a message takes seconds to go through.
+fn sent_again(is_reliable: bool) -> u64 {
+    let end = Tunnel {
+        waiting: Arc::default(),
+        budget: Arc::default(),
+        end: 0,
+        is_reliable,
+    };
+    let budget = end.budget.clone();
+    // As the multiplayer of a game has it.
+    let server_end = AnyTransport::new(end.clone());
+    let client_end = AnyTransport::new(Tunnel { end: 1, ..end });
+    let mut server = Server::new(server_end, EndpointConfig::default());
+    let config = EndpointConfig::default();
+    let mut client = Client::new(client_end, AnyAddr::Number(0), "slow", config);
+    let large: Vec<u8> = (0..100_000u32).map(|i| (i / 7) as u8).collect();
+    for now in (0..60_000).step_by(10) {
+        for budget in budget.lock().unwrap().iter_mut() {
+            *budget = (*budget + 400).min(1500);
+        }
+        server.update(now).unwrap();
+        client.update(now).unwrap();
+        for event in server.take_events() {
+            if let Event::Connected(conn) = event {
+                assert_eq!(server.address(conn), Some(&AnyAddr::Number(1)));
+                assert_eq!(server.connection_at(&AnyAddr::Number(1)), Some(conn));
+                assert_eq!(server.connection_at(&AnyAddr::Number(2)), None);
+                server.send(conn, Channel::Reliable, &large);
+            }
+        }
+        for event in client.take_events() {
+            if let Event::Message { payload, .. } = event {
+                assert!(payload == large, "it came whole");
+                return server.stats(server.connections()[0]).unwrap().resent;
+            }
+        }
+    }
+    panic!("it never came");
+}
+
+#[test]
+fn over_a_reliable_line_nothing_is_sent_again() {
+    assert_eq!(sent_again(true), 0);
+    assert!(sent_again(false) > 0, "the line is slow enough to tell");
 }
 
 #[cfg(feature = "streams")]

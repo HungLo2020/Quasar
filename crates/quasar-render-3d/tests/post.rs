@@ -454,6 +454,30 @@ fn bloom_spreads_bright_pixels_and_vignette_darkens_corners() {
     post.release(gpu).unwrap();
 }
 
+/// Such as the sun in a polished corner that covers hardly a pixel.
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_tiny_glint_does_not_white_out_the_picture() {
+    let (mut s, mesh, _texture, white) = setup();
+    let glint = [SurfaceDraw3D {
+        mesh: &mesh,
+        model: Mat4::from_scale(Vec3::new(0.03, 0.03, 1.)),
+        material: unlit(&white, [6e4, 6e4, 6e4, 1.]).into(),
+    }];
+    let settings = PostSettings {
+        bloom: BloomSettings {
+            intensity: 0.12,
+            ..Default::default()
+        },
+        ..PostSettings::default()
+    };
+    let image = s.render(&glint, &[], settings);
+    assert_eq!(pixel(&image, 32, 32)[0], 255);
+    assert!(pixel(&image, 36, 32)[0] > 0, "it glows");
+    let corner = pixel(&image, 2, 2);
+    assert!(corner[0] < 60, "{corner:?}");
+}
+
 /// The steps of a slanted edge become shades between its two sides, and what
 /// is even or straight stays exactly as it was.
 #[test]

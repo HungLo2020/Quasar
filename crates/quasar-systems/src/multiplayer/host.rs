@@ -15,7 +15,7 @@ use quasar_ecs::component::ComponentId;
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_math::DVec3;
-use quasar_net::AnyTransport;
+use quasar_net::{AnyAddr, AnyTransport};
 use quasar_reflect::{TypeRegistry, reflect_get, reflect_resource};
 use quasar_replicate::{
     Channel, ConnectionId, EndpointConfig, Event, InputLine, Known, LinkStats, Look, Server,
@@ -75,6 +75,7 @@ pub(super) struct Host {
 
 struct Peer {
     player: PlayerId,
+    address: AnyAddr,
     name: String,
     /// It has the scenes of this round open.
     ready: bool,
@@ -173,6 +174,15 @@ impl Host {
         peers.find(|(_, p)| p.player == player).map(|(c, _)| *c)
     }
 
+    pub fn address_of(&self, player: PlayerId) -> Option<AnyAddr> {
+        Some(self.peers[&self.peer(player)?].address)
+    }
+
+    pub fn player_at(&self, address: AnyAddr) -> Option<PlayerId> {
+        let mut peers = self.peers.values();
+        peers.find(|p| p.address == address).map(|p| p.player)
+    }
+
     pub fn stats(&self, player: PlayerId) -> Option<LinkStats> {
         self.server.stats(self.peer(player)?)
     }
@@ -214,6 +224,7 @@ impl Host {
                         world.write_message(PlayerLeft {
                             player: peer.player,
                             name: peer.name,
+                            address: peer.address,
                             why,
                         });
                     }
@@ -230,6 +241,10 @@ impl Host {
     }
 
     fn welcome(&mut self, conn: ConnectionId, names: &BTreeMap<PlayerId, String>) {
+        // Gone again already.
+        let Some(address) = self.server.address(conn).copied() else {
+            return;
+        };
         let player = PlayerId(self.next_player);
         self.next_player += 1;
         let name = self.server.name(conn).unwrap_or_default();
@@ -244,6 +259,7 @@ impl Host {
         let name = names.find(|name| !is_taken(name)).expect("one is free");
         let peer = Peer {
             player,
+            address,
             name,
             ready: false,
             is_in: false,
@@ -297,10 +313,15 @@ impl Host {
                 Some(FromPlayer::Ready { round }) if round == self.round && !peer.ready => {
                     peer.ready = true;
                     peer.is_in = true;
-                    let name = peer.name.clone();
+                    let (name, address) = (peer.name.clone(), peer.address);
                     players::make(world, player, &name);
                     if names.insert(player, name.clone()).is_none() {
-                        world.write_message(PlayerJoined { player, name });
+                        let joined = PlayerJoined {
+                            player,
+                            name,
+                            address,
+                        };
+                        world.write_message(joined);
                     }
                     self.say_names(names);
                 }
@@ -724,14 +745,15 @@ impl Host {
         let eye = eyes.map(|(level, place)| ground::eye(world, level, place));
         let grounds = &self.grounds;
         let news = grounds.tell(world, &mut peer.ground, &peer.known, eye);
-        let of = |(id, text)| Thing::Ground(id, text);
-        things.extend(news.texts.into_iter().map(of));
         all &= news.is_there;
         let now_complete = all && !peer.complete;
         peer.complete |= all;
         self.server_say_things(conn, things);
+        let round = self.round;
+        for (id, changes) in news.changes {
+            self.say(conn, &FromHost::Ground { round, id, changes });
+        }
         if now_complete {
-            let round = self.round;
             self.say(conn, &FromHost::AllThere { round });
         }
         self.tell_moves(world, conn, roots, settings);

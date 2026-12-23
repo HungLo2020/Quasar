@@ -22,6 +22,9 @@ quasar-storage = { git = "https://github.com/HungLo2020/Quasar" }
 - `save_file` and `FileWatch` save the user's own documents. They keep permissions and
   links, and notice when another program changed the file.
 
+- `free_space` returns how much room is left on a disk, and `remove_unfinished_saves`
+  deletes what a killed program left half written.
+
 Guides: [Settings](../../docs/configuration.md),
 [Saved games](../../docs/saves.md),
 [Desktop programs](../../docs/desktop-programs.md) for documents

@@ -86,6 +86,22 @@ A folder without a complete `save.json` doesn't count, so a crash or power cut
 while saving leaves the previous save usable. `load` also falls back to it when
 a file is damaged. Unchanged files are shared between copies.
 
+On a full disk the save fails with "the disk is full" in `SaveFailed`. To warn
+players before that, check the space after a save:
+
+```rust
+use quasar::storage::free_space;
+use quasar::systems::saves::{GameSaved, Saves};
+
+fn warn(mut saved: MessageReader<GameSaved>, saves: Res<Saves>) {
+    if saved.read().count() > 0
+        && free_space(saves.slots().root()).is_ok_and(|bytes| bytes < 64 << 20)
+    {
+        println!("Low disk space!");
+    }
+}
+```
+
 Call `saves.set_slots(folder)` to save somewhere else from now on, for instance
 if every world has a folder of its own. To keep a single save at a fixed path
 instead of numbered copies, use `in_place`:

@@ -94,9 +94,6 @@ pub struct EndpointConfig {
     pub keepalive_ms: u64,
     /// Milliseconds between connect attempts.
     pub retry_ms: u64,
-    /// Resend reliable data (off for transports that are already reliable,
-    /// such as TCP).
-    pub resend: bool,
     /// Most connections a server accepts.
     pub max_connections: usize,
     /// Most reliable bytes on their way to one peer at once (32 kB to 4 MB).
@@ -119,7 +116,6 @@ impl Default for EndpointConfig {
             timeout_ms: 5000,
             keepalive_ms: 250,
             retry_ms: 200,
-            resend: true,
             max_connections: 256,
             send_window: 1 << 20,
             max_message: 16 << 20,
@@ -395,8 +391,8 @@ impl<T: Transport> Server<T> {
     ///    ready.
     /// 4. The server gets that and calls `seal_with`.
     ///
-    /// Neither sends anything else in between: a transport without
-    /// [`EndpointConfig::resend`] would lose it. From when it has called
+    /// Neither sends anything else in between: a transport that
+    /// [`is_reliable`](Transport::is_reliable) would lose it. From when it has called
     /// `open_with`, each side ends the connection at an [`Event::Message`]
     /// that isn't `encrypted`: it came before the call, and somebody on the
     /// line may have put it there.
@@ -427,6 +423,15 @@ impl<T: Transport> Server<T> {
     }
     pub fn name(&self, conn: ConnectionId) -> Option<&str> {
         self.connections.get(&conn).map(|c| c.name.as_str())
+    }
+    /// Where its packets come from.
+    pub fn address(&self, conn: ConnectionId) -> Option<&T::Addr> {
+        self.connections.get(&conn).map(|c| &c.addr)
+    }
+    /// The connection from an address.
+    pub fn connection_at(&self, address: &T::Addr) -> Option<ConnectionId> {
+        let mut all = self.connections.iter();
+        all.find(|(_, c)| c.addr == *address).map(|(id, _)| *id)
     }
     pub fn stage(&self, conn: ConnectionId) -> Option<Stage> {
         self.connections.get(&conn).map(|c| c.stage)
@@ -528,7 +533,7 @@ impl<T: Transport> Server<T> {
             }
             let id = ConnectionId(self.next_id);
             self.next_id += 1;
-            let link = Link::new(self.now, &self.config);
+            let link = Link::new(self.now, !self.transport.is_reliable(), &self.config);
             let conn = Connection::new(from.clone(), number, name, link);
             self.connections.insert(id, conn);
             self.events.push(Event::Connected(id));
@@ -552,8 +557,7 @@ impl<T: Transport> Server<T> {
                 continue;
             }
             let kind = r.u8();
-            let mut connections = self.connections.iter();
-            let existing = connections.find(|(_, c)| c.addr == from).map(|(id, _)| *id);
+            let existing = self.connection_at(&from);
             if kind == Some(CONNECT) {
                 self.connect(from, existing, &mut r);
                 continue;
@@ -773,7 +777,7 @@ impl<T: Transport> Client<T> {
                 let Some(id) = r.u32().map(ConnectionId) else {
                     return;
                 };
-                let link = Link::new(now, &self.config);
+                let link = Link::new(now, !self.transport.is_reliable(), &self.config);
                 let (addr, name) = (self.server.clone(), self.name.clone());
                 self.conn = Some(Connection::new(addr, self.number, name, link));
                 self.state = ClientState::Connected(id);

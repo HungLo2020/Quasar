@@ -713,6 +713,7 @@ impl NewCopy {
             fs::remove_dir_all(&path)?;
         }
         fs::create_dir_all(&path)?;
+        crate::remove_unfinished_saves(&folder.join(&own))?;
         sync_folder(&folder);
         Ok(Self {
             folder,

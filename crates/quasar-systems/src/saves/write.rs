@@ -11,7 +11,7 @@ use super::record::{self, Components, Record};
 use super::sleep::{self, Region, Sleepers};
 use super::{
     GameSaved, PICTURE, SaveFormat, SaveInfo, SavePart, Saves, Setup, Slots, WorldFile, failed,
-    forget_files, give_ids, in_background, wait,
+    forget_files, give_ids, in_background, wait, wrong,
 };
 use crate::scenes::Scenes;
 use quasar_components::{GlobalTransform, InLevel};
@@ -113,7 +113,6 @@ struct NewSave {
 
 impl NewSave {
     fn write(mut self) -> Result<Done, String> {
-        let wrong = |e: io::Error| e.to_string();
         let base = self.base.as_ref().map(|b| b.path.as_path());
         let mut copy = self.slots.begin(&self.slot, base).map_err(wrong)?;
         let mut done = Done {
@@ -166,7 +165,6 @@ impl NewSave {
         file: RegionFile,
         done: &mut Done,
     ) -> Result<(), String> {
-        let wrong = |e: io::Error| e.to_string();
         let RegionFile {
             region,
             asleep: mut text,

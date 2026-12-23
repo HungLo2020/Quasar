@@ -210,7 +210,7 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    pub fn new(now: u64, config: &EndpointConfig) -> Self {
+    pub fn new(now: u64, resend: bool, config: &EndpointConfig) -> Self {
         let max_window = config
             .send_window
             .clamp(SMALL_WINDOW, MAX_FLYING * FRAGMENT);
@@ -237,7 +237,7 @@ impl Link {
             out_of_order: BTreeMap::new(),
             assembling: Vec::new(),
             all_encrypted: true,
-            resend: config.resend,
+            resend,
             stats: LinkStats {
                 send_window: SMALL_WINDOW,
                 ..LinkStats::default()

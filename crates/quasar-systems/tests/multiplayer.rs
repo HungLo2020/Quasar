@@ -544,6 +544,60 @@ fn who_leaves_can_come_back_and_all_follow_the_host() {
     );
 }
 
+/// Names can be anything, so a game with a connection of its own goes by the
+/// address.
+#[test]
+fn the_host_knows_where_players_play_from() {
+    #[derive(Resource, Default)]
+    struct News(Vec<(PlayerId, AnyAddr, bool)>);
+    fn note(
+        mut news: ResMut<News>,
+        mut joined: MessageReader<PlayerJoined>,
+        mut left: MessageReader<PlayerLeft>,
+    ) {
+        news.0
+            .extend(joined.read().map(|j| (j.player, j.address, true)));
+        news.0
+            .extend(left.read().map(|l| (l.player, l.address, false)));
+    }
+    let mut host = open(game(), "town");
+    host.init_resource::<News>().add_systems(FixedTick, note);
+    let mut party = Party::new(LinkConditions::default(), host);
+    let [ann, twin] = [1, 2].map(|_| party.join("ann", game()));
+    party.arrive();
+    party.run(5);
+    let address = |i: usize| AnyAddr::Number(i as u64);
+    let host = party.world(0);
+    let m = host.resource::<Multiplayer>();
+    let players = [ann, twin].map(|i| m.player_at(address(i)).unwrap());
+    assert_ne!(players[0], players[1]);
+    assert_eq!(m.address_of(players[1]), Some(address(twin)));
+    assert_eq!(m.address_of(PlayerId::HOST), None);
+    assert_eq!(m.player_at(address(9)), None);
+
+    // The connection of one is over.
+    host.resource_mut::<Multiplayer>().kick(players[1]);
+    party.run(5);
+    let host = party.world(0);
+    assert_eq!(
+        host.resource::<Multiplayer>().player_at(address(twin)),
+        None
+    );
+    let mut news = std::mem::take(&mut host.resource_mut::<News>().0);
+    news.sort();
+    assert_eq!(
+        news,
+        [
+            (players[0], address(ann), true),
+            (players[1], address(twin), false),
+            (players[1], address(twin), true),
+        ]
+    );
+    let m = party.world(twin).resource::<Multiplayer>();
+    assert_eq!(m.problem(), Some("sent away"));
+    assert_eq!(m.player_at(address(0)), None, "only the host knows");
+}
+
 #[test]
 fn a_computer_where_nobody_plays() {
     let mut party = Party::new(LinkConditions::default(), game());

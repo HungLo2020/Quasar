@@ -33,21 +33,22 @@ fn sample_source(uv: vec2<f32>) -> vec3<f32> {
 
 // 13-tap downsample (Jimenez, "Next Generation Post Processing in Call of
 // Duty"), which suppresses fireflies and aliasing when halving resolution.
-fn downsample13(uv: vec2<f32>) -> vec3<f32> {
+fn downsample13(uv: vec2<f32>, most: f32) -> vec3<f32> {
     let t = params.a.xy;
-    let a = sample_source(uv + t * vec2<f32>(-2.0, -2.0));
-    let b = sample_source(uv + t * vec2<f32>(0.0, -2.0));
-    let c = sample_source(uv + t * vec2<f32>(2.0, -2.0));
-    let d = sample_source(uv + t * vec2<f32>(-1.0, -1.0));
-    let e = sample_source(uv + t * vec2<f32>(1.0, -1.0));
-    let f = sample_source(uv + t * vec2<f32>(-2.0, 0.0));
-    let g = sample_source(uv);
-    let h = sample_source(uv + t * vec2<f32>(2.0, 0.0));
-    let i = sample_source(uv + t * vec2<f32>(-1.0, 1.0));
-    let j = sample_source(uv + t * vec2<f32>(1.0, 1.0));
-    let k = sample_source(uv + t * vec2<f32>(-2.0, 2.0));
-    let l = sample_source(uv + t * vec2<f32>(0.0, 2.0));
-    let m = sample_source(uv + t * vec2<f32>(2.0, 2.0));
+    let limit = vec3<f32>(most);
+    let a = min(sample_source(uv + t * vec2<f32>(-2.0, -2.0)), limit);
+    let b = min(sample_source(uv + t * vec2<f32>(0.0, -2.0)), limit);
+    let c = min(sample_source(uv + t * vec2<f32>(2.0, -2.0)), limit);
+    let d = min(sample_source(uv + t * vec2<f32>(-1.0, -1.0)), limit);
+    let e = min(sample_source(uv + t * vec2<f32>(1.0, -1.0)), limit);
+    let f = min(sample_source(uv + t * vec2<f32>(-2.0, 0.0)), limit);
+    let g = min(sample_source(uv), limit);
+    let h = min(sample_source(uv + t * vec2<f32>(2.0, 0.0)), limit);
+    let i = min(sample_source(uv + t * vec2<f32>(-1.0, 1.0)), limit);
+    let j = min(sample_source(uv + t * vec2<f32>(1.0, 1.0)), limit);
+    let k = min(sample_source(uv + t * vec2<f32>(-2.0, 2.0)), limit);
+    let l = min(sample_source(uv + t * vec2<f32>(0.0, 2.0)), limit);
+    let m = min(sample_source(uv + t * vec2<f32>(2.0, 2.0)), limit);
     var result = (d + e + i + j) * 0.125;
     result += (a + b + g + f) * 0.03125;
     result += (b + c + h + g) * 0.03125;
@@ -56,9 +57,14 @@ fn downsample13(uv: vec2<f32>) -> vec3<f32> {
     return result;
 }
 
+// The brightest that glows, after exposure. A glint in one pixel can be a
+// thousand times brighter, and its glow would white out the picture.
+const GLINT: f32 = 64.0;
+
 @fragment
 fn prefilter(in: Fullscreen) -> @location(0) vec4<f32> {
-    let color = finite(downsample13(in.uv) * params.b.x);
+    let exposure = params.b.x;
+    let color = downsample13(in.uv, GLINT / max(exposure, 1e-3)) * exposure;
     // Soft-knee threshold on the brightest channel.
     let threshold = params.a.z;
     let knee = max(threshold * params.a.w, 1e-4);
@@ -71,7 +77,7 @@ fn prefilter(in: Fullscreen) -> @location(0) vec4<f32> {
 
 @fragment
 fn downsample(in: Fullscreen) -> @location(0) vec4<f32> {
-    return vec4<f32>(downsample13(in.uv), 1.0);
+    return vec4<f32>(downsample13(in.uv, 65504.0), 1.0);
 }
 
 // 3x3 tent filter; the pipeline blends additively into the larger level.

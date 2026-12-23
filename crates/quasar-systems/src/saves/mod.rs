@@ -78,6 +78,7 @@ mod write;
 
 pub use format::{Checked, ReadableFiles, SaveFormat, SavePart};
 pub use quasar_components::Persistent;
+use quasar_storage::SaveProblem;
 pub use quasar_storage::slots::{PICTURE, SaveInfo, Saved, Slots};
 pub use record::{Above, Components, Node, Record};
 pub use sleep::Sleepers;
@@ -768,6 +769,14 @@ fn has_picture(world: &mut World) -> bool {
         }
     }
     false
+}
+
+/// Why something was not written, in words for the player.
+fn wrong(e: io::Error) -> String {
+    match SaveProblem::of(&e) {
+        SaveProblem::DiskFull => "the disk is full".into(),
+        _ => e.to_string(),
+    }
 }
 
 fn failed(world: &mut World, slot: String, problem: String) {

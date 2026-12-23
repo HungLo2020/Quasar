@@ -333,7 +333,12 @@ match file.save(&new_text, &SaveOptions::default()) {
 }
 ```
 
-A failed save, for example on a full disk, leaves the old contents. Permissions,
+A failed save, for example on a full disk (`SaveProblem::DiskFull`), leaves the old
+contents. `free_space(path)` returns how many bytes are left, so you can warn earlier.
+A program that is killed while saving can leave a `.saving-*.tmp` file behind.
+`remove_unfinished_saves(folder)` deletes those that no running program is writing.
+
+Permissions,
 owner and symbolic links are kept. `SaveOptions` can keep a backup (`notes.txt~`)
 and replace a file that is marked read-only. `save_file` does a single save without
 a `FileWatch`.

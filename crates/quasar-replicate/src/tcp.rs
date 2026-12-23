@@ -1,10 +1,8 @@
 //! TCP as a [`Transport`]: each datagram is a length-prefixed frame on a
 //! stream (a [`StreamConnection`] with [`LengthPrefixed::u32_le`] framing).
-//! Non-blocking; partial reads and writes are buffered. Use
-//! [`EndpointConfig::resend`](crate::EndpointConfig) `= false` over TCP,
-//! which already delivers in order. A peer that sends a frame over the cap,
-//! doesn't read what it is sent, or is silent for half a minute is
-//! disconnected.
+//! Non-blocking; partial reads and writes are buffered. A peer that sends a
+//! frame over the cap, doesn't read what it is sent, or is silent for half a
+//! minute is disconnected.
 use crate::endpoint::ConnectionId;
 use crate::stream::{LengthPrefixed, StreamConfig, StreamConnection, StreamEvent, StreamServer};
 use quasar_net::Transport;
@@ -150,6 +148,9 @@ impl Transport for TcpServerTransport {
         let turn = &mut self.turn;
         Ok(turn.receive(&mut self.streams, Streams::look, Streams::next))
     }
+    fn is_reliable(&self) -> bool {
+        true
+    }
 }
 
 /// A TCP connection to a server; the server is the only peer.
@@ -188,5 +189,8 @@ impl Transport for TcpClientTransport {
         let next = StreamConnection::next_packet;
         let packet = self.turn.receive(&mut self.stream, look, next);
         Ok(packet.map(|((), frame)| (self.server, frame)))
+    }
+    fn is_reliable(&self) -> bool {
+        true
     }
 }
