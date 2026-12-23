@@ -3,8 +3,8 @@ use crate::batch::{ARGS_BYTES, Recorder, Runs, draw_args};
 use crate::frame::f32_bytes;
 use crate::pipelines::{Extras, PassKind};
 use crate::{
-    GBUFFER_FORMAT, PreparedVoxels, STREAM_SMOOTH, VoxelCamera, VoxelPassOptions, VoxelRenderer,
-    VoxelShading, VoxelStats,
+    ChunkKey, GBUFFER_FORMAT, PreparedVoxels, STREAM_SMOOTH, VoxelCamera, VoxelPassOptions,
+    VoxelPrograms, VoxelRenderer, VoxelShading, VoxelStats,
 };
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries, error};
 use quasar_math::{Frustum, Mat4, Vec4};
@@ -136,76 +136,8 @@ impl VoxelRenderer {
             .map(|(i, _)| usize::from(*i))
             .collect();
         let fresh = matches!(&self.cull_cache, Some(c) if c.version == self.draw_version);
-        let mut upload_records: Option<Vec<u8>> = None;
         // A pass of listed chunks alone needs no lists.
-        if !fresh && !unlisted.is_empty() {
-            let mut cache = CullCache {
-                version: self.draw_version,
-                ..CullCache::default()
-            };
-            let mut cull_bytes: Vec<u8> = Vec::new();
-            let filters = &self.visible_filters;
-            let mut grouped: BTreeMap<(u8, u8, u32), Vec<DrawRecord>> = BTreeMap::new();
-            for r in self.draws.records() {
-                let layer_index = match r.key.layer {
-                    Layer::Opaque => 0u8,
-                    Layer::Cutout => 1,
-                    Layer::Translucent => 2,
-                    Layer::Custom(_) => continue,
-                };
-                if !filters
-                    .get(&r.key.grid)
-                    .is_none_or(|set| set.contains(&r.key.chunk))
-                {
-                    cache.occlusion_culled[usize::from(layer_index)] += 1;
-                    continue;
-                }
-                cache.records[usize::from(layer_index)] += 1;
-                if self.gpu_cull && layer_index < 2 && r.key.stream != STREAM_SMOOTH {
-                    grouped
-                        .entry((layer_index, r.key.stream, r.page))
-                        .or_default()
-                        .push(*r);
-                } else {
-                    cache.cpu.push((layer_index, *r));
-                }
-            }
-            for ((layer_index, stream, page), group) in grouped {
-                let start = cache.cull_count;
-                let mut triangles = 0;
-                for r in &group {
-                    let grid = self.instance_grid(r.instance);
-                    let args = draw_args(r);
-                    let values: [u32; 12] = [
-                        r.min.x.to_bits(),
-                        r.min.y.to_bits(),
-                        r.min.z.to_bits(),
-                        facing_code(r.key.facing),
-                        r.max.x.to_bits(),
-                        r.max.y.to_bits(),
-                        r.max.z.to_bits(),
-                        u32::from(layer_index),
-                        args.base_vertex as u32,
-                        args.index_count,
-                        r.instance,
-                        grid,
-                    ];
-                    cull_bytes.extend(values.iter().flat_map(|v| v.to_ne_bytes()));
-                    triangles += r.count as usize * 2;
-                    cache.cull_count += 1;
-                }
-                cache.indirect.push((
-                    layer_index,
-                    stream,
-                    page,
-                    u64::from(start) * ARGS_BYTES,
-                    cache.cull_count - start,
-                    triangles,
-                ));
-            }
-            upload_records = Some(cull_bytes);
-            self.cull_cache = Some(cache);
-        }
+        let upload_records = (!fresh && !unlisted.is_empty()).then(|| self.list_draws());
         let cache = self.cull_cache.take().unwrap_or_default();
         for &layer in &unlisted {
             stats.records += cache.records[layer];
@@ -219,151 +151,31 @@ impl VoxelRenderer {
         // camera: those that cull back faces (the cutout layer is
         // double-sided).
         let facing_mask: u32 = if options.face_groups { 0b101 } else { 0 };
-        // (layer, record) in draw order
-        let mut direct: Vec<(u8, DrawRecord)> = Vec::new();
-        for &(layer_index, layer) in &layers {
-            if let Some(keys) = listed.filter(|_| layer == Layer::Translucent) {
-                let records = keys.iter().filter_map(|key| self.chunks.get(key));
-                for r in records
-                    .flat_map(|c| &c.records)
-                    .filter(|r| r.key.layer == layer)
-                {
-                    let model = &models[self.instance_grid(r.instance) as usize];
-                    stats.records += 1;
-                    if frustum.sees_box_in(model, r.min, r.max) {
-                        direct.push((layer_index, *r));
-                    } else {
-                        stats.cpu_culled += 1;
-                    }
-                }
-                continue;
-            }
-            let mut visible: Vec<DrawRecord> = Vec::new();
-            for (l, r) in &cache.cpu {
-                if *l != layer_index {
-                    continue;
-                }
-                let model = &models[self.instance_grid(r.instance) as usize];
-                if !frustum.sees_box_in(model, r.min, r.max) {
-                    stats.cpu_culled += 1;
-                } else if facing_mask & (1 << layer_index) != 0 && !faces_origin(model, r) {
-                    stats.facing_culled += 1;
-                } else {
-                    visible.push(*r);
-                }
-            }
-            if layer == Layer::Translucent {
-                let mut keyed: Vec<(f32, DrawRecord)> = visible
-                    .into_iter()
-                    .map(|r| {
-                        let model = &models[self.instance_grid(r.instance) as usize];
-                        (
-                            model
-                                .transform_point3((r.min + r.max) * 0.5)
-                                .length_squared(),
-                            r,
-                        )
-                    })
-                    .collect();
-                keyed.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.key.cmp(&b.1.key)));
-                visible = keyed.into_iter().map(|(_, r)| r).collect();
-            }
-            direct.extend(visible.into_iter().map(|r| (layer_index, r)));
-        }
+        let direct = self.direct_draws(
+            &frustum,
+            &models,
+            &layers,
+            listed.map(|keys| &keys[..]),
+            &cache.cpu,
+            facing_mask,
+            &mut stats,
+        );
         // The lists are uploaded when they are made, also for later passes.
         if cull_count > 0 && (upload_records.is_some() || !indirect.is_empty()) {
-            let mut uploads = quasar_frame::StagingBatch::new();
-            if let Some(cull_bytes) = &upload_records {
-                let grew_records = Self::grow(
-                    gpu,
-                    &mut self.cull_records,
-                    "voxel cull records",
-                    cull_bytes.len() as u64,
-                    BufferUsages::STORAGE,
-                )?;
-                let grew_args = Self::grow(
-                    gpu,
-                    &mut self.cull_args,
-                    "voxel indirect args",
-                    u64::from(cull_count) * ARGS_BYTES,
-                    BufferUsages::STORAGE | BufferUsages::INDIRECT,
-                )?;
-                if grew_records || grew_args {
-                    self.resources_generation += 1;
-                    self.cull_group = None;
-                }
-                if let Some(buffer) = &self.cull_records {
-                    uploads.write(buffer, 0, cull_bytes);
-                }
-            }
-            let mut plane_bytes = f32_bytes(frustum.planes().iter().flat_map(Vec4::to_array));
-            plane_bytes.extend(
-                [cull_count, 6, facing_mask, 0]
-                    .iter()
-                    .flat_map(|v| v.to_ne_bytes()),
-            );
-            debug_assert_eq!(plane_bytes.len(), 112);
-            uploads.write(&self.cull_planes, 0, &plane_bytes);
-            uploads.encode(gpu, &mut encoder, "voxel cull uploads");
-            if self
-                .cull_group
-                .as_ref()
-                .is_none_or(|(generation, _)| *generation != self.resources_generation)
-            {
-                let group = gpu.device.create_bind_group(&BindGroupDescriptor {
-                    label: Some("voxel cull"),
-                    layout: &self.cull_layout,
-                    entries: &bind_entries([
-                        (0, self.cull_records.as_ref().unwrap().as_entire_binding()),
-                        (1, self.grid_buffer.as_ref().unwrap().as_entire_binding()),
-                        (2, self.cull_planes.as_entire_binding()),
-                        (3, self.cull_args.as_ref().unwrap().as_entire_binding()),
-                    ]),
-                });
-                self.cull_group = Some((self.resources_generation, group));
-            }
-            let group = self
-                .cull_group
-                .as_ref()
-                .map(|(_, g)| g.clone())
-                .expect("cull group");
-            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-                label: Some("voxel cull"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.cull_pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(cull_count.div_ceil(64), 1, 1);
+            let records = upload_records.as_deref();
+            self.record_cull(
+                gpu,
+                &mut encoder,
+                &frustum,
+                cull_count,
+                facing_mask,
+                records,
+            )?;
         }
-        let mut extras: Extras = [None; 7];
-        let mut layer_programs: [Option<u64>; 3] = [None; 3];
-        if let Some(programs) = &options.programs {
-            if programs.outputs.len() > extras.len() {
-                return Err(error("VoxelPrograms: at most 7 outputs"));
-            }
-            for (slot, (_, format)) in extras.iter_mut().zip(&programs.outputs) {
-                *slot = Some(*format);
-            }
-            // Shaders reloaded while a game runs must not pile up. This makes
-            // room before the first one: all of this pass's stay.
-            if self.program_modules.len() + programs.layers.len() > 64 {
-                self.program_modules.clear();
-                self.pipelines.retain(|(_, kind), _| {
-                    !matches!(
-                        kind,
-                        PassKind::Color {
-                            program: Some(_),
-                            ..
-                        }
-                    )
-                });
-            }
-            for (layer, source) in programs.layers.iter().enumerate() {
-                if let Some(source) = source {
-                    layer_programs[layer] = Some(self.program_module(gpu, source)?);
-                }
-            }
-        }
+        let (extras, layer_programs) = match &options.programs {
+            Some(programs) => self.layer_programs(gpu, programs)?,
+            None => Default::default(),
+        };
         let kind_for = |layer: u8| PassKind::Color {
             format: target.format,
             layer,
@@ -508,5 +320,254 @@ impl VoxelRenderer {
             stats,
             submission: self.frame,
         })
+    }
+
+    /// Sorts the records of all layers into those the GPU culls and those the
+    /// CPU does, keeps them in the cache, and returns the GPU's input.
+    fn list_draws(&mut self) -> Vec<u8> {
+        let mut cache = CullCache {
+            version: self.draw_version,
+            ..CullCache::default()
+        };
+        let mut cull_bytes: Vec<u8> = Vec::new();
+        let filters = &self.visible_filters;
+        let mut grouped: BTreeMap<(u8, u8, u32), Vec<DrawRecord>> = BTreeMap::new();
+        for r in self.draws.records() {
+            let layer_index = match r.key.layer {
+                Layer::Opaque => 0u8,
+                Layer::Cutout => 1,
+                Layer::Translucent => 2,
+                Layer::Custom(_) => continue,
+            };
+            if !filters
+                .get(&r.key.grid)
+                .is_none_or(|set| set.contains(&r.key.chunk))
+            {
+                cache.occlusion_culled[usize::from(layer_index)] += 1;
+                continue;
+            }
+            cache.records[usize::from(layer_index)] += 1;
+            if self.gpu_cull && layer_index < 2 && r.key.stream != STREAM_SMOOTH {
+                grouped
+                    .entry((layer_index, r.key.stream, r.page))
+                    .or_default()
+                    .push(*r);
+            } else {
+                cache.cpu.push((layer_index, *r));
+            }
+        }
+        for ((layer_index, stream, page), group) in grouped {
+            let start = cache.cull_count;
+            let mut triangles = 0;
+            for r in &group {
+                let grid = self.instance_grid(r.instance);
+                let args = draw_args(r);
+                let values: [u32; 12] = [
+                    r.min.x.to_bits(),
+                    r.min.y.to_bits(),
+                    r.min.z.to_bits(),
+                    facing_code(r.key.facing),
+                    r.max.x.to_bits(),
+                    r.max.y.to_bits(),
+                    r.max.z.to_bits(),
+                    u32::from(layer_index),
+                    args.base_vertex as u32,
+                    args.index_count,
+                    r.instance,
+                    grid,
+                ];
+                cull_bytes.extend(values.iter().flat_map(|v| v.to_ne_bytes()));
+                triangles += r.count as usize * 2;
+                cache.cull_count += 1;
+            }
+            cache.indirect.push((
+                layer_index,
+                stream,
+                page,
+                u64::from(start) * ARGS_BYTES,
+                cache.cull_count - start,
+                triangles,
+            ));
+        }
+        self.cull_cache = Some(cache);
+        cull_bytes
+    }
+
+    /// The draws that the CPU culls and issues, each with its layer, in the
+    /// order they are drawn.
+    #[allow(clippy::too_many_arguments)]
+    fn direct_draws(
+        &self,
+        frustum: &Frustum,
+        models: &[Mat4],
+        layers: &[(u8, Layer)],
+        listed: Option<&[ChunkKey]>,
+        cpu: &[(u8, DrawRecord)],
+        facing_mask: u32,
+        stats: &mut VoxelStats,
+    ) -> Vec<(u8, DrawRecord)> {
+        let mut direct: Vec<(u8, DrawRecord)> = Vec::new();
+        for &(layer_index, layer) in layers {
+            if let Some(keys) = listed.filter(|_| layer == Layer::Translucent) {
+                let records = keys.iter().filter_map(|key| self.chunks.get(key));
+                for r in records
+                    .flat_map(|c| &c.records)
+                    .filter(|r| r.key.layer == layer)
+                {
+                    let model = &models[self.instance_grid(r.instance) as usize];
+                    stats.records += 1;
+                    if frustum.sees_box_in(model, r.min, r.max) {
+                        direct.push((layer_index, *r));
+                    } else {
+                        stats.cpu_culled += 1;
+                    }
+                }
+                continue;
+            }
+            let mut visible: Vec<DrawRecord> = Vec::new();
+            for (l, r) in cpu {
+                if *l != layer_index {
+                    continue;
+                }
+                let model = &models[self.instance_grid(r.instance) as usize];
+                if !frustum.sees_box_in(model, r.min, r.max) {
+                    stats.cpu_culled += 1;
+                } else if facing_mask & (1 << layer_index) != 0 && !faces_origin(model, r) {
+                    stats.facing_culled += 1;
+                } else {
+                    visible.push(*r);
+                }
+            }
+            if layer == Layer::Translucent {
+                let mut keyed: Vec<(f32, DrawRecord)> = visible
+                    .into_iter()
+                    .map(|r| {
+                        let model = &models[self.instance_grid(r.instance) as usize];
+                        (
+                            model
+                                .transform_point3((r.min + r.max) * 0.5)
+                                .length_squared(),
+                            r,
+                        )
+                    })
+                    .collect();
+                keyed.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.key.cmp(&b.1.key)));
+                visible = keyed.into_iter().map(|(_, r)| r).collect();
+            }
+            direct.extend(visible.into_iter().map(|r| (layer_index, r)));
+        }
+        direct
+    }
+
+    /// Culls on the GPU: uploads what is new and dispatches the compute pass.
+    fn record_cull(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        frustum: &Frustum,
+        cull_count: u32,
+        facing_mask: u32,
+        records: Option<&[u8]>,
+    ) -> GraphicsResult<()> {
+        let mut uploads = quasar_frame::StagingBatch::new();
+        if let Some(cull_bytes) = records {
+            let grew_records = Self::grow(
+                gpu,
+                &mut self.cull_records,
+                "voxel cull records",
+                cull_bytes.len() as u64,
+                BufferUsages::STORAGE,
+            )?;
+            let grew_args = Self::grow(
+                gpu,
+                &mut self.cull_args,
+                "voxel indirect args",
+                u64::from(cull_count) * ARGS_BYTES,
+                BufferUsages::STORAGE | BufferUsages::INDIRECT,
+            )?;
+            if grew_records || grew_args {
+                self.resources_generation += 1;
+                self.cull_group = None;
+            }
+            if let Some(buffer) = &self.cull_records {
+                uploads.write(buffer, 0, cull_bytes);
+            }
+        }
+        let mut plane_bytes = f32_bytes(frustum.planes().iter().flat_map(Vec4::to_array));
+        plane_bytes.extend(
+            [cull_count, 6, facing_mask, 0]
+                .iter()
+                .flat_map(|v| v.to_ne_bytes()),
+        );
+        debug_assert_eq!(plane_bytes.len(), 112);
+        uploads.write(&self.cull_planes, 0, &plane_bytes);
+        uploads.encode(gpu, encoder, "voxel cull uploads");
+        if self
+            .cull_group
+            .as_ref()
+            .is_none_or(|(generation, _)| *generation != self.resources_generation)
+        {
+            let group = gpu.device.create_bind_group(&BindGroupDescriptor {
+                label: Some("voxel cull"),
+                layout: &self.cull_layout,
+                entries: &bind_entries([
+                    (0, self.cull_records.as_ref().unwrap().as_entire_binding()),
+                    (1, self.grid_buffer.as_ref().unwrap().as_entire_binding()),
+                    (2, self.cull_planes.as_entire_binding()),
+                    (3, self.cull_args.as_ref().unwrap().as_entire_binding()),
+                ]),
+            });
+            self.cull_group = Some((self.resources_generation, group));
+        }
+        let group = self
+            .cull_group
+            .as_ref()
+            .map(|(_, g)| g.clone())
+            .expect("cull group");
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("voxel cull"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.cull_pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(cull_count.div_ceil(64), 1, 1);
+        Ok(())
+    }
+
+    /// The formats of a pack's extra outputs, and the shader of each layer
+    /// that it replaces.
+    fn layer_programs(
+        &mut self,
+        gpu: &Gpu,
+        programs: &VoxelPrograms,
+    ) -> GraphicsResult<(Extras, [Option<u64>; 3])> {
+        let mut extras: Extras = [None; 7];
+        let mut layer_programs = [None; 3];
+        if programs.outputs.len() > extras.len() {
+            return Err(error("VoxelPrograms: at most 7 outputs"));
+        }
+        for (slot, (_, format)) in extras.iter_mut().zip(&programs.outputs) {
+            *slot = Some(*format);
+        }
+        // Shaders reloaded while a game runs must not pile up. This makes
+        // room before the first one: all of this pass's stay.
+        if self.program_modules.len() + programs.layers.len() > 64 {
+            self.program_modules.clear();
+            self.pipelines.retain(|(_, kind), _| {
+                !matches!(
+                    kind,
+                    PassKind::Color {
+                        program: Some(_),
+                        ..
+                    }
+                )
+            });
+        }
+        for (layer, source) in programs.layers.iter().enumerate() {
+            if let Some(source) = source {
+                layer_programs[layer] = Some(self.program_module(gpu, source)?);
+            }
+        }
+        Ok((extras, layer_programs))
     }
 }
