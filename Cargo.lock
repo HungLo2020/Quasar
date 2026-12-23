@@ -4125,6 +4125,7 @@ dependencies = [
  "quasar-memory",
  "quasar-physics",
  "quasar-spatial",
+ "quasar-terrain",
  "quasar-tilemap",
  "quasar-voxel",
 ]

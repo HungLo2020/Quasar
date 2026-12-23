@@ -241,3 +241,80 @@ fn the_land_is_seen_from_the_camera_of_this_player() {
     let view = app.world().get::<TerrainView>(entity).unwrap();
     assert_eq!(view.above(), 5.0);
 }
+
+#[cfg(feature = "navigation")]
+#[test]
+fn agents_find_their_way_across_it() {
+    use quasar_systems::foliage::{Foliage, TerrainPlants};
+    use quasar_systems::navigation::*;
+    let mut app = App::new();
+    let files = tempfile::tempdir().unwrap();
+    let kinds = r#"{"format": 1, "plants": [{"name": "tree", "density": 0, "trunk": [0.5, 6]}]}"#;
+    std::fs::write(files.path().join("trees.json"), kinds).unwrap();
+    app.insert_resource(AssetRoot(files.path().into()));
+    app.add_plugins((ComponentsPlugin, PhysicsPlugin::three_d(), NavigationPlugin));
+    // So that the test doesn't depend on how busy the computer is.
+    app.insert_resource(NavigationSettings {
+        fixed_delay: 1,
+        ..Default::default()
+    });
+    let foliage = Foliage {
+        plants: "trees.json".into(),
+        ..Default::default()
+    };
+    let terrain = (Terrain::endless("hills", 5), foliage);
+    let at = Transform::from_xyz(100.0, 10.0, 0.0);
+    let entity = app.world_mut().spawn((terrain, at)).id();
+    app.startup();
+    run(&mut app, 2);
+    let world = app.world_mut();
+    let ground = |world: &World, x: f32, z: f32| {
+        let land = world.get::<TerrainLand>(entity).unwrap();
+        Vec3::new(x, land.height(x - 100.0, z).unwrap() + 10.0, z)
+    };
+    // A fence of trees between it and where it goes, far from anything that
+    // physics makes ground for.
+    let mut plants = world.get_mut::<TerrainPlants>(entity).unwrap();
+    let mut trees = Vec::new();
+    for i in -8..=8 {
+        let at = [-60.0, i as f32 * 1.5];
+        trees.push(plants.add(0, at, 0.0, 1.0).unwrap());
+    }
+    let mut agent = Agent {
+        speed: 6.0,
+        max_slope: 50.0,
+        ..Default::default()
+    };
+    agent.go_to(ground(world, 20.0, 0.0));
+    let walker = world
+        .spawn((
+            agent,
+            Character {
+                max_slope: 55.0,
+                ..Default::default()
+            },
+            Collider::capsule(0.4, 1.8),
+            Transform::from_translation(ground(world, 100.0, 0.0) + Vec3::Y),
+        ))
+        .id();
+    run(&mut app, 12);
+    let path = |app: &App| app.world().get::<AgentState>(walker).unwrap().path.clone();
+    let aside = |path: &[Vec3]| path.iter().fold(0.0, |far: f32, p| far.max(p.z.abs()));
+    assert!(aside(&path(&app)) > 12.0, "{:?}", path(&app));
+
+    // It hears of a tree that is felled, and takes the gap.
+    let mut plants = app.world_mut().get_mut::<TerrainPlants>(entity).unwrap();
+    for tree in &trees[7..10] {
+        assert!(plants.remove(*tree));
+    }
+    run(&mut app, 12);
+    assert!(aside(&path(&app)) < 6.0, "{:?}", path(&app));
+    for _ in 0..600 {
+        run(&mut app, 1);
+        if app.world().get::<AgentState>(walker).unwrap().status == AgentStatus::Arrived {
+            return;
+        }
+    }
+    let at = app.world().get::<Transform>(walker).unwrap().translation;
+    panic!("only got to {at}: {:?}", path(&app));
+}

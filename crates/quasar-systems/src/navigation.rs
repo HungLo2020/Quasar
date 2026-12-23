@@ -5,7 +5,7 @@
 //! physics world, so a scene needs nothing extra for it: no baked map, no
 //! marked floors. When a wall is built or dug away, agents find another way.
 //! Searches run in the background and look only at the part of the level
-//! they pass through. `quasar_nav::crowd` does the work, and works without
+//! they pass through. Agents also walk on a [`Terrain`](quasar_components::Terrain). `quasar_nav::crowd` does the work, and works without
 //! entities.
 //!
 #![cfg_attr(feature = "physics-3d", doc = "```")]
@@ -36,6 +36,9 @@
 //! }
 //! assert_eq!(app.world().get::<AgentState>(guard).unwrap().status, AgentStatus::Arrived);
 //! ```
+
+#[cfg(all(feature = "physics-3d", feature = "terrain"))]
+mod lands;
 
 pub use quasar_components::navigation::*;
 
@@ -117,6 +120,8 @@ impl Plugin for NavigationPlugin {
                 };
                 if let Some(navigation) = navigation {
                     navigation.crowd.shift(moved.by);
+                    #[cfg(all(feature = "physics-3d", feature = "terrain"))]
+                    navigation.lands.clear();
                 }
             },
         );
@@ -154,6 +159,8 @@ pub struct Navigation {
     pull: f32,
     #[cfg(feature = "tilemap")]
     tiles: HashMap<Entity, Tiles>,
+    #[cfg(all(feature = "physics-3d", feature = "terrain"))]
+    lands: lands::Lands,
     problems: Vec<String>,
 }
 
@@ -196,6 +203,9 @@ impl Scene<Entity> for Things<'_> {
         match Entity::try_from_bits(user_data as u64) {
             Some(e) if self.world.get::<Agent>(e).is_some() => Thing::Agent(e),
             Some(e) if self.world.get::<Character>(e).is_some() => Thing::Walker,
+            // The crowd knows it from `Lands`: colliders are not everywhere.
+            #[cfg(all(feature = "physics-3d", feature = "terrain"))]
+            Some(e) if self.world.get::<crate::terrain::TerrainLand>(e).is_some() => Thing::Land,
             _ => Thing::Ground,
         }
     }
@@ -265,6 +275,10 @@ impl Navigation {
         };
         #[cfg(not(feature = "tilemap"))]
         let dug = HashMap::new();
+        #[cfg(all(feature = "physics-3d", feature = "terrain"))]
+        if !is_flat(world) {
+            self.lands.look(world, level, &mut self.crowd);
+        }
         let world = &*world;
         let Some(physics) = world.resource::<Physics>().level(level) else {
             return;
