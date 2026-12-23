@@ -15,14 +15,15 @@
 //! Iterate the order with a query through [`EntityOrder::iter`] and
 //! `Query::iter_many_mut`, or run an entity-major tick with
 //! [`run_in_order`], where each entity's whole update sees the changes made
-//! by entities earlier in the same pass.
+//! by entities earlier in the same pass. For one order in each level of a
+//! game there is `LevelOrders` in `quasar-components`.
 
+use crate::__bevy::change_detection::Mut;
 use crate::__bevy::component::{Component, Immutable, StorageType};
-use crate::__bevy::entity::Entity;
+use crate::__bevy::entity::{Entity, EntityHashMap};
 use crate::__bevy::lifecycle::{ComponentHook, HookContext};
 use crate::__bevy::world::{DeferredWorld, World};
 use crate::derive::Resource;
-use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -34,7 +35,7 @@ const COMPACT_MIN: usize = 64;
 #[derive(Resource)]
 pub struct EntityOrder<M: Send + Sync + 'static> {
     entries: Vec<Option<Entity>>,
-    index: HashMap<Entity, usize>,
+    index: EntityHashMap<usize>,
     live: usize,
     walking: u32,
     _marker: PhantomData<fn() -> M>,
@@ -44,7 +45,7 @@ impl<M: Send + Sync + 'static> Default for EntityOrder<M> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
-            index: HashMap::new(),
+            index: EntityHashMap::default(),
             live: 0,
             walking: 0,
             _marker: PhantomData,
@@ -94,6 +95,17 @@ impl<M: Send + Sync + 'static> EntityOrder<M> {
     /// Whether `entity` is in the order.
     pub fn contains(&self, entity: Entity) -> bool {
         self.index.contains_key(&entity)
+    }
+
+    /// The place of `entity`. Places have gaps, where entities were removed.
+    /// During a walk they stay the same; otherwise a removal may close gaps.
+    pub fn position(&self, entity: Entity) -> Option<usize> {
+        self.index.get(&entity).copied()
+    }
+
+    /// The entity at a [`position`](Self::position), if it is still there.
+    pub fn get(&self, position: usize) -> Option<Entity> {
+        self.entries.get(position).copied().flatten()
     }
 
     /// Number of entities in the order.
@@ -177,7 +189,7 @@ impl<M: Send + Sync + 'static> fmt::Debug for InOrder<M> {
 
 fn order_mut<'w, M: Send + Sync + 'static>(
     world: &'w mut DeferredWorld,
-) -> crate::__bevy::change_detection::Mut<'w, EntityOrder<M>> {
+) -> Mut<'w, EntityOrder<M>> {
     world.get_resource_mut::<EntityOrder<M>>().unwrap_or_else(|| {
         panic!(
             "EntityOrder<{}> resource is missing: call world.init_resource::<EntityOrder<_>>() first",
@@ -219,23 +231,41 @@ impl<M: Send + Sync + 'static> Component for InOrder<M> {
 /// Returns the number of entities visited.
 pub fn run_in_order<M: Send + Sync + 'static>(
     world: &mut World,
+    tick: impl FnMut(&mut World, Entity),
+) -> usize {
+    walk_order(
+        world,
+        |world| world.get_resource_mut::<EntityOrder<M>>(),
+        tick,
+    )
+}
+
+/// [`run_in_order`] for an order that is kept somewhere else than in its own
+/// resource. `find` is asked for it before each step; the walk ends if it is
+/// gone.
+pub fn walk_order<M: Send + Sync + 'static>(
+    world: &mut World,
+    find: impl for<'w> Fn(&'w mut World) -> Option<Mut<'w, EntityOrder<M>>>,
     mut tick: impl FnMut(&mut World, Entity),
 ) -> usize {
-    let end = {
-        let mut order = world.resource_mut::<EntityOrder<M>>();
-        order.walking += 1;
-        order.entries.len()
+    let Some(mut order) = find(world) else {
+        return 0;
     };
+    order.walking += 1;
     let mut visited = 0;
-    for i in 0..end {
-        let entity = world.resource::<EntityOrder<M>>().entries[i];
-        if let Some(entity) = entity {
+    for i in 0..order.entries.len() {
+        let Some(order) = find(world) else {
+            return visited;
+        };
+        if let Some(entity) = order.get(i) {
             tick(world, entity);
             visited += 1;
         }
     }
-    let mut order = world.resource_mut::<EntityOrder<M>>();
-    order.walking -= 1;
-    order.maybe_compact();
+    if let Some(mut order) = find(world) {
+        // It may be another one by now, that nobody walks.
+        order.walking = order.walking.saturating_sub(1);
+        order.maybe_compact();
+    }
     visited
 }

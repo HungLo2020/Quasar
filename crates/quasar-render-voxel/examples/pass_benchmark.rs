@@ -3,7 +3,10 @@
 //!     cargo run --release -p quasar-render-voxel --example pass_benchmark -- --check
 //!
 //! Draws 4,000 steps (1,000 chunks, four variants, one variant after the
-//! other) with `VoxelRenderer::prepare_pass` and a `sequence`. Prints JSON;
+//! other) with `VoxelRenderer::prepare_pass` and a `sequence`: once with all
+//! geometry in one page, then with small pages that the sequence mixes, as a
+//! world does that has streamed for a while, first in exactly that order and
+//! then with `VoxelProgram::any_order`. Prints JSON;
 //! `--check` fails when the median misses its target or when neighbouring
 //! draws are no longer batched (release builds). See `render_benchmark` for
 //! how the gate treats busy machines.
@@ -40,14 +43,28 @@ fn program(variant: u8) -> VoxelProgram {
     program
 }
 
-fn main() {
-    let check = std::env::args().any(|a| a == "--check");
-    let gpu = Gpu::headless().expect("GPU");
-    let materials = VoxelMaterials::solid_colors(&gpu, &[[120, 120, 120, 255]]).expect("materials");
+/// What one kind of pass costs, in microseconds.
+struct Cost {
+    stats: VoxelStats,
+    /// With a changed sequence.
+    new: f64,
+    /// With the sequence of the pass before.
+    kept: f64,
+    frame: f64,
+    /// One for each page and variant.
+    most_calls: f64,
+}
+
+/// With `mixed`, neighbours lie in different pages.
+fn measure(gpu: &Gpu, mixed: bool, any_order: bool) -> Cost {
+    let materials = VoxelMaterials::solid_colors(gpu, &[[120, 120, 120, 255]]).expect("materials");
     let format = VoxelVertexFormat::new(1, FORMAT, |_, words| words.push(0));
-    let config = VoxelRendererConfig::default();
+    let mut config = VoxelRendererConfig::default();
+    if mixed {
+        config.page_bytes = 1 << 20;
+    }
     let mut renderer =
-        VoxelRenderer::with_vertex_format(&gpu, materials, config, format).expect("renderer");
+        VoxelRenderer::with_vertex_format(gpu, materials, config, format).expect("renderer");
     renderer.set_grid(GRID, GridTransform::default(), 1.0);
     let mut chunks = Vec::new();
     for i in 0..SIDE * SIDE * SIDE {
@@ -61,9 +78,14 @@ fn main() {
             })
             .collect();
         renderer
-            .upload_encoded(&gpu, key, ChunkPlacement::new(at * 16), &layers)
+            .upload_encoded(gpu, key, ChunkPlacement::new(at * 16), &layers)
             .expect("upload");
         chunks.push(key);
+    }
+    if mixed {
+        chunks = (0..chunks.len())
+            .map(|i| chunks[i * 377 % chunks.len()])
+            .collect();
     }
 
     let projection = quasar_math::perspective(1.2, 16.0 / 9.0, 0.1, 1200.0).expect("projection");
@@ -75,7 +97,10 @@ fn main() {
         .map(|variant| LayerVariant {
             layer: Layer::Opaque,
             variant,
-            program: Some(program(variant)),
+            program: Some(VoxelProgram {
+                any_order,
+                ..program(variant)
+            }),
         })
         .collect();
     let step = |variant| {
@@ -90,50 +115,77 @@ fn main() {
         .collect();
     pass.sequence = Some(steps);
 
-    let target = OffscreenTarget::new(&gpu, 320, 180).expect("target");
-    // Devices without indirect draws get one call per draw.
-    let batched = renderer.uses_gpu_culling();
-    let mut measure = || {
-        let mut samples = Vec::new();
-        let mut frames = Vec::new();
-        let mut stats = VoxelStats::default();
-        for frame in 0..60 {
-            let whole = Instant::now();
-            target
-                .render(&gpu, |gpu, target| {
-                    pass.targets = vec![PassTarget {
-                        view: target.color.clone(),
-                        format: target.format,
-                        clear: Some([0.0; 4]),
-                    }];
-                    let started = Instant::now();
-                    let prepared = renderer.prepare_pass(gpu, &pass)?;
-                    if frame >= 10 {
-                        samples.push(started.elapsed().as_secs_f64() * 1e6);
-                    }
-                    stats = prepared.stats;
-                    Ok(vec![prepared.commands])
-                })
-                .expect("frame");
-            renderer.wait_and_retire(&gpu).expect("retire");
-            frames.push(whole.elapsed().as_secs_f64() * 1e6);
+    let target = OffscreenTarget::new(gpu, 320, 180).expect("target");
+    let mut samples = [Vec::new(), Vec::new()];
+    let mut frames = Vec::new();
+    let mut stats = VoxelStats::default();
+    for frame in 0..100 {
+        // Every other pass finds the sequence changed.
+        let kept = frame % 2;
+        if kept == 0
+            && let Some(steps) = &mut pass.sequence
+        {
+            steps.swap(0, 1);
         }
-        samples.sort_by(f64::total_cmp);
-        frames.sort_by(f64::total_cmp);
+        let whole = Instant::now();
+        target
+            .render(gpu, |gpu, target| {
+                pass.targets = vec![PassTarget {
+                    view: target.color.clone(),
+                    format: target.format,
+                    clear: Some([0.0; 4]),
+                }];
+                let started = Instant::now();
+                let prepared = renderer.prepare_pass(gpu, &pass)?;
+                if frame >= 10 {
+                    samples[kept].push(started.elapsed().as_secs_f64() * 1e6);
+                }
+                stats = prepared.stats;
+                Ok(vec![prepared.commands])
+            })
+            .expect("frame");
+        renderer.wait_and_retire(gpu).expect("retire");
+        frames.push(whole.elapsed().as_secs_f64() * 1e6);
+    }
+    samples.iter_mut().for_each(|s| s.sort_by(f64::total_cmp));
+    frames.sort_by(f64::total_cmp);
+    let [new, kept] = samples.map(|s| s[s.len() / 2]);
+    Cost {
+        stats,
+        new,
+        kept,
+        frame: frames[frames.len() / 2],
+        most_calls: (renderer.page_count() * usize::from(VARIANTS)) as f64,
+    }
+}
+
+fn main() {
+    let check = std::env::args().any(|a| a == "--check");
+    let gpu = Gpu::headless().expect("GPU");
+    let mut measure = || {
+        let one = measure(&gpu, false, false);
+        let mixed = measure(&gpu, true, false);
+        let gathered = measure(&gpu, true, true);
+        // Devices without indirect draws get one call per draw.
+        let batched = one.stats.indirect_batches > 0;
+        let most = |calls: f64| batched.then_some(calls);
+        let calls = |cost: &Cost| (cost.stats.indirect_batches + cost.stats.direct_draws) as f64;
         vec![
-            Metric::exact("records", stats.records as f64, None),
-            Metric::exact("indirect_batches", stats.indirect_batches as f64, None),
+            Metric::exact("records", one.stats.records as f64, None),
+            Metric::exact("calls", calls(&one), most(one.most_calls)),
+            Metric::timed("prepare_new_median_us", one.new, None),
+            Metric::timed("prepare_median_us", one.kept, most(1500.0)),
+            Metric::timed("frame_median_us", one.frame, None),
+            Metric::exact("mixed_calls", calls(&mixed), None),
+            Metric::timed("mixed_prepare_new_median_us", mixed.new, None),
+            Metric::timed("mixed_prepare_median_us", mixed.kept, None),
             Metric::exact(
-                "direct_draws",
-                stats.direct_draws as f64,
-                batched.then_some(0.0),
+                "gathered_calls",
+                calls(&gathered),
+                most(gathered.most_calls),
             ),
-            Metric::timed(
-                "prepare_median_us",
-                samples[samples.len() / 2],
-                batched.then_some(1500.0),
-            ),
-            Metric::timed("frame_median_us", frames[frames.len() / 2], None),
+            Metric::timed("gathered_prepare_new_median_us", gathered.new, None),
+            Metric::timed("gathered_prepare_median_us", gathered.kept, most(1500.0)),
         ]
     };
     let report = MicroGate::default().run(check, &mut measure);

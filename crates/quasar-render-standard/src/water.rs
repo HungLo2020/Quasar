@@ -44,6 +44,7 @@ pub(super) fn install(app: &mut App, parts: &StandardParts) {
 /// `Extract`: copies the [`Water`]s into a [`WaterFrame`], with their waves
 /// as they are between the last two ticks.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
 pub fn extract_water(
     mut out: ResMut<Extracted>,
     clock: Res<Clock>,

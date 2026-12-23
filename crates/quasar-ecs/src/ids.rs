@@ -11,7 +11,9 @@ use crate::__bevy::entity::Entity;
 use crate::__bevy::lifecycle::{ComponentHook, HookContext};
 use crate::__bevy::world::DeferredWorld;
 use crate::derive::Resource;
-use std::collections::HashMap;
+use quasar_core::FxHashMap;
+use std::hash::Hash;
+use std::ops::Range;
 
 /// A sequential integer ID, allocated by [`NetworkIds::allocate`] and never
 /// reused within a session.
@@ -23,7 +25,7 @@ pub struct NetworkId(pub u32);
 #[derive(Resource, Debug)]
 pub struct NetworkIds {
     next: u32,
-    map: HashMap<u32, Entity>,
+    map: FxHashMap<u32, Entity>,
     duplicates: Vec<(NetworkId, Entity)>,
 }
 
@@ -39,7 +41,7 @@ impl NetworkIds {
     pub fn starting_at(first: u32) -> Self {
         Self {
             next: first,
-            map: HashMap::new(),
+            map: FxHashMap::default(),
             duplicates: Vec::new(),
         }
     }
@@ -52,6 +54,17 @@ impl NetworkIds {
         let id = self.next;
         self.next = self.next.checked_add(1).expect("NetworkId space exhausted");
         NetworkId(id)
+    }
+
+    /// Hands out `count` IDs in a row, for a thing made of parts or for another
+    /// thread. The first [`NetworkId`] is that of the range's start.
+    ///
+    /// # Panics
+    /// When the 32-bit ID space is exhausted.
+    pub fn reserve(&mut self, count: u32) -> Range<u32> {
+        let first = self.next;
+        self.next = first.checked_add(count).expect("NetworkId space exhausted");
+        first..self.next
     }
 
     /// The ID the next [`allocate`](Self::allocate) call returns.
@@ -74,8 +87,8 @@ impl NetworkIds {
         self.map.is_empty()
     }
 
-    /// IDs that were inserted while another live entity already held them
-    /// (the lookup keeps the first holder). Empty in a correct game.
+    /// The live entities whose ID another one holds, in the order they came.
+    /// The lookup finds the first holder; when that goes, the next takes over.
     pub fn duplicates(&self) -> &[(NetworkId, Entity)] {
         &self.duplicates
     }
@@ -148,7 +161,7 @@ mod serde_uuid {
 pub struct Uuids {
     /// The last one handed out, or a higher one that was seen.
     last: u64,
-    map: HashMap<u128, Entity>,
+    map: FxHashMap<u128, Entity>,
     duplicates: Vec<(GameUuid, Entity)>,
 }
 
@@ -191,9 +204,31 @@ impl Uuids {
         self.map.is_empty()
     }
 
-    /// UUIDs inserted while another live entity held them.
+    /// The live entities whose UUID another one holds, in the order they
+    /// came. When the holder goes, the next takes over.
     pub fn duplicates(&self) -> &[(GameUuid, Entity)] {
         &self.duplicates
+    }
+}
+
+/// `entity` has `id` no longer. Whoever has it too and came next holds it
+/// then.
+fn remove<K: Eq + Hash, I: PartialEq>(
+    map: &mut FxHashMap<K, Entity>,
+    duplicates: &mut Vec<(I, Entity)>,
+    key: K,
+    id: I,
+    entity: Entity,
+) {
+    let holds = map.get(&key) == Some(&entity);
+    let next = |(i, e): &(I, Entity)| *i == id && (holds || *e == entity);
+    let next = duplicates.iter().position(next);
+    let next = next.map(|at| duplicates.remove(at).1);
+    if holds {
+        match next {
+            Some(next) => map.insert(key, next),
+            None => map.remove(&key),
+        };
     }
 }
 
@@ -219,10 +254,9 @@ fn remove_network_id(mut world: DeferredWorld, ctx: HookContext) {
     let id = *world
         .get::<NetworkId>(ctx.entity)
         .expect("hook entity has NetworkId");
-    if let Some(mut ids) = world.get_resource_mut::<NetworkIds>()
-        && ids.map.get(&id.0) == Some(&ctx.entity)
-    {
-        ids.map.remove(&id.0);
+    if let Some(mut ids) = world.get_resource_mut::<NetworkIds>() {
+        let ids = &mut *ids;
+        remove(&mut ids.map, &mut ids.duplicates, id.0, id, ctx.entity);
     }
 }
 
@@ -260,10 +294,9 @@ fn remove_uuid(mut world: DeferredWorld, ctx: HookContext) {
     let id = *world
         .get::<GameUuid>(ctx.entity)
         .expect("hook entity has GameUuid");
-    if let Some(mut ids) = world.get_resource_mut::<Uuids>()
-        && ids.map.get(&id.0) == Some(&ctx.entity)
-    {
-        ids.map.remove(&id.0);
+    if let Some(mut ids) = world.get_resource_mut::<Uuids>() {
+        let ids = &mut *ids;
+        remove(&mut ids.map, &mut ids.duplicates, id.0, id, ctx.entity);
     }
 }
 

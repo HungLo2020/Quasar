@@ -95,6 +95,7 @@ pub(super) fn install(app: &mut App, parts: &StandardParts, files: &AssetFiles) 
 }
 
 /// `Extract`: copies the 2D lights into a [`Light2dFrame`].
+#[allow(clippy::type_complexity)]
 pub fn extract_lights_2d(
     mut out: ResMut<Extracted>,
     drawn: Option<Res<DrawnTransforms>>,

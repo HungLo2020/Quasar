@@ -81,6 +81,7 @@ pub(super) fn install(app: &mut App, parts: &StandardParts, files: &AssetFiles) 
 
 /// `Extract`: copies the particles into a [`ParticleFrame`] and a
 /// [`ManyParticlesFrame`].
+#[allow(clippy::type_complexity)]
 pub fn extract_particles(
     mut out: ResMut<Extracted>,
     viewed: Option<Res<ViewedLevel>>,

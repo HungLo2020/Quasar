@@ -191,6 +191,13 @@ pub struct PreparedVoxels {
     pub submission: u64,
 }
 
+/// What [`VoxelRenderer::encode_pass`] recorded into the game's own encoder.
+pub struct EncodedVoxels {
+    pub stats: VoxelStats,
+    /// Like [`PreparedVoxels::submission`].
+    pub submission: u64,
+}
+
 /// See the crate docs.
 pub struct VoxelRenderer {
     config: VoxelRendererConfig,

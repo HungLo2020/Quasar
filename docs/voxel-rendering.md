@@ -181,6 +181,15 @@ layer into more material classes, each with its own program in `variants`. The f
 documented in
 [`pass.rs`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-voxel/src/pass.rs).
 
+Set `VoxelProgram::any_order` on the programs of solid and cutout blocks if depth alone
+decides what shows. Chunks lie in several geometry pages
+(`VoxelRendererConfig::page_bytes`), and in a strict order each change of page takes a call
+of its own. With `any_order` the renderer groups neighbouring steps of one layer and
+variant by page, which keeps the number of calls low however long the world streams.
+
+`encode_pass` does the same as `prepare_pass` in a command encoder that your game already
+has open, so a pass in the middle of your frame needs no command buffer of its own.
+
 Call `ProgramSource::shared` on programs that you use every frame, so that their source is
 hashed only once.
 

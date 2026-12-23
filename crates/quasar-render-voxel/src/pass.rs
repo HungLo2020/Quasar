@@ -9,8 +9,9 @@ use crate::batch::{Recorder, Runs};
 use crate::color::faces_origin;
 use crate::upload::class_code;
 use crate::{
-    ChunkKey, DEPTH_FORMAT, ELEMENT_BYTES, PreparedVoxels, QuadIndices, STREAM_CUSTOM,
-    STREAM_MODEL, STREAM_PACKED, VoxelCamera, VoxelRenderer, VoxelShading, VoxelStats,
+    ChunkKey, DEPTH_FORMAT, ELEMENT_BYTES, EncodedVoxels, PreparedVoxels, QuadIndices,
+    STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED, VoxelCamera, VoxelRenderer, VoxelShading,
+    VoxelStats,
 };
 use quasar_frame::{Gpu, GraphicsResult, error};
 use quasar_math::{DVec3, Frustum};
@@ -57,6 +58,21 @@ pub struct VoxelProgram {
     pub depth_compare: CompareFunction,
     /// Faces culled (`None`: double-sided, for water or foliage).
     pub cull: Option<Face>,
+    /// In a pass with an [`order`](VoxelGeometryPass::order) or a
+    /// [`sequence`](VoxelGeometryPass::sequence): these draws may change
+    /// places, because depth decides what shows (default `false`).
+    ///
+    /// Chunks lie in several geometry pages, mixed more and more as a world
+    /// streams, and each change of page takes a call of its own. With this
+    /// on, neighbouring draws are put together by page: at most one call per
+    /// page and stream for each stretch, in the game's order within a page.
+    /// A stretch is the steps of one layer and variant that follow each
+    /// other in a `sequence`, and all of a layer's in an `order`, where
+    /// lower variants are then drawn first.
+    ///
+    /// Turn it on for solid and cutout blocks, not for blended ones, and not
+    /// where faces of different chunks lie in the same place.
+    pub any_order: bool,
 }
 
 impl VoxelProgram {
@@ -70,6 +86,7 @@ impl VoxelProgram {
             depth_write: true,
             depth_compare: CompareFunction::LessEqual,
             cull: Some(Face::Back),
+            any_order: false,
         }
     }
 }
@@ -232,6 +249,8 @@ struct Programs<'a> {
     variants: FxHashMap<(Layer, u8), Option<usize>>,
     /// For each one whether the pass leaves out its quads that face away.
     skips_facing: Vec<bool>,
+    /// For each one whether its draws may change places.
+    any_order: Vec<bool>,
 }
 
 impl<'a> Programs<'a> {
@@ -247,6 +266,7 @@ impl<'a> Programs<'a> {
             .map(|i| *first.entry(all[i].draws_like(modules[i])).or_insert(i))
             .collect();
         let skips_facing = all.iter().map(|p| skips_facing(pass, p.program)).collect();
+        let any_order = all.iter().map(|p| p.program.any_order).collect();
         let mut layers = FxHashMap::default();
         let mut variants: FxHashMap<_, _> = pass
             .variants
@@ -266,6 +286,7 @@ impl<'a> Programs<'a> {
             layers,
             variants,
             skips_facing,
+            any_order,
         }
     }
 
@@ -279,7 +300,8 @@ impl<'a> Programs<'a> {
     }
 }
 
-/// What makes a pipeline, apart from the pass and the stream.
+/// What makes a pipeline, apart from the pass and the stream, and whether
+/// the draws may change places.
 type DrawsLike = (
     u64,
     u8,
@@ -287,6 +309,7 @@ type DrawsLike = (
     bool,
     CompareFunction,
     Option<Face>,
+    bool,
 );
 
 impl PassProgram<'_> {
@@ -305,9 +328,15 @@ impl PassProgram<'_> {
 
     fn draws_like(&self, modules: u64) -> DrawsLike {
         let p = self.program;
-        let state = (p.depth_write, p.depth_compare, p.cull);
-        let layer = self.layer_code();
-        (modules, layer, p.blend.clone(), state.0, state.1, state.2)
+        (
+            modules,
+            self.layer_code(),
+            p.blend.clone(),
+            p.depth_write,
+            p.depth_compare,
+            p.cull,
+            p.any_order,
+        )
     }
 }
 
@@ -343,6 +372,7 @@ struct ListedFrom {
     layers: FxHashMap<Layer, usize>,
     variants: FxHashMap<(Layer, u8), Option<usize>>,
     skips_facing: Vec<bool>,
+    any_order: Vec<bool>,
 }
 
 impl ListedFrom {
@@ -356,6 +386,7 @@ impl ListedFrom {
         self.layers.clone_from(&programs.layers);
         self.variants.clone_from(&programs.variants);
         self.skips_facing.clone_from(&programs.skips_facing);
+        self.any_order.clone_from(&programs.any_order);
     }
 
     fn is(&self, pass: &VoxelGeometryPass, programs: &Programs<'_>, draw_version: u64) -> bool {
@@ -363,6 +394,7 @@ impl ListedFrom {
             && self.face_order == Some(pass.face_order)
             && self.same == programs.same
             && self.skips_facing == programs.skips_facing
+            && self.any_order == programs.any_order
             && self.layers == programs.layers
             && self.variants == programs.variants
             && self.order == pass.order
@@ -595,14 +627,41 @@ impl VoxelRenderer {
         gpu: &Gpu,
         pass: &VoxelGeometryPass,
     ) -> GraphicsResult<PreparedVoxels> {
-        self.prepare_with(gpu, |this| this.prepare_pass_inner(gpu, pass))
+        self.prepare_with(gpu, |this| {
+            let mut encoder = gpu.encoder(&pass.label);
+            let encoded = this.encode_pass_inner(gpu, &mut encoder, pass)?;
+            Ok(PreparedVoxels {
+                commands: encoder.finish(),
+                stats: encoded.stats,
+                submission: encoded.submission,
+            })
+        })
     }
 
-    fn prepare_pass_inner(
+    /// [`prepare_pass`](Self::prepare_pass) into the caller's own `encoder`,
+    /// for a game that draws voxels in the middle of a frame it records
+    /// itself: no command buffer of its own.
+    ///
+    /// No render pass may be open on `encoder`. It also gets the uploads of
+    /// what changed since the last pass, so submit it, before anything that
+    /// is prepared later. After an error it may hold part of the pass: drop
+    /// it. Validation errors in recorded commands surface when the caller
+    /// finishes the encoder.
+    pub fn encode_pass(
         &mut self,
         gpu: &Gpu,
+        encoder: &mut CommandEncoder,
         pass: &VoxelGeometryPass,
-    ) -> GraphicsResult<PreparedVoxels> {
+    ) -> GraphicsResult<EncodedVoxels> {
+        self.prepare_with(gpu, |this| this.encode_pass_inner(gpu, encoder, pass))
+    }
+
+    fn encode_pass_inner(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        pass: &VoxelGeometryPass,
+    ) -> GraphicsResult<EncodedVoxels> {
         if pass.targets.len() > 8 {
             return Err(error("VoxelGeometryPass: at most 8 colour targets"));
         }
@@ -630,9 +689,8 @@ impl VoxelRenderer {
         if !ordered && programs.all.iter().any(|p| p.layer == Layer::Translucent) {
             stats.resorted_chunks = self.resort(origin, None);
         }
-        let mut encoder = gpu.encoder(&pass.label);
-        self.upload_orders(gpu, &mut encoder);
-        self.write_frame(gpu, &mut encoder, origin, vp, None, &pass.shading)?;
+        self.upload_orders(gpu, encoder);
+        self.write_frame(gpu, encoder, origin, vp, None, &pass.shading)?;
         let mut listed = ordered.then(|| self.take_listed(&pass.label));
         let mut culled;
         let runs = if let Some(listed) = &mut listed {
@@ -671,7 +729,7 @@ impl VoxelRenderer {
                 self.pass_pipeline(gpu, run.stream, layer, program.program, modules, pass)?;
             pipelines.insert((run.program, run.stream), pipeline);
         }
-        self.upload_runs(gpu, &mut encoder, runs)?;
+        self.upload_runs(gpu, encoder, runs)?;
         let groups = self.run_groups(gpu, runs);
         {
             let colors: Vec<_> = pass.targets.iter().map(|t| Some(t.attachment())).collect();
@@ -706,8 +764,7 @@ impl VoxelRenderer {
         if let Some(listed) = listed {
             self.keep_listed(listed);
         }
-        Ok(PreparedVoxels {
-            commands: encoder.finish(),
+        Ok(EncodedVoxels {
             stats,
             submission: self.frame,
         })
@@ -792,6 +849,9 @@ impl VoxelRenderer {
                 let program = match last {
                     Some((code, program)) if code == class.code => program,
                     _ => {
+                        if pass.sequence.is_some() {
+                            runs.settle();
+                        }
                         let key = &records[0].key;
                         programs.of(key.layer, key.variant)
                     }
@@ -819,7 +879,11 @@ impl VoxelRenderer {
                             continue;
                         }
                     }
-                    runs.push(program, r);
+                    if programs.any_order[program] {
+                        runs.push_loose(class.code, program, r);
+                    } else {
+                        runs.push(program, r);
+                    }
                 }
             }
         };
@@ -838,6 +902,7 @@ impl VoxelRenderer {
                 }
             }
         }
+        runs.settle();
         any_camera
     }
 
@@ -878,8 +943,14 @@ impl VoxelRenderer {
                 visible.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.2.key.cmp(&b.2.key)));
             }
             for (_, program, r) in visible {
-                runs.push(program, r);
+                if layer == Layer::Translucent {
+                    runs.push(program, r);
+                } else {
+                    let class = class_code(layer, r.key.variant);
+                    runs.push_loose(class, program, r);
+                }
             }
+            runs.settle();
         }
         runs
     }

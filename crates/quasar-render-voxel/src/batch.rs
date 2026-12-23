@@ -54,13 +54,18 @@ pub(crate) struct Run<P> {
     triangles: usize,
 }
 
+/// A draw that waits to be put next to others of its page: its class, stream
+/// and page, and what to draw.
+type Loose<P> = ((u32, u8, u32), P, DrawIndexedIndirect);
+
 /// A pass's draws split into [`Run`]s. Only neighbours share a run, so the
-/// order never changes.
+/// order never changes, except for [loose](Self::push_loose) draws.
 pub(crate) struct Runs<P> {
     pub runs: Vec<Run<P>>,
     /// How this pass splits its quads.
     pub quad_indices: QuadIndices,
     args: Vec<DrawIndexedIndirect>,
+    loose: Vec<Loose<P>>,
     /// The arguments in a buffer of their own, see
     /// [`keep_args`](Self::keep_args).
     kept: Option<Buffer>,
@@ -72,6 +77,7 @@ impl<P> Default for Runs<P> {
             runs: Vec::new(),
             quad_indices: QuadIndices::default(),
             args: Vec::new(),
+            loose: Vec::new(),
             kept: None,
         }
     }
@@ -81,6 +87,7 @@ impl<P> Runs<P> {
     pub fn clear(&mut self) {
         self.runs.clear();
         self.args.clear();
+        self.loose.clear();
         self.kept = None;
     }
 
@@ -119,9 +126,35 @@ impl<P: PartialEq> Runs<P> {
 
     /// Adds the next draw of the pass.
     pub fn push(&mut self, program: P, r: &DrawRecord) {
-        let (stream, page) = (r.key.stream, r.page);
+        self.settle();
+        self.add(program, r.key.stream, r.page, draw_args(r));
+    }
+
+    /// Adds a draw that may change places with the loose ones next to it.
+    /// Classes stay in the order of their numbers, and draws of one class and
+    /// page in the order they came. [`settle`](Self::settle) after the last.
+    pub fn push_loose(&mut self, class: u32, program: P, r: &DrawRecord) {
+        let place = (class, r.key.stream, r.page);
+        self.loose.push((place, program, draw_args(r)));
+    }
+
+    /// Puts the loose draws in their final places. Nothing added later goes
+    /// before them.
+    pub fn settle(&mut self) {
+        if self.loose.is_empty() {
+            return;
+        }
+        let mut loose = std::mem::take(&mut self.loose);
+        loose.sort_by_key(|(place, ..)| *place);
+        for ((_, stream, page), program, args) in loose.drain(..) {
+            self.add(program, stream, page, args);
+        }
+        // Its memory serves the next ones.
+        self.loose = loose;
+    }
+
+    fn add(&mut self, program: P, stream: u8, page: u32, args: DrawIndexedIndirect) {
         let start = self.args.len();
-        let args = draw_args(r);
         let triangles = args.index_count as usize / 3;
         self.args.push(args);
         match self.runs.last_mut() {
@@ -388,6 +421,25 @@ mod tests {
         let ranges: Vec<_> = runs.runs.iter().map(|r| r.draws.clone()).collect();
         assert_eq!(ranges, [0..2, 2..3, 3..4, 4..5, 5..7]);
         assert_eq!(runs.args.len(), draws.len());
+    }
+
+    #[test]
+    fn loose_draws_gather_by_page_between_the_others() {
+        let on = |page, first| record(STREAM_CUSTOM, page, first, 1);
+        let mut runs = Runs::default();
+        runs.push(0, &on(1, 0));
+        for (class, page, first) in [(7, 1, 1), (7, 0, 2), (6, 1, 3), (7, 1, 4), (7, 0, 5)] {
+            runs.push_loose(class, 0, &on(page, first));
+        }
+        runs.push(0, &on(0, 6));
+        runs.push_loose(7, 0, &on(1, 7));
+        runs.settle();
+        runs.push_loose(7, 0, &on(0, 8));
+        runs.settle();
+        let firsts: Vec<_> = runs.args.iter().map(|a| a.base_vertex / 4).collect();
+        assert_eq!(firsts, [0, 3, 2, 5, 1, 4, 6, 7, 8]);
+        let pages: Vec<_> = runs.runs.iter().map(|r| (r.page, r.draws.len())).collect();
+        assert_eq!(pages, [(1, 2), (0, 2), (1, 2), (0, 1), (1, 1), (0, 1)]);
     }
 
     #[test]

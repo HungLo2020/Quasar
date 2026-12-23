@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Goes up when old and new versions of the engine can't play together.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// What the first byte of a message says it is.
 pub(super) const SAID: u8 = 0;
@@ -127,7 +127,7 @@ impl<F: NetFormat> NetFormat for Checked<F> {
         };
         let ids = |moves: &[Moves]| {
             let from = moves.iter().flat_map(|m| &m.from);
-            let all = from.flat_map(|f| f.moved.iter().map(|m| (m.id, f.level, m.jumps)));
+            let all = from.flat_map(|f| f.moved.iter().map(|m| (m.id, f.level, m.jumps, m.on)));
             let mut all: Vec<_> = all.collect();
             all.sort_unstable();
             all

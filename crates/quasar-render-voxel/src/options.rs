@@ -20,6 +20,9 @@ pub enum CullMode {
 #[derive(Clone, Copy, Debug)]
 pub struct VoxelRendererConfig {
     /// Bytes per geometry page (one buffer each; a chunk must fit one page).
+    /// Draws share a call only within a page. A pass in the game's own order
+    /// changes page as often as its chunks do, unless its programs allow
+    /// [`any_order`](crate::VoxelProgram::any_order).
     pub page_bytes: u64,
     pub max_lights: usize,
     pub cull: CullMode,

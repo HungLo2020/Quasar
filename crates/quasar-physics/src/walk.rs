@@ -3,6 +3,7 @@
 use super::large::Nearby;
 use super::{ONE_WAY, PhysicsWorld, rapier, turned};
 use rapier::control::{CharacterCollision, CharacterLength, KinematicCharacterController};
+use rapier::dynamics::RigidBodyHandle;
 use rapier::geometry::{Collider, ColliderHandle};
 use rapier::math::{Pose, Vector};
 use rapier::pipeline::{PhysicsWorld as RapierWorld, QueryFilter, QueryFilterFlags, QueryPipeline};
@@ -76,6 +77,9 @@ pub struct WalkState {
     /// How fast what it stands on or climbs takes it along, in world units a
     /// second. In the air it goes on like that.
     pub carried: Vector,
+    /// The body that takes it along, if that isn't a fixed one. In the air it
+    /// is still the last one, until a liquid or having no weight takes over.
+    pub carrier: Option<RigidBodyHandle>,
 }
 
 /// What a step of [`PhysicsWorld::walk`] did.
@@ -264,8 +268,10 @@ impl PhysicsWorld {
         }
         let mut carried = Vector::ZERO;
         if state.on_ground || state.climbing {
-            let body = carrier.and_then(|c| raw.bodies.get(raw.colliders.get(c)?.parent()?));
-            if let Some(body) = body.filter(|b| !b.is_fixed()) {
+            let handle = carrier.and_then(|c| raw.colliders.get(c)?.parent());
+            let moves = |h: &RigidBodyHandle| raw.bodies.get(*h).is_some_and(|b| !b.is_fixed());
+            state.carrier = handle.filter(moves);
+            if let Some(body) = state.carrier.and_then(|h| raw.bodies.get(h)) {
                 let next = if body.is_kinematic() {
                     *body.next_position()
                 } else {
@@ -277,6 +283,9 @@ impl PhysicsWorld {
             }
             state.carried = carried / h;
         } else {
+            if !falls || walker.liquid.depth > 0.0 {
+                state.carrier = None;
+            }
             // It flies on, unless a liquid slows it.
             state.carried /= 1.0 + walker.liquid.drag * h;
             wish += state.carried - up * state.carried.dot(up);

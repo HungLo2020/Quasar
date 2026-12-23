@@ -20,6 +20,7 @@ serde = ["dep:serde", "bevy_ecs/serialize"]
 # the names of systems and components, without which its errors say nothing.
 bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std", "async_executor", "debug"] }
 bevy_tasks = { version = "=0.20.1", default-features = false, features = ["async_executor", "futures-lite"] }
+quasar-core.workspace = true
 quasar-ecs-macros.workspace = true
 serde = { workspace = true, optional = true }
 

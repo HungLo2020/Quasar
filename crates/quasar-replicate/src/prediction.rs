@@ -191,6 +191,16 @@ impl<M: PredictionModel> Prediction<M> {
 ///
 /// Where the rules are a function of the player's state and input alone,
 /// [`Prediction`] is exact instead.
+///
+/// # On a ship
+///
+/// Our player is ahead of what we see: a ship is shown a little in the past,
+/// and further back the worse the line is. In the world, a player who stands
+/// still on deck is therefore never where the host has it. So the host tells
+/// where on the ship it is ([`Moved::on`](crate::Moved::on)), and all places
+/// here count [from there](crate::Place::inside) while [`on`](Self::on) names
+/// a body. The host decides what that is: the body the player stood on last,
+/// also while it jumps.
 #[derive(Clone, Debug, Default)]
 pub struct SmoothPrediction {
     /// Where it was after each of our ticks that the host has yet to see.
@@ -198,12 +208,18 @@ pub struct SmoothPrediction {
     jumps: Option<u8>,
     /// Up to this tick mistakes were made good.
     corrected: Option<u32>,
+    /// The newest tick that the host spoke of.
+    heard: u32,
+    on: Option<u32>,
+    /// It stood on something else until now.
+    changed: bool,
 }
 
 /// What [`SmoothPrediction::correct`] wants done.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Correction {
-    /// Move it by this much.
+    /// Move it by this much, in the numbers of the body it is
+    /// [on](SmoothPrediction::on).
     By(DVec3),
     /// Put it where the host has it, at once.
     There,
@@ -211,6 +227,9 @@ pub enum Correction {
 
 /// Further off than this many units, it goes there at once.
 const FAR: f64 = 4.0;
+/// The same just after it left a body or came onto one, where the way that a
+/// ship makes until the host hears of us turns up as a mistake.
+const FAR_CHANGED: f64 = 16.0;
 /// How much of a mistake is made good with every piece of news.
 const SHARE: f64 = 0.2;
 
@@ -220,7 +239,14 @@ impl SmoothPrediction {
         *self = Self::default();
     }
 
-    /// After our `tick` it is at `place`.
+    /// The number of the body whose numbers places are in now, or `None` for
+    /// those of the world.
+    pub fn on(&self) -> Option<u32> {
+        self.on
+    }
+
+    /// After our `tick` it is at `place`, as [`on`](Self::on) counts. Leave a
+    /// tick out if that body isn't there.
     pub fn note(&mut self, tick: u32, place: DVec3) {
         self.been.push_back((tick, place));
         if self.been.len() > 256 {
@@ -229,9 +255,28 @@ impl SmoothPrediction {
     }
 
     /// The host has it at `place`, after our input of the tick `used`.
-    /// `jumps` is its [`Moved::jumps`](crate::Moved::jumps). What is told
+    /// `on` and `jumps` are those of [`Moved`](crate::Moved). What is told
     /// twice, or late, changes nothing.
-    pub fn correct(&mut self, used: u32, place: DVec3, jumps: u8) -> Option<Correction> {
+    pub fn correct(
+        &mut self,
+        used: u32,
+        on: Option<u32>,
+        place: DVec3,
+        jumps: u8,
+    ) -> Option<Correction> {
+        if used < self.heard {
+            return None;
+        }
+        self.heard = used;
+        if on != self.on {
+            // Nothing noted so far says where it was on that. The host hears
+            // of our next ticks soon.
+            self.on = on;
+            self.changed = true;
+            self.been.clear();
+            let jumped = self.jumps.replace(jumps).is_some_and(|j| j != jumps);
+            return jumped.then_some(Correction::There);
+        }
         while self.been.front().is_some_and(|(tick, _)| *tick < used) {
             self.been.pop_front();
         }
@@ -242,7 +287,10 @@ impl SmoothPrediction {
             return None;
         }
         self.corrected = Some(used);
-        if jumped || off.length() > FAR {
+        let far = if self.changed { FAR_CHANGED } else { FAR };
+        self.changed &= off.length() > FAR;
+        if jumped || off.length() > far {
+            self.changed = false;
             self.been.clear();
             Some(Correction::There)
         } else if off.length_squared() > 1e-8 {
@@ -406,20 +454,56 @@ mod tests {
         let mut own = SmoothPrediction::default();
         let at = |tick: u32| DVec3::X * f64::from(tick);
         (1..=10).for_each(|t| own.note(t, at(t)));
-        assert_eq!(own.correct(2, at(2), 0), None);
+        assert_eq!(own.correct(2, None, at(2), 0), None);
         let mut off = DVec3::Z;
         for tick in 3..=6 {
-            let Some(Correction::By(step)) = own.correct(tick, at(tick) + DVec3::Z, 0) else {
+            let Some(Correction::By(step)) = own.correct(tick, None, at(tick) + DVec3::Z, 0) else {
                 panic!("no step")
             };
             off -= step;
         }
         assert!(off.z < 0.42 && off.z > 0.4, "{off}");
-        assert_eq!(own.correct(6, at(6) + DVec3::Z, 0), None, "told again");
-        assert_eq!(own.correct(5, at(5) + DVec3::Z, 0), None, "told late");
-        assert_eq!(own.correct(6, at(6), 1), Some(Correction::There));
-        assert_eq!(own.correct(7, at(7), 1), None, "it starts over");
+        assert_eq!(
+            own.correct(6, None, at(6) + DVec3::Z, 0),
+            None,
+            "told again"
+        );
+        assert_eq!(own.correct(5, None, at(5) + DVec3::Z, 0), None, "told late");
+        assert_eq!(own.correct(6, None, at(6), 1), Some(Correction::There));
+        assert_eq!(own.correct(7, None, at(7), 1), None, "it starts over");
         own.note(11, at(11));
-        assert_eq!(own.correct(11, at(99), 1), Some(Correction::There));
+        assert_eq!(own.correct(11, None, at(99), 1), Some(Correction::There));
+    }
+    #[test]
+    fn places_count_from_the_body_that_the_host_names() {
+        let mut own = SmoothPrediction::default();
+        let ship = Some(7);
+        (1..=5).for_each(|t| own.note(t, DVec3::X * f64::from(t)));
+        assert_eq!(own.correct(2, None, DVec3::X * 2.0, 0), None);
+        // What was noted is of the world, so there is nothing to compare.
+        assert_eq!(own.correct(3, ship, DVec3::Z, 0), None);
+        assert_eq!(own.on(), ship);
+        assert_eq!(own.correct(4, ship, DVec3::Z, 0), None);
+        // Late news of the time before.
+        assert_eq!(own.correct(3, None, DVec3::X, 0), None);
+        assert_eq!(own.on(), ship);
+        (6..=9).for_each(|t| own.note(t, DVec3::Z));
+        assert_eq!(own.correct(6, ship, DVec3::Z, 0), None);
+        // Back in the world it is far off, and goes there step by step.
+        assert_eq!(own.correct(7, None, DVec3::ZERO, 0), None);
+        (10..=40).for_each(|t| own.note(t, DVec3::ZERO));
+        let mut left = 10.0;
+        for tick in 10..=30 {
+            match own.correct(tick, None, DVec3::X * 10.0, 0) {
+                Some(Correction::By(step)) => left -= step.x,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(left < 0.1, "{left}");
+        // As far off as that later on is a mistake.
+        let far = own.correct(31, None, DVec3::X * 20.0, 0);
+        assert_eq!(far, Some(Correction::There));
+        // A jump onto something is one at once.
+        assert_eq!(own.correct(32, ship, DVec3::Y, 1), Some(Correction::There));
     }
 }

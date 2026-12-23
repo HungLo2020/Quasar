@@ -479,7 +479,7 @@ impl Joined {
                 if open && wire::level_number(level_name(world, level)) != part.level {
                     continue;
                 }
-                let place = if open {
+                let place = if open && moved.on.is_none() {
                     part.origin + moved.at.translation.as_dvec3()
                 } else {
                     moved.at.translation.as_dvec3()
@@ -487,7 +487,8 @@ impl Joined {
                 if world.get::<Mine>(entity).is_some() {
                     // Whether that is news is known for each: they come in
                     // several packets.
-                    super::follow::correct(world, entity, moves.used, place, moved);
+                    let on = moved.on.and_then(|on| self.entity(world, NetworkId(on)));
+                    super::follow::correct(world, entity, moves.used, place, moved, on);
                     continue;
                 }
                 let mut entity = world.entity_mut(entity);
@@ -576,7 +577,11 @@ impl Joined {
             self.inputs.pop_front();
         }
         for (entity, _) in mine {
-            super::follow::note(world, entity, self.tick);
+            let on = world.get::<Predicted>(entity).and_then(|own| own.0.on());
+            let body = on.and_then(|on| self.entity(world, NetworkId(on)));
+            if on.is_none() || body.is_some() {
+                super::follow::note(world, entity, self.tick, body);
+            }
         }
     }
 }

@@ -195,6 +195,17 @@ before each step, as `walk` in
 [voxel-blocks](https://github.com/HungLo2020/Quasar/blob/main/examples/voxel-blocks/src/world.rs)
 does.
 
+### Ships, lifts and moving platforms
+
+A player who stands on a moving body keeps their place on it, also while they jump and
+however slow the connection is. This needs a `Shared` body and works by itself with
+`Character`. If you wrote your own movement, add `CharacterState` to the player and set `on`
+to the body they stand on, on the host.
+
+A player who steps off a fast ship lands a little further along on the host, because the
+ship moved on before the host heard of the step. Their position is then corrected over about
+half a second.
+
 ## Shots
 
 Players see others slightly in the past. To test a shot against what the shooter

@@ -28,6 +28,26 @@ impl Default for Place {
 }
 
 impl Place {
+    /// A place in the world, in the numbers of this body: where it is on the
+    /// ship, wherever that goes. The body's scale doesn't matter.
+    pub fn inside(&self, of: &Place) -> Place {
+        let back = self.rotation.inverse();
+        Place {
+            translation: back * (of.translation - self.translation),
+            rotation: back * of.rotation,
+            scale: of.scale,
+        }
+    }
+
+    /// The other way round: a place on this body as one in the world.
+    pub fn outside(&self, of: &Place) -> Place {
+        Place {
+            translation: self.translation + self.rotation * of.translation,
+            rotation: self.rotation * of.rotation,
+            scale: of.scale,
+        }
+    }
+
     /// Whether this is a place at all. A body that blew up may be nowhere:
     /// it has numbers that aren't finite, or no rotation.
     pub fn is_sound(&self) -> bool {
@@ -44,6 +64,10 @@ pub struct Moved {
     pub at: Place,
     /// Another number than before: it didn't pass what is in between.
     pub jumps: u8,
+    /// The number of the body that it stands on, for the player who steers
+    /// it: `at` is then [inside](Place::inside) that body. See
+    /// [`SmoothPrediction`](crate::SmoothPrediction).
+    pub on: Option<u32>,
 }
 
 /// Those that count from the same place.
@@ -51,7 +75,8 @@ pub struct Moved {
 pub struct MovedFrom {
     /// Which level or map they are in, as a number.
     pub level: u32,
-    /// Far out, the small numbers in [`Moved`] stay exact this way.
+    /// Far out, the small numbers in [`Moved`] stay exact this way. What
+    /// stands [on](Moved::on) something doesn't count from here.
     pub origin: DVec3,
     pub moved: Vec<Moved>,
 }
@@ -70,9 +95,10 @@ pub struct Moves {
 
 const TURNED: u8 = 1;
 const SCALED: u8 = 2;
+const ON: u8 = 4;
 /// What stands before each [`MovedFrom`].
 const FROM: usize = 4 + 3 * 8 + 1;
-/// A [`Moved`] that is neither turned nor scaled.
+/// A [`Moved`] that is neither turned nor scaled, and on nothing.
 const THING: usize = 4 + 1 + 1 + 3 * 4;
 
 /// For how many ticks a movement is told of again after it ended.
@@ -167,7 +193,10 @@ impl Moved {
     fn size(&self) -> usize {
         let turned = self.at.rotation != Quat::IDENTITY;
         let scaled = self.at.scale != Vec3::ONE;
-        THING + if turned { 4 * 2 } else { 0 } + if scaled { 3 * 4 } else { 0 }
+        THING
+            + if turned { 4 * 2 } else { 0 }
+            + if scaled { 3 * 4 } else { 0 }
+            + if self.on.is_some() { 4 } else { 0 }
     }
 
     fn write(&self, out: &mut Vec<u8>) {
@@ -175,7 +204,8 @@ impl Moved {
         let scaled = self.at.scale != Vec3::ONE;
         let mut w = Writer(out);
         w.u32(self.id);
-        w.u8(if turned { TURNED } else { 0 } | if scaled { SCALED } else { 0 });
+        let flag = |is: bool, flag: u8| if is { flag } else { 0 };
+        w.u8(flag(turned, TURNED) | flag(scaled, SCALED) | flag(self.on.is_some(), ON));
         w.u8(self.jumps);
         write_vector(&mut w, self.at.translation);
         if turned {
@@ -185,6 +215,9 @@ impl Moved {
         }
         if scaled {
             write_vector(&mut w, self.at.scale);
+        }
+        if let Some(on) = self.on {
+            w.u32(on);
         }
     }
 
@@ -210,7 +243,11 @@ impl Moved {
         if flags & SCALED != 0 {
             at.scale = read_vector(r)?;
         }
-        Some(Self { id, at, jumps })
+        let on = match flags & ON {
+            0 => None,
+            _ => Some(r.u32()?),
+        };
+        Some(Self { id, at, jumps, on })
     }
 }
 
@@ -297,6 +334,7 @@ mod tests {
                 },
             },
             jumps: i as u8,
+            on: i.is_multiple_of(7).then_some(i * 3),
         };
         let all = Moves {
             round: 3,
@@ -339,8 +377,8 @@ mod tests {
             let was = moved(i as u32);
             assert_eq!(*origin, all.from[usize::from(i >= 300)].origin);
             assert_eq!(
-                (m.id, m.jumps, m.at.translation),
-                (was.id, was.jumps, was.at.translation)
+                (m.id, m.jumps, m.on, m.at.translation),
+                (was.id, was.jumps, was.on, was.at.translation)
             );
             assert!(m.at.rotation.dot(was.at.rotation).abs() > 0.9999);
             assert_eq!(m.at.scale, was.at.scale);
@@ -369,6 +407,7 @@ mod tests {
             id: id as u32,
             at: *at,
             jumps: 0,
+            on: None,
         };
         let from = |origin: DVec3| MovedFrom {
             level: 0,
