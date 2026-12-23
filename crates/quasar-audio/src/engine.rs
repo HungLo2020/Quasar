@@ -107,10 +107,11 @@ impl AudioBackend {
             return Ok(vec![silent::device()]);
         }
         #[cfg(all(feature = "native", any(target_os = "linux", target_os = "freebsd")))]
-        match (self, pulse::devices()) {
-            (Self::Cpal, _) => {}
-            (Self::Auto, Err(_)) => {}
-            (_, result) => return result,
+        if self != Self::Cpal {
+            match pulse::devices() {
+                Err(_) if self == Self::Auto => {}
+                result => return result,
+            }
         }
         #[cfg(feature = "native")]
         if self != Self::Pulse {
@@ -285,7 +286,8 @@ enum Command {
         source: PreparedSource,
         renderer: Option<Box<Renderer>>,
         config: PlaybackConfig,
-        start: Frame,
+        /// `None` starts at the next rendered frame.
+        start: Option<Frame>,
     },
     Stop(VoiceHandle),
     Pause(VoiceHandle, bool),
@@ -534,8 +536,7 @@ impl AudioEngine {
         source: impl Into<SoundSource>,
         config: PlaybackConfig,
     ) -> AudioResult<VoiceHandle> {
-        let frame = self.shared.frame.load(Ordering::Acquire);
-        self.play_at(source, config, frame)
+        self.start(source.into(), config, None)
     }
     /// Schedules at an absolute mixer frame.
     pub fn play_at(
@@ -544,6 +545,14 @@ impl AudioEngine {
         config: PlaybackConfig,
         start: Frame,
     ) -> AudioResult<VoiceHandle> {
+        self.start(source.into(), config, Some(start))
+    }
+    fn start(
+        &self,
+        source: SoundSource,
+        config: PlaybackConfig,
+        start: Option<Frame>,
+    ) -> AudioResult<VoiceHandle> {
         if !self.bus_exists(config.bus) {
             return Err(AudioError::NotFound);
         }
@@ -551,7 +560,6 @@ impl AudioEngine {
             self.next_voice.fetch_add(1, Ordering::Relaxed),
             self.token.clone(),
         );
-        let source = source.into();
         // Create any decoder thread on the caller, not in the audio callback.
         let source = source.prepare(config.looping)?;
         // Reject invalid gain/pan/spatial/loop/source settings synchronously.
@@ -563,13 +571,13 @@ impl AudioEngine {
             config,
             start,
         };
-        if let Err(TrySendError::Full(_)) = self.commands.try_send(command) {
+        if let Err(error) = self.send(command) {
             handle.set_status(VoiceStatus::Stopped);
-            return Err(AudioError::QueueFull);
+            return Err(error);
         }
         Ok(handle)
     }
-    /// Starts a streaming Ogg source immediately.
+    /// Plays a stream immediately.
     pub fn play_stream(
         &self,
         stream: StreamSource,
@@ -1047,6 +1055,29 @@ fn apply_command(mixer: &mut Mixer, command: Command) -> AudioResult<()> {
         Command::Shutdown => {
             mixer.stop_all();
             Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missed_start_time_counts_as_late() {
+        let mut mixer = Mixer::new(MixerConfig::default()).unwrap();
+        mixer.render(100).unwrap();
+        for (start, late) in [(None, 0), (Some(100), 0), (Some(99), 1)] {
+            let clip = crate::Clip::from_samples(vec![0.1; 8], 1, 48_000, "clip").unwrap();
+            let command = Command::Play {
+                handle: VoiceHandle::new(1, Arc::new(())),
+                source: PreparedSource::Clip(clip),
+                renderer: None,
+                config: PlaybackConfig::default(),
+                start,
+            };
+            apply_command(&mut mixer, command).unwrap();
+            assert_eq!(mixer.diagnostics().late_starts, late, "{start:?}");
         }
     }
 }

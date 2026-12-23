@@ -649,9 +649,8 @@ fn concurrent_effects_mix_without_losing_handles() {
 }
 
 #[test]
-fn reference_blackops_millisecond_delay_maps_to_exact_frames() {
-    // Recovered BlackOps start-delay is in milliseconds. At 48 kHz, 300 ms is
-    // exactly 14,400 frames; the quasar primitive must not round it to a tick.
+fn a_delay_in_frames_is_exact() {
+    // 300 ms at 48 kHz.
     let mut mixer = Mixer::new(config(2)).unwrap();
     let clip = mono([0.25; 4], 48_000);
     mixer
@@ -664,7 +663,7 @@ fn reference_blackops_millisecond_delay_maps_to_exact_frames() {
 }
 
 #[test]
-fn reference_jackal_sixteen_voice_limit_steals_oldest() {
+fn a_full_bus_steals_its_oldest_voice() {
     let mut mixer = Mixer::new(config(16)).unwrap();
     let bus = mixer.create_bus("effects", 1.0, 16).unwrap();
     let handles: Vec<_> = (0..16)
@@ -813,6 +812,35 @@ fn voice_group_table_is_bounded() {
         .set_group_limit(quasar_audio::VoiceGroup(0), 4)
         .unwrap();
     assert_eq!(mixer.group_limit(quasar_audio::VoiceGroup(0)), Some(4));
+    // Removing a limit makes room for another group's.
+    mixer
+        .set_group_limit(quasar_audio::VoiceGroup(0), 0)
+        .unwrap();
+    assert_eq!(mixer.group_limit(quasar_audio::VoiceGroup(0)), None);
+    mixer
+        .set_group_limit(quasar_audio::VoiceGroup(999), 1)
+        .unwrap();
+}
+
+#[test]
+fn a_paused_mixer_shows_every_voice_as_paused() {
+    let mut mixer = Mixer::new(config(4)).unwrap();
+    mixer.set_paused(true);
+    let clip = mono([0.1; 64], 48_000);
+    let now = mixer.play(clip.clone(), PlaybackConfig::default()).unwrap();
+    let later = mixer.play_at(clip, PlaybackConfig::default(), 100).unwrap();
+    assert_eq!(now.status(), VoiceStatus::Paused);
+    assert_eq!(later.status(), VoiceStatus::Paused);
+    mixer.set_voice_paused(&now, true);
+    mixer.set_voice_paused(&now, false);
+    assert_eq!(now.status(), VoiceStatus::Paused);
+    mixer.seek(&now, 3).unwrap();
+    assert_eq!(now.status(), VoiceStatus::Paused);
+    mixer.restart(&now).unwrap();
+    assert_eq!(now.status(), VoiceStatus::Paused);
+    mixer.set_paused(false);
+    assert_eq!(now.status(), VoiceStatus::Playing);
+    assert_eq!(later.status(), VoiceStatus::Scheduled);
 }
 
 #[test]

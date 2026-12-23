@@ -167,6 +167,36 @@ fn pausing_scheduling_buses_and_places_work_as_on_a_device() {
     assert_eq!(engine.diagnostics().command_errors, 0);
 }
 
+/// A generator with a bug.
+struct Broken;
+impl ProceduralSource for Broken {
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+    fn channels(&self) -> u16 {
+        1
+    }
+    fn next_frame(&mut self, _: &mut [f32]) -> bool {
+        panic!("a bug in a generator")
+    }
+}
+
+#[test]
+fn playing_after_the_audio_thread_ended_is_an_error() {
+    let engine = AudioEngine::silent(EngineConfig::default()).unwrap();
+    engine
+        .play(
+            SoundSource::Procedural(Box::new(Broken)),
+            PlaybackConfig::default(),
+        )
+        .unwrap();
+    wait("the thread ends", || engine.set_muted(false).is_err());
+    assert!(matches!(
+        engine.play(tone(8), PlaybackConfig::default()),
+        Err(AudioError::DeviceLost(_))
+    ));
+}
+
 #[test]
 fn a_missing_device_can_fall_back_to_silence() {
     // PulseAudio is asked for by name, and no machine has this device.
