@@ -2,8 +2,9 @@
 use super::format::Folder;
 use super::record::{self, Placer, Record};
 use super::{SaveFormat, SaveInfo, SavePart, Setup, Slots, in_background, wait};
+use quasar_components::level::level_name;
 use quasar_components::position::catch_up;
-use quasar_components::{GlobalTransform, InLevel, Level, Origins, propagate_transforms};
+use quasar_components::{GlobalTransform, InLevel, Origins, propagate_transforms};
 use quasar_ecs::prelude::*;
 use quasar_jobs::JobHandle;
 use quasar_math::DVec3;
@@ -817,7 +818,7 @@ fn check_blocks(_: &mut World, _: Entity) -> Result<(), String> {
 
 fn place_of(world: &World, thing: Entity) -> ThingPlace {
     let level = world.get::<InLevel>(thing).copied().unwrap_or_default();
-    let name = level.entity().and_then(|l| world.get::<Level>(l));
+    let name = level_name(world, level);
     let origins = world.get_resource::<Origins>();
     let origin = origins.map_or(DVec3::ZERO, |o| o.of(level));
     let here = world.get::<GlobalTransform>(thing);
@@ -833,7 +834,7 @@ fn place_of(world: &World, thing: Entity) -> ThingPlace {
         }
     }
     ThingPlace {
-        level: name.map(|l| l.name.clone()),
+        level: (!name.is_empty()).then(|| name.to_owned()),
         at: origin + here,
         reach,
     }

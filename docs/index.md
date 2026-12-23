@@ -13,8 +13,7 @@ made on.
 
 ## Start here
 
-- **Try it:** `cargo run -p pong`, `cargo run -p starfall` or
-  `cargo run -p engine-hello` (the integrated engine layer in about 60 lines)
+- **Try it:** `cargo run -p pong`, or `cargo run -p cellar-key` for a small game that is whole
 - **Start a game:** run `quasar-editor` for the launcher, or
   `quasar-editor new ~/games/my-game` (install and details in the
   [editor guide](editor.md#starting-a-project-the-launcher-and-new)); it

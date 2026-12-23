@@ -241,19 +241,8 @@ raycast interaction. In a `CollisionWorld`, which has no bodies, use
   cylinders, compound workbench, capsule movement/hits and optional
   `quasar-nav/physics3d` swept-edge navigation. Headless needs no GPU or decoder.
 
-
-- `examples/falling-sand`: cellular sand with static Rapier obstacles, one
-  dynamic ball and `quasar-spatial` obstacle/ball queries.
-- `examples/physics-playground`: kinematic first-person player, dynamic blocks
-  and bouncing balls, collision filtering, a sensor trigger, raycast kicks,
-  frustum culling and Rapier + `quasar-spatial` integration.
-
-```sh
-cargo run -p falling-sand
-cargo run -p falling-sand -- --headless --ticks 300 --autoplay
-cargo run -p physics-playground
-cargo run -p physics-playground -- --headless --ticks 300 --autoplay
-```
+- `examples/voxel-drift`: ships of blocks as dynamic bodies that split when cut.
+- `examples/terra-nova`: a rover on wheels, and rafts that float.
 
 ## Measured cost
 

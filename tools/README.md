@@ -1,6 +1,6 @@
 # Tools
 
-Python scripts for checking, benchmarking and releasing Quasar. They need only
+Python scripts that check, measure and release Quasar. They need only
 Python 3 and the Rust toolchain; run them from the repository root.
 
 ## Checks and releases
@@ -15,13 +15,10 @@ Python 3 and the Rust toolchain; run them from the repository root.
 | `check_docs.py` | Checks the wiki's directory indexes and local links without building it. |
 | `run_wiki.py` | Checks, builds, previews or sets up the wiki ([docs/wiki.md](../docs/wiki.md)). |
 
-## Example verification
+## Windows on a real desktop
 
 | Script | What it does |
 |---|---|
-| `verify_pong.py` | Exercises Pong's CLI recording, replay, pixels and malformed-input handling headlessly. |
-| `verify_tilemap.py` | Checks tilemap CLI interoperability, deterministic replay and relocation. |
-| `package_pong.py` | Builds an app-only Basalt v1 archive of Pong. |
 | `x11_window_smoke.py` | Verifies native X11 window identity and opaque-region metadata. |
 | `wayland_window_smoke.py` | Verifies Wayland application identity through KWin's scripting API. |
 
@@ -29,8 +26,4 @@ Python 3 and the Rust toolchain; run them from the repository root.
 
 | Script | What it does |
 |---|---|
-| `benchmark_runs.py` | Runs any benchmark command repeatedly and collects `quasar-profile` artifacts; `test_benchmark_runs.py` tests it. |
-| `benchmark_composition.py` | Alternates identical native cube/HUD workloads with wait and poll completion. |
-| `benchmark_tilemap.py` | Compares indexed draw-list construction at a fixed visible area on growing maps. |
 | `editor_relink.py` | Measures how long the editor takes to relink after a game change. |
-| `ecs-bench/` | Standalone ECS benchmark crate ([docs/benchmarks/ecs.md](../docs/benchmarks/ecs.md)). |

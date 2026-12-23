@@ -66,8 +66,7 @@ Henyey-Greenstein phase (`anisotropy`), so lamps you look towards wear
 halos and spot lights draw beams, plus `ambient` light; unlit fog stays
 dark. It composites `scene * transmittance + in-scattered light` into the
 `SceneTarget` in one blended draw after the opaque passes, and fogs open sky
-too, so there is no horizon seam. Cost is `steps x lights` per pixel. The
-Graveyard example is built around it.
+too, so there is no horizon seam. Cost is `steps x lights` per pixel.
 
 ## Light falloff and cookies
 

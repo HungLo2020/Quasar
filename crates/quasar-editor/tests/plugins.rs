@@ -532,7 +532,7 @@ fn the_sculpt_brush_adds_removes_paints_and_smooths() {
 fn tile_maps_are_painted_erased_and_filled() {
     use quasar_editor::tools::tilemap::{TileMapDoc, TilemapPlugin, gid_at};
     let dir = tempfile::tempdir().unwrap();
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tilequest/assets");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/island-chase/assets");
     std::fs::create_dir_all(dir.path().join("tilesets")).unwrap();
     for f in ["island.tmj", "atlas.png", "tilesets/island.tsj"] {
         std::fs::copy(src.join(f), dir.path().join(f)).unwrap();
@@ -714,10 +714,10 @@ fn timeline_keys_are_added_moved_and_sampled() {
 }
 
 #[cfg(feature = "tilemap")]
-fn tilequest_editor() -> (tempfile::TempDir, Editor) {
+fn island_editor() -> (tempfile::TempDir, Editor) {
     use quasar_editor::tools::tilemap::TilemapPlugin;
     let dir = tempfile::tempdir().unwrap();
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tilequest/assets");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/island-chase/assets");
     std::fs::create_dir_all(dir.path().join("tilesets")).unwrap();
     for f in ["island.tmj", "atlas.png", "tilesets/island.tsj"] {
         std::fs::copy(src.join(f), dir.path().join(f)).unwrap();
@@ -742,7 +742,7 @@ fn tile_map(e: &Editor) -> quasar_tilemap::Map {
 #[test]
 fn tile_map_brush_flood_pick_select_and_stamp() {
     use quasar_editor::tools::tilemap::gid_at;
-    let (_dir, mut e) = tilequest_editor();
+    let (_dir, mut e) = island_editor();
     let set = |e: &mut Editor, s: Value| {
         act(
             e,
@@ -809,7 +809,7 @@ fn tile_map_brush_flood_pick_select_and_stamp() {
     assert!(e.tool_settings("tilemap.paint").get("selection").is_none());
     // Every edit undoes back to the opened map, layer included.
     let before = {
-        let (_d, fresh) = tilequest_editor();
+        let (_d, fresh) = island_editor();
         tile_map(&fresh)
     };
     while tile_map(&e) != before {
@@ -822,7 +822,7 @@ fn tile_map_brush_flood_pick_select_and_stamp() {
 #[test]
 fn tile_map_layers_objects_and_properties_round_trip() {
     use quasar_tilemap::LayerContent;
-    let (dir, mut e) = tilequest_editor();
+    let (dir, mut e) = island_editor();
     act(
         &mut e,
         "tilemap.layer",
@@ -927,7 +927,7 @@ fn tile_map_layers_objects_and_properties_round_trip() {
 fn tile_map_view_draws_tiles_overlays_and_animation() {
     use quasar_editor::state::{CameraState, ViewMode};
     use quasar_editor::view::{ViewCamera, ViewPaint};
-    let (_dir, mut e) = tilequest_editor();
+    let (_dir, mut e) = island_editor();
     let camera = CameraState {
         mode: ViewMode::TwoD,
         target: [8.0, -8.0, 0.0],
@@ -1051,7 +1051,7 @@ fn tile_map_view_draws_tiles_overlays_and_animation() {
 #[test]
 fn documents_autosave_recover_and_notice_disk_changes() {
     use quasar_editor::tools::tilemap::gid_at;
-    let (dir, mut e) = tilequest_editor();
+    let (dir, mut e) = island_editor();
     let file = dir.path().join("island.tmj");
     let original = std::fs::read(&file).unwrap();
     act(

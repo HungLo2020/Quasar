@@ -50,7 +50,8 @@ impl<K> Default for Known<K> {
 
 impl<K: Copy + Eq + Hash> Known<K> {
     /// Compares what there is with what the player knows. `about` tells of
-    /// each thing: its key, how far away it is, and up to where one gets it.
+    /// each thing: its key, how far away it is (`INFINITY` for what
+    /// is out of reach), and up to where one gets it.
     pub fn look<T>(
         &mut self,
         things: impl IntoIterator<Item = T>,
@@ -62,7 +63,8 @@ impl<K: Copy + Eq + Hash> Known<K> {
         for thing in things {
             let (key, away, reach) = about(&thing);
             if let Some(last) = self.near.get_mut(&key) {
-                if away <= reach * STAYS {
+                // Times that, a reach without end takes in everything.
+                if away <= (reach * STAYS).min(f64::MAX) {
                     *last = now;
                 }
             } else if away <= reach {

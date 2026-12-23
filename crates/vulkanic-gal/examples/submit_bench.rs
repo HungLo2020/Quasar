@@ -1,5 +1,4 @@
 //! Native encoder/queue overhead. Use WGPU_BACKEND / WGPU_ADAPTER_NAME to select a device.
-//! Renderer workloads and native presentation are benchmarked by quasar-composition.
 use std::{
     future::Future,
     sync::Arc,

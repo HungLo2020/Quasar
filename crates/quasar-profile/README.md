@@ -40,8 +40,8 @@ draw/upload counters with `with_renderer_stats`.
 cargo test -p quasar-profile
 cargo test -p quasar-profile --no-default-features
 cargo clippy -p quasar-profile --all-targets -- -D warnings
-cargo run -p starfall -- --benchmark --benchmark-frames 120 \
-  --benchmark-file /tmp/starfall-profile.json
+cargo run --release -p nightwatch -- --autoplay --no-audio --frames 180 \
+  --benchmark-file /tmp/nightwatch-profile.json
 ```
 
 GPU numbers are reported only when the backend provides valid timestamps.

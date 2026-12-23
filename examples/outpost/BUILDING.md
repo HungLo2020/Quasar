@@ -3,7 +3,8 @@
 How Outpost puts pieces together. This is code of the game and not of the
 engine: for a building game of your own, copy [src/building.rs](src/building.rs).
 
-`BuildPlugin` lets players put pieces together: floors, walls, doors, machines. A JSON file says what there is:
+`BuildPlugin` lets players put floors, walls and doors together. A JSON file says
+what there is:
 
 ```json
 {

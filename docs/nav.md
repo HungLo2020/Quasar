@@ -64,9 +64,8 @@ caller's predicate.
 ### Spatial and physics
 
 `Grid::<2>::set_aabb_blocked` marks cells covered by a `quasar-spatial` AABB.
-Physics Playground computes Rapier collider AABBs, converts them to planar
-spatial AABBs, and updates navigation when prop poses change. This keeps
-Rapier's broad phase authoritative and uses the grid only for path planning.
+To plan around physics bodies, convert their collider bounds to such boxes and
+update the grid when a body has moved.
 
 ### Shape-aware 3D collision
 
@@ -142,18 +141,6 @@ typical search):
 The totals include the zeroed search arrays for the whole 256×256 grid, of
 which only touched pages are committed. Remaining time is split between the
 binary heap and neighbour generation.
-
-## Physics Playground integration
-
-- Two AI agents have kinematic Rapier bodies and animated idle/move/alert state
-  machines.
-- A 32×32 navigation grid is rebuilt from static arena boxes and dynamic prop
-  AABBs only when prop poses change, at most once every five ticks; version
-  changes trigger replanning.
-- Paths are smoothed, agents follow cell centers at a fixed speed, and `N`
-  toggles debug path cubes.
-- Headless tests assert movement, nav generation changes, debug toggling and
-  deterministic replay hash behavior.
 
 ## Acceptance criteria for #34
 

@@ -1,10 +1,11 @@
 //! The side of one who joined.
 use super::follow::{Following, Predicted};
-use super::host::{is_in_the_open, level_name};
+use super::host::is_in_the_open;
 use super::wire::{self, FromHost, FromPlayer, Input, Inputs, Moves, NetFormat, Thing};
 use super::{Kinds, Outbox};
 use crate::saves::record::Placer;
 use crate::scenes::Scenes;
+use quasar_components::level::level_name;
 use quasar_components::multiplayer::{
     EachPlayer, Elsewhere, Mine, Owner, PlayerId, Replica, Shared,
 };

@@ -168,7 +168,7 @@ the paint list, and never inserted until commit.
 
 `quasar-window` now forwards winit `Ime::Preedit` into
 `InputState::preedit`/`preedit_cursor`; `UiBindings`/`from_input_state` expose
-it to UI. Starfall enables IME while its menus are available.
+it to UI.
 
 ## Rasterization and caches
 
@@ -300,37 +300,23 @@ With the components, set `UiSettings::font` to a `.fnt` in the asset folder. Its
 pictures are beside it. Text with a letter that it lacks is written in Quasar's
 own font.
 
-## Demo usage
-
-**Starfall** (`Theme::modern`) loads `DejaVuSans.ttf`,
-`DejaVuSans-Bold.ttf` and `NotoSansDevanagari-Regular.ttf` from
-`examples/starfall/assets/fonts`. The main menu shows Greek, Cyrillic, Devanagari
-(fallback face), Hebrew/Arabic bidi text; options include a Unicode callsign text
-field with IME preedit support, persisted in `starfall-ui.toml`. Native runs are
-verified at 1× and 2× DPI.
-
-**Falling Sand** deliberately keeps `Theme::retro`, `BitmapTextMeasure` and the
-5×7 bitmap font. It does not enable any font feature and its pixel menus are
-unchanged.
-
 ## Font licensing
 
-The demo assets are redistributed with their license notices in
-`examples/starfall/assets/fonts/`:
+The fonts of the tests are in `crates/quasar-text/tests/fonts/` with their
+licenses:
 
 - `DejaVuSans.ttf`, `DejaVuSans-Bold.ttf` — Bitstream Vera license; DejaVu
   changes are public domain. See `LICENSE-DejaVu.txt`.
 - `NotoSansDevanagari-Regular.ttf` — SIL Open Font License 1.1. See
   `LICENSE-Noto.txt`.
-- The OTF load test uses `NimbusSans-Regular.otf` with `LICENSE-URW.txt` under
-  `crates/quasar-text/tests/fonts/`.
+- The OTF load test uses `NimbusSans-Regular.otf` with `LICENSE-URW.txt`.
 
 Games are responsible for licensing fonts they ship. Quasar does not download
 fonts, and reads installed ones only with `system-fonts`.
 
 ## Supported scripts
 
-Bundled demo fonts cover Latin, Latin Extended, Greek, Cyrillic, Hebrew, Arabic,
+The fonts of the tests cover Latin, Latin Extended, Greek, Cyrillic, Hebrew, Arabic,
 Armenian, Georgian and Devanagari (with complex shaping). Harfrust can shape
 other scripts when the caller supplies suitable font bytes. CJK, emoji and
 script-specific fonts are not bundled; add Noto/other OFL fonts explicitly.
@@ -368,8 +354,7 @@ versions, DPI sizes and invalid inputs. `quasar-ui` tests cover shaped
 measurement, pointer hit-testing against caret layout, grapheme editing,
 selection, scrolling and IME preedit. Ignored Vulkan tests cover shared-GAL text
 rendering, 2× DPI, clipping, resizing, unchanged-page upload reuse and resource
-lifetime balance. `cargo test --workspace`, strict Clippy, fmt, docs and native
-Starfall screenshots are listed in the release report.
+lifetime balance. `cargo test --workspace`, strict Clippy, fmt and docs run in the checks.
 
 ## Known limitations
 
@@ -396,7 +381,5 @@ Starfall screenshots are listed in the release report.
 
 The feature is additive and opt-in. Bitmap-only games keep their existing
 dependencies and APIs. The independent text crate has ordinary Cargo usage and
-no Vulkan/window/ECS dependency. Starfall demonstrates real TTF text, Unicode,
-fallback, bidi, DPI, editing and persistence; Falling Sand proves the retro path
-is untouched. Remaining work is limited to the explicit limitations above, not
+no Vulkan/window/ECS dependency. Remaining work is limited to the explicit limitations above, not
 to missing acceptance-critical functionality.

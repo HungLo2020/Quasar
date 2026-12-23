@@ -35,12 +35,17 @@
 //! assert_ne!(*app.world().get::<InLevel>(lamp).unwrap(), InLevel::MAIN);
 //! ```
 //!
+//! Levels with the same [name](Level::name) are one place to saves and to the
+//! players of a multiplayer game, see [`places`]. A big world can so have
+//! several groups of moving things that each count from an
+//! [origin](crate::MovingOrigin) nearby.
+//!
 //! [`ViewedLevel`] says which one is on the screen: that of the camera. A
 //! level with [`Level::rests`] stands still while nobody is in it.
 
 use crate::motion::Motion;
 use crate::multiplayer::Elsewhere;
-use crate::position::{Origins, Synced, WorldPosition};
+use crate::position::{Origins, Synced, WorldPosition, catch_up};
 use crate::render::Camera;
 use crate::tilemap::TileViewer;
 use crate::transform::{GlobalTransform, Transform};
@@ -50,16 +55,19 @@ use quasar_ecs::__bevy as bevy_ecs;
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
 use quasar_ecs::system::SystemParam;
-use quasar_math::Vec3;
+use quasar_math::{DVec3, Vec3};
 use quasar_runtime::{App, Extract, FrozenTick, PreFrame, PreTick};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// A place of its own: what is below this entity is in it.
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[require(InLevel)]
 #[serde(default)]
 pub struct Level {
-    /// What code calls it.
+    /// What code calls it. Saves and other players know the place by it:
+    /// levels of one name are one place to them, and a level without a name
+    /// is part of the main one ([`places`]).
     pub name: String,
     /// Levels run from the lowest to the highest, after the main one, and
     /// by name when equal.
@@ -222,12 +230,46 @@ pub fn running_levels(world: &mut World) -> Vec<InLevel> {
         .collect()
 }
 
+/// What code calls a level; nothing for the main one.
+pub fn level_name(world: &World, level: InLevel) -> &str {
+    let level = level.0.and_then(|l| world.get::<Level>(l));
+    level.map_or("", |l| &l.name)
+}
+
+/// The first level called `name`: the one that stands for the place.
+pub fn first_called(world: &mut World, name: &str) -> Option<Entity> {
+    let mut levels = world.query_filtered::<(Entity, &Level), Allow<Resting>>();
+    let named = levels.iter(world).filter(|(_, l)| l.name == name);
+    named.min_by(|a, b| in_order(*a, *b)).map(|(e, _)| e)
+}
+
+/// The level that stands for the place each level is in: the first one with
+/// its name, or the main one if it has none. Things that are loaded go there.
+/// The main level is left out, as it stands for itself.
+pub fn places(world: &mut World) -> HashMap<InLevel, InLevel> {
+    let mut levels = world.query::<(Entity, &Level)>();
+    let mut all: Vec<_> = levels.iter(world).collect();
+    all.sort_by(|a, b| in_order(*a, *b));
+    let mut first = HashMap::new();
+    first.insert("", InLevel::MAIN);
+    let mut places = HashMap::new();
+    for (entity, l) in all {
+        let level = InLevel::new(entity);
+        places.insert(level, *first.entry(&l.name).or_insert(level));
+    }
+    places
+}
+
 /// Puts entities into levels.
 pub trait LevelCommands {
     /// Moves the entity, with everything below it, to `at` in another level
     /// (or the same). It leaves the parent it had. `at` is in that level's
     /// own numbers, which only matters for one with a
     /// [`MovingOrigin`](crate::MovingOrigin).
+    ///
+    /// Between levels of one [name](Level::name) an entity that stays where
+    /// it is in the world goes on as if nothing had happened. Anything else
+    /// is a [jump](Motion::jump).
     fn move_to_level(&mut self, to: InLevel, at: Transform) -> &mut Self;
 
     /// Puts a new entity into the level that `other` is in: a bullet where
@@ -259,6 +301,7 @@ pub fn move_to_level(world: &mut World, entity: Entity, to: InLevel, at: Transfo
     if to.0.is_some_and(|l| world.get::<Level>(l).is_none()) {
         return;
     }
+    let stays = stays(world, entity, to, &at);
     let Ok(mut moved) = world.get_entity_mut(entity) else {
         return;
     };
@@ -275,8 +318,36 @@ pub fn move_to_level(world: &mut World, entity: Entity, to: InLevel, at: Transfo
         moved.insert((WorldPosition(place), Synced::New));
     }
     if let Some(mut motion) = moved.get_mut::<Motion>() {
-        motion.jump();
+        match stays {
+            Some((_, by)) => motion.shift(by),
+            None => motion.jump(),
+        }
     }
+    if let Some((from, _)) = stays {
+        catch_up(world, entity, from);
+    }
+}
+
+/// How far something may be off after a move between two levels of a place
+/// for it not to be a jump: what is lost to rounding.
+const ROUNDING: f64 = 0.01;
+
+/// Whether `entity` is at the same spot of the same place when it is at `at`
+/// in `to`. Then this is the origin it was counted from, and how much smaller
+/// its numbers get.
+fn stays(world: &World, entity: Entity, to: InLevel, at: &Transform) -> Option<(DVec3, Vec3)> {
+    let from = *world.get::<InLevel>(entity)?;
+    let now = world.get::<Transform>(entity)?;
+    let parent = world.get::<ChildOf>(entity).map(ChildOf::parent);
+    let is_open = parent.is_none_or(|p| Some(p) == from.0);
+    if from == to || !is_open || level_name(world, from) != level_name(world, to) {
+        return None;
+    }
+    let origins = world.get_resource::<Origins>();
+    let origin = |level| origins.map_or(DVec3::ZERO, |o| o.of(level));
+    let place = |level, at: &Transform| origin(level) + at.translation.as_dvec3();
+    let is_near = place(from, now).distance(place(to, at)) < ROUNDING;
+    is_near.then(|| (origin(from), now.translation - at.translation))
 }
 
 type Above<'w, 's> = Query<'w, 's, (Option<&'static ChildOf>, Has<Level>), Allow<Resting>>;

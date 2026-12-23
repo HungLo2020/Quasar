@@ -257,7 +257,7 @@ fn mounted_png_assets_share_cache_and_pixel_storage_with_textures() {
     source
         .insert(
             "atlas.png",
-            include_bytes!("../../../examples/tilequest/assets/atlas.png").to_vec(),
+            include_bytes!("../../../examples/island-chase/assets/atlas.png").to_vec(),
         )
         .unwrap();
     let mut server = AssetServer::new();

@@ -4,7 +4,7 @@ use quasar_tilemap::*;
 fn island() -> Map {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/tilequest/assets/island.tmj"
+        "/../../examples/island-chase/assets/island.tmj"
     );
     load(path).unwrap().0
 }

@@ -373,9 +373,6 @@ cargo test -p quasar-audio --all-features
 cargo test -p quasar-audio --no-default-features
 cargo test -p quasar-audio --no-default-features --features settings
 cargo clippy -p quasar-audio --all-targets --all-features -- -D warnings
-cargo run -p audio-example -- --offline /tmp/audio.wav
-cargo run -p audio-example -- --play
-cargo run -p audio-example -- --devices
 cargo run --release -p quasar-audio --example mix_benchmark -- --check
 cargo test -p quasar-audio --test pulse -- --ignored  # needs pulseaudio, pactl, parec
 ```

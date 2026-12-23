@@ -1,50 +1,54 @@
 # Examples
 
-Every example is an ordinary package in the workspace: run it with
-`cargo run -p <package>`. Most also run headless (`--headless`) for tests and
-screenshots; each README lists its options.
+Run an example with `cargo run -p` and its name, or `cargo run --release -p` for the
+larger ones. Its README has the controls and the options. Most can also run without a
+window and save a picture.
 
-## Games and demos
+If you are new, read [Cellar Key](https://github.com/HungLo2020/Quasar/tree/main/examples/cellar-key) first. It is a whole small game in about 400 lines.
 
-| Example | Package | What it shows |
-|---|---|---|
-| [Pong](https://github.com/HungLo2020/Quasar/tree/main/examples/pong) | `pong` | The first consumer: 2D draw lists, desktop app, headless CLI, replays, rebindable controls and packaging |
-| [Starfall](https://github.com/HungLo2020/Quasar/tree/main/examples/starfall) | `starfall` | Playable 3D reference game: shared 3D and 2D frame, jobs, assets, audio, replays, config, localised menus with a controls screen, profiling |
-| [Tilequest](https://github.com/HungLo2020/Quasar/tree/main/examples/tilequest) | `tilequest` | Scrolling top-down quest on layered tile maps, collision, replays, indexed retro rendering |
-| [Delve](https://github.com/HungLo2020/Quasar/tree/main/examples/delve) | `delve` | A 2D digging game in a generated world of 8,400 by 2,400 tiles: caves, torches and darkness, water and lava, ladders, and crawlers that find their way to you ([guide](tile-worlds.md)) |
-| [Terra Nova](https://github.com/HungLo2020/Quasar/tree/main/examples/terra-nova) | `terra-nova` | A bare planet that turns green: land without an end, an alien sky with days and weather, a sea that rises, plants that grow, machines, rafts and a rover ([outdoor worlds](outdoor-worlds.md), [vehicles](vehicles.md)) |
-| [Sunroom](https://github.com/HungLo2020/Quasar/tree/main/examples/sunroom) | `sunroom` | A small house to walk through, with metal, polished tiles, wood and plaster: light that bounces, mirrors that show the room, lamps and a shutter to work, and a key to turn off each part of the light ([guide](realistic-lighting.md)) |
-| [Gearworks](https://github.com/HungLo2020/Quasar/tree/main/examples/gearworks) | `gearworks` | A 2D factory seen from above: drills, furnaces, belts and power that work on while nobody looks, and a benchmark with 50,000 machines ([how they work](https://github.com/HungLo2020/Quasar/blob/main/examples/gearworks/MACHINES.md)) |
-| [Outpost](https://github.com/HungLo2020/Quasar/tree/main/examples/outpost) | `outpost` | A small 3D building game: gather, craft with an inventory, chest and hotbar, and snap floors, walls and doors together |
-| [Cellar Key](https://github.com/HungLo2020/Quasar/tree/main/examples/cellar-key) | `cellar-key` | A tiny game that is whole: a menu, a loading bar, a pause, two scenes, a cellar that is a level of its own with a cat that walks in and out, saved games, and friends who join, in 400 lines ([guide](whole-games.md), [playing together](multiplayer.md)) |
-| [Island Chase](https://github.com/HungLo2020/Quasar/tree/main/examples/island-chase) | `island-chase` | Tilequest's island as a scene file: tile map, pathfinding, particles and looks are [components](components.md), and the code has only the rules |
-| [Falling Sand](https://github.com/HungLo2020/Quasar/tree/main/examples/falling-sand) | `falling-sand` | Cellular sand with Rapier 2D obstacles, spatial queries and retro menus |
-| [Physics Playground](https://github.com/HungLo2020/Quasar/tree/main/examples/physics-playground) | `physics-playground` | First-person Rapier 3D: character control, blocks, triggers, raycasts, animated agents and navigation |
-| [Nightwatch](https://github.com/HungLo2020/Quasar/tree/main/examples/nightwatch) | `nightwatch` | First-person zombie survival: shadows, normal maps, clustered lights, fog, animated models, navigation, networked bots |
-| [Graveyard](https://github.com/HungLo2020/Quasar/tree/main/examples/graveyard) | `graveyard` | A walkable foggy night scene: height fog, lantern scattering, drifting mist and a cookie flashlight |
-| [Voxel Blocks](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-blocks) | `voxel-blocks`, `voxel-blocks-editor` | A block game made of scene files and Quasar's components ([how it is put together](block-worlds.md#putting-a-large-game-together)), with a menu, saved worlds, a second dimension, and an editor of its own; its blocks and creatures are [files](content.md) and act by [small behaviours](behaviours.md); streamed terrain, block models with AO, slabs, block and sky light, place/remove. Friends can [join](multiplayer.md) and build along. It is also the voxel stress test. `--showcase` adds coloured light (drawn through a custom vertex format), water that flows, plant variants, biomes in a coarse channel, layered far terrain and a rock arch made with the editor's sculpt brush; `--night` darkens the sky |
-| [Voxel Drift](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-drift) | `voxel-drift` | Diggable smooth asteroid with LOD, ship grids that split into Rapier bodies, voxels and meshes on one HDR scene, and a walkable cube planet with per-position up (`G` or `--walk`) |
+## Games
 
-## Engine layer and editor
+| Example | Read it for |
+|---|---|
+| [Cellar Key](https://github.com/HungLo2020/Quasar/tree/main/examples/cellar-key) | A menu, a loading bar, pausing, two scenes, saved games and friends who join ([guide](whole-games.md)) |
+| [Island Chase](https://github.com/HungLo2020/Quasar/tree/main/examples/island-chase) | A 2D game from a map made in Tiled, where the scene file does most of the work ([guide](components.md)) |
+| [Delve](https://github.com/HungLo2020/Quasar/tree/main/examples/delve) | Digging in a 2D world of 8,400 by 2,400 tiles, with darkness, water and crawlers that find their way ([guide](tile-worlds.md)) |
+| [Outpost](https://github.com/HungLo2020/Quasar/tree/main/examples/outpost) | A backpack, chests, crafting, and walls that snap together ([slots](components.md#slots-to-drag-from)) |
+| [Terra Nova](https://github.com/HungLo2020/Quasar/tree/main/examples/terra-nova) | Land without an end, weather, a rising sea, plants, a rover and rafts ([outdoor worlds](outdoor-worlds.md), [vehicles](vehicles.md)) |
+| [Sunroom](https://github.com/HungLo2020/Quasar/tree/main/examples/sunroom) | Realistic light: metal, tiles, mirrors and light that bounces, each with a key to turn it off ([guide](realistic-lighting.md)) |
+| [Voxel Blocks](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-blocks) | A block game with saved worlds, a second dimension, creatures, friends and an editor of its own ([guide](block-worlds.md#putting-a-large-game-together)). It is also the voxel stress test |
 
-| Example | Package | What it shows |
-|---|---|---|
-| [Engine Hello](https://github.com/HungLo2020/Quasar/tree/main/examples/engine-hello) | `engine-hello` | The smallest game on the integrated engine layer, using only the `quasar` umbrella crate |
-| [Editor Hello](https://github.com/HungLo2020/Quasar/tree/main/examples/editor-hello) | `editor-hello`, `editor-hello-editor` | The project template as a workspace member: the game and its own editor binary ([editor guide](editor.md)) |
-| [Host-driven](https://github.com/HungLo2020/Quasar/tree/main/examples/host-driven) | `host-driven` | A game that keeps its own loop and storage while driving Quasar's runtime |
+## Games without the ECS
+
+These use some of Quasar's crates and keep their own data.
+
+| Example | Read it for |
+|---|---|
+| [Pong](https://github.com/HungLo2020/Quasar/tree/main/examples/pong) | The smallest one: 2D drawing, keys that can be changed, recording and replay |
+| [Nightwatch](https://github.com/HungLo2020/Quasar/tree/main/examples/nightwatch) | A shooter with shadows, animated models, zombies that find their way, and a server with bots |
+| [Voxel Drift](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-drift) | A smooth asteroid to drill, ships of blocks that break apart, and a planet with ground on every side ([guide](voxel.md)) |
 
 ## Desktop programs
 
-| Example | Package | What it shows |
-|---|---|---|
-| [Desktop Notes](https://github.com/HungLo2020/Quasar/tree/main/examples/desktop-notes) | `desktop-notes` | A notes program with menus, icons, file pickers, the desktop's look and fonts, and a window that uses no CPU while idle ([guide](desktop-programs.md)) |
-| [Picture Shelf](https://github.com/HungLo2020/Quasar/tree/main/examples/picture-shelf) | `picture-shelf` | A thousand covers loaded while you scroll, and a long job with a progress bar and a cancel button ([guide](desktop-programs.md#pictures-from-files)) |
+| Example | Read it for |
+|---|---|
+| [Desktop Notes](https://github.com/HungLo2020/Quasar/tree/main/examples/desktop-notes) | Menus, file pickers, the desktop's look and fonts, and a window that uses no CPU while nothing happens ([guide](desktop-programs.md)) |
+| [Picture Shelf](https://github.com/HungLo2020/Quasar/tree/main/examples/picture-shelf) | A thousand pictures loaded while you scroll, and a long job that can be cancelled ([guide](desktop-programs.md#pictures-from-files)) |
 
-## Rendering, audio and harnesses
+## The editor
 
-| Example | Package | What it shows |
+[Editor Hello](https://github.com/HungLo2020/Quasar/tree/main/examples/editor-hello) (`cargo run -p editor-hello-editor`) is a new project as the editor makes
+it, used by the editor's tests ([guide](editor.md)). To start a game, use
+[the launcher](editor.md#starting-a-project-the-launcher-and-new) and not this copy.
+
+## One file each
+
+| File | What it shows | Run it |
 |---|---|---|
-| [Composition](https://github.com/HungLo2020/Quasar/tree/main/examples/composition) | `quasar-composition` | A 3D cube and 2D HUD on one caller-owned VulkanicGAL device and frame |
-| [Framebuffer](https://github.com/HungLo2020/Quasar/tree/main/examples/framebuffer) | `framebuffer` | A CPU-drawn RGBA8 framebuffer presented through `quasar-render-2d` |
-| [Audio](https://github.com/HungLo2020/Quasar/tree/main/examples/audio) | `audio-example` | Music, spatial effects, buses, procedural audio and offline WAV output without a sound device |
-| [App Stress](https://github.com/HungLo2020/Quasar/tree/main/examples/app-stress) | `app-stress` | Internal harness for `quasar-app`'s phases, input, timing and lifecycle |
+| [hello.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar/examples/hello.rs) | The smallest game on the engine | `cargo run -p quasar --features tools --example hello` |
+| [own_loop.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-runtime/examples/own_loop.rs) | A game that keeps its own loop and data and lets Quasar run its systems | `cargo run -p quasar-runtime --example own_loop` |
+| [framebuffer.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-2d/examples/framebuffer.rs) | A picture that the program draws itself, pixel by pixel | `cargo run -p quasar-render-2d --features native --example framebuffer` |
+| [with_2d.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-3d/examples/with_2d.rs) | 3D and 2D in one frame, with a window loop of the program's own | `cargo run -p quasar-render-3d --example with_2d` |
+| [net_duel.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-net/examples/net_duel.rs) | Two players over the network, without the ECS | `cargo run -p quasar-net --example net_duel` |
+
+Other crates have examples of their own in their `examples` folder.

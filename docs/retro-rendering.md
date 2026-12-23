@@ -44,8 +44,7 @@ implementation for `Image`. This reuses the bounded PNG decoder (and, with the f
 `quasar-pictures` reads) and the mounted
 asset service's cache, dependency metadata, async loading and invalidation model.
 Source and decoded pixels each have a 64 MiB limit. It adds no dependency unless
-selected. Tilequest now loads its atlas through this service and builds preloaded
-tilesets. `quasar-tilemap` separates `render-2d` (atlas submission only) and `png`
+selected. `quasar-tilemap` separates `render-2d` (atlas submission only) and `png`
 (file loading, previews and PNG output); both remain enabled by default.
 
 A `Canvas` can also have [lamps, shadows and daylight](tile-worlds.md#light-without-components),
@@ -199,14 +198,10 @@ not an end-to-end port or golden-image equivalence for either external game.
 python3 tools/full_checks.py -s retro-2d
 cargo test --locked --workspace
 cargo check --locked --workspace --all-targets --all-features
-cargo clippy --locked -p quasar-render-2d -p quasar-tilemap -p tilequest -p quasar-composition --all-targets --all-features -- -D warnings
-cargo test --locked -p quasar-render-2d --all-features -p quasar-composition -p tilequest --lib -- --include-ignored --test-threads=1
+cargo clippy --locked -p quasar-render-2d -p quasar-tilemap --all-targets --all-features -- -D warnings
+cargo test --locked -p quasar-render-2d --all-features --lib -- --include-ignored --test-threads=1
 WGPU_BACKEND=vulkan cargo test --locked -p quasar-render-2d --all-features --lib -- --include-ignored --test-threads=1
 cargo test --locked -p quasar-tilemap --release benchmark_live_edits -- --ignored --nocapture
-python3 tools/verify_tilemap.py
-python3 tools/benchmark_tilemap.py --output /tmp/quasar-map-benchmark.json
-cargo run --locked -p tilequest --no-default-features --example retro -- /tmp/quasar-retro.png
-cargo run --locked -p tilequest --example retro -- --gpu /tmp/quasar-retro-gpu.png
 ```
 
 Tests cover mounted asset-cache/Arc sharing, preloaded metadata errors, real GAL

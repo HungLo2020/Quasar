@@ -71,7 +71,6 @@ jobs:
           python3 tools/changelog.py check
           python3 tools/release.py self-test
           python3 tools/full_checks.py --self-test
-          python3 tools/test_benchmark_runs.py
           python3 tools/check_budgets.py --self-test
       # Default lints on every crate and target; tools/full_checks.py adds the
       # per-feature clippy matrix.
@@ -107,7 +106,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo check --locked -p quasar-window -p quasar-app -p quasar-input --all-targets --all-features
       - run: cargo check --locked -p quasar-audio --all-features
-
       - run: cargo check --locked -p vulkanic-gal -p quasar-frame -p quasar-render-2d -p quasar-render-3d --all-targets --all-features
       - run: cargo check --locked -p quasar-ecs -p quasar-runtime -p quasar-test -p quasar-tools -p quasar-reflect -p quasar-scene -p quasar-components -p quasar-world -p quasar-voxel-world -p quasar-render-graph -p quasar-render-standard -p quasar-replicate -p quasar-systems -p quasar-editor -p quasar-memory --all-targets --all-features
       # Every workspace package with default features, so new crates and

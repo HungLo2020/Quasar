@@ -3,12 +3,13 @@ use super::format::Folder;
 use super::parts::blocks::{Built, read_built, restore_blocks};
 use super::parts::lands::{SavedLands, read_land, restore_lands};
 use super::parts::tiles::{SavedTiles, read_tiles, restore_tiles};
-use super::record::{Above, Placer, level_called};
+use super::record::{Above, Placer};
 use super::sleep::{Region, Sleepers};
 use super::{
     GameLoaded, Saved, Saves, Setup, Slots, Upgrades, WorldFile, failed, in_background, names, wait,
 };
 use crate::scenes::{self, Scenes};
+use quasar_components::level::first_called;
 use quasar_components::position::{catch_up, set_origin};
 use quasar_components::{InLevel, propagate_transforms};
 use quasar_ecs::prelude::*;
@@ -280,7 +281,7 @@ fn put_back(world: &mut World, found: Found) -> GameLoaded {
     for record in levels.into_iter().chain(others) {
         if let Some(Above::Level(name)) = &record.on
             && !counted.contains(name)
-            && let Some(level) = level_called(world, name)
+            && let Some(level) = first_called(world, name)
         {
             counted.insert(name.clone());
             set_origin(world, InLevel::new(level), record.origin);

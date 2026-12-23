@@ -433,9 +433,15 @@ impl PictureFont {
                 let (scale, step) = (letter.scale, page.step);
                 let place = picture.place;
                 let left = start + (place.x + offset[0] * step) * scale;
-                let top = top + (place.y + offset[1] * step) * scale;
+                let own = top + place.y * scale;
+                let top = own + offset[1] * step * scale;
                 let mut print = |left: f32| {
-                    let [x, y] = snap([left, top]);
+                    let [mut x, y] = snap([left, top]);
+                    if look.italic {
+                        // A shadow is its letter moved: further down it would
+                        // lean less.
+                        x += self.lean * (y - snap([left, own])[1]);
+                    }
                     let room = Rect::new(x, y, place.width * scale, place.height * scale);
                     let mut sprite = Sprite::new(texture, room);
                     sprite.source = Some(picture.source);

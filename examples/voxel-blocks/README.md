@@ -1,25 +1,38 @@
 # Voxel Blocks
 
-A small block world, put together the way a large game on Quasar is: a
-scene file with a `VoxelWorld`, the engine's loop, loading, light, geometry and
-drawing, and only what is special about this game in code. The guide walks
-through it: [Block worlds](../../docs/block-worlds.md#putting-a-large-game-together).
+A small block game, put together the way a large one on Quasar would be: a scene
+file with a `VoxelWorld`, the engine's loading, light and drawing, and code only
+for what is special about this game. The guide walks through it:
+[Block worlds](../../docs/block-worlds.md#putting-a-large-game-together).
 
-Its defaults: 16³ chunks in 80-block columns, per-block models
-with AO, block and sky light, and cutout and translucent layers. Blocks,
-their pictures and the creatures are files in `assets/content/base`; the game is original. It starts with a menu, and each world
-is saved: what was built, the creatures, and the player in either of the two
-dimensions. What is built in the editor is saved in `assets/worlds`.
+It is also Quasar's voxel stress test ([below](#stress-testing-and-budgets)).
 
 ```sh
 cargo run --release -p voxel-blocks
-cargo run --release -p voxel-blocks -- --headless --autoplay --ticks 600 --screenshot /tmp/blocks.png
-cargo run --release -p voxel-blocks -- --headless --ticks 1 --radius 32 --screenshot /tmp/far.png --benchmark-file /tmp/blocks.json
-cargo run --release -p voxel-blocks -- --benchmark --benchmark-frames 240 --benchmark-file /tmp/blocks-frames.json
-cargo run --release -p voxel-blocks -- --headless --tall --travel --radius 32 --ticks 1200
 cargo run --release -p voxel-blocks -- --showcase --night
-cargo run --release -p voxel-blocks -- --headless --showcase --night --ticks 400 --screenshot /tmp/garden.png
+cargo run --release -p voxel-blocks -- --headless --autoplay --ticks 600 --screenshot /tmp/blocks.png
 ```
+
+Blocks, their pictures and the creatures are files in `assets/content/base`.
+
+## Controls
+
+| Input | Action |
+|---|---|
+| `W/A/S/D`, mouse | Walk, look |
+| `Space` | Jump (fly up while flying) |
+| `Left Shift` | Fly down |
+| `F` | Toggle flying |
+| `N` | Toggle night |
+| Left mouse | Break the outlined block |
+| Right mouse | Place the selected block |
+| `1`-`9`, wheel | Select a hotbar block |
+| `F11` / `Escape` | Fullscreen / pause menu |
+
+Blocks: stone, dirt, grass, planks, a half slab (custom model with shaped
+faces), glass (translucent, sorted), leaves (cutout), a lamp (light level
+14) and logs. The showcase adds water, red, green and blue lamps, rose
+glass, grass tufts and flowers.
 
 ## Menu, worlds and the Deep
 
@@ -76,25 +89,6 @@ something and finds it again in the game that runs without the editor.
 `--scene FILE` plays another scene, and `--remote ADDR` lets scripts, an AI agent
 or the editor watch and control the game in the window.
 
-## Controls
-
-| Input | Action |
-|---|---|
-| `W/A/S/D`, mouse | Walk, look |
-| `Space` | Jump (fly up while flying) |
-| `Left Shift` | Fly down |
-| `F` | Toggle flying |
-| `N` | Toggle night |
-| Left mouse | Break the outlined block |
-| Right mouse | Place the selected block |
-| `1`-`9`, wheel | Select a hotbar block |
-| `F11` / `Escape` | Fullscreen / pause menu |
-
-Blocks: stone, dirt, grass, planks, a half slab (custom model with shaped
-faces), glass (translucent, sorted), leaves (cutout), a lamp (light level
-14) and logs. The showcase adds water, red, green and blue lamps, rose
-glass, grass tufts and flowers.
-
 ## Showcase
 
 `--showcase` turns on the optional voxel features, so they can be seen
@@ -141,24 +135,16 @@ light colours. `tests/showcase.rs` checks the light channels against a full
 recompute, the flow, draining and the vertex format, and the
 `showcase_night` golden image checks the garden's colours.
 
-## What it uses
+## Where things are
 
-- `VoxelPlugin` runs the `VoxelWorld` of the scene: it loads whole columns
-  around the player, the ones ahead first, lights them within a time limit per
-  tick, and makes geometry in the background.
-- `StandardRenderPlugin` draws the blocks, the sky's fog and the hotbar, culls on
-  the GPU and leaves out chunks behind terrain ("cave culling").
-- `src/game.rs` is the game's plugin, with its systems. `src/world.rs` has its
-  rules: blocks made in code, the player, water and what a tick does.
-  `src/terrain.rs` makes the ground of both levels, and `src/showcase.rs` gives the world
-  channels, light and geometry of its own through `VoxelSetup`.
-
-Newly loaded columns fill their all-air chunks with sky light uniformly and
-seed only the cells whose light can still raise a neighbour: the bottom of
-the open sky, and the side cells facing a loaded neighbour that is darker.
-Loaded neighbours then flood in only where they would raise the new column.
-Tests check the result against a full recompute, also after flying through
-a tall world with background streaming.
+- [src/game.rs](src/game.rs): the game's plugin and its systems. `VoxelPlugin`
+  loads, lights and meshes the world around the player, and
+  `StandardRenderPlugin` draws it.
+- [src/world.rs](src/world.rs): the rules, the player and the water.
+- [src/terrain.rs](src/terrain.rs): the ground of both levels.
+- [src/creatures.rs](src/creatures.rs): the gates and what creatures can do.
+- [src/menu.rs](src/menu.rs): what the buttons do.
+- [src/showcase.rs](src/showcase.rs): channels, light and geometry of its own.
 
 ## A tall world (stress)
 
@@ -169,8 +155,7 @@ tick (headless runs then mesh in the background like the window). At
 radius 32 that is about 88,000 chunks and 33 million quads.
 `tests/editor_stress.rs` (ignored; run with `--release -- --ignored`) opens
 a full-height 48 x 384 x 48 region of it in the editor's voxel tool, and
-edits the whole world in place. Results
-and fixes: [docs/measurements/voxel-stress.md](../../docs/measurements/voxel-stress.md).
+edits the whole world in place.
 A server never makes geometry, because nothing draws it.
 
 ## Headless and benchmarks

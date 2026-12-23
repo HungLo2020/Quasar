@@ -68,9 +68,9 @@ impl Plugin for IslandChase {
     }
 }
 
-/// The maps and pictures, shared with the Tilequest example.
+/// The map and the pictures.
 pub fn assets() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../tilequest/assets"))
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/assets"))
 }
 
 /// The game with its scene loaded.

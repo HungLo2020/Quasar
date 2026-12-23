@@ -145,6 +145,9 @@ What it carries comes along, and so does its speed.
 * `gravity` is the level's own; without it the level has the usual one.
 * `InLevel` on every entity says where it is. A system that compares places
   should compare that too.
+* Levels of one name are one place to saves and to other players, and levels
+  without a name are part of the main one. So give every place a name of its own,
+  and see [far places](#very-far-away) for when to use a name twice.
 
 ## Saved games
 
@@ -346,6 +349,17 @@ player, and zero follows them:
   `Origins::to_local(level, world_position.0)`, and they keep their speed, their
   joints and their finished shapes. Move what touches or is tied together in one
   tick.
+  Five hollow ships of 200x50x50 blocks take 3 ms together in the air. On the
+  ground they take 15 ms, as every block of their bottoms is compared with the
+  new ground once. If that is too long for a tick, move ships that touch nothing
+  but the ground in different ticks.
+* Give such a group the name of the place it is in (none for the main level), and
+  a higher `order` than the place has. To players and saves the two are one:
+  everyone in the place is sent what is in any of its groups, and sees nothing
+  when something changes groups at the same spot. What is loaded or wakes up is
+  in the place itself, the level of that name with the lowest `order`, and your
+  game sorts it into groups again. On the computer that has the groups, a camera
+  still shows only the level it is in.
 * A server without players among its entities says itself where a level's zero
   is: `position::set_origin(world, level, place)`, right after making the level or
   at any other time. It stays there until the next call.

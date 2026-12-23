@@ -16,9 +16,9 @@ map and what is solid (`TileMap`, `Collider`), the warden that walks around wall
 and water (`Agent`), the sheets their steps come
 from (`Animation`), the campfire (`Particles`), the gloom of the swamp (`Look`),
 the camera and the text on the screen. [src/lib.rs](src/lib.rs) has only the rules
-and three small components of the game's own. The map and pictures are
-[Tilequest](../tilequest/README.md)'s, which plays the same island with its own
-loop and drawing code.
+and three small components of the game's own. The map
+([assets/island.tmj](assets/island.tmj)) opens in Tiled, and
+[assets/generate.py](assets/generate.py) makes it and the pictures.
 
 ```sh
 cargo test -p island-chase                      # plays it to the end

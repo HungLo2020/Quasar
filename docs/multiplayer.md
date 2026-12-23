@@ -79,7 +79,8 @@ your side.
   computer from the same seed and files. Only what someone changed is sent: what
   was built, dug and painted, and which plants were felled and planted.
 * **Scenes:** when the host opens the next one, all go there. Each player can be
-  in a different [level](whole-games.md#several-places-at-once).
+  in a different [level](whole-games.md#several-places-at-once), and is sent what
+  is in levels of that name.
 * **Physics:** the host moves bodies, the others see it.
 * **Saves:** the host saves the game, with everyone in it. Who comes back under
   the same name has what they had, where they were. `"remember": false` on
