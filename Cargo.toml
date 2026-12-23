@@ -1,5 +1,23 @@
 [workspace]
-members = ["crates/*", "examples/pong", "examples/composition", "examples/tilequest", "examples/framebuffer", "examples/audio", "examples/starfall", "examples/falling-sand", "examples/physics-playground", "examples/app-stress", "examples/nightwatch", "examples/voxel-blocks", "examples/voxel-blocks/editor", "examples/voxel-drift", "examples/graveyard", "examples/island-chase", "examples/outpost", "examples/delve", "examples/terra-nova", "examples/gearworks", "examples/sunroom", "examples/cellar-key", "examples/desktop-notes", "examples/picture-shelf", "examples/engine-hello", "examples/host-driven", "examples/editor-hello/game", "examples/editor-hello/editor", "templates/game2d/game"]
+members = [
+    "crates/*",
+    "examples/pong",
+    "examples/nightwatch",
+    "examples/voxel-blocks",
+    "examples/voxel-blocks/editor",
+    "examples/voxel-drift",
+    "examples/island-chase",
+    "examples/outpost",
+    "examples/delve",
+    "examples/terra-nova",
+    "examples/sunroom",
+    "examples/cellar-key",
+    "examples/desktop-notes",
+    "examples/picture-shelf",
+    "examples/editor-hello/game",
+    "examples/editor-hello/editor",
+    "templates/game2d/game",
+]
 default-members = ["examples/pong"]
 resolver = "3"
 

@@ -1,6 +1,5 @@
 //! Editor stress at the scale of a large game (ignored by default; `tools/full_checks.py`
-//! runs it for every release, in a debug build, where it takes a few
-//! seconds; the numbers in the measurements page are from `--release`):
+//! runs it for every release):
 //!
 //! ```sh
 //! cargo test --release -p voxel-blocks --test editor_stress -- --ignored --nocapture
@@ -12,8 +11,7 @@
 //! with the voxel tool, the tool's viewport paint, single-block edits,
 //! undo, a box fill and save. Then it edits the whole tall world in place:
 //! single blocks, brush strokes and a shaft from bottom to top. Prints `key=value` lines and asserts every
-//! visible block is drawn and edits and frames stay interactive. Results:
-//! `docs/measurements/voxel-stress.md`.
+//! visible block is drawn and edits and frames stay interactive.
 use quasar_editor::tools::voxel::VoxelPlugin;
 use quasar_editor::tools::voxel::world::GameApp;
 use quasar_editor::workbench::Workbench;

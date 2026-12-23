@@ -1,0 +1,120 @@
+//! A window's surface that changes size, has none for a while, and whose
+//! drawing fails. Run under `xvfb-run` with `QUASAR_X11_TESTS=1`; without it
+//! the test reports a skip.
+
+#[cfg(target_os = "linux")]
+mod x11 {
+    use quasar_app::{AppConfig, AppContext, Application, DesktopApplication, Flow, run};
+    use quasar_frame::{
+        CompletionPolicy, FrameSurface, Gpu, GraphicsError, GraphicsResult, RenderTarget, error,
+    };
+    use quasar_window::{WindowConfig, winit::dpi::LogicalSize};
+    use vulkanic_gal::*;
+
+    #[derive(Default)]
+    struct Test {
+        surface: Option<(Gpu, FrameSurface)>,
+        drawn: u32,
+    }
+
+    fn clear(gpu: &Gpu, target: &RenderTarget) -> GraphicsResult<Vec<CommandBuffer>> {
+        let mut encoder = gpu.encoder("clear");
+        drop(encoder.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &target.color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(Color::GREEN),
+                    store: StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+        Ok(vec![encoder.finish()])
+    }
+
+    impl Application for Test {
+        type Error = GraphicsError;
+
+        fn setup(&mut self, context: &mut AppContext<'_>) -> GraphicsResult<()> {
+            let window = context.window.unwrap().shared_native();
+            let (width, height) = context.size;
+            self.surface = Some(FrameSurface::for_window(window, width, height)?);
+            Ok(())
+        }
+
+        fn render(&mut self, context: &mut AppContext<'_>) -> GraphicsResult<Flow> {
+            let window = context.window.unwrap();
+            let (gpu, surface) = self.surface.as_mut().unwrap();
+            let (width, height) = context.size;
+            surface.resize(width, height);
+            if surface
+                .render(gpu, CompletionPolicy::Poll, clear)?
+                .is_some()
+            {
+                self.drawn += 1;
+            }
+            match self.drawn {
+                3 => {
+                    let _ = window
+                        .native()
+                        .request_inner_size(LogicalSize::new(480, 360));
+                }
+                6 => window.set_fullscreen(true),
+                9 => window.set_fullscreen(false),
+                12 => {
+                    surface.resize(0, 0);
+                    let drawn = surface.render(gpu, CompletionPolicy::Poll, clear)?;
+                    assert!(drawn.is_none(), "nothing to draw on");
+                }
+                15 => {
+                    let failed = surface
+                        .render(gpu, CompletionPolicy::Poll, |_, _| Err(error("on purpose")));
+                    assert!(failed.is_err());
+                }
+                18 => return Ok(Flow::Exit),
+                _ => {}
+            }
+            assert!(context.frame < 2000, "stuck after {} frames", self.drawn);
+            Ok(Flow::Continue)
+        }
+
+        fn shutdown(&mut self, _: &mut AppContext<'_>) -> GraphicsResult<()> {
+            let (gpu, mut surface) = self.surface.take().unwrap();
+            surface.finish(&gpu)?;
+            drop(surface);
+            gpu.wait()?;
+            let left = gpu.instance.generate_report().unwrap().hub;
+            assert_eq!(left.buffers.num_kept_from_user, 0);
+            assert_eq!(left.textures.num_kept_from_user, 0);
+            assert_eq!(left.texture_views.num_kept_from_user, 0);
+            Ok(())
+        }
+    }
+
+    impl DesktopApplication for Test {}
+
+    // winit wants its event loop on the main thread: this test has no harness.
+    pub fn main() {
+        if std::env::var_os("QUASAR_X11_TESTS").is_none() {
+            eprintln!("skipped: set QUASAR_X11_TESTS=1 under an X server (xvfb-run)");
+            return;
+        }
+        let config = AppConfig::for_window(WindowConfig {
+            title: "Surface".into(),
+            application_id: "quasar-frame-test".into(),
+            size: (320, 240),
+            ..WindowConfig::default()
+        });
+        run(Test::default(), config).expect("the run ends cleanly");
+        println!("surface: ok");
+    }
+}
+
+fn main() {
+    #[cfg(target_os = "linux")]
+    x11::main();
+    #[cfg(not(target_os = "linux"))]
+    eprintln!("skipped: runs on Linux/X11");
+}
