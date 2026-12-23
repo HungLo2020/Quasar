@@ -130,7 +130,7 @@ std::fs::write("level.scene.json", session.scene().to_text())?;
 | `show [--scene FILE]` | Print the scene tree |
 | `inspect --node ID [--scene FILE]` | Print the fields of a node |
 | `actions` | Print all actions |
-| `schema [--out FILE]` | Print the components of the game with their defaults and allowed values |
+| `schema [--out FILE]` | Print the components of the game with their defaults, allowed values and required fields |
 | `screenshot --out PNG [--select ID]` | Draw the editor's window to a file. Needs a GPU or a software driver, but no display |
 | `build [--out DIR]` | [Build the finished game](editor.md#building-the-finished-game) |
 | `gui [--scene FILE] [--remote ADDR]` | Open the window, which is also what no command does |
@@ -140,8 +140,7 @@ std::fs::write("level.scene.json", session.scene().to_text())?;
 The generic `quasar-editor` program has the same commands but doesn't know your
 game's components, so it accepts any component with any value. Use the project's own
 `cargo editor` to have them checked. `--schema FILE` makes the generic program check
-against the output of `cargo editor schema`, but it then refuses components that leave
-out fields, which most scenes do.
+against the output of `cargo editor schema`.
 
 ## AI agents
 

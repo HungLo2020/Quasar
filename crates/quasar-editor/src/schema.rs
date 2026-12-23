@@ -110,9 +110,10 @@ impl Schema for TypeRegistry {
 }
 
 /// A schema written as data: each component with its default value, and
-/// values checked to have the default's shape (same JSON types for every
-/// field the default has, recursively). Useful for tools that run without
-/// the game's Rust types, such as the `quasar-editor` command line.
+/// values checked to have the default's shape (the same JSON types and no
+/// other fields, recursively). A value may leave out what is not
+/// `required`, as in the game. Useful for tools that run without the
+/// game's Rust types, such as the `quasar-editor` command line.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DataSchema {
     pub components: BTreeMap<String, Value>,
@@ -122,6 +123,9 @@ pub struct DataSchema {
     /// The fields of each component in the order it declares them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub order: BTreeMap<String, Vec<String>>,
+    /// The paths of the fields a component may not leave out, by component.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub required: BTreeMap<String, Vec<String>>,
 }
 
 impl DataSchema {
@@ -131,7 +135,30 @@ impl DataSchema {
     }
 }
 
-type Choices = BTreeMap<String, Vec<String>>;
+/// The paths of the fields of `value` (a `component`'s default) that
+/// `schema` refuses it without.
+pub(crate) fn required(schema: &dyn Schema, component: &str, value: &Value) -> Vec<String> {
+    fn paths(value: &Value, at: &str, out: &mut Vec<String>) {
+        for (name, field) in value.as_object().into_iter().flatten() {
+            let path = format!("{at}/{name}");
+            paths(field, &path, out);
+            out.push(path);
+        }
+    }
+    let mut all = Vec::new();
+    paths(value, "", &mut all);
+    all.retain(|path| {
+        let mut less = value.clone();
+        let (inside, name) = path.rsplit_once('/').unwrap_or_default();
+        if let Some(Value::Object(fields)) = less.pointer_mut(inside) {
+            fields.remove(name);
+        }
+        schema.check(component, &less).is_err()
+    });
+    (all.iter())
+        .map(|path| path[1..].replace('/', "."))
+        .collect()
+}
 
 /// Checks a field that has options; `None` if `path` has none.
 fn check_choice(options: &[String], value: &Value, path: &str) -> Result<(), String> {
@@ -141,15 +168,15 @@ fn check_choice(options: &[String], value: &Value, path: &str) -> Result<(), Str
     Err(format!("'{path}' should be one of {}", options.join(", ")))
 }
 
-/// `component` names the choices to look up; `path` is inside it.
+/// `component` names what to look up in `schema`; `path` is inside it.
 fn same_shape(
-    choices: &Choices,
+    schema: &DataSchema,
     component: &str,
     default: &Value,
     value: &Value,
     path: &str,
 ) -> Result<(), String> {
-    if let Some(options) = choices.get(&format!("{component}.{path}")) {
+    if let Some(options) = schema.choices.get(&format!("{component}.{path}")) {
         return check_choice(options, value, path);
     }
     // An object whose fields depend on its kind (a camera's projection):
@@ -157,7 +184,7 @@ fn same_shape(
     if let (Value::Object(d), Value::Object(v)) = (default, value)
         && let Some((tag, options)) = d.keys().find_map(|k| {
             let tag = format!("{path}.{k}");
-            Some((k, choices.get(&format!("{component}.{tag}"))?))
+            Some((k, schema.choices.get(&format!("{component}.{tag}"))?))
         })
         && !path.is_empty()
         && v.get(tag).is_some_and(|t| Some(t) != d.get(tag))
@@ -166,6 +193,7 @@ fn same_shape(
     }
     match (default, value) {
         (Value::Object(d), Value::Object(v)) => {
+            let needed = schema.required.get(component);
             for (k, dv) in d {
                 let field = if path.is_empty() {
                     k.clone()
@@ -173,8 +201,11 @@ fn same_shape(
                     format!("{path}.{k}")
                 };
                 match v.get(k) {
-                    Some(vv) => same_shape(choices, component, dv, vv, &field)?,
-                    None => return Err(format!("missing field '{field}'")),
+                    Some(vv) => same_shape(schema, component, dv, vv, &field)?,
+                    None if needed.is_some_and(|n| n.contains(&field)) => {
+                        return Err(format!("missing field '{field}'"));
+                    }
+                    None => {}
                 }
             }
             if let Some(extra) = v.keys().find(|k| !d.contains_key(*k)) {
@@ -184,7 +215,7 @@ fn same_shape(
         }
         (Value::Array(d), Value::Array(v)) => match d.first() {
             Some(first) => v.iter().enumerate().try_for_each(|(i, x)| {
-                same_shape(choices, component, first, x, &format!("{path}.{i}"))
+                same_shape(schema, component, first, x, &format!("{path}.{i}"))
             }),
             None => Ok(()),
         },
@@ -210,7 +241,7 @@ impl Schema for DataSchema {
             .components
             .get(component)
             .ok_or_else(|| format!("unknown component '{component}'"))?;
-        same_shape(&self.choices, component, default, value, "")
+        same_shape(self, component, default, value, "")
     }
     fn components(&self) -> Vec<String> {
         self.components.keys().cloned().collect()
