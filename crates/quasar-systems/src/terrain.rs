@@ -179,11 +179,13 @@ impl TerrainLand {
         let Some(folder) = &self.saves else {
             return Ok(());
         };
-        let which = self.land.take_unsaved();
+        // They stay unsaved if that fails.
         self.land
             .changes()
-            .save(folder, &which, self.land.grounds())
-            .map_err(|e| format!("{}: {e}", folder.display()))
+            .save(folder, self.land.unsaved(), self.land.grounds())
+            .map_err(|e| format!("{}: {e}", folder.display()))?;
+        self.land.take_unsaved();
+        Ok(())
     }
 
     /// Writes everything that was changed into the folder
@@ -195,13 +197,14 @@ impl TerrainLand {
         let folder = files
             .disk_path(&self.from.changes)
             .ok_or("the game's files are packed and can't be written")?;
-        let which = self.land.take_unsaved();
         let written = self
             .land
             .changes()
-            .save(&folder, &which, self.land.grounds());
+            .save(&folder, self.land.unsaved(), self.land.grounds());
         self.files.renew(files);
-        written.map_err(|e| format!("{}: {e}", folder.display()))
+        written.map_err(|e| format!("{}: {e}", folder.display()))?;
+        self.land.take_unsaved();
+        Ok(())
     }
 }
 

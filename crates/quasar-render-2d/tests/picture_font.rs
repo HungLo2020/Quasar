@@ -1,7 +1,7 @@
 //! Fonts whose letters are parts of pictures, down to the pixel.
 use quasar_render_2d::{
     Camera2D, Canvas, Color, CoverageImage, FontPage, Image, Letter, LetterLook, LetterShadow,
-    PictureFont, Rect, ShadowColor, Textures, Transform2D, reference::rasterize,
+    Mask, PictureFont, Rect, ShadowColor, Textures, Transform2D, reference::rasterize,
 };
 use std::sync::Arc;
 
@@ -361,4 +361,36 @@ fn a_broken_font_file_says_where() {
         "line 4: pages must be numbered from 0 on, in order"
     );
     assert!(line("xadvance=6 page=1", "xadvance=6 page=3").contains("page 3"));
+}
+
+#[test]
+fn the_built_in_letters_say_what_they_lack() {
+    let font = PictureFont::built_in();
+    assert!(font.covers("Level 12: 3/4+"));
+    assert!(!font.covers("Hello!"));
+    let drawn = |text: &str| {
+        let mut canvas = Canvas::new(40, 8).unwrap();
+        canvas.text([0.0, 0.0], text, 1.0, WHITE);
+        shown(&canvas, &Textures::default())
+    };
+    assert_eq!(drawn("Ab!"), drawn("AB?"));
+    assert!(drawn("a")[1].contains('#'));
+}
+
+#[test]
+fn a_mask_of_another_canvas_is_none() {
+    let mut textures = Textures::default();
+    let texture = textures.insert(Image::new(1, 1, vec![255; 4]).unwrap());
+    let place = Rect::new(0.0, 0.0, 8.0, 8.0);
+    let mut one = Canvas::new(8, 8).unwrap();
+    one.set_mask(Some(Mask {
+        texture,
+        source: None,
+        destination: place,
+    }));
+    let mut other = Canvas::new(8, 8).unwrap();
+    other.restore_mask(one.mask());
+    assert_eq!(other.mask(), None);
+    one.restore_mask(one.mask());
+    assert!(one.mask().is_some());
 }

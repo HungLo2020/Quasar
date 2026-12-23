@@ -27,7 +27,7 @@ worlds have: `lights-2d` for light and darkness, and `liquid` for water and lava
 ```
 
 `TileWorld` turns the map beside it into a world whose tiles come and go in
-chunks of 64 by 64 around every `TileViewer`. The map's file still says which
+chunks of 32 by 32 around every `TileViewer`. The map's file still says which
 layers and tiles there are, and tiles in it are laid over what is generated,
 for places that should always be there. `size` 0 is a world without an end.
 
@@ -106,6 +106,9 @@ One `Lighting2d` anywhere in the scene makes it dark where no light falls:
   beam. `BlocksLight` lets a crate or a door throw shadows too.
 * `Sprite::glow` keeps eyes and signs visible in the dark. The UI is never
   darkened.
+* Light with `walls` is worked out for the view and 24 tiles around it, and for
+  at most 384 by 384 tiles. A lamp further out than that isn't seen, however
+  long its range.
 * `pixel` and `levels` draw light in squares and steps, for pixel art.
   `brightest` limits what many lamps add up to.
 

@@ -1,5 +1,4 @@
 //! Liquid in the tiles of a map.
-#![cfg(feature = "liquid")]
 use quasar_liquid::{FULL, Flow, Layout, Liquid, Liquids};
 use quasar_tilemap::{Grid, LiquidRules, Map};
 
@@ -85,4 +84,43 @@ fn chunks_keep_their_liquid_in_readable_files() {
     // Files from before there were liquids can still be read.
     let old = r#"{"tilesets": {"ground": 1}, "layers": {}}"#;
     open.chunk((0, 0)).read_json(old).unwrap();
+}
+
+#[test]
+fn a_painted_lake_is_no_rock_of_the_generated_world() {
+    let map = grid(&["~~."], true);
+    let world = map.open(None);
+    let mut chunk = world.chunk((0, 0));
+    for (x, y) in chunk.places().collect::<Vec<_>>() {
+        chunk.set(0, x, y, 1);
+    }
+    chunk.lay_over(&map);
+    assert_eq!([0, 1, 2].map(|x| chunk.tile(0, x, 0)), [0, 0, 1]);
+    assert_eq!(chunk.liquid(1, 0), Liquid::new(2, FULL));
+    // As a tile of the generator, and in the finished world.
+    chunk.set(0, 5, 5, 3);
+    assert_eq!((chunk.tile(0, 5, 5), chunk.liquid(5, 5).kind()), (0, 1));
+    let mut grid = world;
+    grid.insert_chunk(chunk);
+    assert!(grid.set_tile(0, 9, 9, 2).unwrap());
+    assert_eq!((grid.tile(0, 9, 9), grid.liquid(9, 9).kind()), (0, 2));
+}
+
+#[test]
+fn saved_liquid_outside_the_map_is_left_out() {
+    let mut grid = grid(&["~~~", "~~~"], false);
+    let row = |text: &str| {
+        let mut rows = vec!["32*0".to_owned(); 32];
+        rows[0] = text.into();
+        serde_json::json!({ "water": rows })
+    };
+    let changes = serde_json::json!({ "layers": {}, "liquids": {
+        "0,0": row("32*500"), "1,0": row("32*500"), "99999999,0": row("32*500"), "-1,0": row("32*1"),
+    }});
+    assert_eq!(
+        grid.apply_changes(&serde_json::from_value(changes).unwrap()),
+        3
+    );
+    assert_eq!([2, 3].map(|x| grid.liquid(x, 0).amount()), [500, 0]);
+    assert_eq!(grid.liquid_chunks().count(), 1);
 }

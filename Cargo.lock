@@ -4450,6 +4450,7 @@ dependencies = [
  "quasar-assets",
  "quasar-core",
  "quasar-math",
+ "quasar-storage",
  "serde",
  "serde_json",
  "tempfile",
@@ -4506,7 +4507,6 @@ dependencies = [
 name = "quasar-tilemap"
 version = "0.2.86"
 dependencies = [
- "png 0.17.16",
  "quasar-assets",
  "quasar-liquid",
  "quasar-math",

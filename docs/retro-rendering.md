@@ -201,7 +201,6 @@ cargo check --locked --workspace --all-targets --all-features
 cargo clippy --locked -p quasar-render-2d -p quasar-tilemap --all-targets --all-features -- -D warnings
 cargo test --locked -p quasar-render-2d --all-features --lib -- --include-ignored --test-threads=1
 WGPU_BACKEND=vulkan cargo test --locked -p quasar-render-2d --all-features --lib -- --include-ignored --test-threads=1
-cargo test --locked -p quasar-tilemap --release benchmark_live_edits -- --ignored --nocapture
 ```
 
 Tests cover mounted asset-cache/Arc sharing, preloaded metadata errors, real GAL

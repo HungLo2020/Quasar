@@ -309,8 +309,18 @@ impl WaterSurface {
 
 /// A smooth way through some points.
 fn river(points: &[[f32; 4]]) -> Arc<[RiverPoint]> {
-    if points.len() < 2 || points.iter().flatten().any(|v| !v.is_finite()) {
+    if points.is_empty() {
         return Arc::new([]);
+    }
+    if points.len() < 2 || points.iter().flatten().any(|v| !v.is_finite()) {
+        // Without any width there is no water. No points at all would make it
+        // a lake or a sea.
+        let dry = RiverPoint {
+            at: Vec3::ZERO,
+            width: 0.0,
+            along: Vec3::X,
+        };
+        return Arc::new([dry; 2]);
     }
     let point = |i: isize| points[i.clamp(0, points.len() as isize - 1) as usize];
     let mut all = Vec::new();
@@ -373,6 +383,16 @@ mod tests {
             sum += y;
         }
         assert!((sum / 4000.0f32).abs() < 0.02, "{}", sum / 4000.0);
+    }
+
+    #[test]
+    fn a_river_that_is_not_finished_floods_nothing() {
+        for points in [vec![[0.0, 0.0, 0.0, 5.0]], vec![[f32::NAN; 4]; 3]] {
+            let water = Water::river(points, 1.0);
+            let surface = WaterSurface::new(&water, Vec3::ZERO, [0.0; 2], 0.0);
+            assert_eq!(surface.still(3.0, 0.0), None);
+            assert_eq!(surface.depth(Vec3::new(3.0, -1.0, 0.0)), 0.0);
+        }
     }
 
     #[test]

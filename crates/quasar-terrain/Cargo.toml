@@ -12,6 +12,7 @@ quasar-assets.workspace = true
 png.workspace = true
 quasar-core.workspace = true
 quasar-math.workspace = true
+quasar-storage.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

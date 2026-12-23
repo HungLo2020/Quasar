@@ -314,7 +314,7 @@ impl Grid {
         for (at, rows) in liquids {
             let place = at.split_once(',');
             let place = place.and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
-            let Some(place) = place else {
+            let Some(place) = place.filter(|at| self.has_room(*at)) else {
                 lost += 1;
                 continue;
             };
@@ -326,6 +326,17 @@ impl Grid {
             self.insert_liquid(place, chunk.liquid);
         }
         lost
+    }
+
+    /// Whether the map has places in a chunk.
+    fn has_room(&self, (x, y): (i32, i32)) -> bool {
+        // No tile's place is further away than that.
+        let far = i32::MAX / CHUNK_SIZE;
+        let ends = |[w, h]: [i32; 2]| [w, h].map(|v| (v - 1).div_euclid(CHUNK_SIZE));
+        let inside = |[w, h]: [i32; 2]| (0..=w).contains(&x) && (0..=h).contains(&y);
+        x.unsigned_abs().max(y.unsigned_abs()) < far as u32
+            && self.info.size.map(ends).is_none_or(inside)
+            && self.has_chunk((x, y))
     }
 
     pub(crate) fn insert_liquid(&mut self, at: (i32, i32), chunk: Option<Arc<LiquidChunk>>) {
@@ -415,6 +426,11 @@ impl TileChunk {
         for (x, y) in places {
             let liquid = over.liquid(x, y);
             if !liquid.is_none() {
+                for layer in 0..self.layers.len() {
+                    if self.info.is_solid(layer, self.tile(layer, x, y)) {
+                        self.set(layer, x, y, 0);
+                    }
+                }
                 self.set_liquid(x, y, liquid);
             }
         }
@@ -447,9 +463,14 @@ impl TileChunk {
     }
 
     /// The opposite of [`liquid_rows`](Self::liquid_rows). Liquids that the
-    /// map no longer has are left out.
+    /// map no longer has are left out, and what is beyond its end.
     pub(crate) fn read_liquids(&mut self, saved: &BTreeMap<String, Vec<String>>) -> Result<()> {
         let mut chunk = LiquidChunk::empty();
+        let (left, top) = (self.at.0 * CHUNK_SIZE, self.at.1 * CHUNK_SIZE);
+        let size = self.info.size;
+        let inside = |x: usize, y: usize| {
+            size.is_none_or(|[w, h]| left + (x as i32) < w && top + (y as i32) < h)
+        };
         for (name, rows) in saved {
             let wrong = |what: String| error("chunk", format!("{name} {what}"));
             if rows.len() != CHUNK_SIZE as usize {
@@ -463,7 +484,7 @@ impl TileChunk {
                     return Err(wrong(format!("has a row that is wrong: {row}")));
                 }
                 for (x, amount) in amounts.into_iter().enumerate() {
-                    if let Some(kind) = kind.filter(|_| amount > 0) {
+                    if let Some(kind) = kind.filter(|_| amount > 0 && inside(x, y)) {
                         let cell = y * CHUNK_SIZE as usize + x;
                         chunk.put(cell, Liquid::new(kind, amount as u16));
                     }

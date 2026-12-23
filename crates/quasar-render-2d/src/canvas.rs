@@ -1,4 +1,6 @@
 use crate::{Camera2D, Color, Filter, Rect, Result, TextureId, Textures, Transform2D, invalid};
+/// The most quads of one canvas.
+pub(crate) const MAX_QUADS: usize = 1_000_000;
 /// One ordered, transformed quad.
 #[derive(Debug, Clone)]
 pub struct Quad {
@@ -600,9 +602,10 @@ impl Canvas {
     pub fn mask(&self) -> Option<MaskId> {
         self.mask
     }
-    /// Puts back a mask that [`mask`](Self::mask) gave.
+    /// Puts back a mask that [`mask`](Self::mask) of this canvas gave. One
+    /// that this canvas never had is no mask.
     pub fn restore_mask(&mut self, mask: Option<MaskId>) {
-        self.mask = mask;
+        self.mask = mask.filter(|MaskId(i)| (*i as usize) < self.masks.len());
     }
     /// Clip is in logical screen coordinates, after camera/object transforms.
     /// `None` restores full-canvas clipping. Captured per draw.
@@ -645,8 +648,8 @@ impl Canvas {
         {
             return Err(invalid("invalid composition transform or clip"));
         }
-        if self.quads.len().saturating_add(source.quads.len()) > 65536 {
-            return Err(invalid("a canvas supports at most 65536 quads"));
+        if self.quads.len().saturating_add(source.quads.len()) > MAX_QUADS {
+            return Err(invalid(format!("a canvas has at most {MAX_QUADS} quads")));
         }
         let bounds = self.screen();
         let bounds = clip.map_or(bounds, |c| c.intersection(bounds));
@@ -882,8 +885,8 @@ impl Canvas {
         crate::PictureFont::built_in().draw(self, text, position, scale * 7.0, &look);
     }
     pub fn validate(&self, textures: &Textures) -> Result<()> {
-        if self.quads.len() > 65536 {
-            return Err(invalid("a canvas supports at most 65536 quads"));
+        if self.quads.len() > MAX_QUADS {
+            return Err(invalid(format!("a canvas has at most {MAX_QUADS} quads")));
         }
         if self.masks.len() > usize::from(u16::MAX) {
             return Err(invalid("a canvas supports at most 65535 masks"));

@@ -14,6 +14,10 @@ pub(crate) fn atlas() -> Image {
     }
     Image::new(128, 64, pixels).unwrap()
 }
+/// Whether there is a picture of a character.
+pub(crate) fn has(c: char) -> bool {
+    glyph(c) != [0; 7]
+}
 fn glyph(c: char) -> [u8; 7] {
     match c {
         'A' => [14, 17, 17, 31, 17, 17, 17],
