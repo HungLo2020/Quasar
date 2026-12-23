@@ -2,31 +2,8 @@
 //! `tools/full_checks.py`, and every library and component has its place in
 //! the table of `docs/architecture.md`, so a new one cannot silently miss them.
 
+use quasar_workspace_checks::{LIBRARIES, crate_names, root};
 use std::fs;
-use std::path::{Path, PathBuf};
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// Package names of every crate under `crates/`.
-fn crate_names() -> Vec<String> {
-    let mut names = Vec::new();
-    for entry in fs::read_dir(root().join("crates")).expect("crates directory") {
-        let manifest = entry.expect("entry").path().join("Cargo.toml");
-        let Ok(text) = fs::read_to_string(&manifest) else {
-            continue;
-        };
-        let name = text
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("name = \""))
-            .and_then(|rest| rest.strip_suffix('"'))
-            .unwrap_or_else(|| panic!("{} has no package name", manifest.display()));
-        names.push(name.to_owned());
-    }
-    names.sort();
-    names
-}
 
 #[test]
 fn readme_lists_every_crate() {
@@ -73,27 +50,9 @@ fn libraries_and_components() -> String {
 
 #[test]
 fn every_library_says_which_component_uses_it() {
-    // The engine layer itself, which is what the components are made with.
-    const LAYER: [&str; 15] = [
-        "quasar",
-        "quasar-components",
-        "quasar-ecs",
-        "quasar-ecs-macros",
-        "quasar-editor",
-        "quasar-reflect",
-        "quasar-render-graph",
-        "quasar-render-standard",
-        "quasar-runtime",
-        "quasar-scene",
-        "quasar-systems",
-        "quasar-test",
-        "quasar-tools",
-        "quasar-workspace-checks",
-        "quasar-world",
-    ];
     let table = libraries_and_components();
-    let mut missing = crate_names();
-    missing.retain(|name| !LAYER.contains(&&**name) && !table.contains(&format!("`{name}`")));
+    let mut missing = LIBRARIES.to_vec();
+    missing.retain(|name| !table.contains(&format!("`{name}`")));
     assert!(missing.is_empty(), "docs/architecture.md: {missing:?}");
 }
 

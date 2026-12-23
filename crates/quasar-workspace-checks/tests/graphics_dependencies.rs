@@ -9,9 +9,9 @@
 //! dependencies. The source scan catches backend types leaking through a
 //! re-export.
 
+use quasar_workspace_checks::{root, sources};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
 
 /// The one workspace crate allowed to depend on native graphics crates.
 const GAL: &str = "vulkanic-gal";
@@ -48,14 +48,6 @@ fn is_native_graphics_crate(name: &str) -> bool {
         || NATIVE_GRAPHICS_PREFIXES
             .iter()
             .any(|prefix| name.starts_with(prefix))
-}
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("crate lives at <workspace>/crates/<name>")
-        .to_path_buf()
 }
 
 #[derive(Debug, Default)]
@@ -195,7 +187,7 @@ impl Graph {
 }
 
 fn workspace_graph() -> Graph {
-    let lockfile = workspace_root().join("Cargo.lock");
+    let lockfile = root().join("Cargo.lock");
     let text = fs::read_to_string(&lockfile)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", lockfile.display()));
     let packages = parse_lockfile(&text);
@@ -227,7 +219,7 @@ fn quasar_ecs_never_enables_bevy_wgpu_features() {
         "crates/quasar-ecs/Cargo.toml",
         "crates/quasar-ecs-macros/Cargo.toml",
     ] {
-        let manifest = std::fs::read_to_string(workspace_root().join(member)).expect("manifest");
+        let manifest = std::fs::read_to_string(root().join(member)).expect("manifest");
         assert!(
             !manifest.contains("wgpu"),
             "{member} must not enable Bevy's wgpu features"
@@ -282,37 +274,11 @@ fn names_path(source: &str, token: &str) -> bool {
     })
 }
 
-fn rust_sources(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if path.file_name().is_some_and(|name| name == "target") {
-                continue;
-            }
-            rust_sources(&path, out);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            out.push(path);
-        }
-    }
-}
-
 #[test]
 fn no_source_outside_vulkanic_gal_names_a_native_graphics_crate() {
-    let root = workspace_root();
-    let gal = root.join("crates").join(GAL);
-    let this_crate = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut sources = Vec::new();
-    for dir in ["crates", "examples"] {
-        rust_sources(&root.join(dir), &mut sources);
-    }
+    let root = root();
     let mut violations = Vec::new();
-    for path in sources {
-        if path.starts_with(&gal) || path.starts_with(this_crate) {
-            continue;
-        }
+    for path in sources(&[GAL, "quasar-workspace-checks"]) {
         let source = fs::read_to_string(&path).unwrap_or_default();
         for token in NATIVE_GRAPHICS_TOKENS {
             if names_path(&source, token) {
@@ -394,8 +360,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 
 #[test]
 fn gal_is_an_unmodified_upstream_reexport() {
-    let source =
-        fs::read_to_string(workspace_root().join("crates/vulkanic-gal/src/lib.rs")).unwrap();
+    let source = fs::read_to_string(root().join("crates/vulkanic-gal/src/lib.rs")).unwrap();
     let code: Vec<_> = source
         .lines()
         .map(str::trim)
