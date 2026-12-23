@@ -218,7 +218,10 @@ impl Plugin for MultiplayerPlugin {
 #[derive(Message, Clone, Debug, PartialEq, Eq)]
 pub struct PlayerJoined {
     pub player: PlayerId,
+    /// What they call themselves: anyone can use any name.
     pub name: String,
+    /// Where they play from, which nobody can choose.
+    pub address: AnyAddr,
 }
 
 /// Someone is gone (a message, at the host).
@@ -226,6 +229,7 @@ pub struct PlayerJoined {
 pub struct PlayerLeft {
     pub player: PlayerId,
     pub name: String,
+    pub address: AnyAddr,
     pub why: String,
 }
 
@@ -279,7 +283,10 @@ impl Multiplayer {
         Ok(())
     }
 
-    /// [`host_on_port`](Self::host_on_port) over something else than UDP.
+    /// [`host_on_port`](Self::host_on_port) over something else than UDP,
+    /// also a connection that the game has already: a
+    /// [`Transport`](quasar_net::Transport) of its own that
+    /// [`is_reliable`](quasar_net::Transport::is_reliable).
     pub fn host_on(&mut self, line: AnyTransport) {
         self.leave();
         self.problem = None;
@@ -392,6 +399,24 @@ impl Multiplayer {
     /// Everyone who plays, with their names. Empty for who plays alone.
     pub fn players(&self) -> &BTreeMap<PlayerId, String> {
         &self.players
+    }
+
+    /// At the host: where a player plays from.
+    pub fn address_of(&self, player: PlayerId) -> Option<AnyAddr> {
+        match &self.side {
+            Side::Host(host) => host.address_of(player),
+            _ => None,
+        }
+    }
+
+    /// At the host: who plays from an address, also while they still load
+    /// the game. A game whose own connection ended can
+    /// [`kick`](Self::kick) them at once.
+    pub fn player_at(&self, address: AnyAddr) -> Option<PlayerId> {
+        match &self.side {
+            Side::Host(host) => host.player_at(address),
+            _ => None,
+        }
     }
 
     /// The port that a host listens on.

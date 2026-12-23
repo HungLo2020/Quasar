@@ -169,6 +169,11 @@ impl Joined {
             FromHost::Things { round, things } if round == self.round => {
                 self.place(world, things);
             }
+            FromHost::Ground { round, id, changes } if round == self.round => {
+                if let Some(entity) = self.ids.get(&id).copied() {
+                    super::ground::change(world, entity, changes);
+                }
+            }
             FromHost::AllThere { round } if round == self.round => {
                 self.stage = Stage::There;
                 self.clear_out(world);
@@ -176,7 +181,7 @@ impl Joined {
                     scenes.wait_for("others", 1, 1);
                 }
             }
-            FromHost::Things { .. } | FromHost::AllThere { .. } => {}
+            FromHost::Things { .. } | FromHost::Ground { .. } | FromHost::AllThere { .. } => {}
             FromHost::Resource { name, value } => {
                 let known = world.resource::<Kinds>().resources.contains(&name);
                 let value = serde_json::from_str(&value);
@@ -372,11 +377,6 @@ impl Joined {
                     }
                     if let Some(mut following) = world.get_mut::<Following>(entity) {
                         following.0.start_over();
-                    }
-                }
-                Thing::Ground(id, changes) => {
-                    if let Some(entity) = self.ids.get(&id).copied() {
-                        super::ground::change(world, entity, changes);
                     }
                 }
             }

@@ -1,8 +1,10 @@
 //! Where portable games ([`GamePaths`]) and installed programs
 //! ([`ProgramPaths`]) keep their files, and atomic JSON persistence.
+mod disk;
 mod program;
 mod save;
 pub mod slots;
+pub use disk::{free_space, remove_unfinished_saves};
 pub use program::ProgramPaths;
 pub use save::{
     Expect, FileChange, FileVersion, FileWatch, SaveError, SaveOptions, SaveProblem, save_file,
@@ -96,7 +98,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut file = disk::unfinished(parent, &mut tempfile::Builder::new())?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|error| error.error)?;

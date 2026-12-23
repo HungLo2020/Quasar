@@ -1,6 +1,7 @@
 //! Saving the user's own files: a failed save leaves the old contents, the
 //! file stays what it was (permissions, owner, links), and changes made by
 //! other programs are noticed instead of overwritten.
+use crate::disk::unfinished;
 use serde::{Deserialize, Serialize};
 use siphasher::sip128::{Hasher128, SipHasher13};
 use std::{
@@ -132,8 +133,23 @@ pub enum SaveProblem {
     ReadOnly,
     /// The user may not write there.
     NotAllowed,
-    /// Anything else, such as a full disk.
+    /// The disk is full, or the user may not have more of it. See
+    /// [`free_space`](crate::free_space).
+    DiskFull,
+    /// Anything else.
     Failed,
+}
+
+impl SaveProblem {
+    /// What an error of the system means for a save, also one of
+    /// [`write_atomic`](crate::write_atomic) or [`slots`](crate::slots).
+    pub fn of(error: &io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::PermissionDenied => Self::NotAllowed,
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Self::DiskFull,
+            _ => Self::Failed,
+        }
+    }
 }
 
 /// A save that did not happen. The file has its old contents, unless the
@@ -160,10 +176,11 @@ fn error(path: &Path, problem: SaveProblem, what: impl fmt::Display) -> SaveErro
 }
 
 fn io_error(path: &Path, e: &io::Error) -> SaveError {
-    if e.kind() == io::ErrorKind::PermissionDenied {
-        error(path, SaveProblem::NotAllowed, "not allowed to write here")
-    } else {
-        error(path, SaveProblem::Failed, e)
+    let problem = SaveProblem::of(e);
+    match problem {
+        SaveProblem::NotAllowed => error(path, problem, "not allowed to write here"),
+        SaveProblem::DiskFull => error(path, problem, "the disk is full"),
+        _ => error(path, problem, e),
     }
 }
 
@@ -295,13 +312,10 @@ fn write_new(
     check(path, expect)?;
     // Temporary files are private; a new document gets the usual
     // permissions, less what the user's mask takes away.
+    let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
-    let new = tempfile::Builder::new()
-        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666))
-        .tempfile_in(folder);
-    #[cfg(not(unix))]
-    let new = tempfile::NamedTempFile::new_in(folder);
-    let mut new = new.map_err(fail)?;
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut new = unfinished(folder, &mut builder).map_err(fail)?;
     new.write_all(bytes).map_err(fail)?;
     new.as_file().sync_all().map_err(fail)?;
     if *expect == Expect::Anything {
@@ -333,7 +347,7 @@ fn replace(
     expect: &Expect,
 ) -> Result<Option<FileVersion>, SaveError> {
     let fail = |e: io::Error| io_error(path, &e);
-    let mut new = match tempfile::NamedTempFile::new_in(folder) {
+    let mut new = match unfinished(folder, &mut tempfile::Builder::new()) {
         Ok(new) => new,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
         Err(e) => return Err(fail(e)),
@@ -375,8 +389,11 @@ fn write_in_place(
             .write(true)
             .open(path)
             .map_err(fail)?;
-        let mut kept = tempfile::NamedTempFile::new_in(folder)
-            .or_else(|_| tempfile::NamedTempFile::new())
+        let mut before = tempfile::Builder::new();
+        before.prefix(".before-");
+        let mut kept = before
+            .tempfile_in(folder)
+            .or_else(|_| before.tempfile())
             .map_err(fail)?;
         io::copy(&mut file, &mut kept).map_err(fail)?;
         kept.as_file().sync_all().map_err(fail)?;
@@ -417,7 +434,7 @@ fn overwrite(file: &mut fs::File, from: &mut impl Read) -> io::Result<()> {
 /// Copies the file to `to` in one step. A link at `to` is replaced, not
 /// followed.
 fn copy_beside(path: &Path, folder: &Path, to: &Path, old: &fs::Metadata) -> io::Result<()> {
-    let mut copy = tempfile::NamedTempFile::new_in(folder)?;
+    let mut copy = unfinished(folder, &mut tempfile::Builder::new())?;
     io::copy(&mut fs::File::open(path)?, &mut copy)?;
     copy.as_file().set_permissions(old.permissions())?;
     copy.as_file().sync_all()?;

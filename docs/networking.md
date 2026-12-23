@@ -127,8 +127,10 @@ client.send(Channel::Unreliable, b"input");
   `enable_hooks` turns them on for a connection.
 
 `TcpServerTransport` and `TcpClientTransport` (feature `streams`) replace UDP
-where it is blocked. Set `EndpointConfig::resend` to false with them. To carry
-the packets some other way, implement `Transport`.
+where it is blocked. To carry the packets some other way, implement `Transport`. If
+that way never loses or reorders anything, return true from `is_reliable`, and nothing
+is resent. `Server::address` and `connection_at` find the address of a connection and
+the reverse.
 
 ### Large messages
 

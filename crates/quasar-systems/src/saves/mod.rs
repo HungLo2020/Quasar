@@ -72,6 +72,7 @@ mod things;
 
 pub use format::{Checked, ReadableFiles, SaveFormat, SavePart};
 pub use quasar_components::Persistent;
+use quasar_storage::SaveProblem;
 pub use quasar_storage::slots::{PICTURE, SaveInfo, Saved, Slots};
 pub use record::{Above, Components, Node, Record};
 pub use sleep::Sleepers;
@@ -821,6 +822,14 @@ fn has_picture(world: &mut World) -> bool {
     false
 }
 
+/// Why something was not written, in words for the player.
+fn wrong(e: io::Error) -> String {
+    match SaveProblem::of(&e) {
+        SaveProblem::DiskFull => "the disk is full".into(),
+        _ => e.to_string(),
+    }
+}
+
 fn failed(world: &mut World, slot: String, problem: String) {
     eprintln!("saves: {slot}: {problem}");
     world.resource_mut::<Saves>().problem = Some(problem.clone());
@@ -997,7 +1006,6 @@ fn start_saving(world: &mut World, auto: bool) {
     let base = saves.base.as_ref().map(|(path, _)| path.clone());
     let to = slot.clone();
     let write = move || -> Result<Done, String> {
-        let wrong = |e: io::Error| e.to_string();
         let mut copy = slots.begin(&to, base.as_deref()).map_err(wrong)?;
         let mut all = BTreeSet::new();
         for (name, content) in files {

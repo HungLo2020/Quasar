@@ -63,9 +63,6 @@ pub struct EndpointConfig {
     pub keepalive_ms: u64,
     /// Milliseconds between connect attempts.
     pub retry_ms: u64,
-    /// Resend reliable data (off for transports that are already reliable,
-    /// such as TCP).
-    pub resend: bool,
     /// Most connections a server accepts.
     pub max_connections: usize,
     /// Most reliable bytes on their way to one peer at once (32 kB to 4 MB).
@@ -78,8 +75,9 @@ pub struct EndpointConfig {
 }
 
 impl EndpointConfig {
-    fn link(&self, now: u64) -> Link {
-        Link::new(now, self.resend, self.send_window, self.max_message)
+    fn link(&self, now: u64, transport: &impl Transport) -> Link {
+        let resend = !transport.is_reliable();
+        Link::new(now, resend, self.send_window, self.max_message)
     }
 }
 
@@ -90,7 +88,6 @@ impl Default for EndpointConfig {
             timeout_ms: 5000,
             keepalive_ms: 250,
             retry_ms: 200,
-            resend: true,
             max_connections: 256,
             send_window: 1 << 20,
             max_message: 16 << 20,
@@ -288,6 +285,15 @@ impl<T: Transport> Server<T> {
     pub fn name(&self, conn: ConnectionId) -> Option<&str> {
         self.connections.get(&conn).map(|c| c.name.as_str())
     }
+    /// Where its packets come from.
+    pub fn address(&self, conn: ConnectionId) -> Option<&T::Addr> {
+        self.connections.get(&conn).map(|c| &c.addr)
+    }
+    /// The connection from an address.
+    pub fn connection_at(&self, address: &T::Addr) -> Option<ConnectionId> {
+        let mut all = self.connections.iter();
+        all.find(|(_, c)| c.addr == *address).map(|(id, _)| *id)
+    }
     pub fn stage(&self, conn: ConnectionId) -> Option<Stage> {
         self.connections.get(&conn).map(|c| c.stage)
     }
@@ -342,11 +348,7 @@ impl<T: Transport> Server<T> {
             if r.u16() != Some(MAGIC) {
                 continue;
             }
-            let id = self
-                .connections
-                .iter()
-                .find(|(_, c)| c.addr == from)
-                .map(|(id, _)| *id);
+            let id = self.connection_at(&from);
             match (r.u8(), id) {
                 (Some(CONNECT), existing) => {
                     let protocol = r.u32();
@@ -373,7 +375,7 @@ impl<T: Transport> Server<T> {
                                 Connection {
                                     addr: from.clone(),
                                     name,
-                                    link: self.config.link(now),
+                                    link: self.config.link(now, &self.transport),
                                     stage: Stage::Login,
                                     compress: false,
                                     encrypt: false,
@@ -523,7 +525,7 @@ impl<T: Transport> Client<T> {
                     self.conn = Some(Connection {
                         addr: self.server.clone(),
                         name: self.name.clone(),
-                        link: self.config.link(now),
+                        link: self.config.link(now, &self.transport),
                         stage: Stage::Login,
                         compress: false,
                         encrypt: false,

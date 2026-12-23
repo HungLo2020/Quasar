@@ -242,6 +242,52 @@ cargo run -p voxel-blocks -- --headless --host 7600 --ticks 100000
 cargo run -p voxel-blocks -- --join 127.0.0.1:7600 --name Ann
 ```
 
+## Using a connection you already have
+
+A game with its own connection to each player, for example one with a login and
+encryption, can send the multiplayer packets through it instead of opening a second
+port. Implement `Transport` for it and pass that to `host_on` and `join_on`:
+
+```rust
+use quasar::net::{AnyAddr, Transport};
+use quasar::systems::multiplayer::{AnyTransport, Multiplayer};
+
+struct OurConnections { /* .. */ }
+
+impl Transport for OurConnections {
+    // Your own number for each connection.
+    type Addr = usize;
+    fn send(&mut self, to: &usize, packet: &[u8]) -> std::io::Result<()> {
+        // Queue it on that connection.
+        Ok(())
+    }
+    fn recv(&mut self) -> std::io::Result<Option<(usize, Vec<u8>)>> {
+        // The next packet that arrived, and from whom.
+        Ok(None)
+    }
+    fn is_reliable(&self) -> bool {
+        true // everything arrives, once and in order
+    }
+}
+
+fn host(mut multiplayer: ResMut<Multiplayer>) {
+    multiplayer.host_on(AnyTransport::new(OurConnections {}));
+}
+
+fn connection_closed(mut multiplayer: ResMut<Multiplayer>) {
+    if let Some(player) = multiplayer.player_at(AnyAddr::Number(7)) {
+        multiplayer.kick(player);
+    }
+}
+```
+
+With `is_reliable`, Quasar never resends anything, even if your queue is slow.
+
+Players choose their own names, so don't use a name to find out whose connection it is.
+Compare the `address` in `PlayerJoined` and `PlayerLeft`, or ask `address_of` and
+`player_at`. Players who drop out are noticed after 10 seconds; `kick` them when your
+connection closes and they leave at once.
+
 ## Testing
 
 Everything is fast on your own network. Simulate a slow connection with

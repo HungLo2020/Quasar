@@ -10,12 +10,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Goes up when old and new versions of the engine can't play together.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// What the first byte of a message says it is.
 pub(super) const SAID: u8 = 0;
 pub(super) const MOVES: u8 = 1;
 pub(super) const INPUTS: u8 = 2;
+
+/// What a [`FromHost::Ground`] begins with, as no JSON does.
+const GROUND: u8 = 0;
 
 /// Bytes that fit into one packet, after the first.
 pub const PACKET: usize = FRAGMENT - 1;
@@ -34,9 +37,18 @@ pub const PACKET: usize = FRAGMENT - 1;
 /// [`MultiplayerPlugin::version`]: super::MultiplayerPlugin::version
 pub trait NetFormat: std::fmt::Debug + Send + Sync + 'static {
     fn write_from_host(&self, message: &FromHost) -> Vec<u8> {
+        if let FromHost::Ground { round, id, changes } = message {
+            let head = postcard::to_extend(&(round, id), vec![GROUND]);
+            return [&head.expect("plain data"), &changes[..]].concat();
+        }
         serde_json::to_vec(message).expect("plain data")
     }
     fn read_from_host(&self, bytes: &[u8]) -> Option<FromHost> {
+        if let Some(ground) = bytes.strip_prefix(&[GROUND]) {
+            let ((round, id), changes) = postcard::take_from_bytes(ground).ok()?;
+            let changes = changes.to_vec();
+            return Some(FromHost::Ground { round, id, changes });
+        }
         serde_json::from_slice(bytes).ok()
     }
     fn write_from_player(&self, message: &FromPlayer) -> Vec<u8> {
@@ -64,7 +76,7 @@ pub trait NetFormat: std::fmt::Debug + Send + Sync + 'static {
 }
 
 /// Quasar's own format: JSON for what happens now and then, few bytes for
-/// what is sent all the time.
+/// what is long or sent all the time.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UsualMessages;
 
@@ -165,6 +177,15 @@ pub enum FromHost {
         round: u32,
         things: Vec<Thing>,
     },
+    /// What was changed in the blocks, tiles or landscape of an entity:
+    /// [`VoxelChanges::to_bytes`] for blocks, else JSON. It can be long.
+    ///
+    /// [`VoxelChanges::to_bytes`]: crate::voxel::VoxelChanges::to_bytes
+    Ground {
+        round: u32,
+        id: NetworkId,
+        changes: Vec<u8>,
+    },
     /// All that was there when the player came has been sent.
     AllThere {
         round: u32,
@@ -205,8 +226,6 @@ pub enum Thing {
     Set(NetworkId, String, String),
     Without(NetworkId, String),
     Hangs(NetworkId, Option<Above>),
-    /// What was changed in the blocks or tiles of this entity (as JSON).
-    Ground(NetworkId, String),
 }
 
 /// A message with its first byte.

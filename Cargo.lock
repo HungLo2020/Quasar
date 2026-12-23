@@ -4377,6 +4377,7 @@ dependencies = [
  "serde_json",
  "siphasher",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4583,6 +4584,7 @@ dependencies = [
 name = "quasar-voxel-world"
 version = "0.2.87"
 dependencies = [
+ "postcard",
  "quasar-ecs",
  "quasar-jobs",
  "quasar-math",

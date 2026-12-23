@@ -241,6 +241,15 @@ mod unix {
         }
     }
 
+    #[test]
+    fn a_full_disk_is_told_apart() {
+        let of = |code| SaveProblem::of(&std::io::Error::from_raw_os_error(code));
+        assert_eq!(of(libc::ENOSPC), SaveProblem::DiskFull);
+        assert_eq!(of(libc::EDQUOT), SaveProblem::DiskFull);
+        assert_eq!(of(libc::EACCES), SaveProblem::NotAllowed);
+        assert_eq!(of(libc::EIO), SaveProblem::Failed);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn extended_attributes_stay() {

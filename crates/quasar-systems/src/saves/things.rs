@@ -1,6 +1,6 @@
 //! Things that the game saves and loads itself, when it wants.
 use super::record::{self, Placer, Record};
-use super::{SaveFormat, SaveInfo, SavePart, Setup, Slots, in_background, wait};
+use super::{SaveFormat, SaveInfo, SavePart, Setup, Slots, in_background, wait, wrong};
 use quasar_components::level::level_name;
 use quasar_components::position::catch_up;
 use quasar_components::{GlobalTransform, InLevel, Origins, propagate_transforms};
@@ -700,7 +700,6 @@ fn write(
     batch: &mut Batch,
     setup: &Setup,
 ) -> Result<PathBuf, String> {
-    let wrong = |e: io::Error| e.to_string();
     let mut copy = slots
         .begin(slot, base.map(PathBuf::as_path))
         .map_err(wrong)?;

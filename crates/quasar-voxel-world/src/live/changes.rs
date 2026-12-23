@@ -90,6 +90,38 @@ impl VoxelChanges {
         )
     }
 
+    /// The same in few bytes, to send over a network: one or two for a
+    /// cell that has another block than those around it. The text has about
+    /// 30.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let channels: Vec<_> = self
+            .channels
+            .iter()
+            .map(|(name, boxes)| (name, pack(boxes)))
+            .collect();
+        postcard::to_allocvec(&(FORMAT, &self.palette, channels)).expect("plain data")
+    }
+
+    /// What [`to_bytes`](Self::to_bytes) wrote.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        type Packed<'a> = (Vec<String>, Vec<(String, &'a [u8])>);
+        let wrong = |e: postcard::Error| e.to_string();
+        let (format, rest) = postcard::take_from_bytes::<u32>(bytes).map_err(wrong)?;
+        if format != FORMAT {
+            return Err(format!("unknown format {format}"));
+        }
+        let (palette, packed) = postcard::from_bytes::<Packed>(rest).map_err(wrong)?;
+        let mut channels = BTreeMap::new();
+        for (name, boxes) in packed {
+            channels.insert(name, unpack(boxes).map_err(wrong)?);
+        }
+        Ok(Self {
+            format,
+            palette,
+            channels,
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.channels.is_empty()
     }
@@ -176,6 +208,140 @@ fn corners(b: &Filled) -> Option<(IVec3, IVec3)> {
     let (min, max) = ([x0, y0, z0], [x1, y1, z1]);
     let is_box = (0..3).all(|i| min[i] <= max[i]) && cells_in(min, max) <= MAX_FILL;
     is_box.then(|| (min.into(), max.into()))
+}
+
+/// Which cells of a chunk the boxes so far have, to know where the next one
+/// begins: mostly at the first cell that is still free, as [`boxes`] finds
+/// them.
+struct Covered {
+    chunk: [i64; 3],
+    /// A bit for each x, by z and then y.
+    rows: [u16; Cube16::EDGE * Cube16::EDGE],
+}
+
+impl Covered {
+    const N: i64 = Cube16::EDGE as i64;
+
+    fn new() -> Self {
+        Self {
+            chunk: [0; 3],
+            rows: [0; _],
+        }
+    }
+
+    /// The first free cell, or the first of all if there is none.
+    fn next(&self) -> [i64; 3] {
+        let row = self.rows.iter().position(|row| *row != u16::MAX);
+        let row = row.map_or(0, |i| {
+            i as i64 * Self::N + i64::from(self.rows[i].trailing_ones())
+        });
+        let [x, y, z] = self.chunk.map(|c| c * Self::N);
+        [
+            x + row % Self::N,
+            y + row / (Self::N * Self::N),
+            z + row / Self::N % Self::N,
+        ]
+    }
+
+    /// Notes a box, as far as it is in the chunk that it begins in.
+    fn add(&mut self, b: &Filled) {
+        let chunk = [b[0], b[1], b[2]].map(|v| v.div_euclid(Self::N));
+        if self.chunk != chunk {
+            *self = Self {
+                chunk,
+                ..Self::new()
+            };
+        }
+        let cells = |i: usize| {
+            let first = chunk[i] * Self::N;
+            b[i] - first..b[i + 3].min(first + Self::N - 1) - first + 1
+        };
+        let row = cells(0).fold(0, |row, x| row | 1 << x);
+        for y in cells(1) {
+            for z in cells(2) {
+                self.rows[(y * Self::N + z) as usize] |= row;
+            }
+        }
+    }
+}
+
+/// A value that doesn't fit into the first byte of a box.
+const LONG: u8 = 15;
+
+/// Writes boxes one after the other, each with a first byte and the numbers
+/// that it says are still to come:
+///
+/// - bits 0 and 1: how many say how far it begins from where [`Covered`]
+///   has the next one: none, x, z and x, or y, z and x;
+/// - bits 2 and 3: how many say how much longer than one cell it is: none,
+///   x, x and z, or all;
+/// - the other bits: the value, or [`LONG`] if it comes last.
+fn pack(boxes: &[Filled]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(boxes.len() * 2);
+    let mut covered = Covered::new();
+    for b in boxes {
+        let [x0, y0, z0, x1, y1, z1, value] = *b;
+        let [x, y, z] = covered.next();
+        // What is too far apart for a number goes around, both ways.
+        let steps = [y0.wrapping_sub(y), z0.wrapping_sub(z), x0.wrapping_sub(x)];
+        let sizes = [
+            x1.wrapping_sub(x0),
+            z1.wrapping_sub(z0),
+            y1.wrapping_sub(y0),
+        ];
+        let first = steps.iter().position(|s| *s != 0).unwrap_or(3);
+        let last = sizes.iter().rposition(|s| *s != 0).map_or(0, |i| i + 1);
+        let short = u8::try_from(value).ok().filter(|v| *v < LONG);
+        out.push((3 - first) as u8 | (last as u8) << 2 | short.unwrap_or(LONG) << 4);
+        let long = short.is_none().then_some(value);
+        for number in steps[first..].iter().chain(&sizes[..last]).chain(&long) {
+            out = postcard::to_extend(number, out).expect("a number");
+        }
+        covered.add(b);
+    }
+    out
+}
+
+/// Reads what [`pack`] wrote.
+fn unpack(mut bytes: &[u8]) -> Result<Vec<Filled>, postcard::Error> {
+    let mut boxes = Vec::new();
+    let mut covered = Covered::new();
+    while let Some((head, rest)) = bytes.split_first() {
+        bytes = rest;
+        let mut next = || {
+            let (number, rest) = postcard::take_from_bytes::<i64>(bytes)?;
+            bytes = rest;
+            Ok::<_, postcard::Error>(number)
+        };
+        let mut steps = [0; 3];
+        for step in &mut steps[3 - usize::from(head & 3)..] {
+            *step = next()?;
+        }
+        let mut sizes = [0; 3];
+        for size in &mut sizes[..usize::from(head >> 2 & 3)] {
+            *size = next()?;
+        }
+        let value = match head >> 4 {
+            LONG => next()?,
+            value => i64::from(value),
+        };
+        let [x, y, z] = covered.next();
+        let (x, y, z) = (
+            x.wrapping_add(steps[2]),
+            y.wrapping_add(steps[0]),
+            z.wrapping_add(steps[1]),
+        );
+        let [longer, wider, higher] = sizes;
+        let end = (
+            x.wrapping_add(longer),
+            y.wrapping_add(higher),
+            z.wrapping_add(wider),
+        );
+        let filled = [x, y, z, end.0, end.1, end.2, value];
+        covered.add(&filled);
+        boxes.push(filled);
+    }
+    Ok(boxes)
 }
 
 /// The highest value a channel can hold.
@@ -489,6 +655,54 @@ mod tests {
         assert_eq!(VoxelChanges::from_json(&whole.to_json()), Ok(whole.clone()));
         let all: Vec<_> = whole.blocks().collect();
         assert_eq!(all, [(at(0, -2, 0), at(3, -2, 1), "stone")]);
+    }
+
+    #[test]
+    fn bytes_say_the_same_as_the_text() {
+        let mut changes = VoxelChanges::default();
+        assert_eq!(
+            VoxelChanges::from_bytes(&changes.to_bytes()),
+            Ok(changes.clone())
+        );
+        changes.palette = vec!["stone".into(), "\"wood\"".into()];
+        let far = [i64::MIN, 0, i64::MAX, i64::MAX, -1, i64::MIN, -1];
+        let boxes = vec![
+            [0, 0, 0, 0, 0, 0, 0],
+            [1, 0, 0, 1, 0, 0, 14],
+            [2, 0, 0, 5, 0, 0, 15],
+            [9, 0, 0, 9, 0, 3, 1],
+            [-300, 0, 1, -300, 7, 1, 70_000],
+            far,
+            [0, -64, 15, 15, -49, 15, 3],
+        ];
+        changes.channels.insert("block".into(), boxes);
+        let light = vec![[5, 5, 5, 5, 5, 5, 4]];
+        changes.channels.insert("orientation".into(), light);
+        let bytes = changes.to_bytes();
+        assert_eq!(VoxelChanges::from_bytes(&bytes), Ok(changes));
+        for end in 0..bytes.len() {
+            assert!(VoxelChanges::from_bytes(&bytes[..end]).is_err(), "{end}");
+        }
+        assert!(
+            VoxelChanges::from_bytes(b"{}")
+                .unwrap_err()
+                .contains("format")
+        );
+    }
+
+    /// A chunk full of single blocks of many kinds, the most there can be.
+    #[test]
+    fn single_blocks_take_two_bytes() {
+        let mut changes = VoxelChanges::default();
+        for i in 0..4096 {
+            let at = place(i).as_ivec3();
+            changes.add_blocks(at, at, &format!("block {}", i * 7 % 40));
+        }
+        let (bytes, text) = (changes.to_bytes().len(), changes.to_json().len());
+        assert!(
+            bytes < 4096 * 2 + 1500 && bytes * 10 < text,
+            "{bytes} {text}"
+        );
     }
 
     #[test]

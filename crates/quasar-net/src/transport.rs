@@ -17,6 +17,11 @@ pub trait Transport {
     /// The next received datagram, or `None` when nothing is waiting.
     /// Never blocks.
     fn recv(&mut self) -> io::Result<Option<(Self::Addr, Vec<u8>)>>;
+    /// Whether everything arrives, once and in order, as over TCP. Then
+    /// nothing is sent again, however late the answer comes.
+    fn is_reliable(&self) -> bool {
+        false
+    }
 }
 
 /// Non-blocking UDP.
@@ -272,6 +277,7 @@ impl TryFrom<AnyAddr> for usize {
 trait Carrier: Send + Sync {
     fn send(&mut self, to: AnyAddr, bytes: &[u8]) -> io::Result<()>;
     fn recv(&mut self) -> io::Result<Option<(AnyAddr, Vec<u8>)>>;
+    fn is_reliable(&self) -> bool;
 }
 
 struct Carried<T>(T);
@@ -288,6 +294,9 @@ where
     fn recv(&mut self) -> io::Result<Option<(AnyAddr, Vec<u8>)>> {
         let next = self.0.recv()?;
         Ok(next.map(|(from, bytes)| (from.into(), bytes)))
+    }
+    fn is_reliable(&self) -> bool {
+        self.0.is_reliable()
     }
 }
 
@@ -312,6 +321,9 @@ impl Transport for AnyTransport {
     }
     fn recv(&mut self) -> io::Result<Option<(AnyAddr, Vec<u8>)>> {
         self.0.recv()
+    }
+    fn is_reliable(&self) -> bool {
+        self.0.is_reliable()
     }
 }
 
