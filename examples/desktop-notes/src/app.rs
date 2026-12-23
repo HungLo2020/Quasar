@@ -381,7 +381,7 @@ impl App {
         self.commands.clear();
         let theme = self.theme();
         let old = std::mem::replace(&mut self.ui, Ui::new(theme.clone()));
-        let built = self.build(&theme, &old);
+        let built = self.build(&theme, &old, measure);
         debug_assert!(built.is_ok(), "{built:?}");
         self.ui.layout(viewport, scale, Edges::ZERO, measure);
         // Focus, the caret and scrolling go on where they were.
@@ -396,7 +396,7 @@ impl App {
         self.ui.layout(viewport, scale, Edges::ZERO, measure);
     }
 
-    fn build(&mut self, theme: &Theme, old: &Ui) -> UiResult<()> {
+    fn build(&mut self, theme: &Theme, old: &Ui, measure: &dyn TextMeasure) -> UiResult<()> {
         let root = self.ui.add_root(
             stack(StackDirection::Vertical, 0.0, 0.0),
             LayoutItem::fill(),
@@ -405,7 +405,7 @@ impl App {
         );
         self.ui
             .set_style(root, Some(NodeStyle::filled(theme.background)))?;
-        self.build_menu(root, old)?;
+        self.build_menu(root, old, measure)?;
         self.build_toolbar(root, theme)?;
         let body = self.panel(
             root,
@@ -464,7 +464,7 @@ impl App {
         Some(ActionId::new(self.commands.len() as u64 - 1))
     }
 
-    fn build_menu(&mut self, root: NodeId, old: &Ui) -> UiResult<()> {
+    fn build_menu(&mut self, root: NodeId, old: &Ui, measure: &dyn TextMeasure) -> UiResult<()> {
         let open = self.selected.is_some();
         let look = self.settings.look;
         self.menu.menus = vec![
@@ -519,7 +519,8 @@ impl App {
                 Rect::new(r.x / scale, r.y / scale, r.width / scale, r.height / scale)
             })
         };
-        self.menu.build(&mut self.ui, bar, ROW, Some(&title))
+        self.menu
+            .build(&mut self.ui, bar, ROW, measure, Some(&title))
     }
 
     fn build_toolbar(&mut self, root: NodeId, theme: &Theme) -> UiResult<()> {

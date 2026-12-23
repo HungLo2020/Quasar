@@ -58,9 +58,6 @@ impl Words {
     }
 }
 
-/// Atlas pages of letters, after which letters no longer used are dropped.
-const PAGES: usize = 6;
-
 /// Draws a [`UiDrawing`].
 pub struct UiFeature {
     files: AssetFiles,
@@ -177,8 +174,7 @@ impl UiFeature {
         gpu: &Gpu,
         drawing: &UiDrawing,
     ) -> GraphicsResult<Vec<Option<SharedLayout>>> {
-        let full = |w: &Words| w.glyphs.atlas().pages().len() >= PAGES;
-        if (self.words.as_ref()).is_none_or(|w| w.font != drawing.font || full(w)) {
+        if (self.words.as_ref()).is_none_or(|w| w.font != drawing.font) {
             (self.atlas).release(&mut self.state, gpu, &mut self.textures)?;
             self.problems.retain(|p| !p.starts_with("font: "));
             match Words::new(drawing.font.clone()) {
@@ -211,15 +207,16 @@ impl UiFeature {
                     continue;
                 }
                 let width = wrap.then_some(rect.width + 0.5);
-                let layout = layout_text(&mut words.engine, text, *size, *align, width);
-                if let Some(layout) = &layout {
-                    words.glyphs.warm(&mut words.engine, layout);
-                }
-                layouts.push(layout);
+                layouts.push(layout_text(&mut words.engine, text, *size, *align, width));
             }
         }
-        let atlas = words.glyphs.atlas_mut();
-        (self.atlas).sync(&mut self.state, gpu, &mut self.textures, atlas)?;
+        let Words { engine, glyphs, .. } = words;
+        let (state, textures) = (&mut self.state, &mut self.textures);
+        (self.atlas).prepare(state, gpu, textures, glyphs, |glyphs| {
+            for layout in layouts.iter().flatten() {
+                glyphs.warm(engine, layout);
+            }
+        })?;
         Ok(layouts)
     }
 
@@ -395,21 +392,9 @@ impl UiFeature {
                         UiAlign::End => rect.x + left,
                         _ => rect.x,
                     };
-                    let (x, y) = (x.round(), rect.y.round());
-                    let frame = words.glyphs.frame(&mut words.engine, layout, color(*c).0);
-                    for quad in frame.quads {
-                        let Some(texture) = self.atlas.texture_id(quad.page) else {
-                            continue;
-                        };
-                        let [left, top, width, height] = quad.destination;
-                        let place = Rect::new(x + left, y + top.round(), width, height);
-                        let mut sprite = Sprite::new(texture, place);
-                        let [sx, sy, sw, sh] = quad.source;
-                        sprite.source = Some(Rect::new(sx, sy, sw, sh));
-                        sprite.tint = Color(quad.color);
-                        sprite.filter = Some(Filter::Linear);
-                        canvas.sprite(sprite);
-                    }
+                    let (at, tint) = ([x, rect.y], color(*c).0);
+                    let frame = words.glyphs.frame(&mut words.engine, layout, at, tint);
+                    self.atlas.draw(canvas, frame.quads);
                 }
             }
         }

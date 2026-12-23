@@ -273,6 +273,7 @@ impl TextView {
     /// Follows the editor's changes and moves smooth scrolling on by `dt`
     /// seconds. True while there is more to come: draw another frame.
     pub fn update(&mut self, editor: &TextEditor, dt: f32) -> bool {
+        self.lines.get_mut().start_frame();
         self.sync(editor);
         if self.glide == [0.0; 2] {
             return false;

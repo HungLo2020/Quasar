@@ -579,7 +579,20 @@ impl Signature {
             .find(|v| v.is_u64())
             .map_or(0, index);
         let parameter = match &s["parameters"][active]["label"] {
-            Value::String(name) => label.find(name.as_str()).map(|at| at..at + name.len()),
+            Value::String(_) => {
+                // The parameters are in the label in their order, so that one
+                // is found after those before it.
+                let mut from = label.find('(').map_or(0, |open| open + 1);
+                let mut found = None;
+                for parameter in list(&s["parameters"]).take(active + 1) {
+                    let name = parameter["label"].as_str().unwrap_or_default();
+                    found = label[from..]
+                        .find(name)
+                        .map(|at| from + at..from + at + name.len());
+                    from = found.as_ref().map_or(from, |range| range.end);
+                }
+                found
+            }
             Value::Array(ends) if ends.len() == 2 => {
                 // Counted in UTF-16 units.
                 let byte = |units: usize| {
@@ -747,6 +760,18 @@ mod tests {
         assert_eq!(&one.label[one.parameter.unwrap()], "b: B");
         let two = s(json!({"signatures": [{"label": "g(x)", "parameters": [{"label": "x"}]}]}));
         assert_eq!(two.parameter, Some(2..3));
+        let named = |label: &str, names: [&str; 2], active: usize| {
+            let names = names.map(|name| json!({"label": name}));
+            s(json!({"activeParameter": active, "signatures": [
+                {"label": label, "parameters": names}]}))
+            .parameter
+        };
+        // Not in the function's name, and not the one before it.
+        assert_eq!(named("print(int, x)", ["int", "x"], 0), Some(6..9));
+        assert_eq!(named("add(int, int)", ["int", "int"], 1), Some(9..12));
+        assert_eq!(named("int -> int", ["int", "int"], 1), Some(7..10));
+        assert_eq!(named("f(a)", ["a", "gone"], 1), None);
+        assert_eq!(named("f(a)", ["a", "a"], 5), None);
         assert_eq!(Signature::read(&json!({"signatures": []})), None);
         assert_eq!(Signature::read(&Value::Null), None);
     }

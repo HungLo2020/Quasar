@@ -48,7 +48,28 @@ fn config_values_convert_to_ui_values() {
         config_to_value(&ConfigValue::String("x".into())),
         UiValue::Text("x".into())
     );
-    assert_eq!(value_to_config(&UiValue::UInt(7)), ConfigValue::Unsigned(7));
+    let number = config_to_value(&ConfigValue::Integer(16_777_217));
+    assert_eq!(number, UiValue::Number(16_777_217.0));
+    let values = [
+        ConfigValue::Bool(true),
+        ConfigValue::Integer(-3),
+        ConfigValue::Integer(16_777_217),
+        ConfigValue::Integer(-(1 << 53)),
+        ConfigValue::Unsigned(7),
+        ConfigValue::Unsigned(u64::from(u32::MAX)),
+        ConfigValue::Float(2.0),
+        ConfigValue::Float(0.1),
+        ConfigValue::Float(0.123_456_789_012),
+        ConfigValue::Float(1e300),
+        ConfigValue::Float(f64::INFINITY),
+        ConfigValue::String("x".into()),
+    ];
+    for value in values {
+        assert_eq!(value_to_config(&config_to_value(&value)), value);
+    }
+    // Larger than a `UInt`: the same number, as an integer.
+    let large = config_to_value(&ConfigValue::Unsigned(1 << 40));
+    assert_eq!(value_to_config(&large), ConfigValue::Integer(1 << 40));
 }
 
 #[test]

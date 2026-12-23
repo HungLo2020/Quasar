@@ -15,10 +15,20 @@ pub(crate) enum LineState {
     Raw(u8),
     /// Inside a string that continues on the next line.
     Str,
+    /// Inside brackets of a TOML value.
+    Nested(Nest),
     /// Inside a TOML multi-line string (`"""` or `'''`).
-    Multi(char),
+    Multi(char, Nest),
     /// Inside a Markdown code fence.
     Fence,
+}
+
+/// The brackets around a place in a TOML value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Nest {
+    depth: u8,
+    /// The innermost is a table, not an array.
+    table: bool,
 }
 
 const RUST_KEYWORDS: &[&str] = &[
@@ -433,7 +443,11 @@ impl Lexer<'_> {
     }
 
     fn toml(&mut self, state: LineState) -> LineState {
-        if let LineState::Multi(q) = state {
+        let nest = match state {
+            LineState::Nested(nest) | LineState::Multi(_, nest) => nest,
+            _ => Nest::default(),
+        };
+        if let LineState::Multi(q, _) = state {
             let delim: String = std::iter::repeat_n(q, 3).collect();
             let from = self.i;
             while self.i < self.c.len() && !self.starts_with(&delim) {
@@ -461,8 +475,22 @@ impl Lexer<'_> {
         }
         // `expect_key`: a bare word or quoted string here is a key (line
         // start, after `{` or after `,` inside an inline table).
-        let mut expect_key = matches!(state, LineState::Normal) && self.i == 0;
-        let mut nest: Vec<char> = Vec::new();
+        let mut expect_key = self.i == 0 && (nest.depth == 0 || nest.table);
+        // Of the brackets from the lines above only the innermost is known:
+        // arrays of tables are more common than tables in tables.
+        let mut nest: Vec<char> = (1..=nest.depth)
+            .map(|i| {
+                if i == nest.depth && nest.table {
+                    '{'
+                } else {
+                    '['
+                }
+            })
+            .collect();
+        let around = |nest: &[char]| Nest {
+            depth: nest.len().min(255) as u8,
+            table: nest.last() == Some(&'{'),
+        };
         while let Some(c) = self.peek(0) {
             let from = self.i;
             if c.is_whitespace() {
@@ -478,7 +506,7 @@ impl Lexer<'_> {
                 }
                 if self.i >= self.c.len() {
                     self.push(from, Token::String);
-                    return LineState::Multi(c);
+                    return LineState::Multi(c, around(&nest));
                 }
                 self.i += 3;
                 self.push(from, Token::String);
@@ -551,7 +579,11 @@ impl Lexer<'_> {
                 self.push(from, Token::Punctuation);
             }
         }
-        LineState::Normal
+        if nest.is_empty() {
+            LineState::Normal
+        } else {
+            LineState::Nested(around(&nest))
+        }
     }
 
     fn json(&mut self) {
@@ -725,6 +757,19 @@ mod tests {
         assert!(has(&t, "git", Token::Property));
         assert!(has(&t, "default-features", Token::Property));
         assert!(has(&t, "false", Token::Constant));
+        let t = tokens(
+            Builtin::Toml,
+            "members = [\n    \"crates/a\",\n    [\"x\", \"y\"],\n    { name = \"b\" },\n    \"\"\"long\ntext\"\"\",\n    \"c\",\n]\n[next]\nkey = {\n  own = 1,\n}\n\"last\" = 2",
+        );
+        for text in ["\"crates/a\"", "\"x\"", "\"y\"", "\"b\"", "\"c\""] {
+            assert!(has(&t, text, Token::String), "{text} of {t:?}");
+        }
+        for key in ["members", "name", "key", "own", "\"last\""] {
+            assert!(has(&t, key, Token::Property), "{key} of {t:?}");
+        }
+        let headings: Vec<_> = t.iter().filter(|(_, k)| *k == Token::Heading).collect();
+        assert_eq!(headings.len(), 1);
+        assert_eq!(headings[0].0, "[next]");
         let j = tokens(
             Builtin::Json,
             "{\"id\": \"coin\", \"speed\": 1.5, \"on\": true}",

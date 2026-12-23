@@ -5,8 +5,11 @@ use quasar_document::{Document, WrapCache};
 use quasar_text::{TextEngine, TextStyle};
 use std::{collections::HashMap, sync::Arc};
 
-/// Characters the kept lines may hold together.
-const WEIGHT: usize = 400_000;
+/// Characters the kept lines may hold together: few in tests, to fill it
+/// quickly.
+const WEIGHT: usize = if cfg!(test) { 4_000 } else { 400_000 };
+/// As many, when a frame needs them all: many long lines on a large screen.
+const FRAME_WEIGHT: usize = 4 * WEIGHT;
 const LINES: usize = 4_096;
 
 /// What decides how a line is laid out.
@@ -37,6 +40,8 @@ pub(crate) struct LineCache {
     lines: HashMap<usize, (Arc<Line>, u64)>,
     weight: usize,
     clock: u64,
+    /// `clock` at the start of this frame and of the one before it.
+    frames: [u64; 2],
     wraps: WrapCache,
     /// Lines laid out so far, to test and measure.
     pub made: u64,
@@ -46,6 +51,11 @@ impl LineCache {
     pub fn clear(&mut self) {
         self.lines.clear();
         self.weight = 0;
+    }
+
+    /// Starts a frame: what it and the one before it use is kept.
+    pub fn start_frame(&mut self) {
+        self.frames = [self.clock, self.frames[0]];
     }
 
     fn follow(&mut self, document: &Document) {
@@ -116,15 +126,19 @@ impl LineCache {
         made
     }
 
-    /// Forgets the lines used longest ago once there are too many.
+    /// Forgets the lines used longest ago once there are too many. Those of
+    /// the last two frames would only have to be laid out again.
     fn trim(&mut self) {
         if self.weight < WEIGHT && self.lines.len() < LINES {
             return;
         }
         let mut used: Vec<u64> = self.lines.values().map(|(_, used)| *used).collect();
         used.sort_unstable();
-        let middle = used[used.len() / 2];
-        self.lines.retain(|_, (_, used)| *used > middle);
+        let mut last = used[used.len() / 2];
+        if self.weight < FRAME_WEIGHT && self.lines.len() < LINES {
+            last = last.min(self.frames[1]);
+        }
+        self.lines.retain(|_, (_, used)| *used > last);
         self.weight = self.lines.values().map(|(line, _)| line.weight()).sum();
     }
 }

@@ -425,6 +425,9 @@ pub struct Console {
     suggestions: Suggestions,
 }
 
+/// How many suggestions [`Console::build`] shows.
+const SUGGESTIONS: usize = 8;
+
 impl Default for Console {
     fn default() -> Self {
         Self::new()
@@ -568,11 +571,13 @@ impl Console {
     }
 
     /// Builds the overlay (log, suggestions, usage and the edit line with
-    /// a measured caret) under `parent`. Returns the overlay panel.
+    /// a measured caret) under `parent`, `width` logical units wide: a longer
+    /// line is scrolled to its caret. Returns the overlay panel.
     pub fn build(
-        &self,
+        &mut self,
         ui: &mut Ui,
         parent: NodeId,
+        width: f32,
         measure: &dyn TextMeasure,
     ) -> UiResult<NodeId> {
         let theme = ui.theme().clone();
@@ -618,8 +623,14 @@ impl Console {
         )?;
         ui.set_style(row, Some(NodeStyle::filled(theme.track)))?;
         let pad = theme.padding;
+        let scale = ui.scale().max(f32::EPSILON);
+        // Between the paddings of the panel and of the line.
+        let room = (width - pad * 4.0).max(0.0) * scale;
+        let size = font * scale;
+        let scrolled = (self.line).scroll_to_caret(measure, TextStyle::Body, size, room);
+        let start = pad - scrolled / scale;
         let mut text_item = LayoutItem::size(Length::Auto, Length::Fill);
-        text_item.offset = Vec2::new(pad, 0.0);
+        text_item.offset = Vec2::new(start, 0.0);
         ui.add_child(
             row,
             Widget::label(
@@ -628,14 +639,15 @@ impl Console {
             ),
             text_item,
         )?;
-        let scale = ui.scale().max(f32::EPSILON);
-        let caret = self.line.caret_x(measure, TextStyle::Body, font * scale) / scale;
+        let caret = self.line.caret_x(measure, TextStyle::Body, size) / scale;
         let mut caret_item = LayoutItem::size(Length::fixed(1.5), Length::fixed(font * 1.2));
-        caret_item.offset = Vec2::new(pad + caret, (theme.row_height - font * 1.2) * 0.5);
+        caret_item.offset = Vec2::new(start + caret, (theme.row_height - font * 1.2) * 0.5);
         let caret_node = ui.add_child(row, Widget::Spacer, caret_item)?;
         ui.set_style(caret_node, Some(NodeStyle::filled(theme.focus)))?;
         // Suggestions with the selection highlighted, then usage.
-        for (index, choice) in self.suggestions.items.iter().take(8).enumerate() {
+        let first = (self.selected).map_or(0, |i| (i + 1).saturating_sub(SUGGESTIONS));
+        let items = self.suggestions.items.iter().enumerate();
+        for (index, choice) in items.skip(first).take(SUGGESTIONS) {
             let text = if choice.help.is_empty() {
                 choice.word.clone()
             } else {
@@ -901,8 +913,77 @@ mod tests {
             Layer::Overlay,
             false,
         );
-        let panel = console.build(&mut ui, root, m).unwrap();
+        let panel = console.build(&mut ui, root, 400.0, m).unwrap();
         ui.layout(Rect::new(0.0, 0.0, 640.0, 360.0), 1.0, Edges::ZERO, m);
         assert!(ui.node(panel).unwrap().children.len() >= 4);
+    }
+
+    /// What a console `width` wide paints, with 1 unit for each letter.
+    fn painted(console: &mut Console, width: f32) -> Vec<crate::PaintCommand> {
+        let mut ui = Ui::new(Theme::modern());
+        let stack = Widget::Panel {
+            layout: PanelLayout::default(),
+            padding: Edges::ZERO,
+            clip: false,
+            scrollable: false,
+        };
+        let root = ui.add_root(stack, LayoutItem::fill(), Layer::Overlay, false);
+        let m = &MonospaceMeasure;
+        console.build(&mut ui, root, width, m).unwrap();
+        ui.layout(Rect::new(0.0, 0.0, width, 360.0), 1.0, Edges::ZERO, m);
+        ui.paint_list(m)
+    }
+
+    #[test]
+    fn a_long_line_is_scrolled_to_its_caret() {
+        let mut console = Console::new();
+        let focus = Theme::modern().focus;
+        for length in [3, 200] {
+            console.line.set_text("m".repeat(length));
+            let caret = painted(&mut console, 200.0)
+                .into_iter()
+                .find_map(|c| match c {
+                    crate::PaintCommand::Rect { rect, color } if color == focus => Some(rect),
+                    _ => None,
+                });
+            let caret = caret.unwrap();
+            assert!(caret.x > 0.0 && caret.right() < 200.0, "{caret:?}");
+        }
+    }
+
+    #[test]
+    fn the_selected_suggestion_is_always_shown() {
+        let mut set = CommandSet::new();
+        for i in 0..20 {
+            set.command(&format!("word{i:02}"), "");
+        }
+        let mut console = Console::new();
+        let m = &MonospaceMeasure;
+        let typed = UiInput {
+            text: "/w".into(),
+            ..UiInput::default()
+        };
+        console.handle(&set, &(), &typed, m);
+        let up = UiInput {
+            up: true,
+            ..UiInput::default()
+        };
+        for _ in 0..20 {
+            console.handle(&set, &(), &up, m);
+            let word = console.suggestions.items[console.selected.unwrap()]
+                .word
+                .clone();
+            let shown: Vec<String> = painted(&mut console, 200.0)
+                .into_iter()
+                .filter_map(|c| match c {
+                    crate::PaintCommand::Text { text, .. } => Some(text),
+                    _ => None,
+                })
+                .filter(|text| text.contains("word"))
+                // The usage comes after them.
+                .take(SUGGESTIONS)
+                .collect();
+            assert!(shown.contains(&word), "{word} of {shown:?}");
+        }
     }
 }

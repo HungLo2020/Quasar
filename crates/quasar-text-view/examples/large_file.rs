@@ -18,7 +18,7 @@ const SANS: &[u8] = include_bytes!("../../quasar-text/tests/fonts/DejaVuSans.ttf
 
 /// Milliseconds the slow frames (the 95th in a hundred) may take, with room
 /// for a slow computer. A frame at 60 a second has 16.7 in all.
-const LIMITS: [(&str, f64); 9] = [
+const LIMITS: [(&str, f64); 10] = [
     ("open", 1500.0),
     ("wheel", 6.0),
     ("wheel wrapped", 6.0),
@@ -27,6 +27,7 @@ const LIMITS: [(&str, f64); 9] = [
     ("type at 100 cursors", 45.0),
     ("jump", 8.0),
     ("scroll bar", 35.0),
+    ("type among lines of 9 KB", 60.0),
     ("type in a line of 20 MB", 30.0),
 ];
 
@@ -147,6 +148,12 @@ fn main() {
     results.push(("wheel wrapped", page.time(600, wheel)));
     page.cursor(middle);
     results.push(("type wrapped", page.time(300, letter)));
+
+    let records = "words about it ".repeat(600);
+    let records = format!("{records}\n").repeat(1000);
+    let mut page = Page::new(&records, false, "DejaVu Sans Mono");
+    results.push(("type among lines of 9 KB", page.time(100, letter)));
+    drop(page);
 
     let long = "{\"key\":[1,2,3],\"name\":\"some value\"},".repeat(20_000_000 / 37);
     let mut page = Page::new(&long, true, "DejaVu Sans Mono");

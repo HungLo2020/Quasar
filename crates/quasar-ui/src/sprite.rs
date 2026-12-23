@@ -14,6 +14,8 @@ pub enum SliceMode {
     #[default]
     Stretch,
     /// Edges and centre repeat at their source size; the last tile is cut.
+    /// Each repeat is a sprite: a centre of a few texels in a large panel
+    /// makes thousands.
     Tile,
 }
 
@@ -240,8 +242,9 @@ pub fn nine_slice(destination: Rect, slice: &SpriteSlice, scale: f32) -> Vec<Sli
             if d.width <= 0.0 || d.height <= 0.0 || s.width <= 0.0 || s.height <= 0.0 {
                 continue;
             }
-            let tile_x = slice.mode == SliceMode::Tile && column == 1;
-            let tile_y = slice.mode == SliceMode::Tile && row == 1;
+            // One texel looks the same stretched as repeated.
+            let tile_x = slice.mode == SliceMode::Tile && column == 1 && s.width > 1.0;
+            let tile_y = slice.mode == SliceMode::Tile && row == 1 && s.height > 1.0;
             tile(&mut pieces, d, s, scale, tile_x, tile_y);
         }
     }
@@ -318,6 +321,19 @@ mod tests {
                 .iter()
                 .all(|p| p.source.width <= 16.0 && p.source.height <= 6.0 + 1e-3)
         );
+    }
+
+    #[test]
+    fn a_centre_of_one_texel_is_stretched_not_repeated() {
+        let frame = SpriteSlice::new(1, Rect::new(0.0, 0.0, 5.0, 9.0), Edges::all(2.0));
+        let pieces = nine_slice(Rect::new(0.0, 0.0, 800.0, 604.0), &frame.tiled(), 1.0);
+        // The middle is one texel wide and five high.
+        let row = |y: f32| pieces.iter().filter(move |p| p.destination.y == y);
+        assert_eq!(row(0.0).count(), 3);
+        assert_eq!(pieces.len(), 3 * (600 / 5 + 2));
+        let area = |r: Rect| r.width * r.height;
+        let covered: f32 = pieces.iter().map(|p| area(p.destination)).sum();
+        assert_eq!(covered, 800.0 * 604.0);
     }
 
     #[test]

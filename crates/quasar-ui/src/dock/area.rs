@@ -36,61 +36,15 @@
 //!   [`DockArea::dock_back`] (or by dropping them on the dock again);
 //! - reopen closed panels with [`DockArea::show`] (a host lists them in a
 //!   menu with [`DockArea::is_open`]); they come back where they were.
-use super::{
-    DockAxis, DockDrop, DockFrame, DockLayout, DockMetrics, DockNode, DockSide, DockStack,
-};
-use crate::{
-    Anchor, Border, Color, Edges, Layer, LayoutItem, Length, NodeId, NodeStyle, PanelLayout,
-    PointerButton, Rect, TextStyle, Theme, Ui, UiEvent, UiText, Vec2, Widget,
-};
+
+mod paint;
+mod style;
+
+use super::{DockAxis, DockDrop, DockFrame, DockLayout, DockMetrics, DockNode, DockSide};
+use crate::{Edges, NodeId, PointerButton, Rect, UiEvent, Vec2};
 use std::collections::BTreeMap;
-
-/// Colours and sizes of a [`DockArea`]. [`DockStyle::from_theme`] derives
-/// them from a [`Theme`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DockStyle {
-    /// Tab bar background.
-    pub bar: Color,
-    /// The shown tab, and the area behind panels.
-    pub tab_active: Color,
-    /// A hovered tab.
-    pub tab_hover: Color,
-    pub text: Color,
-    pub dim_text: Color,
-    /// The shown tab's top strip, splitters being dragged and drop previews.
-    pub accent: Color,
-    /// A hovered splitter's line.
-    pub splitter_hover: Color,
-    /// Drop preview fill.
-    pub preview: Color,
-    /// A hovered close button.
-    pub close_hover: Color,
-    /// How close to the dock's outer edge a dragged tab docks to that edge.
-    pub edge_zone: f32,
-    /// Size of a tab's close button.
-    pub close_size: f32,
-    /// Extra grab room either side of a splitter.
-    pub splitter_grab: f32,
-}
-
-impl DockStyle {
-    pub fn from_theme(theme: &Theme) -> Self {
-        Self {
-            bar: theme.background.lerp(Color::BLACK, 0.18),
-            tab_active: theme.panel,
-            tab_hover: theme.panel.lerp(theme.background, 0.5),
-            text: theme.text,
-            dim_text: theme.dim_text,
-            accent: theme.accent,
-            splitter_hover: theme.accent.with_alpha(200),
-            preview: theme.accent.with_alpha(56),
-            close_hover: theme.button_hover,
-            edge_zone: 18.0,
-            close_size: 16.0,
-            splitter_grab: 3.0,
-        }
-    }
-}
+pub use style::DockStyle;
+use style::{CLOSE_SIZE, EDGE_ZONE, SPLITTER_GRAB};
 
 /// What a [`DockArea`] call changed. Rebuild the UI after any of them.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,14 +77,6 @@ enum Part {
     Splitter(usize),
     /// A tab bar's scroll button: the stack's first panel, and the
     /// direction (-1 left, 1 right).
-    Scroll(String, i8),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Hover {
-    Splitter(usize),
-    Tab(String),
-    Close(String),
     Scroll(String, i8),
 }
 
@@ -176,7 +122,7 @@ pub struct DockArea {
     parts: Vec<(NodeId, Part)>,
     close_rects: Vec<(String, Rect)>,
     drag: Option<Drag>,
-    hover: Option<Hover>,
+    hover: Option<Part>,
     /// How far each overflowing tab bar is scrolled, by its stack's first
     /// panel.
     tab_scroll: BTreeMap<String, f32>,
@@ -325,7 +271,7 @@ impl DockArea {
     pub fn cursor(&self) -> DockCursor {
         let splitter = match (&self.drag, &self.hover) {
             (Some(Drag::Tab { moving: true, .. }), _) => return DockCursor::Move,
-            (Some(Drag::Splitter(i)), _) | (None, Some(Hover::Splitter(i))) => *i,
+            (Some(Drag::Splitter(i)), _) | (None, Some(Part::Splitter(i))) => *i,
             _ => return DockCursor::Default,
         };
         match self.frame.splitters.get(splitter).map(|s| s.axis) {
@@ -338,7 +284,7 @@ impl DockArea {
     /// Arranges the layout in `rect` (honouring a maximized stack);
     /// `text_width` measures a tab title.
     pub fn arrange(&mut self, rect: Rect, text_width: &dyn Fn(&str) -> f32) -> &DockFrame {
-        let close = self.style.map_or(16.0, |s| s.close_size) + 4.0;
+        let close = self.style.map_or(CLOSE_SIZE, |s| s.close_size) + 4.0;
         let width = |panel: &str| {
             text_width(self.title(panel)) + if self.closable(panel) { close } else { 0.0 }
         };
@@ -452,341 +398,6 @@ impl DockArea {
 
     fn closable(&self, panel: &str) -> bool {
         !self.fixed.iter().any(|f| f == panel)
-    }
-
-    /// Arranges the dock in `rect` and adds its tab bars to `parent` (a
-    /// [`PanelLayout::Absolute`] panel whose top-left corner is at
-    /// `origin`). Returns each visible panel and where it draws.
-    pub fn build(
-        &mut self,
-        ui: &mut Ui,
-        parent: NodeId,
-        origin: Vec2,
-        rect: Rect,
-        text_width: &dyn Fn(&str) -> f32,
-    ) -> Vec<(String, Rect)> {
-        let style = self
-            .style
-            .unwrap_or_else(|| DockStyle::from_theme(ui.theme()));
-        self.arrange(rect, text_width);
-        self.parts.clear();
-        self.close_rects.clear();
-        let place = |r: Rect, within: Vec2| LayoutItem {
-            width: Length::Fixed(r.width.max(0.0)),
-            height: Length::Fixed(r.height.max(0.0)),
-            offset: Vec2::new(r.x - within.x, r.y - within.y),
-            ..LayoutItem::auto()
-        };
-        let mut out = Vec::new();
-        for stack in self.frame.stacks.clone() {
-            // The area behind the panel (shows for empty stacks too).
-            let back = panel(ui, parent, place(stack.content, origin), false);
-            let _ = ui.set_style(back, Some(NodeStyle::filled(style.tab_active)));
-            if stack.tabs.is_empty() {
-                let hint = ui.add_child(
-                    back,
-                    Widget::label(UiText::literal("Drag a panel's tab here"), TextStyle::Small),
-                    LayoutItem::anchored(Anchor::Center),
-                );
-                if let Ok(hint) = hint {
-                    let _ = ui.set_text_color(hint, Some(style.dim_text));
-                }
-            }
-            self.build_bar(ui, parent, origin, &stack, &style);
-            if let Some(active) = &stack.active {
-                out.push((active.clone(), stack.content));
-            }
-        }
-        out
-    }
-
-    fn build_bar(
-        &mut self,
-        ui: &mut Ui,
-        parent: NodeId,
-        origin: Vec2,
-        stack: &DockStack,
-        style: &DockStyle,
-    ) {
-        let bar_rect = stack.tab_bar;
-        let bar_origin = Vec2::new(bar_rect.x, bar_rect.y);
-        let bar = panel(ui, parent, place_in(bar_rect, origin), true);
-        let _ = ui.set_style(bar, Some(NodeStyle::filled(style.bar)));
-        let dragged = match &self.drag {
-            Some(Drag::Tab {
-                panel,
-                moving: true,
-                ..
-            }) => Some(panel.as_str()),
-            _ => None,
-        };
-        for tab in &stack.tabs {
-            let hovered =
-                matches!(&self.hover, Some(Hover::Tab(p) | Hover::Close(p)) if *p == tab.panel);
-            let node = panel(ui, bar, place_in(tab.rect, bar_origin), false);
-            let _ = ui.set_pointer_events(node, true);
-            let fill = if tab.active {
-                Some(style.tab_active)
-            } else if hovered {
-                Some(style.tab_hover)
-            } else {
-                None
-            };
-            let _ = ui.set_style(
-                node,
-                Some(NodeStyle {
-                    background: fill,
-                    border: None,
-                    ..NodeStyle::default()
-                }),
-            );
-            self.parts.push((node, Part::Tab(tab.panel.clone())));
-            if tab.active {
-                let strip = panel(
-                    ui,
-                    node,
-                    LayoutItem {
-                        width: Length::Fixed(tab.rect.width),
-                        height: Length::Fixed(2.0),
-                        ..LayoutItem::auto()
-                    },
-                    false,
-                );
-                let _ = ui.set_style(strip, Some(NodeStyle::filled(style.accent)));
-            }
-            if let Ok(label) = ui.add_child(
-                node,
-                Widget::label(
-                    UiText::literal(self.title(&tab.panel).to_owned()),
-                    TextStyle::Body,
-                ),
-                LayoutItem::anchored(Anchor::Left)
-                    .with_offset(Vec2::new(self.metrics.tab_padding, 0.0)),
-            ) {
-                let color = if dragged == Some(tab.panel.as_str()) {
-                    style.dim_text.with_alpha(120)
-                } else if tab.active || hovered {
-                    style.text
-                } else {
-                    style.dim_text
-                };
-                let _ = ui.set_text_color(label, Some(color));
-            }
-            if self.closable(&tab.panel) {
-                let s = style.close_size;
-                let r = Rect::new(
-                    tab.rect.x + tab.rect.width - s - 6.0,
-                    tab.rect.y + (tab.rect.height - s) / 2.0,
-                    s,
-                    s,
-                );
-                if r.x >= stack.tab_strip.x - 0.5 && r.right() <= stack.tab_strip.right() + 0.5 {
-                    self.close_rects.push((tab.panel.clone(), r));
-                }
-                if tab.active || hovered {
-                    let close = panel(
-                        ui,
-                        node,
-                        place_in(r, Vec2::new(tab.rect.x, tab.rect.y)),
-                        false,
-                    );
-                    let _ = ui.set_pointer_events(close, true);
-                    let hot = matches!(&self.hover, Some(Hover::Close(p)) if *p == tab.panel);
-                    let _ = ui.set_style(
-                        close,
-                        Some(NodeStyle {
-                            background: hot.then_some(style.close_hover),
-                            border: None,
-                            radius: 3.0,
-                            ..NodeStyle::default()
-                        }),
-                    );
-                    if let Ok(x) = ui.add_child(
-                        close,
-                        Widget::label(UiText::literal("×"), TextStyle::Body),
-                        LayoutItem::anchored(Anchor::Center),
-                    ) {
-                        let _ = ui
-                            .set_text_color(x, Some(if hot { style.text } else { style.dim_text }));
-                    }
-                    self.parts.push((close, Part::Close(tab.panel.clone())));
-                }
-            }
-        }
-        if stack.overflows()
-            && let Some(key) = stack.tabs.first().map(|t| t.panel.clone())
-        {
-            self.build_scroll_buttons(ui, bar, bar_origin, stack, &key, style);
-        }
-        if self.maximized.is_some()
-            && let Ok(hint) = ui.add_child(
-                bar,
-                Widget::label(
-                    UiText::literal("maximized · double-click a tab to restore"),
-                    TextStyle::Small,
-                ),
-                LayoutItem::anchored(Anchor::Right).with_offset(Vec2::new(-8.0, 0.0)),
-            )
-        {
-            let _ = ui.set_text_color(hint, Some(style.dim_text));
-        }
-    }
-
-    /// The arrows at the right end of an overflowing tab bar.
-    fn build_scroll_buttons(
-        &mut self,
-        ui: &mut Ui,
-        bar: NodeId,
-        bar_origin: Vec2,
-        stack: &DockStack,
-        key: &str,
-        style: &DockStyle,
-    ) {
-        let total: f32 = stack.tabs.iter().map(|t| t.rect.width).sum();
-        let scroll = self.tab_scroll.get(key).copied().unwrap_or(0.0);
-        let max = (total - stack.tab_strip.width).max(0.0);
-        // A divider-like backing so tabs don't show through.
-        let back_rect = Rect::new(
-            stack.tab_strip.right(),
-            stack.tab_bar.y,
-            stack.tab_bar.right() - stack.tab_strip.right(),
-            stack.tab_bar.height,
-        );
-        let back = panel(ui, bar, place_in(back_rect, bar_origin), false);
-        let _ = ui.set_style(back, Some(NodeStyle::filled(style.bar)));
-        for (i, (dir, glyph, enabled)) in [(-1i8, "‹", scroll > 0.5), (1, "›", scroll < max - 0.5)]
-            .into_iter()
-            .enumerate()
-        {
-            let r = Rect::new(
-                back_rect.x + i as f32 * TAB_SCROLL_BUTTON,
-                back_rect.y,
-                TAB_SCROLL_BUTTON,
-                back_rect.height,
-            );
-            let node = panel(
-                ui,
-                back,
-                place_in(r, Vec2::new(back_rect.x, back_rect.y)),
-                false,
-            );
-            let _ = ui.set_pointer_events(node, true);
-            let hot = enabled && self.hover == Some(Hover::Scroll(key.to_owned(), dir));
-            let _ = ui.set_style(
-                node,
-                Some(NodeStyle {
-                    background: hot.then_some(style.tab_hover),
-                    border: None,
-                    radius: 3.0,
-                    ..NodeStyle::default()
-                }),
-            );
-            if let Ok(label) = ui.add_child(
-                node,
-                Widget::label(UiText::literal(glyph), TextStyle::Body),
-                LayoutItem::anchored(Anchor::Center),
-            ) {
-                let color = if !enabled {
-                    style.dim_text.with_alpha(90)
-                } else if hot {
-                    style.text
-                } else {
-                    style.dim_text
-                };
-                let _ = ui.set_text_color(label, Some(color));
-            }
-            self.parts.push((node, Part::Scroll(key.to_owned(), dir)));
-        }
-    }
-
-    /// Adds the splitters and, during a tab drag, the drop preview and the
-    /// dragged tab to `parent`. Call after adding the panels, so these
-    /// sit on top of them.
-    pub fn finish(&mut self, ui: &mut Ui, parent: NodeId, origin: Vec2) {
-        let style = self
-            .style
-            .unwrap_or_else(|| DockStyle::from_theme(ui.theme()));
-        let g = style.splitter_grab;
-        for (i, s) in self.frame.splitters.clone().iter().enumerate() {
-            let grab = match s.axis {
-                DockAxis::Horizontal => s.rect.inset(Edges::new(-g, 0.0, -g, 0.0)),
-                DockAxis::Vertical => s.rect.inset(Edges::new(0.0, -g, 0.0, -g)),
-            };
-            let node = panel(ui, parent, place_in(grab, origin), false);
-            let _ = ui.set_pointer_events(node, true);
-            let _ = ui.set_style(node, Some(NodeStyle::transparent()));
-            self.parts.push((node, Part::Splitter(i)));
-            let hot = matches!(self.drag, Some(Drag::Splitter(d)) if d == i)
-                || (self.drag.is_none() && self.hover == Some(Hover::Splitter(i)));
-            if hot {
-                let line = panel(ui, node, place_in(s.rect, Vec2::new(grab.x, grab.y)), false);
-                let color = if self.drag.is_some() {
-                    style.accent
-                } else {
-                    style.splitter_hover
-                };
-                let _ = ui.set_style(line, Some(NodeStyle::filled(color)));
-            }
-        }
-        let Some(Drag::Tab {
-            panel: dragged,
-            at,
-            moving: true,
-            drop,
-            ..
-        }) = self.drag.clone()
-        else {
-            return;
-        };
-        if let Some(preview) = drop
-            .as_ref()
-            .and_then(|d| self.frame.drop_preview(d, self.rect))
-        {
-            let node = panel(ui, parent, place_in(preview, origin), false);
-            let _ = ui.set_style(
-                node,
-                Some(NodeStyle {
-                    background: Some(style.preview),
-                    border: Some(Border {
-                        width: 2.0,
-                        color: style.accent,
-                    }),
-                    radius: 3.0,
-                    ..NodeStyle::default()
-                }),
-            );
-        }
-        // The tab under the pointer.
-        let title = self.title(&dragged).to_owned();
-        let width = self
-            .frame
-            .stacks
-            .iter()
-            .flat_map(|s| &s.tabs)
-            .find(|t| t.panel == dragged)
-            .map_or(120.0, |t| t.rect.width);
-        let ghost_rect = Rect::new(at.x + 10.0, at.y + 8.0, width, self.metrics.tab_height);
-        let ghost = panel(ui, parent, place_in(ghost_rect, origin), false);
-        let _ = ui.set_style(
-            ghost,
-            Some(NodeStyle {
-                background: Some(style.tab_active.with_alpha(235)),
-                border: Some(Border {
-                    width: 1.0,
-                    color: style.accent,
-                }),
-                radius: 3.0,
-                ..NodeStyle::default()
-            }),
-        );
-        if let Ok(label) = ui.add_child(
-            ghost,
-            Widget::label(UiText::literal(title), TextStyle::Body),
-            LayoutItem::anchored(Anchor::Left)
-                .with_offset(Vec2::new(self.metrics.tab_padding, 0.0)),
-        ) {
-            let _ = ui.set_text_color(label, Some(style.text));
-        }
     }
 
     /// Handles a UI event; `Some` when it was the dock's.
@@ -920,7 +531,7 @@ impl DockArea {
                     });
                     return None;
                 }
-                let edge = self.style.map_or(18.0, |s| s.edge_zone);
+                let edge = self.style.map_or(EDGE_ZONE, |s| s.edge_zone);
                 let drop = self
                     .frame
                     .drop_at(p, self.rect, edge)
@@ -935,7 +546,7 @@ impl DockArea {
                 Some(DockAreaEvent::Redraw)
             }
             None => {
-                let g = self.style.map_or(3.0, |s| s.splitter_grab);
+                let g = self.style.map_or(SPLITTER_GRAB, |s| s.splitter_grab);
                 let hover =
                     if let Some(i) = self.frame.splitters.iter().position(|s| {
                         let r = match s.axis {
@@ -944,11 +555,11 @@ impl DockArea {
                         };
                         r.contains(p)
                     }) {
-                        Some(Hover::Splitter(i))
+                        Some(Part::Splitter(i))
                     } else if let Some((panel, _)) =
                         self.close_rects.iter().find(|(_, r)| r.contains(p))
                     {
-                        Some(Hover::Close(panel.clone()))
+                        Some(Part::Close(panel.clone()))
                     } else if let Some(stack) = self.frame.stacks.iter().find(|s| {
                         s.overflows() && s.tab_bar.contains(p) && !s.tab_strip.contains(p)
                     }) {
@@ -960,20 +571,20 @@ impl DockArea {
                         stack
                             .tabs
                             .first()
-                            .map(|t| Hover::Scroll(t.panel.clone(), dir))
+                            .map(|t| Part::Scroll(t.panel.clone(), dir))
                     } else {
                         self.frame
                             .stacks
                             .iter()
                             .find_map(|s| s.visible_tab_at(p))
-                            .map(|t| Hover::Tab(t.panel.clone()))
+                            .map(|t| Part::Tab(t.panel.clone()))
                     };
                 self.set_hover(hover)
             }
         }
     }
 
-    fn set_hover(&mut self, hover: Option<Hover>) -> Option<DockAreaEvent> {
+    fn set_hover(&mut self, hover: Option<Part>) -> Option<DockAreaEvent> {
         if self.hover == hover {
             return None;
         }
@@ -1038,7 +649,7 @@ impl DockArea {
     /// a dragged tab let go at `point` would land, in this dock's units.
     /// False when nothing there takes it.
     pub fn drop_panel_at(&mut self, panel: &str, point: Vec2) -> bool {
-        let edge = self.style.map_or(18.0, |s| s.edge_zone);
+        let edge = self.style.map_or(EDGE_ZONE, |s| s.edge_zone);
         let Some(drop) = self.frame.drop_at(point, self.rect, edge) else {
             return false;
         };
@@ -1150,34 +761,11 @@ impl DockArea {
     }
 }
 
-fn place_in(r: Rect, within: Vec2) -> LayoutItem {
-    LayoutItem {
-        width: Length::Fixed(r.width.max(0.0)),
-        height: Length::Fixed(r.height.max(0.0)),
-        offset: Vec2::new(r.x - within.x, r.y - within.y),
-        ..LayoutItem::auto()
-    }
-}
-
-fn panel(ui: &mut Ui, parent: NodeId, item: LayoutItem, clip: bool) -> NodeId {
-    ui.add_child(
-        parent,
-        Widget::Panel {
-            layout: PanelLayout::Absolute,
-            padding: Edges::ZERO,
-            clip,
-            scrollable: false,
-        },
-        item,
-    )
-    .unwrap_or_else(|_| ui.add_root(Widget::Spacer, LayoutItem::auto(), Layer::Normal, false))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Modifiers;
     use crate::dock::DockError;
+    use crate::{Layer, LayoutItem, Modifiers, PanelLayout, Theme, Ui, Widget};
 
     fn layout() -> DockLayout {
         DockLayout::new(DockNode::split(

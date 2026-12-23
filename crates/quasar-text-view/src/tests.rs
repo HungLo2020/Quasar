@@ -469,3 +469,26 @@ fn a_screen_reader_gets_the_rows_and_moves_the_cursor() {
     let area = v.access_text(&e, [0.0; 2]);
     assert_eq!((area.runs.len(), area.text().as_str()), (1, ""));
 }
+
+#[test]
+fn a_screen_of_long_lines_is_laid_out_once() {
+    let text = format!("{}\n", "word ".repeat(80)).repeat(200);
+    let e = editor(&text);
+    let mut v = view(plain(), [400.0, 400.0]);
+    let frame = |v: &mut TextView| {
+        v.update(&e, 1.0 / 60.0);
+        v.paint(&e, [0.0; 2], &ViewColors::DARK, &Decorations::default());
+        v.lines_laid_out()
+    };
+    let first = frame(&mut v);
+    assert!((20..30).contains(&first), "{first}");
+    assert_eq!(frame(&mut v), first);
+    // Lines out of view don't stay for ever.
+    for _ in 0..8 {
+        v.scroll_by(&e, [0.0, 400.0]);
+        frame(&mut v);
+    }
+    let before = frame(&mut v);
+    v.scroll_by(&e, [0.0, -100_000.0]);
+    assert!(frame(&mut v) > before);
+}

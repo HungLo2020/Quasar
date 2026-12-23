@@ -6,8 +6,9 @@
 use crate::math::{Rect, Vec2};
 use crate::paint::PaintCommand;
 use crate::theme::Color;
-use crate::widget::NodeId;
+use crate::widget::{NodeId, Widget};
 use crate::{Ui, UiError, UiNode, UiResult};
+use std::collections::BTreeSet;
 
 /// Space between an icon and the text after it, in logical units.
 const GAP: f32 = 6.0;
@@ -49,8 +50,12 @@ impl Icon {
     }
 
     fn pixels(&self, scale: f32) -> u32 {
-        (self.size * scale).round().clamp(1.0, 1024.0) as u32
+        pixels(self.size, scale)
     }
+}
+
+fn pixels(size: f32, scale: f32) -> u32 {
+    (size * scale).round().clamp(1.0, 1024.0) as u32
 }
 
 /// One picture the interface needs: `name`, drawn `pixels` by `pixels`, as
@@ -90,12 +95,10 @@ impl Ui {
     /// with [`Ui::set_access_name`].
     pub fn set_icon(&mut self, id: NodeId, icon: Option<Icon>) -> UiResult<()> {
         let node = self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?;
-        if !matches!(
-            node.widget,
-            crate::Widget::Button { .. } | crate::Widget::Label { .. }
-        ) || icon
-            .as_ref()
-            .is_some_and(|icon| !icon.size.is_finite() || icon.size <= 0.0)
+        if !matches!(node.widget, Widget::Button { .. } | Widget::Label { .. })
+            || icon
+                .as_ref()
+                .is_some_and(|icon| !icon.size.is_finite() || icon.size <= 0.0)
         {
             return Err(UiError::InvalidValue);
         }
@@ -107,22 +110,24 @@ impl Ui {
         self.nodes.get(&id)?.icon.as_ref()
     }
 
-    /// The pictures the laid-out icons need, each once, in order. A game
-    /// with its own renderer draws and registers these.
+    /// The pictures of the icons that show, each once, in order. A game with
+    /// its own renderer draws and registers these each frame, before it draws.
     pub fn icons(&self) -> Vec<IconImage> {
-        let mut icons: Vec<_> = self
-            .layout_entries()
-            .iter()
-            .filter_map(|entry| self.nodes.get(&entry.id))
-            .flat_map(|node| {
-                let rows = node.rows.iter().flat_map(|rows| rows.icons());
-                node.icon.iter().cloned().chain(rows)
-            })
-            .map(|icon| IconImage::new(icon.name.as_str(), icon.pixels(self.scale)))
-            .collect();
-        icons.sort();
-        icons.dedup();
-        icons
+        let mut icons = BTreeSet::new();
+        let row = self.theme.row_height * self.scale;
+        for painted in self.painted_nodes() {
+            let node = painted.node;
+            let own = node.icon.iter().map(|icon| (icon.name.as_str(), icon.size));
+            icons.extend(own.map(|(name, size)| (name, pixels(size, self.scale))));
+            if let (Some(looks), Widget::List { scroll, .. }) = (&node.rows, &node.widget) {
+                let visible = crate::ui::list_visible_rows(painted.entry.rect.height, row);
+                let rows = looks.rows.iter().skip(*scroll).take(visible);
+                let shown = rows.flat_map(|row| row.icons());
+                icons.extend(shown.map(|(name, size)| (name, pixels(size, self.scale))));
+            }
+        }
+        let image = |(name, pixels)| IconImage::new(name, pixels);
+        icons.into_iter().map(image).collect()
     }
 
     /// Room the icon takes beside `text`, in physical units.

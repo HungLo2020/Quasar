@@ -1,3 +1,5 @@
+use std::hash::Hash;
+
 /// Horizontal alignment for one shaped paragraph or line.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -65,11 +67,6 @@ impl TextStyle {
         self
     }
 
-    pub fn with_optional_family(mut self, family: Option<impl Into<String>>) -> Self {
-        self.family = family.map(Into::into);
-        self
-    }
-
     pub fn with_line_height(mut self, line_height: f32) -> Self {
         self.line_height = line_height;
         self
@@ -130,18 +127,16 @@ impl TextStyle {
         Ok(())
     }
 
-    pub(crate) fn key(&self) -> StyleKey {
-        StyleKey {
-            family: self.family.clone(),
-            size_bits: self.size.to_bits(),
-            line_height_bits: self.line_height.to_bits(),
-            weight: self.weight,
-            italic: self.italic,
-            align: self.align,
-            wrap: self.wrap,
-            tab_width: self.tab_width,
-            cell_bits: self.cell.map(f32::to_bits),
-        }
+    /// What to hash of it.
+    pub(crate) fn key(&self) -> impl Hash + '_ {
+        (
+            self.family.as_deref(),
+            self.size.to_bits(),
+            self.line_height.to_bits(),
+            (self.weight, self.italic, self.align, self.wrap),
+            self.tab_width,
+            self.cell.map(f32::to_bits),
+        )
     }
 }
 
@@ -149,17 +144,4 @@ impl Default for TextStyle {
     fn default() -> Self {
         Self::new(16.0)
     }
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct StyleKey {
-    pub family: Option<String>,
-    pub size_bits: u32,
-    pub line_height_bits: u32,
-    pub weight: u16,
-    pub italic: bool,
-    pub align: TextAlign,
-    pub wrap: TextWrap,
-    pub tab_width: u16,
-    pub cell_bits: Option<u32>,
 }

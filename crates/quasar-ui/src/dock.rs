@@ -27,7 +27,6 @@
 //! `event` and `pointer` once a frame (see its docs).
 use crate::math::{Rect, Vec2};
 
-#[path = "dock_area.rs"]
 mod area;
 pub use area::{DockArea, DockAreaEvent, DockCursor, DockStyle, TAB_SCROLL_BUTTON};
 

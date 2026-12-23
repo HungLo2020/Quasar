@@ -10,7 +10,7 @@
 //! retained `quasar-ui` trees are rebuilt when their content changes).
 use crate::math::{Edges, Rect, Vec2};
 use crate::widget::*;
-use crate::{Layer, Ui, UiResult};
+use crate::{Layer, TextMeasure, Ui, UiResult};
 
 /// One menu entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,16 +113,7 @@ pub const MENU_ACTION_BASE: u64 = 0x4D45_4E55_0000_0000; // "MENU"
 const TITLE_BIT: u64 = 0x8000;
 const CLOSE: u64 = 0x7FFF;
 
-fn popup_panel(
-    ui: &mut Ui,
-    at: Vec2,
-    width: f32,
-    items: &[MenuItem],
-    row: f32,
-) -> UiResult<NodeId> {
-    let height = items.len() as f32 * row
-        + items.iter().filter(|i| i.separator).count() as f32 * SEPARATOR
-        + 10.0;
+fn popup_panel(ui: &mut Ui, at: Vec2, size: Vec2) -> UiResult<NodeId> {
     // A transparent full-screen catcher closes the menu on an outside click.
     let catcher = ui.add_root(
         Widget::Panel {
@@ -156,7 +147,7 @@ fn popup_panel(
             ..Default::default()
         }),
     )?;
-    let mut item = LayoutItem::size(Length::Fixed(width), Length::Fixed(height));
+    let mut item = LayoutItem::size(Length::Fixed(size.x), Length::Fixed(size.y));
     item.offset = at;
     let panel = ui.add_child(
         catcher,
@@ -165,7 +156,7 @@ fn popup_panel(
                 direction: StackDirection::Vertical,
                 gap: 0.0,
             },
-            padding: Edges::all(5.0),
+            padding: Edges::all(POPUP_EDGE),
             clip: true,
             scrollable: false,
         },
@@ -183,6 +174,8 @@ fn popup_panel(
     Ok(panel)
 }
 
+/// Space around the items of a popup.
+const POPUP_EDGE: f32 = 5.0;
 /// Height of a separator line's row.
 const SEPARATOR: f32 = 9.0;
 /// Room for the check mark left of an item's label.
@@ -287,19 +280,22 @@ fn add_items(ui: &mut Ui, panel: NodeId, items: &[MenuItem], row: f32) -> UiResu
     Ok(())
 }
 
-fn popup_width(items: &[MenuItem]) -> f32 {
-    let label = items
-        .iter()
-        .map(|i| i.label.chars().count())
-        .max()
-        .unwrap_or(8);
-    let keys = items
-        .iter()
-        .filter_map(|i| i.shortcut.as_ref())
-        .map(|k| k.chars().count())
-        .max()
-        .unwrap_or(0);
-    (label + keys) as f32 * 7.6 + CHECK_ROOM + if keys > 0 { 48.0 } else { 24.0 }
+fn popup_size(ui: &Ui, items: &[MenuItem], row: f32, measure: &dyn TextMeasure) -> Vec2 {
+    let width = |text: &str| text_width(ui, text, measure);
+    let label = items.iter().map(|i| width(&i.label)).fold(60.0, f32::max);
+    let keys = items.iter().filter_map(|i| i.shortcut.as_deref());
+    let keys = keys.map(width).fold(0.0, f32::max);
+    let gap = if keys > 0.0 { 48.0 } else { 24.0 };
+    let separators = items.iter().filter(|i| i.separator).count();
+    Vec2::new(
+        label + keys + CHECK_ROOM + gap,
+        items.len() as f32 * row + separators as f32 * SEPARATOR + POPUP_EDGE * 2.0,
+    )
+}
+
+fn text_width(ui: &Ui, text: &str, measure: &dyn TextMeasure) -> f32 {
+    let size = ui.theme().font_size;
+    measure.measure_style(text, crate::TextStyle::Body, size).x
 }
 
 /// A menu bar (see the module docs).
@@ -323,17 +319,19 @@ impl MenuBar {
     /// Adds the title buttons to `parent` (a horizontal stack) and, when a
     /// menu is open, its popup below its title. `title_rect` gives the
     /// laid-out rectangle of a title from the previous build (the popup is
-    /// placed under it); pass `None` on the first build.
+    /// placed under it); pass `None` on the first build. `measure` is the
+    /// one the `ui` is laid out with.
     pub fn build(
         &mut self,
         ui: &mut Ui,
         parent: NodeId,
         row: f32,
+        measure: &dyn TextMeasure,
         title_rect: Option<&dyn Fn(NodeId) -> Option<Rect>>,
     ) -> UiResult<()> {
         let old = std::mem::take(&mut self.titles);
         for (i, menu) in self.menus.iter().enumerate() {
-            let width = menu.title.chars().count() as f32 * 7.5 + 20.0;
+            let width = text_width(ui, &menu.title, measure) + 20.0;
             let node = ui.add_child(
                 parent,
                 Widget::Button {
@@ -370,7 +368,8 @@ impl MenuBar {
                 .and_then(|n| title_rect.and_then(|f| f(*n)))
                 .map(|r| Vec2::new(r.x, r.y + r.height))
                 .unwrap_or_else(|| Vec2::new(i as f32 * 60.0, row));
-            let panel = popup_panel(ui, at, popup_width(&menu.items), &menu.items, row)?;
+            let size = popup_size(ui, &menu.items, row, measure);
+            let panel = popup_panel(ui, at, size)?;
             add_items(ui, panel, &menu.items, row)?;
         }
         Ok(())
@@ -410,21 +409,41 @@ impl MenuBar {
     }
 }
 
-/// A popup menu at a point (right-click menus).
+/// A popup menu at a point (right-click menus) or beside a button.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextMenu {
     pub items: Vec<MenuItem>,
-    pub at: Vec2,
+    /// It opens below this, or above where there is no room below.
+    pub beside: Rect,
 }
 
 impl ContextMenu {
     pub fn new(items: Vec<MenuItem>, at: Vec2) -> Self {
-        Self { items, at }
+        Self::beside(items, Rect::new(at.x, at.y, 0.0, 0.0))
     }
 
-    /// Adds the popup as a modal overlay root.
-    pub fn build(&self, ui: &mut Ui, row: f32) -> UiResult<()> {
-        let panel = popup_panel(ui, self.at, popup_width(&self.items), &self.items, row)?;
+    pub fn beside(items: Vec<MenuItem>, beside: Rect) -> Self {
+        Self { items, beside }
+    }
+
+    /// Adds the popup as a modal overlay root, kept inside `window` (in
+    /// logical units). `measure` is the one the `ui` is laid out with.
+    pub fn build(
+        &self,
+        ui: &mut Ui,
+        row: f32,
+        window: Rect,
+        measure: &dyn TextMeasure,
+    ) -> UiResult<()> {
+        let size = popup_size(ui, &self.items, row, measure);
+        let below = self.beside.bottom();
+        let y = if below + size.y <= window.bottom() {
+            below
+        } else {
+            (self.beside.y - size.y).max(window.y)
+        };
+        let x = self.beside.x.min(window.right() - size.x).max(window.x);
+        let panel = popup_panel(ui, Vec2::new(x, y), size)?;
         add_items(ui, panel, &self.items, row)
     }
 
@@ -484,7 +503,8 @@ mod tests {
             Layer::Normal,
             false,
         );
-        bar.build(&mut ui, root, 22.0, None).unwrap();
+        bar.build(&mut ui, root, 22.0, &crate::MonospaceMeasure, None)
+            .unwrap();
         ui.layout(
             Rect::new(0.0, 0.0, 800.0, 600.0),
             1.0,
@@ -621,6 +641,43 @@ mod tests {
             _ => false,
         });
         assert_eq!(undo.count(), 1);
+    }
+
+    #[test]
+    fn a_context_menu_stays_in_the_window_and_fits_its_text() {
+        let window = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let measure = &crate::MonospaceMeasure;
+        let long = "A label with many letters";
+        let items = vec![
+            MenuItem::new("Cut", "cut").shortcut("Ctrl+X"),
+            MenuItem::new(long, "x").separated(),
+        ];
+        let popup = |theme: Theme, beside: Rect| {
+            let mut ui = Ui::new(theme);
+            let menu = ContextMenu::beside(items.clone(), beside);
+            menu.build(&mut ui, 24.0, window, measure).unwrap();
+            ui.layout(window, 1.0, Edges::ZERO, measure);
+            let mut nodes = ui.layout_entries().iter();
+            let popup = |e: &&crate::LayoutEntry| {
+                matches!(
+                    &ui.node(e.id).unwrap().widget,
+                    Widget::Panel { clip: true, .. }
+                )
+            };
+            nodes.find(popup).unwrap().rect
+        };
+        let theme = Theme::modern();
+        let at = |x, y| Rect::new(x, y, 0.0, 0.0);
+        let open = popup(theme.clone(), at(100.0, 100.0));
+        assert_eq!((open.x, open.y), (100.0, 100.0));
+        let corner = popup(theme.clone(), at(790.0, 590.0));
+        assert_eq!((corner.right(), corner.bottom()), (800.0, 590.0));
+        let button = popup(theme.clone(), Rect::new(10.0, 560.0, 50.0, 20.0));
+        assert_eq!((button.x, button.bottom()), (10.0, 560.0));
+        let mut large = theme;
+        large.font_size *= 2.0;
+        let text = measure.measure(&format!("{long}Ctrl+X"), large.font_size).x;
+        assert!(popup(large, at(0.0, 0.0)).width > text);
     }
 
     #[test]

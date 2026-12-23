@@ -44,19 +44,16 @@ fn main() {
 
     let mut cache = GlyphCache::new(AtlasConfig::default()).unwrap();
     let start = Instant::now();
-    let first = cache.frame(&mut engine, &layout, [255; 4]);
+    let first = cache.frame(&mut engine, &layout, [0.0; 2], [255; 4]);
     let first_elapsed = start.elapsed();
     let first_rasterized = first.stats.rasterized;
-    for page in first.pages_dirty {
-        cache.atlas_mut().mark_clean(page);
-    }
     let start = Instant::now();
     for _ in 0..2_000 {
-        let frame = cache.frame(&mut engine, &layout, [255; 4]);
+        let frame = cache.frame(&mut engine, &layout, [0.0; 2], [255; 4]);
         black_box(frame.quads.len());
     }
     let repeat_elapsed = start.elapsed();
-    let repeat = cache.frame(&mut engine, &layout, [255; 4]);
+    let repeat = cache.frame(&mut engine, &layout, [0.0; 2], [255; 4]);
 
     println!(
         "layout calls={} cached_us/call={:.3} cold_us/call={:.3} cache_hits={} entries={}",

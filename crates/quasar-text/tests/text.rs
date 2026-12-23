@@ -162,9 +162,9 @@ fn raster_and_atlas_reuse_unchanged_glyphs() {
         max_pages: 2,
     })
     .unwrap();
-    let first = cache.frame(&mut engine, &layout, [255, 255, 255, 255]);
+    let first = cache.frame(&mut engine, &layout, [0.0; 2], [255; 4]);
     assert!(!first.quads.is_empty());
-    assert!(!first.pages_dirty.is_empty());
+    let version = cache.atlas().pages()[0].version;
     let rasterized = first.stats.rasterized;
     assert!(rasterized > 0);
     assert!(
@@ -176,12 +176,9 @@ fn raster_and_atlas_reuse_unchanged_glyphs() {
             .any(|byte| *byte != 0)
     );
 
-    for page in &first.pages_dirty {
-        cache.atlas_mut().mark_clean(*page);
-    }
-    let second = cache.frame(&mut engine, &layout, [255, 255, 255, 255]);
+    let second = cache.frame(&mut engine, &layout, [0.0; 2], [255; 4]);
     assert_eq!(second.quads, first.quads);
-    assert!(second.pages_dirty.is_empty());
+    assert_eq!(cache.atlas().pages()[0].version, version);
     assert_eq!(second.stats.rasterized, rasterized);
     assert!(second.stats.cache_hits > first.stats.cache_hits);
 }
@@ -206,8 +203,8 @@ fn dpi_scale_changes_raster_size_and_layout() {
     assert!(large.width() > small.width() * 1.8);
     assert!(large.height() > small.height() * 1.8);
     let mut cache = GlyphCache::new(AtlasConfig::default()).unwrap();
-    let small_frame = cache.frame(&mut engine, &small, [255; 4]);
-    let large_frame = cache.frame(&mut engine, &large, [255; 4]);
+    let small_frame = cache.frame(&mut engine, &small, [0.0; 2], [255; 4]);
+    let large_frame = cache.frame(&mut engine, &large, [0.0; 2], [255; 4]);
     let small_height = small_frame
         .quads
         .iter()
@@ -365,9 +362,9 @@ fn separators_between_directions_are_spaces() {
         let layout = engine.layout(&text, &style, None).unwrap();
         assert_eq!(layout.lines().len(), 2, "{separator:?}");
         assert_eq!(layout.char_count(), text.chars().count());
-        // Glyphs still say where they are in their line.
+        // Glyphs still say where they are in the text.
         let bytes = layout.glyphs().iter().map(|g| g.byte_range.end).max();
-        assert_eq!(bytes, text.find('\n'));
+        assert_eq!(bytes, Some(text.len()));
     }
 }
 
@@ -403,13 +400,15 @@ fn a_density_draws_finer_glyphs_in_the_same_place() {
     let style = TextStyle::new(16.0).with_family("DejaVu Sans");
     let layout = engine.layout("Sharp", &style, None).unwrap();
     let mut cache = GlyphCache::new(AtlasConfig::default()).unwrap();
-    let plain = cache.frame(&mut engine, &layout, [255; 4]);
+    let plain = cache.frame(&mut engine, &layout, [0.0; 2], [255; 4]);
     cache.set_density(2.0);
-    let fine = cache.frame(&mut engine, &layout, [255; 4]);
+    let fine = cache.frame(&mut engine, &layout, [0.0; 2], [255; 4]);
     assert_eq!(plain.quads.len(), fine.quads.len());
     for (a, b) in plain.quads.iter().zip(&fine.quads) {
-        for (a, b) in a.destination.iter().zip(b.destination) {
-            assert!((a - b).abs() <= 1.5, "{a} and {b}");
+        // The edges of a picture are the next whole pixels of its density.
+        let edges = |[x, y, w, h]: [f32; 4]| [x, y, x + w, y + h];
+        for (a, b) in edges(a.destination).iter().zip(edges(b.destination)) {
+            assert!((a - b).abs() <= 1.0, "{a} and {b}");
         }
         // Two atlas pixels for each unit.
         assert_eq!(b.source[2], b.destination[2] * 2.0);
@@ -418,4 +417,99 @@ fn a_density_draws_finer_glyphs_in_the_same_place() {
     // What is no density is ignored.
     cache.set_density(0.0);
     assert_eq!(cache.density(), 2.0);
+}
+
+#[test]
+fn glyphs_are_drawn_on_whole_pixels() {
+    let mut engine = engine();
+    let style = TextStyle::new(13.0).with_family("DejaVu Sans");
+    let layout = engine
+        .layout("Illinois will fill\nminimum hills", &style, None)
+        .unwrap();
+    let mut cache = GlyphCache::new(AtlasConfig::default()).unwrap();
+    for density in [1.0, 1.5] {
+        cache.set_density(density);
+        let own: Vec<_> = (layout.glyphs().iter())
+            .filter_map(|glyph| cache.quad(&mut engine, glyph, [255; 4]))
+            .collect();
+        let frame = cache.frame(&mut engine, &layout, [0.0; 2], [255; 4]);
+        assert_eq!(frame.quads, own);
+        // Text anywhere uses the pictures that are there already.
+        let made = frame.stats.rasterized;
+        let moved = cache.frame(&mut engine, &layout, [7.3, 4.8], [255; 4]);
+        assert_eq!(moved.stats.rasterized, made);
+        for quad in moved.quads {
+            for at in quad.destination.map(|v| v * density) {
+                assert!((at - at.round()).abs() < 0.001, "{at} at {density}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ranges_carets_and_selections_count_from_the_start_of_the_text() {
+    let mut engine = engine();
+    let style = TextStyle::new(16.0).with_family("DejaVu Sans");
+    for newline in ["\n", "\r\n", "\r", "\n\r"] {
+        let text = format!("abc{newline}{newline}é{newline}abcdef{newline}");
+        let layout = engine.layout(&text, &style, None).unwrap();
+        let glyph_text = |g: &quasar_text::Glyph| text[g.byte_range.clone()].to_owned();
+        let read: String = layout.glyphs().iter().map(glyph_text).collect();
+        assert_eq!(read, "abcéabcdef", "{newline:?}");
+        let starts: Vec<_> = (layout.lines().iter())
+            .map(|line| line.char_range.start)
+            .collect();
+        let step = newline.len();
+        let expected = [0, 3 + step, 3 + step * 2, 4 + step * 3, 10 + step * 4];
+        assert_eq!(starts, expected);
+        for (line, start) in starts.iter().enumerate() {
+            let caret = layout.caret(*start);
+            assert_eq!((caret.x, caret.line), (0.0, line), "{newline:?}");
+            assert_eq!(caret.top, layout.lines()[line].top);
+            assert_eq!(layout.hit(-1.0, caret.top + 1.0), *start);
+        }
+        let first = layout.selection_rects(0, 3);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].y, 0.0);
+        let last = layout.selection_rects(starts[3] + 1, starts[3] + 5);
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].y, layout.lines()[3].top);
+        assert!(last[0].x > 0.0);
+    }
+}
+
+#[test]
+fn the_line_of_a_caret_counts_wrapped_lines() {
+    let mut engine = engine();
+    let style = TextStyle::new(16.0)
+        .with_family("DejaVu Sans")
+        .with_wrap(TextWrap::Word);
+    let layout = engine
+        .layout("one two three four", &style, Some(60.0))
+        .unwrap();
+    assert!(layout.lines().len() >= 3);
+    let caret = layout.caret(layout.char_count());
+    assert_eq!(caret.line, layout.lines().len() - 1);
+    assert_eq!(caret.top, layout.lines()[caret.line].top);
+}
+
+#[test]
+fn cached_layouts_are_told_apart_and_bounded() {
+    let mut engine = engine();
+    engine.set_layout_cache_capacity(16);
+    let style = TextStyle::new(16.0).with_family("DejaVu Sans");
+    let bold = style.clone().with_weight(700);
+    let plain = engine.layout("a b", &style, None).unwrap();
+    engine.layout("a b", &bold, None).unwrap();
+    engine.layout("a b", &style, Some(50.0)).unwrap();
+    engine.layout("a c", &style, None).unwrap();
+    assert_eq!(engine.layout_stats().cache_hits, 0);
+    let again = engine.layout("a b", &style, None).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&plain, &again));
+    for i in 0..40 {
+        engine.layout(&i.to_string(), &style, None).unwrap();
+        assert!(engine.layout_stats().cache_entries <= 16);
+    }
+    let anew = engine.layout("a b", &style, None).unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&plain, &anew));
 }

@@ -1,11 +1,12 @@
 use crate::layout::{LayoutStats, SharedLayout, TextLayout};
-use crate::style::{StyleKey, TextStyle};
+use crate::style::TextStyle;
 use crate::{TextError, TextResult};
 use cosmic_text::Fallback;
 use cosmic_text::FontSystem;
 use cosmic_text::fontdb;
 use cosmic_text::fontdb::{Database, Source};
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::sync::Arc;
 use unicode_script::Script;
@@ -123,8 +124,12 @@ pub struct TextEngine {
     faces: Vec<FontFace>,
     default_family: String,
     locale: String,
-    layouts: HashMap<LayoutKey, SharedLayout>,
-    layout_order: VecDeque<LayoutKey>,
+    /// By the hash of text, style and width, so that looking one up needs no
+    /// copies of them.
+    layouts: HashMap<u64, Vec<(Option<u32>, SharedLayout)>>,
+    /// The hashes, those laid out first in front.
+    layout_order: VecDeque<u64>,
+    hasher: RandomState,
     layout_capacity: usize,
     stats: LayoutStats,
 }
@@ -222,6 +227,7 @@ impl TextEngine {
             locale,
             layouts: HashMap::new(),
             layout_order: VecDeque::new(),
+            hasher: RandomState::new(),
             layout_capacity: 512,
             stats: LayoutStats::default(),
         })
@@ -241,7 +247,7 @@ impl TextEngine {
 
     pub fn layout_stats(&self) -> LayoutStats {
         LayoutStats {
-            cache_entries: self.layouts.len(),
+            cache_entries: self.layout_order.len(),
             ..self.stats
         }
     }
@@ -261,12 +267,13 @@ impl TextEngine {
     ) -> TextResult<SharedLayout> {
         self.stats.calls += 1;
         check(style, width)?;
-        let key = LayoutKey {
-            text: text.to_owned(),
-            style: style.key(),
-            width_bits: width.map(f32::to_bits),
+        let bits = width.map(f32::to_bits);
+        let key = self.hasher.hash_one((text, style.key(), bits));
+        let mut found = self.layouts.get(&key).into_iter().flatten();
+        let same = |(width, layout): &&(Option<u32>, SharedLayout)| {
+            *width == bits && layout.text() == text && layout.style() == style
         };
-        if let Some(layout) = self.layouts.get(&key) {
+        if let Some((_, layout)) = found.find(same) {
             self.stats.cache_hits += 1;
             return Ok(layout.clone());
         }
@@ -276,10 +283,9 @@ impl TextEngine {
             style,
             width,
         )?);
-        if self.layouts.len() >= self.layout_capacity {
-            self.trim_layouts();
-        }
-        self.layouts.insert(key.clone(), layout.clone());
+        self.trim_layouts();
+        let same_hash = self.layouts.entry(key).or_default();
+        same_hash.push((bits, layout.clone()));
         self.layout_order.push_back(key);
         Ok(layout)
     }
@@ -308,23 +314,19 @@ impl TextEngine {
     }
 
     fn trim_layouts(&mut self) {
-        while self.layouts.len() >= self.layout_capacity {
-            let Some(key) = self.layout_order.pop_front() else {
-                break;
-            };
-            self.layouts.remove(&key);
+        while self.layout_order.len() >= self.layout_capacity
+            && let Some(key) = self.layout_order.pop_front()
+            && let Some(same_hash) = self.layouts.get_mut(&key)
+        {
+            same_hash.remove(0);
+            if same_hash.is_empty() {
+                self.layouts.remove(&key);
+            }
         }
     }
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct LayoutKey {
-    text: String,
-    style: StyleKey,
-    width_bits: Option<u32>,
-}
-
-/// Deterministic fallback over the caller's registered faces. Cosine's
+/// Deterministic fallback over the caller's registered faces. cosmic-text's
 /// platform lists are not consulted, so a given `FontStack` produces the same
 /// face order on every host.
 struct RegisteredFallback {

@@ -189,10 +189,12 @@ impl ColorPicker {
         }
 
         let code = self.code();
-        self.code = Some(field(ui, parent, "Code", &code, "picker:code", row)?);
+        let label = UiText::keyed("picker.code", "Code");
+        self.code = Some(field(ui, parent, label, &code, "picker:code", row)?);
         let strength = format!("{}", (self.strength * 1e3).round() / 1e3);
         let key = "picker:strength";
-        self.strength_field = Some(field(ui, parent, "Strength", &strength, key, row)?);
+        let label = UiText::keyed("picker.strength", "Strength");
+        self.strength_field = Some(field(ui, parent, label, &strength, key, row)?);
         Ok(())
     }
 
@@ -224,8 +226,18 @@ impl ColorPicker {
     /// colour, and the text that is no colour as an error.
     pub fn handle(&mut self, ui: &Ui, event: &UiEvent) -> Option<Result<bool, String>> {
         let (id, position, last) = match event {
-            UiEvent::PointerPressed { id, position, .. }
-            | UiEvent::Dragged { id, position, .. } => (id, *position, false),
+            UiEvent::PointerPressed {
+                id,
+                position,
+                button: PointerButton::Primary,
+                ..
+            }
+            | UiEvent::Dragged {
+                id,
+                position,
+                button: PointerButton::Primary,
+                ..
+            } => (id, *position, false),
             UiEvent::PointerReleased {
                 id,
                 position,
@@ -315,7 +327,7 @@ fn mark(ui: &mut Ui, bar: NodeId, x: f32) -> UiResult<()> {
 fn field(
     ui: &mut Ui,
     parent: NodeId,
-    label: &str,
+    label: UiText,
     text: &str,
     key: &str,
     row: f32,
@@ -328,7 +340,7 @@ fn field(
     item.margin.bottom = GAP;
     let line = ui.add_child(parent, panel(layout), item)?;
     ui.set_style(line, Some(NodeStyle::transparent()))?;
-    let label = Widget::label(UiText::literal(label), TextStyle::Small);
+    let label = Widget::label(label, TextStyle::Small);
     let item = LayoutItem::size(Length::Fixed(64.0), Length::Fixed(row));
     ui.add_child(line, label, item.with_anchor(Anchor::Left))?;
     let input = Widget::TextInput {
@@ -399,6 +411,17 @@ mod tests {
         assert_eq!(press(&mut ui, &mut picker, bar, true), Some(Ok(false)));
         near(&picker.color(), &[0.0, 2.0, 0.0, 1.0]);
         assert_eq!(press(&mut ui, &mut picker, bar, false), Some(Ok(true)));
+        // Another button does nothing.
+        let hues = picker.parts.iter().find(|(part, _)| *part == Part::Hue);
+        let right = UiEvent::PointerPressed {
+            id: hues.unwrap().1,
+            button: PointerButton::Secondary,
+            position: Vec2::ZERO,
+            modifiers: Default::default(),
+            clicks: 1,
+        };
+        assert_eq!(picker.handle(&ui, &right), None);
+        near(&picker.color(), &[0.0, 2.0, 0.0, 1.0]);
         // The top left corner is white.
         press(&mut ui, &mut picker, Vec2::new(0.0, 0.0), true);
         near(&picker.color(), &[2.0, 2.0, 2.0, 1.0]);

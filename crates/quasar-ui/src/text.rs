@@ -265,10 +265,10 @@ mod gpu {
     use super::{ShapedTextMeasure, UiTextStyles};
     use crate::{Color, PaintCommand, TextLook, TextStyle, Ui};
     use quasar_render_2d::{
-        Canvas, Color as RenderColor, Filter, Gpu, GpuTextAtlas, GraphicsResult,
-        Rect as RenderRect, RenderState2D, Sprite, Textures,
+        Canvas, Color as RenderColor, Gpu, GpuTextAtlas, GraphicsResult, Rect as RenderRect,
+        RenderState2D, Textures,
     };
-    use quasar_text::{AtlasConfig, GlyphCache, TextLayout, TextResult};
+    use quasar_text::{AtlasConfig, GlyphCache, TextResult};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -382,23 +382,17 @@ mod gpu {
             textures: &mut Textures,
             runs: impl Iterator<Item = Run<'a>>,
         ) -> GraphicsResult<()> {
-            let runs: Vec<_> = runs.collect();
-            self.warm(&runs);
-            if self.glyphs.atlas().is_full() {
-                // Room for what shows now; the rest comes back when it does.
-                self.glyphs.clear();
-                self.warm(&runs);
-            }
-            self.gpu.sync(state, gal, textures, self.glyphs.atlas_mut())
-        }
-
-        fn warm(&mut self, runs: &[Run]) {
-            for &(text, style, look, size) in runs {
-                if let Some(layout) = self.measure.layout_look(text, style, look, size) {
-                    let mut engine = self.engine.borrow_mut();
-                    self.glyphs.warm(&mut engine, &layout);
+            let layout = |(text, style, look, size)| {
+                let measure = &self.measure;
+                measure.layout_look(text, style, look, size)
+            };
+            let layouts: Vec<_> = runs.filter_map(layout).collect();
+            let mut engine = self.engine.borrow_mut();
+            (self.gpu).prepare(state, gal, textures, &mut self.glyphs, |glyphs| {
+                for layout in &layouts {
+                    glyphs.warm(&mut engine, layout);
                 }
-            }
+            })
         }
 
         /// Draws a line that [`Self::prepare_lines`] got ready, with its top
@@ -439,7 +433,10 @@ mod gpu {
                 (RunTop::Base, Some(base)) => y - base,
                 _ => y,
             };
-            self.draw_layout(canvas, &layout, x, y, color);
+            let tint = render_color(color);
+            let mut engine = self.engine.borrow_mut();
+            let frame = (self.glyphs).frame(&mut engine, &layout, [x, y], tint.0);
+            self.gpu.draw(canvas, frame.quads);
             if !look.underline && !look.strike {
                 return;
             }
@@ -449,45 +446,8 @@ mod gpu {
                 for (_, down) in lines.iter().filter(|(drawn, _)| *drawn) {
                     let top = (y + line.baseline + down).round();
                     let rect = RenderRect::new(x, top, line.width, thick);
-                    canvas.rect(rect, render_color(color));
+                    canvas.rect(rect, tint);
                 }
-            }
-        }
-
-        fn draw_layout(
-            &mut self,
-            canvas: &mut Canvas,
-            layout: &TextLayout,
-            x: f32,
-            y: f32,
-            color: Color,
-        ) {
-            let tint = [color.r, color.g, color.b, color.a];
-            let mut engine = self.engine.borrow_mut();
-            let frame = self.glyphs.frame(&mut engine, layout, tint);
-            drop(engine);
-            for quad in frame.quads {
-                let Some(texture) = self.gpu.texture_id(quad.page) else {
-                    continue;
-                };
-                let mut sprite = Sprite::new(
-                    texture,
-                    RenderRect::new(
-                        x + quad.destination[0],
-                        y + quad.destination[1],
-                        quad.destination[2],
-                        quad.destination[3],
-                    ),
-                );
-                sprite.source = Some(RenderRect::new(
-                    quad.source[0],
-                    quad.source[1],
-                    quad.source[2],
-                    quad.source[3],
-                ));
-                sprite.tint = RenderColor(quad.color);
-                sprite.filter = Some(Filter::Linear);
-                canvas.sprite(sprite);
             }
         }
     }
