@@ -259,6 +259,8 @@ pub mod prelude {
     pub use quasar_systems::water::{
         RiverPoint, Water, WaterPlugin, WaterQuality, WaterSurface, Waters,
     };
+    #[cfg(feature = "terrain")]
+    pub use quasar_terrain::{Brush, Stroke};
     #[cfg(feature = "test")]
     pub use quasar_test::{InputScript, LockStep, ScriptedInputPlugin, VerifyExt, run_until};
     #[cfg(feature = "tools")]

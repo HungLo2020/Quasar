@@ -1026,7 +1026,8 @@ so) and drives the game over
 remote control (`freeze`, `unfreeze`, `step`, `tick`, `input`, and the
 `scene.capture` / `scene.inspect` queries that
 `quasar_scene::remote::SceneRemotePlugin` adds). The template's
-`game/src/main.rs` shows the `--remote` mode a game needs. The `play` test
+`game/src/main.rs` shows the `--remote` mode a game needs, which also offers
+the `reflect.*` queries for every registered component. The `play` test
 of `editor-hello-editor` plays, steps and stops both ways and checks
 the document is byte-identical afterwards.
 
