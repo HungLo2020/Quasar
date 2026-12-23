@@ -40,7 +40,7 @@ pub struct PacingContext<'a> {
     pub now: Instant,
     /// When the next tick is due.
     pub next_tick: Instant,
-    /// The clock (rate, tick count, frozen, catch-up cap, backlog).
+    /// The clock (time between ticks, tick count, frozen, catch-up cap, backlog).
     pub clock: &'a Clock,
     /// Ticks already run in this iteration's `Ticks` stage.
     pub ticks_this_iteration: u32,
@@ -56,7 +56,8 @@ impl PacingContext<'_> {
 /// What the server loop does next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PacingDecision {
-    /// Run one tick now; the next one is then due one step later.
+    /// Run one tick now; the next one is then due one
+    /// [`tick_interval`](Clock::tick_interval) later.
     Tick,
     /// No tick now: end the `Ticks` stage. The loop runs the other stages
     /// and waits until this time at the latest before asking again.
@@ -75,7 +76,7 @@ pub trait PacingPolicy: Send + Sync + 'static {
     fn decide(&mut self, ctx: &PacingContext) -> PacingDecision;
 
     /// The deadline for this iteration's `BetweenTicks` work. The default
-    /// is the next tick's due time; `max(now + step, next_tick)` gives a
+    /// is the next tick's due time; `max(now + interval, next_tick)` gives a
     /// tick that overran a full step of background work anyway.
     fn between_ticks_deadline(&mut self, ctx: &PacingContext) -> Instant {
         ctx.next_tick
@@ -105,7 +106,7 @@ impl PacingPolicy for FixedRate {
         if ctx.now < ctx.next_tick {
             return PacingDecision::WaitUntil(ctx.next_tick);
         }
-        let step = ctx.clock.step_duration();
+        let step = ctx.clock.tick_interval();
         let cap = ctx.clock.max_catch_up();
         match ctx.clock.backlog() {
             Backlog::Drop if ctx.behind() >= step * cap => {
@@ -451,6 +452,8 @@ struct Loop<'a> {
     app: &'a mut App,
     handle: ServerHandle,
     next_tick: Instant,
+    /// The time between ticks that `next_tick` was found with.
+    interval: Duration,
     idle_since: Option<Instant>,
     last_iteration: Instant,
 }
@@ -481,8 +484,19 @@ impl Loop<'_> {
         stats.last_tick_time = start.elapsed();
     }
 
+    /// After a change of the clock's rate or speed, the next tick comes no
+    /// later than the new time between ticks says.
+    fn keep_pace(&mut self) -> Duration {
+        let interval = self.app.world().resource::<Clock>().tick_interval();
+        if interval < self.interval {
+            self.next_tick = self.next_tick.min(Instant::now() + interval);
+        }
+        self.interval = interval;
+        interval
+    }
+
     fn ticks(&mut self, run: &ServerRun) {
-        let step = self.app.world().resource::<Clock>().step_duration();
+        let step = self.keep_pace();
         if self.ticking_paused() {
             // No ticks, and no backlog to replay on resume.
             self.next_tick = self.next_tick.max(Instant::now() + step);
@@ -552,8 +566,8 @@ impl Loop<'_> {
                     } else {
                         self.full_tick();
                     }
-                    let step = self.app.world().resource::<Clock>().step_duration();
-                    self.next_tick += step;
+                    self.interval = self.app.world().resource::<Clock>().tick_interval();
+                    self.next_tick += self.interval;
                     ran += 1;
                     if self.stop(run) || self.sprinting() {
                         break;
@@ -609,9 +623,12 @@ impl Loop<'_> {
             }
             self.app.world_mut().run_schedule(BetweenTicks);
             let more = self.app.world().resource::<BetweenTicksWork>().more;
+            let planned = self.next_tick;
+            self.keep_pace();
             let now = Instant::now();
             if sprinting
                 || now >= deadline
+                || self.next_tick < planned
                 || self.handle.is_stop_requested()
                 || self.app.exit_requested().is_some()
             {
@@ -686,6 +703,7 @@ impl Loop<'_> {
     }
 
     fn wait(&mut self) {
+        self.keep_pace();
         if self.sprinting() {
             return;
         }
@@ -744,6 +762,7 @@ pub fn run_server(mut app: App, run: ServerRun) -> i32 {
         app: &mut app,
         handle: handle.clone(),
         next_tick: Instant::now(),
+        interval: Duration::ZERO,
         idle_since: None,
         last_iteration: Instant::now(),
     };

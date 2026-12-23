@@ -466,6 +466,21 @@ fn result_of(mut v: Value) -> Result<Value, String> {
 }
 
 impl Connection {
+    /// Reaches the game at `addr`. `None` if it doesn't answer: until it
+    /// serves its port, something else can be there for a moment.
+    fn to(addr: &str) -> Option<Self> {
+        let stream = std::net::TcpStream::connect(addr).ok()?;
+        let _ = stream.set_nodelay(true);
+        let mut conn = Self {
+            writer: stream.try_clone().ok()?,
+            reader: std::io::BufReader::new(stream),
+            next: 0,
+            line: Vec::new(),
+        };
+        conn.call(serde_json::json!({"cmd": "tick"})).ok()?;
+        Some(conn)
+    }
+
     fn call(&mut self, mut msg: Value) -> Result<Value, String> {
         use std::io::Write;
         // Steps may take as long as they need; anything else is one frame.
@@ -612,20 +627,13 @@ impl ProcessPlay {
                 "the game did not build or start ({status}): Code > Check lists build errors, and its output is in the terminal the editor runs in"
             ));
         }
-        let Ok(stream) = std::net::TcpStream::connect(&starting.addr) else {
+        let Some(conn) = Connection::to(&starting.addr) else {
             if starting.since.elapsed() > self.connect_timeout {
                 return Err(format!("the game did not serve {} in time", starting.addr));
             }
             return Ok(false);
         };
-        let _ = stream.set_nodelay(true);
-        let writer = stream.try_clone().map_err(|e| e.to_string())?;
-        self.conn = Some(Connection {
-            reader: std::io::BufReader::new(stream),
-            writer,
-            next: 0,
-            line: Vec::new(),
-        });
+        self.conn = Some(conn);
         let paused = self.starting.take().is_some_and(|s| s.paused);
         if paused {
             self.set_paused(true)?;
@@ -806,6 +814,35 @@ impl Drop for ProcessPlay {
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn something_else_at_the_port_is_not_taken_for_the_game() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let game = std::thread::spawn(move || {
+            drop(listener.accept().unwrap());
+            let (mut out, _) = listener.accept().unwrap();
+            for line in BufReader::new(out.try_clone().unwrap()).lines() {
+                let asked: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let result = serde_json::json!({"tick": 3});
+                let answer = serde_json::json!({"id": asked["id"], "ok": true, "result": result});
+                writeln!(out, "{answer}").unwrap();
+            }
+        });
+        let mut play = ProcessPlay::new(vec!["game".into()], ".");
+        play.starting = Some(Starting {
+            addr,
+            since: std::time::Instant::now(),
+            paused: false,
+        });
+        assert_eq!(play.try_connect(), Ok(false));
+        assert!(play.starting());
+        assert_eq!(play.try_connect(), Ok(true));
+        play.advance(0.0).unwrap();
+        assert_eq!(play.tick(), 3);
+        drop(play);
+        game.join().unwrap();
+    }
 
     #[test]
     fn a_late_answer_is_not_taken_for_the_next() {

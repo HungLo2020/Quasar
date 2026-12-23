@@ -1,6 +1,6 @@
 //! Streams and a listener in memory.
 use super::StreamListener;
-use crate::wait::{Teller, WaitStream, Waiter};
+use crate::wait::{Teller, WaitListener, WaitStream, Waiter};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex};
@@ -106,25 +106,38 @@ pub fn memory_stream_pair() -> (MemoryStream, MemoryStream) {
     )
 }
 
+/// Streams that wait to be accepted.
+#[derive(Default)]
+struct Queue {
+    streams: VecDeque<MemoryStream>,
+    /// Ends the listener's wait.
+    listener: Option<Teller>,
+}
+
 /// An in-memory listener: [`MemoryListener::connect`] (from any thread,
 /// through a clone of [`MemoryListener::connector`]) hands it one end of a
 /// new stream pair.
 pub struct MemoryListener {
-    queue: Arc<Mutex<VecDeque<MemoryStream>>>,
+    queue: Arc<Mutex<Queue>>,
     next: u64,
 }
 
 /// Connects to a [`MemoryListener`]; cloneable and `Send`.
 #[derive(Clone)]
 pub struct MemoryConnector {
-    queue: Arc<Mutex<VecDeque<MemoryStream>>>,
+    queue: Arc<Mutex<Queue>>,
 }
 
 impl MemoryConnector {
     /// Opens a stream to the listener; it is accepted on its next update.
     pub fn connect(&self) -> MemoryStream {
         let (ours, theirs) = memory_stream_pair();
-        self.queue.lock().expect("queue").push_back(theirs);
+        let mut queue = self.queue.lock().expect("queue");
+        queue.streams.push_back(theirs);
+        if let Some(listener) = &queue.listener {
+            listener.tell();
+        }
+        drop(queue);
         ours
     }
 }
@@ -161,11 +174,19 @@ impl StreamListener for MemoryListener {
     /// Accept order, from 0.
     type Addr = u64;
     fn accept(&mut self) -> io::Result<Option<(MemoryStream, u64)>> {
-        let stream = self.queue.lock().expect("queue").pop_front();
+        let stream = self.queue.lock().expect("queue").streams.pop_front();
         Ok(stream.map(|stream| {
             let addr = self.next;
             self.next += 1;
             (stream, addr)
         }))
+    }
+}
+
+impl WaitListener for MemoryListener {
+    fn waiter(&self) -> io::Result<Waiter> {
+        let (waiter, teller) = Waiter::told();
+        self.queue.lock().expect("queue").listener = Some(teller);
+        Ok(waiter)
     }
 }

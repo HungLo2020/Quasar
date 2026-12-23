@@ -333,6 +333,56 @@ For a client, wrap the stream from `stream::connect_tcp` in a `StreamConnection`
 `StreamConfig` limits the read and write buffers and the number of connections,
 and closes connections that are silent for 30 seconds.
 
+**Sleeping between packets.** `server.wait(timeout)` sleeps until somebody connects,
+any connection has something, or the time is over. It is one sleep however many
+connections there are. `server.waker()` ends it from another thread. In a server made
+with `run_server`, wait in `BetweenTicks`, so packets are read when they arrive and not
+at the next tick:
+
+<!-- sample:
+use quasar_replicate::{LengthPrefixed, StreamConfig, StreamServer};
+let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+let server = StreamServer::new(listener, StreamConfig::default(), || LengthPrefixed::u32_le(1 << 20), ());
+-->
+```rust
+use std::net::TcpListener;
+use std::sync::Mutex;
+use std::time::Instant;
+
+#[derive(Resource)]
+struct Net {
+    server: Mutex<StreamServer<TcpListener, ()>>, // a resource needs the Mutex
+    started: Instant,
+}
+
+fn read_packets(
+    mut net: ResMut<Net>,
+    deadline: Res<TickDeadline>,
+    mut work: ResMut<BetweenTicksWork>,
+) -> Result {
+    let Net { server, started } = &mut *net;
+    let server = server.get_mut().unwrap();
+    server.wait(Some(deadline.remaining()))?;
+    server.update(started.elapsed().as_millis() as u64)?;
+    while let Some((player, _, packet)) = server.receive() {
+        println!("{player:?}: {} bytes", packet.len());
+    }
+    work.more(); // again until the next tick is due
+    Ok(())
+}
+app.insert_resource(Net { server: Mutex::new(server), started: Instant::now() });
+app.add_systems(BetweenTicks, read_packets);
+```
+
+**A player in the same process.** Make two ends with `packet_link_pair` and give one to
+`server.add_link(link, addr)`. The server then treats it like any other connection, but
+its packets are handed over as they are, without framing, compression or encryption.
+
+**Ending a connection.** `server.disconnect(player, reason)` sends what is still queued,
+such as the packet that says why, even if the player reads slowly. This goes on in the
+background for up to `close_timeout_ms`. Before your program ends, call `update` until
+`server.closing()` is 0.
+
 ### A connection on its own thread
 
 If you update once per frame, every packet waits for the next frame.

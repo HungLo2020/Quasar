@@ -296,13 +296,26 @@ pub(crate) fn register_builtins(app: &mut App) {
             Ok(String::new())
         },
     );
+    c.register(
+        "speed",
+        "speed <factor>: run the same ticks slower or faster (1 is normal)",
+        |w, a| {
+            let speed: f64 = arg(a, 0, 1.0)?;
+            if !(speed.is_finite() && speed > 0.0) {
+                return Err("the speed must be above 0; freeze stops the game".into());
+            }
+            w.resource_mut::<Clock>().set_speed(speed);
+            Ok(String::new())
+        },
+    );
     c.register("tick", "Print the tick and simulated time", |w, _| {
         let c = w.resource::<Clock>();
         Ok(format!(
-            "tick {} time {:.3}s rate {} Hz",
+            "tick {} time {:.3}s rate {} Hz speed {}",
             c.tick(),
             c.elapsed().as_secs_f64(),
-            c.rate()
+            c.rate(),
+            c.speed()
         ))
     });
     c.register("quit", "quit [code]: exit the app", |w, a| {

@@ -1,6 +1,6 @@
 //! Two ends in one process that hand over whole packets.
 use super::{StreamError, StreamStats};
-use crate::wait::{Teller, Waiter, Waker, Woken};
+use crate::wait::{Teller, WaitGroup, Waiter, Waker, Woken};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -301,7 +301,7 @@ impl<St: Copy> PacketLink<St> {
         let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
         let started = Instant::now();
         loop {
-            let arrives = {
+            {
                 let shared = self.lock();
                 let sending = &shared.directions[self.side];
                 if sending.report && sending.delivered != self.reported {
@@ -310,15 +310,13 @@ impl<St: Copy> PacketLink<St> {
                     self.reported = taken;
                     return Ok(Woken::Ready);
                 }
-                let first = shared.directions[1 - self.side].packets.front();
-                if shared.closed.is_some() && (first.is_none() || !receive) {
+                if shared.closed.is_some() && !receive {
                     return Ok(Woken::Ready);
                 }
-                // Counted from the start of the wait.
-                first.filter(|_| receive).map(|first| match self.real_time {
-                    true => first.arrives.saturating_duration_since(started),
-                    false => Duration::from_millis(first.due.saturating_sub(self.now)),
-                })
+            }
+            let arrives = match receive {
+                true => self.next_news(started),
+                false => None,
             };
             let slept = started.elapsed();
             if arrives.is_some_and(|arrives| arrives <= slept) {
@@ -335,6 +333,24 @@ impl<St: Copy> PacketLink<St> {
                 return Ok(Woken::Waker);
             }
         }
+    }
+
+    /// How long after `started` there is something to do at this end: the
+    /// next packet has arrived or, after the last, the link is closed.
+    /// `started` is when the wait began, with this end's clock set just
+    /// before.
+    pub(crate) fn next_news(&self, started: Instant) -> Option<Duration> {
+        let shared = self.lock();
+        match shared.directions[1 - self.side].packets.front() {
+            Some(first) if self.real_time => Some(first.arrives.saturating_duration_since(started)),
+            Some(first) => Some(Duration::from_millis(first.due.saturating_sub(self.now))),
+            None => shared.closed.is_some().then_some(Duration::ZERO),
+        }
+    }
+
+    /// See [`Waiter::join`].
+    pub(crate) fn join(&mut self, group: &WaitGroup, key: usize) -> io::Result<()> {
+        self.waiter.join(group, key, true, false)
     }
 
     /// Packets held behind the flush barrier.

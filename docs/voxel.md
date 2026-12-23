@@ -188,6 +188,32 @@ unknown channels and edits that are too large. `quasar_voxel_world::ColumnCodec`
 - `clip_axis` clips a box's movement along one axis, in `f64`. Call it per axis for
   character movement. `clip_axis_boxes` and `raycast_boxes` do the same for cells made of
   smaller boxes, such as slabs and stairs.
+- `TopRules` keeps the highest cell of each column that fits a rule: where rain stops,
+  where a creature can stand, what a map shows. It handles up to 8 rules at once. Your
+  game stores a `ColumnTops` for each column of chunks and says what changed:
+
+<!-- sample:
+use quasar::voxel::*;
+use quasar::math::IVec3;
+let mut schema = Schema::new();
+let block = schema.channel("block", StorageKind::Paletted, AIR);
+let mut world = Volume::<Cube16>::new(schema);
+let (voxel, block_count) = (IVec3::ZERO, 3);
+let is_solid = |b: u16| b == 1; -->
+```rust
+// Rule 0: any block. Rule 1: a solid one. The world has chunk layers -4 to 19.
+let rules = TopRules::new(block, block_count, -4..20, |b| {
+    u8::from(b != AIR) | u8::from(is_solid(b)) << 1
+});
+let mut tops = rules.build(world.column(0, 0));
+
+world.set(block, voxel, 1);
+rules.changed(&mut tops, voxel, world.column(0, 0)); // after each write
+rules.chunk_changed(&mut tops, 2, world.column(0, 0)); // after a chunk came, went or was filled
+let ground = tops.get(1, voxel.x, voxel.z);
+```
+
+  `ColumnTops::all` and `TopRules::restore` save and load them.
 
 ## Block definitions
 

@@ -402,6 +402,7 @@ impl Voxels {
             ..EditOptions::default()
         };
         let result = self.volume.apply(&batch, options);
+        self.change_tops(&result.changes);
         // Light that a game writes is no change to the blocks.
         let schema = self.volume.schema().clone();
         let lasts = |c: &&Change| !schema.channels()[usize::from(c.channel)].derived;

@@ -81,7 +81,9 @@ fn measure() -> Vec<Metric> {
     let uniform_bytes = volume
         .chunk(IVec3::new(0, 40, 0))
         .map_or(0, Chunk::memory_bytes);
-    let uniform_budget = 32 + 32 * volume.schema().len();
+    // 40 bytes a channel, not 32: a packed channel is stored in place, which
+    // saves every read of a voxel a jump through memory.
+    let uniform_budget = 32 + 40 * volume.schema().len();
 
     // Random point writes and reads.
     let points: Vec<IVec3> = (0..4096)

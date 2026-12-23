@@ -571,3 +571,46 @@ fn every_app_has_input() {
         0
     );
 }
+
+#[test]
+fn a_speed_changes_when_ticks_come_and_nothing_else() {
+    let step = Duration::from_millis(50);
+    for (speed, ticks) in [(0.5, 10), (1.0, 20), (2.0, 40)] {
+        let mut app = App::new();
+        app.world_mut().resource_mut::<Clock>().set_speed(speed);
+        for _ in 0..100 {
+            app.frame(Duration::from_millis(10));
+        }
+        let clock = app.world().resource::<Clock>();
+        assert_eq!((clock.tick(), clock.step_duration()), (ticks, step));
+        assert_eq!(clock.elapsed(), step * ticks as u32);
+        assert_eq!(clock.tick_interval(), step.div_f64(speed));
+        assert_eq!(clock.shown(step), step.mul_f64(speed));
+    }
+    // In the middle of a tick, a change of speed is no jump.
+    let mut app = App::new();
+    app.frame(Duration::from_millis(30));
+    let mut clock = app.world_mut().resource_mut::<Clock>();
+    clock.set_speed(0.25);
+    assert_eq!(clock.plan(Duration::ZERO), 0);
+    assert!((clock.interpolation() - 0.6).abs() < 1e-6);
+    assert_eq!(clock.plan(Duration::from_millis(79)), 0);
+    assert_eq!(clock.plan(Duration::from_millis(2)), 1);
+    // The rate and the speed don't undo each other.
+    clock.set_rate(10.0);
+    assert_eq!(clock.tick_interval(), Duration::from_millis(400));
+    // Frozen ticks keep the pace, and steps are whole ticks.
+    clock.freeze();
+    clock.plan(Duration::from_millis(800));
+    assert_eq!(clock.frozen_ticks_this_frame(), 2);
+    clock.step(1);
+    assert_eq!(clock.plan(Duration::ZERO), 1);
+    assert_eq!(clock.shown(Duration::ZERO), Duration::from_millis(100));
+    // No speed is too extreme to go on.
+    clock.unfreeze();
+    for speed in [f64::MIN_POSITIVE, f64::MAX, 1.0] {
+        clock.set_speed(speed);
+        assert!(clock.plan(Duration::from_millis(1)) <= clock.max_catch_up());
+        assert!(clock.interpolation().is_finite());
+    }
+}

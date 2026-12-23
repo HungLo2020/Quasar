@@ -4,6 +4,7 @@ mod config;
 mod edit;
 mod load;
 mod mesh;
+mod tops;
 mod world_light;
 
 pub use config::{
@@ -112,6 +113,7 @@ pub struct Voxels {
     /// In a [whole](VoxelsConfig::whole) grid, where blocks were taken out or
     /// changed since [`split`](Self::split).
     cut: Vec<IVec3>,
+    tops: tops::Tops,
 }
 
 #[derive(Clone)]
@@ -219,6 +221,7 @@ impl Voxels {
             edited: BTreeSet::new(),
             parts,
             cut: Vec::new(),
+            tops: tops::Tops::default(),
         }
     }
 
