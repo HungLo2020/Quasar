@@ -82,7 +82,7 @@ pub use stream::{
     ByteStream, Frame, Framing, LengthPrefix, LengthPrefixed, MemoryConnector, MemoryListener,
     MemoryStream, PacketLink, PacketLinkConfig, PacketTransform, StreamCipher, StreamConfig,
     StreamConnection, StreamError, StreamErrorKind, StreamEvent, StreamListener, StreamServer,
-    StreamStats, memory_stream_pair, packet_link_pair,
+    StreamStats, connect_tcp, memory_stream_pair, packet_link_pair,
 };
 #[cfg(feature = "streams")]
 pub use tcp::{TcpClientTransport, TcpServerTransport};
