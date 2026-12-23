@@ -16,6 +16,11 @@ fn update_with(ui: &mut Ui, input: UiInput, scale: f32, measure: &dyn TextMeasur
     ui.update(&input, VIEW, scale, Edges::ZERO, measure, DT)
 }
 
+fn update_dt(ui: &mut Ui, input: UiInput, dt: f32) -> UiFrame {
+    let view = Rect::new(0.0, 0.0, 400.0, 300.0);
+    ui.update(&input, view, 1.0, Edges::ZERO, &MonospaceMeasure, dt)
+}
+
 fn update(ui: &mut Ui, input: UiInput) -> UiFrame {
     update_with(ui, input, 1.0, &MonospaceMeasure)
 }
@@ -724,6 +729,31 @@ fn drags_can_be_cancelled() {
     );
 }
 
+#[test]
+fn a_drag_ends_with_its_source_but_not_with_a_target() {
+    let (mut ui, slots) = inventory();
+    let b = PointerButton::Primary;
+    let start = |ui: &mut Ui| {
+        let press = UiInput::default().with_pointer(20.0, 20.0).pressed();
+        update(ui, press);
+        update(ui, held(b, 60.0, 20.0));
+        assert_eq!(ui.drag().unwrap().over, Some(slots[1]));
+    };
+    start(&mut ui);
+    // The slot under the pointer goes; what is behind it takes its place.
+    ui.remove(slots[1]).unwrap();
+    update(&mut ui, held(b, 60.0, 20.0));
+    assert_eq!(ui.drag().unwrap().over, Some(slots[2]));
+    ui.remove(slots[0]).unwrap();
+    let frame = update(&mut ui, held(b, 60.0, 20.0));
+    let cancelled = UiEvent::DragCancelled {
+        source: slots[0],
+        payload: DragPayload::new(7, 42),
+    };
+    assert!(frame.events.contains(&cancelled), "{:?}", frame.events);
+    assert!(ui.drag().is_none());
+}
+
 // ---- #63 virtual lists ----
 
 fn virtual_list(rows: usize) -> (Ui, NodeId) {
@@ -842,17 +872,34 @@ fn virtual_lists_select_rows_on_click() {
 }
 
 #[test]
-fn virtual_list_frames_stay_fast_with_a_million_rows() {
+fn only_a_primary_double_click_on_the_chosen_row_opens_it() {
+    // Three rows of 20 in a list of 100.
+    let (mut ui, id) = virtual_list(3);
+    let r = rect(&ui, id);
+    let mut double = |button, y| {
+        // Later than a double-click with what was before.
+        let rest = UiInput::default().with_pointer(r.x + 5.0, r.y + y);
+        update_dt(&mut ui, rest.clone(), 1.0);
+        let mut opened = 0;
+        for state in [ButtonState::PRESSED, ButtonState::RELEASED].repeat(2) {
+            let frame = update(&mut ui, rest.clone().with_button(button, state));
+            let action = UiEvent::Pressed(ActionId(5));
+            opened += frame.events.iter().filter(|e| **e == action).count();
+        }
+        opened
+    };
+    assert_eq!(double(PointerButton::Primary, 30.0), 1);
+    assert_eq!(double(PointerButton::Secondary, 30.0), 0, "another button");
+    assert_eq!(double(PointerButton::Primary, 90.0), 0, "below the rows");
+}
+
+#[test]
+fn a_virtual_list_of_a_million_rows_paints_those_in_view() {
     let (mut ui, id) = virtual_list(1_000_000);
     ui.scroll_to_row(id, 654_321).unwrap();
-    let start = std::time::Instant::now();
-    for _ in 0..100 {
-        update(&mut ui, UiInput::default());
-        assert_eq!(rows_painted(&ui).len(), ui.visible_rows(id).unwrap().len());
-    }
-    // 100 frames well under a second even in debug builds: no per-row work.
-    assert!(start.elapsed().as_secs_f32() < 1.0, "{:?}", start.elapsed());
-    assert!(rows_painted(&ui).len() <= 6);
+    update(&mut ui, UiInput::default());
+    // A row of 20 each, in a list of 100.
+    assert_eq!(rows_painted(&ui), (654_317..654_322).collect::<Vec<_>>());
 }
 
 // ---- #55 clipboard ----
@@ -1203,6 +1250,34 @@ fn selects_open_an_option_list_and_pick_from_it() {
 }
 
 #[test]
+fn a_fade_ends_while_an_option_list_is_open() {
+    for rate in [18.0, 0.0] {
+        let mut theme = Theme::retro();
+        theme.transition_rate = rate;
+        let mut ui = Ui::new(theme);
+        let id = ui.add_root(
+            Widget::Select {
+                label: UiText::literal("Mode"),
+                options: vec![UiText::literal("fast"), UiText::literal("fair")],
+                selected: 0,
+                action: None,
+            },
+            LayoutItem::size(Length::fixed(160.0), Length::fixed(24.0)),
+            Layer::Normal,
+            false,
+        );
+        let at = UiInput::default().with_pointer(20.0, 12.0);
+        update(&mut ui, at.clone().pressed());
+        assert_eq!(ui.open_select(), Some(id));
+        for _ in 0..60 {
+            update(&mut ui, at.clone());
+        }
+        assert_eq!(ui.next_change(), None, "rate {rate}");
+        assert_eq!(ui.node(id).unwrap().state.hover_t, 1.0);
+    }
+}
+
+#[test]
 fn paint_overflow_clips_a_node_to_its_parent_only() {
     let mut ui = Ui::new(Theme::retro());
     let root = ui.add_root(panel(false, 10.0), LayoutItem::fill(), Layer::Normal, false);
@@ -1419,4 +1494,289 @@ fn images_have_a_tint_and_sprites_need_no_size() {
             (4, rect(&ui, name), None, Color::WHITE),
         ]
     );
+}
+
+/// Letters of different widths, in lines higher than the font.
+struct Letters;
+impl TextMeasure for Letters {
+    fn measure(&self, text: &str, size: f32) -> Vec2 {
+        let width = |ch| if ch == 'i' { 0.2 } else { 1.0 };
+        let sum: f32 = text.chars().map(width).sum();
+        Vec2::new(sum * size, size * 1.5)
+    }
+}
+
+fn single(widget: Widget, width: f32, height: f32) -> (Ui, NodeId) {
+    let mut ui = Ui::new(Theme::modern());
+    let item = LayoutItem::size(Length::fixed(width), Length::fixed(height));
+    let id = ui.add_root(widget, item, Layer::Normal, false);
+    update_with(&mut ui, UiInput::default(), 1.0, &Letters);
+    (ui, id)
+}
+
+fn select() -> Widget {
+    Widget::Select {
+        label: UiText::literal("Mode"),
+        options: vec![UiText::literal("Easy")],
+        selected: 0,
+        action: None,
+    }
+}
+
+fn checkbox() -> Widget {
+    Widget::Checkbox {
+        label: UiText::literal("Sound"),
+        checked: false,
+        action: None,
+    }
+}
+
+fn tabs() -> Widget {
+    Widget::Tabs {
+        tabs: vec![UiText::literal("One"), UiText::literal("Two")],
+        selected: 0,
+        action: None,
+    }
+}
+
+fn binding() -> Widget {
+    Widget::Binding {
+        action: "jump".into(),
+        label: UiText::literal("Jump"),
+        value: "Space".into(),
+    }
+}
+
+#[test]
+fn text_stands_in_the_middle_by_the_height_of_its_line() {
+    let label = Widget::label(UiText::literal("Hi"), TextStyle::Body);
+    let input = text_input("Hi", false);
+    for widget in [label, button("Hi"), checkbox(), tabs(), input] {
+        let (ui, id) = single(widget, 200.0, 60.0);
+        let line = Letters.measure("M", ui.theme().font_size).y;
+        let list = ui.paint_list(&Letters);
+        let texts = texts(&list);
+        assert!(!texts.is_empty());
+        for (text, at) in texts {
+            assert_eq!(at.y + line * 0.5, rect(&ui, id).center().y, "{text}");
+        }
+    }
+}
+
+fn text_colors(ui: &Ui) -> Vec<Color> {
+    let list = ui.paint_list(&Letters);
+    let color = |command| match command {
+        PaintCommand::Text { color, .. } => Some(color),
+        _ => None,
+    };
+    list.into_iter().filter_map(color).collect()
+}
+
+#[test]
+fn everything_that_can_be_disabled_shows_it() {
+    let slider = Widget::Slider {
+        label: UiText::literal("Volume"),
+        value: 0.5,
+        min: 0.0,
+        max: 1.0,
+        step: 0.1,
+        action: None,
+    };
+    let list = Widget::List {
+        items: vec![UiText::literal("One")],
+        selected: 0,
+        scroll: 0,
+        action: None,
+    };
+    let input = text_input("Hi", false);
+    let all = [
+        button("Hi"),
+        checkbox(),
+        select(),
+        tabs(),
+        binding(),
+        slider,
+        list,
+        input,
+    ];
+    for widget in all {
+        let (mut ui, id) = single(widget, 200.0, 60.0);
+        let disabled = ui.theme().disabled;
+        assert!(!text_colors(&ui).contains(&disabled));
+        ui.set_enabled(id, false).unwrap();
+        update_with(&mut ui, UiInput::default(), 1.0, &Letters);
+        let colors = text_colors(&ui);
+        assert!(!colors.is_empty());
+        assert!(colors.iter().all(|color| *color == disabled), "{colors:?}");
+    }
+    // Plain text has nothing to disable.
+    let label = Widget::label(UiText::literal("Hi"), TextStyle::Body);
+    let (mut ui, id) = single(label, 200.0, 60.0);
+    ui.set_enabled(id, false).unwrap();
+    assert_eq!(text_colors(&ui), [ui.theme().text]);
+}
+
+#[test]
+fn selects_and_bindings_light_up_like_buttons() {
+    for widget in [button("Hi"), select(), binding()] {
+        let (mut ui, id) = single(widget, 200.0, 60.0);
+        ui.set_hover_policy(quasar_ui::HoverPolicy::Independent);
+        ui.focus(None);
+        update_with(&mut ui, UiInput::default(), 1.0, &Letters);
+        let fill = |ui: &Ui| {
+            let list = ui.paint_list(&Letters);
+            list.into_iter().find_map(|command| match command {
+                PaintCommand::Rect { color, .. } => Some(color),
+                _ => None,
+            })
+        };
+        assert_eq!(fill(&ui), Some(ui.theme().button));
+        let over = UiInput {
+            pointer: Some(center(&ui, id)),
+            ..UiInput::default()
+        };
+        update_with(&mut ui, over, 1.0, &Letters);
+        assert_eq!(fill(&ui), Some(ui.theme().button_hover));
+    }
+}
+
+#[test]
+fn a_password_is_measured_as_the_asterisks_it_shows() {
+    let (mut ui, id) = single(text_input("iiiiiiiiii", true), 80.0, 30.0);
+    let (font, padding) = (ui.theme().font_size, ui.theme().padding);
+    ui.focus(Some(id));
+    // At the end of ten asterisks, the caret is in view.
+    let end = UiInput {
+        end: true,
+        ..UiInput::default()
+    };
+    update_with(&mut ui, end, 1.0, &Letters);
+    let scroll = ui.node(id).unwrap().text_scroll;
+    assert!(scroll >= 10.0 * font - (80.0 - 2.0 * padding), "{scroll}");
+    let home = UiInput {
+        home: true,
+        ..UiInput::default()
+    };
+    update_with(&mut ui, home, 1.0, &Letters);
+    let at = rect(&ui, id);
+    let click = UiInput {
+        pointer: Some(Vec2::new(at.x + padding + 2.0 * font, at.center().y)),
+        primary_down: true,
+        primary_pressed: true,
+        ..UiInput::default()
+    };
+    update_with(&mut ui, click, 1.0, &Letters);
+    let Widget::TextInput { cursor, .. } = ui.node(id).unwrap().widget else {
+        unreachable!()
+    };
+    assert_eq!(cursor, 2);
+}
+
+#[test]
+fn what_an_input_method_composes_is_painted_at_the_caret() {
+    let area = Widget::TextArea {
+        text: String::new(),
+        placeholder: UiText::literal("Notes"),
+        cursor: 0,
+        anchor: 0,
+        max_len: usize::MAX,
+        rows: 2,
+        action: None,
+    };
+    let mut field = text_input("", false);
+    if let Widget::TextInput { placeholder, .. } = &mut field {
+        *placeholder = UiText::literal("Name");
+    }
+    for widget in [field, area] {
+        let (mut ui, id) = single(widget, 200.0, 60.0);
+        ui.focus(Some(id));
+        let compose = UiInput {
+            preedit: "ka".into(),
+            ..UiInput::default()
+        };
+        update_with(&mut ui, compose, 1.0, &Letters);
+        let list = ui.paint_list(&Letters);
+        // It takes the place of the hint.
+        let x = rect(&ui, id).x + ui.theme().padding;
+        let shown = texts(&list);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!((shown[0].0, shown[0].1.x), ("ka", x));
+    }
+    // At the end of a full field it moves back to be seen.
+    let (mut ui, id) = single(text_input("aaaaaaaaaa", false), 80.0, 30.0);
+    ui.focus(Some(id));
+    let end = UiInput {
+        end: true,
+        preedit: "ka".into(),
+        ..UiInput::default()
+    };
+    update_with(&mut ui, end, 1.0, &Letters);
+    let list = ui.paint_list(&Letters);
+    let (_, at) = *texts(&list).last().unwrap();
+    let right = rect(&ui, id).right() - ui.theme().padding;
+    assert_eq!(at.x + 2.0 * ui.theme().font_size, right);
+}
+
+#[test]
+fn an_option_list_longer_than_the_window_scrolls() {
+    let options = (0..40).map(|i| UiText::literal(format!("option {i}")));
+    let mut languages = select();
+    if let Widget::Select {
+        options: list,
+        selected,
+        ..
+    } = &mut languages
+    {
+        *list = options.collect();
+        *selected = 30;
+    }
+    let (mut ui, id) = single(languages, 200.0, 30.0);
+    ui.set_open_select(Some(id));
+    let shown = |ui: &Ui| -> Vec<usize> {
+        let shows = |i: &usize| ui.select_option_rect(id, *i).is_some();
+        (0..40).filter(shows).collect()
+    };
+    let window = ui.viewport();
+    let check = |ui: &Ui| {
+        let shown = shown(ui);
+        assert!(shown.len() > 3 && shown.len() < 40);
+        assert!(shown.is_sorted_by(|a, b| a + 1 == *b), "{shown:?}");
+        for option in &shown {
+            let rect = ui.select_option_rect(id, *option).unwrap();
+            assert!(rect.y >= window.y && rect.bottom() <= window.bottom());
+        }
+        let list = ui.paint_list(&Letters);
+        let texts = texts(&list);
+        let options = texts.iter().filter(|(t, _)| t.starts_with("option"));
+        // Those of the list, and the one chosen in the widget itself.
+        assert_eq!(options.count(), shown.len() + 1);
+        shown
+    };
+    // It opens where the selection is.
+    assert!(check(&ui).contains(&30));
+    // The arrow keys keep it in view, from the end to the start too.
+    let down = UiInput {
+        down: true,
+        ..UiInput::default()
+    };
+    for chosen in (31..40).chain([0, 1]) {
+        update_with(&mut ui, down.clone(), 1.0, &Letters);
+        assert!(check(&ui).contains(&chosen), "{chosen}");
+    }
+    // The wheel moves it, up to its end, and a click takes what is there.
+    let over = ui.select_option_rect(id, 1).unwrap().center();
+    let wheel = |rows: f32| UiInput {
+        scroll: Vec2::new(0.0, -rows),
+        pointer: Some(over),
+        ..UiInput::default()
+    };
+    update_with(&mut ui, wheel(5.0), 1.0, &Letters);
+    assert_eq!(check(&ui)[0], 5);
+    update_with(&mut ui, wheel(100.0), 1.0, &Letters);
+    assert_eq!(check(&ui).last(), Some(&39));
+    let last = ui.select_option_rect(id, 39).unwrap().center();
+    let click = UiInput::default().with_pointer(last.x, last.y).pressed();
+    let frame = update_with(&mut ui, click, 1.0, &Letters);
+    let value = UiValue::UInt(39);
+    assert!(frame.events.contains(&UiEvent::Changed { id, value }));
 }

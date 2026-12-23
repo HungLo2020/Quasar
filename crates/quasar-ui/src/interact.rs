@@ -410,11 +410,14 @@ impl Ui {
                         position: self.local(id, pointer),
                         modifiers,
                     });
-                    if let Some(Widget::VirtualList {
-                        action: Some(action),
-                        selected: Some(_),
-                        ..
-                    }) = self.nodes.get(&id).map(|node| &node.widget)
+                    // The first click chose the row.
+                    if button == PointerButton::Primary
+                        && let Some(Widget::VirtualList {
+                            action: Some(action),
+                            selected: Some(row),
+                            ..
+                        }) = self.nodes.get(&id).map(|node| &node.widget)
+                        && self.virtual_row_at(id, pointer) == Some(*row)
                     {
                         frame.events.push(UiEvent::Pressed(*action));
                     }
@@ -484,8 +487,8 @@ impl Ui {
         clicks
     }
 
-    /// Starts, updates and ends drags. Returns whether a drag is active.
-    pub(crate) fn drag_and_drop(&mut self, input: &UiInput, frame: &mut UiFrame) -> bool {
+    /// Starts, updates and ends drags.
+    pub(crate) fn drag_and_drop(&mut self, input: &UiInput, frame: &mut UiFrame) {
         let pointer = input.pointer.filter(|pointer| pointer.finite());
         if let Some((source, button, start)) = self.drag_candidate {
             let state = input.button(button);
@@ -519,7 +522,7 @@ impl Ui {
             }
         }
         let Some(mut drag) = self.drag.take() else {
-            return false;
+            return;
         };
         frame.consumed = true;
         frame.consumed_pointer = true;
@@ -528,7 +531,7 @@ impl Ui {
                 source: drag.source,
                 payload: drag.payload,
             });
-            return false;
+            return;
         }
         if let Some(pointer) = pointer {
             drag.pointer = pointer;
@@ -561,10 +564,9 @@ impl Ui {
                 button: drag.button,
                 path: std::mem::take(&mut drag.path),
             });
-            return false;
+            return;
         }
         self.drag = Some(drag);
-        true
     }
 
     /// Shows a node's tooltip after its delay, placed inside the viewport.

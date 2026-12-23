@@ -1,8 +1,8 @@
 //! [`Widget::TextArea`]: a text box of several lines.
 //!
-//! Its text wraps at the box's width. The wrapped lines are worked out once
-//! and kept in the node until the text, width or font changes, so a long
-//! note costs little per frame and only the lines in view are drawn.
+//! Its text wraps at the box's width. The wrapped lines are kept in the node
+//! until the text, width or font changes. A layout reads the text once to see
+//! whether it changed, and only the lines in view are drawn.
 use crate::line::{LineRules, PastePolicy, byte_index, edit_line, index_at, line_caret_x};
 use crate::math::{Edges, Rect, Vec2};
 use crate::{NodeId, TextMeasure, TextStyle, Ui, UiEvent, UiFrame, UiInput, UiNode, Widget};
@@ -144,22 +144,23 @@ impl Ui {
         text.hash(&mut hasher);
         // Never 0, which is a node that has not been wrapped.
         let key = hasher.finish() | 1;
-        let mut area = node.area.clone();
-        if area.key != key {
-            area.key = key;
-            area.line_height = measure.measure_style("M", TextStyle::Body, size).y.max(1.0);
-            area.lines = wrap(text, inner.width, |part| {
+        let wrapped = (node.area.key != key).then(|| {
+            wrap(text, inner.width, |part| {
                 measure.measure_style(part, TextStyle::Body, size).x
-            });
+            })
+        });
+        let node = self.nodes.get_mut(&id).expect("found above");
+        if let Some(lines) = wrapped {
+            node.area.key = key;
+            node.area.line_height = probe.y.max(1.0);
+            node.area.lines = lines;
         }
         let content = Vec2::new(
             rect.width,
-            area.lines.len() as f32 * area.line_height + (rect.height - inner.height),
+            node.area.lines.len() as f32 * node.area.line_height + (rect.height - inner.height),
         );
-        let node = self.nodes.get_mut(&id).expect("found above");
         node.scroll.x = 0.0;
         node.scroll.y = node.scroll.y.clamp(0.0, (content.y - rect.height).max(0.0));
-        node.area = area;
         self.content_sizes.insert(id, content);
     }
 

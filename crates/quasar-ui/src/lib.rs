@@ -31,7 +31,7 @@
 //!     },
 //!     LayoutItem::auto(),
 //! )?;
-//! let frame = ui.update(
+//! ui.update(
 //!     &UiInput::default(),
 //!     Rect::new(0.0, 0.0, 320.0, 200.0),
 //!     1.0,
@@ -39,15 +39,17 @@
 //!     &MonospaceMeasure,
 //!     1.0 / 60.0,
 //! );
-//! assert!(!frame.events.is_empty() || ui.layout_entries().len() >= 2);
+//! assert_eq!(ui.layout_entries().len(), 2);
 //! # Ok::<(), quasar_ui::UiError>(())
 //! ```
 pub mod access;
 pub mod console;
 pub mod dock;
 mod events;
+mod focus;
 mod icon;
 mod interact;
+mod layout;
 mod line;
 mod list_rows;
 mod locale;
@@ -57,11 +59,14 @@ mod number;
 mod overflow;
 mod paint;
 mod paint_scope;
+mod paint_widgets;
 mod picture;
 mod pointer;
 pub mod property;
+mod rebuild;
 mod scroll_bar;
 mod section;
+mod select;
 mod shorten;
 mod slider;
 mod sprite;
@@ -69,6 +74,7 @@ mod text_area;
 mod theme;
 pub mod tree;
 mod ui;
+mod values;
 pub mod viewport;
 #[cfg(feature = "viewport-gpu")]
 pub mod viewport_target;
@@ -79,6 +85,9 @@ pub use access::{
     AccessTextRun, AccessTree, AccessUpdate,
 };
 pub use events::{UiInputEvent, UiKey};
+pub use focus::{
+    DirectionalNavigator, FocusAnchor, FocusDirection, FocusNavigation, FocusNavigator,
+};
 pub use icon::{Icon, IconImage};
 pub use interact::DRAG_THRESHOLD;
 pub use line::{
@@ -102,12 +111,7 @@ pub use shorten::{shorten_lines, shorten_text};
 pub use slider::{SliderKeys, SliderOptions};
 pub use sprite::{SliceMode, SlicePiece, SpriteSlice, SpriteStyle, ThemeSprites, nine_slice};
 pub use theme::{Color, SelectionStyle, TextStyle, Theme};
-pub use ui::{
-    DirectionalNavigator, FocusAnchor, FocusDirection, FocusNavigation, FocusNavigator,
-    HoverPolicy, Ui, UiError, UiNode, UiResult,
-};
-#[allow(deprecated)]
-pub use widget::TextWrap;
+pub use ui::{HoverPolicy, Ui, UiError, UiNode, UiResult};
 pub use widget::{
     ActionId, Align, Anchor, Border, Gradient, LabelWrap, Layer, LayoutEntry, LayoutItem, Length,
     MonospaceMeasure, NodeId, NodeStyle, PanelLayout, RichSpan, StackDirection, TextLook,

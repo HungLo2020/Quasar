@@ -1,7 +1,7 @@
 //! Lists whose rows have an indent, a fold arrow, icons, a colour and more
 //! than one selection: trees, layers, files.
 use crate::math::{Rect, Vec2};
-use crate::paint::PaintCommand;
+use crate::paint::{PaintCommand, line_top};
 use crate::theme::{Color, TextStyle};
 use crate::tree::TreeDrop;
 use crate::widget::{NodeId, Widget};
@@ -143,7 +143,7 @@ impl Ui {
                 color: theme.selection,
             });
         }
-        let color = row.color.unwrap_or(color);
+        let color = row.color.filter(|_| node.enabled).unwrap_or(color);
         let mut x = rect.x + (theme.padding + row.indent) * scale;
         if let Some(open) = row.open {
             self.paint_icon(out, &arrow(open), rect, x, color);
@@ -164,7 +164,7 @@ impl Ui {
         self.text(
             out,
             x,
-            rect.y + (rect.height - font).max(0.0) * 0.5,
+            line_top(measure, rect, TextStyle::Body, font),
             &shown,
             font,
             TextStyle::Body,

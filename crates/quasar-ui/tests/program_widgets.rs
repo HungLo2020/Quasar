@@ -253,6 +253,36 @@ fn a_number_box_steps_with_keys_and_buttons() {
 }
 
 #[test]
+fn double_clicks_in_a_number_box_follow_the_ui() {
+    // The word under the pointer, or only the caret there.
+    for (interval, selected) in [(0.05, false), (2.0, true)] {
+        let mut unnamed = number_box(1234.0, 1.0, 0);
+        if let Widget::NumberInput { label, .. } = &mut unnamed {
+            *label = UiText::literal("");
+        }
+        let (mut ui, id) = one(unnamed, wide());
+        ui.set_double_click(quasar_ui::DoubleClick {
+            interval,
+            ..Default::default()
+        });
+        ui.focus(Some(id));
+        step(&mut ui, UiInput::default());
+        let r = rect(&ui, id);
+        let at = Vec2::new(r.x + ui.theme().padding + 20.0, r.center().y);
+        click(&mut ui, at);
+        step_for(&mut ui, UiInput::default(), 0.3);
+        click(&mut ui, at);
+        step(&mut ui, typed("5"));
+        let enter = UiInput {
+            activate: true,
+            ..UiInput::default()
+        };
+        let now = numbers(&step(&mut ui, enter));
+        assert_eq!(now == [5.0], selected, "{now:?}");
+    }
+}
+
+#[test]
 fn a_number_box_keeps_digits_it_does_not_show() {
     let (mut ui, id) = one(number_box(4.4, 1.0, 0), wide());
     assert!(texts(&ui).contains(&"4".to_owned()));

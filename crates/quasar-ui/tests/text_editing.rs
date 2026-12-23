@@ -373,3 +373,63 @@ fn held_state_carries_between_frames() {
     apply(&mut ui, &[text("x")]);
     assert_eq!(state(&ui, id).0, "xabc");
 }
+
+#[test]
+fn a_composition_stays_until_it_changes_or_ends() {
+    let (mut ui, id) = field("ab");
+    let composing = |ui: &Ui| {
+        let node = ui.node(id).unwrap();
+        (node.preedit.clone(), node.preedit_cursor)
+    };
+    let preedit = |text: &str, cursor| UiInputEvent::Preedit {
+        text: text.into(),
+        cursor,
+    };
+    apply(&mut ui, &[preedit("かな", 1)]);
+    for _ in 0..2 {
+        apply(&mut ui, &[]);
+        assert_eq!(composing(&ui), ("かな".into(), 1), "nothing new");
+    }
+    apply(&mut ui, &[UiInputEvent::PointerMoved(Vec2::new(1.0, 1.0))]);
+    assert_eq!(composing(&ui).0, "かな");
+    apply(&mut ui, &[text("仮名")]);
+    assert_eq!(composing(&ui).0, "", "a commit ends it");
+    assert_eq!(state(&ui, id).0, "ab仮名");
+    // Another field doesn't take it over.
+    apply(&mut ui, &[preedit("か", 1)]);
+    ui.focus(None);
+    apply(&mut ui, &[]);
+    ui.focus(Some(id));
+    apply(&mut ui, &[]);
+    assert_eq!(composing(&ui).0, "");
+}
+
+#[test]
+fn typing_only_rejected_characters_keeps_the_selection() {
+    let mut line = LineEditor::new("123").with_filter(filter_digits);
+    line.select_all();
+    let edit = line.apply_events(&[text("abc")], M);
+    assert!(!edit.changed);
+    assert_eq!(line.selected_text(), "123");
+    line.apply_events(&[text("a7")], M);
+    assert_eq!(line.text(), "7");
+}
+
+#[test]
+fn arrows_go_to_the_ends_of_a_selection() {
+    let select = || {
+        let mut line = LineEditor::new("one two three");
+        line.set_cursor(7);
+        line.drag(4);
+        line
+    };
+    for (arrow, cursor) in [(UiKey::Left, 4), (UiKey::Right, 7)] {
+        let mut line = select();
+        line.apply_events(&[key(arrow)], M);
+        assert_eq!((line.cursor(), line.anchor()), (cursor, cursor));
+    }
+    // By word it goes on from the caret.
+    let mut line = select();
+    line.apply_events(&[ctrl(UiKey::Left)], M);
+    assert_eq!((line.cursor(), line.anchor()), (0, 0));
+}

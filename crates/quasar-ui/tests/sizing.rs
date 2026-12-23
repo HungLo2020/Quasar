@@ -129,3 +129,149 @@ fn rich_text_wraps_words_key_caps_and_images() {
     assert!(many.height > one.height * 2.0, "wraps into rows: {many:?}");
     assert_eq!(ui.missing_keys(), vec!["prompt.skip".to_string()]);
 }
+
+fn panel_of(layout: PanelLayout, padding: f32, scrollable: bool) -> Widget {
+    Widget::Panel {
+        layout,
+        padding: Edges::all(padding),
+        clip: scrollable,
+        scrollable,
+    }
+}
+
+const fn column(gap: f32) -> PanelLayout {
+    PanelLayout::Stack {
+        direction: StackDirection::Vertical,
+        gap,
+    }
+}
+
+/// `count` spacers of 40 by 20 in an automatic panel at the top left.
+fn spacers(
+    layout: PanelLayout,
+    padding: f32,
+    count: usize,
+) -> (Ui, quasar_ui::NodeId, Vec<quasar_ui::NodeId>) {
+    let mut ui = Ui::new(Theme::modern());
+    let widget = panel_of(layout, padding, false);
+    let root = ui.add_root(widget, LayoutItem::auto(), Layer::Normal, false);
+    let item = LayoutItem::size(Length::fixed(40.0), Length::fixed(20.0));
+    let ids = (0..count)
+        .map(|_| ui.add_child(root, Widget::Spacer, item).unwrap())
+        .collect();
+    (ui, root, ids)
+}
+
+fn lay_out(ui: &mut Ui) {
+    let view = Rect::new(0.0, 0.0, 800.0, 600.0);
+    ui.layout(view, 1.0, Edges::ZERO, &MonospaceMeasure);
+}
+
+#[test]
+fn a_grid_with_hidden_rows_measures_as_it_is_laid_out() {
+    let layout = PanelLayout::Grid {
+        columns: 1,
+        gap: 4.0,
+    };
+    let (mut ui, root, ids) = spacers(layout, 0.0, 4);
+    let row = ui.theme().row_height;
+    assert!(row > 20.0, "rows are at least as high as the theme says");
+    // The first row, and one in the middle.
+    ui.set_visible(ids[0], false).unwrap();
+    ui.set_visible(ids[2], false).unwrap();
+    lay_out(&mut ui);
+    assert_eq!(rect(&ui, root).height, row * 4.0 + 4.0 * 3.0);
+    assert!(rect(&ui, ids[3]).bottom() <= rect(&ui, root).bottom());
+}
+
+#[test]
+fn an_automatic_panel_has_room_for_margins() {
+    let absolute = PanelLayout::Absolute;
+    let grid = PanelLayout::Grid {
+        columns: 1,
+        gap: 0.0,
+    };
+    for layout in [column(0.0), absolute, grid] {
+        let (mut ui, root, ids) = spacers(layout, 0.0, 1);
+        let item = LayoutItem::size(Length::fixed(40.0), Length::fixed(50.0));
+        ui.set_layout_item(ids[0], item.with_margin(Edges::all(8.0)))
+            .unwrap();
+        lay_out(&mut ui);
+        assert_eq!(rect(&ui, ids[0]), Rect::new(8.0, 8.0, 40.0, 50.0));
+        assert_eq!(
+            rect(&ui, root),
+            Rect::new(0.0, 0.0, 56.0, 66.0),
+            "{layout:?}"
+        );
+    }
+}
+
+#[test]
+fn hidden_children_leave_no_gaps_in_an_automatic_stack() {
+    let (mut ui, root, ids) = spacers(column(8.0), 0.0, 5);
+    for id in &ids[1..] {
+        ui.set_visible(*id, false).unwrap();
+    }
+    lay_out(&mut ui);
+    assert_eq!(rect(&ui, root).height, 20.0);
+}
+
+#[test]
+fn a_panel_scrolls_until_its_last_child_is_at_the_inner_edge() {
+    let grid = PanelLayout::Grid {
+        columns: 1,
+        gap: 6.0,
+    };
+    for (layout, padding) in [(column(0.0), 16.0), (column(8.0), 0.0), (grid, 10.0)] {
+        let mut ui = Ui::new(Theme::modern());
+        let root = ui.add_root(
+            panel_of(layout, padding, true),
+            LayoutItem::size(Length::fixed(200.0), Length::fixed(100.0)),
+            Layer::Normal,
+            false,
+        );
+        let item = LayoutItem::size(Length::Fill, Length::fixed(40.0));
+        let ids: Vec<_> = (0..10)
+            .map(|_| ui.add_child(root, Widget::Spacer, item).unwrap())
+            .collect();
+        lay_out(&mut ui);
+        ui.set_scroll(root, quasar_ui::Vec2::new(0.0, 1e6)).unwrap();
+        lay_out(&mut ui);
+        let last = rect(&ui, ids[9]).bottom();
+        assert_eq!(last, 100.0 - padding, "{layout:?}");
+        // What fits exactly doesn't scroll.
+        for id in &ids[2..] {
+            ui.remove(*id).unwrap();
+        }
+        let two = 80.0 + if padding == 0.0 { 8.0 } else { 6.0 } + padding * 2.0;
+        let item = LayoutItem::size(Length::fixed(200.0), Length::fixed(two));
+        ui.set_layout_item(root, item).unwrap();
+        lay_out(&mut ui);
+        ui.set_scroll(root, quasar_ui::Vec2::new(0.0, 1e6)).unwrap();
+        assert_eq!(ui.node(root).unwrap().scroll.y, 0.0, "{layout:?}");
+    }
+}
+
+#[test]
+fn only_fill_takes_what_is_left() {
+    let mut ui = Ui::new(Theme::modern());
+    let root = ui.add_root(
+        panel_of(column(0.0), 0.0, false),
+        LayoutItem::size(Length::fixed(200.0), Length::fixed(100.0)),
+        Layer::Normal,
+        false,
+    );
+    let mut add = |width, height| {
+        ui.add_child(root, Widget::Spacer, LayoutItem::size(width, height))
+            .unwrap()
+    };
+    let shut = add(Length::fixed(0.0), Length::fixed(0.0));
+    let empty = add(Length::Auto, Length::Auto);
+    let rest = add(Length::Fill, Length::Fill);
+    let last = add(Length::fixed(50.0), Length::fixed(30.0));
+    lay_out(&mut ui);
+    assert_eq!(rect(&ui, shut), Rect::new(0.0, 0.0, 0.0, 0.0));
+    assert_eq!(rect(&ui, empty).height, 0.0);
+    assert_eq!(rect(&ui, rest), Rect::new(0.0, 0.0, 200.0, 70.0));
+    assert_eq!(rect(&ui, last), Rect::new(0.0, 70.0, 50.0, 30.0));
+}

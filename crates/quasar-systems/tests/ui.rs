@@ -862,3 +862,27 @@ fn text_can_be_written_in_letters_of_a_picture() {
     // The shadow is one of the font's pixels away.
     assert_eq!(places.collect::<Vec<_>>(), [r.x + 2.0, r.x]);
 }
+
+#[test]
+fn a_long_choice_shows_the_options_around_the_chosen_one() {
+    let mut app = app();
+    let names: Vec<String> = (0..60).map(|i| format!("Option {i}")).collect();
+    let names = names.iter().map(String::as_str);
+    let panel = app
+        .world_mut()
+        .spawn((UiPanel::menu(), UiPlace::at(UiAnchor::Center)))
+        .with_child(UiChoice::new(names, 40, "language"))
+        .id();
+    frame(&mut app);
+    assert_eq!(screen(&app).menu(), Some(panel));
+    play(&mut app, "tap ArrowDown; tap Enter");
+    let drawing = drawn(&mut app);
+    let texts = drawing.shapes.iter().filter_map(|s| match &s.shape {
+        UiShape::Text { text, .. } if text.starts_with("Option") => Some(text.as_str()),
+        _ => None,
+    });
+    let texts: Vec<_> = texts.collect();
+    assert!(texts.len() > 5 && texts.len() < 60, "{texts:?}");
+    // In the control itself and in its list.
+    assert_eq!(texts.iter().filter(|t| **t == "Option 40").count(), 2);
+}

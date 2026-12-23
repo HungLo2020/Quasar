@@ -199,12 +199,13 @@ impl Ui {
         self.sync_number_edit(frame);
     }
 
-    /// A press on box `id` (already focused).
+    /// A press on box `id` (already focused); `double` for a double-click.
     pub(crate) fn press_number(
         &mut self,
         id: NodeId,
         pointer: Vec2,
         shift: bool,
+        double: bool,
         measure: &dyn TextMeasure,
         frame: &mut UiFrame,
     ) {
@@ -226,12 +227,12 @@ impl Ui {
         self.sync_number_edit(frame);
         if parts.field.contains(pointer) {
             let index = self.number_index_at(id, pointer, measure);
-            let time = self.time;
             if let (Some(index), Some(edit)) = (index, &mut self.number_edit) {
                 // The first click selects the number, so typing replaces it.
                 if !fresh || shift {
-                    edit.line.press(index, shift, time);
-                    self.text_drag = Some(id);
+                    let word = double && !shift;
+                    edit.line.place(index, shift, word);
+                    self.text_drag = (!word).then_some(id);
                 }
             }
         }

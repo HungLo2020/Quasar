@@ -124,8 +124,8 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
   thumb brings it there (`jumps`) or only takes hold of it.
   A game that paints its nodes itself finds them in `Ui::shown_scroll_bars`.
 - Panels with `scrollable` clamp `scroll` to the content extent and report
-  `content_size`, measured without the current scroll, so the range is the
-  same wherever the panel is scrolled; scrolling never grows unbounded memory.
+  `content_size` (padding included), measured without the current scroll, so
+  the range is the same wherever the panel is scrolled; scrolling never grows unbounded memory.
 - Layout is deterministic and bounded; invalid or non-finite values are clamped
   or rejected rather than propagated into draw commands.
 - `Layer::{Normal, Overlay, Hud}` is preserved on every `LayoutEntry`, so games
@@ -141,7 +141,7 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
 | `Button` | Keyboard activation or pointer release over original target → `Pressed(ActionId)` | yes |
 | `Slider` | Bounded/stepped float; drag and arrow keys → `Changed` (see [Sliders](#sliders)) | yes |
 | `Checkbox` | Boolean toggle → `Changed(Bool)` | yes |
-| `Select` | One-of-many choice with a chevron; a click or Enter opens a drop-down of its options (mouse, arrows, Enter, Escape) → `Changed(UInt)`; `Ui::open_select`, `set_open_select`, `select_option_rect` | yes |
+| `Select` | One-of-many choice with a chevron; a click or Enter opens a drop-down of its options (mouse, arrows, Enter, Escape), which scrolls when the window is too small for all → `Changed(UInt)`; `Ui::open_select`, `set_open_select`, `select_option_rect` | yes |
 | `Tabs` | One-of-many tab row → `Changed(UInt)` | yes |
 | `TextInput` | Committed text, cursor/anchor, max length, password | yes |
 | `NumberInput` | A number to type or step, kept within limits (see [Number boxes](#number-boxes)) → `Changed(Number)` | yes |
@@ -149,7 +149,7 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
 | `Section` | A heading that opens and closes the panel under it (see [Sections](#sections)) → `Changed(Bool)` | yes |
 | `Progress` | Read-only bar. `Ui::set_progress(id, Some(0.4))` fills it; `None` shows that the total is unknown, with a part that moves to and fro | no |
 | `Image` | Texture id, optional source rect, size, tint (white icons in a player's colour); or a picture from a file with `Ui::set_picture` (see [Pictures from files](desktop-programs.md#pictures-from-files)) | no |
-| `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view; `Ui::list_scroll`, `set_list_scroll`, `show_list_row`, `scroll_list_to`, `list_at_end` | yes |
+| `List` | Selectable rows that fill the list's height, scroll with the wheel and keep the keyboard selection in view; `Ui::list_scroll`, `set_list_scroll`, `scroll_list_to`, `list_at_end` | yes |
 | `VirtualList` | Many thousands of rows of a fixed height; paints only the rows in view (`Ui::visible_rows`, `scroll_to_row`) as slots the game fills | yes |
 | `RichText` | Words, key caps and inline images in wrapped rows (see [Rich text](#rich-text)) | no |
 | `Custom` | A cell the game paints itself (item slot, model preview, map) that still takes part in layout, clipping, hit tests and pointer events | when `focusable` |
@@ -194,7 +194,9 @@ geometry. For letters drawn on a sheet, `render2d` has `PictureText`
   place in the focus order or the one before it. The anchor clears once
   focus lands on a node or the pointer moves, presses or scrolls.
   Activation does nothing while anchored; a game that wants Enter to act on
-  the removed widget reads `Ui::focus_anchor()` itself. A game that builds a
+  the removed widget reads `Ui::focus_anchor()` itself. A focused widget that
+  is hidden or disabled, itself or through a parent, loses the focus in the same
+  way at the next layout, and the update says `FocusChanged(None)`. A game that builds a
   fresh `Ui` instead carries `old.focus_memory()` over with
   `new.set_focus_anchor(..)`.
 - `Ui::set_tooltip` shows more about a node under the pointer, and with
@@ -277,7 +279,8 @@ text that slides as something that moves.
   With `on_focus`, a click or Tab on the slider starts it too.
   `Ui::slider_editing` tells which one is edited. Its handle has the focused
   picture meanwhile, and before that the track has.
-- `key_step` is how far a key press moves the value. A drag still snaps to `step`.
+- `key_step` is how far a key press moves the value: Left, Right and Enter,
+  which starts over from the end. A drag and a screen reader snap to `step`.
 
 ### Reflowing grids
 
@@ -378,6 +381,7 @@ shared 2D canvas between the game pass and presentation.
 | `render2d` | no | `UiRenderer`, `BitmapTextMeasure`, `PictureText` |
 | `config` | no | `config_to_value`, `value_to_config` |
 | `serde` | no | `Theme` serialization |
+| `math` | no | `Vec2` to and from `quasar_math::Vec2`, `Rect::min`, `max` and `from_min_max`; on in the `quasar` crate with its `math` |
 | `text` | no | `ShapedTextMeasure`, `UiTextStyles` |
 | `text-render2d` | no | `TextRenderer` GPU widget text |
 | `icons` | no | Named icons on buttons, labels and menu items ([guide](desktop-programs.md#icons)) |
@@ -565,17 +569,16 @@ Desktop apps install changed bindings through
   follow `Theme::modal_outline`.
 - Slider contents sit inside `Theme::control_inset`, clear of the focus
   outline.
-- `quasar_ui::TextWrap` is now `LabelWrap` (the old name is a deprecated
-  alias) so it no longer collides with `quasar_text::TextWrap`; `From`
-  converts between them.
 
 ## Per-widget colours and styles
 
 `Ui::set_colors(node, Some(WidgetColors { .. }))` overrides the colours a
 widget paints with: text (labels of any style and control text), accent,
-a button's fill at rest, hovered and pressed, and track/fill for checkboxes,
-sliders, progress bars and fields. `Ui::set_text_color` sets just the text,
-for example rarity-coloured item names. A node's `NodeStyle` background now
+the fill of a button, select or binding at rest, hovered or focused, and pressed,
+and track/fill for checkboxes, sliders, progress bars and fields.
+`Ui::set_text_color` sets just the text, for example rarity-coloured item names.
+A widget turned off with `Ui::set_enabled` paints its text in `Theme::disabled`,
+whatever its colours are. A node's `NodeStyle` background now
 paints beneath the widget and its border above it, so a coloured button
 border is always visible; a button whose style has a background paints no
 theme fill at rest, so the style shows through with hover and press tints

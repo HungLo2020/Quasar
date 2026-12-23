@@ -161,8 +161,11 @@ fn scrollable_panels_clamp_offsets_and_clip_children() {
         .find(|entry| entry.id == root)
         .unwrap();
     assert!(root_entry.clip.height <= 100.0);
-    let scrolled = ui.node(root).unwrap().scroll.y;
-    assert!(scrolled > 0.0);
+    // Twenty rows of 20, 19 gaps of 2 and a padding of 4 above and below.
+    let content = 20.0 * 20.0 + 19.0 * 2.0 + 8.0;
+    let root = ui.node(root).unwrap();
+    assert_eq!(root.scroll.y, content - 100.0);
+    assert_eq!(root.content_size.y, content);
 }
 
 #[test]
@@ -198,7 +201,7 @@ fn buttons_emit_actions_from_keyboard_and_mouse() {
         0.016,
     );
     assert_eq!(ui.focused(), Some(button));
-    assert!(!frame.events.is_empty() || frame.consumed);
+    assert!(frame.consumed && frame.consumed_keyboard);
     input = UiInput {
         activate: true,
         ..UiInput::default()
@@ -437,7 +440,7 @@ fn modal_scope_traps_focus_and_rebinding_consumes_input() {
         &MonospaceMeasure,
         0.016,
     );
-    assert!(frame.capturing || ui.is_capturing());
+    assert!(frame.capturing);
     assert!(
         frame
             .events

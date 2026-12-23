@@ -1,5 +1,5 @@
 //! Shaped text integration and optional GPU text rendering for widgets.
-use crate::{TextLook, TextMeasure, TextStyle, Vec2};
+use crate::{LabelWrap, TextLook, TextMeasure, TextStyle, Vec2};
 use quasar_text::{SharedLayout, TextEngine, TextStyle as TextFormat};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -212,6 +212,25 @@ impl TextMeasure for ShapedTextMeasure {
             )
     }
 
+    fn wrap_lines(&self, text: &str, style: TextStyle, size: f32, max_width: f32) -> Vec<String> {
+        let mut lines = Vec::new();
+        for paragraph in text.split('\n') {
+            let layout = (max_width.is_finite() && max_width > 0.0)
+                .then(|| self.wrapped_layout(paragraph, style, size, max_width))
+                .flatten();
+            let Some(layout) = layout else {
+                lines.push(paragraph.to_owned());
+                continue;
+            };
+            for line in layout.lines() {
+                let chars = paragraph.chars().skip(line.char_range.start);
+                let line: String = chars.take(line.char_range.len()).collect();
+                lines.push(line.trim_end().to_owned());
+            }
+        }
+        lines
+    }
+
     fn measure_wrapped(&self, text: &str, style: TextStyle, size: f32, max_width: f32) -> Vec2 {
         if !max_width.is_finite() || max_width <= 0.0 {
             return self.measure_style(text, style, size);
@@ -233,7 +252,7 @@ impl ShapedTextMeasure {
         max_width: f32,
     ) -> Option<SharedLayout> {
         let mut format = self.styles.format(style, size);
-        format.wrap = quasar_text::TextWrap::Word;
+        format.wrap = LabelWrap::Word.into();
         self.engine
             .borrow_mut()
             .layout(text, &format, Some(max_width))
@@ -244,15 +263,12 @@ impl ShapedTextMeasure {
 #[cfg(feature = "text-render2d")]
 mod gpu {
     use super::{ShapedTextMeasure, UiTextStyles};
-    use crate::paint::format_slider_value;
-    use crate::paint_scope::PaintPlace;
-    use crate::render2d::blended_rect;
-    use crate::{Color, LayoutEntry, Rect, TextLook, TextStyle, Ui, UiNode, Widget};
+    use crate::{Color, PaintCommand, TextLook, TextStyle, Ui};
     use quasar_render_2d::{
         Canvas, Color as RenderColor, Filter, Gpu, GpuTextAtlas, GraphicsResult,
         Rect as RenderRect, RenderState2D, Sprite, Textures,
     };
-    use quasar_text::{AtlasConfig, GlyphCache, SharedLayout, TextLayout, TextResult};
+    use quasar_text::{AtlasConfig, GlyphCache, TextLayout, TextResult};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -270,9 +286,13 @@ mod gpu {
         Base,
     }
 
-    /// Shaped UI text renderer. `prepare` warms text layouts and uploads changed
-    /// atlas pages; `draw_widget` appends glyph quads and editing decorations
-    /// through the caller's existing `Canvas`.
+    /// A text with its style, look and size in pixels.
+    pub(crate) type Run<'a> = (&'a str, TextStyle, TextLook, f32);
+
+    /// Draws text in shaped fonts, for [`crate::UiRenderer::enable_text`] and
+    /// for text that belongs to no widget ([`Self::draw_line`]). The glyphs
+    /// have to be in its textures by then: [`Self::prepare`] and
+    /// [`Self::prepare_lines`] see to that.
     pub struct TextRenderer {
         measure: ShapedTextMeasure,
         engine: Rc<RefCell<quasar_text::TextEngine>>,
@@ -318,6 +338,8 @@ mod gpu {
             &self.gpu
         }
 
+        /// Gets the glyphs of an interface into the textures. Call it once a
+        /// frame, after the update and before drawing.
         pub fn prepare(
             &mut self,
             state: &mut RenderState2D,
@@ -325,61 +347,18 @@ mod gpu {
             textures: &mut Textures,
             ui: &Ui,
         ) -> GraphicsResult<()> {
-            let scale = ui.scale();
-            for painted in ui.painted_nodes() {
-                let (entry, node) = (painted.entry, painted.node);
-                for (text, style, size) in self.texts(ui, node, entry, scale) {
-                    let format = self.measure.styles().format(style, size);
-                    let mut engine = self.engine.borrow_mut();
-                    if let Ok(layout) = engine.layout(&text, &format, None) {
-                        self.glyphs.warm(&mut engine, &layout);
-                    }
-                }
-                // Wrapped labels place glyphs at different positions than the
-                // single-line layout, so warm the exact layout `draw_widget`
-                // will use; otherwise new lines only appear a frame later.
-                if let Widget::Label {
+            let commands = ui.paint_list(&self.measure);
+            let runs = commands.iter().filter_map(|command| match command {
+                PaintCommand::Text {
                     text,
+                    size,
                     style,
-                    wrap: crate::LabelWrap::Word,
+                    look,
                     ..
-                } = &node.widget
-                {
-                    let size = ui.text_size(node, *style) * scale;
-                    if let Some(layout) = self.measure.wrapped_layout(
-                        ui.resolve_text(text),
-                        *style,
-                        size,
-                        entry.rect.width + 0.5,
-                    ) {
-                        let mut engine = self.engine.borrow_mut();
-                        self.glyphs.warm(&mut engine, &layout);
-                    }
-                }
-                // Rich text draws one run per row segment; warm those runs.
-                if let Widget::RichText { style, wrap, .. } = &node.widget {
-                    let size = ui.text_size(node, *style) * scale;
-                    let limit = match wrap {
-                        crate::LabelWrap::None => f32::INFINITY,
-                        crate::LabelWrap::Word | crate::LabelWrap::Shorten { .. } => {
-                            entry.rect.width
-                        }
-                    };
-                    let rich = ui.rich_layout(node, &self.measure, limit, scale);
-                    for item in &rich.items {
-                        let (run, look) = match &item.kind {
-                            crate::widget::RichKind::Text(run, _, look) => (run, *look),
-                            crate::widget::RichKind::Key(run) => (run, TextLook::PLAIN),
-                            crate::widget::RichKind::Image { .. } => continue,
-                        };
-                        if let Some(layout) = self.measure.layout_look(run, *style, look, size) {
-                            let mut engine = self.engine.borrow_mut();
-                            self.glyphs.warm(&mut engine, &layout);
-                        }
-                    }
-                }
-            }
-            self.gpu.sync(state, gal, textures, self.glyphs.atlas_mut())
+                } => Some((text.as_str(), *style, *look, *size)),
+                _ => None,
+            });
+            self.prepare_runs(state, gal, textures, runs)
         }
 
         /// Gets lines ready for [`Self::draw_line`], each with its style and
@@ -392,28 +371,34 @@ mod gpu {
             textures: &mut Textures,
             lines: impl IntoIterator<Item = (&'a str, TextStyle, f32)>,
         ) -> GraphicsResult<()> {
-            for (text, style, size) in lines {
-                self.warm(text, style, TextLook::PLAIN, size);
-            }
-            self.gpu.sync(state, gal, textures, self.glyphs.atlas_mut())
+            let plain = |(text, style, size)| (text, style, TextLook::PLAIN, size);
+            self.prepare_runs(state, gal, textures, lines.into_iter().map(plain))
         }
 
-        /// Makes the glyphs of a run, for the next upload.
-        pub(crate) fn warm(&mut self, text: &str, style: TextStyle, look: TextLook, size: f32) {
-            if let Some(layout) = self.measure.layout_look(text, style, look, size) {
-                let mut engine = self.engine.borrow_mut();
-                self.glyphs.warm(&mut engine, &layout);
-            }
-        }
-
-        /// Uploads what was made since the last time.
-        pub(crate) fn upload(
+        pub(crate) fn prepare_runs<'a>(
             &mut self,
             state: &mut RenderState2D,
             gal: &Gpu,
             textures: &mut Textures,
+            runs: impl Iterator<Item = Run<'a>>,
         ) -> GraphicsResult<()> {
+            let runs: Vec<_> = runs.collect();
+            self.warm(&runs);
+            if self.glyphs.atlas().is_full() {
+                // Room for what shows now; the rest comes back when it does.
+                self.glyphs.clear();
+                self.warm(&runs);
+            }
             self.gpu.sync(state, gal, textures, self.glyphs.atlas_mut())
+        }
+
+        fn warm(&mut self, runs: &[Run]) {
+            for &(text, style, look, size) in runs {
+                if let Some(layout) = self.measure.layout_look(text, style, look, size) {
+                    let mut engine = self.engine.borrow_mut();
+                    self.glyphs.warm(&mut engine, &layout);
+                }
+            }
         }
 
         /// Draws a line that [`Self::prepare_lines`] got ready, with its top
@@ -469,609 +454,6 @@ mod gpu {
             }
         }
 
-        /// Draws all text belonging to one widget. Returns false for widgets
-        /// without text so the caller can use its bitmap path.
-        /// Appends one widget's glyphs and decorations; `false` when the
-        /// renderer has no atlas yet (the caller falls back to the bitmap
-        /// font). Uses the node's [`crate::WidgetColors`].
-        pub fn draw_widget(
-            &mut self,
-            canvas: &mut Canvas,
-            ui: &Ui,
-            node: &UiNode,
-            entry: &LayoutEntry,
-        ) -> bool {
-            let paint =
-                crate::widget::Paint::new(ui.theme(), node.colors.as_ref(), node.style.as_ref());
-            let place = PaintPlace::flat(entry);
-            self.draw_widget_with(canvas, ui, node, entry, &place, &paint)
-        }
-
-        pub(crate) fn draw_widget_with(
-            &mut self,
-            canvas: &mut Canvas,
-            ui: &Ui,
-            node: &UiNode,
-            entry: &LayoutEntry,
-            place: &PaintPlace,
-            paint: &crate::widget::Paint,
-        ) -> bool {
-            if self.gpu.page_count() == 0 {
-                return false;
-            }
-            let theme = ui.theme();
-            let scale = ui.scale();
-            let rect = to_rect(entry.rect);
-            let padding = theme.padding * scale;
-            let font = ui.text_size(node, TextStyle::Body) * scale;
-            let small = ui.text_size(node, TextStyle::Small) * scale;
-            match &node.widget {
-                Widget::Label {
-                    text, style, wrap, ..
-                } => {
-                    let size = ui.text_size(node, *style) * scale;
-                    let layout = match wrap {
-                        // Drawn line by line, like the other cut text.
-                        crate::LabelWrap::Shorten { .. } => return false,
-                        crate::LabelWrap::None => self.layout(ui.resolve_text(text), *style, size),
-                        crate::LabelWrap::Word => self.measure.wrapped_layout(
-                            ui.resolve_text(text),
-                            *style,
-                            size,
-                            rect.width + 0.5,
-                        ),
-                    };
-                    let Some(layout) = layout else {
-                        return true;
-                    };
-                    let y = rect.y + (rect.height - layout.height()).max(0.0) * 0.5;
-                    self.draw_layout(canvas, &layout, rect.x, y, paint.color(*style));
-                    true
-                }
-                Widget::Button { text, .. } => {
-                    let fill = if node.state.pressed {
-                        paint.button_active
-                    } else if node.state.hovered || node.state.focus_t > 0.5 {
-                        paint.button_hover
-                    } else {
-                        paint.button
-                    };
-                    crate::render2d::fill_rounded(canvas, entry.rect, fill, paint.radius * scale);
-                    let look = (TextStyle::Body, font);
-                    let text = ui.resolve_text(text);
-                    let fitted = ui.fit_centered(node, &self.measure, text, look, entry.rect);
-                    let color = if node.enabled || paint.text.a == 0 {
-                        paint.text
-                    } else {
-                        theme.disabled
-                    };
-                    self.draw_fitted(canvas, place, &fitted, look, entry.rect, color);
-                    if node.state.focus_t > 0.01 {
-                        focus_border(canvas, rect, theme.focus, theme.focus_width * scale);
-                    }
-                    true
-                }
-                Widget::Slider {
-                    label,
-                    value,
-                    min,
-                    max,
-                    step,
-                    ..
-                } => {
-                    let inner = to_rect(
-                        entry
-                            .rect
-                            .inset(crate::Edges::all(theme.control_inset * scale)),
-                    );
-                    let track = RenderRect::new(
-                        inner.x,
-                        inner.y + inner.height - 5.0 * scale,
-                        inner.width,
-                        4.0 * scale,
-                    );
-                    canvas.rect(track, render_color(paint.track));
-                    let fraction = if *max > *min {
-                        ((*value - *min) / (*max - *min)).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    canvas.rect(
-                        RenderRect::new(track.x, track.y, track.width * fraction, track.height),
-                        render_color(paint.fill),
-                    );
-                    let knob = 6.0 * scale;
-                    canvas.rect(
-                        RenderRect::new(
-                            track.x + track.width * fraction - knob * 0.5,
-                            track.y - knob * 0.5,
-                            knob,
-                            knob,
-                        ),
-                        render_color(if node.state.focus_t > 0.5 {
-                            theme.focus
-                        } else {
-                            paint.accent
-                        }),
-                    );
-                    let label = ui.resolve_text(label);
-                    if node.slider.centered {
-                        let look = (TextStyle::Body, font);
-                        let fitted = ui.fit_centered(node, &self.measure, label, look, entry.rect);
-                        let color = if node.enabled || paint.text.a == 0 {
-                            paint.text
-                        } else {
-                            theme.disabled
-                        };
-                        self.draw_fitted(canvas, place, &fitted, look, entry.rect, color);
-                    } else {
-                        let look = (TextStyle::Small, small);
-                        let value_text = format_slider_value(*value, *step);
-                        let inner: Rect = inner.into();
-                        let room = ui.slider_label_room(&self.measure, inner, &value_text, small);
-                        let fitted =
-                            ui.fit_text(node, &self.measure, label, look, inner.x, room, false);
-                        // Without height it stays at the top.
-                        let top = Rect::new(inner.x, inner.y, inner.width, 0.0);
-                        self.draw_fitted(canvas, place, &fitted, look, top, paint.dim_text);
-                        if let Some(layout) = self.layout(&value_text, look.0, small) {
-                            let x = inner.right() - layout.width();
-                            self.draw_layout(canvas, &layout, x, inner.y, paint.text);
-                        }
-                    }
-                    let _ = (min, max);
-                    if node.state.focus_t > 0.01 {
-                        focus_border(canvas, rect, theme.focus, theme.focus_width * scale);
-                    }
-                    true
-                }
-                Widget::Checkbox { label, checked, .. } => {
-                    let box_size = (rect.height - 4.0 * scale).max(8.0);
-                    let box_rect =
-                        RenderRect::new(rect.x, rect.y + 2.0 * scale, box_size, box_size);
-                    canvas.rect(box_rect, render_color(paint.track));
-                    if *checked {
-                        canvas.rect(
-                            RenderRect::new(
-                                box_rect.x + 3.0 * scale,
-                                box_rect.y + 3.0 * scale,
-                                (box_size - 6.0 * scale).max(1.0),
-                                (box_size - 6.0 * scale).max(1.0),
-                            ),
-                            render_color(paint.fill),
-                        );
-                    }
-                    let look = (TextStyle::Body, font);
-                    let x = rect.x + box_size + 6.0 * scale;
-                    let width = (entry.rect.right() - x).max(0.0);
-                    let room = Rect::new(x, rect.y, width, rect.height);
-                    let label = ui.resolve_text(label);
-                    let fitted = ui.fit_text(node, &self.measure, label, look, x, room, false);
-                    self.draw_fitted(canvas, place, &fitted, look, entry.rect, paint.text);
-                    if node.state.focus_t > 0.01 {
-                        focus_border(canvas, rect, theme.focus, theme.focus_width * scale);
-                    }
-                    true
-                }
-                Widget::Select {
-                    label,
-                    options,
-                    selected,
-                    ..
-                } => {
-                    crate::render2d::fill_rounded(
-                        canvas,
-                        entry.rect,
-                        paint.button,
-                        paint.radius * scale,
-                    );
-                    if let Some(layout) = self.layout(ui.resolve_text(label), TextStyle::Body, font)
-                    {
-                        self.draw_layout(
-                            canvas,
-                            &layout,
-                            rect.x + padding,
-                            rect.y + padding,
-                            paint.text,
-                        );
-                    }
-                    // A down-pointing chevron says the options open in a list.
-                    let chevron = 14.0 * scale;
-                    for step in 0..4 {
-                        let half = (4.0 - step as f32) * scale;
-                        canvas.rect(
-                            RenderRect::new(
-                                rect.x + rect.width - padding - 4.0 * scale - half,
-                                rect.y + rect.height * 0.5 - 2.0 * scale
-                                    + step as f32 * 1.5 * scale,
-                                half * 2.0,
-                                1.5 * scale,
-                            ),
-                            render_color(paint.dim_text),
-                        );
-                    }
-                    if let Some(option) = options.get(*selected)
-                        && let Some(layout) =
-                            self.layout(ui.resolve_text(option), TextStyle::Body, font)
-                    {
-                        self.draw_layout(
-                            canvas,
-                            &layout,
-                            rect.x + rect.width - layout.width() - padding - chevron,
-                            rect.y + padding,
-                            paint.accent,
-                        );
-                    }
-                    if node.state.focus_t > 0.01 {
-                        focus_border(canvas, rect, theme.focus, theme.focus_width * scale);
-                    }
-                    true
-                }
-                Widget::Tabs { tabs, selected, .. } => {
-                    let width = rect.width / tabs.len().max(1) as f32;
-                    for (index, tab) in tabs.iter().enumerate() {
-                        let tab_rect = RenderRect::new(
-                            rect.x + index as f32 * width,
-                            rect.y,
-                            width,
-                            rect.height,
-                        );
-                        if index == *selected {
-                            canvas.rect(tab_rect, render_color(theme.selection));
-                        }
-                        let look = (TextStyle::Body, font);
-                        let (text, tab_rect) = (ui.resolve_text(tab), tab_rect.into());
-                        let fitted = ui.fit_centered(node, &self.measure, text, look, tab_rect);
-                        let color = if index == *selected {
-                            paint.accent
-                        } else {
-                            paint.dim_text
-                        };
-                        self.draw_fitted(canvas, place, &fitted, look, tab_rect, color);
-                    }
-                    if node.state.focus_t > 0.01 {
-                        focus_border(canvas, rect, theme.focus, theme.focus_width * scale);
-                    }
-                    true
-                }
-                Widget::TextInput {
-                    text,
-                    placeholder,
-                    cursor,
-                    anchor,
-                    password,
-                    ..
-                } => {
-                    canvas.rect(rect, render_color(paint.track));
-                    let empty = text.is_empty();
-                    let value = if empty {
-                        ui.resolve_text(placeholder).to_owned()
-                    } else if *password {
-                        "*".repeat(text.chars().count())
-                    } else {
-                        text.clone()
-                    };
-                    let Some(layout) = self.layout(&value, TextStyle::Body, font) else {
-                        return true;
-                    };
-                    let inner = RenderRect::new(
-                        rect.x + padding,
-                        rect.y + padding * 0.5,
-                        (rect.width - padding * 2.0).max(1.0),
-                        (rect.height - padding).max(1.0),
-                    );
-                    canvas.set_clip(Some(place.clip_to(inner.into()).into()));
-                    let scroll = node.text_scroll;
-                    let origin_x = inner.x - scroll;
-                    let origin_y = rect.y + (rect.height - layout.height()).max(0.0) * 0.5;
-                    let color = if empty {
-                        paint.dim_text.lerp(paint.track, 0.45)
-                    } else {
-                        paint.text
-                    };
-                    let selected = (!empty && node.state.focus_t > 0.01)
-                        .then(|| layout.selection_rects(*anchor, *cursor));
-                    let select = |canvas: &mut Canvas| {
-                        for part in selected.iter().flatten() {
-                            let x = origin_x + part.x;
-                            let y = origin_y + part.y;
-                            let rect = RenderRect::new(x, y, part.width, part.height);
-                            blended_rect(canvas, rect, theme.selection_look());
-                        }
-                    };
-                    let over = theme.text_selection.over_text;
-                    if !over {
-                        select(canvas);
-                    }
-                    self.draw_layout(canvas, &layout, origin_x, origin_y, color);
-                    if over {
-                        select(canvas);
-                    }
-                    if node.state.focus_t > 0.5 && ui.caret_visible(node.id) {
-                        let caret = layout.caret(*cursor);
-                        let rect = RenderRect::new(
-                            origin_x + caret.x,
-                            origin_y + caret.top,
-                            1.0,
-                            caret.height.max(1.0),
-                        );
-                        blended_rect(canvas, rect, theme.caret_look());
-                        if !node.preedit.is_empty()
-                            && let Some(preedit) = self.layout(&node.preedit, TextStyle::Body, font)
-                        {
-                            let x = origin_x + caret.x;
-                            self.draw_layout(canvas, &preedit, x, origin_y, paint.accent);
-                            canvas.rect(
-                                RenderRect::new(
-                                    x,
-                                    origin_y + caret.top + preedit.height() - 1.0,
-                                    preedit.width(),
-                                    1.0,
-                                ),
-                                RenderColor([paint.accent.r, paint.accent.g, paint.accent.b, 220]),
-                            );
-                        }
-                    }
-                    canvas.set_clip(Some(place.clip().into()));
-                    if node.state.focus_t > 0.01 {
-                        focus_border(canvas, rect, theme.focus, theme.focus_width * scale);
-                    }
-                    true
-                }
-                Widget::Progress { label, value, max } => {
-                    canvas.rect(rect, render_color(paint.track));
-                    let fill = ui.progress_fill(entry.rect, *value, *max);
-                    canvas.rect(to_rect(fill), render_color(paint.fill));
-                    if let Some(layout) =
-                        self.layout(ui.resolve_text(label), TextStyle::Small, small)
-                    {
-                        self.draw_layout(
-                            canvas,
-                            &layout,
-                            rect.x + padding,
-                            rect.y + padding,
-                            paint.text,
-                        );
-                    }
-                    true
-                }
-                Widget::List {
-                    items,
-                    selected,
-                    scroll,
-                    ..
-                } => {
-                    canvas.rect(rect, render_color(theme.panel));
-                    let row = theme.row_height * scale;
-                    let visible = crate::ui::list_visible_rows(rect.height, row);
-                    for (index, item) in items.iter().enumerate().skip(*scroll).take(visible) {
-                        let row_rect = RenderRect::new(
-                            rect.x,
-                            rect.y + (index - *scroll) as f32 * row,
-                            rect.width,
-                            row,
-                        );
-                        if index == *selected {
-                            canvas.rect(row_rect, render_color(theme.selection));
-                        }
-                        let shown = crate::shorten_text(
-                            &self.measure,
-                            ui.resolve_text(item),
-                            TextStyle::Body,
-                            font,
-                            rect.width - padding * 2.0,
-                        );
-                        if let Some(layout) = self.layout(&shown, TextStyle::Body, font) {
-                            let y = rect.y
-                                + (index - *scroll) as f32 * row
-                                + (row - layout.height()).max(0.0) * 0.5;
-                            self.draw_layout(canvas, &layout, rect.x + padding, y, paint.text);
-                        }
-                    }
-                    if node.state.focus_t > 0.01 {
-                        focus_border(canvas, rect, theme.focus, theme.focus_width * scale);
-                    }
-                    true
-                }
-                Widget::Binding { label, value, .. } => {
-                    crate::render2d::fill_rounded(
-                        canvas,
-                        entry.rect,
-                        paint.button,
-                        paint.radius * scale,
-                    );
-                    if let Some(layout) = self.layout(ui.resolve_text(label), TextStyle::Body, font)
-                    {
-                        self.draw_layout(
-                            canvas,
-                            &layout,
-                            rect.x + padding,
-                            rect.y + padding,
-                            paint.text,
-                        );
-                    }
-                    if let Some(layout) = self.layout(value, TextStyle::Body, font) {
-                        self.draw_layout(
-                            canvas,
-                            &layout,
-                            rect.x + rect.width - layout.width() - padding,
-                            rect.y + padding,
-                            paint.accent,
-                        );
-                    }
-                    if node.state.focus_t > 0.01 {
-                        focus_border(canvas, rect, theme.focus, theme.focus_width * scale);
-                    }
-                    true
-                }
-                _ => false,
-            }
-        }
-
-        /// Exactly the runs that will be painted.
-        fn painted_texts(
-            &self,
-            ui: &Ui,
-            node: &UiNode,
-            entry: &LayoutEntry,
-        ) -> Vec<(String, TextStyle, f32)> {
-            let mut commands = Vec::new();
-            ui.paint_widget(node, entry, &self.measure, &mut commands);
-            commands
-                .into_iter()
-                .filter_map(|command| match command {
-                    crate::PaintCommand::Text {
-                        text, size, style, ..
-                    } => Some((text, style, size)),
-                    _ => None,
-                })
-                .collect()
-        }
-
-        fn texts(
-            &self,
-            ui: &Ui,
-            node: &UiNode,
-            entry: &LayoutEntry,
-            scale: f32,
-        ) -> Vec<(String, TextStyle, f32)> {
-            let font = ui.text_size(node, TextStyle::Body) * scale;
-            let small = ui.text_size(node, TextStyle::Small) * scale;
-            if node.slider.centered
-                || matches!(node.text_overflow, crate::TextOverflow::Shorten { .. })
-            {
-                return self.painted_texts(ui, node, entry);
-            }
-            match &node.widget {
-                Widget::Label { .. } | Widget::Button { .. } if node.icon.is_some() => {
-                    self.painted_texts(ui, node, entry)
-                }
-                Widget::Label {
-                    wrap: crate::LabelWrap::Shorten { .. },
-                    ..
-                }
-                | Widget::NumberInput { .. }
-                | Widget::TextArea { .. }
-                | Widget::Section { .. } => self.painted_texts(ui, node, entry),
-                Widget::Label { text, style, .. } => vec![(
-                    ui.resolve_text(text).to_owned(),
-                    *style,
-                    ui.text_size(node, *style) * scale,
-                )],
-                Widget::Button { text, .. } => {
-                    vec![(ui.resolve_text(text).to_owned(), TextStyle::Body, font)]
-                }
-                Widget::Slider {
-                    label, value, step, ..
-                } => vec![
-                    (ui.resolve_text(label).to_owned(), TextStyle::Small, small),
-                    (format_slider_value(*value, *step), TextStyle::Small, small),
-                ],
-                Widget::Checkbox { label, .. } => {
-                    vec![(ui.resolve_text(label).to_owned(), TextStyle::Body, font)]
-                }
-                Widget::Select {
-                    label,
-                    options,
-                    selected,
-                    ..
-                } => {
-                    let mut texts =
-                        vec![(ui.resolve_text(label).to_owned(), TextStyle::Body, font)];
-                    if let Some(option) = options.get(*selected) {
-                        texts.push((ui.resolve_text(option).to_owned(), TextStyle::Body, font));
-                    }
-                    texts
-                }
-                Widget::Tabs { tabs, .. } => tabs
-                    .iter()
-                    .map(|tab| (ui.resolve_text(tab).to_owned(), TextStyle::Body, font))
-                    .collect(),
-                Widget::TextInput {
-                    text,
-                    placeholder,
-                    password,
-                    ..
-                } => {
-                    let mut texts = Vec::new();
-                    if text.is_empty() {
-                        texts.push((
-                            ui.resolve_text(placeholder).to_owned(),
-                            TextStyle::Body,
-                            font,
-                        ));
-                    } else {
-                        texts.push((
-                            if *password {
-                                "*".repeat(text.chars().count())
-                            } else {
-                                text.clone()
-                            },
-                            TextStyle::Body,
-                            font,
-                        ));
-                    }
-                    if !node.preedit.is_empty() {
-                        texts.push((node.preedit.clone(), TextStyle::Body, font));
-                    }
-                    texts
-                }
-                Widget::Progress { label, .. } => {
-                    vec![(ui.resolve_text(label).to_owned(), TextStyle::Small, small)]
-                }
-                Widget::List { .. } if node.rows.is_some() => self.painted_texts(ui, node, entry),
-                Widget::List { items, scroll, .. } => {
-                    let row = ui.theme().row_height * scale;
-                    let visible = crate::ui::list_visible_rows(entry.rect.height, row);
-                    let room = entry.rect.width - ui.theme().padding * scale * 2.0;
-                    let shown = |item| {
-                        let text = ui.resolve_text(item);
-                        crate::shorten_text(&self.measure, text, TextStyle::Body, font, room)
-                    };
-                    items
-                        .iter()
-                        .skip(*scroll)
-                        .take(visible)
-                        .map(|item| (shown(item), TextStyle::Body, font))
-                        .collect()
-                }
-                Widget::Binding { label, value, .. } => vec![
-                    (ui.resolve_text(label).to_owned(), TextStyle::Body, font),
-                    (value.clone(), TextStyle::Body, font),
-                ],
-                _ => Vec::new(),
-            }
-        }
-
-        fn layout(&self, text: &str, style: TextStyle, size: f32) -> Option<SharedLayout> {
-            let format = self.measure.styles().format(style, size);
-            self.engine.borrow_mut().layout(text, &format, None).ok()
-        }
-
-        /// A text that fits, or is cut or slides, in the middle of `rect`'s
-        /// height.
-        fn draw_fitted(
-            &mut self,
-            canvas: &mut Canvas,
-            place: &PaintPlace,
-            fitted: &crate::overflow::Fitted<'_>,
-            (style, size): (TextStyle, f32),
-            rect: Rect,
-            color: Color,
-        ) {
-            let Some(layout) = self.layout(&fitted.text, style, size) else {
-                return;
-            };
-            if let Some(clip) = fitted.clip {
-                canvas.set_clip(Some(place.clip_to(clip).into()));
-            }
-            let y = rect.y + (rect.height - layout.height()).max(0.0) * 0.5;
-            self.draw_layout(canvas, &layout, fitted.x, y, color);
-            if fitted.clip.is_some() {
-                canvas.set_clip(Some(place.clip().into()));
-            }
-        }
-
         fn draw_layout(
             &mut self,
             canvas: &mut Canvas,
@@ -1110,26 +492,8 @@ mod gpu {
         }
     }
 
-    fn to_rect(rect: Rect) -> RenderRect {
-        RenderRect::new(rect.x, rect.y, rect.width, rect.height)
-    }
-
     fn render_color(color: Color) -> RenderColor {
         RenderColor([color.r, color.g, color.b, color.a])
-    }
-
-    fn focus_border(canvas: &mut Canvas, rect: RenderRect, color: Color, width: f32) {
-        let color = render_color(color);
-        canvas.rect(RenderRect::new(rect.x, rect.y, rect.width, width), color);
-        canvas.rect(
-            RenderRect::new(rect.x, rect.y + rect.height - width, rect.width, width),
-            color,
-        );
-        canvas.rect(RenderRect::new(rect.x, rect.y, width, rect.height), color);
-        canvas.rect(
-            RenderRect::new(rect.x + rect.width - width, rect.y, width, rect.height),
-            color,
-        );
     }
 }
 #[cfg(feature = "text-render2d")]

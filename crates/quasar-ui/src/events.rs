@@ -197,8 +197,9 @@ impl Ui {
     /// and `dt` is applied once. The result is the same as calling
     /// `update` once per event with `dt = 0` after the first.
     ///
-    /// Held state (pointer position, buttons, modifiers) carries over from
-    /// the previous update, so a frame's events only need the changes.
+    /// Held state (pointer position, buttons, modifiers, the text being
+    /// composed) carries over from the previous update, so a frame's events
+    /// only need the changes.
     pub fn apply_events(
         &mut self,
         events: &[UiInputEvent],
@@ -212,7 +213,7 @@ impl Ui {
             pointer: self.last_pointer,
             held: self.held_buttons,
             modifiers: self.last_modifiers,
-            preedit: (String::new(), 0),
+            preedit: self.composing(),
         };
         if events.is_empty() {
             return self.update_with(
@@ -238,12 +239,23 @@ impl Ui {
                 step_dt,
                 index == 0,
             );
+            cursor.preedit = self.composing();
             match &mut frame {
                 Some(frame) => frame.merge(step),
                 None => frame = Some(step),
             }
         }
         frame.unwrap_or_default()
+    }
+}
+
+impl Ui {
+    /// What an input method composes in the focused field, and its cursor.
+    fn composing(&self) -> (String, usize) {
+        let node = self.focus.and_then(|id| self.nodes.get(&id));
+        node.map_or_else(Default::default, |node| {
+            (node.preedit.clone(), node.preedit_cursor)
+        })
     }
 }
 

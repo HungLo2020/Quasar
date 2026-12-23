@@ -606,3 +606,119 @@ fn long_text_slides_or_is_cut_inside_its_widget() {
     target.release(&gal).unwrap();
     state_2d.release(&gal).unwrap();
 }
+
+#[cfg(feature = "text-render2d")]
+fn dejavu(options: quasar_ui::TextRendererOptions) -> quasar_ui::TextRenderer {
+    use quasar_text::{FontData, FontStack};
+    let mut fonts = FontStack::new();
+    fonts.add_font(FontData::new(
+        "DejaVuSans.ttf",
+        include_bytes!("../../quasar-text/tests/fonts/DejaVuSans.ttf").as_slice(),
+    ));
+    fonts.with_default_family("DejaVu Sans");
+    let engine = std::rc::Rc::new(std::cell::RefCell::new(fonts.build("en-US").unwrap()));
+    let styles = quasar_ui::UiTextStyles::new("DejaVu Sans");
+    quasar_ui::TextRenderer::new(engine, styles, options).unwrap()
+}
+
+#[cfg(feature = "text-render2d")]
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn shaped_fonts_draw_the_same_paint_list() {
+    let renderer = dejavu(Default::default());
+    let measure = renderer.measure();
+    let mut ui = Ui::new(Theme::modern());
+    let stack = Widget::Panel {
+        layout: PanelLayout::Stack {
+            direction: quasar_ui::StackDirection::Vertical,
+            gap: 4.0,
+        },
+        padding: Edges::all(4.0),
+        clip: true,
+        scrollable: false,
+    };
+    let root = ui.add_root(stack, LayoutItem::fill(), Layer::Normal, false);
+    let name = UiText::literal("Name");
+    let widgets = [
+        Widget::Button {
+            text: name.clone(),
+            action: None,
+        },
+        Widget::Slider {
+            label: name.clone(),
+            value: 0.5,
+            min: 0.0,
+            max: 1.0,
+            step: 0.1,
+            action: None,
+        },
+        Widget::Checkbox {
+            label: name.clone(),
+            checked: true,
+            action: None,
+        },
+        Widget::Select {
+            label: name.clone(),
+            options: vec![name.clone()],
+            selected: 0,
+            action: None,
+        },
+        Widget::TextInput {
+            text: "Ada".into(),
+            placeholder: name,
+            cursor: 1,
+            anchor: 2,
+            max_len: 32,
+            password: false,
+            action: None,
+        },
+    ];
+    for widget in widgets {
+        ui.add_child(root, widget, LayoutItem::auto()).unwrap();
+    }
+    let viewport = Rect::new(0.0, 0.0, 320.0, 240.0);
+    let input = Default::default();
+    ui.update(&input, viewport, 1.0, Edges::ZERO, &measure, 1.0 / 60.0);
+    let mut renderer_2d = UiRenderer::new();
+    renderer_2d.enable_text(renderer);
+    let gal = Gpu::headless().unwrap();
+    let mut state = RenderState2D::new(&gal).unwrap();
+    let mut textures = Textures::default();
+    renderer_2d
+        .prepare_text(&mut state, &gal, &mut textures, &ui)
+        .unwrap();
+    let mut drawn = quasar_render_2d::Canvas::new(320, 240).unwrap();
+    renderer_2d.draw(&mut drawn, &ui);
+    let mut listed = quasar_render_2d::Canvas::new(320, 240).unwrap();
+    renderer_2d.draw_commands(&mut listed, &ui.paint_list(&measure), |_, _| {});
+    assert!(drawn.quads().len() > 40);
+    assert_eq!(
+        format!("{:?}", drawn.quads()),
+        format!("{:?}", listed.quads())
+    );
+    state.release(&gal).unwrap();
+}
+
+#[cfg(feature = "text-render2d")]
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn text_of_ever_new_sizes_keeps_showing() {
+    use quasar_ui::{TextRendererOptions, TextStyle};
+    let mut options = TextRendererOptions::default();
+    options.atlas.size = 128;
+    options.atlas.max_pages = 1;
+    let mut renderer = dejavu(options);
+    let gal = Gpu::headless().unwrap();
+    let mut state = RenderState2D::new(&gal).unwrap();
+    let mut textures = Textures::default();
+    for size in 12..40 {
+        let line = ("Quasar", TextStyle::Body, size as f32);
+        renderer
+            .prepare_lines(&mut state, &gal, &mut textures, [line])
+            .unwrap();
+        let mut canvas = quasar_render_2d::Canvas::new(320, 240).unwrap();
+        renderer.draw_line(&mut canvas, line, [0.0, 0.0], quasar_ui::Color::WHITE);
+        assert_eq!(canvas.quads().len(), 6, "at size {size}");
+    }
+    state.release(&gal).unwrap();
+}

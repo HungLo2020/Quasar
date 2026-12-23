@@ -161,7 +161,7 @@ pub struct DoubleClick {
 impl Default for DoubleClick {
     fn default() -> Self {
         Self {
-            interval: 0.4,
+            interval: crate::DOUBLE_CLICK_SECONDS as f32,
             distance: 4.0,
         }
     }

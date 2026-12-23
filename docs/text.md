@@ -163,7 +163,8 @@ and the caret, so clicks, keyboard movement, scrolling and pixels cannot drift.
 Shift-selection, drag-selection, Select All, grapheme-aware backspace/delete,
 placeholder text, password masking and IME preedit are supported. Committed IME
 text remains separate from preedit (`UiInput::text` vs `UiInput::preedit`);
-preedit is rendered with an accent underline and never inserted until commit.
+preedit is painted at the caret with an accent underline, in every font and in
+the paint list, and never inserted until commit.
 
 `quasar-window` now forwards winit `Ime::Preedit` into
 `InputState::preedit`/`preedit_cursor`; `UiBindings`/`from_input_state` expose
@@ -218,14 +219,14 @@ painter.draw(&mut canvas, &ui);
 ```
 
 `UiTextStyles` maps `TextStyle::{Body, Heading, Small, Dim}` to family, weight,
-italic and line-height. `TextRenderer` covers labels, buttons, slider labels and
-values, checkboxes, selects, tabs, text fields, progress labels, lists, binding
-rows and modal text. It draws the same widget chrome as the bitmap path and
-falls back to bitmap rendering if no text pages have been prepared.
+italic and line-height. With `enable_text`, `UiRenderer` draws the same paint
+list (`Ui::paint`) as without, only with these fonts, and with the built-in
+bitmap letters until text has been prepared. When its glyph pages are full,
+`prepare_text` empties them and keeps what shows now.
 
 Text input scroll uses physical shaped caret positions; the renderer clips to
-the field's inner rectangle. Selection is drawn behind glyphs. The caret and
-selection use the same glyph layout, not a separate character-width estimate.
+the field's inner rectangle. The caret and selection use the same glyph layout,
+not a separate character-width estimate.
 
 ## Picture fonts
 
@@ -376,10 +377,6 @@ Starfall screenshots are listed in the release report.
   they want to use, or turn on `system-fonts`. This is intentional for deterministic fallback and testing.
 - No bundled CJK/emoji font. Fallback is only as broad as the registered faces.
 - No ruby or vertical writing.
-- UI labels are single-line unless they contain explicit `\n`; the layout engine
-  supports wrapping but no current widget exposes a wrap-width property.
-- No clipboard copy/paste commands in `TextInput` yet; selection, drag, Select
-  All and IME preedit are implemented.
 - Atlas pages are uploaded whole when a new glyph is added. Unchanged pages are
   not uploaded, but sub-rectangle uploads are future work. Default page memory
   is 4 MiB per active page.
