@@ -778,6 +778,9 @@ impl UiScreen {
             input.consume_all();
         } else {
             if ours || menu {
+                for button in buttons {
+                    input.consume_button_and_actions(Button::Mouse(button));
+                }
                 input.consume_pointer();
                 input.consume_scroll();
             }
@@ -789,6 +792,11 @@ impl UiScreen {
                 input.consume_keyboard();
                 input.consume_text();
             }
+            if typing || list {
+                for (button, _) in GAMEPAD_KEYS {
+                    input.consume_button_and_actions(Button::Gamepad(button));
+                }
+            }
         }
         self.update_tip(dt);
         (frame.events, wishes)
@@ -796,22 +804,24 @@ impl UiScreen {
 }
 
 /// The gamepad's directions, A and B as the keys that work a menu.
+const GAMEPAD_KEYS: [(GamepadButton, UiKey); 6] = [
+    (GamepadButton::DPadUp, UiKey::Up),
+    (GamepadButton::DPadDown, UiKey::Down),
+    (GamepadButton::DPadLeft, UiKey::Left),
+    (GamepadButton::DPadRight, UiKey::Right),
+    (GamepadButton::South, UiKey::Activate),
+    (GamepadButton::East, UiKey::Cancel),
+];
+
 fn gamepad_keys(input: &FrameInput) -> Vec<UiInputEvent> {
-    [
-        (GamepadButton::DPadUp, UiKey::Up),
-        (GamepadButton::DPadDown, UiKey::Down),
-        (GamepadButton::DPadLeft, UiKey::Left),
-        (GamepadButton::DPadRight, UiKey::Right),
-        (GamepadButton::South, UiKey::Activate),
-        (GamepadButton::East, UiKey::Cancel),
-    ]
-    .into_iter()
-    .filter(|(button, _)| input.button_pressed(Button::Gamepad(*button)))
-    .map(|(_, key)| UiInputEvent::Key {
-        key,
-        modifiers: quasar_ui::Modifiers::NONE,
-    })
-    .collect()
+    GAMEPAD_KEYS
+        .into_iter()
+        .filter(|(button, _)| input.button_pressed(Button::Gamepad(*button)))
+        .map(|(_, key)| UiInputEvent::Key {
+            key,
+            modifiers: quasar_ui::Modifiers::NONE,
+        })
+        .collect()
 }
 
 /// The size of the screen in pixels: the window's, or without one the size

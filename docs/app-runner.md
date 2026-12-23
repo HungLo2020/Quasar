@@ -90,7 +90,9 @@ a `FrameInput` snapshot once per frame; the same snapshot is passed to
 - UI consumers run in `frame_update` and can claim input before gameplay:
   `consume_action`, `consume_button`, `consume_pressed`, `consume_keyboard`,
   `consume_pointer`, `consume_text`, `consume_relative_motion`, `consume_scroll`
-  or `consume_all`. Consumption is applied to the pending `InputState` after the
+  or `consume_all`. `consume_keyboard` also takes the actions that a key drives and
+  leaves those of the mouse and gamepad; `consume_button_and_actions` does the same
+  for one button. Consumption is applied to the pending `InputState` after the
   frame callback, so a consumed action does not fire on the next frame either.
   `consume_all` also releases held buttons, which is what a modal menu wants.
 - `quasar_ui::from_frame_input` maps a snapshot into a UI event struct.

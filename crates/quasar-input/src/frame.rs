@@ -44,6 +44,20 @@ impl ConsumedInput {
     }
 }
 
+/// An action's state and the buttons behind it.
+#[derive(Clone, Debug, Default)]
+struct FrameAction {
+    state: ActionState,
+    /// The buttons that hold, pressed or released the action in this frame.
+    buttons: Vec<Button>,
+}
+
+impl FrameAction {
+    fn is_active(&self) -> bool {
+        self.state.pressed || self.state.released || self.state.value != 0.0
+    }
+}
+
 /// Deterministic input snapshot for one application frame.
 ///
 /// It owns copies of transient edges, action values and pointer deltas, and a
@@ -55,7 +69,7 @@ pub struct FrameInput {
     held: HashSet<Button>,
     pressed: HashSet<Button>,
     released: HashSet<Button>,
-    actions: HashMap<String, ActionState>,
+    actions: HashMap<String, FrameAction>,
     gamepad_axes: HashMap<GamepadAxis, f32>,
     cursor_physical: Option<(f64, f64)>,
     relative_motion: (f64, f64),
@@ -116,10 +130,21 @@ impl FrameInput {
         self.released.extend(state.released.iter().copied());
         // Update in place so steady-state frames do not clone action names.
         for (name, value) in &state.actions {
-            if let Some(current) = self.actions.get_mut(name) {
-                *current = *value;
-            } else {
-                self.actions.insert(name.clone(), *value);
+            let action = match self.actions.get_mut(name) {
+                Some(action) => action,
+                None => self.actions.entry(name.clone()).or_default(),
+            };
+            action.state = *value;
+            action.buttons.clear();
+            if action.is_active() {
+                let used = |button: &Button| {
+                    self.held.contains(button)
+                        || self.pressed.contains(button)
+                        || self.released.contains(button)
+                };
+                for binding in state.bindings.actions.get(name).into_iter().flatten() {
+                    binding.add_used_buttons(used, &mut action.buttons);
+                }
             }
         }
         self.actions
@@ -216,7 +241,10 @@ impl FrameInput {
     }
 
     pub fn action(&self, name: &str) -> ActionState {
-        self.actions.get(name).copied().unwrap_or_default()
+        self.actions
+            .get(name)
+            .map(|action| action.state)
+            .unwrap_or_default()
     }
 
     pub fn gamepad_axis(&self, axis: GamepadAxis) -> f32 {
@@ -285,7 +313,7 @@ impl FrameInput {
         let found = self
             .actions
             .remove(name)
-            .is_some_and(|state| state.pressed || state.released || state.value != 0.0);
+            .is_some_and(|action| action.is_active());
         if found {
             self.consumed.actions.insert(name.to_owned());
         }
@@ -317,7 +345,24 @@ impl FrameInput {
         found
     }
 
-    /// Consumes every key action/edge currently visible to this frame.
+    /// Consumes one physical button like [`consume_button`](Self::consume_button),
+    /// together with every action that it holds, presses or releases in this
+    /// frame.
+    pub fn consume_button_and_actions(&mut self, button: Button) -> bool {
+        let mut found = self.consume_button(button);
+        for (name, action) in &mut self.actions {
+            if action.is_active() && action.buttons.contains(&button) {
+                action.state = ActionState::default();
+                self.consumed.actions.insert(name.clone());
+                found = true;
+            }
+        }
+        found
+    }
+
+    /// Consumes the keyboard: its keys, their events, and every action that a
+    /// key holds, presses or releases in this frame. Actions that only the
+    /// mouse or a gamepad drives stay.
     pub fn consume_keyboard(&mut self) -> bool {
         let mut found = false;
         let keys: Vec<Button> = self
@@ -331,17 +376,14 @@ impl FrameInput {
         for button in keys {
             found |= self.consume_button(button);
         }
-        let mut consumed_actions = Vec::new();
         for (name, action) in &mut self.actions {
-            if action.pressed || action.released || action.value != 0.0 {
+            let by_key = (action.buttons.iter()).any(|button| matches!(button, Button::Key(_)));
+            if by_key && action.is_active() {
+                action.state = ActionState::default();
+                self.consumed.actions.insert(name.clone());
                 found = true;
-                consumed_actions.push(name.clone());
-                action.pressed = false;
-                action.released = false;
-                action.value = 0.0;
             }
         }
-        self.consumed.actions.extend(consumed_actions);
         let before = self.events.len();
         self.events
             .retain(|event| !matches!(event, InputEvent::Key { .. }));
@@ -433,9 +475,10 @@ impl FrameInput {
     pub fn clear_transient(&mut self) {
         self.pressed.clear();
         self.released.clear();
-        for state in self.actions.values_mut() {
-            state.pressed = false;
-            state.released = false;
+        for action in self.actions.values_mut() {
+            action.state.pressed = false;
+            action.state.released = false;
+            action.buttons.retain(|button| self.held.contains(button));
         }
         self.relative_motion = (0.0, 0.0);
         self.scroll_lines = (0.0, 0.0);
@@ -459,7 +502,10 @@ impl FrameInput {
             || self.relative_motion != (0.0, 0.0)
             || self.scroll_lines != (0.0, 0.0)
             || self.scroll_pixels != (0.0, 0.0)
-            || self.actions.values().any(|a| a.pressed || a.released)
+            || self
+                .actions
+                .values()
+                .any(|a| a.state.pressed || a.state.released)
     }
 
     /// Adds what lasted one frame in the earlier frame `earlier`: its
@@ -471,10 +517,11 @@ impl FrameInput {
         self.released.extend(earlier.released.iter().copied());
         self.repeated.extend(earlier.repeated.iter().copied());
         for (name, action) in &earlier.actions {
-            if action.pressed || action.released {
-                let state = self.actions.entry(name.clone()).or_default();
-                state.pressed |= action.pressed;
-                state.released |= action.released;
+            if action.state.pressed || action.state.released {
+                let current = self.actions.entry(name.clone()).or_default();
+                current.state.pressed |= action.state.pressed;
+                current.state.released |= action.state.released;
+                current.buttons.extend_from_slice(&action.buttons);
             }
         }
         self.relative_motion.0 += earlier.relative_motion.0;
@@ -501,10 +548,11 @@ impl FrameInput {
         self.prepend_transient(other);
         self.held.extend(other.held.iter().copied());
         for (name, action) in &other.actions {
-            let state = self.actions.entry(name.clone()).or_default();
-            if action.value.abs() > state.value.abs() {
-                state.value = action.value;
+            let current = self.actions.entry(name.clone()).or_default();
+            if action.state.value.abs() > current.state.value.abs() {
+                current.state.value = action.state.value;
             }
+            current.buttons.extend_from_slice(&action.buttons);
         }
         for (axis, value) in &other.gamepad_axes {
             let current = self.gamepad_axes.entry(*axis).or_default();

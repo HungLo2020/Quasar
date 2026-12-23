@@ -1,7 +1,7 @@
 //! The UI components in a running app, used with the mouse and keyboard the
 //! way a player, a script or an AI does.
 use quasar_components::AssetRoot;
-use quasar_input::{Key, MouseButton};
+use quasar_input::{Binding, Bindings, Button, GamepadAxis, GamepadButton, Key, MouseButton};
 use quasar_runtime::prelude::*;
 use quasar_systems::ui::*;
 use quasar_ui::Rect;
@@ -371,6 +371,61 @@ fn typing_goes_to_the_text_box_only() {
     assert!(!screen(&app).typing());
     play(&mut app, "tap W");
     assert_eq!(seen(&app).letters, 2);
+}
+
+/// The named actions the game sees, held or just pressed, after `command`.
+fn actions_during(app: &mut App, command: &str) -> Vec<&'static str> {
+    let mut input = app.world_mut().resource_mut::<VirtualInput>();
+    input.apply(&command.parse().unwrap());
+    frame(app);
+    let input = &app.world().resource::<Input>().0;
+    ["walk", "jump", "fire"]
+        .into_iter()
+        .filter(|name| input.action(name).pressed || input.action(name).held())
+        .collect()
+}
+
+#[test]
+fn the_ui_takes_only_the_actions_of_what_it_uses() {
+    let mut app = app();
+    let mut bindings = Bindings::default();
+    bindings
+        .bind("walk", Binding::key(Key::KeyW))
+        .bind("walk", Binding::gamepad_axis(GamepadAxis::LeftStickY))
+        .bind("jump", Binding::gamepad_button(GamepadButton::South))
+        .bind(
+            "fire",
+            Binding::Button {
+                button: Button::Mouse(MouseButton::Left),
+            },
+        );
+    app.insert_resource(ActionBindings::new(bindings));
+    let m = menu(&mut app, UiPanel::default());
+    let during = actions_during;
+    frame(&mut app);
+    assert_eq!(during(&mut app, "press W"), ["walk"]);
+    during(&mut app, "release W");
+
+    click(&mut app, m.text);
+    assert!(screen(&app).typing());
+    assert!(during(&mut app, "press W").is_empty());
+    during(&mut app, "release W");
+    // The stick still walks, and its owner's A button belongs to the box.
+    assert_eq!(during(&mut app, "padaxis left_stick_y 1"), ["walk"]);
+    assert_eq!(during(&mut app, "padpress south"), ["walk"]);
+    during(&mut app, "padrelease south");
+    during(&mut app, "releaseall");
+    assert!(!screen(&app).typing());
+    assert_eq!(during(&mut app, "padpress south"), ["jump"]);
+    during(&mut app, "releaseall");
+
+    // A click on the UI fires nothing, one beside it does.
+    let r = rect(&mut app, m.button);
+    during(&mut app, &format!("cursor {} {}", r.x + 4.0, r.y + 4.0));
+    assert!(during(&mut app, "mousedown left").is_empty());
+    during(&mut app, "mouseup left");
+    during(&mut app, "cursor 5 5");
+    assert_eq!(during(&mut app, "mousedown left"), ["fire"]);
 }
 
 #[test]
