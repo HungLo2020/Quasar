@@ -128,6 +128,50 @@ fn registered_components_are_checked_by_their_rust_type() {
     assert!(max.parse("lots").is_err());
 }
 
+/// A weapon with a field the game can do without, and two it can't.
+#[derive(Component, Serialize, Deserialize, Default)]
+struct Weapon {
+    damage: i32,
+    #[serde(default)]
+    range: f32,
+    #[serde(default)]
+    grip: Grip,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Grip {
+    size: f32,
+}
+
+#[test]
+fn a_written_schema_lets_out_what_the_game_lets_out() {
+    let mut registry = registry();
+    registry
+        .register_component::<Weapon>()
+        .with_default::<Weapon>();
+    let context = cli::Context {
+        registry: Some(registry.clone()),
+        ..cli::Context::default()
+    };
+    let text = serde_json::to_string(&context.data_schema()).unwrap();
+    let written = DataSchema::from_json(&text).unwrap();
+    for (value, fine) in [
+        (json!({"damage": 3}), true),
+        (json!({"damage": 3, "range": 2.0}), true),
+        (json!({"damage": 3, "grip": {"size": 1.0}}), true),
+        (json!({"damage": 3, "grip": {}}), false),
+        (json!({"range": 2.0}), false),
+        (json!({"damage": 3, "range": "far"}), false),
+    ] {
+        let game = registry.check("Weapon", &value);
+        assert_eq!(game.is_ok(), fine, "the game: {value}");
+        let check = written.check("Weapon", &value);
+        assert_eq!(check.is_ok(), fine, "{value}: {check:?}");
+    }
+    let extra = json!({"damage": 3, "reach": 1.0});
+    assert!(written.check("Weapon", &extra).is_err());
+}
+
 #[test]
 fn removing_a_subtree_undoes_into_the_same_document_order() {
     let mut s = EditSession::new(Scene::new("level"), OpenSchema, NoAssets).unwrap();

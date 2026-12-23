@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Quasar's optional editor: scene edits as validated, undoable commands shared by the editor shell (quasar-ui), the command line and the remote-control API."
+description = "Quasar's optional editor: scene edits as validated, undoable commands shared by the window, the command line and the remote-control API."
 
 [features]
 default = []
@@ -147,10 +147,6 @@ quasar-animation = { workspace = true, features = ["serde"] }
 [[test]]
 name = "remote"
 required-features = ["tools"]
-
-[[test]]
-name = "gui"
-required-features = ["gui"]
 
 [[test]]
 name = "terrain"

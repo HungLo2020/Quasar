@@ -7,8 +7,6 @@ use quasar_ui::{Icon, ListRow, ListRowPart};
 /// How far a row is inset for each level, in logical units.
 const INDENT: f32 = 14.0;
 const ICON: f32 = 14.0;
-/// How far the pointer moves before a press on a row drags it, in pixels.
-const DRAG_START: f32 = 5.0;
 
 /// A drag of nodes in the tree.
 #[derive(Clone, Debug)]
@@ -206,7 +204,7 @@ impl Workbench {
             self.drag = None;
             return;
         };
-        drag.active |= (p[0] - drag.start[0]).hypot(p[1] - drag.start[1]) > DRAG_START;
+        drag.active |= view::dragged(drag.start, p);
         let landing = drag.active.then(|| self.row_landing(editor, p)).flatten();
         if down {
             if drag.active {
@@ -298,9 +296,18 @@ impl Workbench {
             return;
         };
         let mentions = {
-            let action = EditorAction::NodeRename { id, to: to.into() };
+            let action = EditorAction::NodeRename {
+                id: id.clone(),
+                to: to.into(),
+            };
             self.perform_action(editor, action);
             let result = self.out.performed.last().map(|(_, result)| result);
+            // The press that ended it may be on a row, before the next build.
+            if let Some(Ok(_)) = result
+                && let Some(row) = self.tree_rows.iter_mut().find(|r| r.id == id)
+            {
+                row.id = to.to_owned();
+            }
             let mentions = result.and_then(|r| r.as_ref().ok()?["mentions"].as_array());
             mentions.map_or_else(Vec::new, |all| {
                 all.iter().filter_map(|m| m.as_str()).collect::<Vec<_>>()

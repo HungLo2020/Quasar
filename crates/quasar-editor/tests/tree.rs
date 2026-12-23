@@ -355,6 +355,27 @@ fn keys_copy_rename_and_add() {
     hand.type_text("garden");
     hand.chord("escape");
     assert!(hand.editor.scene().node("yard").is_some());
+    // A click elsewhere ends it as Enter does.
+    hand.chord("f2");
+    hand.type_text("garden");
+    hand.click(hand.row("room"));
+    assert!(hand.editor.scene().node("garden").is_some());
+    assert!(hand.bench.part("input:node_id").is_none());
+    assert_eq!(hand.selection(), ["room"]);
+    hand.chord("ctrl+z");
+    hand.chord("ctrl+z");
+    // So does the row going away.
+    hand.click(hand.row("cup"));
+    hand.chord("f2");
+    act(&mut hand.editor, "filter.set", json!({"text": "yard"})).unwrap();
+    hand.frame(UiInput::default());
+    act(&mut hand.editor, "filter.set", json!({"text": "room"})).unwrap();
+    hand.frame(UiInput::default());
+    assert!(hand.bench.part("input:node_id").is_none());
+    act(&mut hand.editor, "filter.set", json!({"text": ""})).unwrap();
+    hand.frame(UiInput::default());
+    hand.chord("delete");
+    assert!(hand.editor.scene().node("cup").is_none(), "keys work again");
     // The list of things: search, the arrow keys and Enter.
     hand.chord("shift+a");
     hand.type_text("light");

@@ -415,8 +415,8 @@ impl Context {
     }
 
     /// The data schema of the game's registered components (their default
-    /// values, or `null` for components without one, and the names their
-    /// enum fields accept), for tools that run without the game's Rust
+    /// values, or `null` for components without one, the names their enum
+    /// fields accept and the fields that may not be left out), for tools that run without the game's Rust
     /// types.
     pub fn data_schema(&self) -> DataSchema {
         use crate::Schema;
@@ -432,6 +432,10 @@ impl Context {
                 let order = registry.field_order(&name, &value);
                 if !order.is_empty() {
                     out.order.insert(name.clone(), order);
+                }
+                let required = crate::schema::required(registry, &name, &value);
+                if !required.is_empty() {
+                    out.required.insert(name.clone(), required);
                 }
                 out.components.insert(name, value);
             }

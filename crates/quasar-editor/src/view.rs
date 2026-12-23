@@ -394,7 +394,7 @@ fn find_level<'a>(
 }
 
 /// Nodes the viewport shows: those with a `Transform` in the level at hand,
-/// by world transform.
+/// by world transform. A `hidden` node hides what is below it too.
 pub fn shown(scene: &Scene, hidden: &[String], level: Option<&str>) -> BTreeMap<String, Xform> {
     let mut world = xform::world_transforms(scene);
     let index = xform::node_index(scene);
@@ -402,11 +402,26 @@ pub fn shown(scene: &Scene, hidden: &[String], level: Option<&str>) -> BTreeMap<
         let node = |id: &str| index.get(id).copied();
         world.retain(|id, _| find_level(node, id, scene.nodes.len()) == level);
     }
+    let hidden = id_set(hidden);
+    let is_hidden = |id: &str| {
+        let mut above = Some(id);
+        // At most as far up as there are nodes, should parents go in a circle.
+        for _ in 0..scene.nodes.len() {
+            let Some(id) = above.filter(|_| !hidden.is_empty()) else {
+                return false;
+            };
+            if hidden.contains(id) {
+                return true;
+            }
+            above = index.get(id).and_then(|n| n.parent.as_deref());
+        }
+        false
+    };
     world.retain(|id, _| {
-        !hidden.iter().any(|h| h == id)
-            && index
-                .get(id.as_str())
-                .is_some_and(|n| n.components.contains_key(xform::TRANSFORM))
+        index
+            .get(id.as_str())
+            .is_some_and(|n| n.components.contains_key(xform::TRANSFORM))
+            && !is_hidden(id)
     });
     world
 }
@@ -767,14 +782,16 @@ fn short(value: f32, step: f32) -> f32 {
     ((f64::from(value) * ten).round() / ten) as f32
 }
 
-/// Where the ray meets the plane through `origin` with `normal`.
-fn ray_plane(ray: (V3, V3), origin: V3, normal: V3) -> Option<V3> {
+/// Where the line of the ray meets the plane through `origin` with `normal`,
+/// and how far along the ray that is: less than 0 behind its start, as for a
+/// pointer above the horizon.
+fn ray_plane(ray: (V3, V3), origin: V3, normal: V3) -> Option<(f32, V3)> {
     let denom = xform::dot(ray.1, normal);
     if denom.abs() < 1e-4 {
         return None;
     }
     let t = xform::dot(xform::sub(origin, ray.0), normal) / denom;
-    Some(xform::add(ray.0, xform::mul(ray.1, t)))
+    Some((t, xform::add(ray.0, xform::mul(ray.1, t))))
 }
 
 /// The parameter along the line `origin + t * axis` closest to the ray.
@@ -839,10 +856,12 @@ impl GizmoDrag {
                     GizmoHandle::Plane(i) => g.axes[i],
                     _ => view.forward,
                 };
-                let d = xform::sub(
-                    ray_plane(r1, g.origin, normal)?,
-                    ray_plane(r0, g.origin, normal)?,
-                );
+                let on_plane = |ray| {
+                    let (far, at) = ray_plane(ray, g.origin, normal)?;
+                    // In 2D the view has no start.
+                    (far >= 0.0 || view.mode == ViewMode::TwoD).then_some(at)
+                };
+                let d = xform::sub(on_plane(r1)?, on_plane(r0)?);
                 let mut d = d.map(|v| steps(v, gizmo.snap_translate, pixel));
                 if view.mode == ViewMode::TwoD {
                     d = self.onto_grid(view, now, gizmo).unwrap_or(d);
@@ -854,9 +873,19 @@ impl GizmoDrag {
                     GizmoHandle::Axis(i) => g.axes[i],
                     _ => xform::mul(view.forward, -1.0),
                 };
-                let degrees = match (ray_plane(r0, g.origin, axis), ray_plane(r1, g.origin, axis)) {
-                    (Some(p0), Some(p1)) => {
-                        let (u, v) = (xform::sub(p0, g.origin), xform::sub(p1, g.origin));
+                // Which way it is from the middle to the pointer. Above the
+                // horizon that is the way the ray goes over the plane.
+                let towards = |ray: (V3, V3)| {
+                    let (far, at) = ray_plane(ray, g.origin, axis)?;
+                    let over = xform::mul(axis, xform::dot(ray.1, axis));
+                    Some(if far >= 0.0 || view.mode == ViewMode::TwoD {
+                        xform::sub(at, g.origin)
+                    } else {
+                        xform::sub(ray.1, over)
+                    })
+                };
+                let degrees = match (towards(r0), towards(r1)) {
+                    (Some(u), Some(v)) => {
                         let angle = xform::dot(axis, xform::cross(u, v)).atan2(xform::dot(u, v));
                         angle.to_degrees()
                     }
@@ -942,9 +971,8 @@ pub fn ground_point(view: &ViewCamera, s: [f32; 2]) -> Option<V3> {
         ViewMode::ThreeD => [0.0, 1.0, 0.0],
         ViewMode::TwoD => [0.0, 0.0, 1.0],
     };
-    let p = ray_plane(view.ray(s), [0.0; 3], normal)?;
-    let behind = xform::dot(xform::sub(p, view.ray(s).0), view.ray(s).1) < 0.0;
-    (!behind).then(|| p.map(|v| (v * 1000.0).round() / 1000.0))
+    let (far, p) = ray_plane(view.ray(s), [0.0; 3], normal)?;
+    (far >= 0.0).then(|| p.map(|v| (v * 1000.0).round() / 1000.0))
 }
 
 /// A camera drag: orbit (3D) or pan, as the action for a pointer move of
@@ -1000,6 +1028,15 @@ pub fn overlay(
         out.extend(g.paint(view, hot));
     }
     out
+}
+
+/// How far the pointer moves before a press is a drag and not a click, in
+/// pixels.
+pub(crate) const DRAG_START: f32 = 4.0;
+
+/// Whether the pointer went far enough from `start` for a drag.
+pub(crate) fn dragged(start: [f32; 2], point: [f32; 2]) -> bool {
+    (point[0] - start[0]).hypot(point[1] - start[1]) >= DRAG_START
 }
 
 pub(crate) fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -1122,7 +1159,12 @@ mod tests {
         assert_eq!(g.hit(&view, on_x), Some(GizmoHandle::Axis(0)));
         assert_eq!(g.hit(&view, o), Some(GizmoHandle::Free));
         // Z points at the 2D camera: not offered.
-        assert!(g.paint(&view, None).len() > 2);
+        for x in -8..=8 {
+            for y in -8..=8 {
+                let near = [o[0] + x as f32 * 12.0, o[1] + y as f32 * 12.0];
+                assert_ne!(g.hit(&view, near), Some(GizmoHandle::Axis(2)));
+            }
+        }
         let drag = g.begin(GizmoHandle::Axis(0), on_x);
         let px = view.pixels_per_unit([0.0; 3]);
         let a = drag
@@ -1148,6 +1190,61 @@ mod tests {
             matches!(a, EditorAction::Translate { delta, .. } if (delta[0] - 1.5).abs() < 1e-4)
         );
         assert_eq!(drag.action(&view, on_x, &GizmoState::default()), None);
+    }
+
+    #[test]
+    fn a_plane_drag_stops_at_the_horizon() {
+        let cam = CameraState {
+            pitch: 0.2,
+            ..CameraState::default()
+        };
+        let view = ViewCamera::new(&cam, rect());
+        let gizmo = GizmoState::default();
+        let g = Gizmo::new(&gizmo, &view, &Xform::IDENTITY, vec!["a".into()]);
+        let start = view.project([0.0; 3]).unwrap();
+        let drag = g.begin(GizmoHandle::Plane(1), start);
+        let to = |up: f32| drag.action(&view, [start[0], start[1] - up], &gizmo);
+        assert!(to(20.0).is_some());
+        assert_eq!(view.ray([start[0], 50.0]).1[1].signum(), 1.0);
+        assert_eq!(to(start[1] - 50.0), None, "the pointer is in the sky");
+        // A ring goes on turning there, without a jump.
+        let turning = GizmoState {
+            mode: GizmoMode::Rotate,
+            ..gizmo
+        };
+        let ring = Gizmo::new(&turning, &view, &Xform::IDENTITY, vec!["a".into()]);
+        let drag = ring.begin(GizmoHandle::Axis(1), [start[0] + 60.0, start[1]]);
+        let degrees = |y: f32| match drag.action(&view, [start[0] + 60.0, y], &turning) {
+            Some(EditorAction::Rotate { degrees, .. }) => degrees,
+            other => panic!("{other:?}"),
+        };
+        let horizon = (50..350)
+            .map(|y| y as f32)
+            .find(|y| view.ray([start[0] + 60.0, *y]).1[1] < 0.0)
+            .unwrap();
+        let (above, below) = (degrees(horizon - 1.0), degrees(horizon + 1.0));
+        assert!((above - below).abs() < 2.0, "{below} to {above}");
+    }
+
+    #[test]
+    fn what_is_below_a_hidden_node_is_hidden() {
+        let nodes = [("a", None), ("b", Some("a")), ("c", Some("b")), ("d", None)];
+        let mut scene = Scene::new("s");
+        for (id, parent) in nodes {
+            scene.nodes.push(quasar_scene::Node {
+                id: id.into(),
+                parent: parent.map(str::to_owned),
+                components: [(xform::TRANSFORM.to_owned(), serde_json::json!({}))].into(),
+                ..Default::default()
+            });
+        }
+        let shown = |hidden: &str| {
+            let world = shown(&scene, &[hidden.to_owned()], None);
+            world.into_keys().collect::<String>()
+        };
+        assert_eq!(shown("a"), "d");
+        assert_eq!(shown("b"), "ad");
+        assert_eq!(shown("d"), "abc");
     }
 
     #[test]

@@ -305,6 +305,67 @@ fn clicks_and_scripts_agree() {
 }
 
 #[test]
+fn the_window_and_the_command_line_write_the_same_level() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture");
+    let assets = fixture.join("assets");
+    let schema_file = fixture.join("schema.json");
+    let schema = std::fs::read_to_string(&schema_file).unwrap();
+    let schema = DataSchema::from_json(&schema).unwrap();
+    let empty = Scene::new("fixture");
+    let mut p = Person::with(Editor::new(empty.clone(), Arc::new(schema), &assets).unwrap());
+    p.add_node("arena", None);
+    p.add_node("lamp", Some("arena"));
+    p.click("button:Add component");
+    p.type_into("input:add", "light");
+    p.type_into("field:lamp:Light.range", "14.5");
+    p.click("asset:props");
+    p.click("asset:props");
+    let (from, to) = (p.at("asset:props/crate.scene.json"), p.at("viewport"));
+    p.drag(from, to, PointerButton::Primary);
+    let commands = p.editor.session().history();
+    let made = p.editor.scene().clone();
+
+    // Back to nothing step by step, and forth again.
+    let mut before = made.clone();
+    while p.editor.scene() != &empty {
+        p.key("ctrl+z");
+        assert_ne!(p.editor.scene(), &before);
+        before = p.editor.scene().clone();
+    }
+    while p.editor.session().history().len() < commands.len() {
+        p.key("ctrl+shift+z");
+        assert_ne!(p.editor.scene(), &before);
+        before = p.editor.scene().clone();
+    }
+    assert_eq!(p.editor.scene(), &made);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (list, out) = (dir.path().join("list"), dir.path().join("out.scene.json"));
+    let lines = commands.iter().map(|c| serde_json::to_string(c).unwrap());
+    std::fs::write(&list, lines.collect::<Vec<_>>().join("\n")).unwrap();
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_quasar-editor"))
+        .args(["apply", "--new", "fixture", "--commands"])
+        .arg(&list)
+        .arg("--schema")
+        .arg(&schema_file)
+        .arg("--assets")
+        .arg(&assets)
+        .arg("--out")
+        .arg(&out)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(written, made.to_text());
+    // It is whole with the prefab in it.
+    let flat = Scene::from_text(&written)
+        .unwrap()
+        .flatten(&quasar_scene::AssetFiles::folder(&assets))
+        .unwrap();
+    assert!(flat.iter().any(|n| n.path == "crate/body"));
+}
+
+#[test]
 fn inspector_edits_are_field_actions() {
     let mut p = Person::new();
     p.add_node("lamp", None);
@@ -1033,6 +1094,125 @@ fn opening_a_scene_never_silently_drops_changes() {
     assert!(p.editor.scene().node("precious").is_some());
     p.click("button:unsaved discard");
     assert_eq!(p.editor.scene().name, "two");
+    // So does every other way to ask for a scene.
+    let open = "scene.open path=scenes/two.scene.json";
+    let bind = json!({"chord": "ctrl+shift+o", "action": open});
+    p.editor
+        .perform(ActionRequest::new("shortcut.set", bind))
+        .unwrap();
+    let ways: [&dyn Fn(&mut Person); 3] = [
+        &|p| {
+            p.bench.open_palette();
+            p.frame(UiInput::default());
+            p.type_into("input:palette", open);
+        },
+        &|p| {
+            p.click("tab:Console");
+            p.type_into("input:console", open);
+        },
+        &|p| p.key("ctrl+shift+o"),
+    ];
+    for (i, way) in ways.iter().enumerate() {
+        let add = ActionRequest::parse_command("node.create id=precious components={}").unwrap();
+        p.editor.perform(add).unwrap();
+        way(&mut p);
+        p.frame(UiInput::default());
+        assert!(p.bench.asks_to_save(), "way {i}");
+        assert!(p.editor.scene().node("precious").is_some(), "way {i}");
+        p.click("button:unsaved discard");
+        assert!(p.editor.scene().node("precious").is_none(), "way {i}");
+    }
+}
+
+#[test]
+fn typing_in_a_floating_window_runs_no_shortcuts() {
+    let mut p = Person::new();
+    p.add_node("lamp", None);
+    p.bench.float_panel(&mut p.editor, "Inspector", None);
+    let id = p.bench.float_windows()[0].id;
+    let float = |p: &mut Person, input: UiInput| {
+        let window = Rect::new(0.0, 0.0, 480.0, 600.0);
+        let bench = &mut p.bench;
+        let (editor, measure) = (&mut p.editor, &MonospaceMeasure);
+        bench.update_float(editor, id, &input, window, 1.0, measure, 0.02, None);
+    };
+    float(&mut p, UiInput::default());
+    // Into the field for the name.
+    let ui = p.bench.float_ui(id).unwrap();
+    let field = ui.layout_entries().iter().find(|e| {
+        let node = ui.node(e.id);
+        node.is_some_and(|n| matches!(n.widget, quasar_ui::Widget::TextInput { .. }))
+    });
+    let r = field.expect("the name").rect;
+    let at = Vec2::new(r.x + r.width / 2.0, r.y + r.height / 2.0);
+    for (down, released) in [(true, false), (false, true)] {
+        let button = ButtonState {
+            down,
+            pressed: down,
+            released,
+        };
+        let input = UiInput {
+            pointer: Some(at),
+            ..UiInput::default()
+        };
+        float(&mut p, input.with_button(PointerButton::Primary, button));
+    }
+    let typed = UiInput {
+        pointer: Some(at),
+        text: "Hall".into(),
+        ..UiInput::default()
+    };
+    float(&mut p, typed);
+    p.bench.float_shortcut(&mut p.editor, id, "delete");
+    p.bench.float_shortcut(&mut p.editor, id, "e");
+    assert!(p.editor.scene().node("lamp").is_some(), "Delete types");
+    assert_eq!(p.editor.state().gizmo.mode, quasar_editor::GizmoMode::Move);
+    // Saving includes what is typed there.
+    let dir = tempfile::tempdir().unwrap();
+    p.editor.state_mut().scene_path = Some(dir.path().join("a.scene.json"));
+    p.bench.float_shortcut(&mut p.editor, id, "ctrl+s");
+    let saved = std::fs::read_to_string(dir.path().join("a.scene.json")).unwrap();
+    assert!(saved.contains("Hall"), "{saved}");
+    // A shortcut works there too.
+    p.bench.float_shortcut(&mut p.editor, id, "ctrl+z");
+    assert_eq!(p.editor.scene().node("lamp").unwrap().name, "");
+}
+
+/// The engine's words for colours and files mean nothing in a game's own
+/// component.
+#[test]
+fn a_games_fields_are_not_taken_for_the_engines() {
+    use quasar_editor::workbench::property_rows;
+    use quasar_ui::property::PropertyValue;
+    let value = json!({"top": [1.0, 2.0, 3.0], "tint": [1.0, 1.0, 1.0], "rules": "", "model": ""});
+    let shows = |component: &str| {
+        let rows = property_rows(&quasar_editor::OpenSchema, "n", component, &value);
+        let special = rows.into_iter().filter(|r| {
+            let color = matches!(r.value, PropertyValue::Numbers { color: true, .. });
+            color || r.file
+        });
+        let mut names: Vec<_> = special.map(|r| r.label).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(shows("Sky"), ["Model", "Rules", "Tint", "Top"]);
+    assert_eq!(shows("Tower"), ["Model", "Tint"]);
+}
+
+/// A form does what the menu does: the assets it moves show at once.
+#[test]
+fn an_asset_renamed_in_a_form_shows_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "").unwrap();
+    let editor = Editor::new(Scene::new("level"), schema(), dir.path()).unwrap();
+    let mut p = Person::with(editor);
+    p.bench.open_form(&p.editor, "asset.rename");
+    p.bench.form_set("from", "a.txt");
+    p.bench.form_set("to", "b.txt");
+    p.bench.submit_form(&mut p.editor);
+    p.frame(UiInput::default());
+    assert!(p.bench.part("asset:b.txt").is_some());
+    assert!(p.bench.part("asset:a.txt").is_none());
 }
 
 /// A project folder with a scene and a material.

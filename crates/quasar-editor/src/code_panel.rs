@@ -13,13 +13,14 @@ use crate::Editor;
 use crate::code::view::{CodeEditor, ViewCommand};
 use crate::code::workspace::{CodeWorkspace, SidePane, workspace};
 use crate::keys::KeyPress;
+use crate::widgets::{add, button, hstack, text_input, vstack};
 use quasar_document::{Motion, Pos, TextCommand};
 use quasar_lsp::Severity;
 use quasar_syntax::Token;
 use quasar_text_view::{Decorations, Paint, ViewColors};
 use quasar_ui::{
-    ActionId, Edges, LayoutItem, Length, NodeId, PanelLayout, StackDirection, TextStyle, Ui,
-    UiEvent, UiText, UiValue, Vec2, Widget, WidgetColors,
+    ActionId, Edges, LayoutItem, Length, NodeId, TextStyle, Ui, UiEvent, UiText, UiValue, Vec2,
+    Widget, WidgetColors,
 };
 use serde_json::json;
 use std::borrow::Cow;
@@ -172,49 +173,6 @@ impl Default for CodePanels {
             status: None,
             build_seen: String::new(),
         }
-    }
-}
-
-fn hstack(gap: f32) -> Widget {
-    Widget::Panel {
-        layout: PanelLayout::Stack {
-            direction: StackDirection::Horizontal,
-            gap,
-        },
-        padding: Edges::ZERO,
-        clip: true,
-        scrollable: false,
-    }
-}
-
-fn vstack(gap: f32, padding: Edges) -> Widget {
-    Widget::Panel {
-        layout: PanelLayout::Stack {
-            direction: StackDirection::Vertical,
-            gap,
-        },
-        padding,
-        clip: true,
-        scrollable: false,
-    }
-}
-
-fn button(text: &str, action: ActionId) -> Widget {
-    Widget::Button {
-        text: UiText::literal(text),
-        action: Some(action),
-    }
-}
-
-fn text_input(text: &str, placeholder: &str) -> Widget {
-    Widget::TextInput {
-        text: text.to_owned(),
-        placeholder: UiText::literal(placeholder),
-        cursor: text.chars().count(),
-        anchor: text.chars().count(),
-        max_len: 4096,
-        password: false,
-        action: None,
     }
 }
 
@@ -539,9 +497,6 @@ impl CodePanels {
         row: f32,
     ) {
         let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
-        let add = |ui: &mut Ui, parent: NodeId, widget: Widget, item: LayoutItem| {
-            ui.add_child(parent, widget, item).expect("parent exists")
-        };
         let Some(ws) = editor.extension::<CodeWorkspace>() else {
             add(
                 ui,
@@ -558,7 +513,7 @@ impl CodePanels {
         };
         let theme = ui.theme().clone();
         // Tabs and tools.
-        let bar = add(ui, content, hstack(2.0), line);
+        let bar = add(ui, content, hstack(2.0, Edges::ZERO), line);
         for (i, f) in ws.files.iter().enumerate() {
             let name = f
                 .path
@@ -660,7 +615,7 @@ impl CodePanels {
             }
         }
         // Side list and code area.
-        let body = add(ui, content, hstack(3.0), LayoutItem::fill());
+        let body = add(ui, content, hstack(3.0, Edges::ZERO), LayoutItem::fill());
         if ws.side != SidePane::Hidden {
             // Search hits and problems are long lines: give them more room.
             let total = self.code_rect.map_or(900.0, |r| r.width) + self.side_width;
@@ -822,7 +777,7 @@ impl CodePanels {
         // Find, go to line and rename bars.
         if let Some(f) = ws.active_file() {
             if ws.find_open {
-                let bar = add(ui, main, hstack(3.0), line);
+                let bar = add(ui, main, hstack(3.0, Edges::ZERO), line);
                 let q = f.find.search.query.clone();
                 self.field(ui, bar, &q, "find", Length::Fixed(220.0), Field::Find, row);
                 let n = f.find_matches().map_or(0, |m| m.len());
@@ -902,7 +857,7 @@ impl CodePanels {
                 );
             }
             if ws.goto_open {
-                let bar = add(ui, main, hstack(3.0), line);
+                let bar = add(ui, main, hstack(3.0, Edges::ZERO), line);
                 self.field(
                     ui,
                     bar,
@@ -914,7 +869,7 @@ impl CodePanels {
                 );
             }
             if self.rename_open {
-                let bar = add(ui, main, hstack(3.0), line);
+                let bar = add(ui, main, hstack(3.0, Edges::ZERO), line);
                 let word = quasar_document::word_at(f.document(), f.primary().head);
                 let current = f.document().slice(word);
                 self.field(
@@ -950,9 +905,6 @@ impl CodePanels {
         cmd: &mut dyn FnMut(ActionRequest) -> ActionId,
         row: f32,
     ) {
-        let add = |ui: &mut Ui, parent: NodeId, widget: Widget, item: LayoutItem| {
-            ui.add_child(parent, widget, item).expect("parent exists")
-        };
         let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
         #[cfg(not(feature = "terminal"))]
         {
@@ -971,7 +923,7 @@ impl CodePanels {
         #[cfg(feature = "terminal")]
         {
             let theme = ui.theme().clone();
-            let bar = add(ui, content, hstack(2.0), line);
+            let bar = add(ui, content, hstack(2.0, Edges::ZERO), line);
             if let Some(terms) = editor.extension::<crate::terminal::Terminals>() {
                 for (i, t) in terms.list.iter().enumerate() {
                     let mut title = t.title();

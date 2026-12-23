@@ -22,6 +22,7 @@ struct Window {
     view: WorkbenchView,
     bench: Workbench,
     editor: Editor,
+    factory: quasar_editor::scene_view::RendererFactory,
 }
 
 impl Window {
@@ -39,13 +40,14 @@ impl Window {
         let gpu = Gpu::headless().unwrap();
         let mut view = WorkbenchView::new(&gpu, None).unwrap();
         let factory = GameViewport::factory(make, assets.into(), None);
-        view.set_content(&gpu, &ViewportContent::renderer(factory))
+        view.set_content(&gpu, &ViewportContent::renderer(factory.clone()))
             .unwrap();
         Self {
             gpu,
             view,
             bench: Workbench::default(),
             editor,
+            factory,
         }
     }
 
@@ -125,5 +127,30 @@ fn assets_look_like_themselves() {
     window.view.forget_thumbnails();
     let pixels = window.settled();
     assert_eq!(window.count(&pixels, "gem.scene.json", green), 0);
+
+    // The panel in a window of its own shows them too.
+    window.bench.float_panel(&mut window.editor, "Assets", None);
+    let id = window.bench.float_windows()[0].id;
+    let mut view = WorkbenchView::new(&window.gpu, None).unwrap();
+    view.set_pictures(Some(window.factory.clone()));
+    let (width, height) = (480, 600);
+    let target = OffscreenTarget::new(&window.gpu, width, height).unwrap();
+    let area = Rect::new(0.0, 0.0, width as f32, height as f32);
+    let mut pixels = Vec::new();
+    for _ in 0..60 {
+        let (bench, editor) = (&mut window.bench, &mut window.editor);
+        let input = quasar_ui::UiInput::default();
+        bench.update_float(editor, id, &input, area, 1.0, &MonospaceMeasure, 0.0, None);
+        let report = target.render(&window.gpu, |gpu, t| {
+            view.commands_for(gpu, t, bench, editor, Some(id))
+        });
+        pixels = report.unwrap().rgba;
+    }
+    assert!(!view.draws_pictures());
+    let red = |c: &&[u8]| c[0] > 90 && c[1] < c[0] / 2 && c[2] < c[0] / 2;
+    let red = pixels.chunks(4).filter(red).count();
+    assert!(red > 1200, "{red} red pixels");
+    target.release(&window.gpu).unwrap();
+    view.release(&window.gpu).unwrap();
     window.view.release(&window.gpu).unwrap();
 }

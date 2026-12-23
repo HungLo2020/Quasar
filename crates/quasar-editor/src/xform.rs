@@ -194,6 +194,16 @@ pub fn quat_to_euler_degrees(q: Q) -> V3 {
     let rx = (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y));
     let sy = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0);
     let ry = sy.asin();
+    // Straight up or down X and Z turn about the same line: all of it is X's.
+    if sy.abs() > 0.999_999 {
+        let rx = 2.0 * x.atan2(w).to_degrees();
+        let rx = if rx.abs() > 180.0 {
+            rx - 360.0_f32.copysign(rx)
+        } else {
+            rx
+        };
+        return [rx, ry.to_degrees(), 0.0];
+    }
     let rz = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z));
     [rx.to_degrees(), ry.to_degrees(), rz.to_degrees()]
 }
@@ -342,6 +352,23 @@ pub fn parent_world(nodes: &Finder<'_>, node: &Node) -> Xform {
 
 #[cfg(test)]
 mod tests {
+    /// Where X and Z turn about the same line, other angles may come back,
+    /// but not another rotation.
+    #[test]
+    fn a_quarter_turn_about_y_keeps_the_rotation() {
+        for y in [90.0, -90.0, 89.99, -89.95, 89.9] {
+            for (x, z) in [(30.0, 0.0), (0.0, 45.0), (-120.0, 30.0), (170.0, -170.0)] {
+                let q = super::quat_from_euler_degrees([x, y, z]);
+                let shown = super::quat_to_euler_degrees(q);
+                let back = super::quat_from_euler_degrees(shown);
+                let same: f32 = q.iter().zip(back).map(|(a, b)| a * b).sum();
+                let off = 2.0 * same.abs().min(1.0).acos().to_degrees();
+                assert!(off < 0.3, "[{x}, {y}, {z}] shows as {shown:?}, {off} off");
+                assert!(shown[0].abs() <= 180.0, "{shown:?}");
+            }
+        }
+    }
+
     #[test]
     fn euler_round_trip() {
         for e in [[0.0, 0.0, 0.0], [30.0, -45.0, 120.0], [-170.0, 80.0, 10.0]] {

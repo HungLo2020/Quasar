@@ -486,7 +486,10 @@ reopen = false           # start with the main scene
 ```
 
 A shortcut runs an [action](editor-automation.md#actions), with arguments if it
-needs them. The same table in `quasar.toml` sets shortcuts for one project. Your
+needs them. A key is a letter, a digit, `num0` to `num9`, `f1` to `f12`, a sign
+such as `/`, or `delete`, `escape`, `home`, `end`, `pageup`, `pagedown`, `insert`,
+`backspace`, `enter`, `tab`, `space`, `up`, `down`, `left` or `right`; an unknown
+one is refused. The same table in `quasar.toml` sets shortcuts for one project. Your
 own settings win over the project's.
 
 ## Autosave and recovery

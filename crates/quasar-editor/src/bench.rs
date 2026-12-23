@@ -173,7 +173,8 @@ pub fn run(make: &dyn Fn(Scene) -> Result<Editor, String>) -> Result<Vec<(String
         for _ in 0..200 {
             let (paint, t) = timed(|| {
                 let world = bench.world(&editor);
-                let mut paint = crate::view::paint(&editor, &view, &world, None);
+                let mut paint = crate::view::ground_grid(&editor, &view);
+                paint.extend(bench.overlay_paint(&editor, &view, &world));
                 paint.extend(bench.tool_paint(&editor, &view));
                 paint
             });
@@ -204,7 +205,8 @@ pub fn run(make: &dyn Fn(Scene) -> Result<Editor, String>) -> Result<Vec<(String
                 frame(&mut bench, &mut editor, &UiInput::default());
                 if let Some(view) = bench.view(&editor) {
                     let world = bench.world(&editor);
-                    std::hint::black_box(crate::view::paint(&editor, &view, &world, None));
+                    std::hint::black_box(crate::view::ground_grid(&editor, &view));
+                    std::hint::black_box(bench.overlay_paint(&editor, &view, &world));
                 }
                 r
             });
