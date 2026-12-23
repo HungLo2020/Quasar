@@ -1,5 +1,4 @@
 //! Tile worlds that are only partly in memory.
-#![cfg(all(feature = "tilemap", feature = "physics-2d"))]
 use quasar_components::{AssetRoot, ComponentsPlugin, Transform};
 use quasar_math::Vec3;
 use quasar_runtime::prelude::*;

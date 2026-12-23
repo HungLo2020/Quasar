@@ -1,5 +1,4 @@
 //! Agents finding their way in a running game.
-#![cfg(all(feature = "navigation", feature = "physics-2d", feature = "physics-3d"))]
 use quasar_components::{ComponentsPlugin, Transform};
 use quasar_math::{Quat, Vec3};
 use quasar_runtime::prelude::*;

@@ -1,5 +1,4 @@
 //! Agents finding their way in worlds seen from the side.
-#![cfg(all(feature = "navigation", feature = "tilemap", feature = "physics-2d"))]
 use quasar_components::position::{STEP, set_origin};
 use quasar_components::{AssetRoot, ComponentsPlugin, InLevel, Origins, Transform};
 use quasar_math::{DVec3, Vec3};
