@@ -52,6 +52,45 @@ fn stopping_a_program_stops_what_it_started() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn only_a_program_that_was_not_waited_for_is_stopped() {
+    use quasar_process::{has_ended, kill_group, prepare, stop};
+    use std::{io::Read, process::*, time::Duration};
+    for waited_for in [false, true] {
+        // It ends at once and leaves a helper behind in its group.
+        let mut child = prepare(Command::new("sh").args(["-c", "sleep 60 >&2 & echo $!"]))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut helper = String::new();
+        let mut out = child.stdout.take().unwrap();
+        out.read_to_string(&mut helper).unwrap();
+        let helper = helper.trim().parse().unwrap();
+        while !has_ended(&mut child) {
+            std::thread::yield_now();
+        }
+        if waited_for {
+            // From here on the number may be another program's.
+            assert!(child.wait().unwrap().success());
+            assert!(has_ended(&mut child));
+        }
+        stop(&mut child, Duration::from_secs(20));
+        if waited_for {
+            std::thread::sleep(Duration::from_millis(20));
+            assert!(
+                alive(helper),
+                "signalled a number that is no longer its own"
+            );
+            kill_group(child.id());
+        }
+        while alive(helper) {
+            std::thread::yield_now();
+        }
+    }
+}
+
+#[test]
 fn programs_are_found_by_name_or_path() {
     let sh = find_program("sh").expect("a shell");
     assert!(sh.is_absolute());

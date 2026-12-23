@@ -93,6 +93,34 @@ fn output_past_the_limit_is_dropped_but_still_read() {
 }
 
 #[test]
+fn a_slow_reader_of_lines_still_gets_them_all() {
+    // Three buffers full, and more time spent on lines than is waited for
+    // output after the end.
+    let done = sh("head -c 40000 /dev/zero | tr '\\0' x | fold -w 999; echo")
+        .on_line(|_, _| std::thread::sleep(Duration::from_millis(20)))
+        .run()
+        .unwrap();
+    assert!(done.success() && !done.cut);
+    assert_eq!(done.out.len(), 40_000 + 40 + 1);
+}
+
+#[test]
+fn output_that_nobody_takes_is_given_up_and_said_to_be_missing() {
+    let (free, stuck) = mpsc::channel::<()>();
+    let stuck = Mutex::new(stuck);
+    let started = Instant::now();
+    let done = sh("echo one; echo two")
+        .on_line(move |_, _| {
+            let _ = stuck.lock().unwrap().recv();
+        })
+        .run()
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(done.success() && done.cut);
+    drop(free);
+}
+
+#[test]
 fn a_time_limit_stops_everything_the_program_started() {
     // The helper ignores the request to end.
     let started = Instant::now();
