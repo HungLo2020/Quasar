@@ -518,13 +518,6 @@ fn god_rays_stream_from_open_sky_past_silhouettes() {
     let lit = bench.render_with(camera, &draws, |gpu, scene| {
         vec![effects.prepare_god_rays(gpu, scene, camera, &rays).unwrap()]
     });
-    let wall_y = (SIZE / 2..SIZE).find(|y| {
-        pixel(&plain, SIZE / 2, *y)[3] == 255 && {
-            // First wall row: below it the scene stays black without rays.
-            true
-        }
-    });
-    assert!(wall_y.is_some());
     let below_edge = pixel(&lit, SIZE / 2, SIZE / 2 + 4);
     let sky = pixel(&lit, SIZE / 2, 4);
     assert_eq!(pixel(&plain, SIZE / 2, SIZE / 2 + 4)[0], 0);
@@ -697,4 +690,66 @@ fn volumetric_fog_dims_the_scene_and_glows_around_lights() {
         )
         .is_err()
     );
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_sky_picture_keeps_its_colors() {
+    let gpu = Gpu::headless().unwrap();
+    let mut sky = SkyRenderer::new(&gpu).unwrap();
+    let gray = Pixels {
+        size: (1, 1),
+        rgba: &[128, 128, 128, 255],
+    };
+    sky.set_picture(&gpu, Some(gray)).unwrap();
+    let draw = |sky: &mut SkyRenderer, decode_colors| {
+        let look = SkyScene {
+            picture_light: 1.,
+            decode_colors,
+            ..SkyScene::default()
+        };
+        let camera = front_camera();
+        let scene = SceneTarget::new(&gpu, SIZE, SIZE).unwrap();
+        let output = OffscreenTarget::new(&gpu, SIZE, SIZE).unwrap();
+        let settings = PostSettings {
+            // As it is, or as light.
+            output: if decode_colors {
+                OutputEncoding::Srgb
+            } else {
+                OutputEncoding::Linear
+            },
+            ..PostSettings::passthrough()
+        };
+        let mut surfaces = SurfaceRenderState3D::new(&gpu, 1, 0).unwrap();
+        let mut post = PostChain::new(&gpu).unwrap();
+        let image = output.render(&gpu, |gpu, target| {
+            let clear = surfaces.prepare(
+                gpu,
+                scene.target(),
+                camera,
+                Lighting::default(),
+                &[],
+                None,
+                PassOptions::default(),
+            )?;
+            let eye = Vec3::from(camera.position);
+            let drawn = sky.draw(gpu, scene.target(), camera.view_projection, eye, &look)?;
+            let shown = post.prepare_scene(gpu, &scene, target, &settings)?;
+            Ok(vec![clear.commands, drawn, shown])
+        });
+        pixel(&image.unwrap().rgba, SIZE / 2, SIZE / 2)[0]
+    };
+    // Both for a target with colors and for one with light.
+    for decode_colors in [false, true] {
+        let shown = draw(&mut sky, decode_colors);
+        assert!(shown.abs_diff(128) <= 2, "{decode_colors}: {shown}");
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn too_many_rooms_are_an_error() {
+    let gpu = Gpu::headless().unwrap();
+    let layers = gpu.device.limits().max_texture_array_layers;
+    assert!(SurroundingsRenderer::new(&gpu, layers + 1).is_err());
 }

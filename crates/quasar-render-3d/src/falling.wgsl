@@ -21,6 +21,12 @@ struct Out {
     @location(2) @interpolate(flat) splash: f32,
 }
 
+// The closest speed to `speed` that comes round when the time starts over.
+fn sway(speed: f32) -> f32 {
+    let once = 6.2831853 / 600.0;
+    return round(speed / once) * once;
+}
+
 fn hash(n: u32) -> vec4<f32> {
     var v = vec4<u32>(n, n ^ 0x9e3779b9u, n * 3u + 1u, n * 7u + 5u) * 1664525u + 1013904223u;
     v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
@@ -58,7 +64,7 @@ fn roof_at(clip: vec3<f32>) -> f32 {
     var p = (fract((h.xyz * box + moved - f.eye.xyz) / box) - 0.5) * box;
     if f.shape.z > 0.0 {
         let t = f.velocity.w + h.w * 6.28;
-        p += vec3<f32>(sin(t * (1.0 + h.x)), 0.4 * sin(t * 1.3), cos(t * (1.0 + h.z))) * f.shape.z;
+        p += vec3<f32>(sin(t * sway(1.0 + h.x)), 0.4 * sin(t * sway(1.3)), cos(t * sway(1.0 + h.z))) * f.shape.z;
     }
     let away = length(p.xz) / (box * 0.5);
     out.strength = f.color.a * (1.0 - smoothstep(0.6, 1.0, away));
