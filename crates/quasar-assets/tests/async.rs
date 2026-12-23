@@ -25,6 +25,7 @@ struct TextLoader;
 impl AssetLoader for TextLoader {
     type Asset = Text;
     fn load(&self, context: &LoadContext<'_>) -> Result<Self::Asset, quasar_assets::AssetError> {
+        assert_ne!(context.bytes(), b"bug", "a loader with a bug");
         if context.bytes() == b"bad" {
             return Err(quasar_assets::AssetError::new(
                 AssetErrorKind::Loader,
@@ -114,6 +115,47 @@ fn async_loads_report_success_and_loader_failures_without_killing_the_worker() {
     assert_eq!(take(&mut bad).unwrap_err().kind(), AssetErrorKind::Loader);
     let mut recovered = server.load::<TextLoader>("b.txt").unwrap();
     assert_eq!(take(&mut recovered).unwrap().handle.0, "beta");
+}
+
+#[test]
+fn a_loader_that_panics_fails_its_request_only() {
+    let mut source = MemorySource::new("memory");
+    source.insert("bug.txt", b"bug".to_vec()).unwrap();
+    source.insert("a.txt", b"a".to_vec()).unwrap();
+    let mut server = AssetServer::new();
+    server.mount("", Arc::new(source)).unwrap();
+    server.register(TextLoader);
+    let server = AsyncAssetServer::new(server, AsyncConfig::default()).unwrap();
+    let mut bug = server.load::<TextLoader>("bug.txt").unwrap();
+    let mut good = server.load::<TextLoader>("a.txt").unwrap();
+    assert!(bug.wait(Duration::from_secs(10)).unwrap().is_err());
+    assert_eq!(take(&mut good).unwrap().handle.0, "a");
+}
+
+#[test]
+fn only_an_invalidated_asset_is_stale() {
+    let mut source = MemorySource::new("memory");
+    for file in ["a.txt", "b.txt"] {
+        source.insert(file, file.as_bytes().to_vec()).unwrap();
+    }
+    let mut server = AssetServer::new();
+    server.mount("", Arc::new(source)).unwrap();
+    server.register(TextLoader);
+    let server = AsyncAssetServer::new(server, AsyncConfig::default()).unwrap();
+    let load = |path| take(&mut server.load::<TextLoader>(path).unwrap()).unwrap();
+    let (a, b) = (load("a.txt"), load("b.txt"));
+    let before = server.revision();
+    let done = |path| {
+        let mut request = server.invalidate(path, true).unwrap();
+        let report = request.wait(Duration::from_secs(10)).unwrap().unwrap();
+        report.revision
+    };
+    let after = done("b.txt");
+    assert!(b.is_stale(after) && !b.is_stale(before));
+    assert!(!a.is_stale(after) && !load("a.txt").is_stale(after));
+    assert!(!load("b.txt").is_stale(after));
+    let after = done("a.txt");
+    assert!(a.is_stale(after) && b.is_stale(after));
 }
 
 #[test]

@@ -45,10 +45,12 @@ for any in-flight loader. A loader that blocks forever therefore blocks shutdown
 
 ### Revision and conflict handling
 
-`AssetServer::revision` increments on invalidation, cache clear and unload.
+`AssetServer::revision` increments on invalidation, cache clear, unload and a
+changed or removed mount.
 `Handle::revision` records the revision a value was loaded under.
-`AsyncRequest::submitted_revision` and `AsyncLoaded::revision`/`is_stale` let an
-application reject stale results. `AsyncAssetServer::run(job)` runs any
+`AsyncLoaded::is_stale(assets.revision())` tells whether this asset was
+invalidated since it was loaded; other assets don't matter. A loader that panics
+fails its own request, and the worker goes on. `AsyncAssetServer::run(job)` runs any
 function with the server on the worker, such as turning packs on and off with
 [`remount`](content-packs.md#changing-packs-while-the-game-runs) or listing files. `AsyncAssetServer::reload::<L>(path, cascade)` invalidates
 then loads the target; the resulting `AsyncLoaded::invalidated` lists every path

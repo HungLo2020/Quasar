@@ -13,7 +13,10 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     ops::Deref,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// Monotonic cache identity. Handles remain valid after cache eviction because
@@ -37,6 +40,9 @@ pub struct Handle<T> {
     path: AssetPath,
     schema_version: u32,
     revision: u64,
+    /// The server revision that dropped this value from the cache, or
+    /// `u64::MAX`. Shared with the cache entry.
+    superseded: Arc<AtomicU64>,
     value: Arc<T>,
 }
 impl<T> Handle<T> {
@@ -58,6 +64,12 @@ impl<T> Handle<T> {
     pub fn revision(&self) -> u64 {
         self.revision
     }
+    /// Whether an invalidation up to server revision `revision` dropped this
+    /// value.
+    #[cfg(feature = "async")]
+    pub(crate) fn is_superseded_at(&self, revision: u64) -> bool {
+        self.superseded.load(Ordering::Acquire) <= revision
+    }
 }
 impl<T> Clone for Handle<T> {
     fn clone(&self) -> Self {
@@ -66,6 +78,7 @@ impl<T> Clone for Handle<T> {
             path: self.path.clone(),
             schema_version: self.schema_version,
             revision: self.revision,
+            superseded: Arc::clone(&self.superseded),
             value: Arc::clone(&self.value),
         }
     }
@@ -144,6 +157,8 @@ struct CacheEntry {
     value: Arc<dyn Any + Send + Sync>,
     schema_version: u32,
     revision: u64,
+    /// See [`Handle`]'s field.
+    superseded: Arc<AtomicU64>,
     dependencies: Vec<AssetPath>,
     /// What the loader looked at besides the asset itself.
     watched: Vec<Watched>,
@@ -220,7 +235,8 @@ impl AssetServer {
     pub fn budget(&self) -> CacheBudget {
         self.budget
     }
-    /// Cache revision. Incremented by invalidation, unload and clear.
+    /// Cache revision. Incremented when cached assets are dropped: by
+    /// invalidation, unload, clear, and a changed or removed mount.
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -296,11 +312,16 @@ impl AssetServer {
         // can't get the address of an old one.
         let old = self.mounts.clone();
         self.insert_mount(prefix, source);
+        Ok(self.drop_moved(&old))
+    }
+    /// Drops the cached assets that no longer come from where they did with
+    /// the mounts `old`.
+    fn drop_moved(&mut self, old: &[Mount]) -> InvalidationReport {
         let mut seen = HashMap::new();
         let mut changed = |path: &AssetPath, all: bool| -> bool {
             *seen
                 .entry((path.clone(), all))
-                .or_insert_with(|| origins(&old, path, all) != origins(&self.mounts, path, all))
+                .or_insert_with(|| origins(old, path, all) != origins(&self.mounts, path, all))
         };
         let mut affected = Vec::new();
         for (key, entry) in &self.cache {
@@ -320,12 +341,12 @@ impl AssetServer {
             }
         }
         if affected.is_empty() {
-            return Ok(InvalidationReport {
+            return InvalidationReport {
                 paths: affected,
                 revision: self.revision,
-            });
+            };
         }
-        Ok(self.drop_cached(affected, true))
+        self.drop_cached(affected, true)
     }
     /// The stack mounted at `prefix`, if there is one: clone it, change it
     /// and [`remount`](Self::remount) it.
@@ -354,21 +375,20 @@ impl AssetServer {
             Arc::new(crate::FileSource::from_game_paths(paths, relative)?),
         )
     }
+    /// Takes away the source mounted at `prefix`, and drops the cached assets
+    /// that came from it or were made from its files. Returns false if there
+    /// was none.
     pub fn unmount(&mut self, prefix: impl AsRef<str>) -> bool {
-        let prefix = prefix.as_ref();
-        let parsed = if prefix.is_empty() {
-            None
-        } else {
-            match AssetPath::parse(prefix) {
-                Ok(prefix) => Some(prefix),
-                Err(_) => return false,
-            }
+        let Ok(prefix) = parse_prefix(prefix.as_ref()) else {
+            return false;
         };
-        let position = self.mounts.iter().position(|mount| mount.prefix == parsed);
-        position.is_some_and(|position| {
-            self.mounts.remove(position);
-            true
-        })
+        let Some(position) = self.mounts.iter().position(|mount| mount.prefix == prefix) else {
+            return false;
+        };
+        let old = self.mounts.clone();
+        self.mounts.remove(position);
+        self.drop_moved(&old);
+        true
     }
     pub fn sources(&self) -> impl Iterator<Item = (&str, &str)> {
         self.mounts.iter().map(|mount| {
@@ -577,7 +597,9 @@ impl AssetServer {
         {
             // A loader of the same Rust type was re-registered with a different
             // schema. Do not serve the old value.
-            self.cache.remove(&key);
+            if let Some(old) = self.cache.remove(&key) {
+                old.superseded.store(self.revision, Ordering::Release);
+            }
         }
         if let Some(entry) = self.cache.get_mut(&key) {
             entry.last_used = self.clock;
@@ -593,6 +615,7 @@ impl AssetServer {
                 path,
                 schema_version: entry.schema_version,
                 revision: entry.revision,
+                superseded: Arc::clone(&entry.superseded),
                 value,
             };
             #[cfg(feature = "diagnostics")]
@@ -643,6 +666,7 @@ impl AssetServer {
         let cost = bytes.len().max(loaded.memory_size);
         self.next_id = self.next_id.wrapping_add(1).max(1);
         let id = AssetId(self.next_id);
+        let superseded = Arc::new(AtomicU64::new(u64::MAX));
         self.cache.insert(
             key,
             CacheEntry {
@@ -650,6 +674,7 @@ impl AssetServer {
                 value: any,
                 schema_version: loaded.schema_version,
                 revision: self.revision,
+                superseded: Arc::clone(&superseded),
                 dependencies: loaded.dependencies,
                 watched,
                 cost,
@@ -662,6 +687,7 @@ impl AssetServer {
             path,
             schema_version: loaded.schema_version,
             revision: self.revision,
+            superseded,
             value: typed,
         })
     }
@@ -751,8 +777,7 @@ impl AssetServer {
         }
         affected.sort();
         affected.dedup();
-        self.cache.retain(|key, _| !affected.contains(&key.path));
-        let revision = self.bump_revision();
+        let revision = self.supersede(|key| affected.contains(&key.path));
         #[cfg(feature = "diagnostics")]
         if let Some(diagnostics) = &self.diagnostics
             && diagnostics.is_enabled(Level::Info)
@@ -776,8 +801,20 @@ impl AssetServer {
     /// Drops all cache entries. Existing handles remain valid because they own
     /// their values; the cache simply reloads later.
     pub fn clear_cache(&mut self) {
-        self.cache.clear();
-        self.bump_revision();
+        self.supersede(|_| true);
+    }
+    /// Drops the chosen cache entries and tells their handles so. Returns the
+    /// new revision.
+    fn supersede(&mut self, chosen: impl Fn(&AssetKey) -> bool) -> u64 {
+        let revision = self.bump_revision();
+        self.cache.retain(|key, entry| {
+            let drop = chosen(key);
+            if drop {
+                entry.superseded.store(revision, Ordering::Release);
+            }
+            !drop
+        });
+        revision
     }
     pub fn cache_stats(&self) -> CacheStats {
         CacheStats {
