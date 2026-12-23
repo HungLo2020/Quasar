@@ -533,4 +533,43 @@ impl Workbench {
             }
         }
     }
+
+    /// Something in one of the open form's fields. False for the rest.
+    pub(super) fn form_event(&mut self, editor: &mut Editor, event: &UiEvent) -> bool {
+        let (UiEvent::TextChanged { id, .. }
+        | UiEvent::Changed { id, .. }
+        | UiEvent::Submitted { id, .. }) = event
+        else {
+            return false;
+        };
+        let id = *id;
+        let Some(&(_, i)) = self.parts.form_inputs.iter().find(|(n, _)| *n == id) else {
+            return false;
+        };
+        match event {
+            UiEvent::TextChanged { text, .. } => {
+                // The form holds the text, not the field.
+                self.ui.set_edited(id, false);
+                if let Some(f) = self.form.as_mut().and_then(|f| f.fields.get_mut(i)) {
+                    f.text = text.clone();
+                }
+                self.form_focus = i;
+            }
+            UiEvent::Changed { value, .. } => {
+                if let Some(f) = self.form.as_mut().and_then(|f| f.fields.get_mut(i)) {
+                    f.choice = match value {
+                        UiValue::UInt(v) => *v as usize,
+                        UiValue::Bool(b) => usize::from(*b),
+                        _ => f.choice,
+                    };
+                }
+                self.form_focus = i;
+            }
+            UiEvent::Submitted { .. } => {
+                self.submit_form(editor);
+            }
+            _ => {}
+        }
+        true
+    }
 }

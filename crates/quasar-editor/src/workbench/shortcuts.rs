@@ -125,6 +125,36 @@ pub(super) fn strip_keys(input: &mut UiInput) {
     input.page_down = false;
 }
 
+/// What a chord does unless the preferences say otherwise. Keys without Ctrl
+/// type a letter while a field has the focus.
+fn built_in(chord: &str, typing: bool) -> Option<EditorAction> {
+    Some(match chord {
+        "ctrl+z" => EditorAction::Undo {},
+        "ctrl+shift+z" | "ctrl+y" => EditorAction::Redo {},
+        "ctrl+s" => SAVE,
+        "ctrl+d" => EditorAction::NodeDuplicate { ids: None },
+        "ctrl+a" if !typing => EditorAction::SelectAll {},
+        "delete" if !typing => EditorAction::NodeDelete { ids: None },
+        "escape" if !typing => EditorAction::SelectNone {},
+        "w" if !typing => gizmo_mode(GizmoMode::Move),
+        "e" if !typing => gizmo_mode(GizmoMode::Rotate),
+        "r" if !typing => gizmo_mode(GizmoMode::Scale),
+        "f" if !typing => EditorAction::CameraFocus { ids: None },
+        "end" if !typing => EditorAction::NodeDrop { ids: None },
+        "num1" if !typing => side(ViewSide::Front),
+        "ctrl+num1" => side(ViewSide::Back),
+        "num3" if !typing => side(ViewSide::Right),
+        "ctrl+num3" => side(ViewSide::Left),
+        "num7" if !typing => side(ViewSide::Top),
+        "ctrl+num7" => side(ViewSide::Bottom),
+        "f5" => EditorAction::Play { process: false },
+        "f6" => EditorAction::Pause {},
+        "f7" => EditorAction::Step { ticks: 1 },
+        "f8" => EditorAction::Stop { keep: false },
+        _ => return None,
+    })
+}
+
 impl Workbench {
     /// Runs a keyboard chord such as `ctrl+z`, `delete`, `w` or `f5` that
     /// was pressed in the main window. Single keys are ignored while a text
@@ -151,59 +181,7 @@ impl Workbench {
         if matches!(chord.as_str(), "ctrl+s" | "f5" | "f7") {
             self.commit_field(editor, self.ui.focused());
         }
-        if chord == "escape" && (self.context.take().is_some() | self.menubar.open.take().is_some())
-        {
-            self.generation += 1;
-            return;
-        }
-        if self.renaming.is_some() {
-            // The field owns the keyboard.
-            if chord == "escape" {
-                self.end_rename(editor, None);
-            }
-            return;
-        }
-        if self.picking.is_some() && chord == "escape" {
-            self.picking = None;
-            self.generation += 1;
-            return;
-        }
-        if self.adding.is_some() {
-            match chord.as_str() {
-                "escape" => self.close_add(),
-                "up" => self.step_add(editor, -1),
-                "down" => self.step_add(editor, 1),
-                _ => {}
-            }
-            return;
-        }
-        if self.form.is_some() {
-            // The dialog owns the keyboard: Escape cancels, the rest types.
-            if chord == "escape" {
-                self.form = None;
-                self.after_save = None;
-                self.generation += 1;
-            }
-            return;
-        }
-        if self.help.is_some() {
-            if chord == "escape" {
-                self.help = None;
-                self.generation += 1;
-            }
-            return;
-        }
-        if self.ask.is_some() {
-            // Enter presses the button that has the focus: Save first.
-            if chord == "escape" {
-                self.answer(editor, Answer::Cancel);
-            }
-            return;
-        }
-        if self.resolving {
-            if chord == "escape" {
-                self.close_conflict();
-            }
+        if self.popup_chord(editor, &chord) {
             return;
         }
         if !self.code.allows_shortcut(&chord) && self.palette.is_none() {
@@ -255,48 +233,85 @@ impl Workbench {
             }
             return;
         }
-        let action = match chord.as_str() {
-            "ctrl+z" => Some(EditorAction::Undo {}),
-            "ctrl+shift+z" | "ctrl+y" => Some(EditorAction::Redo {}),
-            "ctrl+s" => Some(SAVE),
+        match chord.as_str() {
             "ctrl+o" => {
                 self.run(editor, Command::Form("scene.open".into()));
-                return;
             }
             "ctrl+p" | "ctrl+shift+f" => {
                 let side = if chord == "ctrl+p" { "files" } else { "search" };
                 let request = ActionRequest::new("code.panel", json!({"side": side}));
                 self.run(editor, Command::ShowAct(CODE.into(), request));
-                return;
             }
             "ctrl+shift+r" => {
                 self.perform(editor, ActionRequest::new("editor.reload", json!({})));
-                return;
             }
-            "ctrl+d" => Some(EditorAction::NodeDuplicate { ids: None }),
-            "ctrl+a" if !typing => Some(EditorAction::SelectAll {}),
-            "delete" if !typing => Some(EditorAction::NodeDelete { ids: None }),
-            "escape" if !typing => Some(EditorAction::SelectNone {}),
-            "w" if !typing => Some(gizmo_mode(GizmoMode::Move)),
-            "e" if !typing => Some(gizmo_mode(GizmoMode::Rotate)),
-            "r" if !typing => Some(gizmo_mode(GizmoMode::Scale)),
-            "f" if !typing => Some(EditorAction::CameraFocus { ids: None }),
-            "end" if !typing => Some(EditorAction::NodeDrop { ids: None }),
-            "num1" if !typing => Some(side(ViewSide::Front)),
-            "ctrl+num1" => Some(side(ViewSide::Back)),
-            "num3" if !typing => Some(side(ViewSide::Right)),
-            "ctrl+num3" => Some(side(ViewSide::Left)),
-            "num7" if !typing => Some(side(ViewSide::Top)),
-            "ctrl+num7" => Some(side(ViewSide::Bottom)),
-            "f5" => Some(EditorAction::Play { process: false }),
-            "f6" => Some(EditorAction::Pause {}),
-            "f7" => Some(EditorAction::Step { ticks: 1 }),
-            "f8" => Some(EditorAction::Stop { keep: false }),
-            _ => None,
-        };
-        if let Some(action) = action {
-            self.perform_action(editor, action);
+            _ => {
+                if let Some(action) = built_in(&chord, typing) {
+                    self.perform_action(editor, action);
+                }
+            }
         }
+    }
+
+    /// An open popup or dialog owns the keyboard: Escape closes it. True when
+    /// there is one.
+    fn popup_chord(&mut self, editor: &mut Editor, chord: &str) -> bool {
+        if chord == "escape" && (self.context.take().is_some() | self.menubar.open.take().is_some())
+        {
+            self.generation += 1;
+            return true;
+        }
+        if self.renaming.is_some() {
+            // The field owns the keyboard.
+            if chord == "escape" {
+                self.end_rename(editor, None);
+            }
+            return true;
+        }
+        if self.picking.is_some() && chord == "escape" {
+            self.picking = None;
+            self.generation += 1;
+            return true;
+        }
+        if self.adding.is_some() {
+            match chord {
+                "escape" => self.close_add(),
+                "up" => self.step_add(editor, -1),
+                "down" => self.step_add(editor, 1),
+                _ => {}
+            }
+            return true;
+        }
+        if self.form.is_some() {
+            // The dialog owns the keyboard: Escape cancels, the rest types.
+            if chord == "escape" {
+                self.form = None;
+                self.after_save = None;
+                self.generation += 1;
+            }
+            return true;
+        }
+        if self.help.is_some() {
+            if chord == "escape" {
+                self.help = None;
+                self.generation += 1;
+            }
+            return true;
+        }
+        if self.ask.is_some() {
+            // Enter presses the button that has the focus: Save first.
+            if chord == "escape" {
+                self.answer(editor, Answer::Cancel);
+            }
+            return true;
+        }
+        if self.resolving {
+            if chord == "escape" {
+                self.close_conflict();
+            }
+            return true;
+        }
+        false
     }
 
     /// Gives key presses to the code editor or terminal when one has the

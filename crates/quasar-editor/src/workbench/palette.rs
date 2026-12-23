@@ -106,4 +106,65 @@ impl Workbench {
             }
         }
     }
+
+    /// The palette over the window, while it is open.
+    pub(super) fn build_palette(&mut self, ui: &mut Ui, editor: &Editor, parts: &mut Parts) {
+        let Some(text) = &self.palette else {
+            return;
+        };
+        let (rect, row) = (self.rect, self.theme.row_height);
+        self.palette_items = palette_matches(&editor.actions(), text);
+        let shown = self.palette_items.len().min(14);
+        let width = (rect.width * 0.5).clamp(320.0, 720.0);
+        let height = row * (shown as f32 + 2.0) + 16.0;
+        let pal = ui.add_root(
+            vstack(4.0, Edges::all(6.0)),
+            LayoutItem {
+                width: Length::Fixed(width),
+                height: Length::Fixed(height),
+                offset: Vec2::new((rect.width - width) / 2.0, MENU_HEIGHT + 8.0),
+                ..LayoutItem::auto()
+            },
+            Layer::Overlay,
+            false,
+        );
+        let theme = ui.theme().clone();
+        let _ = ui.set_style(
+            pal,
+            Some(NodeStyle {
+                background: Some(theme.panel_alt),
+                border: Some(quasar_ui::Border {
+                    width: 1.0,
+                    color: theme.accent,
+                }),
+                radius: 4.0,
+                ..NodeStyle::default()
+            }),
+        );
+        let input = add(
+            ui,
+            pal,
+            text_input(text, "type an action, or name key=value ..."),
+            LayoutItem::size(Length::Fill, Length::Fixed(row)),
+        );
+        let items: Vec<UiText> = self.palette_items[..shown]
+            .iter()
+            .map(|a| UiText::literal(format!("{}  —  {}", a.name, a.description)))
+            .collect();
+        let list = add(
+            ui,
+            pal,
+            Widget::List {
+                items,
+                selected: 0,
+                scroll: 0,
+                action: None,
+            },
+            LayoutItem::fill(),
+        );
+        parts.palette_input = Some(input);
+        parts.palette_list = Some(list);
+        parts.named.push(("input:palette".into(), input));
+        parts.named.push(("palette".into(), list));
+    }
 }

@@ -450,24 +450,7 @@ impl Workbench {
             return;
         };
         match drag {
-            Drag::Gizmo(g) => {
-                let Some(view) = self.view(editor) else {
-                    self.drag = None;
-                    return;
-                };
-                // Ctrl snaps, or doesn't when snapping is on.
-                let gizmo = snapping(editor, input.active_modifiers());
-                let action = g.action(&view, p, &gizmo);
-                if input.primary_down {
-                    self.preview = action;
-                } else {
-                    self.drag = None;
-                    self.preview = None;
-                    if let Some(action) = action {
-                        self.perform_action(editor, action);
-                    }
-                }
-            }
+            Drag::Gizmo(g) => self.continue_gizmo(editor, input, p, &g),
             Drag::Look { last } => self.continue_look(editor, input, p, last, dt),
             Drag::Box {
                 start, additive, ..
@@ -494,149 +477,228 @@ impl Workbench {
                 }
             }
             Drag::Tool {
-                mut points,
+                points,
                 shift,
                 control,
-            } => {
-                let last = *points.last().expect("a gesture starts with a point");
-                if (p[0] - last[0]).hypot(p[1] - last[1]) >= 3.0 {
-                    points.push(p);
-                }
-                if input.primary_down {
-                    self.drag = Some(Drag::Tool {
-                        points,
-                        shift,
-                        control,
-                    });
-                } else {
-                    self.drag = None;
-                    let request = (|| {
-                        let tool = editor.plugins().tool(editor.state().tool.as_deref()?)?;
-                        let gesture = tool.gesture.clone();
-                        let input = self.tool_input(editor, &points, shift, control)?;
-                        gesture(editor, &input)
-                    })();
-                    if let Some(request) = request {
-                        self.perform(editor, request);
-                    }
-                }
-            }
-            Drag::Ui { drag, click } => {
-                let to = drag.at(p, editor.state().gizmo.snap);
-                if input.primary_down {
-                    self.ui_preview = to;
-                } else {
-                    self.drag = None;
-                    self.ui_preview = None;
-                    if let Some(to) = to {
-                        self.perform_action(editor, drag.action(editor.scene(), &to));
-                    } else if click.is_some() && !drag.moved(p) {
-                        self.perform_action(editor, view::click_action(click, false));
-                    } else if drag.moved(p) && !drag.moves() {
-                        self.status = "its panel places it: give the panel the free layout, or \
-                                       drag the panel"
-                            .into();
-                        self.generation += 1;
-                    }
-                }
-            }
-            Drag::Move { drag, click } => {
-                let Some(view) = self.view(editor) else {
-                    self.drag = None;
-                    return;
-                };
-                let held = input.active_modifiers();
-                let gizmo = snapping(editor, held);
-                let action = drag.at(&view, p, &gizmo, held.shift);
-                if input.primary_down {
-                    self.preview = action;
-                } else {
-                    self.drag = None;
-                    self.preview = None;
-                    if let Some(action) = action {
-                        self.perform_action(editor, action);
-                    } else if click.is_some() && !drag.moved(p) {
-                        self.perform_action(editor, view::click_action(click, false));
-                    }
-                }
-            }
-            Drag::Size(drag) => {
-                let Some(view) = self.view(editor) else {
-                    self.drag = None;
-                    return;
-                };
-                let held = input.active_modifiers();
-                let gizmo = snapping(editor, held);
-                let to = drag.at(&view, p, &gizmo, held.shift, held.alt);
-                if input.primary_down {
-                    self.size_preview = to;
-                } else {
-                    self.drag = None;
-                    self.size_preview = None;
-                    if let Some(to) = to {
-                        self.perform_action(editor, drag.action(editor.scene(), &to));
-                    }
-                }
-            }
+            } => self.continue_tool(editor, input, p, points, (shift, control)),
+            Drag::Ui { drag, click } => self.continue_ui(editor, input, p, &drag, click),
+            Drag::Move { drag, click } => self.continue_move(editor, input, p, &drag, click),
+            Drag::Size(drag) => self.continue_size(editor, input, p, &drag),
             Drag::Band {
                 start,
                 additive,
                 click,
-            } => {
-                let moved = crate::flat::moved(start, p);
-                if input.primary_down {
-                    self.band = moved.then_some(p);
-                    return;
-                }
-                self.drag = None;
-                self.band = None;
-                if !moved {
-                    if click.is_some() || !editor.state().selection.is_empty() {
-                        self.perform_action(editor, view::click_action(click, additive));
-                    }
-                    return;
-                }
-                let Some(view) = self.view(editor) else {
-                    return;
-                };
-                let world = self.shown(editor);
-                let locked = &editor.state().locked;
-                let mut ids = self.flat_view.borrow().inside(&view, locked, [start, p]);
-                let within = |v: f32, i: usize| start[i].min(p[i]) <= v && v <= start[i].max(p[i]);
-                for (id, at) in &self.bare(&view, &world) {
-                    let at = view.project(at.translation);
-                    if at.is_some_and(|at| within(at[0], 0) && within(at[1], 1))
-                        && !locked.contains(id)
-                    {
-                        ids.push(id.clone());
-                    }
-                }
-                let mode = if additive {
-                    SelectMode::Add
-                } else {
-                    SelectMode::Replace
-                };
-                self.perform_action(editor, EditorAction::Select { ids, mode });
-            }
+            } => self.continue_band(editor, input.primary_down, [start, p], additive, click),
             Drag::Camera { pan, start, button } => {
-                let height = self.viewport_rect().map_or(600.0, |r| r.height);
-                let action = view::camera_drag(
-                    &editor.state().camera,
-                    [p[0] - start[0], p[1] - start[1]],
-                    height,
-                    pan,
-                );
-                if input.button(button).down {
-                    let mut cam = editor.state().camera;
-                    apply_camera(&mut cam, &action);
-                    self.camera_preview = Some(cam);
-                } else {
-                    self.drag = None;
-                    self.camera_preview = None;
-                    if p != start {
-                        self.perform_action(editor, action);
-                    }
-                }
+                self.continue_camera(editor, input, p, start, (pan, button))
+            }
+        }
+    }
+
+    /// Moves, turns or scales the selection with a handle.
+    fn continue_gizmo(&mut self, editor: &mut Editor, input: &UiInput, p: [f32; 2], g: &GizmoDrag) {
+        let Some(view) = self.view(editor) else {
+            self.drag = None;
+            return;
+        };
+        // Ctrl snaps, or doesn't when snapping is on.
+        let gizmo = snapping(editor, input.active_modifiers());
+        let action = g.action(&view, p, &gizmo);
+        if input.primary_down {
+            self.preview = action;
+        } else {
+            self.drag = None;
+            self.preview = None;
+            if let Some(action) = action {
+                self.perform_action(editor, action);
+            }
+        }
+    }
+
+    /// Goes on with the gesture of a plugin's tool.
+    fn continue_tool(
+        &mut self,
+        editor: &mut Editor,
+        input: &UiInput,
+        p: [f32; 2],
+        mut points: Vec<[f32; 2]>,
+        (shift, control): (bool, bool),
+    ) {
+        let last = *points.last().expect("a gesture starts with a point");
+        if (p[0] - last[0]).hypot(p[1] - last[1]) >= 3.0 {
+            points.push(p);
+        }
+        if input.primary_down {
+            self.drag = Some(Drag::Tool {
+                points,
+                shift,
+                control,
+            });
+        } else {
+            self.drag = None;
+            let request = (|| {
+                let tool = editor.plugins().tool(editor.state().tool.as_deref()?)?;
+                let gesture = tool.gesture.clone();
+                let input = self.tool_input(editor, &points, shift, control)?;
+                gesture(editor, &input)
+            })();
+            if let Some(request) = request {
+                self.perform(editor, request);
+            }
+        }
+    }
+
+    /// Moves or resizes a part of the game's UI.
+    fn continue_ui(
+        &mut self,
+        editor: &mut Editor,
+        input: &UiInput,
+        p: [f32; 2],
+        drag: &crate::ui_view::UiDrag,
+        click: Option<String>,
+    ) {
+        let to = drag.at(p, editor.state().gizmo.snap);
+        if input.primary_down {
+            self.ui_preview = to;
+        } else {
+            self.drag = None;
+            self.ui_preview = None;
+            if let Some(to) = to {
+                self.perform_action(editor, drag.action(editor.scene(), &to));
+            } else if click.is_some() && !drag.moved(p) {
+                self.perform_action(editor, view::click_action(click, false));
+            } else if drag.moved(p) && !drag.moves() {
+                self.status = "its panel places it: give the panel the free layout, or \
+                               drag the panel"
+                    .into();
+                self.generation += 1;
+            }
+        }
+    }
+
+    /// Moves nodes in the 2D view.
+    fn continue_move(
+        &mut self,
+        editor: &mut Editor,
+        input: &UiInput,
+        p: [f32; 2],
+        drag: &crate::flat::FlatMove,
+        click: Option<String>,
+    ) {
+        let Some(view) = self.view(editor) else {
+            self.drag = None;
+            return;
+        };
+        let held = input.active_modifiers();
+        let gizmo = snapping(editor, held);
+        let action = drag.at(&view, p, &gizmo, held.shift);
+        if input.primary_down {
+            self.preview = action;
+        } else {
+            self.drag = None;
+            self.preview = None;
+            if let Some(action) = action {
+                self.perform_action(editor, action);
+            } else if click.is_some() && !drag.moved(p) {
+                self.perform_action(editor, view::click_action(click, false));
+            }
+        }
+    }
+
+    /// Resizes a sprite by its edges.
+    fn continue_size(
+        &mut self,
+        editor: &mut Editor,
+        input: &UiInput,
+        p: [f32; 2],
+        drag: &crate::flat::FlatDrag,
+    ) {
+        let Some(view) = self.view(editor) else {
+            self.drag = None;
+            return;
+        };
+        let held = input.active_modifiers();
+        let gizmo = snapping(editor, held);
+        let to = drag.at(&view, p, &gizmo, held.shift, held.alt);
+        if input.primary_down {
+            self.size_preview = to;
+        } else {
+            self.drag = None;
+            self.size_preview = None;
+            if let Some(to) = to {
+                self.perform_action(editor, drag.action(editor.scene(), &to));
+            }
+        }
+    }
+
+    /// Selects what is in the box, in the 2D view.
+    fn continue_band(
+        &mut self,
+        editor: &mut Editor,
+        down: bool,
+        [start, p]: [[f32; 2]; 2],
+        additive: bool,
+        click: Option<String>,
+    ) {
+        let moved = crate::flat::moved(start, p);
+        if down {
+            self.band = moved.then_some(p);
+            return;
+        }
+        self.drag = None;
+        self.band = None;
+        if !moved {
+            if click.is_some() || !editor.state().selection.is_empty() {
+                self.perform_action(editor, view::click_action(click, additive));
+            }
+            return;
+        }
+        let Some(view) = self.view(editor) else {
+            return;
+        };
+        let world = self.shown(editor);
+        let locked = &editor.state().locked;
+        let mut ids = self.flat_view.borrow().inside(&view, locked, [start, p]);
+        let within = |v: f32, i: usize| start[i].min(p[i]) <= v && v <= start[i].max(p[i]);
+        for (id, at) in &self.bare(&view, &world) {
+            let at = view.project(at.translation);
+            if at.is_some_and(|at| within(at[0], 0) && within(at[1], 1)) && !locked.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        let mode = if additive {
+            SelectMode::Add
+        } else {
+            SelectMode::Replace
+        };
+        self.perform_action(editor, EditorAction::Select { ids, mode });
+    }
+
+    /// Turns the camera or moves it sideways.
+    fn continue_camera(
+        &mut self,
+        editor: &mut Editor,
+        input: &UiInput,
+        p: [f32; 2],
+        start: [f32; 2],
+        (pan, button): (bool, PointerButton),
+    ) {
+        let height = self.viewport_rect().map_or(600.0, |r| r.height);
+        let action = view::camera_drag(
+            &editor.state().camera,
+            [p[0] - start[0], p[1] - start[1]],
+            height,
+            pan,
+        );
+        if input.button(button).down {
+            let mut cam = editor.state().camera;
+            apply_camera(&mut cam, &action);
+            self.camera_preview = Some(cam);
+        } else {
+            self.drag = None;
+            self.camera_preview = None;
+            if p != start {
+                self.perform_action(editor, action);
             }
         }
     }

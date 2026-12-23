@@ -54,16 +54,17 @@ mod panels;
 mod plugin_panel;
 pub(crate) mod shortcuts;
 mod theme;
+mod toolbar;
 mod tree;
 mod viewport;
 pub use assets::THUMB_BASE;
-use assets::{AssetItem, TILE_EDGE, TILE_LABEL, asset_items, badge_of};
+use assets::{AssetItem, TILE_EDGE, TILE_LABEL, assets_panel};
 use command::{COMMAND_BASE, Command, SAVE, act, act_text, as_text, gizmo_mode, opens_code, side};
 use dialogs::{
     Answer, Ask, GUIDE, Help, build_form, build_help, build_unsaved, dialog, perform_or_ask,
 };
+use floats::FloatSurface;
 pub use floats::FloatWindow;
-use floats::{FLOAT_SIZE, FloatSurface};
 use inspector::asset_edit;
 pub use inspector::{clip_choices, property_request, property_rows};
 use layout::new_dock;
@@ -71,7 +72,6 @@ pub use layout::{
     ASSETS, CODE, CONSOLE, HISTORY, INSPECTOR, MEMORY, PANELS, PROFILER, SCENE, TERMINAL, VIEWPORT,
     default_layout, default_layout_for,
 };
-use menus::menus;
 pub use palette::palette_matches;
 use panels::{PanelState, build_panel};
 pub use plugin_panel::IMAGE_BASE;
@@ -236,6 +236,14 @@ struct Parts {
     fields: BTreeMap<String, (ActionRequest, String)>,
     /// Moving pictures of plugin panels.
     films: Vec<Film>,
+}
+
+impl Parts {
+    /// The action of a button that runs `command`.
+    fn command(&mut self, command: Command) -> ActionId {
+        self.commands.push(command);
+        ActionId::new(COMMAND_BASE | (self.commands.len() as u64 - 1))
+    }
 }
 
 /// See the module docs.
@@ -1201,9 +1209,8 @@ impl Workbench {
     }
 
     fn handle(&mut self, editor: &mut Editor, event: &UiEvent, modifiers: quasar_ui::Modifiers) {
-        if let Some(context) = &self.context
-            && let Some(menu) = context.handle(event)
-        {
+        let popup = self.context.as_ref().and_then(|c| c.handle(event));
+        if let Some(menu) = popup.or_else(|| self.menubar.handle(event)) {
             self.context = None;
             self.generation += 1;
             if let MenuEvent::Chosen(text) = menu
@@ -1213,17 +1220,7 @@ impl Workbench {
             }
             return;
         }
-        if let Some(menu) = self.menubar.handle(event) {
-            self.context = None;
-            self.generation += 1;
-            if let MenuEvent::Chosen(text) = menu
-                && let Some(command) = Command::from_text(&text)
-            {
-                self.run(editor, command);
-            }
-            return;
-        }
-        if self.inspector_event(editor, event) {
+        if self.inspector_event(editor, event) || self.form_event(editor, event) {
             return;
         }
         let p = &self.parts;
@@ -1264,26 +1261,7 @@ impl Workbench {
                 }
             }
             UiEvent::DoubleClicked { id, .. } if p.asset_tiles.iter().any(|(n, _)| n == id) => {
-                let item = self.asset_items.get(self.asset_index).cloned();
-                self.drag = None;
-                match item {
-                    Some(i) if i.folder => {
-                        self.perform_action(editor, EditorAction::AssetsFolder { path: i.path });
-                    }
-                    Some(i)
-                        if crate::assets::is_sound(&i.path)
-                            && editor.actions().iter().any(|a| a.name == "sound.play") =>
-                    {
-                        let play = json!({ "path": i.path });
-                        self.perform(editor, ActionRequest::new("sound.play", play));
-                    }
-                    Some(i) if editor.documents().kind_of(&i.path).is_some() => {
-                        let open = ActionRequest::new("doc.open", json!({ "path": i.path }));
-                        self.perform(editor, open);
-                    }
-                    Some(_) => self.run(editor, Command::Instance),
-                    _ => {}
-                }
+                self.open_asset(editor);
             }
             UiEvent::Submitted { id, text } if Some(*id) == p.filter => {
                 let text = text.clone();
@@ -1315,29 +1293,6 @@ impl Workbench {
                     };
                     self.perform_action(editor, EditorAction::Edit(command));
                 }
-            }
-            UiEvent::TextChanged { id, text } if p.form_inputs.iter().any(|(n, _)| n == id) => {
-                // The form holds the text, not the field.
-                self.ui.set_edited(*id, false);
-                let i = p.form_inputs.iter().find(|(n, _)| n == id).unwrap().1;
-                if let Some(f) = self.form.as_mut().and_then(|f| f.fields.get_mut(i)) {
-                    f.text = text.clone();
-                }
-                self.form_focus = i;
-            }
-            UiEvent::Changed { id, value } if p.form_inputs.iter().any(|(n, _)| n == id) => {
-                let i = p.form_inputs.iter().find(|(n, _)| n == id).unwrap().1;
-                if let Some(f) = self.form.as_mut().and_then(|f| f.fields.get_mut(i)) {
-                    f.choice = match value {
-                        UiValue::UInt(v) => *v as usize,
-                        UiValue::Bool(b) => usize::from(*b),
-                        _ => f.choice,
-                    };
-                }
-                self.form_focus = i;
-            }
-            UiEvent::Submitted { id, .. } if p.form_inputs.iter().any(|(n, _)| n == id) => {
-                self.submit_form(editor);
             }
             UiEvent::TextChanged { id, text } if Some(*id) == p.palette_input => {
                 self.ui.set_edited(*id, false);
@@ -1372,30 +1327,12 @@ impl Workbench {
                 modifiers,
                 ..
             } => {
-                if let Some(&(_, index)) = p.asset_tiles.iter().find(|(n, _)| n == id) {
-                    if *button == PointerButton::Secondary {
-                        let r = self.node_rect(*id).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
-                        self.asset_index = index;
-                        let at = Vec2::new(r.x + position.x, r.y + position.y);
-                        self.open_asset_menu(editor, Some(index), at);
-                    } else if *button == PointerButton::Primary {
-                        if self.asset_index != index {
-                            self.asset_index = index;
-                            self.generation += 1;
-                        }
-                        let r = self.node_rect(*id).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
-                        self.drag = Some(Drag::Asset {
-                            index,
-                            start: [r.x + position.x, r.y + position.y],
-                            active: false,
-                        });
-                    }
-                } else if Some(*id) == p.assets && *button == PointerButton::Secondary {
+                if Some(*id) == p.viewport {
+                    self.viewport_press(editor, *button, *position, *modifiers);
+                } else {
                     let r = self.node_rect(*id).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
                     let at = Vec2::new(r.x + position.x, r.y + position.y);
-                    self.open_asset_menu(editor, None, at);
-                } else if Some(*id) == p.viewport {
-                    self.viewport_press(editor, *button, *position, *modifiers);
+                    self.press_assets(editor, *id, *button, at);
                 }
             }
             UiEvent::Scrolled { id, delta, .. }
@@ -1586,16 +1523,14 @@ impl Workbench {
     /// Builds the panels into a new [`Ui`] and returns the old one.
     /// `rename`: where the field for a node's new name goes.
     fn build(&mut self, editor: &Editor, measure: &dyn TextMeasure, rename: Option<Rect>) -> Ui {
-        let old = std::mem::replace(&mut self.ui, Ui::new(self.theme.clone()));
+        let mut new = Ui::new(self.theme.clone());
+        let ui = &mut new;
         if let Some(shared) = &self.code.clipboard {
-            self.ui
-                .set_clipboard(crate::code_panel::ui_clipboard(shared));
+            ui.set_clipboard(crate::code_panel::ui_clipboard(shared));
         }
         let mut parts = Parts::default();
         self.code.begin_build();
-        let ui = &mut self.ui;
         let rect = self.rect;
-        let row = self.theme.row_height;
         let root = ui.add_root(
             Widget::Panel {
                 layout: PanelLayout::Absolute,
@@ -1607,348 +1542,15 @@ impl Workbench {
             Layer::Normal,
             false,
         );
-        let place = |r: Rect| LayoutItem {
-            width: Length::Fixed(r.width.max(0.0)),
-            height: Length::Fixed(r.height.max(0.0)),
-            offset: Vec2::new(r.x - rect.x, r.y - rect.y),
-            ..LayoutItem::auto()
-        };
-        let mut cmd = |parts: &mut Parts, c: Command| {
-            parts.commands.push(c);
-            ActionId::new(COMMAND_BASE | (parts.commands.len() as u64 - 1))
-        };
         let floating = self.current_float.is_some();
+        let mut dock_rect = rect;
         if !floating {
-            // Menu bar.
-            let menu_row = Rect::new(rect.x, rect.y, rect.width, MENU_HEIGHT);
-            let bar = add(
-                ui,
-                root,
-                hstack(2.0, Edges::new(4.0, 0.0, 4.0, 0.0)),
-                place(menu_row),
-            );
-            let state = editor.state();
-            let play = state.play.mode;
-            let mut all_panels: Vec<String> = PANELS.iter().map(|p| (*p).to_owned()).collect();
-            for p in &editor.plugins().panels {
-                if !all_panels.contains(&p.title) {
-                    all_panels.push(p.title.clone());
-                }
-            }
-            let panel_items: Vec<(String, bool)> = all_panels
-                .into_iter()
-                .map(|p| {
-                    let open = self.dock.is_open(&p);
-                    (p, open)
-                })
-                .collect();
-            let scene = editor.live_scene().unwrap_or(editor.scene());
-            let mut levels: Vec<(String, String, bool)> = Vec::new();
-            for (id, name) in view::levels(scene) {
-                if levels.is_empty() {
-                    levels.push((String::new(), "main".into(), state.level.is_none()));
-                }
-                let shown = state.level.as_deref() == Some(id);
-                levels.push((id.to_owned(), name.to_owned(), shown));
-            }
-            self.menubar.menus = menus(
-                state.camera.mode,
-                !state.hide_ui,
-                &levels,
-                &panel_items,
-                self.dock.maximized().is_some(),
-                !self.dock.floating().is_empty(),
-            );
-            let _ = self.menubar.build(
-                ui,
-                bar,
-                MENU_HEIGHT,
-                measure,
-                Some(&|n: NodeId| {
-                    old.layout_entries()
-                        .iter()
-                        .find(|e| e.id == n)
-                        .map(|e| e.rect)
-                }),
-            );
-            for (menu, node) in self.menubar.menus.iter().zip(self.menubar.title_nodes()) {
-                parts.named.push((format!("menu:{}", menu.title), *node));
-            }
-            // Toolbar: segmented groups on the left, play controls in the middle.
-            let tool_row = Rect::new(rect.x, rect.y + MENU_HEIGHT, rect.width, TOOLBAR_HEIGHT);
-            let tools = add(
-                ui,
-                root,
-                hstack(10.0, Edges::new(6.0, 4.0, 6.0, 4.0)),
-                place(tool_row),
-            );
-            let theme = self.theme.clone();
-            let _ = ui.set_style(tools, Some(NodeStyle::filled(theme.background)));
-            // How wide the groups before the play controls are.
-            let left = std::cell::Cell::new(0.0);
-            let group = |ui: &mut Ui| {
-                let g = add(
-                    ui,
-                    tools,
-                    hstack(2.0, Edges::all(2.0)),
-                    LayoutItem::size(Length::Auto, Length::Fill),
-                );
-                left.set(left.get() + 12.0);
-                let _ = ui.set_style(g, Some(NodeStyle::filled(theme.panel).with_radius(5.0)));
-                g
-            };
-            let font = theme.font_size;
-            // How wide a button is.
-            let wide = |text: &str| text.chars().count() as f32 * font * 0.62 + 18.0;
-            let toggle = |ui: &mut Ui,
-                          parts: &mut Parts,
-                          group: NodeId,
-                          label: &str,
-                          text: &str,
-                          on: bool,
-                          command: Command| {
-                let action = cmd(parts, command);
-                let width = wide(text);
-                left.set(left.get() + width + 2.0);
-                let node = add(
-                    ui,
-                    group,
-                    button(text, action),
-                    LayoutItem::size(Length::Fixed(width), Length::Fill),
-                );
-                let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
-                let _ = ui.set_colors(
-                    node,
-                    Some(WidgetColors {
-                        background: Some(if on {
-                            theme.button_active
-                        } else {
-                            Color::TRANSPARENT
-                        }),
-                        text: Some(if on {
-                            theme.text
-                        } else {
-                            theme.dim_text.lerp(theme.text, 0.5)
-                        }),
-                        ..WidgetColors::default()
-                    }),
-                );
-                parts.named.push((format!("button:{label}"), node));
-            };
-            let g = state.gizmo;
-            let gizmo = group(ui);
-            for (label, mode) in [
-                ("Move", GizmoMode::Move),
-                ("Rotate", GizmoMode::Rotate),
-                ("Scale", GizmoMode::Scale),
-            ] {
-                toggle(
-                    ui,
-                    &mut parts,
-                    gizmo,
-                    label,
-                    label,
-                    g.mode == mode,
-                    act(gizmo_mode(mode)),
-                );
-            }
-            let space = group(ui);
-            for (label, sp) in [("World", GizmoSpace::World), ("Local", GizmoSpace::Local)] {
-                let a = EditorAction::GizmoSet {
-                    mode: None,
-                    space: Some(sp),
-                    snap: None,
-                };
-                toggle(ui, &mut parts, space, label, label, g.space == sp, act(a));
-            }
-            let snap = EditorAction::GizmoSet {
-                mode: None,
-                space: None,
-                snap: Some(!g.snap),
-            };
-            toggle(ui, &mut parts, space, "Snap", "Snap", g.snap, act(snap));
-            let views = group(ui);
-            for (label, mode) in [("2D", ViewMode::TwoD), ("3D", ViewMode::ThreeD)] {
-                toggle(
-                    ui,
-                    &mut parts,
-                    views,
-                    label,
-                    label,
-                    state.camera.mode == mode,
-                    act(EditorAction::ViewMode { mode }),
-                );
-            }
-            let plugin_tools = &editor.plugins().tools;
-            if !plugin_tools.is_empty() {
-                let tg = group(ui);
-                toggle(
-                    ui,
-                    &mut parts,
-                    tg,
-                    "Select",
-                    "Select",
-                    state.tool.is_none(),
-                    act(EditorAction::ToolSelect { tool: None }),
-                );
-                for tool in plugin_tools {
-                    toggle(
-                        ui,
-                        &mut parts,
-                        tg,
-                        &tool.label,
-                        &tool.label,
-                        state.tool.as_deref() == Some(tool.id.as_str()),
-                        act(EditorAction::ToolSelect {
-                            tool: Some(tool.id.clone()),
-                        }),
-                    );
-                }
-            }
-            // The play controls stay in the middle of the window, or as near as
-            // there is room, also when more appears beside them.
-            let mut play_labels = ["▶  Play", "❚❚  Pause", "▸❚  Step", "■  Stop"];
-            let room = |labels: [&str; 4]| labels.map(wide).iter().sum::<f32>() + 10.0;
-            // Pictures alone where the window is too narrow for the words.
-            if left.get() + room(play_labels) + wide("Commands") + 60.0 > rect.width {
-                play_labels = ["▶", "❚❚", "▸❚", "■"];
-            }
-            let controls = room(play_labels);
-            let views_and_commands = wide("Game view") + wide("Scene view") + 140.0;
-            let middle = (rect.width - controls) * 0.5;
-            let latest = rect.width - controls - views_and_commands;
-            let gap = middle.min(latest) - 16.0 - left.get();
-            if gap > 0.0 {
-                add(
-                    ui,
-                    tools,
-                    Widget::Spacer,
-                    LayoutItem::size(Length::Fixed(gap), Length::Fixed(row)),
-                );
-            }
-            let playing = group(ui);
-            toggle(
-                ui,
-                &mut parts,
-                playing,
-                "Play",
-                play_labels[0],
-                play == PlayMode::Playing,
-                act(EditorAction::Play { process: false }),
-            );
-            toggle(
-                ui,
-                &mut parts,
-                playing,
-                "Pause",
-                play_labels[1],
-                play == PlayMode::Paused,
-                act(EditorAction::Pause {}),
-            );
-            toggle(
-                ui,
-                &mut parts,
-                playing,
-                "Step",
-                play_labels[2],
-                false,
-                act(EditorAction::Step { ticks: 1 }),
-            );
-            toggle(
-                ui,
-                &mut parts,
-                playing,
-                "Stop",
-                play_labels[3],
-                false,
-                act(EditorAction::Stop { keep: false }),
-            );
-            if play == PlayMode::Stopped {
-                for (name, node) in &parts.named {
-                    if matches!(name.as_str(), "button:Pause" | "button:Stop") {
-                        let _ = ui.set_enabled(*node, false);
-                    }
-                }
-            }
-            let states = editor.play_states();
-            if !states.is_empty() {
-                let now: Vec<String> = states.iter().map(|s| s.now.join(" + ")).collect();
-                let text = format!("State: {}  ▾", now.join(", "));
-                let held = group(ui);
-                let open = cmd(&mut parts, Command::PlayStates);
-                let width = measure.measure_style(&text, TextStyle::Body, font).x + 24.0;
-                let node = add(
-                    ui,
-                    held,
-                    button(&text, open),
-                    LayoutItem::size(Length::Fixed(width), Length::Fill),
-                );
-                let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
-                parts.named.push(("button:State".into(), node));
-            }
-            if play != PlayMode::Stopped && !state.play.process {
-                let shown = group(ui);
-                for (label, view) in [
-                    ("Game view", PlayView::Game),
-                    ("Scene view", PlayView::Scene),
-                ] {
-                    toggle(
-                        ui,
-                        &mut parts,
-                        shown,
-                        label,
-                        label,
-                        state.play.view == view,
-                        act(EditorAction::PlayView { view }),
-                    );
-                }
-            }
-            add(
-                ui,
-                tools,
-                Widget::Spacer,
-                LayoutItem::size(Length::Fill, Length::Fixed(row)),
-            );
-            // The command palette, for everything else.
-            let commands = group(ui);
-            let palette = cmd(&mut parts, Command::Palette);
-            // Without its keys where the window is too narrow for them.
-            let text = if rect.width < 1250.0 {
-                "Commands"
-            } else {
-                "Commands  Ctrl+Shift+P"
-            };
-            let node = add(
-                ui,
-                commands,
-                button(text, palette),
-                LayoutItem::size(
-                    Length::Fixed(text.chars().count() as f32 * font * 0.62 + 18.0),
-                    Length::Fill,
-                ),
-            );
-            let _ = ui.set_style(node, Some(NodeStyle::transparent().with_radius(4.0)));
-            let _ = ui.set_colors(
-                node,
-                Some(WidgetColors {
-                    background: Some(Color::TRANSPARENT),
-                    text: Some(theme.dim_text),
-                    ..WidgetColors::default()
-                }),
-            );
-            parts.named.push(("button:Commands".into(), node));
+            self.build_menus(ui, root, editor, &mut parts, measure);
+            self.build_toolbar(ui, root, editor, &mut parts, measure);
+            let bars = MENU_HEIGHT + TOOLBAR_HEIGHT;
+            dock_rect.y += bars;
+            dock_rect.height = (rect.height - bars - STATUS_HEIGHT).max(0.0);
         }
-        // Dock.
-        let dock_rect = if floating {
-            rect
-        } else {
-            Rect::new(
-                rect.x,
-                rect.y + MENU_HEIGHT + TOOLBAR_HEIGHT,
-                rect.width,
-                (rect.height - MENU_HEIGHT - TOOLBAR_HEIGHT - STATUS_HEIGHT).max(0.0),
-            )
-        };
         let font = self.theme.font_size;
         let tab_width = |title: &str| measure.measure_style(title, TextStyle::Body, font).x;
         let origin = Vec2::new(rect.x, rect.y);
@@ -1957,49 +1559,93 @@ impl Workbench {
             parts.named.push((name, node));
         }
         for (panel, content_rect) in shown {
-            let pad = if matches!(panel.as_str(), VIEWPORT | CODE | TERMINAL) {
-                Edges::ZERO
-            } else {
-                Edges::all(6.0)
-            };
-            let content = add(ui, root, vstack(4.0, pad), place(content_rect));
-            if panel == CODE || panel == TERMINAL {
-                self.code.build(
-                    ui,
-                    content,
-                    &panel,
-                    editor,
-                    &mut |r| cmd(&mut parts, Command::Act(r)),
-                    row,
-                );
-                continue;
-            }
-            build_panel(
-                ui,
-                content,
-                &panel,
-                editor,
-                &mut parts,
-                &mut cmd,
-                PanelState {
-                    tree: &mut self.tree,
-                    tree_rows: &mut self.tree_rows,
-                    tree_scroll: self.tree_scroll,
-                    revealed: &mut self.revealed,
-                    folded: &self.folded,
-                    link_scale: self.link_scale,
-                    asset_index: &mut self.asset_index,
-                    asset_items: &mut self.asset_items,
-                    asset_folder: &mut self.asset_folder,
-                    browser: &mut self.browser,
-                    assets_dirty: &mut self.assets_dirty,
-                    thumbs: &mut self.thumbs,
-                    width: content_rect.width,
-                    row,
-                },
-            );
+            self.build_content(ui, root, editor, &mut parts, &panel, content_rect);
         }
         self.dock.finish(ui, root, origin);
+        self.build_rename(ui, &mut parts, rename);
+        for (name, node) in self.dock.part_nodes() {
+            if name.starts_with("splitter:") {
+                parts.named.push((name, node));
+            }
+        }
+        if !floating {
+            self.build_status(ui, root, &mut parts);
+            self.build_palette(ui, editor, &mut parts);
+            self.build_dialog(ui, editor, &mut parts);
+        }
+        if self.popup_in == self.current_float {
+            self.build_popups(ui, editor, &mut parts, measure);
+        }
+        self.parts = parts;
+        std::mem::replace(&mut self.ui, new)
+    }
+
+    /// Where `r` of the window is in the root of its widgets.
+    fn placed(&self, r: Rect) -> LayoutItem {
+        LayoutItem {
+            width: Length::Fixed(r.width.max(0.0)),
+            height: Length::Fixed(r.height.max(0.0)),
+            offset: Vec2::new(r.x - self.rect.x, r.y - self.rect.y),
+            ..LayoutItem::auto()
+        }
+    }
+
+    /// The panel that shows at `content_rect`.
+    fn build_content(
+        &mut self,
+        ui: &mut Ui,
+        root: NodeId,
+        editor: &Editor,
+        parts: &mut Parts,
+        panel: &str,
+        content_rect: Rect,
+    ) {
+        let row = self.theme.row_height;
+        let pad = if matches!(panel, VIEWPORT | CODE | TERMINAL) {
+            Edges::ZERO
+        } else {
+            Edges::all(6.0)
+        };
+        let content = add(ui, root, vstack(4.0, pad), self.placed(content_rect));
+        if panel == CODE || panel == TERMINAL {
+            self.code.build(
+                ui,
+                content,
+                panel,
+                editor,
+                &mut |r| parts.command(Command::Act(r)),
+                row,
+            );
+            return;
+        }
+        build_panel(
+            ui,
+            content,
+            panel,
+            editor,
+            parts,
+            &mut Parts::command,
+            PanelState {
+                tree: &mut self.tree,
+                tree_rows: &mut self.tree_rows,
+                tree_scroll: self.tree_scroll,
+                revealed: &mut self.revealed,
+                folded: &self.folded,
+                link_scale: self.link_scale,
+                asset_index: &mut self.asset_index,
+                asset_items: &mut self.asset_items,
+                asset_folder: &mut self.asset_folder,
+                browser: &mut self.browser,
+                assets_dirty: &mut self.assets_dirty,
+                thumbs: &mut self.thumbs,
+                width: content_rect.width,
+                row,
+            },
+        );
+    }
+
+    /// The field over the row of the tree that is being renamed.
+    fn build_rename(&mut self, ui: &mut Ui, parts: &mut Parts, rename: Option<Rect>) {
         // The row may be folded away or filtered out by now.
         let row_shown =
             |id: &String| parts.tree.is_some() && self.tree_rows.iter().any(|r| r.id == *id);
@@ -2026,128 +1672,54 @@ impl Workbench {
             parts.rename_node = Some(input);
             parts.named.push(("input:node_id".into(), input));
         }
-        for (name, node) in self.dock.part_nodes() {
-            if name.starts_with("splitter:") {
-                parts.named.push((name, node));
+    }
+
+    /// The dialog that is open.
+    fn build_dialog(&self, ui: &mut Ui, editor: &Editor, parts: &mut Parts) {
+        let (rect, row) = (self.rect, self.theme.row_height);
+        let cmd = &mut Parts::command;
+        if let Some(form) = &self.form {
+            build_form(ui, form, rect, row, parts, cmd);
+        } else if let Some(help) = &self.help {
+            let close = cmd(parts, Command::Help(None));
+            build_help(ui, help, editor, rect, row, close);
+        } else if let Some(ask) = &self.ask {
+            build_unsaved(ui, ask, rect, row, parts, cmd);
+        } else if let Some(conflict) = copies::Conflict::of(editor).filter(|_| self.resolving) {
+            copies::build_conflict(ui, conflict, rect, row, parts, cmd);
+        } else if let Some(copy) = copies::waiting(editor) {
+            copies::build_recovery(ui, editor, copy, rect, row, parts, cmd);
+        }
+    }
+
+    /// The right-click menu, what to add, and the colour picker.
+    fn build_popups(
+        &mut self,
+        ui: &mut Ui,
+        editor: &Editor,
+        parts: &mut Parts,
+        measure: &dyn TextMeasure,
+    ) {
+        let (rect, row) = (self.rect, self.theme.row_height);
+        if let Some(context) = &self.context {
+            let _ = context.build(ui, row, rect, measure);
+        }
+        if let Some(adding) = &self.adding {
+            let (panel, input, list) = add::build(ui, editor, adding, rect, row);
+            parts.popup = Some(panel);
+            parts.add_input = Some(input);
+            parts.add_list = Some(list);
+            parts.named.push(("input:add".into(), input));
+            parts.named.push(("add".into(), list));
+        }
+        if let Some(picking) = &mut self.picking {
+            parts.popup = inspector::build_picker(ui, &parts.grids, picking, rect, row);
+            if let Some(panel) = parts.popup {
+                parts.named.push(("picker".into(), panel));
+            } else {
+                self.picking = None;
             }
         }
-        if !floating {
-            // Status bar.
-            let status_row = Rect::new(
-                rect.x,
-                rect.y + rect.height - STATUS_HEIGHT,
-                rect.width,
-                STATUS_HEIGHT,
-            );
-            let status_bar = add(
-                ui,
-                root,
-                hstack(0.0, Edges::new(8.0, 0.0, 8.0, 0.0)),
-                place(status_row),
-            );
-            let _ = ui.set_style(
-                status_bar,
-                Some(NodeStyle::filled(
-                    self.theme.background.lerp(Color::BLACK, 0.18),
-                )),
-            );
-            parts.status = Some(add(
-                ui,
-                status_bar,
-                label(&self.status, TextStyle::Small),
-                LayoutItem::fill(),
-            ));
-            if let Some(text) = &self.palette {
-                self.palette_items = palette_matches(&editor.actions(), text);
-                let shown = self.palette_items.len().min(14);
-                let width = (rect.width * 0.5).clamp(320.0, 720.0);
-                let height = row * (shown as f32 + 2.0) + 16.0;
-                let pal = ui.add_root(
-                    vstack(4.0, Edges::all(6.0)),
-                    LayoutItem {
-                        width: Length::Fixed(width),
-                        height: Length::Fixed(height),
-                        offset: Vec2::new((rect.width - width) / 2.0, MENU_HEIGHT + 8.0),
-                        ..LayoutItem::auto()
-                    },
-                    Layer::Overlay,
-                    false,
-                );
-                let theme = ui.theme().clone();
-                let _ = ui.set_style(
-                    pal,
-                    Some(NodeStyle {
-                        background: Some(theme.panel_alt),
-                        border: Some(quasar_ui::Border {
-                            width: 1.0,
-                            color: theme.accent,
-                        }),
-                        radius: 4.0,
-                        ..NodeStyle::default()
-                    }),
-                );
-                let input = add(
-                    ui,
-                    pal,
-                    text_input(text, "type an action, or name key=value ..."),
-                    LayoutItem::size(Length::Fill, Length::Fixed(row)),
-                );
-                let items: Vec<UiText> = self.palette_items[..shown]
-                    .iter()
-                    .map(|a| UiText::literal(format!("{}  —  {}", a.name, a.description)))
-                    .collect();
-                let list = add(
-                    ui,
-                    pal,
-                    Widget::List {
-                        items,
-                        selected: 0,
-                        scroll: 0,
-                        action: None,
-                    },
-                    LayoutItem::fill(),
-                );
-                parts.palette_input = Some(input);
-                parts.palette_list = Some(list);
-                parts.named.push(("input:palette".into(), input));
-                parts.named.push(("palette".into(), list));
-            }
-            if let Some(form) = &self.form {
-                build_form(ui, form, rect, row, &mut parts, &mut cmd);
-            } else if let Some(help) = &self.help {
-                let close = cmd(&mut parts, Command::Help(None));
-                build_help(ui, help, editor, rect, row, close);
-            } else if let Some(ask) = &self.ask {
-                build_unsaved(ui, ask, rect, row, &mut parts, &mut cmd);
-            } else if let Some(conflict) = copies::Conflict::of(editor).filter(|_| self.resolving) {
-                copies::build_conflict(ui, conflict, rect, row, &mut parts, &mut cmd);
-            } else if let Some(copy) = copies::waiting(editor) {
-                copies::build_recovery(ui, editor, copy, rect, row, &mut parts, &mut cmd);
-            }
-        }
-        if self.popup_in == self.current_float {
-            if let Some(context) = &self.context {
-                let _ = context.build(ui, row, rect, measure);
-            }
-            if let Some(adding) = &self.adding {
-                let (panel, input, list) = add::build(ui, editor, adding, rect, row);
-                parts.popup = Some(panel);
-                parts.add_input = Some(input);
-                parts.add_list = Some(list);
-                parts.named.push(("input:add".into(), input));
-                parts.named.push(("add".into(), list));
-            }
-            if let Some(picking) = &mut self.picking {
-                parts.popup = inspector::build_picker(ui, &parts.grids, picking, rect, row);
-                if let Some(panel) = parts.popup {
-                    parts.named.push(("picker".into(), panel));
-                } else {
-                    self.picking = None;
-                }
-            }
-        }
-        self.parts = parts;
-        old
     }
 }
 
@@ -2262,7 +1834,7 @@ mod tests {
         crate::prefs::install(&mut editor).unwrap();
         let known: Vec<String> = editor.actions().into_iter().map(|a| a.name).collect();
         let panels = [("Scene".to_owned(), true)];
-        for menu in menus(ViewMode::ThreeD, true, &[], &panels, false, true) {
+        for menu in menus::menus(ViewMode::ThreeD, true, &[], &panels, false, true) {
             for item in menu.items {
                 let command = Command::from_text(&item.command)
                     .unwrap_or_else(|| panic!("{}: {}", item.label, item.command));

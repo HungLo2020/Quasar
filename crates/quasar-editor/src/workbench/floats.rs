@@ -2,7 +2,7 @@
 use super::*;
 
 /// Size of a floating panel window when its panel's size is unknown.
-pub(super) const FLOAT_SIZE: (f32, f32) = (480.0, 600.0);
+const FLOAT_SIZE: (f32, f32) = (480.0, 600.0);
 
 /// One floating panel window's UI: the workbench swaps it in while it
 /// updates that window, so panels build and behave as in the main window.
@@ -316,6 +316,36 @@ impl Workbench {
             self.status = format!(
                 "{panel} floats in its own window: drag its tab back or close the window to dock it"
             );
+        }
+    }
+
+    /// Gives the panel that was used last a window of its own.
+    pub(super) fn float_panel_in_use(&mut self, editor: &mut Editor) {
+        let panel = self
+            .last_panel
+            .clone()
+            .filter(|p| p != VIEWPORT && self.dock.layout().in_tree(p))
+            .or_else(|| {
+                self.dock
+                    .frame()
+                    .stacks
+                    .iter()
+                    .filter_map(|s| s.active.clone())
+                    .find(|p| p != VIEWPORT)
+            });
+        match panel {
+            Some(panel) => {
+                let size = self
+                    .dock
+                    .frame()
+                    .stack_of(&panel)
+                    .map_or(FLOAT_SIZE, |s| (s.rect.width, s.rect.height));
+                let rect = self
+                    .screen
+                    .map(|m| [m.x + (m.width - size.0) / 2.0, m.y + 80.0, size.0, size.1]);
+                self.float_panel(editor, &panel, rect);
+            }
+            None => self.status = "no panel to float".into(),
         }
     }
 }

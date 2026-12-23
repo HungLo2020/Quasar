@@ -192,34 +192,7 @@ impl Workbench {
                     self.generation += 1;
                 }
             }
-            Command::Float => {
-                let panel = self
-                    .last_panel
-                    .clone()
-                    .filter(|p| p != VIEWPORT && self.dock.layout().in_tree(p))
-                    .or_else(|| {
-                        self.dock
-                            .frame()
-                            .stacks
-                            .iter()
-                            .filter_map(|s| s.active.clone())
-                            .find(|p| p != VIEWPORT)
-                    });
-                match panel {
-                    Some(panel) => {
-                        let size = self
-                            .dock
-                            .frame()
-                            .stack_of(&panel)
-                            .map_or(FLOAT_SIZE, |s| (s.rect.width, s.rect.height));
-                        let rect = self
-                            .screen
-                            .map(|m| [m.x + (m.width - size.0) / 2.0, m.y + 80.0, size.0, size.1]);
-                        self.float_panel(editor, &panel, rect);
-                    }
-                    None => self.status = "no panel to float".into(),
-                }
-            }
+            Command::Float => self.float_panel_in_use(editor),
             Command::DockAll => {
                 let ids: Vec<u32> = self.dock.floating().iter().map(|f| f.id).collect();
                 for id in ids {
@@ -269,20 +242,7 @@ impl Workbench {
                 self.status = format!("The guide is at {GUIDE}");
                 self.generation += 1;
             }
-            Command::Finished => {
-                let dist = editor.project_root().map(|root| root.join("dist"));
-                let built = editor.extension::<crate::code::CodeWorkspace>();
-                let folder = built.and_then(|ws| ws.built.clone()).or(dist);
-                self.status = match folder.filter(|f| f.is_dir()) {
-                    Some(folder) => {
-                        let text = folder.display().to_string();
-                        self.out.page = Some(text.clone());
-                        format!("The finished game is in {text}")
-                    }
-                    None => "No finished game yet: Build finished game makes one".into(),
-                };
-                self.generation += 1;
-            }
+            Command::Finished => self.open_finished(editor),
             Command::Help(help) => {
                 self.help = help;
                 self.generation += 1;
@@ -306,143 +266,101 @@ impl Workbench {
                 }
             }
             Command::CopyComponent(component) => self.copy_component(editor, &component),
-            Command::PlayStates => {
-                let states = editor.play_states();
-                let Some(anchor) = self.part("button:State").filter(|_| !states.is_empty()) else {
-                    return;
-                };
-                let name = |s: &PlayStates, state: &str| match states.len() {
-                    1 => state.to_owned(),
-                    _ => format!("{}::{state}", s.kind),
-                };
-                let mut items = Vec::new();
-                for s in states {
-                    for (i, state) in s.all.iter().enumerate() {
-                        let only = s.now.len() == 1 && s.now[0] == *state;
-                        let name = name(s, state);
-                        let action = act_text(EditorAction::PlayState {
-                            set: Some(name.clone()),
-                            push: None,
-                            leave: None,
-                        });
-                        let item = MenuItem::new(name, action).checked(only);
-                        items.push(if i == 0 && !items.is_empty() {
-                            item.separated()
-                        } else {
-                            item
-                        });
-                    }
-                }
-                // On top of the one below, as a pause is.
-                let mut first = true;
-                for s in states {
-                    for state in s.all.iter().filter(|a| s.now.first() != Some(a)) {
-                        let there = s.now.contains(state);
-                        let name = name(s, state);
-                        let action = act_text(EditorAction::PlayState {
-                            set: None,
-                            push: (!there).then(|| name.clone()),
-                            leave: there.then(|| name.clone()),
-                        });
-                        let item = MenuItem::new(format!("On top: {name}"), action).checked(there);
-                        items.push(if std::mem::take(&mut first) {
-                            item.separated()
-                        } else {
-                            item
-                        });
-                    }
-                }
-                self.open_menu_near(items, anchor);
-            }
+            Command::PlayStates => self.open_play_states(editor),
             Command::AddComponentNamed(component) => self.add_component(editor, &component),
-            Command::RemoveComponent(component) => {
-                let has = |id: &String| {
-                    let node = editor.scene().node(id);
-                    node.is_some_and(|n| n.components.contains_key(&component))
-                };
-                let ids = editor.state().selection.iter().filter(|id| has(id));
-                let each = ids.map(|id| EditCommand::RemoveComponent {
-                    id: id.clone(),
-                    component: component.clone(),
-                });
-                self.perform_edits(editor, each.collect());
-            }
-            Command::Instance => {
-                let Some(item) = self.asset_items.get(self.asset_index).cloned() else {
-                    return;
-                };
-                if item.folder {
-                    self.status = "choose a model, picture or scene to add".into();
-                    self.generation += 1;
-                    return;
-                }
-                if !self.placeable(&item) {
-                    return;
-                }
-                let parent = editor.state().primary().map(str::to_owned);
-                // Where the person looks, if it goes under no node.
-                let at = Self::looked_at(editor).filter(|_| parent.is_none());
-                self.perform_action(
-                    editor,
-                    EditorAction::AssetInstance {
-                        path: item.path,
-                        id: None,
-                        parent,
-                        at,
-                    },
-                );
-            }
+            Command::RemoveComponent(component) => self.remove_component(editor, &component),
+            Command::Instance => self.add_asset(editor),
             Command::RefreshAssets => {
                 self.assets_dirty = true;
                 self.generation += 1;
             }
-            Command::RenameAsset => {
-                let Some(item) = self.asset_items.get(self.asset_index).cloned() else {
-                    return;
-                };
-                let text = self.text_of(self.parts.rename).trim().to_owned();
-                if let Some(input) = self.parts.rename {
-                    self.ui.set_edited(input, false);
-                }
-                if text.is_empty() {
-                    self.status = "type the new name first".into();
-                    self.generation += 1;
-                    return;
-                }
-                // A bare name stays in the same folder.
-                let to = match (text.contains('/'), item.path.rsplit_once('/')) {
-                    (false, Some((dir, _))) => format!("{dir}/{text}"),
-                    _ => text,
-                };
-                self.perform_action(
-                    editor,
-                    EditorAction::AssetRename {
-                        from: item.path,
-                        to,
-                    },
-                );
-            }
-            Command::AssetReferences => {
-                let Some(item) = self.asset_items.get(self.asset_index).cloned() else {
-                    return;
-                };
-                let path = item.path.clone();
-                self.perform_action(editor, EditorAction::AssetReferences { path });
-                if let Some((_, Ok(uses))) = self.out.performed.last() {
-                    let open = uses["open"].as_array().map_or(0, Vec::len);
-                    let files = uses["files"].as_array().map_or(0, Vec::len);
-                    self.status = format!(
-                        "{}: {open} in this scene, used by {files} other scene files",
-                        item.path
-                    );
-                    self.generation += 1;
-                }
-            }
+            Command::RenameAsset => self.rename_asset(editor),
+            Command::AssetReferences => self.find_uses(editor),
             Command::AssetsUp => {
                 let folder = editor.state().asset_folder.clone();
                 let up = folder.rsplit_once('/').map_or("", |(a, _)| a).to_owned();
                 self.perform_action(editor, EditorAction::AssetsFolder { path: up });
             }
         }
+    }
+
+    /// Opens the folder of the finished game.
+    fn open_finished(&mut self, editor: &Editor) {
+        let dist = editor.project_root().map(|root| root.join("dist"));
+        let built = editor.extension::<crate::code::CodeWorkspace>();
+        let folder = built.and_then(|ws| ws.built.clone()).or(dist);
+        self.status = match folder.filter(|f| f.is_dir()) {
+            Some(folder) => {
+                let text = folder.display().to_string();
+                self.out.page = Some(text.clone());
+                format!("The finished game is in {text}")
+            }
+            None => "No finished game yet: Build finished game makes one".into(),
+        };
+        self.generation += 1;
+    }
+
+    /// Lists the states the running game can go to.
+    fn open_play_states(&mut self, editor: &Editor) {
+        let states = editor.play_states();
+        let Some(anchor) = self.part("button:State").filter(|_| !states.is_empty()) else {
+            return;
+        };
+        let name = |s: &PlayStates, state: &str| match states.len() {
+            1 => state.to_owned(),
+            _ => format!("{}::{state}", s.kind),
+        };
+        let mut items = Vec::new();
+        for s in states {
+            for (i, state) in s.all.iter().enumerate() {
+                let only = s.now.len() == 1 && s.now[0] == *state;
+                let name = name(s, state);
+                let action = act_text(EditorAction::PlayState {
+                    set: Some(name.clone()),
+                    push: None,
+                    leave: None,
+                });
+                let item = MenuItem::new(name, action).checked(only);
+                items.push(if i == 0 && !items.is_empty() {
+                    item.separated()
+                } else {
+                    item
+                });
+            }
+        }
+        // On top of the one below, as a pause is.
+        let mut first = true;
+        for s in states {
+            for state in s.all.iter().filter(|a| s.now.first() != Some(a)) {
+                let there = s.now.contains(state);
+                let name = name(s, state);
+                let action = act_text(EditorAction::PlayState {
+                    set: None,
+                    push: (!there).then(|| name.clone()),
+                    leave: there.then(|| name.clone()),
+                });
+                let item = MenuItem::new(format!("On top: {name}"), action).checked(there);
+                items.push(if std::mem::take(&mut first) {
+                    item.separated()
+                } else {
+                    item
+                });
+            }
+        }
+        self.open_menu_near(items, anchor);
+    }
+
+    /// Takes a component off every selected node.
+    fn remove_component(&mut self, editor: &mut Editor, component: &str) {
+        let has = |id: &String| {
+            let node = editor.scene().node(id);
+            node.is_some_and(|n| n.components.contains_key(component))
+        };
+        let ids = editor.state().selection.iter().filter(|id| has(id));
+        let each = ids.map(|id| EditCommand::RemoveComponent {
+            id: id.clone(),
+            component: component.to_owned(),
+        });
+        self.perform_edits(editor, each.collect());
     }
 }

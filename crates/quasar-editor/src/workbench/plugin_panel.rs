@@ -67,64 +67,7 @@ pub(super) fn plugin_items(
                     plugin_items(ui, cell, std::slice::from_ref(child), parts, cmd, row);
                 }
             }
-            PanelItem::Image {
-                file,
-                source,
-                size,
-                label: text,
-                request,
-                on,
-            } => {
-                let height = item_height(item, row);
-                let width = size[0].max(if text.is_empty() { 0.0 } else { size[1] });
-                let cell = add(
-                    ui,
-                    parent,
-                    Widget::Panel {
-                        layout: PanelLayout::Absolute,
-                        padding: Edges::ZERO,
-                        clip: true,
-                        scrollable: false,
-                    },
-                    fixed(width + 2.0 * TILE_EDGE, height),
-                );
-                if *on {
-                    let accent = ui.theme().accent;
-                    let _ = ui.set_style(cell, Some(NodeStyle::filled(accent).with_radius(3.0)));
-                }
-                let inside = add(
-                    ui,
-                    cell,
-                    vstack(1.0, Edges::all(TILE_EDGE)),
-                    LayoutItem::fill(),
-                );
-                picture(ui, inside, parts, file, *source, *size);
-                if !text.is_empty() {
-                    add(
-                        ui,
-                        inside,
-                        label(text, TextStyle::Small),
-                        LayoutItem::size(Length::Fill, Length::Fixed(TILE_LABEL)),
-                    );
-                }
-                if let Some(request) = request {
-                    let a = cmd(parts, Command::Act(request.clone()));
-                    let b = add(ui, cell, button("", a), LayoutItem::fill());
-                    let _ = ui.set_colors(
-                        b,
-                        Some(WidgetColors {
-                            background: Some(Color::TRANSPARENT),
-                            hover: Some(Color::rgba(255, 255, 255, 40)),
-                            active: Some(Color::rgba(255, 255, 255, 70)),
-                            ..WidgetColors::default()
-                        }),
-                    );
-                    let _ = ui.set_access_name(b, Some(text.clone()));
-                    parts.named.push((format!("button:{text}"), b));
-                    let name = format!("tile:{}:{text}", request.action);
-                    parts.named.push((name, b));
-                }
-            }
+            PanelItem::Image { .. } => plugin_image(ui, parent, item, parts, cmd, row),
             PanelItem::Film { file, frames, size } => {
                 let now = crate::plugin::preview_ms() as f64 / 1000.0;
                 let shown = crate::plugin::film_frame(frames, now);
@@ -172,27 +115,105 @@ pub(super) fn plugin_items(
                 let b = add(ui, parent, button(text, a), line);
                 parts.named.push((format!("button:{text}"), b));
             }
-            PanelItem::Field {
-                label: text,
-                value,
-                request,
-                key,
-            } => {
-                let mut path = format!("{}:{key}", request.action);
-                // The second such field, for another color, has a 2 behind it.
-                let same = |path: &String| parts.fields.contains_key(path);
-                if same(&path) {
-                    let more = (2..).map(|n| format!("{path}:{n}"));
-                    path = more.into_iter().find(|p| !same(p)).unwrap_or_default();
-                }
-                let mut field = PropertyRow::new(&path, text, value.clone());
-                field.file = matches!(value, PropertyValue::Asset(_));
-                if let Ok(grid) = PropertyGrid::build(ui, parent, vec![field], 110.0, row) {
-                    parts.grids.push(grid);
-                    parts.fields.insert(path, (request.clone(), key.clone()));
-                }
-            }
+            PanelItem::Field { .. } => plugin_field(ui, parent, item, parts, row),
         }
+    }
+}
+
+/// A picture with its name under it, which may be a button.
+fn plugin_image(
+    ui: &mut Ui,
+    parent: NodeId,
+    item: &PanelItem,
+    parts: &mut Parts,
+    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
+    row: f32,
+) {
+    let PanelItem::Image {
+        file,
+        source,
+        size,
+        label: text,
+        request,
+        on,
+    } = item
+    else {
+        return;
+    };
+    let height = item_height(item, row);
+    let width = size[0].max(if text.is_empty() { 0.0 } else { size[1] });
+    let cell = add(
+        ui,
+        parent,
+        Widget::Panel {
+            layout: PanelLayout::Absolute,
+            padding: Edges::ZERO,
+            clip: true,
+            scrollable: false,
+        },
+        fixed(width + 2.0 * TILE_EDGE, height),
+    );
+    if *on {
+        let accent = ui.theme().accent;
+        let _ = ui.set_style(cell, Some(NodeStyle::filled(accent).with_radius(3.0)));
+    }
+    let inside = add(
+        ui,
+        cell,
+        vstack(1.0, Edges::all(TILE_EDGE)),
+        LayoutItem::fill(),
+    );
+    picture(ui, inside, parts, file, *source, *size);
+    if !text.is_empty() {
+        add(
+            ui,
+            inside,
+            label(text, TextStyle::Small),
+            LayoutItem::size(Length::Fill, Length::Fixed(TILE_LABEL)),
+        );
+    }
+    if let Some(request) = request {
+        let a = cmd(parts, Command::Act(request.clone()));
+        let b = add(ui, cell, button("", a), LayoutItem::fill());
+        let _ = ui.set_colors(
+            b,
+            Some(WidgetColors {
+                background: Some(Color::TRANSPARENT),
+                hover: Some(Color::rgba(255, 255, 255, 40)),
+                active: Some(Color::rgba(255, 255, 255, 70)),
+                ..WidgetColors::default()
+            }),
+        );
+        let _ = ui.set_access_name(b, Some(text.clone()));
+        parts.named.push((format!("button:{text}"), b));
+        let name = format!("tile:{}:{text}", request.action);
+        parts.named.push((name, b));
+    }
+}
+
+/// A value of the plugin's action, edited like one in the inspector.
+fn plugin_field(ui: &mut Ui, parent: NodeId, item: &PanelItem, parts: &mut Parts, row: f32) {
+    let PanelItem::Field {
+        label: text,
+        value,
+        request,
+        key,
+    } = item
+    else {
+        return;
+    };
+    let mut path = format!("{}:{key}", request.action);
+    // The second such field, for another color, has a 2 behind it.
+    let same = |path: &String| parts.fields.contains_key(path);
+    if same(&path) {
+        let more = (2..).map(|n| format!("{path}:{n}"));
+        path = more.into_iter().find(|p| !same(p)).unwrap_or_default();
+    }
+    let mut field = PropertyRow::new(&path, text, value.clone());
+    field.file = matches!(value, PropertyValue::Asset(_));
+    if let Ok(grid) = PropertyGrid::build(ui, parent, vec![field], 110.0, row) {
+        parts.grids.push(grid);
+        parts.fields.insert(path, (request.clone(), key.clone()));
     }
 }
 
