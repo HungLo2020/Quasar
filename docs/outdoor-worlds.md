@@ -279,7 +279,8 @@ code, use `Water::sea()`, `Water::lake(size)` and `Water::river(points, flow)`.
     "Mesh": {}, "Body": {}, "Collider": {}, "Floats": { "density": 0.35 } } }
 ```
 
-Its `density` is relative to water at 1: wood is about 0.6 and stone 2.5. A
+It is as large as its `Collider`, `Mesh` or `Sprite`. Give `Floats` a `size` if it has
+only a model file. Its `density` is relative to water at 1: wood is about 0.6 and stone 2.5. A
 `Character` with `Floats` can swim, with `Character::swim` as its vertical
 speed. `InLiquid` tells how deep an entity is, and the message `LiquidTouched`
 is sent when it enters or leaves the water.

@@ -8,10 +8,9 @@ Helpers for testing games made with [Quasar](../../README.md).
 | `gate` | Run an app until a condition is true, with a time limit |
 | `image` | Compare a rendered image with a stored one, with a tolerance |
 | `lockstep` | Run several apps, such as a server and its clients, tick by tick |
-| `state` | Find the first difference between two saved states |
 | `verify` | Run an old and a new implementation of one system and compare their results |
 | `check` | Compare two versions of a whole game after every tick. Feature `check` |
-| `conformance`, `recording` | Test your own block storage, light or mesher. Feature `voxel` |
+| `conformance` | Test your own block storage and light. Feature `voxel` |
 
 ```rust
 use quasar_runtime::App;

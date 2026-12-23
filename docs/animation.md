@@ -132,8 +132,9 @@ it.
   `from` can leave any state.
 - `duration` is the length of the crossfade in seconds. No other transition is
   taken until it ends.
+- A state with a negative `speed` plays its clip from the end to the start.
 - The conditions are `Always`, `Trigger`, `Bool`, `Float`, `StateTimeGreater`
-  (in seconds), and `All` and `Any`, which take a list of conditions.
+  (seconds since the state was entered), and `All` and `Any`, which take a list of conditions.
 - `Bool` is written `{ "Bool": { "parameter": "on_ground", "equals": true } }`.
   `Float` compares with `Less`, `LessOrEqual`, `Equal`, `GreaterOrEqual` or
   `Greater`.
@@ -179,7 +180,8 @@ let angle = player.sample().f32("angle").unwrap_or(0.0);
 
 Interpolation is `Step`, `Linear` or `Smooth`. Loop modes are `Once`, `Loop` and
 `PingPong`, and a negative speed plays backwards. Players can share a clip. To
-avoid allocating a pose per sample, reuse one with `sample_into`.
+avoid allocating a pose per sample, reuse one with `sample_into`. Markers are
+reported in the order they are passed, so backwards the last one comes first.
 
 If a single `advance` covers several loops, the markers of the skipped loops
 are not reported; `Playback::skipped_loops` counts them.
@@ -211,6 +213,9 @@ let pose = machine.pose();
 ```
 
 Where layers animate the same property, their weights decide the mix.
+
+`CurrentState` has only the state, its time and its crossfade, for a game that
+plays the clips itself.
 
 ### Skeletons
 

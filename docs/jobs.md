@@ -16,7 +16,7 @@ tile maps, terrain and saved games add it. To make sure it is there, add `JobsPl
 
 ```rust
 use quasar::jobs::JobHandle;
-use quasar::runtime::{EngineJobs, JobsPlugin};
+use quasar::runtime::{EngineJobs, JobWorkers, JobsPlugin};
 
 struct Level(Vec<u8>);
 
@@ -44,14 +44,14 @@ fn finish(loading: Option<Res<Loading>>, mut commands: Commands) {
     }
 }
 
-app.add_plugins(JobsPlugin { workers: Some(0) });
+app.add_plugins(JobsPlugin { workers: JobWorkers::Shared });
 app.add_systems(Startup, start);
 app.add_systems(Frame, finish);
 ```
 
-`workers: Some(0)` divides the processor cores between the systems and the jobs. `Some(4)`
-starts four threads. With `None`, jobs only run when a scope or `run_all` runs them, which
-makes tests predictable.
+`Shared`, the default, divides the processor cores between the systems and the jobs.
+`Count(4)` starts four threads. With `Manual`, jobs only run when a scope or `run_all` runs
+them, which makes tests predictable.
 
 A job can't use the `World`. Give it copies of what it needs, or an `Arc`, and put its
 result into the world when it is done. The order in which jobs finish differs from run to

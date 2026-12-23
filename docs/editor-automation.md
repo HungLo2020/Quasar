@@ -61,8 +61,11 @@ cargo editor run build_level.actions --new cave --out scenes/cave.scene.json
 
 It stops at the first action that fails and names its number. The scene file is only
 written at the end, or by `scene.save`, which needs a `path` in a scene made with
-`--new`. Saving over another existing file needs `"replace": true`, and `scene.open` and
-`scene.new` need `"discard": true` while the scene has unsaved changes. Changed tile maps and other assets need a `doc.save` in the script.
+`--new`. Changed tile maps and other assets need a `doc.save` in the script.
+
+Actions don't overwrite work by accident. Saving over another existing file needs
+`"replace": true`, and over a change by another program `"force": true`. `scene.open`
+and `scene.new` need `"discard": true` while the scene has unsaved changes.
 
 This script makes a tile map in a 2D project, opens it and paints a floor:
 

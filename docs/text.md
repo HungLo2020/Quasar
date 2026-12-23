@@ -87,7 +87,7 @@ feature `text` of `quasar-render-2d`, `GpuTextAtlas` uploads that texture:
 <!-- sample: use quasar_render_2d::{Gpu, RenderState2D, Textures}; use quasar_text::{TextEngine, TextLayout};
 let (gpu, mut state, mut textures, mut engine, layout): (Gpu, RenderState2D, Textures, TextEngine, TextLayout) = todo!(); -->
 ```rust
-use quasar::render_2d::{Canvas, Color, GpuTextAtlas, Rect, Sprite};
+use quasar::render_2d::{Canvas, GpuTextAtlas};
 use quasar_text::{AtlasConfig, GlyphCache};
 
 // Once:
@@ -96,21 +96,15 @@ let mut atlas = GpuTextAtlas::new();
 
 // Every frame:
 let mut canvas = Canvas::new(1280, 720)?;
-let frame = glyphs.frame(&mut engine, &layout, [255, 255, 255, 255]);
-atlas.sync(&mut state, &gpu, &mut textures, glyphs.atlas_mut())?;
-for quad in &frame.quads {
-    let Some(texture) = atlas.texture_id(quad.page) else { continue };
-    let rect = |[x, y, w, h]: [f32; 4]| Rect::new(x, y, w, h);
-    canvas.sprite(Sprite {
-        source: Some(rect(quad.source)),
-        tint: Color(quad.color),
-        ..Sprite::new(texture, rect(quad.destination))
-    });
-}
+atlas.prepare(&mut state, &gpu, &mut textures, &mut glyphs, |glyphs| {
+    glyphs.warm(&mut engine, &layout); // everything that is drawn this frame
+})?;
+let frame = glyphs.frame(&mut engine, &layout, [20.0, 20.0], [255, 255, 255, 255]);
+atlas.draw(&mut canvas, frame.quads);
 ```
 
-For your own renderer, `atlas_mut()` has the pages as RGBA bytes with a version number
-that says when to upload them again. A glyph is rasterized once per size. If the text
+For your own renderer, `atlas()` has the pages as RGBA bytes with a version number
+that changes when they do. Clear it when `is_full` is true and warm it again. A glyph is rasterized once per size. If the text
 is scaled when it is drawn, `set_density` keeps it sharp.
 
 ## Text in the UI

@@ -210,7 +210,8 @@ app.shutdown();
 ```
 
 `begin_frame` and `end_frame` split a frame in two, and `fixed_tick` runs one
-tick whatever the clock says. The example
+tick whatever the clock says. A game that only has ticks calls `step_tick`
+instead, which also clears old messages. The example
 [`own_loop`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-runtime/examples)
 does this: `cargo run -p quasar-runtime --example own_loop`.
 
@@ -251,7 +252,8 @@ app.add_plugins(Determinism { seed: 42 })
   `streams.get("weather")`.
 - After every tick, the components and resources you named are hashed into the
   `TickJournal`. `first_divergence` compares two journals and says in which tick
-  they differ and in which component.
+  they differ and in which component. It keeps the last 72,000 ticks unless you
+  give it another limit.
 
 To hash a type of your own, implement `StableHash` for it.
 [`check`](exact-games.md) compares two whole games in more detail, and
@@ -285,9 +287,6 @@ order of others. When the result depends on the order, use
   new one from the `Uuids` resource, which also finds the entity that has it.
 - **`NetworkId`** is a small number that isn't used again within a session, from
   `NetworkIds`.
-- **`SlotPool<M>`** gives entities a number below a fixed limit, for games whose
-  scripts or network protocol expect a fixed table of entities. `spawn_in_slot`
-  takes the lowest free slot.
 - **States** are described in [Scenes, levels and saves](whole-games.md#states).
 
 Quasar's own derive macros replace Bevy's, so a game doesn't need `bevy_ecs` in

@@ -49,7 +49,8 @@ easy to edit by hand or from a script. To open scenes while the game runs, see
   components, that is the name of the type once you have [registered
   it](components.md#your-own-components). Fields you leave out get their default
   value. A component without any fields, such as `Persistent`, `Keep` or
-  `KeepsAwake`, is written `"Persistent": null`; `{}` is an error there.
+  `KeepsAwake`, is written `"Persistent": null` or `{}`. A field that the component
+  doesn't have is ignored, and the game prints a warning about it.
 - `schema` and `metadata` are optional and belong to your game: a version number
   for [migrations](#changing-your-components), and any JSON you like.
 

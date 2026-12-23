@@ -44,10 +44,6 @@ fn patrol(mut guards: Query<(&mut Agent, &AgentState, &Transform)>) {
 }
 ```
 
-The status can stay `Arrived` for a few ticks after a new `go_to`, until the first
-search is done. That is why `patrol` looks at the position and not at
-`state.goal`.
-
 | `AgentStatus` | |
 |---|---|
 | `Idle` | No target, or no entity has the target's name |
@@ -92,8 +88,9 @@ floors, tiles and blocks.
 
 ### Settings
 
-`Navigation::find_path` answers immediately and without an agent, for example
-to check whether a place can be reached. It returns the corners and whether
+`Navigation::find_path` answers immediately, for example to check whether a place
+can be reached. It takes the `Agent` to plan for and, if there is one, the entity whose
+`Collider` says what it can pass through. It returns the corners and whether
 the path gets all the way there.
 
 The `NavigationSettings` resource controls accuracy and cost:
@@ -131,11 +128,10 @@ if let Some(path) = grid.find_smoothed_path(from, to, SearchOptions::default()).
 `Grid<3>` does the same in three dimensions. By default paths may go diagonally
 but not cut the corner of a blocked cell; change that with `set_diagonal` and
 `set_corner_cutting`. `find_path` returns every cell, `find_smoothed_path` only
-the corners. Cells cost 1 unless set. With costs below 1 the search may miss the
-cheapest path, so scale your costs up instead.
+the corners. Cells cost 1 unless set.
 
-`Grid::version` goes up with every change, so agents can replan only when it
-differs from the last time. A grid can have up to 16 million cells.
+`Grid::version` changes with every change to the grid, so agents can replan only
+when it differs from the last time. A grid can have up to 16 million cells.
 
 `SearchOptions` limits the visited cells and the total cost, and takes a flag
 that cancels a search from another thread. `SearchOutcome` says whether the

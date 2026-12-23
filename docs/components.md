@@ -88,6 +88,9 @@ The engine adds some more by itself, which your systems can read but shouldn't
 write: `GlobalTransform`, `InLevel`, `CharacterState`, `AnimationState`,
 `AgentState`, `Touching` and others. The page of each topic explains them.
 
+What is drawn, such as a `Mesh`, `Sprite`, `Light` or `Camera`, gets a `Transform` if you
+give it none.
+
 ## Your own components
 
 A component is a Rust type. Register it, and scene files, saves, the editor and

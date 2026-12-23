@@ -92,7 +92,7 @@ serializable. `Diagnostics::disabled()` drops everything, for code that needs a 
 you don't want one.
 
 `Diagnostics::with_config` sets the levels and limits. By default a record has at most 32
-fields of 256 characters each. Longer ones are cut, so that broken data can't fill the log.
+fields of 256 bytes each. Longer ones are cut, so that broken data can't fill the log.
 
 ## Logs from Quasar's libraries
 
@@ -104,8 +104,3 @@ their `diagnostics` feature and give them a clone:
 | `quasar-window`, `quasar-input` (`GamepadHub`), `quasar-assets` (`AssetServer`), `quasar-audio` | `set_diagnostics(Some(log))` |
 | `quasar-render-3d` renderers | `set_diagnostics(log)` |
 | `quasar-jobs` | `JobPool::with_diagnostics(config, log)` |
-
-## Frame times
-
-With the feature `timing`, `FrameTimer` measures the time between frames. Call
-`begin_frame` once per frame and read the shortest, longest and average time from `stats`.

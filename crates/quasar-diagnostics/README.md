@@ -18,9 +18,6 @@ span.finish(); // logs how long it took
 quasar-diagnostics = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
-| Feature | |
-|---|---|
-| `timing` | `FrameTimer`, which measures the time between frames |
-| `serde` | Serializable records |
+The feature `serde` makes records serializable.
 
 Guide: [Logging](../../docs/diagnostics.md)

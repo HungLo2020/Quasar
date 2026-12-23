@@ -200,8 +200,8 @@ that `show_score` looks for:
 Run `cargo run` again, walk with W, A, S and D, and catch the coin.
 
 If the scene has an unknown component or a value of the wrong type, the game
-prints which node and component is wrong and exits. A misspelled field name gives
-no error: the field keeps its default.
+prints which node and component is wrong and exits. For a misspelled field
+name it prints a warning, and the field keeps its default.
 
 ## Test without a window
 

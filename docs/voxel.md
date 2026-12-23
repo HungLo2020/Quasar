@@ -417,8 +417,8 @@ and needs a [vertex format](voxel-rendering.md#your-own-vertex-format) that stor
 If your storage or light rules must match an existing format or game,
 `quasar_test::conformance` (features `test` and `voxel-world`) checks them. `sections`
 checks that chunks store what a `SectionPolicy` says, and `light` compares `LightEngine` with
-an independent reference for your blocks. `quasar_test::recording` stores the output of a
-stage, so you can find the first byte that differs from a reference.
+an independent reference for your blocks. To compare a
+mesher with a reference, turn both results into bytes with `quasar_voxel_mesh::record_mesh`.
 
 ## Examples
 

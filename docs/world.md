@@ -126,7 +126,7 @@ argument is the name of the level or dimension.
 
 | Store | |
 |---|---|
-| `RegionStore` | Packs 32×32 cells into one file. Use it for worlds with many cells. A crash during a write leaves the old cell intact |
+| `RegionStore` | Packs 32×32 cells into one file. Use it for worlds with many cells. A crash during a write leaves the old cell intact, and what was synced also survives a power cut |
 | `DirStore` | One file per cell, easy to inspect |
 | `MemoryStore` | For tests |
 

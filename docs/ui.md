@@ -126,9 +126,9 @@ with the mouse wheel. The built-in themes show no scroll bars; set
 `Theme::scroll_bar` to a width to show them everywhere, or call `set_scroll_bar` for
 one panel.
 
-Roots are drawn in the order you add them, so add dialogs and overlays last. The
-`Layer` of a root doesn't change that; it is passed on in `layout_entries()` for
-your own renderer. For pixel art, `set_pixel_grid(Some(n))` rounds the layout to
+The `Layer` of a root says what lies on top, for drawing and for the mouse: `Hud` is
+above `Normal`, and `Overlay`, for menus and dialogs, is above both. Within a layer the
+root you added last is on top. For pixel art, `set_pixel_grid(Some(n))` rounds the layout to
 whole pixels at scale `n`.
 
 ## Widgets

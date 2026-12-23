@@ -258,11 +258,25 @@ if engine.device_lost() || AudioEngine::default_device() != last_default {
 
 `AudioEngine::devices` can be slow on ALSA, so don't call it every frame.
 
+### Saved settings
+
+`AudioSettings` (feature `settings`) keeps the volumes, the buses and the chosen device in a
+JSON file:
+
+<!-- sample: skip, needs the settings feature -->
+```rust
+let settings = AudioSettings::load(&path)?.unwrap_or_default();
+let engine = settings.open(EngineConfig::default())?; // the saved device, or the default
+let music = engine.bus_id("music");
+// After the player changed something, and after `reopen`:
+settings.apply(&engine)?;
+```
+
 ### Features
 
 | Feature | Default | |
 |---|---|---|
 | `native` | yes | Output to a device. Without it, `AudioEngine` is always silent |
 | `mp3`, `flac`, `aac` | no | [File formats](#file-formats) |
-| `settings` | no | `AudioSettings`: saves volumes and the chosen device as JSON |
+| `settings` | no | [Saved settings](#saved-settings) |
 | `diagnostics` | no | Reports failures to a [`Diagnostics`](diagnostics.md) handle |

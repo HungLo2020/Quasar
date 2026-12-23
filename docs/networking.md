@@ -117,15 +117,13 @@ client.send(Channel::Unreliable, b"input");
 
 - `Channel::Reliable` messages arrive once and in order. `Channel::Unreliable`
   messages can be lost or reordered. Those over 1000 bytes are not sent, and
-  `LinkStats::refused` counts them. Use them for
-  anything the next tick replaces, such as positions.
+  `LinkStats::refused` counts them. Use unreliable
+  messages for anything the next tick replaces, such as positions.
 - A connection moves through `Stage::Login`, `Configuration` and `Play` when the
   server calls `set_stage`. Every message carries the stage it arrived in.
 - `EndpointConfig::protocol` must be the same on both sides. Change it when old
   clients can no longer join.
 - `stats` returns round trip, data rates and resends for a connection.
-- `set_compression` and `set_encryption` take your own implementation, and
-  `enable_hooks` turns them on for a connection.
 
 `TcpServerTransport` and `TcpClientTransport` (feature `streams`) replace UDP
 where it is blocked. Set `EndpointConfig::resend` to false with them. To carry
@@ -141,6 +139,35 @@ Reliable messages behind a large one wait for it. Send a world in pieces, neares
 first, and pause while `Server::backlog` is high. A peer with more than 64 MB waiting
 (`EndpointConfig::max_backlog`) is disconnected. For fast connections over long
 distances, raise `send_window` from 1 MB to up to 4 MB.
+
+### Compression and encryption
+
+For compression, give both sides the same `Compression` with `set_compression`
+before they connect. A packet that doesn't get shorter is sent as it is.
+`decompress` is told how long a packet may become and must stop there, or a few
+hostile bytes could fill the memory.
+
+**Quasar has no cipher of its own.** Everything that `Server` and `Client` send can
+be read and changed on the way until your game supplies one through the
+`Encryption` trait. Use an authenticated cipher from a library, such as
+ChaCha20-Poly1305, and make its nonce from the packet number that `seal` and
+`open` get. Agreeing on keys, and proving who the other side is, is also up to the
+game.
+
+Every connection needs a key of its own for each direction. `seal_with` encrypts
+everything a side sends from then on. After `open_with`, a side drops all packets
+that its key doesn't open. Switch it on in this order, and send nothing else
+meanwhile:
+
+1. The client sends its part of the key exchange.
+2. The server calls `open_with` and sends its part.
+3. The client calls `open_with` and `seal_with`, and sends that it is ready.
+4. The server receives that and calls `seal_with`.
+
+After its call to `open_with`, a side must end the connection if an
+`Event::Message` has `encrypted: false`. That message arrived before the call, so
+anyone could have written it. Someone who can change packets on their way can
+still end a connection.
 
 ### Moving objects
 

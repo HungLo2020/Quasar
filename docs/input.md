@@ -295,8 +295,10 @@ bindings.bind("fire", Binding::gamepad_button(GamepadButton::South));
 
 let mut hub = GamepadHub::new();
 let (one, two) = (PlayerId::new(0), PlayerId::new(1));
-hub.add_player_with_bindings(one, bindings.clone())?;
-hub.add_player_with_bindings(two, bindings)?;
+for player in [one, two] {
+    hub.add_player(player)?;
+    hub.player_mut(player).unwrap().input.set_bindings(bindings.clone())?;
+}
 let mut gamepads = GilrsGamepads::new()?;
 
 // Each frame:

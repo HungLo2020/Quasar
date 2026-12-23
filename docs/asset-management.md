@@ -242,4 +242,5 @@ if let Some(bytes) = streamer.get(&region) {
 By default it keeps 256 MiB and reads up to 8 MiB and 16 files per update. When memory is
 full, higher priorities replace lower ones. `pin` keeps a file in memory, and `release`
 says that it is no longer wanted. `set_size` tells it a file's size beforehand, so that it
-can plan reads. `update` reads on the thread that calls it.
+can plan reads. A file that can't be read is tried again after all others.
+`release_stale(60)` releases files that nobody asked for in the last 60 updates. `update` reads on the thread that calls it.
