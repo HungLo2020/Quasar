@@ -9,7 +9,7 @@ pub trait TranslucentSorter {
 }
 
 /// What sorting needs of one quad: a point on its plane, its normal and
-/// its centre. A mesher on a worker thread can keep these (28 bytes a quad)
+/// its centre. A mesher on a worker thread can keep these (36 bytes a quad)
 /// instead of whole [`Quad`]s once it has encoded the quads itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SortKey {
@@ -113,7 +113,8 @@ impl TranslucentSorter for CentroidSorter {
 
 /// Re-sorts only when the camera crosses the plane of some quad (which is
 /// when a correct order can change for planar quads); otherwise keeps the
-/// previous order. Cheaper per frame than sorting.
+/// previous order. Cheaper per frame than sorting. It only watches the camera:
+/// when the quads change, start with a new sorter.
 #[derive(Clone, Debug, Default)]
 pub struct PlaneSorter {
     sides: Vec<bool>,

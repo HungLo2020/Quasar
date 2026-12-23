@@ -875,3 +875,29 @@ fn stairs_are_two_boxes() {
     world.place(at, id, turn).unwrap();
     assert!(blocked(&world, 0.1, 0.6) && !blocked(&world, 0.7, 0.6));
 }
+
+#[test]
+fn a_mesher_that_panics_costs_only_its_chunk() {
+    use quasar_voxel_mesh::MeshBuffers;
+    use quasar_voxel_world::live::{BlockMesher, MeshInput, VoxelMesher};
+    struct Broken;
+    impl VoxelMesher for Broken {
+        fn mesh(&self, blocks: &BlockSet, input: &MeshInput, out: &mut MeshBuffers) {
+            assert_ne!(input.chunk, IVec3::ZERO, "a mesher's mistake");
+            BlockMesher.mesh(blocks, input, out);
+        }
+    }
+    let setup = VoxelSetup::new(blocks(false)).with_mesher(Broken);
+    let mut world = hills_with(setup, config(false));
+    world.set_viewers(&[Viewer::new(Vec3::new(8.0, 20.0, 8.0), 2)]);
+    let reader = world.feed().subscribe();
+    world.settle();
+    let mut shown = BTreeMap::new();
+    for (at, update) in reader.take() {
+        if let MeshUpdate::Show { mesh, .. } = update {
+            shown.insert(at.to_array(), mesh.is_some());
+        }
+    }
+    assert_eq!(shown.get(&[0, 0, 0]), Some(&false));
+    assert_eq!(shown.get(&[1, 0, 0]), Some(&true));
+}

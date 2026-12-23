@@ -10,7 +10,8 @@
 //! * [`GreedyExtractor`]: binary greedy meshing of full cubes.
 //! * [`SurfaceNetsExtractor`]: smooth density surfaces with material blending
 //!   and LOD seam skirts.
-//!
+//! * `BevelExtractor` (feature `bevel`): full cubes with chamfered edges and
+//!   chipped corners.
 //! * [`FluidExtractor`]: fluid surfaces from a kind and a level per cell,
 //!   with sloped tops that flow downhill.
 //! * [`HeightfieldMesher`]: coarse blocky heightfields for far terrain
@@ -45,19 +46,19 @@ pub use culled::{
 };
 pub use fluid::{FluidCells, FluidExtractor, FluidInput, FluidOptions, FluidStyle};
 pub use format::{
-    GpuLayer, ModelVertex, POSITION_BIAS, POSITION_SCALE, PackError, PackedQuad,
+    GpuLayer, MAX_MATERIAL, ModelVertex, POSITION_BIAS, POSITION_SCALE, PackError, PackedQuad,
     PackedSmoothVertex, UV_SCALE, WGSL_FORMATS, canonical_corners, canonical_swaps, oct_decode,
     oct_encode, packed_uv,
 };
 pub use greedy::{
     CatalogGreedy, GREEDY_MAX_MATERIAL, GreedyExtractor, GreedyMaterials, GreedyOptions,
 };
-pub use heightfield::{Column, ColumnSampler, HeightTile, HeightfieldMesher};
+pub use heightfield::{Column, ColumnSampler, HeightfieldMesher};
 pub use layered::{LAYER_SLICE, LayerSampler, LayeredMesher, LayeredSlice, LayeredTile, Segment};
 pub use quad::{
     CountingSink, FineShade, LayerBuffers, MeshBuffers, MeshSink, Quad, SmoothVertex, record_mesh,
 };
 #[cfg(feature = "jobs")]
-pub use queue::RemeshQueue;
+pub use queue::{RemeshQueue, Remeshed};
 pub use smooth::{SmoothOptions, SmoothStats, SurfaceNetsExtractor};
 pub use sort::{CentroidSorter, PlaneSorter, SortKey, TranslucentSorter};

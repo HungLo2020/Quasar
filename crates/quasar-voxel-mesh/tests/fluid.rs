@@ -273,3 +273,24 @@ fn fluid_faces_interleave_with_models_in_one_walk() {
     assert_eq!(quads[0].colors.unwrap()[3], 4);
     assert_eq!(quads.last().unwrap().colors.unwrap()[3], 7);
 }
+
+#[test]
+fn texture_coordinates_survive_the_vertex_format_whichever_way_it_flows() {
+    let mut w = world();
+    // High in the middle, so that the four around it flow to the corners too.
+    for (x, z) in [(4, 4), (4, 6), (6, 4), (6, 6)] {
+        w.water(IVec3::new(x, 5, z), 1);
+    }
+    for (x, z) in [(5, 4), (4, 5), (5, 6), (6, 5)] {
+        w.water(IVec3::new(x, 5, z), 4);
+    }
+    w.water(IVec3::new(5, 5, 5), 8);
+    let quads = w.mesh();
+    let turned = |q: &&Quad| q.material == 11 && q.uv.iter().any(|uv| uv.x.fract() != 0.0);
+    assert!(quads.iter().any(|q| turned(&q)));
+    for q in &quads {
+        for (vertex, uv) in ModelVertex::quad(q).iter().zip(q.uv) {
+            assert!((vertex.decode().2 - uv).length() < 1e-3, "{uv} in {q:?}");
+        }
+    }
+}

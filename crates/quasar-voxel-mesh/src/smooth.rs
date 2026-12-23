@@ -17,7 +17,8 @@ use std::collections::HashMap;
 /// Options for one smooth extraction.
 #[derive(Clone, Copy, Debug)]
 pub struct SmoothOptions {
-    /// Output units per voxel (2^lod for LOD nodes).
+    /// Output units per voxel. Packed vertices reach 48 units, so leave this at
+    /// 1 for LOD nodes and scale the whole mesh where it is placed.
     pub scale: f32,
     pub layer: Layer,
     /// Faces (bit per [`Face`]) that border a different LOD.

@@ -2,20 +2,22 @@
 use quasar_jobs::{JobError, JobHandle, JobPool, JobPriority};
 use std::collections::BTreeMap;
 
-/// Tracks extraction jobs per key (usually a chunk coordinate) and drops
-/// results whose revision is no longer the latest requested. Results come
-/// back in key order, so consumers stay deterministic regardless of
+/// A finished job: its key, its revision, and what it made or why it failed
+/// (its work panicked).
+pub type Remeshed<K, T> = (K, u64, Result<T, JobError>);
+
+/// Tracks extraction jobs per key (usually a chunk coordinate). A newer
+/// request for a key replaces the older one, whose result is dropped. Results
+/// come back in key order, so consumers stay deterministic regardless of
 /// scheduling.
 pub struct RemeshQueue<K: Ord + Copy, T: Send + 'static> {
     pending: BTreeMap<K, (u64, JobHandle<T>)>,
-    latest: BTreeMap<K, u64>,
 }
 
 impl<K: Ord + Copy, T: Send + 'static> Default for RemeshQueue<K, T> {
     fn default() -> Self {
         Self {
             pending: BTreeMap::new(),
-            latest: BTreeMap::new(),
         }
     }
 }
@@ -25,8 +27,8 @@ impl<K: Ord + Copy, T: Send + 'static> RemeshQueue<K, T> {
         Self::default()
     }
     /// Requests extraction of `key` at `revision`; a pending older job for
-    /// the key is cancelled. Requests for an already-requested revision are
-    /// ignored.
+    /// the key is cancelled. Returns `false`, and does nothing, while a job for
+    /// the same revision is pending.
     pub fn request(
         &mut self,
         pool: &JobPool,
@@ -35,7 +37,7 @@ impl<K: Ord + Copy, T: Send + 'static> RemeshQueue<K, T> {
         priority: i32,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<bool, JobError> {
-        if self.latest.get(&key) == Some(&revision) && self.pending.contains_key(&key) {
+        if self.pending.get(&key).is_some_and(|(r, _)| *r == revision) {
             return Ok(false);
         }
         if let Some((_, old)) = self.pending.remove(&key) {
@@ -45,39 +47,27 @@ impl<K: Ord + Copy, T: Send + 'static> RemeshQueue<K, T> {
             ctx.check_cancelled()?;
             Ok::<T, JobError>(work())
         })?;
-        self.latest.insert(key, revision);
         self.pending.insert(key, (revision, handle));
         Ok(true)
     }
-    /// Finished, still-current results in key order.
-    pub fn poll(&mut self) -> Vec<(K, u64, T)> {
+    /// Finished jobs in key order.
+    pub fn poll(&mut self) -> Vec<Remeshed<K, T>> {
         let mut done = Vec::new();
-        let keys: Vec<K> = self.pending.keys().copied().collect();
-        for key in keys {
-            let finished = self.pending.get(&key).and_then(|(_, h)| h.try_take());
-            if let Some(result) = finished {
-                let (revision, _) = self.pending.remove(&key).unwrap();
-                if let Ok(value) = result
-                    && self.latest.get(&key) == Some(&revision)
-                {
-                    done.push((key, revision, value));
-                }
-            }
-        }
+        self.pending.retain(|key, (revision, handle)| {
+            let Some(result) = handle.try_take() else {
+                return true;
+            };
+            done.push((*key, *revision, result));
+            false
+        });
         done
     }
-    /// Blocks until every pending job finishes, returning current results.
-    pub fn wait_all(&mut self) -> Vec<(K, u64, T)> {
-        let mut done = Vec::new();
-        let pending = std::mem::take(&mut self.pending);
-        for (key, (revision, handle)) in pending {
-            if let Ok(value) = handle.wait()
-                && self.latest.get(&key) == Some(&revision)
-            {
-                done.push((key, revision, value));
-            }
-        }
-        done
+    /// Blocks until every pending job finishes.
+    pub fn wait_all(&mut self) -> Vec<Remeshed<K, T>> {
+        std::mem::take(&mut self.pending)
+            .into_iter()
+            .map(|(key, (revision, handle))| (key, revision, handle.wait()))
+            .collect()
     }
     pub fn pending(&self) -> usize {
         self.pending.len()
@@ -87,6 +77,5 @@ impl<K: Ord + Copy, T: Send + 'static> RemeshQueue<K, T> {
         if let Some((_, handle)) = self.pending.remove(&key) {
             handle.cancel();
         }
-        self.latest.remove(&key);
     }
 }

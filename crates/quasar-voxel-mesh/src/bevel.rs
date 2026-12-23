@@ -21,10 +21,10 @@
 //! `Some(0.0)` for a flat cube (ground, liquids) or `Some(scale)` for a
 //! bevelled one; larger scales cut deeper (mining wear).
 use crate::ExtractStats;
-use crate::culled::cube_face;
+use crate::culled::{cube_face, face_uv, tangents};
 use crate::quad::{MeshSink, Quad};
 use quasar_math::{IVec3, Vec2, Vec3};
-use quasar_voxel::{BlockCatalog, Face, Snapshot};
+use quasar_voxel::{BlockCatalog, Face, Layer, Orientation, Snapshot};
 
 /// Cut sizes and variation for [`BevelExtractor`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,11 +65,13 @@ impl Default for BevelOptions {
 /// extraction), the per-block opacity table (which neighbours close a face
 /// and shade AO) and optional block and sky light. Each face takes the
 /// light of the cell in front of it; chamfers and corner facets the
-/// brightest of their open sides.
+/// brightest of their open sides. Without a light snapshot that light is 0.
 #[derive(Clone, Copy)]
 pub struct BevelInput<'a> {
     pub blocks: &'a Snapshot<u16>,
     pub opaque: &'a [bool],
+    /// How blocks are turned: which of their materials is on which side.
+    pub orientation: Option<&'a Snapshot<u8>>,
     pub block_light: Option<&'a Snapshot<u8>>,
     pub sky_light: Option<&'a Snapshot<u8>>,
 }
@@ -79,6 +81,7 @@ impl<'a> BevelInput<'a> {
         Self {
             blocks,
             opaque,
+            orientation: None,
             block_light: None,
             sky_light: None,
         }
@@ -86,7 +89,7 @@ impl<'a> BevelInput<'a> {
     /// Packed light (block in the low nibble, sky in the high) at `p`.
     fn light(&self, p: IVec3) -> u8 {
         let block = self.block_light.map_or(0, |s| s.at(p.x, p.y, p.z) & 15);
-        let sky = self.sky_light.map_or(15, |s| s.at(p.x, p.y, p.z) & 15);
+        let sky = self.sky_light.map_or(0, |s| s.at(p.x, p.y, p.z) & 15);
         block | sky << 4
     }
 }
@@ -96,7 +99,7 @@ fn brighter(a: u8, b: u8) -> u8 {
     (a & 15).max(b & 15) | (a >> 4).max(b >> 4) << 4
 }
 
-/// See the module docs. Reusable.
+/// See the module docs.
 #[derive(Clone, Debug, Default)]
 pub struct BevelExtractor {
     pub options: BevelOptions,
@@ -135,7 +138,7 @@ impl BevelExtractor {
 
     /// Meshes every block for which `bevel(block)` is `Some`.
     pub fn extract(
-        &mut self,
+        &self,
         input: BevelInput<'_>,
         catalog: &BlockCatalog,
         bevel: impl Fn(u16) -> Option<f32>,
@@ -216,8 +219,13 @@ impl BevelExtractor {
                         cuts,
                         bevelled: scale > 0.0,
                     };
-                    let tint = self.tint(world);
-                    self.emit(&shape, cell, def, tint, blocks, &input, sink, &mut stats);
+                    let turned = Orientation(input.orientation.map_or(0, |s| s.at(x, y, z)));
+                    let look = Look {
+                        materials: Face::ALL.map(|f| def.materials[turned.local_face(f).index()]),
+                        layer: def.layer,
+                        tint: self.tint(world),
+                    };
+                    self.emit(&shape, cell, &look, &input, sink, &mut stats);
                 }
             }
         }
@@ -244,25 +252,22 @@ impl BevelExtractor {
         0xff00_0000 | g << 16 | g << 8 | g
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit(
         &self,
         shape: &Shape,
         cell: IVec3,
-        def: &quasar_voxel::BlockDef,
-        tint: u32,
-        blocks: &Snapshot<u16>,
+        look: &Look,
         input: &BevelInput<'_>,
         sink: &mut dyn MeshSink,
         stats: &mut ExtractStats,
     ) {
         let base = cell.as_vec3();
         let opaque = |p: IVec3| {
-            let b = blocks.at(p.x, p.y, p.z);
+            let b = input.blocks.at(p.x, p.y, p.z);
             input.opaque.get(b as usize).copied().unwrap_or(false)
         };
         let mut push = |quad: Quad| {
-            sink.quad(def.layer, &quad);
+            sink.quad(look.layer, &quad);
             stats.quads += 1;
         };
         let lit = |faces: &[Face]| {
@@ -279,13 +284,8 @@ impl BevelExtractor {
             let light = lit(&[face]);
             let corners = cube_face(face);
             let positions = corners.map(|c| shape.vertex(face, unit_corner(c)));
-            // UVs follow the unit face, cropped by the cuts.
-            let e_u = corners[1] - corners[0];
-            let e_v = corners[3] - corners[0];
-            let uv = positions.map(|p| {
-                let d = p - corners[0];
-                Vec2::new(d.dot(e_u), 1.0 - d.dot(e_v))
-            });
+            // Cropped by the cuts.
+            let uv = positions.map(|p| face_uv(face, p));
             let ao = if self.options.ao {
                 face_ao(face, cell, &corners, &opaque)
             } else {
@@ -300,10 +300,10 @@ impl BevelExtractor {
                 normal: face.normal().as_vec3(),
                 face: flush.then_some(face),
                 uv,
-                material: def.materials[face.index()],
+                material: look.materials[face.index()],
                 ao,
                 light: [light; 4],
-                tint,
+                tint: look.tint,
                 colors: None,
                 user: 0,
                 flipped: u16::from(ao[0]) + u16::from(ao[2]) < u16::from(ao[1]) + u16::from(ao[3]),
@@ -327,8 +327,8 @@ impl BevelExtractor {
                 base,
                 [points[0], points[1], points[2], points[2]],
                 outward,
-                lip_material(def, &faces),
-                tint,
+                lip_material(&look.materials, &faces),
+                look.tint,
                 lit(&faces),
             ) {
                 push(q);
@@ -361,8 +361,8 @@ impl BevelExtractor {
                     base,
                     quad,
                     outward,
-                    lip_material(def, &[a, b]),
-                    tint,
+                    lip_material(&look.materials, &[a, b]),
+                    look.tint,
                     lit(&[a, b]),
                 ) {
                     push(q);
@@ -370,6 +370,14 @@ impl BevelExtractor {
             }
         }
     }
+}
+
+/// What a block looks like where it stands.
+struct Look {
+    /// Per side of the cell ([`Face::index`] order).
+    materials: [u32; 6],
+    layer: Layer,
+    tint: u32,
 }
 
 /// Which faces are open and how deep each corner is cut.
@@ -416,11 +424,7 @@ fn face_ao(
     opaque: &impl Fn(IVec3) -> bool,
 ) -> [u8; 4] {
     let front = cell + face.normal();
-    let (ua, va) = match face.axis() {
-        0 => (1, 2),
-        1 => (0, 2),
-        _ => (0, 1),
-    };
+    let (ua, va) = tangents(face.axis());
     corners.map(|c| {
         let mut su = IVec3::ZERO;
         su[ua] = if c[ua] > 0.5 { 1 } else { -1 };
@@ -437,13 +441,13 @@ fn face_ao(
 
 /// Chamfers use a side face's material (so a top "lip" texture band shows);
 /// purely vertical edges use the side.
-fn lip_material(def: &quasar_voxel::BlockDef, faces: &[Face]) -> u32 {
+fn lip_material(materials: &[u32; 6], faces: &[Face]) -> u32 {
     let side = faces
         .iter()
         .find(|f| f.axis() != 1)
         .copied()
         .unwrap_or(Face::PosY);
-    def.materials[side.index()]
+    materials[side.index()]
 }
 
 /// A chamfer or corner facet, wound to face `outward`; `None` when
@@ -475,10 +479,7 @@ fn facet(
     let along = (points[1] - points[0]).normalize_or_zero();
     let uv = points.map(|p| {
         let d = p - points[0];
-        Vec2::new(
-            d.dot(along).abs().fract(),
-            (p.y - points[0].y).abs() * 0.5 + 0.02,
-        )
+        Vec2::new(d.dot(along).abs(), (p.y - points[0].y).abs() * 0.5 + 0.02)
     });
     Some(Quad {
         positions: points.map(|p| base + p),

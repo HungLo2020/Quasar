@@ -16,9 +16,10 @@ use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{DQuat, DVec3, IVec3};
 use quasar_voxel::{Face, GridId, GridTransform};
 use quasar_voxel_mesh::{
-    ColumnSampler, HeightfieldMesher, LayerSampler, LayeredMesher, MeshBuffers,
+    ColumnSampler, HeightfieldMesher, LayerSampler, LayeredMesher, LayeredTile,
 };
-use quasar_voxel_view::{FarConfig, FarSelector, FarTile};
+use quasar_voxel_view::{FarChanges, FarConfig, FarSelector, FarTile};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Counts from one [`FarTerrain::update`].
@@ -26,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct FarStats {
     pub uploaded: usize,
     pub removed: usize,
-    /// Tiles selected but not uploaded yet (over the budget).
+    /// Tiles selected but not meshed yet (over the budget).
     pub pending: usize,
     pub tiles: usize,
     /// Quads meshed this update.
@@ -40,16 +41,14 @@ pub struct FarTerrain {
     pub mesher: HeightfieldMesher,
     /// Mesher for [`update_layered`](Self::update_layered).
     pub layered: LayeredMesher,
-    /// Most tiles meshed and uploaded per update (nearest first).
+    /// Most tiles meshed per update (nearest first).
     pub budget: usize,
     transform: GridTransform,
-    uploaded: BTreeSet<FarTile>,
+    /// Tiles with geometry that wait for the others they are shown with.
+    meshed: BTreeMap<FarTile, LayeredTile>,
     /// Slice indices uploaded per tile (`chunk.y` of their keys).
     slices: BTreeMap<FarTile, Vec<i32>>,
 }
-
-/// One meshed piece of a tile: slice index, block origin, mesh.
-type Piece = (i32, IVec3, MeshBuffers);
 
 impl FarTerrain {
     /// Registers `grid` (block-sized cells, identity transform) on the
@@ -101,7 +100,7 @@ impl FarTerrain {
                 ..LayeredMesher::default()
             },
             budget: 64,
-            uploaded: BTreeSet::new(),
+            meshed: BTreeMap::new(),
             slices: BTreeMap::new(),
         }
     }
@@ -127,8 +126,9 @@ impl FarTerrain {
         }
     }
 
-    /// Selects tiles for a camera at block `(x, z)`, removes tiles no longer
-    /// wanted and meshes and uploads up to `budget` new ones, nearest first.
+    /// Selects tiles for a camera at block `(x, z)` and meshes up to `budget`
+    /// new ones, nearest first. A tile stays until all that replace it have
+    /// their geometry, so nothing flashes while tiles split and merge.
     /// `loaded(cx, cz)` says whether a chunk column draws as real chunks.
     pub fn update(
         &mut self,
@@ -140,13 +140,7 @@ impl FarTerrain {
     ) -> GraphicsResult<FarStats> {
         let mesher = self.mesher;
         self.update_with(gpu, renderer, camera, loaded, |x, z, step| {
-            let meshed = mesher.mesh(x, z, step, sampler);
-            let pieces = if meshed.quads > 0 {
-                vec![(0, meshed.origin, meshed.mesh)]
-            } else {
-                Vec::new()
-            };
-            (pieces, meshed.quads)
+            mesher.mesh(x, z, step, sampler)
         })
     }
 
@@ -162,13 +156,7 @@ impl FarTerrain {
     ) -> GraphicsResult<FarStats> {
         let mesher = self.layered;
         self.update_with(gpu, renderer, camera, loaded, |x, z, step| {
-            let meshed = mesher.mesh(x, z, step, sampler);
-            let pieces = meshed
-                .slices
-                .into_iter()
-                .map(|s| (s.index, s.origin, s.mesh))
-                .collect();
-            (pieces, meshed.quads)
+            mesher.mesh(x, z, step, sampler)
         })
     }
 
@@ -178,61 +166,82 @@ impl FarTerrain {
         renderer: &mut VoxelRenderer,
         camera: [f64; 2],
         loaded: impl Fn(i32, i32) -> bool,
-        mut mesh: impl FnMut(i32, i32, i32) -> (Vec<Piece>, usize),
+        mesh: impl Fn(i32, i32, i32) -> LayeredTile,
     ) -> GraphicsResult<FarStats> {
-        let wanted = self.selector.select(camera, loaded);
         let mut stats = FarStats::default();
-        let stale: Vec<FarTile> = self.uploaded.difference(&wanted).copied().collect();
-        for tile in stale {
-            self.remove_tile(renderer, tile);
-            self.uploaded.remove(&tile);
-            stats.removed += 1;
-        }
         let cells = self.selector.config.tile_cells;
-        let mut missing: Vec<FarTile> = wanted.difference(&self.uploaded).copied().collect();
-        let distance = |t: &FarTile| {
-            let [ox, oz] = t.origin(cells);
-            let half = t.size(cells) as f64 * 0.5;
-            let (dx, dz) = (ox as f64 + half - camera[0], oz as f64 + half - camera[1]);
-            dx * dx + dz * dz
+        // The selector asks about every tile it wants and doesn't show.
+        let wanted = RefCell::new(BTreeSet::new());
+        let ready = |meshed: &BTreeMap<FarTile, LayeredTile>, tile| {
+            wanted.borrow_mut().insert(tile);
+            meshed.contains_key(&tile)
         };
-        missing.sort_by(|a, b| distance(a).total_cmp(&distance(b)).then(a.cmp(b)));
-        for tile in missing.iter().take(self.budget) {
-            let [ox, oz] = tile.origin(cells);
-            let step = 1i32 << tile.level;
-            let (pieces, quads) = mesh(ox as i32, oz as i32, step);
-            let mut slices = Vec::with_capacity(pieces.len());
-            for (slice, origin, mesh) in pieces {
-                renderer.upload(
-                    gpu,
-                    self.key(*tile, slice),
-                    ChunkPlacement {
-                        origin,
-                        scale: step as f32,
-                    },
-                    &mesh,
-                )?;
-                slices.push(slice);
+        let meshed = &self.meshed;
+        let first = (self.selector).update_ready(camera, &loaded, |tile| ready(meshed, tile));
+        let batch = first.fetch.len().min(self.budget);
+        stats.pending = first.fetch.len() - batch;
+        self.swap(gpu, renderer, first.changes, &mut stats)?;
+        if batch > 0 {
+            for &tile in &first.fetch[..batch] {
+                let [x, z] = tile.origin(cells);
+                let made = mesh(x as i32, z as i32, 1 << tile.level);
+                stats.quads += made.quads;
+                self.meshed.insert(tile, made);
             }
-            self.slices.insert(*tile, slices);
-            stats.quads += quads;
-            self.uploaded.insert(*tile);
-            stats.uploaded += 1;
+            let meshed = &self.meshed;
+            let second = (self.selector).update_ready(camera, &loaded, |tile| ready(meshed, tile));
+            self.swap(gpu, renderer, second.changes, &mut stats)?;
         }
-        stats.pending = missing.len().saturating_sub(self.budget);
-        stats.tiles = self.uploaded.len();
+        self.meshed.retain(|tile, _| wanted.borrow().contains(tile));
+        stats.tiles = self.tiles().len();
         Ok(stats)
+    }
+
+    /// Puts the selector's changes on the renderer. After an error nothing is
+    /// left there, and the next update starts over.
+    fn swap(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &mut VoxelRenderer,
+        changes: FarChanges,
+        stats: &mut FarStats,
+    ) -> GraphicsResult<()> {
+        stats.removed += changes.removed.len();
+        stats.uploaded += changes.added.len();
+        for tile in changes.removed {
+            self.remove_tile(renderer, tile);
+        }
+        for tile in changes.added {
+            let Some(made) = self.meshed.remove(&tile) else {
+                continue;
+            };
+            for slice in made.slices {
+                let place = ChunkPlacement {
+                    origin: slice.origin,
+                    scale: made.step as f32,
+                };
+                self.slices.entry(tile).or_default().push(slice.index);
+                let sent = renderer.upload(gpu, self.key(tile, slice.index), place, &slice.mesh);
+                if let Err(e) = sent {
+                    self.clear(renderer);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Tiles currently on the renderer.
     pub fn tiles(&self) -> &BTreeSet<FarTile> {
-        &self.uploaded
+        self.selector.shown()
     }
 
     /// Removes every far tile from the renderer.
     pub fn clear(&mut self, renderer: &mut VoxelRenderer) {
-        for tile in std::mem::take(&mut self.uploaded) {
+        while let Some((&tile, _)) = self.slices.first_key_value() {
             self.remove_tile(renderer, tile);
         }
+        self.meshed.clear();
+        self.selector.clear();
     }
 }

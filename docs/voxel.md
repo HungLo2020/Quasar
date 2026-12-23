@@ -201,7 +201,8 @@ rules and the file of kinds are those of
 
 Extractors write to a `MeshSink`. `MeshBuffers` collects quads and smooth
 triangles per layer, and `CountingSink` only counts them. They then pack to
-GPU formats: `PackedQuad` (12 B per axis quad), `ModelVertex` (20 B per
+GPU formats: `PackedQuad` (12 B per plain axis quad; one with a tint or its
+own texture coordinates needs a `ModelVertex`), `ModelVertex` (20 B per
 vertex) and `PackedSmoothVertex` (16 B per vertex). `PlaneSorter` and
 `CentroidSorter` order translucent quads for a camera, from the quads or from
 compact `SortKey`s (a point on the plane, the normal and the centre, 36 bytes
@@ -209,7 +210,7 @@ a quad) that a mesher can keep instead of whole quads. `Quad::facing()` gives
 the axis direction a quad faces, from its corners, or `None` when it is not in
 an axis plane. With the `jobs`
 feature, `RemeshQueue` meshes dirty chunks on the job pool and drops results
-for stale revisions.
+for stale revisions; a mesher that panics comes back as an error for its chunk.
 
 **Fluids.** `FluidExtractor` reads a fluid-kind channel (0 for none) and a
 level channel (1 to `FluidOptions::max_level`, default 8). Each top corner
@@ -273,9 +274,8 @@ and diff them. `Recording::compare` reports the first differing byte.
   set and removed), so a traversal walks node to node like a hand-written
   section graph: no hashing or coordinate arithmetic per step, and each
   node's traversal state (mark, queue index, payload, mask) in one 16-byte
-  record. Once a quarter of the nodes were added out of order (streaming),
-  the next traversal first puts them back in spatial order (4 x 4 x 4
-  bricks), so neighbours stay in nearby memory however chunks load. `TraversalPolicy::admit` is asked
+  record. Nodes are stored in bricks of 4 x 4 x 4 chunks, so neighbours
+  stay in nearby memory however chunks load. `TraversalPolicy::admit` is asked
   at most once per chunk per traversal. At radius 32 in a 384-block world a
   traversal visits about 11,000 chunks in about 0.5 ms. The policy also
   picks each chunk's exits (`exits(chunk, entered, travelled,
@@ -299,8 +299,8 @@ and diff them. `Recording::compare` reports the first differing byte.
   traversal touched. `cargo run --release -p quasar-voxel-view --example
   traversal_benchmark` runs a camera-relative policy over 65 x 65 x 24 and
   33 x 33 x 24 section worlds and checks the visits against a hand-written,
-  slot-linked traversal (run in alternating order): identical visits, 0.9x to
-  1.1x its time, with a frustum policy and with one that costs next to
+  slot-linked traversal (run in alternating order): identical visits, 1.0x to
+  1.15x its time, with a frustum policy and with one that costs next to
   nothing, with and without link-time optimization; `--check` (in the full
   checks) fails above 1.3x. Starting a traversal costs well under a
   microsecond. What is left is mostly the policy reading game data for every
@@ -312,8 +312,8 @@ and diff them. `Recording::compare` reports the first differing byte.
   traversal does no upkeep, so streaming causes no long frames:
   `streaming_walk_benchmark` moves such worlds slab by slab and reports the
   longest step.
-- `StreamingPlanner` turns viewers and budgets into ordered generate, mesh
-  and evict work.
+- `StreamingPlanner` turns viewers and budgets into ordered lists of chunks to
+  load and unload, the nearest to any viewer first.
 - `LodSelector` picks octree nodes for density volumes, with two-sided
   hysteresis and seam faces for skirts. `sample_lod` and
   `downsample_majority` build coarse data.
@@ -588,14 +588,15 @@ Ground beyond the loaded area draws as coarse heightfield tiles:
   appends each cell's `Segment`s (`bottom..=top` with top, side and bottom
   materials); every span gets its top, its exposed bottom and the parts of
   its sides the neighbouring column leaves open. Span ends round to whole
-  cells but a span never vanishes. Border sides get skirts (openings reach
+  cells; a thin span keeps one, unless the span below already fills it. Border sides get skirts (openings reach
   `skirt` cells lower and a band under each top is always drawn), and tiles
   are cut into vertical `LayeredSlice`s of `LAYER_SLICE` cells, so any world
   height packs as `PackedQuad`s. The sampler can read the game's generator,
   loaded chunks or its own saved far-terrain store.
 - `quasar_render_voxel::FarTerrain` keeps the tiles on their own grid as LOD
-  geometry (`ChunkKey::level`, placement scale `2^level`), meshing and
-  uploading nearest tiles first within a per-update budget. `update` takes a
+  geometry (`ChunkKey::level`, placement scale `2^level`), meshing the
+  nearest tiles first within a per-update budget. Old tiles stay until all that
+  replace them are meshed. `update` takes a
   `ColumnSampler`, `update_layered` a `LayerSampler` (each slice is its own
   key, `chunk.y` = slice index). Tiles lie on the grid's XZ plane with
   columns rising along +Y; `FarTerrain::facing(renderer, grid, config, up,
@@ -688,7 +689,7 @@ cut would expose a neighbour's face. The result is closed and outward
 facing (tests check every edge is shared). A per-block policy returns
 `None` to leave a block to another extractor, `Some(0.0)` for a flat cube
 or `Some(scale)` for a bevel; faces take block and sky light from the cell
-in front. Voxel Blocks' `--sculpted` style bevels stone and ore this way.
+in front. Give `BevelInput::orientation` if blocks are turned. Voxel Blocks' `--sculpted` style bevels stone and ore this way.
 
 ## Dense read views
 

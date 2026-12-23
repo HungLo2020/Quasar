@@ -14,7 +14,8 @@ Extractors read padded `quasar_voxel::Snapshot`s and write into a
 * `GreedyExtractor`: binary greedy meshing of full cubes.
 * `SurfaceNetsExtractor`: smooth density surfaces with material blending
   and LOD seam skirts.
-
+* `BevelExtractor` (feature `bevel`): full cubes with chamfered edges and
+  chipped corners.
 * `FluidExtractor`: fluid surfaces from a kind and a level per cell,
   with sloped tops that flow downhill.
 * `HeightfieldMesher`: coarse blocky heightfields for far terrain
