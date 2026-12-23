@@ -839,6 +839,48 @@ fn a_player_who_sends_nonsense_moves_nobody_else() {
 }
 
 #[test]
+fn what_is_shared_can_change_places_in_one_tick() {
+    let mut party = Party::new(LinkConditions::default(), open(game(), "town"));
+    let one = |health| (Health(health), Transform::default());
+    let world = party.world(0);
+    let first = world.spawn((one(100), Shared::default())).id();
+    let second = world.spawn(one(101)).id();
+    let part = world.spawn((one(102), ChildOf(first))).id();
+    let ann = party.join("ann", game());
+    party.arrive();
+    party.run(5);
+    // Health, and that of what it hangs on.
+    let seen = |party: &mut Party| -> Vec<(u32, u32)> {
+        let world = party.world(ann);
+        let mut all = world.query::<(&Health, Option<&ChildOf>)>();
+        let health = |e: Entity| world.get::<Health>(e).map_or(0, |h| h.0);
+        let all = all
+            .iter(world)
+            .map(|(h, on)| (h.0, on.map_or(0, |on| health(on.parent()))));
+        let mut all: Vec<_> = all.filter(|(h, _)| *h >= 100).collect();
+        all.sort_unstable();
+        all
+    };
+    assert_eq!(seen(&mut party), [(100, 0), (102, 100)]);
+    let world = party.world(0);
+    world.entity_mut(first).remove::<Shared>();
+    world.entity_mut(second).insert(Shared::default());
+    party.run(5);
+    assert_eq!(seen(&mut party), [(101, 0)]);
+    party.world(0).entity_mut(part).insert(ChildOf(second));
+    party.run(5);
+    assert_eq!(seen(&mut party), [(101, 0), (102, 101)]);
+    let world = party.world(0);
+    world.entity_mut(part).despawn();
+    world.spawn((one(103), ChildOf(second)));
+    party.run(5);
+    assert_eq!(seen(&mut party), [(101, 0), (103, 101)]);
+    party.world(0).entity_mut(second).despawn();
+    party.run(5);
+    assert_eq!(seen(&mut party), []);
+}
+
+#[test]
 fn a_shared_resource_is_sent_once_while_the_world_loads() {
     let format = Tampers::default();
     let count = format.resources.clone();

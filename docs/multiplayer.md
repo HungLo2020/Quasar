@@ -232,7 +232,7 @@ alone, `seen_by` is simply now. The whole system is in the documentation of `see
 ## What it costs
 
 Measured with 4 friends, 4,000 shared things and 1,000 of them always moving: about
-5 ms of each tick at the host, 2 ms at a friend, and 390 kB a second to
+3 ms of each tick at the host, 2 ms at a friend, and 390 kB a second to
 each. With a `reach` it is only what is near them. (`a_crowd` in
 `crates/quasar-systems/tests/multiplayer.rs`.)
 
