@@ -8,6 +8,7 @@
 //! | Metric | Target | How |
 //! | --- | --- | --- |
 //! | `action_p99_ms`, `undo_p99_ms` | under 1 ms | `transform.translate` then `undo` on one node of a 10,000-node scene |
+//! | `field_p99_ms` | under 1 ms | one field of that node, as the inspector sets it while a value is dragged |
 //! | `tree_frame_p99_ms` | 60 fps (16.7 ms) | workbench frames scrolling the scene tree of a 100,000-node scene |
 //! | `first_frame_ms` | under 1.5 s | making the editor on a 10,000-node scene and its first workbench frame |
 //! | `idle_frame_ms`, `idle_redraws` | near zero, 0 | 300 workbench frames with no input, counted through [`RedrawGate`] |
@@ -19,7 +20,7 @@
 //! [`RedrawGate`] says something changed, so an idle window draws nothing.
 //! Relinking after a game change is measured by `tools/editor_relink.py`.
 use crate::workbench::{RedrawGate, Workbench};
-use crate::{ActionRequest, Editor};
+use crate::{ActionRequest, EditCommand, Editor};
 use quasar_profile::Distribution;
 use quasar_scene::{Node, Scene};
 use quasar_ui::{MonospaceMeasure, Rect, UiInput, Vec2};
@@ -97,7 +98,7 @@ pub fn run(make: &dyn Fn(Scene) -> Result<Editor, String>) -> Result<Vec<(String
     put("first_frame_ms", ms(open));
 
     // One action and its undo.
-    let (mut act, mut undo) = (Vec::new(), Vec::new());
+    let (mut act, mut undo, mut field) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..400 {
         let id = format!("node_{}", 1 + (i * 37) % 9_999);
         let id = if id.ends_with("00") {
@@ -107,7 +108,7 @@ pub fn run(make: &dyn Fn(Scene) -> Result<Editor, String>) -> Result<Vec<(String
         };
         let request = ActionRequest::new(
             "transform.translate",
-            json!({"ids": [id], "delta": [0.5, 0.0, 0.0]}),
+            json!({"ids": [&id], "delta": [0.5, 0.0, 0.0]}),
         );
         let (r, t) = timed(|| editor.perform(request));
         r?;
@@ -115,11 +116,19 @@ pub fn run(make: &dyn Fn(Scene) -> Result<Editor, String>) -> Result<Vec<(String
         let (r, t) = timed(|| editor.perform(ActionRequest::new("undo", json!({}))));
         r?;
         undo.push(t);
+        let command = EditCommand::SetField {
+            address: format!("{id}:Transform.translation.0"),
+            value: json!(i),
+        };
+        let (r, t) = timed(|| editor.session_mut().try_out(Some(&command)));
+        r.map_err(|e| e.to_string())?;
+        field.push(t);
     }
     let p99 =
         |v: Vec<f64>| ms(Distribution::from_values(v.into_iter().map(|t| t as u64)).p99 as f64);
     put("action_p99_ms", p99(act));
     put("undo_p99_ms", p99(undo));
+    put("field_p99_ms", p99(field));
 
     // Entering play (the game's own systems on a 10,000-node scene).
     // The slowest of three.

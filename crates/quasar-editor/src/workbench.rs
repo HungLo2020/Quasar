@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 mod add;
+mod copies;
 mod inspector;
 mod tree;
 mod viewport;
@@ -450,7 +451,16 @@ enum Command {
     Help(Option<Help>),
     /// An answer to the question about unsaved work.
     Leave(Answer),
+    /// Decides later which version of a file stays.
+    CloseConflict,
 }
+
+/// Saves the scene to its file.
+const SAVE: EditorAction = EditorAction::SceneSave {
+    path: None,
+    force: false,
+    replace: false,
+};
 
 /// What to do about unsaved work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -669,6 +679,9 @@ pub struct Workbench {
     help: Option<Help>,
     /// The question about unsaved work that waits for an answer.
     ask: Option<Ask>,
+    /// Saving was refused: asks which version of a file stays, while one is
+    /// in conflict.
+    resolving: bool,
     /// What goes on once the scene has got a file in the save form.
     after_save: Option<crate::unsaved::Leaving>,
     /// The form field that had focus, kept across rebuilds.
@@ -832,6 +845,7 @@ impl Workbench {
             form: None,
             help: None,
             ask: None,
+            resolving: false,
             after_save: None,
             form_focus: 0,
             folded: Default::default(),
@@ -1862,6 +1876,12 @@ impl Workbench {
         if result.is_err() {
             self.generation += 1;
         }
+        let saves = matches!(
+            request.action.as_str(),
+            "scene.save" | "doc.save" | "editor.save"
+        );
+        self.resolving |= saves && result.is_err();
+        self.resolving &= copies::Conflict::of(editor).is_some();
         let opened_code = result.is_ok() && opens_code(&request);
         self.out.performed.push((request, result));
         if opened_code {
@@ -1879,6 +1899,11 @@ impl Workbench {
         if self.dock.show(panel) {
             self.commit_layout(editor);
         }
+    }
+
+    fn close_conflict(&mut self) {
+        self.resolving = false;
+        self.generation += 1;
     }
 
     fn perform_action(&mut self, editor: &mut Editor, action: EditorAction) {
@@ -1951,6 +1976,12 @@ impl Workbench {
             }
             return std::mem::take(&mut self.out);
         }
+        if self.resolving {
+            if chord == "escape" {
+                self.close_conflict();
+            }
+            return std::mem::take(&mut self.out);
+        }
         if !self.code.allows_shortcut(&chord) && self.palette.is_none() {
             return std::mem::take(&mut self.out);
         }
@@ -2003,7 +2034,7 @@ impl Workbench {
         let action = match chord.as_str() {
             "ctrl+z" => Some(EditorAction::Undo {}),
             "ctrl+shift+z" | "ctrl+y" => Some(EditorAction::Redo {}),
-            "ctrl+s" => Some(EditorAction::SceneSave { path: None }),
+            "ctrl+s" => Some(SAVE),
             "ctrl+o" => {
                 self.run(editor, Command::Form("scene.open".into()));
                 return std::mem::take(&mut self.out);
@@ -2199,7 +2230,7 @@ impl Workbench {
                 let mut failed = None;
                 for item in &ask.lost {
                     let request = match item.kind {
-                        UnsavedKind::Scene => EditorAction::SceneSave { path: None }.into(),
+                        UnsavedKind::Scene => SAVE.into(),
                         UnsavedKind::Document => {
                             ActionRequest::new("doc.save", json!({"path": item.path}))
                         }
@@ -2419,6 +2450,7 @@ impl Workbench {
             || self.renaming.is_some()
             || self.form.is_some()
             || self.ask.is_some()
+            || self.resolving
             || self.help.is_some()
             || self.ui_field_focused()
         {
@@ -2449,6 +2481,7 @@ impl Workbench {
             && self.renaming.is_none()
             && self.form.is_none()
             && self.ask.is_none()
+            && !self.resolving
             && self.help.is_none()
             && self.menubar.open.is_none()
             && self.context.is_none()
@@ -3589,6 +3622,7 @@ impl Workbench {
                 self.generation += 1;
             }
             Command::Leave(answer) => self.answer(editor, answer),
+            Command::CloseConflict => self.close_conflict(),
             Command::Add { inside } => self.open_add(editor, inside),
             Command::Rename => self.begin_rename(editor),
             Command::Copy => {
@@ -3810,7 +3844,10 @@ impl Workbench {
                 items.push(MenuItem::new("Open", open));
             } else if item.scene {
                 let file = editor.assets_root().join(path).display().to_string();
-                let open = act_text(EditorAction::SceneOpen { path: file });
+                let open = act_text(EditorAction::SceneOpen {
+                    path: file,
+                    discard: false,
+                });
                 items.push(MenuItem::new("Open scene", open));
             }
             if editor.documents().kind_of(path).is_some() {
@@ -4547,8 +4584,10 @@ impl Workbench {
                 build_help(ui, help, editor, rect, row, close);
             } else if let Some(ask) = &self.ask {
                 build_unsaved(ui, ask, rect, row, &mut parts, &mut cmd);
-            } else if let Some(recovery) = editor.scene_recovery() {
-                build_recovery(ui, editor, recovery, rect, row, &mut parts, &mut cmd);
+            } else if let Some(conflict) = copies::Conflict::of(editor).filter(|_| self.resolving) {
+                copies::build_conflict(ui, conflict, rect, row, &mut parts, &mut cmd);
+            } else if let Some(copy) = copies::waiting(editor) {
+                copies::build_recovery(ui, editor, copy, rect, row, &mut parts, &mut cmd);
             }
         }
         if self.popup_in == self.current_float {
@@ -4714,60 +4753,6 @@ fn build_form(
     let b = add(ui, buttons, button(&form.button, a), fixed(150.0, row));
     accent_button(ui, b);
     parts.named.push(("button:form submit".into(), b));
-}
-
-/// The dialog offering a scene recovery copy: restore it or discard it.
-fn build_recovery(
-    ui: &mut Ui,
-    editor: &Editor,
-    recovery: &crate::recovery::SceneRecovery,
-    rect: Rect,
-    row: f32,
-    parts: &mut Parts,
-    cmd: &mut dyn FnMut(&mut Parts, Command) -> ActionId,
-) {
-    let width = (rect.width * 0.4).clamp(420.0, 560.0);
-    let height = row * 5.0 + 24.0;
-    let dialog = dialog(ui, rect, width, height);
-    let line = LayoutItem::size(Length::Fill, Length::Fixed(row));
-    add(
-        ui,
-        dialog,
-        label("Recover unsaved changes?", TextStyle::Heading),
-        line,
-    );
-    let scene = editor
-        .state()
-        .scene_path
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .map_or_else(
-            || "this unsaved scene".to_owned(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-    let message = format!(
-        "The editor stopped without saving {scene}. A recovery copy from {} \
-         holds {} node{}. Restore it to keep working on those changes \
-         (they stay unsaved until you save), or discard it.",
-        recovery.age(),
-        recovery.nodes,
-        if recovery.nodes == 1 { "" } else { "s" },
-    );
-    add(
-        ui,
-        dialog,
-        Widget::wrapped_label(UiText::literal(message), TextStyle::Body, None),
-        LayoutItem::size(Length::Fill, Length::Fixed(row * 3.0)),
-    );
-    let buttons = add(ui, dialog, hstack(8.0, Edges::ZERO), line);
-    add(ui, buttons, Widget::Spacer, LayoutItem::fill());
-    let a = cmd(parts, act(EditorAction::SceneRecover { discard: true }));
-    let b = add(ui, buttons, button("Discard", a), fixed(96.0, row));
-    parts.named.push(("button:recovery discard".into(), b));
-    let a = cmd(parts, act(EditorAction::SceneRecover { discard: false }));
-    let b = add(ui, buttons, button("Restore", a), fixed(120.0, row));
-    accent_button(ui, b);
-    parts.named.push(("button:recovery restore".into(), b));
 }
 
 /// The dialog of a Help menu entry.
@@ -4980,10 +4965,12 @@ fn menus(
                     a(EditorAction::SceneNew {
                         name: "untitled".into(),
                         path: None,
+                        discard: false,
+                        replace: false,
                     }),
                 ),
                 MenuItem::new("Open scene...", "ui:form:scene.open").shortcut("Ctrl+O"),
-                MenuItem::new("Save", a(EditorAction::SceneSave { path: None })).shortcut("Ctrl+S"),
+                MenuItem::new("Save", a(SAVE)).shortcut("Ctrl+S"),
                 MenuItem::new("Save as...", "ui:form:scene.save"),
                 MenuItem::new("Save everything", "editor.save"),
                 MenuItem::new("Start the game with this scene", "project.main_scene").separated(),

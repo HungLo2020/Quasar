@@ -213,7 +213,7 @@ fn set_main_scene(root: &Path, scene: &Path) -> Result<String, String> {
         }
         None => doc["main_scene"] = toml_edit::Item::Value(value),
     }
-    std::fs::write(&path, doc.to_string()).map_err(|e| failed(&e))?;
+    crate::docs::save(&path, doc.to_string().as_bytes())?;
     Ok(name)
 }
 

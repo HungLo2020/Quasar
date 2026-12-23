@@ -129,3 +129,79 @@ fn help_is_not_an_error() {
         assert!(String::from_utf8_lossy(&out.stdout).starts_with("usage:"));
     }
 }
+
+#[test]
+fn a_script_leaves_nothing_unsaved() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = dir.path().join("level.scene.json");
+    std::fs::write(dir.path().join("lib.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(
+        dir.path().join("quasar.toml"),
+        "main_scene = \"level.scene.json\"\n",
+    )
+    .unwrap();
+    let script = dir.path().join("script");
+    let write = r#"{"action": "code.write", "args": {"path": "lib.rs", "text": "fn b() {}\n", "save": false}}"#;
+    let add = r#"{"action": "node.create", "args": {"id": "lamp"}}"#;
+    std::fs::write(&script, format!("{add}\n{write}\n")).unwrap();
+    let out = bin()
+        .current_dir(dir.path())
+        .args(["run", script.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let code = std::fs::read_to_string(dir.path().join("lib.rs")).unwrap();
+    assert_eq!(code, "fn b() {}\n");
+    assert!(std::fs::read_to_string(&scene).unwrap().contains("lamp"));
+}
+
+/// The new editor after a reload may refuse the scene: the code has changed.
+#[cfg(feature = "gui")]
+#[test]
+fn a_reload_that_fails_keeps_the_unsaved_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("reload-session.json");
+    let twice = r#"{"format": 1, "name": "s", "nodes": [{"id": "a"}, {"id": "a"}]}"#;
+    let session = quasar_editor::session::Session {
+        unsaved_scene: Some(twice.into()),
+        ..Default::default()
+    };
+    session.save(&file).unwrap();
+    let shot = dir.path().join("shot.png");
+    let out = bin()
+        .current_dir(dir.path())
+        .args(["screenshot", "--restore", file.to_str().unwrap(), "--out"])
+        .arg(&shot)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let kept = quasar_editor::session::Session::load(&file).unwrap();
+    assert_eq!(kept.unsaved_scene.as_deref(), Some(twice));
+}
+
+/// Answers come on the output alone, whatever else is printed, and unsaved
+/// work outlives the client.
+#[test]
+fn mcp_keeps_unsaved_work_when_its_client_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let scene = dir.path().join("level.scene.json");
+    let mut child = bin()
+        .current_dir(dir.path())
+        .args(["mcp", "--scene", scene.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let add = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "node_create", "arguments": {"id": "lamp"}}});
+    writeln!(stdin, "{add}").unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    let copies = std::fs::read_dir(dir.path().join(".quasar-recovery")).unwrap();
+    assert_eq!(copies.count(), 2);
+}

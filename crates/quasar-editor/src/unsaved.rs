@@ -139,7 +139,7 @@ impl Leaving {
         match self {
             Self::Quit => all,
             Self::Perform(r) => match r.action.as_str() {
-                "scene.new" | "scene.open" => all
+                "scene.new" | "scene.open" if r.args["discard"] != Value::Bool(true) => all
                     .into_iter()
                     .filter(|u| u.kind == UnsavedKind::Scene)
                     .collect(),
@@ -169,9 +169,11 @@ impl Leaving {
             Self::Quit => None,
             Self::Perform(r) => {
                 let mut r = r.clone();
-                if r.action == "code.close" {
-                    r.args["force"] = Value::Bool(true);
-                }
+                let key = match r.action.as_str() {
+                    "code.close" => "force",
+                    _ => "discard",
+                };
+                r.args[key] = Value::Bool(true);
                 Some(r)
             }
         }

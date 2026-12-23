@@ -279,7 +279,7 @@ resolvable.
   `editor.inspect`, `editor.save`, and console commands `node.add`,
   `node.remove`, `node.set`, `edit.undo`, `edit.redo`, `edit.save`.
 
-The phase 6 gate (`tests/gate.rs`) builds a fixture level by clicking and
+`tests/shell.rs` builds a fixture level by clicking and
 typing in the headless shell, checks the shell issued exactly
 `tests/fixture/level.commands`, and checks that `quasar-editor apply` on
 that file writes a byte-identical scene file. `tests/remote.rs` does the
@@ -675,7 +675,10 @@ By default the server runs its own headless editor on the project's main
 scene (`--scene FILE` for another). With `--remote ADDR` it attaches to an
 editor that is already open with `gui --remote ADDR` (or `serve`), so a
 person and an agent work in the same window. Either way each call is one
-`editor.do`, like every other front end. To add it to an MCP client:
+`editor.do`, like every other front end. In its own editor a playing game goes
+on between two calls. Unsaved changes get a [recovery
+copy](#autosave-recovery-and-outside-changes) every 20 seconds and when the
+client goes away, but only the save actions write the files. To add it to an MCP client:
 
 ```json
 {"mcpServers": {"mygame-editor": {"command": "cargo", "args": ["editor", "mcp"], "cwd": "/path/to/mygame"}}}
@@ -694,10 +697,10 @@ agent alike:
 | Action | What it does |
 |---|---|
 | `asset.instance {path, id?, parent?, at?}` | adds a node for the asset `path` (as a child of `parent`) at world point `at` and selects it; one undoable edit. A model (`.glb`, `.gltf`) becomes a `Mesh`, with an `Animation` when it has clips, and the answer says how big it is (`size`); a picture (`.png`) a `Sprite` one unit tall in its own proportions (or as `pixels_per_unit` in `quasar.toml` says), a sprite sheet (`.sprites.json`) a `Sprite` with an `Animation`, a tile map (`.tmj`, `.tilemap.json`) a `TileMap`, an effect (`.particles.json`) `Particles`, a sound a `Sound`, a material (`.material.json`) a ball made of it, a scene a prefab instance |
-| `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`), as an asset reference or as plain text (`Mesh.texture`) |
+| `asset.references {path}` | every component field, instance and override in the open scene and in the project's other scene files that names `path` (or a file inside the folder `path`), as an asset reference or as plain text (`Mesh.texture`), and the sprite sheets, materials and particle effects that name it |
 | `asset.clips {path}` | the clips in a model or [sprite sheet](components.md#sprite-sheets), and how long each is |
 | `asset.sheet {path, width, height, margin?, spacing?}` | makes a sprite sheet of a picture: writes a `.sprites.json` beside it, with the size of a frame and one clip of all frames |
-| `asset.rename {from, to}` | renames a file or folder on disk and rewrites every reference to it: other scene files are rewritten on disk, and the open scene changes as one undoable edit. It refuses a missing source, an existing target and a folder moved into itself |
+| `asset.rename {from, to}` | renames a file or folder on disk and rewrites every reference to it: other scene files, sprite sheets, materials and particle effects are rewritten on disk, and the open scene changes as one undoable edit. What is open from there stays open under its new name. It refuses a missing source, an existing target and a folder moved into itself |
 | `asset.delete {path}` | moves a file out of the asset folder to `.quasar/trash` and says how many places still use it |
 
 The game's own renderer draws the tiles of models, prefabs, materials, sprite
@@ -716,7 +719,7 @@ inspector field it is an `edit` that sets the path in whatever form the field
 takes: text (`Mesh.texture`), `{"$asset": path}`, or the option that holds a
 file (`Mesh.shape` becomes `{"model": path}`). The panel
 watches the asset folder (`quasar_assets::AssetWatcher`) and refreshes
-when files change on disk. The `assets` test is the gate: it renames a
+when files change on disk. The `assets` test renames a
 texture and a folder that are used by two scenes and checks that both
 scenes still resolve, then undoes the in-editor part.
 
@@ -793,7 +796,7 @@ flat on top.
 
 Every edit is validated by the content's own crate (`Map::set_tiles`,
 `Clip::new`), so a refused edit leaves the file valid.
-The gates are content made only by actions from a script:
+Two tests make content only by actions from a script:
 `examples/voxel-blocks/tests/editor.rs` builds
 `assets/structures/hut.structure.json` from `tests/editor/hut.actions` and
 stamps it into the game's world (`Voxels::stamp`), and
@@ -929,7 +932,7 @@ While the scene or a plugin document has unsaved changes, the window writes a
 recovery copy every 20 seconds (`scene.autosave` and `doc.autosave` do it at
 once) to `.quasar/recovery` in the project folder (without a project,
 `.quasar-recovery` in the asset folder); the files themselves are only
-written by a save. Saving deletes the copy, and so do closing a document,
+written by a save. `serve` and `mcp` do the same. Saving deletes the copy, and so do closing a document,
 opening another scene and closing the window normally.
 
 If the editor stops with unsaved changes (a crash, a killed process, a power
@@ -938,18 +941,29 @@ cut), the copy is still there next time:
 - **The scene** opens as it was saved and a dialog offers the copy, saying
   how old it is and how many nodes it holds: **Restore** (`scene.recover`)
   loads it as unsaved changes, **Discard** (`scene.recover {discard: true}`)
-  deletes it. Agents see the offer under `recovery` in `editor.state`. While
-  it waits, autosave leaves the old copy alone.
-- **A document** reopens as it was saved and offers the copy: **Recover
-  them** (or `doc.recover {path}`) loads it as unsaved changes, **Discard**
-  (`doc.recover {path, discard: true}`) deletes it.
+  deletes it. Agents see the offer under `recovery` in `editor.state`.
+- **A document** of any kind reopens as it was saved, with the same dialog
+  (`doc.recover {path}`, `doc.recover {path, discard: true}`).
 
-About once a second the window checks open documents' files
-(`doc.check` does it at once). A file changed by another program reloads
-when the document has no unsaved changes. Under unsaved changes it is a
-conflict: the status bar says so, `doc.save` refuses to overwrite the other
-program's change, and the panel offers **Take the file's** (`doc.reload`)
-or **Keep mine** (`doc.save {force: true}`).
+While a copy waits for the answer, autosave and saving leave it alone. If the
+file was saved after the copy was made, restoring it is a conflict like the
+one below.
+
+About once a second the window checks the files of the open scene and
+documents (`doc.check` does it at once). A file changed by another program
+reloads when there are no unsaved changes. Under unsaved changes it is a
+conflict: the status bar says so, saving refuses to overwrite the other
+program's change, and a dialog asks which version to keep: **Take the
+file's** (`doc.reload`, or `scene.open {path, discard: true}`) or **Keep
+mine** (`doc.save` or `scene.save` with `force: true`).
+
+No action drops or replaces work without being told to: `scene.open` and
+`scene.new` refuse while the scene has unsaved changes unless `discard` is
+true, and `scene.save` and `scene.new` with the `path` of another file that
+exists refuse unless `replace` is true.
+
+A scene that names missing files still opens. `scene.open` and `editor.state` list what is wrong
+under `problems`, and edits are refused only for a problem they add.
 
 ### Screen readers
 
@@ -1013,8 +1027,8 @@ so) and drives the game over
 remote control (`freeze`, `unfreeze`, `step`, `tick`, `input`, and the
 `scene.capture` / `scene.inspect` queries that
 `quasar_scene::remote::SceneRemotePlugin` adds). The template's
-`game/src/main.rs` shows the `--remote` mode a game needs. The `play` gate
-(`editor-hello-editor` tests) plays, steps and stops both ways and checks
+`game/src/main.rs` shows the `--remote` mode a game needs. The `play` test
+of `editor-hello-editor` plays, steps and stops both ways and checks
 the document is byte-identical afterwards.
 
 ### Reloading game code
@@ -1054,6 +1068,7 @@ rebuild after a game change:
 | The shipped game never builds the editor | `game_editor_crates` | 0 | 0 |
 | Open to first frame (10,000 nodes) | `first_frame_ms` | 1,500 ms | 100 to 190 ms |
 | One action, and its undo (10,000 nodes) | `action_p99_ms`, `undo_p99_ms` | 1 ms | 0.35 ms, 0.04 ms |
+| One field, as a drag in the inspector sets it (10,000 nodes) | `field_p99_ms` | 1 ms | 0.08 ms |
 | Idle: no drawing, near-zero CPU | `idle_redraws`, `idle_frame_ms` | 0, 1 ms | 0, 0.15 ms |
 | Viewport overlays (1,000 shown nodes) | `overlay_ms` | 1 ms | 0.2 ms |
 | Scene tree, 100,000 nodes, 60 fps scrolling | `tree_frame_p99_ms` | 16.7 ms | 1.2 ms |

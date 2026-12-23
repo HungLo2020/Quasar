@@ -2509,30 +2509,6 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
         "{path}{}  ({size})",
         if docs.is_dirty(path) { " *" } else { "" }
     ))];
-    if docs.has_conflict(path) {
-        items.push(PanelItem::text(
-            "The file changed on disk under your edits.",
-        ));
-        items.push(PanelItem::Row(vec![
-            PanelItem::button("Take the file's", act("doc.reload", json!({"path": path}))),
-            PanelItem::button(
-                "Keep mine",
-                act("doc.save", json!({"path": path, "force": true})),
-            ),
-        ]));
-    }
-    if docs.recovery(path).is_some() {
-        items.push(PanelItem::text(
-            "Unsaved edits from an earlier session exist.",
-        ));
-        items.push(PanelItem::Row(vec![
-            PanelItem::button("Recover them", act("doc.recover", json!({"path": path}))),
-            PanelItem::button(
-                "Discard",
-                act("doc.recover", json!({"path": path, "discard": true})),
-            ),
-        ]));
-    }
     let shown = Place::of(editor).node;
     let brush = editor.state().tool.as_deref() == Some(TOOL);
     let mut row = vec![

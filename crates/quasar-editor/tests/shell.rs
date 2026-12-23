@@ -1,6 +1,6 @@
-//! Phase 6 gate: the fixture level built in the headless editor shell (by
-//! clicking and typing) and by the command line from the same command list
-//! produce byte-identical scene files.
+//! The fixture level built in the headless editor shell (by clicking and
+//! typing) and by the command line from the same command list are the same
+//! scene file, byte for byte.
 use quasar_editor::{AssetBrowser, DataSchema, EditCommand, EditSession, EditorShell, ShellPart};
 use quasar_scene::{AssetFiles, Scene};
 use quasar_ui::{MonospaceMeasure, Rect, Theme, UiInput, Vec2};
