@@ -6,8 +6,9 @@
 //!   (`quasar_net::MemoryNetwork`). A handshake checks the protocol version;
 //!   connections move through [`Stage`]s (login, configuration, play) in
 //!   order with their messages; channels are reliable-ordered (sent in
-//!   parts, no faster than the line takes them, and resent) or unreliable. Compression and encryption hooks
-//!   wrap packet bodies; [`LinkStats`] reports round trip, resends and
+//!   parts, no faster than the line takes them, and resent) or unreliable. A game can plug in compression
+//!   ([`Compression`]) and a cipher from a library ([`Encryption`]; Quasar
+//!   has none of its own). [`LinkStats`] reports round trip, resends and
 //!   bandwidth.
 //!
 //! * Things that move ([`moves`], [`follow`], [`Known`]): the host tells each
@@ -60,8 +61,8 @@ pub use connection::Connection;
 #[cfg(feature = "streams")]
 pub use driver::{DriverConfig, StreamDriver};
 pub use endpoint::{
-    Client, ClientState, Compression, ConnectionId, Encryption, EndpointConfig, Event, Server,
-    Stage,
+    Client, ClientState, Compression, ConnectionId, Encryption, EndpointConfig, Event, MAX_TAG,
+    Server, Stage,
 };
 pub use follow::{Followed, Following, HostClock};
 pub use known::{Known, Look};

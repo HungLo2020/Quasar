@@ -73,8 +73,8 @@ built from these parts, and a game without entities uses the same ones:
   timeouts and a small link layer:
   sequence numbers with ack bitfields, reliable ordered channels with
   fragmentation for messages over `FRAGMENT` bytes, unreliable channels, resend by
-  measured round-trip time, optional compression and encryption hooks, and
-  `LinkStats` per connection. Connection stages (for example loading, then
+  measured round-trip time, optional [compression and
+  encryption](#compression-and-encryption), and `LinkStats` per connection. Connection stages (for example loading, then
   playing) travel on a control channel; only the server changes them. A
   client that crashed and comes back from the same address gets a new
   connection, and a network that is down for less than `timeout_ms` ends
@@ -161,6 +161,35 @@ One message of 5 MB, on the simulated network with an update every 10 ms
 - An unreliable message over `FRAGMENT` (1000 bytes) is not sent, and counted in
   `LinkStats::refused`.
 - A packet that can't be read counts as lost.
+
+### Compression and encryption
+
+Give both sides the same `Compression` with `set_compression` before they
+connect. A packet that doesn't get shorter is sent as it is.
+`decompress` is told how long a packet may become and has to stop there, as
+a few hostile bytes could otherwise fill the memory.
+
+**Quasar has no cipher.** What `Server` and `Client` send can be read and
+changed on its way until the game brings a cipher from a library made for that,
+through the trait `Encryption`: `seal` and `open` of an authenticated cipher
+(AEAD) such as ChaCha20-Poly1305, with a number for the nonce that is different
+for every packet. The tag may have `MAX_TAG` (32) bytes. Agreeing on keys, and
+proving who the other one is, is up to the game too.
+
+A connection has a key for each direction, never used anywhere else. `seal_with`
+encrypts all that a side sends from then on, goodbyes and packets sent again
+included. After `open_with` it takes only packets that its key opens: one that is
+readable, altered or a copy counts as lost. To switch it on:
+
+1. The client sends its part of the key exchange.
+2. The server calls `open_with` and sends its part, still readable.
+3. The client calls `open_with` and `seal_with`, and sends that it is ready.
+4. The server gets that and calls `seal_with`.
+
+Neither sends anything else in between. From when a side has called
+`open_with`, it ends the connection at an `Event::Message` whose `encrypted` is
+`false`: that came before the call, so anybody on the line may have written it.
+Somebody who can change packets on their way can still end the connection.
 
 ### Byte streams: a game's own protocol
 

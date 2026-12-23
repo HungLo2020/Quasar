@@ -19,26 +19,16 @@ impl Compression for Rle {
         }
         out
     }
-    fn decompress(&self, data: &[u8]) -> Option<Vec<u8>> {
-        if !data.len().is_multiple_of(2) {
-            return None;
+    fn decompress(&self, data: &[u8], most: usize) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        for run in data.chunks(2) {
+            let [n, b] = *run else { return None };
+            if out.len() + usize::from(n) > most {
+                return None;
+            }
+            out.extend(std::iter::repeat_n(b, n.into()));
         }
-        Some(
-            data.chunks(2)
-                .flat_map(|c| std::iter::repeat_n(c[1], c[0] as usize))
-                .collect(),
-        )
-    }
-}
-
-/// XOR with a key: proves the hook, protects nothing.
-struct Xor(u8);
-impl Encryption for Xor {
-    fn encrypt(&self, data: &mut [u8]) {
-        data.iter_mut().for_each(|b| *b ^= self.0);
-    }
-    fn decrypt(&self, data: &mut [u8]) {
-        self.encrypt(data);
+        Some(out)
     }
 }
 
@@ -58,7 +48,7 @@ fn index(payload: &[u8]) -> u32 {
     u32::from_le_bytes(payload[..4].try_into().unwrap())
 }
 
-/// Plays a full session: connect, stages, hooks, reliable traffic both ways
+/// Plays a full session: connect, stages, reliable traffic both ways
 /// and unreliable traffic. `tick` advances the clock and the network.
 fn session<S: Transport, C: Transport>(
     server: &mut Server<S>,
@@ -89,13 +79,13 @@ fn session<S: Transport, C: Transport>(
                     server.set_stage(id, Stage::Configuration);
                     server.send(id, Channel::Reliable, b"config");
                     server.set_stage(id, Stage::Play);
-                    server.enable_hooks(id, true, true);
                 }
                 Event::Message {
                     connection,
                     payload,
                     stage,
                     channel: Channel::Reliable,
+                    ..
                 } => {
                     assert_eq!(stage, Stage::Play);
                     let slot = connected.iter().position(|c| *c == connection).unwrap();
@@ -110,9 +100,6 @@ fn session<S: Transport, C: Transport>(
                 match event {
                     Event::StageChanged(_, stage) => {
                         client_stages[i].push(stage);
-                        if stage == Stage::Play {
-                            c.enable_hooks(true, true);
-                        }
                     }
                     Event::Message {
                         payload,
@@ -182,7 +169,6 @@ fn memory_network_with_latency_jitter_loss_and_duplication() {
     let address = server_end.address();
     let mut server = Server::new(server_end, EndpointConfig::default());
     server.set_compression(Rle);
-    server.set_encryption(Xor(0x5a));
     let mut clients: Vec<_> = (0..3)
         .map(|i| {
             let mut c = Client::new(
@@ -192,7 +178,6 @@ fn memory_network_with_latency_jitter_loss_and_duplication() {
                 EndpointConfig::default(),
             );
             c.set_compression(Rle);
-            c.set_encryption(Xor(0x5a));
             c
         })
         .collect();

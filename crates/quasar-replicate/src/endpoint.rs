@@ -1,13 +1,14 @@
 //! Client and server endpoints over any [`Transport`]: handshake,
-//! connection stages, channels, hooks, timeouts and stats.
+//! connection stages, channels, compression, encryption, timeouts and stats.
 //!
 //! Every [`Client`] picks a random number and puts it in each packet, and so
 //! does the server in its answers. That tells it from an earlier client at the
 //! same address, and makes packets from others than the two hard to forge. A
 //! client's first `CONNECT` is answered with a `COOKIE`, and only a `CONNECT`
 //! that brings it back makes a connection.
-use crate::link::{Channel, Link, LinkStats};
+use crate::link::{Channel, Link, LinkStats, MAX_PACKET, Seen};
 use quasar_net::{Reader, Transport, Writer};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 use std::io;
@@ -19,10 +20,12 @@ const DENY: u8 = 2;
 const DATA: u8 = 3;
 const DISCONNECT: u8 = 4;
 const COOKIE: u8 = 5;
+/// A number that never comes again, then another packet, encrypted: its kind
+/// and what follows the client's number in it.
+const SEALED: u8 = 6;
 /// A cookie is good for one to two times this long, ms.
 const COOKIE_MS: u64 = 10_000;
 const COMPRESSED: u8 = 1;
-const ENCRYPTED: u8 = 2;
 /// Reserved reliable channel for stage changes.
 const CONTROL: u8 = 0x3f;
 
@@ -49,16 +52,35 @@ impl Stage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ConnectionId(pub u32);
 
-/// Compresses packet bodies (for example zlib over a size threshold).
+/// Compresses packets, each by itself. A packet that doesn't get shorter is
+/// sent as it is.
 pub trait Compression: Send + Sync {
     fn compress(&self, data: &[u8]) -> Vec<u8>;
-    fn decompress(&self, data: &[u8]) -> Option<Vec<u8>>;
+    /// `None` if `data` is damaged, or if it would become longer than `most`
+    /// bytes. A peer can send a few bytes that become gigabytes, so stop
+    /// there.
+    fn decompress(&self, data: &[u8], most: usize) -> Option<Vec<u8>>;
 }
 
-/// Encrypts packet bodies in place (for example AES/CFB8 after login).
+/// Most bytes that [`Encryption::seal`] may add to a packet.
+pub const MAX_TAG: usize = 32;
+
+/// One key of an authenticated cipher (AEAD), such as ChaCha20-Poly1305 or
+/// AES-GCM. **Quasar has no cipher of its own**, nor a way to agree on a key:
+/// both come from a library made for that. See
+/// [`Server::seal_with`].
+///
+/// Use a key for one direction of one connection only. `number` is different
+/// for each packet of a connection in one direction, so it can be the nonce;
+/// with the same key elsewhere it would come again, which breaks the cipher.
 pub trait Encryption: Send + Sync {
-    fn encrypt(&self, data: &mut [u8]);
-    fn decrypt(&self, data: &mut [u8]);
+    /// Encrypts `packet` in place and adds the tag, [`MAX_TAG`] bytes at
+    /// most.
+    fn seal(&self, number: u64, packet: &mut Vec<u8>);
+    /// Undoes [`seal`](Self::seal) and takes the tag off. `false` if the
+    /// packet isn't what was sealed with this key and `number`; then it
+    /// counts as lost.
+    fn open(&self, number: u64, packet: &mut Vec<u8>) -> bool;
 }
 
 /// Endpoint settings.
@@ -120,6 +142,8 @@ pub enum Event {
         channel: Channel,
         /// The connection's stage when the message arrived.
         stage: Stage,
+        /// All of it came encrypted ([`Server::open_with`]).
+        encrypted: bool,
         payload: Vec<u8>,
     },
 }
@@ -131,40 +155,11 @@ struct Connection<A> {
     name: String,
     link: Link,
     stage: Stage,
-    compress: bool,
-    encrypt: bool,
-}
-
-/// Hooks shared by both endpoint kinds.
-#[derive(Default)]
-struct Hooks {
-    compression: Option<Box<dyn Compression>>,
-    encryption: Option<Box<dyn Encryption>>,
-}
-
-impl Hooks {
-    fn seal(&self, compress: bool, encrypt: bool, body: &mut Vec<u8>) -> u8 {
-        let mut flags = 0;
-        if compress && let Some(c) = &self.compression {
-            *body = c.compress(body);
-            flags |= COMPRESSED;
-        }
-        if encrypt && let Some(e) = &self.encryption {
-            e.encrypt(body);
-            flags |= ENCRYPTED;
-        }
-        flags
-    }
-    fn open(&self, flags: u8, body: &[u8]) -> Option<Vec<u8>> {
-        let mut body = body.to_vec();
-        if flags & ENCRYPTED != 0 {
-            self.encryption.as_ref()?.decrypt(&mut body);
-        }
-        if flags & COMPRESSED != 0 {
-            body = self.compression.as_ref()?.decompress(&body)?;
-        }
-        Some(body)
-    }
+    sealing: Option<Box<dyn Encryption>>,
+    /// The number of the next packet to seal, whatever the key.
+    next_sealed: u64,
+    opening: Option<Box<dyn Encryption>>,
+    opened: Seen,
 }
 
 impl<A> Connection<A> {
@@ -175,9 +170,59 @@ impl<A> Connection<A> {
             name,
             link,
             stage: Stage::Login,
-            compress: false,
-            encrypt: false,
+            sealing: None,
+            next_sealed: 1,
+            opening: None,
+            opened: Seen::after(0),
         }
+    }
+
+    fn seal_with(&mut self, key: Box<dyn Encryption>) {
+        self.sealing = Some(key);
+        // The number and the kind inside.
+        self.link.leave_room(8 + 1 + MAX_TAG);
+    }
+
+    /// The datagram of that kind, sealed if this side seals.
+    fn packet(&mut self, kind: u8, parts: [&[u8]; 2]) -> Vec<u8> {
+        let Some(key) = &self.sealing else {
+            let mut packet = about(kind, self.number);
+            parts.iter().for_each(|p| packet.extend_from_slice(p));
+            return packet;
+        };
+        let mut sealed = Vec::with_capacity(MAX_PACKET);
+        sealed.push(kind);
+        parts.iter().for_each(|p| sealed.extend_from_slice(p));
+        key.seal(self.next_sealed, &mut sealed);
+        let mut packet = about(SEALED, self.number);
+        Writer(&mut packet).u64(self.next_sealed);
+        self.next_sealed += 1;
+        packet.extend_from_slice(&sealed);
+        packet
+    }
+
+    /// Says goodbye, with the reason.
+    fn bye(&mut self, reason: &str) -> Vec<u8> {
+        self.packet(DISCONNECT, [&farewell(reason), &[]])
+    }
+
+    /// What `kind` and `rest` of a datagram for this connection say, and
+    /// whether they came encrypted. `None` for one that isn't to be trusted.
+    fn open<'a>(&mut self, kind: u8, rest: &'a [u8]) -> Option<(u8, Cow<'a, [u8]>, bool)> {
+        let Some(key) = &self.opening else {
+            return (kind != SEALED).then_some((kind, rest.into(), false));
+        };
+        let mut r = Reader(rest);
+        let number = r
+            .u64()
+            .filter(|n| kind == SEALED && !self.opened.is_old(*n))?;
+        let mut packet = r.rest().to_vec();
+        if !key.open(number, &mut packet) || packet.is_empty() {
+            return None;
+        }
+        self.opened.add(number);
+        let kind = packet.remove(0);
+        Some((kind, packet.into(), true))
     }
 }
 
@@ -196,11 +241,11 @@ fn about(kind: u8, number: u64) -> Vec<u8> {
     v
 }
 
-/// Says goodbye, with the reason.
-fn bye(number: u64, reason: &str) -> Vec<u8> {
-    let mut bye = about(DISCONNECT, number);
-    Writer(&mut bye).str(reason.get(..200).unwrap_or(reason));
-    bye
+/// What a `DISCONNECT` says.
+fn farewell(reason: &str) -> Vec<u8> {
+    let mut v = Vec::new();
+    Writer(&mut v).str(reason.get(..200).unwrap_or(reason));
+    v
 }
 
 /// Turns someone away. The reason comes first, where every version of this
@@ -236,53 +281,63 @@ fn send<T: Transport>(transport: &mut T, to: &T::Addr, packet: &[u8]) {
 
 fn send_data<T: Transport>(
     transport: &mut T,
-    hooks: &Hooks,
+    compression: Option<&dyn Compression>,
     conn: &mut Connection<T::Addr>,
     now: u64,
     keepalive: u64,
 ) {
-    for mut body in conn.link.flush(now, keepalive) {
-        let flags = hooks.seal(conn.compress, conn.encrypt, &mut body);
-        let mut packet = about(DATA, conn.number);
-        packet.push(flags);
-        packet.extend_from_slice(&body);
+    for body in conn.link.flush(now, keepalive) {
+        let smaller = compression.map(|c| c.compress(&body));
+        let packet = match smaller.filter(|s| s.len() < body.len()) {
+            Some(smaller) => conn.packet(DATA, [&[COMPRESSED], &smaller]),
+            None => conn.packet(DATA, [&[0], &body]),
+        };
         send(transport, &conn.addr, &packet);
     }
 }
 
-/// Handles a data packet; returns events. Only a server moves a connection to
-/// another stage, so what a client says of it doesn't count.
+/// Handles what a data packet says; returns events. Only a server moves a
+/// connection to another stage, so what a client says of it doesn't count.
 fn receive_data<A>(
-    hooks: &Hooks,
+    compression: Option<&dyn Compression>,
     id: ConnectionId,
     conn: &mut Connection<A>,
     now: u64,
-    r: &mut Reader<'_>,
+    (packet, encrypted): (&[u8], bool),
     from_server: bool,
     events: &mut Vec<Event>,
 ) {
-    let Some(flags) = r.u8() else { return };
-    let Some(body) = hooks.open(flags, r.rest()) else {
+    let Some((flags, mut body)) = packet.split_first() else {
         return;
     };
-    let Some(messages) = conn.link.receive(now, &body) else {
+    let whole;
+    if flags & COMPRESSED != 0 {
+        let decompressed = compression.and_then(|c| c.decompress(body, MAX_PACKET));
+        let Some(decompressed) = decompressed.filter(|d| d.len() <= MAX_PACKET) else {
+            return;
+        };
+        whole = decompressed;
+        body = &whole;
+    }
+    let Some(messages) = conn.link.receive(now, body, encrypted) else {
         return;
     };
-    for (channel, payload) in messages {
-        if channel == CONTROL {
-            let stage = payload.first().copied().and_then(Stage::from_u8);
+    for message in messages {
+        if message.channel == CONTROL {
+            let stage = message.payload.first().copied().and_then(Stage::from_u8);
             if let Some(stage) = stage.filter(|_| from_server) {
                 conn.stage = stage;
                 events.push(Event::StageChanged(id, stage));
             }
             continue;
         }
-        if let Some(channel) = from_app(channel) {
+        if let Some(channel) = from_app(message.channel) {
             events.push(Event::Message {
                 connection: id,
                 channel,
                 stage: conn.stage,
-                payload,
+                encrypted: message.encrypted,
+                payload: message.payload,
             });
         }
     }
@@ -292,7 +347,7 @@ fn receive_data<A>(
 pub struct Server<T: Transport> {
     transport: T,
     config: EndpointConfig,
-    hooks: Hooks,
+    compression: Option<Box<dyn Compression>>,
     connections: BTreeMap<ConnectionId, Connection<T::Addr>>,
     next_id: u32,
     events: Vec<Event>,
@@ -309,7 +364,7 @@ impl<T: Transport> Server<T> {
         Self {
             transport,
             config,
-            hooks: Hooks::default(),
+            compression: None,
             connections: BTreeMap::new(),
             next_id: 1,
             events: Vec::new(),
@@ -322,18 +377,43 @@ impl<T: Transport> Server<T> {
     pub fn set_max_connections(&mut self, most: usize) {
         self.config.max_connections = most;
     }
+    /// Compresses all that is sent from now on, and reads what came
+    /// compressed. Give both sides the same one before they connect.
     pub fn set_compression(&mut self, c: impl Compression + 'static) {
-        self.hooks.compression = Some(Box::new(c));
+        self.compression = Some(Box::new(c));
     }
-    pub fn set_encryption(&mut self, e: impl Encryption + 'static) {
-        self.hooks.encryption = Some(Box::new(e));
-    }
-    /// Compresses and/or encrypts what this server sends on `conn` from now
-    /// on (the client opens whatever it receives).
-    pub fn enable_hooks(&mut self, conn: ConnectionId, compress: bool, encrypt: bool) {
+    /// Encrypts all that is sent to `conn` from now on, also what is sent
+    /// again. The other side has to have the key already: until its
+    /// `open_with` it can't read any of it.
+    ///
+    /// The two sides agree on keys, one for each direction, with messages of
+    /// the game:
+    ///
+    /// 1. The client sends its part of the key exchange.
+    /// 2. The server calls `open_with` and sends its part, still readable.
+    /// 3. The client calls `open_with` and `seal_with`, and sends that it is
+    ///    ready.
+    /// 4. The server gets that and calls `seal_with`.
+    ///
+    /// Neither sends anything else in between: a transport without
+    /// [`EndpointConfig::resend`] would lose it. From when it has called
+    /// `open_with`, each side ends the connection at an [`Event::Message`]
+    /// that isn't `encrypted`: it came before the call, and somebody on the
+    /// line may have put it there.
+    ///
+    /// Whoever can change the packets on their way can still end the
+    /// connection.
+    pub fn seal_with(&mut self, conn: ConnectionId, key: impl Encryption + 'static) {
         if let Some(c) = self.connections.get_mut(&conn) {
-            c.compress = compress;
-            c.encrypt = encrypt;
+            c.seal_with(Box::new(key));
+        }
+    }
+    /// Takes from `conn` only packets that this key opens from now on. A
+    /// packet that isn't encrypted, was altered or came before counts as
+    /// lost.
+    pub fn open_with(&mut self, conn: ConnectionId, key: impl Encryption + 'static) {
+        if let Some(c) = self.connections.get_mut(&conn) {
+            c.opening = Some(Box::new(key));
         }
     }
     pub fn transport(&self) -> &T {
@@ -386,8 +466,9 @@ impl<T: Transport> Server<T> {
     }
 
     pub fn disconnect(&mut self, conn: ConnectionId, reason: &str) {
-        if let Some(c) = self.connections.remove(&conn) {
-            send(&mut self.transport, &c.addr, &bye(c.number, reason));
+        if let Some(mut c) = self.connections.remove(&conn) {
+            let bye = c.bye(reason);
+            send(&mut self.transport, &c.addr, &bye);
             self.ended(conn, c.number, reason.to_owned());
         }
     }
@@ -433,7 +514,8 @@ impl<T: Transport> Server<T> {
                 return send(&mut self.transport, &from, &answer);
             }
             if self.over.iter().any(|(_, n)| *n == number) {
-                let bye = bye(number, "the connection is over");
+                let mut bye = about(DISCONNECT, number);
+                bye.extend(farewell("the connection is over"));
                 return send(&mut self.transport, &from, &bye);
             }
             // That program is gone: only one can be at an address.
@@ -481,15 +563,20 @@ impl<T: Transport> Server<T> {
             if r.u64() != Some(conn.number) {
                 continue;
             }
+            let Some((kind, rest, encrypted)) = conn.open(kind.unwrap_or(u8::MAX), r.rest()) else {
+                continue;
+            };
             match kind {
-                Some(DATA) => {
+                DATA => {
                     let events = &mut self.events;
-                    receive_data(&self.hooks, id, conn, now, &mut r, false, events);
+                    let compression = self.compression.as_deref();
+                    let packet = (&*rest, encrypted);
+                    receive_data(compression, id, conn, now, packet, false, events);
                 }
-                Some(DISCONNECT) => {
+                DISCONNECT => {
                     let number = conn.number;
                     self.connections.remove(&id);
-                    let why = r.str().filter(|why| !why.is_empty());
+                    let why = Reader(&rest).str().filter(|why| !why.is_empty());
                     self.ended(id, number, why.unwrap_or_else(|| "client left".into()));
                 }
                 _ => {}
@@ -504,8 +591,9 @@ impl<T: Transport> Server<T> {
             self.disconnect(id, why);
         }
         let keepalive = self.config.keepalive_ms;
+        let compression = self.compression.as_deref();
         for conn in self.connections.values_mut() {
-            send_data(&mut self.transport, &self.hooks, conn, now, keepalive);
+            send_data(&mut self.transport, compression, conn, now, keepalive);
         }
         Ok(())
     }
@@ -528,7 +616,7 @@ pub enum ClientState {
 pub struct Client<T: Transport> {
     transport: T,
     config: EndpointConfig,
-    hooks: Hooks,
+    compression: Option<Box<dyn Compression>>,
     server: T::Addr,
     name: String,
     /// Tells this client from any other, before it and at the same time.
@@ -547,7 +635,7 @@ impl<T: Transport> Client<T> {
         Self {
             transport,
             config,
-            hooks: Hooks::default(),
+            compression: None,
             server,
             name: name.to_owned(),
             // Every `RandomState` has another random key.
@@ -560,17 +648,20 @@ impl<T: Transport> Client<T> {
             events: Vec::new(),
         }
     }
+    /// As [`Server::set_compression`].
     pub fn set_compression(&mut self, c: impl Compression + 'static) {
-        self.hooks.compression = Some(Box::new(c));
+        self.compression = Some(Box::new(c));
     }
-    pub fn set_encryption(&mut self, e: impl Encryption + 'static) {
-        self.hooks.encryption = Some(Box::new(e));
-    }
-    /// Compresses and/or encrypts what this client sends from now on.
-    pub fn enable_hooks(&mut self, compress: bool, encrypt: bool) {
+    /// As [`Server::seal_with`]. Does nothing without a connection.
+    pub fn seal_with(&mut self, key: impl Encryption + 'static) {
         if let Some(c) = &mut self.conn {
-            c.compress = compress;
-            c.encrypt = encrypt;
+            c.seal_with(Box::new(key));
+        }
+    }
+    /// As [`Server::open_with`]. Does nothing without a connection.
+    pub fn open_with(&mut self, key: impl Encryption + 'static) {
+        if let Some(c) = &mut self.conn {
+            c.opening = Some(Box::new(key));
         }
     }
     pub fn state(&self) -> &ClientState {
@@ -597,10 +688,8 @@ impl<T: Transport> Client<T> {
         }
     }
     pub fn disconnect(&mut self) {
-        if self.conn.take().is_some() {
-            let _ = self
-                .transport
-                .send(&self.server, &about(DISCONNECT, self.number));
+        if let Some(mut conn) = self.conn.take() {
+            send(&mut self.transport, &self.server, &conn.bye(""));
             self.state = ClientState::Disconnected("left".into());
         }
     }
@@ -632,11 +721,12 @@ impl<T: Transport> Client<T> {
             ClientState::Connected(_) => {
                 let conn = self.conn.as_mut().expect("connected");
                 if let Some(why) = conn.link.ended(now, self.config.timeout_ms) {
-                    send(&mut self.transport, &self.server, &bye(self.number, why));
+                    send(&mut self.transport, &self.server, &conn.bye(why));
                     self.end(why.into());
                 } else {
                     let keepalive = self.config.keepalive_ms;
-                    send_data(&mut self.transport, &self.hooks, conn, now, keepalive);
+                    let compression = self.compression.as_deref();
+                    send_data(&mut self.transport, compression, conn, now, keepalive);
                 }
             }
             ClientState::Denied(_) | ClientState::Disconnected(_) => {}
@@ -662,15 +752,24 @@ impl<T: Transport> Client<T> {
         if r.u64() != Some(self.number) {
             return;
         }
+        let (kind, rest) = (kind.unwrap_or(u8::MAX), r.rest());
+        let packet = match &mut self.conn {
+            Some(conn) => conn.open(kind, rest),
+            None => Some((kind, rest.into(), false)),
+        };
+        let Some((kind, rest, encrypted)) = packet else {
+            return;
+        };
+        let mut r = Reader(&rest);
         match kind {
-            Some(COOKIE) if is_connecting => {
+            COOKIE if is_connecting => {
                 if let Some(cookie) = r.u64().filter(|c| *c != self.cookie) {
                     self.cookie = cookie;
                     // Answered at once.
                     self.last_attempt = None;
                 }
             }
-            Some(ACCEPT) if is_connecting => {
+            ACCEPT if is_connecting => {
                 let Some(id) = r.u32().map(ConnectionId) else {
                     return;
                 };
@@ -680,13 +779,15 @@ impl<T: Transport> Client<T> {
                 self.state = ClientState::Connected(id);
                 self.events.push(Event::Connected(id));
             }
-            Some(DATA) => {
+            DATA => {
                 if let (Some(conn), ClientState::Connected(id)) = (&mut self.conn, &self.state) {
                     let events = &mut self.events;
-                    receive_data(&self.hooks, *id, conn, now, &mut r, true, events);
+                    let compression = self.compression.as_deref();
+                    let packet = (&*rest, encrypted);
+                    receive_data(compression, *id, conn, now, packet, true, events);
                 }
             }
-            Some(DISCONNECT) if is_connecting || self.conn.is_some() => {
+            DISCONNECT if is_connecting || self.conn.is_some() => {
                 let why = r.str().filter(|why| !why.is_empty());
                 self.end(why.unwrap_or_else(|| "server closed".into()));
             }
