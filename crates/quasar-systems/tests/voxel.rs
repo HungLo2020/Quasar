@@ -169,6 +169,23 @@ fn mistakes_are_told() {
 }
 
 #[test]
+fn lent_blocks_stay_until_they_are_taken_back() {
+    let mut game = game();
+    let of = hills();
+    let world = game.app.world_mut().spawn(of.clone()).id();
+    let mut own = create(game.app.world(), &of).unwrap();
+    let at = IVec3::new(0, 90, 0);
+    own.set(at, "lamp").unwrap();
+    lend(game.app.world_mut(), world, Ok(own));
+    game.app.run_ticks(1);
+    // Long enough for another look at the block file.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    game.app.run_ticks(2);
+    assert_eq!(game.voxels(world).name(at), "lamp");
+    assert!(take_back(game.app.world_mut(), world).is_some());
+}
+
+#[test]
 fn a_tool_can_look_without_running_it() {
     let mut game = game();
     game.app.world_mut().spawn(Camera::default());

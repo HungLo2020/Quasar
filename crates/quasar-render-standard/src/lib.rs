@@ -646,6 +646,8 @@ fn needs_features(app: &mut App) {
     needs!("water": Water);
     #[cfg(not(feature = "tilemap"))]
     needs!("tilemap": TileMap, TileWorld);
+    #[cfg(not(feature = "voxel"))]
+    needs!("voxel": VoxelWorld);
     #[cfg(not(feature = "particles"))]
     needs!("particles": Particles);
     #[cfg(not(feature = "lights-2d"))]

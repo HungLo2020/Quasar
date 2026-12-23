@@ -447,6 +447,21 @@ fn generation_runs_the_pyramid_and_ignores_thread_count() {
 }
 
 #[test]
+fn asking_again_finishes_a_cell_whose_neighbor_was_forgotten() {
+    let stages = [Stage::new("height", 0), Stage::new("smooth", 1)];
+    let mut pipeline = Pipeline::new(Neighborhood::Columns, stages);
+    let cell = Cell::column(0, 0);
+    let mut data = BTreeMap::new();
+    let work = |ctx: &StageCtx<'_, usize>| ctx.stage;
+    pipeline.request(cell, usize::MAX);
+    pipeline.run_wave(None, &mut data, &work).unwrap();
+    pipeline.forget(Cell::column(1, 0));
+    pipeline.request(cell, usize::MAX);
+    pipeline.run(None, &mut data, &work).unwrap();
+    assert!(pipeline.is_complete(cell));
+}
+
+#[test]
 fn columns_round_trip_through_a_store() {
     let policy = SectionPolicy::new("test", palette(6, BitPacking::NonSpanning));
     let (schema, ch) = policy.schema();

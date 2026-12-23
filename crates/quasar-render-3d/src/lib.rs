@@ -76,8 +76,8 @@ pub use post::{
 pub use primitives::MeshData;
 pub use program::{PassTarget, ProgramSource, SharedSource};
 pub use props::{
-    MAX_PROP_LODS, PreparedProps, PropCull, PropInstance, PropKindId, PropMeshId, PropPassOptions,
-    PropRenderer, PropSet, PropShading, PropStats, PropView,
+    MAX_PROP_CELLS, MAX_PROP_LODS, PreparedProps, PropCull, PropInstance, PropKindId, PropMeshId,
+    PropPassOptions, PropRenderer, PropSet, PropShading, PropStats, PropView,
 };
 use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget, bind_entries, error, texture_2d};
 /// Shared math types and conventions (re-exported for convenience).

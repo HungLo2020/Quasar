@@ -6,7 +6,9 @@ use nightwatch::brush::{BrushMap, frustum};
 use nightwatch::clutter;
 use quasar_frame::{Gpu, OffscreenTarget};
 use quasar_math::Vec3;
-use quasar_render_3d::{PropCull, PropPassOptions, PropRenderer, PropShading, PropView};
+use quasar_render_3d::{
+    ColorSpace, PropCull, PropPassOptions, PropRenderer, PropShading, PropView,
+};
 use quasar_test::image::{GoldenImage, RgbaImage, Tolerance};
 use std::time::Instant;
 
@@ -71,6 +73,7 @@ fn render(cull: PropCull, eye: Vec3, look: Vec3, frames: usize) -> Frame {
                         ambient: [0.12, 0.13, 0.17],
                         fog_color: [0.014, 0.022, 0.035],
                         fog_density: 0.02,
+                        output_color_space: ColorSpace::Srgb,
                     },
                     &PropPassOptions {
                         clear_color: Some([0.014, 0.022, 0.035, 1.0]),

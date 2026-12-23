@@ -343,6 +343,8 @@ pub fn encode_batch(batch: &EditBatch) -> Vec<u8> {
     w.0
 }
 
+/// Reads what [`encode_batch`] wrote. If it comes from another player, ask
+/// [`EditBatch::check`] before applying it.
 pub fn decode_batch(bytes: &[u8]) -> Result<EditBatch, CodecError> {
     let mut r = Reader(bytes);
     r.magic(BATCH_MAGIC)?;
