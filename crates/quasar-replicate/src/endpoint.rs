@@ -25,6 +25,9 @@ const COOKIE: u8 = 5;
 const SEALED: u8 = 6;
 /// A cookie is good for one to two times this long, ms.
 const COOKIE_MS: u64 = 10_000;
+/// An address may start one connection in this time. A program that crashed
+/// and starts again asks until it may.
+const AGAIN_MS: u64 = 1_000;
 const COMPRESSED: u8 = 1;
 /// Reserved reliable channel for stage changes.
 const CONTROL: u8 = 0x3f;
@@ -148,6 +151,8 @@ struct Connection<A> {
     addr: A,
     /// The client's random number.
     number: u64,
+    /// When it began, on the clock of this side.
+    since: u64,
     name: String,
     link: Link,
     stage: Stage,
@@ -159,10 +164,11 @@ struct Connection<A> {
 }
 
 impl<A> Connection<A> {
-    fn new(addr: A, number: u64, name: String, link: Link) -> Self {
+    fn new(addr: A, number: u64, since: u64, name: String, link: Link) -> Self {
         Self {
             addr,
             number,
+            since,
             name,
             link,
             stage: Stage::Login,
@@ -339,6 +345,14 @@ fn receive_data<A>(
     }
 }
 
+/// A connection that ended.
+struct Over<A> {
+    addr: A,
+    number: u64,
+    since: u64,
+    ended: u64,
+}
+
 /// The server side: accepts clients and talks to each.
 pub struct Server<T: Transport> {
     transport: T,
@@ -350,9 +364,9 @@ pub struct Server<T: Transport> {
     now: u64,
     /// Makes the cookies.
     secret: RandomState,
-    /// When connections ended, and their numbers. A copy of their `CONNECT`
-    /// may still be on its way.
-    over: VecDeque<(u64, u64)>,
+    /// The last connections that ended. A copy of their `CONNECT` may still
+    /// be on its way.
+    over: VecDeque<Over<T::Addr>>,
 }
 
 impl<T: Transport> Server<T> {
@@ -474,13 +488,18 @@ impl<T: Transport> Server<T> {
         if let Some(mut c) = self.connections.remove(&conn) {
             let bye = c.bye(reason);
             send(&mut self.transport, &c.addr, &bye);
-            self.ended(conn, c.number, reason.to_owned());
+            self.ended(conn, c, reason.to_owned());
         }
     }
 
-    fn ended(&mut self, conn: ConnectionId, number: u64, why: String) {
-        self.over.push_back((self.now, number));
-        self.events.push(Event::Disconnected(conn, why));
+    fn ended(&mut self, id: ConnectionId, conn: Connection<T::Addr>, why: String) {
+        self.over.push_back(Over {
+            addr: conn.addr,
+            number: conn.number,
+            since: conn.since,
+            ended: self.now,
+        });
+        self.events.push(Event::Disconnected(id, why));
     }
 
     /// Proof that whoever asks to connect gets what is sent to `addr`, so
@@ -518,10 +537,18 @@ impl<T: Transport> Server<T> {
                 Writer(&mut answer).u64(self.cookie(&from, number, self.now));
                 return send(&mut self.transport, &from, &answer);
             }
-            if self.over.iter().any(|(_, n)| *n == number) {
+            if self.over.iter().any(|o| o.number == number) {
                 let mut bye = about(DISCONNECT, number);
                 bye.extend(farewell("the connection is over"));
                 return send(&mut self.transport, &from, &bye);
+            }
+            // Beginnings and ends are news to everyone else, so nobody gets
+            // to make many of them.
+            let last = existing.map(|id| self.connections[&id].since);
+            let before = self.over.iter().filter(|o| o.addr == from);
+            let last = last.max(before.map(|o| o.since).max());
+            if last.is_some_and(|at| self.now < at + AGAIN_MS) {
+                return;
             }
             // That program is gone: only one can be at an address.
             if let Some(old) = existing {
@@ -534,7 +561,7 @@ impl<T: Transport> Server<T> {
             let id = ConnectionId(self.next_id);
             self.next_id += 1;
             let link = Link::new(self.now, !self.transport.is_reliable(), &self.config);
-            let conn = Connection::new(from.clone(), number, name, link);
+            let conn = Connection::new(from.clone(), number, self.now, name, link);
             self.connections.insert(id, conn);
             self.events.push(Event::Connected(id));
             id
@@ -550,7 +577,7 @@ impl<T: Transport> Server<T> {
     pub fn update(&mut self, now: u64) -> io::Result<()> {
         self.now = now;
         let is_old = |at: u64| now > at + 2 * COOKIE_MS;
-        while self.over.pop_front_if(|(at, _)| is_old(*at)).is_some() {}
+        while self.over.pop_front_if(|o| is_old(o.ended)).is_some() {}
         while let Some((from, bytes)) = self.transport.recv()? {
             let mut r = Reader(&bytes);
             if r.u16() != Some(MAGIC) {
@@ -578,10 +605,9 @@ impl<T: Transport> Server<T> {
                     receive_data(compression, id, conn, now, packet, false, events);
                 }
                 DISCONNECT => {
-                    let number = conn.number;
-                    self.connections.remove(&id);
                     let why = Reader(&rest).str().filter(|why| !why.is_empty());
-                    self.ended(id, number, why.unwrap_or_else(|| "client left".into()));
+                    let conn = self.connections.remove(&id).expect("known");
+                    self.ended(id, conn, why.unwrap_or_else(|| "client left".into()));
                 }
                 _ => {}
             }
@@ -779,7 +805,7 @@ impl<T: Transport> Client<T> {
                 };
                 let link = Link::new(now, !self.transport.is_reliable(), &self.config);
                 let (addr, name) = (self.server.clone(), self.name.clone());
-                self.conn = Some(Connection::new(addr, self.number, name, link));
+                self.conn = Some(Connection::new(addr, self.number, now, name, link));
                 self.state = ClientState::Connected(id);
                 self.events.push(Event::Connected(id));
             }

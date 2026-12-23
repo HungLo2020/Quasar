@@ -124,6 +124,8 @@ client.send(Channel::Unreliable, b"input");
 - `EndpointConfig::protocol` must be the same on both sides. Change it when old
   clients can no longer join.
 - `stats` returns round trip, data rates and resends for a connection.
+- An address has one connection, and can start a new one once a second. A client that
+  crashed and starts again sooner waits for that by itself.
 
 `TcpServerTransport` and `TcpClientTransport` (feature `streams`) replace UDP
 where it is blocked. To carry the packets some other way, implement `Transport`. If

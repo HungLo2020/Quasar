@@ -55,6 +55,8 @@ pub(super) struct Host {
     server: Server<AnyTransport>,
     peers: BTreeMap<ConnectionId, Peer>,
     next_player: u32,
+    /// Someone came or left since everyone was told who plays.
+    new_names: bool,
     /// Goes up when other scenes open: what players know is over then.
     round: u32,
     open: Vec<Opened>,
@@ -143,6 +145,7 @@ impl Host {
             server: Server::new(line, config),
             peers: BTreeMap::new(),
             next_player: PlayerId::HOST.0 + 1,
+            new_names: false,
             round: 0,
             open: Vec::new(),
             tick: 0,
@@ -221,6 +224,7 @@ impl Host {
                     };
                     players::take(world, peer.player, &peer.name);
                     if names.remove(&peer.player).is_some() {
+                        self.new_names = true;
                         world.write_message(PlayerLeft {
                             player: peer.player,
                             name: peer.name,
@@ -228,7 +232,6 @@ impl Host {
                             why,
                         });
                     }
-                    self.say_names(names);
                 }
                 Event::Message {
                     connection,
@@ -237,6 +240,10 @@ impl Host {
                 } => self.hear(world, connection, &payload, names),
                 Event::StageChanged(..) => {}
             }
+        }
+        // Once, however many came and left.
+        if std::mem::take(&mut self.new_names) {
+            self.say_names(names);
         }
     }
 
@@ -316,6 +323,7 @@ impl Host {
                     let (name, address) = (peer.name.clone(), peer.address);
                     players::make(world, player, &name);
                     if names.insert(player, name.clone()).is_none() {
+                        self.new_names = true;
                         let joined = PlayerJoined {
                             player,
                             name,
@@ -323,7 +331,6 @@ impl Host {
                         };
                         world.write_message(joined);
                     }
-                    self.say_names(names);
                 }
                 Some(FromPlayer::Ask { name, what }) if peer.is_in => {
                     let handler = world.resource::<Kinds>().requests.get(&name).copied();

@@ -7,6 +7,7 @@ use quasar_ecs::prelude::*;
 use quasar_math::{IVec3, Vec3};
 use quasar_net::{LinkConditions, MemoryNetwork};
 use quasar_reflect::ReflectExt;
+use quasar_replicate::{Client, EndpointConfig};
 use quasar_runtime::{App, Clock, FixedTick, Role};
 use quasar_scene::Scene;
 use quasar_scene::ecs::SceneId;
@@ -764,6 +765,8 @@ struct Tampers {
     with: Option<fn(&mut Value)>,
     inputs: Option<fn(&mut wire::Inputs)>,
     resources: Arc<AtomicUsize>,
+    /// Lists of who plays.
+    players: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for Tampers {
@@ -776,6 +779,9 @@ impl wire::NetFormat for Tampers {
     fn write_from_host(&self, message: &wire::FromHost) -> Vec<u8> {
         if matches!(message, wire::FromHost::Resource { .. }) {
             self.resources.fetch_add(1, Ordering::Relaxed);
+        }
+        if matches!(message, wire::FromHost::Players(_)) {
+            self.players.fetch_add(1, Ordering::Relaxed);
         }
         let mut value = serde_json::to_value(message).unwrap();
         let things = value.pointer_mut("/Things/things");
@@ -799,6 +805,51 @@ fn hosts_with(format: Tampers) -> Party {
         ..MultiplayerPlugin::default()
     });
     Party::new(LinkConditions::default(), open(host, "town"))
+}
+
+/// The list of who plays goes to everyone, so it is said only when it is
+/// another, and once for all who came or left at a time.
+#[test]
+fn strangers_who_come_and_go_are_no_news() {
+    let format = Tampers::default();
+    let told = format.players.clone();
+    let mut party = hosts_with(format);
+    for name in ["ann", "bob", "cat", "dan"] {
+        party.join(name, game());
+    }
+    party.arrive();
+    party.run(10);
+    // They came in the same tick.
+    assert_eq!(told.swap(0, Ordering::Relaxed), 4);
+
+    // They connect and leave without ever being ready.
+    let config = EndpointConfig {
+        protocol: 0x5153_0000 ^ (wire::VERSION << 20),
+        ..EndpointConfig::default()
+    };
+    let mut now = 0;
+    for _ in 0..3 {
+        let stranger = |_| Client::new(party.network.endpoint(), 0, "x", config.clone());
+        let mut strangers: Vec<_> = (0..3).map(stranger).collect();
+        for _ in 0..60 {
+            now += 16;
+            strangers.iter_mut().for_each(|s| s.update(now).unwrap());
+            party.run(1);
+        }
+        assert!(strangers.iter().all(|s| s.is_connected()));
+        strangers.iter_mut().for_each(Client::disconnect);
+        party.run(5);
+    }
+    assert_eq!(told.load(Ordering::Relaxed), 0);
+    assert_eq!(party.world(1).resource::<Multiplayer>().players().len(), 5);
+
+    // Two leave at once: the two others hear of it once.
+    for i in [1, 2] {
+        party.world(i).resource_mut::<Multiplayer>().leave();
+    }
+    party.run(10);
+    assert_eq!(told.load(Ordering::Relaxed), 2);
+    assert_eq!(party.world(3).resource::<Multiplayer>().players().len(), 3);
 }
 
 /// A host that lies is left, and nothing worse.

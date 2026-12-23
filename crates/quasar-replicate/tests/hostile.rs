@@ -164,7 +164,7 @@ fn who_crashed_can_come_back_from_the_same_address() {
     // It says no goodbye.
     drop(client);
     let mut client = game.client(&end, "a");
-    game.run(&mut [&mut client], 200);
+    game.run(&mut [&mut client], 1000);
     let new = game.server.connections()[0];
     let gone = Event::Disconnected(old, "connected anew".into());
     assert_eq!(game.server.take_events(), [gone, Event::Connected(new)]);
@@ -173,6 +173,57 @@ fn who_crashed_can_come_back_from_the_same_address() {
     game.run(&mut [&mut client], 200);
     assert_eq!(came(game.server.take_events()), [b"new"]);
     assert_eq!(came(client.take_events()), [b"new"]);
+}
+
+/// Every beginning and end is work for the whole game, so an address can't
+/// make many of them, also with numbers it got the cookies for.
+#[test]
+fn an_address_connects_anew_only_now_and_then() {
+    let mut game = Game::new(0, EndpointConfig::default());
+    let end = End::new(&game.network);
+    let to = game.end.address();
+    game.client(&end, "a").update(0).unwrap();
+    let connect = end.sent.borrow()[0].clone();
+    game.run(&mut [], 10);
+    let mut line = end.end.borrow_mut();
+    while line.recv().unwrap().is_some() {}
+    // After the magic number, the kind and the protocol.
+    let asks = |number: u64, cookie: [u8; 8]| {
+        let mut packet = connect.clone();
+        packet[7..15].copy_from_slice(&number.to_le_bytes());
+        packet[15..23].copy_from_slice(&cookie);
+        packet
+    };
+    for number in 0..100 {
+        line.send(&to, &asks(number, [0; 8])).unwrap();
+    }
+    game.network.step();
+    game.server.update(20).unwrap();
+    game.network.step();
+    let mut asked = Vec::new();
+    while let Some((_, answer)) = line.recv().unwrap() {
+        let number = u64::from_le_bytes(answer[3..11].try_into().unwrap());
+        asked.push(asks(number, answer[11..19].try_into().unwrap()));
+        // And one that says goodbye.
+        let mut bye = answer[..11].to_vec();
+        bye[2] = 4;
+        asked.push(bye);
+    }
+    assert_eq!(asked.len(), 200);
+    let mut came = Vec::new();
+    for now in (30..=3000).step_by(10) {
+        for packet in &asked {
+            line.send(&to, packet).unwrap();
+        }
+        game.network.step();
+        game.server.update(now).unwrap();
+        for event in game.server.take_events() {
+            if let Event::Connected(_) = event {
+                came.push(now);
+            }
+        }
+    }
+    assert_eq!(came, [30, 1030, 2030]);
 }
 
 #[test]
