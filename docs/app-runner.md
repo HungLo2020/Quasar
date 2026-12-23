@@ -115,6 +115,9 @@ blend the last two states.
 | `frame_interval` | none | A minimum time between frames, for a frame rate limit |
 | `max_frame_wait` | 16 ms | The longest sleep with `Wait` |
 
+`context.set_frame_interval(interval)` changes the limit while the program runs,
+for an option in the menu or a lower rate in the background. `None` is no limit.
+
 `context.timing` has frame and tick numbers, the simulated time, and how much time
 was dropped because the game fell behind.
 

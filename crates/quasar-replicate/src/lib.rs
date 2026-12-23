@@ -87,4 +87,4 @@ pub use stream::{
 #[cfg(feature = "streams")]
 pub use tcp::{TcpClientTransport, TcpServerTransport};
 #[cfg(feature = "streams")]
-pub use wait::{Teller, WaitStream, Waiter, Waker, Woken};
+pub use wait::{Teller, WaitListener, WaitStream, Waiter, Waker, Woken};

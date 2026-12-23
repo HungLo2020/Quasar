@@ -148,6 +148,19 @@ impl AppContext<'_> {
         self.wakes.after(std::time::Instant::now(), delay);
     }
 
+    /// Changes [`AppConfig::frame_interval`](crate::AppConfig::frame_interval)
+    /// from the next frame on: the least time from the start of one frame to
+    /// the start of the next. `None` or zero is no limit. For a frame rate
+    /// option, or a lower rate while the window is in the background.
+    pub fn set_frame_interval(&self, interval: Option<Duration>) {
+        self.wakes.set_frame_interval(interval);
+    }
+
+    /// The least time between the starts of two frames now.
+    pub fn frame_interval(&self) -> Option<Duration> {
+        self.wakes.frame_interval()
+    }
+
     #[cfg(feature = "desktop")]
     pub fn request_redraw(&self) {
         if let Some(window) = self.window {

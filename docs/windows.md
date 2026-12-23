@@ -52,6 +52,22 @@ app.add_systems(Frame, window_keys);
 `scale_factor`. `WindowState` says whether the window is `focused`, `fullscreen` and
 `drawable` (false while minimized). Requests take effect after the `Frame` schedule.
 
+For a frame rate limit, give the least time between two frames. `None` takes it
+away. The simulation keeps its tick rate:
+
+```rust
+use std::time::Duration;
+
+fn save_power(state: Res<WindowState>, mut window: ResMut<WindowRequests>) {
+    if let Some(focused) = state.focus_changed {
+        let limit = (!focused).then_some(Duration::from_millis(100)); // 10 frames a second
+        window.set_frame_interval(limit);
+    }
+}
+```
+
+To start with a limit, set `frame_interval` in `WindowedConfig`.
+
 Going fullscreen covers the monitor with a borderless window at the desktop's
 resolution. It doesn't change the monitor's mode.
 

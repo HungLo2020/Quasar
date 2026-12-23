@@ -165,6 +165,9 @@ mod desktop {
         fn apply_requests(&mut self, context: &AppContext<'_>) {
             let world = self.app.world_mut();
             let requests = std::mem::take(&mut *world.resource_mut::<WindowRequests>());
+            if let Some(interval) = requests.frame_interval {
+                context.set_frame_interval(interval);
+            }
             let Some(window) = context.window else {
                 return;
             };

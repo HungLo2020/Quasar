@@ -29,3 +29,7 @@ required-features = ["streams"]
 [[test]]
 name = "stream"
 required-features = ["streams"]
+
+[[test]]
+name = "stream_server"
+required-features = ["streams"]

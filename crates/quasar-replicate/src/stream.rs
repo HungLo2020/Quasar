@@ -31,7 +31,8 @@
 //! in-memory [`memory_stream_pair`] (tests, and a listen server joined to
 //! its local client). Listeners implement [`StreamListener`]:
 //! [`TcpListener`](std::net::TcpListener) or [`MemoryListener`]. Nothing here creates threads;
-//! call `update(now_ms)` each tick (or from `BetweenTicks` work). For a
+//! call `update(now_ms)` each tick (or from `BetweenTicks` work, sleeping in
+//! [`StreamServer::wait`] while there is nothing to do). For a
 //! connection on a thread of its own there is
 //! [`StreamDriver`](crate::StreamDriver).
 //!
@@ -77,7 +78,8 @@
 //!
 //! [`packet_link_pair`] joins two in-process ends with the same interface
 //! but no bytes at all (a listen server and its local client), with
-//! optional simulated latency and jitter.
+//! optional simulated latency and jitter. [`StreamServer::add_link`] serves
+//! one next to the sockets.
 
 mod framing;
 mod memory;
@@ -92,7 +94,7 @@ pub use memory::{MemoryConnector, MemoryListener, MemoryStream, memory_stream_pa
 pub use packet_link::{PacketLink, PacketLinkConfig, packet_link_pair};
 pub use server::{StreamEvent, StreamListener, StreamServer, connect_tcp};
 
-use crate::wait::{WaitStream, Waiter, Waker, Woken};
+use crate::wait::{WaitGroup, WaitStream, Waiter, Waker, Woken};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::time::Duration;
@@ -119,6 +121,9 @@ pub struct StreamConfig {
     pub max_write_buffer: usize,
     /// Most connections a server accepts; later ones are closed at once.
     pub max_connections: usize,
+    /// How long (ms) a server tries to get the last packets to a connection
+    /// it [disconnected](StreamServer::disconnect).
+    pub close_timeout_ms: u64,
 }
 
 impl Default for StreamConfig {
@@ -128,6 +133,7 @@ impl Default for StreamConfig {
             max_read_buffer: 4 << 20,
             max_write_buffer: 16 << 20,
             max_connections: 256,
+            close_timeout_ms: 5_000,
         }
     }
 }
@@ -709,6 +715,19 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
         Some(last.saturating_add(idle).saturating_add(1))
     }
 
+    /// Whether something up to the flush barrier is not written yet.
+    fn has_backlog(&self) -> bool {
+        self.marked_total > self.written_total
+    }
+
+    /// Reads and drops what arrives. A closed socket with something unread
+    /// makes the other end lose what it hasn't read either.
+    fn discard_input(&mut self, now: u64) {
+        self.fill(now, 64 * 1024);
+        self.raw.clear();
+        self.plain.clear();
+    }
+
     /// Flushes, reads, and closes on idle timeout or a full write buffer.
     pub fn update(&mut self, now: u64, config: &StreamConfig) {
         let last_received = *self.last_received.get_or_insert(now);
@@ -753,8 +772,21 @@ impl<S: WaitStream, St: Copy> StreamConnection<S, St> {
         if self.closed.is_some() || (read && self.stream.has_input()) {
             return Ok(Woken::Ready);
         }
-        let write = self.marked_total > self.written_total;
+        let write = self.has_backlog();
         self.waiter()?.wait(read, write, timeout)
+    }
+
+    /// Lets `group` wait for the same as [`wait`](Self::wait). Returns
+    /// whether that would end at once.
+    fn join(&mut self, group: &WaitGroup, key: usize, config: &StreamConfig) -> io::Result<bool> {
+        let read = self.plain.len() < config.max_read_buffer;
+        if self.closed.is_some() || (read && self.stream.has_input()) {
+            return Ok(true);
+        }
+        let write = self.has_backlog();
+        let waiter = self.waiter()?;
+        waiter.join(group, key, read, write)?;
+        Ok(read && waiter.take_news())
     }
 }
 
