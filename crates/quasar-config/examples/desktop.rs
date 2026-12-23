@@ -1,4 +1,4 @@
-//! MissileCommand-like desktop application using shared config primitives.
+//! Settings of a program with a window: prints what they come to.
 use quasar_config::{CommonArgs, Config};
 use std::error::Error;
 

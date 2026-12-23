@@ -91,7 +91,8 @@ cargo run -p starfall -- --help
 - The map-based API stores arrays as serialized text; typed file APIs handle
   complex arrays/tables.
 - The common parser is intentionally not a full subcommand framework.
-- Environment parsing is heuristic and typed getters remain authoritative.
+- Environment and `--set` values are text until a getter reads them as something
+  else; `deserialize` guesses their types.
 - Unknown file keys are preserved in memory but not written back automatically.
 - The server example currently installs its game-specific `--bind`,
   `--max-players` and `--tick-rate` arguments as defaults before loading a file.

@@ -56,7 +56,8 @@ overwrite higher ones. CLI `--set KEY=VALUE` is applied last.
 
 `--headless`, `--fullscreen`, `--windowed`, `--resolution WxH`, `--no-audio`,
 `--audio-device`, `--benchmark`, `--benchmark-file`, `--log-level`, `--config`,
-`--set`, `--help`, `--version`.
+`--set`, `--help`, `--version`. Those without a value also take
+`=true` or `=false`.
 
 Environment equivalents use a caller prefix, for example `MYGAME_HEADLESS`,
 `MYGAME_RESOLUTION`, `MYGAME_CONFIG`. Game-defined mappings are explicit key →
@@ -71,8 +72,9 @@ JSON serde support; use typed direct file loading for arrays/tables when needed.
 
 ## Failure behavior
 
-Missing files are optional; malformed existing files, invalid values, unknown
-explicit CLI keys and newer schemas return structured errors. Parsing never
+`load_file_if_exists` accepts a missing file, `load_file` doesn't. Files that
+can't be read or parsed, invalid values, malformed options and newer schemas
+return structured errors. `--set` accepts any key. Parsing never
 writes or deletes a user config. `migrate` runs consecutive version steps and
 preserves unknown fields; a newer schema is rejected rather than downgraded.
 
@@ -94,8 +96,9 @@ cargo clippy -p quasar-config --all-targets -- -D warnings
 - The map-based `Config` stores arrays as serialized text; use the typed file
   APIs for complex nested arrays/tables.
 - The common parser is intentionally small, not a general subcommand framework.
-- Environment values are string-parsed heuristically; typed getters reject
-  incompatible values.
+- Environment and `--set` values are text until a getter reads them as
+  something else, which rejects incompatible values. `deserialize` guesses
+  their types.
 - Unknown keys are retained in memory but not automatically written back.
 
 ## Explicit atomic saves

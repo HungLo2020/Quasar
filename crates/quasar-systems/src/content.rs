@@ -655,7 +655,7 @@ fn watch(world: &mut World) {
 }
 
 /// Loads the content if its files are other ones than before, and says
-/// whether they were. It looks at them once a second at most, so it can be
+/// whether they were. It looks at them twice a second at most, so it can be
 /// called all the time. [`ContentPlugin::watched`] does.
 pub fn reload_if_changed(world: &mut World) -> bool {
     let Some(content) = world.get_resource::<Content>() else {

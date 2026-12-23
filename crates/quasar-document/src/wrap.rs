@@ -407,7 +407,8 @@ mod tests {
         assert_eq!(row_of(&wide, 9), 1);
     }
 
-    /// Wrapping as it was before rows were resumable, for comparison.
+    /// Wrapping in the simplest way, which always starts at the first row:
+    /// to compare with.
     fn reference(line: &str, width: usize, tab: usize) -> Vec<Row> {
         let width = width.max(1);
         let tab = tab.max(1);
