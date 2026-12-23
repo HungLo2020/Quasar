@@ -5,12 +5,17 @@ loads chunks around the player, lights and draws them, collides with them, and
 keeps track of what was built. You supply the blocks, the terrain and the rules.
 The same component makes ships, vehicles and other moving objects out of blocks.
 
-To use the crates under it without components, see the [voxel library](voxel.md).
+The first half of this page, up to [Loading](#loading), is what most block games
+need. After that come [ships](#ships-and-other-moving-grids),
+[your own terrain](#your-own-terrain), and worlds whose
+[chunks](#loading-chunks-yourself) or [collision](#colliding-with-blocks-you-store-yourself)
+you manage yourself. To use the crates under the component without an ECS, see the
+[voxel library](voxel.md).
 
 ## Setup
 
 Turn on the `voxel-world` feature of `quasar`, together with `render`,
-`physics-3d` and `input`, and add the plugins:
+`physics-3d`, `input` and `scene`, and add the plugins:
 
 ```rust
 app.add_plugins((
@@ -36,7 +41,8 @@ name = "dirt"
 texture = "blocks/dirt.png"
 ```
 
-Then put a world in a scene:
+Then put a world in a [scene](scenes.md) that also has an active `Camera`. Chunks load
+around the camera, so without one nothing appears.
 
 ```json
 {
@@ -58,9 +64,10 @@ other fields:
 
 | Field | Default | |
 |---|---|---|
+| `terrain`, `seed` | `flat`, 0 | What generates the ground, and a number that varies it |
 | `bottom`, `height` | -64, 192 | The lowest block and the number of blocks above it, rounded to whole chunks of 16. `height` is at most 4096 |
 | `distance` | 8 | Load distance around the camera, in chunks |
-| `far` | 0 | Draws simplified terrain beyond `distance`. Each step up to 8 doubles the range |
+| `far` | 0 | Draws simplified terrain out to 32 × 2^`far` blocks, at most `far` 8. It has to reach beyond `distance` × 16 to show: at the default distance, use 3 (256 blocks) or more |
 | `changes` | none | A file with [what was built](#saving-what-was-built) |
 | `sky`, `sky_brightness` | on, 1 | Light from the sky and its strength. Lower the strength at night; nothing is relit |
 | `darkness` | 0.06 | Brightness where no light reaches |
@@ -172,8 +179,10 @@ which blocks the ray stops at, by number; return `false` for water, for example.
 | `edit` | Apply an `EditBatch`, also to [your own channels](#more-data-per-block) |
 | `record` | Run any of these and also return what undoes it, for `apply_changes` |
 
-You can change blocks anywhere. If the place isn't loaded, its terrain is
-generated first, on the calling thread.
+`set`, `fill`, `sculpt`, `stamp` and `restore` also work where nothing is loaded:
+they generate the terrain there first, on the calling thread. `place` and `remove`
+don't, so use them only near a viewer. `set` returns an error for a cell above or
+below the world and for a name that isn't in the block file.
 
 A `Structure` reads and writes JSON files (`from_json`, `to_json`), so you can
 build houses in the [editor](#in-the-editor) and stamp them into generated
@@ -372,14 +381,21 @@ block file. Lamps shine through the walls of *other* grids; sky light never does
 Set the `VoxelLighting` resource's `on` to `false` to turn it off.
 
 `Voxels::light` returns the light of one grid alone. For the light at a point with
-everything around it, such as whether a monster can spawn there, use `light_at`:
+everything around it, such as whether a monster can spawn there, use `light_at`.
+Its sky light is the same day and night. If you lower `sky_brightness` at night,
+scale it by that too:
 
 ```rust
 use quasar::systems::voxel::{VoxelLight, light_at};
 
-fn is_dark(point: Vec3, grids: &Query<(&Voxels, &GlobalTransform, Option<&VoxelLight>)>) -> bool {
+fn is_dark(
+    point: Vec3,
+    sky_brightness: f32,
+    grids: &Query<(&Voxels, &GlobalTransform, Option<&VoxelLight>)>,
+) -> bool {
     let [red, green, blue, sky] = light_at(point, grids); // 0 to 15
-    red.max(green).max(blue).max(sky) < 4
+    let sky = f32::from(sky) * sky_brightness;
+    red.max(green).max(blue) < 4 && sky < 4.0
 }
 ```
 
@@ -487,7 +503,8 @@ let schema = world.volume().schema().clone();
 let mut chunk = Chunk::new(&schema);
 chunk.write_all(&schema, world.channels().block, &numbers);
 
-world.insert_column(3, -2, [(0, chunk)])?; // (layer, chunk) pairs
+// Layer 0 is the 16 blocks from height 0 up. With `bottom: -64` the lowest is -4.
+world.insert_column(3, -2, [(0, chunk)])?;
 let chunks = world.remove_column(3, -2);   // to save or drop them
 ```
 
@@ -498,8 +515,10 @@ let chunks = world.remove_column(3, -2);   // to save or drop them
 - With `own_light` set, Quasar computes no light. Leave it at that on a server, or
   write your own with `write_light`.
 
-To draw and collide with it, give it to an entity that has a `VoxelWorld` with an
-empty `blocks` field: `quasar::systems::voxel::lend(world, entity, Ok(voxels))`.
+To draw and collide with it, spawn an entity with a `VoxelWorld::default()` and hand
+it over in the same exclusive system:
+`quasar::systems::voxel::lend(world, entity, Ok(voxels))`. From then on it is the
+entity's `Voxels` component, and you insert and remove columns through a query.
 
 ## Colliding with blocks you store yourself
 

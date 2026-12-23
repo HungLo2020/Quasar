@@ -105,8 +105,8 @@ the game continues. The entities then appear all at once and a `SceneReady`
 message is sent, or `SceneFailed` if something could not be loaded.
 
 `open` despawns the previous scene together with everything spawned while it was
-running. Entities with a `Keep` component survive, which is how a player moves
-from one scene to the next. This system places them at a node called `entrance`:
+running. Entities with a `Keep` component (`"Keep": null` in a scene file)
+survive, which is how a player moves from one scene to the next. This system places them at a node called `entrance`:
 
 ```rust
 #[derive(Component)]
@@ -184,7 +184,8 @@ navigation. All levels keep running, so a creature can go down to the cellar and
 come back while the player is somewhere else. Entities below no `Level` are in
 the main level.
 
-To send whoever touches a door to another level:
+To send whoever touches a door to another level, give the door a [trigger
+collider](physics.md#detecting-contact) and a component with the destination:
 
 ```rust
 #[derive(Component)]
@@ -241,7 +242,7 @@ A save contains:
 
 Everything else is read from the scene files again on loading. When you update a
 scene in a new version of the game, old saves get the update too. Put
-`Persistent` on whatever the player can change: the player character, a chest, a
+`Persistent` (`"Persistent": null` in a scene file) on whatever the player can change: the player character, a chest, a
 door that can be open.
 
 The `Saves` resource does the rest. A *slot* is one saved game:

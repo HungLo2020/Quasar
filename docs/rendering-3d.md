@@ -19,6 +19,9 @@ app.insert_resource(AssetRoot::folder("assets"));
 app.add_plugins(StandardRenderPlugin::default());
 ```
 
+Keep this order. The plugin takes the asset folder when it is added, and uses
+`assets` in the working directory if there is none yet.
+
 `run_windowed` opens the window; [Getting started](getting-started.md) has a
 complete `main`. This system puts a lit cube on a floor:
 
@@ -26,11 +29,11 @@ complete `main`. This system puts a lit cube on a floor:
 fn scene(mut commands: Commands) {
     commands.spawn((
         Camera::default(),
-        Transform::from_xyz(0.0, 2.0, 5.0).with_rotation(Quat::from_rotation_x(-0.3)),
+        Transform::from_xyz(2.0, 2.5, 5.0).looking_at(Vec3::new(0.0, 0.5, 0.0)),
     ));
     commands.spawn((
         Light::default(),
-        Transform::default().with_rotation(Quat::from_rotation_x(-0.9)),
+        Transform::from_xyz(3.0, 5.0, 2.0).looking_at(Vec3::ZERO), // a sun: only the direction matters
     ));
     commands.spawn((
         Mesh { color: [0.9, 0.35, 0.25, 1.0], ..Mesh::default() },
@@ -44,11 +47,13 @@ fn scene(mut commands: Commands) {
 app.add_systems(Startup, scene);
 ```
 
+Everything you want to see needs a `Transform`. A mesh, camera or light without
+one is skipped without a warning.
+
 The coordinate system is right-handed with +Y up. Cameras, directional lights
 and spotlights all point along their own -Z axis.
 
-Terrain, skies, water, block worlds and tile maps have components of their own
-and need extra features of `quasar`:
+Some components need extra features of `quasar`:
 
 | Feature | Adds |
 |---|---|
@@ -57,9 +62,7 @@ and need extra features of `quasar`:
 | `water` | `Water` ([Outdoor worlds](outdoor-worlds.md)) |
 | `particles` | `Particles` ([Particles](particles.md)) |
 | `voxel-world` | `VoxelWorld` ([Block worlds](block-worlds.md)) |
-
-If a scene uses a component whose feature is off, the renderer prints which
-feature to turn on.
+| `tilemap`, `lights-2d` | `TileMap`, `Lighting2d` ([Tile worlds](tile-worlds.md)) |
 
 ## Camera
 
@@ -125,11 +128,14 @@ Cast the ray against colliders with [physics](physics.md).
 
 | Field | Default | Meaning |
 |---|---|---|
-| `color` | `[0.8, 0.8, 0.8, 1]` | Linear RGBA, multiplied with the texture |
+| `color` | `[0.8, 0.8, 0.8, 1]` | RGBA, multiplied with the texture. Set it to white to see a texture unchanged |
 | `texture` | none | An image under the asset folder |
 | `emissive` | `[0, 0, 0]` | Light the surface gives off. Values above 1 bloom |
 | `unlit` | `false` | Draw at full color, ignoring lights |
 | `shadows` | `true` | Cast and receive shadows |
+
+Colors are sRGB values from 0 to 1, as in a color picker: 0.5 is the middle gray
+128. There is no conversion to do.
 
 An alpha below 1 in `color` makes a built-in shape transparent. Transparent
 shapes are sorted from far to near and cast no shadow.
@@ -170,6 +176,13 @@ characters with that setting.
 
 ```json
 {
+  "id": "sun",
+  "components": {
+    "Transform": { "rotation": [-0.42, 0, 0, 0.91] },
+    "Light": { "kind": "directional" }
+  }
+},
+{
   "id": "lamp",
   "components": {
     "Transform": { "translation": [0, 3, 0] },
@@ -178,18 +191,23 @@ characters with that setting.
 }
 ```
 
+In a scene file, `rotation` is a quaternion, `[x, y, z, w]`. The one above points
+the sun 50° down. Without a rotation, a sun shines horizontally along -Z. It is
+easiest to turn lights in the [editor](editor.md), or in code with `looking_at`.
+
 | Field | Default | Meaning |
 |---|---|---|
 | `kind` | `directional` | `directional` (a sun), `point` or `spot` |
-| `color` | `[1, 0.97, 0.92]` | Linear RGB |
+| `color` | `[1, 0.97, 0.92]` | RGB |
 | `intensity` | `1` | Multiplies the color |
 | `range` | `10` | How far point and spot lights reach |
 | `angle` | `45` | Full angle of a spot's cone, in degrees |
 | `shadows` | `true` | Whether the light casts shadows |
 | `shadow_distance` | `60` | How far from the camera a sun's shadows are drawn |
 
-A scene with no lights and no `Sky` gets a default sun. A scene can have up to 32
-lights; any beyond that are not drawn.
+A scene with no lights and no `Sky` gets a default sun. At most 32 lights are
+drawn. The renderer doesn't pick the nearest ones, so in a larger level, despawn
+distant lights yourself.
 
 ## Shadows
 
@@ -297,19 +315,12 @@ still shimmer. Leave it off for pixel art.
 
 ## Text in the world
 
-`Text` draws a line of text in the scene, facing +Z and unaffected by lights:
-
-```rust
-commands.spawn((
-    Text { text: "Shop".into(), size: 0.5, ..Text::default() },
-    Transform::from_xyz(0.0, 3.0, 0.0),
-));
-```
-
-For text on the screen, use the [game UI](game-ui.md).
+For a sign or a name above a door, use the [`Text`
+component](text.md#text-in-the-world). For text on the screen, use the [game
+UI](game-ui.md).
 
 ## Going further
 
 - [The renderer](render-graph.md): add your own passes, run shader packs, take
-  screenshots.
+  screenshots, turn off vertical sync.
 - [Profiling](profiling.md): find out what a frame spends its time on.

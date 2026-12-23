@@ -31,7 +31,8 @@ adds `TileMapPlugin`.
     "Collider": {} } }
 ```
 
-`map` is a Tiled JSON file (`.tmj`) or a map from the [editor](editor.md)
+`map` is a Tiled JSON file (`.tmj`, exported [with these
+settings](#what-works-from-tiled)) or a map from the [editor](editor.md)
 (`.tilemap.json`). Its top left corner is at the entity, and `tile_size` is the
 width of a tile in world units. Rows are counted downwards, while Y in the world
 goes up. Pixels stay sharp when enlarged; set `smooth` to blend them instead.
@@ -343,8 +344,8 @@ ground. `CharacterState::climbing` tells you which animation to play.
 
 ## Creatures that jump and climb
 
-In a side view with gravity, an [`Agent`](nav.md) that also has a `Character`
-walks, jumps, falls and climbs to its target:
+With the feature `navigation` and `NavigationPlugin`, an [`Agent`](nav.md) that also
+has a `Character` with gravity walks, jumps, falls and climbs to its target:
 
 ```json
 { "id": "crawler", "components": {
@@ -354,6 +355,8 @@ walks, jumps, falls and climbs to its target:
     "Collider": { "shape": { "kind": "capsule", "radius": 0.34, "height": 0.74 },
                   "layer": "crawler", "ignores": ["crawler"] } } }
 ```
+
+The target's `name` is the `name` of a node in the scene file, not its `id`.
 
 `jump` is its take-off speed, `climb` its climbing speed and `max_drop` how far it
 will fall. `jump` and `climb` are 0 by default, so it only walks. `radius` and

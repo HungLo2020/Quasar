@@ -234,7 +234,7 @@ let mut pick = Some(picker.ask(request, move || wake.wake()));
 if let Some(answer) = pick.as_mut().and_then(|pick| pick.take()) {
     pick = None;
     match answer {
-        Ok(paths) if paths.is_empty() => {} // cancelled
+        Ok(paths) if paths.is_empty() => {} // canceled
         Ok(paths) => open(&paths[0]),
         Err(error) => show_error(error),
     }
@@ -368,7 +368,7 @@ if let Some(done) = clone.finished() {
 clone.stopper().stop();
 ```
 
-Cancelling, reaching the time limit and dropping `clone` also stop every program that
+Stopping it, reaching the time limit and dropping `clone` also stop every program that
 it started. `run()` blocks until the end instead, and `input` sends text to the
 program.
 

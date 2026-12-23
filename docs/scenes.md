@@ -48,7 +48,8 @@ easy to edit by hand or from a script. To open scenes while the game runs, see
 - `components` uses the names that the types are registered under. For your own
   components, that is the name of the type once you have [registered
   it](components.md#your-own-components). Fields you leave out get their default
-  value.
+  value. A component without any fields, such as `Persistent`, `Keep` or
+  `KeepsAwake`, is written `"Persistent": null`; `{}` is an error there.
 - `schema` and `metadata` are optional and belong to your game: a version number
   for [migrations](#changing-your-components), and any JSON you like.
 
@@ -87,7 +88,7 @@ cargo run -p quasar-scene --example scene -- set dock.scene.json camera:Camera.p
 cargo run -p quasar-scene --example scene -- fmt dock.scene.json
 ```
 
-`flatten` prints the scene with every prefab expanded. These commands don't know
+`flatten` lists all nodes and their components, including those of prefabs. These commands don't know
 your game's components. To check those too, run the game for one tick, which
 loads its scene and fails if a component can't be read: `cargo run -- --ticks 1`
 in a project made from a template.

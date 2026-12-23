@@ -25,8 +25,8 @@ does can also be done in code or in a text file.
   shadows, [physically based materials, bounced light and
   reflections](docs/realistic-lighting.md), glTF models, particles, fog and
   post-processing. You can add your own passes or replace it.
-- **Physics**: rigid bodies, characters and joints on [Rapier](docs/physics.md),
-  and [vehicles](docs/vehicles.md).
+- **Physics**: [rigid bodies, characters and joints](docs/physics.md), simulated
+  by Rapier, and [vehicles](docs/vehicles.md).
 - **Worlds**: [voxel worlds](docs/block-worlds.md) with streaming and lighting,
   [terrain, sky, weather and water](docs/outdoor-worlds.md), and
   [tile worlds](docs/tile-worlds.md) larger than memory.

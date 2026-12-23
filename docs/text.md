@@ -1,7 +1,7 @@
 # Text
 
-Quasar draws text with real fonts (`.ttf`, `.otf`) in any script, and with fonts drawn
-on a picture for pixel games.
+Quasar draws text with TrueType and OpenType fonts (`.ttf`, `.otf`) in almost any
+script, and with bitmap fonts for pixel games.
 
 - For labels, menus and HUDs, use the [`Ui` components](game-ui.md). Set the font in
   `UiSettings::font`.
@@ -10,8 +10,9 @@ on a picture for pixel games.
 
 ## Text in the world
 
-`Text` is one line in the scene that faces its entity's Z axis. `size` is its height
-in world units:
+`Text` is a component that draws one line of text facing its entity's +Z axis. The
+text starts at the entity and runs to the right; it can't be centered. `size` is its
+height in world units:
 
 ```rust
 commands.spawn((
@@ -20,12 +21,13 @@ commands.spawn((
 ));
 ```
 
-It is not lit, so it is readable at night.
+Lights don't affect it, and it is drawn over sprites and transparent objects.
+Characters that DejaVu Sans doesn't have are missing.
 
 ## Fonts and layout
 
-`quasar-text` (feature `text`) finds the right shape for every letter, breaks
-lines and tells you where the caret goes. It needs no window or GPU.
+`quasar-text` (feature `text`) does shaping, font fallback, line breaking and caret
+positions. It needs no window or GPU.
 
 <!-- sample: use quasar_text::*; -->
 ```rust
@@ -43,16 +45,16 @@ let layout = engine.layout("Hello, नमस्ते", &style, Some(480.0))?;
 println!("{} x {}", layout.width(), layout.height());
 ```
 
-Letters that the chosen family doesn't have come from the other registered fonts, in
-the order you added them. Only those fonts are used, so text looks the same on every
+Characters that the chosen family doesn't have come from the other registered fonts,
+in the order you added them. Only those fonts are used, so text looks the same on every
 computer. Quasar includes no fonts for Chinese, Japanese, Korean or emoji; add one if
 players can type names or chat.
 
 `TextStyle` also sets the family, weight, italics, line height and alignment, each
 with a `with_` method. Sizes are in physical pixels, so multiply by the window's
-scale factor. `with_cell` puts letters on a grid, for terminals and code.
+scale factor. `with_cell` puts glyphs on a grid, for terminals and code.
 
-A `TextLayout` answers the questions of a text editor. `caret(index)` gives the
+A `TextLayout` has what a text editor needs. `caret(index)` gives the
 position of a caret, `hit(x, y)` the character at a point, and
 `selection_rects(from, to)` the boxes to highlight. `previous_boundary` and
 `next_boundary` step over whole characters, including accents and emoji made of several
@@ -108,12 +110,12 @@ for quad in &frame.quads {
 ```
 
 For your own renderer, `atlas_mut()` has the pages as RGBA bytes with a version number
-that says when to upload them again. A letter is drawn once per size. If the text
+that says when to upload them again. A glyph is rasterized once per size. If the text
 is scaled when it is drawn, `set_density` keeps it sharp.
 
 ## Text in the UI
 
-The [UI library](ui.md) uses the built-in 5x7 letters until you give it a
+The [UI library](ui.md) uses the built-in 5x7 font until you give it a
 `TextRenderer` (feature `text-render2d` of `quasar-ui`):
 
 <!-- sample: use std::{cell::RefCell, rc::Rc}; use quasar_text::FontStack; use quasar_ui::*;
@@ -138,11 +140,10 @@ Pass the same `measure` to `update`, so that widgets have room for the letters t
 are drawn. `UiTextStyles` sets the font, weight and line height for body text,
 headings, small and dimmed text.
 
-## Picture fonts
+## Bitmap fonts
 
-Pixel games often have letters drawn on a sheet. `PictureFont` in `quasar-render-2d`
-draws them on a `Canvas`. It reads `.fnt` files in the text format of BMFont, which
-most tools for such fonts can export:
+`PictureFont` in `quasar-render-2d` draws a bitmap font on a `Canvas`. It reads `.fnt`
+files in the text format of BMFont, which most bitmap font tools can export:
 
 <!-- sample: use quasar_render_2d::{Canvas, Image, Textures};
 let mut textures = Textures::default(); let mut canvas = Canvas::new(320, 180)?; -->

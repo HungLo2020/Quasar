@@ -59,9 +59,9 @@ cargo editor run build_level.actions --scene scenes/cave.scene.json
 cargo editor run build_level.actions --new cave --out scenes/cave.scene.json
 ```
 
-It stops at the first action that fails and names its number. The scene file is
-only written at the end or by `scene.save`. Changed tile maps and other assets need
-a `doc.save` in the script.
+It stops at the first action that fails and names its number. The scene file is only
+written at the end, or by `scene.save`, which needs a `path` in a scene made with
+`--new`. Changed tile maps and other assets need a `doc.save` in the script.
 
 This script makes a tile map in a 2D project, opens it and paints a floor:
 
@@ -81,9 +81,6 @@ An edit command is one change to a scene. The `edit` action performs one, and
 {"op": "add_node", "id": "lamp"}
 {"op": "set_component", "id": "lamp", "component": "Light", "value": {"kind": "point", "range": 8}}
 {"op": "set_field", "address": "lamp:Light.range", "value": 14.5}
-{"op": "add_node", "id": "crate1"}
-{"op": "set_instance", "id": "crate1", "scene": "prefabs/crate.scene.json"}
-{"op": "set_override", "id": "crate1", "key": "lid:Mesh.color", "value": [1, 0, 0, 1]}
 ```
 
 ```sh
@@ -92,6 +89,15 @@ cargo editor apply --commands lamp.commands --scene scenes/main.scene.json
 
 `--out` writes to another file, `--new NAME` starts from an empty scene, and
 `--commands -` reads from standard input. If any command fails, nothing is written.
+
+These commands place a prefab and change the color of the node `lid` in it. The prefab's
+file has to exist:
+
+```json
+{"op": "add_node", "id": "crate1"}
+{"op": "set_instance", "id": "crate1", "scene": "prefabs/crate.scene.json"}
+{"op": "set_override", "id": "crate1", "key": "lid:Mesh.color", "value": [1, 0, 0, 1]}
+```
 
 The commands are `add_node`, `remove_node`, `reparent`, `order`, `set_id`, `rename`,
 `set_component`, `remove_component`, `set_field`, `set_instance`, `set_override`,

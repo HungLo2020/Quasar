@@ -2,7 +2,8 @@
 
 `quasar-diagnostics` writes structured log records: messages, errors with their causes,
 and how long something took. There is no global logger. You create a `Diagnostics` value,
-say where its records go, and pass clones of it to whatever should log.
+say where its records go, and pass clones of it to whatever should log. In `quasar`, turn
+on the feature `diagnostics`.
 
 To see how much time the parts of a frame take, use [profiling](profiling.md) instead.
 
@@ -18,17 +19,13 @@ struct Log(Diagnostics);
 
 app.insert_resource(Log(Diagnostics::stderr(Level::Info)));
 
-fn report_landings(log: Res<Log>, states: Query<&CharacterState, Changed<CharacterState>>) {
-    for state in &states {
-        log.0.event_with(
-            Level::Debug,
-            "player",
-            "moved",
-            [Field::new("on_ground", state.on_ground)],
-        );
+fn log_spawns(log: Res<Log>, spawned: Query<&Transform, Added<Character>>) {
+    for transform in &spawned {
+        let height = Field::new("height", f64::from(transform.translation.y));
+        log.0.event_with(Level::Info, "characters", "spawned", [height]);
     }
 }
-app.add_systems(FixedTick, report_landings);
+app.add_systems(FixedTick, log_spawns);
 ```
 
 Every record has a level, a target (the part of the program it comes from), a name and any
@@ -36,7 +33,7 @@ number of fields. The methods `trace`, `debug`, `info`, `warn` and `error` write
 without fields. `stderr` prints a line for each record:
 
 ```text
-1767225600000000000 info assets: loaded files=12 source=game.zip
+1767225600000000000 info characters: spawned height=2.5
 ```
 
 The number is the time in nanoseconds since 1970. Records below the level are dropped

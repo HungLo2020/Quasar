@@ -103,6 +103,7 @@ platforms](tile-worlds.md#platforms-and-ladders), and swim if they have
 ## Detecting contact
 
 Set `trigger` on a collider that should detect things without blocking them.
+It notices bodies and characters, but not other colliders that never move.
 There are two ways to find out what it touches. `Touching` lists what is
 touching an entity now; `Touch` messages report when contact starts and stops:
 
@@ -149,7 +150,25 @@ fn shoot(physics: Res<Physics>, guns: Query<(Entity, &GlobalTransform), With<Cha
 A `Joint` ties a body to its closest parent that has a body or a collider, or
 to a fixed point in the world if there is none. The kinds are `fixed`, `hinge`,
 `slider`, `ball`, `rope` and `spring`. Hinges and sliders can have limits and a
-motor.
+motor. This door swings 90° either way around its left edge:
+
+```json
+[
+  { "id": "frame", "components": {
+      "Transform": { "translation": [0, 1, 0] },
+      "Collider": { "shape": { "kind": "box", "size": [0.1, 2, 0.1] } } } },
+  { "id": "door", "parent": "frame", "components": {
+      "Transform": { "translation": [0.6, 0, 0] },
+      "Body": { "mass": 20 },
+      "Collider": { "shape": { "kind": "box", "size": [1, 2, 0.1] } },
+      "Joint": {
+        "joint": { "kind": "hinge", "axis": [0, 1, 0], "limits": [-90, 90] },
+        "anchor": [-0.5, 0, 0]
+      } } }
+]
+```
+
+`anchor` is the point on the body where the joint is, measured from its centre.
 
 Long chains of heavy bodies sag. Raise `Body::joint_steps` on one of them; 8 to
 32 is enough for a crane arm. For cars, use [vehicles](vehicles.md) instead of
@@ -162,7 +181,7 @@ building one from joints.
   `Transform`.
 - **A character can't jump.** `on_ground` is only true if something solid is
   under it. Its collider must reach down to its feet.
-- **Something missing makes no noise.** Errors such as a collider whose model
+- **A collider has no effect.** Look at the output of the game: errors such as a collider whose model
   can't be loaded are printed once and kept in `Physics::problems`.
 
 ## Without components

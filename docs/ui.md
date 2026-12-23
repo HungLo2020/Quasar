@@ -82,12 +82,12 @@ With `input` and `render2d`, a frame looks like this:
 <!-- sample: use quasar::input::FrameInput; use quasar_render_2d::Canvas; use quasar_ui::Edges;
 let (mut input, mut ui, mut canvas): (FrameInput, quasar_ui::Ui, Canvas) = todo!(); let window = quasar_ui::Rect::ZERO; let dt = 0.0; -->
 ```rust
-use quasar_ui::{BitmapTextMeasure, UiBindings, UiRenderer, from_frame_input};
+use quasar_ui::{BitmapTextMeasure, UiBindings, UiRenderer, events_from_frame_input};
 
 let mut painter = UiRenderer::new(); // keep it between frames
 
-let ui_input = from_frame_input(&input, &UiBindings::default());
-let frame = ui.update(&ui_input, window, 1.0, Edges::ZERO, &BitmapTextMeasure, dt);
+let events = events_from_frame_input(&input, &UiBindings::default());
+let frame = ui.apply_events(&events, window, 1.0, Edges::ZERO, &BitmapTextMeasure, dt);
 if frame.consumed_pointer {
     input.consume_pointer();
 }
@@ -98,9 +98,11 @@ painter.draw(&mut canvas, &ui);
 ```
 
 `consumed_pointer`, `consumed_keyboard` and `consumed_text` say what the UI used.
-Consume the same input so that a click on a button doesn't also fire a weapon. For
-input that must be handled in its exact order, such as fast typing at a low frame
-rate, use `events_from_frame_input` and `Ui::apply_events`.
+Consume the same input so that a click on a button doesn't also fire a weapon.
+
+The arrow keys, Tab, Enter and Escape work without setup. For a gamepad or other
+keys, [bind](input.md#actions) the actions `ui_up`, `ui_down`, `ui_left`,
+`ui_right`, `ui_next`, `ui_previous`, `ui_activate` and `ui_cancel`.
 
 [Text](text.md#text-in-the-ui) shows the setup for real fonts.
 
@@ -415,7 +417,7 @@ add its widgets to a `Ui`.
 [Console and remote control](tools.md) covers developer commands for games made with
 components.
 
-## Sleeping programs and screen readers
+## Redrawing on demand and screen readers
 
 A desktop program shouldn't redraw when nothing changes. `Ui::next_change()` returns
 the seconds until the UI will look different without input, or `None`. The [app

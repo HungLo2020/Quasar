@@ -1,32 +1,47 @@
 # Checks and releases
 
-Three GitHub Actions workflows check every commit on `main`:
+`main` must be ready for a release at any time, so work is checked on a branch
+before it is pushed there. A release is a commit on `main` that GitHub Actions tags
+and publishes once all of its checks have passed.
 
-| Workflow | File | What it runs | Time |
-|---|---|---|---|
-| Check | `.github/workflows/ci.yml` | fmt, changelog check, workspace clippy and tests on Linux; compile checks on Windows and macOS; memory budgets on pull requests (Full checks has them otherwise) | 16 minutes with empty build caches |
-| Full checks | `.github/workflows/full-checks.yml` | every section of `tools/full_checks.py` in parallel jobs, then the release job | 20 minutes with empty build caches, less with full ones |
-| Wiki Pages | `.github/workflows/wiki-pages.yml` | builds and publishes this wiki (only when `docs/` changes) | about 1 minute |
+| Workflow | What it runs |
+|---|---|
+| Check (`ci.yml`) | Formatting, the changelog check, clippy and the workspace's tests on Linux, and compile checks on Windows and macOS. Pull requests also run the memory budgets |
+| Full checks (`full-checks.yml`) | Every step of `tools/full_checks.py`, then the release job |
+| Wiki Pages (`wiki-pages.yml`) | Builds and publishes this site when its sources change |
 
-**Full checks is the release gate.** It runs the feature-permutation checks,
-optional-feature tests, native X11 window tests under Xvfb, GPU tests and
-examples on Mesa's software Vulkan (lavapipe) and GL (llvmpipe), the voxel and
-engine benchmarks and frame/memory budgets, the editor's GUI and golden-image
-tests, and the wiki build. Every commit gets it, not just releases, so a
-broken step shows up on the commit that broke it.
+Check has no graphics device. Mark a test that needs one with
+`#[ignore = "requires a Vulkan-capable graphics device"]`, and make sure that a step of
+Full checks runs it.
 
-A commit that passed Check or Full checks on its branch is not checked by that
-workflow again when it is pushed to `main`: the **Plan** job finds the earlier
-run on the very same commit and the rest is skipped. A pull request's runs
-don't count for this. Runs started by hand always check everything, and so does
-the daily run of Full checks on `main`, which also refreshes the build caches
-and never releases. So a release that was checked on its branch is out a few
-minutes after it is pushed to `main`.
+## Checking a branch
 
-## How the full checks are split
+1. Merge `main` into the branch and push it.
+2. Start both workflows on it, under **Actions → Run workflow** or with:
 
-`tools/full_checks.py` lists the steps by section. The workflow runs 18 jobs
-side by side, one for each part of a large section and one for the small ones:
+    ```sh
+    for w in ci.yml full-checks.yml; do
+      gh api -X POST "repos/HungLo2020/Quasar/actions/workflows/$w/dispatches" -f ref=my-branch
+    done
+    ```
+
+3. When both have passed, push that same commit to `main`. If `main` has moved on,
+   merge it and check again.
+
+With empty build caches, Check takes about 16 minutes and Full checks about 20. If you
+push a newer commit and start the workflows again, cancel the older runs. They don't
+stop by themselves.
+
+A push to `main` doesn't repeat a workflow that already passed on the same commit. The
+Plan job looks for a run from a push or one started by hand; pull request runs don't
+count. Runs started by hand always check everything. So does the daily run of Full
+checks on `main`, which also refreshes the build caches and never releases.
+
+## Full checks
+
+`tools/full_checks.py` has the steps in sections: feature combinations, tests in X11
+windows, tests and examples on Mesa's software Vulkan and OpenGL, benchmarks and
+budgets, and the docs. The workflow runs them in these parallel jobs:
 
 | Job | Command |
 |---|---|
@@ -37,89 +52,55 @@ side by side, one for each part of a large section and one for the small ones:
 | engine 1/5 to 5/5 | `python3 tools/full_checks.py -s engine --shard K/5` |
 | budgets 1/4 to 4/4 | `python3 tools/full_checks.py -s budgets --shard K/4` |
 
-`--shard K/N` runs part K of N equally long parts. Each step says about how many
-minutes it takes on GitHub's machines (`minutes`), so give a new long step its
-number, and split a step that takes more than about six minutes. A new example
-with a `budgets.json` gets a step by itself. `python3 tools/full_checks.py
---self-test`, which Check runs, fails if the workflow's jobs leave out a step or
-run one twice.
+To reproduce a failure, run the job's command. `--list` prints the steps, and
+`--keep-going` continues after a failed one. On a small disk, `--clean-below 6` runs
+`cargo clean` before a step when less than 6 GB are free.
 
-Each step builds what it needs, so a part runs on its own. Jobs cache their
-dependency builds (`Swatinem/rust-cache`, saved from `main` only), build without
-debug info, and run with `--keep-going`, so one run reports every failing step.
-GitHub keeps 10 GB of caches for the repository, so jobs that build much the
-same share one. Ubuntu packages are kept there too
-(`.github/actions/packages`), because their servers can be very slow. To reproduce a failing job locally, run its command from the
-table.
+When you add a step:
 
-Programs that ship are measured as they ship, with link-time optimisation. The
-voxel examples' own tests are optimised but built without it, because it is done
-again for every test program and took 16 to 26 minutes.
+- Give it the number of minutes it takes on GitHub's machines. `--shard` uses them to
+  make parts of equal length. Split a step that takes more than about six minutes.
+- It has to build everything it needs, because each job starts on its own machine.
+- `python3 tools/full_checks.py --self-test` fails if a step is in no job of the
+  workflow, or in two. Check runs it.
 
-Locally on a small disk, `--clean-below GB` runs `cargo clean` before a step
-when less than that much disk is free (the jobs use `--clean-below 6`).
+An example with a `budgets.json` gets its own step automatically.
 
-## Checking work before it is on main
+GitHub keeps 10 GB of caches for the repository, so jobs that build much the same share
+one (`cache:` in the workflow). Only runs on `main` save them.
 
-`main` has to be ready for a release at any time, so work is checked on its
-branch first:
-
-1. Merge `main` into the branch and push it.
-2. Start both workflows on it, under **Actions → Run workflow**, or:
-
-   ```sh
-   for w in ci.yml full-checks.yml; do
-     gh api -X POST "repos/HungLo2020/Quasar/actions/workflows/$w/dispatches" -f ref=my-branch
-   done
-   ```
-
-   A newer commit's runs don't stop those of an older one. Cancel the older
-   runs under **Actions** if nobody needs them, since they take up machines.
-
-3. When Check and Full checks have both passed, push that commit to `main`. If
-   `main` got other commits in between, merge them and check again.
-
-Tests that need a graphics device are marked
-`#[ignore = "requires a Vulkan-capable graphics device"]`: Check has none, and
-Full checks runs them.
+Budgets are measured on programs built as they ship, with link-time optimization. The
+voxel examples' tests are built without it, because linking every test program that way
+takes too long.
 
 ## Releasing
 
-One person, or one of the project's agents, makes all releases, so that two
-never get in each other's way. Everyone else hands over work that is checked.
-Between a release commit and its tag nothing else is pushed to `main`.
+Only release when the project owner has said to. One person or agent makes all
+releases, and everyone else hands over checked work.
 
-A release is one commit on `main`, checked on a branch as above, so that only
-the tag is left to do once it is on `main`:
+1. Bump the workspace version and write its changelog section. The `update-and-push`
+   skill in `.agents/skills` does both; see [Changelog](changelog/CHANGELOG.md).
+2. Commit with the subject `Release Quasar X.Y.Z`.
+3. [Check the commit on a branch](#checking-a-branch) and push it to `main`.
+4. **Push nothing else to `main` until the tag is there.**
 
-1. Bump the workspace version and write its changelog section (the
-   `update-and-push` skill in `.agents/skills` does both; see
-   [the changelog](changelog/CHANGELOG.md)).
-2. Commit with the subject `Release Quasar X.Y.Z`, check it on a branch, and
-   push the same commit to `main`.
-3. Full checks runs. Its **Plan** job sees a release commit whose `vX.Y.Z`
-   tag does not exist yet. If Full checks passed on this very commit before,
-   the check jobs are skipped; otherwise they run now. When they have passed, the
-   **Tag and publish** job waits for the commit's other workflows (Check, Wiki Pages)
-   to pass, then creates the `vX.Y.Z` tag on that commit and the GitHub
-   release page, with the changelog section (`python3 tools/changelog.py notes
-   X.Y.Z`) as its notes, marked latest (unless a newer release is out already).
-   Releases pushed close together may finish in any order.
+Full checks sees that the commit is a release whose tag doesn't exist yet. When its own
+checks have passed, now or on the branch, its **Tag and publish** job waits for the
+commit's other workflows. It then creates the tag `vX.Y.Z` and a GitHub release with
+the changelog section as its notes, which `python3 tools/changelog.py notes X.Y.Z`
+prints. This takes a few minutes if the commit was checked on a branch.
 
-Nobody pushes a tag by hand, and a tag only ever points at a commit whose
-every workflow passed. If a check fails, fix it and push the fix with a
-subject that again starts with `Release Quasar X.Y.Z` (for example
-`Release Quasar X.Y.Z (retry: fix clippy)`): that commit is checked and
-released instead. A commit with any other subject is checked but never
-released. Release commits get their own concurrency group in the Check and Full
-checks workflows, so a later push never cancels or replaces a release's runs.
+Never push a tag by hand and never move one: a tag means that every workflow passed on
+that commit.
 
-To release by hand instead, open **Actions → Full checks → Run workflow**
-on `main` and tick **release**: the chosen commit is checked and, if its
-version's tag is missing, tagged and published. Ticking **dry_run** instead
-runs the whole release path, waiting included, and prints the notes it would
-publish without creating anything.
+If a check fails, push the fix as a new commit whose subject starts the same way, such
+as `Release Quasar X.Y.Z (retry: fix clippy)`. That commit is then checked and released
+instead. A commit with any other subject is checked but not released.
 
-`tools/release.py` holds the logic of the Plan and release jobs (`plan`, `checked`, `wait`,
-`publish`, `self-test`). Tags and release pages created by the workflow's token start
-no further workflow runs.
+You can also start a release under **Actions → Full checks → Run workflow** on `main`
+with **release** ticked. That checks the newest commit and publishes its version if the
+tag is missing. With **dry_run** it goes through all the steps and prints the notes,
+but creates nothing.
+
+`tools/release.py` contains the logic of the Plan and release jobs. Tags and releases
+that the workflow creates don't start other workflows.

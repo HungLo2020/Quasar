@@ -8,7 +8,10 @@ hour.
 The editor saves text files in a normal Cargo project. Each step names the files
 it changed, so you can also do the same in a text editor.
 
-![The finished game in the editor](assets/first-2d-game-editor.png)
+The pictures on this page show a version with art of its own; yours starts with
+the art of the project template.
+
+![A platform game with its own art, open in the editor](assets/first-2d-game-editor.png)
 
 ## 1. Start a project
 
@@ -95,7 +98,7 @@ pub fn crawl(
         (&Beetle, &Start, &mut Heading, &mut Transform, &mut Sprite, &Touching),
         Without<Player>,
     >,
-    mut players: Query<(&mut Transform, &Start), With<Player>>,
+    mut players: Query<(&mut Transform, &mut Motion, &Start), With<Player>>,
     mut commands: Commands,
 ) {
     for (entity, transform) in &new {
@@ -110,8 +113,9 @@ pub fn crawl(
         }
         sprite.flip_x = heading.0 < 0.0;
         for entity in touching.iter() {
-            if let Ok((mut player, start)) = players.get_mut(*entity) {
+            if let Ok((mut player, mut motion, start)) = players.get_mut(*entity) {
                 player.translation = start.0;
+                motion.jump(); // appear there, instead of sliding
             }
         }
     }
@@ -125,10 +129,14 @@ pub fn register(app: &mut App) {
 
 Put a beetle in the level:
 
-1. Drag its image or sprite sheet into the scene, onto the ground.
+1. Drag its image or sprite sheet into the scene, onto the ground. If you have
+   no art yet, use `sprites/hero.sprites.json`.
 2. In the inspector, choose **Add component** and add `Beetle`.
 3. Add a `Collider` and turn on `trigger`, so that it detects the player without
    blocking them.
+
+The beetle ignores walls and gaps, so place it where the ground is flat for
+`reach` units to both sides.
 
 Press F5; the editor rebuilds the game first because the code has changed.
 Adjust `speed` in the inspector until it feels right. Ctrl+D duplicates the
@@ -196,7 +204,7 @@ Choose **File > Build finished game**, or run `cargo editor build`. The `dist`
 folder then contains the program, its scenes and its assets, without the editor.
 You can move the folder anywhere.
 
-![The finished game](assets/first-2d-game-level.png)
+![A finished level with a beetle, spikes and torches](assets/first-2d-game-level.png)
 
 ## Next steps
 

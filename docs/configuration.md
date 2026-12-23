@@ -1,10 +1,9 @@
 # Settings
 
-This page covers what a game remembers about its player's preferences, the options it
-takes on the command line, and where its files go. `quasar-storage` finds folders and
-saves files safely, and `quasar-config` merges settings from files, environment variables
-and the command line. Neither needs components. For saved games, see
-[whole games](whole-games.md).
+Quasar can save a player's preferences, parse command-line options and merge settings
+from files, environment variables and the command line. `quasar-storage` finds folders and
+saves files, and `quasar-config` does the rest. In `quasar` they are the features `storage`
+and `config`. For saved games, see [Scenes, levels and saves](whole-games.md).
 
 ## Saving settings
 
@@ -28,7 +27,9 @@ impl Default for Settings {
     }
 }
 
-let paths = GamePaths::discover(Some(Path::new(env!("CARGO_MANIFEST_DIR"))))?;
+// The project's folder during development, the game's own folder in a release build.
+let project = cfg!(debug_assertions).then_some(Path::new(env!("CARGO_MANIFEST_DIR")));
+let paths = GamePaths::discover(project)?;
 let file = paths.config.join("settings.json");
 let settings: Settings = match read_json(&file) {
     Ok(saved) => saved.unwrap_or_default(),
@@ -64,11 +65,17 @@ way.
 | `cache` | `data/cache` | Files the game can make again |
 | `shared_config` | `data/config/shared` | Settings that a launcher shares between games |
 
-The folders are inside the game's folder. A released game has its program in `app/bin`,
-and the game's folder is the one that contains `app`. During development it is the folder
-you pass to `discover`, or the program's own folder without one. A launcher can set
-`GAME_DIR` for the whole, and `GAME_APP_DIR`, `GAME_CONFIG_DIR`, `GAME_SAVE_DIR`,
-`GAME_CACHE_DIR` and `GAME_SHARED_CONFIG_DIR` for single folders.
+They are inside the game's folder, which `discover` finds like this:
+
+1. The folder in the environment variable `GAME_DIR`, which a launcher can set.
+2. If the program is in `app/bin`, the folder that contains `app`.
+3. The folder you pass. Pass one only during development: a path from
+   `CARGO_MANIFEST_DIR` doesn't exist on the player's computer.
+4. The program's own folder, for example that of a [finished
+   build](editor.md#building-the-finished-game).
+
+`GAME_APP_DIR`, `GAME_CONFIG_DIR`, `GAME_SAVE_DIR`, `GAME_CACHE_DIR` and
+`GAME_SHARED_CONFIG_DIR` move single folders.
 
 `ProgramPaths::discover("my-game")` returns the user's standard folders instead: the XDG
 folders on Linux, `Library` on macOS and `AppData` on Windows. Use it for a program that is

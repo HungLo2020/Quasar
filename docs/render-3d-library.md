@@ -234,7 +234,7 @@ player enters a cave.
 renderer.set_fog(Some(
     Fog::distance([0.6, 0.7, 0.8], 20.0, 120.0)
         .with_height(HeightFog { base: 0.0, density: 0.05, falloff: 0.3 }),
-));
+))?;
 ```
 
 `with_scattering` makes lights glow in the fog. More effects have a type each:

@@ -125,36 +125,12 @@ without GPU timers. Draw counts come from your own numbers through
 `FrameSample::with_renderer_stats`. Time limits only make sense on the machine
 they were set on.
 
-The example games have such a mode:
+Voxel Blocks has such a mode:
 
 ```sh
 cargo run --release -p voxel-blocks -- --benchmark --benchmark-frames 240 \
   --benchmark-file voxel-blocks.json
 ```
-
-### Comparing two versions
-
-`tools/benchmark_runs.py` runs commands several times and writes a comparison.
-List them in a file; `{output}` becomes the path of each run's results:
-
-```json
-{
-  "cases": [
-    { "name": "old", "command": ["./old/nightwatch", "--autoplay", "--no-audio", "--frames", "180", "--benchmark-file", "{output}"] },
-    { "name": "new", "command": ["./new/nightwatch", "--autoplay", "--no-audio", "--frames", "180", "--benchmark-file", "{output}"] }
-  ]
-}
-```
-
-```sh
-python3 tools/benchmark_runs.py --spec cases.json --output runs --repeats 3
-```
-
-### Budgets in the Quasar repository
-
-Some examples have a `budgets.json` with limits for tick time, memory and total
-time. `python3 tools/check_budgets.py --only voxel-blocks` builds the example
-and checks them.
 
 ## Timing one function
 

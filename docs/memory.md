@@ -1,10 +1,9 @@
 # Memory tools
 
 Most games need nothing from this page: `Vec`, `Box` and the standard allocator are fast.
-`quasar-memory` helps in a few specific cases. You want small handles to objects that come
-and go, buffers of several megabytes that are filled every frame, or a limit on how much
-memory textures or meshes may use. The crate has no dependencies and works with or without
-components.
+`quasar-memory` (feature `memory` of `quasar`) is for a few specific cases: small handles to
+objects that come and go, buffers of several megabytes that are filled every frame, and a
+limit on how much memory textures or meshes may use.
 
 ## Handles to objects
 

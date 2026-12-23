@@ -26,7 +26,12 @@ let picture = render_offscreen(&gpu, 1280, 720, |gpu, target| {
         model: Mat4::IDENTITY,
         material: LitMaterial::textured(&white),
     }];
-    let lighting = Lighting { ambient: [0.2; 3], lights: &[sun], ..Lighting::default() };
+    let lighting = Lighting {
+        ambient: [0.2; 3],
+        lights: &[sun],
+        output_color_space: ColorSpace::Srgb,
+        ..Lighting::default()
+    };
     let prepared = renderer.prepare(gpu, target, camera, lighting, &draws, PassOptions::default())?;
     Ok(vec![prepared.commands])
 })?;

@@ -7,6 +7,13 @@ program](desktop-programs.md). A game made of [components](components.md) uses
 `quasar::runtime::run_windowed`, which is built on the same runner; see [Apps and
 schedules](runtime.md).
 
+```toml
+[dependencies]
+quasar-app = { git = "https://github.com/HungLo2020/Quasar" }
+quasar-input = { git = "https://github.com/HungLo2020/Quasar" }
+quasar-window = { git = "https://github.com/HungLo2020/Quasar" }
+```
+
 ```rust
 use quasar_app::{AppConfig, AppContext, Application, DesktopApplication, Flow, run};
 use quasar_input::Key;

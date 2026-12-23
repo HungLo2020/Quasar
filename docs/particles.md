@@ -135,7 +135,7 @@ Appearance:
 
 ## Large effects
 
-One part of an effect can have 20,000 particles in the air. With `many: true`
+Each part of an effect can have 20,000 particles at a time. With `many: true`
 the GPU moves them and the limit is 1,048,576. GPU particles aren't sorted by
 distance, so they look best small or with `glow`, and they don't light up a
 [2D scene with lighting](tile-worlds.md).

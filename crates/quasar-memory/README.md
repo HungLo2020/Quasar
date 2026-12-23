@@ -1,6 +1,6 @@
 # quasar-memory
 
-Optional memory tools: small handles to objects that come and go, reusable buffers, and
+Small handles to objects that come and go, reusable buffers, and
 limits on how much memory a part of the game may use.
 
 ```rust

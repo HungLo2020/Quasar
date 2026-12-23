@@ -35,7 +35,7 @@ kind](content.md#object-kinds):
 {
   "like": "door",
   "components": {
-    "Light": { "kind": "Point" },
+    "Light": { "kind": "point" },
     "Flickers": { "low": 0.2, "high": 1.5 }
   }
 }

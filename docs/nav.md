@@ -30,17 +30,23 @@ This guard follows the entity named `player`:
 }
 ```
 
-From code, use `go_to`, `follow` and `stop`. `AgentState` says how it is going:
+From code, use `go_to`, `follow` and `stop`. `AgentState` reports the progress. This
+guard walks back and forth between two places:
 
 ```rust
-fn patrol(mut guards: Query<(&mut Agent, &AgentState)>) {
-    for (mut guard, state) in &mut guards {
-        if state.status == AgentStatus::Arrived {
-            guard.go_to(Vec3::new(8.0, 0.0, -state.goal.z));
+fn patrol(mut guards: Query<(&mut Agent, &AgentState, &Transform)>) {
+    for (mut guard, state, at) in &mut guards {
+        if matches!(state.status, AgentStatus::Idle | AgentStatus::Arrived) {
+            let x = if at.translation.x > 0.0 { -8.0 } else { 8.0 };
+            guard.go_to(Vec3::new(x, 0.0, 0.0));
         }
     }
 }
 ```
+
+The status can stay `Arrived` for a few ticks after a new `go_to`, until the first
+search is done. That is why `patrol` looks at the position and not at
+`state.goal`.
 
 | `AgentStatus` | |
 |---|---|

@@ -13,10 +13,12 @@ This page is about sprites and cameras. Related pages:
 
 ## Setup
 
-Turn on the feature `render` in `quasar` and add the standard renderer:
+Turn on the feature `render` in `quasar`, then set the asset folder and add the
+standard renderer, in this order:
 
 ```rust
-app.add_plugins((ComponentsPlugin, StandardRenderPlugin::default()));
+app.insert_resource(AssetRoot::folder("assets"));
+app.add_plugins(StandardRenderPlugin::default());
 ```
 
 A camera with an orthographic projection shows the X and Y plane. `height` is
@@ -186,6 +188,9 @@ canvas.text([8.0, 8.0], "SCORE 1200", 1.0, [255; 4]);
 let mut renderer = Renderer2D::headless()?;
 let pixels = renderer.render_to_image(&canvas, &textures)?; // RGBA, 320 x 180
 ```
+
+`Image::load_png` needs the feature `png` of `quasar-render-2d`. Through `quasar`,
+turn on `jpeg`, which includes it.
 
 For a window, create the renderer with `Renderer2D::for_window(window, size,
 options)`, call `present(&canvas, &textures)` every frame and `resize` when the

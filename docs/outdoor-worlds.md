@@ -189,12 +189,23 @@ and `ambient` are ignored.
 | Field | |
 |---|---|
 | `day`, `sunset`, `night` | Colors at the `top` and the `horizon`, and the `ambient` light |
-| `bodies` | Sun, moons and planets; the first one also sets day and night. Default: a sun and a moon |
+| `bodies` | Up to 6 [suns and moons](#suns-and-moons); the first one also sets day and night. Default: a sun and a moon |
 | `stars`, `clouds`, `cloud_color` | Amounts from 0 to 1, and the color of clouds |
 | `picture` | Panorama, twice as wide as high, that replaces the drawn sky |
 | `haze` | Distance at which the horizon color hides everything (default `5000`, `0` is off) |
 | `turn` | Rotation in degrees; at 0 the sun rises at +X |
 | `shadows`, `shadow_distance` | Shadows, and how far from the camera they reach (default `150`; shorter is sharper) |
+
+#### Suns and moons
+
+Each entry of `bodies` has a `color`, a `size` in degrees, and a `light` that it casts
+on the scene. `behind` is how many hours it rises after the sun, `tilt` how far its
+path leans from the zenith in degrees, `glow` the halo around it, and `phase` how much
+of it is lit. This sky has a sun and a large red moon that rises six hours later:
+
+```json
+"Sky": { "bodies": [ {}, { "color": [1, 0.4, 0.3], "size": 8, "light": 0.2, "glow": 0.1, "behind": 6 } ] }
+```
 
 ### Time of day
 
@@ -234,7 +245,8 @@ minute) and a `thunder` sound.
 
 Weather has no effect on gameplay by itself. `WeatherNow`, on the same entity,
 has the current blend, such as `now.rain`. The `Wind` resource has the wind's
-velocity, which plants, waves and particles follow.
+velocity, which plants, waves and particles follow. Its speed comes from the kind of
+weather and its direction from `Weather::wind_from`, in degrees (0 is −Z, 90 is +X).
 
 ## Water
 
@@ -273,8 +285,8 @@ speed. `InLiquid` tells how deep an entity is, and the message `LiquidTouched`
 is sent when it enters or leaves the water.
 
 The system parameter `Waters` answers for any place. `waters.surface(x, z)`
-returns the height including waves, and `waters.depth(point)` how far under water
-a point is. Set the `WaterQuality` resource to `Low` to reflect only the sky.
+returns the height including waves, with the water's entity, and `waters.depth(point)`
+how far under water a point is. Set the `WaterQuality` resource to `Low` to reflect only the sky.
 
 ## Changing the world during play
 

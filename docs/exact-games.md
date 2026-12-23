@@ -118,7 +118,7 @@ app.add_plugins(MultiplayerPlugin {
 it in tests and while you develop a format. There is one for save formats too,
 in `quasar::systems::saves`.
 
-## Is it still the same?
+## Comparing two versions
 
 The `check` feature compares two versions of a game after every tick. It looks
 at every registered component of every entity and at every block and light

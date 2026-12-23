@@ -2,14 +2,20 @@
 
 The crates under [block worlds](block-worlds.md) can be used without components, in
 your own loop or your own renderer. They store voxels, edit and query them, spread
-light, turn chunks into triangles, decide what is visible and draw it. They
-are made for three kinds of game:
+light, turn chunks into triangles, decide what is visible and draw it. If a
+`VoxelWorld` component does what you need, use that instead.
 
-- worlds of cubic blocks,
-- smooth terrain that can be dug and built up,
-- ships and vehicles made of blocks, which move and turn freely.
+Where to start depends on what you are making:
 
-If a `VoxelWorld` component does what you need, use that instead.
+| For | Use |
+|---|---|
+| A block world in your own loop | [`Voxels`](#a-running-world-in-your-own-loop), which has all the parts built in, and a [renderer](#drawing) |
+| Smooth terrain to dig in | A `Dense` density [channel](#chunks-and-channels), [brushes](#edits), the `SurfaceNetsExtractor` [mesher](#meshing), and `LodSelector` for the [distance](#visibility-and-streaming) |
+| Ships made of blocks | [`Grid`](#grids-that-move) and [`GridLight`](#light-on-moving-grids) |
+| Your own block engine | [Chunks](#chunks-and-channels), [light](#light), [meshing](#meshing) and [visibility](#visibility-and-streaming), separately |
+
+[Voxel Drift](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-drift)
+does the second and third.
 
 ## The crates
 
@@ -38,7 +44,7 @@ doesn't need an ECS or a GPU:
 
 ```rust
 use quasar::math::{IVec3, Vec3};
-use quasar::voxel_world::live::{BlockSet, MeshReader, Viewer, VoxelSetup, Voxels, VoxelsConfig};
+use quasar::voxel_world::live::{BlockSet, MeshReader, MeshUpdate, Viewer, VoxelSetup, Voxels, VoxelsConfig};
 
 let blocks = BlockSet::from_toml(
     r##"
@@ -58,9 +64,16 @@ world.set(IVec3::new(3, 4, 5), "stone")?;
 // Each frame:
 world.mesh(eye);
 for (chunk, update) in meshes.take() {
-    // Upload it, or remove the chunk from your renderer.
+    match update {
+        MeshUpdate::Show { mesh: Some(mesh), .. } => { /* upload it */ }
+        _ => { /* remove the chunk from your renderer */ }
+    }
 }
 ```
+
+`load` and `mesh` work in the background, so the first meshes arrive after a few
+frames. The [voxel renderer](#drawing) draws them. A material number in a mesh is an
+index into `world.blocks().tiles`, so make its `VoxelMaterials` from those.
 
 Everything on [block worlds](block-worlds.md) about the block file, edits, saving and
 your own terrain applies to it. The rest of this page is about the parts
@@ -264,8 +277,6 @@ of entering a cell and what a cell emits.
 - `links` connects distant cells, for portals.
 - If your levels aren't in a `Volume`, implement `LevelField` and `FieldRules` and use the
   methods that end in `_in`.
-- `remove`, `pull_in` and `run` perform single steps, to reproduce another
-  engine's results exactly.
 - Return the smallest possible cost from `min_cost` if it is above 0. It lets the fill
   skip most neighbors.
 
@@ -576,6 +587,11 @@ documented in
 
 Call `ProgramSource::shared` on programs that you use every frame, so that their source is
 hashed only once.
+
+wgpu validates every indirect draw, also in release builds. If you draw many thousand
+steps per frame, leave `InstanceFlags::VALIDATION_INDIRECT_CALL` out of the flags of
+your `InstanceDescriptor`, or start the game with `WGPU_VALIDATION_INDIRECT_CALL=0`.
+Wrong arguments from your own shaders then reach the driver unchecked.
 
 ### Distant terrain
 

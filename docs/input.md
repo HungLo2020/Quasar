@@ -8,19 +8,20 @@ components](#without-components) too.
 
 ## Reading keys
 
-`Input` wraps a `FrameInput`, so the methods are on `input.0`:
+`Key` and the other input types need the `input` feature of `quasar`. `Input` wraps a
+`FrameInput`, so the methods are on `input.0`:
 
 ```rust
-fn fly(input: Res<Input>, mut ships: Query<&mut Transform, With<Camera>>) {
-    let axis = |plus, minus| f32::from(input.0.held(plus)) - f32::from(input.0.held(minus));
-    for mut ship in &mut ships {
-        ship.translation.x += 0.1 * axis(Key::KeyD, Key::KeyA);
+fn walk(input: Res<Input>, mut characters: Query<&mut Character>) {
+    let right = f32::from(input.0.held(Key::KeyD)) - f32::from(input.0.held(Key::KeyA));
+    for mut character in &mut characters {
+        character.walk.x = 5.0 * right;
         if input.0.pressed(Key::Space) {
-            println!("boost!");
+            character.jump = 6.0;
         }
     }
 }
-app.add_systems(FixedTick, fly);
+app.add_systems(FixedTick, walk);
 ```
 
 | | Keyboard | Mouse | Any `Button` |
@@ -39,8 +40,8 @@ letter, use [`display_name_for_layout`](#showing-the-right-button).
 
 Other things on the snapshot:
 
-- `cursor_physical()`: the pointer in physical window pixels, or `None` outside the
-  window.
+- `cursor_physical()`: the pointer in physical pixels from the top left of the window, or
+  `None` outside it.
 - `relative_motion()`: how far the mouse moved, for mouse look. [Capture the
   cursor](windows.md#capturing-the-cursor) first.
 - `scroll_lines()` and `scroll_pixels()`: mouse wheels report lines, touchpads
@@ -112,8 +113,9 @@ Mouse movement and the wheel can't be bound to actions.
 }
 ```
 
-For a controls screen, wait for a button and replace the binding. `ActionBindings::set`
-takes effect from the next frame:
+For a controls screen, wait for a button and replace the binding. Run a system like this
+one only while the screen is waiting, or every button that the player presses ends up on
+`jump`. `ActionBindings::set` takes effect from the next frame:
 
 ```rust
 use quasar::input::Binding;
@@ -144,15 +146,23 @@ gamepad, and `format_prompt` fills in the binding for it:
 ```rust
 use quasar::input::{DeviceFamily, InputDevice};
 
-fn show_prompt(input: Res<Input>, actions: Res<ActionBindings>, mut labels: Query<&mut UiLabel>) {
-    if input.0.active_device_changed() {
-        let family = match input.0.last_active_device() {
-            Some(InputDevice::Gamepad) => DeviceFamily::Xbox,
-            _ => DeviceFamily::KeyboardMouse,
-        };
-        for mut label in &mut labels {
-            // "Press Space to jump" or "Press A to jump"
-            label.text = actions.get().format_prompt("Press {jump} to jump", family);
+#[derive(Component)]
+struct JumpPrompt;
+
+fn show_prompt(
+    input: Res<Input>,
+    actions: Res<ActionBindings>,
+    mut prompts: Query<&mut UiLabel, With<JumpPrompt>>,
+) {
+    let family = match input.0.last_active_device() {
+        Some(InputDevice::Gamepad) => DeviceFamily::Xbox,
+        _ => DeviceFamily::KeyboardMouse,
+    };
+    // "Press Space to jump" or "Press A to jump"
+    let text = actions.get().format_prompt("Press {jump} to jump", family);
+    for mut label in &mut prompts {
+        if label.text != text {
+            label.text = text.clone();
         }
     }
 }
@@ -231,8 +241,8 @@ app.world_mut().resource_mut::<VirtualInput>().apply(&command);
 
 - **An action does nothing.** Check that `ActionBindings` was inserted before
   `run_windowed`, and the action's name.
-- **Keys stick or are lost when switching windows.** They aren't: when the window loses
-  focus, everything is released. If the game should pause, watch
+- **A held key stops working after switching windows.** Everything is released when the
+  window loses focus, so the player has to press it again. To pause the game there, watch
   `WindowState::focused`.
 - **Mouse look stops after switching windows.** The cursor is released on focus loss.
   [Capture it again](windows.md#capturing-the-cursor).

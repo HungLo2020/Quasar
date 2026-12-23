@@ -17,6 +17,7 @@ This is a pause menu in a scene file. It starts hidden:
 
 ```json
 { "id": "menu", "components": {
+    "PauseMenu": {},
     "UiPanel": { "align": "stretch", "menu": true },
     "UiPlace": { "anchor": "center", "hidden": true } } },
 { "id": "title", "parent": "menu", "components": {
@@ -27,17 +28,29 @@ This is a pause menu in a scene file. It starts hidden:
     "UiButton": { "text": "Resume", "action": "resume" } } }
 ```
 
-Controls send a `UiAction` message with the name in their `action` field and keep
-their value in their own component:
+`PauseMenu` is a component of your own that marks the menu, so that a system can find
+it. Controls send a `UiAction` message with the name in their `action` field and
+keep their value in their own component:
 
-<!-- sample: #[derive(Resource)] struct Settings { volume: f32 } #[derive(Component)] struct PauseMenu; -->
+<!-- sample: #[derive(Resource)] struct Settings { volume: f32 } -->
 ```rust
+use serde::{Deserialize, Serialize};
+
+#[derive(Component, Default, Serialize, Deserialize)]
+struct PauseMenu {} // the braces are what `{}` in the scene file needs
+
 fn pause_menu(
+    input: Res<Input>,
     mut actions: MessageReader<UiAction>,
     sliders: Query<&UiSlider>,
     mut menus: Query<&mut UiPlace, With<PauseMenu>>,
     mut settings: ResMut<Settings>,
 ) {
+    if input.0.pressed(Key::Escape) {
+        for mut place in &mut menus {
+            place.hidden = !place.hidden;
+        }
+    }
     for action in actions.read() {
         if action.clicked("resume") {
             for mut place in &mut menus {
@@ -49,7 +62,13 @@ fn pause_menu(
         }
     }
 }
+
+app.register_component::<PauseMenu>();
+app.add_systems(Frame, pause_menu);
 ```
+
+The menu takes the input, but the game behind it goes on. [Pausing](whole-games.md#pausing)
+shows how to stop it.
 
 To change what is shown, change the components: set a label's `text`, a bar's
 `value` or a place's `hidden`.
@@ -91,7 +110,8 @@ A `UiPanel` arranges its children with a `layout`: `column` (default), `row`,
 - `gap` between children and `padding` around them
 - `color`, `border`, `border_color` and `radius` for the background
 - `image` for a picture as background, with `slice` for borders that keep their
-  size when it stretches
+  size when it stretches. `color` tints it and is nearly black by default, so set it
+  to `[1, 1, 1, 1]`. The same goes for the `image` and the blue `color` of a `UiButton`
 - `scroll` to scroll what doesn't fit with the mouse wheel, and `scroll_bar`, a
   width, to show a bar that can be dragged
 - `menu`, see [Menus](#menus-and-input)
@@ -128,7 +148,8 @@ when the mouse or the keyboard focus stays on it.
 
 A visible panel with `menu` set takes over the input:
 
-- The arrow keys, Tab, Enter and a gamepad move between its controls.
+- The arrow keys, Tab and Enter work its controls, and so does a gamepad (feature
+  `gamepads`).
 - The mouse cursor is released.
 - The game gets no input except Escape and the gamepad's Start button, so that it
   can close the menu.
@@ -155,8 +176,9 @@ or a hand of cards. Players can drag stacks between them.
     "UiSlots": { "stacks": "player", "count": 8, "columns": 8, "selected": 0 } } }
 ```
 
-`stacks` names the entity whose items are shown. In code, set `entity` instead,
-for example when the player opens a chest. `first` and `count` select a range of
+`stacks` is the name of the entity whose items are shown: the `name` of a node in
+the scene file, not its `id`. In code, set `entity` instead, for example when the
+player opens a chest. `first` and `count` select a range of
 its slots.
 
 Your game stores the items in a component of its own. Add a `UiStacks` to the same
@@ -254,8 +276,8 @@ app.insert_resource(UiSettings {
 ```
 
 `font` is a `.ttf`, `.otf` or BMFont `.fnt` file in the asset folder. The default is
-DejaVu Sans, which also fills in for letters missing from a [picture
-font](text.md#picture-fonts). `size` is the window size at which one point is one
+DejaVu Sans, which also fills in for characters missing from a [bitmap
+font](text.md#bitmap-fonts). `size` is the window size at which one point is one
 pixel. Multiply the size of the whole UI with `scale`, for an option in your
 settings menu. `focus_color` is the outline around the focused control.
 

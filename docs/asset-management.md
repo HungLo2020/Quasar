@@ -23,7 +23,7 @@ source changes or the game restarts.
 
 ## Shipping one packed file
 
-`ZipSource` reads a zip file without unpacking it:
+`ZipSource` (feature `zip`) reads a zip file without unpacking it:
 
 ```rust
 use quasar::assets::{AssetFiles, ZipSource};
@@ -76,7 +76,7 @@ folder of the game. Packs that add blocks, items or creatures are described in
 
 `AssetRoot` has `read`, `read_text`, `exists` and `list`. For files you use all the time,
 keep the result in an `AssetCache`. You can call `get` every frame: it reads the file the
-first time and after a change.
+first time and after a change, and `is_new` is true when it did.
 
 ```rust
 use quasar::assets::AssetCache;
@@ -94,10 +94,9 @@ fn show_quest(root: Res<AssetRoot>, mut quests: ResMut<Quests>) {
         Ok(Quest { lines: text.lines().map(str::to_string).collect() })
     });
     match quest.content {
-        Ok(quest) => println!("{}", quest.lines.join("\n")),
-        // Report a mistake once, not every frame.
+        Ok(intro) if quest.is_new => println!("{}", intro.lines.join("\n")),
         Err(error) if quest.is_new => eprintln!("intro: {error}"),
-        Err(_) => {}
+        _ => {}
     }
 }
 ```

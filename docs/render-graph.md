@@ -19,15 +19,15 @@ If you only want fog, bloom or color changes, use a
 | `Shadows` | Shadow maps |
 | `Reflections` | Only while a [`ReflectionProbe`](realistic-lighting.md) is updated: the scene is drawn into the probe |
 | `Solid` | Solid objects. The target is cleared first |
-| `AfterSolid` | Drawing that reads the depth of solid objects: ambient occlusion, decals |
-| `SeeThrough` | Transparent objects, sprites and text, sorted from far to near |
-| `AfterSeeThrough` | Particles, weather, outlines |
-| `Post` | Tone mapping, bloom, shader packs |
+| `AfterSolid` | Drawing that reads the depth of solid objects: ambient occlusion, the sky, outlines, sun rays |
+| `SeeThrough` | Transparent objects, water, tile maps, sprites, particles and text, sorted by layer and then from far to near |
+| `AfterSeeThrough` | Rain and snow |
+| `Post` | 2D light, shader packs, bloom, tone mapping |
 
 The UI is drawn after the last step.
 
-The code that draws in these steps is split into *parts*. The built-in parts
-run in this order within each step:
+The code that draws in these steps is split into *parts*. Within a step, parts run
+in the order of their number:
 
 | Part | Order | Part | Order |
 |---|---|---|---|
@@ -80,6 +80,7 @@ impl StandardPart for Cubes {
                 material: LitMaterial::textured(&self.white),
             })
             .collect();
+        self.renderer.set_fog(ctx.fog())?;
         let prepared = self.renderer.prepare(
             ctx.gpu,
             ctx.target,
@@ -104,7 +105,8 @@ StandardParts::of(app.world_mut()).add(5, "cubes", |gpu| {
 });
 ```
 
-`PassOptions::load()` keeps what earlier parts drew. Any code that makes wgpu
+`PassOptions::load()` keeps what earlier parts drew, and `set_fog` fades the cubes
+into the scene's fog, which isn't added for you. Any code that makes wgpu
 command buffers works in place of `renderer`; hand them to `ctx.submit`.
 
 `StepContext` has what a part needs to match the rest of the scene:

@@ -20,6 +20,7 @@ load:
 ```rust
 use quasar::world::{Budget, Cell, Neighborhood, StreamConfig, Streamer, TicketKind};
 
+// 32 is the largest radius a ticket can have; see "Tickets and levels" for the 2.
 let mut config = StreamConfig::new(Neighborhood::Columns, 32, 2);
 config.budget = Budget { loads_per_update: 4, unloads_per_update: 16, ..Budget::default() };
 let mut streamer = Streamer::new(config);

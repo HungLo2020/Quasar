@@ -11,11 +11,11 @@ If you are new, read [Cellar Key](https://github.com/HungLo2020/Quasar/tree/main
 | Example | Read it for |
 |---|---|
 | [Cellar Key](https://github.com/HungLo2020/Quasar/tree/main/examples/cellar-key) | Menus, loading screens, pausing, several scenes, saved games and multiplayer ([guide](whole-games.md)) |
-| [Island Chase](https://github.com/HungLo2020/Quasar/tree/main/examples/island-chase) | A 2D game from a map made in Tiled, where the scene file does most of the work ([guide](components.md)) |
+| [Island Chase](https://github.com/HungLo2020/Quasar/tree/main/examples/island-chase) | A 2D game on a [Tiled](https://www.mapeditor.org) map, where the scene file does most of the work ([guide](components.md)) |
 | [Delve](https://github.com/HungLo2020/Quasar/tree/main/examples/delve) | A generated 2D world of 8,400 by 2,400 tiles, with digging, lighting, liquids and pathfinding enemies ([guide](tile-worlds.md)) |
 | [Outpost](https://github.com/HungLo2020/Quasar/tree/main/examples/outpost) | Inventory, chests, crafting, and building with snapping walls ([slots](game-ui.md#item-slots)) |
 | [Terra Nova](https://github.com/HungLo2020/Quasar/tree/main/examples/terra-nova) | Endless terrain, weather, water, plants, a rover and rafts ([outdoor worlds](outdoor-worlds.md), [vehicles](vehicles.md)) |
-| [Sunroom](https://github.com/HungLo2020/Quasar/tree/main/examples/sunroom) | PBR materials, bounced light and reflections, each with a key to turn it off ([guide](realistic-lighting.md)) |
+| [Sunroom](https://github.com/HungLo2020/Quasar/tree/main/examples/sunroom) | PBR materials, bounced light and reflections, with keys that turn each lighting effect off ([guide](realistic-lighting.md)) |
 | [Voxel Blocks](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-blocks) | A block game with saved worlds, a second dimension, creatures, multiplayer and its own editor ([guide](block-worlds.md#a-complete-game)). It is also the voxel stress test |
 
 ## Games without the ECS
@@ -45,7 +45,7 @@ for the editor's tests ([guide](editor.md)). To start a game, use
 
 | File | What it shows | Run it |
 |---|---|---|
-| [hello.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar/examples/hello.rs) | The smallest game on the engine | `cargo run -p quasar --features tools --example hello` |
+| [hello.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar/examples/hello.rs) | The smallest app: three balls that bounce, printed as text without a window | `cargo run -p quasar --features tools --example hello` |
 | [own_loop.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-runtime/examples/own_loop.rs) | A game with its own loop and data that drives the runtime | `cargo run -p quasar-runtime --example own_loop` |
 | [framebuffer.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-2d/examples/framebuffer.rs) | Showing a software-rendered image | `cargo run -p quasar-render-2d --features native --example framebuffer` |
 | [with_2d.rs](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-3d/examples/with_2d.rs) | 3D and 2D in one frame, with your own window loop | `cargo run -p quasar-render-3d --example with_2d` |

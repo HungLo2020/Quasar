@@ -23,7 +23,9 @@ Turn on the feature `multiplayer` and add the plugin:
 app.add_plugins(MultiplayerPlugin::default());
 ```
 
-Then make four changes to a single-player game.
+Open your scenes with [`Scenes`](whole-games.md#changing-scenes), so that players
+who join load the same ones as the host. Then make four changes to a
+single-player game.
 
 **1. Mark what is shared.** Put `EachPlayer` on the player; everyone who joins
 gets a copy of that entity and its children. Put `Shared` on everything that
@@ -35,14 +37,16 @@ nothing, because every computer loads it from the scene.
 { "id": "cat", "components": { "Shared": {}, "Character": {}, "Transform": {} } }
 ```
 
-**2. Put the player's input into a component.** Register it with
-`add_player_input`, which sends it to the host. Fill it only for the local player,
+**2. Put the player's input into a component.** `add_player_input` sends it to the
+host. To use it in a scene file as above, also [register
+it](components.md#your-own-components) like any other component. Fill it only for the local player,
 which is marked `Mine`:
 
 ```rust
 use serde::{Deserialize, Serialize};
 
 #[derive(Component, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Steering { x: f32, z: f32 }
 
 fn steer(input: Res<Input>, mut mine: Query<&mut Steering, With<Mine>>) {
@@ -76,7 +80,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Component, Clone, Default, Serialize, Deserialize)] struct Steering { x: f32, z: f32 }
 fn steer() {} fn walk() {} fn open_doors() {} -->
 ```rust
-app.add_player_input::<Steering>()
+app.register_component::<Steering>()
+    .add_player_input::<Steering>()
     .add_systems(FixedTick, (steer, walk, open_doors.run_if(decides)).chain());
 ```
 
@@ -118,7 +123,7 @@ By default up to 8 can play, including the host. Change
   the host disagrees. Everything else is shown slightly in the past, so it moves
   smoothly even when packets are lost.
 - **Components** of shared entities are sent when they change. Your own
-  components must be [registered](scenes.md), as for scene files.
+  components must be [registered](components.md#your-own-components), as for scene files.
 - **Block worlds, tile worlds and terrain** with `Shared` are generated on every
   computer from the same seed. Only changes are sent.
 - **Scenes and levels:** when the host opens a scene, everyone goes there. Players
@@ -173,7 +178,7 @@ Always check requests on the host. A modified game can send anything.
 
 | To | Do |
 |---|---|
-| Hide a first-person player's body from that player only | `SeenByOthers` on the mesh |
+| Hide a first-person player's body from that player only | `"SeenByOthers": null` on the mesh |
 | Keep a component from being sent | `"Shared": { "except": ["Loot"] }` |
 | Send only what is near each player | `MultiplayerSettings::reach`, or `"reach": 40` on one entity |
 | Send something at any distance | `"Shared": { "everywhere": true }`. Block worlds need it if you set a reach |

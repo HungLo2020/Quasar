@@ -1,7 +1,7 @@
 # quasar-process
 
 Runs other programs from [Quasar](../../README.md) tools: output line by line, input, a
-time limit, and cancelling that also stops everything the program started.
+time limit, and stopping that also ends everything the program started.
 
 ```rust,no_run
 use quasar_process::Run;

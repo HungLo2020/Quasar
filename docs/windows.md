@@ -73,11 +73,14 @@ fn look(
     if input.0.pressed(Key::Escape) {
         window.capture_cursor(false);
     }
-    let (x, _) = input.0.relative_motion();
-    for mut camera in &mut cameras {
-        camera.rotation *= Quat::from_rotation_y(-0.002 * x as f32);
+    if state.cursor_captured {
+        let (x, _) = input.0.relative_motion();
+        for mut camera in &mut cameras {
+            camera.rotation *= Quat::from_rotation_y(-0.002 * x as f32);
+        }
     }
 }
+app.add_systems(Frame, look);
 ```
 
 The cursor is released when the window loses focus, so the player can always leave.
@@ -91,12 +94,15 @@ Save the size when the game quits, and use it in the next `WindowConfig`:
 
 ```rust
 fn remember(size: Res<WindowSize>, state: Res<WindowState>) {
-    let logical = (
-        (f64::from(size.width) / size.scale_factor) as u32,
-        (f64::from(size.height) / size.scale_factor) as u32,
-    );
-    // Write `logical` and `state.fullscreen` to the player's settings.
+    if !state.fullscreen {
+        let logical = (
+            (f64::from(size.width) / size.scale_factor) as u32,
+            (f64::from(size.height) / size.scale_factor) as u32,
+        );
+        // Write `logical` to the player's settings.
+    }
 }
+app.add_systems(Shutdown, remember);
 ```
 
 [Settings](configuration.md#saving-settings) shows how to store them. A program that

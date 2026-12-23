@@ -36,8 +36,8 @@ In the editor, use **Add > Realistic light**.
 |---|---|---|
 | `sky_light` | `1` | Ambient light from the sky |
 | `reflections` | `1` | Reflections of the sky and of probes |
-| `screen_reflections` | `1` | Reflections of what is on the screen |
-| `occlusion` | `1` | Ambient occlusion: how dark corners and contact points get |
+| `screen_reflections` | `1` | Reflections of what is on the screen, up to 1 |
+| `occlusion` | `1` | Ambient occlusion: how dark corners and contact points get, up to 1 |
 | `occlusion_reach` | `1` | How far that darkening extends, in world units |
 | `tone` | `natural` | Tone mapping, as in [`Look`](rendering-3d.md) |
 
@@ -46,6 +46,9 @@ In the editor, use **Add > Realistic light**.
 A `Sky` (feature `sky`) gives the best result, because surfaces then reflect it and take
 their ambient color from it. Without one, both come from the camera's
 `ambient`.
+
+Colors of meshes, textures and the camera stay sRGB, as without `Lighting3d`. Only
+a `Light`'s `color` is now linear.
 
 ### Set light intensities again
 
@@ -94,8 +97,9 @@ commands.spawn((
 For plain surfaces there are `Material::metal(roughness)` and
 `Material::rough(roughness)`.
 
-Materials also work without `Lighting3d`. Surfaces then get highlights from
-lights but no reflections, so metal looks dull.
+Materials also work without `Lighting3d`, but only roughly. Surfaces then get
+highlights and no reflections, so metal looks dull. Roughness and metal maps count
+with their average value, and occlusion maps are ignored.
 
 ### Material files
 
@@ -143,7 +147,7 @@ moving lights and opening doors work without baking.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `strength` | `1` | Multiplies the bounced light |
+| `strength` | `1` | From 0, only the even light of the sky, to 1, only bounced light |
 | `spacing` | `2` | Distance between grid points |
 | `area` | `[0, 0, 0]` | Size of the grid's box around the entity. Zero makes the grid follow the camera |
 
@@ -152,7 +156,7 @@ points across, and a wall must be thicker than a tenth of the spacing or light
 leaks through it. The grid holds up to 16,384 points; a larger `area` gets a
 wider spacing to fit.
 
-Things to know:
+Limits:
 
 - Meshes, unskinned models, terrain and emissive surfaces reflect light.
   Characters, plants and water receive it but don't reflect it. Block worlds
@@ -190,7 +194,7 @@ set `size` to the room's size:
 |---|---|---|
 | `size` | `[10, 4, 10]` | The box in which surfaces use this probe |
 | `blend` | `0.2` | Width of the soft edge around the box. Keep it thinner than the walls |
-| `strength` | `1` | Multiplies the reflections |
+| `strength` | `1` | From 0, only the sky's reflection, to 1, only the probe's |
 | `refresh` | `changes` | `once`; `changes`, when lights or meshes in the box change; or `always`, for rooms where characters should be reflected |
 
 A probe draws the scene again for each of its six sides, one side per frame, so

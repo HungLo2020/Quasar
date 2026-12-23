@@ -25,13 +25,20 @@ changes:
 ```rust
 use quasar::tools::CvarChanged;
 
-fn apply_fov(cvars: Res<Cvars>, mut changes: MessageReader<CvarChanged>) {
-    for change in changes.read() {
-        if change.name == "r_fov" {
-            println!("field of view: {:?}", cvars.float("r_fov"));
+fn apply_fov(
+    cvars: Res<Cvars>,
+    mut changes: MessageReader<CvarChanged>,
+    mut cameras: Query<&mut Camera>,
+) {
+    if changes.read().any(|change| change.name == "r_fov") {
+        for mut camera in &mut cameras {
+            if let Projection::Perspective { fov_y, .. } = &mut camera.projection {
+                *fov_y = cvars.float("r_fov").unwrap_or(70.0) as f32;
+            }
         }
     }
 }
+app.add_systems(Frame, apply_fov);
 ```
 
 The flags restrict who can change it:
@@ -60,9 +67,10 @@ for error in errors {
 
 ## Console
 
-Lines reach the console through [remote control](#remote-control) or from your own screen.
-Quasar has no on-screen console. To make one, take the text from a [text box](game-ui.md),
-pass it to `Console::exec`, and show `Console::log`:
+Lines reach the console through [remote control](#remote-control) or from a system. No
+plugin shows it on the screen. To make an in-game console, take the text from a [text
+box](game-ui.md), pass it to `Console::exec` and show `Console::log`. The [UI
+library](ui.md#console) has an overlay with history and completion.
 
 ```rust
 use quasar::tools::Console;
@@ -199,7 +207,7 @@ A script asks for it with `{"cmd":"query","name":"bots"}`. Quasar's plugins add 
 | `scene.capture` | `name` | The entities that came from scenes, as a scene |
 | `scene.inspect` | `id` | The components of one of them, by its id in the scene |
 | `scenes` | | Open scenes and loading progress |
-| `behaviours` | `entity` or `measure` | [Behaviors](behaviours.md) and how long they take |
+| `behaviours` | `entity` or `measure` | [Behaviours](behaviours.md) and how long they take |
 | `content` | `table`, `id` | [Content](content.md) packs and tables, or one record |
 | `content.reload` | | Reads the content again |
 | `saves` | | Saved games |
@@ -207,5 +215,10 @@ A script asks for it with `{"cmd":"query","name":"bots"}`. Quasar's plugins add 
 | `voxel.inspect` | `cell`, or `origin` and `direction` | The block there, or the first one that a ray hits |
 
 The `reflect` queries need `ReflectRemotePlugin` and the `scene.*` ones
-`quasar::scene::remote::SceneRemotePlugin`. The others come with their plugins. The editor
-has [more commands](editor-automation.md) of its own.
+`quasar::scene::remote::SceneRemotePlugin`. The others come with their plugins.
+
+A game made from the template adds `RemoteControlPlugin` last, so with `--remote` it
+answers only the `scene.*` queries. For the `reflect` ones, add `ReflectRemotePlugin` after
+it in `game/src/main.rs`.
+
+The editor has [queries of its own](editor-automation.md#remote-control).

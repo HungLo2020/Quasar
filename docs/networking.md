@@ -239,7 +239,7 @@ player who hosts runs the same code as one who joins. `pump` updates both.
 `ListenLink::with_conditions` simulates latency, jitter, loss and duplicate
 packets with a seed, for tests that are the same on every run. `MemoryNetwork`
 does it for any number of endpoints, and works with `quasar-net` too. `Delayed`
-wraps a real transport to make it worse.
+adds latency and packet loss to a real transport.
 
 ## Byte streams
 

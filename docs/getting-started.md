@@ -14,6 +14,10 @@ sudo apt install build-essential pkg-config libasound2-dev libudev-dev \
     libwayland-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-0
 ```
 
+The game also needs a graphics driver with Vulkan. In a virtual machine or on a
+server without a graphics card, install Mesa's software driver with `sudo apt
+install mesa-vulkan-drivers`.
+
 Then install the project tool, which is also the editor:
 
 ```sh
@@ -126,7 +130,7 @@ use quasar::input::Key;
 use quasar::math::Vec3;
 use quasar::prelude::*;
 
-fn walk(input: Res<Input>, mut players: Query<(&Player, &mut Character, &CharacterState)>) {
+pub fn walk(input: Res<Input>, mut players: Query<(&Player, &mut Character, &CharacterState)>) {
     let axis = |plus, minus| f32::from(input.0.held(plus)) - f32::from(input.0.held(minus));
     for (player, mut character, state) in &mut players {
         let direction = Vec3::new(axis(Key::KeyD, Key::KeyA), 0.0, axis(Key::KeyS, Key::KeyW));
@@ -137,7 +141,7 @@ fn walk(input: Res<Input>, mut players: Query<(&Player, &mut Character, &Charact
     }
 }
 
-fn collect(
+pub fn collect(
     mut players: Query<(&mut Player, &Touching)>,
     pickups: Query<&Pickup>,
     mut commands: Commands,
@@ -152,10 +156,15 @@ fn collect(
     }
 }
 
-fn show_score(players: Query<&Player, Changed<Player>>, mut labels: Query<&mut UiLabel>) {
+pub fn show_score(
+    players: Query<&Player, Changed<Player>>,
+    mut labels: Query<(&Name, &mut UiLabel)>,
+) {
     for player in &players {
-        for mut label in &mut labels {
-            label.text = format!("Score: {}", player.score);
+        for (name, mut label) in &mut labels {
+            if name.as_str() == "score" {
+                label.text = format!("Score: {}", player.score);
+            }
         }
     }
 }
@@ -174,11 +183,13 @@ the engine is its own.
 
 ## Show the score
 
-The label is another node in the scene:
+The label is another node in the scene. Its `name` becomes the `Name` component
+that `show_score` looks for:
 
 ```json
 {
   "id": "score",
+  "name": "score",
   "components": {
     "UiPlace": { "anchor": "top_left", "offset": [16, 16] },
     "UiLabel": { "text": "Score: 0", "size": 28 }
@@ -186,8 +197,11 @@ The label is another node in the scene:
 }
 ```
 
-Run `cargo run` again, walk with W, A, S and D, and catch the coin. If a scene
-has a mistake in it, the game says which node and field is wrong and exits.
+Run `cargo run` again, walk with W, A, S and D, and catch the coin.
+
+If the scene has an unknown component or a value of the wrong type, the game
+prints which node and component is wrong and exits. A misspelled field name gives
+no error: the field keeps its default.
 
 ## Test without a window
 

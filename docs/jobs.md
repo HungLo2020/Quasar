@@ -3,7 +3,7 @@
 Work that takes longer than a frame, such as generating a level or reading a large file,
 belongs on another thread. `quasar-jobs` is a pool of threads for this: you submit a
 function and collect its result in a later frame. A job can also depend on others, report
-its progress and be canceled.
+its progress and be canceled. In `quasar`, turn on the feature `jobs`.
 
 The systems of a component game already run in parallel. Use jobs for work that lasts
 several frames, and [scopes](#splitting-work-within-a-frame) to split one heavy
