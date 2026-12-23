@@ -1,5 +1,5 @@
 //! What every pass shares: the per-frame tables, bind groups and depth texture.
-use crate::{DEPTH_FORMAT, FRAME_BYTES, GridLook, PreparedVoxels, VoxelRenderer, VoxelShading};
+use crate::{DEPTH_FORMAT, FRAME_BYTES, GridLook, VoxelRenderer, VoxelShading};
 use quasar_frame::{
     Gpu, GraphicsResult, RenderTarget, bind_entries, texture_2d, validation_scope as checked,
 };
@@ -314,11 +314,11 @@ impl VoxelRenderer {
 
     /// Prepares one pass. If that fails, the uploads it recorded are lost
     /// with its commands, and the next pass makes them again.
-    pub(crate) fn prepare_with(
+    pub(crate) fn prepare_with<T>(
         &mut self,
         gpu: &Gpu,
-        prepare: impl FnOnce(&mut Self) -> GraphicsResult<PreparedVoxels>,
-    ) -> GraphicsResult<PreparedVoxels> {
+        prepare: impl FnOnce(&mut Self) -> GraphicsResult<T>,
+    ) -> GraphicsResult<T> {
         self.sent_orders.clear();
         let result = checked(gpu, || prepare(self)).and_then(|result| result);
         if result.is_err() {

@@ -435,6 +435,10 @@ fn passes_skip_face_groups_turned_away_only_when_back_faces_cull() {
 /// A renderer whose quads are a position and a colour for programs that want
 /// it, so that a test can put geometry anywhere.
 fn flat_renderer(gpu: &Gpu, cull: CullMode) -> VoxelRenderer {
+    flat_renderer_of(gpu, cull, VoxelRendererConfig::default().page_bytes)
+}
+
+fn flat_renderer_of(gpu: &Gpu, cull: CullMode, page_bytes: u64) -> VoxelRenderer {
     let wgsl = r#"
 fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
     let base = quad * CUSTOM_WORDS;
@@ -460,6 +464,7 @@ fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
     .unwrap();
     let config = VoxelRendererConfig {
         cull,
+        page_bytes,
         ..VoxelRendererConfig::default()
     };
     let mut renderer = VoxelRenderer::with_vertex_format(gpu, materials, config, format).unwrap();
@@ -739,6 +744,86 @@ fn neighbouring_draws_share_a_call_and_keep_the_games_order() {
         "batched and direct draws look alike"
     );
     assert!(images[0][0] != images[0][1], "the order shows");
+}
+
+/// Chunks that lie all over the pages take one call per page, not one per
+/// change of page, once the game says that depth decides.
+#[test]
+#[ignore = "requires Vulkan"]
+fn draws_that_may_change_places_gather_by_page() {
+    const CHUNKS: i32 = 12;
+    let gpu = Gpu::headless().unwrap();
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let depth = texture(&gpu, TextureFormat::Depth32Float);
+    let mut renderer = flat_renderer_of(&gpu, CullMode::Auto, 1 << 16);
+    let batches = renderer.uses_gpu_culling();
+    // Three chunks fill a page. Each is a stack of squares at its own depth.
+    let quads = 600;
+    let chunks: Vec<ChunkKey> = (0..CHUNKS)
+        .map(|x| ChunkKey::new(GRID, IVec3::new(x, 0, 0)))
+        .collect();
+    for (at, chunk) in chunks.iter().enumerate() {
+        let layers = [0u8, 1].map(|variant| {
+            let shift = at as f32 * 0.3 + f32::from(variant) * 0.1;
+            let mut quad = [4.0 - shift, 2.0 + shift, 4.0 + shift, 0.0].map(f32::to_bits);
+            quad[3] = u32::from_le_bytes([at as u8 * 20, 255 - at as u8 * 20, variant * 255, 255]);
+            let (min, max) = (Vec3::ZERO, Vec3::splat(12.0));
+            EncodedLayer::new(Layer::Opaque, quad.repeat(quads), quads as u32, min, max)
+                .with_variant(variant)
+        });
+        renderer
+            .upload_encoded(&gpu, *chunk, ChunkPlacement::new(IVec3::ZERO), &layers)
+            .unwrap();
+    }
+    let pages = renderer.page_count();
+    assert!(pages >= 4, "{pages}");
+    // Neighbours in the game's order never share a page.
+    let mixed = (0..CHUNKS).map(|i| chunks[(i * 5 % CHUNKS) as usize]);
+    let steps = |variant| {
+        mixed.clone().map(move |chunk| DrawStep {
+            chunk,
+            layer: Layer::Opaque,
+            variant,
+        })
+    };
+    let mut pass = VoxelGeometryPass::new("pages", camera());
+    pass.shading = unlit();
+    pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+    pass.depth = Some((view(&depth), true));
+    pass.layers[0] = Some(VoxelProgram {
+        cull: None,
+        ..VoxelProgram::wgsl(
+            "@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> { return in.custom; }",
+        )
+    });
+    let orders = [
+        (None, Some(steps(0).chain(steps(1)).collect::<Vec<_>>())),
+        (Some(mixed.clone().collect::<Vec<_>>()), None),
+    ];
+    for (order, sequence) in orders {
+        (pass.order, pass.sequence) = (order, sequence);
+        let mut shown = Vec::new();
+        for any_order in [false, true] {
+            pass.layers[0].as_mut().unwrap().any_order = any_order;
+            let stats = run(&gpu, &mut renderer, &pass);
+            assert_eq!((draws(&stats), stats.reused_draws), (24, 0));
+            let runs = stats.indirect_batches + stats.direct_draws;
+            if batches {
+                assert_eq!(runs <= 2 * pages, any_order, "{runs} runs, {pages} pages");
+            }
+            shown.push(quasar_frame::read_rgba(&gpu, &color).unwrap());
+        }
+        assert!(shown[0] == shown[1], "depth decides");
+        assert_ne!(pixel(&shown[0], 32, 32), NOTHING);
+
+        // The same pass in the middle of a frame that the game records.
+        let mut encoder = gpu.encoder("the game's");
+        let encoded = renderer.encode_pass(&gpu, &mut encoder, &pass).unwrap();
+        assert_eq!(encoded.stats.reused_draws, 24);
+        gpu.queue.submit([encoder.finish()]);
+        renderer.submitted(encoded.submission);
+        assert!(quasar_frame::read_rgba(&gpu, &color).unwrap() == shown[0]);
+    }
 }
 
 /// A pass that comes back unchanged takes its draws from the last one, and
