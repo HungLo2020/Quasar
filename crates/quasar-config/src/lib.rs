@@ -71,23 +71,25 @@ pub enum ConfigValue {
     Json(String),
 }
 impl ConfigValue {
-    pub fn parse(value: &str) -> Self {
-        if value.eq_ignore_ascii_case("true") {
+    /// Guesses what `text` is meant to be. The text itself is gone after
+    /// that: `007` becomes the number 7.
+    pub fn parse(text: &str) -> Self {
+        if text.eq_ignore_ascii_case("true") {
             Self::Bool(true)
-        } else if value.eq_ignore_ascii_case("false") {
+        } else if text.eq_ignore_ascii_case("false") {
             Self::Bool(false)
-        } else if let Ok(value) = value.parse::<i64>() {
+        } else if let Ok(value) = text.parse::<i64>() {
             Self::Integer(value)
-        } else if let Ok(value) = value.parse::<u64>() {
+        } else if let Ok(value) = text.parse::<u64>() {
             Self::Unsigned(value)
-        } else if let Ok(value) = value.parse::<f64>() {
+        } else if let Ok(value) = text.parse::<f64>() {
             if value.is_finite() {
                 Self::Float(value)
             } else {
-                Self::String(value.to_string())
+                Self::String(text.to_owned())
             }
         } else {
-            Self::String(value.to_owned())
+            Self::String(text.to_owned())
         }
     }
     pub fn as_bool(&self) -> Option<bool> {
@@ -104,8 +106,10 @@ impl ConfigValue {
                 _ => None,
             },
             Self::String(value) => match value.as_str() {
-                "true" | "1" => Some(true),
-                "false" | "0" => Some(false),
+                "1" => Some(true),
+                "0" => Some(false),
+                other if other.eq_ignore_ascii_case("true") => Some(true),
+                other if other.eq_ignore_ascii_case("false") => Some(false),
                 _ => None,
             },
             Self::Json(_) | Self::Float(_) => None,
@@ -256,6 +260,17 @@ impl Error for ConfigError {}
 struct Entry {
     value: ConfigValue,
     source: Source,
+    /// It is text from the environment or `--set`, which has no types.
+    is_untyped: bool,
+}
+impl Entry {
+    /// The value for those who don't say what they expect.
+    fn guess(&self) -> ConfigValue {
+        match &self.value {
+            ConfigValue::String(text) if self.is_untyped => ConfigValue::parse(text),
+            value => value.clone(),
+        }
+    }
 }
 
 /// Ordered key/value configuration with provenance. Keys use dotted paths.
@@ -302,28 +317,44 @@ impl Config {
         value: ConfigValue,
         source: Source,
     ) -> Result<(), ConfigError> {
-        let key = key.into();
+        let entry = Entry {
+            value,
+            source,
+            is_untyped: false,
+        };
+        self.put(key.into(), entry)
+    }
+    /// Sets text as it was given, so that it can be read as any type.
+    fn set_untyped(&mut self, key: &str, text: &str, source: Source) -> Result<(), ConfigError> {
+        let entry = Entry {
+            value: text.into(),
+            source,
+            is_untyped: true,
+        };
+        self.put(key.to_owned(), entry)
+    }
+    fn put(&mut self, key: String, entry: Entry) -> Result<(), ConfigError> {
         if key.trim().is_empty() {
             return Err(ConfigError::new(
                 ConfigErrorKind::InvalidKey,
                 "configuration keys must not be empty",
             ));
         }
-        if matches!(value, ConfigValue::Float(value) if !value.is_finite()) {
+        if matches!(entry.value, ConfigValue::Float(value) if !value.is_finite()) {
             return Err(ConfigError::new(
                 ConfigErrorKind::Validation,
                 "configuration floats must be finite",
             )
-            .at(key, Some(source)));
+            .at(key, Some(entry.source)));
         }
         if self
             .values
             .get(&key)
-            .is_some_and(|entry| entry.source.rank() > source.rank())
+            .is_some_and(|old| old.source.rank() > entry.source.rank())
         {
             return Ok(());
         }
-        self.values.insert(key, Entry { value, source });
+        self.values.insert(key, entry);
         Ok(())
     }
     pub fn get(&self, key: &str) -> Option<&ConfigValue> {
@@ -405,12 +436,15 @@ impl Config {
         })
     }
     pub fn get_or<T: FromStr>(&self, key: &str, default: T) -> Result<T, ConfigError> {
-        match self.get(key) {
-            Some(value) => value.to_string().parse::<T>().map_err(|_| {
+        let Some(entry) = self.values.get(key) else {
+            return Ok(default);
+        };
+        let parsed = entry.value.to_string().parse::<T>();
+        parsed
+            .or_else(|_| entry.guess().to_string().parse::<T>())
+            .map_err(|_| {
                 ConfigError::new(ConfigErrorKind::Parse, "value has the wrong type").at(key, None)
-            }),
-            None => Ok(default),
-        }
+            })
     }
     pub fn validate_u64_range(&self, key: &str, min: u64, max: u64) -> Result<(), ConfigError> {
         let value = self.get_u64(key)?;
@@ -447,6 +481,8 @@ impl Config {
         }
     }
     /// Applies explicit environment variable mappings for game-defined keys.
+    /// Values stay the text they are, and are only parsed when a key is read
+    /// as another type.
     pub fn apply_env(&mut self, mappings: &[(&str, &str)]) -> Result<usize, ConfigError> {
         self.apply_env_with(mappings, |variable| std::env::var(variable).ok())
     }
@@ -459,7 +495,7 @@ impl Config {
         let mut applied = 0;
         for (key, variable) in mappings {
             if let Some(value) = get(variable) {
-                self.set(*key, ConfigValue::parse(&value), Source::Environment)?;
+                self.set_untyped(key, &value, Source::Environment)?;
                 applied += 1;
             }
         }
@@ -566,12 +602,14 @@ impl Config {
             )),
         }
     }
+    /// [`load_file`](Self::load_file) for a file that may be missing. One that
+    /// is there and can't be read is an error.
     pub fn load_file_if_exists(&mut self, path: impl AsRef<Path>) -> Result<usize, ConfigError> {
         let path = path.as_ref();
-        if !path.exists() {
-            return Ok(0);
+        match std::fs::metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            _ => self.load_file(path),
         }
-        self.load_file(path)
     }
     /// Deserializes the merged, precedence-resolved scalar map into a strongly
     /// typed Serde structure. Complex arrays should use [`load_file_typed`].
@@ -580,7 +618,9 @@ impl Config {
         serde_json::from_value(self.to_json_value())
             .map_err(|error| ConfigError::new(ConfigErrorKind::Json, error.to_string()))
     }
-    /// Converts dotted scalar keys into a nested JSON value for Serde.
+    /// Converts dotted scalar keys into a nested JSON value for Serde. Text from
+    /// the environment and `--set` becomes a number or a boolean if it looks
+    /// like one.
     #[cfg(feature = "json")]
     pub fn to_json_value(&self) -> serde_json::Value {
         fn insert(
@@ -602,14 +642,15 @@ impl Config {
         }
         let mut root = serde_json::Map::new();
         for (key, entry) in &self.values {
-            let value = match &entry.value {
-                ConfigValue::Bool(value) => serde_json::Value::Bool(*value),
-                ConfigValue::Integer(value) => serde_json::Value::from(*value),
-                ConfigValue::Unsigned(value) => serde_json::Value::from(*value),
-                ConfigValue::Float(value) => serde_json::Value::from(*value),
-                ConfigValue::String(value) => serde_json::Value::String(value.clone()),
-                ConfigValue::Json(value) => serde_json::from_str(value)
-                    .unwrap_or_else(|_| serde_json::Value::String(value.clone())),
+            let value = match entry.guess() {
+                ConfigValue::Bool(value) => serde_json::Value::Bool(value),
+                ConfigValue::Integer(value) => serde_json::Value::from(value),
+                ConfigValue::Unsigned(value) => serde_json::Value::from(value),
+                ConfigValue::Float(value) => serde_json::Value::from(value),
+                ConfigValue::String(value) => serde_json::Value::String(value),
+                ConfigValue::Json(value) => {
+                    serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value))
+                }
             };
             let parts: Vec<&str> = key.split('.').collect();
             insert(&mut root, &parts, value);
@@ -791,7 +832,7 @@ pub fn load_file_typed<T: serde::de::DeserializeOwned>(
 }
 #[cfg(feature = "toml")]
 pub fn load_toml_typed<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, ConfigError> {
-    toml::from_str(text).map_err(|error| ConfigError::new(ConfigErrorKind::Json, error.to_string()))
+    toml::from_str(text).map_err(|error| ConfigError::new(ConfigErrorKind::Toml, error.to_string()))
 }
 #[cfg(feature = "json")]
 pub fn load_json_typed<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, ConfigError> {
@@ -834,7 +875,7 @@ pub fn save_file_typed<T: serde::Serialize>(
     let text = match format {
         #[cfg(feature = "toml")]
         FileFormat::Toml => toml::to_string_pretty(value)
-            .map_err(|e| ConfigError::new(ConfigErrorKind::Json, e.to_string()))?,
+            .map_err(|e| ConfigError::new(ConfigErrorKind::Toml, e.to_string()))?,
         #[cfg(feature = "json")]
         FileFormat::Json => serde_json::to_string_pretty(value)
             .map_err(|e| ConfigError::new(ConfigErrorKind::Json, e.to_string()))?,
@@ -1022,13 +1063,13 @@ impl CommonArgs {
                     (flag, Some(value))
                 });
             match flag {
-                "--help" | "-h" => self.help = true,
-                "--version" | "-V" => self.version = true,
-                "--headless" => self.headless = Some(true),
-                "--fullscreen" => self.fullscreen = Some(true),
-                "--windowed" => self.fullscreen = Some(false),
-                "--no-audio" => self.no_audio = Some(true),
-                "--benchmark" => self.benchmark = Some(true),
+                "--help" | "-h" => self.help = switch(inline, flag)?,
+                "--version" | "-V" => self.version = switch(inline, flag)?,
+                "--headless" => self.headless = Some(switch(inline, flag)?),
+                "--fullscreen" => self.fullscreen = Some(switch(inline, flag)?),
+                "--windowed" => self.fullscreen = Some(!switch(inline, flag)?),
+                "--no-audio" => self.no_audio = Some(switch(inline, flag)?),
+                "--benchmark" => self.benchmark = Some(switch(inline, flag)?),
                 "--resolution" => {
                     let value = value(&mut args, inline, flag)?;
                     self.resolution = Some(Resolution::parse(&value)?);
@@ -1108,10 +1149,11 @@ impl CommonArgs {
         }
         Ok(())
     }
-    /// Applies repeatable `--set KEY=VALUE` options last.
+    /// Applies repeatable `--set KEY=VALUE` options last. Values stay the text
+    /// they are, and are only parsed when a key is read as another type.
     pub fn apply_overrides(&self, config: &mut Config) -> Result<(), ConfigError> {
         for (key, value) in &self.overrides {
-            config.set_cli(key.clone(), ConfigValue::parse(value))?;
+            config.set_untyped(key, value, Source::Cli)?;
         }
         Ok(())
     }
@@ -1158,6 +1200,15 @@ fn value(
     } else {
         Ok(value)
     }
+}
+/// Whether an option without a value is on: `--fullscreen`, or
+/// `--fullscreen=false`.
+fn switch(inline: Option<&str>, flag: &str) -> Result<bool, CliError> {
+    let Some(value) = inline else {
+        return Ok(true);
+    };
+    let value = ConfigValue::parse(value).as_bool();
+    value.ok_or_else(|| CliError::new(flag, "expected true, false, 1 or 0"))
 }
 fn parse_bool(name: &str, value: String) -> Result<bool, ConfigError> {
     match ConfigValue::parse(&value).as_bool() {

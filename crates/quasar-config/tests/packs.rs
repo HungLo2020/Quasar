@@ -1,4 +1,4 @@
-//! Data packs layered over base content (engine Phase 5).
+//! Data packs on top of the content of a game.
 use quasar_config::content::{ContentRecord, ContentRegistry, Validator};
 use quasar_config::packs::{Pack, PackStack};
 use serde::Deserialize;
@@ -116,6 +116,14 @@ fn broken_packs_change_nothing() {
             .with_file("tags/items/b.toml", "values = [\"#a\"]"),
         Pack::new("bad").with_file("data/items.toml", "remove = [\"nothing\"]"),
         Pack::new("bad").with_file("readme.txt", "hi"),
+        // Mistakes that would otherwise do nothing.
+        Pack::new("bad").with_file("data/items.toml", "[items]\nid = \"axe\"\nvalue = 4\n"),
+        Pack::new("bad").with_file("data/items.toml", "remove = \"stick\""),
+        Pack::new("bad").with_file("data/items.toml", "remove = [1]"),
+        Pack::new("bad").with_file("tags/items/a.toml", "values = \"stick\""),
+        Pack::new("bad").with_file("tags/items/a.toml", "vaules = [\"stick\"]"),
+        Pack::new("bad").with_file("tags/items/a.toml", "values = [1]"),
+        Pack::new("bad").with_file("tags/items/a.toml", "replace = \"yes\""),
     ] {
         let mut s = stack.clone();
         s.push(pack);
@@ -157,7 +165,10 @@ fn directory_packs_reload_from_disk() {
     .unwrap();
     stack.load(&registry).unwrap();
     assert_eq!(value(&registry), 9, "reload re-reads the directory");
-    assert!(stack.remove("my_pack"));
+    // By the name that is shown, or that of the folder.
+    assert!(!stack.clone().remove("Your Pack"));
+    assert!(stack.clone().remove("my_pack"));
+    assert!(stack.remove("My Pack"));
     stack.load(&registry).unwrap();
     assert_eq!(value(&registry), 1);
 }

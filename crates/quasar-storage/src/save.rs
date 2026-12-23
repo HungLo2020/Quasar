@@ -426,7 +426,7 @@ fn copy_beside(path: &Path, folder: &Path, to: &Path, old: &fs::Metadata) -> io:
 }
 
 /// Makes the change of names itself last through a power cut.
-fn sync_folder(folder: &Path) {
+pub(crate) fn sync_folder(folder: &Path) {
     #[cfg(unix)]
     if let Ok(folder) = fs::File::open(folder) {
         let _ = folder.sync_all();

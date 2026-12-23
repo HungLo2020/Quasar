@@ -65,6 +65,9 @@ use serde_json::Value;
 
 use crate::content::{ContentError, ContentErrors, ContentFormat, ContentRegistry};
 
+/// What says something about the pack itself.
+const PACK_FILES: [&str; 2] = ["pack.toml", "pack.json"];
+
 fn error(table: &str, record: Option<&str>, message: impl Into<String>) -> ContentError {
     ContentError {
         table: table.to_owned(),
@@ -77,7 +80,8 @@ fn error(table: &str, record: Option<&str>, message: impl Into<String>) -> Conte
 /// One pack's files: relative path (`data/blocks.toml`) to text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pack {
-    /// The pack's name (from `pack.toml`, else the directory name).
+    /// What it was called when it was made, or its folder. A `pack.toml` can
+    /// give it another name, which [`PackLoad`] has.
     pub name: String,
     /// The files it is read from, and its folder in them.
     from: Option<(AssetFiles, String)>,
@@ -157,8 +161,14 @@ impl Pack {
         for (key, path) in data_files(from, folder).map_err(wrong)? {
             files.insert(key, from.read_text(&path).map_err(wrong)?);
         }
+        let name = self.name_in(&files)?;
+        Ok((name, files))
+    }
+
+    /// The name that its `pack.toml` gives it.
+    fn name_in(&self, files: &BTreeMap<String, String>) -> Result<String, ContentError> {
         let mut name = self.name.clone();
-        for file in ["pack.toml", "pack.json"] {
+        for file in PACK_FILES {
             if let Some(text) = files.get(file) {
                 let doc = parse_doc(text, format_of(file), None)
                     .map_err(|e| error(&self.name, None, format!("{file}: {e}")))?;
@@ -167,7 +177,19 @@ impl Pack {
                 }
             }
         }
-        Ok((name, files))
+        Ok(name)
+    }
+
+    fn is_called(&self, name: &str) -> bool {
+        let Some((from, folder)) = &self.from else {
+            return self.name == name;
+        };
+        let read = |file: &str| {
+            let text = from.read_text(format!("{folder}/{file}").trim_start_matches('/'));
+            Some((file.to_owned(), text.ok()?))
+        };
+        let files = PACK_FILES.into_iter().filter_map(read).collect();
+        self.name == name || self.name_in(&files).is_ok_and(|n| n == name)
     }
 }
 
@@ -176,7 +198,7 @@ fn data_files(files: &AssetFiles, folder: &str) -> Result<Vec<(String, String)>,
     let inside = |part: &str| [folder, part].map(|p| p.trim_matches('/')).join("/");
     let whole = |part: &str| inside(part).trim_matches('/').to_owned();
     let mut found = Vec::new();
-    for name in ["pack.toml", "pack.json"] {
+    for name in PACK_FILES {
         if files.exists(&whole(name)) {
             found.push(whole(name));
         }
@@ -232,6 +254,8 @@ fn parse_doc(
             let v: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
             serde_json::to_value(v).map_err(|e| e.to_string())?
         }
+        #[cfg(not(feature = "toml"))]
+        Some(ContentFormat::Toml) => return Err("the program can't read TOML".into()),
         Some(ContentFormat::Json) => serde_json::from_str(text).map_err(|e| e.to_string())?,
         None => return Err("unknown file format".into()),
     };
@@ -348,10 +372,11 @@ impl PackStack {
         self
     }
 
-    /// Removes a pack by name. Returns whether it was there.
+    /// Removes a pack by the name in [`PackLoad::packs`], or by its
+    /// [own](Pack::name). Returns whether it was there.
     pub fn remove(&mut self, name: &str) -> bool {
         let before = self.packs.len();
-        self.packs.retain(|p| p.name != name);
+        self.packs.retain(|p| !p.is_called(name));
         self.packs.len() != before
     }
 
@@ -397,10 +422,13 @@ impl PackStack {
                         let records = tables.entry(table.clone()).or_default();
                         for (key, value) in doc {
                             if key == "remove" {
-                                for id in value.as_array().into_iter().flatten() {
-                                    let id = id.as_str().unwrap_or_default();
+                                let ids = texts(&key, &value).unwrap_or_else(|e| {
+                                    errors.push(error(&table, None, format!("{pack}/{path}: {e}")));
+                                    Vec::new()
+                                });
+                                for id in &ids {
                                     let before = records.len();
-                                    records.retain(|r| r.id != id);
+                                    records.retain(|r| r.id != *id);
                                     if records.len() == before {
                                         errors.push(error(
                                             &table,
@@ -410,7 +438,14 @@ impl PackStack {
                                     }
                                 }
                             } else if key == table {
-                                for record in value.as_array().into_iter().flatten() {
+                                let Value::Array(list) = value else {
+                                    let e = format!(
+                                        "{pack}/{path}: `{key}` must be a list, as `[[{key}]]`"
+                                    );
+                                    errors.push(error(&table, None, e));
+                                    continue;
+                                };
+                                for record in &list {
                                     let added = match record.get("id").and_then(|v| v.as_str()) {
                                         Some(id) => add(records, id, record.clone(), pack, &from),
                                         None => Err("record without an id".into()),
@@ -459,14 +494,21 @@ impl PackStack {
                                 continue;
                             }
                         };
-                        let replace = doc.get("replace").and_then(|v| v.as_bool()) == Some(true);
-                        let values: Vec<String> = doc
-                            .get("values")
-                            .and_then(|v| v.as_array())
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|v| v.as_str().map(str::to_owned))
-                            .collect();
+                        let (mut replace, mut values) = (false, Vec::new());
+                        for (key, value) in &doc {
+                            let read = match (key.as_str(), value) {
+                                ("values", list) => texts(key, list).map(|v| values = v),
+                                ("replace", Value::Bool(yes)) => {
+                                    replace = *yes;
+                                    Ok(())
+                                }
+                                ("replace", _) => Err("`replace` must be true or false".into()),
+                                _ => Err(format!("unexpected top-level key `{key}`")),
+                            };
+                            if let Err(e) = read {
+                                errors.push(error(table, None, format!("{pack}/{path}: {e}")));
+                            }
+                        }
                         let slot = raw_tags
                             .entry((*table).to_owned())
                             .or_default()
@@ -580,6 +622,15 @@ struct Merged {
     /// The highest pack that has something to say about it.
     pack: String,
     files: Vec<PathBuf>,
+}
+
+/// A list of texts under `key`.
+fn texts(key: &str, value: &Value) -> Result<Vec<String>, String> {
+    let list = value.as_array().into_iter();
+    let one = |v: &Value| v.as_str().map(str::to_owned);
+    let all: Option<Vec<String>> = list.flat_map(|l| l.iter().map(one)).collect();
+    all.filter(|_| value.is_array())
+        .ok_or_else(|| format!("`{key}` must be a list of texts"))
 }
 
 fn like(value: &Value) -> Option<&str> {

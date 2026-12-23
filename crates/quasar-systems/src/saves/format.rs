@@ -3,7 +3,8 @@ use super::sleep::Region;
 use quasar_ecs::prelude::GameUuid;
 #[cfg(feature = "voxel")]
 use quasar_voxel_world::live::VoxelChanges;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// A part of a save with a file of its own. Only those that changed are
@@ -16,7 +17,8 @@ pub enum SavePart {
     World,
     /// Things in a square of 256 by 256 units.
     Things {
-        /// `None` is the main one.
+        /// `None` is the main one. A long name is cut, and ends with
+        /// something that no other has.
         level: Option<String>,
         at: [i32; 2],
     },
@@ -34,6 +36,18 @@ pub enum SavePart {
 }
 
 impl SavePart {
+    /// The same part with the name that Quasar gives it today.
+    fn renamed(mut self) -> Self {
+        if let Self::Blocks { world: name, .. }
+        | Self::Tiles { map: name, .. }
+        | Self::Land { terrain: name, .. }
+        | Self::Plants { terrain: name, .. } = &mut self
+        {
+            *name = super::names::renamed(name);
+        }
+        self
+    }
+
     /// Its file in Quasar's own format: `blocks/main~land/0.-1.json`.
     pub fn file(&self) -> String {
         match self {
@@ -199,6 +213,29 @@ impl<F: SaveFormat> SaveFormat for Checked<F> {
     }
 }
 
+/// A save on the disk that files are read from.
+#[derive(Clone, Debug)]
+pub(super) struct Folder {
+    pub path: PathBuf,
+    /// Files that an older version of Quasar called otherwise, by the names
+    /// of today.
+    old: Arc<BTreeMap<String, String>>,
+}
+
+impl From<PathBuf> for Folder {
+    fn from(path: PathBuf) -> Self {
+        let old = Arc::default();
+        Self { path, old }
+    }
+}
+
+impl Folder {
+    /// What a file is called there, if not as it would be today.
+    pub fn old_name(&self, name: &str) -> Option<&str> {
+        self.old.get(name).map(String::as_str)
+    }
+}
+
 /// The format of the game's saves.
 #[derive(Clone)]
 pub(super) struct Format(pub Arc<dyn SaveFormat>);
@@ -217,19 +254,37 @@ impl Format {
         Ok((part, file))
     }
 
-    /// Quasar's name for a file, if it is one of a part.
-    pub fn name(&self, file: &str) -> Option<String> {
-        Some(self.0.part(file)?.file())
+    /// A save that has these `files`, and Quasar's names for those that are
+    /// one of a part.
+    pub fn open<'a>(
+        &self,
+        path: PathBuf,
+        files: impl Iterator<Item = &'a String>,
+    ) -> (Folder, BTreeSet<String>) {
+        let mut names = BTreeSet::new();
+        let mut old = BTreeMap::new();
+        for file in files {
+            let Some(part) = self.0.part(file) else {
+                continue;
+            };
+            let part = part.renamed();
+            if self.0.file(&part) != *file {
+                old.insert(part.file(), file.clone());
+            }
+            names.insert(part.file());
+        }
+        let old = Arc::new(old);
+        (Folder { path, old }, names)
     }
 
-    pub fn bytes(&self, folder: &Path, name: &str) -> Result<(SavePart, Vec<u8>), String> {
+    pub fn bytes(&self, folder: &Folder, name: &str) -> Result<(SavePart, Vec<u8>), String> {
         let (part, file) = self.file(name)?;
-        let path = folder.join(file);
+        let path = folder.path.join(folder.old_name(name).unwrap_or(&file));
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok((part, bytes))
     }
 
-    pub fn text(&self, folder: &Path, name: &str) -> Result<String, String> {
+    pub fn text(&self, folder: &Folder, name: &str) -> Result<String, String> {
         let (part, bytes) = self.bytes(folder, name)?;
         let text = self.0.read(&part, bytes);
         text.map_err(|e| format!("{}: {e}", self.0.file(&part)))

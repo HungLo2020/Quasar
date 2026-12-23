@@ -173,13 +173,15 @@ for game in saves.list() { /* game.info.name, .played, .details; game.picture() 
 Saving doesn't stop the game: it only takes note of what is there, and writes in the
 background. `GameSaved`, `GameLoaded` and `SaveFailed` messages tell how it
 went. To save once more on the way out, call `save`, wait until `is_saving()`
-is false, and `leave` then. `save_now` and `load_now` (in
+is false, and `leave` then. When the program ends, a save that was asked for is still
+done. `save_now` and `load_now` (in
 `quasar::systems::saves`) are for tests and tools.
 
 A picture of the game is saved with it, for the list. `saves.details` takes a few words of
 your own for that list, such as the day.
 
-A save is a folder of text you can read:
+A save is a folder of text you can read. In names of files, `%43_` stands for a capital `C`, so
+that `Cave` and `cave` are two files on every system:
 
 ```text
 saves/first/000007/
@@ -192,7 +194,9 @@ saves/first/000007/
 
 Each save is a new folder beside the ones before, and only counts when it is
 complete. If the computer goes off in the middle, the one before is still
-there, and `load` takes it by itself. Files that didn't change are shared
+there, and `load` takes it by itself. If a single file with things far away can't be read when
+somebody comes near, it stays in the save as it is and the rest of the game goes on;
+`Sleepers::problems` says so. Files that didn't change are shared
 between them.
 
 ### Where saves go
@@ -224,7 +228,9 @@ save before is still there. If it goes off later, the next look at the slot fini
 
 Your own files can be in the same folder, even inside a slot. Quasar only changes and deletes
 what it made: `slots().delete("north")` leaves the rest alone. In place, a save fails with an
-error if another file already has a name it needs. Keep nothing of yours in a numbered
+error if another file already has a name it needs. If the disk damages `save.json` itself, the
+game can't be loaded, `slots().damaged()` names it, and the next save there writes over files
+with the names it needs. Keep nothing of yours in a numbered
 folder or in `.quasar`, because those are cleared away.
 
 With a [format](exact-games.md#a-save-format) you also choose the name and the bytes of each file.
@@ -285,6 +291,9 @@ SavesPlugin::new(folder).with_version(2).upgrade_entities(1, |components| {
 ```
 
 A save of a newer version of the game is refused, not damaged.
+
+**When a node gets another name,** what was built on it finds no place any more:
+`GameLoaded::problems` says so, and it is left out of the next save.
 
 **Links between entities.** An `Entity` is another one after loading. Remember a
 `GameUuid` instead, which every `Persistent` entity has, and ask `Uuids` for the
