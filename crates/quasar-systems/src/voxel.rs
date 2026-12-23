@@ -82,31 +82,38 @@
 //! ```
 
 mod grids;
+#[cfg(feature = "voxel-tools")]
+mod inspect;
 mod lighting;
+mod space;
+mod start;
 
 pub use grids::{VoxelGrids, VoxelHit, VoxelSplit, split_off};
+#[cfg(feature = "voxel-tools")]
+pub use inspect::{inspect, inspect_in};
 pub use lighting::{VoxelLight, VoxelLighting, light_at};
 pub use quasar_components::voxel::*;
 pub use quasar_voxel_world::live::{
     BlockSet, CellLight, ChunkState, FarGround, MeshFeed, VoxelChanges, VoxelSetup, Voxels,
     VoxelsConfig,
 };
+pub use space::{CellSpace, cell_at, placed};
+pub use start::{create, has_same_blocks, lend, take_back};
 
 use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::render::{Camera, PreviewEye};
 use quasar_components::{
-    AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Transform, Viewpoint,
+    AssetRoot, ComponentsPlugin, Elsewhere, GlobalTransform, InLevel, Viewpoint,
 };
 use quasar_ecs::__bevy as bevy_ecs;
 use quasar_ecs::prelude::*;
-use quasar_math::{Affine3A, DMat3, DVec3, IVec3, Vec3};
+use quasar_math::Vec3;
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::{
     App, Clock, EngineJobs, Extract, Plugin, TickDeadline, TickEnd, TimeSource, WindowState,
 };
-#[cfg(feature = "voxel-tools")]
-use quasar_voxel::Chunk;
-use quasar_voxel_world::live::{EDGE, Viewer};
+use quasar_voxel_world::live::Viewer;
+use start::{Parts, Started, start};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -240,7 +247,7 @@ impl VoxelTerrains {
 
     /// Changes the setup of every world, whatever its terrain, after what
     /// [`add`](Self::add) got has made it: for a game with
-    /// [light rules](VoxelSetup::with_light), a [`VoxelSource`] or a
+    /// [light rules](VoxelSetup::with_light), a [`VoxelSource`](quasar_voxel::VoxelSource) or a
     /// [mesher](VoxelSetup::with_mesher) of its own. The other parts stay
     /// Quasar's.
     pub fn always(
@@ -316,7 +323,7 @@ pub(crate) fn begin_with(
     let blocks = files.zip(world.get_resource::<AssetRoot>());
     let started = Started {
         blocks: blocks.and_then(|(files, root)| files.revision(root, &of)),
-        listed: listed_in(world).cloned(),
+        listed: start::listed_in(world).cloned(),
         looked: Instant::now(),
         from: of,
         failed: None,
@@ -325,252 +332,6 @@ pub(crate) fn begin_with(
     entity.remove::<(RestoredBlocks, VoxelProblem)>();
     entity.insert((started, voxels));
     Ok(())
-}
-
-/// What a [`Voxels`] was started from.
-#[derive(Component)]
-struct Started {
-    from: VoxelWorld,
-    /// What it could not be started from since.
-    failed: Option<VoxelWorld>,
-    /// Which reading of the block file it is.
-    blocks: Option<u64>,
-    /// The blocks of the game's content as they were.
-    listed: Option<Arc<BlockSet>>,
-    looked: Instant,
-}
-
-impl Started {
-    /// Whether `now` asks for another world, and not just another look.
-    fn is_other(&self, now: &VoxelWorld) -> bool {
-        let tried = self.failed.as_ref().unwrap_or(&self.from);
-        !has_same_blocks(tried, now) || tried.changes != now.changes
-    }
-}
-
-/// Whether two [`VoxelWorld`]s have the same ground made of the same
-/// blocks. What was built in them and how they look may differ.
-pub fn has_same_blocks(a: &VoxelWorld, b: &VoxelWorld) -> bool {
-    let made_of = |w: &VoxelWorld| {
-        let VoxelWorld {
-            blocks,
-            terrain,
-            seed,
-            bottom,
-            height,
-            sky,
-            whole,
-            ..
-        } = w.clone();
-        (blocks, terrain, seed, bottom, height, sky, whole)
-    };
-    made_of(a) == made_of(b)
-}
-
-/// Makes the blocks of a [`VoxelWorld`] without an entity for them, for
-/// tools: with the terrains and the asset folder that `world` has.
-pub fn create(world: &World, of: &VoxelWorld) -> Result<Voxels, String> {
-    let (Some(root), Some(terrains), Some(files)) = (
-        world.get_resource::<AssetRoot>(),
-        world.get_resource::<VoxelTerrains>(),
-        world.get_resource::<BlockFiles>(),
-    ) else {
-        return Err("the game has no VoxelPlugin".into());
-    };
-    let parts = Parts {
-        root: &root.0,
-        terrains,
-        pool: world.get_resource(),
-        listed: listed_in(world),
-        files,
-    };
-    start(of, &parts, false)
-}
-
-/// Gives an entity with a [`VoxelWorld`] blocks that were made elsewhere
-/// (or why there are none), instead of its own. They take part in the next
-/// `Extract` as if [`VoxelPlugin`] had started them.
-/// [`take_back`] returns them.
-pub fn lend(world: &mut World, entity: Entity, voxels: Result<Voxels, String>) {
-    let Some(from) = world.get::<VoxelWorld>(entity).cloned() else {
-        return;
-    };
-    let listed = listed_in(world).cloned();
-    let mut entity = world.entity_mut(entity);
-    entity.insert(Started {
-        from,
-        failed: None,
-        blocks: None,
-        listed,
-        looked: Instant::now(),
-    });
-    match voxels {
-        Ok(voxels) => entity.insert(voxels).remove::<VoxelProblem>(),
-        Err(e) => entity.insert(VoxelProblem(e)).remove::<Voxels>(),
-    };
-}
-
-/// Takes the blocks that [`lend`] gave away.
-pub fn take_back(world: &mut World, entity: Entity) -> Option<Voxels> {
-    let mut entity = world.get_entity_mut(entity).ok()?;
-    entity.remove::<Started>();
-    entity.take::<Voxels>()
-}
-
-/// What a tool wants to know about one cell of a block world, as JSON. As
-/// the remote query `voxel.inspect` (feature `voxel-tools`) it works in any
-/// running game.
-///
-/// `args` has a `cell`, or a ray from `origin` along `direction` for the
-/// block it hits; and the `node` of the world when there are several.
-#[cfg(feature = "voxel-tools")]
-pub fn inspect(world: &mut World, args: &serde_json::Value) -> Result<serde_json::Value, String> {
-    let node = args.get("node").and_then(serde_json::Value::as_str);
-    let mut found = world.query::<(
-        Entity,
-        &Voxels,
-        &GlobalTransform,
-        Option<&quasar_scene::ecs::SceneId>,
-    )>();
-    let mut worlds = found
-        .iter(world)
-        .filter(|(.., id)| node.is_none_or(|n| id.is_some_and(|i| i.0 == n)));
-    let (_, voxels, at, _) = worlds
-        .next()
-        .ok_or("there is no such block world running")?;
-    if worlds.next().is_some() {
-        return Err("there are several block worlds: name the 'node' of one".into());
-    }
-    inspect_in(voxels, &at.0, args)
-}
-
-/// [`inspect`] for one block world that is at `at`.
-#[cfg(feature = "voxel-tools")]
-pub fn inspect_in(
-    voxels: &Voxels,
-    at: &Affine3A,
-    args: &serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    use serde_json::json;
-    let cell = match args.get("cell") {
-        Some(cell) => {
-            let cell = serde_json::from_value::<[i32; 3]>(cell.clone());
-            IVec3::from(cell.map_err(|_| "'cell' must be [x, y, z] integers")?)
-        }
-        None => {
-            let mut ray = [Vec3::ZERO; 2];
-            for (value, key) in ray.iter_mut().zip(["origin", "direction"]) {
-                let numbers = args.get(key).cloned().unwrap_or_default();
-                let numbers = serde_json::from_value::<[f32; 3]>(numbers)
-                    .ok()
-                    .ok_or("give a 'cell', or 'origin' and 'direction' [x, y, z]")?;
-                *value = numbers.into();
-            }
-            let space = CellSpace::of(&GlobalTransform(*at));
-            match space.raycast(voxels, ray[0], ray[1], 4096.0, |_| true) {
-                Some(hit) => hit.voxel,
-                None => return Ok(serde_json::Value::Null),
-            }
-        }
-    };
-    let chunk = cell.div_euclid(IVec3::splat(EDGE));
-    let light = voxels.light(cell);
-    let def = voxels.blocks().catalog.get(voxels.block(cell));
-    let anchor =
-        voxels
-            .blocks()
-            .catalog
-            .anchor_of(voxels.volume(), voxels.channels().blocks(), cell);
-    let stats = voxels.stats();
-    let data = voxels.volume().chunk(chunk);
-    Ok(json!({
-        "cell": cell.to_array(),
-        "block": voxels.name(cell),
-        "turn": voxels.orientation(cell).0,
-        "anchor": anchor.map(|a| a.to_array()),
-        "solid": def.is_some_and(|d| d.collision),
-        "light": {"block": light.block, "color": light.color, "sky": light.sky},
-        "chunk": {
-            "at": chunk.to_array(),
-            "state": match voxels.chunk_state(chunk) {
-                ChunkState::NotLoaded => "not loaded",
-                ChunkState::Loading => "loading",
-                ChunkState::Loaded => "loaded",
-            },
-            "edited": data.is_some_and(Chunk::is_edited),
-        },
-        "world": {"columns": stats.columns, "chunks": stats.chunks, "waiting": stats.pending_meshes},
-    }))
-}
-
-/// What worlds are started with.
-struct Parts<'a> {
-    root: &'a AssetFiles,
-    terrains: &'a VoxelTerrains,
-    pool: Option<&'a EngineJobs>,
-    listed: Option<&'a Arc<BlockSet>>,
-    files: &'a BlockFiles,
-}
-
-/// Starts a world.
-fn start(world: &VoxelWorld, parts: &Parts, wait: bool) -> Result<Voxels, String> {
-    let Parts {
-        root,
-        terrains,
-        pool,
-        listed,
-        files,
-    } = *parts;
-    let of = |file: &str, e: String| format!("{file}: {e}");
-    let blocks = match (world.blocks.is_empty(), listed) {
-        (true, Some(listed)) => listed.clone(),
-        (true, None) => Arc::new(BlockSet::new()),
-        _ => {
-            let (blocks, _) = files.read(root, &world.blocks);
-            blocks.map_err(|e| of(&world.blocks, e))?
-        }
-    };
-    let build = terrains.kinds.get(&world.terrain).ok_or_else(|| {
-        let known: Vec<_> = terrains.names().filter(|n| !n.is_empty()).collect();
-        format!(
-            "there is no terrain called \"{}\"; there is {}",
-            world.terrain,
-            known.join(", ")
-        )
-    })?;
-    let mut setup = build(world, VoxelSetup::new(blocks))?;
-    for change in &terrains.always {
-        setup = change(world, setup)?;
-    }
-    if setup.blocks.is_empty() {
-        return Err("the voxel world has no block file, or no blocks in it".into());
-    }
-    if setup.pool.is_none() {
-        setup.pool = pool.map(|p| p.0.clone());
-    }
-    let mut voxels = Voxels::new(
-        setup,
-        VoxelsConfig {
-            bottom: world.bottom,
-            // No more than can be loaded on any machine.
-            height: world.height.clamp(1, 4096),
-            sky: world.sky,
-            whole: world.whole,
-            wait,
-            ..VoxelsConfig::default()
-        },
-    );
-    // Without the file, nothing was built yet.
-    if !world.changes.is_empty() && root.exists(&world.changes) {
-        let text = root.read_text(&world.changes);
-        let text = text.map_err(|e| of(&world.changes, e.to_string()))?;
-        VoxelChanges::from_json(&text)
-            .and_then(|changes| voxels.apply_changes(&changes))
-            .map_err(|e| of(&world.changes, e))?;
-        // It stays as it was made.
-        voxels.keep_together();
-    }
-    Ok(voxels)
 }
 
 /// Whether no ticks go by: a tool shows the scene, or the game is paused.
@@ -634,14 +395,6 @@ type Found<'a> = (
     Option<&'a VoxelProblem>,
     Option<&'a RestoredBlocks>,
 );
-
-#[cfg_attr(not(feature = "content"), expect(unused_variables))]
-fn listed_in(world: &World) -> Option<&Arc<BlockSet>> {
-    #[cfg(feature = "content")]
-    return world.get_resource::<crate::content::Content>()?.blocks();
-    #[cfg(not(feature = "content"))]
-    None
-}
 
 /// The blocks of the game's content, for worlds that name no file.
 #[derive(quasar_ecs::system::SystemParam)]
@@ -884,17 +637,6 @@ fn step(
     }
 }
 
-/// From the world to a voxel world's cells. All zeros for one that is
-/// squashed flat.
-fn inverse(at: &GlobalTransform) -> Affine3A {
-    let inverse = at.0.inverse();
-    if inverse.is_finite() {
-        inverse
-    } else {
-        Affine3A::ZERO
-    }
-}
-
 fn mesh(mut worlds: Query<(&mut Voxels, &GlobalTransform, &InLevel)>, watchers: Watchers) {
     if worlds.is_empty() {
         return;
@@ -916,101 +658,5 @@ fn mesh(mut worlds: Query<(&mut Voxels, &GlobalTransform, &InLevel)>, watchers: 
         } else {
             voxels.mesh(eye);
         }
-    }
-}
-
-/// The cell of a voxel world that a point in the game's world is in.
-pub fn cell_at(at: &GlobalTransform, point: Vec3) -> IVec3 {
-    CellSpace::of(at).cell_at(point)
-}
-
-/// How a voxel world's cells and the numbers of the game's world belong
-/// together. Billions of cells from the first one, 32-bit numbers no longer
-/// tell one cell from the next; this counts from a [`base`](Self::base) near
-/// the game's own zero.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CellSpace {
-    /// The cell that others are counted from: a chunk's corner. It is
-    /// (0, 0, 0) unless that is far away.
-    pub base: IVec3,
-    /// From cells, counted from the base, to the game's world.
-    pub place: Affine3A,
-    /// From the game's world to cells counted from the base. All zeros for a
-    /// world that is squashed flat.
-    pub inside: Affine3A,
-}
-
-impl CellSpace {
-    /// For the voxel world at `at`.
-    pub fn of(at: &GlobalTransform) -> Self {
-        /// Closer than this, nothing is lost by counting from the first.
-        const NEAR: f64 = 4096.0;
-        let own = Self {
-            base: IVec3::ZERO,
-            place: at.0,
-            inside: inverse(at),
-        };
-        let turn = DMat3::from_cols(
-            at.0.matrix3.x_axis.as_dvec3(),
-            at.0.matrix3.y_axis.as_dvec3(),
-            at.0.matrix3.z_axis.as_dvec3(),
-        );
-        let from = at.translation().as_dvec3();
-        let middle = turn.inverse() * -from;
-        if !middle.is_finite() || middle.abs().max_element() < NEAR {
-            return own;
-        }
-        let edge = f64::from(EDGE);
-        let base = (middle / edge).round() * edge;
-        let corner = from + turn * base;
-        let place = Affine3A {
-            translation: corner.as_vec3a(),
-            ..at.0
-        };
-        Self {
-            base: base.as_ivec3(),
-            place,
-            inside: inverse(&GlobalTransform(place)),
-        }
-    }
-
-    /// The cell that a point in the game's world is in.
-    pub fn cell_at(&self, point: Vec3) -> IVec3 {
-        self.base + self.inside.transform_point3(point).floor().as_ivec3()
-    }
-
-    /// Where a point in the game's world is among the cells, exactly.
-    pub fn exact(&self, point: Vec3) -> DVec3 {
-        self.base.as_dvec3() + self.inside.transform_point3(point).as_dvec3()
-    }
-
-    /// Where the corner of a cell is in the game's world.
-    pub fn corner_of(&self, cell: IVec3) -> Vec3 {
-        self.place.transform_point3((cell - self.base).as_vec3())
-    }
-
-    /// The first cell along a ray in the game's world whose block `wanted`
-    /// says yes to. `reach` and the hit's distance are in cells.
-    pub fn raycast(
-        &self,
-        voxels: &Voxels,
-        from: Vec3,
-        direction: Vec3,
-        reach: f32,
-        wanted: impl Fn(u16) -> bool,
-    ) -> Option<quasar_voxel::RayHit> {
-        let from = self.inside.transform_point3(from);
-        let along = self.inside.transform_vector3(direction);
-        voxels.raycast_from(self.base, from, along, reach, wanted)
-    }
-}
-
-/// A [`Transform`] that puts a voxel world's cell (0, 0, 0) at `corner`,
-/// with blocks of `size`.
-pub fn placed(corner: Vec3, size: f32) -> Transform {
-    Transform {
-        translation: corner,
-        scale: Vec3::splat(size),
-        ..Transform::default()
     }
 }
