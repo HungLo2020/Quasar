@@ -68,6 +68,7 @@
 //! itself: a target's sides swap after the passes that name it in
 //! [`PassStep::flips`], and stay as they are into the next frame.
 use crate::mips::MipBuilder;
+use crate::targets::{Copies, Copy, scaled};
 use quasar_frame::{Gpu, GraphicsResult, error, validation_scope};
 use std::collections::{BTreeMap, HashMap};
 use vulkanic_gal::*;
@@ -107,14 +108,6 @@ impl Names {
     }
 }
 
-struct Copy {
-    texture: Texture,
-    /// All levels.
-    view: TextureView,
-    /// One view for each level.
-    levels: Vec<TextureView>,
-}
-
 struct Target {
     desc: PassTarget,
     size: (u32, u32),
@@ -134,64 +127,22 @@ impl Target {
     fn resize(&mut self, gpu: &Gpu, (width, height): (u32, u32)) -> GraphicsResult<bool> {
         let size = match self.desc.size {
             TargetSize::Fixed(w, h) => (w, h),
-            TargetSize::Scale(s) => (
-                ((width as f32 * s).round() as u32).max(1),
-                ((height as f32 * s).round() as u32).max(1),
-            ),
+            TargetSize::Scale(s) => scaled((width, height), s),
         };
         if self.size == size {
             return Ok(false);
         }
-        let limit = gpu.device.limits().max_texture_dimension_2d;
-        if size.0 > limit || size.1 > limit {
-            return Err(error(format!(
-                "target {}: larger than the device allows",
-                self.desc.name
-            )));
+        let copies = Copies {
+            name: &self.desc.name,
+            format: self.desc.format,
+            usage: TextureUsages::RENDER_ATTACHMENT
+                | TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_SRC
+                | TextureUsages::COPY_DST,
+            mipmaps: self.desc.mipmaps,
+            ping_pong: self.desc.ping_pong,
         }
-        let mip_level_count = if self.desc.mipmaps {
-            32 - size.0.max(size.1).leading_zeros()
-        } else {
-            1
-        };
-        let count = if self.desc.ping_pong { 2 } else { 1 };
-        let copies = validation_scope(gpu, || {
-            (0..count)
-                .map(|_| {
-                    let texture = gpu.device.create_texture(&TextureDescriptor {
-                        label: Some(&self.desc.name),
-                        size: Extent3d {
-                            width: size.0,
-                            height: size.1,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count,
-                        sample_count: 1,
-                        dimension: TextureDimension::D2,
-                        format: self.desc.format,
-                        usage: TextureUsages::RENDER_ATTACHMENT
-                            | TextureUsages::TEXTURE_BINDING
-                            | TextureUsages::COPY_SRC
-                            | TextureUsages::COPY_DST,
-                        view_formats: &[],
-                    });
-                    Copy {
-                        view: texture.create_view(&Default::default()),
-                        levels: (0..mip_level_count)
-                            .map(|level| {
-                                texture.create_view(&TextureViewDescriptor {
-                                    base_mip_level: level,
-                                    mip_level_count: Some(1),
-                                    ..Default::default()
-                                })
-                            })
-                            .collect(),
-                        texture,
-                    }
-                })
-                .collect()
-        })
-        .map_err(|e| error(format!("target {}: {e}", self.desc.name)))?;
+        .create(gpu, size)?;
         self.copies = copies;
         self.size = size;
         self.front = 0;

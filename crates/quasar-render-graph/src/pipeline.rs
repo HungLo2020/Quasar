@@ -74,6 +74,7 @@
 //! With a [`crate::Composer`], [`crate::Composer::set_post`] routes every
 //! feature into the scene target and runs the pipeline after them.
 use crate::mips::MipBuilder;
+use crate::targets::Copy;
 use quasar_frame::RenderTarget;
 use std::collections::BTreeMap;
 use vulkanic_gal::*;
@@ -122,13 +123,6 @@ impl Default for PostInputs {
             sun_direction: [0.0, 1.0, 0.0],
         }
     }
-}
-
-/// One copy of a target: the texture, a view of every level (for reading)
-/// and one view per level (for writing).
-struct Copy {
-    view: TextureView,
-    levels: Vec<TextureView>,
 }
 
 struct Target {

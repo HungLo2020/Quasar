@@ -2,6 +2,7 @@
 use super::compile::{FIRST_BINDING, INPUTS_BYTES, vec4_bytes};
 use super::desc::{format, option_constants};
 use super::*;
+use crate::targets::{Copies, scaled};
 use crate::{FeatureContext, FeatureOutput, FeatureStats};
 use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget, error, texture_2d};
 use quasar_math::{DMat4, DVec3, Mat4};
@@ -202,10 +203,7 @@ impl DataPipeline {
         let t = &mut self.targets[index];
         let (w, h) = match t.desc.size {
             Some([w, h]) => (w, h),
-            None => (
-                ((width as f32 * t.desc.scale).round() as u32).max(1),
-                ((height as f32 * t.desc.scale).round() as u32).max(1),
-            ),
+            None => scaled((width, height), t.desc.scale),
         };
         if t.copies
             .as_ref()
@@ -213,52 +211,18 @@ impl DataPipeline {
         {
             return Ok(());
         }
-        let limit = gpu.device.limits().max_texture_dimension_2d;
-        if w > limit || h > limit {
-            return Err(error(format!(
-                "target {}: larger than the device allows",
-                t.desc.name
-            )));
-        }
-        let levels = if t.desc.mipmaps {
-            32 - w.max(h).leading_zeros()
-        } else {
-            1
-        };
         let mut usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING;
         if t.storage {
             usage |= TextureUsages::STORAGE_BINDING;
         }
-        let count = if t.desc.ping_pong { 2 } else { 1 };
-        let copy = |_| {
-            let texture = gpu.device.create_texture(&TextureDescriptor {
-                label: Some(&t.desc.name),
-                size: Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: levels,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: t.format,
-                usage,
-                view_formats: &[],
-            });
-            let level = |level| {
-                texture.create_view(&TextureViewDescriptor {
-                    base_mip_level: level,
-                    mip_level_count: Some(1),
-                    ..Default::default()
-                })
-            };
-            Copy {
-                view: texture.create_view(&Default::default()),
-                levels: (0..levels).map(level).collect(),
-            }
-        };
-        let copies = quasar_frame::validation_scope(gpu, || (0..count).map(copy).collect())
-            .map_err(|e| error(format!("target {}: {e}", t.desc.name)))?;
+        let copies = Copies {
+            name: &t.desc.name,
+            format: t.format,
+            usage,
+            mipmaps: t.desc.mipmaps,
+            ping_pong: t.desc.ping_pong,
+        }
+        .create(gpu, (w, h))?;
         t.copies = Some((w, h, copies));
         t.current = 0;
         Ok(())
