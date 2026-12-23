@@ -354,8 +354,8 @@ under the mouse. Test the ray with [`quasar-spatial`](spatial.md) or
 ## Your own shaders
 
 `with_fragment_shader` on a renderer replaces its fragment shader with WGSL.
-Start from `DEFAULT_SURFACE_FRAGMENT_SHADER` or `DEFAULT_LIT_FRAGMENT_SHADER`,
-which show the bindings and inputs, and keep the entry point `main`.
+Start from `DEFAULT_SURFACE_FRAGMENT_SHADER`, which shows the bindings and inputs,
+and keep the entry point `main`.
 
 For complete control over vertices and pipelines, `RecordRenderer` draws your
 own programs with a small record of data per instance: beams, debug lines,
