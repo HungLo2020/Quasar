@@ -1394,7 +1394,7 @@ fn fly_keys(input: &quasar_input::FrameInput) -> crate::workbench::FlyKeys {
 /// [`crate::workbench::normalize_chord`] writes them (`ctrl+alt+shift+k`).
 fn chords(input: &quasar_input::FrameInput) -> Vec<String> {
     use quasar_input::{InputEvent, KeyState};
-    let keys = crate::workbench::chord_keys();
+    let keys = crate::workbench::shortcuts::chord_keys();
     // The modifiers each key was pressed with: on a slow frame both may be
     // up again by now.
     input
