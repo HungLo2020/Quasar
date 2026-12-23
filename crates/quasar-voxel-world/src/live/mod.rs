@@ -6,7 +6,7 @@
 //! | Step | Part | Without one |
 //! |---|---|---|
 //! | what blocks there are | [`BlockSet`], from a TOML file or code | |
-//! | terrain | any [`VoxelSource`](quasar_voxel::VoxelSource) | empty |
+//! | terrain | any [`VoxelSource`](quasar_voxel::VoxelSource), or [`VoxelSetup::with_hills`] | empty |
 //! | light | [`VoxelLight`] | the block set's |
 //! | geometry | [`VoxelMesher`] | cubes, boxes, crosses and models |
 //! | more data in each cell | [`VoxelSetup::schema`] | |
@@ -42,6 +42,7 @@
 mod blocks;
 mod changes;
 mod check;
+mod ground;
 mod light;
 mod mesh;
 mod versions;
