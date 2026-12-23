@@ -5,7 +5,6 @@ use quasar_editor::code::{CodeWorkspace, Pos};
 use quasar_editor::{ActionRequest, DataSchema, Editor};
 use quasar_scene::Scene;
 use serde_json::{Value, json};
-use std::path::Path;
 use std::sync::Arc;
 
 const LIB: &str = "use quasar::prelude::*;\n\nimpl Plugin for Game {\n    fn build(&self, app: &mut App) {\n    }\n}\n";
@@ -154,12 +153,14 @@ fn the_terminal_worked_in_stays_active_when_another_closes() {
     let mut terminals = quasar_editor::terminal::Terminals::default();
     let command = |i: usize| vec!["sh".to_owned(), "-c".to_owned(), format!("exec cat {i}")];
     for i in 0..3 {
-        terminals.open(Path::new("/"), command(i)).unwrap();
+        terminals
+            .open(std::path::Path::new("/"), command(i))
+            .unwrap();
     }
     terminals.active = 1;
-    terminals.close(2).unwrap();
-    assert_eq!(terminals.active, 1);
     terminals.close(0).unwrap();
+    assert_eq!(terminals.active, 0);
+    terminals.close(1).unwrap();
     assert_eq!(terminals.active, 0);
     terminals.close(0).unwrap();
     assert!(terminals.active().is_none());
