@@ -53,19 +53,8 @@ nanoseconds from `SystemTime`, not a privacy-preserving monotonic clock.
 - Span propagation is explicit; there is no async task-local/thread-local context
   propagation.
 - Frame timing is CPU wall-clock, not a GPU or input-to-photon benchmark.
-- There is no `quasar-net` crate; no network hook is claimed.
 - The crate has deterministic unit/integration tests but no published benchmark
   comparison with `tracing` or other logging runtimes.
-
-## Local cost measurement
-
-`cargo run --release -p quasar-diagnostics --example overhead` on the development
-machine reported approximately **0.23 ns/event** for a disabled handle and
-**96 ns/event** for an enabled `MemorySink` record (one structured field, a
-bounded 1024-record ring that dropped older records). These are local
-microbenchmark observations, not a portable guarantee; sink cost, allocator and
-CPU dominate enabled records. The disabled path performs no clock call, string
-formatting or sink work.
 
 ## Verification
 

@@ -20,8 +20,7 @@ pub use viewport::{DisplayOptions, Filter, Scaling, Viewport};
 
 /// What happens when elapsed input would leave more work than the catch-up cap.
 ///
-/// `Drop` preserves the historical Quasar behavior: the excess is discarded and
-/// reported. `Preserve` keeps the backlog for later advances, while still
+/// `Drop`, the default, discards and reports the excess. `Preserve` keeps the backlog for later advances, while still
 /// limiting the number of ticks returned from one `advance` call by
 /// [`FixedStepConfig::max_catch_up_ticks`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -31,8 +30,8 @@ pub enum BacklogPolicy {
     Preserve,
 }
 
-/// Timing policy. [`FixedStep::new`] retains its historical defaults through
-/// [`FixedStepConfig::for_rate`].
+/// Timing policy. [`FixedStepConfig::for_rate`] drops excess time and does not
+/// clamp the elapsed time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FixedStepConfig {
     /// Simulation frequency in Hz. Fractional rates are supported.
@@ -89,17 +88,17 @@ pub struct FixedStep {
 impl FixedStep {
     /// Rejects invalid rates and caps catch-up work to `max_steps` per advance.
     ///
-    /// This constructor keeps the historical API and semantics:
-    /// `BacklogPolicy::Drop`, no separate elapsed clamp.
+    /// Uses [`FixedStepConfig::for_rate`]: excess time is dropped, and the
+    /// elapsed time is not clamped separately.
     pub fn new(hz: f64, max_steps: u32) -> Result<Self, &'static str> {
         Self::with_config(FixedStepConfig::for_rate(hz, max_steps))
     }
 
     /// Builds an accumulator with an exact integer-nanosecond step.
     ///
-    /// Use this when reproducing a legacy frame duration such as MicroMages'
-    /// `Duration::from_nanos(1_000_000_000 / 60)`. [`Self::new`] derives its step
-    /// from a floating rate, so it may round a fractional step differently.
+    /// Use this when a step has to be exactly `Duration::from_nanos(1_000_000_000
+    /// / 60)`, for example. [`Self::new`] derives its step from a floating rate,
+    /// so it may round a fractional step differently.
     pub fn from_step(step: Duration, max_catch_up_ticks: u32) -> Result<Self, &'static str> {
         if step.is_zero()
             || max_catch_up_ticks == 0
@@ -307,34 +306,14 @@ mod tests {
     }
 
     #[test]
-    fn micromages_steady_60hz_deadline_sequence_matches_fixed_step() {
-        // MicroMages uses this exact truncated frame duration and ticks once when
-        // its next deadline is reached. Compare equivalent steady/slow frame
-        // sequences; a fixed-step accumulator deliberately differs under stalls.
+    fn frames_a_little_longer_than_an_exact_step_tick_once_each() {
         const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
-        let frame_times: Vec<Duration> = (0..600)
-            .map(|index| FRAME + Duration::from_micros(index as u64 % 100))
-            .collect();
-        let mut next_deadline = FRAME;
-        let mut legacy_ticks = 0usize;
-        let mut elapsed = Duration::ZERO;
-        for frame in &frame_times {
-            elapsed += *frame;
-            if elapsed >= next_deadline {
-                legacy_ticks += 1;
-                next_deadline = elapsed + FRAME;
-            }
-        }
         let mut clock = FixedStep::from_step(FRAME, 1).unwrap();
-        let mut fixed_ticks = 0usize;
-        for frame in &frame_times {
-            clock.advance(*frame);
-            while clock.take_tick() {
-                fixed_ticks += 1;
-            }
+        for index in 0..600 {
+            clock.advance(FRAME + Duration::from_micros(index % 100));
+            assert!(clock.take_tick());
+            assert!(!clock.take_tick());
         }
-        assert_eq!(fixed_ticks, legacy_ticks);
-        assert_eq!(fixed_ticks, frame_times.len());
     }
 
     fn next_random(seed: &mut u64) -> u64 {
@@ -454,40 +433,14 @@ mod tests {
     }
 
     #[test]
-    fn exact_step_is_preserved_for_legacy_rates() {
-        const LEGACY_FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
-        let clock = FixedStep::from_step(LEGACY_FRAME, 1).unwrap();
-        assert_eq!(clock.step(), LEGACY_FRAME);
+    fn an_exact_step_is_kept_where_a_rate_is_rounded() {
+        const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
+        let clock = FixedStep::from_step(FRAME, 1).unwrap();
+        assert_eq!(clock.step(), FRAME);
         assert_eq!(
             FixedStep::new(60.0, 1).unwrap().step(),
             Duration::from_nanos(16_666_667)
         );
-    }
-
-    #[test]
-    fn historical_new_and_default_config_are_behaviorally_identical() {
-        let mut legacy = FixedStep::new(60.0, 8).unwrap();
-        let mut configured = FixedStep::with_config(FixedStepConfig::for_rate(60.0, 8)).unwrap();
-        assert_eq!(legacy.config(), configured.config());
-        let mut seed = 0xfeed_face_dead_beef;
-        for _ in 0..5_000 {
-            let frame = Duration::from_nanos(1 + next_random(&mut seed) % 350_000_000);
-            let legacy_report = legacy.advance_with_report(frame);
-            let configured_report = configured.advance_with_report(frame);
-            assert_eq!(legacy_report, configured_report);
-            assert_eq!(legacy.backlog(), configured.backlog());
-            loop {
-                let legacy_tick = legacy.take_tick();
-                assert_eq!(legacy_tick, configured.take_tick());
-                if !legacy_tick {
-                    break;
-                }
-            }
-            assert_eq!(legacy.interpolation(), configured.interpolation());
-            assert_eq!(legacy.until_next_tick(), configured.until_next_tick());
-            assert_eq!(legacy.catch_up_remaining(), configured.catch_up_remaining());
-        }
-        assert_eq!(legacy.dropped_total(), configured.dropped_total());
     }
 
     #[test]

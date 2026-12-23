@@ -337,11 +337,10 @@ filtering, letterboxing and physical mouse coordinates.
 bounds catch-up work and exposes the next deadline and interpolation fraction.
 `FixedStepConfig` adds an optional per-advance elapsed clamp, a per-advance
 catch-up budget, drop/preserve backlog policy, exact-step construction and
-advance accounting while `FixedStep::new` keeps its historical defaults. The
+advance accounting; `FixedStep::new` drops excess time and clamps nothing else. The
 application supplies elapsed time; there is no global clock or compulsory loop.
 Pong uses 120 Hz. Native rendering does not advance simulation. See
-[timing](timing.md) for the MicroMages deadline comparison and issue #41
-boundary.
+[timing](timing.md).
 
 Pong records action inputs at the simulation boundary. Focus-loss pausing is
 recorded as a pause input, so it replays without needing OS focus events.

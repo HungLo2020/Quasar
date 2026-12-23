@@ -122,7 +122,6 @@ nav:
       - Benchmarks:
           - benchmarks/index.md
           - ECS: benchmarks/ecs.md
-          - Scoped jobs: benchmarks/jobs.md
           - Native wgpu comparison: benchmarks/2026-10-30-native-wgpu/README.md
       - Measurements:
           - measurements/index.md

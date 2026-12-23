@@ -74,15 +74,13 @@ cargo test -p quasar-jobs
 cargo test -p quasar-jobs --features diagnostics
 cargo clippy -p quasar-jobs --all-targets -- -D warnings
 cargo clippy -p quasar-jobs --all-targets --features diagnostics -- -D warnings
-cargo run --release -p quasar-jobs --example job_benchmark
 ```
 
 Tests cover dependency order, priority/FIFO order, queue bounds, blocking
 submission, queued/running cancellation, panic and error propagation,
 graceful/cancelling shutdown, cross-pool dependency rejection, concurrent and
 chained submission, nested wait/submission rejection, self-join avoidance,
-stress, result-taking, metrics and a property test over priority ordering. The benchmark reports
-throughput and submission-to-start queue latency.
+stress, result-taking, metrics and a property test over priority ordering.
 
 ## Limitations
 

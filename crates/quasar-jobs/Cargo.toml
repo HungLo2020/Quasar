@@ -15,7 +15,3 @@ quasar-diagnostics = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest = "1"
-
-[[example]]
-name = "job_benchmark"
-path = "examples/job_benchmark.rs"
