@@ -23,7 +23,7 @@ pub struct StreamBudget {
     pub memory_bytes: u64,
     /// Most bytes read per update.
     pub io_bytes_per_update: u64,
-    /// Most loads per update.
+    /// Most loads per update, failed ones included.
     pub loads_per_update: u32,
 }
 
@@ -41,11 +41,7 @@ impl Default for StreamBudget {
 struct Want {
     priority: f32,
     pinned: bool,
-}
-
-struct Resident {
-    bytes: Arc<Vec<u8>>,
-    /// Update in which it was last requested.
+    /// The update it was last requested or used for.
     seen: u64,
 }
 
@@ -81,8 +77,10 @@ pub struct StreamStats {
 pub struct Streamer {
     budget: StreamBudget,
     wanted: BTreeMap<AssetPath, Want>,
-    resident: BTreeMap<AssetPath, Resident>,
+    resident: BTreeMap<AssetPath, Arc<Vec<u8>>>,
     sizes: BTreeMap<AssetPath, u64>,
+    /// Wanted assets whose last read failed, and in which update.
+    failed: BTreeMap<AssetPath, u64>,
     update: u64,
     stats: StreamStats,
 }
@@ -95,6 +93,7 @@ impl Streamer {
             wanted: BTreeMap::new(),
             resident: BTreeMap::new(),
             sizes: BTreeMap::new(),
+            failed: BTreeMap::new(),
             update: 0,
             stats: StreamStats::default(),
         }
@@ -114,7 +113,15 @@ impl Streamer {
     /// Requesting again changes the priority.
     pub fn request(&mut self, path: AssetPath, priority: f32) {
         let pinned = self.wanted.get(&path).is_some_and(|w| w.pinned);
-        self.wanted.insert(path, Want { priority, pinned });
+        let seen = self.update + 1;
+        self.wanted.insert(
+            path,
+            Want {
+                priority,
+                pinned,
+                seen,
+            },
+        );
     }
 
     /// Records a known size so the streamer can plan before reading (from a
@@ -128,8 +135,10 @@ impl Streamer {
         let want = self.wanted.entry(path).or_insert(Want {
             priority: f32::INFINITY,
             pinned: true,
+            seen: 0,
         });
         want.pinned = true;
+        want.seen = self.update + 1;
     }
 
     /// Unpins an asset (it stays wanted at its priority).
@@ -142,29 +151,24 @@ impl Streamer {
     /// No longer wants `path`. It stays resident until memory is needed.
     pub fn release(&mut self, path: &AssetPath) {
         self.wanted.remove(path);
+        self.failed.remove(path);
     }
 
-    /// Releases everything not requested since `keep` updates ago.
+    /// Releases everything that isn't pinned and was neither requested nor
+    /// [used](Self::get) for the last update and the `keep` before it.
     pub fn release_stale(&mut self, keep: u64) {
-        let cutoff = self.update.saturating_sub(keep);
-        let stale: Vec<AssetPath> = self
-            .wanted
-            .iter()
-            .filter(|(p, w)| !w.pinned && self.resident.get(*p).is_some_and(|r| r.seen < cutoff))
-            .map(|(p, _)| p.clone())
-            .collect();
-        for p in stale {
-            self.wanted.remove(&p);
-        }
+        let oldest = self.update.saturating_sub(keep);
+        self.wanted.retain(|_, w| w.pinned || w.seen >= oldest);
+        self.failed.retain(|p, _| self.wanted.contains_key(p));
     }
 
     /// The bytes of a resident asset.
     pub fn get(&mut self, path: &AssetPath) -> Option<Arc<Vec<u8>>> {
-        let update = self.update;
-        self.resident.get_mut(path).map(|r| {
-            r.seen = update;
-            r.bytes.clone()
-        })
+        let bytes = self.resident.get(path)?;
+        if let Some(want) = self.wanted.get_mut(path) {
+            want.seen = self.update + 1;
+        }
+        Some(bytes.clone())
     }
 
     /// Whether `path` is resident.
@@ -185,14 +189,19 @@ impl Streamer {
         }
     }
 
+    /// Unpinned residents ranked below `than`.
+    fn below(&self, than: (bool, f32)) -> impl Iterator<Item = ((bool, f32), &AssetPath, u64)> {
+        self.resident
+            .iter()
+            .filter(|(p, _)| !self.wanted.get(*p).is_some_and(|w| w.pinned))
+            .map(|(p, bytes)| (self.rank(p), p, bytes.len() as u64))
+            .filter(move |(r, ..)| *r < than)
+    }
+
     /// Evicts the lowest-ranked unpinned resident ranked below `than`.
     fn evict_one(&mut self, than: (bool, f32), report: &mut StreamReport) -> bool {
         let victim = self
-            .resident
-            .keys()
-            .filter(|p| !self.wanted.get(*p).is_some_and(|w| w.pinned))
-            .map(|p| (self.rank(p), p))
-            .filter(|(r, _)| (r.0, r.1) < than)
+            .below(than)
             .min_by(|a, b| {
                 a.0.0
                     .cmp(&b.0.0)
@@ -200,12 +209,12 @@ impl Streamer {
                     // Among equals, evict the later path first.
                     .then(b.1.cmp(a.1))
             })
-            .map(|(_, p)| p.clone());
+            .map(|(_, p, _)| p.clone());
         let Some(victim) = victim else {
             return false;
         };
-        let r = self.resident.remove(&victim).unwrap();
-        self.stats.resident_bytes -= r.bytes.len() as u64;
+        let bytes = self.resident.remove(&victim).unwrap();
+        self.stats.resident_bytes -= bytes.len() as u64;
         self.stats.resident -= 1;
         self.stats.evictions += 1;
         report.evicted.push(victim);
@@ -220,24 +229,27 @@ impl Streamer {
     ) -> StreamReport {
         self.update += 1;
         let mut report = StreamReport::default();
-        for (p, r) in self.resident.iter_mut() {
-            if self.wanted.contains_key(p) {
-                r.seen = self.update;
-            }
-        }
         // Shrink to budget (after a budget change).
         while self.stats.resident_bytes > self.budget.memory_bytes
             && self.evict_one((true, f32::INFINITY), &mut report)
         {}
-        let mut missing: Vec<(AssetPath, (bool, f32))> = self
+        // What failed comes after the rest, the longest ago first, so that
+        // missing files don't take the turn of those that are there.
+        let mut missing: Vec<(AssetPath, (bool, f32), u64)> = self
             .wanted
             .keys()
             .filter(|p| !self.resident.contains_key(*p))
-            .map(|p| (p.clone(), self.rank(p)))
+            .map(|p| {
+                let failed = self.failed.get(p).copied().unwrap_or(0);
+                (p.clone(), self.rank(p), failed)
+            })
             .collect();
-        missing.sort_by(|a, b| b.1.1.total_cmp(&a.1.1).then(a.0.cmp(&b.0)));
+        missing.sort_by(|a, b| {
+            let by_rank = b.1.1.total_cmp(&a.1.1);
+            a.2.cmp(&b.2).then(by_rank).then(a.0.cmp(&b.0))
+        });
         let (mut io, mut loads) = (0u64, 0u32);
-        for (path, rank) in missing {
+        for (path, rank, _) in missing {
             if loads >= self.budget.loads_per_update || io >= self.budget.io_bytes_per_update {
                 report.deferred += 1;
                 continue;
@@ -253,17 +265,19 @@ impl Streamer {
                     continue;
                 }
             }
+            loads += 1;
             let bytes = match read(&path) {
                 Ok(b) => b,
                 Err(e) => {
+                    self.failed.insert(path.clone(), self.update);
                     report.failed.push((path, e.to_string()));
                     continue;
                 }
             };
+            self.failed.remove(&path);
             let size = bytes.len() as u64;
             self.sizes.insert(path.clone(), size);
             io += size;
-            loads += 1;
             self.stats.bytes_read += size;
             if known.is_none() && !self.make_room(size, rank, &mut report) {
                 // Learned its size too late: it does not fit.
@@ -273,26 +287,21 @@ impl Streamer {
             self.stats.resident_bytes += size;
             self.stats.resident += 1;
             self.stats.loads += 1;
-            self.resident.insert(
-                path.clone(),
-                Resident {
-                    bytes: Arc::new(bytes),
-                    seen: self.update,
-                },
-            );
+            self.resident.insert(path.clone(), Arc::new(bytes));
             report.loaded.push(path);
         }
         report
     }
 
+    /// Evicts what ranks below `rank` until `size` bytes fit. Evicts nothing
+    /// if they can't.
     fn make_room(&mut self, size: u64, rank: (bool, f32), report: &mut StreamReport) -> bool {
-        if size > self.budget.memory_bytes {
+        let needed = (self.stats.resident_bytes + size).saturating_sub(self.budget.memory_bytes);
+        if needed > 0 && self.below(rank).map(|(.., bytes)| bytes).sum::<u64>() < needed {
             return false;
         }
         while self.stats.resident_bytes + size > self.budget.memory_bytes {
-            if !self.evict_one(rank, report) {
-                return false;
-            }
+            self.evict_one(rank, report);
         }
         true
     }

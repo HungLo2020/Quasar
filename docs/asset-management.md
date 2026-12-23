@@ -212,8 +212,10 @@ problem, and 2 for an error or a mistyped command.
 `StreamBudget` (resident bytes, bytes read per update, loads per update).
 Each `update(read)` evicts down to the memory budget, then loads the most
 important missing assets that fit. A load may evict resident assets only
-if they rank lower (released assets first, then by priority); pinned
-assets are never evicted. Sizes from `set_size` (a bundle index) let it
+if they rank lower (released assets first, then by priority) and only if that
+makes enough room; pinned assets are never evicted. A failed read counts as a
+load and is tried again after all others. `release_stale(keep)` releases what was
+neither requested nor used in the last updates. Sizes from `set_size` (a bundle index) let it
 plan before reading; unknown sizes are learned on first load. Ties break
 by path, so a run streams in the same order every time. It holds bytes;
 decode them with any loader.

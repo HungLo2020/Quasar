@@ -140,6 +140,78 @@ fn pinned_assets_stay_and_released_ones_go_first() {
 }
 
 #[test]
+fn nothing_is_evicted_for_an_asset_that_still_would_not_fit() {
+    let mut store = Store::new(&[("low", 30), ("high", 60), ("middle", 50)]);
+    let mut s = Streamer::new(StreamBudget {
+        memory_bytes: 100,
+        ..StreamBudget::default()
+    });
+    s.request(p("low"), 1.0);
+    s.request(p("high"), 10.0);
+    s.update(|x| store.read(x));
+    s.request(p("middle"), 5.0);
+    for _ in 0..5 {
+        let r = s.update(|x| store.read(x));
+        assert_eq!((r.loaded.len(), r.evicted.len(), r.deferred), (0, 0, 1));
+    }
+    assert_eq!(store.reads, ["high", "low", "middle"]);
+}
+
+#[test]
+fn missing_files_take_no_more_than_their_share() {
+    let mut store = Store::new(&[("a", 1), ("b", 1)]);
+    let mut s = Streamer::new(StreamBudget {
+        loads_per_update: 3,
+        ..StreamBudget::default()
+    });
+    let missing: Vec<_> = (0..5).map(|i| format!("missing/{i}")).collect();
+    for path in &missing {
+        s.request(p(path), 10.0);
+    }
+    s.request(p("a"), 1.0);
+    s.request(p("b"), 1.0);
+    for _ in 0..4 {
+        store.reads.clear();
+        let r = s.update(|x| store.read(x));
+        assert_eq!(store.reads.len(), 3);
+        assert_eq!(r.loaded.len() + r.failed.len(), 3);
+    }
+    assert!(s.is_resident(&p("a")) && s.is_resident(&p("b")));
+    // Each has its turn, so one that appears later is found.
+    store.sizes.insert("missing/4".into(), 1);
+    s.update(|x| store.read(x));
+    s.update(|x| store.read(x));
+    assert!(s.is_resident(&p("missing/4")));
+}
+
+#[test]
+fn what_is_no_longer_asked_for_is_released() {
+    let mut store = Store::new(&[("asked", 1), ("used", 1), ("once", 1), ("pinned", 1)]);
+    let mut s = Streamer::new(StreamBudget {
+        memory_bytes: 4,
+        ..StreamBudget::default()
+    });
+    s.pin(p("pinned"));
+    for name in ["asked", "used", "once", "nowhere"] {
+        s.request(p(name), 1.0);
+    }
+    for updates in 1..=4 {
+        s.request(p("asked"), 1.0);
+        s.update(|x| store.read(x));
+        assert!(s.get(&p("used")).is_some());
+        s.release_stale(1);
+        // Asked for before the first update, so kept until the second.
+        let reads = store.reads.iter().filter(|r| *r == "nowhere").count();
+        assert_eq!(reads, updates.min(3));
+    }
+    store.sizes.insert("new".into(), 1);
+    s.request(p("new"), 0.0);
+    let r = s.update(|x| store.read(x));
+    assert_eq!(names(&r.evicted), ["once"]);
+    assert_eq!(names(&r.loaded), ["new"]);
+}
+
+#[test]
 fn streaming_order_replays_exactly() {
     let run = || {
         let mut store = Store::new(
