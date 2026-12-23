@@ -124,8 +124,8 @@ as a vertical/horizontal stack, a fixed-column grid or absolute positioning.
   thumb brings it there (`jumps`) or only takes hold of it.
   A game that paints its nodes itself finds them in `Ui::shown_scroll_bars`.
 - Panels with `scrollable` clamp `scroll` to the content extent and report
-  `content_size`, measured without the current scroll, so the range is the
-  same wherever the panel is scrolled; scrolling never grows unbounded memory.
+  `content_size` (padding included), measured without the current scroll, so
+  the range is the same wherever the panel is scrolled; scrolling never grows unbounded memory.
 - Layout is deterministic and bounded; invalid or non-finite values are clamped
   or rejected rather than propagated into draw commands.
 - `Layer::{Normal, Overlay, Hud}` is preserved on every `LayoutEntry`, so games

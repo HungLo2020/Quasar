@@ -38,6 +38,8 @@ pub struct UiNode {
     pub modal: bool,
     pub state: WidgetState,
     pub scroll: Vec2,
+    /// How much a panel holds, its padding included, in physical units: at
+    /// least the panel's own size.
     pub content_size: Vec2,
     /// Horizontal text offset for a text field, maintained by `Ui::update`.
     pub text_scroll: f32,
@@ -1492,7 +1494,7 @@ impl Ui {
                     continue;
                 }
                 let rect = pass.place_root(root, root_area);
-                pass.layout_node(root, rect, root_area, root_area);
+                pass.layout_node(root, rect, root_area);
             }
             (pass.entries, pass.content_sizes)
         };
@@ -2420,7 +2422,8 @@ impl Ui {
             .iter()
             .rev()
             .find(|entry| {
-                entry.rect.contains(pointer)
+                entry.clip.contains(pointer)
+                    && entry.rect.contains(pointer)
                     && self.nodes.get(&entry.id).is_some_and(|node| {
                         node.visible
                             && matches!(
@@ -3162,8 +3165,8 @@ struct LayoutPass<'a> {
 }
 
 impl LayoutPass<'_> {
-    /// Roots keep their historical top-left placement unless they set an
-    /// anchor, margin or offset, all of which are now honoured.
+    /// A root is at the top left of the screen, unless its item has an anchor,
+    /// margin or offset.
     fn place_root(&self, id: NodeId, area: Rect) -> Rect {
         let node = &self.ui.nodes[&id];
         let margin = node.item.margin.scaled(self.scale);
@@ -3180,7 +3183,7 @@ impl LayoutPass<'_> {
         anchored_rect(anchor, inner, width, height).translated(node.item.offset * self.scale)
     }
 
-    fn layout_node(&mut self, id: NodeId, rect: Rect, clip: Rect, parent: Rect) {
+    fn layout_node(&mut self, id: NodeId, rect: Rect, clip: Rect) {
         let Some(node) = self.ui.nodes.get(&id) else {
             return;
         };
@@ -3230,7 +3233,8 @@ impl LayoutPass<'_> {
         else {
             return;
         };
-        let inner = rect.inset(padding.scaled(self.scale));
+        let padding = padding.scaled(self.scale);
+        let inner = rect.inset(padding);
         let offset = if *scrollable {
             Vec2::new(-node.scroll.x, -node.scroll.y)
         } else {
@@ -3282,11 +3286,10 @@ impl LayoutPass<'_> {
             }
         }
         let content = Vec2::new(
-            (content.x - offset.x).max(inner.width),
-            (content.y - offset.y).max(inner.height),
+            (content.x - offset.x + padding.left + padding.right).max(rect.width),
+            (content.y - offset.y + padding.top + padding.bottom).max(rect.height),
         );
         self.content_sizes.insert(id, content);
-        let _ = parent;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3363,40 +3366,27 @@ impl LayoutPass<'_> {
         let mut cursor =
             if vertical { area.y } else { area.x } + if vertical { offset.y } else { offset.x };
         for (id, intrinsic, resolved, margin) in sizes {
-            let main = if resolved == 0.0 && fill_count > 0 {
-                fill_size.max(0.0)
-            } else {
-                resolved
-            };
             let node = &self.ui.nodes[&id];
-            let cross = if vertical {
-                resolve(
-                    node.item.width,
-                    available_cross - margin.left - margin.right,
-                    intrinsic.x,
-                    self.scale,
-                )
+            let (main_length, cross_length) = if vertical {
+                (node.item.height, node.item.width)
             } else {
-                resolve(
-                    node.item.height,
-                    available_cross - margin.top - margin.bottom,
-                    intrinsic.y,
-                    self.scale,
-                )
+                (node.item.width, node.item.height)
             };
-            let cross_area = if vertical { area.width } else { area.height };
+            let main = match main_length {
+                Length::Fill => fill_size,
+                _ => resolved,
+            };
             let cross_offset = if vertical { margin.left } else { margin.top };
-            let cross_size = if cross == 0.0 {
-                (cross_area
-                    - cross_offset
-                    - if vertical {
-                        margin.right
-                    } else {
-                        margin.bottom
-                    })
-                .max(0.0)
+            let cross_room = if vertical {
+                available_cross - margin.left - margin.right
             } else {
-                cross
+                available_cross - margin.top - margin.bottom
+            };
+            let intrinsic = if vertical { intrinsic.x } else { intrinsic.y };
+            let cross_size = match cross_length {
+                // Something without a size of its own, such as a spacer.
+                Length::Auto if intrinsic == 0.0 => cross_room.max(0.0),
+                length => resolve(length, cross_room, intrinsic, self.scale),
             };
             let start = if vertical {
                 area.x + cross_offset
@@ -3406,7 +3396,7 @@ impl LayoutPass<'_> {
             let align = node.item.align;
             let cross_position = match align {
                 Align::Start | Align::Stretch => start,
-                Align::Center => start + (cross_area - cross_offset - cross_size) * 0.5,
+                Align::Center => start + (available_cross - cross_offset - cross_size) * 0.5,
                 Align::End if vertical => area.x + area.width - cross_size - margin.right,
                 Align::End => area.y + area.height - cross_size - margin.bottom,
             };
@@ -3414,7 +3404,7 @@ impl LayoutPass<'_> {
                 Rect::new(
                     cross_position + node.item.offset.x * self.scale,
                     cursor + margin.top,
-                    cross_size + offset.x * 0.0,
+                    cross_size,
                     main,
                 )
             } else {
@@ -3430,9 +3420,8 @@ impl LayoutPass<'_> {
             } else {
                 Vec2::new(0.0, offset.y)
             });
-            self.layout_node(id, rect, clip, area);
+            self.layout_node(id, rect, clip);
             cursor += main
-                + gap
                 + if vertical {
                     margin.top + margin.bottom
                 } else {
@@ -3443,6 +3432,7 @@ impl LayoutPass<'_> {
             } else {
                 content.x = content.x.max(cursor - area.x);
             }
+            cursor += gap;
         }
     }
 
@@ -3458,27 +3448,13 @@ impl LayoutPass<'_> {
         content: &mut Vec2,
     ) {
         let columns = columns.max(1) as usize;
-        let gap_total = gap * (columns.saturating_sub(1)) as f32;
-        let cell = ((area.width - gap_total) / columns as f32).max(0.0);
-        let mut row = 0usize;
+        let cell = grid_cell(area.width, columns, gap);
         let mut y = area.y + offset.y;
-        while row * columns < children.len() {
-            let mut row_height = 0.0f32;
-            for column in 0..columns {
-                if let Some(id) = children.get(row * columns + column)
-                    && let Some(node) = self.ui.nodes.get(id)
-                    && node.visible
-                {
-                    let intrinsic = self.intrinsic(*id, cell, area.height);
-                    let height = resolve(node.item.height, area.height, intrinsic.y, self.scale);
-                    row_height = row_height.max(
-                        height
-                            + node.item.margin.scaled(self.scale).top
-                            + node.item.margin.scaled(self.scale).bottom,
-                    );
-                }
-            }
-            row_height = row_height.max(self.ui.theme.row_height * self.scale);
+        let rows = self.grid_rows(children, columns, |id, node| {
+            let intrinsic = self.intrinsic(id, cell, area.height);
+            resolve(node.item.height, area.height, intrinsic.y, self.scale)
+        });
+        for (row, row_height) in rows.into_iter().enumerate() {
             for column in 0..columns {
                 let Some(id) = children.get(row * columns + column).copied() else {
                     break;
@@ -3497,12 +3473,32 @@ impl LayoutPass<'_> {
                     width.max(0.0),
                     height.max(0.0),
                 );
-                self.layout_node(id, rect, clip, area);
+                self.layout_node(id, rect, clip);
             }
-            y += row_height + gap;
+            y += row_height;
             content.y = content.y.max(y - area.y);
-            row += 1;
+            y += gap;
         }
+    }
+
+    /// The height of each row of a grid whose visible children are `height`
+    /// high. A hidden child leaves its cell empty.
+    fn grid_rows(
+        &self,
+        children: &[NodeId],
+        columns: usize,
+        height: impl Fn(NodeId, &UiNode) -> f32,
+    ) -> Vec<f32> {
+        let least = self.ui.theme.row_height * self.scale;
+        let height = |id: &NodeId| {
+            let node = self.ui.nodes.get(id).filter(|node| node.visible)?;
+            let margin = node.item.margin.scaled(self.scale);
+            Some(height(*id, node) + margin.top + margin.bottom)
+        };
+        children
+            .chunks(columns)
+            .map(|row| row.iter().filter_map(height).fold(least, f32::max))
+            .collect()
     }
 
     fn layout_absolute(
@@ -3534,7 +3530,7 @@ impl LayoutPass<'_> {
                 .translated(offset + node.item.offset * self.scale);
             content.x = content.x.max(rect.right() - area.x);
             content.y = content.y.max(rect.bottom() - area.y);
-            self.layout_node(id, rect, clip, area);
+            self.layout_node(id, rect, clip);
             return;
         }
         let intrinsic = self.intrinsic(id, area.width, area.height);
@@ -3558,7 +3554,7 @@ impl LayoutPass<'_> {
         );
         content.x = content.x.max(rect.right() - area.x);
         content.y = content.y.max(rect.bottom() - area.y);
-        self.layout_node(id, rect, clip, area);
+        self.layout_node(id, rect, clip);
     }
 
     /// A node's natural size for its parent's auto layout: its content
@@ -3602,87 +3598,13 @@ impl LayoutPass<'_> {
                 // at the card's width instead of the screen's.
                 let own_width = definite(node.item.width, available_width, self.scale);
                 let own_height = definite(node.item.height, available_height, self.scale);
+                let padding = padding.scaled(self.scale);
+                let padding = Vec2::new(padding.left + padding.right, padding.top + padding.bottom);
                 let inner = Vec2::new(
-                    (own_width
-                        - padding.scaled(self.scale).left
-                        - padding.scaled(self.scale).right)
-                        .max(0.0),
-                    (own_height
-                        - padding.scaled(self.scale).top
-                        - padding.scaled(self.scale).bottom)
-                        .max(0.0),
+                    (own_width - padding.x).max(0.0),
+                    (own_height - padding.y).max(0.0),
                 );
-                let mut size = Vec2::ZERO;
-                match layout {
-                    PanelLayout::Stack { direction, gap } => {
-                        let vertical = *direction == StackDirection::Vertical;
-                        for child in &node.children {
-                            if let Some(child_node) = self.ui.nodes.get(child)
-                                && child_node.visible
-                            {
-                                let child_size = self.intrinsic(*child, inner.x, inner.y);
-                                if vertical {
-                                    size.x = size.x.max(child_size.x);
-                                    size.y += child_size.y;
-                                } else {
-                                    size.y = size.y.max(child_size.y);
-                                    size.x += child_size.x;
-                                }
-                            }
-                        }
-                        if vertical {
-                            size.y +=
-                                gap * self.scale * node.children.len().saturating_sub(1) as f32;
-                        } else {
-                            size.x +=
-                                gap * self.scale * node.children.len().saturating_sub(1) as f32;
-                        }
-                    }
-                    PanelLayout::Grid { gap, .. } | PanelLayout::AutoGrid { gap, .. } => {
-                        let columns = match layout {
-                            PanelLayout::Grid { columns, .. } => *columns,
-                            PanelLayout::AutoGrid { min_width, .. } => {
-                                fitting_columns(inner.x, min_width * self.scale, gap * self.scale)
-                            }
-                            _ => 1,
-                        }
-                        .max(1) as usize;
-                        let mut row_heights: Vec<f32> = Vec::new();
-                        for (index, child) in node.children.iter().enumerate() {
-                            if let Some(child_node) = self.ui.nodes.get(child)
-                                && child_node.visible
-                            {
-                                let child_size =
-                                    self.intrinsic(*child, inner.x / columns as f32, inner.y);
-                                let row = index / columns;
-                                if row_heights.len() <= row {
-                                    row_heights.push(0.0);
-                                }
-                                row_heights[row] = row_heights[row].max(child_size.y);
-                                size.x = size.x.max(
-                                    child_size.x * columns as f32
-                                        + gap * self.scale * (columns as f32 - 1.0),
-                                );
-                            }
-                        }
-                        size.y = row_heights.iter().sum::<f32>()
-                            + gap * self.scale * row_heights.len().saturating_sub(1) as f32;
-                    }
-                    PanelLayout::Absolute => {
-                        for child in &node.children {
-                            if let Some(child_node) = self.ui.nodes.get(child)
-                                && child_node.visible
-                            {
-                                let child_size = self.intrinsic(*child, inner.x, inner.y);
-                                size.x = size.x.max(child_size.x);
-                                size.y = size.y.max(child_size.y);
-                            }
-                        }
-                    }
-                }
-                size.x += padding.scaled(self.scale).left + padding.scaled(self.scale).right;
-                size.y += padding.scaled(self.scale).top + padding.scaled(self.scale).bottom;
-                size
+                self.children_size(&node.children, layout, inner) + padding
             }
             Widget::Label {
                 text,
@@ -3895,6 +3817,79 @@ impl LayoutPass<'_> {
             ),
         }
     }
+}
+
+impl LayoutPass<'_> {
+    /// The room that a panel's children need when it is as large as they are,
+    /// `inner` being the most they can have.
+    fn children_size(&self, children: &[NodeId], layout: &PanelLayout, inner: Vec2) -> Vec2 {
+        let visible = |id: &NodeId| self.ui.nodes.get(id).filter(|node| node.visible);
+        // With its margins.
+        let outer = |id: &NodeId, node: &UiNode, room: Vec2| {
+            let margin = node.item.margin.scaled(self.scale);
+            let margin = Vec2::new(margin.left + margin.right, margin.top + margin.bottom);
+            self.intrinsic(*id, room.x - margin.x, room.y - margin.y) + margin
+        };
+        let mut size = Vec2::ZERO;
+        match layout {
+            PanelLayout::Stack { direction, gap } => {
+                let mut gaps = 0.0;
+                for id in children {
+                    let Some(node) = visible(id) else {
+                        continue;
+                    };
+                    let child = outer(id, node, inner);
+                    match direction {
+                        StackDirection::Vertical => {
+                            size = Vec2::new(size.x.max(child.x), size.y + gaps + child.y);
+                        }
+                        StackDirection::Horizontal => {
+                            size = Vec2::new(size.x + gaps + child.x, size.y.max(child.y));
+                        }
+                    }
+                    gaps = gap * self.scale;
+                }
+            }
+            PanelLayout::Grid { gap, .. } | PanelLayout::AutoGrid { gap, .. } => {
+                let gap = gap * self.scale;
+                let columns = match layout {
+                    PanelLayout::AutoGrid { min_width, .. } => {
+                        fitting_columns(inner.x, min_width * self.scale, gap)
+                    }
+                    PanelLayout::Grid { columns, .. } => *columns,
+                    _ => 1,
+                }
+                .max(1) as usize;
+                let cell = grid_cell(inner.x, columns, gap);
+                let room = Vec2::new(cell, inner.y);
+                let widest = children
+                    .iter()
+                    .filter_map(|id| Some(outer(id, visible(id)?, room).x))
+                    .reduce(f32::max);
+                let rows = self.grid_rows(children, columns, |id, _| {
+                    self.intrinsic(id, cell, inner.y).y
+                });
+                size.x = widest.map_or(0.0, |widest| {
+                    widest * columns as f32 + gap * (columns as f32 - 1.0)
+                });
+                size.y = rows.iter().sum::<f32>() + gap * rows.len().saturating_sub(1) as f32;
+            }
+            PanelLayout::Absolute => {
+                for id in children {
+                    if let Some(node) = visible(id) {
+                        let child = outer(id, node, inner);
+                        size = Vec2::new(size.x.max(child.x), size.y.max(child.y));
+                    }
+                }
+            }
+        }
+        size
+    }
+}
+
+/// The width of a grid's columns.
+fn grid_cell(width: f32, columns: usize, gap: f32) -> f32 {
+    ((width - gap * (columns - 1) as f32) / columns as f32).max(0.0)
 }
 
 /// Physical wrap width for a word-wrapped label: the narrowest of the

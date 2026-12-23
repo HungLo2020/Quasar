@@ -161,8 +161,11 @@ fn scrollable_panels_clamp_offsets_and_clip_children() {
         .find(|entry| entry.id == root)
         .unwrap();
     assert!(root_entry.clip.height <= 100.0);
-    let scrolled = ui.node(root).unwrap().scroll.y;
-    assert!(scrolled > 0.0);
+    // Twenty rows of 20, 19 gaps of 2 and a padding of 4 above and below.
+    let content = 20.0 * 20.0 + 19.0 * 2.0 + 8.0;
+    let root = ui.node(root).unwrap();
+    assert_eq!(root.scroll.y, content - 100.0);
+    assert_eq!(root.content_size.y, content);
 }
 
 #[test]

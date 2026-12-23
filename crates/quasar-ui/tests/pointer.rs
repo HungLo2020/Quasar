@@ -416,3 +416,32 @@ fn custom_nodes_are_clipped_by_scroll_panels() {
         }
     }
 }
+
+#[test]
+fn the_wheel_leaves_lists_that_are_clipped_away_alone() {
+    let mut ui = Ui::new(Theme::retro());
+    let root = ui.add_root(stack(false), LayoutItem::fill(), Layer::Normal, false);
+    let panel = LayoutItem::size(Length::Fill, Length::fixed(100.0));
+    let panel = ui.add_child(root, stack(true), panel).unwrap();
+    let above = LayoutItem::size(Length::Fill, Length::fixed(80.0));
+    ui.add_child(panel, Widget::Spacer, above).unwrap();
+    let list = Widget::List {
+        items: (0..50).map(|i| UiText::literal(i.to_string())).collect(),
+        selected: 0,
+        scroll: 0,
+        action: None,
+    };
+    let item = LayoutItem::size(Length::Fill, Length::fixed(100.0));
+    let list = ui.add_child(panel, list, item).unwrap();
+    update(&mut ui, UiInput::default());
+    let turned = |y: f32| UiInput {
+        scroll: Vec2::new(0.0, -3.0),
+        ..at(50.0, y)
+    };
+    // The list reaches down to 180, but the panel ends at 100.
+    let frame = update(&mut ui, turned(150.0));
+    assert_eq!(ui.list_scroll(list), Some(0));
+    assert!(!frame.consumed);
+    update(&mut ui, turned(90.0));
+    assert_eq!(ui.list_scroll(list), Some(3));
+}

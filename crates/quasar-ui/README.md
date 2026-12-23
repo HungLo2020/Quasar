@@ -141,7 +141,7 @@ feature) uses fonts drawn on a sheet
 offsets and `Start`/`Center`/`End`/`Stretch` alignment. Panels lay out children
 as a vertical/horizontal stack, a fixed-column grid or absolutely positioned.
 Panels with `clip` clip descendants to their rect; `scrollable` panels clamp
-`scroll` to the content extent and report `content_size`. Layout is computed in
+`scroll` to the content extent and report `content_size`, padding included. Layout is computed in
 physical pixels: `update` takes a viewport `Rect`, a DPI `scale` and safe-area
 `Edges`, so resizing and DPI changes need no widget rebuild.
 
