@@ -47,6 +47,7 @@ pub(crate) struct Run<P> {
     pub stream: u8,
     pub page: u32,
     draws: Range<usize>,
+    triangles: usize,
 }
 
 /// A pass's draws split into [`Run`]s. Only neighbours share a run, so the
@@ -56,6 +57,9 @@ pub(crate) struct Runs<P> {
     /// How this pass splits its quads.
     pub quad_indices: QuadIndices,
     args: Vec<DrawIndexedIndirect>,
+    /// The arguments in a buffer of their own, see
+    /// [`keep_args`](Self::keep_args).
+    kept: Option<Buffer>,
 }
 
 impl<P> Default for Runs<P> {
@@ -64,7 +68,39 @@ impl<P> Default for Runs<P> {
             runs: Vec::new(),
             quad_indices: QuadIndices::default(),
             args: Vec::new(),
+            kept: None,
         }
+    }
+}
+
+impl<P> Runs<P> {
+    pub fn clear(&mut self) {
+        self.runs.clear();
+        self.args.clear();
+        self.kept = None;
+    }
+
+    pub fn draw_count(&self) -> usize {
+        self.args.len()
+    }
+
+    fn arg_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.args.len() * ARGS_BYTES as usize);
+        for a in &self.args {
+            let words = [
+                a.index_count,
+                a.instance_count,
+                a.first_index,
+                a.base_vertex as u32,
+                a.first_instance,
+            ];
+            let mut draw = [0; ARGS_BYTES as usize];
+            for (to, word) in draw.as_chunks_mut().0.iter_mut().zip(words) {
+                *to = word.to_ne_bytes();
+            }
+            bytes.extend_from_slice(&draw);
+        }
+        bytes
     }
 }
 
@@ -81,16 +117,20 @@ impl<P: PartialEq> Runs<P> {
     pub fn push(&mut self, program: P, r: &DrawRecord) {
         let (stream, page) = (r.key.stream, r.page);
         let start = self.args.len();
-        self.args.push(draw_args(r));
+        let args = draw_args(r);
+        let triangles = args.index_count as usize / 3;
+        self.args.push(args);
         match self.runs.last_mut() {
             Some(run) if run.program == program && (run.stream, run.page) == (stream, page) => {
                 run.draws.end += 1;
+                run.triangles += triangles;
             }
             _ => self.runs.push(Run {
                 program,
                 stream,
                 page,
                 draws: start..start + 1,
+                triangles,
             }),
         }
     }
@@ -163,21 +203,10 @@ impl VoxelRenderer {
         runs: &Runs<P>,
     ) -> GraphicsResult<()> {
         self.grow_quad_indices(gpu, runs.quad_indices)?;
-        if !runs.runs.iter().any(|run| self.batches(run)) {
+        if runs.kept.is_some() || !runs.runs.iter().any(|run| self.batches(run)) {
             return Ok(());
         }
-        let mut bytes = Vec::with_capacity(runs.args.len() * ARGS_BYTES as usize);
-        for a in &runs.args {
-            for word in [
-                a.index_count,
-                a.instance_count,
-                a.first_index,
-                a.base_vertex as u32,
-                a.first_instance,
-            ] {
-                bytes.extend(word.to_ne_bytes());
-            }
-        }
+        let bytes = runs.arg_bytes();
         Self::grow(
             gpu,
             &mut self.run_args,
@@ -191,6 +220,36 @@ impl VoxelRenderer {
             uploads.encode(gpu, encoder, "voxel draw args");
         }
         Ok(())
+    }
+
+    /// Gives `runs` that come back frame after frame a buffer of their own,
+    /// so that later passes have nothing left to upload. The buffer is filled
+    /// when it is made: it holds its arguments even if the commands of the
+    /// pass that made it are never submitted.
+    pub(crate) fn keep_args<P>(&self, gpu: &Gpu, runs: &mut Runs<P>) {
+        if runs.kept.is_some() || !runs.runs.iter().any(|run| self.batches(run)) {
+            return;
+        }
+        let bytes = runs.arg_bytes();
+        let size = bytes.len() as u64;
+        // `upload_runs` reports what is too large.
+        if size > gpu.device.limits().max_buffer_size {
+            return;
+        }
+        let buffer = gpu.device.create_buffer(&BufferDescriptor {
+            label: Some("kept voxel draw args"),
+            size,
+            usage: BufferUsages::INDIRECT,
+            mapped_at_creation: true,
+        });
+        // Without it `upload_runs` goes on uploading them.
+        let Ok(mut mapped) = buffer.slice(..).get_mapped_range_mut() else {
+            return;
+        };
+        mapped.copy_from_slice(&bytes);
+        drop(mapped);
+        buffer.unmap();
+        runs.kept = Some(buffer);
     }
 
     /// The renderer's bind group for each run, without shadows.
@@ -213,7 +272,7 @@ impl VoxelRenderer {
         let indices = self.index_buffer(run.stream, run.page, runs.quad_indices);
         recorder.state(pipeline, group, indices);
         let args = &runs.args[run.draws.clone()];
-        match &self.run_args {
+        match runs.kept.as_ref().or(self.run_args.as_ref()) {
             Some(buffer) if self.batches(run) => {
                 let offset = run.draws.start as u64 * ARGS_BYTES;
                 let count = args.len() as u32;
@@ -234,10 +293,7 @@ impl VoxelRenderer {
                 stats.direct_draws += args.len();
             }
         }
-        stats.triangles += args
-            .iter()
-            .map(|a| a.index_count as usize / 3)
-            .sum::<usize>();
+        stats.triangles += run.triangles;
     }
 
     /// The indices a stream's draws read: the page itself for smooth

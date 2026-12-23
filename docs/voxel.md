@@ -540,12 +540,29 @@ A pass culls on the CPU (GPU culling stays with `prepare`), but it does not
 cost one call per draw: neighbours in the final order that share a program and
 a geometry page go out together as one `multi_draw_indexed_indirect`. The
 order never changes, so long stretches of one variant are cheapest: 4,000
-steps in four stretches are four calls and take about 0.7 ms to prepare
+steps in four stretches are four calls and take about 0.35 ms to prepare
 (`pass_benchmark`). `VoxelStats` counts the calls (`indirect_batches`,
 `direct_draws`) and the draws that shared one (`batched_draws`).
 `CullMode::Cpu`, and devices without `INDIRECT_FIRST_INSTANCE`, draw one by
 one. Call `ProgramSource::shared()` on programs that you use every frame, so
 that long sources are hashed once instead of in every pass.
+
+A pass with an `order` or `sequence` is remembered under its `label`. While
+the list, the programs and all chunks stay the same, the next pass with that
+label draws from what is remembered: 12,000 steps take about 0.03 ms to
+prepare then, and 0.9 ms after a change. `VoxelStats::reused_draws` says how
+many draws were taken over. Give each pass of a frame its own label. A pass
+that skips face groups (`face_groups`, for programs that cull back faces)
+depends on the camera and is worked out every time.
+
+wgpu checks every indirect draw before it goes out, also in release builds.
+That took another 0.2 ms for those 12,000 draws on the same machine. Start the
+game with `WGPU_VALIDATION_INDIRECT_CALL=0`, or leave
+`InstanceFlags::VALIDATION_INDIRECT_CALL` out of the `flags` of the
+`InstanceDescriptor` you hand to `FrameSurface::for_window_with_descriptor`
+or make your own `Gpu` from, to skip the check. Do that only if all indirect
+arguments are Quasar's or your own and known to be right: without the check
+wrong ones reach the driver.
 
 ### Far terrain
 
