@@ -63,6 +63,8 @@ const TURNED: u8 = 1;
 const SCALED: u8 = 2;
 /// What stands before each [`MovedFrom`].
 const FROM: usize = 4 + 3 * 8 + 1;
+/// A [`Moved`] that is neither turned nor scaled.
+const THING: usize = 4 + 1 + 1 + 3 * 4;
 
 /// For how many ticks a movement is told of again after it ended.
 const AGAIN: u32 = 30;
@@ -87,17 +89,21 @@ impl Moves {
             w.u32(self.used);
         };
         let mut packets = Vec::new();
-        let mut out = Vec::new();
+        let some = self
+            .from
+            .iter()
+            .map(|p| FROM + p.moved.len() * THING)
+            .sum::<usize>();
+        let start = || Vec::with_capacity(most.min(some + FROM));
+        let mut out = start();
         head(&mut out);
         let empty = out.len();
         for part in self.from.iter().filter(|p| !p.moved.is_empty()) {
             // Where the number of things in this part is written.
             let mut count: Option<usize> = None;
             for moved in &part.moved {
-                let mut one = Vec::new();
-                moved.write(&mut one);
-                if out.len() + one.len() + FROM > most && out.len() > empty {
-                    packets.push(std::mem::take(&mut out));
+                if out.len() + moved.size() + FROM > most && out.len() > empty {
+                    packets.push(std::mem::replace(&mut out, start()));
                     head(&mut out);
                     count = None;
                 }
@@ -108,7 +114,7 @@ impl Moves {
                     w.u8(0);
                     out.len() - 1
                 });
-                out.extend(one);
+                moved.write(&mut out);
                 out[at] += 1;
                 if out[at] == u8::MAX {
                     count = None;
@@ -147,6 +153,13 @@ impl Moves {
 }
 
 impl Moved {
+    /// How many bytes it is written in.
+    fn size(&self) -> usize {
+        let turned = self.at.rotation != Quat::IDENTITY;
+        let scaled = self.at.scale != Vec3::ONE;
+        THING + if turned { 4 * 2 } else { 0 } + if scaled { 3 * 4 } else { 0 }
+    }
+
     fn write(&self, out: &mut Vec<u8>) {
         let turned = self.at.rotation != Quat::IDENTITY;
         let scaled = self.at.scale != Vec3::ONE;
@@ -305,6 +318,11 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 303);
+        for i in 0..8 {
+            let mut out = Vec::new();
+            moved(i).write(&mut out);
+            assert_eq!(out.len(), moved(i).size());
+        }
         for (i, (origin, m)) in seen.iter().enumerate() {
             let was = moved(i as u32);
             assert_eq!(*origin, all.from[usize::from(i >= 300)].origin);

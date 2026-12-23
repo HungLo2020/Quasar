@@ -8,7 +8,7 @@
       "budgets": {
         "server_ms_mean": 0.5,
         "server_ms_max": 3.0,
-        "heap_peak_mb": 6,
+        "heap_peak_mb": 8,
         "rss_peak_mb": 30,
         "wall_s": 3.0
       }

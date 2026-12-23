@@ -352,12 +352,7 @@ impl BotClient {
             return;
         }
         self.seq += 1;
-        // At first the time shown is from before the match.
-        if let Some(now) = self.clock.tick().filter(|now| *now >= 1.0) {
-            for (way, at) in self.others.values_mut() {
-                *at = way.at(now).map(|at| at.place);
-            }
-        }
+        self.look();
         let mut command = Command {
             dir: bot_dir(self.index, self.seq),
             shot: None,
@@ -380,6 +375,16 @@ impl BotClient {
         }
         self.prediction.predict(self.seq, command);
         self.resend();
+    }
+
+    /// Moves the others on.
+    fn look(&mut self) {
+        // At first the time shown is from before the match.
+        if let Some(now) = self.clock.tick().filter(|now| *now >= 1.0) {
+            for (way, at) in self.others.values_mut() {
+                *at = way.at(now).map(|at| at.place);
+            }
+        }
     }
 
     /// Sends the newest unconfirmed commands (every tick while playing;
@@ -510,6 +515,7 @@ pub fn run_arena(config: ArenaConfig) -> ArenaReport {
             if playing {
                 bot.step();
             } else {
+                bot.look();
                 bot.resend();
             }
         }
