@@ -365,7 +365,63 @@ let commands = passes.run(gpu, frame.size(), &[
 - **Blending** is set per output: `blended("frame", BLEND_ADD)`.
 - **Ping-pong targets** swap only after a pass that names them with `flip`.
 - **Per-frame changes.** `step_mut("blur")` turns a pass on or off and changes
-  its clear colors, mipmaps and flips.
+  its clear colors, mipmaps, flips and work groups.
+
+### Compute passes
+
+`GamePass::compute` runs a compute program, for things like light that spreads
+through a volume, a histogram or a fluid. Compute and full-screen passes can be
+mixed in one list, and a pass sees what the ones before it wrote.
+
+<!-- sample: let gpu = &quasar::frame::Gpu::headless()?; let (spread, finish): (Vec<u32>, Vec<u32>) = (vec![], vec![]); let frame: quasar::frame::RenderTarget = todo!(); -->
+```rust
+use quasar::gal::TextureFormat;
+use quasar::render_graph::passes::*;
+
+let mut passes = GamePasses::new(gpu, GamePassesDesc {
+    name: "light".into(),
+    externals: vec![PassExternal::new("frame", frame.format)],
+    targets: vec![
+        PassTarget::new("light", TextureFormat::Rgba16Float).volume(128, 64, 128).ping_pong(),
+    ],
+    buffers: vec![PassBuffer::new("blocks", 128 * 64 * 128 / 8)],
+    passes: vec![
+        // Reads one copy of the volume, writes the other, then swaps them.
+        GamePass::compute("spread", PassShader::spirv(spread), [32, 16, 32])
+            .image(0, 0, "light", Side::Front)
+            .image(0, 1, "light", Side::Back)
+            .buffer(0, 2, "blocks")
+            .flip("light"),
+        GamePass::new("show", PassShader::spirv(finish))
+            .texture(0, 0, "light", PassSampler::LINEAR)
+            .output("frame"),
+    ],
+    ..Default::default()
+})?;
+
+// The number of work groups can change every frame.
+passes.step_mut("spread").expect("a pass").groups = [32, 8, 32];
+let commands = passes.run(gpu, frame.size(), &[("frame", &frame.color)])?;
+```
+
+- **Storage textures** are bound with `image`, also in full-screen passes. The
+  shader says whether it reads or writes. Its format must be the texture's, and
+  a texture of your own needs `TextureUsages::STORAGE_BINDING`. To write one
+  mip level, pass a view of that level as an external.
+- **Reading and writing one texture** in the same program works on every device
+  only for `R32Float`, `R32Uint` and `R32Sint`. For other formats, use a
+  ping-pong target as above.
+- **Storage buffers** that a shader writes keep their contents from run to run,
+  and start as zeros.
+
+### Compiling without a pause
+
+`GamePasses::new` compiles every program, which can take longer than a frame.
+Call it on another thread, such as in a [job](jobs.md), and use the passes once
+they are there. A run compiles none of your programs. `with_cache` makes the next
+start of the game faster.
+
+### Mistakes in a list
 
 A pass may list bindings its shader doesn't use. A shader that uses a binding
 the pass doesn't list is an error that names the pass and the variable.

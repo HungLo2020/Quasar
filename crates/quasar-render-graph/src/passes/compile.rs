@@ -14,6 +14,25 @@ fn filterable(gpu: &Gpu, format: TextureFormat) -> bool {
         )
 }
 
+/// The compiled programs of a pass.
+enum Stages {
+    /// Vertex and fragment.
+    Draw(Stage, Stage),
+    Compute(Stage),
+}
+
+impl Stages {
+    fn each(&self) -> Vec<(&Stage, ShaderStages)> {
+        match self {
+            Self::Draw(vertex, fragment) => vec![
+                (vertex, ShaderStages::VERTEX),
+                (fragment, ShaderStages::FRAGMENT),
+            ],
+            Self::Compute(stage) => vec![(stage, ShaderStages::COMPUTE)],
+        }
+    }
+}
+
 impl GamePasses {
     /// Checks the description and compiles every pass.
     pub fn new(gpu: &Gpu, desc: GamePassesDesc) -> GraphicsResult<Self> {
@@ -48,12 +67,16 @@ impl GamePasses {
             let fits = match t.size {
                 TargetSize::Scale(s) => s.is_finite() && s > 0.0,
                 TargetSize::Fixed(w, h) => w > 0 && h > 0,
+                TargetSize::Volume(w, h, d) => w > 0 && h > 0 && d > 0,
             };
             if !fits {
                 return Err(error(format!("target {}: bad size", t.name)));
             }
             if t.format.has_depth_aspect() || t.format.has_stencil_aspect() {
                 return Err(error(format!("target {}: needs a color format", t.name)));
+            }
+            if t.mipmaps && matches!(t.size, TargetSize::Volume(..)) {
+                return Err(error(format!("target {}: no mips for volumes", t.name)));
             }
             if t.mipmaps
                 && !matches!(
@@ -95,6 +118,7 @@ impl GamePasses {
                 .into_iter()
                 .map(|desc| Target {
                     desc,
+                    storage: false,
                     size: (0, 0),
                     copies: Vec::new(),
                     front: 0,
@@ -115,6 +139,11 @@ impl GamePasses {
             let pass = made
                 .compile(gpu, pass, cache, &mut samplers)
                 .map_err(|e| error(format!("pass {name}: {e}")))?;
+            for image in &pass.images {
+                if let TextureRef::Target(i) = image.texture {
+                    made.targets[i].storage = true;
+                }
+            }
             made.passes.push(pass);
         }
         Ok(made)
@@ -173,34 +202,32 @@ impl GamePasses {
                 });
             (group, first_free(group) + at as u32)
         };
-        let vertex = match &desc.vertex {
-            Some(shader) => program::stage(
-                gpu,
-                &desc.name,
-                shader,
-                ir::ShaderStage::Vertex,
-                desc.clip_y,
-                &mut place,
-            ),
-            None => program::stage(
-                gpu,
-                &desc.name,
-                &PassShader::wgsl(FULLSCREEN, "vs"),
-                ir::ShaderStage::Vertex,
-                ClipY::Up,
-                &mut place,
-            ),
-        }
-        .map_err(|e| error(format!("vertex: {e}")))?;
-        let fragment = program::stage(
-            gpu,
-            &desc.name,
-            &desc.fragment,
-            ir::ShaderStage::Fragment,
-            ClipY::Up,
-            &mut place,
-        )
-        .map_err(|e| error(format!("fragment: {e}")))?;
+        let mut stage = |shader: &PassShader, kind, clip_y| {
+            program::stage(gpu, &desc.name, shader, kind, clip_y, &mut place)
+                .map_err(|e| error(format!("{}: {e}", format!("{kind:?}").to_lowercase())))
+        };
+        let stages = match &desc.program {
+            PassProgram::Fragment(fragment) => {
+                let vertex = match &desc.vertex {
+                    Some(shader) => stage(shader, ir::ShaderStage::Vertex, desc.clip_y)?,
+                    None => stage(
+                        &PassShader::wgsl(FULLSCREEN, "vs"),
+                        ir::ShaderStage::Vertex,
+                        ClipY::Up,
+                    )?,
+                };
+                Stages::Draw(
+                    vertex,
+                    stage(fragment, ir::ShaderStage::Fragment, ClipY::Up)?,
+                )
+            }
+            PassProgram::Compute(_) if desc.vertex.is_some() => {
+                return Err(error("a compute pass has no vertex program"));
+            }
+            PassProgram::Compute(shader) => {
+                Stages::Compute(stage(shader, ir::ShaderStage::Compute, ClipY::Up)?)
+            }
+        };
         let placed_at = |group: u32, binding: u32| {
             let at = binding.checked_sub(first_free(group))?;
             placed
@@ -215,20 +242,34 @@ impl GamePasses {
             .iter()
             .map(|o| self.names.get(&o.name))
             .collect::<GraphicsResult<Vec<_>>>()?;
-        if outputs.is_empty() {
-            return Err(error("a pass needs an output"));
+        match &stages {
+            Stages::Draw(..) if outputs.is_empty() => {
+                return Err(error("a pass needs an output"));
+            }
+            Stages::Compute(_) if !outputs.is_empty() => {
+                return Err(error("a compute pass writes images, not outputs"));
+            }
+            _ => {}
+        }
+        for (texture, output) in outputs.iter().zip(&desc.outputs) {
+            if let TextureRef::Target(i) = texture
+                && matches!(self.targets[*i].desc.size, TargetSize::Volume(..))
+            {
+                return Err(error(format!(
+                    "can't draw into the volume `{}`",
+                    output.name
+                )));
+            }
         }
         if (1..outputs.len()).any(|i| outputs[..i].contains(&outputs[i])) {
             return Err(error("a pass writes each output once"));
         }
 
         let mut reads: Vec<(TextureRef, Side)> = Vec::new();
+        let mut images: Vec<Image> = Vec::new();
         let mut blocks: Vec<Block> = Vec::new();
         let mut entries: BTreeMap<(u32, u32), (BindGroupLayoutEntry, Bound)> = BTreeMap::new();
-        for (stage, visibility) in [
-            (&vertex, ShaderStages::VERTEX),
-            (&fragment, ShaderStages::FRAGMENT),
-        ] {
+        for (stage, visibility) in stages.each() {
             for used in &stage.used {
                 let at = (used.group, used.binding);
                 let what = |e: GraphicsError| {
@@ -271,6 +312,24 @@ impl GamePasses {
                             multisampled,
                         };
                         (ty, Bound::Texture(index))
+                    }
+                    (
+                        Some(BindingSource::Image { name, side }),
+                        Resource::Image { dimension, access },
+                    ) => {
+                        let texture = self.names.get(name).map_err(what)?;
+                        self.check_read(texture, *side, &outputs).map_err(what)?;
+                        images.push(Image {
+                            texture,
+                            side: *side,
+                            written: access != StorageTextureAccess::ReadOnly,
+                        });
+                        let ty = BindingType::StorageTexture {
+                            access,
+                            format: self.format(texture),
+                            view_dimension: dimension,
+                        };
+                        (ty, Bound::Image(images.len() - 1))
                     }
                     (
                         Some(BindingSource::Buffer(name)),
@@ -335,6 +394,12 @@ impl GamePasses {
             }
         }
 
+        for image in images.iter().filter(|i| i.written) {
+            if reads.contains(&(image.texture, image.side)) {
+                return Err(error("the pass samples an image that it writes"));
+            }
+        }
+
         let color_targets: Vec<Option<ColorTargetState>> = desc
             .outputs
             .iter()
@@ -384,7 +449,8 @@ impl GamePasses {
                 gpu,
                 &desc.name,
                 &layout,
-                (&vertex, &fragment),
+                &stages,
+                desc.vertices,
                 &color_targets,
                 cache,
             );
@@ -395,9 +461,9 @@ impl GamePasses {
             pipeline,
             groups,
             reads,
+            images,
             blocks,
             outputs,
-            vertices: desc.vertices,
             step: desc.step,
             cached: Vec::new(),
         };
@@ -480,11 +546,27 @@ fn pipeline(
     gpu: &Gpu,
     label: &str,
     layout: &PipelineLayout,
-    (vertex, fragment): (&Stage, &Stage),
+    stages: &Stages,
+    vertices: u32,
     targets: &[Option<ColorTargetState>],
     cache: Option<&PipelineCache>,
-) -> RenderPipeline {
-    gpu.device
+) -> Pipeline {
+    let (vertex, fragment) = match stages {
+        Stages::Draw(vertex, fragment) => (vertex, fragment),
+        Stages::Compute(stage) => {
+            let desc = ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                module: &stage.module,
+                entry_point: Some(&stage.entry),
+                compilation_options: Default::default(),
+                cache,
+            };
+            return Pipeline::Compute(gpu.device.create_compute_pipeline(&desc));
+        }
+    };
+    let pipeline = gpu
+        .device
         .create_render_pipeline(&RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -505,5 +587,6 @@ fn pipeline(
             }),
             multiview_mask: None,
             cache,
-        })
+        });
+    Pipeline::Draw(pipeline, vertices)
 }

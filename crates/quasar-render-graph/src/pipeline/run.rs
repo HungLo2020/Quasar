@@ -219,6 +219,7 @@ impl DataPipeline {
             name: &t.desc.name,
             format: t.format,
             usage,
+            depth: None,
             mipmaps: t.desc.mipmaps,
             ping_pong: t.desc.ping_pong,
         }

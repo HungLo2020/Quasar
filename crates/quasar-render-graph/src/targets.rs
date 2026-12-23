@@ -16,6 +16,8 @@ pub(crate) struct Copies<'a> {
     pub name: &'a str,
     pub format: TextureFormat,
     pub usage: TextureUsages,
+    /// The depth of a 3D texture; `None` for a flat one.
+    pub depth: Option<u32>,
     /// Has a full mip chain.
     pub mipmaps: bool,
     /// Two copies instead of one.
@@ -24,8 +26,13 @@ pub(crate) struct Copies<'a> {
 
 impl Copies<'_> {
     pub fn create(&self, gpu: &Gpu, (width, height): (u32, u32)) -> GraphicsResult<Vec<Copy>> {
-        let limit = gpu.device.limits().max_texture_dimension_2d;
-        if width > limit || height > limit {
+        let limits = gpu.device.limits();
+        let limit = match self.depth {
+            Some(_) => limits.max_texture_dimension_3d,
+            None => limits.max_texture_dimension_2d,
+        };
+        let depth = self.depth.unwrap_or(1);
+        if width.max(height).max(depth) > limit {
             return Err(error(format!(
                 "target {}: larger than the device allows",
                 self.name
@@ -43,11 +50,14 @@ impl Copies<'_> {
                 size: Extent3d {
                     width,
                     height,
-                    depth_or_array_layers: 1,
+                    depth_or_array_layers: depth,
                 },
                 mip_level_count,
                 sample_count: 1,
-                dimension: TextureDimension::D2,
+                dimension: match self.depth {
+                    Some(_) => TextureDimension::D3,
+                    None => TextureDimension::D2,
+                },
                 format: self.format,
                 usage: self.usage,
                 view_formats: &[],

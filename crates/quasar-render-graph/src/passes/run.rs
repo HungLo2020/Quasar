@@ -109,7 +109,9 @@ impl GamePasses {
         for pass in self.passes.iter().filter(|p| p.step.enabled) {
             self.check_step(pass)
                 .and_then(|()| {
-                    let used = pass.reads.iter().map(|r| r.0).chain(pass.outputs.clone());
+                    let used = pass.reads.iter().map(|r| r.0);
+                    let used = used.chain(pass.images.iter().map(|i| i.texture));
+                    let used = used.chain(pass.outputs.clone());
                     for texture in used {
                         if let TextureRef::External(i) = texture
                             && given.textures[i].is_none()
@@ -183,6 +185,13 @@ impl GamePasses {
             self.mips.build(gpu, encoder, target.desc.format, levels);
         }
 
+        let images = pass.images.iter().map(|image| match image.texture {
+            TextureRef::Target(i) => {
+                let target = &self.targets[i];
+                target.copies[target.index(image.side)].levels[0].clone()
+            }
+            TextureRef::External(i) => external(i).clone(),
+        });
         let views: Vec<TextureView> = pass
             .reads
             .iter()
@@ -200,6 +209,7 @@ impl GamePasses {
         });
         let given = Given {
             views,
+            images: images.collect(),
             blocks: blocks.collect(),
         };
         let groups = match pass.cached.iter().position(|(g, _)| *g == given) {
@@ -215,6 +225,7 @@ impl GamePasses {
                             binding: *binding,
                             resource: match bound {
                                 Bound::Texture(i) => BindingResource::TextureView(&given.views[*i]),
+                                Bound::Image(i) => BindingResource::TextureView(&given.images[*i]),
                                 Bound::Sampler(sampler) => BindingResource::Sampler(sampler),
                                 Bound::Buffer(buffer) => buffer.as_entire_binding(),
                                 Bound::Block(i) => {
@@ -263,7 +274,7 @@ impl GamePasses {
                 })
             })
             .collect();
-        {
+        if let Pipeline::Draw(pipeline, vertices) = &pass.pipeline {
             let mut rp = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some(&pass.name),
                 color_attachments: &attachments,
@@ -272,16 +283,29 @@ impl GamePasses {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rp.set_pipeline(&pass.pipeline);
+            rp.set_pipeline(pipeline);
             for (group, made) in pass.groups.iter().zip(&groups) {
                 rp.set_bind_group(group.index, made, &[]);
             }
-            rp.draw(0..pass.vertices, 0..1);
+            rp.draw(0..*vertices, 0..1);
+        }
+        if let Pipeline::Compute(pipeline) = &pass.pipeline {
+            let mut cp = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some(&pass.name),
+                timestamp_writes: None,
+            });
+            cp.set_pipeline(pipeline);
+            for (group, made) in pass.groups.iter().zip(&groups) {
+                cp.set_bind_group(group.index, made, &[]);
+            }
+            let [x, y, z] = pass.step.groups;
+            cp.dispatch_workgroups(x, y, z);
         }
         pass.cached.truncate(CACHED_BIND_GROUPS - 1);
         pass.cached.insert(0, (given, groups));
 
         written.extend(&pass.outputs);
+        written.extend(pass.images.iter().filter(|i| i.written).map(|i| i.texture));
         for name in &pass.step.flips {
             let target = &mut self.targets[self.names.target(name).expect("checked")];
             target.front = 1 - target.front;

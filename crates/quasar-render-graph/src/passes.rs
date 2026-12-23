@@ -1,4 +1,4 @@
-//! Full-screen passes with the game's own programs.
+//! Full-screen and compute passes with the game's own programs.
 //!
 //! [`crate::pipeline`] runs shader packs written for Quasar: WGSL against its
 //! prelude. [`GamePasses`] is for shaders that already exist: post passes
@@ -58,9 +58,15 @@
 //!   frame, its depth, G-buffers, a noise texture. Passes read them and write
 //!   them, so the passes can run anywhere in the frame, as part of a
 //!   [`crate::RenderFeature`] or a [`crate::pipeline::PostProcess`].
+//! * **Compute.** [`GamePass::compute`] runs work groups instead of drawing.
+//!   It writes storage textures ([`GamePass::image`]), flat or
+//!   [3D](PassTarget::volume), and storage buffers. Full-screen passes can
+//!   use both too.
+//! * **Compiling** happens in [`GamePasses::new`] and not in a run. A game
+//!   that must not stop for it makes the passes on another thread.
 //! * **Steps.** What can change from frame to frame is in each pass's
 //!   [`PassStep`] ([`GamePasses::step_mut`]): whether it runs, which outputs
-//!   it clears and to what, which targets have their mips rebuilt before it,
+//!   it clears and to what, how many work groups it runs, which targets have their mips rebuilt before it,
 //!   and which flip after it.
 //!
 //! A ping-pong target has two copies. Passes write the [`Side::Back`] and
@@ -80,8 +86,8 @@ mod run;
 
 pub use desc::{
     BLEND_ADD, BLEND_ADD_ALPHA, BindingSource, ClipY, GamePass, GamePassesDesc, PassBinding,
-    PassBuffer, PassClear, PassExternal, PassOutput, PassSampler, PassShader, PassStep, PassTarget,
-    ShaderCode, Side, TargetSize,
+    PassBuffer, PassClear, PassExternal, PassOutput, PassProgram, PassSampler, PassShader,
+    PassStep, PassTarget, ShaderCode, Side, TargetSize,
 };
 
 /// A target or an external, by index.
@@ -110,6 +116,8 @@ impl Names {
 
 struct Target {
     desc: PassTarget,
+    /// Whether a pass uses it as a storage texture.
+    storage: bool,
     size: (u32, u32),
     copies: Vec<Copy>,
     front: usize,
@@ -126,19 +134,29 @@ impl Target {
     /// Returns whether it has new textures.
     fn resize(&mut self, gpu: &Gpu, (width, height): (u32, u32)) -> GraphicsResult<bool> {
         let size = match self.desc.size {
-            TargetSize::Fixed(w, h) => (w, h),
+            TargetSize::Fixed(w, h) | TargetSize::Volume(w, h, _) => (w, h),
             TargetSize::Scale(s) => scaled((width, height), s),
         };
         if self.size == size {
             return Ok(false);
         }
+        let depth = match self.desc.size {
+            TargetSize::Volume(_, _, depth) => Some(depth),
+            _ => None,
+        };
+        let mut usage =
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
+        if depth.is_none() {
+            usage |= TextureUsages::RENDER_ATTACHMENT;
+        }
+        if self.storage {
+            usage |= TextureUsages::STORAGE_BINDING;
+        }
         let copies = Copies {
             name: &self.desc.name,
             format: self.desc.format,
-            usage: TextureUsages::RENDER_ATTACHMENT
-                | TextureUsages::TEXTURE_BINDING
-                | TextureUsages::COPY_SRC
-                | TextureUsages::COPY_DST,
+            usage,
+            depth,
             mipmaps: self.desc.mipmaps,
             ping_pong: self.desc.ping_pong,
         }
@@ -172,6 +190,8 @@ struct Block {
 enum Bound {
     /// The `n`th of [`Pass::reads`].
     Texture(usize),
+    /// The `n`th of [`Pass::images`].
+    Image(usize),
     Sampler(Sampler),
     Buffer(Buffer),
     /// The `n`th of [`Pass::blocks`].
@@ -186,15 +206,29 @@ struct Group {
     bound: Vec<(u32, Bound)>,
 }
 
+enum Pipeline {
+    /// With the vertices to draw.
+    Draw(RenderPipeline, u32),
+    Compute(ComputePipeline),
+}
+
+/// A storage texture that a pass uses.
+#[derive(Clone, Copy, PartialEq)]
+struct Image {
+    texture: TextureRef,
+    side: Side,
+    written: bool,
+}
+
 struct Pass {
     name: String,
-    pipeline: RenderPipeline,
+    pipeline: Pipeline,
     /// The groups that the shaders use, in order.
     groups: Vec<Group>,
     reads: Vec<(TextureRef, Side)>,
+    images: Vec<Image>,
     blocks: Vec<Block>,
     outputs: Vec<TextureRef>,
-    vertices: u32,
     step: PassStep,
     /// Bind groups of the last runs, by what is in them: the two sides of a
     /// ping-pong target take turns.
@@ -205,6 +239,7 @@ struct Pass {
 #[derive(PartialEq)]
 struct Given {
     views: Vec<TextureView>,
+    images: Vec<TextureView>,
     /// Each buffer with its offset and size.
     blocks: Vec<(Buffer, u64, u64)>,
 }
@@ -215,7 +250,7 @@ struct Externals<'a> {
     buffers: Vec<Option<BufferSlice<'a>>>,
 }
 
-/// Full-screen passes with the game's own programs. See the
+/// Full-screen and compute passes with the game's own programs. See the
 /// [module docs](self).
 pub struct GamePasses {
     label: String,
