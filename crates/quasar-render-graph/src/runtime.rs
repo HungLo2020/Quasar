@@ -427,9 +427,7 @@ pub fn render_frame(world: &mut World) {
                 None => Ok(()),
             };
             match resized.and_then(|()| {
-                surface.render(gpu, quasar_frame::CompletionPolicy::Poll, |gpu, t| {
-                    composer.compose(gpu, t, &view)
-                })
+                composer.render_window(gpu, surface, &view, quasar_frame::CompletionPolicy::Poll)
             }) {
                 Ok(Some(report)) => finished.push(FrameResult {
                     frame: snapshot.frame,

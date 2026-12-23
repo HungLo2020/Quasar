@@ -441,6 +441,10 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                 "QUASAR_X11_TESTS=1 xvfb-run -a cargo test --locked -p quasar-frame --features vulkan --test surface_x11",
             ),
             named(
+                "Compose frames into a native window",
+                "QUASAR_X11_TESTS=1 xvfb-run -a cargo test --locked -p quasar-render-graph --test window_x11",
+            ),
+            named(
                 "Exercise native Pong window recovery",
                 "xvfb-run -a cargo run --locked -p pong -- --autoplay --no-save --smoke-frames 30 --exercise-window",
             ),

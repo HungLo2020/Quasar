@@ -7,9 +7,9 @@
 //! ```
 use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape};
 use quasar_components::{ComponentsPlugin, Transform};
-use quasar_frame::{Gpu, GraphicsResult, Image, RenderTarget};
+use quasar_frame::{Gpu, GraphicsResult, Image, RenderTarget, TargetInfo};
 use quasar_math::{Quat, Vec3};
-use quasar_render_graph::FeatureContext;
+use quasar_render_graph::RenderSnapshot;
 use quasar_render_graph::pipeline::{DataPipeline, PipelineDesc};
 use quasar_render_standard::{
     StandardPart, StandardParts, StandardRenderPlugin, Step, StepContext, screenshot,
@@ -56,11 +56,14 @@ impl StandardPart for Comic {
     }
 
     /// The frame is drawn in here, so that the shader can read it.
-    fn scene_target(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<Option<RenderTarget>> {
-        let (width, height) = ctx.target.size();
-        let target = self
-            .0
-            .scene_target(ctx.gpu, width, height, ctx.target.format)?;
+    fn scene_target(
+        &mut self,
+        gpu: &Gpu,
+        _: &RenderSnapshot<'_>,
+        output: &TargetInfo,
+    ) -> GraphicsResult<Option<RenderTarget>> {
+        let (width, height) = output.size();
+        let target = self.0.scene_target(gpu, width, height, output.format)?;
         Ok(Some(target))
     }
 

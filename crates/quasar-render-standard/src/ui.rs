@@ -11,7 +11,7 @@ use quasar_render_2d::{
     Transform2D,
 };
 use quasar_render_graph::runtime::{Extracted, ForPicture};
-use quasar_render_graph::{FeatureContext, FeatureOutput, FeatureStats, RenderFeature};
+use quasar_render_graph::{FeatureStats, FrameRecorder, RenderFeature};
 use quasar_runtime::WindowSize;
 use quasar_systems::ui::{
     UiAlign, UiBlend, UiDrawing, UiEntities, UiFont, UiScreen, UiSettings, UiShape, layout_text,
@@ -410,13 +410,13 @@ impl RenderFeature for UiFeature {
         &self.problems
     }
 
-    fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
+    fn record(&mut self, ctx: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
         if ctx.snapshot.contains::<ForPicture>() {
-            return Ok(FeatureOutput::default());
+            return Ok(FeatureStats::default());
         }
         self.problems.sweep();
         let Some(drawing) = ctx.snapshot.get::<UiDrawing>() else {
-            return Ok(FeatureOutput::default());
+            return Ok(FeatureStats::default());
         };
         for item in &drawing.shapes {
             if let UiShape::Picture { image, .. } = &item.shape {
@@ -438,19 +438,23 @@ impl RenderFeature for UiFeature {
         let mut canvas = Canvas::new(width, height)
             .map_err(|e| quasar_frame::error(format!("the UI's canvas: {e}")))?;
         self.draw(&mut canvas, drawing, &layouts);
-        let prepared = self.state.prepare(
+        let Some(target) = ctx.target()? else {
+            return Ok(FeatureStats::default());
+        };
+        let stats = self.state.encode(
             ctx.gpu,
+            ctx.encoder(),
             &canvas,
             &self.textures,
-            ctx.target,
+            &target,
             DisplayOptions::default(),
             LoadOp::Load,
+            &mut |_| Ok(()),
         )?;
-        let stats = FeatureStats {
-            draws: prepared.stats.batches as u64,
+        Ok(FeatureStats {
+            draws: stats.batches as u64,
             ..FeatureStats::default()
-        };
-        Ok(FeatureOutput::new(vec![prepared.commands]).with_stats(stats))
+        })
     }
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {

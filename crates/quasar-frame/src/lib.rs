@@ -14,6 +14,6 @@ pub use gpu::{Gpu, GpuOptions, bind_entries, block_on, record_and_submit, valida
 pub use offscreen::{Image, OffscreenReport, OffscreenTarget, read_rgba, render_offscreen};
 pub use spirv::split_combined_samplers;
 pub use surface::{CompletionPolicy, FrameSurface, SurfaceFrame};
-pub use texture::{RenderTarget, rgba8_texture, texture_2d};
+pub use texture::{RenderTarget, TargetInfo, rgba8_texture, texture_2d};
 pub use timing::{FrameReport, GpuStep, GpuStepTimes, GpuSteps, GpuTiming, StepStart, nanos};
 pub use upload::{StagingBatch, grow_buffer, staging_buffer, upload_rgba8};

@@ -63,14 +63,12 @@ const TRIANGLE: &str = r#"
 @fragment fn fs() -> @location(0) vec4<f32> { return vec4(1.0, 1.0, 0.0, 1.0); }
 "#;
 
-/// A raw wgpu pass drawing a yellow triangle over the middle.
-fn triangle(gpu: &Gpu) -> impl RenderFeature + use<> {
+fn triangle_pipeline(gpu: &Gpu) -> RenderPipeline {
     let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
         label: Some("triangle"),
         source: ShaderSource::Wgsl(TRIANGLE.into()),
     });
-    let pipeline = gpu
-        .device
+    gpu.device
         .create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("triangle"),
             layout: None,
@@ -91,7 +89,12 @@ fn triangle(gpu: &Gpu) -> impl RenderFeature + use<> {
             multisample: Default::default(),
             multiview_mask: None,
             cache: None,
-        });
+        })
+}
+
+/// A raw wgpu pass drawing a yellow triangle over the middle.
+fn triangle(gpu: &Gpu) -> impl RenderFeature + use<> {
+    let pipeline = triangle_pipeline(gpu);
     RawPass::new("triangle", move |ctx: &FeatureContext<'_>| {
         let mut encoder = ctx.gpu.encoder("triangle");
         {
@@ -285,4 +288,132 @@ fn a_submit_thread_that_stopped_says_so_once() {
     assert!(first.is_err());
     assert!(thread.try_result().is_none());
     assert_eq!(thread.pending(), 0);
+}
+
+/// Draws the triangle in a pass that it shares with its neighbours, and may
+/// use an encoder first.
+struct Shared {
+    name: &'static str,
+    pipeline: RenderPipeline,
+    scissor: Option<[u32; 4]>,
+    uploads: bool,
+}
+
+impl RenderFeature for Shared {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+        if self.uploads {
+            frame.encoder().insert_debug_marker("uploads");
+        }
+        let Some(pass) = frame.color_pass()? else {
+            return Ok(FeatureStats::default());
+        };
+        pass.set_pipeline(&self.pipeline);
+        if let Some([x, y, width, height]) = self.scissor {
+            pass.set_scissor_rect(x, y, width, height);
+        }
+        pass.draw(0..3, 0..1);
+        Ok(FeatureStats {
+            draws: 1,
+            upload_bytes: 0,
+        })
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn neighbours_share_an_encoder_and_a_pass() {
+    let gpu = Gpu::headless().unwrap();
+    let target = OffscreenTarget::new(&gpu, 64, 64).unwrap();
+    let mut snapshot = RenderSnapshot::new(0);
+    snapshot.insert(ClearColor([0.0, 0.0, 1.0, 1.0]));
+    let shared = |name, scissor, uploads| Shared {
+        name,
+        pipeline: triangle_pipeline(&gpu),
+        scissor,
+        uploads,
+    };
+    let mut c = Composer::new();
+    c.add(0, shared("hidden", None, false))
+        .add(1, Clear)
+        .add(2, shared("corner", Some([0, 0, 1, 1]), false))
+        .add(3, shared("whole", None, false))
+        .add(4, shared("uploads", None, true));
+    let commands = c.compose(&gpu, target.target(), &snapshot).unwrap();
+    assert_eq!(commands.len(), 3, "hidden, the clear, and the rest");
+    gpu.queue.submit(commands);
+    let buffers = |c: &Composer| -> Vec<usize> {
+        let features = &c.last_report().features;
+        features.iter().map(|f| f.command_buffers).collect()
+    };
+    assert_eq!(buffers(&c), [0, 1, 0, 0, 0]);
+
+    let picture = |c: &mut Composer| c.render_offscreen(&gpu, &target, &snapshot).unwrap().rgba;
+    c.set_enabled("uploads", false);
+    let rgba = picture(&mut c);
+    let yellow = [255, 255, 0, 255];
+    assert_eq!(pixel(&rgba, 64, 32, 32), yellow, "the scissor is reset");
+    assert_eq!(pixel(&rgba, 64, 2, 2), [0, 0, 255, 255], "in order");
+    // Each feature is a step of its own while they are timed.
+    gpu.set_gpu_timestamps(true);
+    assert_eq!(picture(&mut c), rgba);
+    if let Some(times) = &c.last_report().gpu_steps {
+        let steps = times.get().unwrap();
+        let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["hidden", "clear", "corner", "whole"]);
+    }
+    gpu.set_gpu_timestamps(false);
+    // The clear on top hides what was recorded before it.
+    c.set_order("clear", 9);
+    let rgba = picture(&mut c);
+    assert_eq!(pixel(&rgba, 64, 32, 32), [0, 0, 255, 255]);
+    c.release(&gpu).unwrap();
+    target.release(&gpu).unwrap();
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn passes_into_textures_of_the_game_are_shared_until_another_is_named() {
+    struct Into(TextureView, bool);
+    impl RenderFeature for Into {
+        fn name(&self) -> &str {
+            "into"
+        }
+        fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+            let pass = frame.pass_into(&[&self.0], None, (8, 8));
+            if self.1 {
+                pass.set_viewport(0.0, 0.0, 16.0, 16.0, 0.0, 1.0);
+            }
+            Ok(FeatureStats::default())
+        }
+    }
+    let gpu = Gpu::headless().unwrap();
+    let target = OffscreenTarget::new(&gpu, 64, 64).unwrap();
+    let usage = TextureUsages::RENDER_ATTACHMENT;
+    let view = |size| {
+        quasar_frame::texture_2d(
+            &gpu.device,
+            "own",
+            size,
+            size,
+            TextureFormat::R8Unorm,
+            usage,
+        )
+        .unwrap()
+        .create_view(&Default::default())
+    };
+    let (small, large) = (view(8), view(16));
+    let mut c = Composer::new();
+    // The viewport of the last is too large for the small texture.
+    c.add(0, Into(small.clone(), false))
+        .add(1, Into(small, false))
+        .add(2, Into(large, true));
+    let snapshot = RenderSnapshot::new(0);
+    let compose = || c.compose(&gpu, target.target(), &snapshot);
+    let commands = quasar_frame::validation_scope(&gpu, compose);
+    let commands = commands.unwrap().unwrap();
+    assert_eq!(commands.len(), 1);
+    gpu.queue.submit(commands);
 }
