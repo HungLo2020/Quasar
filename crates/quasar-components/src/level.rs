@@ -44,11 +44,11 @@
 //! level with [`Level::rests`] stands still while nobody is in it.
 
 use crate::motion::Motion;
-use crate::multiplayer::Elsewhere;
 use crate::position::{Origins, Synced, WorldPosition, catch_up};
 use crate::render::Camera;
 use crate::tilemap::TileViewer;
 use crate::transform::{GlobalTransform, Transform};
+use crate::view::{LocalCameras, level_of};
 use crate::voxel::VoxelViewer;
 // The derive of `SystemParam` names it.
 use quasar_ecs::__bevy as bevy_ecs;
@@ -499,24 +499,8 @@ pub fn rest_now(world: &mut World) {
 }
 
 /// Finds the [`ViewedLevel`].
-pub fn find_viewed(
-    cameras: Query<(&Camera, &InLevel), Without<Elsewhere>>,
-    levels: Levels,
-    mut viewed: ResMut<ViewedLevel>,
-) {
-    let active = cameras.iter().filter(|(c, _)| c.active);
-    let first = active.clone().map(|(c, _)| c.order).min();
-    let seen = |level: InLevel| {
-        active
-            .clone()
-            .any(|(c, l)| Some(c.order) == first && *l == level)
-    };
-    let level = if first.is_none() || seen(InLevel::MAIN) {
-        InLevel::MAIN
-    } else {
-        let mut others = levels.iter().map(|(l, _)| l);
-        others.find(|l| seen(*l)).unwrap_or_default()
-    };
+pub fn find_viewed(cameras: LocalCameras, levels: Levels, mut viewed: ResMut<ViewedLevel>) {
+    let level = level_of(&cameras, &levels);
     if viewed.level != level {
         viewed.level = level;
     }

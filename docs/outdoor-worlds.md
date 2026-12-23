@@ -170,6 +170,9 @@ What has `Floats` floats, tips over with the waves and drifts with the current:
     "Mesh": {}, "Body": {}, "Collider": {}, "Floats": { "density": 0.35 } } }
 ```
 
+It is as large as its `Collider`, `Mesh` or `Sprite`. A model file without a collider
+counts as 1 wide and high: give `Floats` a `size`.
+
 On a `Character` it makes a swimmer: set `Character::swim` to go up and down. `InLiquid`
 tells how deep something is in, and `LiquidTouched` that it went in or came out.
 `Waters` in a system answers for places: `waters.surface(x, z)` and `waters.depth(point)`.

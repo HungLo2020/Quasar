@@ -185,3 +185,36 @@ fn a_level_is_readable_in_a_file() {
         Level::new("moon").with_gravity([0.0, -1.6, 0.0]).resting()
     );
 }
+
+#[test]
+fn all_agree_on_the_camera_that_is_looked_through() {
+    let mut app = game();
+    let world = app.world_mut();
+    let level = InLevel::new(world.spawn(Level::new("cave")).id());
+    let mut camera = |order, active| {
+        let camera = Camera {
+            order,
+            active,
+            ..Camera::default()
+        };
+        world.spawn((camera, Transform::IDENTITY)).id()
+    };
+    let (guest, _off, second, first, _same) = (
+        camera(0, true),
+        camera(0, false),
+        camera(2, true),
+        camera(1, true),
+        camera(1, true),
+    );
+    world.entity_mut(guest).insert(Elsewhere);
+    move_to_level(world, second, level, Transform::IDENTITY);
+    app.frame(Duration::from_millis(16));
+    let seen = move |view: Viewpoint| {
+        let entity = |level| view.camera_in(level).map(|c| c.entity);
+        assert_eq!(view.camera().map(|c| c.entity), entity(view.level()));
+        (view.level(), entity(InLevel::MAIN), entity(level))
+    };
+    let seen = app.world_mut().register_system(seen);
+    let seen = app.world_mut().run_system(seen).unwrap();
+    assert_eq!(seen, (InLevel::MAIN, Some(first), Some(second)));
+}

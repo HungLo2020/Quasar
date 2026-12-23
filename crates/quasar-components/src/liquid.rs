@@ -30,8 +30,8 @@ pub struct Floats {
     /// 1, wood 0.6, a person 0.95, a stone 2.5. With 0 it is not moved, only
     /// told.
     pub density: f32,
-    /// How wide and high it is. 0 takes the size of its `Collider` or
-    /// `Sprite`.
+    /// How wide and high it is. 0 takes the size of its `Collider`, `Mesh` or
+    /// `Sprite`. A model file without a collider counts as 1 wide and high.
     pub size: [f32; 2],
 }
 
