@@ -11,6 +11,7 @@ quasar-memory = { workspace = true, features = ["counting-alloc"] }
 vulkanic-gal = { workspace = true, features = ["vulkan"] }
 quasar-frame.workspace = true
 quasar-tilemap = { path = "../../crates/quasar-tilemap", default-features = false, features = ["render-2d"] }
+quasar-math.workspace = true
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }
 quasar-render-3d = { path = "../../crates/quasar-render-3d" }
 quasar-window.workspace = true

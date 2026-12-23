@@ -1,4 +1,5 @@
 use quasar_frame::{Gpu, OffscreenTarget};
+use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::*;
 use vulkanic_gal::{self as gpu, TextureFormat, TextureUsages};
 fn white(gpu: &Gpu) -> gpu::TextureView {
@@ -223,7 +224,7 @@ fn legacy_native_mesh_and_lit_instancing_have_matching_scalar_pixels() {
             material.base.tint = [i as f32 / 4., 0.5, 1., 1.];
             LitDraw3D {
                 mesh: &mesh,
-                model: Mat4::translation(-0.6 + i as f32 * 0.4, 0., 0.),
+                model: Mat4::from_translation(Vec3::new(-0.6 + i as f32 * 0.4, 0., 0.)),
                 material,
             }
         })

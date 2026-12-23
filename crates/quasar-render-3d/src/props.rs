@@ -14,9 +14,9 @@
 //! Without `INDIRECT_FIRST_INSTANCE` and compute support (or with
 //! [`PropCull::Cpu`]) the CPU runs the same tests and issues direct draws,
 //! drawing the same image.
-use crate::{Mat4, MeshData};
+use crate::MeshData;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, error};
-use quasar_math::{Frustum, Vec3};
+use quasar_math::{Frustum, Mat4, Vec3};
 use std::time::Instant;
 use vulkanic_gal::util::DeviceExt;
 use vulkanic_gal::*;
@@ -406,8 +406,8 @@ impl PropRenderer {
                 .get(kind)
                 .ok_or_else(|| error("prop instance of an unknown kind"))?;
             per_kind[kind] += 1;
-            let m = &inst.transform.0;
-            if !inst.transform.finite() {
+            let m = &inst.transform.to_cols_array_2d();
+            if !inst.transform.is_finite() {
                 return Err(error("prop transform is not finite"));
             }
             let rows = [0, 1, 2].map(|r| [m[0][r], m[1][r], m[2][r], m[3][r]]);
@@ -598,7 +598,7 @@ impl PropRenderer {
         ) else {
             return Err(error("set_instances before preparing props"));
         };
-        let frustum = Frustum::new(view.view_projection.to_glam());
+        let frustum = Frustum::new(view.view_projection);
         let mask = self.cell_mask(gpu, view.visible_cells);
         let mut stats = PropStats {
             instances: self.placed.len(),
@@ -611,7 +611,7 @@ impl PropRenderer {
         };
         // Frame uniform.
         let mut frame = Vec::with_capacity(FRAME_BYTES as usize);
-        for col in view.view_projection.0 {
+        for col in view.view_projection.to_cols_array_2d() {
             f32s(&mut frame, &col);
         }
         let l = shading.light_direction;

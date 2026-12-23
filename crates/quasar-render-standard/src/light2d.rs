@@ -184,7 +184,7 @@ impl Lights2d {
         for item in sprites.map_or(&[][..], |f| &f.sprites) {
             let sprite = &item.sprite;
             let bright = sprite.glow.clamp(0.0, 1.0) * sprite.tint[3];
-            if bright <= 0.0 || !Mat4::from_cols_array_2d(&item.world).is_finite() {
+            if bright <= 0.0 || !item.world.is_finite() {
                 continue;
             }
             if !item.picture.is_empty() {
@@ -248,7 +248,7 @@ fn map_of(maps: &TileMapFrame) -> Option<(&TileMapItem, Affine3A)> {
     let [wide, high] = item.grid.tile_size();
     let tile = item.map.tile_size;
     let scale = Vec3::new(tile, -tile * high as f32 / wide as f32, 1.0);
-    let place = Mat4::from_cols_array_2d(&item.world) * Mat4::from_scale(scale);
+    let place = item.world * Mat4::from_scale(scale);
     let into = Affine3A::from_mat4(place.inverse());
     (place.is_finite() && into.is_finite()).then_some((item, into))
 }

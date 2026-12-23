@@ -8,9 +8,9 @@ use quasar_assets::AssetFiles;
 use quasar_components::MaterialFile;
 use quasar_components::render::Shape;
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::{Mat4 as GMat4, Vec3};
+use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::{
-    BlendMode, BounceThing, LitMaterial, MAX_INSTANCES, Mat4, Material, MaterialConversion,
+    BlendMode, BounceThing, LitMaterial, MAX_INSTANCES, Material, MaterialConversion,
     Mesh as GpuMesh, MeshData, MeshFacePolicy, PassOptions, ShadingModel, ShadowCaster,
     SkinnedCrowd, SkinningPass, SubmissionConfig, SurfaceDraw3D, SurfaceMaterial,
     SurfaceRenderState3D, UploadedModel,
@@ -72,9 +72,8 @@ fn shape_data(shape: &Shape) -> Option<MeshData> {
         Shape::Sphere => MeshData::sphere(0.5, 16, 24),
         Shape::Cylinder => MeshData::cylinder(0.5, 0.5, 24),
         Shape::Plane => MeshData::plane(0.5, 0.5, 1),
-        Shape::Quad => MeshData::plane(0.5, 0.5, 1).transformed(Mat4::from_glam(
-            GMat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
-        )),
+        Shape::Quad => MeshData::plane(0.5, 0.5, 1)
+            .transformed(Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)),
         Shape::Model(_) => return None,
     })
 }
@@ -92,7 +91,7 @@ pub(super) struct Placed {
 impl Placed {
     /// Whether `at` is inside of it, and it is closed.
     fn encloses(&self, at: Vec3) -> bool {
-        let inside = self.model.to_glam().inverse().transform_point3(at);
+        let inside = self.model.inverse().transform_point3(at);
         self.closed && inside.abs().cmplt(Vec3::splat(0.5)).all()
     }
 
@@ -221,7 +220,12 @@ impl DrawnModel {
             let crowd = self.crowds.entry(i).or_insert(crowd);
             let palettes: Vec<Vec<Mat4>> = poses
                 .iter()
-                .map(|p| skin.joint_matrices(p).into_iter().map(Mat4).collect())
+                .map(|p| {
+                    skin.joint_matrices(p)
+                        .iter()
+                        .map(Mat4::from_cols_array_2d)
+                        .collect()
+                })
                 .collect();
             let palettes: Vec<&[Mat4]> = palettes.iter().map(Vec::as_slice).collect();
             let encoder = encoder.get_or_insert_with(|| gpu.encoder("skinned models"));
@@ -285,7 +289,7 @@ impl DrawnModel {
                 return Some(whole(draw, true));
             }
             let node = pose.get(instance.node).copied();
-            let local = Mat4(node.unwrap_or(instance.transform));
+            let local = Mat4::from_cols_array_2d(&node.unwrap_or(instance.transform));
             let draw = self.uploaded.primitive_draw(primitive, root * local)?;
             Some(whole(draw, false))
         };
@@ -296,9 +300,8 @@ impl DrawnModel {
 impl Objects {
     /// Shares its model files with the game's world.
     pub fn new(gpu: &Gpu, files: AssetFiles, library: Models) -> GraphicsResult<Self> {
-        let quad = MeshData::plane(0.5, 0.5, 1).transformed(Mat4::from_glam(
-            GMat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
-        ));
+        let quad = MeshData::plane(0.5, 0.5, 1)
+            .transformed(Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2));
         let mut card = GpuMesh::upload(gpu, &quad.vertices, &quad.indices)?;
         card.set_face_policy(MeshFacePolicy::DoubleSided);
         Ok(Self {
@@ -453,7 +456,7 @@ fn bounce(
     let times = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] * b[i]);
     Some(BounceThing {
         mesh: sorted.get()?.clone(),
-        place: bounced::place(&model.0),
+        place: bounced::place(model),
         color: times([r, g, b], pictures[0]),
         glow: times(lit.emissive, pictures[1]),
         double_sided,
@@ -606,7 +609,7 @@ impl Objects {
             // What the entity's own material says, for models.
             let own = look.as_ref().filter(|_| m.material.is_some());
             let more = look.as_ref().map_or([1.0; 4], |l| l.color);
-            let world = Mat4(m.world);
+            let world = m.world;
             match &m.mesh.shape {
                 Shape::Model(path) => {
                     let Some((Some(model), _)) = self.models.get(path) else {
@@ -730,9 +733,7 @@ impl Objects {
             if p.material.lit.base.transparent {
                 let (min, max) = p.mesh.local_bounds();
                 let middle = (Vec3::from(min) + Vec3::from(max)) / 2.0;
-                let distance = ctx
-                    .view
-                    .distance(p.model.to_glam().transform_point3(middle));
+                let distance = ctx.view.distance(p.model.transform_point3(middle));
                 let at = SeeThrough { layer: 0, distance };
                 self.see_through.push((at, p));
             } else {
@@ -741,15 +742,14 @@ impl Objects {
         }
 
         // Text: cards that let what is behind them through.
-        let card = |world: &[[f32; 4]; 4], local: GMat4, tint, image: &_, layer| {
-            let world = GMat4::from_cols_array_2d(world);
+        let card = |world: Mat4, local: Mat4, tint, image: &_, layer| {
             let at = SeeThrough {
                 layer,
                 distance: ctx.view.distance(world.w_axis.truncate()),
             };
             let placed = Placed {
                 mesh: self.card.clone(),
-                model: Mat4::from_glam(world * local),
+                model: (world * local),
                 material: unlit(Material {
                     tint,
                     transparent: true,
@@ -768,10 +768,10 @@ impl Objects {
             let h = t.text.size.max(0.001);
             let w = h * image.size.0 as f32 / image.size.1.max(1) as f32;
             // Anchored at its left end, centred vertically.
-            let local = GMat4::from_translation(Vec3::new(w / 2.0, 0.0, 0.0))
-                * GMat4::from_scale(Vec3::new(w, h, 1.0));
+            let local = Mat4::from_translation(Vec3::new(w / 2.0, 0.0, 0.0))
+                * Mat4::from_scale(Vec3::new(w, h, 1.0));
             self.see_through
-                .push(card(&t.world, local, t.text.color, &image.view, i32::MAX));
+                .push(card(t.world, local, t.text.color, &image.view, i32::MAX));
         }
         Ok(())
     }

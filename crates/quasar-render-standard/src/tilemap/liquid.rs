@@ -139,7 +139,7 @@ impl TileMaps {
 
     /// Makes the liquid of a map ready, in front of its layers.
     fn liquid(&mut self, item: &TileMapItem, ctx: &StepContext<'_>) -> GraphicsResult<()> {
-        let world = GMat4::from_cols_array_2d(&item.world);
+        let world = item.world;
         let [tw, th] = item.grid.tile_size();
         let size = [
             item.map.tile_size,
@@ -218,7 +218,7 @@ impl TileMaps {
                 };
                 let placed = Placed {
                     mesh: mesh.clone(),
-                    model: Mat4::from_glam(model),
+                    model,
                     material: unlit(material),
                     casts_shadow: false,
                     closed: false,

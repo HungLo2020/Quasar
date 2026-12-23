@@ -453,7 +453,7 @@ impl FoliageRenderer {
         if self.solid.as_ref().is_none_or(|(f, _)| *f != target.format) {
             self.solid = Some((target.format, self.pipeline(gpu, Some(target.format))));
         }
-        let (view, eye) = (camera.view_projection.to_glam(), camera.position.into());
+        let (view, eye) = (camera.view_projection, camera.position.into());
         let seen = self.seen(view, eye, false);
         if seen.is_empty() {
             return Ok(None);
@@ -501,7 +501,7 @@ impl FoliageRenderer {
             return Ok(None);
         }
         let camera = LitCamera3D {
-            view_projection: crate::Mat4::from_glam(view_projection),
+            view_projection,
             position: eye.to_array(),
         };
         let nothing = Lighting {

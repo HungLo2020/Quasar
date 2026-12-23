@@ -15,7 +15,7 @@
 //! small soft ones such as dust.
 use super::*;
 use quasar_frame::StagingBatch;
-use quasar_math::{Affine3A, Vec3};
+use quasar_math::{Affine3A, Mat4, Vec3};
 use quasar_particles::{Particle, ParticleEffect, size_of};
 use std::sync::Arc;
 
@@ -57,7 +57,7 @@ pub struct ParticleCamera {
 impl ParticleCamera {
     /// From a world-to-view matrix and a projection.
     pub fn from_view(view: Mat4, projection: Mat4) -> Self {
-        let m = view.0;
+        let m = view.to_cols_array_2d();
         Self {
             view_projection: projection * view,
             right: [m[0][0], m[1][0], m[2][0]],
@@ -448,7 +448,7 @@ impl ParticleSystem {
         camera: ParticleCamera,
         space: &Affine3A,
     ) -> GraphicsResult<Option<CommandBuffer>> {
-        if !camera.view_projection.finite() || !space.is_finite() {
+        if !camera.view_projection.is_finite() || !space.is_finite() {
             return Err(error("particles need a finite camera and space"));
         }
         if self.is_empty() || self.used == 0 {
@@ -514,10 +514,7 @@ impl ParticleSystem {
         }
         let soft = self.soft_distance > 0. && target.depth.is_some();
         let inverse = if soft {
-            camera
-                .view_projection
-                .inverse()
-                .filter(|m| m.finite())
+            crate::inverse(camera.view_projection)
                 .ok_or_else(|| error("soft particles need an invertible camera"))?
         } else {
             Mat4::IDENTITY
@@ -526,7 +523,7 @@ impl ParticleSystem {
         let (width, height) = target.size();
         let (right, up) = (Vec3::from(camera.right), Vec3::from(camera.up));
         let soft = if soft { self.soft_distance } else { 0. };
-        let space_matrix = quasar_math::Mat4::from(*space);
+        let space_matrix = Mat4::from(*space);
         // More colors than fit are taken at even distances.
         let colors: Vec<[f32; 4]> = match e.colors.len() {
             0 => vec![[1.; 4]],
@@ -535,8 +532,8 @@ impl ParticleSystem {
                 .map(|i| e.color(i as f32 / (COLORS - 1) as f32))
                 .collect(),
         };
-        let mut values: Vec<f32> = camera.view_projection.0.iter().flatten().copied().collect();
-        values.extend(inverse.0.iter().flatten().copied());
+        let mut values: Vec<f32> = camera.view_projection.to_cols_array().to_vec();
+        values.extend(inverse.to_cols_array());
         values.extend(space_matrix.to_cols_array());
         values.extend(right.extend(size_of(space)).to_array());
         values.extend(up.extend(f32::from(self.sprite.is_some())).to_array());

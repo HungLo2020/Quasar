@@ -11,10 +11,11 @@ use quasar_assets::AssetFiles;
 use quasar_components::{GlobalTransform, InLevel, MotionSystems, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
+use quasar_math::Mat4;
 use quasar_math::Vec3;
 use quasar_render_3d::{
-    BlendMode, Mat4 as Mat, Material, Mesh as GpuMesh, MeshFacePolicy, ParticleCamera,
-    ParticleSystem, SurfaceRenderState3D, Vertex,
+    BlendMode, Material, Mesh as GpuMesh, MeshFacePolicy, ParticleCamera, ParticleSystem,
+    SurfaceRenderState3D, Vertex,
 };
 use quasar_render_graph::RenderSnapshot;
 use quasar_render_graph::runtime::Extracted;
@@ -307,7 +308,7 @@ impl ParticlePart {
             };
             let placed = Placed {
                 mesh,
-                model: Mat::IDENTITY,
+                model: Mat4::IDENTITY,
                 material,
                 casts_shadow: false,
                 closed: false,
@@ -364,7 +365,7 @@ impl ParticlePart {
         };
         let facing = Facing::new(ctx.view.view_projection);
         let camera = ParticleCamera {
-            view_projection: Mat::from_glam(ctx.view.view_projection),
+            view_projection: ctx.view.view_projection,
             right: facing.right.to_array(),
             up: facing.up.to_array(),
         };

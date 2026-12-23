@@ -3,9 +3,9 @@
 use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape};
 use quasar_components::{ComponentsPlugin, Transform};
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
-use quasar_math::{Quat, Vec3};
+use quasar_math::{Mat4, Quat, Vec3};
 use quasar_render_3d::{
-    LitMaterial, Mat4, Material, Mesh as GpuMesh, MeshData, PassOptions, SceneTarget, ShadingModel,
+    LitMaterial, Material, Mesh as GpuMesh, MeshData, PassOptions, SceneTarget, ShadingModel,
     ShadowCaster, SurfaceDraw3D, SurfaceRenderState3D,
 };
 use quasar_render_graph::FeatureContext;
@@ -30,9 +30,7 @@ struct Cubes {
 }
 
 fn placed(at: Vec3, size: f32) -> Mat4 {
-    Mat4::from_glam(
-        quasar_math::Mat4::from_translation(at) * quasar_math::Mat4::from_scale(Vec3::splat(size)),
-    )
+    Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(size))
 }
 
 impl Cubes {

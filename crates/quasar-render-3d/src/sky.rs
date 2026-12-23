@@ -1,6 +1,6 @@
 //! Skies, and what falls out of them.
 use super::*;
-use quasar_math::{Mat4 as GMat4, Vec3};
+use quasar_math::{Mat4, Vec3};
 use quasar_outdoors::{BodyNow, MAX_BODIES, SkyNow};
 
 /// The WGSL functions that give a sky's color in any direction, for shaders
@@ -264,7 +264,7 @@ impl SkyRenderer {
         &mut self,
         gpu: &Gpu,
         target: &RenderTarget,
-        view_projection: GMat4,
+        view_projection: Mat4,
         eye: Vec3,
         scene: &SkyScene,
     ) -> GraphicsResult<CommandBuffer> {
@@ -291,7 +291,7 @@ impl SkyRenderer {
         }
         // Around the eye, so that far from the middle of the world nothing
         // shakes.
-        let back = (view_projection * GMat4::from_translation(eye)).inverse();
+        let back = (view_projection * Mat4::from_translation(eye)).inverse();
         let view = floats(back.to_cols_array().into_iter().chain([0.0; 4]));
         let (sky, view) = (
             uniform(gpu, "sky", &scene.bytes(self.picture.is_some())),
@@ -404,7 +404,7 @@ impl Falling {
 #[derive(Clone, Debug)]
 pub struct RoofMap {
     pub depth: TextureView,
-    pub view_projection: GMat4,
+    pub view_projection: Mat4,
 }
 
 /// Draws [`Falling`] things.
@@ -459,7 +459,7 @@ impl FallingRenderer {
         &mut self,
         gpu: &Gpu,
         target: &RenderTarget,
-        view_projection: GMat4,
+        view_projection: Mat4,
         eye: Vec3,
         [right, up]: [Vec3; 2],
         falling: &Falling,
@@ -518,7 +518,7 @@ impl FallingRenderer {
             FallingKind::Dust => 2.0,
         };
         let time = falling.time.rem_euclid(600.0) as f32;
-        let place = roof.map_or(GMat4::IDENTITY, |r| r.view_projection);
+        let place = roof.map_or(Mat4::IDENTITY, |r| r.view_projection);
         let c = falling.color;
         let data = view_projection
             .to_cols_array()

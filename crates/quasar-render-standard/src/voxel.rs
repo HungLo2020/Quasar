@@ -32,7 +32,7 @@ pub struct VoxelItem {
     /// How it should look.
     pub settings: VoxelWorld,
     /// Where it is.
-    pub world: [[f32; 4]; 4],
+    pub world: Mat4,
     /// Its blocks and geometry, if it runs.
     pub running: Option<RunningVoxels>,
     /// Lines to draw around blocks.
@@ -160,7 +160,7 @@ pub fn extract_voxels(
         frame.worlds.push(VoxelItem {
             entity,
             settings: settings.clone(),
-            world: super::cols(&at),
+            world: super::matrix(&at),
             running: voxels.map(|v| RunningVoxels {
                 blocks: v.blocks().clone(),
                 feed: v.feed().clone(),
@@ -348,7 +348,7 @@ impl VoxelWorlds {
             drawn.show_hidden = show_hidden;
             let shared = self.shared.get_mut(&id).expect("just found or made");
             shared.used = true;
-            let world = Mat4::from_cols_array_2d(&item.world);
+            let world = item.world;
             drawn.update(ctx, &mut shared.voxels, &mut self.stats, world)?;
             drawn.update_far(ctx, &mut shared.voxels, &mut self.stats, running)?;
             self.worlds.insert(item.entity, drawn);

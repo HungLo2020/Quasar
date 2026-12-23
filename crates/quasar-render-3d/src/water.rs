@@ -2,7 +2,7 @@
 use crate::lit_group::LitGroup;
 use crate::sky::{SKY_WGSL, SkyScene};
 use crate::*;
-use quasar_math::{Mat4 as GMat4, Vec3};
+use quasar_math::Vec3;
 use quasar_outdoors::{RiverPoint, Water, WaterSurface};
 
 /// Water as it is this frame.
@@ -337,7 +337,7 @@ impl WaterRenderer {
         let depth = target.depth.as_ref();
         let known = depth.filter(|d| d.texture().usage().contains(TextureUsages::TEXTURE_BINDING));
         let flag = |b: bool| f32::from(u8::from(b));
-        let view: GMat4 = camera.view_projection.to_glam();
+        let view = camera.view_projection;
         let rgb = |c: [f32; 3], w: f32| [c[0], c[1], c[2], w];
         let time = scene.time.rem_euclid(3600.0) as f32;
         let mut data: Vec<f32> = view.to_cols_array().to_vec();

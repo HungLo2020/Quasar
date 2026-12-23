@@ -11,6 +11,7 @@ use quasar_app::{
 };
 use quasar_frame::{CompletionPolicy, FrameSurface, Gpu, GraphicsResult, RenderTarget};
 use quasar_input::{Binding, Bindings, Key};
+use quasar_math::{Mat4, Vec3};
 use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, Rect, RenderState2D, Textures};
 use quasar_scene::Scene;
 use quasar_ui::{BitmapTextMeasure, PaintCommand, UiBindings, UiRenderer, from_frame_input};
@@ -337,7 +338,7 @@ impl SolidPass {
         camera: &quasar_render_graph::CameraOverride,
         solids: &[ViewPaint],
     ) -> GraphicsResult<Vec<CommandBuffer>> {
-        use quasar_render_3d::{Camera3D, Draw3D, Mat4, Material, PassOptions, SubmissionConfig};
+        use quasar_render_3d::{Camera3D, Draw3D, Material, PassOptions, SubmissionConfig};
         let draws: Vec<_> = solids
             .iter()
             .filter_map(|p| match p {
@@ -354,13 +355,14 @@ impl SolidPass {
                 material.depth_write = !material.transparent;
                 Draw3D {
                     mesh: &self.cube,
-                    model: Mat4::translation(c(0), c(1), c(2)) * Mat4::scale(h(0), h(1), h(2)),
+                    model: Mat4::from_translation(Vec3::new(c(0), c(1), c(2)))
+                        * Mat4::from_scale(Vec3::new(h(0), h(1), h(2))),
                     material,
                 }
             })
             .collect();
         let camera = Camera3D {
-            view_projection: Mat4::from_glam(camera.view_projection()),
+            view_projection: camera.view_projection(),
             // Towards the light: above, a little to +X and +Z, so each
             // face of a block shades differently.
             light_direction: [0.5, 1.0, 0.3],

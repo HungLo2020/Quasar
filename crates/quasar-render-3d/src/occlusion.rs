@@ -1,7 +1,7 @@
 //! Ambient occlusion: less light from all around in corners, creases and
 //! under things.
 use super::*;
-use quasar_math::{Mat4 as GMat4, Vec3, Vec4};
+use quasar_math::{Mat4, Vec3, Vec4};
 
 /// How far away a surface is with its openness, for smoothing.
 const FORMAT: TextureFormat = TextureFormat::Rg32Float;
@@ -178,7 +178,7 @@ impl AmbientOcclusion {
         &mut self,
         gpu: &Gpu,
         target: &RenderTarget,
-        view_projection: GMat4,
+        view_projection: Mat4,
         eye: Vec3,
         settings: &OcclusionSettings,
     ) -> GraphicsResult<CommandBuffer> {
@@ -191,7 +191,7 @@ impl AmbientOcclusion {
             ));
         };
         // As seen from the eye, for more exact numbers far from the origin.
-        let to_clip = view_projection * GMat4::from_translation(eye);
+        let to_clip = view_projection * Mat4::from_translation(eye);
         let from_clip = to_clip.inverse();
         if !from_clip.is_finite() {
             return Err(error("ambient occlusion camera must be invertible"));

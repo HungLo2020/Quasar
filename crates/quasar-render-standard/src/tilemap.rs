@@ -12,10 +12,8 @@ use quasar_components::{
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::{DMat4, DVec3, Frustum, Mat4 as GMat4, Vec3};
-use quasar_render_3d::{
-    Mat4, Material, Mesh as GpuMesh, MeshFacePolicy, SurfaceRenderState3D, Vertex,
-};
+use quasar_math::{DMat4, DVec3, Frustum, Mat4, Vec3};
+use quasar_render_3d::{Material, Mesh as GpuMesh, MeshFacePolicy, SurfaceRenderState3D, Vertex};
 use quasar_runtime::{App, Extract, FrameTime};
 use quasar_systems::tilemap::{Grid, TileGrid, TileMapPlugin, TileMapSystems};
 use quasar_tilemap::{CHUNK_SIZE, FLIP_X, FLIP_Y, TRANSPOSE, Tileset};
@@ -33,7 +31,7 @@ pub struct TileMapItem {
     pub folder: String,
     /// Time since the game started, for animated tiles.
     pub elapsed_ms: u64,
-    pub world: [[f32; 4]; 4],
+    pub world: Mat4,
 }
 
 /// The tile maps of this frame (in the extracted snapshot).
@@ -73,7 +71,7 @@ pub fn extract_tile_maps(
             id: grid.id(),
             folder: grid.folder().to_owned(),
             elapsed_ms,
-            world: super::cols(&drawn.as_ref().map_or(*place, |d| d.get(entity, place))),
+            world: super::matrix(&drawn.as_ref().map_or(*place, |d| d.get(entity, place))),
         })
         .collect();
     items.sort_by(|a, b| order(&a.world, &b.world).then(a.entity.cmp(&b.entity)));
@@ -130,7 +128,7 @@ pub(super) fn linear(c: u8) -> f32 {
 
 /// The top left corner of a chunk with tiles of a size, on a map that is
 /// moved. In 64-bit numbers, because a map can be very large.
-fn corner_of(map: DMat4, (x, y): (i32, i32), [wide, high]: [f32; 2], moved: DVec3) -> GMat4 {
+fn corner_of(map: DMat4, (x, y): (i32, i32), [wide, high]: [f32; 2], moved: DVec3) -> Mat4 {
     let corner = DVec3::new(
         f64::from(x * CHUNK_SIZE) * f64::from(wide),
         f64::from(-y * CHUNK_SIZE) * f64::from(high),
@@ -141,7 +139,7 @@ fn corner_of(map: DMat4, (x, y): (i32, i32), [wide, high]: [f32; 2], moved: DVec
 
 /// Whether the box between two corners in the plane Z = 0 of `to_clip`'s
 /// space can be seen.
-fn in_view(to_clip: GMat4, a: [f32; 2], b: [f32; 2]) -> bool {
+fn in_view(to_clip: Mat4, a: [f32; 2], b: [f32; 2]) -> bool {
     let [a, b] = [a, b].map(|[x, y]| Vec3::new(x, y, 0.0));
     Frustum::new(to_clip).sees_box(a.min(b), a.max(b))
 }
@@ -202,7 +200,7 @@ impl TileMaps {
         self.frame += 1;
         self.shown.clear();
         for item in &frame.0 {
-            let world = GMat4::from_cols_array_2d(&item.world);
+            let world = item.world;
             let [tw, th] = item.grid.tile_size();
             // World units for a pixel of the map.
             let unit = item.map.tile_size / tw as f32;
@@ -263,7 +261,7 @@ impl TileMaps {
                         };
                         let placed = Placed {
                             mesh: part.mesh.clone(),
-                            model: Mat4::from_glam(model),
+                            model,
                             material: unlit(material),
                             casts_shadow: false,
                             closed: false,
@@ -450,7 +448,7 @@ mod tests {
 
     #[test]
     fn only_what_is_in_view_counts() {
-        let all = GMat4::IDENTITY;
+        let all = Mat4::IDENTITY;
         assert!(in_view(all, [0.5, 0.5], [3.0, 3.0]));
         assert!(!in_view(all, [1.5, 0.5], [3.0, 3.0]));
         assert!(in_view(all, [-9.0, -9.0], [9.0, 9.0]));

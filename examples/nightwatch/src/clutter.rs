@@ -2,8 +2,9 @@
 //! GPU-driven [`PropRenderer`](quasar_render_3d::PropRenderer) with portal visibility from [`brush`](crate::brush):
 //! the shooter fixture for Black Ops-sized prop counts.
 use crate::brush::{BrushMap, Shape, contents};
+use quasar_math::Mat4;
 use quasar_math::Vec3;
-use quasar_render_3d::{Mat4, MeshData, PropInstance, PropKindId, PropSet};
+use quasar_render_3d::{MeshData, PropInstance, PropKindId, PropSet};
 
 /// The meshes and kinds the clutter uses.
 pub struct ClutterKinds {
@@ -49,7 +50,8 @@ pub fn walls(map: &BrushMap, kind: PropKindId) -> Vec<PropInstance> {
             Shape::Box { min, max } => {
                 let (c, s) = ((*min + *max) * 0.5, *max - *min);
                 Some(PropInstance {
-                    transform: Mat4::translation(c.x, c.y, c.z) * Mat4::scale(s.x, s.y, s.z),
+                    transform: Mat4::from_translation(Vec3::new(c.x, c.y, c.z))
+                        * Mat4::from_scale(Vec3::new(s.x, s.y, s.z)),
                     color: if s.y < 1.5 {
                         [0.22, 0.22, 0.24, 1.0]
                     } else {
@@ -107,8 +109,8 @@ pub fn scatter(map: &BrushMap, kinds: &ClutterKinds, spacing: f32) -> Vec<PropIn
                     };
                     let y = half + level as f32 * half * 2.0;
                     out.push(PropInstance {
-                        transform: Mat4::translation(x, y, z)
-                            * Mat4::rotation_y(yaw + level as f32),
+                        transform: Mat4::from_translation(Vec3::new(x, y, z))
+                            * Mat4::from_rotation_y(yaw + level as f32),
                         color,
                         kind,
                         cell: Some(cell_index as u32),

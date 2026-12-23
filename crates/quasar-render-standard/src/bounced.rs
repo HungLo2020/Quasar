@@ -3,7 +3,7 @@ use super::looks::LookFrame;
 use super::{StandardFrame, lighting_of};
 use quasar_components::{BouncedLight, LookQuality};
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::{Affine3A, Vec3};
+use quasar_math::{Affine3A, Mat4, Vec3};
 use quasar_render_3d::{
     BounceGrid, BounceMesh, BounceScene, BounceThing, BouncedLightBinding, BouncedLightRenderer,
     Lighting,
@@ -148,8 +148,8 @@ fn near(thing: &BounceThing, middle: Vec3, half: Vec3) -> bool {
 }
 
 /// A matrix of a scene as a place.
-pub(super) fn place(matrix: &[[f32; 4]; 4]) -> Affine3A {
-    Affine3A::from_mat4(quasar_math::Mat4::from_cols_array_2d(matrix))
+pub(super) fn place(matrix: Mat4) -> Affine3A {
+    Affine3A::from_mat4(matrix)
 }
 
 #[cfg(test)]

@@ -13,7 +13,8 @@ through VulkanicGAL. No custom backend, shader compiler or retirement engine is
 required. See [native graphics migration](../../docs/history/native-wgpu-migration.md).
 
 - `Mesh::upload(&gpu, vertices, indices)` validates and uploads indexed triangles.
-- `Mat4` uses column-major, right-handed transforms and [0,1] clip depth.
+- Matrices are `quasar_math::Mat4`: column-major, right-handed, with [0,1] clip depth. `quasar_math` has `look_at`,
+  `perspective` and `orthographic` for them.
 - `Material::textured(&view)` retains a native texture view. Materials are Clone.
 - `Camera3D` supplies explicit projection/view and directional light inputs.
 - `RenderState3D::prepare(&gpu, &target, camera, draws, pass)` returns a native,
@@ -37,9 +38,10 @@ presents a surface. See [composition](../../examples/composition/README.md).
 path unless they construct a lit renderer.
 
 ```rust
+use quasar_math::Mat4;
 use quasar_render_3d::{
     Attenuation, ColorSpace, Light, Lighting, LitCamera3D, LitDraw3D,
-    LitMaterial, LitRenderState3D, Mat4, PassOptions,
+    LitMaterial, LitRenderState3D, PassOptions,
 };
 
 // `gal`, `target`, `mesh` and `texture_view` belong to the application.

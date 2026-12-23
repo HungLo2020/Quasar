@@ -1,5 +1,6 @@
 //! Optional submission policies, independent of world storage and frame ownership.
 use super::*;
+use quasar_math::Mat4;
 
 /// The largest instance budget ([`SubmissionConfig::max_instances`],
 /// [`ShadowConfig::max_casters`]).
@@ -112,7 +113,7 @@ impl Visibility {
                 frustum: enabled
                     .then(|| {
                         quasar_spatial::Frustum::from_view_projection(
-                            view_projection.0.map(|c| c.map(f64::from)),
+                            view_projection.to_cols_array_2d().map(|c| c.map(f64::from)),
                             quasar_spatial::ClipDepth::ZeroToOne,
                         )
                         .ok()
@@ -134,7 +135,7 @@ impl Visibility {
                 mesh.bounds.0.map(f64::from),
                 mesh.bounds.1.map(f64::from),
             )
-            .and_then(|b| b.transformed_affine(model.0.map(|c| c.map(f64::from))))
+            .and_then(|b| b.transformed_affine(model.to_cols_array_2d().map(|c| c.map(f64::from))))
             {
                 let magnitude = bounds
                     .min

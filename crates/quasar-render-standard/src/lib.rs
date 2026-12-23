@@ -37,8 +37,8 @@ use quasar_components::{
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::{Mat4 as GMat4, Vec3};
-use quasar_render_3d::{Attenuation, LightCookie, Mat4};
+use quasar_math::{Mat4, Vec3};
+use quasar_render_3d::{Attenuation, LightCookie};
 use quasar_render_graph::runtime::{Extracted, RenderGraphPlugin, RenderSetup};
 use quasar_render_graph::{CameraOverride, Composer};
 use quasar_runtime::{App, Extract, Frame, Plugin, WindowSize};
@@ -118,13 +118,13 @@ pub use water::{WaterFrame, WaterItem, extract_water};
 pub struct CameraItem {
     pub camera: Camera,
     /// World transform (column-major).
-    pub world: [[f32; 4]; 4],
+    pub world: Mat4,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshItem {
     pub mesh: Mesh,
-    pub world: [[f32; 4]; 4],
+    pub world: Mat4,
     /// Where its animation is, for a model with an [`Animation`].
     pub animation: Option<AnimationState>,
     /// What it is made of.
@@ -139,7 +139,7 @@ pub struct SpriteItem {
     /// The part of it: left, top, width and height in pixels. All zero is
     /// all of it.
     pub area: [f32; 4],
-    pub world: [[f32; 4]; 4],
+    pub world: Mat4,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -153,7 +153,7 @@ pub struct LightItem {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextItem {
     pub text: Text,
-    pub world: [[f32; 4]; 4],
+    pub world: Mat4,
 }
 
 /// What the standard renderer draws this frame (in the extracted
@@ -173,8 +173,8 @@ pub struct StandardFrame {
     pub probes: Vec<ProbeItem>,
 }
 
-fn cols(g: &GlobalTransform) -> [[f32; 4]; 4] {
-    GMat4::from(g.0).to_cols_array_2d()
+fn matrix(g: &GlobalTransform) -> Mat4 {
+    Mat4::from(g.0)
 }
 
 /// Whether something has a size in every direction; without one there is
@@ -184,8 +184,11 @@ fn has_size(g: &GlobalTransform) -> bool {
     size.is_finite() && size > f32::EPSILON * 1e-3
 }
 
-fn order(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> std::cmp::Ordering {
-    a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
+fn order(a: &Mat4, b: &Mat4) -> std::cmp::Ordering {
+    let of = Mat4::to_cols_array;
+    of(a)
+        .partial_cmp(&of(b))
+        .unwrap_or(std::cmp::Ordering::Equal)
 }
 
 /// The system that makes the [`StandardFrame`].
@@ -238,7 +241,7 @@ pub fn extract_standard(
             .filter(|(_, c, _, l)| c.active && here(l))
             .map(|(e, c, g, _)| CameraItem {
                 camera: *c,
-                world: cols(&at(e, g)),
+                world: matrix(&at(e, g)),
             })
             .min_by(|a, b| {
                 a.camera
@@ -251,7 +254,7 @@ pub fn extract_standard(
             .filter(|(_, _, g, l, ..)| here(l) && has_size(g))
             .map(|(e, m, g, _, animation, material)| MeshItem {
                 mesh: m.clone(),
-                world: cols(&at(e, g)),
+                world: matrix(&at(e, g)),
                 animation: animation.map(|(a, state)| {
                     let watched = preview.as_ref().and_then(|p| p.0.get(&e));
                     if let (Some(seconds), Some(models)) = (watched, &models) {
@@ -281,7 +284,7 @@ pub fn extract_standard(
                     sprite: s.clone(),
                     picture,
                     area,
-                    world: cols(&at(e, g)),
+                    world: matrix(&at(e, g)),
                 })
             })
             .collect(),
@@ -306,7 +309,7 @@ pub fn extract_standard(
             .filter(|(_, _, g, l)| here(l) && has_size(g))
             .map(|(e, t, g, _)| TextItem {
                 text: t.clone(),
-                world: cols(&at(e, g)),
+                world: matrix(&at(e, g)),
             })
             .collect(),
         lighting: lighting
@@ -408,9 +411,7 @@ pub fn screenshot(app: &mut App, size: (u32, u32)) -> Result<Vec<u8>, String> {
             .view()
             .get::<StandardFrame>()
             .and_then(|f| f.camera);
-        let position = camera.map_or(NO_CAMERA.to_array(), |c| {
-            [c.world[3][0], c.world[3][1], c.world[3][2]]
-        });
+        let position = camera.map_or(NO_CAMERA.to_array(), |c| c.world.w_axis.truncate().into());
         world.insert_resource(PreviewEye {
             position,
             wait: true,
@@ -641,11 +642,11 @@ fn needs_features(app: &mut App) {
     needs!("lights-2d": Lighting2d);
 }
 
-fn projection(p: Projection, aspect: f32) -> GMat4 {
+fn projection(p: Projection, aspect: f32) -> Mat4 {
     match p {
         Projection::Perspective { fov_y, near, far } => {
             let near = near.max(1e-4);
-            Mat4::perspective(
+            quasar_math::perspective(
                 fov_y.clamp(1.0, 179.0).to_radians(),
                 aspect.max(1e-4),
                 near,
@@ -656,10 +657,10 @@ fn projection(p: Projection, aspect: f32) -> GMat4 {
             let h = height.abs().max(1e-4) / 2.0;
             let w = h * aspect.max(1e-4);
             let near = near.max(0.0);
-            Mat4::orthographic(-w, w, -h, h, near, far.max(near + 1e-3))
+            quasar_math::orthographic(-w, w, -h, h, near, far.max(near + 1e-3))
         }
     }
-    .map_or(GMat4::IDENTITY, Mat4::to_glam)
+    .unwrap_or(Mat4::IDENTITY)
 }
 
 /// Where the frame is seen from.
@@ -703,7 +704,7 @@ fn camera_view(
         };
     }
     if let Some(item) = frame.and_then(|f| f.camera) {
-        let world = GMat4::from_cols_array_2d(&item.world);
+        let world = item.world;
         let view = world.inverse();
         return SceneView {
             view_projection: projection(item.camera.projection, aspect) * view,
@@ -717,8 +718,12 @@ fn camera_view(
     }
     // No camera: look at the origin from above and in front.
     let eye = NO_CAMERA;
-    let view = Mat4::look_at(eye.to_array(), [0.0; 3], [0.0, 1.0, 0.0])
-        .map_or(GMat4::IDENTITY, Mat4::to_glam);
+    let view = quasar_math::look_at(
+        eye.to_array().into(),
+        [0.0; 3].into(),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap_or(Mat4::IDENTITY);
     SceneView {
         view_projection: projection(Projection::default(), aspect) * view,
         eye,

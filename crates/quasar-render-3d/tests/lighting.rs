@@ -1,4 +1,5 @@
 use quasar_frame::{Gpu, GraphicsResult};
+use quasar_math::{Mat4, Vec3};
 
 use quasar_frame::OffscreenTarget;
 use quasar_render_3d::*;
@@ -16,8 +17,8 @@ fn plane(gal: &mut Gpu) -> Mesh {
 }
 fn camera() -> LitCamera3D {
     LitCamera3D {
-        view_projection: Mat4::perspective(1., 1., 0.1, 20.).unwrap()
-            * Mat4::translation(0., 0., -3.),
+        view_projection: quasar_math::perspective(1., 1., 0.1, 20.).unwrap()
+            * Mat4::from_translation(Vec3::new(0., 0., -3.)),
         position: [0., 0., 3.],
     }
 }
@@ -442,7 +443,7 @@ fn color_encoding_custom_shaders_and_normal_transforms_are_explicit() {
                         },
                         &[LitDraw3D {
                             mesh: &mesh,
-                            model: Mat4::scale(2., 1., 1.),
+                            model: Mat4::from_scale(Vec3::new(2., 1., 1.)),
                             material: material.clone(),
                         }],
                         PassOptions::default(),

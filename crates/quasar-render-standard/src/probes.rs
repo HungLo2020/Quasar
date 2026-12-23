@@ -6,7 +6,7 @@ use quasar_ecs::prelude::Entity;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::glam::camera::rh::proj::directx::perspective;
 use quasar_math::glam::camera::rh::view::look_to_mat4 as look_to;
-use quasar_math::{Affine3A, Mat4 as GMat4, Vec3};
+use quasar_math::{Affine3A, Vec3};
 use quasar_render_3d::{Light, ROOM_FACES, Room, SurroundingsRenderer};
 use quasar_render_graph::RenderSnapshot;
 use vulkanic_gal::{
@@ -76,7 +76,7 @@ impl Seen {
                 .max(wide.y_axis.length())
                 .max(wide.z_axis.length());
         let near = |m: &&MeshItem| {
-            let world = GMat4::from_cols_array_2d(&m.world);
+            let world = m.world;
             let own = world.to_scale_rotation_translation().0.max_element();
             m.animation.is_none() && item.distance(world.w_axis.truncate()) <= half + own
         };

@@ -433,7 +433,6 @@ conversion, so games never copy fields by hand:
 
 | Types | Conversion |
 |---|---|
-| `quasar_render_3d::Mat4` ↔ `quasar_math::Mat4` | `From` both ways (`Mat4::from_glam`) |
 | `quasar_ui::Rect` / `Color` ↔ `quasar_render_2d::Rect` / `Color` | `From` both ways (`quasar-ui` feature `render2d`) |
 | `quasar_animation::Transform` ↔ glam / `quasar_components::Transform` | `to_glam`, `from_glam`, `From<Transform> for Mat4` (`quasar-animation` feature `math`) |
 | `quasar_spatial::Aabb3` / `Ray3` ↔ glam | `from_vec3`, `min_vec3`, `max_vec3` (`quasar-spatial` feature `math`) |

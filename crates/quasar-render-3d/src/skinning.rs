@@ -18,6 +18,7 @@
 //! Draw skinned meshes with the character's own model matrix: the palette
 //! already contains the joints' model-space placement.
 use super::*;
+use quasar_math::Mat4;
 
 /// Upper bound on joints per mesh (palette entries).
 pub const MAX_JOINTS: usize = 1024;
@@ -71,7 +72,7 @@ fn normalized(
 }
 
 fn palette_valid(palette: &[Mat4], joint_count: usize) -> bool {
-    palette.len() == joint_count && palette.iter().all(|m| m.finite())
+    palette.len() == joint_count && palette.iter().all(|m| m.is_finite())
 }
 
 /// CPU reference skinning with the same maths as the GPU pass, for picking,
@@ -94,31 +95,14 @@ pub fn skin_vertices(
         .iter()
         .zip(&influences)
         .map(|(vertex, influence)| {
-            let mut skin = [[0f32; 4]; 4];
+            let mut skin = Mat4::ZERO;
             for (joint, weight) in influence.joints.iter().zip(influence.weights) {
-                let matrix = palette[*joint as usize].0;
-                for c in 0..4 {
-                    for r in 0..4 {
-                        skin[c][r] += matrix[c][r] * weight;
-                    }
-                }
+                skin += palette[*joint as usize] * weight;
             }
-            let skin = Mat4(skin);
-            let p = skin.transform([
-                vertex.position[0],
-                vertex.position[1],
-                vertex.position[2],
-                1.,
-            ]);
-            let n = skin.transform([vertex.normal[0], vertex.normal[1], vertex.normal[2], 0.]);
-            let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            let normal = skin.transform_vector3(vertex.normal.into());
             Vertex {
-                position: [p[0] / p[3], p[1] / p[3], p[2] / p[3]],
-                normal: if length > 1e-6 {
-                    [n[0] / length, n[1] / length, n[2] / length]
-                } else {
-                    vertex.normal
-                },
+                position: skin.project_point3(vertex.position.into()).into(),
+                normal: normal.try_normalize().map_or(vertex.normal, Into::into),
                 uv: vertex.uv,
             }
         })
@@ -217,7 +201,7 @@ impl SkinnedMesh {
             BufferUsages::STORAGE,
         );
         let identity: Vec<f32> = (0..joint_count)
-            .flat_map(|_| Mat4::IDENTITY.0.into_iter().flatten())
+            .flat_map(|_| Mat4::IDENTITY.to_cols_array())
             .collect();
         let palette = buffer(
             gpu,
@@ -602,7 +586,12 @@ const PALETTE_CHUNK: u64 = 4 << 20;
 /// (64 bytes each) without per-float iterator overhead.
 fn write_matrices(out: &mut [u8], matrices: &[Mat4]) {
     for (dst, matrix) in out.as_chunks_mut::<64>().0.iter_mut().zip(matrices) {
-        for (column, values) in dst.as_chunks_mut::<16>().0.iter_mut().zip(&matrix.0) {
+        for (column, values) in dst
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
+            .zip(&matrix.to_cols_array_2d())
+        {
             for (bytes, value) in column.as_chunks_mut::<4>().0.iter_mut().zip(values) {
                 bytes.copy_from_slice(&value.to_ne_bytes());
             }

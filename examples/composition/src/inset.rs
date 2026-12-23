@@ -5,8 +5,9 @@
 //! views.
 use crate::Demo;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
+use quasar_math::{Mat4, Vec3};
 use quasar_render_2d::{Canvas, DisplayOptions, LoadOp, Rect};
-use quasar_render_3d::{Camera3D, Draw3D, Mat4, Material, PassOptions, RenderState3D};
+use quasar_render_3d::{Camera3D, Draw3D, Material, PassOptions, RenderState3D};
 use quasar_ui::Rect as UiRect;
 use quasar_ui::viewport_target::ViewportTarget;
 use vulkanic_gal::CommandBuffer;
@@ -58,9 +59,13 @@ impl SecurityCamera {
             )?),
         };
         let (w, h) = inset.size();
-        let view = Mat4::look_at([0.0, 6.0, -5.0], [0.0, 0.0, -5.0], [0.0, 0.0, -1.0])
-            .ok_or_else(|| quasar_frame::error("inset camera"))?;
-        let projection = Mat4::perspective(0.8, w as f32 / h as f32, 0.1, 50.0)
+        let view = quasar_math::look_at(
+            Vec3::new(0.0, 6.0, -5.0),
+            Vec3::new(0.0, 0.0, -5.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        )
+        .ok_or_else(|| quasar_frame::error("inset camera"))?;
+        let projection = quasar_math::perspective(0.8, w as f32 / h as f32, 0.1, 50.0)
             .ok_or_else(|| quasar_frame::error("inset projection"))?;
         let world = self.three_d.prepare(
             gpu,
@@ -71,7 +76,8 @@ impl SecurityCamera {
             },
             &[Draw3D {
                 mesh: &demo.mesh,
-                model: Mat4::translation(0.0, 0.0, -5.0) * Mat4::rotation_y(angle),
+                model: Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0))
+                    * Mat4::from_rotation_y(angle),
                 material: Material::textured(&demo.image_view),
             }],
             PassOptions {

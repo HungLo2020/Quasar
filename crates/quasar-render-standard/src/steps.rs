@@ -16,9 +16,9 @@ use super::{bounced, occlusion};
 use quasar_components::Lighting3d;
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget};
-use quasar_math::{Mat4 as GMat4, Vec3};
+use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::{
-    AmbientOcclusion, BounceThing, ColorSpace, IndirectLight, Light, Lighting, LitCamera3D, Mat4,
+    AmbientOcclusion, BounceThing, ColorSpace, IndirectLight, Light, Lighting, LitCamera3D,
     ShadowBinding, ShadowCaster, SkyScene, chosen_light,
 };
 use quasar_render_graph::{
@@ -82,7 +82,7 @@ impl Step {
 #[derive(Clone, Copy, Debug)]
 pub struct SceneView {
     /// World to clip space, depth 0 to 1.
-    pub view_projection: GMat4,
+    pub view_projection: Mat4,
     /// Where the camera is.
     pub eye: Vec3,
     /// Where it looks, as a unit vector.
@@ -102,7 +102,7 @@ impl SceneView {
     /// The camera for `quasar-render-3d` passes.
     pub fn lit_camera(&self) -> LitCamera3D {
         LitCamera3D {
-            view_projection: Mat4::from_glam(self.view_projection),
+            view_projection: self.view_projection,
             position: self.eye.to_array(),
         }
     }
@@ -114,7 +114,7 @@ pub struct ShadowMap {
     /// The light it belongs to, an index into [`StepContext::lights`].
     pub light: usize,
     /// World to the map's clip space, depth 0 to 1.
-    pub view_projection: GMat4,
+    pub view_projection: Mat4,
     /// The depth attachment. It already holds other parts' shadows: load
     /// it, don't clear it.
     pub depth: TextureView,

@@ -3,6 +3,7 @@
 mod support;
 
 use quasar_frame::{Gpu, OffscreenTarget};
+use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::*;
 use support::upload_color;
 
@@ -24,7 +25,10 @@ fn close(a: [f32; 3], b: [f32; 3]) -> bool {
 #[test]
 fn cpu_reference_blends_joints_and_validates_input() {
     let vertices = quad(0.);
-    let palette = [Mat4::IDENTITY, Mat4::translation(2., 0., 0.)];
+    let palette = [
+        Mat4::IDENTITY,
+        Mat4::from_translation(Vec3::new(2., 0., 0.)),
+    ];
     let half = vec![
         SkinInfluence {
             joints: [0, 1, 0, 0],
@@ -37,7 +41,7 @@ fn cpu_reference_blends_joints_and_validates_input() {
     let rotated = skin_vertices(
         &vertices,
         &[SkinInfluence::single(0); 4],
-        &[Mat4::rotation_y(std::f32::consts::FRAC_PI_2)],
+        &[Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)],
     )
     .unwrap();
     assert!(
@@ -76,8 +80,10 @@ fn gpu_skinning_matches_the_cpu_reference() {
     let bind = mesh.read_vertices(&gpu).unwrap();
     assert!(close(bind[2].position, vertices[2].position));
     let palette = [
-        Mat4::translation(0., 1., 0.) * Mat4::rotation_x(0.4),
-        Mat4::translation(-1., 0., 2.) * Mat4::rotation_y(1.1) * Mat4::scale(1.5, 1.5, 1.5),
+        Mat4::from_translation(Vec3::new(0., 1., 0.)) * Mat4::from_rotation_x(0.4),
+        Mat4::from_translation(Vec3::new(-1., 0., 2.))
+            * Mat4::from_rotation_y(1.1)
+            * Mat4::from_scale(Vec3::new(1.5, 1.5, 1.5)),
     ];
     let mut pass = SkinningPass::new(&gpu).unwrap();
     let commands = pass
@@ -118,13 +124,13 @@ fn posed_meshes_draw_and_cast_shadows_where_the_joints_put_them() {
     let mut lit = LitRenderState3D::new(&gpu, 1).unwrap();
     let target = OffscreenTarget::new(&gpu, 64, 64).unwrap();
     let camera = LitCamera3D {
-        view_projection: Mat4::orthographic(-2., 2., -2., 2., 0.1, 10.).unwrap()
-            * Mat4::translation(0., 0., -4.),
+        view_projection: quasar_math::orthographic(-2., 2., -2., 2., 0.1, 10.).unwrap()
+            * Mat4::from_translation(Vec3::new(0., 0., -4.)),
         position: [0., 0., 4.],
     };
     let mut material = LitMaterial::textured(&white);
     material.shading = ShadingModel::Unlit;
-    let palette = [Mat4::translation(1., 0., 0.)];
+    let palette = [Mat4::from_translation(Vec3::new(1., 0., 0.))];
     let image = target
         .render(&gpu, |gpu, target| {
             let skin = pass.prepare(gpu, &mut [(&mut skinned, &palette[..])])?;
@@ -167,7 +173,7 @@ fn posed_meshes_draw_and_cast_shadows_where_the_joints_put_them() {
     )
     .unwrap();
     let floor = MeshData::plane(2., 2., 1)
-        .transformed(Mat4::rotation_x(std::f32::consts::FRAC_PI_2))
+        .transformed(Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2))
         .upload(&gpu)
         .unwrap();
     let mut diffuse = LitMaterial::textured(&white);
@@ -182,7 +188,7 @@ fn posed_meshes_draw_and_cast_shadows_where_the_joints_put_them() {
             let skin = pass.prepare(gpu, &mut [(&mut skinned, &palette[..])])?;
             let casters = [ShadowCaster {
                 mesh: skinned.mesh(),
-                model: Mat4::translation(0., 0., 1.),
+                model: Mat4::from_translation(Vec3::new(0., 0., 1.)),
                 texture_view: white.clone(),
                 alpha_cutoff: 0.,
                 opacity: 1.,
@@ -250,8 +256,8 @@ fn gltf_skins_animate_on_the_gpu() {
     let clip = clip_from_model(&model, 0).unwrap();
     let palette: Vec<Mat4> = binding
         .joint_matrices(&skeleton.sample(&clip.sample(0.5)))
-        .into_iter()
-        .map(Mat4)
+        .iter()
+        .map(Mat4::from_cols_array_2d)
         .collect();
     let gpu = Gpu::headless().unwrap();
     let primitive = &model.primitives[0];

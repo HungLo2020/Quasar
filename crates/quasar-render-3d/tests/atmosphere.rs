@@ -3,7 +3,7 @@
 mod support;
 
 use quasar_frame::{Gpu, OffscreenTarget};
-use quasar_math::{Affine3A, Vec3};
+use quasar_math::{Affine3A, Mat4, Vec3};
 use quasar_particles::{Particle, ParticleEffect};
 use quasar_render_3d::*;
 use std::sync::Arc;
@@ -115,8 +115,13 @@ fn square(gpu: &Gpu, center: [f32; 3], half: f32, normal: [f32; 3]) -> Mesh {
 
 fn front_camera() -> LitCamera3D {
     LitCamera3D {
-        view_projection: Mat4::perspective(1., 1., 0.1, 100.).unwrap()
-            * Mat4::look_at([0., 0., 3.], [0., 0., 0.], [0., 1., 0.]).unwrap(),
+        view_projection: quasar_math::perspective(1., 1., 0.1, 100.).unwrap()
+            * quasar_math::look_at(
+                Vec3::new(0., 0., 3.),
+                Vec3::new(0., 0., 0.),
+                Vec3::new(0., 1., 0.),
+            )
+            .unwrap(),
         position: [0., 0., 3.],
     }
 }
@@ -126,8 +131,13 @@ fn front_camera() -> LitCamera3D {
 fn height_fog_pools_on_low_ground_under_a_top_down_camera() {
     let mut bench = Bench::new();
     let camera = LitCamera3D {
-        view_projection: Mat4::perspective(1., 1., 0.1, 100.).unwrap()
-            * Mat4::look_at([0., 12., 0.], [0., 0., 0.], [0., 0., -1.]).unwrap(),
+        view_projection: quasar_math::perspective(1., 1., 0.1, 100.).unwrap()
+            * quasar_math::look_at(
+                Vec3::new(0., 12., 0.),
+                Vec3::new(0., 0., 0.),
+                Vec3::new(0., 0., -1.),
+            )
+            .unwrap(),
         position: [0., 12., 0.],
     };
     // Left: floor at height 0. Right: a block top at height 4.
@@ -556,8 +566,13 @@ fn soft_particles_fade_where_they_meet_geometry() {
         colors: vec![[1.0; 4]],
         ..Default::default()
     });
-    let view = Mat4::look_at([0., 0., 3.], [0., 0., 0.], [0., 1., 0.]).unwrap();
-    let projection = Mat4::perspective(1., 1., 0.1, 100.).unwrap();
+    let view = quasar_math::look_at(
+        Vec3::new(0., 0., 3.),
+        Vec3::new(0., 0., 0.),
+        Vec3::new(0., 1., 0.),
+    )
+    .unwrap();
+    let projection = quasar_math::perspective(1., 1., 0.1, 100.).unwrap();
     let cam = ParticleCamera::from_view(view, projection);
     let camera = front_camera();
     let mut brightness = Vec::new();

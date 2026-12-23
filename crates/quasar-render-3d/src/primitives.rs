@@ -6,8 +6,9 @@
 //! `quasar-math`'s conventions. Upload with [`MeshData::upload`] or pass the
 //! vectors to [`Mesh::upload`] directly; the data stays usable for physics,
 //! picking or merging without a GPU.
-use crate::{Mat4, Mesh, Vertex};
+use crate::{Mesh, Vertex};
 use quasar_frame::{Gpu, GraphicsResult};
+use quasar_math::Mat4;
 use std::f32::consts::{PI, TAU};
 
 /// Indexed triangle data ready for [`Mesh::upload`].
@@ -214,10 +215,9 @@ impl MeshData {
     /// Applies `matrix` to positions and its inverse transpose to normals.
     /// Mirroring matrices flip winding so faces stay counter-clockwise.
     pub fn transformed(mut self, matrix: Mat4) -> Self {
-        let glam = matrix.to_glam();
-        let normal_matrix = glam.inverse().transpose();
+        let normal_matrix = matrix.inverse().transpose();
         for v in &mut self.vertices {
-            v.position = glam
+            v.position = matrix
                 .transform_point3(quasar_math::Vec3::from(v.position))
                 .to_array();
             v.normal = normal_matrix
@@ -225,7 +225,7 @@ impl MeshData {
                 .normalize_or(quasar_math::Vec3::Y)
                 .to_array();
         }
-        if glam.determinant() < 0.0 {
+        if matrix.determinant() < 0.0 {
             for triangle in self.indices.as_chunks_mut::<3>().0.iter_mut() {
                 triangle.swap(1, 2);
             }

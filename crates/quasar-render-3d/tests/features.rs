@@ -4,7 +4,7 @@ mod support;
 
 use quasar_core::Rng;
 use quasar_frame::{Gpu, OffscreenTarget};
-use quasar_math::{Affine3A, Vec3};
+use quasar_math::{Affine3A, Mat4, Vec3};
 use quasar_particles::{Particle, ParticleEffect};
 use quasar_render_3d::*;
 use std::sync::Arc;
@@ -28,8 +28,8 @@ fn quad_vertices(half: f32, x: f32, z: f32) -> Vec<Vertex> {
 
 fn camera() -> LitCamera3D {
     LitCamera3D {
-        view_projection: Mat4::perspective(1., 1., 0.1, 100.).unwrap()
-            * Mat4::translation(0., 0., -3.),
+        view_projection: quasar_math::perspective(1., 1., 0.1, 100.).unwrap()
+            * Mat4::from_translation(Vec3::new(0., 0., -3.)),
         position: [0., 0., 3.],
     }
 }
@@ -482,7 +482,7 @@ fn crowds_skin_many_instances_in_one_dispatch_and_one_draw() {
     let offsets = [-0.9f32, 0., 0.9];
     let palettes: Vec<[Mat4; 1]> = offsets
         .iter()
-        .map(|x| [Mat4::translation(*x, 0., 0.)])
+        .map(|x| [Mat4::from_translation(Vec3::new(*x, 0., 0.))])
         .collect();
     let refs: Vec<&[Mat4]> = palettes.iter().map(|p| p.as_slice()).collect();
     let mut pass = SkinningPass::new(&gpu).unwrap();
@@ -660,8 +660,8 @@ fn particles_move_on_the_gpu_and_draw_while_alive() {
         assert!((gpu_p.angle - cpu_p.angle).abs() < 1e-4);
     }
     particles.shift(-origin);
-    let view = Mat4::translation(0., 0., -3.);
-    let projection = Mat4::perspective(1., 1., 0.1, 100.).unwrap();
+    let view = Mat4::from_translation(Vec3::new(0., 0., -3.));
+    let projection = quasar_math::perspective(1., 1., 0.1, 100.).unwrap();
     let cam = ParticleCamera::from_view(view, projection);
     let render = |particles: &mut ParticleSystem, dt: f32| {
         let rgba = output
@@ -741,10 +741,11 @@ fn decals_project_onto_scene_depth_inside_their_box_only() {
     let mut surfaces = SurfaceRenderState3D::new(&gpu, 1, 0).unwrap();
     let mut decals = DecalRenderer::new(&gpu).unwrap();
     // The wall faces +Z; rotate the box so its projection axis (Y) is Z.
-    let onto_wall = Mat4::translation(0., 0., 0.)
-        * Mat4::rotation_x(std::f32::consts::FRAC_PI_2)
-        * Mat4::scale(1., 0.5, 1.);
-    let floating = Mat4::translation(0., 0., 1.5) * Mat4::rotation_x(std::f32::consts::FRAC_PI_2);
+    let onto_wall = Mat4::from_translation(Vec3::new(0., 0., 0.))
+        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)
+        * Mat4::from_scale(Vec3::new(1., 0.5, 1.));
+    let floating = Mat4::from_translation(Vec3::new(0., 0., 1.5))
+        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
     let mut render = |list: &[Decal<'_>]| {
         output
             .render(&gpu, |gpu, target| {
@@ -797,7 +798,7 @@ fn decals_project_onto_scene_depth_inside_their_box_only() {
                 &gpu,
                 &scene,
                 camera().view_projection,
-                &[Decal::new(Mat4::scale(0., 1., 1.), &red)],
+                &[Decal::new(Mat4::from_scale(Vec3::new(0., 1., 1.)), &red)],
                 BlendMode::Alpha
             )
             .is_err()

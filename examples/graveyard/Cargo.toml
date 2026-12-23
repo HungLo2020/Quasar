@@ -16,6 +16,7 @@ quasar-app.workspace = true
 quasar-core.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-input.workspace = true
+quasar-math.workspace = true
 quasar-render-3d = { workspace = true, features = ["native"] }
 quasar-window = { workspace = true, optional = true }
 png.workspace = true

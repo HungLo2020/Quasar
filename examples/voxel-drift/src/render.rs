@@ -7,13 +7,13 @@ use crate::content::{TILE, mat, texture_layers};
 use crate::world::{DriftWorld, Effect, Target};
 use quasar_core::Rng;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
-use quasar_math::{Affine3A, DVec3, Vec3};
+use quasar_math::{Affine3A, DVec3, Mat4, Vec3};
 use quasar_particles::{Particle, ParticleEffect};
 use quasar_profile::RendererStats;
 use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, Rect, RenderState2D, Textures};
 use quasar_render_3d::{
     BlendMode, ColorGrade, Decal, DecalRenderer, EdgeSettings, GodRaySource, GodRays, Light,
-    LitCamera3D, LitMaterial, Mat4, Mesh, MeshData, OutlineDraw, OutlineRenderer, OutlineStyle,
+    LitCamera3D, LitMaterial, Mesh, MeshData, OutlineDraw, OutlineRenderer, OutlineStyle,
     ParticleCamera, ParticleSystem, PostChain, PostSettings, SceneLook, SceneTarget, ScreenEffects,
     ShadingModel, SurfaceDraw3D, SurfaceMaterial, SurfaceRenderState3D, ToonSettings,
 };
@@ -360,16 +360,14 @@ impl Graphics {
         let eye = world.camera.position.as_vec3();
         let view = quasar_math::look_to(eye, world.camera.forward(), world.camera.up())
             .ok_or_else(|| quasar_frame::error("invalid view"))?;
-        let view_projection = Mat4::from_glam(projection * view);
+        let view_projection = projection * view;
         let lit_camera = LitCamera3D {
             view_projection,
             position: eye.to_array(),
         };
         let drone_at = drone_position(world.tick());
-        let drone_model = Mat4::from_glam(
-            quasar_math::Mat4::from_translation(drone_at)
-                * quasar_math::Mat4::from_rotation_y(world.tick() as f32 * 0.02),
-        );
+        let drone_model =
+            Mat4::from_translation(drone_at) * Mat4::from_rotation_y(world.tick() as f32 * 0.02);
         self.surfaces.set_toon(look.toon)?;
         let mut drone_material = LitMaterial::textured(&self.white_view);
         drone_material.shading = model;
@@ -400,10 +398,7 @@ impl Graphics {
                 tint: [1.0, 1.0, 1.0, 0.9],
                 fade: 0.5,
                 ..Decal::new(
-                    Mat4::from_glam(
-                        quasar_math::Mat4::from_translation(*p)
-                            * quasar_math::Mat4::from_scale(Vec3::splat(8.0)),
-                    ),
+                    Mat4::from_translation(*p) * Mat4::from_scale(Vec3::splat(8.0)),
                     &self.scorch_view,
                 )
             })
@@ -413,7 +408,7 @@ impl Graphics {
             self.decals
                 .prepare(gal, scene, view_projection, &decals, BlendMode::Alpha)?,
         )?;
-        let camera = ParticleCamera::from_view(Mat4::from_glam(view), Mat4::from_glam(projection));
+        let camera = ParticleCamera::from_view(view, projection);
         for system in &mut self.particles {
             let pull = Vec3::from(system.effect().pull);
             let step = system.simulate(gal, pull, 1.0 / 60.0, 1)?;

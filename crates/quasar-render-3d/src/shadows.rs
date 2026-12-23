@@ -1,5 +1,6 @@
 //! Explicit, bounded shadow passes on the caller's device. No scene/object registry.
 use super::*;
+use quasar_math::Mat4;
 /// How the edges of shadows are softened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShadowFilter {
@@ -467,8 +468,8 @@ impl ShadowRenderState3D {
             }
             for v in views {
                 if v.light_index >= 4096
-                    || !v.view_projection.finite()
-                    || v.view_projection.0.iter().flatten().all(|x| *x == 0.)
+                    || !v.view_projection.is_finite()
+                    || v.view_projection.to_cols_array().iter().all(|x| *x == 0.)
                     || !v.settings.bias.is_finite()
                     || !(0. ..=0.1).contains(&v.settings.bias)
                     || !v.settings.normal_bias.is_finite()
@@ -523,10 +524,9 @@ impl ShadowRenderState3D {
                     }
                     data.extend(bytes(
                         v.view_projection
-                            .0
+                            .to_cols_array()
                             .iter()
-                            .flatten()
-                            .chain(c.model.0.iter().flatten())
+                            .chain(&c.model.to_cols_array())
                             .copied()
                             .chain([c.alpha_cutoff, c.opacity, c.mesh.vertex_base as f32, 0.]),
                     ));
@@ -630,13 +630,7 @@ impl ShadowRenderState3D {
                     }
                 }
                 let mut record = [0.; 24];
-                record[..16].copy_from_slice(
-                    &v.view_projection
-                        .0
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>(),
-                );
+                record[..16].copy_from_slice(&v.view_projection.to_cols_array());
                 record[16..].copy_from_slice(&[
                     v.light_index as f32,
                     layer as f32,

@@ -1,4 +1,5 @@
 use quasar_frame::Gpu;
+use quasar_math::{Mat4, Vec3};
 
 mod support;
 use quasar_frame::OffscreenTarget;
@@ -18,8 +19,8 @@ fn plane(gal: &Gpu) -> Mesh {
 fn camera() -> LitCamera3D {
     LitCamera3D {
         position: [0., 0., 4.],
-        view_projection: Mat4::orthographic(-2., 2., -2., 2., 0.1, 10.).unwrap()
-            * Mat4::translation(0., 0., -4.),
+        view_projection: quasar_math::orthographic(-2., 2., -2., 2., 0.1, 10.).unwrap()
+            * Mat4::from_translation(Vec3::new(0., 0., -4.)),
     }
 }
 fn pixel(image: &[u8], x: usize, y: usize) -> [u8; 4] {
@@ -68,14 +69,20 @@ fn surface_suite(submission: SubmissionConfig) {
     }];
     let mut caster = ShadowCaster {
         mesh: &mesh,
-        model: Mat4::translation(0., 0.4, 1.) * Mat4::scale(0.3, 0.3, 1.),
+        model: Mat4::from_translation(Vec3::new(0., 0.4, 1.))
+            * Mat4::from_scale(Vec3::new(0.3, 0.3, 1.)),
         texture_view: view.clone(),
         alpha_cutoff: 0.,
         opacity: 1.,
     };
-    let light_view = Mat4::orthographic(-2., 2., -2., 2., 0.1, 10.).unwrap()
-        * Mat4::look_at([2., 0., 4.], [0., 0., 0.], [0., 1., 0.]).unwrap();
-    let receiver_model = std::cell::Cell::new(Mat4::scale(2., 2., 1.));
+    let light_view = quasar_math::orthographic(-2., 2., -2., 2., 0.1, 10.).unwrap()
+        * quasar_math::look_at(
+            Vec3::new(2., 0., 4.),
+            Vec3::new(0., 0., 0.),
+            Vec3::new(0., 1., 0.),
+        )
+        .unwrap();
+    let receiver_model = std::cell::Cell::new(Mat4::from_scale(Vec3::new(2., 2., 1.)));
     let draw = |gal: &mut Gpu,
                 renderer: &mut SurfaceRenderState3D,
                 shadows: &mut ShadowRenderState3D,
@@ -226,7 +233,8 @@ fn surface_suite(submission: SubmissionConfig) {
     caster.texture_view = view;
     caster.alpha_cutoff = 0.;
     caster.opacity = 1.;
-    caster.model = Mat4::translation(0., -0.6, 1.) * Mat4::scale(0.3, 0.3, 1.);
+    caster.model =
+        Mat4::from_translation(Vec3::new(0., -0.6, 1.)) * Mat4::from_scale(Vec3::new(0.3, 0.3, 1.));
     let moved = filtered(
         ShadowSettings {
             normal_bias: 0.,
@@ -238,7 +246,8 @@ fn surface_suite(submission: SubmissionConfig) {
     );
     assert_ne!(moved, shadowed, "moving casters must update maps");
     assert!(pixel(&moved, shadow_sample.0, shadow_sample.1)[0] > 100);
-    caster.model = Mat4::translation(0., 0.4, 1.) * Mat4::scale(0.3, 0.3, 1.);
+    caster.model =
+        Mat4::from_translation(Vec3::new(0., 0.4, 1.)) * Mat4::from_scale(Vec3::new(0.3, 0.3, 1.));
     // Shadow only the associated light; a second array layer must be selected independently.
     let colors = [
         Light::Directional {
@@ -344,7 +353,7 @@ fn surface_suite(submission: SubmissionConfig) {
     );
     // A non-uniform world scale preserves the same tangent-space response.
     material.normal_map.as_mut().unwrap().uv_scale[0] = 1.;
-    receiver_model.set(Mat4::scale(1.5, 0.75, 0.5));
+    receiver_model.set(Mat4::from_scale(Vec3::new(1.5, 0.75, 0.5)));
     let scaled = draw(
         &mut gal,
         &mut renderer,
@@ -354,7 +363,7 @@ fn surface_suite(submission: SubmissionConfig) {
         &lights,
     );
     assert_eq!(pixel(&mapped, 64, 64), pixel(&scaled, 64, 64));
-    receiver_model.set(Mat4::scale(-2., 2., 1.));
+    receiver_model.set(Mat4::from_scale(Vec3::new(-2., 2., 1.)));
     let reflected = draw(
         &mut gal,
         &mut renderer,
@@ -368,7 +377,7 @@ fn surface_suite(submission: SubmissionConfig) {
         pixel(&reflected, 64, 64),
         "mirrored world transform must preserve normal handedness"
     );
-    receiver_model.set(Mat4::scale(2., 2., 1.));
+    receiver_model.set(Mat4::from_scale(Vec3::new(2., 2., 1.)));
     let (_green_texture, green_view) = support::upload_color(&gal, [128, 255, 128, 255]).unwrap();
     material.normal_map = Some(NormalMap::new(&green_view));
     let angled = [Light::Directional {
@@ -410,8 +419,13 @@ fn surface_suite(submission: SubmissionConfig) {
         attenuation: Attenuation::Smooth,
         cookie: quasar_render_3d::LightCookie::NONE,
     }];
-    let vp = Mat4::perspective(1.5, 1., 0.1, 12.).unwrap()
-        * Mat4::look_at([2., 0., 4.], [0., 0., 0.], [0., 1., 0.]).unwrap();
+    let vp = quasar_math::perspective(1.5, 1., 0.1, 12.).unwrap()
+        * quasar_math::look_at(
+            Vec3::new(2., 0., 4.),
+            Vec3::new(0., 0., 0.),
+            Vec3::new(0., 1., 0.),
+        )
+        .unwrap();
     let spot_plain = draw(
         &mut gal,
         &mut renderer,
@@ -528,12 +542,13 @@ fn slot_suite(submission: SubmissionConfig) {
     lit.shading = ShadingModel::Diffuse;
     let draws = [SurfaceDraw3D {
         mesh: &mesh,
-        model: Mat4::scale(2., 2., 1.),
+        model: Mat4::from_scale(Vec3::new(2., 2., 1.)),
         material: lit.clone().into(),
     }];
     let casters = [ShadowCaster {
         mesh: &mesh,
-        model: Mat4::translation(0., 0., 1.) * Mat4::scale(0.4, 0.4, 1.),
+        model: Mat4::from_translation(Vec3::new(0., 0., 1.))
+            * Mat4::from_scale(Vec3::new(0.4, 0.4, 1.)),
         texture_view: view.clone(),
         alpha_cutoff: 0.,
         opacity: 1.,
@@ -905,11 +920,11 @@ fn instanced_buffer_growth_and_culling_preserve_per_instance_materials() {
             lit.base.tint = [(i % 3) as f32 / 2., (i % 5) as f32 / 4., 1., 1.];
             SurfaceDraw3D {
                 mesh: &mesh,
-                model: Mat4::translation(
+                model: Mat4::from_translation(Vec3::new(
                     if i < 16 { (i % 4) as f32 - 1.5 } else { 50. },
                     (i / 4) as f32 - 1.5,
                     0.,
-                ) * Mat4::scale(0.4, 0.4, 0.4),
+                )) * Mat4::from_scale(Vec3::new(0.4, 0.4, 0.4)),
                 material: lit.clone().into(),
             }
         })
@@ -1029,14 +1044,15 @@ fn camera_rejection_does_not_remove_an_offscreen_shadow_caster() {
         },
         SurfaceDraw3D {
             mesh: &mesh,
-            model: Mat4::translation(0.9, 0., 1.) * Mat4::scale(0.15, 0.15, 1.),
+            model: Mat4::from_translation(Vec3::new(0.9, 0., 1.))
+                * Mat4::from_scale(Vec3::new(0.15, 0.15, 1.)),
             material: material.clone().into(),
         },
     ];
     let caster = [draws[1].shadow_caster()];
     let camera = LitCamera3D {
-        view_projection: Mat4::orthographic(-0.5, 0.5, -0.5, 0.5, 0.1, 10.).unwrap()
-            * Mat4::translation(0., 0., -4.),
+        view_projection: quasar_math::orthographic(-0.5, 0.5, -0.5, 0.5, 0.1, 10.).unwrap()
+            * Mat4::from_translation(Vec3::new(0., 0., -4.)),
         ..camera()
     };
     let lights = [Light::Directional {
@@ -1072,8 +1088,13 @@ fn camera_rejection_does_not_remove_an_offscreen_shadow_caster() {
             &gal,
             &[ShadowView {
                 light_index: 0,
-                view_projection: Mat4::orthographic(-2., 2., -2., 2., 0.1, 10.).unwrap()
-                    * Mat4::look_at([4., 0., 4.], [0., 0., 0.], [0., 1., 0.]).unwrap(),
+                view_projection: quasar_math::orthographic(-2., 2., -2., 2., 0.1, 10.).unwrap()
+                    * quasar_math::look_at(
+                        Vec3::new(4., 0., 4.),
+                        Vec3::new(0., 0., 0.),
+                        Vec3::new(0., 1., 0.),
+                    )
+                    .unwrap(),
                 casters: &caster,
                 settings: ShadowSettings {
                     normal_bias: 0.,
@@ -1141,7 +1162,8 @@ fn explicit_shadow_target_reuse_keeps_whole_frame_snapshots_correct() {
     }];
     let casters = [ShadowCaster {
         mesh: &mesh,
-        model: Mat4::translation(0., 0., 1.) * Mat4::scale(0.4, 0.4, 1.),
+        model: Mat4::from_translation(Vec3::new(0., 0., 1.))
+            * Mat4::from_scale(Vec3::new(0.4, 0.4, 1.)),
         texture_view: view,
         alpha_cutoff: 0.,
         opacity: 1.,
@@ -1178,7 +1200,7 @@ fn explicit_shadow_target_reuse_keeps_whole_frame_snapshots_correct() {
                 },
                 &[SurfaceDraw3D {
                     mesh: &mesh,
-                    model: Mat4::scale(2., 2., 1.),
+                    model: Mat4::from_scale(Vec3::new(2., 2., 1.)),
                     material: lit.clone().into(),
                 }],
                 Some(maps.binding()),

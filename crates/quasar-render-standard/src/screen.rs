@@ -3,7 +3,7 @@ use super::lighting_of;
 use super::looks::LookFrame;
 use quasar_components::LookQuality;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
-use quasar_math::Mat4 as GMat4;
+use quasar_math::Mat4;
 use quasar_render_3d::{ScreenReflections, ScreenReflectionsBinding};
 use quasar_render_graph::RenderSnapshot;
 use vulkanic_gal::CommandBuffer;
@@ -48,7 +48,7 @@ impl Screen {
         &mut self,
         gpu: &Gpu,
         target: &RenderTarget,
-        view_projection: GMat4,
+        view_projection: Mat4,
     ) -> GraphicsResult<Option<CommandBuffer>> {
         if !self.wanted {
             return Ok(None);

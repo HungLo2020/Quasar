@@ -5,10 +5,10 @@ use quasar_components::render::LightKind;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::glam::camera::rh::proj::directx::{orthographic, perspective};
 use quasar_math::glam::camera::rh::view::look_to_mat4 as look_to;
-use quasar_math::{Mat4 as GMat4, Vec3, Vec4};
+use quasar_math::{Mat4, Vec3, Vec4};
 use quasar_render_3d::{
-    MAX_INSTANCES, Mat4, PreparedShadows, ShadowCaster, ShadowConfig, ShadowFilter,
-    ShadowRenderState3D, ShadowSettings, ShadowTarget, ShadowView, SubmissionConfig,
+    MAX_INSTANCES, PreparedShadows, ShadowCaster, ShadowConfig, ShadowFilter, ShadowRenderState3D,
+    ShadowSettings, ShadowTarget, ShadowView, SubmissionConfig,
 };
 use vulkanic_gal::{
     CommandBuffer, LoadOp, Operations, RenderPassDepthStencilAttachment, RenderPassDescriptor,
@@ -30,7 +30,7 @@ const REACH: f32 = 500.0;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Map {
     pub light: usize,
-    pub view_projection: GMat4,
+    pub view_projection: Mat4,
     pub settings: ShadowSettings,
 }
 
@@ -183,7 +183,7 @@ fn cascades(light: usize, l: &LightItem, view: &SceneView, size: f32, out: &mut 
         let (x, y) = (snap(c.x), snap(c.y));
         let range = 2.0 * radius + REACH;
         // Light space looks along -Z: start `REACH` before the slice.
-        let shift = GMat4::from_translation(Vec3::new(-x, -y, -(c.z + radius + REACH)));
+        let shift = Mat4::from_translation(Vec3::new(-x, -y, -(c.z + radius + REACH)));
         let projection = orthographic(-radius, radius, -radius, radius, 0.0, range);
         out.push(Map {
             light,
@@ -230,7 +230,7 @@ impl Shadows {
             .iter()
             .map(|m| ShadowView {
                 light_index: m.light,
-                view_projection: Mat4::from_glam(m.view_projection),
+                view_projection: m.view_projection,
                 settings: m.settings,
                 casters,
             })
@@ -303,7 +303,7 @@ impl OwnMap {
         let (state, target) = self.state.as_mut().expect("just made");
         let view = ShadowView {
             light_index: map.light,
-            view_projection: Mat4::from_glam(map.view_projection),
+            view_projection: map.view_projection,
             settings: ShadowSettings::default(),
             casters,
         };

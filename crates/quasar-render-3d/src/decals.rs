@@ -9,6 +9,7 @@
 //! without a depth attachment, so it composes with any opaque renderer that
 //! wrote the scene depth: meshes, voxels or custom passes.
 use super::*;
+use quasar_math::Mat4;
 
 /// One decal for [`DecalRenderer::prepare`].
 #[derive(Clone, Debug)]
@@ -172,24 +173,20 @@ impl DecalRenderer {
         decals: &[Decal<'_>],
         blend: BlendMode,
     ) -> GraphicsResult<CommandBuffer> {
-        let inverse = view_projection
-            .inverse()
-            .filter(|m| m.finite())
+        let inverse = crate::inverse(view_projection)
             .ok_or_else(|| error("decal camera must be invertible"))?;
         let mut data = Vec::with_capacity(decals.len() * 36);
         for decal in decals {
-            let local = decal
-                .transform
-                .inverse()
-                .filter(|m| m.finite() && lighting::invertible_affine(decal.transform))
+            let local = crate::inverse(decal.transform)
+                .filter(|_| lighting::invertible_affine(decal.transform))
                 .ok_or_else(|| error("decal transforms must be invertible affine matrices"))?;
             if decal.tint.iter().any(|v| !v.is_finite() || *v < 0.)
                 || !(0. ..=1.).contains(&decal.fade)
             {
                 return Err(error("decal tint must be non-negative and fade in 0..=1"));
             }
-            data.extend(decal.transform.0.iter().flatten().copied());
-            data.extend(local.0.iter().flatten().copied());
+            data.extend(decal.transform.to_cols_array());
+            data.extend(local.to_cols_array());
             data.extend(decal.tint);
             data.extend([decal.fade, 0., 0., 0.]);
         }
@@ -208,8 +205,8 @@ impl DecalRenderer {
                 BufferUsages::STORAGE,
             )?;
             let (width, height) = scene.size();
-            let mut frame: Vec<f32> = view_projection.0.iter().flatten().copied().collect();
-            frame.extend(inverse.0.iter().flatten().copied());
+            let mut frame: Vec<f32> = view_projection.to_cols_array().to_vec();
+            frame.extend(inverse.to_cols_array());
             frame.extend([width as f32, height as f32, 0., 0.]);
             let frame = self::bytes(frame);
             let upload = quasar_frame::staging_buffer(

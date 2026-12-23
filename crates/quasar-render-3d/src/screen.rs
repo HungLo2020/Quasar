@@ -285,13 +285,10 @@ impl ScreenEffects {
         if !settings.valid() {
             return Err(error("invalid edge settings"));
         }
-        let inverse = camera
-            .view_projection
-            .inverse()
-            .filter(|m| m.finite())
+        let inverse = crate::inverse(camera.view_projection)
             .ok_or_else(|| error("edge camera must be invertible"))?;
         let (width, height) = scene.size();
-        let mut params: Vec<f32> = inverse.0.iter().flatten().copied().collect();
+        let mut params: Vec<f32> = inverse.to_cols_array().to_vec();
         params.extend([width as f32, height as f32, 0., 0.]);
         params.extend([
             camera.position[0],
@@ -323,12 +320,12 @@ impl ScreenEffects {
         }
         let clip = match rays.source {
             GodRaySource::Direction(d) => {
-                let m = camera.view_projection.0;
+                let m = camera.view_projection.to_cols_array_2d();
                 let v = [-d[0], -d[1], -d[2], 0.];
                 std::array::from_fn::<f32, 4, _>(|r| (0..4).map(|c| m[c][r] * v[c]).sum())
             }
             GodRaySource::Position(p) => {
-                let m = camera.view_projection.0;
+                let m = camera.view_projection.to_cols_array_2d();
                 let v = [p[0], p[1], p[2], 1.];
                 std::array::from_fn::<f32, 4, _>(|r| (0..4).map(|c| m[c][r] * v[c]).sum())
             }
@@ -340,13 +337,10 @@ impl ScreenEffects {
         // Fade out as the light leaves the screen.
         let outside = (uv[0] - 0.5).abs().max((uv[1] - 0.5).abs()) - 0.5;
         let weight = (1. - outside.max(0.) / 0.5).clamp(0., 1.);
-        let inverse = camera
-            .view_projection
-            .inverse()
-            .filter(|m| m.finite())
+        let inverse = crate::inverse(camera.view_projection)
             .ok_or_else(|| error("god ray camera must be invertible"))?;
         let (width, height) = scene.size();
-        let mut params: Vec<f32> = inverse.0.iter().flatten().copied().collect();
+        let mut params: Vec<f32> = inverse.to_cols_array().to_vec();
         params.extend([width as f32, height as f32, uv[0], uv[1]]);
         params.extend([
             camera.position[0],

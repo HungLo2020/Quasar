@@ -1,5 +1,6 @@
 //! Opt-in forward lighting. All inputs are ordinary caller-owned values/slices.
 use super::*;
+use quasar_math::Mat4;
 
 /// Default lit fragment source, also a starting point for custom shader variants.
 pub const DEFAULT_LIT_FRAGMENT_SHADER: &str = concat!(
@@ -806,11 +807,11 @@ pub struct LitCamera3D {
 impl LitCamera3D {
     /// See [`crate::Camera3D::project`].
     pub fn project(&self, world: [f32; 3], viewport: quasar_math::Viewport) -> Option<[f32; 3]> {
-        self.view_projection.project(world, viewport)
+        quasar_math::project(self.view_projection, world.into(), viewport).map(Into::into)
     }
     /// See [`crate::Camera3D::unproject`].
     pub fn unproject(&self, screen: [f32; 3], viewport: quasar_math::Viewport) -> Option<[f32; 3]> {
-        self.view_projection.unproject(screen, viewport)
+        quasar_math::unproject(self.view_projection, screen.into(), viewport).map(Into::into)
     }
     /// See [`crate::Camera3D::pick_ray`].
     pub fn pick_ray(
@@ -818,7 +819,8 @@ impl LitCamera3D {
         screen: [f32; 2],
         viewport: quasar_math::Viewport,
     ) -> Option<([f32; 3], [f32; 3])> {
-        self.view_projection.screen_ray(screen, viewport)
+        quasar_math::screen_ray(self.view_projection, screen.into(), viewport)
+            .map(|(from, to)| (from.into(), to.into()))
     }
     /// See [`crate::Camera3D::screen_ray`].
     #[cfg(feature = "visibility")]
@@ -955,11 +957,11 @@ pub(crate) fn positive_rgb(rgb: [f32; 3]) -> bool {
     rgb.iter().all(|x| x.is_finite() && *x >= 0.)
 }
 pub(crate) fn invertible_affine(m: Mat4) -> bool {
-    let a = m.0;
+    let a = m.to_cols_array_2d();
     let determinant = a[0][0] * (a[1][1] * a[2][2] - a[2][1] * a[1][2])
         - a[1][0] * (a[0][1] * a[2][2] - a[2][1] * a[0][2])
         + a[2][0] * (a[0][1] * a[1][2] - a[1][1] * a[0][2]);
-    m.finite()
+    m.is_finite()
         && determinant.is_finite()
         && determinant != 0.0
         && determinant.recip().is_finite()
@@ -971,6 +973,7 @@ pub(crate) fn invertible_affine(m: Mat4) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quasar_math::Vec3;
     #[test]
     fn light_validation_rejects_invalid_directions_ranges_and_cones() {
         assert!(
@@ -1011,11 +1014,13 @@ mod tests {
     }
     #[test]
     fn normal_transform_requires_invertible_affine_model() {
-        assert!(invertible_affine(Mat4::scale(2., 0.5, -3.)));
-        assert!(invertible_affine(Mat4::scale(0.0001, 0.0001, 0.0001)));
-        assert!(!invertible_affine(Mat4::scale(1., 0., 1.)));
+        assert!(invertible_affine(Mat4::from_scale(Vec3::new(2., 0.5, -3.))));
+        assert!(invertible_affine(Mat4::from_scale(Vec3::new(
+            0.0001, 0.0001, 0.0001
+        ))));
+        assert!(!invertible_affine(Mat4::from_scale(Vec3::new(1., 0., 1.))));
         assert!(!invertible_affine(
-            Mat4::perspective(1., 1., 0.1, 10.).unwrap()
+            quasar_math::perspective(1., 1., 0.1, 10.).unwrap()
         ));
     }
 }

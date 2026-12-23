@@ -6,9 +6,7 @@ use super::{SceneView, SeeThrough, SpriteItem, StandardFrame, StandardPart, Step
 use quasar_assets::AssetFiles;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4, Vec3};
-use quasar_render_3d::{
-    Mat4 as Mat, Material, Mesh as GpuMesh, MeshFacePolicy, SurfaceRenderState3D, Vertex,
-};
+use quasar_render_3d::{Material, Mesh as GpuMesh, MeshFacePolicy, SurfaceRenderState3D, Vertex};
 
 /// Draws a [`StandardFrame`]'s sprites.
 pub(super) struct Sprites {
@@ -49,7 +47,7 @@ pub(super) fn squares<'a>(
 ) -> (Vec<Vertex>, Vec<u32>) {
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     for item in items {
-        let world = Mat4::from_cols_array_2d(&item.world);
+        let world = item.world;
         let sprite = &item.sprite;
         let [mut left, mut top, mut right, mut bottom] = corners(item, size);
         if sprite.flip_x {
@@ -96,7 +94,7 @@ impl Sprites {
     fn arrange(&mut self, frame: &StandardFrame, ctx: &StepContext<'_>) -> GraphicsResult<()> {
         self.sprites.clear();
         for item in &frame.sprites {
-            let world = Mat4::from_cols_array_2d(&item.world);
+            let world = item.world;
             if !world.is_finite() || item.sprite.tint[3] <= 0.0 {
                 continue;
             }
@@ -163,7 +161,7 @@ impl StandardPart for Sprites {
             mesh.set_face_policy(MeshFacePolicy::DoubleSided);
             self.meshes.push(Placed {
                 mesh,
-                model: Mat::from_glam(Mat4::IDENTITY),
+                model: (Mat4::IDENTITY),
                 material: unlit(Material {
                     tint: sprite.tint,
                     transparent: true,
@@ -196,7 +194,7 @@ mod tests {
             sprite,
             picture: "a.png".into(),
             area,
-            world: Mat4::from_translation(Vec3::X * 3.0).to_cols_array_2d(),
+            world: Mat4::from_translation(Vec3::X * 3.0),
         }
     }
 
