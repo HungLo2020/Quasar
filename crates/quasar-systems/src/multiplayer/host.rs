@@ -3,8 +3,9 @@ use super::follow::to_place;
 use super::ground::{self, Grounds};
 use super::wire::{self, FromHost, FromPlayer, Input, Moved, MovedFrom, Moves, NetFormat, Thing};
 use super::{Kinds, MultiplayerSettings, Outbox, PlayerJoined, PlayerLeft, players};
-use crate::saves::record::{self, Record};
+use crate::saves::record::{self, Above, Record};
 use crate::scenes::{Opened, Scenes};
+use quasar_components::level::{level_name, places};
 use quasar_components::multiplayer::{EachPlayer, Owner, PlayerId, Shared};
 use quasar_components::{GlobalTransform, InLevel, Level, Motion, Origins, Resting, Transform};
 use quasar_core::{FxHashMap, FxHashSet};
@@ -91,6 +92,8 @@ struct Said {
     moved: u32,
     jumps: u8,
     on: Option<Entity>,
+    /// The same as players know it, for what is on its own.
+    above: Option<Above>,
 }
 
 /// A [`Shared`] entity that is on its own.
@@ -99,6 +102,8 @@ pub(super) struct Root {
     pub id: NetworkId,
     shared: Shared,
     level: InLevel,
+    /// The level that stands for its place.
+    on: InLevel,
     place: DVec3,
     owner: Option<PlayerId>,
     /// With everything below it.
@@ -121,11 +126,6 @@ pub(super) fn is_in_the_open(world: &World, entity: Entity) -> bool {
         let parent = world.entity(p.parent());
         parent.contains::<Level>() || !parent.contains::<Transform>()
     })
-}
-
-pub(super) fn level_name(world: &World, level: InLevel) -> &str {
-    let level = level.entity().and_then(|l| world.get::<Level>(l));
-    level.map_or("", |l| &l.name)
 }
 
 impl Host {
@@ -527,12 +527,15 @@ impl Host {
         let jumps = there.get::<Motion>().map_or(0, Motion::jumps);
         let on = there.get::<ChildOf>().map(ChildOf::parent);
         let is_new = !self.things.contains_key(&entity);
+        let is_root = entity == root.entity;
+        let above = || record::above(world, entity).filter(|_| is_root);
         let known = self.things.entry(entity).or_insert_with(|| Said {
             archetype,
             said: FxHashMap::default(),
             moved: self.tick,
             jumps,
             on,
+            above: above(),
         });
         let changed = |id: ComponentId| {
             there
@@ -563,8 +566,13 @@ impl Host {
                 }
             }
         }
-        if entity == root.entity && known.on != on {
-            news.push(Thing::Hangs(id, record::write(world, entity).on));
+        if is_root && known.on != on {
+            // Another level of the same place is nothing new to players.
+            let above = above();
+            if known.above != above {
+                news.push(Thing::Hangs(id, above.clone()));
+                known.above = above;
+            }
             known.moved = self.tick;
         }
         known.on = on;
@@ -603,11 +611,11 @@ impl Host {
         let is_player = |r: &&Root| world.get::<EachPlayer>(r.entity).is_some();
         let own = roots.iter().filter(mine);
         let eyes = own.clone().find(is_player).or(own.clone().next());
-        let eyes = eyes.map(|r| (r.level, r.place));
+        let eyes = eyes.map(|r| (r.on, r.place));
         let away = |r: &Root| match eyes {
             _ if r.owner == Some(peer.player) => -1.0,
             _ if r.shared.everywhere => 0.0,
-            Some((level, _)) if level != r.level => f64::INFINITY,
+            Some((level, _)) if level != r.on => f64::INFINITY,
             Some((_, place)) => r.place.distance(place),
             None => 0.0,
         };
@@ -685,7 +693,7 @@ impl Host {
             return;
         }
         let peer = &self.peers[&conn];
-        let mut from: BTreeMap<u32, MovedFrom> = BTreeMap::new();
+        let mut from: BTreeMap<Option<InLevel>, MovedFrom> = BTreeMap::new();
         let origins = world.get_resource::<Origins>();
         for root in roots.iter().filter(|r| peer.known.has(&r.id)) {
             let own = root.owner == Some(peer.player);
@@ -717,7 +725,7 @@ impl Host {
                 let level =
                     *level.get_or_insert_with(|| wire::level_number(level_name(world, root.level)));
                 // Below something, places are small numbers.
-                let key = if open { level } else { u32::MAX };
+                let key = open.then_some(root.level);
                 let part = from.entry(key).or_insert_with(|| MovedFrom {
                     level,
                     origin: match origins {
@@ -764,6 +772,7 @@ fn find_roots(world: &mut World) -> Vec<Root> {
         }
         false
     };
+    let places = places(world);
     let mut roots = Vec::with_capacity(shared.len());
     for (entity, shared) in shared {
         if is_part(world, entity) {
@@ -782,6 +791,7 @@ fn find_roots(world: &mut World) -> Vec<Root> {
             id: ids[0].1,
             shared,
             level,
+            on: places.get(&level).copied().unwrap_or_default(),
             place: origins.map_or(at.as_dvec3(), |o| o.to_world(level, at)),
             owner: world.get::<Owner>(entity).map(|o| o.0),
             all: ids,

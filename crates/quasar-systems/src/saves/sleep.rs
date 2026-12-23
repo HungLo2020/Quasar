@@ -4,6 +4,7 @@ use super::format::Format;
 use super::grids::{self, Ready, SleepingGrids};
 use super::record::{self, Placer, Record};
 use crate::scenes::Scenes;
+use quasar_components::level::{level_name, places};
 use quasar_components::position::{Origins, catch_up};
 use quasar_components::render::Camera;
 use quasar_components::voxel::{VoxelViewer, VoxelWorld};
@@ -471,12 +472,17 @@ pub(super) struct Ground {
     origins: Origins,
     beyond: Option<f32>,
     names: HashMap<InLevel, LevelName>,
+    /// The level that stands for the place each one is in. All of the above
+    /// is by those.
+    places: HashMap<InLevel, InLevel>,
 }
 
 impl Ground {
     pub fn of(world: &mut World) -> Self {
         let beyond = world.resource::<Sleepers>().beyond;
         let origins = world.get_resource::<Origins>().cloned().unwrap_or_default();
+        let places = places(world);
+        let place = |level: &InLevel| places.get(level).copied().unwrap_or(*level);
         let mut viewers: HashMap<InLevel, Vec<(DVec3, f32)>> = HashMap::new();
         let mut all = world.query::<(
             &GlobalTransform,
@@ -488,7 +494,7 @@ impl Ground {
         for (at, level, viewer, tiles, camera) in all.iter(world) {
             if viewer.is_some() || tiles.is_some() || camera.is_some_and(|c| c.active) {
                 let sees = viewer.map_or(0.0, |v| v.distance as f32 * CELL as f32);
-                let list = viewers.entry(*level).or_default();
+                let list = viewers.entry(place(level)).or_default();
                 list.push((origins.to_world(*level, at.translation()), sees));
             }
         }
@@ -499,15 +505,16 @@ impl Ground {
             let mut all = world.query::<(Entity, &InLevel, &VoxelWorld, Has<Voxels>)>();
             // What moves is on the ground, and not ground itself.
             for (entity, level, ground, runs) in all.iter(world).filter(|(_, _, w, _)| !w.whole) {
-                voxels.entry(*level).or_default().push((entity, runs));
-                for viewer in viewers.get_mut(level).into_iter().flatten() {
+                let level = place(level);
+                voxels.entry(level).or_default().push((entity, runs));
+                for viewer in viewers.get_mut(&level).into_iter().flatten() {
                     viewer.1 = viewer.1.max(ground.distance as f32 * CELL as f32);
                 }
             }
             voxels
         };
         let mut flat = world.query_filtered::<&InLevel, With<TileMap>>();
-        let flat = flat.iter(world).copied().collect();
+        let flat = flat.iter(world).map(place).collect();
         #[cfg(feature = "tilemap")]
         let tiles = {
             use crate::tilemap::TileWorldState;
@@ -523,15 +530,17 @@ impl Ground {
                 Has<TileWorldState>,
             ), With<TileWorld>>();
             for (entity, level, map, at, runs) in all.iter(world) {
-                tiles.entry(*level).or_default().push((entity, runs));
+                let level = place(level);
+                tiles.entry(level).or_default().push((entity, runs));
                 let tile = map.tile_size * at.0.matrix3.x_axis.length();
-                let widest = reach.entry(*level).or_default();
+                let widest = reach.entry(level).or_default();
                 *widest = widest.max(tile);
             }
             let mut all = world.query::<(&InLevel, &TileViewer)>();
             for (level, viewer) in all.iter(world) {
-                let tile = reach.get(level).copied().unwrap_or_default();
-                for other in viewers.get_mut(level).into_iter().flatten() {
+                let level = place(level);
+                let tile = reach.get(&level).copied().unwrap_or_default();
+                for other in viewers.get_mut(&level).into_iter().flatten() {
                     // What is loaded goes on to the end of a chunk.
                     let far = viewer
                         .range
@@ -541,9 +550,8 @@ impl Ground {
             }
             tiles
         };
-        let mut levels = world.query::<(Entity, &Level)>();
-        let levels = levels.iter(world);
-        let names = levels.map(|(e, l)| (InLevel::new(e), Some(l.name.clone())));
+        let named = places.values().filter(|l| **l != InLevel::MAIN);
+        let names = named.map(|l| (*l, Some(level_name(world, *l).to_owned())));
         Self {
             #[cfg(feature = "voxel")]
             voxels,
@@ -554,7 +562,13 @@ impl Ground {
             origins,
             beyond,
             names: names.chain([(InLevel::MAIN, None)]).collect(),
+            places,
         }
+    }
+
+    /// The level that stands for the place `level` is in.
+    fn place(&self, level: InLevel) -> InLevel {
+        self.places.get(&level).copied().unwrap_or(level)
     }
 
     /// The cell something is in.
@@ -598,7 +612,7 @@ impl Ground {
     fn plan(&self, level: InLevel, at: DVec3) -> [f64; 2] {
         [
             at.x,
-            if self.flat.contains(&level) {
+            if self.flat.contains(&self.place(level)) {
                 at.y
             } else {
                 at.z
@@ -607,11 +621,12 @@ impl Ground {
     }
 
     pub fn name(&self, level: InLevel) -> &LevelName {
-        self.names.get(&level).unwrap_or(&None)
+        self.names.get(&self.place(level)).unwrap_or(&None)
     }
 
     /// Whether things in a level sleep at all.
     pub fn is_big(&self, level: InLevel) -> bool {
+        let level = self.place(level);
         #[cfg(feature = "voxel")]
         if self.voxels.contains_key(&level) {
             return true;
@@ -626,6 +641,7 @@ impl Ground {
 
     /// Whether what is in `cell` is awake. `asleep` says that it isn't now.
     fn is_awake(&self, world: &World, level: InLevel, cell: Cell, asleep: bool) -> bool {
+        let level = self.place(level);
         let at = middle_of(cell);
         #[cfg(feature = "voxel")]
         if let Some(voxels) = self.voxels.get(&level) {
@@ -636,6 +652,8 @@ impl Ground {
             return voxels.iter().any(|(entity, _)| {
                 let voxels = world.get::<crate::voxel::Voxels>(*entity);
                 let place = world.get::<GlobalTransform>(*entity);
+                // One of several levels of the place, with its own numbers.
+                let level = world.get::<InLevel>(*entity).copied().unwrap_or(level);
                 voxels.zip(place).is_some_and(|(voxels, place)| {
                     let at = self.origins.to_local(level, DVec3::new(at[0], 0.0, at[1]));
                     let cell = crate::voxel::cell_at(place, at);
@@ -650,7 +668,7 @@ impl Ground {
             }
             return tiles
                 .iter()
-                .any(|(entity, _)| self.has_tiles(world, level, *entity, cell));
+                .any(|(entity, _)| self.has_tiles(world, *entity, cell));
         }
         let _ = world;
         let Some(beyond) = self.beyond else {
@@ -666,18 +684,19 @@ impl Ground {
     /// Whether all tiles of a cell are loaded. Beside the world, those at its
     /// edge count.
     #[cfg(feature = "tilemap")]
-    fn has_tiles(&self, world: &World, level: InLevel, map: Entity, cell: Cell) -> bool {
+    fn has_tiles(&self, world: &World, map: Entity, cell: Cell) -> bool {
         use crate::tilemap::TileGrid;
-        let Ok((map, grid, place)) = world
-            .entity(map)
-            .get_components::<(&TileMap, &TileGrid, &GlobalTransform)>()
+        let Ok((map, grid, place, level)) =
+            world
+                .entity(map)
+                .get_components::<(&TileMap, &TileGrid, &GlobalTransform, &InLevel)>()
         else {
             return false;
         };
         let corner = |right: f64, up: f64| {
             let [x, y] =
                 [(cell[0], right), (cell[1], up)].map(|(c, on)| (f64::from(c) + on) * CELL);
-            let at = self.origins.to_local(level, DVec3::new(x, y, 0.0));
+            let at = self.origins.to_local(*level, DVec3::new(x, y, 0.0));
             let (x, y) = grid.tile_at(map, place, at);
             match grid.size() {
                 Some([w, h]) => (x.clamp(0, w - 1), y.clamp(0, h - 1)),

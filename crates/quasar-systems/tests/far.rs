@@ -1,4 +1,5 @@
 //! Places a long way out are as good as the middle.
+use quasar_components::level::first_called;
 use quasar_components::position::{STEP, Synced, set_origin};
 use quasar_components::voxel::{VoxelViewer, VoxelWorld};
 use quasar_components::{
@@ -428,4 +429,99 @@ fn scenes_and_saves_say_where_things_are_in_the_world() {
     // The next game starts where its scene says.
     open_now(app.world_mut(), "menu").unwrap();
     assert_eq!(origin(&app), DVec3::ZERO);
+}
+
+/// Levels of one name are one place to saves: what was in any of them comes
+/// back into the first, however they are grouped by then.
+#[test]
+fn groups_of_a_place_are_saved_as_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let game = |beyond: Option<f32>| {
+        let mut app = app();
+        app.add_plugins((ScenesPlugin::default(), SavesPlugin::new(folder.path())));
+        app.world_mut()
+            .resource_mut::<quasar_systems::saves::Sleepers>()
+            .beyond = beyond;
+        let sea = Scene::builder("world").node("sea", |n| {
+            n.component("Transform", serde_json::json!({}))
+                .component("Level", serde_json::json!({"name": "sea"}))
+        });
+        let mut scenes = app.world_mut().resource_mut::<Scenes>();
+        scenes.define("world", sea.build());
+        app
+    };
+    let level = |app: &mut App, name: &str, order: i32, x: f64| {
+        let level = Level::new(name).with_order(order);
+        let level = InLevel::new(app.world_mut().spawn(level).id());
+        set_origin(app.world_mut(), level, DVec3::new(x, 0.0, 0.0));
+        level
+    };
+    let the_sea = |app: &mut App| {
+        let sea = first_called(app.world_mut(), "sea").unwrap();
+        InLevel::new(sea)
+    };
+    let named = |app: &mut App| {
+        let world = app.world_mut();
+        let mut all = world.query::<(Entity, &Name, &InLevel)>();
+        let all = all.iter(world);
+        let mut all: Vec<_> = all.map(|(e, n, l)| (n.to_string(), e, *l)).collect();
+        all.sort();
+        let of = |(n, e, l): (String, Entity, InLevel)| (n, place(app, e).x, l);
+        all.into_iter().map(of).collect::<Vec<_>>()
+    };
+    for beyond in [None, Some(200.0)] {
+        let mut app = game(beyond);
+        open_now(app.world_mut(), "world").unwrap();
+        let sea = the_sea(&mut app);
+        let main_group = level(&mut app, "", 1, 9000.0);
+        let group = level(&mut app, "sea", 1, 5000.0);
+        let mut put = |name: &'static str, level: InLevel, x: f32| {
+            let thing = (
+                Name::new(name),
+                Persistent,
+                Transform::from_xyz(x, 0.0, 0.0),
+            );
+            let mut thing = app.world_mut().spawn(thing);
+            if let Some(level) = level.entity() {
+                thing.insert(ChildOf(level));
+            }
+        };
+        put("a", InLevel::MAIN, 1.0);
+        put("b", main_group, 2.0);
+        put("c", sea, 3.0);
+        put("d", group, 4.0);
+        app.world_mut()
+            .resource_mut::<quasar_systems::saves::Saves>()
+            .start("one", "One");
+        app.run_ticks(2);
+        let sleep = named(&mut app).is_empty();
+        assert_eq!(sleep, beyond.is_some());
+        save_now(app.world_mut()).unwrap();
+        drop(app);
+
+        let mut app = game(beyond);
+        load_now(app.world_mut(), "one").unwrap();
+        let sea = the_sea(&mut app);
+        app.run_ticks(1);
+        if beyond.is_some() {
+            assert!(named(&mut app).is_empty());
+            // Someone looks at each from a group of their own.
+            for (name, x) in [("", 9000.0), ("sea", 5000.0), ("sea", 0.0), ("", 0.0)] {
+                let group = level(&mut app, name, 5, x + 64.0);
+                let eye = (VoxelViewer::default(), ChildOf(group.entity().unwrap()));
+                let eye = (eye, Transform::from_xyz(-64.0, 0.0, 0.0));
+                app.world_mut().spawn(eye);
+            }
+            app.run_ticks(3);
+        }
+        let main = InLevel::MAIN;
+        let expected = [
+            ("a", 1.0, main),
+            ("b", 9002.0, main),
+            ("c", 3.0, sea),
+            ("d", 5004.0, sea),
+        ];
+        let expected = expected.map(|(n, x, l)| (n.to_owned(), x, l));
+        assert_eq!(named(&mut app), expected, "{beyond:?}");
+    }
 }

@@ -3,6 +3,7 @@ use super::{ThingPlace, Upgrades};
 use crate::scenes::{Made, OfScene};
 use quasar_components::{
     EachPlayer, GlobalTransform, InLevel, Kind, Level, Origins, Persistent, Resting, Transform,
+    level::{first_called, level_name},
 };
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
@@ -112,6 +113,7 @@ fn write_alone(world: &World, entity: Entity, is_short: bool) -> Record {
     let level = world.get::<InLevel>(entity).copied().unwrap_or_default();
     let origins = world.get_resource::<Origins>();
     record.origin = origins.map_or(DVec3::ZERO, |o| o.of(level));
+    record.on = above(world, entity);
     let parent = world.get::<ChildOf>(entity).map(ChildOf::parent);
     let is_part = parent
         .is_some_and(|p| world.get::<Level>(p).is_none() && world.get::<Transform>(p).is_some());
@@ -124,40 +126,45 @@ fn write_alone(world: &World, entity: Entity, is_short: bool) -> Record {
         let place = serde_json::to_value(place).expect("plain numbers");
         record.components.insert("WorldPosition".into(), place);
     }
-    let Some(parent) = parent else {
-        return record;
-    };
-    if let Some(level) = world.get::<Level>(parent) {
-        record.on = Some(Above::Level(level.name.clone()));
-    } else if let Some(node) = node_of(world, parent) {
-        record.on = Some(Above::Node(node));
-    } else if let Some(id) = world.get::<GameUuid>(parent) {
-        record.on = Some(Above::Id(*id));
-    } else {
-        // Nobody could find that parent again: it goes on where it is.
-        let level = level.entity().and_then(|l| world.get::<Level>(l));
-        record.on = level.map(|l| Above::Level(l.name.clone()));
-        if let Some(at) = world.get::<GlobalTransform>(entity) {
-            let (scale, rotation, translation) = at.0.to_scale_rotation_translation();
-            let at = Transform {
-                translation,
-                rotation,
-                scale,
-            };
-            let place = record.origin + at.translation.as_dvec3();
-            let at = serde_json::to_value(at).expect("plain numbers");
-            record.components.insert("Transform".into(), at);
-            if record.origin != DVec3::ZERO {
-                let place = serde_json::to_value(place).expect("plain numbers");
-                record.components.insert("WorldPosition".into(), place);
-            }
+    // Nobody could find a nameless parent again: it goes on where it is.
+    if is_loose(world, entity)
+        && let Some(at) = world.get::<GlobalTransform>(entity)
+    {
+        let (scale, rotation, translation) = at.0.to_scale_rotation_translation();
+        let at = Transform {
+            translation,
+            rotation,
+            scale,
+        };
+        let place = record.origin + at.translation.as_dvec3();
+        let at = serde_json::to_value(at).expect("plain numbers");
+        record.components.insert("Transform".into(), at);
+        if record.origin != DVec3::ZERO {
+            let place = serde_json::to_value(place).expect("plain numbers");
+            record.components.insert("WorldPosition".into(), place);
         }
     }
     record
 }
 
+/// What something that is on its own hangs on. All that is in a level is on
+/// its place.
+pub fn above(world: &World, entity: Entity) -> Option<Above> {
+    let parent = world.get::<ChildOf>(entity)?.parent();
+    let level = if world.get::<Level>(parent).is_some() {
+        InLevel::new(parent)
+    } else if let Some(node) = node_of(world, parent) {
+        return Some(Above::Node(node));
+    } else if let Some(id) = world.get::<GameUuid>(parent) {
+        return Some(Above::Id(*id));
+    } else {
+        world.get::<InLevel>(entity).copied().unwrap_or_default()
+    };
+    let name = level_name(world, level);
+    (!name.is_empty()).then(|| Above::Level(name.to_owned()))
+}
+
 /// Whether it hangs on something that has no name anywhere else.
-#[cfg(feature = "multiplayer")]
 pub fn is_loose(world: &World, entity: Entity) -> bool {
     world.get::<ChildOf>(entity).is_some_and(|p| {
         let parent = p.parent();
@@ -233,11 +240,31 @@ impl Record {
     }
 }
 
-/// The level with that name.
-pub fn level_called(world: &mut World, name: &str) -> Option<Entity> {
-    let mut levels = world.query_filtered::<(Entity, &Level), Allow<Resting>>();
-    let mut levels = levels.iter(world);
-    levels.find(|(_, l)| l.name == name).map(|(e, _)| e)
+/// Notes where in the world something in the open is, if its level counts
+/// from another place now than when the record was made.
+fn say_place(world: &mut World, record: &mut Record) {
+    if record.components.contains_key("WorldPosition") {
+        return;
+    }
+    let level = match &record.on {
+        None => InLevel::MAIN,
+        Some(Above::Level(name)) => match first_called(world, name) {
+            Some(level) => InLevel::new(level),
+            None => return,
+        },
+        Some(_) => return,
+    };
+    let origins = world.get_resource::<Origins>();
+    if origins.is_none_or(|o| o.of(level) == record.origin) {
+        return;
+    }
+    let at = record.components.get("Transform");
+    let at = at.and_then(|at| serde_json::from_value::<Transform>(at.clone()).ok());
+    if let Some(at) = at {
+        let place = record.origin + at.translation.as_dvec3();
+        let place = serde_json::to_value(place).expect("plain numbers");
+        record.components.insert("WorldPosition".into(), place);
+    }
 }
 
 /// Puts records into a world.
@@ -291,7 +318,8 @@ impl<'a> Placer<'a> {
     }
 
     /// The same for something that isn't saved with the whole game.
-    pub fn place_unmarked(&mut self, world: &mut World, record: Record) -> Entity {
+    pub fn place_unmarked(&mut self, world: &mut World, mut record: Record) -> Entity {
+        say_place(world, &mut record);
         let above = record.on.clone();
         #[cfg(feature = "content")]
         crate::content::ready(world);
@@ -405,7 +433,7 @@ impl<'a> Placer<'a> {
                 let it = nodes.find(|(_, s, n)| *s.0 == *node.scene && n.0 == node.node);
                 it.map(|(e, ..)| e)
             }),
-            Above::Level(name) => level_called(world, name),
+            Above::Level(name) => first_called(world, name),
         };
         match parent {
             Some(parent) if parent != entity => {
