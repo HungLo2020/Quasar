@@ -60,6 +60,8 @@ pub(crate) struct Wayland {
     listener: Option<JoinHandle<()>>,
     /// Closing this ends the listener.
     stop: Option<PipeWriter>,
+    /// Keeps winit's display open. Last, so that it outlives every other field.
+    _window: Arc<Window>,
 }
 
 impl Wayland {
@@ -71,8 +73,9 @@ impl Wayland {
         let RawWindowHandle::Wayland(handle) = window.window_handle().ok()?.as_raw() else {
             return None;
         };
-        // SAFETY: winit's display stays open for as long as its event loop,
-        // which outlives every window and so this value and its thread.
+        // SAFETY: every winit window holds its display open, also after the
+        // event loop is gone, and this value keeps the window until the thread
+        // has ended and all that uses the display is dropped.
         let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
         let connection = Connection::from_backend(backend);
         // SAFETY: the pointer is the window's own live `wl_surface`.
@@ -91,6 +94,7 @@ impl Wayland {
             over: Vec::new(),
             listener: None,
             stop: None,
+            _window: window.clone(),
         };
         let devices = data_devices(&globals, &queue.handle());
         if !devices.is_empty() && connection.flush().is_ok() {
