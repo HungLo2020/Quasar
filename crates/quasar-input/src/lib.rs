@@ -616,10 +616,6 @@ impl InputState {
         frame
     }
 
-    /// Applies consumption requests from a frame snapshot to the pending state.
-    pub fn apply_frame_consumption(&mut self, frame: &FrameInput) {
-        frame.apply_consumption(self);
-    }
     fn clear_motion_and_text(&mut self) {
         self.repeated.clear();
         self.relative_motion = (0.0, 0.0);

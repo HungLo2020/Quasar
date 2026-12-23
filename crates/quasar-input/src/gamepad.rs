@@ -13,7 +13,7 @@ pub use config::{AxisCalibration, GamepadConfig, StickConfig, TriggerConfig};
 #[cfg(feature = "gilrs")]
 pub use native::GilrsGamepads;
 
-use crate::{Bindings, DeviceActivity, InputState, most_recent_activity};
+use crate::{DeviceActivity, InputState, most_recent_activity};
 #[cfg(feature = "diagnostics")]
 use quasar_diagnostics::{Diagnostics, Field, Level};
 use serde::{Deserialize, Serialize};
@@ -617,40 +617,10 @@ impl GamepadHub {
         self.players.get_mut(&id)
     }
     pub fn add_player(&mut self, id: PlayerId) -> Result<(), GamepadError> {
-        self.add_player_with(id, InputState::default())
-    }
-    pub fn add_player_with_bindings(
-        &mut self,
-        id: PlayerId,
-        bindings: Bindings,
-    ) -> Result<(), GamepadError> {
         if self.players.contains_key(&id) {
             return Err(GamepadError::DuplicatePlayer(id));
         }
-        let mut input = InputState::default();
-        input
-            .set_bindings(bindings)
-            .map_err(|error| GamepadError::InvalidConfig(error.to_string()))?;
-        self.players.insert(
-            id,
-            PlayerInput {
-                input,
-                ..PlayerInput::new(id)
-            },
-        );
-        Ok(())
-    }
-    fn add_player_with(&mut self, id: PlayerId, input: InputState) -> Result<(), GamepadError> {
-        if self.players.contains_key(&id) {
-            return Err(GamepadError::DuplicatePlayer(id));
-        }
-        self.players.insert(
-            id,
-            PlayerInput {
-                input,
-                ..PlayerInput::new(id)
-            },
-        );
+        self.players.insert(id, PlayerInput::new(id));
         Ok(())
     }
     pub fn remove_player(&mut self, id: PlayerId) -> Option<PlayerInput> {

@@ -1,5 +1,4 @@
 //! Waiting for connections, and connections on their own thread (#263).
-use quasar_replicate::stream::connect_tcp;
 use quasar_replicate::*;
 use std::io;
 use std::net::{TcpListener, TcpStream};

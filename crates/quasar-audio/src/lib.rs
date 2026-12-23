@@ -32,7 +32,6 @@ mod error;
 mod hrtf;
 mod layout;
 mod mixer;
-mod offline;
 mod packets;
 #[cfg(feature = "settings")]
 mod settings;
@@ -51,7 +50,6 @@ pub use mixer::{
     MIX_BLOCK_FRAMES, Mixer, MixerConfig, MixerDiagnostics, PlaybackConfig, ProceduralSource,
     Resampler, SoundSource, Variation, VoiceGroup, VoiceHandle, VoicePolicy, VoiceStatus,
 };
-pub use offline::OfflineRenderer;
 #[cfg(feature = "settings")]
 pub use settings::{AudioSettings, BusSettings, SCHEMA_VERSION};
 pub use spatial::{

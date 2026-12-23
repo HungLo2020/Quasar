@@ -4,7 +4,7 @@
 //! server, loaders or GPU resources, and it never mutates a cache implicitly.
 //! Applications poll it and submit [`crate::AsyncAssetServer::reload`] or
 //! [`crate::AssetServer::invalidate`] requests explicitly.
-use crate::{AssetError, AssetErrorKind, AssetPath, AssetSource};
+use crate::{AssetError, AssetErrorKind, AssetPath};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
     path::{Component, Path},
@@ -190,10 +190,4 @@ pub fn watchers_for_server(server: &crate::AssetServer) -> Result<Vec<AssetWatch
         .into_iter()
         .map(|(prefix, root)| AssetWatcher::new(root, prefix))
         .collect()
-}
-
-/// Expose root discovery through a source for applications that do not use a
-/// server when setting up watches.
-pub fn source_root(source: &dyn AssetSource) -> Option<&Path> {
-    source.watch_root()
 }

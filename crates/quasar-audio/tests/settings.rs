@@ -1,7 +1,13 @@
 #![cfg(feature = "settings")]
 
-use quasar_audio::{AudioSettings, BusSettings, Mixer, MixerConfig, SCHEMA_VERSION};
-use std::fs;
+use quasar_audio::{
+    AudioBackend, AudioEngine, AudioSettings, BusSettings, Clip, EngineConfig, Mixer, MixerConfig,
+    PlaybackConfig, SCHEMA_VERSION,
+};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 
 fn mixer() -> Mixer {
     Mixer::new(MixerConfig {
@@ -112,4 +118,67 @@ fn corrupt_or_unsupported_settings_are_rejected_not_overwritten() {
     )
     .unwrap();
     assert!(AudioSettings::load(&path).is_err());
+}
+
+/// The loudest sample when a sound plays on that bus.
+fn loudness(engine: &AudioEngine, bus: &str) -> f32 {
+    let clip = Clip::from_samples(vec![0.8; 480], 1, 48_000, "tone").unwrap();
+    let bus = engine.bus_id(bus).unwrap();
+    let config = PlaybackConfig {
+        bus,
+        ..Default::default()
+    };
+    let finished = || engine.diagnostics().mixer.voices_finished;
+    let before = finished();
+    engine.play(clip, config).unwrap();
+    let start = Instant::now();
+    while finished() == before {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mixer = engine.diagnostics().mixer;
+    assert_eq!(engine.diagnostics().command_errors, 0);
+    mixer.peak
+}
+
+#[test]
+fn settings_open_an_engine_and_change_it_while_it_plays() {
+    let quiet = |volume, muted| BusSettings {
+        volume,
+        muted,
+        max_voices: 0,
+    };
+    let mut settings = AudioSettings {
+        master_volume: 0.5,
+        device: Some("a device that is gone".into()),
+        ..Default::default()
+    };
+    settings.buses.insert("sfx".into(), quiet(0.5, false));
+    settings.buses.insert("music".into(), quiet(1.0, true));
+    let config = EngineConfig {
+        backend: AudioBackend::Silent,
+        ..Default::default()
+    };
+    let engine = settings.open(config).unwrap();
+    assert_eq!(engine.requested_device(), Some("a device that is gone"));
+    // The peak only rises.
+    assert_eq!(loudness(&engine, "music"), 0.0);
+    assert!((loudness(&engine, "sfx") - 0.2).abs() < 1e-6);
+
+    let (music, sfx) = (engine.bus_id("music"), engine.bus_id("sfx"));
+    settings.master_volume = 1.0;
+    settings.buses.insert("music".into(), quiet(0.5, false));
+    settings.apply(&engine).unwrap();
+    assert_eq!((engine.bus_id("music"), engine.bus_id("sfx")), (music, sfx));
+    assert!((loudness(&engine, "music") - 0.4).abs() < 1e-6);
+
+    let engine = engine.reopen().unwrap();
+    assert_eq!(engine.bus_id("music"), None);
+    settings.muted = true;
+    settings.apply(&engine).unwrap();
+    assert_eq!(loudness(&engine, "music"), 0.0);
+
+    settings.master_volume = 9.0;
+    let error = settings.apply(&engine).unwrap_err().to_string();
+    assert!(error.contains("master_volume"), "{error}");
 }

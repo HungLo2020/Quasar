@@ -202,24 +202,21 @@ impl Diagnostics {
         self.record(record);
     }
     /// Starts a span. The span emits one record with duration when dropped or
-    /// finished. Disabled spans allocate no id and call no clock.
+    /// finished. A disabled one allocates nothing and calls no clock.
     pub fn span(&self, target: &str, name: impl Into<String>) -> Span {
-        let enabled = self.is_enabled(self.config().span_level);
-        let id = enabled.then(|| {
-            let inner = self
-                .inner
-                .as_ref()
-                .expect("enabled diagnostics has an inner");
-            SpanId(inner.next_span.fetch_add(1, Ordering::Relaxed))
-        });
-        Span {
-            diagnostics: self.clone(),
-            target: target.to_owned(),
-            name: name.into(),
-            id,
-            started: id.map(|_| Instant::now()),
-            fields: Vec::new(),
-        }
+        let started = self
+            .inner
+            .as_ref()
+            .filter(|inner| inner.config.span_level >= inner.config.min_level)
+            .map(|inner| StartedSpan {
+                id: SpanId(inner.next_span.fetch_add(1, Ordering::Relaxed)),
+                diagnostics: self.clone(),
+                target: target.to_owned(),
+                name: name.into(),
+                fields: Vec::new(),
+                at: Instant::now(),
+            });
+        Span(started)
     }
     /// Creates an independent counter; counters are not globally registered.
     pub fn counter(&self, name: impl Into<String>) -> Counter {
@@ -230,23 +227,25 @@ impl Diagnostics {
     }
 }
 
-/// Completed span. Fields added with [`Span::field`] are emitted with the
-/// duration record.
-pub struct Span {
+/// Work that is timed ([`Diagnostics::span`]). Fields added with
+/// [`Span::field`] are emitted with the duration record.
+pub struct Span(Option<StartedSpan>);
+
+struct StartedSpan {
+    id: SpanId,
     diagnostics: Diagnostics,
     target: String,
     name: String,
-    id: Option<SpanId>,
-    started: Option<Instant>,
     fields: Vec<Field>,
+    at: Instant,
 }
 impl Span {
     pub fn id(&self) -> Option<SpanId> {
-        self.id
+        self.0.as_ref().map(|span| span.id)
     }
     pub fn field(mut self, key: impl Into<String>, value: impl Into<crate::Value>) -> Self {
-        if self.id.is_some() {
-            self.fields.push(Field::new(key, value));
+        if let Some(span) = &mut self.0 {
+            span.fields.push(Field::new(key, value));
         }
         self
     }
@@ -254,18 +253,16 @@ impl Span {
         self.emit();
     }
     fn emit(&mut self) {
-        let (Some(id), Some(started)) = (self.id.take(), self.started.take()) else {
+        let Some(span) = self.0.take() else {
             return;
         };
-        let mut record = Record::new(
-            self.diagnostics.config().span_level,
-            &self.target,
-            &self.name,
-        )
-        .span(id)
-        .duration_nanos(started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64);
-        record.fields = std::mem::take(&mut self.fields);
-        self.diagnostics.record(record);
+        let nanos = span.at.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        let level = span.diagnostics.config().span_level;
+        let mut record = Record::new(level, span.target, span.name)
+            .span(span.id)
+            .duration_nanos(nanos);
+        record.fields = span.fields;
+        span.diagnostics.record(record);
     }
 }
 impl Drop for Span {
@@ -333,61 +330,5 @@ impl Gauge {
     }
     pub fn get(&self) -> i64 {
         self.value.load(Ordering::Relaxed)
-    }
-}
-
-/// Process-local CPU frame timing. Enabled with the `timing` feature so builds
-/// that do not opt in perform no clock calls from frame loops.
-#[cfg(feature = "timing")]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct FrameStats {
-    pub frames: u64,
-    pub last_nanos: u64,
-    pub min_nanos: u64,
-    pub max_nanos: u64,
-    pub total_nanos: u64,
-    /// Integer exponential moving average with a 1/8 new-sample weight.
-    pub ema_nanos: u64,
-}
-#[cfg(feature = "timing")]
-#[derive(Clone, Debug, Default)]
-pub struct FrameTimer {
-    last: Option<Instant>,
-    stats: FrameStats,
-}
-#[cfg(feature = "timing")]
-impl FrameTimer {
-    pub fn new() -> Self {
-        Self::default()
-    }
-    /// Marks the start of the next frame and returns the previous frame's
-    /// duration. The first call returns `None`.
-    pub fn begin_frame(&mut self) -> Option<u64> {
-        let now = Instant::now();
-        let last = self.last.replace(now)?;
-        let nanos = now
-            .duration_since(last)
-            .as_nanos()
-            .min(u128::from(u64::MAX)) as u64;
-        self.stats.frames = self.stats.frames.saturating_add(1);
-        self.stats.last_nanos = nanos;
-        self.stats.total_nanos = self.stats.total_nanos.saturating_add(nanos);
-        if self.stats.frames == 1 {
-            self.stats.min_nanos = nanos;
-            self.stats.max_nanos = nanos;
-            self.stats.ema_nanos = nanos;
-        } else {
-            self.stats.min_nanos = self.stats.min_nanos.min(nanos);
-            self.stats.max_nanos = self.stats.max_nanos.max(nanos);
-            self.stats.ema_nanos = self.stats.ema_nanos - self.stats.ema_nanos / 8 + nanos / 8;
-        }
-        Some(nanos)
-    }
-    pub fn stats(&self) -> FrameStats {
-        self.stats
-    }
-    pub fn reset(&mut self) {
-        self.last = None;
-        self.stats = FrameStats::default();
     }
 }

@@ -93,31 +93,29 @@ fn came(events: Vec<Event>) -> Vec<Vec<u8>> {
     events.into_iter().filter_map(payload).collect()
 }
 
-/// Says that its messages are about the stage of the connection.
+/// No cipher at all. Says that messages are about the stage of the
+/// connection.
 struct Cheat;
-impl Compression for Cheat {
-    fn compress(&self, data: &[u8]) -> Vec<u8> {
-        let mut data = data.to_vec();
-        // After sequence number and acknowledgements.
-        if let Some(channel) = data.get_mut(8).filter(|c| **c == 1) {
+impl Encryption for Cheat {
+    fn seal(&self, _: u64, packet: &mut Vec<u8>) {
+        // After kind, flags, sequence number and acknowledgements.
+        if let Some(channel) = packet.get_mut(10).filter(|c| **c == 1) {
             *channel = 0x3f;
         }
-        data
     }
-    fn decompress(&self, data: &[u8]) -> Option<Vec<u8>> {
-        Some(data.to_vec())
+    fn open(&self, _: u64, _: &mut Vec<u8>) -> bool {
+        true
     }
 }
 
 #[test]
 fn only_the_server_moves_a_connection_to_another_stage() {
     let mut game = Game::new(0, EndpointConfig::default());
-    game.server.set_compression(Cheat);
     let mut client = game.client(&End::new(&game.network), "a");
-    client.set_compression(Cheat);
     game.run(&mut [&mut client], 100);
     let id = game.server.connections()[0];
-    client.enable_hooks(true, false);
+    game.server.open_with(id, Cheat);
+    client.seal_with(Cheat);
     client.send(Channel::Reliable, &[Stage::Play as u8]);
     game.run(&mut [&mut client], 100);
     assert_eq!(game.server.stats(id).unwrap().delivered, 1);

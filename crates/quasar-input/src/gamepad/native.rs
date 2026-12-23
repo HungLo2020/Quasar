@@ -258,7 +258,9 @@ mod tests {
             .bind("gas", Binding::gamepad_axis(GamepadAxis::RightTrigger))
             .bind("fire", Binding::gamepad_button(GamepadButton::RightTrigger));
         let mut hub = GamepadHub::new();
-        hub.add_player_with_bindings(player, bindings).unwrap();
+        hub.add_player(player).unwrap();
+        let input = &mut hub.player_mut(player).unwrap().input;
+        input.set_bindings(bindings).unwrap();
         let pad = hub.connect(GamepadFingerprint::new("Pad"));
         hub.assign(player, pad).unwrap();
 

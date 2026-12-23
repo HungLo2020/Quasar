@@ -357,6 +357,8 @@ impl Ui {
     pub fn node(&self, id: NodeId) -> Option<&UiNode> {
         self.nodes.get(&id)
     }
+    /// The lowest first, as they are painted: by [`Layer`], then by order of
+    /// adding.
     pub fn roots(&self) -> &[NodeId] {
         &self.roots
     }
@@ -489,6 +491,7 @@ impl Ui {
             .map_or(text.fallback.as_str(), String::as_str)
     }
 
+    /// Adds a tree of its own, above the others of its [`Layer`].
     pub fn add_root(
         &mut self,
         widget: Widget,
@@ -499,7 +502,9 @@ impl Ui {
         let id = self.allocate_id();
         let node = UiNode::new(id, None, widget, item, layer, modal);
         self.nodes.insert(id, node);
-        self.roots.push(id);
+        let above = |root: &NodeId| self.nodes[root].layer <= layer;
+        let place = self.roots.partition_point(above);
+        self.roots.insert(place, id);
         id
     }
 

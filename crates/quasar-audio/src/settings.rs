@@ -7,10 +7,12 @@
 //!
 //! The adapter intentionally does not know game sound names, alias tables or
 //! event mappings. It only writes the reusable mixer/device settings that
-//! `quasar-audio` owns.
+//! `quasar-audio` owns: [`AudioSettings::open`] and [`AudioSettings::apply`] for
+//! an engine that plays, [`AudioSettings::apply_mixer`] for a mixer alone.
 
+use crate::engine::{AudioEngine, EngineConfig};
 use crate::error::{AudioError, AudioResult};
-use crate::mixer::{BusId, Mixer};
+use crate::mixer::{BusId, Mixer, validate_gain};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -112,7 +114,7 @@ impl AudioSettings {
                 self.schema_version
             )));
         }
-        validate_gain("master_volume", self.master_volume)?;
+        check_gain("master_volume", self.master_volume)?;
         if let Some(device) = &self.device
             && device.trim().is_empty()
         {
@@ -126,7 +128,40 @@ impl AudioSettings {
                     "settings bus name must not be empty".into(),
                 ));
             }
-            validate_gain(&format!("bus {name:?} volume"), bus.volume)?;
+            check_gain(&format!("bus {name:?} volume"), bus.volume)?;
+        }
+        Ok(())
+    }
+    /// Opens the saved device, or the default one if there is none or it is
+    /// gone, as [`AudioEngine::open_or_default`] does, and
+    /// [applies](Self::apply) the rest.
+    pub fn open(&self, config: EngineConfig) -> AudioResult<AudioEngine> {
+        self.validate()?;
+        let engine = AudioEngine::open_or_default(self.device.as_deref(), config)?;
+        self.apply(&engine)?;
+        Ok(engine)
+    }
+    /// Applies volumes, mute and voice limits to an engine while it plays,
+    /// creating missing named buses; [`AudioEngine::bus_id`] finds them by
+    /// name. Do it again after [`AudioEngine::reopen`], which starts without
+    /// buses. The device stays the one that is open.
+    ///
+    /// [`AudioError::QueueFull`] leaves a part of it undone; apply it again
+    /// then.
+    pub fn apply(&self, engine: &AudioEngine) -> AudioResult<()> {
+        self.validate()?;
+        engine.set_master_volume(self.master_volume)?;
+        engine.set_muted(self.muted)?;
+        for (name, bus) in &self.buses {
+            let id = match engine.bus_id(name) {
+                Some(id) => {
+                    engine.set_bus_volume(id, bus.volume)?;
+                    engine.set_bus_max_voices(id, bus.max_voices)?;
+                    id
+                }
+                None => engine.create_bus(name.as_str(), bus.volume, bus.max_voices)?,
+            };
+            engine.set_bus_muted(id, bus.muted)?;
         }
         Ok(())
     }
@@ -180,11 +215,7 @@ impl AudioSettings {
     }
 }
 
-fn validate_gain(label: &str, value: f32) -> AudioResult<()> {
-    if !value.is_finite() || !(0.0..=4.0).contains(&value) {
-        return Err(AudioError::InvalidArgument(format!(
-            "{label} must be finite in [0, 4]"
-        )));
-    }
-    Ok(())
+fn check_gain(what: &str, value: f32) -> AudioResult<()> {
+    validate_gain(value)
+        .map_err(|_| AudioError::InvalidArgument(format!("{what} is out of range: {value}")))
 }

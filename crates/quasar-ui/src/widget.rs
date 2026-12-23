@@ -19,12 +19,16 @@ impl ActionId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// What a root lies above: each layer is painted over those before it and gets
+/// the pointer first. Within a layer, a root added later lies above.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Layer {
     #[default]
     Normal,
-    Overlay,
+    /// What a game shows all the time: health, a map.
     Hud,
+    /// What opens for a while: menus, dialogs, a console.
+    Overlay,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
