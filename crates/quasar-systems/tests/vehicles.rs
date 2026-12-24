@@ -396,3 +396,32 @@ fn on_tracks_it_turns_on_the_spot_and_bends_at_speed() {
     assert!(speed(&app, tank) > 8.0, "{}", speed(&app, tank));
     assert!(is_upright(&app, tank));
 }
+
+/// A step as high as its wheels, one block ahead.
+#[test]
+fn on_tracks_it_climbs_what_wheels_cannot() {
+    let gets = |tracks, track_climb| {
+        let mut app = app();
+        road(&mut app);
+        let step = (
+            Collider::cuboid(20.0, 0.8, 40.0),
+            Body {
+                kind: quasar_components::physics::BodyKind::Static,
+                ..Body::default()
+            },
+            Transform::from_xyz(0.0, 0.4, -23.5),
+        );
+        app.world_mut().spawn(step);
+        let tank = rover(&mut app, Transform::from_xyz(0.0, 0.8, 0.0));
+        let mut vehicle = app.world_mut().get_mut::<Vehicle>(tank).unwrap();
+        vehicle.tracks = tracks;
+        vehicle.track_climb = track_climb;
+        set(&mut app, tank, 1.0, 0.0, 0.0);
+        run(&mut app, 60);
+        let at = place(&app, tank).translation;
+        at.z < -8.0 && at.y > 1.4 && is_upright(&app, tank)
+    };
+    assert!(gets(true, 1.0));
+    assert!(!gets(true, 0.0));
+    assert!(!gets(false, 1.0));
+}

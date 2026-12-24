@@ -155,6 +155,7 @@ impl Vehicles {
                 rolling: vehicle.rolling,
                 tipping: vehicle.tipping,
                 track_side_grip: vehicle.track_side_grip,
+                track_climb: vehicle.track_climb,
             };
             let car = Car {
                 handle,
@@ -172,10 +173,17 @@ impl Vehicles {
 
     /// How far the wheels of `entity` reach out of its middle.
     pub fn reach(&self, entity: Entity) -> f32 {
-        let wheels = self.all.get(&entity).map_or(&[][..], |c| &c.drives.wheels);
-        let reach = wheels
-            .iter()
-            .map(|w| w.at.length() + w.radius + w.travel * 2.0 + w.width);
+        let Some(car) = self.all.get(&entity) else {
+            return 0.0;
+        };
+        // Tracks feel steps ahead of their wheels.
+        let climb = if car.vehicle.tracks {
+            car.vehicle.track_climb.max(0.0) * 2.0
+        } else {
+            0.0
+        };
+        let reach = (car.drives.wheels.iter())
+            .map(|w| w.at.length() + w.radius * (1.0 + climb) + w.travel * 2.0 + w.width);
         reach.fold(0.0, f32::max)
     }
 

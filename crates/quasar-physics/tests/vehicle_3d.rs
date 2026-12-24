@@ -386,3 +386,154 @@ fn it_stands_as_mounted_whatever_pulls() {
         );
     }
 }
+
+/// A cart of blocks on four track wheels at full throttle. In front of it the
+/// ground is `high` for 20 units.
+struct Cart {
+    rate: f32,
+    gravity: f32,
+    high: f32,
+    /// How far it starts before the step.
+    room: f32,
+    /// How far its hull is above the ground.
+    below: f32,
+    long: f32,
+    climbs: f32,
+    /// Ahead or back.
+    way: f32,
+}
+
+impl Cart {
+    /// How fast it goes on top, if it gets there on its tracks, and whether it
+    /// gets down on the other side.
+    fn run(self) -> (Option<f32>, bool) {
+        let h = 1.0 / self.rate;
+        let mut config = WorldConfig::default();
+        config.step.fixed_dt = h;
+        let mut world = PhysicsWorld::new(config).unwrap();
+        world.insert(
+            RigidBodyBuilder::fixed().translation(Vector::new(0.0, -0.5, 0.0)),
+            ColliderBuilder::cuboid(10.0, 0.5, 100.0),
+        );
+        let at = Vector::new(0.0, self.high / 2.0, -10.0 * self.way);
+        world.insert(
+            RigidBodyBuilder::fixed().translation(at),
+            ColliderBuilder::cuboid(5.0, self.high / 2.0, 10.0),
+        );
+        let half = self.long / 2.0;
+        let hull = ColliderBuilder::cuboid(1.5, 0.5, half)
+            .translation(Vector::Y * self.below)
+            .mass(9.0);
+        let start = Vector::new(0.0, 0.5, (half + self.room) * self.way);
+        let body = RigidBodyBuilder::dynamic()
+            .translation(start)
+            .gravity_scale(self.gravity);
+        let (body, _) = world.insert(body, hull);
+        let z = half - 0.5;
+        let wheels = [(-2.0, -z), (2.0, -z), (-2.0, z), (2.0, z)].map(|(x, z)| Wheel {
+            at: Vector::new(x, 0.0, z),
+            radius: 0.5,
+            width: 1.0,
+            travel: 0.3,
+            ..Wheel::default()
+        });
+        let setup = Setup {
+            acceleration: 14.0,
+            reverse_speed: 20.0,
+            track_climb: self.climbs,
+            ..Setup::default()
+        };
+        let mut cart = Vehicle::new(setup, wheels.into());
+        let mut top = None;
+        for _ in 0..(self.rate * 12.0) as u32 {
+            let controls = Controls::tracks(self.way, self.way, 0.0);
+            cart.drive(&mut world, body, controls, QueryFilter::default(), h);
+            world.step_fixed();
+            let body = &world.bodies[body];
+            let (at, up) = (body.translation(), (body.rotation() * Vector::Y).y);
+            let went = -at.z * self.way;
+            if top.is_none() && went > 9.0 && up > 0.5 && at.y > self.high {
+                top = Some(-body.linvel().z * self.way);
+            }
+            if went > 45.0 {
+                return (top, up > 0.95);
+            }
+        }
+        (top, false)
+    }
+}
+
+/// From standing and at speed, however long the vehicle is, with a fifth of
+/// a wheel of room below its hull.
+#[test]
+fn tracks_climb_steps_as_high_as_their_wheels() {
+    for gravity in [1.0, 2.04] {
+        for rate in [20.0, 60.0] {
+            for room in [0.6, 2.0, 10.0] {
+                for (long, below) in [(3.0, 0.2), (3.0, 0.5), (5.0, 0.2), (9.0, 0.5)] {
+                    for high in [0.5, 1.0] {
+                        for way in [1.0, -1.0] {
+                            let how = format!("{gravity} {rate} {room} {long} {below} {high}");
+                            let (top, down) = Cart {
+                                rate,
+                                gravity,
+                                high,
+                                room,
+                                below,
+                                long,
+                                climbs: 1.0,
+                                way,
+                            }
+                            .run();
+                            assert!(top.is_some_and(|v| v > 5.0), "{how} {way}: {top:?}");
+                            assert!(down, "{how} {way}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn how_high_tracks_climb_is_the_games_choice() {
+    let climb = |climbs, high| {
+        Cart {
+            rate: 60.0,
+            gravity: 1.0,
+            high,
+            room: 2.0,
+            below: 0.5,
+            long: 5.0,
+            climbs,
+            way: 1.0,
+        }
+        .run()
+        .0
+    };
+    assert_eq!(climb(0.0, 1.0), None);
+    assert_eq!(climb(1.0, 2.0), None);
+}
+
+/// The belt goes along slopes with the wheels, and only steps lift it.
+#[test]
+fn a_belt_changes_nothing_on_slopes() {
+    let drive = |climbs| {
+        let mut t = Test::new(tank());
+        t.vehicle.setup.track_climb = climbs;
+        for (along, turn) in [(-20.0, 0.35), (-40.0, -0.2)] {
+            t.world.insert(
+                RigidBodyBuilder::fixed()
+                    .translation(Vector::new(0.0, 0.0, along))
+                    .rotation(Vector::X * turn),
+                ColliderBuilder::cuboid(10.0, 0.05, 9.0),
+            );
+        }
+        t.run(Controls::tracks(0.4, 0.4, 0.0), 360);
+        (t.at(), t.vehicle.state.speed)
+    };
+    let ((with, fast), (without, as_fast)) = (drive(1.0), drive(0.0));
+    assert!(with.z < -30.0, "{with}");
+    assert!((with - without).length() < 1.0, "{with} {without}");
+    assert!((fast - as_fast).abs() < 0.5, "{fast} {as_fast}");
+}

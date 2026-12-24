@@ -92,6 +92,14 @@ turn together, and it can turn on the spot. Place a row of wheels along each
 side. `throttle` and `steer` work as before; `drives`, `steers` and `brakes` of
 the wheels have no effect.
 
+Tracks climb steps as high as their wheels, from standing or at speed. The belt
+runs straight from wheel to wheel, so an edge between two wheels lifts the
+vehicle too. Ahead of the first wheel and behind the last it feels a step from
+as far away as the step is high, which also lifts the front of a vehicle that
+stands that close to one. Leave at least a fifth of a wheel's height below the
+collider. `track_climb` sets how high they climb, in heights of the wheels: 1 by
+default, 0 to climb like wheels.
+
 If it turns too slowly, lower `track_side_grip`, raise `acceleration`, or make
 the vehicle shorter and wider.
 

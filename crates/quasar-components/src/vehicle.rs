@@ -59,6 +59,10 @@ pub struct Vehicle {
     /// How well tracks hold the ground sideways, of how well they hold it
     /// ahead. They slide sideways to turn: with less they turn more easily.
     pub track_side_grip: f32,
+    /// How high a step its tracks climb, in heights of their wheels. The belt
+    /// feels a step as far ahead as it is high. With 0 they climb as well as
+    /// wheels alone.
+    pub track_climb: f32,
 }
 
 impl Default for Vehicle {
@@ -75,6 +79,7 @@ impl Default for Vehicle {
             tipping: 0.4,
             tracks: false,
             track_side_grip: 0.4,
+            track_climb: 1.0,
         }
     }
 }
