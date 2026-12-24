@@ -26,6 +26,7 @@ No features are on by default.
 |---|---|
 | `crowd2d`, `crowd3d` | `Crowd`: many agents in a `quasar-physics` world, without baking |
 | `terrain` | Landscapes from `quasar-terrain` for the 3D `Crowd` |
+| `water` | The 3D `Crowd` keeps out of deep water from `quasar-outdoors` |
 | `navmesh` | Paths over a triangle mesh you supply |
 | `physics3d` | Bake a grid from 3D colliders |
 | `tilemap`, `voxel`, `spatial` | Fill grids from tile maps, voxels and boxes |

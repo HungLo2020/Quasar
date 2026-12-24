@@ -515,3 +515,25 @@ fn a_path_asked_for_is_that_of_the_agent_and_the_settings() {
     tick(&mut app);
     assert!(!ask(&app, Some(ghost)));
 }
+
+#[cfg(feature = "water")]
+#[test]
+fn stays_out_of_deep_water() {
+    let mut app = app(PhysicsPlugin::three_d());
+    block(&mut app, [0.0, -2.5, 0.0], [40.0, 1.0, 40.0]);
+    // Two shores and a bank between them.
+    for x in [-12.0, 12.0] {
+        block(&mut app, [x, -1.0, 0.0], [8.0, 2.0, 30.0]);
+    }
+    block(&mut app, [0.0, -1.25, 12.0], [18.0, 1.5, 3.0]);
+    let sea = quasar_components::Water::sea();
+    app.world_mut().spawn((sea, Transform::default()));
+    let walker = agent(&mut app, [-12.0, 0.0, 0.0], [12.0, 0.0, 0.0]);
+    app.world_mut()
+        .get_mut::<Agent>(walker)
+        .unwrap()
+        .step_height = 0.6;
+    arrive(&mut app, walker, 1500, |_, at| {
+        assert!(at.y > -0.7, "it swims at {at}");
+    });
+}

@@ -28,6 +28,9 @@ A path is the registered name followed by fields and array indices, such as
 `Inventory.items.0.count`. In an app, call `app.register_component::<Health>()`
 instead.
 
+`register_state` is for a component that others may read but not write, and that no
+scene has, such as how far an agent has come. It only needs `Serialize`.
+
 ```toml
 quasar-reflect = { git = "https://github.com/HungLo2020/Quasar" }
 ```

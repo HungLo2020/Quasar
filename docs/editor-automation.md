@@ -301,7 +301,7 @@ can use your tools too.
 
 | To add | Use |
 |---|---|
-| A tool that works with the mouse in the viewport | `Editor::add_tool` with a `ViewportTool`. It turns one press, drag and release into one action, and can draw a preview |
+| A tool that works with the mouse in the viewport | `Editor::add_tool` with a `ViewportTool`. It turns one press, drag and release into one action, and can draw a preview. With `useful_when`, its button only shows in scenes that need it |
 | Fields and buttons under a component in the inspector | `Editor::add_inspector` |
 | A kind of file, with undo, autosave and reloading | `Editor::register_document` with a `DocumentKind` and a type that implements `Document` |
 

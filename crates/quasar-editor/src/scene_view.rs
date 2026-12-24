@@ -16,12 +16,14 @@ use crate::Editor;
 use crate::flat::{FlatKind, FlatPart, FlatSize, FlatView, around};
 use crate::ui_view::{UiMove, UiPart, UiView};
 use crate::view::ViewCamera;
-use crate::xform::Xform;
+use crate::xform::{Bones, Xform};
 use quasar_components::render::{
-    Camera, Light, LightKind, PreviewAnimations, PreviewEye, Projection, Sprite, Text,
+    Camera, Light, LightKind, OnBone, PreviewAnimations, PreviewEye, Projection, Sprite, Text,
 };
 use quasar_components::ui::UiPlace;
-use quasar_components::{GlobalTransform, InLevel, Sky, TileMap, Transform, ViewedLevel};
+use quasar_components::{
+    DrawnTransforms, GlobalTransform, InLevel, Sky, TileMap, Transform, ViewedLevel,
+};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
 use quasar_math::{Affine3A, Mat4, Quat, Vec3};
@@ -84,6 +86,11 @@ pub trait ViewportRenderer {
     /// Where flat things went in the frame just rendered, for the 2D view.
     fn flat(&self) -> FlatView {
         FlatView::default()
+    }
+
+    /// Where the bones are that nodes follow, in the frame just rendered.
+    fn bones(&self) -> Bones {
+        Default::default()
     }
 
     /// Frees GPU resources (the window is closing).
@@ -227,11 +234,15 @@ pub struct GameViewport {
     /// The light on a prefab that has none.
     sun: Option<Entity>,
     flat: FlatView,
+    bones: Bones,
     /// Why the scene could not be instantiated, if it could not.
     problem: Option<String>,
     /// What is wrong with a block world.
     #[cfg(feature = "voxel")]
     world_problem: Option<String>,
+    /// What is wrong with the files of a landscape.
+    #[cfg(feature = "terrain")]
+    land_problem: Option<String>,
     #[cfg(feature = "terrain")]
     lands: crate::tools::terrain::Shown,
     loading: bool,
@@ -264,9 +275,12 @@ impl GameViewport {
             sized: None,
             sun: None,
             flat: FlatView::default(),
+            bones: Bones::new(),
             problem: None,
             #[cfg(feature = "voxel")]
             world_problem: None,
+            #[cfg(feature = "terrain")]
+            land_problem: None,
             #[cfg(feature = "terrain")]
             lands: Default::default(),
             loading: false,
@@ -379,7 +393,11 @@ impl GameViewport {
     /// Writes every [`GlobalTransform`]: the editor's world transform for
     /// shown nodes, the parent's times the local one below them (prefab
     /// insides), roots first.
-    fn write_globals(world: &mut World, shown: &BTreeMap<String, Xform>) {
+    ///
+    /// What is on a bone, and below that, is where the game has it, which
+    /// knows nothing of the pose; `Extract` puts it on its bone. What a drag
+    /// makes of it is in its `Transform`.
+    fn write_globals(world: &mut World, shown: &BTreeMap<String, Xform>, bones: &Bones) {
         let mut roots = world.query_filtered::<(Entity, &Transform, Option<&ChildOf>), ()>();
         let mut stack: Vec<(Entity, Affine3A)> = roots
             .iter(world)
@@ -387,11 +405,11 @@ impl GameViewport {
             .map(|(e, t, _)| (e, t.affine()))
             .collect();
         stack.sort_by_key(|(e, _)| std::cmp::Reverse(e.to_bits()));
-        let mut stack: Vec<(Entity, Affine3A)> = stack
+        let mut stack: Vec<(Entity, Affine3A, bool)> = stack
             .into_iter()
-            .map(|(e, local)| (e, Self::chosen(world, e, shown).unwrap_or(local)))
+            .map(|(e, local)| (e, Self::chosen(world, e, shown).unwrap_or(local), false))
             .collect();
-        while let Some((entity, global)) = stack.pop() {
+        while let Some((entity, global, on_bone)) = stack.pop() {
             if let Some(mut g) = world.get_mut::<GlobalTransform>(entity) {
                 g.0 = global;
             }
@@ -400,12 +418,72 @@ impl GameViewport {
             };
             let children: Vec<Entity> = children.iter().collect();
             for child in children.into_iter().rev() {
-                if let Some(t) = world.get::<Transform>(child) {
-                    let g = Self::chosen(world, child, shown).unwrap_or(global * t.affine());
-                    stack.push((child, g));
+                let Some(own_place) = world.get::<Transform>(child).map(Transform::affine) else {
+                    continue;
+                };
+                let on_bone = on_bone || world.get::<OnBone>(child).is_some();
+                let chosen = Self::chosen(world, child, shown);
+                if !on_bone {
+                    stack.push((child, chosen.unwrap_or(global * own_place), false));
+                    continue;
                 }
+                let above = Self::chosen(world, entity, shown);
+                let local = above.zip(chosen).map(|(above, chosen)| {
+                    let id = world.get::<SceneId>(child);
+                    let bone = id.and_then(|id| bones.get(&id.0));
+                    let above = bone.map_or(above, |bone| above * affine(bone));
+                    above.inverse() * chosen
+                });
+                if let Some(local) =
+                    local.filter(|l| l.is_finite() && !l.abs_diff_eq(own_place, 1e-4))
+                    && let Some(mut t) = world.get_mut::<Transform>(child)
+                {
+                    let (scale, rotation, translation) = local.to_scale_rotation_translation();
+                    (t.scale, t.rotation, t.translation) = (scale, rotation, translation);
+                }
+                let own = world.get::<Transform>(child);
+                let own = own.map_or(own_place, Transform::affine);
+                stack.push((child, global * own, true));
             }
         }
+    }
+
+    /// Where the bones are that the nodes of the scene follow, below their
+    /// parents.
+    fn read_bones(world: &mut World, entities: &BTreeMap<String, Entity>) -> Bones {
+        if world.query::<&OnBone>().iter(world).next().is_none() {
+            return Bones::new();
+        }
+        let Some(drawn) = world.get_resource::<DrawnTransforms>() else {
+            return Bones::new();
+        };
+        let place = |e: Entity| {
+            let global = world.get::<GlobalTransform>(e)?;
+            Some((global.0, drawn.get(e, global).0))
+        };
+        let found = entities.iter().filter_map(|(id, e)| {
+            world.get::<OnBone>(*e)?;
+            let (global, at) = place(*e)?;
+            // Not on a bone: it has none of that name, or is still loading.
+            if at.abs_diff_eq(global, 1e-6) {
+                return None;
+            }
+            let (_, parent) = place(world.get::<ChildOf>(*e)?.parent())?;
+            let own = world.get::<Transform>(*e)?.affine();
+            let bone = parent.inverse() * at * own.inverse();
+            let (_, rotation, translation) = bone.to_scale_rotation_translation();
+            // Rounded, or it would seem to move with every look.
+            let round = |v: f32| (v * 1e4).round() / 1e4;
+            let bone = Xform {
+                translation: translation.to_array().map(round),
+                rotation: rotation.to_array().map(round),
+                scale: [1.0; 3],
+            };
+            let fine = bone.translation.iter().chain(&bone.rotation);
+            let fine = fine.copied().all(f32::is_finite);
+            fine.then(|| (id.clone(), bone))
+        });
+        found.collect()
     }
 
     /// Shows a UI drag in progress, and takes back the last one.
@@ -604,7 +682,7 @@ impl GameViewport {
             return Default::default();
         };
         let world = app.world_mut();
-        Self::write_globals(world, frame.world);
+        Self::write_globals(world, frame.world, frame.editor.bones());
         let watched = frame.editor.animated().iter();
         let watched = watched.filter_map(|(id, since)| {
             let entity = self.entities.get(id)?;
@@ -649,6 +727,11 @@ impl GameViewport {
         {
             (self.loading, self.world_problem) = lent.back(world);
         }
+        #[cfg(feature = "terrain")]
+        {
+            self.land_problem = crate::tools::terrain::problem(world, &self.entities);
+        }
+        self.bones = Self::read_bones(world, &self.entities);
         if frame.view.mode == crate::ViewMode::TwoD {
             self.flat = Self::read_flat(world, frame.editor);
         }
@@ -685,6 +768,7 @@ impl ViewportRenderer for GameViewport {
             let game = frame.editor.shows_game();
             self.ui = UiView::default();
             self.flat = FlatView::default();
+            self.bones = Bones::new();
             let mut slot = slot.lock();
             let Some(snapshot) = slot.as_mut() else {
                 return Ok(Vec::new());
@@ -726,6 +810,8 @@ impl ViewportRenderer for GameViewport {
         let problem = self.problem.as_deref().or(self.world_problem.as_deref());
         #[cfg(not(feature = "voxel"))]
         let problem = self.problem.as_deref();
+        #[cfg(feature = "terrain")]
+        let problem = problem.or(self.land_problem.as_deref());
         problem.or_else(|| self.composer.problems().last())
     }
 
@@ -735,6 +821,10 @@ impl ViewportRenderer for GameViewport {
 
     fn flat(&self) -> FlatView {
         self.flat.clone()
+    }
+
+    fn bones(&self) -> Bones {
+        self.bones.clone()
     }
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {

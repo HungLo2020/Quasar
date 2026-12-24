@@ -262,3 +262,34 @@ fn a_folder_of_changes_comes_along_and_play_sees_what_is_not_saved() {
     assert_eq!(done["path"], "lands/land-2.terrain.json");
     assert!(is(p.height(100.0, 0.0), 15.0));
 }
+
+#[test]
+fn a_generator_is_picked_from_those_of_the_game() {
+    use quasar_editor::workbench::{generator_choices, property_rows};
+    use quasar_ui::property::PropertyValue;
+    let p = Project::new();
+    let value = p.editor.scene().get("land:Terrain").unwrap();
+    let mut rows = property_rows(p.editor.schema(), "land", "Terrain", value);
+    generator_choices(&p.editor, "land", &mut rows);
+    let row = rows.into_iter().find(|r| r.path.contains(".generator"));
+    let options = ["(flat)", "hills", "slope"].map(str::to_owned).to_vec();
+    let selected = 2;
+    let choice = PropertyValue::Choice { options, selected };
+    assert_eq!(row.unwrap().value, choice);
+}
+
+#[test]
+fn the_tools_are_there_for_a_scene_with_a_landscape() {
+    let mut p = Project::new();
+    let offered = |p: &Project| {
+        let tools = p.editor.plugins().tools.iter();
+        let tools = tools.filter(|t| t.useful.as_ref().is_none_or(|useful| useful(&p.editor)));
+        tools.map(|t| t.label.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(offered(&p), ["Landscape", "Plants"]);
+    let less = json!({"op": "remove_component", "id": "land", "component": "Foliage"});
+    p.act("edit", less);
+    assert_eq!(offered(&p), ["Landscape"]);
+    p.act("node.delete", json!({"ids": ["land"]}));
+    assert!(offered(&p).is_empty());
+}

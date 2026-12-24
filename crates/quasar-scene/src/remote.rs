@@ -32,6 +32,7 @@ impl Plugin for SceneRemotePlugin {
                 .or_else(|| nodes.iter().find(|(.., captured)| captured == id))
                 .ok_or_else(|| format!("no scene node '{id}'"))?;
             let mut out = quasar_reflect::reflect_entity(world, *entity);
+            out.append(&mut quasar_reflect::reflect_states(world, *entity));
             out.remove("SceneId");
             out.remove("Name");
             Ok(json!(out))

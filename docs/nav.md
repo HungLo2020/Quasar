@@ -66,6 +66,7 @@ a target. Any other agent moves its `Transform` directly.
 | `radius`, `height` | 0.4, 1.8 | The room it needs. Match them to the collider |
 | `step_height` | 0.3 | Highest step it walks up |
 | `max_slope` | 45 | Steepest slope, in degrees (3D) |
+| `max_depth` | 1 | Deepest water it walks into (3D) |
 | `stop_distance` | 0.5 | Distance at which it has arrived |
 | `avoid` | true | Steer around other agents |
 | `jump`, `climb` | 0, 0 | Take-off and climbing speed, 2D side view only |
@@ -94,11 +95,23 @@ setup is needed.
 - `max_slope` decides what is too steep. Give a `Character` a `max_slope` a few
   degrees above it.
 - Only plants with a `trunk` block the way.
-- Water is not an obstacle. Keep targets on dry land.
 - A very long path is found in parts: the agent sets off with the first and
   finds the next while it walks. It can be led into a deep dead end that way.
 - Without `Terrain::solid`, agents don't see the ground. Without
   `Foliage::solid`, they don't see the trunks.
+
+### Water
+
+With the features `water` and `physics-3d`, agents wade through
+[`Water`](outdoor-worlds.md) up to their `max_depth` and go around what is
+deeper, for example over a ford or a bridge. If the target is out in deep water,
+the agent is `Unreachable` and waits at the shore. One that fell into deep water walks
+out of it.
+
+- Set `max_depth` to about half the height of a small animal, or to 0 for one
+  that never gets its feet wet. A large number makes water no obstacle.
+- Waves don't count. When the water rises or sinks, agents replan.
+- `Water::depth` is where the water ends, so a cave below it stays dry.
 
 ### Settings
 
@@ -243,6 +256,10 @@ so they need no colliders. Put it again after a change, with the areas that
 changed. If the land has colliders too, answer `Thing::Land` for them in the
 closure.
 
+With the feature `water`, `Crowd::set_waters` tells the crowd about the
+`WaterSurface`s of `quasar-outdoors`. Call it with all of them before each
+`look_3d`.
+
 ### Grids from other data
 
 | Feature | |
@@ -255,7 +272,8 @@ closure.
 | `jobs` | `spawn_grid_path` runs a grid search on a [job pool](jobs.md) |
 
 In the `quasar` crate the features `physics-2d` and `physics-3d` turn on the
-crowd, and `terrain` with `physics-3d` its landscapes. For the others, depend on `quasar-nav` directly.
+crowd, and with `physics-3d`, `terrain` adds landscapes to it and `water` seas, lakes
+and rivers. For the others, depend on `quasar-nav` directly.
 
 ## Limits
 

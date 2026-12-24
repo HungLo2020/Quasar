@@ -395,8 +395,13 @@ fn find_level<'a>(
 
 /// Nodes the viewport shows: those with a `Transform` in the level at hand,
 /// by world transform. A `hidden` node hides what is below it too.
-pub fn shown(scene: &Scene, hidden: &[String], level: Option<&str>) -> BTreeMap<String, Xform> {
-    let mut world = xform::world_transforms(scene);
+pub fn shown(
+    scene: &Scene,
+    bones: &xform::Bones,
+    hidden: &[String],
+    level: Option<&str>,
+) -> BTreeMap<String, Xform> {
+    let mut world = xform::world_transforms_on(scene, bones);
     let index = xform::node_index(scene);
     if !levels(scene).is_empty() {
         let node = |id: &str| index.get(id).copied();
@@ -930,6 +935,7 @@ impl GizmoDrag {
 /// its nodes): what the viewport draws during a gizmo drag.
 pub fn preview(
     scene: &Scene,
+    bones: &xform::Bones,
     world: &BTreeMap<String, Xform>,
     action: &EditorAction,
 ) -> BTreeMap<String, Xform> {
@@ -945,7 +951,7 @@ pub fn preview(
         let Some(node) = nodes.get(&id) else {
             continue;
         };
-        let parent = xform::parent_world(&nodes, node);
+        let parent = xform::parent_world_on(&nodes, bones, node);
         let mut own = nodes.local(&id).unwrap_or_default();
         action.transform(&mut own, &parent);
         let mut moved = BTreeMap::from([(id.clone(), parent.then(&own))]);
@@ -953,6 +959,7 @@ pub fn preview(
             let above = nodes.get(&below).and_then(|n| n.parent.as_ref());
             let above = above.and_then(|p| moved.get(p)).copied();
             let own = nodes.local(&below).unwrap_or_default();
+            let own = bones.get(&below).map_or(own, |bone| bone.then(&own));
             moved.insert(below, above.unwrap_or_default().then(&own));
         }
         for (id, x) in moved {
@@ -1239,7 +1246,7 @@ mod tests {
             });
         }
         let shown = |hidden: &str| {
-            let world = shown(&scene, &[hidden.to_owned()], None);
+            let world = shown(&scene, &Default::default(), &[hidden.to_owned()], None);
             world.into_keys().collect::<String>()
         };
         assert_eq!(shown("a"), "d");

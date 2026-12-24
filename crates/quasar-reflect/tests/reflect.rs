@@ -19,6 +19,38 @@ struct Weather {
 #[derive(Component, Serialize, Deserialize, Debug, PartialEq)]
 struct Wrapper<T>(T);
 
+#[derive(Component, Serialize)]
+struct Progress {
+    way: f32,
+}
+
+#[test]
+fn states_can_only_be_read() {
+    let (mut world, mob) = world();
+    let mut types = world.resource_mut::<TypeRegistry>();
+    types.register_state::<Progress>();
+    assert_eq!(types.get("Progress").unwrap().kind(), Kind::State);
+    assert!(types.prepare("Progress", json!({"way": 1.0})).is_err());
+    world.entity_mut(mob).insert(Progress { way: 0.5 });
+    assert_eq!(reflect_get(&world, mob, "Progress.way"), Ok(json!(0.5)));
+    assert!(reflect_set(&mut world, mob, "Progress.way", json!(1.0)).is_err());
+    assert!(reflect_remove(&mut world, mob, "Progress").is_err());
+    // It is no part of a scene.
+    assert!(!reflect_entity(&world, mob).contains_key("Progress"));
+    let states = reflect_states(&world, mob);
+    assert_eq!(states.keys().collect::<Vec<_>>(), ["Progress"]);
+
+    // A game's own component goes before a state of the same name.
+    mod own {
+        #[derive(super::Component, super::Serialize, super::Deserialize)]
+        pub struct Progress;
+    }
+    let mut types = world.resource_mut::<TypeRegistry>();
+    types.register_component::<own::Progress>();
+    types.register_state::<Progress>();
+    assert_eq!(types.get("Progress").unwrap().kind(), Kind::Component);
+}
+
 fn world() -> (World, Entity) {
     let mut world = World::new();
     world.init_resource::<TypeRegistry>();

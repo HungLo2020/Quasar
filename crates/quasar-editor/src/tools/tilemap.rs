@@ -276,6 +276,10 @@ impl EditorPlugin for TilemapPlugin {
         editor.add_tool(
             ViewportTool::new(TOOL, "Tiles", gesture)
                 .for_component("TileMap")
+                .useful_when(|editor| {
+                    let mut nodes = editor.scene().nodes.iter();
+                    active(editor).is_some() || nodes.any(|n| n.components.contains_key("TileMap"))
+                })
                 .with_paint(paint)
                 .with_animation(animation),
         );

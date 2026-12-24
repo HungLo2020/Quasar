@@ -326,7 +326,7 @@ pub(super) fn build(
     let scale = ui.scale().max(1e-3);
     let room = (rect.height / scale - MENU_HEIGHT - 40.0 - row * 2.0).max(row);
     let shown = (room / row).min(rows.len().max(1) as f32).floor();
-    let width = 420.0_f32.min(rect.width / scale - 16.0);
+    let width = 600.0_f32.min(rect.width / scale - 16.0);
     let panel = ui.add_root(
         vstack(4.0, Edges::all(6.0)),
         LayoutItem {

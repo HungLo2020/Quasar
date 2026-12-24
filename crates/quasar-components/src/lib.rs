@@ -215,6 +215,7 @@ impl Plugin for ComponentsPlugin {
             .with_default::<ReflectionProbe>()
             .register_component::<Animation>()
             .with_default::<Animation>()
+            .register_state::<AnimationState>()
             .register_component::<AnimationLayers>()
             .with_default::<AnimationLayers>()
             .register_component::<AnimationEvents>()

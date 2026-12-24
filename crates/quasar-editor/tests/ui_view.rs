@@ -36,6 +36,8 @@ impl Window {
             let mut app = App::new();
             app.insert_resource(root.clone());
             app.add_plugins(StandardRenderPlugin::default());
+            #[cfg(feature = "terrain")]
+            app.add_plugins(quasar_systems::terrain::TerrainPlugin);
             app
         });
         let registry = make()
@@ -334,4 +336,82 @@ fn tiles_show_in_the_scene_as_they_are_painted() {
     let undo = ActionRequest::new("undo", json!({}));
     w.editor.perform(undo).unwrap();
     assert_eq!(color(&mut w), [false, true, false]);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn handles_of_what_is_on_a_bone_are_at_the_bone() {
+    let assets = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../quasar-assets/tests/fixtures"
+    );
+    // Turned, so that a mix-up of the world and the model shows.
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let scene = json!({"format": 1, "name": "level", "nodes": [
+        {"id": "bar", "components": {
+            "Transform": {"translation": [3.0, 0.0, 0.0], "rotation": [0.0, half, 0.0, half]},
+            "Mesh": {"shape": {"model": "skinned_bar.gltf"}}}},
+        {"id": "hat", "parent": "bar", "components": {
+            "Transform": {"translation": [0.5, 0.0, 0.0]},
+            "OnBone": {"bone": "tip"}, "Mesh": {}}},
+        {"id": "feather", "parent": "hat", "components": {
+            "Transform": {"translation": [0.0, 1.0, 0.0]}}},
+        {"id": "lost", "parent": "bar", "components": {
+            "Transform": {}, "OnBone": {"bone": "tail"}}}
+    ]});
+    let scene = Scene::from_text(&scene.to_string()).unwrap();
+    let mut window = Window::open(scene, std::path::Path::new(assets));
+    for _ in 0..200 {
+        window.draw("bones.png");
+        window.mouse([0.0; 2], false, false);
+        if !window.editor.bones().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let place = |w: &Window, id: &str| w.bench.world(&w.editor)[id].translation;
+    let near = |a: [f32; 3], b: [f32; 3]| {
+        let far = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+        assert!(far.fold(0.0, f32::max) < 2e-3, "{a:?} is not {b:?}");
+    };
+    near(place(&window, "hat"), [3.0, 1.0, -0.5]);
+    near(place(&window, "feather"), [3.0, 2.0, -0.5]);
+    near(place(&window, "lost"), [3.0, 0.0, 0.0]);
+    // Another look finds the same place, also after an edit.
+    let bones = window.editor.bones().clone();
+    let action = quasar_editor::EditorAction::Translate {
+        ids: Some(vec!["hat".into()]),
+        delta: [1.0, 0.0, 0.0],
+    };
+    window.editor.act(action).unwrap();
+    for _ in 0..3 {
+        window.draw("bones.png");
+        window.mouse([0.0; 2], false, false);
+    }
+    assert_eq!(*window.editor.bones(), bones);
+    near(place(&window, "hat"), [4.0, 1.0, -0.5]);
+    let own = window.editor.scene().get("hat:Transform.translation");
+    let own: [f32; 3] = serde_json::from_value(own.unwrap().clone()).unwrap();
+    near(own, [0.5, 0.0, 1.0]);
+}
+
+#[cfg(feature = "terrain")]
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn what_is_wrong_with_a_landscape_is_said_in_the_viewport() {
+    let scene = json!({"format": 1, "name": "level", "nodes": [
+        {"id": "land", "components": {"Transform": {}, "Terrain": {"generator": "moon"}}}
+    ]});
+    let scene = Scene::from_text(&scene.to_string()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut window = Window::open(scene, dir.path());
+    (window.bench).prepare(&window.editor, SCREEN, 1.0, &MonospaceMeasure);
+    let target = OffscreenTarget::new(&window.gpu, 1600, 900).unwrap();
+    let (view, bench, editor) = (&mut window.view, &window.bench, &window.editor);
+    target
+        .render(&window.gpu, |gpu, t| view.commands(gpu, t, bench, editor))
+        .unwrap();
+    target.release(&window.gpu).unwrap();
+    let wrong = window.view.scene_error().unwrap_or_default();
+    assert_eq!(wrong, "land: no generator is called moon");
 }

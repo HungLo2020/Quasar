@@ -131,9 +131,9 @@ pub(super) struct Able {
 
 impl Able {
     /// To look it up by.
-    pub fn key(&self) -> [u32; 12] {
-        let mut key = [0; 12];
-        key[..6].copy_from_slice(&self.fit.key());
+    pub fn key(&self) -> [u32; 13] {
+        let mut key = [0; 13];
+        key[..7].copy_from_slice(&self.fit.key());
         let own = [
             self.speed,
             self.jump,
@@ -142,7 +142,7 @@ impl Able {
             self.climb,
             self.step,
         ];
-        key[6..].copy_from_slice(&own.map(f32::to_bits));
+        key[7..].copy_from_slice(&own.map(f32::to_bits));
         key
     }
 }

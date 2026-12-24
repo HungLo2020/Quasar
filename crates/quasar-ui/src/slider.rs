@@ -63,14 +63,32 @@ impl Ui {
         })
     }
 
-    /// After a click or Tab has moved the focus to `id`.
-    pub(crate) fn focused_directly(&mut self, id: NodeId) {
+    /// After a click or Tab has moved the focus to `id`, `fresh` if it was
+    /// elsewhere. Returns whether that selected its text.
+    pub(crate) fn focused_directly(&mut self, id: NodeId, fresh: bool) -> bool {
         if let Some(node) = self.nodes.get(&id)
             && matches!(node.widget, Widget::Slider { .. })
             && node.slider.keys == (SliderKeys::WhileEditing { on_focus: true })
         {
             self.slider_editing = Some(id);
         }
+        let time = self.time;
+        if let Some(node) = self
+            .nodes
+            .get_mut(&id)
+            .filter(|n| fresh && n.select_on_focus)
+            && let Widget::TextInput {
+                text,
+                cursor,
+                anchor,
+                ..
+            } = &mut node.widget
+        {
+            (*anchor, *cursor) = (0, text.chars().count());
+            node.caret_epoch = time;
+            return true;
+        }
+        false
     }
 
     /// The size of the handle of a slider with pictures, in `rect`.

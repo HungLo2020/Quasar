@@ -364,6 +364,7 @@ impl PlayHost for GamePlay {
         let mut q = world.query::<(Entity, &SceneId)>();
         let entity = q.iter(world).find(|(_, s)| s.0 == path).map(|(e, _)| e)?;
         let mut out = quasar_reflect::reflect_entity(world, entity);
+        out.append(&mut quasar_reflect::reflect_states(world, entity));
         out.remove("SceneId");
         out.remove("Name");
         Some(out)

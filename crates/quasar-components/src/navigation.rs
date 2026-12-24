@@ -64,6 +64,9 @@ pub struct Agent {
     pub step_height: f32,
     /// The steepest slope it can walk on, in degrees. Not used in 2D.
     pub max_slope: f32,
+    /// The deepest [`Water`](crate::Water) it walks into, in world units. One
+    /// that is in deeper water gets out of it. Only used in 3D.
+    pub max_depth: f32,
     /// How fast it takes off when it jumps, in world units a second; 0 never
     /// jumps. Only used in 2D seen from the side, like the next two.
     pub jump: f32,
@@ -86,6 +89,7 @@ impl Default for Agent {
             height: 1.8,
             step_height: 0.3,
             max_slope: 45.0,
+            max_depth: 1.0,
             jump: 0.0,
             max_drop: 10.0,
             climb: 0.0,
@@ -136,7 +140,7 @@ pub enum AgentStatus {
 }
 
 /// How an [`Agent`] is doing, updated every tick.
-#[derive(Component, Clone, Debug, Default, PartialEq)]
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize)]
 pub struct AgentState {
     pub status: AgentStatus,
     /// Where it is going.

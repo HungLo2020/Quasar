@@ -17,7 +17,7 @@ pub(super) struct SideWalker {
     goal: Vec3,
     version: u64,
     /// What it could do then, as [`Able::key`].
-    able: [u32; 12],
+    able: [u32; 13],
     asked: Option<u64>,
     lost: bool,
     /// It is not where the route says, so it needs another.

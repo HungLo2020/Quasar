@@ -373,7 +373,7 @@ impl Default for Character {
 }
 
 /// How a [`Character`]'s last tick went.
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct CharacterState {
     pub on_ground: bool,
     /// It holds on to a ladder.

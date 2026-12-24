@@ -16,6 +16,8 @@ crowd3d = ["crowd", "quasar-physics/dim3"]
 crowd = ["dep:quasar-physics", "quasar-physics/dynamics", "dep:quasar-jobs", "dep:quasar-math"]
 # Landscapes that agents of `crowd3d` find their way across.
 terrain = ["crowd3d", "dep:quasar-terrain"]
+# Seas, lakes and rivers that they keep out of.
+water = ["crowd3d", "dep:quasar-outdoors"]
 jobs = ["dep:quasar-jobs"]
 spatial = ["dep:quasar-spatial"]
 tilemap = ["dep:quasar-tilemap"]
@@ -30,6 +32,7 @@ quasar-jobs = { workspace = true, optional = true }
 quasar-spatial = { workspace = true, optional = true }
 quasar-voxel = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
+quasar-outdoors = { workspace = true, optional = true }
 quasar-terrain = { workspace = true, optional = true }
 quasar-tilemap = { path = "../quasar-tilemap", optional = true, default-features = false }
 

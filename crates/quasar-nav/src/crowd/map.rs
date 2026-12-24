@@ -26,6 +26,9 @@ pub(super) fn bounds(at: (i32, i32), cell: f32, room: f32) -> ([f32; 2], [f32; 2
     (least, least.map(|v| v + size + 2.0 * room))
 }
 
+/// See [`Fit::key`].
+pub(super) type FitKey = [u32; 7];
+
 /// Everything about an agent that says where it fits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Fit {
@@ -34,18 +37,21 @@ pub(super) struct Fit {
     pub step: f32,
     /// Radians.
     pub slope: f32,
+    /// The deepest water it goes into.
+    pub wade: f32,
     /// The collision layers it is in and those it meets.
     pub layers: [u32; 2],
 }
 
 impl Fit {
     /// To look it up by.
-    pub fn key(&self) -> [u32; 6] {
+    pub fn key(&self) -> FitKey {
         [
             self.radius.to_bits(),
             self.height.to_bits(),
             self.step.to_bits(),
             self.slope.to_bits(),
+            self.wade.to_bits(),
             self.layers[0],
             self.layers[1],
         ]
@@ -63,6 +69,8 @@ pub(super) struct Tile {
     /// Where each column's floors start; one more for the end.
     starts: Vec<u32>,
     floors: Vec<f32>,
+    /// Which floors are too deep under water. Empty when none is.
+    deep: Vec<bool>,
 }
 
 impl Tile {
@@ -83,9 +91,32 @@ impl Tile {
         tile
     }
 
-    fn floors(&self, column: (i32, i32)) -> &[f32] {
+    /// Marks the floors for which `deep` is true.
+    #[cfg(feature = "water")]
+    pub fn flood(&mut self, at: (i32, i32), cell: f32, deep: impl Fn(Vec3) -> bool) {
+        let mut marks = Vec::with_capacity(self.floors.len());
+        for i in 0..TILE * TILE {
+            let column = (at.0 * TILE + i % TILE, at.1 * TILE + i / TILE);
+            let [x, z] = middle(column, cell);
+            let floors = self.floors(column).iter();
+            marks.extend(floors.map(|y| deep(Vec3::new(x, *y, z))));
+        }
+        if marks.contains(&true) {
+            self.deep = marks;
+        }
+    }
+
+    fn range(&self, column: (i32, i32)) -> std::ops::Range<usize> {
         let i = (column.0.rem_euclid(TILE) + column.1.rem_euclid(TILE) * TILE) as usize;
-        &self.floors[self.starts[i] as usize..self.starts[i + 1] as usize]
+        self.starts[i] as usize..self.starts[i + 1] as usize
+    }
+
+    fn floors(&self, column: (i32, i32)) -> &[f32] {
+        &self.floors[self.range(column)]
+    }
+
+    fn is_deep(&self, column: (i32, i32), floor: usize) -> bool {
+        !self.deep.is_empty() && self.deep[self.range(column).start + floor]
     }
 }
 
@@ -208,8 +239,8 @@ impl Map {
     /// agent can be.
     pub fn route(&self, from: Vec3, to: Vec3, most: usize) -> Option<Route> {
         let view = self.view();
-        let start = view.near(from, 2.0)?;
-        let goal = view.near(to, 4.0);
+        let start = view.near(from, 2.0, true)?;
+        let goal = view.near(to, 4.0, false);
         // The shortest way over a grid, when nothing is in between; a little
         // more finds a way close to the shortest several times sooner.
         let (end, height) = match goal {
@@ -298,6 +329,18 @@ struct View<'a> {
 
 impl View<'_> {
     fn with<R>(&self, column: (i32, i32), f: impl FnOnce(&[f32]) -> R) -> R {
+        self.with_tile(column, |tile| f(tile.floors(column)))
+    }
+
+    /// Whether a place is too deep under water: agents get out of there, but
+    /// don't go in.
+    fn is_deep(&self, spot: Spot) -> bool {
+        self.with_tile(spot.column, |tile| {
+            tile.is_deep(spot.column, usize::from(spot.floor))
+        })
+    }
+
+    fn with_tile<R>(&self, column: (i32, i32), f: impl FnOnce(&Tile) -> R) -> R {
         let at = (column.0.div_euclid(TILE), column.1.div_euclid(TILE));
         let mut tiles = self.tiles.borrow_mut();
         let tile = tiles.entry(at).or_insert_with(|| {
@@ -308,13 +351,14 @@ impl View<'_> {
                     Arc::new(Tile {
                         starts: vec![0; (TILE * TILE + 1) as usize],
                         floors: Vec::new(),
+                        deep: Vec::new(),
                     })
                 })
             } else {
                 self.map.tile(at)
             }
         });
-        f(tile.floors(column))
+        f(tile)
     }
 
     fn column(&self, at: [f32; 2]) -> (i32, i32) {
@@ -344,9 +388,10 @@ impl View<'_> {
     }
 
     /// The place to stand nearest to `at`, up to `reach` times the agent's
-    /// radius away.
-    fn near(&self, at: Vec3, reach: f32) -> Option<Spot> {
-        if let Some(spot) = self.under(at) {
+    /// radius away. Under deep water only if `deep`.
+    fn near(&self, at: Vec3, reach: f32, deep: bool) -> Option<Spot> {
+        let fits = |spot: &Spot| deep || !self.is_deep(*spot);
+        if let Some(spot) = self.under(at).filter(fits) {
             return Some(spot);
         }
         let (at, height) = flatten(self.map.flat, at);
@@ -361,7 +406,7 @@ impl View<'_> {
                 if best.is_some_and(|(least, _)| far >= least) {
                     continue;
                 }
-                if let Some(spot) = self.below(column, height) {
+                if let Some(spot) = self.below(column, height).filter(fits) {
                     best = Some((far, spot));
                 }
             }
@@ -391,15 +436,19 @@ impl View<'_> {
     /// One step to a column that touches this one, not cutting corners.
     fn step(&self, from: (Spot, f32), dx: i32, dz: i32) -> Option<(Spot, f32)> {
         let (x, z) = from.0.column;
-        if dx != 0 && dz != 0 {
+        let to = if dx != 0 && dz != 0 {
             let a = self.beside((x + dx, z), from.1)?;
             let b = self.beside((x, z + dz), from.1)?;
             let to = self.beside((x + dx, z + dz), a.1)?;
             let other = self.beside((x + dx, z + dz), b.1)?;
-            (to.0 == other.0).then_some(to)
+            if to.0 != other.0 {
+                return None;
+            }
+            to
         } else {
-            self.beside((x + dx, z + dz), from.1)
-        }
+            self.beside((x + dx, z + dz), from.1)?
+        };
+        (!self.is_deep(to.0) || self.is_deep(from.0)).then_some(to)
     }
 
     /// Goes straight to a column, and returns the floor it ends on.

@@ -62,10 +62,12 @@ mod three;
 mod two;
 #[cfg(feature = "crowd2d")]
 mod walker;
+#[cfg(feature = "water")]
+mod water;
 
 #[cfg(feature = "terrain")]
 pub use land::Landscape;
-use map::{Fit, Ground, Map, Route, flatten, raise};
+use map::{Fit, FitKey, Ground, Map, Route, flatten, raise};
 use quasar_jobs::{JobError, JobHandle, JobPool};
 use quasar_math::{Vec2, Vec3};
 use std::collections::{BTreeMap, HashMap};
@@ -121,6 +123,9 @@ pub struct Abilities {
     pub step_height: f32,
     /// The steepest slope it can walk on, in degrees. Not used in 2D.
     pub max_slope: f32,
+    /// The deepest water it walks into. One that is in deeper water gets out
+    /// of it. Only used in 3D.
+    pub max_depth: f32,
     /// How fast it takes off when it jumps, in world units a second; 0 never
     /// jumps. Only used in 2D seen from the side, like the next two.
     pub jump: f32,
@@ -142,6 +147,7 @@ impl Default for Abilities {
             height: 1.8,
             step_height: 0.3,
             max_slope: 45.0,
+            max_depth: 1.0,
             jump: 0.0,
             max_drop: 10.0,
             climb: 0.0,
@@ -282,18 +288,20 @@ pub struct Crowd<K> {
     ground: Option<Arc<dyn Ground>>,
     #[cfg(feature = "terrain")]
     lands: land::Lands,
-    /// Where landscapes changed since the last look.
-    #[cfg(feature = "terrain")]
+    #[cfg(feature = "water")]
+    waters: water::Waters,
+    /// Where landscapes and waters changed since the last look.
+    #[cfg(any(feature = "terrain", feature = "water"))]
     reshaped: Areas,
     /// By [`Fit::key`].
-    maps: HashMap<[u32; 6], Arc<Map>>,
+    maps: HashMap<FitKey, Arc<Map>>,
     /// Goes up when the world changes.
     version: u64,
     tick: u64,
     walkers: BTreeMap<K, Walker>,
     /// For agents in worlds seen from the side, by [`side::Able::key`].
     #[cfg(feature = "crowd2d")]
-    sides: HashMap<[u32; 12], Arc<side::Side>>,
+    sides: HashMap<[u32; 13], Arc<side::Side>>,
     #[cfg(feature = "crowd2d")]
     side_walkers: BTreeMap<K, walker::SideWalker>,
     flat: bool,
@@ -311,7 +319,9 @@ impl<K> Default for Crowd<K> {
             ground: None,
             #[cfg(feature = "terrain")]
             lands: Default::default(),
-            #[cfg(feature = "terrain")]
+            #[cfg(feature = "water")]
+            waters: Default::default(),
+            #[cfg(any(feature = "terrain", feature = "water"))]
             reshaped: Areas::new(),
             maps: HashMap::new(),
             version: 0,
@@ -349,7 +359,7 @@ struct Walker {
     lift: Option<f32>,
     velocity: Vec2,
     /// The map it is on, by [`Fit::key`].
-    map: [u32; 6],
+    map: FitKey,
     /// It was told to move, so it has to be told to stop.
     driven: bool,
 }
@@ -427,12 +437,14 @@ impl<K: Copy + Ord> Crowd<K> {
     }
 
     /// All numbers got smaller by `by`. What is known of the ground is
-    /// looked at again, and landscapes have to be put again; until then
+    /// looked at again, and landscapes and waters have to be put again; until then
     /// everyone goes on along their way.
     pub fn shift(&mut self, by: Vec3) {
         (self.watch, self.ground) = (None, None);
         #[cfg(feature = "terrain")]
         self.lands.clear();
+        #[cfg(feature = "water")]
+        self.waters.clear();
         self.maps.clear();
         self.version += 1;
         for walker in self.walkers.values_mut() {
@@ -481,7 +493,7 @@ impl<K: Copy + Ord> Crowd<K> {
             return;
         };
         let changed = watch.look(physics, scene);
-        #[cfg(feature = "terrain")]
+        #[cfg(any(feature = "terrain", feature = "water"))]
         let changed = match std::mem::take(&mut self.reshaped) {
             reshaped if reshaped.is_empty() => changed,
             mut reshaped => {
@@ -493,6 +505,8 @@ impl<K: Copy + Ord> Crowd<K> {
             let ground = watch.standing(
                 #[cfg(feature = "terrain")]
                 self.lands.clone(),
+                #[cfg(feature = "water")]
+                self.waters.clone(),
             );
             self.renew(ground, &changed);
         }
@@ -512,6 +526,19 @@ impl<K: Copy + Ord> Crowd<K> {
     #[cfg(feature = "terrain")]
     pub fn remove_land(&mut self, id: u64) {
         self.reshaped.extend(self.lands.remove(id));
+    }
+
+    /// Says which waters there are, each with a number of its owner, for
+    /// agents in 3D: they stay out of what is deeper than their
+    /// [`max_depth`](Abilities::max_depth). Waves don't count. Meant to be
+    /// called before every [`look_3d`](Self::look_3d); only what moved is
+    /// looked at again.
+    #[cfg(feature = "water")]
+    pub fn set_waters<'a>(
+        &mut self,
+        waters: impl IntoIterator<Item = (u64, &'a quasar_outdoors::WaterSurface)>,
+    ) {
+        self.reshaped.extend(self.waters.set(waters));
     }
 
     /// Brings the maps up to date with the ground.
@@ -681,6 +708,7 @@ fn fit(can: &Abilities, layers: [u32; 2]) -> Fit {
         height: or(can.height, 1.8).max(radius * 0.1),
         step: or(can.step_height, 0.3).max(0.0),
         slope: or(can.max_slope, 45.0).clamp(0.0, 80.0).to_radians(),
+        wade: or(can.max_depth, f32::MAX).max(0.0),
         layers,
     }
 }

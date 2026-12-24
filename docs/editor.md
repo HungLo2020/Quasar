@@ -105,7 +105,8 @@ the `[build]` section from its `.cargo/config.toml`.
 | Profiler, Memory | What the editor itself uses |
 
 Tools such as Tiles, Sprites, Particles and Material have panels of their own,
-beside the Console.
+beside the Console. Tools for the viewport are in the toolbar when the scene has
+something for them, such as a landscape or a tile map.
 
 **Ctrl+Shift+P** or **F1** opens the command palette, which finds every action by
 name. Help > Keyboard shortcuts lists all keys. On macOS, use Cmd for Ctrl. The
@@ -159,7 +160,7 @@ components.
 The inspector shows every field of every component on the selected node. Fields
 that the scene file leaves out show their defaults.
 
-- Type a number and press Enter, or drag its label sideways to change it. Hold
+- Click a number, type another and press Enter, or drag its label sideways to change it. Hold
   Shift for small steps. Rotations are in degrees here (the file has a
   quaternion).
 - Click a color for the picker. **Strength** above 1 makes glowing materials

@@ -107,7 +107,11 @@ impl Tools<'_> {
             let on = state.camera.mode == mode;
             self.toggle(group, label, label, on, EditorAction::ViewMode { mode });
         }
-        let tools = &editor.plugins().tools;
+        let tools = editor.plugins().tools.iter().filter(|tool| {
+            let active = state.tool.as_ref() == Some(&tool.id);
+            active || tool.useful.as_ref().is_none_or(|useful| useful(editor))
+        });
+        let tools: Vec<_> = tools.collect();
         if !tools.is_empty() {
             let group = self.group();
             let none = EditorAction::ToolSelect { tool: None };

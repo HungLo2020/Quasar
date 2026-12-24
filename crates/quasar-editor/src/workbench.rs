@@ -66,6 +66,8 @@ use dialogs::{
 use floats::FloatSurface;
 pub use floats::FloatWindow;
 use inspector::asset_edit;
+#[cfg(feature = "terrain")]
+pub use inspector::generator_choices;
 pub use inspector::{clip_choices, property_request, property_rows};
 use layout::new_dock;
 pub use layout::{
@@ -308,6 +310,8 @@ pub struct Workbench {
     camera_preview: Option<CameraState>,
     ui_preview: Option<crate::ui_view::UiMove>,
     flat_view: std::cell::RefCell<crate::flat::FlatView>,
+    /// Where bones are now, until the editor knows.
+    bones: std::cell::RefCell<Option<xform::Bones>>,
     size_preview: Option<crate::flat::FlatSize>,
     /// The flat thing under the pointer.
     over: Option<String>,
@@ -415,6 +419,7 @@ impl Workbench {
             camera_preview: None,
             ui_preview: None,
             flat_view: Default::default(),
+            bones: Default::default(),
             size_preview: None,
             over: None,
             band: None,
@@ -1064,6 +1069,9 @@ impl Workbench {
         }
         self.rect = rect;
         self.scale = scale;
+        if let Some(bones) = self.bones.take() {
+            editor.set_bones(bones);
+        }
         // A visible Profiler or Memory panel refreshes twice a second.
         self.stats_age += dt;
         if self.stats_age >= 0.5 {

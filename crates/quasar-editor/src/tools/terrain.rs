@@ -33,15 +33,15 @@ use quasar_math::Vec3;
 use quasar_runtime::App;
 use quasar_runtime::prelude::PreTick;
 use quasar_systems::foliage::TerrainPlants;
-use quasar_systems::terrain::TerrainLand;
+use quasar_systems::terrain::{TerrainGenerators, TerrainLand};
 use quasar_terrain::{Brush, Changes, Land, PlantKinds, Plants, Squares, Stroke};
 use quasar_ui::property::PropertyValue;
 use serde_json::{Map, Value, json};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
 pub const SCULPT: &str = "terrain.sculpt";
@@ -211,6 +211,23 @@ fn target(editor: &Editor, args: &Value) -> Result<String, String> {
         [only] => Ok(only.clone()),
         _ => Err("the scene has several landscapes: name a 'node'".into()),
     }
+}
+
+/// The names of the game's generators. An extension of the [`Editor`].
+struct Generators(OnceLock<Vec<String>>);
+
+/// What a `Terrain`'s `generator` can be, besides empty.
+pub fn generators(editor: &Editor) -> Vec<String> {
+    let names = || {
+        let Some(game) = editor.extension::<GameApp>() else {
+            return Vec::new();
+        };
+        let mut app = (game.0)();
+        let all = app.world_mut().get_resource_or_init::<TerrainGenerators>();
+        all.names().map(str::to_owned).collect()
+    };
+    let known = editor.extension::<Generators>();
+    known.map_or_else(Vec::new, |known| known.0.get_or_init(names).clone())
 }
 
 /// Where the middle of a node's landscape is.
@@ -911,6 +928,18 @@ pub(crate) fn show(
     changed
 }
 
+/// What is wrong with the files of a landscape in the viewport's world, if
+/// anything is.
+#[cfg(feature = "gui")]
+pub(crate) fn problem(world: &World, entities: &BTreeMap<String, Entity>) -> Option<String> {
+    entities.iter().find_map(|(node, entity)| {
+        let land = world.get::<TerrainLand>(*entity).map(|l| l.problems());
+        let plants = world.get::<TerrainPlants>(*entity).map(|p| p.problems());
+        let mut all = land.into_iter().chain(plants).flatten();
+        all.next().map(|problem| format!("{node}: {problem}"))
+    })
+}
+
 /// What [`show`] gave the viewport last.
 #[cfg(feature = "gui")]
 #[derive(Default)]
@@ -1027,6 +1056,7 @@ impl EditorPlugin for TerrainPlugin {
 
     fn build(&self, editor: &mut Editor) -> Result<(), String> {
         editor.set_extension(Lands::default());
+        editor.set_extension(Generators(OnceLock::new()));
         for part in [Part::Ground, Part::Plants] {
             let load = |_: &Path, bytes: &[u8]| {
                 let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
@@ -1103,10 +1133,15 @@ impl EditorPlugin for TerrainPlugin {
         )?;
         editor.add_tool(
             ViewportTool::new(SCULPT, "Landscape", |e, i| gesture(e, i, SCULPT))
+                .useful_when(|e| !nodes(e).is_empty())
                 .with_paint(|e, v, i| paint(e, v, i, SCULPT)),
         );
         editor.add_tool(
             ViewportTool::new(PLANT, "Plants", |e, i| gesture(e, i, PLANT))
+                .useful_when(|e| {
+                    let mut nodes = e.scene().nodes.iter();
+                    nodes.any(|n| n.components.contains_key("Foliage"))
+                })
                 .with_paint(|e, v, i| paint(e, v, i, PLANT)),
         );
         editor.add_panel(Panel::new("Landscape", panel));

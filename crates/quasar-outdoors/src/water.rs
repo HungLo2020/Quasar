@@ -243,14 +243,22 @@ impl WaterSurface {
     /// How far under the surface a point is; nothing where there is no water
     /// above it.
     pub fn depth(&self, p: Vec3) -> f32 {
+        self.under(p, || self.wave(p.x, p.z)[0])
+    }
+
+    /// The same without waves.
+    pub fn still_depth(&self, p: Vec3) -> f32 {
+        self.under(p, || 0.0)
+    }
+
+    fn under(&self, p: Vec3, wave: impl FnOnce() -> f32) -> f32 {
         let Some((level, _)) = self.still(p.x, p.z) else {
             return 0.0;
         };
-        let deep = level + self.wave(p.x, p.z)[0] - p.y;
         if self.depth > 0.0 && level - p.y > self.depth {
             return 0.0;
         }
-        deep.max(0.0)
+        (level + wave() - p.y).max(0.0)
     }
 }
 

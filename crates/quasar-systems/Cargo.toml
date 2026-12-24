@@ -45,7 +45,7 @@ terrain = ["dep:quasar-terrain", "dep:quasar-math", "dep:quasar-jobs", "quasar-n
 # `Sky`, `DayTime` and `Atmosphere`.
 sky = ["dep:quasar-outdoors"]
 # `Water`: waves, and what floats on them with 3D physics.
-water = ["dep:quasar-math", "dep:quasar-outdoors"]
+water = ["dep:quasar-math", "dep:quasar-outdoors", "quasar-nav?/water"]
 # `VoxelWorld`: blocks that load, light and mesh around the camera.
 voxel = [
     "dep:quasar-jobs",

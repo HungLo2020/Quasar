@@ -93,7 +93,7 @@ pub(super) enum Drag {
     },
 }
 
-pub(super) type WorldKey = ((u64, u64), Vec<String>, Option<String>);
+pub(super) type WorldKey = ((u64, u64), Vec<String>, Option<String>, xform::Bones);
 pub(super) type SharedWorld = std::sync::Arc<BTreeMap<String, Xform>>;
 
 fn apply_camera(cam: &mut CameraState, action: &EditorAction) {
@@ -147,6 +147,14 @@ impl Workbench {
     /// the window goes on drawing (hosts that draw it).
     pub fn set_loading(&self, loading: bool) {
         self.loading.set(loading);
+    }
+
+    /// Tells where the bones are that nodes follow (hosts that draw the
+    /// models). Returns whether they are elsewhere than before.
+    pub fn set_bones(&self, editor: &Editor, bones: xform::Bones) -> bool {
+        let new = bones != *editor.bones();
+        *self.bones.borrow_mut() = new.then_some(bones);
+        new
     }
 
     /// Tells where the game's on-screen UI is (hosts that draw it).
@@ -349,10 +357,15 @@ impl Workbench {
             let ids = Some(vec![size.id.clone()]);
             let delta = xform::sub(size.middle, at.translation);
             let to = EditorAction::Translate { ids, delta };
-            return std::sync::Arc::new(view::preview(editor.scene(), &world, &to));
+            return std::sync::Arc::new(view::preview(editor.scene(), editor.bones(), &world, &to));
         }
         match &self.preview {
-            Some(action) => std::sync::Arc::new(view::preview(editor.scene(), &world, action)),
+            Some(action) => std::sync::Arc::new(view::preview(
+                editor.scene(),
+                editor.bones(),
+                &world,
+                action,
+            )),
             None => world,
         }
     }
@@ -365,6 +378,7 @@ impl Workbench {
             editor.scene_key(),
             state.hidden.clone(),
             state.level.clone(),
+            editor.bones().clone(),
         );
         let mut cache = self.world_cache.borrow_mut();
         if let Some((k, world)) = cache.as_ref()
@@ -373,7 +387,12 @@ impl Workbench {
             return world.clone();
         }
         let scene = editor.live_scene().unwrap_or(editor.scene());
-        let world = std::sync::Arc::new(view::shown(scene, &state.hidden, state.level.as_deref()));
+        let world = std::sync::Arc::new(view::shown(
+            scene,
+            editor.bones(),
+            &state.hidden,
+            state.level.as_deref(),
+        ));
         *cache = Some((key, world.clone()));
         world
     }

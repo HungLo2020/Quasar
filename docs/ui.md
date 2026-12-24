@@ -271,7 +271,8 @@ let spans = vec![
 
 `TextInput` and `TextArea` handle selection, word movement, copy and paste, and
 input methods for languages such as Japanese. `set_text_filter` limits which
-characters can be typed, `set_caret_blink` makes the caret blink.
+characters can be typed, `set_caret_blink` makes the caret blink, and
+`set_select_on_focus` lets the first click select everything, as number fields do.
 
 Copy and paste work inside the program from the start. For the system clipboard, pass
 the `Clipboard` of [`quasar-window`](windows.md) to `set_clipboard`, wrapped in an

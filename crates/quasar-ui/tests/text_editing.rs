@@ -433,3 +433,28 @@ fn arrows_go_to_the_ends_of_a_selection() {
     line.apply_events(&[ctrl(UiKey::Left)], M);
     assert_eq!((line.cursor(), line.anchor()), (0, 0));
 }
+
+#[test]
+fn the_first_click_can_select_everything() {
+    let (mut ui, id) = field("11");
+    ui.focus(None);
+    ui.set_select_on_focus(id, true).unwrap();
+    let mut click = |typed: &str| {
+        for down in [true, false] {
+            let input = UiInput {
+                pointer: Some(Vec2::new(5.0, 5.0)),
+                primary_pressed: down,
+                primary_down: down,
+                primary_released: !down,
+                ..UiInput::default()
+            };
+            // Too slow for a double-click.
+            ui.update(&input, VIEW, 1.0, Edges::ZERO, M, 1.0);
+        }
+        apply(&mut ui, &[text(typed)]);
+        state(&ui, id).0
+    };
+    assert_eq!(click("7"), "7");
+    // It has the focus now: the next click only moves the caret.
+    assert_eq!(click("3").len(), 2);
+}

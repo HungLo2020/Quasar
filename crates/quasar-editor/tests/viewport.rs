@@ -372,7 +372,12 @@ fn a_drag_shows_what_it_will_do() {
         let scene = hand.editor.scene();
         let request = ActionRequest::new(name, args);
         let action = request.builtin().unwrap().unwrap();
-        let shown = view::preview(scene, &xform::world_transforms(scene), &action);
+        let shown = view::preview(
+            scene,
+            &Default::default(),
+            &xform::world_transforms(scene),
+            &action,
+        );
         let mut after = Editor::new(scene.clone(), Arc::new(OpenSchema), ".").unwrap();
         after.perform(request).unwrap();
         for (id, x) in xform::world_transforms(after.scene()) {

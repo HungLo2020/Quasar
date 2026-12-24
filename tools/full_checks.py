@@ -92,6 +92,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             step("cargo check --locked -p quasar-nav --no-default-features --features crowd2d --all-targets"),
             step("cargo check --locked -p quasar-nav --no-default-features --features crowd3d --all-targets"),
             step("cargo check --locked -p quasar-nav --no-default-features --features terrain --all-targets"),
+            step("cargo check --locked -p quasar-nav --no-default-features --features water --all-targets"),
             step("cargo check --locked -p quasar-ui --lib"),
             step("cargo check --locked -p quasar-ui --lib --no-default-features"),
             step("cargo check --locked -p quasar-ui --lib --features input,config,serde"),
