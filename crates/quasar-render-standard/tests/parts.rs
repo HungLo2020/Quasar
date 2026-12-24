@@ -2,13 +2,13 @@
 
 use quasar_components::render::{Camera, Light, LightKind, Mesh, Shape};
 use quasar_components::{ComponentsPlugin, Transform};
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
+use quasar_frame::{Gpu, GraphicsResult, RenderTarget, TargetInfo};
 use quasar_math::{Mat4, Quat, Vec3};
 use quasar_render_3d::{
     LitMaterial, Material, Mesh as GpuMesh, MeshData, PassOptions, SceneTarget, ShadingModel,
     ShadowCaster, SurfaceDraw3D, SurfaceRenderState3D,
 };
-use quasar_render_graph::FeatureContext;
+use quasar_render_graph::RenderSnapshot;
 use quasar_render_standard::{
     SceneView, SeeThrough, StandardPart, StandardParts, StandardRenderPlugin, Step, StepContext,
     screenshot,
@@ -286,8 +286,13 @@ impl StandardPart for Swap {
         "swap"
     }
 
-    fn scene_target(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<Option<RenderTarget>> {
-        let scene = SceneTarget::new(ctx.gpu, ctx.target.width, ctx.target.height)?;
+    fn scene_target(
+        &mut self,
+        gpu: &Gpu,
+        _: &RenderSnapshot<'_>,
+        output: &TargetInfo,
+    ) -> GraphicsResult<Option<RenderTarget>> {
+        let scene = SceneTarget::new(gpu, output.width, output.height)?;
         let target = scene.target().clone();
         self.scene = Some(scene);
         Ok(Some(target))

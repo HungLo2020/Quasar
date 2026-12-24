@@ -109,6 +109,14 @@ pub struct StepStart {
     steps: usize,
 }
 
+impl StepStart {
+    /// What was recorded so far is submitted, so the step goes on in an
+    /// empty list of commands.
+    pub fn submitted(&mut self) {
+        self.commands = 0;
+    }
+}
+
 impl GpuSteps {
     /// Starts timing a frame whose work goes into `commands`, if the GPU can
     /// and [`Gpu::set_gpu_timestamps`] is on. [`Self::default`] never times.
@@ -124,6 +132,11 @@ impl GpuSteps {
             period: f64::from(gpu.queue.get_timestamp_period()),
             names: RefCell::default(),
         }))
+    }
+
+    /// Whether this frame is timed.
+    pub fn is_timing(&self) -> bool {
+        self.0.is_some()
     }
 
     /// Marks where a step begins, for [`Self::end`].
@@ -161,9 +174,9 @@ impl GpuSteps {
 
     /// Ends the frame. `commands` must be submitted after all other work of
     /// the frame. `None` if nothing is timed.
-    pub fn finish(self, commands: &mut Vec<CommandBuffer>) -> Option<GpuStepTimes> {
-        let active = self.0?;
-        let names = active.names.into_inner();
+    pub fn finish(&self, commands: &mut Vec<CommandBuffer>) -> Option<GpuStepTimes> {
+        let active = self.0.as_ref()?;
+        let names = active.names.take();
         let times = GpuStepTimes(Arc::default());
         let result = times.0.clone();
         let mut encoder = active
@@ -281,11 +294,26 @@ fn read(
 
 /// Times all of `commands` together.
 pub(crate) fn time_frame(gpu: &Gpu, commands: &mut Vec<CommandBuffer>) -> Option<GpuTiming> {
-    if !times(gpu) {
-        return None;
-    }
-    let queries = query_set(gpu, "frame timestamps", 2);
-    commands.insert(0, stamp(&gpu.device, &queries, 0));
+    let queries = start_frame(gpu, commands);
+    end_frame(gpu, queries, commands)
+}
+
+/// Starts to time a frame with the first of `commands`.
+pub(crate) fn start_frame(gpu: &Gpu, commands: &mut Vec<CommandBuffer>) -> Option<QuerySet> {
+    times(gpu).then(|| {
+        let queries = query_set(gpu, "frame timestamps", 2);
+        commands.insert(0, stamp(&gpu.device, &queries, 0));
+        queries
+    })
+}
+
+/// The frame that was started with `queries` ends with `commands`.
+pub(crate) fn end_frame(
+    gpu: &Gpu,
+    queries: Option<QuerySet>,
+    commands: &mut Vec<CommandBuffer>,
+) -> Option<GpuTiming> {
+    let queries = queries?;
     let timing = GpuTiming(Arc::default());
     let result = timing.0.clone();
     let period = f64::from(gpu.queue.get_timestamp_period());

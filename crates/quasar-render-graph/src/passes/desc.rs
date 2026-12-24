@@ -38,6 +38,7 @@ pub enum ShaderCode {
 pub struct PassShader {
     pub code: ShaderCode,
     pub entry: String,
+    checks: ShaderRuntimeChecks,
 }
 
 impl PassShader {
@@ -46,19 +47,43 @@ impl PassShader {
         Self {
             code: ShaderCode::SpirV(words),
             entry: "main".into(),
+            checks: ShaderRuntimeChecks::checked(),
         }
     }
     pub fn wgsl(source: impl Into<String>, entry: impl Into<String>) -> Self {
         Self {
             code: ShaderCode::Wgsl(source.into()),
             entry: entry.into(),
+            checks: ShaderRuntimeChecks::checked(),
         }
     }
     pub fn module(module: ir::Module, entry: impl Into<String>) -> Self {
         Self {
             code: ShaderCode::Module(Box::new(module)),
             entry: entry.into(),
+            checks: ShaderRuntimeChecks::checked(),
         }
+    }
+
+    /// Chooses the checks that are added to the program: a clamp on every
+    /// array index, a counter in every loop, a guard on every integer
+    /// division. Without this all of them are. A tight loop can be a fifth
+    /// faster without its counter, while other programs gain nothing or get
+    /// slower, so measure yours.
+    ///
+    /// # Safety
+    /// Without them, a program that indexes past the end of an array or
+    /// never leaves a loop can do anything, such as crash the driver
+    /// (see [`Device::create_shader_module_trusted`] and each field of
+    /// [`ShaderRuntimeChecks`]).
+    #[allow(unsafe_code)]
+    pub unsafe fn with_checks(mut self, checks: ShaderRuntimeChecks) -> Self {
+        self.checks = checks;
+        self
+    }
+
+    pub(super) fn checks(&self) -> ShaderRuntimeChecks {
+        self.checks
     }
 }
 

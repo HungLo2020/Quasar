@@ -49,12 +49,18 @@ mod x11 {
             let (gpu, surface) = self.surface.as_mut().unwrap();
             let (width, height) = context.size;
             surface.resize(width, height);
-            if surface
-                .render(gpu, CompletionPolicy::Poll, clear)?
-                .is_some()
-            {
-                self.drawn += 1;
-            }
+            // Without a depth texture first, then with one, then without.
+            let depth = (4..8).contains(&self.drawn);
+            surface.set_depth(depth);
+            let drawn = surface.render(gpu, CompletionPolicy::Poll, |gpu, target| {
+                assert_eq!(target.depth.is_some(), depth);
+                if let Some(view) = &target.depth {
+                    let texture = view.texture();
+                    assert_eq!((texture.width(), texture.height()), target.size());
+                }
+                clear(gpu, target)
+            })?;
+            self.drawn += u32::from(drawn.is_some());
             match self.drawn {
                 3 => {
                     let _ = window

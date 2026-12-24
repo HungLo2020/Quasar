@@ -186,6 +186,34 @@ fn a_card_that_cannot_time_draws_the_same() {
 }
 
 #[test]
+#[ignore = "native GPU device with features of the game's choice"]
+fn a_game_chooses_features_and_memory() {
+    let instance = || Instance::new(InstanceDescriptor::new_without_display_handle_from_env());
+    let plain = Gpu::request(instance(), None).unwrap();
+    // Everything but what is experimental, whether this card has it or not.
+    let options = GpuOptions {
+        features: Features::all(),
+        memory_hints: MemoryHints::MemoryUsage,
+    };
+    let gpu = Gpu::request_with(instance(), None, &options).unwrap();
+    let has = gpu.adapter.features() - Features::all_experimental_mask();
+    assert_eq!(gpu.device.features(), has);
+    assert!(has.contains(plain.device.features()) && has != plain.device.features());
+
+    let reserved = |gpu: &Gpu| {
+        let target = OffscreenTarget::new(gpu, 16, 16).unwrap();
+        gpu.wait().unwrap();
+        let report = gpu.device.generate_allocator_report();
+        drop(target);
+        report.map(|report| report.total_reserved_bytes)
+    };
+    if let (Some(large), Some(small)) = (reserved(&plain), reserved(&gpu)) {
+        println!("{large} bytes reserved, {small} with small blocks");
+        assert!(small < large);
+    }
+}
+
+#[test]
 #[ignore = "native GPU offscreen render helper"]
 fn render_offscreen_returns_packed_pixels_of_the_recorded_frame() {
     let gpu = Gpu::headless().unwrap();

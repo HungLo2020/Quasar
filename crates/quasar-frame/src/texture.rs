@@ -27,6 +27,31 @@ impl RenderTarget {
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
     }
+    pub fn info(&self) -> TargetInfo {
+        TargetInfo {
+            depth: self.depth.clone(),
+            format: self.format,
+            usage: self.color.texture().usage(),
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+/// A [`RenderTarget`] without its color texture, which a window has only
+/// after a wait ([`FrameSurface::next`](crate::FrameSurface::next_target)).
+#[derive(Debug, Clone)]
+pub struct TargetInfo {
+    pub depth: Option<TextureView>,
+    pub format: TextureFormat,
+    pub usage: TextureUsages,
+    pub width: u32,
+    pub height: u32,
+}
+impl TargetInfo {
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
 }
 pub fn texture_2d(
     device: &Device,

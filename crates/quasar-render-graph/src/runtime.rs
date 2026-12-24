@@ -10,6 +10,8 @@
 
 use crate::{ComposeReport, Composer, FrameResult, OwnedSnapshot, SubmitThread};
 use quasar_ecs::prelude::*;
+#[cfg(feature = "window")]
+use quasar_frame::GpuOptions;
 use quasar_frame::{FrameReport, Gpu, GraphicsResult, OffscreenTarget};
 use quasar_runtime::{App, Plugin, Render};
 use std::any::Any;
@@ -115,6 +117,29 @@ pub struct ForPicture;
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Vsync(pub bool);
 
+/// What the game chooses about the graphics of its window (a resource).
+/// Insert it before the window opens.
+#[cfg(feature = "window")]
+#[derive(Resource, Debug, Clone)]
+pub struct WindowGraphics {
+    /// Device features for the game's own shaders, and how memory is
+    /// allocated.
+    pub gpu: GpuOptions,
+    /// Whether the window has a depth texture for the features that draw
+    /// into it ([`FrameSurface::set_depth`](quasar_frame::FrameSurface::set_depth)).
+    pub depth: bool,
+}
+
+#[cfg(feature = "window")]
+impl Default for WindowGraphics {
+    fn default() -> Self {
+        Self {
+            gpu: GpuOptions::default(),
+            depth: true,
+        }
+    }
+}
+
 /// The most recent finished frame.
 #[derive(Resource, Debug, Default, Clone)]
 pub struct LastFrame {
@@ -202,11 +227,18 @@ impl Renderer {
     pub fn window(
         window: &quasar_runtime::PrimaryWindow,
         setup: &RenderSetup,
+        graphics: &WindowGraphics,
     ) -> GraphicsResult<Self> {
         let window = window.0.clone();
         let size = window.inner_size();
-        let (gpu, surface) =
-            quasar_frame::FrameSurface::for_window(window, size.width.max(1), size.height.max(1))?;
+        let (gpu, mut surface) = quasar_frame::FrameSurface::for_window_with(
+            window,
+            size.width.max(1),
+            size.height.max(1),
+            vulkanic_gal::InstanceDescriptor::new_without_display_handle_from_env(),
+            &graphics.gpu,
+        )?;
+        surface.set_depth(graphics.depth);
         let composer = setup.build(&gpu)?;
         Ok(Self {
             mode: Mode::Window(Box::new(Windowed {
@@ -395,9 +427,7 @@ pub fn render_frame(world: &mut World) {
                 None => Ok(()),
             };
             match resized.and_then(|()| {
-                surface.render(gpu, quasar_frame::CompletionPolicy::Poll, |gpu, t| {
-                    composer.compose(gpu, t, &view)
-                })
+                composer.render_window(gpu, surface, &view, quasar_frame::CompletionPolicy::Poll)
             }) {
                 Ok(Some(report)) => finished.push(FrameResult {
                     frame: snapshot.frame,
@@ -492,7 +522,8 @@ pub fn window_renderer(world: &mut World) {
     ) else {
         return;
     };
-    match Renderer::window(&window, &setup) {
+    let graphics = world.get_resource::<WindowGraphics>().cloned();
+    match Renderer::window(&window, &setup, &graphics.unwrap_or_default()) {
         Ok(renderer) => world.insert_non_send(renderer),
         Err(e) => world.resource_mut::<quasar_runtime::AppExit>().fail(e),
     }

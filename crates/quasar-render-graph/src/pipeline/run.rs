@@ -4,7 +4,7 @@ use super::desc::{format, option_constants};
 use super::*;
 use crate::targets::{Copies, scaled};
 use crate::{FeatureContext, FeatureOutput, FeatureStats};
-use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget, error, texture_2d};
+use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget, TargetInfo, error, texture_2d};
 use quasar_math::{DMat4, DVec3, Mat4};
 
 impl DataPipeline {
@@ -308,7 +308,7 @@ impl DataPipeline {
     /// Makes what the enabled passes need to draw into `output`: their
     /// targets and pipelines. [`run`](Self::run) does it too; call it first to
     /// learn of mistakes in a pack before the scene is drawn.
-    pub fn prepare(&mut self, gpu: &Gpu, output: &RenderTarget) -> GraphicsResult<()> {
+    pub fn prepare(&mut self, gpu: &Gpu, output: &TargetInfo) -> GraphicsResult<()> {
         if self.options_dirty {
             self.compile(gpu)?;
         }
@@ -319,18 +319,18 @@ impl DataPipeline {
             if !self.pass_enabled(&self.passes[p]) {
                 continue;
             }
-            let formats = self.formats(p, output);
+            let formats = self.formats(p, output.format);
             self.passes[p].build(gpu, formats)?;
         }
         Ok(())
     }
 
     /// The formats of what pass `p` writes.
-    fn formats(&self, p: usize, output: &RenderTarget) -> Vec<TextureFormat> {
+    fn formats(&self, p: usize, output: TextureFormat) -> Vec<TextureFormat> {
         let written = self.passes[p].desc.written().into_iter();
         written
             .map(|name| match name {
-                "output" => output.format,
+                "output" => output,
                 name => self.targets[self.target_index(name)].format,
             })
             .collect()
@@ -356,7 +356,7 @@ impl DataPipeline {
             .filter(|s| (s.width, s.height) == (width, height))
             .map(|s| (s.target.clone(), s.gbuffers.clone()))
             .ok_or_else(|| error("draw into scene_target at the output size before run"))?;
-        self.prepare(gpu, output)?;
+        self.prepare(gpu, &output.info())?;
         self.write_inputs(gpu, width, height)?;
         let mut encoder = gpu.encoder("data pipeline");
         for p in 0..self.passes.len() {
@@ -471,7 +471,7 @@ impl DataPipeline {
                 cp.set_bind_group(0, &group, &[]);
                 cp.dispatch_workgroups(groups[0], groups[1], groups[2]);
             } else {
-                let formats = self.formats(p, output);
+                let formats = self.formats(p, output.format);
                 let pass = &self.passes[p];
                 let made = pass.render.iter().find(|(f, _)| *f == formats);
                 let (_, pipeline) = made.expect("prepared");
@@ -537,13 +537,13 @@ impl DataPipeline {
 /// [`crate::Composer::set_post`]).
 pub trait PostProcess {
     /// Where features draw this frame.
-    fn scene_target(&mut self, gpu: &Gpu, output: &RenderTarget) -> GraphicsResult<RenderTarget>;
+    fn scene_target(&mut self, gpu: &Gpu, output: &TargetInfo) -> GraphicsResult<RenderTarget>;
     /// Draws the final image into `ctx.target` (the frame).
     fn run(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput>;
 }
 
 impl PostProcess for DataPipeline {
-    fn scene_target(&mut self, gpu: &Gpu, output: &RenderTarget) -> GraphicsResult<RenderTarget> {
+    fn scene_target(&mut self, gpu: &Gpu, output: &TargetInfo) -> GraphicsResult<RenderTarget> {
         DataPipeline::scene_target(self, gpu, output.width, output.height, output.format)
     }
     fn run(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {

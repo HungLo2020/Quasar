@@ -83,7 +83,10 @@ from 0 to 1. The helpers in `quasar-math` produce them.
 
 `Gpu` holds the wgpu `instance`, `adapter`, `device` and `queue`.
 `Gpu::headless()` picks a graphics card. If your program already has a wgpu
-device, wrap it with `Gpu::from_parts`.
+device, wrap it with `Gpu::from_parts`. `Gpu::request_with` and
+`FrameSurface::for_window_with` take `GpuOptions`, with features for your own shaders
+and the size of memory blocks. `surface.set_depth(false)` leaves out the window's depth
+texture if you draw your scene into textures of your own.
 
 To test another card or backend, set the environment variables
 `WGPU_ADAPTER_NAME` (part of the card's name) and `WGPU_BACKEND` (`vulkan`,

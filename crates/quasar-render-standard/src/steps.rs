@@ -15,15 +15,13 @@ use super::{StandardFrame, light_of, lighting_of, shadows};
 use super::{bounced, occlusion};
 use quasar_components::Lighting3d;
 use quasar_ecs::prelude::*;
-use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget};
+use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget, TargetInfo};
 use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::{
     AmbientOcclusion, BounceThing, ColorSpace, IndirectLight, Light, Lighting, LitCamera3D,
     ShadowBinding, ShadowCaster, SkyScene, chosen_light,
 };
-use quasar_render_graph::{
-    FeatureContext, FeatureOutput, FeatureStats, RenderFeature, RenderSnapshot,
-};
+use quasar_render_graph::{FeatureStats, FrameRecorder, RenderFeature, RenderSnapshot};
 use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
 use vulkanic_gal::{
@@ -296,10 +294,15 @@ pub trait StandardPart: Any {
 
     /// A target of this part's own for the frame to be drawn into, such as
     /// an HDR one. The part then draws it into [`StepContext::output`] in
-    /// [`Step::Post`]. `ctx.target` is what the frame would be drawn into
+    /// [`Step::Post`]. `output` is what the frame would be drawn into
     /// otherwise; a target without a depth shares that one's.
-    fn scene_target(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<Option<RenderTarget>> {
-        let _ = ctx;
+    fn scene_target(
+        &mut self,
+        gpu: &Gpu,
+        snapshot: &RenderSnapshot<'_>,
+        output: &TargetInfo,
+    ) -> GraphicsResult<Option<RenderTarget>> {
+        let _ = (gpu, snapshot, output);
         Ok(None)
     }
 
@@ -500,8 +503,7 @@ impl StandardFeature {
     }
 
     /// `target`, with a depth of our own if it has none.
-    fn with_depth(&mut self, gpu: &Gpu, target: &RenderTarget) -> GraphicsResult<RenderTarget> {
-        let mut target = target.clone();
+    fn with_depth(&mut self, gpu: &Gpu, mut target: TargetInfo) -> GraphicsResult<TargetInfo> {
         if target.depth.is_some() {
             self.depth = None;
             return Ok(target);
@@ -522,6 +524,15 @@ impl StandardFeature {
         self.depth = Some(depth);
         Ok(target)
     }
+}
+
+/// What the frame is drawn into, with the depth of `info`.
+fn own_target(
+    frame: &mut FrameRecorder<'_>,
+    info: &TargetInfo,
+) -> GraphicsResult<Option<RenderTarget>> {
+    let depth = info.depth.clone();
+    Ok(frame.target()?.map(|t| RenderTarget { depth, ..t }))
 }
 
 /// Lets `part` draw, as a step of its own in the frame's times.
@@ -583,10 +594,10 @@ impl RenderFeature for StandardFeature {
             || self.screen.loading
     }
 
-    fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
+    fn record(&mut self, ctx: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
         let gpu = ctx.gpu;
         self.sync(gpu)?;
-        let output = self.with_depth(gpu, ctx.target)?;
+        let window = self.with_depth(gpu, ctx.info())?;
         let mut parts: Vec<&mut Box<dyn StandardPart>> = self
             .parts
             .iter_mut()
@@ -594,7 +605,7 @@ impl RenderFeature for StandardFeature {
             .map(|b| &mut b.part)
             .collect();
         let frame = ctx.snapshot.get::<StandardFrame>();
-        let aspect = ctx.target.width as f32 / ctx.target.height.max(1) as f32;
+        let aspect = window.width as f32 / window.height.max(1) as f32;
         let view = super::view_of(ctx.snapshot, frame, aspect);
         let items = super::lights_of(frame, view.eye);
         let lights: Vec<Light> = {
@@ -602,22 +613,26 @@ impl RenderFeature for StandardFeature {
             items.iter().map(|l| light_of(l, realistic)).collect()
         };
 
-        // Targets nest: the first part's post step draws the last output.
-        let mut targets = vec![output];
+        // Targets nest: the first part's post step draws the last output. The
+        // first target is the frame's own, which is asked for when something
+        // draws to it.
+        let mut targets: Vec<Option<RenderTarget>> = vec![None];
+        let mut output = window.clone();
         let mut nested = vec![None; parts.len()];
         for (i, part) in parts.iter_mut().enumerate().rev() {
-            let output = targets.last().expect("never empty");
-            let around = FeatureContext {
-                target: output,
-                ..*ctx
-            };
-            if let Some(mut target) = part.scene_target(&around)? {
-                target.depth = target.depth.or_else(|| output.depth.clone());
+            if let Some(mut target) = part.scene_target(gpu, ctx.snapshot, &output)? {
+                target.depth = target.depth.or(output.depth);
+                output = target.info();
                 nested[i] = Some(targets.len());
-                targets.push(target);
+                targets.push(Some(target));
             }
         }
-        let scene = targets.last().expect("never empty").clone();
+        if targets.len() == 1 {
+            targets[0] = own_target(ctx, &window)?;
+        }
+        let Some(scene) = targets.last().cloned().flatten() else {
+            return Ok(FeatureStats::default());
+        };
 
         let mut commands = Vec::new();
         let steps = ctx.steps;
@@ -856,8 +871,15 @@ impl RenderFeature for StandardFeature {
                 Some(at) => (at, at - 1),
                 None => (current, current),
             };
-            let ctx = step!(&targets[target], &targets[output], shadows, &[]);
-            timed(part, Step::Post, ctx)?;
+            if output == 0 && targets[0].is_none() {
+                ctx.push(commands.drain(..));
+                targets[0] = own_target(ctx, &window)?;
+            }
+            // Without an image for the window there is nothing left to do.
+            let (Some(from), Some(to)) = (&targets[target], &targets[output]) else {
+                break;
+            };
+            timed(part, Step::Post, step!(from, to, shadows, &[]))?;
             current = output;
         }
 
@@ -868,7 +890,8 @@ impl RenderFeature for StandardFeature {
         {
             self.problems = parts.iter().flat_map(|p| p.problems()).cloned().collect();
         }
-        Ok(FeatureOutput::new(commands).with_stats(stats))
+        ctx.push(commands);
+        Ok(stats)
     }
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {

@@ -163,10 +163,17 @@ pub(super) fn stage(
         });
     }
     let module = quasar_frame::validation_scope(gpu, || {
-        gpu.device.create_shader_module(ShaderModuleDescriptor {
+        let descriptor = ShaderModuleDescriptor {
             label: Some(label),
             source: ShaderSource::Naga(Cow::Owned(module)),
-        })
+        };
+        // SAFETY: only `PassShader::with_checks` leaves checks out, whose
+        // caller vouches for the program.
+        #[allow(unsafe_code)]
+        unsafe {
+            gpu.device
+                .create_shader_module_trusted(descriptor, shader.checks())
+        }
     })?;
     Ok(Stage {
         module,

@@ -4,10 +4,10 @@ use super::{ShadowMap, StandardPart, Step, StepContext};
 use quasar_assets::{AssetFiles, AssetPath, Seen};
 use quasar_components::{InLevel, PackValue, ShaderPack, ViewedLevel};
 use quasar_ecs::prelude::*;
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget, error};
+use quasar_frame::{Gpu, GraphicsResult, RenderTarget, TargetInfo, error};
 use quasar_math::Mat4;
 use quasar_render_3d::Light;
-use quasar_render_graph::FeatureContext;
+use quasar_render_graph::RenderSnapshot;
 use quasar_render_graph::pipeline::{
     DataPipeline, ImageData, OptionValue, PackFiles, PipelineDesc,
 };
@@ -218,18 +218,22 @@ impl StandardPart for Pack {
         &self.problems
     }
 
-    fn scene_target(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<Option<RenderTarget>> {
+    fn scene_target(
+        &mut self,
+        gpu: &Gpu,
+        snapshot: &RenderSnapshot<'_>,
+        output: &TargetInfo,
+    ) -> GraphicsResult<Option<RenderTarget>> {
         self.shadow = None;
         self.normals = None;
-        let Some(frame) = ctx.snapshot.get::<PackFrame>() else {
+        let Some(frame) = snapshot.get::<PackFrame>() else {
             self.drop_pack();
             return Ok(None);
         };
-        self.update(ctx.gpu, &frame.pack);
+        self.update(gpu, &frame.pack);
         let Some(loaded) = &mut self.loaded else {
             return Ok(None);
         };
-        let (gpu, output) = (ctx.gpu, ctx.target);
         let (width, height) = output.size();
         let pipeline = &mut loaded.pipeline;
         let target = pipeline

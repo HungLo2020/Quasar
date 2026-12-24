@@ -439,6 +439,27 @@ Call it on another thread, such as in a [job](jobs.md), and use the passes once
 they are there. A run compiles none of your programs. `with_cache` makes the next
 start of the game faster.
 
+### Checks in your programs
+
+wgpu adds checks to every program, so that a wrong index or an endless loop can't
+crash the driver: a limit on every array index, a counter in every loop and a guard
+on every integer division. For a program that you trust, you can leave some out:
+
+<!-- sample: let words: Vec<u32> = vec![]; -->
+```rust
+use quasar::gal::ShaderRuntimeChecks;
+use quasar::render_graph::passes::PassShader;
+
+let mut checks = ShaderRuntimeChecks::checked();
+checks.force_loop_bounding = false;
+// SAFETY: every loop in it ends.
+let march = unsafe { PassShader::spirv(words).with_checks(checks) };
+```
+
+Measure before you do. In our test a tight loop became 20% faster without its
+counter, and a program with many array and texture reads 5 to 10% slower without the
+other checks.
+
 ### Mistakes in a list
 
 A pass may list bindings its shader doesn't use. A shader that uses a binding
@@ -484,6 +505,29 @@ any time:
 app.insert_resource(quasar::render_graph::runtime::Vsync(false));
 ```
 
+## Device features and memory
+
+If your own shaders or textures need more of the graphics card than Quasar's do,
+ask for it before the window opens:
+
+```rust
+use quasar::frame::GpuOptions;
+use quasar::gal::{Features, MemoryHints};
+use quasar::render_graph::runtime::WindowGraphics;
+
+app.insert_resource(WindowGraphics {
+    gpu: GpuOptions {
+        features: Features::FLOAT32_FILTERABLE | Features::BGRA8UNORM_STORAGE,
+        memory_hints: MemoryHints::MemoryUsage, // small blocks, for a small game
+    },
+    depth: true, // the window's depth texture; the standard renderer uses it
+});
+```
+
+A card may lack a feature, so check `RenderDevice`'s `device.features()` before you
+use it. Without components, pass the options to `FrameSurface::for_window_with` or
+`Gpu::request_with`.
+
 ## Composing frames yourself
 
 The standard renderer is built on `quasar-render-graph`, which you can use with
@@ -522,9 +566,69 @@ snapshot.insert(Score(3));
 let image = composer.render_offscreen(&gpu, &target, &snapshot.view())?;
 ```
 
-`compose` returns the command buffers instead of a picture, for drawing to a
-window. `set_enabled` and `set_order` change features by name, `set_post` runs a
+`render_window` draws to a window's `FrameSurface`, and `compose` returns the
+command buffers for a target of yours. `set_enabled` and `set_order` change features by name, `set_post` runs a
 shader pack at the end, and `last_report` has the CPU time of each feature.
+
+### Sharing passes between features
+
+A frame of many small features spends much of its CPU time on starting render
+passes. A feature that has `record` in place of `prepare` can share one with its
+neighbours:
+
+```rust
+use quasar::frame::GraphicsResult;
+use quasar::gal::RenderPipeline;
+use quasar::render_graph::{FeatureStats, FrameRecorder, RenderFeature};
+
+struct Stars {
+    pipeline: RenderPipeline,
+}
+
+impl RenderFeature for Stars {
+    fn name(&self) -> &str {
+        "stars"
+    }
+    fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+        // Copy what changed with `frame.encoder()` first.
+        if let Some(pass) = frame.pass()? {
+            pass.set_pipeline(&self.pipeline);
+            pass.draw(0..6, 0..500);
+        }
+        Ok(FeatureStats { draws: 1, upload_bytes: 0 })
+    }
+}
+```
+
+| Call | Use it for |
+|---|---|
+| `pass` | Drawing over the frame, tested against its depth |
+| `color_pass` | The same without the depth, such as a HUD |
+| `pass_into` | Drawing over textures of yours, such as a G-buffer |
+| `encoder` | Uploads, compute and passes with other settings |
+| `push` | Command buffers you already have |
+
+Neighbours that ask for the same pass go on in it. Everything else ends it, so
+do uploads before the first draw. A feature starts with the viewport and
+scissor rectangle reset, and sets its own pipeline, bind groups and buffers.
+Fifty features with one draw each took 0.15 ms of CPU time this way, and 0.62 ms
+with a command buffer each. While [the GPU is timed](profiling.md), features
+share nothing, so that each has its own time.
+
+### Work before the window's image
+
+With a window, the frame may have to wait until the screen gives an image back.
+`render_window` waits only when something draws to the image, and sends
+what was recorded before to the graphics card first. Put features that draw
+into textures of their own, such as shadows, at the front, and give them
+`record`: it gets the image with `pass`, `color_pass` or `target`, and the size and
+format without waiting from `info`. A feature with `prepare` always waits.
+
+With a shader pack from `set_post`, and in the standard renderer with a camera
+look or `Lighting3d`, the scene is drawn into a texture, so all of it goes ahead.
+
+`target` and the passes are `None` when the window has no image, such as while it
+is minimized. Return early then.
 
 ### In an app
 

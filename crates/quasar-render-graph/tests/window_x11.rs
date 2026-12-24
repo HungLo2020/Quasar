@@ -1,0 +1,152 @@
+//! Features that draw to a window and into textures of their own. Run under
+//! `xvfb-run` with `QUASAR_X11_TESTS=1`; without it the test reports a skip.
+
+#[cfg(target_os = "linux")]
+mod x11 {
+    use quasar_app::{AppConfig, AppContext, Application, DesktopApplication, Flow, run};
+    use quasar_frame::*;
+    use quasar_render_graph::*;
+    use quasar_window::WindowConfig;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use vulkanic_gal::*;
+
+    /// Frames that a feature found an image for.
+    static DRAWN: AtomicU32 = AtomicU32::new(0);
+
+    /// Goes over a texture of its own, which doesn't
+    /// need the window.
+    struct Offscreen(Option<TextureView>);
+
+    impl RenderFeature for Offscreen {
+        fn name(&self) -> &str {
+            "offscreen"
+        }
+        fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+            let usage = TextureUsages::RENDER_ATTACHMENT;
+            let format = frame.info().format;
+            let view = self.0.get_or_insert_with(|| {
+                texture_2d(&frame.gpu.device, "own", 64, 64, format, usage)
+                    .unwrap()
+                    .create_view(&Default::default())
+            });
+            frame.pass_into(&[view], None, (64, 64));
+            Ok(FeatureStats::default())
+        }
+    }
+
+    /// Draws to the window, and fails when the snapshot says so.
+    struct Window;
+
+    struct Fail;
+
+    impl RenderFeature for Window {
+        fn name(&self) -> &str {
+            "window"
+        }
+        fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+            let info = frame.info();
+            let Some(target) = frame.target()? else {
+                return Ok(FeatureStats::default());
+            };
+            assert_eq!(info.size(), target.size());
+            assert_eq!(info.format, target.format);
+            assert_eq!(info.usage, target.color.texture().usage());
+            if frame.snapshot.contains::<Fail>() {
+                return Err(error("on purpose"));
+            }
+            assert!(frame.color_pass()?.is_some());
+            DRAWN.fetch_add(1, Ordering::Relaxed);
+            Ok(FeatureStats::default())
+        }
+    }
+
+    #[derive(Default)]
+    struct Test {
+        output: Option<(Gpu, FrameSurface, Composer)>,
+        shown: u32,
+    }
+
+    impl Application for Test {
+        type Error = GraphicsError;
+
+        fn setup(&mut self, context: &mut AppContext<'_>) -> GraphicsResult<()> {
+            let window = context.window.unwrap().shared_native();
+            let (width, height) = context.size;
+            let (gpu, surface) = FrameSurface::for_window(window, width, height)?;
+            let mut composer = Composer::new();
+            composer.add(0, Offscreen(None)).add(1, Window);
+            self.output = Some((gpu, surface, composer));
+            Ok(())
+        }
+
+        fn render(&mut self, context: &mut AppContext<'_>) -> GraphicsResult<Flow> {
+            let (gpu, surface, composer) = self.output.as_mut().unwrap();
+            surface.resize(context.size.0, context.size.1);
+            let mut snapshot = RenderSnapshot::new(context.frame);
+            let policy = CompletionPolicy::Poll;
+            match self.shown {
+                3 => {
+                    snapshot.insert(Fail);
+                    let failed = composer.render_window(gpu, surface, &snapshot, policy);
+                    assert!(failed.is_err());
+                    snapshot = RenderSnapshot::new(context.frame);
+                }
+                5 => {
+                    surface.resize(0, 0);
+                    let shown = composer.render_window(gpu, surface, &snapshot, policy)?;
+                    assert!(shown.is_none(), "nothing to draw on");
+                    surface.resize(context.size.0, context.size.1);
+                }
+                // The window is shown also when nothing draws to it.
+                7 => assert!(composer.set_enabled("window", false)),
+                8 => assert!(composer.set_enabled("window", true)),
+                9 => gpu.set_gpu_timestamps(true),
+                12 => return Ok(Flow::Exit),
+                _ => {}
+            }
+            if let Some(report) = composer.render_window(gpu, surface, &snapshot, policy)? {
+                self.shown += 1;
+                assert!(report.submit_nanos > 0 && report.cpu_frame_nanos >= report.submit_nanos);
+                assert!(report.prepare_nanos <= report.cpu_frame_nanos);
+            }
+            assert!(context.frame < 2000, "stuck after {} frames", self.shown);
+            Ok(Flow::Continue)
+        }
+
+        fn shutdown(&mut self, _: &mut AppContext<'_>) -> GraphicsResult<()> {
+            let (gpu, mut surface, mut composer) = self.output.take().unwrap();
+            assert_eq!(
+                DRAWN.load(Ordering::Relaxed),
+                11,
+                "all but the disabled one"
+            );
+            composer.release(&gpu)?;
+            surface.finish(&gpu)
+        }
+    }
+
+    impl DesktopApplication for Test {}
+
+    // winit wants its event loop on the main thread: this test has no harness.
+    pub fn main() {
+        if std::env::var_os("QUASAR_X11_TESTS").is_none() {
+            eprintln!("skipped: set QUASAR_X11_TESTS=1 under an X server (xvfb-run)");
+            return;
+        }
+        let config = AppConfig::for_window(WindowConfig {
+            title: "Composer".into(),
+            application_id: "quasar-render-graph-test".into(),
+            size: (320, 240),
+            ..WindowConfig::default()
+        });
+        run(Test::default(), config).expect("the run ends cleanly");
+        println!("window: ok");
+    }
+}
+
+fn main() {
+    #[cfg(target_os = "linux")]
+    x11::main();
+    #[cfg(not(target_os = "linux"))]
+    eprintln!("skipped: runs on Linux/X11");
+}

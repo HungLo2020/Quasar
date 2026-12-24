@@ -10,7 +10,7 @@ use quasar_app::{
 };
 use quasar_core::FixedStepConfig;
 use quasar_diagnostics::{Diagnostics, DiagnosticsConfig, Field, Level, TextSink};
-use quasar_frame::{CompletionPolicy, FrameSurface, Gpu};
+use quasar_frame::{CompletionPolicy, FrameSurface, Gpu, GpuOptions};
 use quasar_input::{Key, MouseButton};
 use quasar_profile::{BenchmarkSession, FrameSample};
 use quasar_window::{DesktopConfig, WindowConfig, winit::event::WindowEvent};
@@ -94,11 +94,12 @@ impl App {
             descriptor.flags.set(InstanceFlags::VALIDATION, enabled);
         }
         let validation = descriptor.flags.contains(InstanceFlags::VALIDATION);
-        let (gal, mut surface) = FrameSurface::for_window_with_descriptor(
+        let (gal, mut surface) = FrameSurface::for_window_with(
             window.shared_native(),
             size.width,
             size.height,
             descriptor,
+            &GpuOptions::default(),
         )?;
         surface.set_vsync(&gal, !self.settings.benchmark)?;
         for (key, value) in [
