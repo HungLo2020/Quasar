@@ -147,11 +147,14 @@ mod desktop {
                     world.insert_resource(PrimaryWindow(window.shared_native()));
                 }
             }
-            world.insert_resource(WindowSize {
+            // All of these are written only when they change, for systems that
+            // look for changes.
+            let size = WindowSize {
                 width: context.size.0,
                 height: context.size.1,
                 scale_factor: context.scale_factor,
-            });
+            };
+            world.get_resource_or_init::<WindowSize>().set_if_neq(size);
             let mut state = world
                 .get_resource::<WindowState>()
                 .copied()
@@ -164,9 +167,10 @@ mod desktop {
             state.fullscreen = context.window.is_some_and(GameWindow::fullscreen);
             state.drawable = context.drawable();
             state.minimized = context.window.is_some_and(GameWindow::minimized);
-            world.insert_resource(state);
+            world
+                .get_resource_or_init::<WindowState>()
+                .set_if_neq(state);
             if let Some(window) = context.window {
-                // Written only when they change, for systems that look for changes.
                 let mut screen = world.resource_mut::<FullscreenState>();
                 let mode = window.fullscreen_mode();
                 let unsupported = window.platform().exclusive_unsupported();
@@ -186,6 +190,9 @@ mod desktop {
 
         fn apply_requests(&mut self, context: &AppContext<'_>) {
             let world = self.app.world_mut();
+            if *world.resource::<WindowRequests>() == WindowRequests::default() {
+                return;
+            }
             let requests = std::mem::take(&mut *world.resource_mut::<WindowRequests>());
             if let Some(interval) = requests.frame_interval {
                 context.set_frame_interval(interval);
@@ -260,7 +267,10 @@ mod desktop {
         fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, WindowedError> {
             self.sync(context);
             let world = self.app.world_mut();
-            world.resource_mut::<WindowState>().focus_changed = context.focus_changed;
+            let mut state = world.resource_mut::<WindowState>();
+            if state.focus_changed != context.focus_changed {
+                state.focus_changed = context.focus_changed;
+            }
             // Swap the runner's snapshot in and out: no per-frame copies.
             std::mem::swap(
                 &mut self.app.world_mut().resource_mut::<Input>().0,
@@ -282,8 +292,12 @@ mod desktop {
                 context.input,
             );
             let world = self.app.world_mut();
-            world.resource_mut::<WindowEvents>().0.clear();
-            world.resource_mut::<DeviceEvents>().0.clear();
+            if !world.resource::<WindowEvents>().0.is_empty() {
+                world.resource_mut::<WindowEvents>().0.clear();
+            }
+            if !world.resource::<DeviceEvents>().0.is_empty() {
+                world.resource_mut::<DeviceEvents>().0.clear();
+            }
             self.apply_requests(context);
             context.request_redraw();
             Ok(self.flow())
@@ -440,6 +454,53 @@ mod desktop {
                     seen.0.push(window.focus_changed)
                 },
             );
+            run(app);
+        }
+
+        #[test]
+        fn what_stays_the_same_does_not_count_as_changed() {
+            #[derive(Resource, Default)]
+            struct Changes([Vec<bool>; 5]);
+
+            let mut app = App::new();
+            init_window_resources(&mut app);
+            app.init_resource::<Seen>()
+                .init_resource::<Changes>()
+                .add_systems(
+                    Frame,
+                    |size: Res<WindowSize>,
+                     state: Res<WindowState>,
+                     requests: Res<WindowRequests>,
+                     events: Res<WindowEvents>,
+                     device: Res<DeviceEvents>,
+                     mut seen: ResMut<Seen>,
+                     mut changes: ResMut<Changes>| {
+                        seen.0.push(state.focus_changed);
+                        let changed = [
+                            size.is_changed(),
+                            state.is_changed(),
+                            requests.is_changed(),
+                            events.is_changed(),
+                            device.is_changed(),
+                        ];
+                        for (all, changed) in changes.0.iter_mut().zip(changed) {
+                            all.push(changed);
+                        }
+                        // The change of focus lasts a frame, so it ends in the next.
+                        if seen.0.len() == 3 {
+                            let state = [true, true, false];
+                            assert_eq!(changes.0[1], state);
+                            for i in [0, 2, 3, 4] {
+                                assert_eq!(changes.0[i], [true, false, false], "{i}");
+                            }
+                        }
+                    },
+                );
+            run(app);
+        }
+
+        /// Runs three frames.
+        fn run(app: App) {
             let windowed = Windowed {
                 app,
                 #[cfg(feature = "gamepads")]

@@ -163,7 +163,9 @@ impl AppContext<'_> {
 
     #[cfg(feature = "desktop")]
     pub fn request_redraw(&self) {
-        if let Some(window) = self.window {
+        if let Some(window) = self.window
+            && !self.wakes.redraw()
+        {
             window.native().request_redraw();
         }
     }

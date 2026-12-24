@@ -353,20 +353,50 @@ impl BoundValue {
     }
 }
 
-/// How long a bind group is kept that nothing uses. It keeps its textures
-/// in memory.
-const KEPT: Duration = Duration::from_secs(2);
+/// How long an [age](Ages) lasts at least, and how many of them something
+/// lasts that nothing uses. A bind group keeps its textures in memory.
+const AGE: Duration = Duration::from_secs(1);
+const KEPT: u32 = 3;
 
-/// Bind groups by what is in them. One that was not used for two seconds is
+/// Tells what was not used for a while. Time goes by in ages, so that using
+/// something never reads the clock: that takes microseconds on some machines,
+/// and a frame has many recordings.
+#[derive(Default)]
+struct Ages {
+    now: u32,
+    since: Option<Instant>,
+    recordings: u32,
+}
+
+impl Ages {
+    /// Another recording starts. Whether a new age began with it.
+    fn pass(&mut self) -> bool {
+        self.recordings = self.recordings.wrapping_add(1);
+        if self.since.is_some() && !self.recordings.is_multiple_of(16) {
+            return false;
+        }
+        let now = Instant::now();
+        let is_new = self.since.is_some_and(|since| now - since >= AGE);
+        if is_new || self.since.is_none() {
+            self.since = Some(now);
+        }
+        self.now += u32::from(is_new);
+        is_new
+    }
+
+    fn is_over(&self, used: u32) -> bool {
+        self.now - used >= KEPT
+    }
+}
+
+/// Bind groups by what is in them. One that was not used for a few seconds is
 /// let go, with the textures and buffers in it.
 #[derive(Default)]
 pub struct BindGroups {
-    groups: HashMap<GroupKey, (BindGroup, Instant)>,
+    groups: HashMap<GroupKey, (BindGroup, u32)>,
     /// Reused for looking up.
     key: Option<GroupKey>,
-    /// When [`sweep`](Self::sweep) was last called, and when it last looked.
-    now: Option<Instant>,
-    swept: Option<Instant>,
+    ages: Ages,
     made: usize,
 }
 
@@ -392,7 +422,7 @@ impl BindGroups {
         key.layout.clone_from(layout);
         key.values.clear();
         key.values.extend(values);
-        let now = self.now();
+        let now = self.ages.now;
         if let Some((group, used)) = self.groups.get_mut(&key) {
             *used = now;
             let group = group.clone();
@@ -423,16 +453,17 @@ impl BindGroups {
     /// Lets go of what was not used for a while. Call it before the groups of
     /// a frame are asked for.
     pub fn sweep(&mut self) {
-        let now = Instant::now();
-        self.now = Some(now);
-        if self.swept.is_none_or(|at| now - at >= KEPT / 2) {
-            self.swept = Some(now);
-            self.groups.retain(|_, (_, used)| now - *used < KEPT);
-        }
+        self.pass();
     }
 
-    fn now(&mut self) -> Instant {
-        *self.now.get_or_insert_with(Instant::now)
+    /// Sweeps. Whether it was time to look.
+    fn pass(&mut self) -> bool {
+        let looks = self.ages.pass();
+        if looks {
+            let ages = &self.ages;
+            self.groups.retain(|_, (_, used)| !ages.is_over(*used));
+        }
+        looks
     }
 
     pub fn clear(&mut self) {
@@ -542,7 +573,6 @@ pub struct ProgramBinder {
     kept: FxHashMap<KeptKey, Kept>,
     /// How many recordings were started.
     recording: u64,
-    kept_swept: Option<Instant>,
 }
 
 /// The numbers of a program and a list, the first group and the page that the
@@ -557,7 +587,7 @@ struct Kept {
     offsets: Vec<[usize; 3]>,
     /// The last recording it was in, and its index there.
     at: (u64, usize),
-    used: Instant,
+    used: u32,
 }
 
 /// Where the blocks of a list are.
@@ -585,11 +615,9 @@ impl ProgramBinder {
         self.index.clear();
         self.last = None;
         self.in_use.clear();
-        self.groups.sweep();
-        let now = self.groups.now();
-        if self.kept_swept.is_none_or(|at| now - at >= KEPT / 2) {
-            self.kept_swept = Some(now);
-            self.kept.retain(|_, kept| now - kept.used < KEPT);
+        if self.groups.pass() {
+            let ages = &self.groups.ages;
+            self.kept.retain(|_, kept| !ages.is_over(kept.used));
         }
         self.made_before = self.groups.made();
     }
@@ -641,7 +669,7 @@ impl ProgramBinder {
         let kept = self.kept.get_mut(&key)?;
         if kept.at.0 != self.recording {
             kept.at = (self.recording, self.bound.len());
-            kept.used = self.groups.now();
+            kept.used = self.groups.ages.now;
             self.bound.push(kept.bound.clone());
         }
         Some(kept.at.1)
@@ -688,7 +716,7 @@ impl ProgramBinder {
             blocks = self.place(gpu, bindings, align);
             let page = blocks.as_ref().map(|b| b.page);
             let numbers = *key.insert((program.number, version, first, page));
-            let now = self.groups.now();
+            let now = self.groups.ages.now;
             if let Some(kept) = self.kept.get_mut(&numbers)
                 && let Some(blocks) = &blocks
             {
@@ -768,7 +796,7 @@ impl ProgramBinder {
                 bound: bound.clone(),
                 offsets: moving,
                 at: (0, 0),
-                used: self.groups.now(),
+                used: self.groups.ages.now,
             };
             self.kept.insert(key, kept);
         }
@@ -833,4 +861,26 @@ impl ProgramBinder {
 /// The size of a uniform block with these bytes.
 fn padded(bytes: &[u8]) -> usize {
     bytes.len().next_multiple_of(16).max(16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_nothing_uses_is_over_after_a_few_ages() {
+        let mut ages = Ages::default();
+        assert!(!ages.pass());
+        let used = ages.now;
+        for age in 0..KEPT {
+            assert!(!ages.is_over(used), "{age}");
+            // However many recordings there are, time decides.
+            assert!((0..100).all(|_| !ages.pass()));
+            ages.since = ages.since.map(|since| since - AGE);
+            // It looks at the clock now and then.
+            assert!((0..16).any(|_| ages.pass()));
+        }
+        assert!(ages.is_over(used));
+        assert!(!ages.is_over(ages.now));
+    }
 }

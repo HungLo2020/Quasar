@@ -540,20 +540,22 @@ impl Composer {
             let scene = post.scene_target(frame.gpu, &frame.info())?;
             frame.set_scene(Some(scene));
         }
+        // Each step starts when the last one ends: one clock reading a step.
+        let mut last = Instant::now();
         let mut feature =
             |frame: &mut FrameRecorder<'_>,
              name: &str,
              record: &mut dyn FnMut(&mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats>|
              -> GraphicsResult<()> {
-                let started = Instant::now();
                 let pushed = frame.pushed;
                 frame.start_step();
                 let stats = record(frame)?;
                 frame.end_step(name);
+                let started = std::mem::replace(&mut last, Instant::now());
                 features.push(FeatureReport {
                     name: name.to_owned(),
                     command_buffers: frame.pushed - pushed,
-                    cpu_nanos: quasar_frame::nanos(started.elapsed()),
+                    cpu_nanos: quasar_frame::nanos(last - started),
                     stats,
                 });
                 Ok(())

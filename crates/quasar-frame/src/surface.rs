@@ -66,6 +66,7 @@ pub struct SurfaceFrame {
     pub target: RenderTarget,
     texture: SurfaceTexture,
     started: Instant,
+    acquired: Instant,
     early: Option<Early>,
     acquire_nanos: u64,
     _lease: Arc<()>,
@@ -267,11 +268,11 @@ impl FrameSurface {
         let Some(frame) = self.acquire(gpu)? else {
             return Ok(None);
         };
-        let start = Instant::now();
+        let acquired = frame.acquired;
         let commands = prepare(gpu, &frame.target)?;
-        let prepare_nanos = nanos(start.elapsed());
-        let mut report = self.present(gpu, frame, commands, policy)?;
-        report.prepare_nanos = prepare_nanos;
+        let prepared = Instant::now();
+        let mut report = self.present_from(gpu, frame, commands, policy, prepared)?;
+        report.prepare_nanos = nanos(prepared - acquired);
         Ok(Some(report))
     }
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -359,12 +360,14 @@ impl FrameSurface {
         let lease = Arc::new(());
         self.lease = Arc::downgrade(&lease);
         self.holds_image = true;
+        let acquired = Instant::now();
         Ok(Some(SurfaceFrame {
             target,
             texture,
             started: early.as_ref().map_or(start, |early| early.started),
+            acquired,
             early,
-            acquire_nanos: nanos(start.elapsed()),
+            acquire_nanos: nanos(acquired - start),
             _lease: lease,
         }))
     }
@@ -372,22 +375,31 @@ impl FrameSurface {
         &mut self,
         gpu: &Gpu,
         frame: SurfaceFrame,
+        commands: Vec<CommandBuffer>,
+        policy: CompletionPolicy,
+    ) -> GraphicsResult<FrameReport> {
+        self.present_from(gpu, frame, commands, policy, Instant::now())
+    }
+    /// Presents what was ready at `started`. The end of each step is the start
+    /// of the next: reading the clock takes microseconds on some machines.
+    fn present_from(
+        &mut self,
+        gpu: &Gpu,
+        frame: SurfaceFrame,
         mut commands: Vec<CommandBuffer>,
         policy: CompletionPolicy,
+        started: Instant,
     ) -> GraphicsResult<FrameReport> {
         let (queries, early_nanos) = match frame.early {
             Some(early) => (early.queries, early.submit_nanos),
             None => (timing::start_frame(gpu, &mut commands), 0),
         };
         let gpu_timing = timing::end_frame(gpu, queries, &mut commands);
-        let started = Instant::now();
         let index = gpu.queue.submit(commands);
-        let submit_nanos = nanos(started.elapsed()) + early_nanos;
-        let present = Instant::now();
+        let submitted = Instant::now();
         gpu.queue.present(frame.texture);
         self.holds_image = false;
-        let present_nanos = nanos(present.elapsed());
-        let wait = Instant::now();
+        let presented = Instant::now();
         match policy {
             CompletionPolicy::Wait => {
                 gpu.device
@@ -401,16 +413,17 @@ impl FrameSurface {
                 gpu.device.poll(PollType::Poll).map_err(error)?;
             }
         }
+        let done = Instant::now();
         let gpu_frame_nanos = gpu_timing.as_ref().and_then(GpuTiming::nanos);
         Ok(FrameReport {
             gpu_timing,
             gpu_frame_nanos,
             blocking_waits: u64::from(policy == CompletionPolicy::Wait),
-            submit_nanos,
-            present_nanos,
+            submit_nanos: nanos(submitted - started) + early_nanos,
+            present_nanos: nanos(presented - submitted),
             acquire_nanos: frame.acquire_nanos,
-            wait_nanos: nanos(wait.elapsed()),
-            cpu_frame_nanos: nanos(frame.started.elapsed()),
+            wait_nanos: nanos(done - presented),
+            cpu_frame_nanos: nanos(done - frame.started),
             ..Default::default()
         })
     }

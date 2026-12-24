@@ -46,6 +46,10 @@ pub(crate) struct Wakes {
     deadline: Cell<Option<Instant>>,
     /// The least time from the start of one frame to the next; never zero.
     interval: Cell<Option<Duration>>,
+    /// During a frame: whether a redraw was asked for. It is asked of the
+    /// window once, at the end of the frame.
+    #[cfg(feature = "desktop")]
+    redraw: Cell<Option<bool>>,
 }
 
 impl Wakes {
@@ -61,6 +65,7 @@ impl Wakes {
             },
             deadline: Cell::new(None),
             interval: Cell::new(interval),
+            redraw: Cell::new(None),
         }
     }
 
@@ -85,9 +90,27 @@ impl Wakes {
     pub fn begin_frame(&self, now: Instant) {
         // Acquire: results stored before a shared wake-up are visible now.
         self.handle.pending.swap(false, Ordering::AcqRel);
+        self.redraw.set(Some(false));
         if self.deadline.get().is_some_and(|at| at <= now) {
             self.deadline.set(None);
         }
+    }
+
+    /// Notes that a redraw is wanted. False outside of a frame, where it has to
+    /// be asked for at once.
+    #[cfg(feature = "desktop")]
+    pub fn redraw(&self) -> bool {
+        let in_frame = self.redraw.get().is_some();
+        if in_frame {
+            self.redraw.set(Some(true));
+        }
+        in_frame
+    }
+
+    /// The frame ends. Whether it asked for a redraw.
+    #[cfg(feature = "desktop")]
+    pub fn end_frame(&self) -> bool {
+        self.redraw.take() == Some(true)
     }
 
     /// Time until the asked-for frame, if one was asked for.
@@ -121,5 +144,20 @@ mod tests {
         );
         wakes.begin_frame(now + Duration::from_secs(2));
         assert_eq!(wakes.until(now), None);
+    }
+
+    #[test]
+    fn a_frame_asks_for_one_redraw_at_its_end() {
+        let wakes = Wakes::default();
+        assert!(
+            !wakes.redraw(),
+            "outside of a frame it is asked for at once"
+        );
+        wakes.begin_frame(Instant::now());
+        assert!(wakes.redraw() && wakes.redraw());
+        assert!(wakes.end_frame());
+        assert!(!wakes.redraw());
+        wakes.begin_frame(Instant::now());
+        assert!(!wakes.end_frame());
     }
 }

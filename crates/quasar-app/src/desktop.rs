@@ -745,8 +745,11 @@ impl<A: DesktopApplication> ApplicationHandler for Runner<A> {
             RenderPolicy::AfterTick => ticks_run > 0,
             RenderPolicy::Manual => false,
         };
-        if request_redraw && self.window.as_ref().is_some_and(GameWindow::drawable) {
-            self.window.as_ref().unwrap().native().request_redraw();
+        let asked = self.wakes.end_frame();
+        if let Some(window) = &self.window
+            && (asked || request_redraw && window.drawable())
+        {
+            window.native().request_redraw();
         }
         self.focus_changed = None;
 

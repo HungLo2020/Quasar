@@ -51,7 +51,8 @@ app.add_systems(Frame, window_keys);
 `WindowSize` is in physical pixels, like the pointer position, and has the
 `scale_factor`. `WindowState` says whether the window is `focused`, `fullscreen`,
 `minimized` and `drawable` (false while nothing of it can be seen, where the system says
-so). Requests take effect after the `Frame` schedule.
+so). Both count as changed (`is_changed`) only when something in them did.
+Requests take effect after the `Frame` schedule.
 
 For a frame rate limit, give the least time between two frames. `None` takes it
 away. The simulation keeps its tick rate:

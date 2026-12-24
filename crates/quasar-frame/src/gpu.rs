@@ -180,16 +180,16 @@ pub fn record_and_submit(
     let started = Instant::now();
     let mut commands = prepare(gpu)?;
     let gpu_timing = timing::time_frame(gpu, &mut commands);
-    let prepare_nanos = nanos(started.elapsed());
-    let submit = Instant::now();
+    let prepared = Instant::now();
     let index = gpu.queue.submit(commands);
+    let submitted = Instant::now();
     Ok((
         index,
         FrameReport {
             gpu_timing,
-            prepare_nanos,
-            submit_nanos: nanos(submit.elapsed()),
-            cpu_frame_nanos: nanos(started.elapsed()),
+            prepare_nanos: nanos(prepared - started),
+            submit_nanos: nanos(submitted - prepared),
+            cpu_frame_nanos: nanos(submitted - started),
             ..Default::default()
         },
     ))

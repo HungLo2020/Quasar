@@ -925,3 +925,70 @@ fn dropped_files_are_seen_until_taken() {
     input.consume_edges();
     assert!(input.dropped_files().is_empty());
 }
+
+/// A snapshot that is used again copies only what changed. It must not differ
+/// from a new one, whatever was done to it or to the state before.
+#[test]
+fn a_snapshot_used_again_is_like_a_new_one() {
+    let buttons = [Key::KeyA, Key::KeyB, Key::KeyC].map(Button::Key);
+    let names = ["one", "two", "both", "stick"];
+    let mut bindings = Bindings::default();
+    bindings.bind("one", Binding::Button { button: buttons[0] });
+    bindings.bind("two", Binding::Button { button: buttons[1] });
+    bindings.bind("both", Binding::Button { button: buttons[1] });
+    bindings.bind("both", Binding::Button { button: buttons[2] });
+    let mut fewer = bindings.clone();
+    fewer.actions.remove("two");
+    bindings.bind("stick", Binding::gamepad_axis(GamepadAxis::LeftStickX));
+
+    let mut state = InputState::default();
+    let mut frame = FrameInput::default();
+    let mut some = 7u32;
+    let mut random = |below: u32| {
+        some = some.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (some >> 16) % below
+    };
+    for index in 0..20_000 {
+        let button = buttons[random(3) as usize];
+        let name = names[random(4) as usize];
+        match random(16) {
+            0..=3 => state.button(button, random(2) == 0),
+            4 => state.gamepad_axis(GamepadAxis::LeftStickX, random(3) as f32 * 0.5),
+            5 => _ = state.take_pressed(name),
+            6 | 7 => state.consume_edges(),
+            8 => state.release_all(),
+            9 => state
+                .set_bindings(if random(2) == 0 { &bindings } else { &fewer }.clone())
+                .unwrap(),
+            10 => frame.clear_transient(),
+            11 => {
+                frame.consume_action(name);
+                frame.apply_consumption(&mut state);
+            }
+            12 => {
+                frame.consume_button_and_actions(button);
+                frame.apply_consumption(&mut state);
+            }
+            13 => _ = frame.consume_keyboard(),
+            14 => frame.merge(&state.frame(0)),
+            _ => {}
+        }
+        if random(2) == 0 {
+            continue;
+        }
+        frame.capture(&state, index);
+        let new = state.frame(index);
+        assert_eq!(frame.has_transient(), new.has_transient(), "{index}");
+        for name in names {
+            assert_eq!(frame.action(name), new.action(name), "{index} {name}");
+            assert_eq!(frame.action(name), state.action(name), "{index} {name}");
+        }
+        // Which buttons are behind an action.
+        for button in buttons {
+            let [mut a, mut b] = [frame.clone(), new.clone()];
+            let taken = [&mut a, &mut b].map(|f| f.consume_button_and_actions(button));
+            assert_eq!(taken[0], taken[1], "{index} {button:?}");
+            assert_eq!(a.consumed(), b.consumed(), "{index} {button:?}");
+        }
+    }
+}

@@ -38,6 +38,7 @@ pub use gamepad::{
 pub use key::Key;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Read-only input view shared by [`InputState`] and [`FrameInput`].
 ///
@@ -102,6 +103,8 @@ pub struct InputState {
     bindings: Bindings,
     gamepad_axes: HashMap<GamepadAxis, f32>,
     actions: HashMap<String, ActionState>,
+    /// What [`FrameInput`] needs to know about them.
+    actions_mark: ActionsMark,
     pub cursor_physical: Option<(f64, f64)>,
     pub relative_motion: (f64, f64),
     pub scroll_lines: (f64, f64),
@@ -128,6 +131,26 @@ pub struct InputState {
 /// for [`InputState::last_active_device`]; smaller values are treated as
 /// drift that should not flip prompts away from the keyboard.
 pub const ACTIVE_AXIS_THRESHOLD: f32 = 0.5;
+
+/// One state of the actions of an [`InputState`]. Two marks are equal only if
+/// nothing changed in between, so that frames without input copy nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ActionsMark {
+    /// Unique in the program; 0 while there are no actions yet.
+    number: u64,
+    /// There may be presses and releases.
+    edges: bool,
+}
+
+impl ActionsMark {
+    fn new(edges: bool) -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Self {
+            number: LAST.fetch_add(1, Ordering::Relaxed) + 1,
+            edges,
+        }
+    }
+}
 
 impl InputRead for InputState {
     fn action(&self, name: &str) -> ActionState {
@@ -181,6 +204,7 @@ impl InputState {
         self.pressed.clear();
         self.released.clear();
         self.bindings = bindings;
+        self.actions_mark = ActionsMark::new(false);
         Ok(())
     }
     pub fn bindings(&self) -> &Bindings {
@@ -193,9 +217,12 @@ impl InputState {
     /// Consume a single action's press for immediate UI/desktop commands, without
     /// clearing simulation actions or the raw device edges.
     pub fn take_pressed(&mut self, name: &str) -> bool {
-        self.actions
-            .get_mut(name)
-            .is_some_and(|state| std::mem::take(&mut state.pressed))
+        let state = self.actions.get_mut(name);
+        let pressed = state.is_some_and(|state| std::mem::take(&mut state.pressed));
+        if pressed {
+            self.actions_mark = ActionsMark::new(true);
+        }
+        pressed
     }
     pub fn held(&self, key: Key) -> bool {
         self.button_held(Button::Key(key))
@@ -545,6 +572,7 @@ impl InputState {
         }
     }
     fn update_actions(&mut self) {
+        self.actions_mark = ActionsMark::new(true);
         for (name, value) in self.bindings.values(&self.held, &self.gamepad_axes) {
             let state = self
                 .actions
@@ -595,9 +623,12 @@ impl InputState {
     pub fn consume_edges(&mut self) {
         self.pressed.clear();
         self.released.clear();
-        for state in self.actions.values_mut() {
-            state.pressed = false;
-            state.released = false;
+        if self.actions_mark.edges {
+            for state in self.actions.values_mut() {
+                state.pressed = false;
+                state.released = false;
+            }
+            self.actions_mark = ActionsMark::new(false);
         }
         self.events.clear();
         self.files.clear_dropped();
