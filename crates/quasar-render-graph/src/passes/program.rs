@@ -1,68 +1,15 @@
 //! Shader stages of [`super::GamePasses`]: parsing, finding out which
 //! bindings they use, and turning the clip space over.
 use super::{ClipY, PassShader, ShaderCode};
-use quasar_frame::{Gpu, GraphicsResult, error};
+use quasar_frame::{Gpu, GraphicsResult, UsedResource, error, error_chain, used_resources};
 use std::borrow::Cow;
-use std::error::Error;
 use vulkanic_gal::naga as ir;
 use vulkanic_gal::*;
-
-/// What a shader declares at a `(group, binding)` that it uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Resource {
-    Texture {
-        dimension: TextureViewDimension,
-        multisampled: bool,
-        kind: TextureKind,
-    },
-    Image {
-        dimension: TextureViewDimension,
-        access: StorageTextureAccess,
-    },
-    Sampler,
-    Uniform {
-        size: u32,
-    },
-    Storage {
-        read_only: bool,
-        /// The least number of bytes.
-        size: u32,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TextureKind {
-    Float,
-    Depth,
-    Sint,
-    Uint,
-}
-
-/// A resource that a stage uses.
-#[derive(Clone, Debug)]
-pub(super) struct Used {
-    pub group: u32,
-    pub binding: u32,
-    /// The name in the shader, or an empty text.
-    pub name: String,
-    pub resource: Resource,
-}
 
 pub(super) struct Stage {
     pub module: ShaderModule,
     pub entry: String,
-    pub used: Vec<Used>,
-}
-
-/// An error with everything that caused it.
-fn chain(e: &dyn Error) -> String {
-    let mut text = e.to_string();
-    let mut source = e.source();
-    while let Some(e) = source {
-        text.push_str(&format!(": {e}"));
-        source = e.source();
-    }
-    text
+    pub used: Vec<UsedResource>,
 }
 
 fn parse(
@@ -77,14 +24,7 @@ fn parse(
         #[cfg(feature = "spirv")]
         ShaderCode::SpirV(words) => {
             let words = quasar_frame::split_combined_samplers(words, place_sampler)?;
-            let options = ir::front::spv::Options {
-                adjust_coordinate_space: false,
-                strict_capabilities: false,
-                block_ctx_dump_prefix: None,
-            };
-            let mut module = ir::front::spv::Frontend::new(words.into_iter(), &options)
-                .parse()
-                .map_err(|e| error(format!("SPIR-V: {}", chain(&e))))?;
+            let mut module = quasar_frame::parse_spirv(&words)?;
             // GLSL has `writeonly` buffers, WGSL only `read_write` ones.
             for (_, variable) in module.global_variables.iter_mut() {
                 if let ir::AddressSpace::Storage { access } = &mut variable.space
@@ -142,26 +82,9 @@ pub(super) fn stage(
     .validate(&module)
     .map_err(|e| match &shader.code {
         ShaderCode::Wgsl(source) if clip_y == ClipY::Up => error(e.emit_to_string(source)),
-        _ => error(chain(e.as_inner())),
+        _ => error(error_chain(e.as_inner())),
     })?;
-    let uses = info.get_entry_point(index);
-    let mut used = Vec::new();
-    for (handle, variable) in module.global_variables.iter() {
-        let Some(at) = &variable.binding else {
-            continue;
-        };
-        if uses[handle].is_empty() {
-            continue;
-        }
-        let name = variable.name.clone().unwrap_or_default();
-        used.push(Used {
-            resource: resource(&module, variable)
-                .map_err(|e| error(format!("`{name}` at ({}, {}): {e}", at.group, at.binding)))?,
-            group: at.group,
-            binding: at.binding,
-            name,
-        });
-    }
+    let used = used_resources(&module, &info, [index])?;
     let module = quasar_frame::validation_scope(gpu, || {
         let descriptor = ShaderModuleDescriptor {
             label: Some(label),
@@ -179,75 +102,6 @@ pub(super) fn stage(
         module,
         entry: shader.entry.clone(),
         used,
-    })
-}
-
-fn resource(module: &ir::Module, variable: &ir::GlobalVariable) -> GraphicsResult<Resource> {
-    let ty = &module.types[variable.ty].inner;
-    Ok(match (variable.space, ty) {
-        (ir::AddressSpace::Uniform, ty) => Resource::Uniform {
-            size: ty.size(module.to_ctx()),
-        },
-        (ir::AddressSpace::Storage { access }, ty) => Resource::Storage {
-            read_only: !access.contains(ir::StorageAccess::STORE),
-            size: ty.size(module.to_ctx()),
-        },
-        (_, ir::TypeInner::Sampler { .. }) => Resource::Sampler,
-        (
-            _,
-            ir::TypeInner::Image {
-                dim,
-                arrayed,
-                class,
-            },
-        ) => {
-            let dimension = match (dim, arrayed) {
-                (ir::ImageDimension::D1, _) => TextureViewDimension::D1,
-                (ir::ImageDimension::D2, false) => TextureViewDimension::D2,
-                (ir::ImageDimension::D2, true) => TextureViewDimension::D2Array,
-                (ir::ImageDimension::D3, _) => TextureViewDimension::D3,
-                (ir::ImageDimension::Cube, false) => TextureViewDimension::Cube,
-                (ir::ImageDimension::Cube, true) => TextureViewDimension::CubeArray,
-            };
-            let (kind, multisampled) = match class {
-                ir::ImageClass::Depth { multi } => (TextureKind::Depth, *multi),
-                ir::ImageClass::Sampled { kind, multi } => (
-                    match kind {
-                        ir::ScalarKind::Sint => TextureKind::Sint,
-                        ir::ScalarKind::Uint => TextureKind::Uint,
-                        _ => TextureKind::Float,
-                    },
-                    *multi,
-                ),
-                ir::ImageClass::Storage { access, .. } => {
-                    return Ok(Resource::Image {
-                        dimension,
-                        access: storage_access(*access)?,
-                    });
-                }
-                ir::ImageClass::External => {
-                    return Err(error("passes can't use external textures"));
-                }
-            };
-            Resource::Texture {
-                dimension,
-                multisampled,
-                kind,
-            }
-        }
-        _ => return Err(error("passes can't use arrays of resources")),
-    })
-}
-
-fn storage_access(access: ir::StorageAccess) -> GraphicsResult<StorageTextureAccess> {
-    if access.contains(ir::StorageAccess::ATOMIC) {
-        return Err(error("passes can't use atomic storage textures"));
-    }
-    let writes = access.contains(ir::StorageAccess::STORE);
-    Ok(match (access.contains(ir::StorageAccess::LOAD), writes) {
-        (true, true) => StorageTextureAccess::ReadWrite,
-        (true, false) => StorageTextureAccess::ReadOnly,
-        _ => StorageTextureAccess::WriteOnly,
     })
 }
 

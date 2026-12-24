@@ -144,6 +144,8 @@ pub mod prelude {
     #[cfg(any(feature = "render", feature = "sprites"))]
     pub use quasar_components::animator::{Animator, AnimatorClip, AnimatorState};
     #[cfg(feature = "render")]
+    pub use quasar_components::layers::{AnimationEvents, AnimationLayers};
+    #[cfg(feature = "render")]
     pub use quasar_components::light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
     #[cfg(feature = "render")]
     pub use quasar_components::look::{
@@ -166,9 +168,9 @@ pub mod prelude {
     pub use quasar_components::sprites::{AnimationEvent, SpriteClip, SpriteSheet};
     #[cfg(feature = "game-ui")]
     pub use quasar_components::ui::{
-        UiAction, UiActionKind, UiAlign, UiAnchor, UiBar, UiBlend, UiButton, UiChoice, UiEffect,
-        UiLabel, UiLayout, UiPanel, UiPicture, UiPlace, UiSettings, UiSlider, UiSlot, UiSlots,
-        UiStack, UiStackMove, UiStacks, UiTextBox, UiTip, UiToggle,
+        UiAction, UiActionKind, UiAlign, UiAnchor, UiBar, UiBlend, UiButton, UiChoice, UiDrag,
+        UiDragStep, UiDragged, UiDrop, UiEffect, UiLabel, UiLayout, UiPanel, UiPicture, UiPlace,
+        UiSettings, UiSlider, UiTextBox, UiTip, UiToggle,
     };
     #[cfg(feature = "physics-3d")]
     pub use quasar_components::vehicle::{ChaseCamera, Vehicle, VehicleState, Wheel, WheelState};

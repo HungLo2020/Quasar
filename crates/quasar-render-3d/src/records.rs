@@ -15,6 +15,7 @@
 use super::models::clamp;
 use super::pipelines::{Compiled, PipelineMaker, parallel, unknown_program};
 use super::*;
+use quasar_frame::{BlocksInUse, ProgramBinder, ProgramBindings};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -38,8 +39,9 @@ pub enum RecordVertices {
 ///
 /// Group 0 belongs to the batch: binding `0` is the records, a read-only
 /// storage buffer, and binding `1` the batch's uniform block
-/// ([`RecordBatch::set_uniform`]). Both are visible to both stages. The
-/// draw's own bind groups follow as groups 1, 2, and so on. GLSL and SPIR-V
+/// ([`RecordBatch::set_uniform`]). Both are visible to both stages. What
+/// the draw brings itself follows in groups 1, 2, and so on
+/// ([`RecordDraw::bindings`]). GLSL and SPIR-V
 /// use the same numbers (`set = 0, binding = 0`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordProgram {
@@ -272,12 +274,16 @@ pub struct RecordDraw<'a> {
     /// The value that [`RecordProgram::stencil`] compares with and writes,
     /// so one program serves many masks.
     pub stencil_reference: u32,
-    /// The game's bind groups with their layouts, for groups 1, 2, ...
+    /// The textures, samplers and buffers that the program uses in groups 1,
+    /// 2, and so on.
+    pub bindings: Option<&'a ProgramBindings>,
+    /// Bind groups that the game made itself, with their layouts, for groups
+    /// 1, 2, and so on. [`Self::bindings`] then has the groups after them.
     pub bind_groups: &'a [(BindGroupLayout, BindGroup)],
 }
 
 impl<'a> RecordDraw<'a> {
-    /// Every record of `batch`, with no bind groups of its own.
+    /// Every record of `batch`, with no bindings of its own.
     pub fn new(program: RecordProgramId, batch: &'a RecordBatch) -> Self {
         Self {
             program,
@@ -285,11 +291,11 @@ impl<'a> RecordDraw<'a> {
             records: 0..batch.len(),
             models: None,
             stencil_reference: 0,
+            bindings: None,
             bind_groups: &[],
         }
     }
-    /// Models placed by the records of `batch`, with no bind groups of its
-    /// own.
+    /// Models placed by the records of `batch`, with no bindings of its own.
     pub fn models(
         program: RecordProgramId,
         batch: &'a RecordBatch,
@@ -342,6 +348,8 @@ pub struct RecordStats {
     pub records: usize,
     /// Pipelines created: 0 in a steady frame.
     pub pipelines_created: usize,
+    /// Bind groups made for [`RecordDraw::bindings`]: 0 in a steady frame.
+    pub bind_groups_created: usize,
 }
 
 struct ProgramGpu {
@@ -350,8 +358,37 @@ struct ProgramGpu {
     pipelines: Vec<(PassFormats, Vec<BindGroupLayout>, RenderPipeline)>,
 }
 
+impl ProgramGpu {
+    fn find<'l>(
+        &self,
+        formats: &PassFormats,
+        layouts: impl Iterator<Item = &'l BindGroupLayout> + Clone,
+    ) -> Option<usize> {
+        self.pipelines
+            .iter()
+            .position(|(f, l, _)| f == formats && l.iter().eq(layouts.clone()))
+    }
+
+    /// Makes a pipeline unless it exists. Returns whether it is new.
+    fn pipeline<'l>(
+        &mut self,
+        gpu: &Gpu,
+        maker: &PipelineMaker,
+        formats: &PassFormats,
+        layouts: impl Iterator<Item = &'l BindGroupLayout> + Clone,
+    ) -> GraphicsResult<bool> {
+        if self.find(formats, layouts.clone()).is_some() {
+            return Ok(false);
+        }
+        let own: Vec<BindGroupLayout> = layouts.cloned().collect();
+        let pipeline = maker.make(gpu, &self.compiled, formats, &own)?;
+        self.pipelines.push((formats.clone(), own, pipeline));
+        Ok(true)
+    }
+}
+
 /// Notes what is now bound in slot `i`; whether that is something new.
-fn changed<'a, T: PartialEq>(slots: &mut Vec<Option<&'a T>>, i: usize, value: &'a T) -> bool {
+fn changed<T: Copy + PartialEq>(slots: &mut Vec<Option<T>>, i: usize, value: T) -> bool {
     if slots.len() <= i {
         slots.resize(i + 1, None);
     }
@@ -391,6 +428,9 @@ fn changed<'a, T: PartialEq>(slots: &mut Vec<Option<&'a T>>, i: usize, value: &'
 pub struct RecordRenderer {
     maker: PipelineMaker,
     programs: HashMap<RecordProgramId, ProgramGpu>,
+    binder: ProgramBinder,
+    /// Where the binder has the bindings of each draw being recorded.
+    bound: Vec<Option<usize>>,
 }
 
 impl RecordRenderer {
@@ -414,9 +454,12 @@ impl RecordRenderer {
                     entry(1, BufferBindingType::Uniform),
                 ],
             });
+        let maker = PipelineMaker::new(layout);
         Self {
-            maker: PipelineMaker::new(layout),
+            binder: ProgramBinder::new(maker.layouts.clone()),
+            maker,
             programs: HashMap::new(),
+            bound: Vec::new(),
         }
     }
 
@@ -497,7 +540,8 @@ impl RecordRenderer {
 
     /// Makes the pipeline that a pass of `formats` needs for `program` with
     /// these bind group layouts (groups 1, 2, ...), so its first draw does
-    /// not stall. Returns whether one was made.
+    /// not stall. Returns whether one was made. For a program drawn with
+    /// [`RecordDraw::bindings`] use [`Self::warm_up_all`].
     pub fn warm_up(
         &mut self,
         gpu: &Gpu,
@@ -505,7 +549,11 @@ impl RecordRenderer {
         formats: &PassFormats,
         layouts: &[BindGroupLayout],
     ) -> GraphicsResult<bool> {
-        self.pipeline(gpu, program, formats, layouts.iter())
+        let program = self
+            .programs
+            .get_mut(&program)
+            .ok_or_else(unknown_program)?;
+        program.pipeline(gpu, &self.maker, formats, layouts.iter())
     }
 
     /// [`Self::warm_up`] for many pipelines, made on all processors. Do it
@@ -538,7 +586,7 @@ impl RecordRenderer {
     /// # fn frame(gpu: &quasar_frame::Gpu, renderer: &mut RecordRenderer, glass: RecordProgram, formats: PassFormats) {
     /// let mut build = renderer.pipeline_build(gpu).with_threads(2);
     /// let glass = build.add_program(glass);
-    /// build.add_pipeline(PipelineRequest { program: glass, formats, layouts: vec![] });
+    /// build.add_pipeline(PipelineRequest::new(glass, formats));
     /// let worker = std::thread::spawn(|| build.run());
     /// // Draw as usual, and in a later frame:
     /// if worker.is_finished() {
@@ -559,6 +607,7 @@ impl RecordRenderer {
                 program,
                 formats: formats.clone(),
                 layouts: layouts.clone(),
+                bindings: ProgramBindings::new(),
             })
         });
         PipelineBuild::new(gpu, self.maker.clone(), known.collect(), made.collect())
@@ -581,7 +630,10 @@ impl RecordRenderer {
             let Some(entry) = self.programs.get_mut(&request.program) else {
                 continue;
             };
-            if Self::find(entry, &request.formats, request.layouts.iter()).is_none() {
+            if entry
+                .find(&request.formats, request.layouts.iter())
+                .is_none()
+            {
                 let made = (request.formats, request.layouts, pipeline);
                 entry.pipelines.push(made);
                 installed.pipelines += 1;
@@ -594,35 +646,6 @@ impl RecordRenderer {
         self.programs.get(&id).ok_or_else(unknown_program)
     }
 
-    fn find<'l>(
-        program: &ProgramGpu,
-        formats: &PassFormats,
-        layouts: impl Iterator<Item = &'l BindGroupLayout> + Clone,
-    ) -> Option<usize> {
-        program
-            .pipelines
-            .iter()
-            .position(|(f, l, _)| f == formats && l.iter().eq(layouts.clone()))
-    }
-
-    fn pipeline<'l>(
-        &mut self,
-        gpu: &Gpu,
-        id: RecordProgramId,
-        formats: &PassFormats,
-        layouts: impl Iterator<Item = &'l BindGroupLayout> + Clone,
-    ) -> GraphicsResult<bool> {
-        let entry = self.program(id)?;
-        if Self::find(entry, formats, layouts.clone()).is_some() {
-            return Ok(false);
-        }
-        let own: Vec<BindGroupLayout> = layouts.cloned().collect();
-        let pipeline = self.maker.make(gpu, &entry.compiled, formats, &own)?;
-        let entry = self.programs.get_mut(&id).expect("found above");
-        entry.pipelines.push((formats.clone(), own, pipeline));
-        Ok(true)
-    }
-
     /// Records `draws`, in order, into a render pass the game opened, whose
     /// attachments have `formats`. The pass's bind groups, vertex and index
     /// buffers and pipeline are left changed; its viewport and scissor are not touched.
@@ -633,21 +656,29 @@ impl RecordRenderer {
         formats: &PassFormats,
         draws: &[RecordDraw<'_>],
     ) -> GraphicsResult<RecordStats> {
-        let pipelines_created = self.make_pipelines(gpu, formats, draws)?;
+        let (pipelines_created, blocks) = self.make_ready(gpu, formats, draws)?;
         let mut stats = self.record(pass, formats, draws);
+        if let Some(blocks) = blocks {
+            pass.on_submitted_work_done(move || drop(blocks));
+        }
         stats.pipelines_created = pipelines_created;
         Ok(stats)
     }
 
-    fn make_pipelines(
+    /// Makes the bind groups and pipelines that `draws` need. Returns how
+    /// many pipelines are new.
+    fn make_ready(
         &mut self,
         gpu: &Gpu,
         formats: &PassFormats,
         draws: &[RecordDraw<'_>],
-    ) -> GraphicsResult<usize> {
+    ) -> GraphicsResult<(usize, Option<BlocksInUse>)> {
         let mut created = 0;
+        self.binder.start();
+        self.bound.clear();
         for draw in draws {
-            let program = &self.program(draw.program)?.compiled.program;
+            let compiled = &self.program(draw.program)?.compiled;
+            let program = &compiled.program;
             match (program.vertices, &draw.models) {
                 (RecordVertices::Model, Some(models)) => {
                     let records = clamp(&draw.records, &(0..draw.batch.len()));
@@ -661,10 +692,35 @@ impl RecordRenderer {
                 }
                 (_, None) => {}
             }
-            let layouts = draw.bind_groups.iter().map(|(layout, _)| layout);
-            created += usize::from(self.pipeline(gpu, draw.program, formats, layouts)?);
+            let bound = match draw.bindings {
+                Some(bindings) if !bindings.is_empty() => {
+                    let compiled = compiled.clone();
+                    let first = 1 + draw.bind_groups.len() as u32;
+                    let interface = compiled.interface()?;
+                    Some(self.binder.bind(gpu, interface, bindings, first)?)
+                }
+                _ => None,
+            };
+            self.bound.push(bound);
+            let layouts = Self::layouts(draw, bound, &self.binder);
+            let program = self.programs.get_mut(&draw.program).expect("found above");
+            created += usize::from(program.pipeline(gpu, &self.maker, formats, layouts)?);
         }
-        Ok(created)
+        Ok((created, self.binder.finish(gpu)))
+    }
+
+    /// The layouts of a draw's own groups.
+    fn layouts<'l>(
+        draw: &RecordDraw<'l>,
+        bound: Option<usize>,
+        binder: &'l ProgramBinder,
+    ) -> impl Iterator<Item = &'l BindGroupLayout> + Clone {
+        let given = draw.bind_groups.iter().map(|(layout, _)| layout);
+        given.chain(
+            bound
+                .into_iter()
+                .flat_map(|i| &binder.bound(i).layouts.groups),
+        )
     }
 
     /// Records draws whose pipelines exist.
@@ -674,29 +730,35 @@ impl RecordRenderer {
         formats: &PassFormats,
         draws: &[RecordDraw<'_>],
     ) -> RecordStats {
-        let mut stats = RecordStats::default();
+        let mut stats = RecordStats {
+            bind_groups_created: self.binder.bind_groups_created(),
+            ..RecordStats::default()
+        };
         // Neighbouring draws often share all of these: set what changes.
         let mut bound = None;
-        let mut groups: Vec<Option<&BindGroup>> = Vec::new();
+        let mut groups: Vec<Option<(&BindGroup, &[DynamicOffset])>> = Vec::new();
         let mut vertices: Vec<Option<&Buffer>> = Vec::new();
         let mut indices = None;
         let mut stencil = None;
-        for draw in draws {
+        for (draw, ready) in draws.iter().zip(&self.bound) {
             let records = clamp(&draw.records, &(0..draw.batch.len()));
             if records.is_empty() {
                 continue;
             }
             let program = &self.programs[&draw.program];
-            let layouts = draw.bind_groups.iter().map(|(layout, _)| layout);
-            let index = Self::find(program, formats, layouts).expect("made above");
+            let layouts = Self::layouts(draw, *ready, &self.binder);
+            let index = program.find(formats, layouts).expect("made above");
             if bound != Some((draw.program, index)) {
                 pass.set_pipeline(&program.pipelines[index].2);
                 bound = Some((draw.program, index));
             }
-            let own = draw.bind_groups.iter().map(|(_, group)| group);
-            for (i, group) in std::iter::once(&draw.batch.group).chain(own).enumerate() {
+            let own = draw.bind_groups.iter().map(|(_, group)| (group, &[][..]));
+            let bindings = ready.iter().flat_map(|i| &self.binder.bound(*i).groups);
+            let own = own.chain(bindings.map(|(group, offsets)| (group, &offsets[..])));
+            let batch = std::iter::once((&draw.batch.group, &[][..]));
+            for (i, group) in batch.chain(own).enumerate() {
                 if changed(&mut groups, i, group) {
-                    pass.set_bind_group(i as u32, group, &[]);
+                    pass.set_bind_group(i as u32, group.0, group.1);
                 }
             }
             let reference = Some(draw.stencil_reference);
@@ -768,7 +830,7 @@ impl RecordRenderer {
             )));
         }
         // Before the pass opens: a failure leaves the encoder usable.
-        let pipelines_created = self.make_pipelines(gpu, &formats, draws)?;
+        let (pipelines_created, blocks) = self.make_ready(gpu, &formats, draws)?;
         let colors: Vec<_> = pass.targets.iter().map(|t| Some(t.attachment())).collect();
         let mut render = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some(&pass.label),
@@ -789,6 +851,9 @@ impl RecordRenderer {
             ..Default::default()
         });
         let mut stats = self.record(&mut render, &formats, draws);
+        if let Some(blocks) = blocks {
+            render.on_submitted_work_done(move || drop(blocks));
+        }
         stats.pipelines_created = pipelines_created;
         Ok(stats)
     }

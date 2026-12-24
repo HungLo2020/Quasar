@@ -27,13 +27,15 @@ something out of the menu to throw it away.
 What is a file and what is code:
 
 * [scenes/outpost.scene.json](scenes/outpost.scene.json): the land, the trees and
-  the whole UI (`UiSlots`, `UiSlot`, `UiTip`).
+  the whole UI.
 * [assets/items.json](assets/items.json), [recipes.json](assets/recipes.json) and
   [pieces.json](assets/pieces.json): the items, what they are made of, and how
   pieces snap together. Each piece is a scene in
   [assets/pieces](assets/pieces/wall.scene.json).
 * [src/lib.rs](src/lib.rs): walking, taking, making, and what a piece costs.
 * [src/items.rs](src/items.rs): the backpack, the chests, and what fits where.
+* [src/slots.rs](src/slots.rs): the slots on the screen, and what dragging a stack
+  does (`UiDrag`, `UiDrop`).
 * [src/building.rs](src/building.rs): where a piece would go, what is in the way,
   and snapping pieces together.
 * [assets/generate.py](assets/generate.py) draws the pictures of the items.
@@ -43,6 +45,6 @@ cargo test -p outpost                      # builds a hut and fills a chest
 cargo test -p outpost -- --include-ignored # also draws it (needs a GPU)
 ```
 
-Guide: [Slots to drag from](../../docs/game-ui.md#item-slots) and
+Guide: [Drag and drop](../../docs/game-ui.md#drag-and-drop) and
 [Building](BUILDING.md). All examples:
 [docs/examples.md](../../docs/examples.md).

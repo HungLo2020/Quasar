@@ -60,7 +60,7 @@ pub(super) fn put(world: &mut World, entity: Entity, at: Vec3, turn: Quat) {
 }
 
 /// Moves everyone along with their seat.
-fn carry(world: &mut World, all: &mut QueryState<(Entity, &Sitting)>) {
+pub(super) fn carry(world: &mut World, all: &mut QueryState<(Entity, &Sitting)>) {
     let all: Vec<_> = all.iter(world).map(|(e, s)| (e, s.0)).collect();
     for (entity, on) in all {
         let Some(seat) = world.get::<Seat>(on).copied() else {

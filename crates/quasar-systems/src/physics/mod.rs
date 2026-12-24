@@ -41,7 +41,7 @@
 #[cfg(all(feature = "physics-3d", feature = "voxel"))]
 pub(crate) mod blocks;
 #[cfg(feature = "physics-3d")]
-mod chase;
+mod cameras;
 #[cfg(all(feature = "physics-3d", feature = "terrain"))]
 mod lands;
 mod models;
@@ -204,7 +204,7 @@ impl Plugin for PhysicsPlugin {
         seats::add(app);
         #[cfg(feature = "physics-3d")]
         if self.dimensions == Dimensions::Three {
-            chase::add(app);
+            cameras::add(app);
         }
         #[cfg(feature = "vehicles")]
         if self.dimensions == Dimensions::Three {

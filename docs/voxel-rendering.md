@@ -167,9 +167,14 @@ terrain keeps the built-in format.
 
 `VoxelPassOptions::programs` replaces the fragment shader of a layer in the normal pass.
 For a shader pack that draws terrain several times per frame, `prepare_pass` records a
-`VoxelGeometryPass` with its own camera, up to 8 color targets, bind groups, and a
+`VoxelGeometryPass` with its own camera, up to 8 color targets, and a
 `VoxelProgram` per layer with blend, depth and cull state. Programs are WGSL, or GLSL and
 SPIR-V with the `glsl` and `spirv` features of `quasar-render-voxel`.
+
+Put the textures, samplers and buffers that the programs read into
+`VoxelGeometryPass::bindings`, from group 1 on. One list serves every program of the pass, and
+each takes what it uses. It is the same `ProgramBindings` that
+[records](render-3d-library.md#your-own-shaders) take.
 
 A pass with an `order` or `sequence` is cached under its `label`: while the list, programs and
 chunks stay the same, the next pass with that label reuses its draws. Give each pass in a frame its

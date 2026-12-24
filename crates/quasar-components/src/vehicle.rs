@@ -4,7 +4,7 @@
 use crate::physics::Body;
 use crate::transform::Transform;
 use quasar_ecs::prelude::*;
-use quasar_math::Vec3;
+use quasar_math::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Something that drives on [`Wheel`]s, which are nodes below it. Forward is
@@ -153,17 +153,64 @@ pub struct WheelState {
 /// Makes a [`Camera`](crate::Camera) somewhere below a [`Vehicle`], or
 /// anything else that moves, stay behind it and look at it, without the
 /// shaking. It keeps out of walls and the ground.
+///
+/// For a view that the player turns, as in most games with a character seen
+/// from outside, set [`turn`](Self::turn):
+///
+/// ```
+/// # use quasar_components::ChaseCamera;
+/// # let (mouse_x, mouse_y) = (3.0, -1.0);
+/// let mut camera = ChaseCamera { turn: Some(0.0), distance: 4.0, ..Default::default() };
+/// camera.look_around(mouse_x * -0.15, mouse_y * -0.15);
+/// ```
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[require(Transform)]
 #[serde(default)]
 pub struct ChaseCamera {
     pub distance: f32,
-    /// How far above it is.
+    /// How far above it is. Not used with a `turn`.
     pub height: f32,
     /// How far above its middle it looks.
     pub look_up: f32,
     /// How quickly it comes after: higher is stiffer.
     pub speed: f32,
+    /// Look this way instead of where the thing faces, in degrees: 0 is
+    /// along -Z, and more is to the left.
+    pub turn: Option<f32>,
+    /// How far up it looks, in degrees; below 0 it looks down from above.
+    /// Only used with a `turn`.
+    pub tilt: f32,
+    /// How far to the right of the thing it is, to look over a shoulder.
+    pub side: f32,
+}
+
+impl ChaseCamera {
+    /// Turns the view by so many degrees to the left and up.
+    pub fn look_around(&mut self, left: f32, up: f32) {
+        let turn = self.turn.unwrap_or(0.0) + left;
+        self.turn = Some((turn + 180.0).rem_euclid(360.0) - 180.0);
+        self.tilt = (self.tilt + up).clamp(-85.0, 85.0);
+    }
+
+    /// Where it wants to be, from the place it looks at, and how it is
+    /// turned. `behind` is the direction behind the thing.
+    pub fn view(&self, behind: Vec3) -> (Vec3, Quat) {
+        let (way, turn) = match self.turn {
+            Some(turn) => {
+                let turn = Quat::from_rotation_y(turn.to_radians())
+                    * Quat::from_rotation_x(self.tilt.to_radians());
+                (turn * Vec3::Z * self.distance, turn)
+            }
+            None => {
+                let way = behind * self.distance + Vec3::Y * (self.height - self.look_up);
+                let flat = Vec3::new(way.x, 0.0, way.z).length();
+                let turn = Quat::from_rotation_y(way.x.atan2(way.z))
+                    * Quat::from_rotation_x(-way.y.atan2(flat));
+                (way, turn)
+            }
+        };
+        (way + turn * Vec3::X * self.side, turn)
+    }
 }
 
 impl Default for ChaseCamera {
@@ -173,6 +220,9 @@ impl Default for ChaseCamera {
             height: 2.8,
             look_up: 1.0,
             speed: 5.0,
+            turn: None,
+            tilt: 0.0,
+            side: 0.0,
         }
     }
 }

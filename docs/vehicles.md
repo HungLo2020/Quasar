@@ -93,7 +93,8 @@ sides, and lands next to it.
 
 A `Camera` with a `ChaseCamera` stays behind its parent vehicle, looks at it and
 keeps out of walls and the ground. `distance`, `height`, `look_up` and `speed`
-adjust it. For a view from the driver's seat, make a plain `Camera` a child of
+adjust it. To let the player turn the view, see [third-person
+cameras](rendering-3d.md#third-person-camera). For a view from the driver's seat, make a plain `Camera` a child of
 the vehicle. Switch between cameras with `Camera::active`.
 
 `ChaseCamera` follows anything that moves, such as a ship or a boat, and doesn't

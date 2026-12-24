@@ -139,7 +139,7 @@ name = "content"
 required-features = ["content-tools", "save-tools", "voxel"]
 
 [[test]]
-name = "slots"
+name = "drag"
 required-features = ["ui"]
 
 [[test]]
@@ -165,6 +165,10 @@ required-features = ["physics-3d", "save-tools", "sky", "terrain", "water"]
 [[test]]
 name = "foliage"
 required-features = ["physics-3d", "terrain"]
+
+[[test]]
+name = "chase_camera"
+required-features = ["physics-3d"]
 
 [[test]]
 name = "terrain"

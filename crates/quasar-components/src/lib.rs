@@ -85,6 +85,7 @@ pub mod behaviour;
 pub mod follow;
 pub mod hidden;
 pub mod kind;
+pub mod layers;
 pub mod level;
 pub mod level_order;
 pub mod light2d;
@@ -120,6 +121,7 @@ pub use behaviour::{
 pub use follow::FollowCamera;
 pub use hidden::{Hidden, OutOfSight};
 pub use kind::Kind;
+pub use layers::{AnimationEvents, AnimationLayers, LayerState};
 pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, ViewedLevel};
 pub use light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
 pub use liquid::{Floats, InLiquid, LiquidTouched};
@@ -213,6 +215,10 @@ impl Plugin for ComponentsPlugin {
             .with_default::<ReflectionProbe>()
             .register_component::<Animation>()
             .with_default::<Animation>()
+            .register_component::<AnimationLayers>()
+            .with_default::<AnimationLayers>()
+            .register_component::<AnimationEvents>()
+            .with_default::<AnimationEvents>()
             .register_component::<OnBone>()
             .with_default::<OnBone>()
             .register_component::<Animator>()

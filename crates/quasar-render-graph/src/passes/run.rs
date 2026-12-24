@@ -2,8 +2,6 @@
 use super::*;
 use std::collections::HashSet;
 
-const CACHED_BIND_GROUPS: usize = 4;
-
 impl GamePasses {
     pub fn pass_names(&self) -> impl Iterator<Item = &str> {
         self.passes.iter().map(|p| p.name.as_str())
@@ -46,7 +44,7 @@ impl GamePasses {
         for i in 0..self.targets.len() {
             if self.targets[i].resize(gpu, size)? {
                 // They would keep the old textures alive.
-                self.passes.iter_mut().for_each(|p| p.cached.clear());
+                self.bind_groups.clear();
             }
         }
         Ok(())
@@ -110,6 +108,7 @@ impl GamePasses {
         buffers: &[(&str, BufferSlice<'_>)],
     ) -> GraphicsResult<()> {
         self.resize(gpu, size)?;
+        self.bind_groups.sweep();
         let mut given = Externals {
             textures: vec![None; self.externals.len()],
             buffers: vec![None; self.buffer_externals.len()],
@@ -128,6 +127,7 @@ impl GamePasses {
                 _ => return Err(error(format!("no buffer external is named `{name}`"))),
             }
         }
+        let limits = gpu.device.limits();
         for pass in self.passes.iter().filter(|p| p.step.enabled) {
             self.check_step(pass)
                 .and_then(|()| {
@@ -146,7 +146,7 @@ impl GamePasses {
                     }
                     pass.blocks
                         .iter()
-                        .try_for_each(|block| self.check_block(gpu, block, &given))
+                        .try_for_each(|block| self.check_block(&limits, block, &given))
                 })
                 .map_err(|e| error(format!("pass {}: {e}", pass.name)))?;
         }
@@ -162,31 +162,15 @@ impl GamePasses {
     }
 
     /// Checks that a block's buffer was given and fits.
-    fn check_block(&self, gpu: &Gpu, block: &Block, given: &Externals) -> GraphicsResult<()> {
+    fn check_block(&self, limits: &Limits, block: &Block, given: &Externals) -> GraphicsResult<()> {
         let name = &self.buffer_externals[block.external];
         let Some(slice) = given.buffers[block.external] else {
             return Err(error(format!("buffer external `{name}` was not given")));
         };
-        let (at, needs) = (&block.at, block.needs);
-        if slice.size() < u64::from(needs.max(1)) {
-            return Err(error(format!(
-                "{at}: the block has {needs} bytes, the part of `{name}` {}",
-                slice.size()
-            )));
-        }
-        let limits = gpu.device.limits();
-        let align = if block.uniform {
-            limits.min_uniform_buffer_offset_alignment
-        } else {
-            limits.min_storage_buffer_offset_alignment
-        };
-        if !slice.offset().is_multiple_of(u64::from(align)) {
-            return Err(error(format!(
-                "{at}: the part of `{name}` starts at byte {}, which is no multiple of {align}",
-                slice.offset()
-            )));
-        }
-        Ok(())
+        let what = format!("the part of `{name}`");
+        block
+            .used
+            .check_part(limits, &what, slice.offset(), slice.size())
     }
 
     /// Records one pass. Names and externals are checked.
@@ -208,68 +192,41 @@ impl GamePasses {
                 .make_views(gpu, encoder, target.desc.format, levels, &filter)?;
         }
 
-        let images = pass.images.iter().map(|image| match image.texture {
-            TextureRef::Target(i) => {
-                let target = &self.targets[i];
-                target.copies[target.index(image.side)].levels[0].clone()
-            }
-            TextureRef::External(i) => external(i).clone(),
-        });
-        let views: Vec<TextureView> = pass
-            .reads
-            .iter()
-            .map(|(texture, side)| match texture {
-                TextureRef::Target(i) => {
-                    let target = &self.targets[*i];
-                    target.copies[target.index(*side)].view.clone()
-                }
-                TextureRef::External(i) => external(*i).clone(),
-            })
-            .collect();
-        let blocks = pass.blocks.iter().map(|block| {
-            let slice = given.buffers[block.external].expect("checked");
-            (slice.buffer().clone(), slice.offset(), slice.size())
-        });
-        let given = Given {
-            views,
-            images: images.collect(),
-            blocks: blocks.collect(),
-        };
-        let groups = match pass.cached.iter().position(|(g, _)| *g == given) {
-            Some(i) => pass.cached.remove(i).1,
-            None => pass
-                .groups
-                .iter()
-                .map(|group| {
-                    let entries: Vec<_> = group
-                        .bound
-                        .iter()
-                        .map(|(binding, bound)| BindGroupEntry {
-                            binding: *binding,
-                            resource: match bound {
-                                Bound::Texture(i) => BindingResource::TextureView(&given.views[*i]),
-                                Bound::Image(i) => BindingResource::TextureView(&given.images[*i]),
-                                Bound::Sampler(sampler) => BindingResource::Sampler(sampler),
-                                Bound::Buffer(buffer) => buffer.as_entire_binding(),
-                                Bound::Block(i) => {
-                                    let (buffer, offset, size) = &given.blocks[*i];
-                                    BindingResource::Buffer(BufferBinding {
-                                        buffer,
-                                        offset: *offset,
-                                        size: BufferSize::new(*size),
-                                    })
-                                }
-                            },
+        let mut groups = Vec::with_capacity(pass.groups.len());
+        for group in &pass.groups {
+            let values = group.bound.iter().map(|(binding, bound)| {
+                let value = match bound {
+                    Bound::Texture(i) => {
+                        let (texture, side) = pass.reads[*i];
+                        BoundValue::Texture(match texture {
+                            TextureRef::Target(i) => {
+                                let target = &self.targets[i];
+                                target.copies[target.index(side)].view.clone()
+                            }
+                            TextureRef::External(i) => external(i).clone(),
                         })
-                        .collect();
-                    gpu.device.create_bind_group(&BindGroupDescriptor {
-                        label: Some(&pass.name),
-                        layout: &group.layout,
-                        entries: &entries,
-                    })
-                })
-                .collect(),
-        };
+                    }
+                    Bound::Image(i) => {
+                        let image = pass.images[*i];
+                        BoundValue::Texture(match image.texture {
+                            TextureRef::Target(i) => {
+                                let target = &self.targets[i];
+                                target.copies[target.index(image.side)].levels[0].clone()
+                            }
+                            TextureRef::External(i) => external(i).clone(),
+                        })
+                    }
+                    Bound::Sampler(sampler) => BoundValue::Sampler(sampler.clone()),
+                    Bound::Buffer(buffer) => BoundValue::Buffer(buffer.clone(), 0, buffer.size()),
+                    Bound::Block(i) => {
+                        let slice = given.buffers[pass.blocks[*i].external].expect("checked");
+                        BoundValue::Buffer(slice.buffer().clone(), slice.offset(), slice.size())
+                    }
+                };
+                (*binding, value)
+            });
+            groups.push(self.bind_groups.get(gpu, &group.layout, values)?);
+        }
 
         let attachments: Vec<_> = pass
             .outputs
@@ -324,8 +281,6 @@ impl GamePasses {
             let [x, y, z] = pass.step.groups;
             cp.dispatch_workgroups(x, y, z);
         }
-        pass.cached.truncate(CACHED_BIND_GROUPS - 1);
-        pass.cached.insert(0, (given, groups));
 
         written.extend(&pass.outputs);
         written.extend(pass.images.iter().filter(|i| i.written).map(|i| i.texture));

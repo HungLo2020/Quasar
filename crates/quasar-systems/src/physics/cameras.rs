@@ -1,7 +1,7 @@
-//! Cameras that stay behind what moves.
-use super::seats::put;
+//! Cameras that keep up with what moves.
+use super::seats::{carry, put};
 use super::{Physics, PhysicsSystems, global};
-use quasar_components::physics::Body;
+use quasar_components::physics::{Body, Character};
 use quasar_components::vehicle::{ChaseCamera, Vehicle};
 use quasar_components::{InLevel, Sitting, propagate_transforms};
 use quasar_ecs::prelude::*;
@@ -12,10 +12,14 @@ use quasar_runtime::{App, Clock, PostTick};
 pub(super) fn add(app: &mut App) {
     app.add_systems(
         PostTick,
-        chase.after(PhysicsSystems).before(propagate_transforms),
+        // After who sits was put in place.
+        chase
+            .after(PhysicsSystems)
+            .after(carry)
+            .before(propagate_transforms),
     );
-    app.world_mut()
-        .get_resource_or_init::<TypeRegistry>()
+    let mut types = app.world_mut().get_resource_or_init::<TypeRegistry>();
+    types
         .register_component::<ChaseCamera>()
         .with_default::<ChaseCamera>();
 }
@@ -36,10 +40,12 @@ fn chase(world: &mut World) {
         .map(|(e, c, n)| (e, *c, n.copied()))
         .collect();
     for (entity, camera, before) in all {
-        let above = |e: &Entity| world.get::<ChildOf>(*e).map(ChildOf::parent);
-        let above: Vec<Entity> = std::iter::successors(above(&entity), above).collect();
-        let moves =
-            |e: &&Entity| world.get::<Vehicle>(**e).is_some() || world.get::<Body>(**e).is_some();
+        let up = |e: &Entity| world.get::<ChildOf>(*e).map(ChildOf::parent);
+        let above: Vec<Entity> = std::iter::successors(up(&entity), up).collect();
+        let moves = |e: &&Entity| {
+            let e = world.entity(**e);
+            e.contains::<Vehicle>() || e.contains::<Body>() || e.contains::<Character>()
+        };
         let Some(target) = above.iter().find(moves).or(above.first()).copied() else {
             continue;
         };
@@ -66,19 +72,24 @@ fn chase(world: &mut World) {
             height.clamp(at.y - 3.0, at.y + 3.0)
         });
         let look = Vec3::new(at.x, height + camera.look_up, at.z);
-        let eye = Vec3::new(at.x, height + camera.height, at.z) + behind * camera.distance;
-        let way = eye - look;
+        let (way, turn) = camera.view(behind);
         let far = way.length();
         let level = world.get::<InLevel>(entity).copied().unwrap_or_default();
+        // What it follows, and what that sits on, are not in the way.
+        let mut mount = vec![target];
+        if let Some(Sitting(seat)) = world.get::<Sitting>(target) {
+            let carrier = std::iter::successors(Some(*seat), up).find(|e| moves(&e));
+            mount.extend([Some(*seat), carrier].into_iter().flatten());
+        }
         let hit = world.resource::<Physics>().level(level).and_then(|p| {
-            let own = |e: Entity| e != target && world.get::<Sitting>(e).is_none();
+            let own = |e: Entity| {
+                let mut chain = std::iter::successors(Some(e), up);
+                world.get::<Sitting>(e).is_none() && !chain.any(|e| mount.contains(&e))
+            };
             p.cast_ray_where(look, way.normalize_or(Vec3::Y), far + 0.3, own)
         });
         let far = hit.map_or(far, |h| (h.distance - 0.3).clamp(0.2, far));
         let eye = look + way.normalize_or(Vec3::Y) * far;
-        let flat = Vec3::new(way.x, 0.0, way.z).length();
-        let turn =
-            Quat::from_rotation_y(way.x.atan2(way.z)) * Quat::from_rotation_x(-way.y.atan2(flat));
         put(world, entity, eye, turn);
         world.entity_mut(entity).insert(Chasing { behind, height });
     }

@@ -207,7 +207,7 @@ fn mistakes_name_the_pass_and_the_binding() {
                 p.bindings[2].source = BindingSource::Buffer("scalars".into())
             })
         },
-        "the pass a Buffer",
+        "the game a Buffer",
     );
     fails(&|d| d.buffers[1].size = 16, "32 bytes");
     fails(&|d| d.externals[0].name = "x".into(), "`scene`");

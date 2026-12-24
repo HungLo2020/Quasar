@@ -14,9 +14,11 @@ metal = ["vulkanic-gal/metal"]
 dx12 = ["vulkanic-gal/dx12"]
 native = ["vulkanic-gal/vulkan", "vulkanic-gal/metal", "vulkanic-gal/dx12", "vulkanic-gal/gles"]
 png = ["dep:png"]
+# Reads what SPIR-V programs use.
+spirv = ["vulkanic-gal/spirv"]
 
 [dependencies]
-vulkanic-gal = { workspace = true }
+vulkanic-gal = { workspace = true, features = ["naga-ir"] }
 png = { workspace = true, optional = true }
 
 [dev-dependencies]

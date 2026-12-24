@@ -3,7 +3,7 @@ use crate::focus::{FocusAnchor, FocusDirection, FocusNavigation, FocusNavigator}
 use crate::math::{Edges, Rect, Vec2};
 use crate::pointer::{
     ActiveTooltip, Clipboard, DoubleClick, DragPayload, DragState, DropTarget, MemoryClipboard,
-    PointerButton, Tooltip,
+    Tooltip,
 };
 use crate::sprite::SpriteStyle;
 use crate::theme::{Color, Theme};
@@ -221,7 +221,10 @@ pub struct Ui {
     pub(crate) tooltip_time: f32,
     pub(crate) active_tooltip: Option<ActiveTooltip>,
     pub(crate) drag: Option<DragState>,
-    pub(crate) drag_candidate: Option<(NodeId, PointerButton, Vec2)>,
+    pub(crate) drag_candidate: Option<crate::drag::Press>,
+    pub(crate) click_to_carry: bool,
+    /// What a key put down: the focus goes to it where it lands.
+    pub(crate) dropped: Option<NodeId>,
     pub(crate) pixel_grid: Option<u32>,
     pub(crate) viewport: Rect,
     /// Caret blink period in seconds (`None`: always shown).
@@ -284,6 +287,8 @@ impl Ui {
             active_tooltip: None,
             drag: None,
             drag_candidate: None,
+            click_to_carry: false,
+            dropped: None,
             pixel_grid: None,
             viewport: Rect::ZERO,
             caret_blink: None,
@@ -802,6 +807,15 @@ impl Ui {
             return frame;
         }
 
+        let put_down;
+        let input = match self.put_down(input, &mut frame) {
+            Some(left) => {
+                put_down = left;
+                &put_down
+            }
+            None => input,
+        };
+
         // Each step sees what the ones before it did: what moves under the
         // pointer, the pointer, a screen reader, then the keys.
         if self.wheel(input, &mut frame) {
@@ -990,7 +1004,7 @@ impl Ui {
 
         self.pointer_interactions(input, frame);
         if let Some(id) = self.pointer_hover
-            && self.reports_pointer(id)
+            && (self.reports_pointer(id) || self.nodes[&id].drag_source.is_some())
             && let Some(node) = self.nodes.get_mut(&id)
         {
             node.state.hovered = true;
@@ -1203,7 +1217,9 @@ impl Ui {
         } else if input.activate
             && let Some(id) = self.focus
         {
-            self.open_or_activate(id, frame);
+            if !self.pick_up_with_key(id, input.active_modifiers(), frame) {
+                self.open_or_activate(id, frame);
+            }
             frame.consumed = true;
             frame.consumed_keyboard = true;
         }

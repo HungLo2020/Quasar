@@ -921,15 +921,6 @@ fn drawn_anew(app: &mut App) -> UiDrawing {
 fn every_change_shows_at_once() {
     let mut app = app();
     let w = app.world_mut();
-    let stack = |image: &str| UiStack {
-        image: image.into(),
-        count: 2,
-        ..UiStack::default()
-    };
-    let bag = [stack("apple.png"), stack("sword.png")];
-    let bag = w
-        .spawn((Name::new("bag"), UiStacks(bag.map(Some).into())))
-        .id();
     let group = w.spawn(UiPlace::default()).id();
     let panel = w.spawn((UiPanel::default(), ChildOf(group))).id();
     let other = w
@@ -946,7 +937,6 @@ fn every_change_shows_at_once() {
     let slider = w
         .spawn((UiSlider::new(2.0, 0.0, 9.0, "s"), ChildOf(panel)))
         .id();
-    w.spawn((UiSlots::new("bag", 2), ChildOf(panel)));
     let level = w.spawn(Level::new("cave")).id();
     w.init_resource::<ViewedLevel>();
     type Step = Box<dyn Fn(&mut World)>;
@@ -968,16 +958,6 @@ fn every_change_shows_at_once() {
         on::<UiBar>(bar, |b| b.value = 0.3),
         on::<UiSlider>(slider, |s| s.value = 7.0),
         on::<UiPlace>(label, |p| p.margin = 9.0),
-        on::<UiStacks>(bag, |s| s.0[0] = None),
-        Box::new(move |w| {
-            w.entity_mut(bag).insert(Name::new("box"));
-        }),
-        Box::new(move |w| {
-            w.entity_mut(bag).insert(Name::new("bag"));
-        }),
-        Box::new(move |w| {
-            w.entity_mut(bag).remove::<Name>();
-        }),
         Box::new(move |w| {
             w.entity_mut(panel).insert_children(0, &[slider]);
         }),
