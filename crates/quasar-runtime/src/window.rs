@@ -30,8 +30,12 @@ pub struct WindowState {
     pub focus_changed: Option<bool>,
     /// The window is fullscreen.
     pub fullscreen: bool,
-    /// The surface can be drawn (not minimized or zero-sized).
+    /// The surface can be drawn: the window isn't zero-sized, and the system
+    /// doesn't report it as wholly covered or otherwise out of sight.
     pub drawable: bool,
+    /// The window is minimized, noticed within a quarter of a second. Always
+    /// false on Wayland, which doesn't say; see [`Self::drawable`].
+    pub minimized: bool,
 }
 
 /// How the window covers the screen, and what the monitor offers (a
@@ -58,7 +62,8 @@ pub struct FullscreenState {
 /// `Frame` schedule and after `Render`.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowRequests {
-    /// Capture (hide and lock) or release the cursor. Failures are logged
+    /// Capture (hide and lock) or release the cursor. A released cursor
+    /// appears in the middle of the window. Failures are logged
     /// to stderr and leave [`WindowState::cursor_captured`] unchanged.
     pub cursor_capture: Option<bool>,
     /// Allow or forbid IME (composed text) input.

@@ -49,8 +49,9 @@ app.add_systems(Frame, window_keys);
 ```
 
 `WindowSize` is in physical pixels, like the pointer position, and has the
-`scale_factor`. `WindowState` says whether the window is `focused`, `fullscreen` and
-`drawable` (false while minimized). Requests take effect after the `Frame` schedule.
+`scale_factor`. `WindowState` says whether the window is `focused`, `fullscreen`,
+`minimized` and `drawable` (false while nothing of it can be seen, where the system says
+so). Requests take effect after the `Frame` schedule.
 
 For a frame rate limit, give the least time between two frames. `None` takes it
 away. The simulation keeps its tick rate:
@@ -66,7 +67,9 @@ fn save_power(state: Res<WindowState>, mut window: ResMut<WindowRequests>) {
 }
 ```
 
-To start with a limit, set `frame_interval` in `WindowedConfig`.
+To start with a limit, set `frame_interval` in `WindowedConfig`. A game that should only
+slow down while nobody sees it can look at `state.minimized || !state.drawable` instead.
+Wayland doesn't tell programs that they are minimized, so test both.
 
 Going fullscreen covers the monitor with a borderless window at the desktop's
 resolution. It doesn't change the monitor's mode.
@@ -141,7 +144,8 @@ app.add_systems(Frame, look);
 ```
 
 The cursor is released when the window loses focus, so the player can always leave.
-Capture it again when focus returns, as above. Menus made with
+Capture it again when focus returns, as above. When you release it, it appears in the
+middle of the window. Menus made with
 [game UI](game-ui.md) release the cursor while they are open and capture it again
 afterwards.
 

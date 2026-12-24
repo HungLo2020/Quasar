@@ -599,11 +599,69 @@ fn emulated_cursor_capture(harness: &mut Harness) {
         (size.width / 2, size.height / 2),
         "the cursor was not re-centred"
     );
+    // Away from the middle, before the window hears of it.
+    let pointer_at = |harness: &Harness| {
+        let pointer = harness.connection.query_pointer(target);
+        let pointer = pointer.expect("query pointer").reply();
+        let pointer = pointer.expect("pointer reply");
+        (pointer.win_x as u32, pointer.win_y as u32)
+    };
+    harness
+        .connection
+        .warp_pointer(x11rb::NONE, target, 0, 0, 0, 0, 5, 5)
+        .expect("move pointer");
+    assert_eq!(pointer_at(harness), (5, 5));
     window(harness)
         .capture_cursor(false)
         .expect("release cursor");
     assert_eq!(window(harness).cursor_capture(), CursorCapture::None);
+    for _ in 0..10 {
+        harness.pump();
+    }
+    assert_eq!(
+        pointer_at(harness),
+        (size.width / 2, size.height / 2),
+        "a released cursor is in the middle"
+    );
+    minimized(harness);
     harness.close();
+}
+
+/// Plays the window manager, which marks minimized windows. The window has
+/// focus at first.
+fn minimized(harness: &mut Harness) {
+    use x11rb::protocol::xproto::{AtomEnum, InputFocus, PropMode, Time};
+    use x11rb::wrapper::ConnectionExt as _;
+    let target = harness.window;
+    let atom = |harness: &Harness, name: &str| {
+        let atom = harness.connection.intern_atom(false, name.as_bytes());
+        atom.expect("ask for atom").reply().expect("atom").atom
+    };
+    let state = atom(harness, "_NET_WM_STATE");
+    let hidden = atom(harness, "_NET_WM_STATE_HIDDEN");
+    let mark = |harness: &Harness, atoms: &[u32]| {
+        harness
+            .connection
+            .change_property32(PropMode::REPLACE, target, state, AtomEnum::ATOM, atoms)
+            .expect("mark window")
+            .check()
+            .expect("window marked");
+    };
+    let is_minimized = |app: &App| app.window.as_ref().is_some_and(GameWindow::minimized);
+    assert!(!window(harness).minimized());
+    mark(harness, &[hidden]);
+    harness
+        .connection
+        .set_input_focus(InputFocus::PARENT, x11rb::NONE, Time::CURRENT_TIME)
+        .expect("take focus")
+        .check()
+        .expect("focus taken");
+    assert!(harness.pump_until(is_minimized), "never minimized");
+    mark(harness, &[]);
+    assert!(
+        harness.pump_until(|app| !is_minimized(app)),
+        "never restored"
+    );
 }
 
 /// Layout names follow the X keymap: on a German layout the key right of the

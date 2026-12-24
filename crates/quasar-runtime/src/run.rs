@@ -163,6 +163,7 @@ mod desktop {
                 .is_some_and(|window| window.cursor_capture().is_captured());
             state.fullscreen = context.window.is_some_and(GameWindow::fullscreen);
             state.drawable = context.drawable();
+            state.minimized = context.window.is_some_and(GameWindow::minimized);
             world.insert_resource(state);
             if let Some(window) = context.window {
                 // Written only when they change, for systems that look for changes.

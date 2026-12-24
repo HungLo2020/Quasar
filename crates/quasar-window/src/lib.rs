@@ -60,7 +60,11 @@ pub use placement::WindowPlacement;
 #[cfg(feature = "diagnostics")]
 use quasar_diagnostics::{Diagnostics, Field, Level};
 pub use quasar_input::InputState;
-use std::{error::Error, sync::Arc};
+use std::{
+    error::Error,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 pub use winit;
 use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
@@ -113,6 +117,8 @@ pub struct GameWindow {
     pub input: InputState,
     focused: bool,
     occluded: bool,
+    /// Whether the window was minimized, and when the platform was asked.
+    minimized: std::cell::Cell<Option<(bool, Instant)>>,
     desktop: DesktopManager,
     desktop_size: Option<(u32, u32)>,
     /// The inner size as last reported by the platform (creation,
@@ -304,6 +310,7 @@ impl GameWindow {
             input: InputState::default(),
             focused,
             occluded: false,
+            minimized: std::cell::Cell::new(None),
             desktop: desktop_manager,
             desktop_size,
             size: std::cell::Cell::new(size),
@@ -472,6 +479,27 @@ impl GameWindow {
     pub fn drawable(&self) -> bool {
         let size = self.size.get();
         !self.occluded && size.width != 0 && size.height != 0
+    }
+    /// Whether the player minimized the window, for doing less meanwhile.
+    ///
+    /// Asking the platform is a server round trip on X11 and no event tells,
+    /// so this asks four times a second at most, and not at all while the
+    /// window has focus. Wayland doesn't say whether a window is minimized:
+    /// there it is always false, and [`Self::drawable`] tells whether the
+    /// window can be seen.
+    pub fn minimized(&self) -> bool {
+        const TRUSTED: Duration = Duration::from_millis(250);
+        if self.focused {
+            return false;
+        }
+        if let Some((minimized, asked)) = self.minimized.get()
+            && asked.elapsed() < TRUSTED
+        {
+            return minimized;
+        }
+        let minimized = self.window.is_minimized() == Some(true);
+        self.minimized.set(Some((minimized, Instant::now())));
+        minimized
     }
     pub fn fullscreen(&self) -> bool {
         self.window.fullscreen().is_some()
@@ -709,6 +737,9 @@ impl GameWindow {
     /// centre after raw motion instead ([`CursorCapture::Emulated`]); one
     /// physical movement yields one [`InputState::relative_motion`] delta.
     /// [`Self::cursor_capture`] reports the mode in use.
+    ///
+    /// A released cursor appears in the middle of the window, ready for a
+    /// menu. When the window loses focus it is released where it is.
     pub fn capture_cursor(&self, capture: bool) -> Result<(), ExternalError> {
         if capture {
             let mode = if self.platform == WindowPlatform::X11 {
@@ -726,6 +757,10 @@ impl GameWindow {
             };
             self.capture.set(mode);
         } else {
+            // Before the release, because Wayland only moves a locked cursor.
+            if self.capture.get().is_captured() && self.focused {
+                self.recenter_cursor();
+            }
             self.window.set_cursor_grab(CursorGrabMode::None)?;
             self.capture.set(CursorCapture::None);
         }
@@ -808,6 +843,7 @@ impl GameWindow {
             WindowEvent::ScaleFactorChanged { .. } => update.resized = Some(self.refresh_size()),
             WindowEvent::Focused(focused) => {
                 self.focused = *focused;
+                self.minimized.set(None);
                 update.focus_changed = Some(*focused);
                 if *focused {
                     let _ = self.refresh_key_layout();
