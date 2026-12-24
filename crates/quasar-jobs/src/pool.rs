@@ -3,6 +3,7 @@ use quasar_diagnostics::{Diagnostics, Field};
 
 use crate::{
     JobContext, JobDependency, JobError, JobHandle, JobId, JobPriority, JobStatus,
+    background::lower_this_thread,
     progress::Control,
     state::{Inner, Job, State, Task, worker_loop},
 };
@@ -47,6 +48,12 @@ pub struct JobPoolConfig {
     /// What debuggers and profilers call the workers, followed by a number.
     /// Linux shows the first 15 letters.
     pub name: &'static str,
+    /// Whether the operating system runs the workers after the other threads
+    /// of the game, for long work that only gets the time that frames leave
+    /// over. Don't wait for such jobs in a frame, also not with a
+    /// [`scope`](JobPool::scope). Where it can't be done, they are normal
+    /// threads.
+    pub background: bool,
 }
 impl JobPoolConfig {
     pub fn new(workers: usize, max_outstanding: usize) -> Self {
@@ -55,6 +62,7 @@ impl JobPoolConfig {
             max_outstanding,
             stack_size: None,
             name: "quasar-jobs",
+            background: false,
         }
     }
     /// Sets [`stack_size`](Self::stack_size).
@@ -65,6 +73,11 @@ impl JobPoolConfig {
     /// Sets [`name`](Self::name).
     pub fn name(mut self, name: &'static str) -> Self {
         self.name = name;
+        self
+    }
+    /// Sets [`background`](Self::background).
+    pub fn background(mut self, background: bool) -> Self {
+        self.background = background;
         self
     }
     pub fn manual() -> Self {
@@ -125,7 +138,13 @@ impl JobPool {
             if let Some(bytes) = config.stack_size {
                 builder = builder.stack_size(bytes);
             }
-            match builder.spawn(move || worker_loop(worker_inner)) {
+            let run = move || {
+                if config.background {
+                    lower_this_thread();
+                }
+                worker_loop(worker_inner);
+            };
+            match builder.spawn(run) {
                 Ok(worker) => workers.push(worker),
                 Err(error) => {
                     inner.begin_shutdown(false);

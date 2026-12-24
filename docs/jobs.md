@@ -92,6 +92,24 @@ println!("{} {}", nearby.wait()?, paths.wait()?);
 - Dropping the pool cancels its jobs and doesn't wait for them. Call `shutdown` first if they
   must finish.
 
+## Long work in the background
+
+A priority only orders the jobs of one pool. A pool that is busy for seconds still takes
+processor time from the threads that draw frames, most of all on a computer with few cores.
+Give such work a pool of its own whose threads run after all others:
+
+```rust
+use quasar_jobs::{JobPool, JobPoolConfig};
+
+let pool = JobPool::new(JobPoolConfig::new(2, 256).name("pipelines").background(true))?;
+```
+
+That suits making pipelines ahead of time, baking or compressing. Don't wait for these jobs in
+a frame, also not with a scope: they may be slow to finish while the computer is busy. For the
+same reason, keep `EngineJobs` a normal pool. In a component game, put the
+second pool into a resource of your own. This works on Linux, Windows and macOS; elsewhere the
+threads are normal ones.
+
 ## Splitting work within a frame
 
 `scope` runs several functions on the pool and waits for all of them. They can borrow local

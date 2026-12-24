@@ -739,3 +739,25 @@ fn a_pool_has_the_stack_and_the_name_it_was_given() {
     let (levels, name) = job.unwrap().wait().unwrap();
     assert_eq!((levels, name.as_deref()), (8192, Some("import-0")));
 }
+
+/// Linux tells how a thread is ranked: 0 is normal, and more comes later.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_the_workers_of_a_background_pool_come_after_other_threads() {
+    fn rank() -> i64 {
+        let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap();
+        // The 19th field. The second is a name in brackets.
+        let (_, rest) = stat.rsplit_once(')').unwrap();
+        rest.split_whitespace().nth(16).unwrap().parse().unwrap()
+    }
+    let own = rank();
+    let ranks = |config| {
+        let pool = JobPool::new(config).unwrap();
+        let jobs = [(); 8].map(|()| pool.spawn(|_| Ok::<_, JobError>(rank())).unwrap());
+        jobs.map(|job| job.wait().unwrap() - own)
+    };
+    let config = JobPoolConfig::new(2, 16);
+    assert_eq!(ranks(config.background(true)), [10.min(19 - own); 8]);
+    assert_eq!(ranks(config), [0; 8]);
+    assert_eq!(rank(), own);
+}

@@ -4078,8 +4078,10 @@ dependencies = [
 name = "quasar-jobs"
 version = "0.2.107"
 dependencies = [
+ "libc",
  "proptest",
  "quasar-diagnostics",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
