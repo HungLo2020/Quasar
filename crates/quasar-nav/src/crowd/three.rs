@@ -26,17 +26,22 @@ pub(super) struct Standing {
     parts: Parts,
     #[cfg(feature = "terrain")]
     lands: super::land::Lands,
+    #[cfg(feature = "water")]
+    waters: super::water::Waters,
 }
 
 impl<K: Copy + Ord> Watch<K> {
     pub fn standing(
         &self,
         #[cfg(feature = "terrain")] lands: super::land::Lands,
+        #[cfg(feature = "water")] waters: super::water::Waters,
     ) -> Arc<dyn Ground> {
         Arc::new(Standing {
             parts: self.parts(),
             #[cfg(feature = "terrain")]
             lands,
+            #[cfg(feature = "water")]
+            waters,
         })
     }
 }
@@ -58,7 +63,8 @@ impl Ground for Standing {
         let up = feet.midpoint((fit.height - radius).max(feet));
         let flattest = fit.slope.cos() - 1e-3;
         let mut tops = Vec::new();
-        Tile::new(at, cell, |[x, z], floors| {
+        #[cfg_attr(not(feature = "water"), expect(unused_mut))]
+        let mut tile = Tile::new(at, cell, |[x, z], floors| {
             tops.clear();
             for (part, aabb) in &near {
                 if part.touches([x, z], [x, z]) {
@@ -94,7 +100,10 @@ impl Ground for Standing {
                             .is_ok_and(|i| i.intersecting)
                 })
             }));
-        })
+        });
+        #[cfg(feature = "water")]
+        self.waters.flood(&mut tile, fit, cell, at);
+        tile
     }
 
     #[cfg(feature = "crowd2d")]

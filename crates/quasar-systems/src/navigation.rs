@@ -180,6 +180,7 @@ fn abilities(agent: &Agent) -> Abilities {
         height: agent.height,
         step_height: agent.step_height,
         max_slope: agent.max_slope,
+        max_depth: agent.max_depth,
         jump: agent.jump,
         max_drop: agent.max_drop,
         climb: agent.climb,
@@ -278,6 +279,13 @@ impl Navigation {
         #[cfg(all(feature = "physics-3d", feature = "terrain"))]
         if !is_flat(world) {
             self.lands.look(world, level, &mut self.crowd);
+        }
+        #[cfg(all(feature = "physics-3d", feature = "water"))]
+        if !is_flat(world) {
+            let mut waters = world.query::<(Entity, &crate::water::WaterNow, &InLevel)>();
+            let here = waters.iter(world).filter(|(.., own)| **own == level);
+            let here = here.map(|(entity, now, _)| (entity.to_bits(), &now.surface));
+            self.crowd.set_waters(here);
         }
         let world = &*world;
         let Some(physics) = world.resource::<Physics>().level(level) else {
