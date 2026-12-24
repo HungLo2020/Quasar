@@ -38,6 +38,8 @@ What is a file and what is code:
   [assets/generate.py](assets/generate.py) draws the pictures and writes the
   first two.
 * [src/land.rs](src/land.rs): makes the world, chunk by chunk.
+* [src/items.rs](src/items.rs): what the player carries, and the bar it is dragged
+  around in.
 * [src/lib.rs](src/lib.rs): digging, placing, hearts, and where crawlers come
   from.
 

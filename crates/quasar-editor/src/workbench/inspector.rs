@@ -611,7 +611,7 @@ impl Fields<'_> {
             _ => value,
         };
         let mut rows = property_rows(editor.schema(), id, component, value);
-        if component == "Animation" {
+        if ["Animation", "AnimationLayers", "Animator"].contains(&component) {
             clip_choices(editor, id, &mut rows);
         }
         if component == "OnBone" {
@@ -1089,9 +1089,9 @@ pub fn property_rows(
     out
 }
 
-/// The clips of a node's model or sprite sheet, as what `Animation.clip` can be.
+/// The clips of a node's model or sprite sheet, as what `clip` can be in its
+/// `Animation`, `AnimationLayers` and `Animator`.
 pub fn clip_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
-    let address = format!("{node}:Animation.clip");
     let model = editor.scene().node(node).and_then(|n| {
         let sheet = n.components.get("Sprite").and_then(|s| s["image"].as_str());
         let model = n.components.get("Mesh");
@@ -1099,7 +1099,20 @@ pub fn clip_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
         model.or(sheet.filter(|s| s.ends_with(crate::assets::SHEET)))
     });
     let clips = model.map(|m| editor.shapes().clip_names(&editor.assets_root().join(m)));
-    name_choices(rows, &address, clips.unwrap_or_default(), FIRST_CLIP);
+    let clips = clips.unwrap_or_default();
+    let own = |path: &str| {
+        let field = path.strip_prefix(node)?.strip_prefix(':')?;
+        let layer = field.starts_with("AnimationLayers.");
+        let known = layer || field == "Animation.clip" || field.starts_with("Animator.states.");
+        let none = if layer { NOTHING } else { FIRST_CLIP };
+        (known && field.ends_with(".clip")).then_some(none)
+    };
+    let found = rows
+        .iter()
+        .filter_map(|r| Some((r.path.clone(), own(&r.path)?)));
+    for (address, none) in found.collect::<Vec<_>>() {
+        name_choices(rows, &address, clips.clone(), none);
+    }
 }
 
 /// The bones of the model that a node is on, as what `OnBone.bone` can be.
@@ -1114,7 +1127,7 @@ pub fn bone_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
     let options = editor
         .shapes()
         .bone_names(&editor.assets_root().join(model));
-    name_choices(rows, &address, options, NO_BONE);
+    name_choices(rows, &address, options, NOTHING);
 }
 
 /// Lets the text at `address` be one of `options`, or empty, which is shown
@@ -1139,9 +1152,9 @@ fn name_choices(rows: &mut [PropertyRow], address: &str, mut options: Vec<String
     row.value = PropertyValue::Choice { options, selected };
 }
 
-const NO_BONE: &str = "(none)";
+const NOTHING: &str = "(none)";
 
-/// What no clip name means.
+/// What no clip name means, except in `AnimationLayers`.
 const FIRST_CLIP: &str = "(the first one)";
 
 /// The field and value that select `option` at an address, with `data` as

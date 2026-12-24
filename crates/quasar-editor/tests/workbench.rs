@@ -1391,6 +1391,17 @@ fn an_animation_picks_from_the_clips_of_its_model() {
     .unwrap();
     let (_, options, selected) = row(&e);
     assert_eq!(options[selected], "Fly");
+    // So does each layer.
+    let layers = json!({"layers": {"neck": {"clip": ""}}});
+    let mut rows = property_rows(e.schema(), "n", "AnimationLayers", &layers);
+    clip_choices(&e, "n", &mut rows);
+    let clip = rows.iter().find(|r| r.path.ends_with("neck.clip#name"));
+    let options = ["(none)", "Walk", "Run"].map(str::to_owned).to_vec();
+    let nothing = PropertyValue::Choice {
+        options,
+        selected: 0,
+    };
+    assert_eq!(clip.unwrap().value, nothing);
 }
 
 /// Particles play in the scene while it is edited, so the window has to be

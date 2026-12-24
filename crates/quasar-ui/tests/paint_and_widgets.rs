@@ -2,10 +2,10 @@
 //! drag and drop and virtual lists (#63), and clipboard editing (#55).
 use quasar_ui::{
     ActionId, ButtonState, Clipboard, Color, DragPayload, DropTarget, Edges, Gradient, Layer,
-    LayoutItem, Length, MemoryClipboard, MonospaceMeasure, NodeId, NodeStyle, PaintCommand,
-    PanelLayout, PointerButton, Rect, SliceMode, SpriteSlice, SpriteStyle, StackDirection,
-    TextMeasure, TextStyle, Theme, Tooltip, TooltipPlacement, Ui, UiEvent, UiFrame, UiInput,
-    UiText, UiValue, Vec2, Widget, nine_slice,
+    LayoutItem, Length, MemoryClipboard, Modifiers, MonospaceMeasure, NodeId, NodeStyle,
+    PaintCommand, PanelLayout, PointerButton, Rect, SliceMode, SpriteSlice, SpriteStyle,
+    StackDirection, TextMeasure, TextStyle, Theme, Tooltip, TooltipPlacement, Ui, UiEvent, UiFrame,
+    UiInput, UiText, UiValue, Vec2, Widget, nine_slice,
 };
 use std::sync::{Arc, Mutex};
 
@@ -662,6 +662,7 @@ fn drags_report_the_path_and_drop_on_accepting_targets() {
         source: slots[0],
         payload: DragPayload::new(7, 42),
         button: b,
+        modifiers: Modifiers::NONE,
     }));
     let mut events = Vec::new();
     for x in [60.0, 100.0, 140.0, 100.0] {
@@ -694,6 +695,9 @@ fn drags_report_the_path_and_drop_on_accepting_targets() {
         payload: DragPayload::new(7, 42),
         button: b,
         path: vec![slots[1], slots[2]],
+        position: Vec2::new(100.0, 20.0),
+        modifiers: Modifiers::NONE,
+        carried: false,
     }));
     assert!(ui.drag().is_none());
 }

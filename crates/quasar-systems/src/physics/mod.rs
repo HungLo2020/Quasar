@@ -40,6 +40,8 @@
 
 #[cfg(all(feature = "physics-3d", feature = "voxel"))]
 pub(crate) mod blocks;
+#[cfg(feature = "physics-3d")]
+mod cameras;
 #[cfg(all(feature = "physics-3d", feature = "terrain"))]
 mod lands;
 mod models;
@@ -200,6 +202,10 @@ impl Plugin for PhysicsPlugin {
                 PostTick,
                 run.in_set(PhysicsSystems).before(propagate_transforms),
             );
+        #[cfg(feature = "physics-3d")]
+        if self.dimensions == Dimensions::Three {
+            cameras::add(app);
+        }
         #[cfg(feature = "vehicles")]
         if self.dimensions == Dimensions::Three {
             seats::add(app);

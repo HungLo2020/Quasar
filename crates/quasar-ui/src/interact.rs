@@ -1,19 +1,12 @@
 //! Pointer events for custom and opted-in nodes, double-click detection,
-//! drag and drop, tooltips, virtual lists, the clipboard and the integer
+//! tooltips, virtual lists, the clipboard and the integer
 //! pixel grid. Kept apart from `ui.rs`, which owns layout and the built-in
 //! widget behaviour.
 use crate::math::{Rect, Vec2};
-use crate::pointer::{
-    ActiveTooltip, Clipboard, DoubleClick, DragPayload, DragState, DropTarget, PointerButton,
-    Tooltip,
-};
+use crate::pointer::{ActiveTooltip, Clipboard, DoubleClick, PointerButton, Tooltip};
 use crate::sprite::SpriteStyle;
 use crate::widget::*;
 use crate::{TextStyle, Ui, UiError, UiNode, UiResult};
-
-/// Distance in logical units the pointer must travel with a button held on
-/// a drag source before a drag starts.
-pub const DRAG_THRESHOLD: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ClickRecord {
@@ -175,35 +168,9 @@ impl Ui {
         Ok(())
     }
 
-    /// Makes a node a drag source carrying `payload` (`None` stops it).
-    pub fn set_drag_source(&mut self, id: NodeId, payload: Option<DragPayload>) -> UiResult<()> {
-        self.node_mut(id)?.drag_source = payload;
-        Ok(())
-    }
-
-    /// Makes a node a drop target (`None` stops it).
-    pub fn set_drop_target(&mut self, id: NodeId, target: Option<DropTarget>) -> UiResult<()> {
-        self.node_mut(id)?.drop_target = target;
-        Ok(())
-    }
-
     /// The tooltip shown this frame, placed and kept inside the viewport.
     pub fn active_tooltip(&self) -> Option<&ActiveTooltip> {
         self.active_tooltip.as_ref()
-    }
-
-    /// The drag in progress.
-    pub fn drag(&self) -> Option<&DragState> {
-        self.drag.as_ref()
-    }
-
-    /// Ends a drag without a drop, as Escape does.
-    pub fn cancel_drag(&mut self) -> Option<UiEvent> {
-        self.drag_candidate = None;
-        self.drag.take().map(|drag| UiEvent::DragCancelled {
-            source: drag.source,
-            payload: drag.payload,
-        })
     }
 
     /// Opt-in integer pixel layout. With `Some(scale)` every length,
@@ -284,7 +251,7 @@ impl Ui {
             .is_some_and(|node| node.pointer_events || matches!(node.widget, Widget::Custom { .. }))
     }
 
-    fn modal_allows(&self, id: NodeId) -> bool {
+    pub(crate) fn modal_allows(&self, id: NodeId) -> bool {
         self.modal
             .is_none_or(|modal| self.is_descendant_or_self(id, modal))
     }
@@ -313,27 +280,7 @@ impl Ui {
             .map(|entry| entry.id)
     }
 
-    fn drop_target_at(&self, pointer: Vec2, payload: DragPayload) -> Option<NodeId> {
-        self.layout
-            .iter()
-            .rev()
-            .find(|entry| {
-                entry.clip.contains(pointer)
-                    && entry.rect.contains(pointer)
-                    && self.nodes.get(&entry.id).is_some_and(|node| {
-                        node.visible
-                            && node.enabled
-                            && node
-                                .drop_target
-                                .as_ref()
-                                .is_some_and(|target| target.accepts(payload))
-                            && self.modal_allows(node.id)
-                    })
-            })
-            .map(|entry| entry.id)
-    }
-
-    fn entry_rect(&self, id: NodeId) -> Option<Rect> {
+    pub(crate) fn entry_rect(&self, id: NodeId) -> Option<Rect> {
         self.layout
             .iter()
             .find(|entry| entry.id == id)
@@ -428,7 +375,12 @@ impl Ui {
                         .get(&id)
                         .is_some_and(|node| node.drag_source.is_some())
                 {
-                    self.drag_candidate = Some((id, button, pointer));
+                    self.drag_candidate = Some(crate::drag::Press {
+                        id,
+                        button,
+                        at: pointer,
+                        modifiers,
+                    });
                 }
             }
             if state.down
@@ -485,88 +437,6 @@ impl Ui {
             clicks,
         });
         clicks
-    }
-
-    /// Starts, updates and ends drags.
-    pub(crate) fn drag_and_drop(&mut self, input: &UiInput, frame: &mut UiFrame) {
-        let pointer = input.pointer.filter(|pointer| pointer.finite());
-        if let Some((source, button, start)) = self.drag_candidate {
-            let state = input.button(button);
-            let payload = self.nodes.get(&source).and_then(|node| node.drag_source);
-            match (payload, pointer) {
-                (Some(payload), Some(pointer)) if state.down => {
-                    let moved = (pointer.x - start.x).hypot(pointer.y - start.y);
-                    if moved >= DRAG_THRESHOLD * self.scale {
-                        self.drag_candidate = None;
-                        // The press becomes a drag: built-in widgets must not
-                        // also activate on release.
-                        self.pointer_capture = None;
-                        self.slider_drag = None;
-                        self.text_drag = None;
-                        self.drag = Some(DragState {
-                            source,
-                            payload,
-                            button,
-                            path: Vec::new(),
-                            over: None,
-                            pointer,
-                        });
-                        frame.events.push(UiEvent::DragStarted {
-                            source,
-                            payload,
-                            button,
-                        });
-                    }
-                }
-                _ => self.drag_candidate = None,
-            }
-        }
-        let Some(mut drag) = self.drag.take() else {
-            return;
-        };
-        frame.consumed = true;
-        frame.consumed_pointer = true;
-        if input.cancel || !self.nodes.contains_key(&drag.source) {
-            frame.events.push(UiEvent::DragCancelled {
-                source: drag.source,
-                payload: drag.payload,
-            });
-            return;
-        }
-        if let Some(pointer) = pointer {
-            drag.pointer = pointer;
-        }
-        let over = pointer.and_then(|pointer| self.drop_target_at(pointer, drag.payload));
-        if over != drag.over {
-            if let Some(old) = drag.over {
-                frame.events.push(UiEvent::DragLeft {
-                    target: old,
-                    payload: drag.payload,
-                });
-            }
-            if let Some(new) = over {
-                frame.events.push(UiEvent::DragEntered {
-                    target: new,
-                    payload: drag.payload,
-                });
-                if !drag.path.contains(&new) {
-                    drag.path.push(new);
-                }
-            }
-            drag.over = over;
-        }
-        let state = input.button(drag.button);
-        if state.released || !state.down {
-            frame.events.push(UiEvent::Dropped {
-                source: drag.source,
-                target: drag.over,
-                payload: drag.payload,
-                button: drag.button,
-                path: std::mem::take(&mut drag.path),
-            });
-            return;
-        }
-        self.drag = Some(drag);
     }
 
     /// Shows a node's tooltip after its delay, placed inside the viewport.

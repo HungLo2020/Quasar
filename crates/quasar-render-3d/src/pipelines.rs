@@ -2,14 +2,16 @@
 //! thread or apart from it.
 use super::records::{PassFormats, RecordProgram, RecordProgramId, RecordVertices};
 use super::*;
-use std::sync::Arc;
+use quasar_frame::{LayoutCache, ProgramBindings, ProgramInterface};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// A program and its shader modules.
 pub(crate) struct Compiled {
     pub program: RecordProgram,
     vertex: ShaderModule,
     fragment: ShaderModule,
+    interface: OnceLock<GraphicsResult<ProgramInterface>>,
 }
 
 impl Compiled {
@@ -39,7 +41,22 @@ impl Compiled {
             program,
             vertex,
             fragment,
+            interface: OnceLock::new(),
         })
+    }
+
+    /// What the program uses of the game's own groups.
+    pub fn interface(&self) -> GraphicsResult<&ProgramInterface> {
+        let find = || {
+            let program = &self.program;
+            program.source.interface(&[], |entry| {
+                entry == program.vertex_entry || Some(entry) == program.fragment_entry.as_deref()
+            })
+        };
+        self.interface
+            .get_or_init(find)
+            .as_ref()
+            .map_err(Clone::clone)
     }
 }
 
@@ -49,6 +66,8 @@ pub(crate) struct PipelineMaker {
     /// Group 0: the batch.
     pub layout: BindGroupLayout,
     pub cache: Option<PipelineCache>,
+    /// Of the groups made from [`ProgramBindings`].
+    pub layouts: LayoutCache,
     next: Arc<AtomicU64>,
 }
 
@@ -57,6 +76,7 @@ impl PipelineMaker {
         Self {
             layout,
             cache: None,
+            layouts: LayoutCache::default(),
             next: Arc::new(AtomicU64::new(1)),
         }
     }
@@ -221,6 +241,38 @@ pub struct PipelineRequest {
     pub formats: PassFormats,
     /// Layouts of the draw's own bind groups (groups 1, 2, ...).
     pub layouts: Vec<BindGroupLayout>,
+    /// What the draw gives as [`RecordDraw::bindings`]. Any textures of the
+    /// same formats do, and any buffers.
+    pub bindings: ProgramBindings,
+}
+
+impl PipelineRequest {
+    /// For a program that needs no more than its batch.
+    pub fn new(program: RecordProgramId, formats: PassFormats) -> Self {
+        Self {
+            program,
+            formats,
+            layouts: Vec::new(),
+            bindings: ProgramBindings::new(),
+        }
+    }
+
+    /// Puts the layouts that follow from the bindings after the others.
+    fn resolve(
+        &mut self,
+        gpu: &Gpu,
+        maker: &PipelineMaker,
+        program: &Compiled,
+    ) -> GraphicsResult<()> {
+        let bindings = std::mem::take(&mut self.bindings);
+        if !bindings.is_empty() {
+            let first = 1 + self.layouts.len() as u32;
+            let interface = program.interface()?;
+            let own = interface.layouts(gpu, &maker.layouts, &bindings, first)?;
+            self.layouts.extend(own.groups.iter().cloned());
+        }
+        Ok(())
+    }
 }
 
 /// Programs and pipelines to compile while the renderer keeps drawing
@@ -315,13 +367,26 @@ impl PipelineBuild {
         let mut requests = self.requests;
         // One failure each is enough.
         requests.retain(|request| !failed.contains(&request.program));
-        let pipelines = parallel(self.threads, requests, |request| {
-            let pipeline = match known.get(&request.program) {
-                Some(program) => self
-                    .maker
-                    .make(gpu, program, &request.formats, &request.layouts),
-                None => Err(unknown_program()),
-            };
+        let mut resolved: Vec<PipelineRequest> = Vec::new();
+        for (request, done) in parallel(self.threads, requests, |mut request| {
+            let program = known.get(&request.program).ok_or_else(unknown_program);
+            let done = program.and_then(|p| request.resolve(gpu, &self.maker, p));
+            (request, done)
+        }) {
+            match done {
+                Ok(()) if self.made.contains(&request) || resolved.contains(&request) => {}
+                Ok(()) => resolved.push(request),
+                Err(error) => built.failures.push(BuildFailure {
+                    program: request.program,
+                    error,
+                }),
+            }
+        }
+        let pipelines = parallel(self.threads, resolved, |request| {
+            let program = &known[&request.program];
+            let pipeline = self
+                .maker
+                .make(gpu, program, &request.formats, &request.layouts);
             (request, pipeline)
         });
         for (request, pipeline) in pipelines {

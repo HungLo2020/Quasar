@@ -65,12 +65,12 @@ defaults as JSON.
 
 | Topic | Components |
 |---|---|
-| [3D scenes](rendering-3d.md) | `Camera`, `Mesh`, `Light`, `Text`, `Hidden`, `Look`, `ShaderPack` |
+| [3D scenes](rendering-3d.md) | `Camera`, `Mesh`, `Light`, `Text`, `Hidden`, `Look`, `ShaderPack`, `ChaseCamera` |
 | [Realistic light](realistic-lighting.md) | `Material`, `Lighting3d`, `BouncedLight`, `ReflectionProbe` |
 | [2D scenes](rendering-2d.md) | `Sprite`, `FollowCamera` |
-| [Animation](animation.md) | `Animation`, `Animator`, `OnBone` |
+| [Animation](animation.md) | `Animation`, `AnimationLayers`, `AnimationEvents`, `Animator`, `OnBone` |
 | [Particles](particles.md) | `Particles` |
-| [UI](game-ui.md) | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiSlot`, `UiSlots`, `UiTip`, `UiEffect` |
+| [UI](game-ui.md) | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiDrag`, `UiDrop`, `UiTip`, `UiEffect` |
 | [Audio](audio.md) | `Sound`, `SoundListener` |
 | [Physics](physics.md) | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
 | [Vehicles](vehicles.md) | `Vehicle`, `Wheel`, `Seat`, `ChaseCamera` |

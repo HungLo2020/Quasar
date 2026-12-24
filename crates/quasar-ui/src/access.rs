@@ -453,7 +453,7 @@ impl crate::Ui {
             bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
             offscreen: false,
             children: Vec::new(),
-            focusable: node.widget.focusable() && node.enabled,
+            focusable: self.takes_focus(node) && node.enabled,
             focused: self.focus == Some(id),
             disabled: !node.enabled,
             checked: None,

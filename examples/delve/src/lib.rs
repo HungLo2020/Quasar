@@ -98,7 +98,7 @@ impl Plugin for Delve {
             ))
             .init_resource::<Hands>()
             .init_resource::<Crawlers>()
-            .add_systems(Startup, begin)
+            .add_systems(Startup, (begin, add_slots))
             .add_systems(InputSchedule, carry.after(UiSystems))
             .add_systems(Frame, (walk, choose, aim, tell, show).chain())
             .add_systems(
@@ -185,11 +185,7 @@ fn walk(
 }
 
 /// `Frame`: what is in the hand.
-fn choose(
-    input: Res<Input>,
-    mut players: Query<&mut Player>,
-    mut bars: Query<(&Name, &mut UiSlots)>,
-) {
+fn choose(input: Res<Input>, mut players: Query<&mut Player>) {
     let keys = [
         Key::Digit1,
         Key::Digit2,
@@ -210,11 +206,6 @@ fn choose(
         let slot = (slot + next + (BAR - 1) * back) % BAR;
         if slot != player.slot {
             player.slot = slot;
-        }
-        for (_, mut bar) in bars.iter_mut().filter(|(n, _)| n.as_str() == "hotbar") {
-            if bar.selected != Some(slot) {
-                bar.selected = Some(slot);
-            }
         }
     }
 }

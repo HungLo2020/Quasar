@@ -18,6 +18,16 @@ pub type GraphicsResult<T> = Result<T, GraphicsError>;
 pub fn error(message: impl fmt::Display) -> GraphicsError {
     GraphicsError::new(message)
 }
+/// An error with everything that caused it, on one line.
+pub fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(e) = source {
+        text.push_str(&format!(": {e}"));
+        source = e.source();
+    }
+    text
+}
 /// What to tell the person when no graphics device can be used.
 pub(crate) fn no_device(reason: impl fmt::Display) -> GraphicsError {
     let help = if cfg!(target_os = "linux") {

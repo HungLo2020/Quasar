@@ -121,6 +121,29 @@ fn lake(of: Tile) -> (i32, i32) {
 }
 
 #[test]
+fn stacks_change_places_in_the_bar() {
+    let mut game = Game::new();
+    game.ticks(3);
+    let player = game.player();
+    let items = |game: &Game| {
+        let bag = game.0.world().get::<Inventory>(player).unwrap();
+        [0, 5].map(|slot| bag.get(slot).cloned())
+    };
+    let [first, sixth] = items(&game);
+    assert!(first.is_some() && first != sixth);
+    let world = game.0.world_mut();
+    let mut slots = world.query::<(Entity, &Slot)>();
+    let slots = [0, 5].map(|i| slots.iter(world).find(|(_, s)| s.index == i).unwrap().0);
+    let [from, to] = slots.map(|slot| {
+        let rect = game.0.world().resource::<UiScreen>().rect(slot).unwrap();
+        let middle = rect.center();
+        format!("cursor {} {}", middle.x, middle.y)
+    });
+    game.play(&format!("{from}; mousedown left; {to}; mouseup left"));
+    assert_eq!(items(&game), [sixth, first]);
+}
+
+#[test]
 fn what_is_dug_up_can_be_put_down() {
     let mut game = Game::new();
     let ground = land().surface(4200);

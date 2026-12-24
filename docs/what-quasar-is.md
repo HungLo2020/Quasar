@@ -90,7 +90,7 @@ in the game or an example.
 | Feature | In the engine | In the game or an example |
 |---|---|---|
 | Block ships and vehicles | Grids that move, collide, break apart, carry passengers and are saved | What each block does, power, fuel and damage |
-| Vehicles | Wheels, suspension, tracks, chase camera | Fuel, damage, who may drive |
+| Vehicles | Wheels, suspension, tracks, brakes | Fuel, damage, who may drive |
 | Seats | Sitting on anything: a chair, a cushion in a block world, a ship, a car | Which key sits down, and what sitting does |
 | Inventory | Drag and drop for any UI part | Slots, stacks and how they split |
 | Weather | Clouds, haze, wind, rain and snow | Kinds like "storm", and when they change |

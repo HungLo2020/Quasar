@@ -13,7 +13,7 @@ use crate::{
     STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED, VoxelCamera, VoxelRenderer, VoxelShading,
     VoxelStats,
 };
-use quasar_frame::{Gpu, GraphicsResult, error};
+use quasar_frame::{Gpu, GraphicsResult, ProgramInterface, error};
 use quasar_math::{DVec3, Frustum};
 use quasar_voxel::{Face as VoxelFace, FxHashMap, FxHasher, Layer};
 use quasar_voxel_view::DrawRecord;
@@ -23,7 +23,7 @@ use vulkanic_gal::*;
 
 /// Shader sources and colour attachments shared with
 /// [`RecordRenderer`](quasar_render_3d::RecordRenderer).
-pub use quasar_render_3d::{PassTarget, ProgramSource, SharedSource};
+pub use quasar_render_3d::{PassSampler, PassTarget, ProgramBindings, ProgramSource, SharedSource};
 
 /// One layer's program and render state in a [`VoxelGeometryPass`].
 ///
@@ -37,7 +37,7 @@ pub use quasar_render_3d::{PassTarget, ProgramSource, SharedSource};
 /// * [`ProgramSource::Glsl`] (feature `glsl`) and [`ProgramSource::SpirV`]
 ///   (feature `spirv`) are complete stages with entry point `main`. They
 ///   read the renderer's resources at `set = 0` (bindings in
-///   [`VoxelGeometryPass`]) and the pass's bind groups from `set = 1` on. In GLSL
+///   [`VoxelGeometryPass`]) and the pass's own from `set = 1` on. In GLSL
 ///   `ALPHA_CUTOFF` is a preprocessor define. `gl_VertexIndex` is four
 ///   times the quad's index in the geometry page plus the corner (0 to 3;
 ///   triangles in [`VoxelGeometryPass::quad_indices`]), or the vertex's index in a smooth mesh.
@@ -120,7 +120,7 @@ pub struct DrawStep {
 /// the geometry page being drawn, `9` the frame uniform (view-projection of
 /// this pass's camera, camera relative, then shading), `10` grid transforms,
 /// `11` [light per cell](VoxelRenderer::set_chunk_light) and `21` a
-/// comparison sampler. The pass's own bind groups follow from
+/// comparison sampler. The pass's [own](Self::bindings) follow from
 /// group 1: uniform blocks the game fills, shadow maps, earlier passes'
 /// colour targets, noise and custom textures.
 #[derive(Clone, Debug)]
@@ -144,9 +144,14 @@ pub struct VoxelGeometryPass {
     /// together, as if they were one. This is also how a [`Layer::Custom`] layer gets its
     /// programs; only a [`sequence`](Self::sequence) draws those layers.
     pub variants: Vec<LayerVariant>,
-    /// The pass's bind groups with their layouts, bound as groups 1, 2 and
-    /// so on: as many as the device's `max_bind_groups` leaves after the
-    /// renderer's group 0 (three on most devices).
+    /// The textures, samplers and buffers that the programs use in groups 1,
+    /// 2 and so on: as many groups as the device's `max_bind_groups` leaves
+    /// after the renderer's group 0 (three on most devices). One list serves
+    /// all programs of the pass; each takes what it uses.
+    pub bindings: ProgramBindings,
+    /// Bind groups that the game made itself, with their layouts, for groups
+    /// 1, 2 and so on. [`bindings`](Self::bindings) then has the groups after
+    /// them.
     pub bind_groups: Vec<(BindGroupLayout, BindGroup)>,
     /// The game's draw order: chunks drawn in exactly this order in each
     /// layer, one layer after the other, with no frustum culling. `None`:
@@ -185,7 +190,7 @@ pub struct VoxelGeometryPass {
 }
 
 impl VoxelGeometryPass {
-    /// A pass for `camera` with no targets, programs or bind groups.
+    /// A pass for `camera` with no targets, programs or bindings.
     pub fn new(label: impl Into<String>, camera: VoxelCamera) -> Self {
         Self {
             label: label.into(),
@@ -195,6 +200,7 @@ impl VoxelGeometryPass {
             depth: None,
             layers: [None, None, None],
             variants: Vec::new(),
+            bindings: ProgramBindings::new(),
             bind_groups: Vec::new(),
             order: None,
             sequence: None,
@@ -415,6 +421,9 @@ pub(crate) struct ProgramModules {
     wgsl: bool,
     vs_program: bool,
     fs_program: bool,
+    /// What the program uses of the pass's own groups, once a pass with
+    /// [`VoxelGeometryPass::bindings`] asked.
+    interface: Option<ProgramInterface>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -440,6 +449,52 @@ fn module_key(program: &VoxelProgram, depth_only: bool) -> u64 {
 }
 
 impl VoxelRenderer {
+    /// A WGSL program with the voxel shader in front, and whether it has a
+    /// vertex and a fragment stage of its own.
+    fn full_source(&self, source: &str, cutoff: f32) -> (String, bool, bool) {
+        let vs_program = source.contains("fn vs_program");
+        let fs_program = source.contains("fn fs_program");
+        let mut wrappers = String::new();
+        if vs_program {
+            for stream in ["packed", "model", "custom", "smooth"] {
+                wrappers.push_str(&format!(
+                    "@vertex\nfn vs_{stream}_program(@builtin(vertex_index) vertex: u32, \
+                     @builtin(instance_index) instance: u32) -> VertexOutput {{\n\
+                     \x20   return vs_program(vertex_{stream}(vertex, instance));\n}}\n"
+                ));
+            }
+        }
+        let full = format!(
+            "{}\nconst ALPHA_CUTOFF: f32 = {cutoff:?};\n{source}\n{wrappers}",
+            self.source
+        );
+        (full, vs_program, fs_program)
+    }
+
+    /// Finds out what a compiled program uses of the pass's own groups.
+    fn program_interface(&mut self, program: &VoxelProgram, key: u64) -> GraphicsResult<()> {
+        if self.pass_modules[&key].interface.is_some() {
+            return Ok(());
+        }
+        let cutoff = program.alpha_cutoff.unwrap_or(-1.0);
+        let interface = match program.source.get() {
+            ProgramSource::Wgsl(source) => {
+                let (full, ..) = self.full_source(source, cutoff);
+                // The renderer's own stages only read group 0, and what one
+                // of the wrappers uses, all do.
+                let own = |entry: &str| entry == "fs_program" || entry == "vs_packed_program";
+                ProgramSource::Wgsl(full).interface(&[], own)?
+            }
+            source => {
+                let cutoff = format!("{cutoff:?}");
+                source.interface(&[("ALPHA_CUTOFF", &cutoff)], |_| true)?
+            }
+        };
+        let modules = self.pass_modules.get_mut(&key).expect("just read");
+        modules.interface = Some(interface);
+        Ok(())
+    }
+
     fn program_modules(
         &mut self,
         gpu: &Gpu,
@@ -453,22 +508,7 @@ impl VoxelRenderer {
         let cutoff = program.alpha_cutoff.unwrap_or(-1.0);
         let modules = match program.source.get() {
             ProgramSource::Wgsl(source) => {
-                let vs_program = source.contains("fn vs_program");
-                let fs_program = source.contains("fn fs_program");
-                let mut wrappers = String::new();
-                if vs_program {
-                    for stream in ["packed", "model", "custom", "smooth"] {
-                        wrappers.push_str(&format!(
-                            "@vertex\nfn vs_{stream}_program(@builtin(vertex_index) vertex: u32, \
-                             @builtin(instance_index) instance: u32) -> VertexOutput {{\n\
-                             \x20   return vs_program(vertex_{stream}(vertex, instance));\n}}\n"
-                        ));
-                    }
-                }
-                let full = format!(
-                    "{}\nconst ALPHA_CUTOFF: f32 = {cutoff:?};\n{source}\n{wrappers}",
-                    self.source
-                );
+                let (full, vs_program, fs_program) = self.full_source(source, cutoff);
                 let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
                     label: Some("voxel pass program"),
                     source: ShaderSource::Wgsl(full.into()),
@@ -479,6 +519,7 @@ impl VoxelRenderer {
                     wgsl: true,
                     vs_program,
                     fs_program,
+                    interface: None,
                 }
             }
             source => {
@@ -491,6 +532,7 @@ impl VoxelRenderer {
                     wgsl: false,
                     vs_program: true,
                     fs_program: true,
+                    interface: None,
                 }
             }
         };
@@ -507,7 +549,11 @@ impl VoxelRenderer {
         program: &VoxelProgram,
         module_key: u64,
         pass: &VoxelGeometryPass,
+        bound: Option<usize>,
     ) -> GraphicsResult<RenderPipeline> {
+        let given = pass.bind_groups.iter().map(|(layout, _)| layout);
+        let own = bound.map(|i| &self.pass_binder.bound(i).layouts.groups);
+        let groups: Vec<_> = given.chain(own.into_iter().flatten()).cloned().collect();
         let key = ProgramPipelineKey {
             stream,
             layer,
@@ -518,7 +564,7 @@ impl VoxelRenderer {
             cull: program.cull,
             targets: pass.targets.iter().map(|t| t.format).collect(),
             depth: pass.depth.is_some(),
-            groups: pass.bind_groups.iter().map(|(l, _)| l.clone()).collect(),
+            groups,
         };
         if let Some(pipeline) = self.pass_pipelines.get(&key) {
             return Ok(pipeline.clone());
@@ -564,7 +610,7 @@ impl VoxelRenderer {
         let layer_constant = [("LAYER", f64::from(layer))];
         let constants: &[(&str, f64)] = if modules.wgsl { &layer_constant } else { &[] };
         let mut layouts = vec![Some(&self.layout)];
-        layouts.extend(pass.bind_groups.iter().map(|(layout, _)| Some(layout)));
+        layouts.extend(key.groups.iter().map(Some));
         let pipeline_layout = gpu
             .device
             .create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -717,6 +763,25 @@ impl VoxelRenderer {
             self.program_modules(gpu, p.program, *key, depth_only)
                 .map_err(|e| error(format!("voxel pass program: {e}")))?;
         }
+        // What the pass gives each program, by index.
+        let mut bound: Vec<Option<usize>> = vec![None; programs.all.len()];
+        self.pass_binder.start();
+        if !pass.bindings.is_empty() {
+            let first = 1 + pass.bind_groups.len() as u32;
+            for (key, p) in modules.iter().zip(&programs.all) {
+                self.program_interface(p.program, *key)?;
+            }
+            for (key, bound) in modules.iter().zip(&mut bound) {
+                let interface = self.pass_modules[key].interface.as_ref();
+                let interface = interface.expect("found above");
+                let ready = self
+                    .pass_binder
+                    .bind(gpu, interface, &pass.bindings, first)?;
+                *bound = Some(ready);
+            }
+        }
+        let blocks = self.pass_binder.finish(gpu);
+        stats.bind_groups_created = self.pass_binder.bind_groups_created();
         let mut pipelines: HashMap<(usize, u8), RenderPipeline> = HashMap::new();
         for run in &runs.runs {
             if pipelines.contains_key(&(run.program, run.stream)) {
@@ -725,8 +790,10 @@ impl VoxelRenderer {
             let program = &programs.all[run.program];
             let layer = program.layer_code();
             let modules = modules[run.program];
+            let bound = bound[run.program];
+            let program = program.program;
             let pipeline =
-                self.pass_pipeline(gpu, run.stream, layer, program.program, modules, pass)?;
+                self.pass_pipeline(gpu, run.stream, layer, program, modules, pass, bound)?;
             pipelines.insert((run.program, run.stream), pipeline);
         }
         self.upload_runs(gpu, encoder, runs)?;
@@ -755,10 +822,24 @@ impl VoxelRenderer {
             for (index, (_, group)) in (1..).zip(&pass.bind_groups) {
                 render.set_bind_group(index, group, &[]);
             }
+            let first = 1 + pass.bind_groups.len() as u32;
             let mut recorder = Recorder::new(&mut render);
+            let mut set: Vec<Option<&(BindGroup, Vec<DynamicOffset>)>> = Vec::new();
             for (run, group) in runs.runs.iter().zip(&groups) {
+                if let Some(bound) = bound[run.program] {
+                    let own = &self.pass_binder.bound(bound).groups;
+                    set.resize(set.len().max(own.len()), None);
+                    for (index, (group, set)) in (first..).zip(own.iter().zip(&mut set)) {
+                        if set.replace(group) != Some(group) {
+                            recorder.pass.set_bind_group(index, &group.0, &group.1);
+                        }
+                    }
+                }
                 let pipeline = &pipelines[&(run.program, run.stream)];
                 self.record_run(&mut recorder, pipeline, group, runs, run, &mut stats);
+            }
+            if let Some(blocks) = blocks {
+                render.on_submitted_work_done(move || drop(blocks));
             }
         }
         if let Some(listed) = listed {

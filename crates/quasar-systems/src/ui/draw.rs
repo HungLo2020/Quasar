@@ -1,6 +1,6 @@
 //! What the UI looks like, as shapes for a renderer to draw in order.
 use super::font::UiFont;
-use super::tree::{Kind, Shown, Spec};
+use super::tree::{Kind, Spec};
 use quasar_components::ui::*;
 use quasar_ui::{PaintMatrix, PaintedNode, Rect, TextMeasure, Ui, UiNode, Vec2, Widget};
 
@@ -101,9 +101,9 @@ pub(super) struct Painter<'a> {
     pub focus_color: [f32; 4],
     /// Whether the focused control is marked.
     pub mark_focus: bool,
-    /// Items that are not drawn in their slot.
-    pub held: Option<super::HeldStack>,
     pub shapes: Vec<UiShapeItem>,
+    /// What comes next is part of something that is dragged.
+    pub lifted: bool,
     /// What is being painted: a node, or something in front of all of them.
     at: Option<PaintedNode<'a>>,
     mask: Option<UiMask>,
@@ -126,8 +126,8 @@ impl<'a> Painter<'a> {
             scale,
             focus_color,
             mark_focus,
-            held: None,
             shapes: Vec::new(),
+            lifted: false,
             at: None,
             mask: None,
             blend: UiBlend::Alpha,
@@ -143,6 +143,12 @@ impl<'a> Painter<'a> {
             UiShape::Picture { tint, .. } => tint,
         };
         let clip = match (&self.at, self.clip) {
+            // No panel cuts off what is dragged.
+            (Some(_), None) if self.lifted => self.ui.viewport(),
+            (Some(node), Some(part)) if self.lifted => match &node.matrix {
+                Some(matrix) => matrix.bounds(part),
+                None => part,
+            },
             (Some(node), None) => node.clip(),
             (Some(node), Some(part)) => node.clip_to(part),
             (None, _) => self.ui.viewport(),
@@ -242,13 +248,21 @@ impl<'a> Painter<'a> {
             };
             with_alpha(shade(color, by), alpha)
         };
+        // Something to pick up, and the place that what is dragged is over.
+        let drag = self.ui.drag();
+        let is_target = drag.is_some_and(|drag| drag.over == Some(node.id));
+        let lit_drag = |color| match drag {
+            Some(_) if is_target => shade(color, 0.14),
+            None if spec.drag.is_some() => lit(color),
+            _ => color,
+        };
         let s = self.scale;
         match &spec.kind {
             Kind::Panel(p) => {
                 if p.image.is_empty() {
-                    self.fill(rect, p.color, p.radius);
+                    self.fill(rect, lit_drag(p.color), p.radius);
                 } else {
-                    self.picture(rect, &p.image, p.color, p.slice);
+                    self.picture(rect, &p.image, lit_drag(p.color), p.slice);
                 }
                 if p.border > 0.0 {
                     self.push(UiShape::Border {
@@ -303,23 +317,6 @@ impl<'a> Painter<'a> {
                         scale: s,
                     });
                 }
-            }
-            Kind::Slot(v) => {
-                self.fill(rect, lit(v.color), v.radius);
-                if v.selected {
-                    self.push(UiShape::Border {
-                        rect,
-                        color: v.select_color,
-                        radius: v.radius * s,
-                        width: 3.0 * s,
-                    });
-                }
-                let held = self.held.filter(|h| v.at == Some(h.from));
-                let count = v.count - held.map_or(0, |h| h.count.min(v.count));
-                if count > 0 {
-                    self.items(v, rect, count, alpha);
-                }
-                self.focus(node, rect, v.radius);
             }
             Kind::Bar(b) => {
                 self.fill(rect, b.back_color, b.radius);
@@ -407,67 +404,13 @@ impl<'a> Painter<'a> {
                 self.focus(node, rect, 6.0);
             }
         }
-    }
-
-    /// What is in a slot, or picked up from one.
-    fn items(&mut self, slot: &Shown, rect: Rect, count: u32, alpha: f32) {
-        let inset = rect.width.min(rect.height) * 0.12;
-        let inner = Rect::new(
-            rect.x + inset,
-            rect.y + inset,
-            rect.width - inset * 2.0,
-            rect.height - inset * 2.0,
-        );
-        let points = rect.height / self.scale;
-        let white = [1.0, 1.0, 1.0, alpha];
-        if slot.image.is_empty() {
-            self.line(inner, &slot.letters, points * 0.3, white, UiAlign::Center);
-        } else {
-            // As large as fits in the slot, in its own shape.
-            let shape = slot.area[2] / slot.area[3];
-            let shape = if shape.is_finite() && shape > 0.0 {
-                shape
-            } else {
-                1.0
+        if !spec.kind.is_control() {
+            // To drag with the keyboard, or a place for it.
+            let radius = match &spec.kind {
+                Kind::Panel(p) => p.radius,
+                _ => 4.0,
             };
-            let width = inner.width.min(inner.height * shape);
-            let height = width / shape;
-            self.push(UiShape::Picture {
-                rect: Rect::new(
-                    inner.x + (inner.width - width) / 2.0,
-                    inner.y + (inner.height - height) / 2.0,
-                    width,
-                    height,
-                ),
-                image: slot.image.clone(),
-                area: slot.area,
-                smooth: slot.smooth,
-                tint: white,
-                slice: 0.0,
-                scale: self.scale,
-            });
-        }
-        if count > 1 {
-            let size = points * 0.28;
-            let tall = size * 1.3 * self.scale;
-            let corner = Rect::new(
-                rect.x,
-                rect.bottom() - tall - inset * 0.3,
-                rect.width - inset * 0.7,
-                tall,
-            );
-            let text = count.to_string();
-            let unit = self.measure.unit(&text, size * self.scale);
-            let by = unit.unwrap_or(self.scale.max(1.0));
-            let shadow = corner.translated(Vec2::new(by, by));
-            self.line(
-                shadow,
-                &text,
-                size,
-                [0.0, 0.0, 0.0, 0.8 * alpha],
-                UiAlign::End,
-            );
-            self.line(corner, &text, size, white, UiAlign::End);
+            self.focus(node, rect, radius);
         }
     }
 
@@ -488,9 +431,38 @@ impl<'a> Painter<'a> {
         self.fill(bar.thumb, color, panel.scroll_bar / 2.0);
     }
 
-    /// Items that were picked up, in front of everything.
-    pub fn held(&mut self, slot: &Shown, rect: Rect, count: u32) {
-        self.items(slot, rect, count, 1.0);
+    /// Puts `shapes`, painted while [`lifted`](Self::lifted), in front of
+    /// everything, with the middle of `from` at `to`.
+    pub fn carry(&mut self, mut shapes: Vec<UiShapeItem>, from: Rect, to: Vec2) {
+        let by = to - from.center();
+        let moves = PaintMatrix {
+            x: Vec2::new(1.0, 0.0),
+            y: Vec2::new(0.0, 1.0),
+            offset: by,
+        };
+        let screen = self.ui.viewport();
+        for item in &mut shapes {
+            if item.clip != screen {
+                item.clip = item.clip.translated(by).intersection(screen);
+            }
+            // What is turned is moved after that, the rest right away.
+            if let Some(matrix) = &mut item.matrix {
+                *matrix = matrix.then(&moves);
+            } else {
+                let (UiShape::Box { rect, .. }
+                | UiShape::Border { rect, .. }
+                | UiShape::Text { rect, .. }
+                | UiShape::Picture { rect, .. }) = &mut item.shape;
+                *rect = rect.translated(by);
+            }
+            if let Some(mask) = &mut item.mask {
+                match &mut mask.matrix {
+                    Some(matrix) => *matrix = matrix.then(&moves),
+                    None => mask.rect = mask.rect.translated(by),
+                }
+            }
+        }
+        self.shapes.append(&mut shapes);
     }
 
     /// A tip beside `beside`, moved so that all of it is on the screen.

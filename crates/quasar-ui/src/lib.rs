@@ -45,6 +45,7 @@
 pub mod access;
 pub mod console;
 pub mod dock;
+mod drag;
 mod events;
 mod focus;
 mod icon;
@@ -84,12 +85,12 @@ pub use access::{
     AccessNode, AccessRange, AccessRequest, AccessRole, AccessTextArea, AccessTextPlace,
     AccessTextRun, AccessTree, AccessUpdate,
 };
+pub use drag::DRAG_THRESHOLD;
 pub use events::{UiInputEvent, UiKey};
 pub use focus::{
     DirectionalNavigator, FocusAnchor, FocusDirection, FocusNavigation, FocusNavigator,
 };
 pub use icon::{Icon, IconImage};
-pub use interact::DRAG_THRESHOLD;
 pub use line::{
     CharFilter, DOUBLE_CLICK_SECONDS, LineEdit, LineEditor, LineRules, PastePolicy, WordModifier,
     caret_blink_visible, filter_digits, next_word, next_word_by, previous_word, previous_word_by,
@@ -132,7 +133,7 @@ mod input;
 #[cfg(feature = "input")]
 pub use input::{
     UiBindings, events_from_frame_input, events_from_input_state, from_frame_input,
-    from_input_state, ui_key,
+    from_input_state, modifiers, ui_key,
 };
 
 #[cfg(feature = "render2d")]

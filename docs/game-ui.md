@@ -131,7 +131,7 @@ lets clicks between its children through to the game.
 | `UiSlider` | A number between `min` and `max` | `changed` |
 | `UiChoice` | One of several `options` | `changed` |
 | `UiTextBox` | A line of text to edit, with `hint`, `limit` and `password` | `changed`, and `submitted` on Enter |
-| `UiSlot`, `UiSlots` | [Item slots](#item-slots) | `clicked` or `UiStackMove` |
+| `UiDrag`, `UiDrop` | Lets another part be [dragged](#drag-and-drop), or take what is dragged | `UiDragged` |
 
 Colors, sizes and corner radii are fields of each component; see
 [`ui.rs`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-components/src/ui.rs)
@@ -166,81 +166,71 @@ If your own system in `InputSchedule` reads input, run it `.after(UiSystems)` so
 that it doesn't see what the UI has used. Run it `.before(UiSystems)` to see
 everything, such as the I that closes the inventory it opened.
 
-## Item slots
+## Drag and drop
 
-`UiSlots` shows a grid of slots with pictures and counts, for an inventory, a chest
-or a hand of cards. Players can drag stacks between them.
+Any part of the UI can be dragged: an item, a card, a skill, a row of a list. Put a
+`UiDrag` beside it, and a `UiDrop` on the places that take it:
 
 ```json
-{ "id": "hotbar", "components": {
+{ "id": "hand", "components": {
+    "UiPanel": { "layout": "row", "gap": 6 },
     "UiPlace": { "anchor": "bottom" },
-    "UiSlots": { "stacks": "player", "count": 8, "columns": 8, "selected": 0 } } }
+    "UiDrop": { "accepts": ["card"] } } },
+{ "id": "ace", "parent": "hand", "components": {
+    "UiPicture": { "image": "cards/ace.png" },
+    "UiPlace": { "size": [80, 120] },
+    "UiDrag": { "kind": "card" } } }
 ```
 
-`stacks` is the name of the entity whose items are shown: the `name` of a node in
-the scene file, not its `id`. In code, set `entity` instead, for example when the
-player opens a chest. `first` and `count` select a range of
-its slots.
+`kind` is a name that you choose. A `UiDrop` with an empty `accepts` takes every
+kind. An entity can have both components.
 
-Your game stores the items in a component of its own. Add a `UiStacks` to the same
-entity and fill it with what the slots should show:
+While something is dragged, it is drawn at the mouse with everything in it. The UI
+doesn't move it anywhere: when the player puts it down, it goes back to its place and
+your game gets a `UiDragged` message. Your system decides what the drop does:
 
-<!-- sample: struct Item { name: String, about: String, image: String, count: u32 } #[derive(Component)] struct Bag { slots: Vec<Option<Item>> } -->
 ```rust
-fn show_items(mut bags: Query<(&Bag, &mut UiStacks), Changed<Bag>>) {
-    for (bag, mut stacks) in &mut bags {
-        stacks.0 = bag.slots.iter().map(|slot| slot.as_ref().map(|item| UiStack {
-            image: item.image.clone(),
-            count: item.count,
-            tip: UiTip::new(&item.name, &item.about),
-            ..Default::default()
-        })).collect();
+fn play_cards(mut drags: MessageReader<UiDragged>, mut commands: Commands) {
+    for drag in drags.read().filter(|d| d.kind == "card") {
+        if let UiDragStep::PutDown { on: Some(place), .. } = drag.step {
+            // The card moves to the panel it was dropped on.
+            commands.entity(drag.entity).insert(ChildOf(place));
+        }
     }
 }
 
-app.add_systems(Frame, show_items);
+app.add_systems(InputSchedule, play_cards.after(UiSystems));
 ```
 
-The UI doesn't change stacks itself. When the player moves one, it sends a
-`UiStackMove`, and your system applies your rules, such as stack limits:
+`step` is one of three:
 
-<!-- sample: struct Item; #[derive(Component)] struct Bag { slots: Vec<Option<Item>> } -->
-```rust
-fn move_items(mut moves: MessageReader<UiStackMove>, mut bags: Query<&mut Bag>) {
-    for m in moves.read() {
-        // Move up to `m.count` items out of slot `m.slot` of `m.from`,
-        // into one of the slots `m.slots` of `m.to`.
-        // `m.to` is None if they were dragged out of the UI, to drop them.
-    }
-}
+- `PickedUp`.
+- `PutDown`. `on` is the entity with the `UiDrop`, or `None` if nothing there takes
+  this kind. `at` is the position on the screen, for dropping things into the world.
+- `LetGo`. The player cancelled, or the entity left the screen.
 
-app.add_systems(InputSchedule, move_items.after(UiSystems));
-```
-
-While a menu is open, only the slots in it work. To let players move things to
-their hotbar, put a second `UiSlots` for it in the menu.
-
-If `m.swap` is true, the stack may trade places with what is already there. A stack
-stays in its slot until it is put down, so closing a menu halfway loses nothing. In
-multiplayer, send the moves to the host and check them there.
-
-The controls are the same in every inventory. Keyboard and gamepad work inside a
-menu:
+The controls work without any code. Keyboard and gamepad need a menu that is open:
 
 | | Mouse | Keyboard | Gamepad |
 |---|---|---|---|
-| Take a stack or put it down | Drag, or click twice | Enter | A |
-| Take half, or put down one | Right button | Ctrl+Enter | X |
-| Send to the other slots on screen | Shift+click | Shift+Enter | Y |
-| Cancel | Click where it was | Escape | B |
+| Pick up or put down | Drag, or click twice | Enter | A |
+| The same, with `secondary` set | Right button | Ctrl+Enter | X |
+| The same, with `shift` set | Shift+click | Shift+Enter | Y |
+| Choose a place | Move | Arrow keys | D-pad or stick |
+| Cancel | | Escape | B |
 
-`UiSlot` is a single slot. Without `stacks` it is a button with a picture and a
-count, for a shop or a crafting recipe.
+What `secondary` and `shift` mean is up to your game, such as taking half of a stack.
+While a menu is open, only the parts in it can be dragged or dropped on.
 
-[Delve's `items.rs`](https://github.com/HungLo2020/Quasar/blob/main/examples/delve/src/items.rs)
-is a small inventory to copy from.
-[Outpost's](https://github.com/HungLo2020/Quasar/blob/main/examples/outpost/src/items.rs)
-adds stack limits, chests and slots that only take certain items.
+A `UiButton` or another control with a `UiDrag` keeps its own click. It can only be
+dragged with the mouse.
+
+`UiScreen` has `dragged`, `pick_up` and `let_go` to follow or change a drag from code.
+
+For an inventory, [Delve's `items.rs`](https://github.com/HungLo2020/Quasar/blob/main/examples/delve/src/items.rs)
+is a short one to copy from: a row of slots whose items change places.
+[Outpost's `slots.rs`](https://github.com/HungLo2020/Quasar/blob/main/examples/outpost/src/slots.rs)
+adds chests, half stacks, Shift+click and throwing things away.
 
 ## Turning, masks and blending
 

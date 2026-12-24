@@ -74,7 +74,10 @@
 //! itself: a target's sides swap after the passes that name it in
 //! [`PassStep::flips`], and stay as they are into the next frame.
 use crate::targets::{Copies, Copy, scaled};
-use quasar_frame::{Gpu, GraphicsResult, MipFilter, MipMaker, error, validation_scope};
+use quasar_frame::{
+    BindGroups, BoundValue, Gpu, GraphicsResult, MipFilter, MipMaker, UsedResource, error,
+    validation_scope,
+};
 use std::collections::{BTreeMap, HashMap};
 use vulkanic_gal::*;
 
@@ -85,9 +88,10 @@ mod run;
 
 pub use desc::{
     BLEND_ADD, BLEND_ADD_ALPHA, BindingSource, ClipY, GamePass, GamePassesDesc, PassBinding,
-    PassBuffer, PassClear, PassExternal, PassOutput, PassProgram, PassSampler, PassShader,
-    PassStep, PassTarget, ShaderCode, Side, TargetSize,
+    PassBuffer, PassClear, PassExternal, PassOutput, PassProgram, PassShader, PassStep, PassTarget,
+    ShaderCode, Side, TargetSize,
 };
+pub use quasar_frame::PassSampler;
 
 /// A target or an external, by index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -178,11 +182,7 @@ enum PassBlock {
 struct Block {
     /// The index of the external.
     external: usize,
-    /// What the shader calls it, for errors.
-    at: String,
-    /// The least number of bytes.
-    needs: u32,
-    uniform: bool,
+    used: UsedResource,
 }
 
 /// What a bind group entry holds.
@@ -229,18 +229,6 @@ struct Pass {
     blocks: Vec<Block>,
     outputs: Vec<TextureRef>,
     step: PassStep,
-    /// Bind groups of the last runs, by what is in them: the two sides of a
-    /// ping-pong target take turns.
-    cached: Vec<(Given, Vec<BindGroup>)>,
-}
-
-/// What can change in a pass's bind groups from run to run.
-#[derive(PartialEq)]
-struct Given {
-    views: Vec<TextureView>,
-    images: Vec<TextureView>,
-    /// Each buffer with its offset and size.
-    blocks: Vec<(Buffer, u64, u64)>,
 }
 
 /// What the game gave to one run.
@@ -260,4 +248,5 @@ pub struct GamePasses {
     buffer_externals: Vec<String>,
     passes: Vec<Pass>,
     mips: MipMaker,
+    bind_groups: BindGroups,
 }

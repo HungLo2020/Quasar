@@ -233,7 +233,7 @@ impl Ui {
         if !node.visible || !node.enabled {
             return;
         }
-        let focusable = node.widget.focusable();
+        let focusable = self.takes_focus(node);
         let in_modal = self
             .modal
             .is_none_or(|modal| self.is_descendant_or_self(id, modal));

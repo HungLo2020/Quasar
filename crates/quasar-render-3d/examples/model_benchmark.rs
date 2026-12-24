@@ -123,14 +123,13 @@ fn main() {
     let requests = |renderer: &mut RecordRenderer| -> Vec<PipelineRequest> {
         let programs = (1..=PIPELINES).map(program).collect();
         let programs = renderer.add_programs(&gpu, programs).expect("programs");
-        let request = |program| PipelineRequest {
-            program,
-            formats: PassFormats {
+        let request = |program| {
+            let formats = PassFormats {
                 colors: vec![COLOR],
                 depth: None,
                 samples: 1,
-            },
-            layouts: Vec::new(),
+            };
+            PipelineRequest::new(program, formats)
         };
         programs.into_iter().map(request).collect()
     };
