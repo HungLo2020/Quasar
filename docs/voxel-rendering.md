@@ -193,6 +193,9 @@ after another for that. Give each pass in a frame its own label. Passes with `fa
 the camera and are not cached. Both lists are `Arc` slices that the renderer shares instead of
 copying. Clone the same `Arc` into the pass while your list stays the same.
 
+The renderer keeps the programs it has drawn with. When your game reloads or switches its shaders,
+call `forget_programs` to free the old ones. The chunks stay, and the next pass compiles what it needs.
+
 By default a pass culls against its camera and sorts translucent chunks. Set `order` or
 `sequence` to control exactly what is drawn and when. `EncodedLayer::with_variant` splits a
 layer into more material classes, each with its own program in `variants`. A `DrawStep` draws

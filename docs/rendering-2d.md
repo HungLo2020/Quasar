@@ -332,6 +332,36 @@ that you rendered yourself usable in a sprite, for a 3D model in a menu or a
 minimap. Run `cargo run -p quasar-render-3d --example with_2d` for a complete
 program.
 
+A HUD often stays the same for many frames. `prepare_canvas` puts it on the graphics card
+once, and `draw` then only binds and draws it, in a render pass that is already open:
+
+<!-- sample: use quasar_render_2d::{Gpu, RenderState2D, Canvas, Textures, DisplayOptions}; use quasar::gal;
+let (gpu, state, canvas, textures, target, options): (&Gpu, &mut RenderState2D, &Canvas, &Textures, &quasar::frame::RenderTarget, DisplayOptions) = todo!();
+let (hud_changed, encoder, mut pass): (bool, &mut gal::CommandEncoder, gal::RenderPass<'_>) = todo!(); -->
+```rust
+use quasar::frame::StagingBatch;
+use quasar_render_2d::CanvasTarget;
+
+// Once, and again when the size of the window changes:
+let mut kind = CanvasTarget::new(target.format, target.size());
+// If the pass has a depth attachment:
+kind.depth = target.depth.as_ref().map(|depth| depth.texture().format());
+let mut hud = state.prepare_canvas(gpu, canvas, textures, kind, options)?;
+
+// Every frame, before the pass:
+if hud_changed || !state.is_current(&hud, textures) {
+    let mut uploads = StagingBatch::new();
+    state.update_canvas(gpu, &mut hud, canvas, textures, &mut uploads)?;
+    uploads.encode(gpu, encoder, "hud");
+}
+// In the pass, after the world:
+hud.draw(&mut pass);
+```
+
+`is_current` tells you when an image of the canvas was removed or got new pixels. For a canvas that
+changes every frame, `encode` is just as fast. Custom passes and pixel masks need `encode` too. The
+[UI components](game-ui.md) are drawn this way by themselves.
+
 To run your own GPU commands between two draws, put `canvas.custom_pass(key)`
 where they belong and use `present_with`, `render_to_image_with` or
 `prepare_with`. The closure gets the encoder, the target and the canvas's place

@@ -11,8 +11,8 @@ use crate::{
     Blend, PaintMatrix, PictureText, Rect as UiRect, TextLook, TextMeasure, TextStyle, Ui, Vec2,
 };
 use quasar_render_2d::{
-    BlendMode, Canvas, Color as RenderColor, LetterLook, Mask, MaskId, PictureFont, Rect, Sprite,
-    TextureId, Transform2D,
+    BlendMode, Canvas, Color as RenderColor, Filter, LetterLook, Mask, MaskId, PictureFont, Rect,
+    Sprite, TextureId, Transform2D,
 };
 use std::collections::BTreeMap;
 
@@ -47,6 +47,7 @@ impl Shown {
 #[derive(Default)]
 pub struct UiRenderer {
     textures: BTreeMap<u64, Shown>,
+    filters: BTreeMap<u64, Filter>,
     commands: Vec<PaintCommand>,
     clips: Vec<Rect>,
     /// What the canvas had before each push.
@@ -89,6 +90,16 @@ impl UiRenderer {
     }
     pub fn remove_texture(&mut self, image: u64) {
         self.textures.remove(&image);
+        self.filters.remove(&image);
+    }
+    /// How one image is scaled, whatever the canvas is drawn with: a smooth map
+    /// between sharp icons. It stays when the image gets another texture.
+    /// `None` goes back to the filter of the canvas.
+    pub fn set_filter(&mut self, image: u64, filter: Option<Filter>) {
+        match filter {
+            Some(filter) => self.filters.insert(image, filter),
+            None => self.filters.remove(&image),
+        };
     }
 
     /// Enables shaped-font rendering for all text widgets. Without this call
@@ -235,6 +246,7 @@ impl UiRenderer {
                         let mut sprite = Sprite::new(shown.texture, to_rect(*rect));
                         sprite.source = source.map(to_rect);
                         sprite.tint = to_color(*tint);
+                        sprite.filter = self.filters.get(image).copied();
                         shown.draw(canvas, sprite);
                     }
                 }
@@ -244,6 +256,7 @@ impl UiRenderer {
                             let mut sprite = Sprite::new(shown.texture, to_rect(piece.destination));
                             sprite.source = Some(to_rect(piece.source));
                             sprite.tint = to_color(slice.tint);
+                            sprite.filter = self.filters.get(&slice.image).copied();
                             shown.draw(canvas, sprite);
                         }
                     }
@@ -560,6 +573,35 @@ mod tests {
         let fills = quad_indices(&canvas, fill);
         assert!(!fills.is_empty());
         assert!(quad_indices(&canvas, gold).iter().min() > fills.iter().max());
+    }
+
+    #[test]
+    fn an_image_keeps_its_filter_until_it_is_removed() {
+        let mut textures = quasar_render_2d::Textures::default();
+        let white = || quasar_render_2d::Image::new(1, 1, vec![255; 4]).unwrap();
+        let commands = [1, 2].map(|image| crate::PaintCommand::Sprite {
+            image,
+            rect: crate::Rect::new(0.0, 0.0, 8.0, 8.0),
+            source: None,
+            tint: crate::Color::rgb(255, 255, 255),
+        });
+        let mut renderer = UiRenderer::new();
+        let mut filters = |change: &mut dyn FnMut(&mut UiRenderer)| {
+            change(&mut renderer);
+            for image in [1, 2] {
+                renderer.set_texture(image, textures.insert(white()));
+            }
+            let mut canvas = Canvas::new(8, 8).unwrap();
+            renderer.draw_commands(&mut canvas, &commands, |_, _| {});
+            let filters = canvas.quads().iter().map(|q| q.filter);
+            filters.collect::<Vec<_>>()
+        };
+        let smooth = Some(super::Filter::Linear);
+        assert_eq!(filters(&mut |r| r.set_filter(2, smooth)), [None, smooth]);
+        assert_eq!(filters(&mut |_| ()), [None, smooth]);
+        assert_eq!(filters(&mut |r| r.remove_texture(2)), [None, None]);
+        assert_eq!(filters(&mut |r| r.set_filter(1, smooth)), [smooth, None]);
+        assert_eq!(filters(&mut |r| r.set_filter(1, None)), [None, None]);
     }
 
     #[test]

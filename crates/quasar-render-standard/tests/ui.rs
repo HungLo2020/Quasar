@@ -291,3 +291,39 @@ fn letters_of_a_picture_are_sharp_and_where_they_should_be() {
     assert_eq!(pixel(&p, 118, 220), [255; 3]);
     assert_eq!(pixel(&p, 122, 220), [0, 0, 0]);
 }
+
+/// The UI stays on the graphics card while it is the same, and what changes it
+/// shows in the next frame.
+#[test]
+#[ignore = "needs a graphics device"]
+fn a_change_shows_after_frames_without_one() {
+    let mut app = app();
+    camera(&mut app);
+    let [red, green] = [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]];
+    let panel = |color| UiPanel {
+        color,
+        ..UiPanel::default()
+    };
+    let place = UiPlace::default().with_offset(10.0, 10.0);
+    let place = place.with_size(100.0, 100.0);
+    let first = app.world_mut().spawn((panel(red), place)).id();
+    let size = (1280, 720);
+    let at = |app: &mut App| {
+        let p = draw(app, size, "same.png");
+        [pixel(&p, 40, 40), pixel(&p, 350, 40)]
+    };
+    let (blue, red_pixel, green_pixel) = ([0, 0, 255], [255, 0, 0], [0, 255, 0]);
+    for _ in 0..3 {
+        assert_eq!(at(&mut app), [red_pixel, blue]);
+    }
+    app.world_mut().entity_mut(first).insert(panel(green));
+    assert_eq!(at(&mut app), [green_pixel, blue]);
+    let beside = UiPlace::default()
+        .with_offset(300.0, 10.0)
+        .with_size(100.0, 100.0);
+    let more = app.world_mut().spawn((panel(red), beside)).id();
+    assert_eq!(at(&mut app), [green_pixel, red_pixel]);
+    app.world_mut().despawn(more);
+    app.world_mut().despawn(first);
+    assert_eq!(at(&mut app), [blue, blue], "nothing is left");
+}

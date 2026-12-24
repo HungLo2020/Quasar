@@ -5,13 +5,14 @@ use crate::{
 };
 use quasar_frame::{
     CompletionPolicy, FrameReport, FrameSurface, Gpu, GraphicsResult, OffscreenTarget,
-    RenderTarget, TextureDesc, error, rgba8_texture, texture_2d,
+    RenderTarget, StagingBatch, TextureDesc, error, rgba8_texture, texture_2d,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 use vulkanic_gal as gpu;
+use vulkanic_gal::util::DeviceExt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresentOutcome {
     Presented,
@@ -163,8 +164,70 @@ pub struct Prepared2D {
     pub commands: gpu::CommandBuffer,
     pub stats: RenderStats,
 }
+/// The kind of render pass that a [`PreparedCanvas`] is drawn into. The pass
+/// has one color attachment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CanvasTarget {
+    pub format: gpu::TextureFormat,
+    /// Its size in pixels.
+    pub size: (u32, u32),
+    /// The format of the depth attachment, if the pass has one. The canvas
+    /// neither reads nor writes it.
+    pub depth: Option<gpu::TextureFormat>,
+    pub samples: u32,
+}
+impl CanvasTarget {
+    /// Without depth, one sample for each pixel.
+    pub fn new(format: gpu::TextureFormat, size: (u32, u32)) -> Self {
+        Self {
+            format,
+            size,
+            depth: None,
+            samples: 1,
+        }
+    }
+}
+/// A canvas on the graphics card, from [`RenderState2D::prepare_canvas`].
+pub struct PreparedCanvas {
+    quads: gpu::Buffer,
+    frame: gpu::Buffer,
+    group: gpu::BindGroup,
+    draws: Vec<Draw>,
+    images: Vec<(TextureId, u64)>,
+    stats: RenderStats,
+    target: CanvasTarget,
+    options: DisplayOptions,
+}
+impl PreparedCanvas {
+    /// Draws it into `pass`, over what is there. This only binds and draws. The
+    /// pass's viewport and scissor should cover the whole target, as they do
+    /// unless the game set others. Bind groups 0 and 1 and the pipeline are
+    /// different afterwards.
+    pub fn draw(&self, pass: &mut gpu::RenderPass<'_>) {
+        draw(pass, &self.group, &self.draws);
+    }
+    /// What it was prepared for.
+    pub fn target(&self) -> CanvasTarget {
+        self.target
+    }
+    /// What preparing or updating it last took.
+    pub fn stats(&self) -> RenderStats {
+        self.stats
+    }
+}
+fn draw(pass: &mut gpu::RenderPass<'_>, geometry: &gpu::BindGroup, draws: &[Draw]) {
+    pass.set_bind_group(0, geometry, &[]);
+    for draw in draws {
+        pass.set_pipeline(&draw.pipeline);
+        pass.set_stencil_reference(draw.reference);
+        pass.set_bind_group(1, &draw.images, &[]);
+        pass.draw(0..6, draw.quads.clone());
+    }
+}
 struct TextureGpu {
     view: gpu::TextureView,
+    /// No two that one renderer makes have the same number.
+    number: u64,
     dynamic: bool,
     initialized: bool,
 }
@@ -176,6 +239,27 @@ fn pipeline_pixels(p: PixelState) -> PixelState {
         color_write: p.color_write,
         ..Default::default()
     }
+}
+/// What a pipeline has to know of a pass: format, depth format and samples.
+type Attachments = (gpu::TextureFormat, Option<gpu::TextureFormat>, u32);
+/// For canvases that use pixel masks.
+const STENCIL: gpu::TextureFormat = gpu::TextureFormat::Depth24PlusStencil8;
+/// Quads that one call draws, with all it takes.
+struct Draw {
+    pipeline: gpu::RenderPipeline,
+    images: gpu::BindGroup,
+    reference: u32,
+    quads: std::ops::Range<u32>,
+}
+/// A checked canvas as bytes and draws, for one kind of target.
+struct Packed {
+    quads: Vec<u8>,
+    frame: Vec<u8>,
+    batches: Vec<Batch>,
+    draws: Vec<Draw>,
+    viewport: Viewport,
+    /// Whether it uses pixel masks.
+    masked: bool,
 }
 struct Batch {
     texture: TextureId,
@@ -191,7 +275,7 @@ struct Batch {
 type BindingKey = (TextureId, TextureId, TextureId, bool);
 /// The most combinations of images that are kept from one frame to the next.
 const MAX_BINDINGS: usize = 4096;
-type PipelineKey = (gpu::TextureFormat, bool, PixelState, BlendMode);
+type PipelineKey = (Attachments, PixelState, BlendMode);
 /// Draws canvases, with what it keeps on the graphics card for that. Use one
 /// for each [`Textures`] store: it forgets every image that the store it draws
 /// from doesn't have.
@@ -208,6 +292,8 @@ pub struct RenderState2D {
     checked: Option<u64>,
     samplers: [gpu::Sampler; 2],
     masks: HashMap<(u32, u32), gpu::Texture>,
+    /// [`TextureGpu::number`] of the last one.
+    last_number: u64,
     stats: RenderStats,
     geometry: Option<gpu::Buffer>,
     viewport_buffer: Option<gpu::Buffer>,
@@ -320,6 +406,7 @@ impl RenderState2D {
             bindings: HashMap::new(),
             checked: None,
             masks: HashMap::new(),
+            last_number: 0,
             stats: RenderStats::default(),
             geometry: None,
             viewport_buffer: None,
@@ -420,15 +507,21 @@ impl RenderState2D {
         let id = assets
             .declare(texture.width(), texture.height(), coverage)
             .map_err(error)?;
+        let number = self.next_number();
         self.images.insert(
             id,
             TextureGpu {
                 view: view.clone(),
+                number,
                 dynamic: false,
                 initialized: true,
             },
         );
         Ok(id)
+    }
+    fn next_number(&mut self) -> u64 {
+        self.last_number += 1;
+        self.last_number
     }
     /// Forgets a texture from [`Self::register_texture`] (for example a
     /// render target that was resized). Frames already prepared keep the
@@ -465,10 +558,12 @@ impl RenderState2D {
             gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
         )?;
         let id = assets.declare_external(width, height).map_err(error)?;
+        let number = self.next_number();
         self.images.insert(
             id,
             TextureGpu {
                 view: texture.create_view(&Default::default()),
+                number,
                 dynamic: true,
                 initialized: false,
             },
@@ -521,10 +616,12 @@ impl RenderState2D {
                 .ok_or_else(|| error("missing dynamic texture metadata"))?;
             let (_, view) = rgba8_texture(gpu, "2D dynamic generation", width, height, &pixels)?;
             self.stats.texture_upload_bytes += pixels.len();
+            let number = self.next_number();
             self.images.insert(
                 id,
                 TextureGpu {
                     view,
+                    number,
                     dynamic: true,
                     initialized: true,
                 },
@@ -550,10 +647,12 @@ impl RenderState2D {
         let texture =
             TextureDesc::new("2D immutable image", format, size).filled(gpu, image.data)?;
         self.stats.texture_upload_bytes += image.data.len();
+        let number = self.next_number();
         self.images.insert(
             id,
             TextureGpu {
                 view: texture.create_view(&Default::default()),
+                number,
                 dynamic: false,
                 initialized: true,
             },
@@ -563,13 +662,13 @@ impl RenderState2D {
     fn pipeline(
         &mut self,
         gpu: &Gpu,
-        format: gpu::TextureFormat,
-        masked: bool,
+        attachments: Attachments,
         pixels: PixelState,
         blend: BlendMode,
     ) -> GraphicsResult<()> {
         let pixels = pipeline_pixels(pixels);
-        let key = (format, masked, pixels, blend);
+        let key = (attachments, pixels, blend);
+        let (format, depth, samples) = attachments;
         if self.pipelines.contains_key(&key) {
             return Ok(());
         }
@@ -606,10 +705,12 @@ impl RenderState2D {
                         cull_mode: None,
                         ..Default::default()
                     },
-                    depth_stencil: masked.then_some(gpu::DepthStencilState {
-                        format: gpu::TextureFormat::Depth24PlusStencil8,
-                        depth_write_enabled: Some(false),
-                        depth_compare: Some(gpu::CompareFunction::Always),
+                    depth_stencil: depth.map(|format| gpu::DepthStencilState {
+                        format,
+                        depth_write_enabled: format.has_depth_aspect().then_some(false),
+                        depth_compare: format
+                            .has_depth_aspect()
+                            .then_some(gpu::CompareFunction::Always),
                         stencil: gpu::StencilState {
                             front: face,
                             back: face,
@@ -618,7 +719,10 @@ impl RenderState2D {
                         },
                         bias: Default::default(),
                     }),
-                    multisample: Default::default(),
+                    multisample: gpu::MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
                     fragment: Some(gpu::FragmentState {
                         module: &self.shader,
                         entry_point: Some("fragment"),
@@ -738,18 +842,16 @@ impl RenderState2D {
             });
         }
     }
-    #[allow(clippy::too_many_arguments, reason = "encode's arguments")]
-    fn encode_inner(
+    /// Checks the canvas and gets everything ready that its draws take, apart
+    /// from the buffers.
+    fn pack(
         &mut self,
         gpu: &Gpu,
-        encoder: &mut gpu::CommandEncoder,
         canvas: &Canvas,
         assets: &Textures,
-        target: &RenderTarget,
+        target: &CanvasTarget,
         options: DisplayOptions,
-        load: LoadOp,
-        record: &mut PassRecorder<'_>,
-    ) -> GraphicsResult<RenderStats> {
+    ) -> GraphicsResult<Packed> {
         if self.released {
             return Err(error("2D renderer released"));
         }
@@ -760,7 +862,7 @@ impl RenderState2D {
         {
             return Err(error("2D quad budget exceeded"));
         }
-        let viewport = Viewport::calculate((canvas.width, canvas.height), target.size(), options)
+        let viewport = Viewport::calculate((canvas.width, canvas.height), target.size, options)
             .ok_or_else(|| error("invalid 2D viewport"))?;
         let unknown = |m: &QuadMask| assets.dimensions(m.texture).is_none() || !m.finite();
         if canvas.masks.iter().any(unknown) {
@@ -910,7 +1012,9 @@ impl RenderState2D {
         let masked = batches
             .iter()
             .any(|b| b.pixels.read_mask != 0 || b.pixels.write_mask != 0);
-        let key = |b: &Batch| (target.format, masked, pipeline_pixels(b.pixels), b.blend);
+        let depth = if masked { Some(STENCIL) } else { target.depth };
+        let attachments = (target.format, depth, target.samples);
+        let key = |b: &Batch| (attachments, pipeline_pixels(b.pixels), b.blend);
         // A steady frame has every pipeline: nothing to count or evict.
         if batches
             .iter()
@@ -934,7 +1038,7 @@ impl RenderState2D {
             self.image(gpu, assets, b.texture)?;
             self.image(gpu, assets, b.palette)?;
             self.image(gpu, assets, b.mask)?;
-            self.pipeline(gpu, target.format, masked, b.pixels, b.blend)?;
+            self.pipeline(gpu, attachments, b.pixels, b.blend)?;
         }
         for b in &batches {
             let a = &self.images[&b.texture].view;
@@ -986,13 +1090,13 @@ impl RenderState2D {
         // covers its target does so from units, for every quad.
         let extent = canvas.extent();
         let projected =
-            canvas.projection().is_some() && (viewport.width, viewport.height) == target.size();
+            canvas.projection().is_some() && (viewport.width, viewport.height) == target.size;
         let clip_extent = if projected {
             (extent[0], extent[1])
         } else if canvas.projection().is_none()
             && (canvas.width, canvas.height) == (viewport.width, viewport.height)
         {
-            (target.width as f32, target.height as f32)
+            (target.size.0 as f32, target.size.1 as f32)
         } else {
             (0., 0.)
         };
@@ -1001,10 +1105,10 @@ impl RenderState2D {
             extent[1],
             extent[0] / viewport.width as f32,
             extent[1] / viewport.height as f32,
-            viewport.x as f32 / target.width as f32,
-            viewport.y as f32 / target.height as f32,
-            viewport.width as f32 / target.width as f32,
-            viewport.height as f32 / target.height as f32,
+            viewport.x as f32 / target.size.0 as f32,
+            viewport.y as f32 / target.size.1 as f32,
+            viewport.width as f32 / target.size.0 as f32,
+            viewport.height as f32 / target.size.1 as f32,
             viewport.x as f32,
             viewport.y as f32,
             clip_extent.0,
@@ -1018,6 +1122,168 @@ impl RenderState2D {
             0,
         ];
         frame_data.extend(order.into_iter().flat_map(u32::to_ne_bytes));
+        let draws = batches.iter().map(|b| Draw {
+            pipeline: self.pipelines[&key(b)].clone(),
+            images: self.bindings[&(b.texture, b.palette, b.mask, b.linear)].clone(),
+            reference: u32::from(b.pixels.reference),
+            quads: b.first..b.first + b.count,
+        });
+        Ok(Packed {
+            draws: draws.collect(),
+            quads: data,
+            frame: frame_data,
+            batches,
+            viewport,
+            masked,
+        })
+    }
+    fn geometry_group(
+        &self,
+        gpu: &Gpu,
+        quads: &gpu::Buffer,
+        frame: &gpu::Buffer,
+    ) -> gpu::BindGroup {
+        gpu.device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("2D geometry"),
+            layout: &self.geometry_layout,
+            entries: &quasar_frame::bind_entries([
+                (0, quads.as_entire_binding()),
+                (1, frame.as_entire_binding()),
+            ]),
+        })
+    }
+    /// Gets `canvas` ready to be drawn into render passes of the game, as often
+    /// as it stays the same: it keeps its quads on the graphics card. Draw it
+    /// with [`PreparedCanvas::draw`], and change it with
+    /// [`Self::update_canvas`].
+    ///
+    /// `options` place it in a target of `target.size`; for another size it
+    /// has to be prepared again. Its clear color isn't used. Custom passes and
+    /// pixel masks ([`PixelState`]) are errors, because they need passes of
+    /// their own: [`Self::encode`] has them.
+    pub fn prepare_canvas(
+        &mut self,
+        gpu: &Gpu,
+        canvas: &Canvas,
+        assets: &Textures,
+        target: CanvasTarget,
+        options: DisplayOptions,
+    ) -> GraphicsResult<PreparedCanvas> {
+        quasar_frame::validation_scope(gpu, || {
+            let packed = self.pack_shared(gpu, canvas, assets, &target, options)?;
+            let filled = |label, contents: &[u8], usage| {
+                (gpu.device).create_buffer_init(&gpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage: usage | gpu::BufferUsages::COPY_DST,
+                })
+            };
+            let quads = filled("2D canvas", &packed.quads, gpu::BufferUsages::STORAGE);
+            let frame = filled("2D viewport", &packed.frame, gpu::BufferUsages::UNIFORM);
+            Ok(PreparedCanvas {
+                group: self.geometry_group(gpu, &quads, &frame),
+                images: self.numbers(&packed.batches),
+                draws: packed.draws,
+                stats: self.stats,
+                quads,
+                frame,
+                target,
+                options,
+            })
+        })?
+    }
+    /// Makes `prepared` show `canvas` instead of what it had. The new quads go
+    /// into `uploads`: encode them before the pass that draws it. Frames
+    /// recorded earlier keep what they show. After an error `prepared` is as it
+    /// was.
+    pub fn update_canvas(
+        &mut self,
+        gpu: &Gpu,
+        prepared: &mut PreparedCanvas,
+        canvas: &Canvas,
+        assets: &Textures,
+        uploads: &mut StagingBatch,
+    ) -> GraphicsResult<()> {
+        quasar_frame::validation_scope(gpu, || {
+            let (target, options) = (prepared.target, prepared.options);
+            let packed = self.pack_shared(gpu, canvas, assets, &target, options)?;
+            let mut quads = Some(prepared.quads.clone());
+            let size = packed.quads.len() as u64;
+            let usage = gpu::BufferUsages::STORAGE;
+            if quasar_frame::grow_buffer(gpu, &mut quads, "2D canvas", size, usage)?
+                && let Some(quads) = quads
+            {
+                prepared.group = self.geometry_group(gpu, &quads, &prepared.frame);
+                prepared.quads = quads;
+            }
+            uploads.write(&prepared.quads, 0, &packed.quads);
+            uploads.write(&prepared.frame, 0, &packed.frame);
+            prepared.images = self.numbers(&packed.batches);
+            prepared.draws = packed.draws;
+            prepared.stats = self.stats;
+            Ok(())
+        })?
+    }
+    /// Whether `prepared` still has the right images. It doesn't after one of
+    /// them was removed, or a dynamic texture got new pixels: then update it or
+    /// prepare it again. What a game renders into a [registered
+    /// texture](Self::register_texture) always shows.
+    pub fn is_current(&self, prepared: &PreparedCanvas, assets: &Textures) -> bool {
+        prepared.images.iter().all(|(id, number)| {
+            self.images.get(id).is_some_and(|i| i.number == *number)
+                && !self.pending.contains_key(id)
+                && assets.dimensions(*id).is_some()
+        })
+    }
+    /// [`Self::pack`] for a pass that the game shares.
+    fn pack_shared(
+        &mut self,
+        gpu: &Gpu,
+        canvas: &Canvas,
+        assets: &Textures,
+        target: &CanvasTarget,
+        options: DisplayOptions,
+    ) -> GraphicsResult<Packed> {
+        if !canvas.passes.is_empty() || canvas.uses_pixel_masks() {
+            return Err(error(
+                "a prepared canvas can't have custom passes or pixel masks: use encode",
+            ));
+        }
+        self.pack(gpu, canvas, assets, target, options)
+    }
+    /// The images of `batches`, each once, and their numbers.
+    fn numbers(&self, batches: &[Batch]) -> Vec<(TextureId, u64)> {
+        let ids = batches.iter().flat_map(|b| [b.texture, b.palette, b.mask]);
+        let ids: std::collections::BTreeSet<_> = ids.collect();
+        ids.into_iter()
+            .map(|id| (id, self.images[&id].number))
+            .collect()
+    }
+    #[allow(clippy::too_many_arguments, reason = "encode's arguments")]
+    fn encode_inner(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut gpu::CommandEncoder,
+        canvas: &Canvas,
+        assets: &Textures,
+        target: &RenderTarget,
+        options: DisplayOptions,
+        load: LoadOp,
+        record: &mut PassRecorder<'_>,
+    ) -> GraphicsResult<RenderStats> {
+        let kind = CanvasTarget {
+            depth: None,
+            ..CanvasTarget::new(target.format, target.size())
+        };
+        let packed = self.pack(gpu, canvas, assets, &kind, options)?;
+        let Packed {
+            quads: mut data,
+            frame: frame_data,
+            batches,
+            draws,
+            viewport,
+            masked,
+        } = packed;
         let geometry_size = data.len() as u64;
         let geometry_changed = quasar_frame::grow_buffer(
             gpu,
@@ -1050,20 +1316,9 @@ impl RenderState2D {
             FRAME_BYTES,
         );
         if geometry_changed || viewport_changed || self.geometry_group.is_none() {
-            self.geometry_group = Some(gpu.device.create_bind_group(&gpu::BindGroupDescriptor {
-                label: Some("2D geometry"),
-                layout: &self.geometry_layout,
-                entries: &[
-                    gpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.geometry.as_ref().unwrap().as_entire_binding(),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 1,
-                        resource: self.viewport_buffer.as_ref().unwrap().as_entire_binding(),
-                    },
-                ],
-            }));
+            let quads = self.geometry.as_ref().unwrap();
+            let frame = self.viewport_buffer.as_ref().unwrap();
+            self.geometry_group = Some(self.geometry_group(gpu, quads, frame));
         }
         let geometry_group = self.geometry_group.as_ref().unwrap();
         let mask = if masked {
@@ -1141,17 +1396,7 @@ impl RenderState2D {
                     }),
                     ..Default::default()
                 });
-                pass.set_bind_group(0, geometry_group, &[]);
-                for b in &batches[first..next_batch] {
-                    pass.set_pipeline(
-                        &self.pipelines
-                            [&(target.format, masked, pipeline_pixels(b.pixels), b.blend)],
-                    );
-                    pass.set_stencil_reference(u32::from(b.pixels.reference));
-                    let key = (b.texture, b.palette, b.mask, b.linear);
-                    pass.set_bind_group(1, &self.bindings[&key], &[]);
-                    pass.draw(0..6, b.first..b.first + b.count);
-                }
+                draw(&mut pass, geometry_group, &draws[first..next_batch]);
             }
             if let Some(custom) = canvas.passes.get(segment) {
                 record(CustomPassContext {
@@ -1161,7 +1406,7 @@ impl RenderState2D {
                     target,
                     viewport,
                     canvas: (canvas.width, canvas.height),
-                    extent,
+                    extent: canvas.extent(),
                 })?;
             }
         }

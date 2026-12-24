@@ -111,6 +111,9 @@ The number in an `Image` stands for a texture that you give the painter with
 preview of an item, use `set_premultiplied_texture`. Its edges come out too dark
 otherwise.
 
+Pictures are scaled with the filter of the canvas's `DisplayOptions`. `set_filter` gives one picture its own,
+such as `Filter::Linear` for a map between sharp icons.
+
 `Ui::paint_list` returns drawing commands for a renderer of your own. Use one `Ui`
 per window.
 

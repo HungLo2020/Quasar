@@ -694,6 +694,22 @@ impl VoxelRenderer {
         Ok(pipeline)
     }
 
+    fn forget_pass_programs(&mut self) {
+        self.pass_modules.clear();
+        self.pass_pipelines.clear();
+    }
+
+    /// Frees every program that the game has drawn with, their pipelines and
+    /// what was bound for them. Call it when the game changes its set of
+    /// shaders, such as after a reload: otherwise the old ones stay until there
+    /// are more than 64. Chunks stay, commands already recorded are valid, and
+    /// the next pass compiles what it draws with.
+    pub fn forget_programs(&mut self) {
+        self.forget_layer_programs();
+        self.forget_pass_programs();
+        self.pass_binder = Default::default();
+    }
+
     /// Records one geometry pass with pack programs: each layer that has a
     /// [`VoxelProgram`] is drawn with its vertex and fragment stages,
     /// render state and the pass's bind groups into the pass's targets,
@@ -853,8 +869,7 @@ impl VoxelRenderer {
             .count();
         // Makes room before the first program: all of this pass's stay.
         if missing > 0 && self.pass_modules.len() + missing > 64 {
-            self.pass_modules.clear();
-            self.pass_pipelines.clear();
+            self.forget_pass_programs();
         }
         for (p, key) in programs.all.iter().zip(modules) {
             self.program_modules(gpu, p.program, *key, depth_only)

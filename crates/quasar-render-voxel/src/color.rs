@@ -547,6 +547,19 @@ impl VoxelRenderer {
         pass.dispatch_workgroups(cull_count.div_ceil(64), 1, 1);
     }
 
+    pub(crate) fn forget_layer_programs(&mut self) {
+        self.program_modules.clear();
+        self.pipelines.retain(|(_, kind), _| {
+            !matches!(
+                kind,
+                PassKind::Color {
+                    program: Some(_),
+                    ..
+                }
+            )
+        });
+    }
+
     /// The formats of a pack's extra outputs, and the shader of each layer
     /// that it replaces.
     fn layer_programs(
@@ -565,16 +578,7 @@ impl VoxelRenderer {
         // Shaders reloaded while a game runs must not pile up. This makes
         // room before the first one: all of this pass's stay.
         if self.program_modules.len() + programs.layers.len() > 64 {
-            self.program_modules.clear();
-            self.pipelines.retain(|(_, kind), _| {
-                !matches!(
-                    kind,
-                    PassKind::Color {
-                        program: Some(_),
-                        ..
-                    }
-                )
-            });
+            self.forget_layer_programs();
         }
         for (layer, source) in programs.layers.iter().enumerate() {
             if let Some(source) = source {

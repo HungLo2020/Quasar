@@ -1100,6 +1100,51 @@ fn variants_with_equal_programs_share_calls() {
     assert!(calls(&pass).0 >= expect(CHUNKS as usize));
 }
 
+/// A game that switches its shaders gets rid of the old ones and keeps the
+/// land.
+#[test]
+#[ignore = "requires Vulkan"]
+fn forgotten_programs_are_freed_and_made_again() {
+    let gpu = Gpu::headless().unwrap();
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let mut renderer = flat_renderer(&gpu, CullMode::Auto);
+    let chunk = ChunkKey::new(GRID, IVec3::ZERO);
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    renderer
+        .upload_encoded(&gpu, chunk, place, &[square(Layer::Opaque, 0)])
+        .unwrap();
+    let mut pass = VoxelGeometryPass::new("sets", camera());
+    pass.shading = unlit();
+    pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+    let kept = || {
+        gpu.wait().unwrap();
+        let hub = gpu.instance.generate_report().unwrap().hub;
+        (
+            hub.shader_modules.num_kept_from_user,
+            hub.render_pipelines.num_kept_from_user,
+        )
+    };
+    let show = |rgba: Vec<u8>| pixel(&rgba, 32, 32);
+    let before = kept();
+    for i in 0..10 {
+        pass.layers[0] = Some(paint(&format!("1.0, 0.0, 0.0, {i}.0 + 1.0")));
+        run(&gpu, &mut renderer, &pass);
+    }
+    let many = kept();
+    assert!(many.0 >= before.0 + 10 && many.1 >= before.1 + 10);
+    // Commands recorded before are still good.
+    let recorded = renderer.prepare_pass(&gpu, &pass).unwrap();
+    renderer.forget_programs();
+    gpu.queue.submit([recorded.commands]);
+    renderer.submitted(recorded.submission);
+    assert_eq!(show(quasar_frame::read_rgba(&gpu, &color).unwrap()), RED);
+    assert_eq!(kept(), before);
+    pass.layers[0] = Some(paint("0.0, 1.0, 0.0, 1.0"));
+    run(&gpu, &mut renderer, &pass);
+    assert_eq!(show(quasar_frame::read_rgba(&gpu, &color).unwrap()), GREEN);
+    run(&gpu, &mut renderer, &pass);
+}
+
 /// What a chunk's upload puts side by side is one draw, up to what the pass
 /// leaves out.
 #[test]

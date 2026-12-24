@@ -27,8 +27,8 @@ pub use canvas::{
 };
 #[cfg(feature = "gpu")]
 pub use gpu::{
-    CustomPassContext, DynamicTexture, FramebufferPresenter, LoadOp, PassRecorder, Prepared2D,
-    PresentOutcome, RenderState2D, RenderStats, Renderer2D,
+    CanvasTarget, CustomPassContext, DynamicTexture, FramebufferPresenter, LoadOp, PassRecorder,
+    Prepared2D, PreparedCanvas, PresentOutcome, RenderState2D, RenderStats, Renderer2D,
 };
 pub use math::{Camera2D, Color, Rect, Transform2D};
 pub use quasar_core::{DisplayOptions, Filter, Scaling, Viewport};

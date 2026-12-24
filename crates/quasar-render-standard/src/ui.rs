@@ -4,11 +4,11 @@ use super::pictures::{Problems, read_picture};
 use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::AssetRoot;
 use quasar_ecs::prelude::*;
-use quasar_frame::{Gpu, GraphicsResult};
+use quasar_frame::{Gpu, GraphicsResult, StagingBatch};
 use quasar_render_2d::{
-    BlendMode, Canvas, Color, CoverageImage, DisplayOptions, Filter, GpuTextAtlas, Image,
-    LetterLook, LoadOp, Mask, PictureFont, Rect, RenderState2D, Sprite, TextureId, Textures,
-    Transform2D,
+    BlendMode, Canvas, CanvasTarget, Color, CoverageImage, DisplayOptions, Filter, GpuTextAtlas,
+    Image, LetterLook, Mask, PictureFont, PreparedCanvas, Rect, RenderState2D, Sprite, TextureId,
+    Textures, Transform2D,
 };
 use quasar_render_graph::runtime::{Extracted, ForPicture};
 use quasar_render_graph::{FeatureStats, FrameRecorder, RenderFeature};
@@ -71,6 +71,8 @@ pub struct UiFeature {
     corners: HashMap<(u32, u32), TextureId>,
     /// The game's letters made of pictures, with their textures.
     letters: Option<PictureFont>,
+    /// What the last frame showed. It is drawn again while the UI is the same.
+    shown: Option<(UiDrawing, PreparedCanvas)>,
     problems: Problems,
 }
 
@@ -129,6 +131,7 @@ impl UiFeature {
             images: AssetCache::lasting(),
             corners: HashMap::new(),
             letters: None,
+            shown: None,
             problems: Problems::default(),
         })
     }
@@ -143,22 +146,20 @@ impl UiFeature {
         if found.is_new || found.content.is_err() {
             self.problems.note(path, found.content);
         }
-        if found.is_new
-            && let Some(old) = old
-        {
-            self.textures.remove(old);
+        if found.is_new {
+            self.shown = None;
+            if let Some(old) = old {
+                self.textures.remove(old);
+            }
         }
     }
 
-    /// Loads the pictures of the game's letters.
+    /// The game's letters with their pictures, which are loaded.
     fn prepare_letters(&mut self, font: &UiFont) {
         let UiFont::Pictures(own) = font else {
             self.letters = None;
             return;
         };
-        for page in &own.pages {
-            self.load_image(page);
-        }
         let mut letters = own.font.clone();
         for (number, page) in (0..).zip(&own.pages) {
             if let Some(page_of) = letters.page_mut(number) {
@@ -399,6 +400,41 @@ impl UiFeature {
             }
         }
     }
+
+    /// Puts `drawing` on the graphics card.
+    fn prepare(
+        &mut self,
+        ctx: &mut FrameRecorder<'_>,
+        drawing: &UiDrawing,
+        target: CanvasTarget,
+    ) -> GraphicsResult<()> {
+        // Corners of sizes a changing window went through.
+        if self.corners.len() > 256 {
+            for (_, id) in self.corners.drain() {
+                self.textures.remove(id);
+            }
+        }
+        self.prepare_letters(&drawing.font);
+        let layouts = self.prepare_text(ctx.gpu, drawing)?;
+        let [width, height] = drawing.size.map(|s| s.clamp(1, 16384));
+        let mut canvas = Canvas::new(width, height)
+            .map_err(|e| quasar_frame::error(format!("the UI's canvas: {e}")))?;
+        self.draw(&mut canvas, drawing, &layouts);
+        let mut shown = self.shown.take().filter(|(_, was)| was.target() == target);
+        if let Some((was, prepared)) = &mut shown {
+            let mut uploads = StagingBatch::new();
+            (self.state).update_canvas(ctx.gpu, prepared, &canvas, &self.textures, &mut uploads)?;
+            uploads.encode(ctx.gpu, ctx.encoder(), "ui");
+            was.clone_from(drawing);
+        } else {
+            let options = DisplayOptions::default();
+            let prepared =
+                (self.state).prepare_canvas(ctx.gpu, &canvas, &self.textures, target, options)?;
+            shown = Some((drawing.clone(), prepared));
+        }
+        self.shown = shown;
+        Ok(())
+    }
 }
 
 impl RenderFeature for UiFeature {
@@ -426,38 +462,34 @@ impl RenderFeature for UiFeature {
                 self.load_image(&mask.image);
             }
         }
-        // Corners of sizes a changing window went through.
-        if self.corners.len() > 256 {
-            for (_, id) in self.corners.drain() {
-                self.textures.remove(id);
+        if let UiFont::Pictures(own) = &drawing.font {
+            for page in &own.pages {
+                self.load_image(page);
             }
         }
-        self.prepare_letters(&drawing.font);
-        let layouts = self.prepare_text(ctx.gpu, drawing)?;
-        let [width, height] = drawing.size.map(|s| s.clamp(1, 16384));
-        let mut canvas = Canvas::new(width, height)
-            .map_err(|e| quasar_frame::error(format!("the UI's canvas: {e}")))?;
-        self.draw(&mut canvas, drawing, &layouts);
         let Some(target) = ctx.target()? else {
             return Ok(FeatureStats::default());
         };
-        let stats = self.state.encode(
-            ctx.gpu,
-            ctx.encoder(),
-            &canvas,
-            &self.textures,
-            &target,
-            DisplayOptions::default(),
-            LoadOp::Load,
-            &mut |_| Ok(()),
-        )?;
-        Ok(FeatureStats {
-            draws: stats.batches as u64,
-            ..FeatureStats::default()
-        })
+        let target = CanvasTarget::new(target.format, target.size());
+        if self.shown.as_ref().is_none_or(|(shown, canvas)| {
+            shown != drawing
+                || canvas.target() != target
+                || !self.state.is_current(canvas, &self.textures)
+        }) {
+            self.prepare(ctx, drawing, target)?;
+        }
+        let mut stats = FeatureStats::default();
+        if let Some((_, canvas)) = &self.shown
+            && let Some(pass) = ctx.color_pass()?
+        {
+            canvas.draw(pass);
+            stats.draws = canvas.stats().batches as u64;
+        }
+        Ok(stats)
     }
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        self.shown = None;
         (self.atlas).release(&mut self.state, gpu, &mut self.textures)?;
         self.words = None;
         self.state.release(gpu)
