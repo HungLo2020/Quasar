@@ -167,6 +167,10 @@ name = "foliage"
 required-features = ["physics-3d", "terrain"]
 
 [[test]]
+name = "chase_camera"
+required-features = ["physics-3d", "vehicles"]
+
+[[test]]
 name = "terrain"
 required-features = ["physics-3d", "terrain"]
 

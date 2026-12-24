@@ -98,6 +98,7 @@ pub use props::{
 };
 pub(crate) use quasar_frame::validation_scope as checked;
 use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget, bind_entries, error, texture_2d};
+pub use quasar_frame::{PassSampler, ProgramBindings};
 /// Shared math types and conventions (re-exported for convenience).
 pub use quasar_math;
 pub use records::{

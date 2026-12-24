@@ -3,7 +3,7 @@
 //!
 //! The kinds are in `assets/weather.json`, with the fields of Quasar's
 //! `Atmosphere`. That component is what is seen of them: every tick
-//! [`change`] writes there what the air is like by now.
+//! `change` writes there what the air is like by now.
 use quasar::outdoors::Atmosphere as Air;
 use quasar::prelude::*;
 use quasar::systems::sky::SkySystems;

@@ -250,6 +250,72 @@ fn fs_program(in: VertexOutput, @builtin(front_facing) front: bool) -> PackOut {
 
 #[test]
 #[ignore = "requires Vulkan"]
+fn programs_take_their_inputs_as_data() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = renderer(&gpu);
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let depth = texture(&gpu, TextureFormat::Depth32Float);
+    let blue = quasar_frame::TextureDesc::new("blue", TextureFormat::Rgba8Unorm, (1, 1))
+        .filled(&gpu, &[0, 0, 255, 255])
+        .unwrap();
+    // Two programs that use different parts of one list.
+    let moved = "
+@group(1) @binding(0) var picture: texture_2d<f32>;
+@group(1) @binding(1) var nearest: sampler;
+@group(1) @binding(2) var<uniform> shift: vec4<f32>;
+fn vs_program(v: VertexOutput) -> VertexOutput {
+    var out = v;
+    out.clip.x = out.clip.x + shift.x * out.clip.w;
+    return out;
+}
+@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> {
+    return textureSampleLevel(picture, nearest, vec2(0.5), 0.0);
+}";
+    let plain = "
+@group(1) @binding(2) var<uniform> shift: vec4<f32>;
+@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> {
+    return vec4(0.0, shift.y, 0.0, 1.0);
+}";
+    let mut pass = VoxelGeometryPass::new("data", camera());
+    pass.shading = unlit();
+    pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+    pass.depth = Some((view(&depth), true));
+    pass.layers[0] = Some(VoxelProgram::wgsl(moved));
+    let block = |x: f32| [x, 1.0, 0.0, 0.0].map(f32::to_ne_bytes).concat();
+    pass.bindings = ProgramBindings::new()
+        .texture(1, 0, &view(&blue))
+        .sampler(1, 1, PassSampler::NEAREST)
+        .block(1, 2, &block(0.5));
+    let stats = run(&gpu, &mut renderer, &pass);
+    assert_eq!(stats.bind_groups_created, 1);
+    let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+    assert_eq!(pixel(&rgba, 32, 32), [0, 0, 0, 255], "moved away");
+    assert_eq!(pixel(&rgba, 48, 32), [0, 0, 255, 255], "moved right");
+
+    // Other bytes make nothing new, another program its own group.
+    pass.bindings.set_block(1, 2, &block(0.0));
+    assert_eq!(run(&gpu, &mut renderer, &pass).bind_groups_created, 0);
+    let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+    assert_eq!(pixel(&rgba, 32, 32), [0, 0, 255, 255], "back in the centre");
+    pass.layers[2] = Some(VoxelProgram::wgsl(plain));
+    assert_eq!(run(&gpu, &mut renderer, &pass).bind_groups_created, 1);
+    assert_eq!(run(&gpu, &mut renderer, &pass).bind_groups_created, 0);
+    let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+    assert_eq!(pixel(&rgba, 32, 32), [0, 0, 255, 255]);
+    let green = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| **p == [0, 255, 0, 255]);
+    assert!(green.count() > 0, "the glass block");
+
+    pass.bindings = ProgramBindings::new().block(1, 2, &block(0.0));
+    let error = renderer.prepare_pass(&gpu, &pass).err().unwrap();
+    assert!(error.to_string().contains("`picture` at (1, 0)"), "{error}");
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
 fn depth_only_passes_feed_later_passes_with_their_own_render_state() {
     let gpu = Gpu::headless().unwrap();
     let mut renderer = renderer(&gpu);

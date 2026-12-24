@@ -8,7 +8,9 @@ use quasar_assets::{AssetCache, AssetFiles, Handle, ReadAhead, Seen};
 use quasar_components::render::{
     Animation, AnimationState, Mesh, OnBone, PreviewAnimations, Shape,
 };
-use quasar_components::{DrawnTransforms, GlobalTransform};
+use quasar_components::{
+    AnimationEvent, AnimationEvents, AnimationLayers, DrawnTransforms, GlobalTransform, LayerState,
+};
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, Mat4};
 use quasar_runtime::{Clock, FrameTime};
@@ -62,6 +64,19 @@ fn mix_rotation(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
         quasar_math::Quat::from_array(b),
     );
     a.slerp(b, t).to_array()
+}
+
+impl Local {
+    /// Part of the way to `to`, easing in and out.
+    fn toward(&self, to: &Self, weight: f32) -> Self {
+        let weight = weight.clamp(0.0, 1.0);
+        let weight = weight * weight * (3.0 - 2.0 * weight);
+        Self {
+            translation: mix(self.translation, to.translation, weight),
+            rotation: mix_rotation(self.rotation, to.rotation, weight),
+            scale: mix(self.scale, to.scale, weight),
+        }
+    }
 }
 
 impl SceneModel {
@@ -158,27 +173,68 @@ impl SceneModel {
         out
     }
 
+    /// Whether `node` is `bone`, or on it.
+    fn is_on(&self, node: usize, bone: usize) -> bool {
+        let nodes = &self.data.nodes;
+        // A file could go round in circles.
+        std::iter::successors(Some(node), |n| nodes[*n].parent)
+            .take(nodes.len())
+            .any(|n| n == bone)
+    }
+
+    /// Lays the clips of the layers over the pose, those nearer the top of
+    /// the model first.
+    fn lay_over(&self, locals: &mut [Local], state: &AnimationState) {
+        let bones = state.layers.iter().filter_map(|layer| {
+            let bone = self.data.node_index(&layer.bone)?;
+            let above = (0..self.data.nodes.len()).filter(|n| self.is_on(bone, *n));
+            Some((above.count(), bone, layer))
+        });
+        let mut bones: Vec<_> = bones.collect();
+        bones.sort_by_key(|(depth, ..)| *depth);
+        for (_, bone, layer) in bones {
+            let state = &layer.state;
+            let names = [Some(&state.clip), state.previous.as_ref().map(|p| &p.0)];
+            let clips = names.into_iter().flatten().filter_map(|c| self.find(c));
+            let mut moved: Vec<usize> = clips.flat_map(|c| c.tracks.iter().map(|t| t.0)).collect();
+            moved.sort_unstable();
+            moved.dedup();
+            let over = self.blended(state);
+            for node in moved.into_iter().filter(|n| self.is_on(*n, bone)) {
+                locals[node] = locals[node].toward(&over[node], layer.weight);
+            }
+        }
+    }
+
     /// Every node's matrix in the model's space, in the pose of `state` (as
     /// the file has it without one).
     pub fn pose(&self, state: Option<&AnimationState>) -> Vec<Matrix> {
-        let clip = state.and_then(|s| self.find(&s.clip));
-        let mut locals = self.locals(clip, state.map_or(0.0, |s| s.time));
-        if let Some((state, (name, time))) = state.and_then(|s| s.previous.as_ref().map(|p| (s, p)))
-            && let Some(clip) = self.find(name)
-        {
-            let weight = state.weight.clamp(0.0, 1.0);
-            // Eases in and out.
-            let weight = weight * weight * (3.0 - 2.0 * weight);
-            for (to, from) in locals.iter_mut().zip(self.locals(Some(clip), *time)) {
-                to.translation = mix(from.translation, to.translation, weight);
-                to.rotation = mix_rotation(from.rotation, to.rotation, weight);
-                to.scale = mix(from.scale, to.scale, weight);
+        let locals = match state {
+            Some(state) => {
+                let mut locals = self.blended(state);
+                self.lay_over(&mut locals, state);
+                locals
             }
-        }
+            None => self.locals(None, 0.0),
+        };
         self.data.world_transforms(|n| {
             let l = &locals[n];
             Some(trs_matrix(l.translation, l.rotation, l.scale))
         })
+    }
+
+    /// The clip of `state`, and the one it fades from.
+    fn blended(&self, state: &AnimationState) -> Vec<Local> {
+        let clip = self.find(&state.clip);
+        let mut locals = self.locals(clip, state.time);
+        if let Some((name, time)) = &state.previous
+            && let Some(clip) = self.find(name)
+        {
+            for (to, from) in locals.iter_mut().zip(self.locals(Some(clip), *time)) {
+                *to = from.toward(to, state.weight);
+            }
+        }
+        locals
     }
 
     /// Finds [`Self::skin_bounds`]: where the joints go in every clip, and
@@ -429,24 +485,53 @@ pub(super) fn follow_bones(
 }
 
 /// `Frame`: moves every [`Animation`] on.
+#[allow(clippy::type_complexity)]
 pub(super) fn animate(
     models: Option<Res<Models>>,
     clock: Res<Clock>,
     time: Res<FrameTime>,
-    mut entities: Query<(&Mesh, &Animation, &mut AnimationState)>,
+    mut entities: Query<(
+        Entity,
+        &Mesh,
+        &Animation,
+        &mut AnimationState,
+        Option<&mut AnimationLayers>,
+        Option<&AnimationEvents>,
+    )>,
+    mut events: MessageWriter<AnimationEvent>,
+    mut printed: quasar_ecs::prelude::Local<HashSet<(Entity, String)>>,
 ) {
     let Some(models) = models else { return };
     let seconds = clock.shown(time.delta).as_secs_f32();
     if clock.is_frozen() && seconds == 0.0 {
         return;
     }
-    for (mesh, animation, mut state) in &mut entities {
+    for (entity, mesh, animation, mut state, mut layers, marks) in &mut entities {
         let Shape::Model(path) = &mesh.shape else {
             continue;
         };
         let model = models.get(path).ok();
-        state.advance(animation, seconds, |clip| {
-            model.as_ref().and_then(|m| m.duration(clip))
-        });
+        let duration = |clip: &str| model.as_ref().and_then(|m| m.duration(clip));
+        state.advance(animation, seconds, duration);
+        if let Some(layers) = &mut layers {
+            for bone in state.advance_layers(layers, seconds, duration) {
+                layers.stop(&bone);
+            }
+        }
+        let Some(model) = &model else { continue };
+        for LayerState { bone, .. } in &state.layers {
+            if model.data.node_index(bone).is_none() && printed.insert((entity, bone.clone())) {
+                eprintln!("AnimationLayers: {path} has no bone called {bone:?}");
+            }
+        }
+        let Some(marks) = marks else { continue };
+        let first = model.clips().next().map_or("", |(name, _)| name);
+        for (clip, event) in marks.passed(&state, first) {
+            events.write(AnimationEvent {
+                entity,
+                clip: clip.to_owned(),
+                event: event.to_owned(),
+            });
+        }
     }
 }

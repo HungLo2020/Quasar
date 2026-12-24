@@ -15,7 +15,7 @@ dx12 = ["vulkanic-gal/dx12"]
 native = ["vulkanic-gal/vulkan", "vulkanic-gal/metal", "vulkanic-gal/dx12", "vulkanic-gal/gles"]
 # GLSL and SPIR-V game programs (ProgramSource).
 glsl = ["vulkanic-gal/glsl"]
-spirv = ["vulkanic-gal/spirv"]
+spirv = ["vulkanic-gal/spirv", "quasar-frame/spirv"]
 model-assets = ["dep:quasar-assets"]
 visibility = ["dep:quasar-spatial"]
 # Landscapes from `quasar-terrain`.

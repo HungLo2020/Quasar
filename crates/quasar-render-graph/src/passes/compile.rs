@@ -1,18 +1,9 @@
 //! Checking a description and compiling its passes.
-use super::program::{self, Resource, Stage, TextureKind};
+use super::program::{self, Stage};
 use super::*;
-use quasar_frame::GraphicsError;
+use quasar_frame::{BindingKind, GraphicsError, LayoutEntries, ShaderResource, filterable};
 use std::collections::BTreeSet;
 use vulkanic_gal::naga as ir;
-
-/// Whether textures of a format can be sampled with a linear filter.
-fn filterable(gpu: &Gpu, format: TextureFormat) -> bool {
-    !format.has_depth_aspect()
-        && matches!(
-            format.sample_type(None, Some(gpu.device.features())),
-            Some(TextureSampleType::Float { filterable: true })
-        )
-}
 
 /// The compiled programs of a pass.
 enum Stages {
@@ -22,13 +13,10 @@ enum Stages {
 }
 
 impl Stages {
-    fn each(&self) -> Vec<(&Stage, ShaderStages)> {
+    fn each(&self) -> Vec<&Stage> {
         match self {
-            Self::Draw(vertex, fragment) => vec![
-                (vertex, ShaderStages::VERTEX),
-                (fragment, ShaderStages::FRAGMENT),
-            ],
-            Self::Compute(stage) => vec![(stage, ShaderStages::COMPUTE)],
+            Self::Draw(vertex, fragment) => vec![vertex, fragment],
+            Self::Compute(stage) => vec![stage],
         }
     }
 }
@@ -129,6 +117,7 @@ impl GamePasses {
             buffer_externals: desc.buffer_externals,
             passes: Vec::new(),
             mips: MipMaker::default(),
+            bind_groups: BindGroups::default(),
         };
         let mut samplers = HashMap::new();
         for pass in desc.passes {
@@ -265,132 +254,90 @@ impl GamePasses {
             return Err(error("a pass writes each output once"));
         }
 
+        let limits = gpu.device.limits();
         let mut reads: Vec<(TextureRef, Side)> = Vec::new();
         let mut images: Vec<Image> = Vec::new();
         let mut blocks: Vec<Block> = Vec::new();
-        let mut entries: BTreeMap<(u32, u32), (BindGroupLayoutEntry, Bound)> = BTreeMap::new();
-        for (stage, visibility) in stages.each() {
-            for used in &stage.used {
-                let at = (used.group, used.binding);
-                let what = |e: GraphicsError| {
-                    error(format!("`{}` at ({}, {}): {e}", used.name, at.0, at.1))
-                };
-                let (ty, bound) = match (listed.get(&at), used.resource) {
-                    (None, Resource::Sampler) if placed_at(at.0, at.1).is_some() => {
-                        let sampler = placed_at(at.0, at.1).expect("just checked");
-                        self.sampler_entry(gpu, sampler, samplers)
-                    }
-                    (None, _) => return Err(what(error("the pass has nothing at this binding"))),
-                    (Some(BindingSource::Sampler(sampler)), Resource::Sampler) => {
-                        self.sampler_entry(gpu, *sampler, samplers)
-                    }
-                    (
-                        Some(BindingSource::Texture { name, side, .. }),
-                        Resource::Texture {
-                            dimension,
-                            multisampled,
-                            kind,
-                        },
-                    ) => {
-                        let texture = self.names.get(name).map_err(what)?;
-                        self.check_read(texture, *side, &outputs).map_err(what)?;
-                        let read = (texture, *side);
-                        let index = reads.iter().position(|r| *r == read).unwrap_or_else(|| {
-                            reads.push(read);
-                            reads.len() - 1
-                        });
-                        let ty = BindingType::Texture {
-                            sample_type: match kind {
-                                TextureKind::Depth => TextureSampleType::Depth,
-                                TextureKind::Sint => TextureSampleType::Sint,
-                                TextureKind::Uint => TextureSampleType::Uint,
-                                TextureKind::Float => TextureSampleType::Float {
-                                    filterable: filterable(gpu, self.format(texture)),
-                                },
-                            },
-                            view_dimension: dimension,
-                            multisampled,
-                        };
-                        (ty, Bound::Texture(index))
-                    }
-                    (
-                        Some(BindingSource::Image { name, side }),
-                        Resource::Image { dimension, access },
-                    ) => {
-                        let texture = self.names.get(name).map_err(what)?;
-                        self.check_read(texture, *side, &outputs).map_err(what)?;
-                        images.push(Image {
-                            texture,
-                            side: *side,
-                            written: access != StorageTextureAccess::ReadOnly,
-                        });
-                        let ty = BindingType::StorageTexture {
-                            access,
-                            format: self.format(texture),
-                            view_dimension: dimension,
-                        };
-                        (ty, Bound::Image(images.len() - 1))
-                    }
-                    (
-                        Some(BindingSource::Buffer(name)),
-                        resource @ (Resource::Uniform { .. } | Resource::Storage { .. }),
-                    ) => {
-                        let block = self
-                            .buffers
-                            .get(name)
-                            .ok_or_else(|| what(error(format!("no buffer is named `{name}`"))))?;
-                        let (ty, needs) = match resource {
-                            Resource::Uniform { size } => (BufferBindingType::Uniform, size),
-                            Resource::Storage { read_only, size } => {
-                                (BufferBindingType::Storage { read_only }, size)
-                            }
-                            _ => unreachable!("matched above"),
-                        };
-                        let bound = match block {
-                            PassBlock::Own(_, size) if needs > *size => {
-                                return Err(what(error(format!(
-                                    "the block has {needs} bytes, buffer `{name}` {size}"
-                                ))));
-                            }
-                            PassBlock::Own(buffer, _) => Bound::Buffer(buffer.clone()),
-                            PassBlock::External(external) => {
-                                blocks.push(Block {
-                                    external: *external,
-                                    at: format!("`{}` at ({}, {})", used.name, at.0, at.1),
-                                    needs,
-                                    uniform: ty == BufferBindingType::Uniform,
-                                });
-                                Bound::Block(blocks.len() - 1)
-                            }
-                        };
-                        let ty = BindingType::Buffer {
-                            ty,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        };
-                        (ty, bound)
-                    }
-                    (Some(source), resource) => {
-                        return Err(what(error(format!(
-                            "the shader has a {resource:?} here, the pass a {source:?}"
-                        ))));
-                    }
-                };
-                match entries.get_mut(&at) {
-                    Some((entry, _)) if entry.ty == ty => entry.visibility |= visibility,
-                    Some(_) => {
-                        return Err(what(error("the two stages have different things here")));
-                    }
-                    None => {
-                        let entry = BindGroupLayoutEntry {
-                            binding: at.1,
-                            visibility,
-                            ty,
-                            count: None,
-                        };
-                        entries.insert(at, (entry, bound));
-                    }
+        let mut entries = LayoutEntries::default();
+        let mut bounds: BTreeMap<(u32, u32), Bound> = BTreeMap::new();
+        for used in stages.each().into_iter().flat_map(|stage| &stage.used) {
+            let at = (used.group, used.binding);
+            let what = |e: GraphicsError| error(format!("{used}: {e}"));
+            let source = listed.get(&at).copied();
+            let sampler = match source {
+                Some(BindingSource::Sampler(sampler)) => Some(*sampler),
+                None if used.resource == ShaderResource::Sampler => placed_at(at.0, at.1),
+                _ => None,
+            };
+            let (kind, bound) = match (source, sampler) {
+                (_, Some(sampler)) => {
+                    let made = samplers
+                        .entry(sampler)
+                        .or_insert_with(|| sampler.create(gpu));
+                    let kind = BindingKind::Sampler(sampler.binding_type());
+                    (kind, Bound::Sampler(made.clone()))
                 }
+                (
+                    Some(
+                        BindingSource::Texture { name, side, .. }
+                        | BindingSource::Image { name, side },
+                    ),
+                    _,
+                ) => {
+                    let texture = self.names.get(name).map_err(what)?;
+                    self.check_read(texture, *side, &outputs).map_err(what)?;
+                    let sampled = matches!(source, Some(BindingSource::Texture { .. }));
+                    let bound = match used.resource {
+                        ShaderResource::Texture { .. } if sampled => {
+                            let read = (texture, *side);
+                            Bound::Texture(reads.iter().position(|r| *r == read).unwrap_or_else(
+                                || {
+                                    reads.push(read);
+                                    reads.len() - 1
+                                },
+                            ))
+                        }
+                        ShaderResource::Image { access, .. } if !sampled => {
+                            images.push(Image {
+                                texture,
+                                side: *side,
+                                written: access != StorageTextureAccess::ReadOnly,
+                            });
+                            Bound::Image(images.len() - 1)
+                        }
+                        resource => {
+                            return Err(what(error(format!(
+                                "the shader has a {resource:?} here, the pass a {source:?}"
+                            ))));
+                        }
+                    };
+                    (BindingKind::Texture(self.format(texture)), bound)
+                }
+                (Some(BindingSource::Buffer(name)), _) => {
+                    let block = self
+                        .buffers
+                        .get(name)
+                        .ok_or_else(|| what(error(format!("no buffer is named `{name}`"))))?;
+                    let bound = match block {
+                        PassBlock::Own(buffer, size) => {
+                            let size = u64::from(*size);
+                            used.check_part(&limits, &format!("buffer `{name}`"), 0, size)?;
+                            Bound::Buffer(buffer.clone())
+                        }
+                        PassBlock::External(external) => {
+                            blocks.push(Block {
+                                external: *external,
+                                used: used.clone(),
+                            });
+                            Bound::Block(blocks.len() - 1)
+                        }
+                    };
+                    (BindingKind::Buffer, bound)
+                }
+                _ => return Err(what(error("the pass has nothing at this binding"))),
+            };
+            if entries.add(gpu, used, kind)? {
+                bounds.insert(at, bound);
             }
         }
 
@@ -413,25 +360,24 @@ impl GamePasses {
             })
             .collect();
         let (groups, pipeline) = validation_scope(gpu, || {
-            let mut entries = entries.into_iter().peekable();
             let mut groups: Vec<Group> = Vec::new();
-            while let Some(index) = entries.peek().map(|((group, _), _)| *group) {
-                let (mut layout, mut bound) = (Vec::new(), Vec::new());
-                while let Some(((_, binding), (entry, resource))) =
-                    entries.next_if(|((group, _), _)| *group == index)
-                {
-                    layout.push(entry);
-                    bound.push((binding, resource));
+            for (index, layout) in (0..).zip(entries.groups()) {
+                if layout.is_empty() {
+                    continue;
                 }
+                let bound = layout.iter().map(|entry| {
+                    let bound = bounds.remove(&(index, entry.binding));
+                    (entry.binding, bound.expect("added with its entry"))
+                });
                 groups.push(Group {
                     index,
+                    bound: bound.collect(),
                     layout: gpu
                         .device
                         .create_bind_group_layout(&BindGroupLayoutDescriptor {
                             label: Some(&desc.name),
                             entries: &layout,
                         }),
-                    bound,
                 });
             }
             let count = groups.last().map_or(0, |g| g.index + 1);
@@ -465,25 +411,9 @@ impl GamePasses {
             blocks,
             outputs,
             step: desc.step,
-            cached: Vec::new(),
         };
         self.check_step(&pass)?;
         Ok(pass)
-    }
-
-    fn sampler_entry(
-        &self,
-        gpu: &Gpu,
-        sampler: PassSampler,
-        samplers: &mut HashMap<PassSampler, Sampler>,
-    ) -> (BindingType, Bound) {
-        let made = samplers
-            .entry(sampler)
-            .or_insert_with(|| sampler.create(gpu));
-        (
-            BindingType::Sampler(sampler.binding_type()),
-            Bound::Sampler(made.clone()),
-        )
     }
 
     fn check_read(
