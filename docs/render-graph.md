@@ -528,6 +528,62 @@ A card may lack a feature, so check `RenderDevice`'s `device.features()` before 
 use it. Without components, pass the options to `FrameSurface::for_window_with` or
 `Gpu::request_with`.
 
+## Textures of your own
+
+Your own shaders take any texture. `TextureDesc` in `quasar::frame` creates one in
+any format, with mip levels, layers or as a volume, and a `StagingBatch` changes
+parts of it during a frame:
+
+```rust
+use quasar::frame::{Gpu, MipFilter, MipMaker, StagingBatch, TextureDesc, TextureRegion};
+use quasar::gal::{TextureFormat, TextureUsages};
+
+let gpu = Gpu::headless()?;
+let picture = vec![255; 256 * 256 * 4];
+let atlas = TextureDesc::new("atlas", TextureFormat::Rgba8UnormSrgb, (256, 256))
+    .levels(5)
+    .also(TextureUsages::RENDER_ATTACHMENT) // for the mip levels
+    .filled(&gpu, &picture)?;
+
+let mut encoder = gpu.encoder("textures");
+let mut mips = MipMaker::new(); // keep it
+mips.make(&gpu, &mut encoder, &atlas, &MipFilter::Average)?;
+
+// Every frame: the tiles that move, in the order they are written.
+let mut tiles = StagingBatch::new(); // keep it
+let tile = TextureRegion::part((32, 0), (16, 16));
+tiles.write_texture(&atlas, &tile, &[0; 16 * 16 * 4])?;
+tiles.encode(&gpu, &mut encoder, "moving tiles");
+```
+
+| To do this | Use |
+|---|---|
+| Fill a texture outside a frame | `TextureDesc::filled`, `write_texels` |
+| Change many small parts in a frame | `StagingBatch::write_texture` |
+| Make mip levels | `MipMaker`, or `write_texels` for each level |
+| Copy between textures, such as the depth before water | `copy_texels` |
+| Read a texture back, for a test or a file | `read_texels`, `read_rgba` |
+
+Bytes are rows without padding, from the top, one layer after the other.
+`in_level` and `in_layer` move a `TextureRegion` to another mip level or layer.
+
+An average makes leaves and fences thinner with distance, because their alpha
+fades. `MipFilter::Wgsl` takes a function of yours that makes one texel from four.
+This one keeps their alpha up:
+
+```rust
+use quasar::frame::MipFilter;
+
+let leaves = MipFilter::Wgsl("
+    fn mip(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>) -> vec4<f32> {
+        let color = a.rgb * a.a + b.rgb * b.a + c.rgb * c.a + d.rgb * d.a;
+        let alpha = a.a + b.a + c.a + d.a;
+        return vec4(color / max(alpha, 0.001), min(alpha * 0.4, 1.0));
+    }".into());
+```
+
+`Depth32Float` can only be drawn to, copied as a whole level and read.
+
 ## Composing frames yourself
 
 The standard renderer is built on `quasar-render-graph`, which you can use with

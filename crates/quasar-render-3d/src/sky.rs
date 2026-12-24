@@ -1,5 +1,6 @@
 //! Skies.
 use super::*;
+use quasar_frame::rgba8_texture;
 use quasar_math::{Mat4, Vec3};
 use quasar_outdoors::{BodyNow, MAX_BODIES, SkyNow};
 
@@ -320,29 +321,9 @@ impl SkyRenderer {
 }
 
 fn one_picture(gpu: &Gpu, picture: Pixels<'_>) -> GraphicsResult<TextureView> {
+    // Colors as they look on a screen, like all others of a sky: the
+    // shaders decode them where that is asked for.
     let (width, height) = picture.size;
-    if picture.rgba.len() as u64 != u64::from(width) * u64::from(height) * 4 {
-        return Err(error("a picture's pixels don't fit its size"));
-    }
-    let texture = texture_2d(
-        &gpu.device,
-        "sky picture",
-        width,
-        height,
-        // Colors as they look on a screen, like all others of a sky: the
-        // shaders decode them where that is asked for.
-        TextureFormat::Rgba8Unorm,
-        TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-    )?;
-    gpu.queue.write_texture(
-        texture.as_image_copy(),
-        picture.rgba,
-        TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(width * 4),
-            rows_per_image: Some(height),
-        },
-        texture.size(),
-    );
-    Ok(texture.create_view(&Default::default()))
+    let (_, view) = rgba8_texture(gpu, "sky picture", width, height, picture.rgba)?;
+    Ok(view)
 }

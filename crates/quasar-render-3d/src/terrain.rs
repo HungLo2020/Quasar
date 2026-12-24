@@ -2,7 +2,9 @@
 use crate::lit_group::LitGroup;
 use crate::picture_array::{Pixels, picture_array};
 use crate::{FULL_LIGHTING_WGSL, Fog, Lighting, LitCamera3D, ShadowBinding, checked};
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries, texture_2d};
+use quasar_frame::{
+    Gpu, GraphicsResult, RenderTarget, TextureRegion, bind_entries, texture_2d, write_texels,
+};
 use quasar_math::{Frustum, Mat4, Vec3};
 use quasar_terrain::{Drawn, Grounds, MAX_GROUNDS, TILE, Tile};
 use std::collections::HashMap;
@@ -83,12 +85,17 @@ impl Atlas {
     }
 
     /// Where `tile` is, putting it there if need be; `None` when it is full.
-    fn place(&mut self, gpu: &Gpu, tile: &Arc<Tile>, frame: u64) -> Option<([u32; 2], usize)> {
+    fn place(
+        &mut self,
+        gpu: &Gpu,
+        tile: &Arc<Tile>,
+        frame: u64,
+    ) -> GraphicsResult<Option<([u32; 2], usize)>> {
         let key = Arc::as_ptr(tile) as usize;
         if let Some((slot, _, used)) = self.slots.get_mut(&key) {
             *used = frame;
             let slot = *slot;
-            return Some((self.corner(slot), 0));
+            return Ok(Some((self.corner(slot), 0)));
         }
         if self.free.is_empty() {
             self.slots.retain(|_, (slot, _, used)| {
@@ -99,7 +106,9 @@ impl Atlas {
                 stays
             });
         }
-        let slot = self.free.pop()?;
+        let Some(slot) = self.free.pop() else {
+            return Ok(None);
+        };
         self.slots.insert(key, (slot, tile.clone(), frame));
         let corner = self.corner(slot);
         let heights: Vec<u8> = tile.heights.iter().flat_map(|h| h.to_ne_bytes()).collect();
@@ -109,32 +118,11 @@ impl Atlas {
             tile.layers[0].as_flattened(),
             tile.layers[1].as_flattened(),
         ];
+        let region = TextureRegion::part(corner.into(), (POINTS, POINTS));
         for (texture, bytes) in self.textures.iter().zip(parts) {
-            gpu.queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture,
-                    mip_level: 0,
-                    origin: Origin3d {
-                        x: corner[0],
-                        y: corner[1],
-                        z: 0,
-                    },
-                    aspect: TextureAspect::All,
-                },
-                bytes,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(POINTS * 4),
-                    rows_per_image: Some(POINTS),
-                },
-                Extent3d {
-                    width: POINTS,
-                    height: POINTS,
-                    depth_or_array_layers: 1,
-                },
-            );
+            write_texels(gpu, texture, &region, bytes)?;
         }
-        Some((corner, 4 * heights.len()))
+        Ok(Some((corner, 4 * heights.len())))
     }
 }
 
@@ -327,7 +315,7 @@ impl TerrainRenderer {
         self.uploaded = 0;
         (self.place, self.above) = (scene.place, scene.above);
         self.amounts = scene.amounts;
-        while !self.fill(gpu, scene) {
+        while !self.fill(gpu, scene)? {
             let side = self.atlas.side * 2;
             if side > SLOTS[1] {
                 break;
@@ -339,18 +327,18 @@ impl TerrainRenderer {
     }
 
     /// Whether there was room for everything.
-    fn fill(&mut self, gpu: &Gpu, scene: &TerrainScene<'_>) -> bool {
+    fn fill(&mut self, gpu: &Gpu, scene: &TerrainScene<'_>) -> GraphicsResult<bool> {
         self.squares.clear();
         for drawn in scene.drawn {
             let tile = &drawn.tile;
-            let Some((own, new)) = self.atlas.place(gpu, tile, self.frame) else {
-                return false;
+            let Some((own, new)) = self.atlas.place(gpu, tile, self.frame)? else {
+                return Ok(false);
             };
             self.uploaded += new;
             let mut parent = None;
             if let Some(p) = &drawn.parent {
-                let Some((slot, new)) = self.atlas.place(gpu, p, self.frame) else {
-                    return false;
+                let Some((slot, new)) = self.atlas.place(gpu, p, self.frame)? else {
+                    return Ok(false);
                 };
                 self.uploaded += new;
                 parent = Some(slot);
@@ -397,7 +385,7 @@ impl TerrainRenderer {
                 max: Vec3::new(corner[0] + wide, high.max(phigh), corner[1] + wide) + scene.place,
             });
         }
-        true
+        Ok(true)
     }
 
     fn group(&self, gpu: &Gpu, view: Mat4, eye: Vec3) -> Option<(BindGroup, u32)> {

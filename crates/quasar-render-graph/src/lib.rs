@@ -30,7 +30,6 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 use vulkanic_gal::{CommandBuffer, Device, Queue};
 
-mod mips;
 pub mod passes;
 pub mod pipeline;
 mod record;

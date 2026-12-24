@@ -128,7 +128,7 @@ impl GamePasses {
             buffers,
             buffer_externals: desc.buffer_externals,
             passes: Vec::new(),
-            mips: MipBuilder::default(),
+            mips: MipMaker::default(),
         };
         let mut samplers = HashMap::new();
         for pass in desc.passes {

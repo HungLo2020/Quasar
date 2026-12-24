@@ -34,7 +34,8 @@
 //! ```
 use field::{Blocker, ray};
 use quasar_frame::{
-    Gpu, GraphicsResult, RenderTarget, bind_entries, rgba8_texture, texture_2d, validation_scope,
+    Gpu, GraphicsResult, RenderTarget, TextureRegion, bind_entries, rgba8_texture, texture_2d,
+    validation_scope, write_texels,
 };
 use quasar_math::{Affine2, Affine3A, Frustum, Mat2, Mat4, Vec2, Vec3};
 use std::collections::HashMap;
@@ -272,16 +273,7 @@ impl Numbers {
                 TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             )?,
         };
-        gpu.queue.write_texture(
-            texture.as_image_copy(),
-            texels,
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(texels.len() as u32 / size[1]),
-                rows_per_image: None,
-            },
-            texture.size(),
-        );
+        write_texels(gpu, &texture, &TextureRegion::level(&texture, 0), texels)?;
         let view = texture.create_view(&Default::default());
         self.0 = Some(texture);
         Ok(view)

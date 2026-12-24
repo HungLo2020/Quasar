@@ -4,7 +4,9 @@ use super::desc::{format, option_constants};
 use super::*;
 use crate::targets::{Copies, scaled};
 use crate::{FeatureContext, FeatureOutput, FeatureStats};
-use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget, TargetInfo, error, texture_2d};
+use quasar_frame::{
+    Gpu, GpuSteps, GraphicsResult, MipFilter, RenderTarget, TargetInfo, error, texture_2d,
+};
 use quasar_math::{DMat4, DVec3, Mat4};
 
 impl DataPipeline {
@@ -250,10 +252,16 @@ impl DataPipeline {
         if t.desc.ping_pong { 1 - t.current } else { 0 }
     }
 
-    fn build_mips(&mut self, gpu: &Gpu, encoder: &mut CommandEncoder, index: usize) {
+    fn build_mips(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        index: usize,
+    ) -> GraphicsResult<()> {
         let t = &self.targets[index];
         let copy = &t.copies.as_ref().expect("allocated").2[t.current];
-        self.mips.build(gpu, encoder, t.format, &copy.levels);
+        let filter = MipFilter::Average;
+        (self.mips).make_views(gpu, encoder, t.format, &copy.levels, &filter)
     }
 
     fn write_inputs(&mut self, gpu: &Gpu, width: u32, height: u32) -> GraphicsResult<()> {
@@ -522,7 +530,7 @@ impl DataPipeline {
                     self.targets[index].current = 1 - self.targets[index].current;
                 }
                 if self.targets[index].desc.mipmaps {
-                    self.build_mips(gpu, &mut encoder, index);
+                    self.build_mips(gpu, &mut encoder, index)?;
                 }
             }
             let name = &self.passes[p].desc.name;

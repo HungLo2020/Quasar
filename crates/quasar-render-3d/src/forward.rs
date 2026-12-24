@@ -1,5 +1,6 @@
 //! The drawing core that the unlit and the lit renderers share, and the unlit one.
 use super::*;
+use quasar_frame::rgba8_texture;
 use quasar_math::Mat4;
 
 #[derive(Clone, Debug)]
@@ -247,42 +248,8 @@ impl Core3D {
             ..Default::default()
         });
         let comparison = shadow_sampler(gpu);
-        let normal = texture_2d(
-            &gpu.device,
-            "flat normal",
-            1,
-            1,
-            TextureFormat::Rgba8Unorm,
-            TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
-        )?;
-        gpu.queue.write_texture(
-            normal.as_image_copy(),
-            &[128, 128, 255, 255],
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4),
-                rows_per_image: Some(1),
-            },
-            normal.size(),
-        );
-        let white = texture_2d(
-            &gpu.device,
-            "white emissive",
-            1,
-            1,
-            TextureFormat::Rgba8Unorm,
-            TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
-        )?;
-        gpu.queue.write_texture(
-            white.as_image_copy(),
-            &[255; 4],
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4),
-                rows_per_image: Some(1),
-            },
-            white.size(),
-        );
+        let (_, normal) = rgba8_texture(gpu, "flat normal", 1, 1, &[128, 128, 255, 255])?;
+        let (_, emissive) = rgba8_texture(gpu, "white emissive", 1, 1, &[255; 4])?;
         let empty_shadow = texture_2d(
             &gpu.device,
             "unused shadow",
@@ -309,8 +276,8 @@ impl Core3D {
             sampler,
             normal_sampler,
             comparison,
-            normal: normal.create_view(&Default::default()),
-            emissive: white.create_view(&Default::default()),
+            normal,
+            emissive,
             empty_shadow: empty_shadow.create_view(&TextureViewDescriptor {
                 dimension: Some(TextureViewDimension::D2Array),
                 ..Default::default()
