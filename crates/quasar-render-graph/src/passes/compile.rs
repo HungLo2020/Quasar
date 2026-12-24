@@ -34,6 +34,16 @@ impl GamePasses {
         desc: GamePassesDesc,
         cache: Option<&PipelineCache>,
     ) -> GraphicsResult<Self> {
+        Self::build(gpu, desc, cache, None)
+    }
+
+    /// Takes the passes and buffers that are described as in `old` from it.
+    pub(super) fn build(
+        gpu: &Gpu,
+        desc: GamePassesDesc,
+        cache: Option<&PipelineCache>,
+        old: Option<&Self>,
+    ) -> GraphicsResult<Self> {
         let mut names = Names(HashMap::new());
         let textures = desc
             .targets
@@ -78,15 +88,20 @@ impl GamePasses {
         let mut buffers = BTreeMap::new();
         for b in &desc.buffers {
             let size = b.size.max(1).next_multiple_of(16);
-            let buffer = validation_scope(gpu, || {
-                gpu.device.create_buffer(&BufferDescriptor {
-                    label: Some(&b.name),
-                    size: u64::from(size),
-                    usage: BufferUsages::UNIFORM | BufferUsages::STORAGE | BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
+            let buffer = match old.and_then(|old| old.buffers.get(&b.name)) {
+                Some(PassBlock::Own(buffer, had)) if *had == size => buffer.clone(),
+                _ => validation_scope(gpu, || {
+                    gpu.device.create_buffer(&BufferDescriptor {
+                        label: Some(&b.name),
+                        size: u64::from(size),
+                        usage: BufferUsages::UNIFORM
+                            | BufferUsages::STORAGE
+                            | BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
                 })
-            })
-            .map_err(|e| error(format!("buffer {}: {e}", b.name)))?;
+                .map_err(|e| error(format!("buffer {}: {e}", b.name)))?,
+            };
             let own = PassBlock::Own(buffer, size);
             if buffers.insert(b.name.clone(), own).is_some() {
                 return Err(error(format!("two buffers are named `{}`", b.name)));
@@ -125,9 +140,12 @@ impl GamePasses {
             if made.passes.iter().any(|p| p.name == name) {
                 return Err(error(format!("two passes are named `{name}`")));
             }
-            let pass = made
-                .compile(gpu, pass, cache, &mut samplers)
-                .map_err(|e| error(format!("pass {name}: {e}")))?;
+            let origin = made.origin(&pass);
+            let pass = match old.and_then(|old| made.reuse(old, &pass, &origin)) {
+                Some(reused) => made.check_step(&reused).map(|()| reused),
+                None => made.compile(gpu, pass, origin, cache, &mut samplers),
+            }
+            .map_err(|e| error(format!("pass {name}: {e}")))?;
             for image in &pass.images {
                 if let TextureRef::Target(i) = image.texture {
                     made.targets[i].storage = true;
@@ -138,7 +156,7 @@ impl GamePasses {
         Ok(made)
     }
 
-    fn format(&self, texture: TextureRef) -> TextureFormat {
+    pub(super) fn format(&self, texture: TextureRef) -> TextureFormat {
         match texture {
             TextureRef::Target(i) => self.targets[i].desc.format,
             TextureRef::External(i) => self.externals[i].format,
@@ -149,9 +167,30 @@ impl GamePasses {
         &self,
         gpu: &Gpu,
         desc: GamePass,
+        origin: Origin,
         cache: Option<&PipelineCache>,
         samplers: &mut HashMap<PassSampler, Sampler>,
     ) -> GraphicsResult<Pass> {
+        if matches!(desc.program, PassProgram::Nothing) {
+            if desc.vertex.is_some() || !desc.bindings.is_empty() || !desc.outputs.is_empty() {
+                return Err(error(
+                    "a pass without a program has no vertex program, bindings or outputs",
+                ));
+            }
+            let pass = Pass {
+                name: desc.name,
+                origin: Arc::new(origin),
+                pipeline: Pipeline::Nothing,
+                groups: Vec::new(),
+                reads: Vec::new(),
+                images: Vec::new(),
+                blocks: Vec::new(),
+                outputs: Vec::new(),
+                step: desc.step,
+            };
+            self.check_step(&pass)?;
+            return Ok(pass);
+        }
         // What the game listed, by number.
         let mut listed = BTreeMap::new();
         for b in &desc.bindings {
@@ -213,6 +252,7 @@ impl GamePasses {
             PassProgram::Compute(_) if desc.vertex.is_some() => {
                 return Err(error("a compute pass has no vertex program"));
             }
+            PassProgram::Nothing => unreachable!("handled above"),
             PassProgram::Compute(shader) => {
                 Stages::Compute(stage(shader, ir::ShaderStage::Compute, ClipY::Up)?)
             }
@@ -229,7 +269,10 @@ impl GamePasses {
         let outputs = desc
             .outputs
             .iter()
-            .map(|o| self.names.get(&o.name))
+            .map(|o| {
+                let texture = self.names.get(&o.name)?;
+                Ok((texture, side_of(&self.targets, texture, o.side)))
+            })
             .collect::<GraphicsResult<Vec<_>>>()?;
         match &stages {
             Stages::Draw(..) if outputs.is_empty() => {
@@ -240,9 +283,9 @@ impl GamePasses {
             }
             _ => {}
         }
-        for (texture, output) in outputs.iter().zip(&desc.outputs) {
+        for ((texture, _), output) in outputs.iter().zip(&desc.outputs) {
             if let TextureRef::Target(i) = texture
-                && matches!(self.targets[*i].desc.size, TargetSize::Volume(..))
+                && self.targets[*i].is_volume()
             {
                 return Err(error(format!(
                     "can't draw into the volume `{}`",
@@ -351,7 +394,7 @@ impl GamePasses {
             .outputs
             .iter()
             .zip(&outputs)
-            .map(|(output, texture)| {
+            .map(|(output, (texture, _))| {
                 Some(ColorTargetState {
                     format: self.format(*texture),
                     blend: output.blend,
@@ -404,6 +447,7 @@ impl GamePasses {
         })?;
         let pass = Pass {
             name: desc.name,
+            origin: Arc::new(origin),
             pipeline,
             groups,
             reads,
@@ -420,13 +464,12 @@ impl GamePasses {
         &self,
         texture: TextureRef,
         side: Side,
-        outputs: &[TextureRef],
+        outputs: &[(TextureRef, Side)],
     ) -> GraphicsResult<()> {
-        let two = matches!(texture, TextureRef::Target(i) if self.targets[i].desc.ping_pong);
-        if side == Side::Back && !two {
+        if side != side_of(&self.targets, texture, side) {
             return Err(error("only ping-pong targets have a back side"));
         }
-        if outputs.contains(&texture) && (side == Side::Back || !two) {
+        if outputs.contains(&(texture, side)) {
             return Err(error("the pass reads the texture it writes"));
         }
         Ok(())
@@ -435,10 +478,26 @@ impl GamePasses {
     /// Checks the names in a step.
     pub(super) fn check_step(&self, pass: &Pass) -> GraphicsResult<()> {
         for clear in &pass.step.clears {
-            if !pass.outputs.contains(&self.names.get(&clear.name)?) {
+            let name = &clear.name;
+            let texture = self.names.get(name)?;
+            if matches!(pass.pipeline, Pipeline::Nothing) {
+                let volume =
+                    matches!(texture, TextureRef::Target(i) if self.targets[i].is_volume());
+                if volume || self.format(texture).is_depth_stencil_format() {
+                    return Err(error(format!("can only clear flat colors, not `{name}`")));
+                }
+                continue;
+            }
+            let side = side_of(&self.targets, texture, clear.side);
+            if !pass.outputs.contains(&(texture, side)) {
+                let other = pass.outputs.iter().any(|o| o.0 == texture);
+                let side = match (other, side) {
+                    (false, _) => "",
+                    (true, Side::Front) => "the front of ",
+                    (true, Side::Back) => "the back of ",
+                };
                 return Err(error(format!(
-                    "clears `{}`, which it does not write",
-                    clear.name
+                    "clears {side}`{name}`, which it does not write"
                 )));
             }
         }

@@ -282,6 +282,7 @@ fn the_game_flips_clears_and_blends() {
     let mut first = add("first", 0.25).blended("t", BLEND_ADD);
     first.step.clears = vec![PassClear {
         name: "t".into(),
+        side: Side::Back,
         color: color(0.5, 0.0, 0.0, 0.0),
         first_write: true,
     }];
@@ -571,4 +572,219 @@ fn runs_read_their_own_parts_of_the_games_buffers() {
     twice.buffers.push(PassBuffer::new("block", 80));
     let e = GamePasses::new(&gpu, twice).err().unwrap().0;
     assert!(e.contains("two buffers"), "{e}");
+}
+
+/// Shows one side of a target in the external `out`.
+fn show(from: &str, side: Side) -> GamePass {
+    GamePass::new(
+        format!("show {from}"),
+        wgsl("return textureSample(t, s, uv);"),
+    )
+    .bind(
+        0,
+        0,
+        BindingSource::Texture {
+            name: from.into(),
+            side,
+            sampler: PassSampler::NEAREST,
+        },
+    )
+    .sampler(0, 1, PassSampler::NEAREST)
+    .output("out")
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_sky_is_drawn_over_the_scene() {
+    let gpu = Gpu::headless().unwrap();
+    let desc = GamePassesDesc {
+        targets: vec![PassTarget::new("scene", RGBA8).ping_pong()],
+        externals: vec![PassExternal::new("out", RGBA8)],
+        passes: vec![
+            // Leaves out the left half.
+            GamePass::new(
+                "sun",
+                wgsl("if uv.x < 0.5 { discard; } return vec4(1.0, 0.0, 0.0, 1.0);"),
+            )
+            .output_over("scene"),
+            GamePass::new("glow", wgsl("return vec4(0.0, 0.0, 0.5, 0.0);"))
+                .blended_over("scene", BLEND_ADD),
+            show("scene", Side::Front),
+        ],
+        ..Default::default()
+    };
+    let mut passes = GamePasses::new(&gpu, desc.clone()).unwrap();
+    passes.resize(&gpu, SIZE).unwrap();
+    let scene = passes.target("scene", Side::Front).unwrap().clone();
+    fill(&gpu, &scene, color(0.0, 1.0, 0.0, 1.0));
+    let out = texture(&gpu, RGBA8);
+    let views = [("out", &view(&out))];
+    gpu.queue.submit([passes.run(&gpu, SIZE, &views).unwrap()]);
+    near(pixel(&gpu, &out, 2, 2), [0, 255, 128, 255]);
+    near(pixel(&gpu, &out, 13, 2), [255, 0, 128, 255]);
+    near(
+        pixel(&gpu, passes.target("scene", Side::Back).unwrap(), 2, 2),
+        [0; 4],
+    );
+
+    // It can read the other side, but not the one it draws over.
+    let with = |from, over| {
+        let mut desc = desc.clone();
+        desc.passes = vec![show("scene", from)];
+        desc.passes[0].outputs = vec![PassOutput {
+            name: "scene".into(),
+            side: over,
+            blend: None,
+        }];
+        GamePasses::new(&gpu, desc).map(|_| ())
+    };
+    with(Side::Front, Side::Back).unwrap();
+    with(Side::Back, Side::Front).unwrap();
+    for side in [Side::Front, Side::Back] {
+        let e = with(side, side).unwrap_err().0;
+        assert!(e.contains("reads the texture it writes"), "{e}");
+    }
+    let mut wrong = desc;
+    wrong.passes[0].step.clears = vec![PassClear {
+        name: "scene".into(),
+        side: Side::Back,
+        color: Color::BLACK,
+        first_write: false,
+    }];
+    let e = GamePasses::new(&gpu, wrong).err().unwrap().0;
+    assert!(e.contains("clears the back of `scene`"), "{e}");
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_step_needs_no_program() {
+    let gpu = Gpu::headless().unwrap();
+    let red = color(1.0, 0.0, 0.0, 1.0);
+    let green = color(0.0, 1.0, 0.0, 1.0);
+    // More than one pass can draw into, of many sizes and two formats.
+    let mut begin = GamePass::step("begin")
+        .clear("sides", red)
+        .clear_side("sides", Side::Front, green)
+        .clear("out", green);
+    let mut targets = vec![PassTarget::new("sides", RGBA8).ping_pong().mipmaps()];
+    for i in 0..10 {
+        let format = [RGBA8, TextureFormat::Rgba16Float][i % 2];
+        let size = 4 + i as u32;
+        targets.push(PassTarget::new(format!("t{i}"), format).fixed(size, size));
+        begin = begin.clear(format!("t{i}"), red);
+    }
+    let desc = GamePassesDesc {
+        targets,
+        externals: vec![
+            PassExternal::new("out", RGBA8),
+            PassExternal::new("depth", TextureFormat::Depth32Float),
+        ],
+        passes: vec![begin, GamePass::step("mips").mips("sides").flip("sides")],
+        ..Default::default()
+    };
+    let mut passes = GamePasses::new(&gpu, desc.clone()).unwrap();
+    let missing = passes.run(&gpu, SIZE, &[]).unwrap_err().0;
+    assert!(missing.contains("`out` was not given"), "{missing}");
+    let out = texture(&gpu, RGBA8);
+    let views = [("out", &view(&out))];
+    gpu.queue.submit([passes.run(&gpu, SIZE, &views).unwrap()]);
+    near(pixel(&gpu, &out, 1, 1), [0, 255, 0, 255]);
+    for i in (0..10).step_by(2) {
+        let target = passes.target(&format!("t{i}"), Side::Front).unwrap();
+        near(pixel(&gpu, target, 3, 3), [255, 0, 0, 255]);
+    }
+    // Its mips were made while it was the front, then the sides flipped.
+    let [front, back] =
+        [Side::Front, Side::Back].map(|side| passes.target("sides", side).unwrap().clone());
+    near(pixel(&gpu, &front, 1, 1), [255, 0, 0, 255]);
+    near(pixel(&gpu, &back, 1, 1), [0, 255, 0, 255]);
+
+    let fails = |pass: GamePass, says: &str| {
+        let mut desc = desc.clone();
+        desc.targets
+            .push(PassTarget::new("volume", RGBA8).volume(4, 4, 4));
+        desc.passes = vec![pass];
+        let e = GamePasses::new(&gpu, desc).err().expect(says).0;
+        assert!(e.contains(says), "{e:?} does not say {says:?}");
+    };
+    fails(GamePass::step("s").clear("depth", red), "not `depth`");
+    fails(GamePass::step("s").clear("volume", red), "not `volume`");
+    fails(GamePass::step("s").output("out"), "without a program");
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn targets_and_buffers_outlive_the_passes() {
+    let gpu = Gpu::headless().unwrap();
+    let base = GamePassesDesc {
+        targets: vec![
+            PassTarget::new("history", RGBA8).ping_pong(),
+            PassTarget::new("resized", RGBA8),
+        ],
+        ..Default::default()
+    };
+    // The targets are there before the formats of the externals are known.
+    let mut passes = GamePasses::new(&gpu, base.clone()).unwrap();
+    passes.resize(&gpu, SIZE).unwrap();
+    let history = |passes: &GamePasses, side| passes.target("history", side).unwrap().clone();
+    let (first, second) = (history(&passes, Side::Front), history(&passes, Side::Back));
+    fill(&gpu, &first, color(0.0, 1.0, 0.0, 1.0));
+
+    let tint = |factor: f32| {
+        let source = format!(
+            "@group(0) @binding(0) var<uniform> tint: vec4<f32>;
+             @fragment fn fs() -> @location(0) vec4<f32> {{ return tint * {factor}; }}"
+        );
+        GamePass::new("tint", PassShader::wgsl(source, "fs"))
+            .buffer(0, 0, "tint")
+            .output("resized")
+    };
+    let mut desc = base;
+    desc.externals = vec![PassExternal::new("out", RGBA8)];
+    desc.buffers = vec![PassBuffer::new("tint", 16)];
+    desc.targets[1] = PassTarget::new("resized", RGBA8).scale(0.5);
+    desc.passes = vec![
+        GamePass::step("flip").flip("history"),
+        show("history", Side::Back),
+        tint(1.0),
+    ];
+    let old = passes.target("resized", Side::Front).unwrap().clone();
+    passes.set_passes(&gpu, desc.clone(), None).unwrap();
+    assert_eq!(history(&passes, Side::Front), first);
+    assert!(passes.target("resized", Side::Front).is_none());
+    let out = texture(&gpu, RGBA8);
+    let draw = |passes: &mut GamePasses| {
+        let views = [("out", &view(&out))];
+        gpu.queue.submit([passes.run(&gpu, SIZE, &views).unwrap()]);
+        let tint = passes.target("resized", Side::Front).unwrap();
+        (pixel(&gpu, &out, 3, 3), pixel(&gpu, tint, 1, 1))
+    };
+    let half = floats(&[0.5, 0.5, 0.5, 1.0]);
+    passes.set_buffer(&gpu, "tint", &half).unwrap();
+    let (shown, tinted) = draw(&mut passes);
+    near(shown, [0, 255, 0, 255]);
+    near(tinted, [128, 128, 128, 255]);
+    assert_ne!(passes.target("resized", Side::Front).unwrap(), &old);
+    // Flipped once.
+    assert_eq!(history(&passes, Side::Front), second);
+
+    // An error leaves everything as it was.
+    let mut wrong = desc.clone();
+    wrong.passes.push(show("nothing", Side::Front));
+    assert!(passes.set_passes(&gpu, wrong, None).is_err());
+    assert_eq!(passes.pass_names().count(), 3);
+
+    // Made on another thread, while these go on. It has buffers of its own
+    // until it takes over.
+    desc.passes[2] = tint(0.5);
+    let next = std::thread::scope(|scope| {
+        let next = scope.spawn(|| GamePasses::new(&gpu, desc.clone()).unwrap());
+        draw(&mut passes);
+        next.join().unwrap()
+    });
+    assert_eq!(history(&passes, Side::Front), first);
+    passes.replace(next);
+    assert_eq!(history(&passes, Side::Front), first);
+    let (_, tinted) = draw(&mut passes);
+    near(tinted, [64, 64, 64, 128]);
 }

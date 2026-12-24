@@ -131,8 +131,10 @@ pub struct PassBinding {
 /// Where a pass draws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PassOutput {
-    /// A target (its back side, when it is ping-pong) or an external.
+    /// A target or an external.
     pub name: String,
+    /// The copy of a ping-pong target. Others have only one, either way.
+    pub side: Side,
     /// `None` replaces what is there.
     pub blend: Option<BlendState>,
 }
@@ -148,10 +150,13 @@ pub enum ClipY {
     Down,
 }
 
-/// An output that a pass clears before it draws.
+/// An output that a pass clears before it draws, or any texture that a
+/// [step](GamePass::step) clears: its first mip level.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PassClear {
     pub name: String,
+    /// As in [`PassOutput::side`].
+    pub side: Side,
     pub color: Color,
     /// Only when no earlier pass has written the target in this run.
     pub first_write: bool,
@@ -161,7 +166,8 @@ pub struct PassClear {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PassStep {
     pub enabled: bool,
-    /// Outputs to clear first. The others keep what they hold.
+    /// Outputs to clear first. The others keep what they hold. A pass
+    /// without a program can clear anything that can be drawn into.
     pub clears: Vec<PassClear>,
     /// Targets whose mips are rebuilt, from the front side, before the pass.
     pub mips: Vec<String>,
@@ -191,6 +197,9 @@ pub enum PassProgram {
     /// Runs [`PassStep::groups`] work groups. It has no outputs and no
     /// vertices: it writes storage textures and storage buffers.
     Compute(PassShader),
+    /// Runs nothing: only the clears, mips and flips of the pass's
+    /// [`PassStep`] happen. It has no bindings and no outputs.
+    Nothing,
 }
 
 /// One pass: a program, what it reads and what it writes.
@@ -222,6 +231,22 @@ impl GamePass {
         let mut pass = Self::with_program(name, PassProgram::Compute(shader));
         pass.step.groups = groups;
         pass
+    }
+    /// A pass without a program, for what has to happen between others or
+    /// before the game draws into the targets: [`clear`](Self::clear),
+    /// [`mips`](Self::mips) and [`flip`](Self::flip), in this order, of any
+    /// number of textures.
+    ///
+    /// ```
+    /// # use quasar_render_graph::passes::{GamePass, Side};
+    /// # use vulkanic_gal::Color;
+    /// // Both copies of a ping-pong target start the frame empty.
+    /// GamePass::step("begin")
+    ///     .clear("scene", Color::BLACK)
+    ///     .clear_side("scene", Side::Front, Color::BLACK);
+    /// ```
+    pub fn step(name: impl Into<String>) -> Self {
+        Self::with_program(name, PassProgram::Nothing)
     }
     fn with_program(name: impl Into<String>, program: PassProgram) -> Self {
         Self {
@@ -280,27 +305,44 @@ impl GamePass {
     pub fn buffer(self, group: u32, binding: u32, name: impl Into<String>) -> Self {
         self.bind(group, binding, BindingSource::Buffer(name.into()))
     }
-    /// Adds an output that replaces what is there.
-    pub fn output(mut self, name: impl Into<String>) -> Self {
+    /// Adds an output that replaces what is there: a target (its back side,
+    /// when it is ping-pong) or an external.
+    pub fn output(self, name: impl Into<String>) -> Self {
+        self.output_to(name, Side::Back, None)
+    }
+    /// Draws over a ping-pong target's front side, where the scene is: for a
+    /// pass that leaves pixels out with `discard`.
+    pub fn output_over(self, name: impl Into<String>) -> Self {
+        self.output_to(name, Side::Front, None)
+    }
+    /// [`blended`](Self::blended) over a ping-pong target's front side: a
+    /// sky, a sun or a decal over the scene.
+    pub fn blended_over(self, name: impl Into<String>, blend: BlendState) -> Self {
+        self.output_to(name, Side::Front, Some(blend))
+    }
+    fn output_to(mut self, name: impl Into<String>, side: Side, blend: Option<BlendState>) -> Self {
         self.outputs.push(PassOutput {
             name: name.into(),
-            blend: None,
+            side,
+            blend,
         });
         self
     }
     /// Adds an output that blends with what is there: [`BLEND_ADD`],
     /// [`BLEND_ADD_ALPHA`], `BlendState::ALPHA_BLENDING` or any other.
-    pub fn blended(mut self, name: impl Into<String>, blend: BlendState) -> Self {
-        self.outputs.push(PassOutput {
-            name: name.into(),
-            blend: Some(blend),
-        });
-        self
+    pub fn blended(self, name: impl Into<String>, blend: BlendState) -> Self {
+        self.output_to(name, Side::Back, Some(blend))
     }
-    /// Clears an output each time the pass runs.
-    pub fn clear(mut self, name: impl Into<String>, color: Color) -> Self {
+    /// Clears an output each time the pass runs: a ping-pong target's back
+    /// side.
+    pub fn clear(self, name: impl Into<String>, color: Color) -> Self {
+        self.clear_side(name, Side::Back, color)
+    }
+    /// Clears the given side of a target each time the pass runs.
+    pub fn clear_side(mut self, name: impl Into<String>, side: Side, color: Color) -> Self {
         self.step.clears.push(PassClear {
             name: name.into(),
+            side,
             color,
             first_write: false,
         });

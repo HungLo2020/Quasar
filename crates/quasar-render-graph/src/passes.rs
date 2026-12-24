@@ -67,7 +67,11 @@
 //! * **Steps.** What can change from frame to frame is in each pass's
 //!   [`PassStep`] ([`GamePasses::step_mut`]): whether it runs, which outputs
 //!   it clears and to what, how many work groups it runs, which targets have their mips rebuilt before it,
-//!   and which flip after it.
+//!   and which flip after it. A pass can also be [only that](GamePass::step),
+//!   without a program.
+//! * **Changing** the passes keeps what the targets and buffers hold:
+//!   [`GamePasses::set_passes`] compiles only what is new, and
+//!   [`GamePasses::replace`] takes passes that were made on another thread.
 //!
 //! A ping-pong target has two copies. Passes write the [`Side::Back`] and
 //! read the [`Side::Front`] unless they ask for the other. Nothing flips by
@@ -78,12 +82,17 @@ use quasar_frame::{
     BindGroups, BoundValue, Gpu, GraphicsResult, MipFilter, MipMaker, UsedResource, error,
     validation_scope,
 };
-use std::collections::{BTreeMap, HashMap};
+use replace::Origin;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 use vulkanic_gal::*;
 
 mod compile;
 mod desc;
 mod program;
+mod replace;
 mod run;
 
 pub use desc::{
@@ -117,6 +126,14 @@ impl Names {
     }
 }
 
+/// The side that a texture has: only ping-pong targets have a back.
+fn side_of(targets: &[Target], texture: TextureRef, side: Side) -> Side {
+    match texture {
+        TextureRef::Target(i) if targets[i].desc.ping_pong => side,
+        _ => Side::Front,
+    }
+}
+
 struct Target {
     desc: PassTarget,
     /// Whether a pass uses it as a storage texture.
@@ -132,6 +149,10 @@ impl Target {
             Side::Back if self.desc.ping_pong => 1 - self.front,
             _ => self.front,
         }
+    }
+
+    fn is_volume(&self) -> bool {
+        matches!(self.desc.size, TargetSize::Volume(..))
     }
 
     /// Returns whether it has new textures.
@@ -179,6 +200,7 @@ enum PassBlock {
 }
 
 /// A buffer that the game gives, as one pass uses it.
+#[derive(Clone)]
 struct Block {
     /// The index of the external.
     external: usize,
@@ -186,6 +208,7 @@ struct Block {
 }
 
 /// What a bind group entry holds.
+#[derive(Clone)]
 enum Bound {
     /// The `n`th of [`Pass::reads`].
     Texture(usize),
@@ -198,6 +221,7 @@ enum Bound {
 }
 
 /// The bindings of one `@group`.
+#[derive(Clone)]
 struct Group {
     index: u32,
     layout: BindGroupLayout,
@@ -205,10 +229,12 @@ struct Group {
     bound: Vec<(u32, Bound)>,
 }
 
+#[derive(Clone)]
 enum Pipeline {
     /// With the vertices to draw.
     Draw(RenderPipeline, u32),
     Compute(ComputePipeline),
+    Nothing,
 }
 
 /// A storage texture that a pass uses.
@@ -219,15 +245,18 @@ struct Image {
     written: bool,
 }
 
+#[derive(Clone)]
 struct Pass {
     name: String,
+    /// What it was compiled from.
+    origin: Arc<Origin>,
     pipeline: Pipeline,
     /// The groups that the shaders use, in order.
     groups: Vec<Group>,
     reads: Vec<(TextureRef, Side)>,
     images: Vec<Image>,
     blocks: Vec<Block>,
-    outputs: Vec<TextureRef>,
+    outputs: Vec<(TextureRef, Side)>,
     step: PassStep,
 }
 

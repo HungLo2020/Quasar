@@ -363,9 +363,24 @@ let commands = passes.run(gpu, frame.size(), &[
   HLSL. Without one, a triangle covers the screen and passes its texture
   coordinate at location 0.
 - **Blending** is set per output: `blended("frame", BLEND_ADD)`.
-- **Ping-pong targets** swap only after a pass that names them with `flip`.
+- **Ping-pong targets** swap only after a pass that names them with `flip`. Passes
+  read the front and write the back. If you draw the scene into the front with
+  `target("scene", Side::Front)`, a sky or a decal goes over it with
+  `blended_over`, or with `output_over` if its shader uses `discard`.
 - **Per-frame changes.** `step_mut("blur")` turns a pass on or off and changes
   its clear colors, mipmaps, flips and work groups.
+
+A pass can also do without a shader. `GamePass::step` clears any number of textures,
+rebuilds mipmaps and flips. For example, to start each frame with an empty scene:
+
+```rust
+use quasar::gal::Color;
+use quasar::render_graph::passes::{GamePass, Side};
+
+GamePass::step("begin")
+    .clear("scene", Color::BLACK) // the back
+    .clear_side("scene", Side::Front, Color::BLACK);
+```
 
 ### Compute passes
 
@@ -438,6 +453,27 @@ encoder.
 Call it on another thread, such as in a [job](jobs.md), and use the passes once
 they are there. A run compiles none of your programs. `with_cache` makes the next
 start of the game faster.
+
+### Changing the passes
+
+When a graphics option adds a pass or a shader file changes, `set_passes` takes the
+whole new list and compiles only the passes that are new or different. Targets and
+buffers that are described as before keep their contents, so temporal effects don't
+flash:
+
+<!-- sample: let gpu = &quasar::frame::Gpu::headless()?; let mut passes: quasar::render_graph::passes::GamePasses = todo!(); let changed: quasar::render_graph::passes::GamePassesDesc = todo!(); -->
+```rust
+passes.set_passes(gpu, changed, None)?;
+```
+
+With an error, the old passes stay. What you changed with `step_mut` starts again from
+the new list.
+
+To compile on another thread, make new `GamePasses` there and hand them over with
+`passes.replace(next)`. They take over the targets and buffers in the same way.
+
+You can also start with targets and no passes. Call `resize`, draw into the targets, and
+add the passes with `set_passes` once you know every format.
 
 ### Checks in your programs
 

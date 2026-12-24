@@ -133,7 +133,10 @@ impl GamePasses {
                 .and_then(|()| {
                     let used = pass.reads.iter().map(|r| r.0);
                     let used = used.chain(pass.images.iter().map(|i| i.texture));
-                    let used = used.chain(pass.outputs.clone());
+                    let used = used.chain(pass.outputs.iter().map(|o| o.0));
+                    // Checked just now.
+                    let clears = pass.step.clears.iter();
+                    let used = used.chain(clears.filter_map(|c| self.names.get(&c.name).ok()));
                     for texture in used {
                         if let TextureRef::External(i) = texture
                             && given.textures[i].is_none()
@@ -228,30 +231,41 @@ impl GamePasses {
             groups.push(self.bind_groups.get(gpu, &group.layout, values)?);
         }
 
+        // By the texture and the side that it has.
+        let clears = pass.step.clears.iter().map(|clear| {
+            let texture = self.names.get(&clear.name).expect("checked");
+            (
+                (texture, side_of(&self.targets, texture, clear.side)),
+                clear,
+            )
+        });
+        let clears: Vec<_> = clears
+            .filter(|((texture, _), clear)| !(clear.first_write && written.contains(texture)))
+            .collect();
+        let attachment = |(texture, side): (TextureRef, Side), clear: Option<&PassClear>| {
+            let view = match texture {
+                TextureRef::Target(i) => {
+                    let target = &self.targets[i];
+                    &target.copies[target.index(side)].levels[0]
+                }
+                TextureRef::External(i) => external(i),
+            };
+            Some(RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: clear.map_or(LoadOp::Load, |c| LoadOp::Clear(c.color)),
+                    store: StoreOp::Store,
+                },
+            })
+        };
         let attachments: Vec<_> = pass
             .outputs
             .iter()
-            .map(|texture| {
-                let view = match texture {
-                    TextureRef::Target(i) => {
-                        let target = &self.targets[*i];
-                        &target.copies[target.index(Side::Back)].levels[0]
-                    }
-                    TextureRef::External(i) => external(*i),
-                };
-                let clear = pass.step.clears.iter().find(|c| {
-                    self.names.get(&c.name).is_ok_and(|t| t == *texture)
-                        && !(c.first_write && written.contains(texture))
-                });
-                Some(RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Operations {
-                        load: clear.map_or(LoadOp::Load, |c| LoadOp::Clear(c.color)),
-                        store: StoreOp::Store,
-                    },
-                })
+            .map(|output| {
+                let clear = clears.iter().find(|(cleared, _)| cleared == output);
+                attachment(*output, clear.map(|(_, clear)| *clear))
             })
             .collect();
         if let Pipeline::Draw(pipeline, vertices) = &pass.pipeline {
@@ -282,7 +296,19 @@ impl GamePasses {
             cp.dispatch_workgroups(x, y, z);
         }
 
-        written.extend(&pass.outputs);
+        if let Pipeline::Nothing = &pass.pipeline {
+            // One by one, because they may differ in size.
+            for (cleared, clear) in &clears {
+                drop(encoder.begin_render_pass(&RenderPassDescriptor {
+                    label: Some(&pass.name),
+                    color_attachments: &[attachment(*cleared, Some(clear))],
+                    ..Default::default()
+                }));
+            }
+            written.extend(clears.iter().map(|((texture, _), _)| texture));
+        }
+
+        written.extend(pass.outputs.iter().map(|o| o.0));
         written.extend(pass.images.iter().filter(|i| i.written).map(|i| i.texture));
         for name in &pass.step.flips {
             let target = &mut self.targets[self.names.target(name).expect("checked")];
