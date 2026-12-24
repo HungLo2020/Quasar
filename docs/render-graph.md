@@ -496,14 +496,31 @@ fn photo(
 }
 ```
 
-## Vertical sync
+## Vertical sync and frame latency
 
-The game waits for the display by default. Turn that off with a resource, at
-any time:
+The game waits for the display by default. Change that with a resource, at
+any time, for example from a settings menu:
 
 ```rust
-app.insert_resource(quasar::render_graph::runtime::Vsync(false));
+use quasar::frame::Presentation;
+use quasar::gal::PresentMode;
+use quasar::render_graph::runtime::WindowPresentation;
+
+app.insert_resource(WindowPresentation(Presentation {
+    mode: PresentMode::Mailbox, // no limit and no tearing
+    latency: 2,
+}));
 ```
+
+- `AutoVsync` waits for the display, but may tear when a frame is late. `Fifo` never
+  tears. `AutoNoVsync` doesn't wait. If the display has no such mode, the game uses the
+  closest automatic one.
+- `latency` is how many frames may wait to be shown, 3 by default. More of them can
+  raise the frame rate when the graphics card is the slow part. Fewer make the game
+  answer sooner.
+
+Without components, `FrameSurface` and `SubmitThread` have `set_presentation`.
+`FrameSurface::present_modes` lists what the display can do.
 
 ## Device features and memory
 

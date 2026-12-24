@@ -35,7 +35,7 @@ app.add_systems(Startup, measure).add_systems(Frame, show_times);
 ```
 
 With vertical sync on, the CPU time includes waiting for the display.
-[Turn it off](render-graph.md#vertical-sync) while you measure.
+[Turn it off](render-graph.md#vertical-sync-and-frame-latency) while you measure.
 
 GPU times often arrive a few frames late. If the numbers are missing, keep a
 clone of `gpu_steps` and ask again later, or use a

@@ -3,9 +3,10 @@
 use quasar_app::AppConfig;
 use quasar_components::Mine;
 use quasar_diagnostics::{Diagnostics, Field, Level};
+use quasar_frame::Presentation;
 use quasar_input::Key;
 use quasar_profile::{FrameProfiler, FrameSample, RendererStats};
-use quasar_render_graph::runtime::{LastFrame, RenderRequests, Vsync};
+use quasar_render_graph::runtime::{LastFrame, RenderRequests, WindowPresentation};
 use quasar_render_standard::VoxelDrawing;
 use quasar_runtime::prelude::*;
 use quasar_systems::voxel::Voxels;
@@ -58,19 +59,21 @@ pub fn run(mut settings: Settings, diagnostics: Diagnostics) -> Result<()> {
         // All of it is there before the first frame that counts.
         quasar_runtime::init_window_resources(&mut app);
         game::load(&mut app);
-        app.insert_resource(Vsync(false))
-            .insert_resource(RenderRequests {
-                gpu_times: true,
-                ..RenderRequests::default()
-            })
-            .insert_resource(Benchmark {
-                profiler: FrameProfiler::new(settings.benchmark_frames.max(16)),
-                frames: settings.benchmark_frames,
-                file: settings.benchmark_file,
-                seen: 0,
-                warm: 0,
-            })
-            .add_systems(Frame, measure);
+        app.insert_resource(WindowPresentation(
+            Presentation::default().with_vsync(false),
+        ))
+        .insert_resource(RenderRequests {
+            gpu_times: true,
+            ..RenderRequests::default()
+        })
+        .insert_resource(Benchmark {
+            profiler: FrameProfiler::new(settings.benchmark_frames.max(16)),
+            frames: settings.benchmark_frames,
+            file: settings.benchmark_file,
+            seen: 0,
+            warm: 0,
+        })
+        .add_systems(Frame, measure);
     }
     match quasar_runtime::run_windowed(app, config) {
         Ok(_) => Ok(()),

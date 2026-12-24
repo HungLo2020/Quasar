@@ -13,6 +13,48 @@ pub enum CompletionPolicy {
     Poll,
 }
 
+/// How finished frames get to the screen. Games offer both in their settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Presentation {
+    /// Whether a frame waits for the screen. A mode that the surface doesn't
+    /// have becomes `AutoVsync` or `AutoNoVsync`, whichever is closer;
+    /// [`FrameSurface::present_modes`] lists what it has.
+    pub mode: PresentMode,
+    /// How many frames may wait to be shown, at least 1. More of them help
+    /// when the graphics card is the slow part, fewer make the game answer
+    /// sooner.
+    pub latency: u32,
+}
+impl Default for Presentation {
+    fn default() -> Self {
+        Self {
+            mode: PresentMode::AutoVsync,
+            latency: 3,
+        }
+    }
+}
+impl Presentation {
+    /// With `AutoVsync` when `vsync` is true, otherwise `AutoNoVsync`.
+    pub fn with_vsync(self, vsync: bool) -> Self {
+        let mode = match vsync {
+            true => PresentMode::AutoVsync,
+            false => PresentMode::AutoNoVsync,
+        };
+        Self { mode, ..self }
+    }
+}
+
+/// `mode`, or the closest that a surface with `modes` always takes.
+fn closest(mode: PresentMode, modes: &[PresentMode]) -> PresentMode {
+    match mode {
+        _ if modes.contains(&mode) => mode,
+        PresentMode::AutoNoVsync | PresentMode::Immediate | PresentMode::Mailbox => {
+            PresentMode::AutoNoVsync
+        }
+        _ => PresentMode::AutoVsync,
+    }
+}
+
 /// What of a frame was submitted before its image was there.
 struct Early {
     started: Instant,
@@ -124,8 +166,9 @@ impl FrameSurface {
             .copied()
             .find(|f| matches!(f, TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm))
             .unwrap_or(config.format);
-        config.present_mode = PresentMode::AutoVsync;
-        config.desired_maximum_frame_latency = 3;
+        let Presentation { mode, latency } = Presentation::default();
+        config.present_mode = mode;
+        config.desired_maximum_frame_latency = latency;
         let mut result = Self {
             surface,
             config,
@@ -164,15 +207,27 @@ impl FrameSurface {
         self.dirty = true;
         self.configure(gpu)
     }
-    /// Presents with `PresentMode::AutoVsync` when `vsync` is true, otherwise
-    /// `AutoNoVsync` (benchmarks), and reconfigures the surface.
-    pub fn set_vsync(&mut self, gpu: &Gpu, vsync: bool) -> GraphicsResult<()> {
-        self.config.present_mode = if vsync {
-            PresentMode::AutoVsync
-        } else {
-            PresentMode::AutoNoVsync
-        };
+    /// Changes how frames get to the screen, and reconfigures the surface.
+    pub fn set_presentation(&mut self, gpu: &Gpu, wanted: Presentation) -> GraphicsResult<()> {
+        self.config.present_mode = closest(wanted.mode, &self.present_modes(gpu));
+        self.config.desired_maximum_frame_latency = wanted.latency.max(1);
         self.reconfigure(gpu)
+    }
+    /// How frames get to the screen.
+    pub fn presentation(&self) -> Presentation {
+        Presentation {
+            mode: self.config.present_mode,
+            latency: self.config.desired_maximum_frame_latency,
+        }
+    }
+    /// The modes that the surface has, for a settings menu. The two automatic
+    /// ones always work and aren't in it.
+    pub fn present_modes(&self, gpu: &Gpu) -> Vec<PresentMode> {
+        self.surface.get_capabilities(&gpu.adapter).present_modes
+    }
+    /// Changes only the mode, as [`Presentation::with_vsync`] does.
+    pub fn set_vsync(&mut self, gpu: &Gpu, vsync: bool) -> GraphicsResult<()> {
+        self.set_presentation(gpu, self.presentation().with_vsync(vsync))
     }
     /// Whether frames come with a depth texture ([`RenderTarget::depth`]) in
     /// the size of the window, as they do at first. A game that draws its
@@ -369,5 +424,26 @@ impl FrameSurface {
     }
     pub fn finish(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
         gpu.wait()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mode_that_a_surface_does_not_have_becomes_the_closest_one() {
+        use PresentMode::*;
+        let some = [Fifo, Mailbox];
+        for (wanted, closest_one) in [
+            (Fifo, Fifo),
+            (Mailbox, Mailbox),
+            (Immediate, AutoNoVsync),
+            (AutoNoVsync, AutoNoVsync),
+            (FifoRelaxed, AutoVsync),
+            (AutoVsync, AutoVsync),
+        ] {
+            assert_eq!(closest(wanted, &some), closest_one);
+        }
     }
 }

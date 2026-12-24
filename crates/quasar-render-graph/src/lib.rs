@@ -22,7 +22,7 @@
 
 use quasar_frame::{
     CompletionPolicy, FrameReport, FrameSurface, Gpu, GpuStepTimes, GpuSteps, GraphicsResult,
-    OffscreenTarget, RenderTarget, record_and_submit,
+    OffscreenTarget, Presentation, RenderTarget, record_and_submit,
 };
 use std::any::{Any, TypeId};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel, sync_channel};
@@ -637,7 +637,7 @@ enum Job {
         readback: bool,
     },
     Resize(u32, u32),
-    Vsync(bool),
+    Present(Presentation),
     Edit(Edit),
 }
 
@@ -666,8 +666,8 @@ pub struct SubmitThread {
     pending: usize,
     device: Device,
     queue: Queue,
-    /// The size and vsync that a surface was last asked for.
-    surface: Option<((u32, u32), bool)>,
+    /// What a surface was last asked for.
+    surface: Option<((u32, u32), Presentation)>,
 }
 
 impl SubmitThread {
@@ -685,7 +685,7 @@ impl SubmitThread {
         let (ready_tx, ready_rx) = sync_channel::<GraphicsResult<()>>(1);
         let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
         let surface = match &output {
-            Output::Surface(surface) => Some((surface.size(), surface.vsync())),
+            Output::Surface(surface) => Some((surface.size(), surface.presentation())),
             Output::Offscreen(_) => None,
         };
         let handle = std::thread::Builder::new()
@@ -712,9 +712,9 @@ impl SubmitThread {
                             }
                             between = between.and(composer.resize(&gpu, w, h));
                         }
-                        Job::Vsync(on) => {
+                        Job::Present(wanted) => {
                             if let Output::Surface(surface) = &mut output {
-                                between = between.and(surface.set_vsync(&gpu, on));
+                                between = between.and(surface.set_presentation(&gpu, wanted));
                             }
                         }
                         Job::Edit(edit) => edit(&gpu, &mut composer),
@@ -788,23 +788,23 @@ impl SubmitThread {
         Ok(())
     }
 
-    /// Whether a surface waits for the screen. Does nothing for an offscreen
-    /// target.
-    pub fn set_vsync(&mut self, vsync: bool) -> GraphicsResult<()> {
-        let Some((_, on)) = &mut self.surface else {
+    /// Changes how a surface shows the frames submitted after this. Does
+    /// nothing for an offscreen target.
+    pub fn set_presentation(&mut self, wanted: Presentation) -> GraphicsResult<()> {
+        let Some((_, last)) = &mut self.surface else {
             return Ok(());
         };
-        *on = vsync;
+        *last = wanted;
         self.jobs
             .as_ref()
             .expect("submit thread running")
-            .send(Job::Vsync(vsync))
+            .send(Job::Present(wanted))
             .map_err(|_| quasar_frame::error("submit thread stopped"))
     }
 
-    /// The size and vsync that the surface was last asked for; `None` for an
-    /// offscreen target.
-    pub fn surface(&self) -> Option<((u32, u32), bool)> {
+    /// The size and presentation that the surface was last asked for; `None`
+    /// for an offscreen target.
+    pub fn surface(&self) -> Option<((u32, u32), Presentation)> {
         self.surface
     }
 

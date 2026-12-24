@@ -12,7 +12,7 @@ use crate::{ComposeReport, Composer, FrameResult, OwnedSnapshot, SubmitThread};
 use quasar_ecs::prelude::*;
 #[cfg(feature = "window")]
 use quasar_frame::GpuOptions;
-use quasar_frame::{FrameReport, Gpu, GraphicsResult, OffscreenTarget};
+use quasar_frame::{FrameReport, Gpu, GraphicsResult, OffscreenTarget, Presentation};
 use quasar_runtime::{App, Plugin, Render};
 use std::any::Any;
 
@@ -111,11 +111,10 @@ pub struct RenderRequests {
 /// a feature that draws the on-screen UI leaves it out.
 pub struct ForPicture;
 
-/// Whether the game's window waits for the screen, which stops the picture
-/// from tearing (a resource). Without it, it does. A game's settings screen
-/// can offer it.
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Vsync(pub bool);
+/// How the game's window shows its frames (a resource that can change at any
+/// time). A game's settings screen can offer it.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WindowPresentation(pub Presentation);
 
 /// What the game chooses about the graphics of its window (a resource).
 /// Insert it before the window opens.
@@ -176,7 +175,8 @@ struct Windowed {
     gpu: Gpu,
     composer: Composer,
     surface: quasar_frame::FrameSurface,
-    vsync: bool,
+    /// What it was last asked for.
+    presentation: Presentation,
 }
 
 enum Mode {
@@ -245,7 +245,7 @@ impl Renderer {
                 gpu,
                 composer,
                 surface,
-                vsync: true,
+                presentation: Presentation::default(),
             })),
             frame: 0,
         })
@@ -408,14 +408,15 @@ pub fn render_frame(world: &mut World) {
                 gpu,
                 composer,
                 surface,
-                vsync,
+                presentation,
             } = &mut **w;
             gpu.set_gpu_timestamps(gpu_times);
-            let wanted = world.get_resource::<Vsync>().is_none_or(|v| v.0);
-            if wanted != *vsync {
-                *vsync = wanted;
-                if let Err(e) = surface.set_vsync(gpu, wanted) {
-                    eprintln!("the screen can't change vsync: {e}");
+            let wanted = world.get_resource::<WindowPresentation>();
+            let wanted = wanted.copied().unwrap_or_default().0;
+            if wanted != *presentation {
+                *presentation = wanted;
+                if let Err(e) = surface.set_presentation(gpu, wanted) {
+                    eprintln!("the window can't change how it shows frames: {e}");
                 }
             }
             let view = snapshot.view();
@@ -442,14 +443,14 @@ pub fn render_frame(world: &mut World) {
         }
         Mode::Thread(thread) => {
             let mut ask = || {
-                if let Some((size, vsync)) = thread.surface() {
+                if let Some((size, last)) = thread.surface() {
                     if let Some((width, height)) = window_size(world).filter(|s| *s != size) {
                         thread.resize(width, height)?;
                     }
-                    if let Some(Vsync(wanted)) =
-                        world.get_resource().filter(|v: &&Vsync| v.0 != vsync)
+                    if let Some(WindowPresentation(wanted)) = world.get_resource()
+                        && *wanted != last
                     {
-                        thread.set_vsync(*wanted)?;
+                        thread.set_presentation(*wanted)?;
                     }
                 }
                 thread.submit(std::mem::take(&mut snapshot), readback)

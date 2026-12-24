@@ -121,6 +121,38 @@ mod x11 {
                 "all but the disabled one"
             );
             composer.release(&gpu)?;
+            surface.finish(&gpu)?;
+
+            // On a thread of its own, with changes between frames.
+            let modes = surface.present_modes(&gpu);
+            let mut thread = SubmitThread::spawn(gpu, Output::Surface(surface), |_| {
+                let mut composer = Composer::new();
+                composer.add(0, Window);
+                Ok(composer)
+            })?;
+            let size = thread.surface().unwrap().0;
+            let wanted = |mode, latency| Presentation { mode, latency };
+            let changes = [
+                wanted(PresentMode::Fifo, 1),
+                wanted(PresentMode::Mailbox, 2),
+                wanted(PresentMode::AutoNoVsync, 0),
+                wanted(PresentMode::Immediate, 2),
+            ];
+            for change in changes {
+                thread.set_presentation(change)?;
+                assert_eq!(thread.surface(), Some((size, change)));
+                for frame in 0..4 {
+                    thread.submit(OwnedSnapshot::new(frame), false)?;
+                    assert!(thread.wait_result()?.presented, "{change:?}");
+                }
+            }
+            let (gpu, output, _) = thread.finish()?;
+            let Output::Surface(mut surface) = output else {
+                unreachable!()
+            };
+            let last = surface.presentation();
+            assert_eq!(last.latency, 2);
+            assert!(modes.contains(&last.mode) || last.mode == PresentMode::AutoNoVsync);
             surface.finish(&gpu)
         }
     }
