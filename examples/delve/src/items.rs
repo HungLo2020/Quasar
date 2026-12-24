@@ -1,4 +1,6 @@
-//! What the player carries: eight slots, and what an item looks like.
+//! What the player carries: eight slots, how they look in the bar, and what
+//! dragging does.
+use crate::{BAR, Player};
 use quasar::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -38,7 +40,6 @@ pub struct ItemStack {
 /// everything fits.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-#[require(UiStacks)]
 pub struct Inventory {
     pub stacks: Vec<Option<ItemStack>>,
 }
@@ -77,34 +78,107 @@ impl Inventory {
     }
 }
 
-/// `Input`, after the UI: a stack that is dragged changes places with what is
-/// there.
-pub fn carry(mut moves: MessageReader<UiStackMove>, mut inventories: Query<&mut Inventory>) {
-    for wish in moves.read().filter(|w| w.swap && w.to == Some(w.from)) {
-        if let Ok(mut inventory) = inventories.get_mut(wish.from) {
-            let (from, to) = (wish.slot as usize, wish.slots.start as usize);
-            inventory.stacks.swap(from, to);
+/// A slot in the bar, and what of it is dragged.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Slot {
+    pub index: u32,
+    item: Entity,
+}
+
+/// The stack that a slot shows.
+#[derive(Component, Clone, Debug, Default, PartialEq)]
+pub struct Shows(Option<ItemStack>);
+
+/// `Startup`: puts the slots in the bar.
+pub fn add_slots(bars: Query<(Entity, &Name), With<UiPanel>>, mut commands: Commands) {
+    for (bar, _) in bars.iter().filter(|(_, n)| n.as_str() == "hotbar") {
+        for index in 0..BAR {
+            let item = (
+                UiPanel::invisible(UiLayout::Free),
+                UiPlace::everywhere(),
+                UiDrag::new("item"),
+                Shows::default(),
+            );
+            let item = commands.spawn(item).id();
+            let panel = UiPanel {
+                color: [0.2, 0.22, 0.28, 0.9],
+                radius: 6.0,
+                border_color: [1.0, 1.0, 1.0, 0.95],
+                ..UiPanel::invisible(UiLayout::Free)
+            };
+            let place = UiPlace::default().with_size(56.0, 56.0);
+            let slot = (Slot { index, item }, panel, place, UiTip::default());
+            commands
+                .spawn((slot, UiDrop::of("item"), ChildOf(bar)))
+                .add_child(item);
         }
     }
 }
 
-/// End of `Frame`: what the slots on the screen look like.
+/// `Input`, after the UI: a stack that is dragged to another slot changes
+/// places with what is there.
+pub fn carry(
+    mut drags: MessageReader<UiDragged>,
+    slots: Query<&Slot>,
+    mut inventories: Query<&mut Inventory>,
+) {
+    for drag in drags.read() {
+        if let UiDragStep::PutDown { on: Some(on), .. } = drag.step
+            && let Some(from) = slots.iter().find(|s| s.item == drag.entity)
+            && let Ok(to) = slots.get(on)
+        {
+            for mut inventory in &mut inventories {
+                let (from, to) = (from.index as usize, to.index as usize);
+                inventory.stacks.resize(BAR as usize, None);
+                inventory.stacks.swap(from, to);
+            }
+        }
+    }
+}
+
+/// End of `Frame`: what is in the slots on the screen.
 pub fn show(
     kinds: Res<ItemKinds>,
-    mut inventories: Query<(&Inventory, &mut UiStacks), Changed<Inventory>>,
+    players: Query<(&Player, &Inventory)>,
+    mut slots: Query<(&Slot, &mut UiPanel, &mut UiTip)>,
+    mut items: Query<(&mut Shows, &mut UiPlace)>,
+    mut commands: Commands,
 ) {
-    for (inventory, mut shown) in &mut inventories {
-        let look = |stack: &ItemStack| {
-            let kind = kinds.0.get(&stack.item).cloned().unwrap_or_default();
-            UiStack {
-                image: kind.image,
-                area: kind.area,
-                smooth: false,
-                count: stack.count,
-                tip: UiTip::new(kind.name, kind.tip),
-            }
+    let Some((player, inventory)) = players.iter().next() else {
+        return;
+    };
+    for (slot, mut panel, mut tip) in &mut slots {
+        let border = if player.slot == slot.index { 3.0 } else { 0.0 };
+        if panel.border != border {
+            panel.border = border;
+        }
+        let stack = inventory.get(slot.index).cloned();
+        let Ok((mut shows, mut place)) = items.get_mut(slot.item) else {
+            continue;
         };
-        let slots = inventory.stacks.iter();
-        shown.0 = slots.map(|s| s.as_ref().map(look)).collect();
+        if !shows.set_if_neq(Shows(stack.clone())) {
+            continue;
+        }
+        place.hidden = stack.is_none();
+        *tip = UiTip::default();
+        let mut item = commands.entity(slot.item);
+        item.despawn_related::<Children>();
+        let Some(stack) = stack else { continue };
+        let kind = kinds.0.get(&stack.item).cloned().unwrap_or_default();
+        *tip = UiTip::new(kind.name, kind.tip);
+        let picture = UiPicture {
+            area: kind.area,
+            smooth: false,
+            ..UiPicture::new(kind.image)
+        };
+        let middle = UiPlace::at(UiAnchor::Center).with_size(42.0, 42.0);
+        let corner = UiPlace::at(UiAnchor::BottomRight).with_offset(-5.0, -1.0);
+        let count = match stack.count {
+            1 => String::new(),
+            n => n.to_string(),
+        };
+        let count = UiLabel::new(count).with_size(16.0).with_shadow();
+        item.with_child((picture, middle))
+            .with_child((count, corner));
     }
 }

@@ -86,7 +86,7 @@
       "name": "hotbar",
       "components": {
         "UiPlace": {"anchor": "bottom", "offset": [0, -14]},
-        "UiSlots": {"stacks": "player", "count": 8, "columns": 8, "selected": 0}
+        "UiPanel": {"layout": "row", "gap": 6, "padding": 0, "color": [0, 0, 0, 0]}
       }
     }
   ]

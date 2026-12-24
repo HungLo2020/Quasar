@@ -78,7 +78,7 @@ has to move into the library, not a pattern to follow.
 | `quasar-particles` | `Particles` | | |
 | `quasar-liquid` | `InLiquid`, `Floats`; liquid tiles | Liquid in voxels | |
 | `quasar-voxel`, `quasar-voxel-mesh`, `quasar-voxel-view`, `quasar-voxel-world`, `quasar-render-voxel` | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` | Smooth terrain, beveled blocks | Some lighting rules |
-| `quasar-ui` | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiTip`, `UiEffect`, `UiSlot`, `UiSlots`, `UiStacks` | Localization, controls screen, docking, console | |
+| `quasar-ui` | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiTip`, `UiEffect`, `UiDrag`, `UiDrop` | Localization, controls screen, docking, console | |
 | `quasar-replicate`, `quasar-net` | `Shared`, `Owner`, `Mine`, `Replica`, `PlayerId`, `EachPlayer`, `Elsewhere`, `SeenByOthers` | Byte streams, lockstep, exact prediction | |
 | `quasar-storage`, `quasar-world` | `Persistent`, `Resting`, `Rests`, `KeepsAwake` | | |
 | `quasar-assets` | Every component that names a file | Typed loaders with handles and memory budgets, bundles, streaming | |

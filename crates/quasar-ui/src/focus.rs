@@ -227,7 +227,7 @@ impl Ui {
         self.focus = id.filter(|id| {
             self.nodes
                 .get(id)
-                .is_some_and(|node| node.visible && node.enabled && node.widget.focusable())
+                .is_some_and(|node| node.visible && node.enabled && self.takes_focus(node))
         });
     }
 
@@ -250,34 +250,34 @@ impl Ui {
             .focus_order
             .iter()
             .copied()
-            .filter(|id| {
-                self.modal
-                    .is_none_or(|modal| self.is_descendant_or_self(*id, modal))
-            })
+            .filter(|id| self.modal_allows(*id) && self.is_focus_stop(*id))
             .collect();
         if order.is_empty() {
-            self.set_focus_internal(None, frame);
+            // Nowhere to put down what is carried: it stays where it is.
+            if self.drag.is_none() {
+                self.set_focus_internal(None, frame);
+            }
             return;
         }
         let index = self
             .focus
             .and_then(|focus| order.iter().position(|id| *id == focus));
-        // Anchored: the removed node's place in the full order, mapped
-        // into this (possibly modal-scoped) order.
-        let anchored = match (self.focus, &self.focus_anchor) {
-            (
-                None,
-                Some(FocusAnchor {
-                    order: Some(at), ..
-                }),
-            ) => Some(
+        // Not in this order, or anchored: the place of the node, or of the
+        // removed one, in the full order, mapped into this one.
+        let anchor = self.focus_anchor.as_ref().and_then(|a| a.order);
+        let place = match self.focus {
+            Some(focus) => self.focus_order.iter().position(|id| *id == focus),
+            None => anchor,
+        };
+        let anchored = match (index, place) {
+            (None, Some(at)) => Some(
                 order
                     .iter()
                     .position(|id| {
                         self.focus_order
                             .iter()
                             .position(|o| o == id)
-                            .is_some_and(|p| p >= *at)
+                            .is_some_and(|p| p >= at)
                     })
                     .unwrap_or(order.len()),
             ),
@@ -328,10 +328,7 @@ impl Ui {
             .iter()
             .copied()
             .filter(|id| {
-                Some(*id) != self.focus
-                    && self
-                        .modal
-                        .is_none_or(|modal| self.is_descendant_or_self(*id, modal))
+                Some(*id) != self.focus && self.modal_allows(*id) && self.is_focus_stop(*id)
             })
             .filter_map(|id| rect_of(id).map(|rect| (id, rect)))
             .collect();
@@ -345,11 +342,13 @@ impl Ui {
         }
     }
 
-    pub(crate) fn first_focusable_in(&self, root: NodeId) -> Option<NodeId> {
+    /// The first node in `root` that Tab gets to, `root` itself included, as
+    /// of the last layout.
+    pub fn first_focusable_in(&self, root: NodeId) -> Option<NodeId> {
         self.focus_order
             .iter()
             .copied()
-            .find(|id| self.is_descendant_or_self(*id, root))
+            .find(|id| self.is_descendant_or_self(*id, root) && self.is_focus_stop(*id))
     }
 }
 

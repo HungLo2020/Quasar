@@ -13,7 +13,7 @@ If you are new, read [Cellar Key](https://github.com/HungLo2020/Quasar/tree/main
 | [Cellar Key](https://github.com/HungLo2020/Quasar/tree/main/examples/cellar-key) | Menus, loading screens, pausing, several scenes, saved games and multiplayer ([guide](whole-games.md)) |
 | [Island Chase](https://github.com/HungLo2020/Quasar/tree/main/examples/island-chase) | A 2D game on a [Tiled](https://www.mapeditor.org) map, where the scene file does most of the work ([guide](components.md)) |
 | [Delve](https://github.com/HungLo2020/Quasar/tree/main/examples/delve) | A generated 2D world of 8,400 by 2,400 tiles, with digging, lighting, liquids and pathfinding enemies ([guide](tile-worlds.md)) |
-| [Outpost](https://github.com/HungLo2020/Quasar/tree/main/examples/outpost) | Inventory, chests, crafting, and building with snapping walls ([slots](game-ui.md#item-slots)) |
+| [Outpost](https://github.com/HungLo2020/Quasar/tree/main/examples/outpost) | Inventory, chests, crafting, and building with snapping walls ([drag and drop](game-ui.md#drag-and-drop)) |
 | [Terra Nova](https://github.com/HungLo2020/Quasar/tree/main/examples/terra-nova) | Endless terrain, weather, water, plants, a rover and rafts ([outdoor worlds](outdoor-worlds.md), [vehicles](vehicles.md)) |
 | [Sunroom](https://github.com/HungLo2020/Quasar/tree/main/examples/sunroom) | PBR materials, bounced light and reflections, with keys that turn each lighting effect off ([guide](realistic-lighting.md)) |
 | [Voxel Blocks](https://github.com/HungLo2020/Quasar/tree/main/examples/voxel-blocks) | A block game with saved worlds, a second dimension, creatures, multiplayer and its own editor ([guide](block-worlds.md#a-complete-game)). It is also the voxel stress test |

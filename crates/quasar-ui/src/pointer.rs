@@ -356,10 +356,15 @@ pub struct DragState {
     /// Accepting targets entered so far, in order, each listed once. A
     /// right-button drag across inventory slots lists every slot it crossed.
     pub path: Vec<NodeId>,
-    /// The accepting target under the pointer.
+    /// The accepting target under the pointer, or the one with the focus
+    /// while keys are used.
     pub over: Option<NodeId>,
-    /// Pointer position in physical units.
+    /// Pointer position in physical units. While keys are used, a point
+    /// beside the middle of what has the focus.
     pub pointer: Vec2,
+    /// No button holds it: the next click or Enter puts it down. See
+    /// [`crate::Ui::set_click_to_carry`].
+    pub carried: bool,
 }
 
 /// Text clipboard used by text fields for Ctrl+C, Ctrl+X and Ctrl+V.

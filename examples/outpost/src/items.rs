@@ -20,7 +20,6 @@
 //! assert_eq!((backpack.count("wood"), chest.count("wood")), (70, 30));
 //! ```
 use quasar::ecs::prelude::*;
-use quasar::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -154,7 +153,6 @@ impl ItemKinds {
 /// Slots with items in them.
 #[derive(Component, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-#[require(UiStacks)]
 pub struct Inventory {
     /// How many slots there are.
     pub size: u32,
@@ -405,47 +403,6 @@ impl Inventory {
             && self.takes(slot, &there.item, kinds)
             && from.count <= kinds.stack(&from.item)
             && there.count <= kinds.stack(&there.item)
-    }
-}
-
-/// `Input`, after the UI: moves what someone drags from slot to slot.
-pub fn carry(
-    mut moves: MessageReader<UiStackMove>,
-    mut inventories: Query<&mut Inventory>,
-    kinds: Res<ItemKinds>,
-) {
-    for wish in moves.read() {
-        let (slot, slots, count, swap) = (wish.slot, wish.slots.clone(), wish.count, wish.swap);
-        if wish.to == Some(wish.from) {
-            if let Ok(mut inventory) = inventories.get_mut(wish.from) {
-                inventory.move_within(slot, slots, count, swap, &kinds);
-            }
-        } else if let Some(to) = wish.to
-            && let Ok([mut from, mut to]) = inventories.get_many_mut([wish.from, to])
-        {
-            from.move_to(slot, &mut to, slots, count, swap, &kinds);
-        }
-    }
-}
-
-/// End of `Frame`: what the slots on the screen look like.
-pub fn show(
-    kinds: Res<ItemKinds>,
-    mut inventories: Query<(&Inventory, &mut UiStacks), Changed<Inventory>>,
-) {
-    for (inventory, mut shown) in &mut inventories {
-        let slots = (0..inventory.size).map(|i| inventory.get(i));
-        let look = |stack: &ItemStack| {
-            let kind = kinds.get(&stack.item).cloned().unwrap_or_default();
-            UiStack {
-                count: stack.count,
-                tip: UiTip::new(kinds.name(&stack.item), kind.tip),
-                image: kind.image,
-                area: kind.area,
-                smooth: kind.smooth,
-            }
-        };
-        shown.0 = slots.map(|s| s.map(look)).collect();
     }
 }
 

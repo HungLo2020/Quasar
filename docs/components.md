@@ -70,7 +70,7 @@ defaults as JSON.
 | [2D scenes](rendering-2d.md) | `Sprite`, `FollowCamera` |
 | [Animation](animation.md) | `Animation`, `AnimationLayers`, `AnimationEvents`, `Animator`, `OnBone` |
 | [Particles](particles.md) | `Particles` |
-| [UI](game-ui.md) | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiSlot`, `UiSlots`, `UiTip`, `UiEffect` |
+| [UI](game-ui.md) | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiDrag`, `UiDrop`, `UiTip`, `UiEffect` |
 | [Audio](audio.md) | `Sound`, `SoundListener` |
 | [Physics](physics.md) | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
 | [Vehicles](vehicles.md) | `Vehicle`, `Wheel`, `Seat`, `ChaseCamera` |

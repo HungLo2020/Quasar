@@ -90,7 +90,7 @@ impl Ui {
             .iter()
             .filter_map(|entry| {
                 self.nodes.get(&entry.id).and_then(|node| {
-                    (node.visible && node.enabled && node.widget.focusable()).then_some(entry.id)
+                    (node.visible && node.enabled && self.takes_focus(node)).then_some(entry.id)
                 })
             })
             .collect();
@@ -123,9 +123,10 @@ impl Ui {
                 self.focus = self.first_focusable_in(modal);
             }
         } else if !self.focus_initialized {
-            self.focus = self.focus_order.first().copied();
+            self.focus = (self.focus_order.iter().copied()).find(|id| self.is_focus_stop(*id));
             self.focus_initialized = true;
         }
+        self.focus_what_was_dropped();
     }
 }
 

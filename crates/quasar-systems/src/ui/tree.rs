@@ -1,12 +1,11 @@
 //! From the entities to a [`Ui`] tree.
-use super::slots::SlotAt;
 use super::{ROW_HEIGHT, UiEntities};
 use quasar_components::ui::*;
 use quasar_ecs::prelude::*;
 use quasar_ui::{
-    ActionId, Align, Anchor, Edges, Layer, LayoutItem, Length, NodeId, PanelLayout, ScrollBar,
-    SliderKeys, SliderOptions, StackDirection, TextMeasure, TextStyle, Theme, Ui, UiText, Vec2,
-    Widget,
+    ActionId, Align, Anchor, DragPayload, DropTarget, Edges, Layer, LayoutItem, Length, NodeId,
+    PanelLayout, ScrollBar, SliderKeys, SliderOptions, StackDirection, TextMeasure, TextStyle,
+    Theme, Ui, UiText, Vec2, Widget,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -22,99 +21,6 @@ pub enum Kind {
     Toggle(UiToggle),
     TextBox(UiTextBox),
     Choice(UiChoice),
-    Slot(Box<Shown>),
-}
-
-/// What a slot looks like.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Shown {
-    /// The slot of some [`UiStacks`] it is, if it isn't a button.
-    pub at: Option<SlotAt>,
-    pub action: String,
-    pub image: String,
-    pub area: [f32; 4],
-    pub smooth: bool,
-    pub count: u32,
-    /// Shown for something without a picture.
-    pub letters: String,
-    pub selected: bool,
-    pub color: [f32; 4],
-    pub select_color: [f32; 4],
-    pub radius: f32,
-    pub enabled: bool,
-}
-
-/// Width and height of a slot that doesn't say, in points.
-const SLOT_SIZE: f32 = 56.0;
-
-/// A slot, and the tip of what is in it.
-fn slot(slot: &UiSlot, entities: &UiEntities) -> (Kind, Option<UiTip>) {
-    let mut shown = Shown {
-        at: None,
-        action: slot.action.clone(),
-        image: slot.image.clone(),
-        area: slot.area,
-        smooth: slot.smooth,
-        count: slot.count,
-        letters: String::new(),
-        selected: slot.selected,
-        color: slot.color,
-        select_color: slot.select_color,
-        radius: slot.radius,
-        enabled: slot.enabled,
-    };
-    if slot.entity.is_none() && slot.stacks.is_empty() {
-        return (Kind::Slot(Box::new(shown)), None);
-    }
-    shown.count = 0;
-    shown.image.clear();
-    let mut tip = None;
-    let entity = slot.entity.or_else(|| entities.stacks_of(&slot.stacks));
-    let stacks = entity.and_then(|e| Some((e, entities.stacks(e)?)));
-    if let Some((entity, stacks)) = stacks
-        && (slot.slot as usize) < stacks.0.len()
-    {
-        shown.at = Some(SlotAt {
-            entity,
-            slot: slot.slot,
-        });
-        if let Some(stack) = stacks.get(slot.slot) {
-            shown.count = stack.count;
-            shown.image.clone_from(&stack.image);
-            (shown.area, shown.smooth) = (stack.area, stack.smooth);
-            if shown.image.is_empty() {
-                shown.letters = stack.tip.title.chars().take(3).collect();
-            }
-            tip = Some(stack.tip.clone());
-        }
-    }
-    (Kind::Slot(Box::new(shown)), tip)
-}
-
-/// The slots of a [`UiSlots`], one after another.
-fn slots(all: &UiSlots, entities: &UiEntities) -> impl Iterator<Item = UiSlot> {
-    let entity = all.entity.or_else(|| entities.stacks_of(&all.stacks));
-    let size = entity.and_then(|e| Some(entities.stacks(e)?.0.len() as u32));
-    let rest = size.map_or(all.count, |s| s.saturating_sub(all.first));
-    let count = if all.count == 0 {
-        rest
-    } else {
-        rest.min(all.count)
-    };
-    let look = UiSlot {
-        stacks: all.stacks.clone(),
-        entity,
-        color: all.color,
-        select_color: all.select_color,
-        radius: all.radius,
-        ..UiSlot::default()
-    };
-    let (first, selected) = (all.first, all.selected);
-    (first..first.saturating_add(count)).map(move |slot| UiSlot {
-        slot,
-        selected: selected == Some(slot),
-        ..look.clone()
-    })
 }
 
 impl Kind {
@@ -127,7 +33,6 @@ impl Kind {
                 | Self::Toggle(_)
                 | Self::TextBox(_)
                 | Self::Choice(_)
-                | Self::Slot(_)
         )
     }
 
@@ -139,7 +44,6 @@ impl Kind {
             Self::Toggle(t) => &t.action,
             Self::TextBox(t) => &t.action,
             Self::Choice(c) => &c.action,
-            Self::Slot(s) => &s.action,
             _ => "",
         }
     }
@@ -151,7 +55,6 @@ impl Kind {
             Self::Toggle(t) => t.enabled,
             Self::TextBox(t) => t.enabled,
             Self::Choice(c) => c.enabled,
-            Self::Slot(s) => s.enabled,
             _ => true,
         }
     }
@@ -165,21 +68,30 @@ pub struct Spec {
     pub parent: Option<usize>,
     pub place: UiPlace,
     pub kind: Kind,
-    /// 0 for the entity itself; the slots of a [`UiSlots`] count from 1.
-    pub part: u32,
     pub tip: Option<UiTip>,
+    pub drag: Option<UiDrag>,
+    pub drop: Option<UiDrop>,
+}
+
+impl Spec {
+    /// Whether the mouse does something to it.
+    pub fn is_solid(&self) -> bool {
+        self.drag.is_some()
+            || match &self.kind {
+                Kind::Panel(p) => p.color[3] > 0.0,
+                kind => kind.is_control(),
+            }
+    }
 }
 
 /// The entities to show, panels before what is in them, back to front. Also
 /// what they were found below of.
 pub fn collect(entities: &UiEntities) -> (Vec<Spec>, HashSet<Entity>) {
-    struct Found<'a> {
+    struct Found {
         entity: Entity,
         parent: Option<Entity>,
         place: UiPlace,
         kind: Kind,
-        tip: Option<UiTip>,
-        slots: Option<&'a UiSlots>,
         /// Where it is in the scene.
         path: Vec<u32>,
     }
@@ -190,9 +102,7 @@ pub fn collect(entities: &UiEntities) -> (Vec<Spec>, HashSet<Entity>) {
         if place.hidden || !entities.is_here(entity) {
             continue;
         }
-        let (panel, label, button, picture, bar, slider, toggle, text_box, choice, one, many) =
-            parts;
-        let mut tip = None;
+        let (panel, label, button, picture, bar, slider, toggle, text_box, choice) = parts;
         let kind = None
             .or_else(|| panel.map(|c| Kind::Panel(c.clone())))
             .or_else(|| button.map(|c| Kind::Button(c.clone())))
@@ -200,26 +110,10 @@ pub fn collect(entities: &UiEntities) -> (Vec<Spec>, HashSet<Entity>) {
             .or_else(|| toggle.map(|c| Kind::Toggle(c.clone())))
             .or_else(|| text_box.map(|c| Kind::TextBox(c.clone())))
             .or_else(|| choice.map(|c| Kind::Choice(c.clone())))
-            .or_else(|| {
-                let (kind, of_item) = slot(one?, entities);
-                tip = of_item;
-                Some(kind)
-            })
-            .or_else(|| {
-                many.map(|c| {
-                    Kind::Panel(UiPanel {
-                        columns: c.columns,
-                        gap: c.gap,
-                        ..UiPanel::invisible(UiLayout::Grid)
-                    })
-                })
-            })
             .or_else(|| label.map(|c| Kind::Label(c.clone())))
             .or_else(|| bar.map(|c| Kind::Bar(*c)))
             .or_else(|| picture.map(|c| Kind::Picture(c.clone())));
         let Some(kind) = kind else { continue };
-        let slots = many.filter(|_| panel.is_none() && matches!(kind, Kind::Panel(_)));
-        let tip = tip.or_else(|| entities.tips.get(entity).ok().cloned());
         let mut path = Vec::new();
         let mut parent = None;
         let mut at = entity;
@@ -251,8 +145,6 @@ pub fn collect(entities: &UiEntities) -> (Vec<Spec>, HashSet<Entity>) {
             parent,
             place,
             kind,
-            tip,
-            slots,
             path,
         });
     }
@@ -271,26 +163,16 @@ pub fn collect(entities: &UiEntities) -> (Vec<Spec>, HashSet<Entity>) {
         let index = specs.len();
         let inside = below.remove(&Some(f.entity)).unwrap_or_default();
         waiting.extend(inside.into_iter().rev().map(|f| (Some(index), f)));
+        let (tip, drag, drop) = entities.more.get(f.entity).unwrap_or_default();
         specs.push(Spec {
             entity: f.entity,
             parent,
             place: f.place,
             kind: f.kind,
-            part: 0,
-            tip: f.tip,
+            tip: tip.cloned(),
+            drag: drag.cloned(),
+            drop: drop.cloned(),
         });
-        let Some(all) = f.slots else { continue };
-        for (one, part) in slots(all, entities).zip(1..) {
-            let (kind, tip) = slot(&one, entities);
-            specs.push(Spec {
-                entity: f.entity,
-                parent: Some(index),
-                place: UiPlace::default().with_size(all.size, all.size),
-                kind,
-                part,
-                tip,
-            });
-        }
     }
     (specs, places.into_keys().collect())
 }
@@ -328,7 +210,6 @@ fn natural(kind: &Kind, measure: &dyn TextMeasure, image: impl Fn(&str) -> Vec2)
         Kind::Picture(p) if p.image.is_empty() => Vec2::new(64.0, 64.0),
         Kind::Picture(p) if p.area[2] > 0.0 => Vec2::new(p.area[2], p.area[3]),
         Kind::Picture(p) => image(&p.image),
-        Kind::Slot(_) => Vec2::new(SLOT_SIZE, SLOT_SIZE),
         Kind::Bar(_) => Vec2::new(200.0, 18.0),
         Kind::Slider(_) => Vec2::new(220.0, 28.0),
         Kind::Toggle(t) => {
@@ -388,10 +269,6 @@ fn widget(entity: Entity, kind: &Kind) -> Widget {
             text: plain(&b.text),
             action: Some(ActionId::new(entity.to_bits())),
         },
-        Kind::Slot(s) => Widget::Button {
-            text: plain(&s.letters),
-            action: s.at.is_none().then(|| ActionId::new(entity.to_bits())),
-        },
         Kind::Picture(_) | Kind::Bar(_) => Widget::Spacer,
         Kind::Slider(s) => Widget::Slider {
             label: plain(""),
@@ -443,8 +320,9 @@ fn text_size(kind: &Kind) -> Option<f32> {
 /// Whether two parts have the same place in the tree and differ at most in
 /// what [`adjust`] can change.
 fn is_alike(a: &Spec, b: &Spec) -> bool {
-    let of = |s: &Spec| (s.entity, s.part, s.parent, s.place, s.kind.enabled());
+    let of = |s: &Spec| (s.entity, s.parent, s.place, s.kind.enabled());
     of(a) == of(b)
+        && (&a.drag, &a.drop) == (&b.drag, &b.drop)
         && match (&a.kind, &b.kind) {
             (Kind::Panel(a), Kind::Panel(b)) => {
                 (a.align, a.menu, a.scroll_bar) == (b.align, b.menu, b.scroll_bar)
@@ -500,9 +378,28 @@ pub fn adjust(
     Some(moves)
 }
 
+/// The numbers of the kinds of things that are dragged. They stay the same
+/// when the tree is built anew.
+#[derive(Default)]
+pub struct DragKinds(Vec<String>);
+
+impl DragKinds {
+    fn id(&mut self, kind: &str) -> u64 {
+        let at = self.0.iter().position(|k| k == kind);
+        at.unwrap_or_else(|| {
+            self.0.push(kind.to_owned());
+            self.0.len() - 1
+        }) as u64
+    }
+    pub fn name(&self, id: u64) -> &str {
+        self.0.get(id as usize).map_or("", String::as_str)
+    }
+}
+
 /// Builds the tree of `specs`; the nodes are in the same order.
 pub fn build(
     specs: &[Spec],
+    kinds: &mut DragKinds,
     measure: &dyn TextMeasure,
     image: impl Fn(&str) -> Vec2,
 ) -> (Ui, Vec<NodeId>) {
@@ -514,6 +411,7 @@ pub fn build(
     ui.set_hover_policy(quasar_ui::HoverPolicy::Independent);
     ui.set_focus_navigation(quasar_ui::FocusNavigation::Directional);
     ui.set_caret_blink(Some(1.0));
+    ui.set_click_to_carry(true);
     let mut nodes: Vec<NodeId> = Vec::with_capacity(specs.len());
     for spec in specs {
         let place = &spec.place;
@@ -561,11 +459,15 @@ pub fn build(
             Some(parent) => ui.add_child(parent, widget, item).expect("made before it"),
             None => ui.add_root(widget, item, Layer::Normal, false),
         };
-        let mut key = spec.entity.to_bits().to_string();
-        if spec.part > 0 {
-            key += &format!(":{}", spec.part);
+        let _ = ui.set_key(id, Some(spec.entity.to_bits().to_string()));
+        if let Some(drag) = &spec.drag {
+            let payload = DragPayload::new(kinds.id(&drag.kind), spec.entity.to_bits());
+            let _ = ui.set_drag_source(id, Some(payload));
         }
-        let _ = ui.set_key(id, Some(key));
+        if let Some(drop) = &spec.drop {
+            let target = DropTarget::kinds(drop.accepts.iter().map(|kind| kinds.id(kind)));
+            let _ = ui.set_drop_target(id, Some(target));
+        }
         let _ = ui.set_enabled(id, spec.kind.enabled());
         let _ = ui.set_paint_overflow(id, true);
         let _ = ui.set_content_size(id, natural);
