@@ -8,7 +8,8 @@ struct Instance {
     origin: vec3<f32>,
     scale: f32,
     grid: u32,
-    unused: u32,
+    // The game's own value for these draws.
+    user: u32,
     // Light per cell: the first word plus one (0: only baked light), and
     // the cells along the chunk's edge.
     light: u32,

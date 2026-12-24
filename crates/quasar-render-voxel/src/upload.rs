@@ -28,11 +28,16 @@ impl Stream {
     }
 }
 
+/// Where an instance has the [`user`](EncodedLayer::user) value.
+const USER: usize = 5;
+
 pub(crate) struct ChunkData {
     pub(crate) placement: ChunkPlacement,
     /// The placement's origin, counted from the middle of its region.
     corner: Vec3,
-    pub(crate) instance: u32,
+    instance: u32,
+    /// Those of other [`user`](EncodedLayer::user) values.
+    more_instances: Vec<u32>,
     allocations: Vec<(u8, PageAllocation)>,
     /// Copies of the chunk's records in the draw list, so that passes in
     /// the game's order find them with one lookup.
@@ -41,6 +46,13 @@ pub(crate) struct ChunkData {
     /// The runs of `records` with one layer and variant.
     pub(crate) classes: Vec<Class>,
     pub(crate) translucent: Vec<Translucent>,
+}
+
+impl ChunkData {
+    /// Its slots among the instances.
+    pub(crate) fn instances(&self) -> impl Iterator<Item = u32> {
+        std::iter::once(self.instance).chain(self.more_instances.iter().copied())
+    }
 }
 
 /// The records of one layer and variant in [`ChunkData::records`].
@@ -188,17 +200,10 @@ impl VoxelRenderer {
         if let Some(slot) = &mut self.grid_slots[grid_slot as usize] {
             slot.chunks += 1;
         }
-        let instance = match self.free_instances.pop() {
-            Some(slot) => slot,
-            None => {
-                self.instances.push([0; 8]);
-                (self.instances.len() - 1) as u32
-            }
-        };
         let corner = (placement.origin.as_dvec3() - region_base(region)).as_vec3();
         let [light, light_edge] = self.cell_lights.instance(key);
         let origin = corner;
-        self.instances[instance as usize] = [
+        let instance = self.instances.add([
             origin.x.to_bits(),
             origin.y.to_bits(),
             origin.z.to_bits(),
@@ -207,17 +212,35 @@ impl VoxelRenderer {
             0,
             light,
             light_edge,
-        ];
-        self.instances_dirty = true;
+        ]);
         Ok(ChunkData {
             placement,
             corner,
             instance,
+            more_instances: Vec::new(),
             allocations: Vec::new(),
             records: Vec::new(),
             classes: Vec::new(),
             translucent: Vec::new(),
         })
+    }
+
+    /// The slot for draws of `data` with this [`user`](EncodedLayer::user)
+    /// value. Draws with the same one can be joined.
+    fn instance_with(&mut self, data: &mut ChunkData, user: u32) -> u32 {
+        let has = |slot: &u32| self.instances.get(*slot)[USER] == user;
+        if let Some(slot) = data.instances().find(has) {
+            return slot;
+        }
+        if data.records.is_empty() {
+            self.instances.change(data.instance)[USER] = user;
+            return data.instance;
+        }
+        let mut instance = *self.instances.get(data.instance);
+        instance[USER] = user;
+        let slot = self.instances.add(instance);
+        data.more_instances.push(slot);
+        slot
     }
 
     fn finish_chunk(&mut self, key: ChunkKey, mut data: ChunkData) {
@@ -248,12 +271,13 @@ impl VoxelRenderer {
     fn insert_groups(
         &mut self,
         key: ChunkKey,
-        (layer, variant): (Layer, u8),
+        (layer, variant, user): (Layer, u8, u32),
         stream: u8,
         allocation: &PageAllocation,
         groups: impl IntoIterator<Item = (Option<VoxelFace>, u32, Vec3, Vec3)>,
         data: &mut ChunkData,
     ) {
+        let instance = self.instance_with(data, user);
         let origin = data.corner;
         let scale = data.placement.scale;
         let mut first = (allocation.range.offset / self.element_bytes(stream)) as u32;
@@ -278,7 +302,7 @@ impl VoxelRenderer {
                 base_vertex: 0,
                 min: origin + min * scale,
                 max: origin + max * scale,
-                instance: data.instance,
+                instance,
             };
             self.draws.insert(record);
             data.records.push(record);
@@ -347,7 +371,7 @@ impl VoxelRenderer {
             );
             self.insert_groups(
                 key,
-                (encoded.layer, encoded.variant),
+                (encoded.layer, encoded.variant, encoded.user),
                 STREAM_CUSTOM,
                 &allocation,
                 [(None, quads as u32, min, max)],
@@ -372,7 +396,7 @@ impl VoxelRenderer {
         } else {
             self.insert_groups(
                 key,
-                (encoded.layer, encoded.variant),
+                (encoded.layer, encoded.variant, encoded.user),
                 STREAM_CUSTOM,
                 &allocation,
                 encoded
@@ -460,7 +484,14 @@ impl VoxelRenderer {
                 let packed_count: u32 = packed.iter().map(|g| g.1).sum();
                 if packed_count > 0 {
                     let allocation = self.allocate(gpu, STREAM_PACKED, bytes)?;
-                    self.insert_groups(key, (*layer, 0), STREAM_PACKED, &allocation, packed, data);
+                    self.insert_groups(
+                        key,
+                        (*layer, 0, 0),
+                        STREAM_PACKED,
+                        &allocation,
+                        packed,
+                        data,
+                    );
                     data.allocations.push((STREAM_PACKED, allocation));
                     stats.packed_quads += packed_count as usize;
                     stats.bytes += bytes.len();
@@ -486,7 +517,14 @@ impl VoxelRenderer {
                     bytes.clear();
                     bytes.extend(words.iter().flat_map(|w| w.to_ne_bytes()));
                     let allocation = self.allocate(gpu, STREAM_MODEL, bytes)?;
-                    self.insert_groups(key, (*layer, 0), STREAM_MODEL, &allocation, groups, data);
+                    self.insert_groups(
+                        key,
+                        (*layer, 0, 0),
+                        STREAM_MODEL,
+                        &allocation,
+                        groups,
+                        data,
+                    );
                     data.allocations.push((STREAM_MODEL, allocation));
                     stats.model_quads += model_count;
                     stats.bytes += bytes.len();
@@ -611,12 +649,14 @@ impl VoxelRenderer {
         if !data.allocations.is_empty() {
             self.retirement.wait_for(self.frame);
         }
-        for (stream, allocation) in data.allocations {
+        for &(stream, allocation) in &data.allocations {
             self.streams[stream as usize]
                 .arena
                 .free_after(allocation, self.frame);
         }
-        self.free_instances.push(data.instance);
+        for slot in data.instances() {
+            self.instances.remove(slot);
+        }
         let at = self.instance_grid(data.instance) as usize;
         if let Some(slot) = &mut self.grid_slots[at] {
             slot.chunks -= 1;

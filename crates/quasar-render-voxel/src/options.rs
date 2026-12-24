@@ -72,7 +72,8 @@ impl Default for VoxelRendererConfig {
 /// output with `place(instance, local_position, normal)`, then fill `uv`,
 /// `material0`/`material1`, `ao`, `light` and `tint`. Extra data for a
 /// fragment program ([`VoxelPrograms`]) goes in `custom` (interpolated) and
-/// `custom_flat` (flat); both default to zero. Light per cell
+/// `custom_flat` (flat); both default to zero. `instances[instance].user` is
+/// the [`user`](crate::EncodedLayer::user) value of the draw. Light per cell
 /// ([`VoxelRenderer::set_chunk_light`]) goes into `light` afterwards, unless
 /// the WGSL has `const CUSTOM_READS_CELLS: bool = true;` and the function
 /// calls `cell_light` itself. Smooth (surface-net)

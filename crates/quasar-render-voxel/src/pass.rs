@@ -134,7 +134,9 @@ pub struct DrawStep {
 /// the geometry page being drawn, `9` the frame uniform (view-projection of
 /// this pass's camera, camera relative, then shading), `10` grid transforms,
 /// `11` [light per cell](VoxelRenderer::set_chunk_light) and `21` a
-/// comparison sampler. The pass's [own](Self::bindings) follow from
+/// comparison sampler. An instance is 32 bytes: the chunk's origin (3 floats)
+/// and scale, the index of its grid, the [`user`](crate::EncodedLayer::user)
+/// value of the draw, and two numbers for its light. The pass's [own](Self::bindings) follow from
 /// group 1: uniform blocks the game fills, shadow maps, earlier passes'
 /// colour targets, noise and custom textures.
 #[derive(Clone, Debug)]

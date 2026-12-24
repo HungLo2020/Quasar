@@ -96,7 +96,7 @@ impl VoxelRenderer {
             let bytes: Vec<u8> = head.iter().flat_map(|w| w.to_ne_bytes()).collect();
             uploads.write(buffer, u64::from(reaches) * 4, &bytes);
         }
-        let instance_len = (self.instances.len() * 32) as u64;
+        let instance_len = self.instances.bytes();
         let grew = Self::grow(
             gpu,
             &mut self.instance_buffer,
@@ -105,17 +105,11 @@ impl VoxelRenderer {
             BufferUsages::STORAGE,
         )?;
         changed |= grew;
-        if (self.instances_dirty || grew) && instance_len > 0 {
-            let instance_bytes: Vec<u8> = self
-                .instances
-                .iter()
-                .flatten()
-                .flat_map(|v| v.to_ne_bytes())
-                .collect();
-            if let Some(buffer) = &self.instance_buffer {
-                uploads.write(buffer, 0, &instance_bytes);
-            }
-            self.instances_dirty = false;
+        if grew {
+            self.instances.all_changed();
+        }
+        if let Some(buffer) = &self.instance_buffer {
+            self.instances.upload(uploads, buffer);
         }
         // Lights rebased to the camera so positions stay precise; fog height
         // moves with it (positions in the shader are camera-relative).
@@ -332,7 +326,7 @@ impl VoxelRenderer {
         self.sent_orders.clear();
         let result = checked(gpu, || prepare(self)).and_then(|result| result);
         if result.is_err() {
-            self.instances_dirty = true;
+            self.instances.all_changed();
             self.cull_cache = None;
             for key in std::mem::take(&mut self.sent_orders) {
                 let translucent = self.chunks.get_mut(&key).map(|c| &mut c.translucent);

@@ -70,6 +70,12 @@ pub struct EncodedLayer {
     /// [`VoxelGeometryPass::variants`]: crate::VoxelGeometryPass::variants
     /// [`VoxelGeometryPass::sequence`]: crate::VoxelGeometryPass::sequence
     pub variant: u8,
+    /// Anything that all of its quads share, for the game's own shaders: they
+    /// read it as `instances[instance].user`, 0 by default. It is the same for
+    /// a whole draw, so the GPU can look up what it names once instead of for
+    /// each vertex. Layers of a chunk with different values are never one
+    /// draw, and each value takes 32 bytes per chunk.
+    pub user: u32,
     pub words: Vec<u32>,
     /// The quads of `words` in runs, in order; the counts add up to the
     /// layer's quads. A direction appears at most once per layer. Opaque
@@ -93,6 +99,7 @@ impl EncodedLayer {
         Self {
             layer,
             variant: 0,
+            user: 0,
             words,
             groups: vec![FaceGroup {
                 facing: None,
@@ -107,6 +114,11 @@ impl EncodedLayer {
     /// The same layer with `variant`.
     pub fn with_variant(self, variant: u8) -> Self {
         Self { variant, ..self }
+    }
+
+    /// The same layer with this [`user`](Self::user) value.
+    pub fn with_user(self, user: u32) -> Self {
+        Self { user, ..self }
     }
 
     /// Makes the layer one run facing any way (no face groups).
@@ -163,6 +175,7 @@ impl VoxelVertexFormat {
         EncodedLayer {
             layer,
             variant: 0,
+            user: 0,
             words,
             groups,
             sort_keys: if translucent {

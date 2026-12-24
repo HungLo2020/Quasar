@@ -361,10 +361,10 @@ impl VoxelRenderer {
     fn point_to_light(&mut self, key: ChunkKey) {
         let light = self.cell_lights.instance(key);
         if let Some(chunk) = self.chunks.get(&key) {
-            let instance = &mut self.instances[chunk.instance as usize];
-            if instance[6..8] != light {
-                instance[6..8].copy_from_slice(&light);
-                self.instances_dirty = true;
+            for slot in chunk.instances() {
+                if self.instances.get(slot)[6..8] != light {
+                    self.instances.change(slot)[6..8].copy_from_slice(&light);
+                }
             }
         }
     }

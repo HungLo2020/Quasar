@@ -158,6 +158,6 @@ impl VoxelRenderer {
     }
 
     pub(crate) fn instance_grid(&self, instance: u32) -> u32 {
-        self.instances[instance as usize][4]
+        self.instances.get(instance)[4]
     }
 }

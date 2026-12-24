@@ -167,6 +167,12 @@ The WGSL defines `custom_vertex`; its contract is in the documentation of
 `Quad::user` and `Quad::colors` carry whatever your `ModelSource` put in them. Smooth
 terrain keeps the built-in format.
 
+`EncodedLayer::with_user` gives a layer a number that all its quads share, such as an index
+into your own list of materials. Shaders read it as `instances[instance].user`. Because it is
+the same for a whole draw, the graphics card looks up the material once and not for each
+vertex, as it would with a number in the quad's words. To have several numbers in one chunk,
+upload its layer in several [variants](#your-own-shaders).
+
 `upload` encodes on the calling thread. To do it on your meshing threads, call
 `VoxelVertexFormat::encode_mesh` there and pass the result to `upload_encoded`.
 

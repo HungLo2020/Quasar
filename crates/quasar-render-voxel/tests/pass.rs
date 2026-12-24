@@ -681,6 +681,67 @@ fn variants_have_their_own_programs_and_draw_in_the_games_sequence() {
 
 #[test]
 #[ignore = "requires Vulkan"]
+fn a_draw_has_a_value_of_the_games_own() {
+    let gpu = Gpu::headless().unwrap();
+    // Red is the value, green whether the draw has light per cell.
+    let program = || VoxelProgram {
+        cull: None,
+        ..VoxelProgram::wgsl(
+            "@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> {
+                let light = f32(has_cell_light(in.instance));
+                return vec4(f32(instances[in.instance].user) / 255.0, light, 0.0, 1.0);
+            }",
+        )
+    };
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let key = ChunkKey::new(GRID, IVec3::ZERO);
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    let opaque = |variant, user| square(Layer::Opaque, variant).with_user(user);
+    for cull in [CullMode::Auto, CullMode::Cpu] {
+        let mut renderer = flat_renderer(&gpu, cull);
+        let mut pass = VoxelGeometryPass::new("user", camera());
+        pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+        pass.layers[0] = Some(program());
+        // The last variant shows. Equal values next to each other are one draw.
+        let mut show = |renderer: &mut VoxelRenderer, variants: std::ops::Range<u8>| {
+            pass.sequence = Some(
+                [DrawStep {
+                    chunk: key,
+                    layer: Layer::Opaque,
+                    variants: variants.collect(),
+                }]
+                .into(),
+            );
+            let stats = run(&gpu, renderer, &pass);
+            let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+            let [user, light, ..] = pixel(&rgba, 32, 32);
+            (user, light, stats.direct_draws + stats.batched_draws)
+        };
+        let layers = [opaque(0, 9), opaque(1, 9), opaque(2, 200), opaque(3, 0)];
+        renderer.upload_encoded(&gpu, key, place, &layers).unwrap();
+        assert_eq!(show(&mut renderer, 0..2), (9, 0, 1));
+        assert_eq!(show(&mut renderer, 0..3), (200, 0, 2));
+        assert_eq!(show(&mut renderer, 0..4), (0, 0, 3));
+        // Every value of the chunk finds its light, also light that comes later.
+        let light = quasar_voxel::LightBrick::from_fn(16, |_| {
+            quasar_voxel::LightBrick::pack([0; 4], 15, false)
+        });
+        renderer.set_chunk_light(&gpu, key, &light).unwrap();
+        assert_eq!(show(&mut renderer, 0..2), (9, 255, 1));
+        assert_eq!(show(&mut renderer, 0..3), (200, 255, 2));
+        renderer.clear_chunk_light(key);
+        assert_eq!(show(&mut renderer, 0..3), (200, 0, 2));
+        // Other chunks and a new upload don't keep the old values.
+        renderer
+            .upload_encoded(&gpu, key, place, &[opaque(0, 0), opaque(1, 77)])
+            .unwrap();
+        assert_eq!(show(&mut renderer, 0..1), (0, 0, 1));
+        assert_eq!(show(&mut renderer, 0..2), (77, 0, 2));
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
 fn the_game_orders_face_groups() {
     use quasar_voxel::Face as Side;
     let gpu = Gpu::headless().unwrap();

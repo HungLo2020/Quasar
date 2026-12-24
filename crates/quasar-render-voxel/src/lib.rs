@@ -47,6 +47,7 @@ pub mod far;
 mod frame;
 mod grids;
 pub mod hybrid;
+mod instances;
 mod listed;
 mod materials;
 mod options;
@@ -220,9 +221,7 @@ pub struct VoxelRenderer {
     /// The slots of each grid, that of region 0 first.
     grid_regions: HashMap<GridId, Vec<u32>>,
     free_grid_slots: Vec<u32>,
-    instances: Vec<[u32; 8]>,
-    free_instances: Vec<u32>,
-    instances_dirty: bool,
+    instances: instances::Instances,
     frame: u64,
     layout: BindGroupLayout,
     pipeline_layout: PipelineLayout,
@@ -500,9 +499,7 @@ impl VoxelRenderer {
             grid_index: HashMap::new(),
             grid_regions: HashMap::new(),
             free_grid_slots: Vec::new(),
-            instances: Vec::new(),
-            free_instances: Vec::new(),
-            instances_dirty: true,
+            instances: instances::Instances::default(),
             frame: 0,
             layout,
             pipeline_layout,
