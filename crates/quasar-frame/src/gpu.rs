@@ -31,6 +31,30 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
+/// What a game chooses about its device ([`Gpu::request_with`],
+/// [`FrameSurface::for_window_with`](crate::FrameSurface::for_window_with)).
+#[derive(Clone, Debug)]
+pub struct GpuOptions {
+    /// Features the game's own shaders and textures use, on top of those
+    /// that Quasar's renderers do. The device gets the ones that the
+    /// graphics card has: look at `device.features()` before using one.
+    /// Experimental features are left out.
+    pub features: Features,
+    /// How the device allocates memory. [`MemoryHints::Performance`] takes
+    /// it in large blocks; [`MemoryHints::MemoryUsage`] in small ones, which
+    /// suits a small game on a computer that shares its memory with the
+    /// graphics card.
+    pub memory_hints: MemoryHints,
+}
+impl Default for GpuOptions {
+    fn default() -> Self {
+        Self {
+            features: Features::empty(),
+            memory_hints: MemoryHints::Performance,
+        }
+    }
+}
+
 /// Convenience owner only. Fields are unmodified upstream objects and may be shared directly.
 pub struct Gpu {
     pub instance: Instance,
@@ -45,6 +69,14 @@ impl Gpu {
         Self::request(instance, None)
     }
     pub fn request(instance: Instance, surface: Option<&Surface<'_>>) -> GraphicsResult<Self> {
+        Self::request_with(instance, surface, &GpuOptions::default())
+    }
+    /// A device with what the game chooses.
+    pub fn request_with(
+        instance: Instance,
+        surface: Option<&Surface<'_>>,
+        options: &GpuOptions,
+    ) -> GraphicsResult<Self> {
         let adapter = block_on(util::initialize_adapter_from_env_or_default(
             &instance, surface,
         ))
@@ -55,13 +87,15 @@ impl Gpu {
             | Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
             | Features::INDIRECT_FIRST_INSTANCE
             | Features::MULTI_DRAW_INDIRECT_COUNT
-            | Features::PIPELINE_CACHE;
+            | Features::PIPELINE_CACHE
+            | options.features;
+        let optional = optional - Features::all_experimental_mask();
         let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor {
             label: Some("Quasar shared device"),
             required_features: adapter.features() & optional,
             required_limits: adapter.limits(),
             experimental_features: ExperimentalFeatures::disabled(),
-            memory_hints: MemoryHints::Performance,
+            memory_hints: options.memory_hints.clone(),
             trace: Trace::Off,
         }))
         .map_err(|e| {

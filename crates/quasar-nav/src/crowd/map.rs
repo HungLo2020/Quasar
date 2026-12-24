@@ -132,6 +132,9 @@ pub(super) struct Route {
     pub points: Vec<Vec3>,
     /// Whether it gets there, or only as near as possible.
     pub reached: bool,
+    /// It is the start of a way that is longer than one search: look again
+    /// at its end.
+    pub goes_on: bool,
 }
 
 /// A world position on the ground plane, and its height above it.
@@ -252,7 +255,13 @@ impl Map {
             };
             points.push(only);
         }
+        // Only when it brought the agent nearer, so that this comes to an end.
+        let nearer = left(start) - found.path.nodes.last().map_or(0.0, |end| left(*end));
         Some(Route {
+            goes_on: !found.reached
+                && goal.is_some()
+                && found.path.visited >= most
+                && nearer > self.fit.radius * 4.0,
             points,
             reached: found.reached,
         })

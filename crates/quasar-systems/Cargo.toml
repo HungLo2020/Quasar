@@ -41,7 +41,7 @@ tilemap = [
 liquid = ["quasar-tilemap?/liquid"]
 # `Terrain`: loads landscapes and makes what is seen of them; solid with 3D
 # physics.
-terrain = ["dep:quasar-terrain", "dep:quasar-math", "dep:quasar-jobs"]
+terrain = ["dep:quasar-terrain", "dep:quasar-math", "dep:quasar-jobs", "quasar-nav?/terrain"]
 # `Sky`, `DayTime` and `Weather`.
 sky = ["dep:quasar-outdoors"]
 # `Water`: waves, and what floats on them with 3D physics.

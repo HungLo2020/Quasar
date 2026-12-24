@@ -222,10 +222,9 @@ fn mistakes_name_the_pass_and_the_binding() {
     fails(
         &|d| {
             pass(d, &|p| {
-                p.program = PassProgram::Fragment(PassShader {
-                    entry: "fs".into(),
-                    ..composite()
-                })
+                let mut shader = composite();
+                shader.entry = "fs".into();
+                p.program = PassProgram::Fragment(shader)
             })
         },
         "`main`",
@@ -364,6 +363,41 @@ fn mips_are_rebuilt_only_when_asked() {
     near(draw(&mut passes), [0; 4]);
     passes.step_mut("read").unwrap().mips = vec!["t".into()];
     near(draw(&mut passes), [128; 4]);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_trusted_program_draws_the_same() {
+    let gpu = Gpu::headless().unwrap();
+    let body = "
+        var values = array<f32, 4>(0.1, 0.2, 0.3, 0.4);
+        var sum = 0.0;
+        for (var i = 0; i < 9; i++) {
+            sum += values[(i + i32(uv.x * 8.0)) % 4] / 4.0;
+        }
+        return vec4(sum, 0.0, 0.0, 1.0);";
+    let pictures = [
+        ShaderRuntimeChecks::checked(),
+        ShaderRuntimeChecks::unchecked(),
+    ]
+    .map(|checks| {
+        // SAFETY: its loop ends, and it stays inside the array.
+        #[allow(unsafe_code)]
+        let shader = unsafe { wgsl(body).with_checks(checks) };
+        let desc = GamePassesDesc {
+            name: "trusted".into(),
+            externals: vec![PassExternal::new("out", RGBA8)],
+            passes: vec![GamePass::new("sum", shader).output("out")],
+            ..Default::default()
+        };
+        let mut passes = GamePasses::new(&gpu, desc).unwrap();
+        let out = texture(&gpu, RGBA8);
+        let commands = passes.run(&gpu, SIZE, &[("out", &view(&out))]).unwrap();
+        gpu.queue.submit([commands]);
+        read_rgba(&gpu, &out).unwrap()
+    });
+    assert!(pictures[0][0] > 100);
+    assert_eq!(pictures[0], pictures[1]);
 }
 
 /// The passes as one feature in the middle of the frame.

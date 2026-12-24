@@ -43,7 +43,7 @@ impl Part {
 }
 
 /// Everything that stands still, as it was at one moment.
-struct Parts(Vec<Part>);
+pub struct Parts(Vec<Part>);
 
 impl Parts {
     /// Those that this agent bumps into and that touch an area.
@@ -84,9 +84,14 @@ impl<K> Default for Watch<K> {
 }
 
 impl<K: Copy + Ord> Watch<K> {
-    /// The world as it is now and the areas that changed, or `None` when
-    /// nothing did since the last time.
-    pub fn look(&mut self, physics: &PhysicsWorld, scene: &impl Scene<K>) -> Option<(Arc<dyn Ground>, Areas)> {
+    /// Everything that stood still at the last look.
+    pub fn parts(&self) -> Parts {
+        Parts(self.parts.values().cloned().collect())
+    }
+
+    /// The areas that changed since the last time, or `None` when nothing
+    /// did.
+    pub fn look(&mut self, physics: &PhysicsWorld, scene: &impl Scene<K>) -> Option<Areas> {
         let mut parts = HashMap::with_capacity(self.parts.len());
         let mut poses = HashMap::with_capacity(self.poses.len());
         let mut changed = Areas::new();
@@ -95,7 +100,10 @@ impl<K: Copy + Ord> Watch<K> {
         for (handle, collider) in physics.colliders.iter() {
             let what = scene.what(collider.user_data);
             let ladder = matches!(what, Thing::Ladder);
-            if collider.is_sensor() != ladder || !collider.is_enabled() {
+            if matches!(what, Thing::Land)
+                || collider.is_sensor() != ladder
+                || !collider.is_enabled()
+            {
                 continue;
             }
             let groups = collider.collision_groups();
@@ -176,7 +184,6 @@ impl<K: Copy + Ord> Watch<K> {
             return None;
         }
         self.looked = true;
-        let ground = Parts(self.parts.values().cloned().collect());
-        Some((Arc::new(ground), changed))
+        Some(changed)
     }
 }

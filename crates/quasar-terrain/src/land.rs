@@ -295,6 +295,21 @@ impl Land {
         surface_of(self.spacing, self.cell(x, z), |i, j| self.point(i, j))
     }
 
+    /// A copy of the part between two places, to ask much about a small area.
+    pub fn part(&self, least: [f32; 2], most: [f32; 2]) -> LandPart {
+        let (a, b, ..) = self.cell(least[0], least[1]);
+        let (c, d, ..) = self.cell(most[0], most[1]);
+        let points = (b..=d + 1).flat_map(|j| (a..=c + 1).map(move |i| self.point(i, j)));
+        let holes = (b..=d).flat_map(|j| (a..=c).map(move |i| self.is_hole(i, j)));
+        LandPart {
+            spacing: self.spacing,
+            from: (a, b),
+            size: (c - a + 1, d - b + 1),
+            points: points.collect(),
+            holes: holes.collect(),
+        }
+    }
+
     /// Which way the ground faces around a point, looking `step` points to
     /// each side.
     pub(crate) fn facing(&self, i: i32, j: i32, step: i32) -> Vec3 {
@@ -500,6 +515,36 @@ impl Land {
         if new != old {
             self.changes.set_paint(i, j, new);
         }
+    }
+}
+
+/// A copy of the points of a small part of a [`Land`], which answers many
+/// questions about it faster than the land does.
+#[derive(Clone, Debug)]
+pub struct LandPart {
+    spacing: f32,
+    from: (i32, i32),
+    /// Cells along X and Z. There is one more point than that.
+    size: (i32, i32),
+    points: Vec<f32>,
+    holes: Vec<bool>,
+}
+
+impl LandPart {
+    /// The height at a place and which way the ground faces. `None` where
+    /// there is no ground, and outside of this part.
+    pub fn surface(&self, x: f32, z: f32) -> Option<(f32, Vec3)> {
+        let (x, z) = (x / self.spacing, z / self.spacing);
+        let (i, j) = (x.floor(), z.floor());
+        let (u, v) = (x - i, z - j);
+        let (i, j) = (i as i32 - self.from.0, j as i32 - self.from.1);
+        let (wide, long) = self.size;
+        if !(0..wide).contains(&i) || !(0..long).contains(&j) || self.holes[(j * wide + i) as usize]
+        {
+            return None;
+        }
+        let point = |i: i32, j: i32| self.points[(j * (wide + 1) + i) as usize];
+        Some(surface_of(self.spacing, (i, j, u, v), point))
     }
 }
 
