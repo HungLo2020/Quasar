@@ -8,7 +8,7 @@
 //! | `tools` | `particles::ParticlesPlugin` | particle effects (`.particles.json`): what they look like and how they move |
 //! | `tools` | `materials::MaterialsPlugin` | materials that many things share (`.material.json`): color, metal, roughness, bumps, glow |
 //! | `tools` | `clips::ClipsPlugin` | watching the animations of models while editing |
-//! | `content` | `content::ContentPlugin` | the game's own tables (`quasar_systems::content`): lists them, places kinds |
+//! | `content` | `content::ContentPlugin` | the game's own tables (`quasar_systems::content`): lists and changes them, places kinds |
 //! | `voxel` | `voxel::VoxelPlugin` | block worlds (`VoxelWorld`) and `quasar-voxel-world` structures (`.structure.json`): place, remove, fill, sculpt, copy, stamp |
 //! | `terrain` | `terrain::TerrainPlugin` | landscapes (`Terrain`) and what grows on them (`Foliage`): sculpt, paint, cut holes, sow, clear |
 //! | `animation` | `timeline::TimelinePlugin` | `quasar-animation` clips (`.clip.json`): keys on a basic timeline |
