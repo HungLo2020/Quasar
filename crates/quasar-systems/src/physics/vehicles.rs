@@ -132,6 +132,8 @@ impl Vehicles {
                             slip: state.slip,
                             steered: state.steered,
                             rolled: state.rolled,
+                            middle: last.and_then(|l| l.middle),
+                            climb: last.map_or(0.0, |l| l.climb),
                         },
                     };
                     let node = Node {

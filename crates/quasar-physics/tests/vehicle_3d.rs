@@ -254,3 +254,135 @@ fn it_steers_less_where_it_weighs_less() {
     let part = turn(-1.6) / turn(-9.81);
     assert!((part - 1.6 / 9.81).abs() < 0.01, "{part}");
 }
+
+/// A car of five blocks, made with room for the steps under its hull, that
+/// comes to a stair at full throttle or rolling. Eight steps of `high` go up,
+/// each 1 long. Returns its speed before the stair, the least on it and the
+/// one on top, if it gets there, and how far it strayed to a side.
+struct Climb {
+    gravity: f32,
+    rate: f32,
+    room: f32,
+    high: f32,
+    /// How fast it comes; the engine is off then.
+    rolls: Option<f32>,
+}
+
+impl Climb {
+    fn run(self) -> (f32, f32, Option<f32>, f32) {
+        let h = 1.0 / self.rate;
+        let mut config = WorldConfig::default();
+        config.step.fixed_dt = h;
+        let mut world = PhysicsWorld::new(config).unwrap();
+        world.insert(
+            RigidBodyBuilder::fixed().translation(Vector::new(0.0, -0.5, 0.0)),
+            ColliderBuilder::cuboid(10.0, 0.5, 100.0),
+        );
+        for i in 0..20u8 {
+            let half = f32::from((i + 1).min(8)) * self.high / 2.0;
+            let at = Vector::new(0.0, half, -f32::from(i) - 0.5);
+            world.insert(
+                RigidBodyBuilder::fixed().translation(at),
+                ColliderBuilder::cuboid(5.0, half, 0.5),
+            );
+        }
+        let hull = ColliderBuilder::cuboid(0.5, 0.15, 2.5)
+            .translation(Vector::Y * 0.35)
+            .mass(5.0);
+        let start = Vector::new(0.0, 0.5, 3.0 + self.room);
+        let body = RigidBodyBuilder::dynamic()
+            .translation(start)
+            .gravity_scale(self.gravity)
+            .linvel(Vector::NEG_Z * self.rolls.unwrap_or(0.0));
+        let (body, _) = world.insert(body, hull);
+        let wheels = [(-1.0, -2.0), (1.0, -2.0), (-1.0, 2.0), (1.0, 2.0)].map(|(x, z)| Wheel {
+            at: Vector::new(x, 0.0, z),
+            radius: 0.5,
+            width: 0.5,
+            travel: 0.3,
+            ..Wheel::default()
+        });
+        let setup = Setup {
+            acceleration: 14.0,
+            rolling: 0.0,
+            ..Setup::default()
+        };
+        let mut car = Vehicle::new(setup, wheels.into());
+        let throttle = if self.rolls.is_some() { 0.0 } else { 1.0 };
+        let (mut before, mut least, mut stray) = (0.0, f32::MAX, 0f32);
+        for _ in 0..(self.rate * 8.0) as u32 {
+            let controls = Controls::wheels(throttle, 0.0, 0.0);
+            car.drive(&mut world, body, controls, QueryFilter::default(), h);
+            world.step_fixed();
+            let body = &world.bodies[body];
+            let (at, speed) = (body.translation(), body.linvel().length());
+            if at.z > 2.6 {
+                before = speed;
+                continue;
+            }
+            least = least.min(speed);
+            stray = stray.max(at.x.abs());
+            if at.z < -10.0 {
+                return (before, least, Some(-body.linvel().z), stray);
+            }
+        }
+        (before, least, None, stray)
+    }
+}
+
+#[test]
+fn steps_as_high_as_half_a_wheel_cost_no_speed() {
+    for gravity in [1.0, 2.04, 4.0] {
+        for rate in [20.0, 60.0] {
+            for room in [0.0, 1.5, 3.0] {
+                let (before, least, after, stray) = Climb {
+                    gravity,
+                    rate,
+                    room,
+                    high: 0.5,
+                    rolls: None,
+                }
+                .run();
+                let how = format!("{gravity} {rate} {room}: {before} {least} {after:?} {stray}");
+                assert!(after.is_some_and(|after| after > before), "{how}");
+                assert!(least > before * 0.9, "{how}");
+                assert!(stray < 0.5, "{how}");
+            }
+        }
+    }
+}
+
+/// Going up takes from its speed what the same slope would, and a wall is no
+/// step.
+#[test]
+fn going_up_steps_is_not_free_and_walls_stop_it() {
+    for rate in [20.0, 60.0] {
+        let climb = |high, rolls| Climb {
+            gravity: 1.0,
+            rate,
+            room: 1.0,
+            high,
+            rolls,
+        };
+        let (before, _, after, _) = climb(0.25, Some(10.0)).run();
+        let after = after.expect("it gets up");
+        // Two units up.
+        let slope = (before * before - 2.0 * 9.81 * 2.0).sqrt();
+        assert!((after - slope).abs() < 1.2, "{rate}: {after} {slope}");
+        assert_eq!(climb(1.2, None).run().2, None, "{rate}");
+    }
+}
+
+#[test]
+fn it_stands_as_mounted_whatever_pulls() {
+    for gravity in [0.17, 1.0, 3.0] {
+        let mut test = Test::new(car());
+        test.world.bodies[test.body].set_gravity_scale(gravity, true);
+        test.run(Controls::wheels(0.0, 0.0, 1.0), 300);
+        assert!(
+            (test.at().y - 0.8).abs() < 0.02,
+            "{gravity}: {}",
+            test.at().y
+        );
+    }
+}

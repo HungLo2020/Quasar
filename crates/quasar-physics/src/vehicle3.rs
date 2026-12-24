@@ -41,8 +41,12 @@ use crate::rapier3d::math::{Rotation, Vector};
 use crate::rapier3d::pipeline::{PhysicsWorld, QueryFilter, QueryFilterFlags};
 use std::f32::consts::TAU;
 
-/// The springs are set for this pull, which is that of the earth.
+/// How strongly the earth pulls.
 const PULL: f32 = 9.81;
+/// How level it has to be, as a cosine, for its wheels to feel straight down.
+const UPRIGHT: f32 = 0.7;
+/// The steepest that an edge takes a wheel up.
+const STEEPEST: f32 = 2.0;
 /// How fast steering turns the wheels, in degrees a second.
 const STEERING: f32 = 160.0;
 /// It may lean so far before it is righted, in radians.
@@ -276,6 +280,10 @@ pub struct WheelState {
     /// How far it is turned by steering, and how far it rolled, in degrees.
     pub steered: f32,
     pub rolled: f32,
+    /// Where its middle was, in the world, while it stood on something, and
+    /// how steeply edges lately took it up for each unit it went.
+    pub middle: Option<Vector>,
+    pub climb: f32,
 }
 
 impl WheelState {
@@ -318,9 +326,17 @@ struct Contact {
     side: Vector,
     /// How fast the ground moves.
     ground: Vector,
-    /// How much it can hold.
-    hold: f32,
+    /// How steeply edges take it up, see [`climb`].
+    climb: f32,
+    /// How strongly its spring pushes now, how much more for each unit a
+    /// second that it is pressed in, and the weight on it in a step.
+    rests: f32,
+    stiff: f32,
+    weight: f32,
+    /// What its spring does in the step.
     lift: f32,
+    /// How much it can hold: at first of what lifts it.
+    hold: f32,
     /// What the engine, the brakes and the ground's grip did so far.
     engine: f32,
     brake: f32,
@@ -331,6 +347,14 @@ struct Contact {
     aside: Option<f32>,
     across: f32,
     slip: f32,
+}
+
+impl Contact {
+    /// How its spring pushes when it lifts by `lift`. Edges push back by what
+    /// lifting the weight over them costs, and no more.
+    fn press(&self, lift: f32) -> Vector {
+        self.normal * lift - self.ahead * (self.climb * lift.min(self.weight))
+    }
 }
 
 /// How a car moves, while a step is worked out.
@@ -569,7 +593,7 @@ impl Vehicle {
         let found: Vec<_> = wheels
             .iter()
             .zip(&self.wheels)
-            .map(|(w, own)| find_ground(world, filter, w, own.state.steered, step.at, step.turn))
+            .map(|(w, own)| find_ground(world, filter, w, own.state.steered, &step))
             .collect();
         if body.is_sleeping() {
             let same = |(w, found): (&Wheel, &Option<Ground>)| match found {
@@ -590,9 +614,10 @@ impl Vehicle {
 
         let mut now = Moving::of(body);
         now.linear += step.pull * h;
-        let mut contacts = self.stand(world, &wheels, found, &now, &step);
+        let mut contacts = self.stand(world, &wheels, found, &step);
+        press(&mut contacts, &mut now, h);
         for c in &mut contacts {
-            now.push(c.arm, c.normal * c.lift);
+            c.hold *= c.lift;
             // Grip works on it higher up than where the wheels touch, or it
             // tips over like a toy.
             let high = -c.arm.dot(step.up) * (1.0 - setup.tipping);
@@ -650,7 +675,6 @@ impl Vehicle {
         world: &PhysicsWorld,
         wheels: &[Wheel],
         found: Vec<Option<Ground>>,
-        now: &Moving,
         step: &Step,
     ) -> Vec<Contact> {
         let places: Vec<Vector> = wheels.iter().map(|w| w.at).collect();
@@ -661,6 +685,8 @@ impl Vehicle {
             let Some(g) = found else {
                 state.ground = None;
                 state.slip = 0.0;
+                state.middle = None;
+                state.climb = 0.0;
                 // It hangs down, though not at once.
                 let down = (state.up + w.travel) * quasar_math::damp_factor(12.0, step.h);
                 state.up -= down;
@@ -676,13 +702,19 @@ impl Vehicle {
             // A slippery ground holds less.
             let friction = on.map_or(1.0, |c| (c.friction() / 0.5).clamp(0.0, 2.0));
             let arm = g.point - step.middle;
+            let steered = Rotation::from_rotation_y(-state.steered.to_radians());
+            let axis = step.turn * w.turn * steered * Vector::X;
+            let ahead = g.normal.cross(axis).normalize_or(step.forward);
+            // `cross` of up and right points ahead.
+            let side = ahead.cross(g.normal);
+            state.climb = climb(state, &g, ahead, ground * step.h, w.radius);
+            state.middle = Some(g.middle);
 
-            // The spring: worked out for the end of the step, so that it
-            // never swings up, however stiff.
+            // The spring carries its part of the weight where it was mounted.
             let own = step.mass * shares[i];
             let swing = TAU * w.spring;
             let (mut k, c) = (own * swing * swing, 2.0 * w.damping * own * swing);
-            let mut push = own * PULL;
+            let mut push = own * step.pull.length();
             let deep = g.up - w.travel * 0.7;
             if deep > 0.0 {
                 // The end of the spring is much harder.
@@ -692,27 +724,21 @@ impl Vehicle {
             } else {
                 push += k * g.up;
             }
-            let closing = -(now.at(arm) - ground).dot(g.normal);
-            let force = (push + (k * step.h + c) * closing)
-                / (1.0 + (step.h * c + step.h * step.h * k) / own);
-            let lift = force.max(0.0) * step.h;
-
-            let steered = Rotation::from_rotation_y(-state.steered.to_radians());
-            let axis = step.turn * w.turn * steered * Vector::X;
-            let ahead = g.normal.cross(axis).normalize_or(step.forward);
-            // `cross` of up and right points ahead.
-            let side = ahead.cross(g.normal);
             contacts.push(Contact {
                 wheel: i,
                 on: under.filter(|b| b.is_dynamic()).and(parent),
                 point: g.point,
                 arm,
-                normal: g.normal,
                 ahead,
                 side,
                 ground,
-                hold: w.grip * friction * lift,
-                lift,
+                hold: w.grip * friction,
+                normal: g.normal,
+                climb: state.climb,
+                rests: push,
+                stiff: k * step.h + c,
+                weight: own * step.pull.length() * step.h,
+                lift: 0.0,
                 engine: 0.0,
                 brake: 0.0,
                 most_brake: 0.0,
@@ -924,6 +950,22 @@ fn run_tracks(
     tracks
 }
 
+/// Pushes by the springs. Each is worked out for the end of the step, with
+/// what the others do, so that they never swing up, however stiff.
+fn press(contacts: &mut [Contact], now: &mut Moving, h: f32) {
+    for _ in 0..ROUNDS {
+        for c in &mut *contacts {
+            let goes = now.at(c.arm) - c.ground;
+            let closing = goes.dot(c.ahead) * c.climb - goes.dot(c.normal);
+            let wanted = (c.rests + c.stiff * closing) * h;
+            let more = (wanted - c.lift) / (1.0 + c.stiff * h * now.gives(c.arm, c.normal));
+            let lift = (c.lift + more).max(0.0);
+            now.push(c.arm, c.press(lift) - c.press(c.lift));
+            c.lift = lift;
+        }
+    }
+}
+
 /// Pushes by what the ground holds, ahead and to the side.
 fn hold(contacts: &mut [Contact], now: &mut Moving) {
     for _ in 0..ROUNDS {
@@ -990,7 +1032,7 @@ fn push(
     for c in contacts {
         // What it stands on is pushed back.
         if let Some(under) = c.on.and_then(|b| world.bodies.get_mut(b)) {
-            let push = c.normal * c.lift + c.ahead * (c.engine + c.brake) + c.side * c.across;
+            let push = c.press(c.lift) + c.ahead * (c.engine + c.brake) + c.side * c.across;
             under.apply_impulse_at_point(-push, c.point, true);
         }
     }
@@ -1001,8 +1043,30 @@ struct Ground {
     collider: ColliderHandle,
     point: Vector,
     normal: Vector,
-    /// How far the wheel is pushed up by it.
+    /// How far the wheel is pushed up by it, and where its middle would be if
+    /// it could go up as far as it needs to.
     up: f32,
+    middle: Vector,
+}
+
+/// How steeply edges take a wheel up: how far it went up from the ground it
+/// stands on, for each unit it went ahead, over about its own size.
+///
+/// A wheel that rolls onto a step goes up at once, but pushes the vehicle back
+/// only by what lifting it costs. That is the same however fast it comes, so
+/// it is counted by the way it went, and not by how it hits the edge.
+fn climb(state: &WheelState, g: &Ground, ahead: Vector, carried: Vector, radius: f32) -> f32 {
+    let Some(last) = state.middle else {
+        return 0.0;
+    };
+    let went = g.middle - last - carried;
+    let (up, along) = (went.dot(g.normal), went.dot(ahead));
+    let part = 1.0 - (-along.abs() / (radius * 2.0)).exp();
+    // Too little to tell, or it was put somewhere else.
+    if part < 1e-4 || along.abs() > radius * 8.0 {
+        return state.climb;
+    }
+    state.climb + ((up / along).clamp(-STEEPEST, STEEPEST) - state.climb) * part
 }
 
 /// Whether the ground is still where the wheel stood on it.
@@ -1021,51 +1085,51 @@ fn find_ground(
     filter: QueryFilter<'_>,
     w: &Wheel,
     steered: f32,
-    middle: Vector,
-    turn: Rotation,
+    step: &Step,
 ) -> Option<Ground> {
-    let mount = turn * w.turn;
+    let mount = step.turn * w.turn;
     let up = mount * Vector::Y;
     let steer = Rotation::from_rotation_y(-steered.to_radians());
     let travel = w.travel;
-    let top = middle + turn * w.at + up * travel;
+    let top = step.at + step.turn * w.at + up * travel;
     let queries = world.query_pipeline_with_filter(filter);
     // Rays down from its middle along its round side say how high it has to
     // be to stand on what is there: casting its whole shape is far less exact.
-    let (right, ahead) = (mount * steer * Vector::X, mount * steer * Vector::NEG_Z);
+    // They go straight down, not the way it leans: on its way up a stair it
+    // would take the front of each step for a slope.
+    let level = -step.pull.normalize_or_zero();
+    let level = if level.dot(up) > UPRIGHT { level } else { up };
+    let right = mount * steer * Vector::X;
+    let ahead = level.cross(right).normalize_or(step.forward);
     let radius = w.radius;
     let mut best: Option<Ground> = None;
     for (along, across) in FEELERS {
         let along = along * radius;
         let under = (radius * radius - along * along).sqrt();
         let from = top + ahead * along + right * (across * w.width);
-        let ray = Ray::new(from, -up);
+        let ray = Ray::new(from, -level);
         let Some((collider, hit)) =
-            queries.cast_ray_and_get_normal(&ray, travel * 2.0 + under, true)
+            queries.cast_ray_and_get_normal(&ray, travel * 3.0 + under, true)
         else {
             continue;
         };
-        let high = travel - (hit.time_of_impact - under);
-        // It is stuck in what is right there, and what is steep is no ground.
-        if hit.time_of_impact <= 0.0
-            || hit.normal.dot(up) < 0.35
-            || best.as_ref().is_some_and(|b| b.up >= high)
-        {
+        // What is steep is no ground, and it is stuck in what is right there.
+        let slope = hit.normal.dot(up);
+        if hit.time_of_impact <= 0.0 || slope < 0.35 {
             continue;
         }
-        // On an edge it is pushed by how it is round, elsewhere by how the
-        // ground lies.
-        let round = (up * under - ahead * along) / radius;
-        let normal = if round.dot(hit.normal) > 0.9 {
-            hit.normal
-        } else {
-            (round + up).normalize_or(up)
-        };
+        // Straight down is further than along its spring where it leans.
+        let down = (hit.time_of_impact - under) * hit.normal.dot(level) / slope;
+        let high = travel - down;
+        if high < -travel || best.as_ref().is_some_and(|b| b.up >= high) {
+            continue;
+        }
         best = Some(Ground {
             collider,
-            point: from - up * hit.time_of_impact - right * (across * w.width),
-            normal,
+            point: from - level * hit.time_of_impact - right * (across * w.width),
+            normal: hit.normal,
             up: high,
+            middle: top - up * down,
         });
     }
     best.map(|b| Ground {

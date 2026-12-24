@@ -69,9 +69,21 @@ keep their grip.
 | Tighter turns | `Wheel::steers` in degrees. Negative values on the rear wheels steer them the other way |
 | Realistic rollovers | `Vehicle::tipping` = 1. The default, 0.4, leans less in turns and helps the vehicle back on its wheels |
 
+Wheels stand where you placed them at any gravity, because their springs are
+set for the pull on the vehicle.
+
 `VehicleState` has the `speed` and the number of wheels `on_ground`. For engine
 sounds, dust and skid marks, `WheelState` has the entity the wheel stands on, the
 contact point, how fast it turns and how much it slips.
+
+## Steps and stairs
+
+A wheel rolls over steps up to about its radius, at full speed. The vehicle
+loses only the speed that lifting its weight costs, as on a slope of the same
+height. If a vehicle stops dead at a step, its collider hit it: the end of the
+body reaches the next step before the wheels have lifted it. Leave room below
+the collider (0.2 units is enough for steps of 0.5 at 9 units a second) or put
+the wheels closer to the ends.
 
 ## Tracks
 
