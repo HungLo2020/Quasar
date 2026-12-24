@@ -42,6 +42,13 @@ pub(crate) struct Class {
     pub(crate) count: u32,
 }
 
+impl Class {
+    /// Its draws, of the chunk that it is of.
+    pub(crate) fn records(self, chunk: &ChunkData) -> &[DrawRecord] {
+        &chunk.records[self.first as usize..][..self.count as usize]
+    }
+}
+
 /// A layer and variant as one number, in the order of both.
 pub(crate) fn class_code(layer: Layer, variant: u8) -> u32 {
     let layer = match layer {
@@ -168,6 +175,7 @@ impl VoxelRenderer {
 
     fn finish_chunk(&mut self, key: ChunkKey, mut data: ChunkData) {
         self.draw_version += 1;
+        self.changes.push(key);
         data.records.sort_unstable_by_key(listed_order);
         for (first, r) in (0..).zip(&data.records) {
             let code = class_code(r.key.layer, r.key.variant);
@@ -549,6 +557,7 @@ impl VoxelRenderer {
         };
         self.translucent_keys.remove(&key);
         self.draw_version += 1;
+        self.changes.push(key);
         for record in &data.records {
             self.draws.remove(&record.key);
         }

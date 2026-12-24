@@ -7,7 +7,7 @@
 
 use crate::batch::{Recorder, Runs};
 use crate::color::faces_origin;
-use crate::upload::{ChunkData, class_code};
+use crate::upload::class_code;
 use crate::{
     ChunkKey, DEPTH_FORMAT, ELEMENT_BYTES, EncodedVoxels, PreparedVoxels, QuadIndices,
     STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED, VariantSet, VoxelCamera, VoxelRenderer,
@@ -15,10 +15,10 @@ use crate::{
 };
 use quasar_frame::{Gpu, GraphicsResult, ProgramInterface, error};
 use quasar_math::{DVec3, Frustum};
-use quasar_voxel::{Face as VoxelFace, FxHashMap, FxHasher, Layer};
+use quasar_voxel::{Face as VoxelFace, FxHashMap, Layer};
 use quasar_voxel_view::DrawRecord;
-use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use vulkanic_gal::*;
 
@@ -175,10 +175,14 @@ pub struct VoxelGeometryPass {
     /// skipped. Shared like [`order`](Self::order); set only one of the two.
     ///
     /// The renderer remembers what the last passes with an order or a
-    /// sequence drew, by [`label`](Self::label). While the list, the programs
-    /// and all chunks stay the same, a pass is drawn from that for next to no
-    /// CPU time ([`VoxelStats::reused_draws`]), so give each pass of a frame
-    /// its own label. A pass that skips [face groups](Self::face_groups)
+    /// sequence drew, by [`label`](Self::label). While the list, its chunks
+    /// and the programs stay the same, a pass is drawn from that for next to
+    /// no CPU time ([`VoxelStats::reused_draws`]); chunks that are not in the
+    /// list may change. When some steps or chunks of a sequence differ, only
+    /// those are worked out again, if all its programs draw in
+    /// [any order](VoxelProgram::any_order) and it goes through the layers
+    /// one after another. Otherwise it starts over. So give each pass of a
+    /// frame its own label. A pass that skips [face groups](Self::face_groups)
     /// depends on the camera and is worked out every time.
     pub sequence: Option<Arc<[DrawStep]>>,
     /// Order of a chunk's face-direction groups in passes with an
@@ -241,7 +245,7 @@ impl VoxelGeometryPass {
 }
 
 /// The layers of [`VoxelGeometryPass::layers`], in draw order.
-const LAYERS: [Layer; 3] = [Layer::Opaque, Layer::Cutout, Layer::Translucent];
+pub(crate) const LAYERS: [Layer; 3] = [Layer::Opaque, Layer::Cutout, Layer::Translucent];
 
 /// A program that a pass draws with, for one variant or for the rest of the
 /// layer (`None`).
@@ -252,20 +256,20 @@ struct PassProgram<'a> {
 }
 
 /// The program of every layer and variant of a pass, by index.
-struct Programs<'a> {
+pub(crate) struct Programs<'a> {
     all: Vec<PassProgram<'a>>,
     /// The key of each one's compiled modules.
     modules: Vec<u64>,
     /// For each one the first that draws just the same. Draws of those share
     /// calls, whatever variants they are of.
-    same: Vec<usize>,
-    layers: FxHashMap<Layer, usize>,
+    pub(crate) same: Vec<usize>,
+    pub(crate) layers: FxHashMap<Layer, usize>,
     /// The variants that don't use their layer's program.
-    variants: FxHashMap<(Layer, u8), Option<usize>>,
+    pub(crate) variants: FxHashMap<(Layer, u8), Option<usize>>,
     /// For each one whether the pass leaves out its quads that face away.
-    skips_facing: Vec<bool>,
+    pub(crate) skips_facing: Vec<bool>,
     /// For each one whether its draws may change places.
-    any_order: Vec<bool>,
+    pub(crate) any_order: Vec<bool>,
 }
 
 impl<'a> Programs<'a> {
@@ -306,7 +310,7 @@ impl<'a> Programs<'a> {
     }
 
     /// The one that draws a layer's variant, if the pass draws it.
-    fn of(&self, layer: Layer, variant: u8) -> Option<usize> {
+    pub(crate) fn of(&self, layer: Layer, variant: u8) -> Option<usize> {
         let program = match self.variants.get(&(layer, variant)) {
             Some(own) => *own,
             None => self.layers.get(&layer).copied(),
@@ -359,67 +363,6 @@ impl PassProgram<'_> {
 fn skips_facing(pass: &VoxelGeometryPass, program: &VoxelProgram) -> bool {
     pass.face_groups && program.cull == Some(Face::Back)
 }
-
-/// What a pass in the game's order drew, for the next one with its label.
-#[derive(Default)]
-pub(crate) struct Listed {
-    label: String,
-    /// The frame that used it last.
-    used: u64,
-    /// What the draws were made from.
-    from: ListedFrom,
-    /// They were made from the camera too, so they are good for one pass
-    /// only.
-    once: bool,
-    records: usize,
-    runs: Runs<usize>,
-}
-
-/// Everything the draws of a pass in the game's order follow from.
-#[derive(Default)]
-struct ListedFrom {
-    draw_version: u64,
-    order: Option<Arc<[ChunkKey]>>,
-    sequence: Option<Arc<[DrawStep]>>,
-    /// `None`: nothing was drawn yet.
-    face_order: Option<[VoxelFace; 6]>,
-    same: Vec<usize>,
-    layers: FxHashMap<Layer, usize>,
-    variants: FxHashMap<(Layer, u8), Option<usize>>,
-    skips_facing: Vec<bool>,
-    any_order: Vec<bool>,
-}
-
-impl ListedFrom {
-    /// Copies it all into the memory of the last time.
-    fn set(&mut self, pass: &VoxelGeometryPass, programs: &Programs<'_>, draw_version: u64) {
-        self.draw_version = draw_version;
-        self.order.clone_from(&pass.order);
-        self.sequence.clone_from(&pass.sequence);
-        self.face_order = Some(pass.face_order);
-        self.same.clone_from(&programs.same);
-        self.layers.clone_from(&programs.layers);
-        self.variants.clone_from(&programs.variants);
-        self.skips_facing.clone_from(&programs.skips_facing);
-        self.any_order.clone_from(&programs.any_order);
-    }
-
-    fn is(&self, pass: &VoxelGeometryPass, programs: &Programs<'_>, draw_version: u64) -> bool {
-        self.draw_version == draw_version
-            && self.face_order == Some(pass.face_order)
-            && self.same == programs.same
-            && self.skips_facing == programs.skips_facing
-            && self.any_order == programs.any_order
-            && self.layers == programs.layers
-            && self.variants == programs.variants
-            && self.order == pass.order
-            && self.sequence == pass.sequence
-    }
-}
-
-/// How many passes in the game's order are remembered: more than a frame
-/// has, and few enough that labels which never come back cost little.
-const MOST_LISTED: usize = 32;
 
 /// Compiled modules of one program.
 pub(crate) struct ProgramModules {
@@ -858,151 +801,6 @@ impl VoxelRenderer {
             stats,
             submission: self.frame,
         })
-    }
-
-    /// What the last pass called `label` drew, or an empty one.
-    fn take_listed(&mut self, label: &str) -> Listed {
-        match self.listed.iter().position(|l| l.label == label) {
-            Some(at) => self.listed.swap_remove(at),
-            None => Listed {
-                label: label.to_string(),
-                ..Listed::default()
-            },
-        }
-    }
-
-    fn keep_listed(&mut self, mut listed: Listed) {
-        if self.listed.len() == MOST_LISTED {
-            let oldest = (0..MOST_LISTED).min_by_key(|i| self.listed[*i].used);
-            self.listed.swap_remove(oldest.unwrap_or_default());
-        }
-        listed.used = self.frame;
-        self.listed.push(listed);
-    }
-
-    /// Brings `listed` up to date with a pass in the game's order. Its runs
-    /// have indices into `programs`.
-    fn list(
-        &self,
-        gpu: &Gpu,
-        pass: &VoxelGeometryPass,
-        programs: &Programs<'_>,
-        origin: DVec3,
-        listed: &mut Listed,
-        stats: &mut VoxelStats,
-    ) {
-        let version = self.draw_version;
-        if !listed.once && listed.from.is(pass, programs, version) {
-            stats.records = listed.records;
-            stats.reused_draws = listed.runs.draw_count();
-            self.keep_args(gpu, &mut listed.runs);
-            return;
-        }
-        listed.runs.clear();
-        let any_camera = self.ordered_draws(pass, programs, origin, &mut listed.runs, stats);
-        listed.records = stats.records;
-        listed.once = !any_camera;
-        if any_camera {
-            listed.from.set(pass, programs, version);
-        }
-    }
-
-    /// Fills `runs` with what a pass in the game's own order draws. Returns
-    /// whether they are the same for every camera.
-    fn ordered_draws(
-        &self,
-        pass: &VoxelGeometryPass,
-        programs: &Programs<'_>,
-        origin: DVec3,
-        runs: &mut Runs<usize>,
-        stats: &mut VoxelStats,
-    ) -> bool {
-        let mut rank = [6u8; 6];
-        for (at, face) in (0u8..).zip(pass.face_order) {
-            rank[face.index()] = at;
-        }
-        // Chunks keep their records in the usual order of faces.
-        let resorts = pass.face_order != VoxelFace::ALL;
-        let mut any_camera = true;
-        let mut sorted: Vec<DrawRecord> = Vec::new();
-        let models = self.grid_matrices(origin);
-        // The program of each class so far, and which one was drawn last. Most
-        // draws are of the same class or, chunk after chunk, of the next.
-        let mut known: Vec<(u32, Option<usize>)> = Vec::new();
-        let mut last = 0;
-        // Draws what `chunk` has of a layer's `variants`.
-        let mut step = |chunk: &ChunkData, layer: Layer, variants: VariantSet| {
-            let (from, to) = (class_code(layer, 0), class_code(layer, u8::MAX));
-            let classes = chunk.classes.iter().skip_while(|c| c.code < from);
-            for class in classes.take_while(|c| c.code <= to) {
-                if !variants.contains((class.code - from) as u8) {
-                    continue;
-                }
-                let mut records = &chunk.records[class.first as usize..][..class.count as usize];
-                let is = |at: usize| known.get(at).is_some_and(|k| k.0 == class.code);
-                if !is(last) {
-                    let next = [last + 1, 0].into_iter().find(|at| is(*at));
-                    let next = next.or_else(|| known.iter().position(|k| k.0 == class.code));
-                    let next = next.unwrap_or_else(|| {
-                        known.push((class.code, programs.of(layer, records[0].key.variant)));
-                        known.len() - 1
-                    });
-                    // Layers stay in the game's order.
-                    if known[last].0 >> 8 != class.code >> 8 {
-                        runs.settle();
-                    }
-                    last = next;
-                }
-                let program = known[last].1;
-                let Some(program) = program else {
-                    continue;
-                };
-                stats.records += records.len();
-                if resorts && records.len() > 1 {
-                    sorted.clear();
-                    sorted.extend_from_slice(records);
-                    sorted.sort_unstable_by_key(|r| {
-                        let face = r.key.facing.map_or(7, |face| rank[face.index()]);
-                        (r.key.stream, face)
-                    });
-                    records = &sorted;
-                }
-                for r in records {
-                    if r.key.facing.is_some() && programs.skips_facing[program] {
-                        any_camera = false;
-                        let grid = self.instance_grid(r.instance) as usize;
-                        if !faces_origin(&models[grid], r) {
-                            stats.facing_culled += 1;
-                            continue;
-                        }
-                    }
-                    if programs.any_order[program] {
-                        runs.push_loose(class.code, program, r);
-                    } else {
-                        runs.push(program, r);
-                    }
-                }
-            }
-        };
-        if let Some(sequence) = &pass.sequence {
-            for entry in sequence.iter() {
-                if let Some(chunk) = self.chunks.get(&entry.chunk) {
-                    step(chunk, entry.layer, entry.variants);
-                }
-            }
-        } else if let Some(order) = &pass.order {
-            // Once per chunk, however often it is listed.
-            let mut seen = HashSet::<_, BuildHasherDefault<FxHasher>>::default();
-            let listed = order.iter().filter(|key| seen.insert(**key));
-            let chunks: Vec<&ChunkData> = listed.filter_map(|key| self.chunks.get(key)).collect();
-            for layer in LAYERS {
-                for chunk in &chunks {
-                    step(chunk, layer, VariantSet::ALL);
-                }
-            }
-        }
-        runs.settle();
-        any_camera
     }
 
     /// What a pass without an order draws: everything its camera can see,

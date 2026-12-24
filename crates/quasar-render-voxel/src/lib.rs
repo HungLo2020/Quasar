@@ -47,6 +47,7 @@ pub mod far;
 mod frame;
 mod grids;
 pub mod hybrid;
+mod listed;
 mod materials;
 mod options;
 mod overlay;
@@ -54,6 +55,7 @@ mod pass;
 mod pipelines;
 mod retire;
 mod sort;
+mod spaces;
 mod upload;
 mod variant_set;
 
@@ -270,7 +272,8 @@ pub struct VoxelRenderer {
     pass_pipelines: HashMap<pass::ProgramPipelineKey, RenderPipeline>,
     pass_binder: quasar_frame::ProgramBinder,
     /// The draws of the last passes in the game's order.
-    listed: Vec<pass::Listed>,
+    listed: Vec<listed::Listed>,
+    changes: listed::Changes,
     cell_lights: cell_light::CellLights,
 }
 
@@ -554,6 +557,7 @@ impl VoxelRenderer {
             pass_pipelines: HashMap::new(),
             pass_binder: Default::default(),
             listed: Vec::new(),
+            changes: listed::Changes::default(),
             cell_lights: Default::default(),
         })
     }

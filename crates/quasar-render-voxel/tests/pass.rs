@@ -986,6 +986,15 @@ fn an_unchanged_sequence_is_worked_out_once() {
     assert_eq!(show(&mut renderer, &away), (NOTHING, 1, 0));
     assert_eq!(show(&mut renderer, &pass), (RED, 4, 4));
 
+    // Chunks that it doesn't list come, change and go.
+    let other = ChunkKey::new(GRID, IVec3::new(9, 0, 0));
+    for _ in 0..2 {
+        (renderer.upload_encoded(&gpu, other, place, &both)).unwrap();
+        assert_eq!(show(&mut renderer, &pass), (RED, 4, 4));
+    }
+    renderer.remove(other);
+    assert_eq!(show(&mut renderer, &pass), (RED, 4, 4));
+
     // Another order, another program, another corner order, other chunks.
     Arc::make_mut(pass.sequence.as_mut().unwrap()).reverse();
     assert_eq!(show(&mut renderer, &pass), (GREEN, 4, 0));
@@ -1003,6 +1012,8 @@ fn an_unchanged_sequence_is_worked_out_once() {
     let order = pass.sequence.take().unwrap();
     pass.order = Some([a].into());
     assert_eq!(show(&mut renderer, &pass), (RED, 2, 0));
+    assert_eq!(show(&mut renderer, &pass), (RED, 2, 2));
+    renderer.upload_encoded(&gpu, other, place, &both).unwrap();
     assert_eq!(show(&mut renderer, &pass), (RED, 2, 2));
     pass.order = None;
     pass.sequence = Some(order);
@@ -1201,4 +1212,133 @@ fn vs_program(v: VertexOutput) -> VertexOutput {
             }
         }
     }
+}
+
+/// Chunks come, go and change while a sequence is kept. Whatever happened, it
+/// draws just what a pass draws that starts anew.
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_kept_sequence_follows_what_changes() {
+    let gpu = Gpu::headless().unwrap();
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    // Small pages, so that chunks change pages too.
+    let mut renderer = flat_renderer_of(&gpu, CullMode::Auto, 1 << 16);
+    let mut some = 349u32;
+    let mut random = move |below: u32| {
+        some = some.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (some >> 16) % below
+    };
+    // Every draw adds a little to where it is, so none is missed, whatever the
+    // order.
+    let add = BlendComponent {
+        src_factor: BlendFactor::One,
+        dst_factor: BlendFactor::One,
+        operation: BlendOperation::Add,
+    };
+    let program = |tint: &str| VoxelProgram {
+        cull: None,
+        depth_write: false,
+        any_order: true,
+        blend: vec![Some(BlendState {
+            color: add,
+            alpha: add,
+        })],
+        ..VoxelProgram::wgsl(format!(
+            "@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> {{ return in.custom * {tint}; }}"
+        ))
+    };
+    let chunk = |at: u32| ChunkKey::new(GRID, IVec3::new(at as i32, 0, 0));
+    const CHUNKS: u32 = 60;
+    let upload = |renderer: &mut VoxelRenderer, at: u32, look: u32| {
+        let layers = [Layer::Opaque, Layer::Cutout].map(|layer| {
+            [0u8, 1, 2].map(|variant| {
+                let spot = (at * 7 + look + u32::from(variant)) % 36;
+                let mut quad = [
+                    (spot % 6) as f32 * 2.0 - 1.0,
+                    (spot / 6) as f32 * 2.0 - 1.0,
+                    4.0,
+                    0.0,
+                ]
+                .map(f32::to_bits);
+                quad[3] = u32::from_le_bytes([1, 1 + variant, 1 + (look % 3) as u8, 1]);
+                let (min, max) = (Vec3::splat(-4.0), Vec3::splat(16.0));
+                // What is out of sight fills the pages.
+                let mut words = quad.to_vec();
+                words.extend([1e6f32.to_bits(); 4].repeat(79));
+                EncodedLayer::new(layer, words, 80, min, max).with_variant(variant)
+            })
+        });
+        let layers: Vec<_> = (layers.into_iter().flatten())
+            .take(1 + (look % 6) as usize)
+            .collect();
+        let place = ChunkPlacement::new(IVec3::ZERO);
+        renderer
+            .upload_encoded(&gpu, chunk(at), place, &layers)
+            .unwrap();
+    };
+    for at in 0..CHUNKS / 2 {
+        upload(&mut renderer, at, at);
+    }
+    let step = |layer, at| DrawStep {
+        chunk: chunk(at),
+        layer,
+        variants: VariantSet::ALL,
+    };
+    let mut lists: [Vec<u32>; 2] = [(0..40).collect(), (10..CHUNKS).collect()];
+    let mut pass = VoxelGeometryPass::new("kept", camera());
+    pass.shading = unlit();
+    pass.targets = vec![target(&color, Some([0.0; 4]))];
+    pass.layers = [
+        Some(program("vec4(1.0, 0.0, 1.0, 1.0)")),
+        Some(program("vec4(0.0, 1.0, 1.0, 1.0)")),
+        None,
+    ];
+    let mut reused = 0;
+    let mut whole = 0;
+    for round in 0..400 {
+        for _ in 0..random(4) {
+            let at = random(CHUNKS);
+            match random(4) {
+                0 => _ = renderer.remove(chunk(at)),
+                _ => upload(&mut renderer, at, random(1000)),
+            }
+        }
+        if random(2) == 0 {
+            for list in &mut lists {
+                for _ in 0..random(3) {
+                    let at = random(list.len() as u32) as usize;
+                    match random(5) {
+                        0 | 1 if list.len() > 20 => _ = list.remove(at),
+                        // It may be there twice.
+                        2 | 3 => list.insert(at, random(CHUNKS)),
+                        _ => list.swap(at, 0),
+                    }
+                }
+            }
+        }
+        let mut order = [(Layer::Opaque, &lists[0]), (Layer::Cutout, &lists[1])];
+        if random(50) == 0 {
+            order.reverse();
+        }
+        let steps = order.map(|(layer, list)| list.iter().map(move |at| step(layer, *at)));
+        pass.sequence = Some(steps.into_iter().flatten().collect());
+        let mut shown = Vec::new();
+        for label in ["kept".to_string(), format!("new {round}")] {
+            pass.label = label;
+            let stats = run(&gpu, &mut renderer, &pass);
+            assert_eq!(stats.records, draws(&stats), "{round}");
+            if shown.is_empty() {
+                reused += stats.reused_draws;
+                whole += draws(&stats);
+            } else {
+                assert_eq!(stats.reused_draws, 0);
+            }
+            let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+            shown.push((draws(&stats), stats.triangles, rgba));
+        }
+        assert!(shown[0] == shown[1], "{round}");
+        assert_ne!(pixel(&shown[0].2, 32, 32), [0; 4]);
+    }
+    assert!(renderer.page_count() > 2);
+    assert!(reused * 10 > whole * 7, "{reused} of {whole}");
 }

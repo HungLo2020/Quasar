@@ -1,5 +1,6 @@
 //! Turns a pass's draws, in their final order, into as few GPU calls as
 //! that order allows.
+use crate::spaces::Spaces;
 use crate::{STREAM_SMOOTH, VoxelRenderer, VoxelStats};
 use quasar_frame::{Gpu, GraphicsResult, error};
 use quasar_voxel::FxHashMap;
@@ -51,14 +52,16 @@ pub(crate) struct Run<P> {
     pub program: P,
     pub stream: u8,
     pub page: u32,
+    /// Its arguments, and how many of them draw something.
     draws: Range<usize>,
+    live: usize,
     triangles: usize,
 }
 
 /// Draws that end up next to each other: their class, stream and page as one
 /// number, in the order of the three.
 #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
-struct Place(u64);
+pub(crate) struct Place(u64);
 
 impl Place {
     fn new(class: u32, stream: u8, page: u32) -> Self {
@@ -95,6 +98,10 @@ pub(crate) struct Runs<P> {
     /// The arguments in a buffer of their own, see
     /// [`keep_args`](Self::keep_args).
     kept: Option<Buffer>,
+    /// Where each draw is, if they can be [changed](Self::patch), and until
+    /// they are all there, how many there were after each step.
+    spaces: Option<Spaces<P>>,
+    ends: Vec<u32>,
 }
 
 impl<P> Default for Runs<P> {
@@ -105,6 +112,8 @@ impl<P> Default for Runs<P> {
             args: Vec::new(),
             loose: Loose::default(),
             kept: None,
+            spaces: None,
+            ends: Vec::new(),
         }
     }
 }
@@ -133,15 +142,17 @@ impl<P> Runs<P> {
         self.args.clear();
         self.loose.clear();
         self.kept = None;
+        self.spaces = None;
+        self.ends.clear();
     }
 
     pub fn draw_count(&self) -> usize {
-        self.args.len()
+        self.runs.iter().map(|run| run.live).sum()
     }
 
-    fn arg_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.args.len() * ARGS_BYTES as usize);
-        for a in &self.args {
+    fn arg_bytes(&self, args: Range<usize>) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(args.len() * ARGS_BYTES as usize);
+        for a in &self.args[args] {
             let words = [
                 a.index_count,
                 a.instance_count,
@@ -209,7 +220,9 @@ impl<P: Copy + PartialEq> Runs<P> {
     fn gather(&mut self) {
         // Its memory serves the next ones.
         let mut loose = std::mem::take(&mut self.loose);
-        if let [(place, program, count)] = loose.places[..] {
+        if let [(place, program, count)] = loose.places[..]
+            && self.spaces.is_none()
+        {
             let drawn = loose.draws.iter().map(|(_, args)| args);
             self.args.extend(drawn.clone());
             self.extend(
@@ -228,6 +241,24 @@ impl<P: Copy + PartialEq> Runs<P> {
         // Where the next draw of each place goes.
         let mut next = vec![0; sorted.len()];
         let mut end = self.args.len();
+        if let Some(spaces) = &mut self.spaces {
+            let mut numbers = vec![0; sorted.len()];
+            for at in sorted {
+                let (place, program, count) = loose.places[at];
+                next[at] = end;
+                (numbers[at], end) = spaces.add(place, program, end, count);
+            }
+            self.args.resize(end, DrawIndexedIndirect::default());
+            for (at, args) in &loose.draws {
+                let to = &mut next[*at as usize];
+                self.args[*to] = *args;
+                spaces.is_at(numbers[*at as usize], *to);
+                *to += 1;
+            }
+            loose.clear();
+            self.loose = loose;
+            return;
+        }
         for at in &sorted {
             next[*at] = end;
             end += loose.places[*at].2;
@@ -256,6 +287,7 @@ impl<P: Copy + PartialEq> Runs<P> {
         match self.runs.last_mut() {
             Some(run) if run.program == program && (run.stream, run.page) == (stream, page) => {
                 run.draws.end += count;
+                run.live += count;
                 run.triangles += triangles;
             }
             last => {
@@ -265,10 +297,122 @@ impl<P: Copy + PartialEq> Runs<P> {
                     stream,
                     page,
                     draws: start..start + count,
+                    live: count,
                     triangles,
                 });
             }
         }
+    }
+
+    /// Leaves room for [patches](Self::patch) between the draws that follow. All
+    /// have to be [loose](Self::push_loose), and those of a layer have to come
+    /// one after the other. Say where each step
+    /// [ends](Self::end_step), and when they are [all there](Self::finish).
+    pub fn leave_room(&mut self) {
+        self.spaces = Some(Spaces::default());
+    }
+
+    pub fn end_step(&mut self) {
+        if let Some(spaces) = &self.spaces {
+            let waiting = self.loose.draws.len() as u32;
+            self.ends.push(spaces.mark() + waiting);
+        }
+    }
+
+    pub fn finish(&mut self) {
+        let Some(mut spaces) = self.spaces.take() else {
+            return;
+        };
+        spaces.finish(&self.ends);
+        self.ends.clear();
+        self.lay_out(&spaces);
+        self.spaces = Some(spaces);
+    }
+
+    /// Makes the runs of draws that have room between them. What is not in
+    /// use draws nothing, so a run can go over it.
+    fn lay_out(&mut self, spaces: &Spaces<P>) {
+        self.runs.clear();
+        for (place, program, draws, live) in spaces.in_use() {
+            let (stream, page) = (place.stream(), place.page());
+            let triangles = self.args[draws.clone()].iter().map(triangles).sum();
+            match self.runs.last_mut() {
+                Some(run) if run.program == program && (run.stream, run.page) == (stream, page) => {
+                    run.draws.end = draws.end;
+                    run.live += live;
+                    run.triangles += triangles;
+                }
+                _ => self.runs.push(Run {
+                    program,
+                    stream,
+                    page,
+                    draws,
+                    live,
+                    triangles,
+                }),
+            }
+        }
+    }
+
+    /// To change some of the steps, if there is room between the draws. When it
+    /// isn't [finished](Patch::finish), the draws are of no use anymore.
+    pub fn patch(&mut self) -> Option<Patch<'_, P>> {
+        let mut spaces = self.spaces.take().filter(|s| !s.is_worn())?;
+        Some(Patch {
+            steps: spaces.begin(),
+            spaces,
+            runs: self,
+            from: 0,
+            added: 0,
+        })
+    }
+}
+
+/// Goes through the steps of [`Runs`] and changes some, see [`Runs::patch`].
+pub(crate) struct Patch<'a, P> {
+    runs: &'a mut Runs<P>,
+    spaces: Spaces<P>,
+    /// The slots of each step before.
+    steps: Vec<Range<u32>>,
+    from: u32,
+    added: usize,
+}
+
+impl<P: Copy + PartialEq> Patch<'_, P> {
+    /// These of the old steps are the next ones.
+    pub fn keep(&mut self, steps: Range<usize>) {
+        self.spaces.keep(&self.steps[steps]);
+    }
+
+    /// Takes out what this old step drew.
+    pub fn free(&mut self, step: usize) {
+        let args = &mut self.runs.args;
+        let clear = |at: usize| args[at] = DrawIndexedIndirect::default();
+        self.spaces.free(self.steps[step].clone(), clear);
+    }
+
+    pub fn start_step(&mut self) {
+        self.from = self.spaces.mark();
+    }
+
+    /// Adds a draw to the step. `None`: there is no room for it.
+    pub fn put(&mut self, class: u32, r: &DrawRecord) -> Option<()> {
+        let place = Place::new(class, r.key.stream, r.page);
+        let at = self.spaces.put(place)?;
+        self.runs.args[at] = draw_args(r);
+        self.added += 1;
+        Some(())
+    }
+
+    pub fn end_step(&mut self) {
+        self.spaces.end_step(self.from);
+    }
+
+    /// Returns how many draws were added.
+    pub fn finish(self) -> usize {
+        self.runs.lay_out(&self.spaces);
+        self.runs.spaces = Some(self.spaces);
+        self.added
     }
 }
 
@@ -346,7 +490,7 @@ impl VoxelRenderer {
         if runs.kept.is_some() || !runs.runs.iter().any(|run| self.batches(run)) {
             return Ok(());
         }
-        let bytes = runs.arg_bytes();
+        let bytes = runs.arg_bytes(0..runs.args.len());
         Self::grow(
             gpu,
             &mut self.run_args,
@@ -367,10 +511,26 @@ impl VoxelRenderer {
     /// when it is made: it holds its arguments even if the commands of the
     /// pass that made it are never submitted.
     pub(crate) fn keep_args<P>(&self, gpu: &Gpu, runs: &mut Runs<P>) {
-        if runs.kept.is_some() || !runs.runs.iter().any(|run| self.batches(run)) {
+        let mut changed = match &mut runs.spaces {
+            Some(spaces) => spaces.take_changed(),
+            None => Vec::new(),
+        };
+        if let Some(buffer) = &runs.kept {
+            // Neighbours go together, also with a few others between them.
+            const BETWEEN: u32 = 64;
+            changed.sort_unstable();
+            for part in changed.chunk_by(|a, b| b - a <= BETWEEN) {
+                let args = part[0] as usize..part[part.len() - 1] as usize + 1;
+                let offset = args.start as u64 * ARGS_BYTES;
+                gpu.queue
+                    .write_buffer(buffer, offset, &runs.arg_bytes(args));
+            }
             return;
         }
-        let bytes = runs.arg_bytes();
+        if !runs.runs.iter().any(|run| self.batches(run)) {
+            return;
+        }
+        let bytes = runs.arg_bytes(0..runs.args.len());
         let size = bytes.len() as u64;
         // `upload_runs` reports what is too large.
         if size > gpu.device.limits().max_buffer_size {
@@ -379,7 +539,7 @@ impl VoxelRenderer {
         let buffer = gpu.device.create_buffer(&BufferDescriptor {
             label: Some("kept voxel draw args"),
             size,
-            usage: BufferUsages::INDIRECT,
+            usage: BufferUsages::INDIRECT | BufferUsages::COPY_DST,
             mapped_at_creation: true,
         });
         // Without it `upload_runs` goes on uploading them.
@@ -420,17 +580,17 @@ impl VoxelRenderer {
                     .pass
                     .multi_draw_indexed_indirect(buffer, offset, count);
                 stats.indirect_batches += 1;
-                stats.batched_draws += args.len();
+                stats.batched_draws += run.live;
             }
             _ => {
-                for a in args {
+                for a in args.iter().filter(|a| a.index_count > 0) {
                     recorder.pass.draw_indexed(
                         a.first_index..a.first_index + a.index_count,
                         a.base_vertex,
                         a.first_instance..a.first_instance + 1,
                     );
                 }
-                stats.direct_draws += args.len();
+                stats.direct_draws += run.live;
             }
         }
         stats.triangles += run.triangles;

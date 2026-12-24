@@ -7,7 +7,9 @@
 //! geometry in one page, then with small pages that the sequence mixes, as a
 //! world does that has streamed for a while, first in exactly that order and
 //! then with `VoxelProgram::any_order`, and last with one step for all of a
-//! chunk's variants. Prints JSON;
+//! chunk's variants. Each case is measured with a new sequence, with that of
+//! the pass before, after one of its chunks was uploaded again, and with one
+//! step less, as while a world streams. Prints JSON;
 //! `--check` fails when the median misses its target or when neighbouring
 //! draws are no longer batched (release builds). See `render_benchmark` for
 //! how the gate treats busy machines.
@@ -48,10 +50,14 @@ fn program(variant: u8) -> VoxelProgram {
 /// What one kind of pass costs, in microseconds.
 struct Cost {
     stats: VoxelStats,
-    /// With a changed sequence.
+    /// With another sequence.
     new: f64,
     /// With the sequence of the pass before.
     kept: f64,
+    /// The same after an upload of one of its chunks.
+    uploaded: f64,
+    /// With one step less than the pass before.
+    shorter: f64,
     frame: f64,
     /// One for each page and variant.
     most_calls: f64,
@@ -81,7 +87,7 @@ fn measure(gpu: &Gpu, case: Case) -> Cost {
         VoxelRenderer::with_vertex_format(gpu, materials, config, format).expect("renderer");
     renderer.set_grid(GRID, GridTransform::default(), 1.0);
     let mut chunks = Vec::new();
-    for i in 0..SIDE * SIDE * SIDE {
+    let upload = |renderer: &mut VoxelRenderer, i: i32| {
         let at = IVec3::new(i % SIDE, i / SIDE % SIDE, i / SIDE / SIDE);
         let key = ChunkKey::new(GRID, at);
         let layers: Vec<EncodedLayer> = (0..VARIANTS)
@@ -94,7 +100,10 @@ fn measure(gpu: &Gpu, case: Case) -> Cost {
         renderer
             .upload_encoded(gpu, key, ChunkPlacement::new(at * 16), &layers)
             .expect("upload");
-        chunks.push(key);
+        key
+    };
+    for i in 0..SIDE * SIDE * SIDE {
+        chunks.push(upload(&mut renderer, i));
     }
     if mixed {
         chunks = (0..chunks.len())
@@ -124,25 +133,30 @@ fn measure(gpu: &Gpu, case: Case) -> Cost {
             variants,
         }
     };
-    let mut steps: Vec<DrawStep> = if case == Case::PerChunk {
+    let steps: Vec<DrawStep> = if case == Case::PerChunk {
         chunks.iter().map(step(VariantSet::ALL)).collect()
     } else {
         (0..VARIANTS)
             .flat_map(|variant| chunks.iter().map(step(variant.into())))
             .collect()
     };
-    let one: Arc<[DrawStep]> = steps.as_slice().into();
-    steps.swap(0, 1);
-    let sequences = [one, steps.into()];
+    let backwards: Vec<DrawStep> = steps.iter().rev().copied().collect();
+    let sequences = [steps, backwards].map(|steps| {
+        let mut shorter = steps.clone();
+        shorter.remove(steps.len() / 3);
+        [steps, shorter].map(Arc::<[DrawStep]>::from)
+    });
 
     let target = OffscreenTarget::new(gpu, 320, 180).expect("target");
-    let mut samples = [Vec::new(), Vec::new()];
+    let mut samples = [const { Vec::new() }; 4];
     let mut frames = Vec::new();
     let mut stats = VoxelStats::default();
-    for frame in 0..100 {
-        // Every other pass finds the sequence changed.
-        let kept = frame % 2;
-        pass.sequence = Some(sequences[frame / 2 % 2].clone());
+    for frame in 0..200 {
+        let kind = frame % 4;
+        pass.sequence = Some(sequences[frame / 4 % 2][kind / 3].clone());
+        if kind == 2 {
+            upload(&mut renderer, frame as i32 * 7);
+        }
         let whole = Instant::now();
         target
             .render(gpu, |gpu, target| {
@@ -153,8 +167,8 @@ fn measure(gpu: &Gpu, case: Case) -> Cost {
                 }];
                 let started = Instant::now();
                 let prepared = renderer.prepare_pass(gpu, &pass)?;
-                if frame >= 10 {
-                    samples[kept].push(started.elapsed().as_secs_f64() * 1e6);
+                if frame >= 12 {
+                    samples[kind].push(started.elapsed().as_secs_f64() * 1e6);
                 }
                 stats = prepared.stats;
                 Ok(vec![prepared.commands])
@@ -165,11 +179,13 @@ fn measure(gpu: &Gpu, case: Case) -> Cost {
     }
     samples.iter_mut().for_each(|s| s.sort_by(f64::total_cmp));
     frames.sort_by(f64::total_cmp);
-    let [new, kept] = samples.map(|s| s[s.len() / 2]);
+    let [new, kept, uploaded, shorter] = samples.map(|s| s[s.len() / 2]);
     Cost {
         stats,
         new,
         kept,
+        uploaded,
+        shorter,
         frame: frames[frames.len() / 2],
         most_calls: (renderer.page_count() * usize::from(VARIANTS)) as f64,
     }
@@ -203,12 +219,17 @@ fn main() {
             ),
             Metric::timed("gathered_prepare_new_median_us", gathered.new, None),
             Metric::timed("gathered_prepare_median_us", gathered.kept, most(1500.0)),
+            Metric::timed("gathered_uploaded_median_us", gathered.uploaded, None),
+            Metric::timed("gathered_shorter_median_us", gathered.shorter, None),
             Metric::exact(
                 "per_chunk_calls",
                 calls(&per_chunk),
                 most(per_chunk.most_calls),
             ),
             Metric::timed("per_chunk_prepare_new_median_us", per_chunk.new, None),
+            Metric::timed("per_chunk_prepare_median_us", per_chunk.kept, None),
+            Metric::timed("per_chunk_uploaded_median_us", per_chunk.uploaded, None),
+            Metric::timed("per_chunk_shorter_median_us", per_chunk.shorter, None),
         ]
     };
     let report = MicroGate::default().run(check, &mut measure);
