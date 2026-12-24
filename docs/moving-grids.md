@@ -50,7 +50,8 @@ blocks, unless you set `Body::mass`.
 
 Characters can walk around on a moving ship. They stay upright, so a tilted deck is
 a slope. To make the camera turn with the ship, add `CharacterState::turned` to
-its heading.
+its heading. A [`Seat`](physics.md#seats) as a child of the ship holds a pilot in
+place.
 
 A door, crane or rotor is another grid below the ship in the scene, with its own
 `Body` and a `Joint`. Joints handle a heavy load at the end of a light arm badly:

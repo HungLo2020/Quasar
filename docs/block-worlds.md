@@ -202,6 +202,8 @@ by `version` and ask `changed_since` which chunks to look at again.
 A `VoxelOutline` on the world's entity, or on a child of it, draws a wireframe
 around a range of blocks. `VoxelOutline::around(cell)` fits one block.
 
+To let players sit on a block, such as a cushion, spawn a [`Seat`](physics.md#seats) at it when one is used.
+
 ## Saving what was built
 
 A world that is `Persistent` is saved with the rest of the game: see [scenes,

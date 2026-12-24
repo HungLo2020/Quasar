@@ -9,10 +9,10 @@ description = "What makes quasar-components work in a game on quasar-runtime: ph
 
 [features]
 default = []
-# `Body`, `Collider`, `Character`, `Joint`...
+# `Body`, `Collider`, `Character`, `Joint`, `Seat`... and `ChaseCamera` in 3D.
 physics-2d = ["physics", "quasar-physics/dim2", "quasar-nav?/crowd2d"]
 physics-3d = ["physics", "quasar-physics/dim3", "quasar-nav?/crowd3d"]
-# `Vehicle`, `Wheel`, `Seat` and `ChaseCamera`.
+# `Vehicle` and `Wheel`.
 vehicles = ["physics-3d", "quasar-physics/vehicles"]
 # What both have in common; does nothing alone.
 physics = [
@@ -201,6 +201,10 @@ required-features = ["navigation", "particles", "physics-3d", "save-tools", "vox
 [[test]]
 name = "multiplayer"
 required-features = ["multiplayer", "physics-3d", "tilemap", "voxel"]
+
+[[test]]
+name = "seats"
+required-features = ["physics-2d", "physics-3d", "voxel"]
 
 [[test]]
 name = "vehicles"
