@@ -1,8 +1,9 @@
 //! Light per cell for uploaded geometry ([`VoxelRenderer::set_chunk_light`])
 //! and for other grids ([`VoxelRenderer::set_light_reaches`]).
+use crate::upload::send;
 use crate::view::View;
 use crate::{ChunkKey, VoxelRenderer};
-use quasar_frame::{Gpu, GraphicsResult, error};
+use quasar_frame::{Gpu, GraphicsResult, StagingBatch, error};
 use quasar_math::{DMat3, DVec3, IVec3, Vec3};
 use quasar_voxel::{FxHashMap, GridId, GridTransform, LightBrick};
 use std::collections::HashMap;
@@ -175,8 +176,14 @@ impl CellLights {
         }
     }
 
-    /// Makes the buffer hold `words` words.
-    fn make_room(&mut self, gpu: &Gpu, words: u32) -> GraphicsResult<()> {
+    /// Makes the buffer hold `words` words. What it has is copied over at once,
+    /// or in `staged`.
+    fn make_room(
+        &mut self,
+        gpu: &Gpu,
+        staged: Option<&mut StagingBatch>,
+        words: u32,
+    ) -> GraphicsResult<()> {
         let need = u64::from(words) * 4;
         let have = self.buffer.as_ref().map_or(0, |b| b.size());
         if need <= have {
@@ -193,7 +200,9 @@ impl CellLights {
             usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        if let Some(old) = &self.buffer {
+        if let (Some(old), Some(staged)) = (&self.buffer, staged) {
+            staged.copy(old, &buffer, have);
+        } else if let Some(old) = &self.buffer {
             let mut encoder = gpu.encoder("voxel cell light");
             encoder.copy_buffer_to_buffer(old, 0, &buffer, 0, have);
             gpu.queue.submit([encoder.finish()]);
@@ -207,7 +216,13 @@ impl VoxelRenderer {
     /// Gives the view of the pass room for its [head](CellLights::head), if it
     /// needs one. The first view has that before the light of the chunks.
     /// Returns whether the buffer is another one now.
-    pub(crate) fn make_room_for_reaches(&mut self, gpu: &Gpu) -> GraphicsResult<bool> {
+    pub(crate) fn make_room_for_reaches(
+        &mut self,
+        gpu: &Gpu,
+        uploads: &mut StagingBatch,
+    ) -> GraphicsResult<bool> {
+        // The game may have encoded the uploads of this frame before.
+        let mut staged = self.staged.is_some().then_some(uploads);
         let lights = &mut self.cell_lights;
         if lights.reaches.is_empty() || self.view.reaches.is_some() && lights.end >= HEAD {
             return Ok(false);
@@ -215,11 +230,11 @@ impl VoxelRenderer {
         let had = lights.buffer.clone();
         let mut end = lights.end.max(HEAD);
         if self.view.reaches.is_none() {
-            lights.make_room(gpu, end.saturating_add(HEAD))?;
+            lights.make_room(gpu, staged.take(), end.saturating_add(HEAD))?;
             View::own(&mut self.view).reaches = Some(end);
             end += HEAD;
         } else {
-            lights.make_room(gpu, end)?;
+            lights.make_room(gpu, staged.take(), end)?;
         }
         lights.end = end;
         Ok(had != lights.buffer)
@@ -263,7 +278,7 @@ impl VoxelRenderer {
                     None => {
                         let first = lights.end.max(HEAD);
                         let had = lights.buffer.clone();
-                        lights.make_room(gpu, first.saturating_add(size))?;
+                        lights.make_room(gpu, self.staged.as_mut(), first.saturating_add(size))?;
                         lights.end = first + size;
                         if had != lights.buffer {
                             self.resources_generation += 1;
@@ -285,7 +300,7 @@ impl VoxelRenderer {
         bytes.extend(light.words().iter().flat_map(|w| w.to_ne_bytes()));
         if let Some(buffer) = &lights.buffer {
             let at = u64::from(slot.first) * 4;
-            gpu.queue.write_buffer(buffer, at, bytes);
+            send(gpu, &mut self.staged, buffer, at, bytes);
         }
         self.point_to_light(key);
         Ok(())

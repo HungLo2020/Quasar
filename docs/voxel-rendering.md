@@ -172,6 +172,26 @@ terrain keeps the built-in format.
 `upload` encodes on the calling thread. To do it on your meshing threads, call
 `VoxelVertexFormat::encode_mesh` there and pass the result to `upload_encoded`.
 
+### Submitting on another thread
+
+`upload` and `set_chunk_light` normally hand their data to the queue at once. While
+another thread is submitting, the queue is locked and the call waits for it, which can
+take milliseconds. If your game records frames on one thread and submits on another,
+set `VoxelRendererConfig::staged_uploads`. The uploads then collect until you encode
+them, once a frame:
+
+<!-- sample: let (gpu, renderer): (&quasar::frame::Gpu, &mut quasar::render_voxel::VoxelRenderer) = todo!(); let mut commands: Vec<quasar::gal::CommandBuffer> = vec![]; -->
+```rust
+// After the uploads of this frame, before its voxel passes:
+let mut encoder = gpu.encoder("chunk uploads");
+renderer.encode_uploads(&mut encoder);
+commands.push(encoder.finish());
+```
+
+Always submit these commands, and before the passes. If they get lost, the chunks in
+them have no geometry until you upload them again. Quasar's own renderer uploads and
+submits on one thread, so it doesn't need this.
+
 ### Your own shaders
 
 `VoxelPassOptions::programs` replaces the fragment shader of a layer in the normal pass.

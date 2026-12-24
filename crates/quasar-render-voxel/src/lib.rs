@@ -80,7 +80,7 @@ pub use variant_set::VariantSet;
 use color::CullCache;
 use grids::GridSlot;
 use pipelines::{Extras, PassKind};
-use quasar_frame::{Gpu, GraphicsResult, error, validation_scope as checked};
+use quasar_frame::{Gpu, GraphicsResult, StagingBatch, error, validation_scope as checked};
 use quasar_math::{DMat4, DVec3, IVec3, Mat4, Vec3};
 use quasar_voxel::{FxHashMap, GridId};
 use quasar_voxel_view::{DrawList, PagedArena};
@@ -255,6 +255,8 @@ pub struct VoxelRenderer {
     resources_generation: u64,
     retirement: retire::Retirement,
     upload_scratch: Vec<u8>,
+    /// With [`VoxelRendererConfig::staged_uploads`].
+    staged: Option<StagingBatch>,
     visible_filters: HashMap<GridId, std::collections::HashSet<IVec3>>,
     /// Bumped whenever draw records or visibility filters change.
     draw_version: u64,
@@ -533,6 +535,7 @@ impl VoxelRenderer {
             resources_generation: 1,
             retirement: retire::Retirement::default(),
             upload_scratch: Vec::new(),
+            staged: config.staged_uploads.then(|| StagingBatch::new(gpu)),
             visible_filters: HashMap::new(),
             draw_version: 0,
             cull_cache: None,

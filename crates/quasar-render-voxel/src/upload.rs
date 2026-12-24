@@ -5,7 +5,7 @@ use crate::{
     ChunkKey, ChunkPlacement, EncodedLayer, STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED,
     STREAM_SMOOTH, UploadStats, VoxelRenderer, VoxelVertexFormat, encoded,
 };
-use quasar_frame::{Gpu, GraphicsResult, error};
+use quasar_frame::{Gpu, GraphicsResult, StagingBatch, error};
 use quasar_math::{IVec3, Vec3};
 use quasar_voxel::{Face as VoxelFace, Layer};
 use quasar_voxel_mesh::{
@@ -77,7 +77,38 @@ fn listed_order(r: &DrawRecord) -> (Layer, u8, u8, usize) {
     (k.layer, k.variant, k.stream, facing)
 }
 
+/// Uploads now, or with the next [`VoxelRenderer::encode_uploads`].
+pub(crate) fn send(
+    gpu: &Gpu,
+    staged: &mut Option<StagingBatch>,
+    buffer: &Buffer,
+    offset: u64,
+    bytes: &[u8],
+) {
+    match staged {
+        Some(staged) => staged.write(buffer, offset, bytes),
+        None => gpu.queue.write_buffer(buffer, offset, bytes),
+    }
+}
+
 impl VoxelRenderer {
+    /// Encodes the uploads since the last call, with
+    /// [`VoxelRendererConfig::staged_uploads`]. Returns their bytes.
+    ///
+    /// Call it once a frame, after the uploads, and submit `encoder` before
+    /// the passes that draw them. It has to be submitted: chunks whose upload
+    /// is lost have no geometry until they are uploaded again.
+    ///
+    /// [`VoxelRendererConfig::staged_uploads`]: crate::VoxelRendererConfig::staged_uploads
+    pub fn encode_uploads(&mut self, encoder: &mut CommandEncoder) -> usize {
+        let Some(staged) = &mut self.staged else {
+            return 0;
+        };
+        let bytes = staged.len();
+        staged.encode(encoder);
+        bytes
+    }
+
     pub(crate) fn encode_custom(format: &VoxelVertexFormat, quad: &Quad, words: &mut Vec<u32>) {
         let start = words.len();
         (format.encode)(quad, words);
@@ -120,8 +151,13 @@ impl VoxelRenderer {
             }));
         }
         let buffer = s.buffer(allocation.page);
-        gpu.queue
-            .write_buffer(buffer, allocation.range.offset, bytes);
+        send(
+            gpu,
+            &mut self.staged,
+            buffer,
+            allocation.range.offset,
+            bytes,
+        );
         Ok(allocation)
     }
 

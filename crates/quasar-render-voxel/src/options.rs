@@ -36,6 +36,13 @@ pub struct VoxelRendererConfig {
     ///
     /// [`VoxelRenderer::upload_encoded`]: crate::VoxelRenderer::upload_encoded
     pub face_groups: bool,
+    /// Collect the geometry and light of chunks until the game calls
+    /// [`VoxelRenderer::encode_uploads`], for a game that submits on another
+    /// thread than it uploads on. By default each upload goes to the queue at
+    /// once, and waits while another thread submits. Default `false`.
+    ///
+    /// [`VoxelRenderer::encode_uploads`]: crate::VoxelRenderer::encode_uploads
+    pub staged_uploads: bool,
 }
 
 impl Default for VoxelRendererConfig {
@@ -45,6 +52,7 @@ impl Default for VoxelRendererConfig {
             max_lights: 64,
             cull: CullMode::Auto,
             face_groups: false,
+            staged_uploads: false,
         }
     }
 }

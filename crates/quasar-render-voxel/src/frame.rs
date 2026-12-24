@@ -43,7 +43,7 @@ impl VoxelRenderer {
         shading: &VoxelShading,
     ) -> GraphicsResult<()> {
         self.start_view(gpu);
-        let lights_moved = self.make_room_for_reaches(gpu)?;
+        let lights_moved = self.make_room_for_reaches(gpu, uploads)?;
         let view = View::own(&mut self.view);
         // Whether the bind groups of this view are out of date, and of all.
         let (mut moved, mut changed) = (false, lights_moved);

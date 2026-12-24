@@ -7,6 +7,7 @@ use quasar_frame::{Gpu, GraphicsResult, StagingBatch, error};
 use quasar_voxel::FxHashMap;
 use quasar_voxel_view::{DrawIndexedIndirect, DrawRecord};
 use std::ops::Range;
+use vulkanic_gal::util::DeviceExt;
 use vulkanic_gal::*;
 
 /// Bytes of one [`DrawIndexedIndirect`].
@@ -723,13 +724,11 @@ impl VoxelRenderer {
             .flat_map(|quad| indices.0.map(|corner| quad * 4 + corner))
             .flat_map(u32::to_ne_bytes)
             .collect();
-        let buffer = gpu.device.create_buffer(&BufferDescriptor {
+        let buffer = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("voxel quad indices"),
-            size: bytes.len() as u64,
-            usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+            contents: &bytes,
+            usage: BufferUsages::INDEX,
         });
-        gpu.queue.write_buffer(&buffer, 0, &bytes);
         self.quad_indices.insert(indices, (buffer, quads));
         Ok(())
     }

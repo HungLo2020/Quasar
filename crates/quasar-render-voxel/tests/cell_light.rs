@@ -101,6 +101,15 @@ fn key() -> ChunkKey {
 }
 
 fn renderer(gpu: &Gpu, colored: bool, mesh: &MeshBuffers) -> VoxelRenderer {
+    renderer_with(gpu, colored, mesh, VoxelRendererConfig::default())
+}
+
+fn renderer_with(
+    gpu: &Gpu,
+    colored: bool,
+    mesh: &MeshBuffers,
+    config: VoxelRendererConfig,
+) -> VoxelRenderer {
     let white = [vec![255u8; 64]];
     let materials = VoxelMaterials::new(
         gpu,
@@ -110,7 +119,6 @@ fn renderer(gpu: &Gpu, colored: bool, mesh: &MeshBuffers) -> VoxelRenderer {
         MaterialFilter::Nearest,
     )
     .unwrap();
-    let config = VoxelRendererConfig::default();
     let mut renderer = if colored {
         VoxelRenderer::with_vertex_format(gpu, materials, config, colored_light_format())
     } else {
@@ -122,6 +130,13 @@ fn renderer(gpu: &Gpu, colored: bool, mesh: &MeshBuffers) -> VoxelRenderer {
         .upload(gpu, key(), ChunkPlacement::new(IVec3::ZERO), mesh)
         .unwrap();
     renderer
+}
+
+/// The uploads that wait, for before the passes.
+fn uploads(gpu: &Gpu, renderer: &mut VoxelRenderer) -> CommandBuffer {
+    let mut encoder = gpu.encoder("voxel uploads");
+    renderer.encode_uploads(&mut encoder);
+    encoder.finish()
 }
 
 /// A picture of the chunk placed at `place`, from the same side of it.
@@ -363,7 +378,7 @@ fn seen_from_above(gpu: &Gpu, renderer: &mut VoxelRenderer, at: DVec3) -> [u8; 3
         let shading = VoxelShading::default();
         let lighting = Lighting::default();
         let p = renderer.prepare(gpu, target, &camera, lighting, None, &shading, &options)?;
-        Ok(vec![p.commands])
+        Ok(vec![uploads(gpu, renderer), p.commands])
     });
     let rgba = image.unwrap().rgba;
     renderer.wait_and_retire(gpu).unwrap();
@@ -383,6 +398,17 @@ fn above(at: DVec3) -> VoxelCamera {
 #[test]
 #[ignore = "requires Vulkan"]
 fn grids_light_and_shade_each_other_where_they_are() {
+    grids_light_each_other(false);
+}
+
+/// Geometry and light that wait for the game to encode them look the same.
+#[test]
+#[ignore = "requires Vulkan"]
+fn staged_uploads_light_and_shade_the_same() {
+    grids_light_each_other(true);
+}
+
+fn grids_light_each_other(staged: bool) {
     const SHIP: GridId = GridId(9);
     let gpu = Gpu::headless().unwrap();
     // A floor in full daylight, and a ship above it: a plate that lets no
@@ -413,7 +439,11 @@ fn grids_light_and_shade_each_other_where_they_are() {
             |_| true,
             &mut out,
         );
-        renderer(&gpu, false, &out)
+        let config = VoxelRendererConfig {
+            staged_uploads: staged,
+            ..VoxelRendererConfig::default()
+        };
+        renderer_with(&gpu, false, &out, config)
     };
     let plate = |c: IVec3| c.y == 8 && (0..16).contains(&c.x) && (0..16).contains(&c.z);
     let ship_light = |c: IVec3| {
@@ -457,7 +487,8 @@ fn grids_light_and_shade_each_other_where_they_are() {
         };
         let mut encoder = gpu.encoder("uploads");
         let draws = renderer.prepare_draws(&gpu, &mut encoder, &pass, &formats);
-        gpu.queue.submit([encoder.finish()]);
+        gpu.queue
+            .submit([uploads(&gpu, &mut renderer), encoder.finish()]);
         waiting.push(draws.unwrap());
     }
     assert_eq!(look(&mut renderer, spot), [0, 255, 0]);
@@ -519,6 +550,35 @@ fn grids_light_and_shade_each_other_where_they_are() {
     assert!(near(seen, under), "{seen:?} {under:?}");
     renderer.set_chunk_light(&gpu, key, &ship).unwrap();
     renderer.set_light_reaches(vec![only(GRID)]);
+    // More light than the buffer holds, a part of it after draws that wait and
+    // take room of their own. What was there before stays.
+    let mut waiting = Vec::new();
+    for i in 0..120 {
+        let far = ChunkKey::new(SHIP, IVec3::new(100 + i, 0, 0));
+        renderer
+            .set_chunk_light(&gpu, far, &LightBrick::from_fn(16, |_| 0))
+            .unwrap();
+        if i % 7 == 0 {
+            let mut pass = VoxelGeometryPass::new("waits", above(spot));
+            pass.layers[0] = Some(VoxelProgram::wgsl(SHOW_SPOT));
+            let formats = PassFormats {
+                colors: vec![TextureFormat::Rgba8Unorm],
+                depth: None,
+                samples: 1,
+            };
+            let before = uploads(&gpu, &mut renderer);
+            let mut encoder = gpu.encoder("uploads");
+            waiting.push(
+                renderer
+                    .prepare_draws(&gpu, &mut encoder, &pass, &formats)
+                    .unwrap(),
+            );
+            gpu.queue.submit([before, encoder.finish()]);
+        }
+    }
+    let seen = look(&mut renderer, spot);
+    assert!(near(seen, under), "{seen:?} {under:?}");
+    drop(waiting);
     // Where light from outside doesn't get in, lamps don't either.
     let shut = LightBrick::from_fn(16, |c| {
         let word = LightBrick::pack(day(c), 15, floor(c));

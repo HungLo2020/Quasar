@@ -147,6 +147,7 @@ pub struct StagingBatch {
     pool: Arc<StagingPool>,
     /// The ones written so far, and how many bytes of each.
     buffers: Vec<(Buffer, u64)>,
+    /// Each from one of `buffers`.
     copies: Vec<(usize, Copy)>,
 }
 
@@ -159,6 +160,8 @@ enum Copy {
         size: u64,
     },
     Texture(TextureCopy),
+    /// From another buffer.
+    From(Buffer, Buffer, u64),
 }
 
 impl StagingBatch {
@@ -235,6 +238,13 @@ impl StagingBatch {
         Ok(())
     }
 
+    /// Queues a copy of the first `size` bytes of `from` to `to`, after the
+    /// writes so far and before later ones: for a buffer that has to grow.
+    pub fn copy(&mut self, from: &Buffer, to: &Buffer, size: u64) {
+        let copy = Copy::From(from.clone(), to.clone(), size);
+        self.copies.push((0, copy));
+    }
+
     pub fn is_empty(&self) -> bool {
         self.copies.is_empty()
     }
@@ -251,15 +261,22 @@ impl StagingBatch {
             self.pool.lend(encoder, buffer);
         }
         for (from, copy) in self.copies.drain(..) {
-            let staging = &self.buffers[from].0;
-            match copy {
-                Copy::Buffer {
-                    target,
-                    source,
-                    offset,
-                    size,
-                } => encoder.copy_buffer_to_buffer(staging, source, &target, offset, size),
-                Copy::Texture(copy) => copy.encode(encoder, staging),
+            let staging = self.buffers.get(from).map(|(buffer, _)| buffer);
+            match (copy, staging) {
+                (
+                    Copy::Buffer {
+                        target,
+                        source,
+                        offset,
+                        size,
+                    },
+                    Some(staging),
+                ) => encoder.copy_buffer_to_buffer(staging, source, &target, offset, size),
+                (Copy::Texture(copy), Some(staging)) => copy.encode(encoder, staging),
+                (Copy::From(from, to, size), _) => {
+                    encoder.copy_buffer_to_buffer(&from, 0, &to, 0, size);
+                }
+                (_, None) => unreachable!("a write has its buffer"),
             }
         }
         self.buffers.clear();
