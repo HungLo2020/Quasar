@@ -5,7 +5,7 @@ use quasar_components::{
 };
 use quasar_ecs::prelude::*;
 use quasar_math::{DVec3, IVec3, Quat, Vec3};
-use quasar_runtime::{App, TimeSource};
+use quasar_runtime::{App, PostTick, TickEnd, TimeSource};
 use quasar_systems::physics::*;
 use quasar_systems::voxel::*;
 use std::collections::HashMap;
@@ -821,4 +821,34 @@ fn a_fence_is_solid_higher_than_its_block() {
         let high = physics.within(Vec3::new(12.5, 0.65, 4.5), 0.1);
         assert_eq!((low.len(), high.len()), (1, 0), "{is_own}");
     }
+}
+
+/// A game that has nothing for physics to do, or stops it, turns `PostTick`
+/// off.
+#[test]
+fn physics_goes_on_after_its_schedule_was_off() {
+    #[derive(Resource)]
+    struct InUse(bool);
+
+    let mut game = own(Own::floor());
+    game.app
+        .insert_resource(InUse(true))
+        .add_schedule_condition(PostTick, |used: Res<InUse>| used.0)
+        .add_schedule_condition(TickEnd, |used: Res<InUse>| used.0);
+    let (cube, gone) = (game.cube(0.5, 6.0, 0.5), game.cube(4.5, 0.4, 0.5));
+    game.app.run_ticks(5);
+    game.app.world_mut().resource_mut::<InUse>().0 = false;
+    let at = game.at(cube);
+    // Frames forget what was removed.
+    game.app.world_mut().despawn(gone);
+    for _ in 0..20 {
+        game.app.update();
+    }
+    assert_eq!(game.at(cube), at);
+    let new = game.cube(4.5, 6.0, 0.5);
+    game.app.world_mut().resource_mut::<InUse>().0 = true;
+    game.app.run_ticks(80);
+    // The one that is gone isn't in the way.
+    near(game.at(cube).y, 0.4, 0.02);
+    near(game.at(new).y, 0.4, 0.02);
 }

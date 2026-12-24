@@ -5,10 +5,10 @@ use crate::input::Input as InputResource;
 use quasar_ecs::message::{MessageRegistry, message_update_system};
 use quasar_ecs::prelude::*;
 use quasar_ecs::schedule::{
-    InternedScheduleLabel, ScheduleConfigs, ScheduleLabel, SingleThreadedExecutor,
+    InternedScheduleLabel, ScheduleConfigs, ScheduleLabel, SingleThreadedExecutor, SystemCondition,
 };
 use quasar_ecs::states;
-use quasar_ecs::system::ScheduleSystem;
+use quasar_ecs::system::{ReadOnlySystem, RunSystemError, ScheduleSystem};
 use quasar_input::FrameInput;
 use std::any::{TypeId, type_name};
 use std::collections::{HashMap, HashSet};
@@ -269,11 +269,15 @@ pub struct App {
     plugins: Vec<Box<dyn Plugin>>,
     modes: HashMap<InternedScheduleLabel, ScheduleMode>,
     ordered_next: HashMap<InternedScheduleLabel, u32>,
+    /// Schedules only run when all of theirs are true.
+    conditions: HashMap<InternedScheduleLabel, Vec<Condition>>,
     started: bool,
     shut_down: bool,
     last_instant: Option<Instant>,
     tick_input: TickInput,
 }
+
+type Condition = Box<dyn ReadOnlySystem<In = (), Out = bool>>;
 
 /// Presses and other one-frame input waiting for the next tick: at a tick
 /// rate below the frame rate most frames run no tick, and a press in one of
@@ -316,6 +320,7 @@ impl App {
             plugins: Vec::new(),
             modes: HashMap::new(),
             ordered_next: HashMap::new(),
+            conditions: HashMap::new(),
             started: false,
             shut_down: false,
             last_instant: None,
@@ -466,6 +471,53 @@ impl App {
         self
     }
 
+    /// Runs a schedule only while `condition` is true, whoever added its
+    /// systems: `app.add_schedule_condition(PostTick, in_state(Playing))`. It
+    /// is looked at once, each time before the schedule would run. With
+    /// several, all have to be true.
+    ///
+    /// Everything in the schedule stops, also what [`Plugin`]s do there: in
+    /// [`PostTick`] and [`TickEnd`] that is physics and the places of things
+    /// in the world. When it runs again, its systems see what changed since,
+    /// but not messages and `RemovedComponents` that are gone by then.
+    ///
+    /// For the schedules that the app runs itself, from [`Startup`] to
+    /// [`Shutdown`], not for `OnEnter` and `OnExit` or those that a game runs
+    /// with `world.run_schedule`.
+    pub fn add_schedule_condition<M>(
+        &mut self,
+        label: impl ScheduleLabel,
+        condition: impl SystemCondition<M>,
+    ) -> &mut Self {
+        let mut condition: Condition = Box::new(IntoSystem::into_system(condition));
+        condition.initialize(&mut self.world);
+        let all = self.conditions.entry(label.intern()).or_default();
+        all.push(condition);
+        self
+    }
+
+    /// Runs a schedule, if its conditions are true.
+    pub(crate) fn run_schedule(&mut self, label: impl ScheduleLabel) {
+        if !self.conditions.is_empty()
+            && let Some(conditions) = self.conditions.get_mut(&label.intern())
+        {
+            let mut is_due = true;
+            for condition in conditions {
+                // Each is asked, so that each sees every change.
+                is_due &= match condition.run((), &mut self.world) {
+                    Ok(is_true) => is_true,
+                    // It asks for something that isn't there, as in `run_if`.
+                    Err(RunSystemError::Skipped(_)) => false,
+                    Err(error) => panic!("the condition of {label:?}: {error}"),
+                };
+            }
+            if !is_due {
+                return;
+            }
+        }
+        self.world.run_schedule(label);
+    }
+
     /// Adds a plugin, or a tuple of plugins. One of the same type and
     /// [`Plugin::name`] as an earlier one is skipped, so several plugins can
     /// add what they all need. Function pointers and closures that captured
@@ -607,7 +659,7 @@ impl App {
                 plugin.finish(self);
             }
         }
-        self.world.run_schedule(Startup);
+        self.run_schedule(Startup);
         states::apply(&mut self.world);
     }
 
@@ -647,7 +699,7 @@ impl App {
             time.delta = elapsed;
             time.elapsed += elapsed;
         }
-        self.world.run_schedule(Input);
+        self.run_schedule(Input);
         states::apply(&mut self.world);
         let due = if self.world.contains_resource::<FramePlanner>() {
             self.world
@@ -744,18 +796,18 @@ impl App {
     /// The second half of a frame without `Render` (the windowed runner calls
     /// [`App::render`] separately).
     pub fn end_frame_without_render(&mut self) {
-        self.world.run_schedule(PreFrame);
-        self.world.run_schedule(Frame);
+        self.run_schedule(PreFrame);
+        self.run_schedule(Frame);
         states::apply(&mut self.world);
         self.keep_input_for_tick();
-        self.world.run_schedule(Extract);
+        self.run_schedule(Extract);
         // Not in `render`, which a hidden window skips.
         self.world.clear_trackers();
     }
 
     /// Runs the `Render` schedule.
     pub fn render(&mut self) {
-        self.world.run_schedule(Render);
+        self.run_schedule(Render);
     }
 
     /// Runs exactly one fixed tick (`PreTick`, `FixedTick`, `PostTick`)
@@ -764,12 +816,12 @@ impl App {
     pub fn fixed_tick(&mut self) {
         self.startup();
         self.world.resource_mut::<Clock>().begin_tick();
-        self.world.run_schedule(PreTick);
-        self.world.run_schedule(FixedTick);
-        self.world.run_schedule(PostTick);
-        self.world.run_schedule(TickEnd);
+        self.run_schedule(PreTick);
+        self.run_schedule(FixedTick);
+        self.run_schedule(PostTick);
+        self.run_schedule(TickEnd);
         states::apply(&mut self.world);
-        self.world.run_schedule(AfterTick);
+        self.run_schedule(AfterTick);
     }
 
     /// Runs one fixed tick for a game that has no frames (lock-step sessions,
@@ -789,9 +841,9 @@ impl App {
     /// clock is frozen). The tick counter does not advance.
     pub fn frozen_tick(&mut self) {
         self.startup();
-        self.world.run_schedule(FrozenTick);
+        self.run_schedule(FrozenTick);
         states::apply(&mut self.world);
-        self.world.run_schedule(AfterTick);
+        self.run_schedule(AfterTick);
     }
 
     /// Runs `n` fixed ticks.
@@ -819,6 +871,6 @@ impl App {
             return;
         }
         self.shut_down = true;
-        self.world.run_schedule(Shutdown);
+        self.run_schedule(Shutdown);
     }
 }

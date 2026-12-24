@@ -58,6 +58,24 @@ There are a few more for special cases: `AfterTick` runs after each tick, when
 physics and all commands are done. `FrozenTick` replaces the tick while the
 clock is stopped. `Suspend` runs before the window is destroyed.
 
+### Turning a schedule off
+
+A server whose levels are empty, or whose only player paused, has nothing for physics to
+do. `add_schedule_condition` stops a whole schedule while a condition is false, also the
+systems that plugins added to it:
+
+<!-- sample: #[derive(Resource)] struct InUse(bool); -->
+```rust
+app.add_schedule_condition(PostTick, |used: Res<InUse>| used.0);
+```
+
+The condition is an ordinary run condition, such as `in_state(Screen::Playing)`, and is looked
+at once each time. While `PostTick` is off, physics stops and `GlobalTransform` stays as it
+was. To pause the whole game, [stop the clock](#the-clock) instead. When a schedule runs again,
+its systems see what changed since, but not messages and `RemovedComponents` that are gone by
+then. The condition holds for the schedules in the table above and the special ones, not for
+`OnEnter` and `OnExit`.
+
 ### Tick or frame?
 
 Put a system in `FixedTick` if it changes the simulation: movement, damage,

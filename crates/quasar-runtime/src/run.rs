@@ -259,8 +259,8 @@ mod desktop {
         }
 
         fn suspended(&mut self, _context: &mut AppContext<'_>) -> Result<(), WindowedError> {
+            self.app.run_schedule(Suspend);
             let world = self.app.world_mut();
-            world.run_schedule(Suspend);
             world.remove_resource::<PrimaryWindow>();
             Ok(())
         }

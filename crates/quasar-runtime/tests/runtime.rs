@@ -614,3 +614,31 @@ fn a_speed_changes_when_ticks_come_and_nothing_else() {
         assert!(clock.interpolation().is_finite());
     }
 }
+
+#[test]
+fn a_schedule_runs_only_while_all_of_its_conditions_are_true() {
+    #[derive(Resource)]
+    struct InUse(bool);
+
+    let mut app = App::new();
+    app.init_resource::<Log>()
+        .insert_resource(InUse(false))
+        .add_systems(FixedTick, logger("fixed"))
+        .add_systems(PostTick, logger("post"))
+        .add_schedule_condition(PostTick, |used: Res<InUse>| used.0)
+        .add_schedule_condition(PostTick, |clock: Res<Clock>| clock.tick() != 3)
+        // Added later, by somebody else.
+        .add_systems(PostTick, |changed: Res<InUse>, mut log: ResMut<Log>| {
+            log.0.push(format!("changed: {}", changed.is_changed()));
+        });
+    app.run_ticks(1);
+    assert_eq!(log(&app), ["fixed"]);
+    app.world_mut().resource_mut::<InUse>().0 = true;
+    app.set_schedule_mode(PostTick, ScheduleMode::SingleThreaded);
+    app.run_ticks(3);
+    let mut seen = log(&app)[1..].to_vec();
+    seen.retain(|s| s != "post");
+    let expected = ["fixed", "changed: true", "fixed", "fixed", "changed: false"];
+    assert_eq!(seen, expected);
+    assert_eq!(log(&app).iter().filter(|s| *s == "post").count(), 2);
+}

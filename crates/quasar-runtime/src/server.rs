@@ -621,7 +621,7 @@ impl Loop<'_> {
                 work.more = false;
                 work.passes += 1;
             }
-            self.app.world_mut().run_schedule(BetweenTicks);
+            self.app.run_schedule(BetweenTicks);
             let more = self.app.world().resource::<BetweenTicksWork>().more;
             let planned = self.next_tick;
             self.keep_pace();
@@ -690,7 +690,7 @@ impl Loop<'_> {
             }
             match stage {
                 LoopStage::Input => {
-                    self.app.world_mut().run_schedule(Input);
+                    self.app.run_schedule(Input);
                     quasar_ecs::states::apply(self.app.world_mut());
                 }
                 LoopStage::Ticks => self.ticks(run),
