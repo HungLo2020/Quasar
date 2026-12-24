@@ -4143,7 +4143,6 @@ version = "0.2.100"
 dependencies = [
  "quasar-math",
  "serde",
- "serde_json",
 ]
 
 [[package]]

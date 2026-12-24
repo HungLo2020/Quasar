@@ -31,12 +31,14 @@ What is a file and what is code:
 
 * [scenes/planet.scene.json](scenes/planet.scene.json): the land without an end
   (`Terrain`, `Foliage`), the sky with a sun and two moons (`Sky`, `DayTime`,
-  `Weather`), the sea (`Water`), and the player.
+  `Atmosphere`), the sea (`Water`), and the player.
 * [assets/planet.values.json](assets/planet.values.json): what one number, `life`,
   changes, and when. [src/values.rs](src/values.rs) runs it.
 * [assets/grounds.json](assets/grounds.json) and [assets/plants.json](assets/plants.json):
   the kinds of ground and plants, and where they are.
   [generate.py](assets/generate.py) draws the pictures.
+* [assets/weather.json](assets/weather.json): the kinds of weather.
+  [src/weather.rs](src/weather.rs) picks one after the other and blends between them.
 * [src/land.rs](src/land.rs): the shape of the hills, basins and craters.
 * [src/lib.rs](src/lib.rs): walking, driving, flying, digging, machines and rafts.
 

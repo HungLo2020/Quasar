@@ -1,5 +1,5 @@
-//! What a sky looks like at any hour, in any weather.
-use crate::weather::WeatherKind;
+//! What a sky looks like at any hour, with anything in the air.
+use crate::atmosphere::Atmosphere;
 use quasar_math::Vec3;
 use serde::{Deserialize, Serialize};
 
@@ -52,7 +52,7 @@ impl Default for SkyBody {
 
 /// The sky around the whole scene: it colors the background, and lights
 /// everything with its sun and moon. [`SkyNow::at`] tells what it looks like at
-/// an hour, in some weather.
+/// an hour, with something in the air.
 ///
 /// The first of its bodies that is above the horizon and gives light casts
 /// the shadows.
@@ -67,7 +67,7 @@ pub struct Sky {
     pub bodies: Vec<SkyBody>,
     /// How many stars are seen at night, from 0 to 1.
     pub stars: f32,
-    /// How much of it clouds cover, from 0 to 1. Weather adds to it.
+    /// How much of it clouds cover, from 0 to 1. An [`Atmosphere`] adds to it.
     pub clouds: f32,
     /// The color of clouds in full light.
     pub cloud_color: [f32; 3],
@@ -194,8 +194,8 @@ pub struct SkyNow {
     pub turn: f32,
     /// 1 at day and 0 at night.
     pub daylight: f32,
-    /// The weather, for what falls.
-    pub weather: Option<WeatherKind>,
+    /// What is in the air, for what falls.
+    pub air: Option<Atmosphere>,
     pub roofs: bool,
     /// Where the wind blows to.
     pub wind: [f32; 2],
@@ -204,10 +204,10 @@ pub struct SkyNow {
 }
 
 impl SkyNow {
-    /// The sky at an hour, in some weather.
-    pub fn at(sky: &Sky, hour: f32, weather: Option<&WeatherKind>, flash: f32) -> Self {
-        let clear = WeatherKind::default();
-        let w = weather.unwrap_or(&clear);
+    /// The sky at an hour, with what is in the air.
+    pub fn at(sky: &Sky, hour: f32, air: Option<&Atmosphere>) -> Self {
+        let clear = Atmosphere::default();
+        let w = air.unwrap_or(&clear);
         let turn = sky.turn.to_radians();
         let places: Vec<Vec3> = sky
             .bodies
@@ -253,8 +253,8 @@ impl SkyNow {
             w.haze[3].clamp(0.0, 1.0),
         );
         let thick = |d: f32| if d > 0.0 { 1.0 / d } else { 0.0 };
-        let air = thick(sky.haze) + thick(w.sight);
-        let flash = flash.clamp(0.0, 1.0);
+        let hazy = thick(sky.haze) + thick(w.sight);
+        let flash = w.flash.clamp(0.0, 1.0);
         let bright = flash * flash * 0.8;
         let mut ambient = grey(ambient, 0.3).map(|c| c + bright * 0.6);
         haze = haze.map(|c| c + bright * 0.5);
@@ -305,7 +305,7 @@ impl SkyNow {
             horizon,
             ambient,
             haze,
-            sight: if air > 0.0 { 1.0 / air } else { 0.0 },
+            sight: if hazy > 0.0 { 1.0 / hazy } else { 0.0 },
             bodies: bodies.collect(),
             light,
             shadows: sky.shadows,
@@ -320,9 +320,9 @@ impl SkyNow {
             picture_light: light_now.min(1.5),
             turn,
             daylight: day + sunset * 0.5,
-            weather: weather.cloned(),
-            roofs: true,
-            wind: [0.0; 2],
+            air: air.cloned(),
+            roofs: w.roofs,
+            wind: air.map_or([0.0; 2], |a| a.wind),
             time: 0.0,
         }
     }
@@ -336,7 +336,7 @@ mod tests {
     fn a_whole_day_has_no_jumps() {
         let sky = Sky::default();
         let of = |hour: f32| {
-            let now = SkyNow::at(&sky, hour, None, 0.0);
+            let now = SkyNow::at(&sky, hour, None);
             let light = now
                 .light
                 .map_or(Vec3::ZERO, |l| Vec3::from(l.color) * l.intensity);
@@ -357,8 +357,8 @@ mod tests {
             }
             before = next;
         }
-        let noon = SkyNow::at(&sky, 12.0, None, 0.0);
-        let midnight = SkyNow::at(&sky, 0.0, None, 0.0);
+        let noon = SkyNow::at(&sky, 12.0, None);
+        let midnight = SkyNow::at(&sky, 0.0, None);
         let light = |s: &SkyNow| s.light.unwrap().intensity;
         assert!(light(&noon) > 1.3 && light(&midnight) < 0.3);
         assert!(noon.stars == 0.0 && midnight.stars > 0.5);

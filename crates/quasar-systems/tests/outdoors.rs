@@ -2,8 +2,8 @@
 //! origin that moves.
 use quasar_components::physics::{Body, Collider};
 use quasar_components::{
-    Camera, ComponentsPlugin, Floats, Foliage, InLevel, InLiquid, Level, MovingOrigin, Origins,
-    Transform, Water, Weather, Wind,
+    Atmosphere, Camera, ComponentsPlugin, Floats, Foliage, InLevel, InLiquid, Level, MovingOrigin,
+    Origins, Transform, Water, Wind,
 };
 use quasar_ecs::system::SystemState;
 use quasar_math::{DVec3, Vec3};
@@ -42,18 +42,19 @@ fn every_level_has_a_land_a_sea_and_a_sky_of_its_own() {
     let mut app = app();
     let world = app.world_mut();
     let moon = world.spawn((Level::new("moon"), Transform::IDENTITY)).id();
-    let weather = |from: f32| {
-        let mut storm = Weather::new("storm");
-        storm.wind_from = from;
-        storm
+    let windy = |wind| {
+        Atmosphere(quasar_outdoors::Atmosphere {
+            wind,
+            ..Default::default()
+        })
     };
     // Land at 0 and a sea at 5 here; land at 20 and no sea there.
     world.spawn((Terrain::default(), Transform::IDENTITY));
     world.spawn((Water::sea(), Transform::from_xyz(0.0, 5.0, 0.0)));
-    world.spawn(weather(0.0));
+    world.spawn(windy([0.0, 14.0]));
     let up = Transform::from_xyz(0.0, 20.0, 0.0);
     world.spawn((Terrain::default(), up, ChildOf(moon)));
-    world.spawn((weather(90.0), ChildOf(moon)));
+    world.spawn((windy([-14.0, 0.0]), ChildOf(moon)));
     let crate_ = || {
         (
             Body::default(),
@@ -197,7 +198,7 @@ fn game(folder: &Path) -> App {
         })
         .node("air", |n| {
             n.component("DayTime", json!({"hour": 6.0, "day_length": 240.0}))
-                .component("Weather", json!({}))
+                .component("Atmosphere", json!({}))
                 .component("Persistent", json!(null))
         })
         .build();

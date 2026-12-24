@@ -31,10 +31,10 @@ pub struct Falling {
 }
 
 impl Falling {
-    /// What falls in the weather of `now`, with how much light there is for
+    /// What falls in the air of `now`, with how much light there is for
     /// it. `ambient` is the scene's.
     pub fn of(now: &SkyNow, ambient: [f32; 3]) -> Vec<Self> {
-        let Some(weather) = &now.weather else {
+        let Some(air) = &now.air else {
             return Vec::new();
         };
         let light = now
@@ -45,9 +45,9 @@ impl Falling {
             [rgb(0), rgb(1), rgb(2), c[3]]
         };
         [
-            (FallingKind::Rain, weather.rain, weather.rain_color),
-            (FallingKind::Snow, weather.snow, weather.snow_color),
-            (FallingKind::Dust, weather.dust, weather.dust_color),
+            (FallingKind::Rain, air.rain, air.rain_color),
+            (FallingKind::Snow, air.snow, air.snow_color),
+            (FallingKind::Dust, air.dust, air.dust_color),
         ]
         .into_iter()
         .filter(|(_, amount, _)| *amount > 0.0)

@@ -1,7 +1,7 @@
 //! Skies and weather in the standard renderer. Needs a GPU or a software one.
 #![cfg(all(feature = "sky", feature = "terrain"))]
 use quasar_components::render::Projection;
-use quasar_components::{Camera, DayTime, Mesh, Sky, Transform, Weather};
+use quasar_components::{Atmosphere, Camera, DayTime, Mesh, Sky, Transform};
 use quasar_ecs::prelude::*;
 use quasar_math::Vec3;
 use quasar_render_standard::{StandardRenderPlugin, screenshot};
@@ -87,6 +87,22 @@ fn a_day_goes_by() {
     assert!(all[..3].is_sorted_by(|a, b| a.0 < b.0), "{all:?}");
 }
 
+fn air(kind: &str) -> Atmosphere {
+    let mut air = Atmosphere::default();
+    match kind {
+        "rain" => (air.clouds, air.gloom, air.rain) = (1.0, 0.6, 0.55),
+        "storm" => {
+            (air.clouds, air.gloom, air.sun, air.rain) = (1.0, 0.85, 0.03, 1.0);
+            air.wind = [13.0, -5.0];
+        }
+        "snow" => (air.clouds, air.sun, air.snow) = (1.0, 0.2, 0.7),
+        "fog" => (air.sight, air.haze) = (90.0, [0.66, 0.7, 0.73, 0.9]),
+        "dust" => (air.dust, air.sight, air.haze) = (1.0, 160.0, [0.62, 0.42, 0.25, 0.95]),
+        _ => {}
+    }
+    air
+}
+
 #[test]
 #[ignore = "requires a GPU"]
 fn weather_shows_and_roofs_keep_it_out() {
@@ -95,9 +111,7 @@ fn weather_shows_and_roofs_keep_it_out() {
     // The same time passes before each picture, so that only the weather differs.
     for kind in ["clear", "storm", "snow", "fog", "dust"] {
         set(&mut app, sky, 12.0);
-        let mut weather = Weather::new(kind);
-        weather.change = 0.0;
-        app.world_mut().entity_mut(sky).insert(weather);
+        app.world_mut().entity_mut(sky).insert(air(kind));
         for _ in 0..30 {
             app.frame(Duration::from_millis(50));
         }
@@ -115,12 +129,8 @@ fn weather_shows_and_roofs_keep_it_out() {
     }
     // Rain in front of a dark wall, and the same under a roof.
     let count = |app: &mut App, name: &str| {
-        let kind = |app: &mut App, kind: &str| {
-            let mut weather = app.world_mut().get_mut::<Weather>(sky).unwrap();
-            (weather.kind, weather.change) = (kind.into(), 0.0);
-            app.frame(Duration::from_millis(50));
-        };
-        kind(app, "rain");
+        app.world_mut().entity_mut(sky).insert(air("rain"));
+        app.frame(Duration::from_millis(50));
         shoot(app, name)
     };
     let wall = Mesh {

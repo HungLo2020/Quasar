@@ -203,7 +203,8 @@ goes dark:
 
 Daylight falls where no tile covers the sky, background walls included, and
 fades out over `reach` tiles into caves. Ladders, platforms and tiles with the
-property `see_through` let it pass. Below the world height `underground` there
+property `see_through` let it pass. Set `see_through` on a layer whose tiles should
+all let it pass, such as a painted backdrop. Below the world height `underground` there
 is none.
 
 Tiles glow with the property `light`, a color such as `#ffd2a0`, and

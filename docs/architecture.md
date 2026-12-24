@@ -74,7 +74,7 @@ has to move into the library, not a pattern to follow.
 | `quasar-render-2d` | `Lighting2d`, `Light2d`, `BlocksLight` | Canvas, palettes, masks | |
 | `quasar-terrain` | `Terrain`, `Foliage`, `LoosePlant` | | |
 | `quasar-tilemap` | `TileMap`, `TileWorld`, `TileViewer` | | |
-| `quasar-outdoors` | `Sky`, `Weather`, `WeatherNow`, `Water` | | |
+| `quasar-outdoors` | `Sky`, `Atmosphere`, `Water` | | |
 | `quasar-particles` | `Particles` | | |
 | `quasar-liquid` | `InLiquid`, `Floats`; liquid tiles | Liquid in voxels | |
 | `quasar-voxel`, `quasar-voxel-mesh`, `quasar-voxel-view`, `quasar-voxel-world`, `quasar-render-voxel` | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` | Smooth terrain, beveled blocks | Some lighting rules |

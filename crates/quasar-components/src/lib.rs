@@ -33,8 +33,8 @@
 //!   `quasar-systems`.
 //! * [`terrain`]: large smooth landscapes (`Terrain`, `Foliage`), run by
 //!   `quasar-systems`.
-//! * [`sky`]: the sky, the time of day and the weather (`Sky`, `DayTime`,
-//!   `Weather`), run by `quasar-systems`.
+//! * [`sky`]: the sky, the time of day and what is in the air (`Sky`,
+//!   `DayTime`, `Atmosphere`), run by `quasar-systems`.
 //! * [`water`]: seas, lakes and rivers (`Water`), run by `quasar-systems`.
 //! * [`material`]: what things are made of (`Material`) and realistic light
 //!   (`Lighting3d`, `BouncedLight`, `ReflectionProbe`), drawn by the standard render plugin.
@@ -135,7 +135,7 @@ pub use render::{
     PreviewEye, Projection, Shape, Sprite, Text,
 };
 pub use save::Persistent;
-pub use sky::{DayTime, Sky, SkyBody, SkyColors, Weather, WeatherKind, WeatherNow, Wind};
+pub use sky::{Atmosphere, DayTime, Sky, SkyBody, SkyColors, Wind};
 pub use sprites::{AnimationEvent, SpriteClip, SpriteSheet};
 pub use terrain::{Foliage, FoliageQuality, LoosePlant, Terrain};
 pub use tilemap::{TileMap, TileViewer, TileWorld};
@@ -230,8 +230,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Sky>()
             .register_component::<DayTime>()
             .with_default::<DayTime>()
-            .register_component::<Weather>()
-            .with_default::<Weather>()
+            .register_component::<Atmosphere>()
+            .with_default::<Atmosphere>()
             .register_component::<Water>()
             .with_default::<Water>()
             .register_resource::<WaterQuality>()

@@ -37,7 +37,7 @@ app.add_plugins((
 | `navigation` | Pathfinding agents. Needs a physics feature | `NavigationPlugin` |
 | `sound` | Sounds and music | `SoundPlugin` |
 | `terrain` | Landscapes and plants | with `render` |
-| `sky` | Sky, time of day, weather | with `render` |
+| `sky` | Sky, time of day, clouds, wind, rain and snow | with `render` |
 | `water` | Seas, lakes, rivers | with `render` |
 | `tilemap` | Tile maps and large tile worlds | with `render` |
 | `lights-2d` | Light and shadow in 2D | with `render` |
@@ -76,7 +76,7 @@ defaults as JSON.
 | [Vehicles](vehicles.md) | `Vehicle`, `Wheel`, `Seat`, `ChaseCamera` |
 | [Pathfinding](nav.md) | `Agent` |
 | [Tile worlds](tile-worlds.md) | `TileMap`, `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
-| [Outdoor worlds](outdoor-worlds.md) | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats` |
+| [Outdoor worlds](outdoor-worlds.md) | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Atmosphere`, `Water`, `Floats` |
 | [Block worlds](block-worlds.md), [moving voxel grids](moving-grids.md) | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
 | [Saved games](saves.md) | `Persistent` |
 | [Scenes and levels](whole-games.md) | `Level`, `KeepsAwake`, `Keep`, `OnlyIn`, `WorldPosition`, `MovingOrigin` |
