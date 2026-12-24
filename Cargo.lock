@@ -4051,6 +4051,7 @@ version = "0.2.109"
 dependencies = [
  "png 0.17.16",
  "quasar-app",
+ "quasar-core",
  "quasar-window",
  "tempfile",
  "vulkanic-gal",

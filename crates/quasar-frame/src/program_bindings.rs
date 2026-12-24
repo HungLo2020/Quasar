@@ -1,11 +1,13 @@
 //! What a game gives its own shaders, as data: [`ProgramBindings`]. And what
 //! a renderer needs to bind it: [`ProgramBinder`].
 use crate::{
-    BindingKind, Gpu, GraphicsResult, LayoutEntries, PassSampler, ShaderResource, UsedResource,
-    error, validation_scope,
+    BindingKind, Gpu, GraphicsResult, LayoutEntries, PassSampler, ShaderResource, TextureKind,
+    UsedResource, error, filterable, validation_scope,
 };
+use quasar_core::FxHashMap;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use vulkanic_gal::*;
@@ -26,14 +28,52 @@ use vulkanic_gal::*;
 /// # }
 /// ```
 ///
-/// Make the list anew in every frame or keep it, as you like: a renderer
-/// compares what is in it. As long as that stays the same it makes nothing
-/// new, and the bytes of a [`block`](Self::block) may change all the time.
+/// Make the list anew in every frame or keep it, as you like: as long as the
+/// same is in it, a renderer makes nothing new, and the bytes of a
+/// [`block`](Self::block) may change all the time. A list that is kept, or a
+/// clone of it, saves looking for what it was bound to before.
 /// The list may hold more than a program uses, so one can serve many
 /// programs. What a program uses and the list lacks is an error.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct ProgramBindings {
     list: Vec<Listed>,
+    version: Version,
+}
+
+impl PartialEq for ProgramBindings {
+    fn eq(&self, other: &Self) -> bool {
+        self.list == other.list
+    }
+}
+
+/// A number that only lists with the same bind groups share: clones, until
+/// one of them changes. 0 until a binder has seen the list, so that making
+/// one costs nothing.
+#[derive(Debug, Default)]
+struct Version(AtomicU64);
+
+impl Clone for Version {
+    fn clone(&self) -> Self {
+        Self(AtomicU64::new(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+impl Version {
+    /// The number, if a binder saw the list before.
+    fn seen(&self) -> Option<u64> {
+        let seen = self.0.load(Ordering::Relaxed);
+        if seen == 0 {
+            // If another thread is as far, either number will do.
+            self.0.store(new_number(), Ordering::Relaxed);
+        }
+        (seen != 0).then_some(seen)
+    }
+}
+
+/// One that nothing else has in this program.
+fn new_number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,6 +90,8 @@ enum Value {
     /// With offset and size.
     Buffer(Buffer, u64, u64),
     Block(Vec<u8>),
+    /// What will be there.
+    Placeholder(BindingKind),
 }
 
 impl ProgramBindings {
@@ -80,15 +122,22 @@ impl ProgramBindings {
         self.set_block(group, binding, bytes);
         self
     }
+    /// Stands for something that isn't there yet, such as any texture of a
+    /// format. That is enough to make a pipeline ahead of time, but not to
+    /// draw.
+    pub fn placeholder(self, group: u32, binding: u32, kind: BindingKind) -> Self {
+        self.with(group, binding, Value::Placeholder(kind))
+    }
     /// Like [`block`](Self::block), in a list that is kept.
     pub fn set_block(&mut self, group: u32, binding: u32, bytes: &[u8]) {
+        // The buffer stays the same if there is as much in it as before.
         if let Some(Listed {
             value: Value::Block(old),
             ..
         }) = self.at_mut(group, binding)
+            && old.len() == bytes.len()
         {
-            old.clear();
-            old.extend_from_slice(bytes);
+            old.copy_from_slice(bytes);
         } else {
             self.set(group, binding, Value::Block(bytes.to_vec()));
         }
@@ -102,6 +151,7 @@ impl ProgramBindings {
         self
     }
     fn set(&mut self, group: u32, binding: u32, value: Value) {
+        self.version = Version::default();
         match self.at_mut(group, binding) {
             Some(listed) => listed.value = value,
             None => self.list.push(Listed {
@@ -127,18 +177,19 @@ impl ProgramBindings {
 
 /// What a value is for the layout of a program that uses it as `used`.
 fn kind(value: &Value, used: &UsedResource) -> BindingKind {
-    match value {
-        Value::Texture(view) => {
-            let format = view.texture().format();
-            BindingKind::Texture(match used.resource {
-                // Shaders can't write sRGB, only a plain view of it.
-                ShaderResource::Image { .. } => format.remove_srgb_suffix(),
-                _ => format,
-            })
-        }
+    let kind = match value {
+        Value::Texture(view) => BindingKind::Texture(view.texture().format()),
         Value::Sampler(sampler) => BindingKind::Sampler(sampler.binding_type()),
         Value::Buffer(..) => BindingKind::Buffer,
         Value::Block(_) => BindingKind::MovingUniform,
+        Value::Placeholder(kind) => *kind,
+    };
+    match (kind, used.resource) {
+        // Shaders can't write sRGB, only a plain view of it.
+        (BindingKind::Texture(format), ShaderResource::Image { .. }) => {
+            BindingKind::Texture(format.remove_srgb_suffix())
+        }
+        _ => kind,
     }
 }
 
@@ -171,6 +222,8 @@ impl LayoutCache {
 
 /// What a compiled program uses, with the layouts it was bound with so far.
 pub struct ProgramInterface {
+    /// Tells it from every other one, also from those that are gone.
+    number: u64,
     used: Vec<UsedResource>,
     layouts: Mutex<Vec<(LayoutKey, Arc<ProgramLayouts>)>>,
 }
@@ -192,6 +245,7 @@ impl ProgramInterface {
     /// `used` is what all stages use ([`used_resources`](crate::used_resources)).
     pub fn new(used: Vec<UsedResource>) -> Self {
         Self {
+            number: new_number(),
             used,
             layouts: Mutex::default(),
         }
@@ -223,7 +277,17 @@ impl ProgramInterface {
         }
         let mut entries = LayoutEntries::default();
         for (used, kind) in self.used_from(first).zip(&key.1) {
-            entries.add(gpu, used, *kind)?;
+            let kind = match kind {
+                // Where a sampler that filters would do, all samplers get the
+                // same layout, and the program needs only one pipeline.
+                BindingKind::Sampler(SamplerBindingType::NonFiltering)
+                    if self.may_filter(gpu, used, &key) =>
+                {
+                    BindingKind::Sampler(SamplerBindingType::Filtering)
+                }
+                kind => *kind,
+            };
+            entries.add(gpu, used, kind)?;
         }
         let groups: Vec<_> = entries.groups().into_iter().skip(first as usize).collect();
         let numbers = |g: &Vec<BindGroupLayoutEntry>| g.iter().map(|e| e.binding).collect();
@@ -237,6 +301,28 @@ impl ProgramInterface {
         });
         made.push((key, layouts.clone()));
         Ok(layouts)
+    }
+
+    /// Whether all that the program samples with `sampler`, in any stage, can
+    /// be filtered.
+    fn may_filter(&self, gpu: &Gpu, sampler: &UsedResource, (first, kinds): &LayoutKey) -> bool {
+        let place = |u: &UsedResource| (u.group, u.binding);
+        let stages = self.used.iter().filter(|u| place(u) == place(sampler));
+        stages.flat_map(|u| &u.sampled).all(|texture| {
+            let mut given = self.used_from(*first).zip(kinds);
+            given.any(|(u, kind)| {
+                let is_float = matches!(
+                    u.resource,
+                    ShaderResource::Texture {
+                        kind: TextureKind::Float,
+                        multisampled: false,
+                        ..
+                    }
+                );
+                let filters = matches!(kind, BindingKind::Texture(f) if filterable(gpu, *f));
+                place(u) == *texture && is_float && filters
+            })
+        })
     }
 
     fn used_from(&self, first: u32) -> impl Iterator<Item = &UsedResource> {
@@ -306,7 +392,7 @@ impl BindGroups {
         key.layout.clone_from(layout);
         key.values.clear();
         key.values.extend(values);
-        let now = *self.now.get_or_insert_with(Instant::now);
+        let now = self.now();
         if let Some((group, used)) = self.groups.get_mut(&key) {
             *used = now;
             let group = group.clone();
@@ -343,6 +429,10 @@ impl BindGroups {
             self.swept = Some(now);
             self.groups.retain(|_, (_, used)| now - *used < KEPT);
         }
+    }
+
+    fn now(&mut self) -> Instant {
+        *self.now.get_or_insert_with(Instant::now)
     }
 
     pub fn clear(&mut self) {
@@ -418,6 +508,7 @@ impl Page {
 }
 
 /// A program's bindings, ready to be set.
+#[derive(Clone)]
 pub struct BoundProgram {
     pub layouts: Arc<ProgramLayouts>,
     /// For group [`ProgramLayouts::first`] and those that follow: the bind
@@ -442,12 +533,31 @@ pub struct ProgramBinder {
     page: usize,
     limits: Option<Limits>,
     // Of this recording, by address: what is borrowed for it stays put.
-    blocks: HashMap<usize, BlocksAt>,
-    bound: Vec<BoundProgram>,
-    index: HashMap<(usize, usize, u32), usize>,
+    blocks: FxHashMap<usize, BlocksAt>,
+    bound: Vec<Arc<BoundProgram>>,
+    index: FxHashMap<(usize, usize, u32), usize>,
     last: Option<((usize, usize, u32), usize)>,
     in_use: Vec<Arc<()>>,
     made_before: usize,
+    kept: FxHashMap<KeptKey, Kept>,
+    /// How many recordings were started.
+    recording: u64,
+    kept_swept: Option<Instant>,
+}
+
+/// The numbers of a program and a list, the first group and the page that the
+/// blocks of the list are in.
+type KeptKey = (u64, u64, u32, Option<usize>);
+
+/// What a list that stays the same was bound to.
+struct Kept {
+    bound: Arc<BoundProgram>,
+    /// For each dynamic offset: its group, its place there, and which value
+    /// of the list it is for.
+    offsets: Vec<[usize; 3]>,
+    /// The last recording it was in, and its index there.
+    at: (u64, usize),
+    used: Instant,
 }
 
 /// Where the blocks of a list are.
@@ -469,18 +579,25 @@ impl ProgramBinder {
 
     /// Forgets the last recording.
     pub fn start(&mut self) {
+        self.recording += 1;
         self.blocks.clear();
         self.bound.clear();
         self.index.clear();
         self.last = None;
         self.in_use.clear();
         self.groups.sweep();
+        let now = self.groups.now();
+        if self.kept_swept.is_none_or(|at| now - at >= KEPT / 2) {
+            self.kept_swept = Some(now);
+            self.kept.retain(|_, kept| now - kept.used < KEPT);
+        }
         self.made_before = self.groups.made();
     }
 
     /// Prepares `bindings` for a program, from group `first` on. The result
     /// is for [`bound`](Self::bound). The same references again cost
-    /// next to nothing. Both must live until [`finish`](Self::finish).
+    /// next to nothing, and a list that didn't change since an earlier
+    /// recording little. Both must live until [`finish`](Self::finish).
     pub fn bind(
         &mut self,
         gpu: &Gpu,
@@ -501,14 +618,33 @@ impl ProgramBinder {
         let index = match self.index.get(&key) {
             Some(index) => *index,
             None => {
-                let bound = self.make(gpu, program, bindings, first)?;
-                self.bound.push(bound);
-                self.index.insert(key, self.bound.len() - 1);
-                self.bound.len() - 1
+                // Lists that are made anew are never seen twice, and not kept.
+                let version = bindings.version.seen();
+                if let Some(version) = version
+                    && let Some(index) = self.bind_kept((program.number, version, first, None))
+                {
+                    index
+                } else {
+                    let bound = self.make(gpu, program, bindings, first, version)?;
+                    self.bound.push(bound);
+                    self.index.insert(key, self.bound.len() - 1);
+                    self.bound.len() - 1
+                }
             }
         };
         self.last = Some((key, index));
         Ok(index)
+    }
+
+    /// Binds a list without blocks again.
+    fn bind_kept(&mut self, key: KeptKey) -> Option<usize> {
+        let kept = self.kept.get_mut(&key)?;
+        if kept.at.0 != self.recording {
+            kept.at = (self.recording, self.bound.len());
+            kept.used = self.groups.now();
+            self.bound.push(kept.bound.clone());
+        }
+        Some(kept.at.1)
     }
 
     pub fn bound(&self, index: usize) -> &BoundProgram {
@@ -540,7 +676,31 @@ impl ProgramBinder {
         program: &ProgramInterface,
         bindings: &ProgramBindings,
         first: u32,
-    ) -> GraphicsResult<BoundProgram> {
+        version: Option<u64>,
+    ) -> GraphicsResult<Arc<BoundProgram>> {
+        let align = self
+            .limits
+            .get_or_insert_with(|| gpu.device.limits())
+            .min_uniform_buffer_offset_alignment as usize;
+        let mut blocks = None;
+        let mut key = None;
+        if let Some(version) = version {
+            blocks = self.place(gpu, bindings, align);
+            let page = blocks.as_ref().map(|b| b.page);
+            let numbers = *key.insert((program.number, version, first, page));
+            let now = self.groups.now();
+            if let Some(kept) = self.kept.get_mut(&numbers)
+                && let Some(blocks) = &blocks
+            {
+                kept.used = now;
+                // A clone with bytes of its own may be in this recording too.
+                let bound = Arc::make_mut(&mut kept.bound);
+                for [group, place, at] in &kept.offsets {
+                    bound.groups[*group].1[*place] = blocks.offsets[*at].expect("a block");
+                }
+                return Ok(kept.bound.clone());
+            }
+        }
         let layouts = program.layouts(gpu, &self.layouts, bindings, first)?;
         let limits = self.limits.get_or_insert_with(|| gpu.device.limits());
         for used in program.used_from(first) {
@@ -551,11 +711,19 @@ impl ProgramBinder {
                 Value::Block(bytes) => {
                     used.check_part(limits, "the game's bytes are", 0, padded(bytes) as u64)?;
                 }
+                Value::Placeholder(kind) => {
+                    return Err(error(format!(
+                        "{used}: there is only a placeholder, for a {kind:?}"
+                    )));
+                }
                 _ => {}
             }
         }
-        let align = limits.min_uniform_buffer_offset_alignment as usize;
-        let blocks = self.place(gpu, bindings, align);
+        let blocks = match blocks {
+            Some(blocks) => Some(blocks),
+            None => self.place(gpu, bindings, align),
+        };
+        let mut moving = Vec::new();
         let mut groups = Vec::with_capacity(layouts.groups.len());
         for (i, (layout, numbers)) in layouts.groups.iter().zip(&layouts.bindings).enumerate() {
             let group = first + i as u32;
@@ -579,10 +747,12 @@ impl ProgramBinder {
                     }
                     Value::Block(bytes) => {
                         let blocks = blocks.as_ref().expect("has a block");
+                        moving.push([i, offsets.len(), at]);
                         offsets.push(blocks.offsets[at].expect("a block"));
                         let buffer = self.pages[blocks.page].buffer.clone();
                         BoundValue::Buffer(buffer, 0, padded(bytes) as u64)
                     }
+                    Value::Placeholder(_) => unreachable!("refused above"),
                 };
                 (binding, value)
             });
@@ -592,7 +762,17 @@ impl ProgramBinder {
                 .map_err(|e| error(format!("bindings of group {group}: {e}")))?;
             groups.push((made, offsets));
         }
-        Ok(BoundProgram { layouts, groups })
+        let bound = Arc::new(BoundProgram { layouts, groups });
+        if let Some(key) = key {
+            let kept = Kept {
+                bound: bound.clone(),
+                offsets: moving,
+                at: (0, 0),
+                used: self.groups.now(),
+            };
+            self.kept.insert(key, kept);
+        }
+        Ok(bound)
     }
 
     /// Finds room for the blocks of a list, once for each recording.

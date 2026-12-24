@@ -50,6 +50,9 @@ pub struct UsedResource {
     pub resource: ShaderResource,
     /// The stage that uses it.
     pub stage: ShaderStages,
+    /// For a sampler: the groups and bindings of the textures that this stage
+    /// samples with it.
+    pub sampled: Vec<(u32, u32)>,
 }
 
 /// What a game puts at a binding, as far as its layout depends on it.
@@ -89,6 +92,11 @@ pub fn used_resources(
                 continue;
             }
             let name = variable.name.clone().unwrap_or_default();
+            let with = uses.sampling_set.iter().filter(|s| s.sampler == handle);
+            let textures = with.map(|s| &module.global_variables[s.image]);
+            let places = textures.filter_map(|t| t.binding.as_ref());
+            let mut sampled: Vec<_> = places.map(|at| (at.group, at.binding)).collect();
+            sampled.sort_unstable();
             used.push(UsedResource {
                 resource: resource(module, variable).map_err(|e| {
                     error(format!("`{name}` at ({}, {}): {e}", at.group, at.binding))
@@ -97,6 +105,7 @@ pub fn used_resources(
                 binding: at.binding,
                 name,
                 stage,
+                sampled,
             });
         }
     }

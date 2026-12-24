@@ -18,6 +18,7 @@ png = ["dep:png"]
 spirv = ["vulkanic-gal/spirv"]
 
 [dependencies]
+quasar-core.workspace = true
 vulkanic-gal = { workspace = true, features = ["naga-ir"] }
 png = { workspace = true, optional = true }
 

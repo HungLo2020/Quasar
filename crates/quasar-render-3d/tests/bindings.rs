@@ -304,3 +304,111 @@ fn wrong_bindings_say_what_the_shader_wants() {
     }
     scene.draw(&[(program, &good)]);
 }
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_kept_list_follows_its_changes_and_not_those_of_its_clones() {
+    let mut scene = Scene::new();
+    let program = scene.program("fs_main");
+    let [half, full] = [128, 255].map(|v| scene.picture(COLOR, &[v, v, v, 255]));
+    let tint = |r: f32, g: f32| bytes(&[r, g, 0.0, 0.0]);
+    let mut kept = ProgramBindings::new()
+        .texture(1, 0, &half)
+        .sampler(1, 1, PassSampler::LINEAR)
+        .buffer(1, 2, scene.lights.slice(..))
+        .block(1, 3, &tint(1.0, 0.0));
+    for _ in 0..3 {
+        assert_eq!(scene.draw(&[(program, &kept)]).0[..3], [128, 0, 51]);
+    }
+    // Clones with bytes of their own, in one pass and with it.
+    let mut green = kept.clone();
+    green.set_block(1, 3, &tint(0.0, 0.5));
+    let mut dark = kept.clone();
+    dark.set_block(1, 3, &tint(0.0, 0.0));
+    for _ in 0..3 {
+        let (color, stats) = scene.draw(&[(program, &kept), (program, &green), (program, &dark)]);
+        assert_eq!(color[..3], [128, 64, 153]);
+        assert_eq!(stats.bind_groups_created, 0);
+    }
+    // Another texture in the kept list, and the old one still in a clone.
+    let old = kept.clone();
+    kept = kept.texture(1, 0, &full);
+    for made in [1, 0, 0] {
+        let (color, stats) = scene.draw(&[(program, &kept)]);
+        assert_eq!(color[..3], [255, 0, 51]);
+        assert_eq!(stats.bind_groups_created, made);
+        assert_eq!(scene.draw(&[(program, &old)]).0[..3], [128, 0, 51]);
+    }
+    // More bytes than before, and too few.
+    kept.set_block(1, 3, &[tint(0.0, 1.0), tint(0.0, 0.0)].concat());
+    for _ in 0..3 {
+        assert_eq!(scene.draw(&[(program, &kept)]).0[..3], [0, 255, 51]);
+    }
+    // The same list for another program, which uses less of it.
+    let other = scene.program("fs_tint");
+    for _ in 0..3 {
+        assert_eq!(scene.draw(&[(other, &kept)]).0[..3], [0, 255, 0]);
+        assert_eq!(scene.draw(&[(program, &kept)]).0[..3], [0, 255, 51]);
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn one_pipeline_does_for_all_samplers_and_is_made_before_the_textures() {
+    let mut scene = Scene::new();
+    let program = scene.program("fs_main");
+    let formats = PassFormats {
+        colors: vec![COLOR],
+        depth: None,
+        samples: 1,
+    };
+    let ahead = |format, sampler| PipelineRequest {
+        bindings: ProgramBindings::new()
+            .placeholder(1, 0, BindingKind::Texture(format))
+            .placeholder(1, 1, BindingKind::Sampler(sampler))
+            .placeholder(1, 2, BindingKind::Buffer)
+            .placeholder(1, 3, BindingKind::MovingUniform),
+        ..PipelineRequest::new(program, formats.clone())
+    };
+    // What can't be filtered needs a pipeline of its own.
+    let requests = [
+        ahead(COLOR, SamplerBindingType::Filtering),
+        ahead(COLOR, SamplerBindingType::NonFiltering),
+        ahead(
+            TextureFormat::Rgba8UnormSrgb,
+            SamplerBindingType::NonFiltering,
+        ),
+        ahead(TextureFormat::Rgba32Float, SamplerBindingType::NonFiltering),
+    ];
+    let made = scene.renderer.warm_up_all(&scene.gpu, &requests).unwrap();
+    assert_eq!(made, 2);
+
+    let plain = scene.picture(COLOR, &[0, 255, 0, 255]);
+    let float = scene.picture(TextureFormat::Rgba32Float, &bytes(&[0.0, 1.0, 0.0, 1.0]));
+    for (view, sampler) in [
+        (&plain, PassSampler::NEAREST),
+        (&plain, PassSampler::MIPMAPPED),
+        (&float, PassSampler::NEAREST),
+    ] {
+        let list = ProgramBindings::new()
+            .texture(1, 0, view)
+            .sampler(1, 1, sampler)
+            .buffer(1, 2, scene.lights.slice(..))
+            .block(1, 3, &bytes(&[1.0; 4]));
+        let (color, stats) = scene.draw(&[(program, &list)]);
+        assert_eq!(color[..3], [0, 255, 51]);
+        assert_eq!(stats.pipelines_created, 0);
+    }
+
+    let draw = RecordDraw {
+        bindings: Some(&requests[0].bindings),
+        ..RecordDraw::new(program, &scene.batch)
+    };
+    let pass = scene.pass();
+    let result = scene.renderer.prepare(&scene.gpu, &pass, &[draw]);
+    let error = result.expect_err("nothing to draw with").to_string();
+    assert!(
+        error.contains("`picture` at (1, 0): there is only a placeholder"),
+        "{error}"
+    );
+}

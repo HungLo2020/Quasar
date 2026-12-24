@@ -241,8 +241,8 @@ pub struct PipelineRequest {
     pub formats: PassFormats,
     /// Layouts of the draw's own bind groups (groups 1, 2, ...).
     pub layouts: Vec<BindGroupLayout>,
-    /// What the draw gives as [`RecordDraw::bindings`]. Any textures of the
-    /// same formats do, and any buffers.
+    /// What the draw gives as [`RecordDraw::bindings`]. For what isn't there
+    /// yet, give a [`placeholder`](ProgramBindings::placeholder).
     pub bindings: ProgramBindings,
 }
 

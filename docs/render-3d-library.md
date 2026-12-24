@@ -393,12 +393,36 @@ The numbers are the `@group` and `@binding` in the shader. The renderer reads th
 from the shader: what each number is, which stage uses it, and whether the format of
 your texture can be filtered. You can make the list anew every frame. While the same
 textures and buffers are in it, no bind groups or pipelines are made
-(`RecordStats::bind_groups_created` stays 0).
+(`RecordStats::bind_groups_created` stays 0). A list that you keep is faster still: with
+hundreds of different ones in a frame, make each once and change only its blocks, with
+`set_block`.
 
 `block` is for small uniform blocks that change often. The renderer keeps their buffer, and
 every draw sees its own bytes. The list may hold more than a program uses, so several
 programs can share one. If something is missing or of the wrong kind, the error names it as
 the shader does.
+
+To compile a pipeline while its textures are still loading, say what will be there. A
+draw needs the real thing:
+
+<!-- sample:
+let (program, formats): (quasar::render_3d::RecordProgramId, quasar::render_3d::PassFormats) = todo!(); -->
+```rust
+use quasar::gal::{SamplerBindingType, TextureFormat};
+use quasar::render_3d::{BindingKind, PipelineRequest, ProgramBindings};
+
+let request = PipelineRequest {
+    bindings: ProgramBindings::new()
+        .placeholder(1, 0, BindingKind::Texture(TextureFormat::Rgba8UnormSrgb))
+        .placeholder(1, 1, BindingKind::Sampler(SamplerBindingType::Filtering))
+        .placeholder(1, 2, BindingKind::Buffer)
+        .placeholder(1, 3, BindingKind::MovingUniform), // a `block`
+    ..PipelineRequest::new(program, formats)
+};
+```
+
+Give the requests to `warm_up_all`. The same pipeline serves nearest and linear samplers, unless
+a texture can't be filtered.
 
 If you make bind groups yourself, put them in `RecordDraw::bind_groups`. The `bindings`
 then have the groups after them.
