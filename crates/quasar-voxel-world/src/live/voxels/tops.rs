@@ -1,11 +1,11 @@
 //! The highest block of each column of a world, for rules of the game.
 use super::{Column, EDGE, Voxels};
 use quasar_math::IVec3;
-use quasar_voxel::{Change, ColumnTops, FxHashMap, TopRules};
+use quasar_voxel::{Change, ColumnTops, Cube16, FxHashMap, TopRules};
 
 #[derive(Default)]
 pub(super) struct Tops {
-    rules: Option<TopRules<u16>>,
+    rules: Option<TopRules<Cube16, u16>>,
     columns: FxHashMap<Column, ColumnTops>,
 }
 
@@ -32,9 +32,9 @@ impl Voxels {
         if self.config.whole {
             return;
         }
-        let (block, layers) = (self.channels.block, self.layers.clone());
+        let layers = self.layers.clone();
         self.tops = Tops {
-            rules: Some(TopRules::new(block, self.blocks.len(), layers, fits)),
+            rules: Some(TopRules::new(self.blocks.len(), layers, fits)),
             columns: FxHashMap::default(),
         };
         for (x, z) in self.columns() {
@@ -54,7 +54,7 @@ impl Voxels {
 
     pub(super) fn add_tops(&mut self, x: i32, z: i32) {
         if let Some(rules) = &self.tops.rules {
-            let tops = rules.build(self.volume.column(x, z));
+            let tops = rules.build(self.volume.column(self.channels.block, x, z));
             self.tops.columns.insert((x, z), tops);
         }
     }
@@ -67,11 +67,14 @@ impl Voxels {
         let Some(rules) = &self.tops.rules else {
             return;
         };
-        let block = self.channels.block.index();
-        for change in changes.iter().filter(|c| usize::from(c.channel) == block) {
+        let block = self.channels.block;
+        for change in changes
+            .iter()
+            .filter(|c| usize::from(c.channel) == block.index())
+        {
             let at: IVec3 = change.voxel.div_euclid(IVec3::splat(EDGE));
             if let Some(tops) = self.tops.columns.get_mut(&(at.x, at.z)) {
-                rules.changed(tops, change.voxel, self.volume.column(at.x, at.z));
+                rules.changed(tops, change.voxel, self.volume.column(block, at.x, at.z));
             }
         }
     }

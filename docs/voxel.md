@@ -202,18 +202,20 @@ let (voxel, block_count) = (IVec3::ZERO, 3);
 let is_solid = |b: u16| b == 1; -->
 ```rust
 // Rule 0: any block. Rule 1: a solid one. The world has chunk layers -4 to 19.
-let rules = TopRules::new(block, block_count, -4..20, |b| {
+let rules = TopRules::<Cube16, _>::new(block_count, -4..20, |b: u16| {
     u8::from(b != AIR) | u8::from(is_solid(b)) << 1
 });
-let mut tops = rules.build(world.column(0, 0));
+let mut tops = rules.build(world.column(block, 0, 0));
 
 world.set(block, voxel, 1);
-rules.changed(&mut tops, voxel, world.column(0, 0)); // after each write
-rules.chunk_changed(&mut tops, 2, world.column(0, 0)); // after a chunk came, went or was filled
+rules.changed(&mut tops, voxel, world.column(block, 0, 0)); // after each write
+rules.chunk_changed(&mut tops, 2, world.column(block, 0, 0)); // after a chunk came, went or was filled
 let ground = tops.get(1, voxel.x, voxel.z);
 ```
 
-  `ColumnTops::all` and `TopRules::restore` save and load them.
+  `ColumnTops::all` and `TopRules::restore` save and load them. A column takes 512 bytes
+  for each rule. If your game keeps its chunks in another way than a `Volume`, give a
+  function in place of `world.column` that returns the `Storage` of a chunk layer.
 
 ## Block definitions
 
