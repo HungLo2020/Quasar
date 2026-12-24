@@ -161,6 +161,48 @@ impl Marker {
     }
 }
 
+/// The markers that are passed when a timeline moves on from the time `from`,
+/// which was reached before, to `to`, in that order. `back` is whether it
+/// plays backwards, and `around` whether it came past its end and started
+/// over on the way.
+///
+/// ```
+/// use quasar_animation::{Marker, passed};
+/// let steps = [Marker::new(0.1, "left"), Marker::new(0.6, "right")];
+/// let names = |from, to, back, around| {
+///     let passed = passed(&steps, from, to, back, around);
+///     passed.iter().map(|m| m.name.as_str()).collect::<Vec<_>>()
+/// };
+/// assert_eq!(names(0.0, 0.2, false, false), ["left"]);
+/// assert_eq!(names(0.5, 0.2, false, true), ["right", "left"]);
+/// assert_eq!(names(0.2, 0.5, true, true), ["left", "right"]);
+/// ```
+pub fn passed(markers: &[Marker], from: f32, to: f32, back: bool, around: bool) -> Vec<&Marker> {
+    use Bound::{Excluded, Included, Unbounded};
+    let parts = match (back, around) {
+        (false, false) => [Some((Excluded(from), Included(to))), None],
+        (false, true) => [
+            Some((Excluded(from), Unbounded)),
+            Some((Unbounded, Included(to))),
+        ],
+        (true, false) => [Some((Included(to), Excluded(from))), None],
+        (true, true) => [
+            Some((Unbounded, Excluded(from))),
+            Some((Included(to), Unbounded)),
+        ],
+    };
+    let mut out = Vec::new();
+    for part in parts.into_iter().flatten() {
+        let start = out.len();
+        out.extend(markers.iter().filter(|m| part.contains(&m.time)));
+        out[start..].sort_by(|a: &&Marker, b| a.time.total_cmp(&b.time));
+        if back {
+            out[start..].reverse();
+        }
+    }
+    out
+}
+
 /// Immutable animation timeline shared by players and state definitions.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
@@ -443,14 +485,14 @@ impl Player {
         let delta = delta_seconds * self.speed;
         if delta > 0.0 {
             let next = (self.time + delta).min(self.clip.duration);
-            collect(&self.clip, after(self.time, next), false, playback);
+            self.collect(next, false, false, playback);
             self.time = next;
             if next >= self.clip.duration {
                 self.playing = false;
             }
         } else {
             let next = (self.time + delta).max(0.0);
-            collect(&self.clip, next..self.time, true, playback);
+            self.collect(next, true, false, playback);
             self.time = next;
             if next <= 0.0 {
                 self.playing = false;
@@ -465,10 +507,9 @@ impl Player {
             let total = f64::from(self.time) + f64::from(delta);
             let duration_f = f64::from(duration);
             if total < duration_f {
-                collect(&self.clip, after(self.time, total as f32), false, playback);
+                self.collect(total as f32, false, false, playback);
                 self.time = total as f32;
             } else {
-                collect(&self.clip, after(self.time, duration), false, playback);
                 let remaining = total - duration_f;
                 let wraps_f = (remaining / duration_f).floor();
                 let wraps = if wraps_f >= u64::MAX as f64 {
@@ -477,7 +518,7 @@ impl Player {
                     wraps_f as u64 + 1
                 };
                 let partial = (remaining % duration_f) as f32;
-                collect(&self.clip, 0.0..=partial, false, playback);
+                self.collect(partial, false, true, playback);
                 playback.wraps = wraps;
                 playback.skipped_loops = wraps.saturating_sub(1);
                 self.time = partial;
@@ -486,10 +527,9 @@ impl Player {
             let total = f64::from(self.time) + f64::from(delta);
             let duration_f = f64::from(duration);
             if total >= 0.0 {
-                collect(&self.clip, total as f32..self.time, true, playback);
+                self.collect(total as f32, true, false, playback);
                 self.time = total as f32;
             } else {
-                collect(&self.clip, 0.0..self.time, true, playback);
                 let remaining = -total;
                 let wraps_f = (remaining / duration_f).floor();
                 let wraps = if wraps_f >= u64::MAX as f64 {
@@ -499,7 +539,7 @@ impl Player {
                 };
                 let traveled = (remaining % duration_f) as f32;
                 let partial = (duration - traveled).max(0.0);
-                collect(&self.clip, partial..=duration, true, playback);
+                self.collect(partial, true, true, playback);
                 playback.wraps = wraps;
                 playback.skipped_loops = wraps.saturating_sub(1);
                 self.time = partial;
@@ -523,12 +563,7 @@ impl Player {
             if forward {
                 let available = (duration - self.time).max(0.0);
                 let step = remaining.min(available);
-                collect(
-                    &self.clip,
-                    after(self.time, self.time + step),
-                    false,
-                    playback,
-                );
+                self.collect(self.time + step, false, false, playback);
                 self.time += step;
                 remaining -= step;
                 if self.time >= duration {
@@ -538,7 +573,7 @@ impl Player {
                 }
             } else {
                 let step = remaining.min(self.time);
-                collect(&self.clip, self.time - step..self.time, true, playback);
+                self.collect(self.time - step, true, false, playback);
                 self.time -= step;
                 remaining -= step;
                 if self.time <= 0.0 {
@@ -552,24 +587,14 @@ impl Player {
             playback.truncated = true;
         }
     }
-}
 
-/// Adds the markers within `range` in the order they are passed.
-fn collect(clip: &Clip, range: impl RangeBounds<f32>, backwards: bool, playback: &mut Playback) {
-    let markers = clip.markers.iter().filter(|m| range.contains(&m.time));
-    let event = |marker: &Marker| PlaybackEvent {
-        clip: clip.name.clone(),
-        marker: marker.name.clone(),
-        time: marker.time,
-    };
-    if backwards {
-        playback.events.extend(markers.rev().map(event));
-    } else {
-        playback.events.extend(markers.map(event));
+    /// Adds the markers that are passed on the way to `to`.
+    fn collect(&self, to: f32, back: bool, around: bool, playback: &mut Playback) {
+        let passed = passed(&self.clip.markers, self.time, to, back, around);
+        playback.events.extend(passed.iter().map(|m| PlaybackEvent {
+            clip: self.clip.name.clone(),
+            marker: m.name.clone(),
+            time: m.time,
+        }));
     }
-}
-
-/// The times passed when playing from `from`, which was reached before.
-fn after(from: f32, to: f32) -> (Bound<f32>, Bound<f32>) {
-    (Bound::Excluded(from), Bound::Included(to))
 }

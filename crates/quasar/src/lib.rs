@@ -144,6 +144,8 @@ pub mod prelude {
     #[cfg(any(feature = "render", feature = "sprites"))]
     pub use quasar_components::animator::{Animator, AnimatorClip, AnimatorState};
     #[cfg(feature = "render")]
+    pub use quasar_components::layers::{AnimationEvents, AnimationLayers};
+    #[cfg(feature = "render")]
     pub use quasar_components::light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
     #[cfg(feature = "render")]
     pub use quasar_components::look::{
