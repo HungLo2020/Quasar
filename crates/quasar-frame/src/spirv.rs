@@ -251,6 +251,20 @@ pub fn split_combined_samplers(
     Ok(out.words)
 }
 
+/// Parses a SPIR-V module (feature `spirv`).
+#[cfg(feature = "spirv")]
+pub fn parse_spirv(words: &[u32]) -> GraphicsResult<vulkanic_gal::naga::Module> {
+    use vulkanic_gal::naga::front::spv;
+    let options = spv::Options {
+        adjust_coordinate_space: false,
+        strict_capabilities: false,
+        block_ctx_dump_prefix: None,
+    };
+    spv::Frontend::new(words.iter().copied(), &options)
+        .parse()
+        .map_err(|e| error(format!("SPIR-V: {}", crate::error_chain(&e))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

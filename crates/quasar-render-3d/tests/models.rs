@@ -533,11 +533,7 @@ fn pipelines_are_made_ahead_on_every_processor() {
     let mut nameless = shade(0);
     nameless.fragment_entry = Some("fs_missing".into());
     let nameless = renderer.add_program(&gpu, nameless).unwrap();
-    let request = |&program: &RecordProgramId| PipelineRequest {
-        program,
-        formats: formats(),
-        layouts: Vec::new(),
-    };
+    let request = |&program: &RecordProgramId| PipelineRequest::new(program, formats());
     let mut requests: Vec<_> = programs.iter().map(request).collect();
     requests.insert(5, request(&nameless));
     requests.push(request(&programs[3]));
@@ -709,11 +705,7 @@ fn drawing_goes_on_while_another_thread_compiles() {
     batch.write(&gpu, &bytes(&red)).unwrap();
     let screen = Screen::new(&gpu);
     let draw = |program| RecordDraw::models(program, &batch, models.draws(&ranges));
-    let request = |program| PipelineRequest {
-        program,
-        formats: formats(),
-        layouts: Vec::new(),
-    };
+    let request = |program| PipelineRequest::new(program, formats());
 
     let mut build = renderer.pipeline_build(&gpu).with_threads(1);
     let ids: Vec<_> = (0..50).map(|i| build.add_program(shaded(i))).collect();
@@ -754,11 +746,7 @@ fn a_build_keeps_what_worked() {
     let mut renderer = RecordRenderer::new(&gpu);
     let kept = renderer.add_program(&gpu, by_layout()).unwrap();
     let removed = renderer.add_program(&gpu, by_layout()).unwrap();
-    let request = |program| PipelineRequest {
-        program,
-        formats: formats(),
-        layouts: Vec::new(),
-    };
+    let request = |program| PipelineRequest::new(program, formats());
     let mut build = renderer.pipeline_build(&gpu);
     let good = build.add_program(shaded(1));
     let unreadable = build.add_program(RecordProgram {

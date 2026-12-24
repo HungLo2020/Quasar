@@ -346,6 +346,11 @@ pub struct VoxelStats {
     /// faces can face the camera ([`VoxelPassOptions::face_groups`]); the
     /// GPU-culled path skips them in its cull pass instead.
     pub facing_culled: usize,
+    /// Bind groups made for [`VoxelGeometryPass::bindings`]: 0 in a steady
+    /// frame.
+    ///
+    /// [`VoxelGeometryPass::bindings`]: crate::VoxelGeometryPass::bindings
+    pub bind_groups_created: usize,
 }
 
 /// Geometry counts from one upload.

@@ -1,5 +1,7 @@
 //! Shader programs a game supplies, shared by the renderers that run them.
 use super::*;
+use quasar_frame::ProgramInterface;
+use vulkanic_gal::naga as ir;
 
 /// Where a game program's shaders come from. The renderer that runs it says
 /// what the stages can read and which entry points it calls
@@ -95,7 +97,43 @@ impl ProgramSource {
             Self::Shared(shared) => shared.source.compile(gpu, label, defines),
         }
     }
+
+    /// What the stages use in groups 1 and up: the game's own groups. `uses`
+    /// says which entry points count. This parses the source again, so
+    /// renderers do it only for programs that are drawn with
+    /// [`ProgramBindings`], and once.
+    pub fn interface(
+        &self,
+        defines: &[(&str, &str)],
+        uses: impl Fn(&str) -> bool,
+    ) -> GraphicsResult<ProgramInterface> {
+        let modules = match self {
+            Self::Shared(shared) => return shared.source.interface(defines, uses),
+            Self::Wgsl(source) => vec![
+                ir::front::wgsl::parse_str(source).map_err(|e| error(e.emit_to_string(source)))?,
+            ],
+            Self::Glsl { vertex, fragment } => parse_glsl(vertex, fragment, defines)?,
+            Self::SpirV { vertex, fragment } => parse_spirv(vertex, fragment)?,
+        };
+        let mut used = Vec::new();
+        for module in &modules {
+            let flags = ir::valid::ValidationFlags::all();
+            let info = ir::valid::Validator::new(flags, ir::valid::Capabilities::all())
+                .validate(module)
+                .map_err(|e| error(quasar_frame::error_chain(e.as_inner())))?;
+            let entries = module.entry_points.iter().enumerate();
+            let entries = entries.filter(|(_, e)| uses(&e.name)).map(|(i, _)| i);
+            used.extend(quasar_frame::used_resources(module, &info, entries)?);
+        }
+        used.retain(|used| used.group > 0);
+        Ok(ProgramInterface::new(used))
+    }
 }
+
+#[cfg(not(feature = "glsl"))]
+const NO_GLSL: &str = "GLSL programs need the renderer's `glsl` feature";
+#[cfg(not(feature = "spirv"))]
+const NO_SPIRV: &str = "SPIR-V programs need the renderer's `spirv` feature";
 
 /// A colour attachment of a pass that draws with game programs.
 #[derive(Clone, Debug)]
@@ -124,11 +162,6 @@ impl PassTarget {
     }
 }
 
-// naga's stage enum, reached through vulkanic-gal's wgpu re-export (the
-// only graphics dependency).
-#[cfg(feature = "glsl")]
-use vulkanic_gal::naga as shader_ir;
-
 #[cfg(feature = "glsl")]
 fn glsl(
     gpu: &Gpu,
@@ -148,8 +181,8 @@ fn glsl(
         })
     };
     Ok((
-        module(vertex, shader_ir::ShaderStage::Vertex),
-        module(fragment, shader_ir::ShaderStage::Fragment),
+        module(vertex, ir::ShaderStage::Vertex),
+        module(fragment, ir::ShaderStage::Fragment),
     ))
 }
 
@@ -161,7 +194,44 @@ fn glsl(
     _: &str,
     _: &[(&str, &str)],
 ) -> GraphicsResult<(ShaderModule, ShaderModule)> {
-    Err(error("GLSL programs need the renderer's `glsl` feature"))
+    Err(error(NO_GLSL))
+}
+
+#[cfg(feature = "glsl")]
+fn parse_glsl(
+    vertex: &str,
+    fragment: &str,
+    defines: &[(&str, &str)],
+) -> GraphicsResult<Vec<ir::Module>> {
+    use ir::front::glsl::{Frontend, Options};
+    let module = |source: &str, stage| {
+        let mut options = Options::from(stage);
+        let defines = defines.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+        options.defines.extend(defines);
+        Frontend::default()
+            .parse(&options, source)
+            .map_err(|e| error(e.emit_to_string(source)))
+    };
+    Ok(vec![
+        module(vertex, ir::ShaderStage::Vertex)?,
+        module(fragment, ir::ShaderStage::Fragment)?,
+    ])
+}
+
+#[cfg(not(feature = "glsl"))]
+fn parse_glsl(_: &str, _: &str, _: &[(&str, &str)]) -> GraphicsResult<Vec<ir::Module>> {
+    Err(error(NO_GLSL))
+}
+
+#[cfg(feature = "spirv")]
+fn parse_spirv(vertex: &[u32], fragment: &[u32]) -> GraphicsResult<Vec<ir::Module>> {
+    let parse = quasar_frame::parse_spirv;
+    Ok(vec![parse(vertex)?, parse(fragment)?])
+}
+
+#[cfg(not(feature = "spirv"))]
+fn parse_spirv(_: &[u32], _: &[u32]) -> GraphicsResult<Vec<ir::Module>> {
+    Err(error(NO_SPIRV))
 }
 
 #[cfg(feature = "spirv")]
@@ -182,7 +252,7 @@ fn spirv(
 
 #[cfg(not(feature = "spirv"))]
 fn spirv(_: &Gpu, _: &str, _: &[u32], _: &[u32]) -> GraphicsResult<(ShaderModule, ShaderModule)> {
-    Err(error("SPIR-V programs need the renderer's `spirv` feature"))
+    Err(error(NO_SPIRV))
 }
 
 #[cfg(test)]

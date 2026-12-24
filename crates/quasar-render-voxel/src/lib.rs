@@ -68,8 +68,8 @@ pub use options::{
     VoxelRendererConfig, VoxelShading, VoxelStats, VoxelVertexFormat,
 };
 pub use pass::{
-    DrawStep, LayerVariant, PassTarget, ProgramSource, SharedSource, VoxelGeometryPass,
-    VoxelProgram,
+    DrawStep, LayerVariant, PassSampler, PassTarget, ProgramBindings, ProgramSource, SharedSource,
+    VoxelGeometryPass, VoxelProgram,
 };
 
 use color::CullCache;
@@ -266,6 +266,7 @@ pub struct VoxelRenderer {
     sent_orders: Vec<ChunkKey>,
     pass_modules: HashMap<u64, pass::ProgramModules>,
     pass_pipelines: HashMap<pass::ProgramPipelineKey, RenderPipeline>,
+    pass_binder: quasar_frame::ProgramBinder,
     /// The draws of the last passes in the game's order.
     listed: Vec<pass::Listed>,
     cell_lights: cell_light::CellLights,
@@ -549,6 +550,7 @@ impl VoxelRenderer {
             sent_orders: Vec::new(),
             pass_modules: HashMap::new(),
             pass_pipelines: HashMap::new(),
+            pass_binder: Default::default(),
             listed: Vec::new(),
             cell_lights: Default::default(),
         })

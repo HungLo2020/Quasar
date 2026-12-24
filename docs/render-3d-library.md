@@ -364,9 +364,43 @@ For complete control over vertices and pipelines, `RecordRenderer` draws your
 own programs with a small record of data per instance: beams, debug lines,
 grass, a vertex format from an existing game. You write a record as bytes and
 read it in the vertex shader. Programs can be WGSL, GLSL (feature `glsl`) or
-SPIR-V (feature `spirv`), and `warm_up` compiles pipelines before they are first
+SPIR-V (feature `spirv`), and `warm_up_all` compiles pipelines before they are first
 needed. The [API docs of `records`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-3d/src/records.rs)
 have an example.
+
+Your programs can read textures, samplers and buffers of your own from group 1 on.
+List them as `ProgramBindings` and give the list to the draw:
+
+<!-- sample:
+let (program, batch): (quasar::render_3d::RecordProgramId, &quasar::render_3d::RecordBatch) = todo!();
+let (noise, lights): (&quasar::gal::TextureView, &quasar::gal::Buffer) = todo!();
+let seconds = 1.0f32; -->
+```rust
+use quasar::render_3d::{PassSampler, ProgramBindings, RecordDraw};
+
+let bindings = ProgramBindings::new()
+    .texture(1, 0, noise)
+    .sampler(1, 1, PassSampler::LINEAR)
+    .buffer(1, 2, lights.slice(..))
+    .block(1, 3, &seconds.to_ne_bytes());
+let draw = RecordDraw {
+    bindings: Some(&bindings),
+    ..RecordDraw::new(program, batch)
+};
+```
+The numbers are the `@group` and `@binding` in the shader. The renderer reads the rest
+from the shader: what each number is, which stage uses it, and whether the format of
+your texture can be filtered. You can make the list anew every frame. While the same
+textures and buffers are in it, no bind groups or pipelines are made
+(`RecordStats::bind_groups_created` stays 0).
+
+`block` is for small uniform blocks that change often. The renderer keeps their buffer, and
+every draw sees its own bytes. The list may hold more than a program uses, so several
+programs can share one. If something is missing or of the wrong kind, the error names it as
+the shader does.
+
+If you make bind groups yourself, put them in `RecordDraw::bind_groups`. The `bindings`
+then have the groups after them.
 
 Command buffers from raw wgpu work in the same frame, since `Gpu` exposes the
 `device` and `queue`. For full-screen passes, use
