@@ -568,6 +568,8 @@ app.insert_resource(WindowPresentation(Presentation {
   processor is the limit. It only helps if a frame starts in textures of its own, as with
   a post-process, because features that draw straight into the window wait for its image
   first. It works with and without a [`SubmitThread`](#rendering-on-another-thread).
+  When the graphics card is the limit it gains nothing, so measure it on both kinds of
+  computers.
 
 Without components, `FrameSurface` and `SubmitThread` have `set_presentation`.
 `FrameSurface::present_modes` lists what the display can do.

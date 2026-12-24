@@ -18,7 +18,7 @@ impl GpuTiming {
 pub struct FrameReport {
     pub prepare_nanos: u64,
     pub submit_nanos: u64,
-    /// Waiting for the window's image.
+    /// Waiting for the window's image, and for the frame before to be presented.
     pub acquire_nanos: u64,
     /// Handing the frame to the system. With
     /// [`Presentation::own_thread`](crate::Presentation::own_thread) this and

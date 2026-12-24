@@ -75,6 +75,8 @@ fn closest(mode: PresentMode, modes: &[PresentMode]) -> PresentMode {
 struct Early {
     started: Instant,
     queries: Option<QuerySet>,
+    /// How long it waited for the frame before it to be presented.
+    wait_nanos: u64,
     submit_nanos: u64,
 }
 
@@ -100,10 +102,17 @@ impl SurfaceFrame {
 /// Presents frames on a thread of its own, and gets the image of the next
 /// one. Work is submitted before that and never there: what a feature writes
 /// with `Queue::write_buffer` goes with the next submission, so a frame may
-/// only be recorded once the one before it is submitted.
+/// only be recorded once the one before it is submitted. And work of the next
+/// frame is only submitted once this one is presented: a card that gets both
+/// the other way round may show this frame after that work, and frames come in
+/// groups.
 struct Presenter {
     frames: Option<Sender<(Arc<Surface<'static>>, SurfaceTexture)>>,
     images: Receiver<NextImage>,
+    /// Told when a frame is presented, before the next image is there.
+    presented: Receiver<()>,
+    /// A frame is there that is not presented yet, as far as known.
+    is_presenting: bool,
     /// A frame is there whose [`NextImage`] did not come back yet.
     is_busy: bool,
     thread: Option<JoinHandle<()>>,
@@ -121,6 +130,7 @@ impl Presenter {
     fn new(gpu: &Gpu) -> GraphicsResult<Self> {
         let (frames, to_present) = channel::<(Arc<Surface<'static>>, SurfaceTexture)>();
         let (done, images) = channel();
+        let (tell, presented) = channel();
         let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
         let thread = std::thread::Builder::new()
             .name("quasar-present".into())
@@ -129,6 +139,7 @@ impl Presenter {
                     let started = Instant::now();
                     queue.present(texture);
                     let presented = Instant::now();
+                    let _ = tell.send(());
                     let polled = device.poll(PollType::Poll);
                     let poll_nanos = nanos(presented.elapsed());
                     let image = surface.get_current_texture();
@@ -148,6 +159,8 @@ impl Presenter {
         Ok(Self {
             frames: Some(frames),
             images,
+            presented,
+            is_presenting: false,
             is_busy: false,
             thread: Some(thread),
         })
@@ -158,6 +171,15 @@ impl Presenter {
         // If the thread is gone, `wait` says so.
         let _ = frames.send((surface.clone(), texture));
         self.is_busy = true;
+        self.is_presenting = true;
+    }
+
+    /// Waits until the last frame is presented.
+    fn wait_presented(&mut self) {
+        if std::mem::take(&mut self.is_presenting) {
+            // If the thread is gone, `wait` says so.
+            let _ = self.presented.recv();
+        }
     }
 
     /// Waits until the frame is presented and the next image is there. `None`
@@ -166,6 +188,7 @@ impl Presenter {
         if !std::mem::take(&mut self.is_busy) {
             return Ok(None);
         }
+        self.wait_presented();
         let next = self.images.recv();
         next.map(Some)
             .map_err(|_| error("the thread that presents frames stopped"))
@@ -448,14 +471,22 @@ impl FrameSurface {
     }
     /// Submits work of the frame that will be [acquired](Self::acquire) next
     /// and doesn't touch its image. The frame, which began at `started`,
-    /// counts it in its report.
+    /// counts it in its report. With [`Presentation::own_thread`] it waits
+    /// until the frame before is presented, so that the graphics card gets both
+    /// in order. Do the same with work that you submit yourself: hand it over
+    /// here.
     pub fn submit_early(&mut self, gpu: &Gpu, mut commands: Vec<CommandBuffer>, started: Instant) {
         let queries = timing::start_frame(gpu, &mut commands);
+        let wait = Instant::now();
+        if let Some(presenter) = &mut self.presenter {
+            presenter.wait_presented();
+        }
         let submit = Instant::now();
         gpu.queue.submit(commands);
         self.early = Some(Early {
             started,
             queries,
+            wait_nanos: nanos(submit - wait),
             submit_nanos: nanos(submit.elapsed()),
         });
     }
@@ -504,13 +535,14 @@ impl FrameSurface {
         self.lease = Arc::downgrade(&lease);
         self.holds_image = true;
         let acquired = Instant::now();
+        let waited = early.as_ref().map_or(0, |early| early.wait_nanos);
         Ok(Some(SurfaceFrame {
             target,
             texture,
             started: early.as_ref().map_or(start, |early| early.started),
             acquired,
             early,
-            acquire_nanos: nanos(acquired - start),
+            acquire_nanos: nanos(acquired - start) + waited,
             before,
             _lease: lease,
         }))

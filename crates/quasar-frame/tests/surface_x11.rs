@@ -133,6 +133,22 @@ mod x11 {
             ] {
                 assert!(surface.render(&gpu, policy, clear)?.is_some());
             }
+            // Work that doesn't wait for the image, also twice for one frame
+            // and for one that isn't shown.
+            for i in 0..12 {
+                let started = std::time::Instant::now();
+                for _ in 0..1 + i % 2 {
+                    let work = vec![gpu.encoder("early").finish()];
+                    surface.submit_early(&gpu, work, started);
+                }
+                let frame = surface.acquire(&gpu)?.expect("an image");
+                if i % 5 == 4 {
+                    surface.cancel(frame);
+                    continue;
+                }
+                let commands = clear(&gpu, &frame.target)?;
+                surface.present(&gpu, frame, commands, CompletionPolicy::Poll)?;
+            }
             surface.finish(&gpu)?;
             drop(surface);
             gpu.wait()?;
