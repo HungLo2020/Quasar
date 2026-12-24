@@ -178,19 +178,37 @@ each takes what it uses. It is the same `ProgramBindings` that
 
 A pass with an `order` or `sequence` is cached under its `label`: while the list, programs and
 chunks stay the same, the next pass with that label reuses its draws. Give each pass in a frame its
-own label. Passes with `face_groups` depend on the camera and are not cached.
+own label. Passes with `face_groups` depend on the camera and are not cached. Both lists are
+`Arc` slices that the renderer shares instead of copying. Clone the same `Arc` into the pass while
+your list stays the same.
 
 By default a pass culls against its camera and sorts translucent chunks. Set `order` or
 `sequence` to control exactly what is drawn and when. `EncodedLayer::with_variant` splits a
-layer into more material classes, each with its own program in `variants`. The fields are
-documented in
+layer into more material classes, each with its own program in `variants`. A `DrawStep` draws
+one or more variants of a chunk's layer, given as a `VariantSet`. The fields are documented in
 [`pass.rs`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-render-voxel/src/pass.rs).
 
 Set `VoxelProgram::any_order` on the programs of solid and cutout blocks if depth alone
 decides what shows. Chunks lie in several geometry pages
 (`VoxelRendererConfig::page_bytes`), and in a strict order each change of page takes a call
-of its own. With `any_order` the renderer groups neighbouring steps of one layer and
-variant by page, which keeps the number of calls low however long the world streams.
+of its own. With `any_order` the renderer groups the steps of a layer by variant and page, which
+keeps the number of calls low however long the world streams. Your list then needs only one step
+per chunk and layer, near to far, and no sorting by variant:
+
+```rust
+use quasar_render_voxel::{ChunkKey, DrawStep, VariantSet, VoxelGeometryPass};
+use quasar_voxel::Layer;
+
+/// `visible`: each chunk, nearest first, with the variants the camera can see.
+fn draw_solid(pass: &mut VoxelGeometryPass, visible: &[(ChunkKey, VariantSet)]) {
+    let steps = visible.iter().map(|&(chunk, variants)| DrawStep {
+        chunk,
+        layer: Layer::Opaque,
+        variants,
+    });
+    pass.sequence = Some(steps.collect());
+}
+```
 
 `encode_pass` does the same as `prepare_pass` in a command encoder that your game already
 has open, so a pass in the middle of your frame needs no command buffer of its own.

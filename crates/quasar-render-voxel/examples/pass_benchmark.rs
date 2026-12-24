@@ -6,7 +6,8 @@
 //! other) with `VoxelRenderer::prepare_pass` and a `sequence`: once with all
 //! geometry in one page, then with small pages that the sequence mixes, as a
 //! world does that has streamed for a while, first in exactly that order and
-//! then with `VoxelProgram::any_order`. Prints JSON;
+//! then with `VoxelProgram::any_order`, and last with one step for all of a
+//! chunk's variants. Prints JSON;
 //! `--check` fails when the median misses its target or when neighbouring
 //! draws are no longer batched (release builds). See `render_benchmark` for
 //! how the gate treats busy machines.
@@ -15,6 +16,7 @@ use quasar_math::{DVec3, IVec3, Vec3};
 use quasar_profile::micro::{Metric, MicroGate};
 use quasar_render_voxel::*;
 use quasar_voxel::{GridId, GridTransform, Layer};
+use std::sync::Arc;
 use std::time::Instant;
 
 const SIDE: i32 = 10;
@@ -55,8 +57,20 @@ struct Cost {
     most_calls: f64,
 }
 
-/// With `mixed`, neighbours lie in different pages.
-fn measure(gpu: &Gpu, mixed: bool, any_order: bool) -> Cost {
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    OnePage,
+    /// Neighbours lie in different pages.
+    Mixed,
+    /// The same with `any_order`.
+    Gathered,
+    /// The same with one step for each chunk.
+    PerChunk,
+}
+
+fn measure(gpu: &Gpu, case: Case) -> Cost {
+    let mixed = case != Case::OnePage;
+    let any_order = matches!(case, Case::Gathered | Case::PerChunk);
     let materials = VoxelMaterials::solid_colors(gpu, &[[120, 120, 120, 255]]).expect("materials");
     let format = VoxelVertexFormat::new(1, FORMAT, |_, words| words.push(0));
     let mut config = VoxelRendererConfig::default();
@@ -103,17 +117,23 @@ fn measure(gpu: &Gpu, mixed: bool, any_order: bool) -> Cost {
             }),
         })
         .collect();
-    let step = |variant| {
+    let step = |variants| {
         move |&chunk: &ChunkKey| DrawStep {
             chunk,
             layer: Layer::Opaque,
-            variant,
+            variants,
         }
     };
-    let steps: Vec<DrawStep> = (0..VARIANTS)
-        .flat_map(|variant| chunks.iter().map(step(variant)))
-        .collect();
-    pass.sequence = Some(steps);
+    let mut steps: Vec<DrawStep> = if case == Case::PerChunk {
+        chunks.iter().map(step(VariantSet::ALL)).collect()
+    } else {
+        (0..VARIANTS)
+            .flat_map(|variant| chunks.iter().map(step(variant.into())))
+            .collect()
+    };
+    let one: Arc<[DrawStep]> = steps.as_slice().into();
+    steps.swap(0, 1);
+    let sequences = [one, steps.into()];
 
     let target = OffscreenTarget::new(gpu, 320, 180).expect("target");
     let mut samples = [Vec::new(), Vec::new()];
@@ -122,11 +142,7 @@ fn measure(gpu: &Gpu, mixed: bool, any_order: bool) -> Cost {
     for frame in 0..100 {
         // Every other pass finds the sequence changed.
         let kept = frame % 2;
-        if kept == 0
-            && let Some(steps) = &mut pass.sequence
-        {
-            steps.swap(0, 1);
-        }
+        pass.sequence = Some(sequences[frame / 2 % 2].clone());
         let whole = Instant::now();
         target
             .render(gpu, |gpu, target| {
@@ -163,9 +179,10 @@ fn main() {
     let check = std::env::args().any(|a| a == "--check");
     let gpu = Gpu::headless().expect("GPU");
     let mut measure = || {
-        let one = measure(&gpu, false, false);
-        let mixed = measure(&gpu, true, false);
-        let gathered = measure(&gpu, true, true);
+        let one = measure(&gpu, Case::OnePage);
+        let mixed = measure(&gpu, Case::Mixed);
+        let gathered = measure(&gpu, Case::Gathered);
+        let per_chunk = measure(&gpu, Case::PerChunk);
         // Devices without indirect draws get one call per draw.
         let batched = one.stats.indirect_batches > 0;
         let most = |calls: f64| batched.then_some(calls);
@@ -186,6 +203,12 @@ fn main() {
             ),
             Metric::timed("gathered_prepare_new_median_us", gathered.new, None),
             Metric::timed("gathered_prepare_median_us", gathered.kept, most(1500.0)),
+            Metric::exact(
+                "per_chunk_calls",
+                calls(&per_chunk),
+                most(per_chunk.most_calls),
+            ),
+            Metric::timed("per_chunk_prepare_new_median_us", per_chunk.new, None),
         ]
     };
     let report = MicroGate::default().run(check, &mut measure);

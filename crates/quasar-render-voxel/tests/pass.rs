@@ -9,6 +9,7 @@ use quasar_voxel::{
     Volume,
 };
 use quasar_voxel_mesh::*;
+use std::sync::Arc;
 use vulkanic_gal::*;
 
 const SIZE: u32 = 64;
@@ -393,9 +394,9 @@ fn the_game_lists_the_chunks_it_draws() {
         }),
     ];
     // An empty order draws nothing; listing the chunk draws it.
-    pass.order = Some(Vec::new());
+    pass.order = Some([].into());
     assert_eq!(draws(&run(&gpu, &mut renderer, &pass)), 0);
-    pass.order = Some(vec![key()]);
+    pass.order = Some([key()].into());
     let ordered = run(&gpu, &mut renderer, &pass);
     assert!(draws(&ordered) >= 2, "solid and translucent layers");
     let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
@@ -447,7 +448,7 @@ void main() {
         cull: None,
         ..VoxelProgram::wgsl("")
     });
-    pass.order = Some(vec![key()]);
+    pass.order = Some([key()].into());
     run(&gpu, &mut renderer, &pass);
     let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
     assert_eq!(pixel(&rgba, 2, 2), [0, 0, 255, 255]);
@@ -463,8 +464,8 @@ fn passes_skip_face_groups_turned_away_only_when_back_faces_cull() {
     for (order, face_groups, cull) in [
         (None, true, Some(Face::Back)),
         (None, false, Some(Face::Back)),
-        (Some(vec![key()]), true, Some(Face::Back)),
-        (Some(vec![key()]), true, None),
+        (Some([key()].into()), true, Some(Face::Back)),
+        (Some([key()].into()), true, None),
     ] {
         let mut pass = VoxelGeometryPass::new("faces", camera());
         pass.shading = unlit();
@@ -604,7 +605,7 @@ fn variants_have_their_own_programs_and_draw_in_the_games_sequence() {
     let step = |chunk, layer, variant| DrawStep {
         chunk,
         layer,
-        variant,
+        variants: VariantSet::from(variant),
     };
     let red = step(near, Layer::Opaque, 0);
     let green = step(near, Layer::Opaque, 3);
@@ -621,13 +622,43 @@ fn variants_have_their_own_programs_and_draw_in_the_games_sequence() {
         (vec![blue, red, custom], GREEN, 3),
         (vec![], NOTHING, 0),
     ] {
-        pass.sequence = Some(sequence);
+        pass.sequence = Some(sequence.into());
         assert_eq!(show(&pass), (shown, drawn), "{:?}", pass.sequence);
     }
+    // One step for several variants draws the lowest first, and only those
+    // that are in the set.
+    let all = DrawStep {
+        variants: VariantSet::ALL,
+        ..red
+    };
+    let others = DrawStep {
+        variants: (1..=255).collect(),
+        ..red
+    };
+    for (sequence, shown, drawn) in [([blue, all], GREEN, 3), ([red, others], GREEN, 2)] {
+        pass.sequence = Some(sequence.into());
+        assert_eq!(show(&pass), (shown, drawn));
+    }
+    // Draws that may change places do so within their layer only.
+    let strict = pass.clone();
+    let programs = pass.layers.iter_mut().flatten();
+    let variants = pass.variants.iter_mut().flat_map(|v| &mut v.program);
+    programs.chain(variants).for_each(|p| p.any_order = true);
+    for (sequence, shown) in [
+        (vec![green, red], GREEN),
+        (vec![blue, green, red], GREEN),
+        (vec![green, blue, red], RED),
+        (vec![green, red, blue], BLUE),
+    ] {
+        let drawn = sequence.len();
+        pass.sequence = Some(sequence.into());
+        assert_eq!(show(&pass), (shown, drawn), "{:?}", pass.sequence);
+    }
+    pass = strict;
 
     // `order` goes layer by layer, with each variant's own program.
     pass.sequence = None;
-    pass.order = Some(vec![near, far]);
+    pass.order = Some([near, far].into());
     assert_eq!(show(&pass), (BLUE, 4));
     pass.layers[2] = None;
     assert_eq!(show(&pass), (GREEN, 3));
@@ -640,8 +671,8 @@ fn variants_have_their_own_programs_and_draw_in_the_games_sequence() {
     pass.variants.clear();
     assert_eq!(show(&pass), (RED, 3));
 
-    pass.order = Some(vec![near]);
-    pass.sequence = Some(vec![red]);
+    pass.order = Some([near].into());
+    pass.sequence = Some([red].into());
     assert!(renderer.prepare_pass(&gpu, &pass).is_err());
     // A layer and variant can only come once per chunk.
     let twice = [square(Layer::Opaque, 2), square(Layer::Opaque, 2)];
@@ -683,7 +714,7 @@ fn the_game_orders_face_groups() {
     let one = DrawStep {
         chunk: key(),
         layer: Layer::Opaque,
-        variant: 0,
+        variants: 0.into(),
     };
     let mut show = |layer: &EncodedLayer, pass: &VoxelGeometryPass| {
         renderer
@@ -704,8 +735,8 @@ fn the_game_orders_face_groups() {
         Side::NegZ,
     ];
     for sequence in [false, true] {
-        pass.order = (!sequence).then(|| vec![key()]);
-        pass.sequence = sequence.then(|| vec![one]);
+        pass.order = (!sequence).then(|| [key()].into());
+        pass.sequence = sequence.then(|| [one].into());
         pass.face_order = Side::ALL;
         assert_eq!(show(&sides, &pass), GREEN);
         pass.face_order = positive_first;
@@ -739,7 +770,7 @@ fn neighbouring_draws_share_a_call_and_keep_the_games_order() {
     let step = |chunk: usize, variant| DrawStep {
         chunk: chunks[chunk],
         layer: Layer::Opaque,
-        variant,
+        variants: VariantSet::from(variant),
     };
     let own = |cull| VoxelProgram {
         cull,
@@ -753,7 +784,7 @@ fn neighbouring_draws_share_a_call_and_keep_the_games_order() {
     pass.depth = Some((view(&depth), true));
     pass.layers[0] = Some(own(None));
 
-    let sequences: [Vec<DrawStep>; 4] = [
+    let sequences: [Arc<[DrawStep]>; 4] = [
         (0..40).map(|i| step(i, 0)).collect(),
         (0..40).rev().map(|i| step(i, 0)).collect(),
         (0..40)
@@ -849,7 +880,7 @@ fn draws_that_may_change_places_gather_by_page() {
         mixed.clone().map(move |chunk| DrawStep {
             chunk,
             layer: Layer::Opaque,
-            variant,
+            variants: VariantSet::from(variant),
         })
     };
     let mut pass = VoxelGeometryPass::new("pages", camera());
@@ -862,9 +893,18 @@ fn draws_that_may_change_places_gather_by_page() {
             "@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> { return in.custom; }",
         )
     });
+    // Chunk by chunk: one step for both variants, and a step for each.
+    let both = mixed.clone().map(|chunk| DrawStep {
+        chunk,
+        layer: Layer::Opaque,
+        variants: VariantSet::ALL,
+    });
+    let turns = steps(0).zip(steps(1)).flat_map(<[DrawStep; 2]>::from);
     let orders = [
-        (None, Some(steps(0).chain(steps(1)).collect::<Vec<_>>())),
-        (Some(mixed.clone().collect::<Vec<_>>()), None),
+        (None, Some(both.collect::<Arc<[_]>>())),
+        (None, Some(turns.collect())),
+        (None, Some(steps(0).chain(steps(1)).collect::<Arc<[_]>>())),
+        (Some(mixed.clone().collect::<Arc<[_]>>()), None),
     ];
     for (order, sequence) in orders {
         (pass.order, pass.sequence) = (order, sequence);
@@ -910,7 +950,7 @@ fn an_unchanged_sequence_is_worked_out_once() {
     let step = |chunk, variant| DrawStep {
         chunk,
         layer: Layer::Opaque,
-        variant,
+        variants: VariantSet::from(variant),
     };
     let mut pass = VoxelGeometryPass::new("kept", camera());
     pass.shading = unlit();
@@ -921,7 +961,7 @@ fn an_unchanged_sequence_is_worked_out_once() {
         variant: 1,
         program: Some(paint("0.0, 1.0, 0.0, 1.0")),
     }];
-    pass.sequence = Some(vec![step(a, 1), step(b, 1), step(a, 0), step(b, 0)]);
+    pass.sequence = Some([step(a, 1), step(b, 1), step(a, 0), step(b, 0)].into());
     let beyond = |by: DVec3| {
         let camera = camera();
         VoxelCamera::looking(camera.position + by, Vec3::Z, Vec3::Y, camera.projection).unwrap()
@@ -942,12 +982,12 @@ fn an_unchanged_sequence_is_worked_out_once() {
     away.camera = beyond(DVec3::X * 100.0);
     assert_eq!(show(&mut renderer, &away), (NOTHING, 4, 4));
     away.label = "another".into();
-    away.sequence = Some(vec![step(a, 1)]);
+    away.sequence = Some([step(a, 1)].into());
     assert_eq!(show(&mut renderer, &away), (NOTHING, 1, 0));
     assert_eq!(show(&mut renderer, &pass), (RED, 4, 4));
 
     // Another order, another program, another corner order, other chunks.
-    pass.sequence.as_mut().unwrap().reverse();
+    Arc::make_mut(pass.sequence.as_mut().unwrap()).reverse();
     assert_eq!(show(&mut renderer, &pass), (GREEN, 4, 0));
     assert_eq!(show(&mut renderer, &pass), (GREEN, 4, 4));
     pass.variants[0].program = Some(paint("0.0, 0.0, 1.0, 1.0"));
@@ -961,7 +1001,7 @@ fn an_unchanged_sequence_is_worked_out_once() {
     renderer.remove(b);
     assert_eq!(show(&mut renderer, &pass), (RED, 2, 0));
     let order = pass.sequence.take().unwrap();
-    pass.order = Some(vec![a]);
+    pass.order = Some([a].into());
     assert_eq!(show(&mut renderer, &pass), (RED, 2, 0));
     assert_eq!(show(&mut renderer, &pass), (RED, 2, 2));
     pass.order = None;
@@ -1003,13 +1043,13 @@ fn variants_with_equal_programs_share_calls() {
         sequence.extend((0..VARIANTS).map(|variant| DrawStep {
             chunk,
             layer: Layer::Opaque,
-            variant,
+            variants: VariantSet::from(variant),
         }));
     }
     let mut pass = VoxelGeometryPass::new("classes", camera());
     pass.shading = unlit();
     pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
-    pass.sequence = Some(sequence);
+    pass.sequence = Some(sequence.into());
     let own = |variant, program| LayerVariant {
         layer: Layer::Opaque,
         variant,
@@ -1081,7 +1121,7 @@ void main() { shown = color; }
     let color = texture(&gpu, TextureFormat::Rgba8Unorm);
     let mut pass = VoxelGeometryPass::new("glsl quads", camera());
     pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
-    pass.order = Some(chunks.to_vec());
+    pass.order = Some(chunks.into());
     let mut program = paint("0.0, 0.0, 0.0, 0.0");
     for source in [source.clone(), source.shared()] {
         program.source = source;
@@ -1127,7 +1167,7 @@ fn vs_program(v: VertexOutput) -> VertexOutput {
         chunks.map(|&chunk| DrawStep {
             chunk,
             layer: Layer::Opaque,
-            variant: 0,
+            variants: 0.into(),
         })
     };
     let mut pass = VoxelGeometryPass::new("corners", camera());

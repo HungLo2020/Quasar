@@ -55,6 +55,7 @@ mod pipelines;
 mod retire;
 mod sort;
 mod upload;
+mod variant_set;
 
 pub use batch::QuadIndices;
 pub use cell_light::LightReach;
@@ -71,6 +72,7 @@ pub use pass::{
     DrawStep, LayerVariant, PassSampler, PassTarget, ProgramBindings, ProgramSource, SharedSource,
     VoxelGeometryPass, VoxelProgram,
 };
+pub use variant_set::VariantSet;
 
 use color::CullCache;
 use grids::GridSlot;

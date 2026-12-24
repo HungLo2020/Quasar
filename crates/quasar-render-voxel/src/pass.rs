@@ -7,11 +7,11 @@
 
 use crate::batch::{Recorder, Runs};
 use crate::color::faces_origin;
-use crate::upload::class_code;
+use crate::upload::{ChunkData, class_code};
 use crate::{
     ChunkKey, DEPTH_FORMAT, ELEMENT_BYTES, EncodedVoxels, PreparedVoxels, QuadIndices,
-    STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED, VoxelCamera, VoxelRenderer, VoxelShading,
-    VoxelStats,
+    STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED, VariantSet, VoxelCamera, VoxelRenderer,
+    VoxelShading, VoxelStats,
 };
 use quasar_frame::{Gpu, GraphicsResult, ProgramInterface, error};
 use quasar_math::{DVec3, Frustum};
@@ -19,6 +19,7 @@ use quasar_voxel::{Face as VoxelFace, FxHashMap, FxHasher, Layer};
 use quasar_voxel_view::DrawRecord;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::sync::Arc;
 use vulkanic_gal::*;
 
 /// Shader sources and colour attachments shared with
@@ -66,9 +67,9 @@ pub struct VoxelProgram {
     /// streams, and each change of page takes a call of its own. With this
     /// on, neighbouring draws are put together by page: at most one call per
     /// page and stream for each stretch, in the game's order within a page.
-    /// A stretch is the steps of one layer and variant that follow each
-    /// other in a `sequence`, and all of a layer's in an `order`, where
-    /// lower variants are then drawn first.
+    /// A stretch is all draws of one layer that follow each other, up to one
+    /// of a program without `any_order`. In it lower variants are drawn
+    /// first, whatever order the game lists them in.
     ///
     /// Turn it on for solid and cutout blocks, not for blended ones, and not
     /// where faces of different chunks lie in the same place.
@@ -102,12 +103,16 @@ pub struct LayerVariant {
 }
 
 /// One entry of [`VoxelGeometryPass::sequence`]: a chunk's geometry of one
-/// layer and variant.
+/// layer, in one or more of its variants.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct DrawStep {
     pub chunk: ChunkKey,
     pub layer: Layer,
-    pub variant: u8,
+    /// Drawn from the lowest to the highest. One step with several variants
+    /// costs less than a step for each. With
+    /// [`any_order`](VoxelProgram::any_order), one step per chunk is all a
+    /// layer needs.
+    pub variants: VariantSet,
 }
 
 /// One geometry pass with pack programs ([`VoxelRenderer::prepare_pass`]).
@@ -157,13 +162,17 @@ pub struct VoxelGeometryPass {
     /// layer, one layer after the other, with no frustum culling. `None`:
     /// CPU frustum culling against this pass's camera, translucent chunks
     /// back to front.
-    pub order: Option<Vec<ChunkKey>>,
+    ///
+    /// The renderer keeps the last list of each [`label`](Self::label) and
+    /// shares it instead of copying it. Hand the same `Arc` over again while
+    /// nothing changes: then the lists are not even compared.
+    pub order: Option<Arc<[ChunkKey]>>,
     /// The game's draw order across layers and variants: exactly these
     /// steps, in this order, with no frustum culling. For games that draw
     /// by material class, each class in its own chunk order, so that faces
     /// at equal depth resolve as they do elsewhere in the game. Geometry
     /// that is not listed is not drawn, and a step whose chunk has none is
-    /// skipped. Set this or [`order`](Self::order), not both.
+    /// skipped. Shared like [`order`](Self::order); set only one of the two.
     ///
     /// The renderer remembers what the last passes with an order or a
     /// sequence drew, by [`label`](Self::label). While the list, the programs
@@ -171,7 +180,7 @@ pub struct VoxelGeometryPass {
     /// CPU time ([`VoxelStats::reused_draws`]), so give each pass of a frame
     /// its own label. A pass that skips [face groups](Self::face_groups)
     /// depends on the camera and is worked out every time.
-    pub sequence: Option<Vec<DrawStep>>,
+    pub sequence: Option<Arc<[DrawStep]>>,
     /// Order of a chunk's face-direction groups in passes with an
     /// [`order`](Self::order) or [`sequence`](Self::sequence); quads facing
     /// any other way come last. `-X, +X, -Y, +Y, -Z, +Z` by default.
@@ -370,8 +379,8 @@ pub(crate) struct Listed {
 #[derive(Default)]
 struct ListedFrom {
     draw_version: u64,
-    order: Option<Vec<ChunkKey>>,
-    sequence: Option<Vec<DrawStep>>,
+    order: Option<Arc<[ChunkKey]>>,
+    sequence: Option<Arc<[DrawStep]>>,
     /// `None`: nothing was drawn yet.
     face_order: Option<[VoxelFace; 6]>,
     same: Vec<usize>,
@@ -917,27 +926,34 @@ impl VoxelRenderer {
         let mut any_camera = true;
         let mut sorted: Vec<DrawRecord> = Vec::new();
         let models = self.grid_matrices(origin);
-        // Steps of one kind often follow each other.
-        let mut last: Option<(u32, Option<usize>)> = None;
-        // Draws what `key` has of the classes from `from` to `to`.
-        let mut step = |key: &ChunkKey, from: u32, to: u32| {
-            let Some(chunk) = self.chunks.get(key) else {
-                return;
-            };
+        // The program of each class so far, and which one was drawn last. Most
+        // draws are of the same class or, chunk after chunk, of the next.
+        let mut known: Vec<(u32, Option<usize>)> = Vec::new();
+        let mut last = 0;
+        // Draws what `chunk` has of a layer's `variants`.
+        let mut step = |chunk: &ChunkData, layer: Layer, variants: VariantSet| {
+            let (from, to) = (class_code(layer, 0), class_code(layer, u8::MAX));
             let classes = chunk.classes.iter().skip_while(|c| c.code < from);
             for class in classes.take_while(|c| c.code <= to) {
+                if !variants.contains((class.code - from) as u8) {
+                    continue;
+                }
                 let mut records = &chunk.records[class.first as usize..][..class.count as usize];
-                let program = match last {
-                    Some((code, program)) if code == class.code => program,
-                    _ => {
-                        if pass.sequence.is_some() {
-                            runs.settle();
-                        }
-                        let key = &records[0].key;
-                        programs.of(key.layer, key.variant)
+                let is = |at: usize| known.get(at).is_some_and(|k| k.0 == class.code);
+                if !is(last) {
+                    let next = [last + 1, 0].into_iter().find(|at| is(*at));
+                    let next = next.or_else(|| known.iter().position(|k| k.0 == class.code));
+                    let next = next.unwrap_or_else(|| {
+                        known.push((class.code, programs.of(layer, records[0].key.variant)));
+                        known.len() - 1
+                    });
+                    // Layers stay in the game's order.
+                    if known[last].0 >> 8 != class.code >> 8 {
+                        runs.settle();
                     }
-                };
-                last = Some((class.code, program));
+                    last = next;
+                }
+                let program = known[last].1;
                 let Some(program) = program else {
                     continue;
                 };
@@ -969,17 +985,19 @@ impl VoxelRenderer {
             }
         };
         if let Some(sequence) = &pass.sequence {
-            for entry in sequence {
-                let class = class_code(entry.layer, entry.variant);
-                step(&entry.chunk, class, class);
+            for entry in sequence.iter() {
+                if let Some(chunk) = self.chunks.get(&entry.chunk) {
+                    step(chunk, entry.layer, entry.variants);
+                }
             }
         } else if let Some(order) = &pass.order {
             // Once per chunk, however often it is listed.
             let mut seen = HashSet::<_, BuildHasherDefault<FxHasher>>::default();
-            let chunks: Vec<&ChunkKey> = order.iter().filter(|key| seen.insert(**key)).collect();
+            let listed = order.iter().filter(|key| seen.insert(**key));
+            let chunks: Vec<&ChunkData> = listed.filter_map(|key| self.chunks.get(key)).collect();
             for layer in LAYERS {
-                for key in &chunks {
-                    step(key, class_code(layer, 0), class_code(layer, u8::MAX));
+                for chunk in &chunks {
+                    step(chunk, layer, VariantSet::ALL);
                 }
             }
         }

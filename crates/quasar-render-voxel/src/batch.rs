@@ -2,6 +2,7 @@
 //! that order allows.
 use crate::{STREAM_SMOOTH, VoxelRenderer, VoxelStats};
 use quasar_frame::{Gpu, GraphicsResult, error};
+use quasar_voxel::FxHashMap;
 use quasar_voxel_view::{DrawIndexedIndirect, DrawRecord};
 use std::ops::Range;
 use vulkanic_gal::*;
@@ -54,9 +55,34 @@ pub(crate) struct Run<P> {
     triangles: usize,
 }
 
-/// A draw that waits to be put next to others of its page: its class, stream
-/// and page, and what to draw.
-type Loose<P> = ((u32, u8, u32), P, DrawIndexedIndirect);
+/// Draws that end up next to each other: their class, stream and page as one
+/// number, in the order of the three.
+#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct Place(u64);
+
+impl Place {
+    fn new(class: u32, stream: u8, page: u32) -> Self {
+        Self(u64::from(class) << 40 | u64::from(stream) << 32 | u64::from(page))
+    }
+
+    fn stream(self) -> u8 {
+        (self.0 >> 32) as u8
+    }
+
+    fn page(self) -> u32 {
+        self.0 as u32
+    }
+}
+
+/// Draws that wait to be put next to others of their [`Place`]. There are far
+/// fewer places than draws, so the places are sorted and not the draws.
+struct Loose<P> {
+    /// Each draw and its index in `places`.
+    draws: Vec<(u32, DrawIndexedIndirect)>,
+    /// Each with its program and number of draws, as they came.
+    places: Vec<(Place, P, usize)>,
+    index: FxHashMap<Place, u32>,
+}
 
 /// A pass's draws split into [`Run`]s. Only neighbours share a run, so the
 /// order never changes, except for [loose](Self::push_loose) draws.
@@ -65,7 +91,7 @@ pub(crate) struct Runs<P> {
     /// How this pass splits its quads.
     pub quad_indices: QuadIndices,
     args: Vec<DrawIndexedIndirect>,
-    loose: Vec<Loose<P>>,
+    loose: Loose<P>,
     /// The arguments in a buffer of their own, see
     /// [`keep_args`](Self::keep_args).
     kept: Option<Buffer>,
@@ -77,9 +103,27 @@ impl<P> Default for Runs<P> {
             runs: Vec::new(),
             quad_indices: QuadIndices::default(),
             args: Vec::new(),
-            loose: Vec::new(),
+            loose: Loose::default(),
             kept: None,
         }
+    }
+}
+
+impl<P> Default for Loose<P> {
+    fn default() -> Self {
+        Self {
+            draws: Vec::new(),
+            places: Vec::new(),
+            index: FxHashMap::default(),
+        }
+    }
+}
+
+impl<P> Loose<P> {
+    fn clear(&mut self) {
+        self.draws.clear();
+        self.places.clear();
+        self.index.clear();
     }
 }
 
@@ -115,7 +159,7 @@ impl<P> Runs<P> {
     }
 }
 
-impl<P: PartialEq> Runs<P> {
+impl<P: Copy + PartialEq> Runs<P> {
     pub fn new<'a>(draws: impl IntoIterator<Item = (P, &'a DrawRecord)>) -> Self {
         let mut runs = Self::default();
         for (program, record) in draws {
@@ -125,52 +169,111 @@ impl<P: PartialEq> Runs<P> {
     }
 
     /// Adds the next draw of the pass.
+    #[inline]
     pub fn push(&mut self, program: P, r: &DrawRecord) {
         self.settle();
-        self.add(program, r.key.stream, r.page, draw_args(r));
+        let args = draw_args(r);
+        self.args.push(args);
+        self.extend(program, r.key.stream, r.page, 1, triangles(&args));
     }
 
     /// Adds a draw that may change places with the loose ones next to it.
     /// Classes stay in the order of their numbers, and draws of one class and
-    /// page in the order they came. [`settle`](Self::settle) after the last.
+    /// page in the order they came. All loose draws of a class have the same
+    /// `program`. [`settle`](Self::settle) after the last.
+    #[inline]
     pub fn push_loose(&mut self, class: u32, program: P, r: &DrawRecord) {
-        let place = (class, r.key.stream, r.page);
-        self.loose.push((place, program, draw_args(r)));
+        let place = Place::new(class, r.key.stream, r.page);
+        let Loose {
+            draws,
+            places,
+            index,
+        } = &mut self.loose;
+        let at = *index.entry(place).or_insert_with(|| {
+            places.push((place, program, 0));
+            places.len() as u32 - 1
+        });
+        places[at as usize].2 += 1;
+        draws.push((at, draw_args(r)));
     }
 
     /// Puts the loose draws in their final places. Nothing added later goes
     /// before them.
+    #[inline]
     pub fn settle(&mut self) {
-        if self.loose.is_empty() {
+        if !self.loose.draws.is_empty() {
+            self.gather();
+        }
+    }
+
+    fn gather(&mut self) {
+        // Its memory serves the next ones.
+        let mut loose = std::mem::take(&mut self.loose);
+        if let [(place, program, count)] = loose.places[..] {
+            let drawn = loose.draws.iter().map(|(_, args)| args);
+            self.args.extend(drawn.clone());
+            self.extend(
+                program,
+                place.stream(),
+                place.page(),
+                count,
+                drawn.map(triangles).sum(),
+            );
+            loose.clear();
+            self.loose = loose;
             return;
         }
-        let mut loose = std::mem::take(&mut self.loose);
-        loose.sort_by_key(|(place, ..)| *place);
-        for ((_, stream, page), program, args) in loose.drain(..) {
-            self.add(program, stream, page, args);
+        let mut sorted: Vec<usize> = (0..loose.places.len()).collect();
+        sorted.sort_unstable_by_key(|at| loose.places[*at].0);
+        // Where the next draw of each place goes.
+        let mut next = vec![0; sorted.len()];
+        let mut end = self.args.len();
+        for at in &sorted {
+            next[*at] = end;
+            end += loose.places[*at].2;
         }
-        // Its memory serves the next ones.
+        let mut start = self.args.len();
+        self.args.resize(end, DrawIndexedIndirect::default());
+        for (at, args) in &loose.draws {
+            let to = &mut next[*at as usize];
+            self.args[*to] = *args;
+            *to += 1;
+        }
+        for at in sorted {
+            let (place, program, count) = loose.places[at];
+            let drawn = self.args[start..start + count].iter();
+            let triangles = drawn.map(triangles).sum();
+            self.extend(program, place.stream(), place.page(), count, triangles);
+            start += count;
+        }
+        loose.clear();
         self.loose = loose;
     }
 
-    fn add(&mut self, program: P, stream: u8, page: u32, args: DrawIndexedIndirect) {
-        let start = self.args.len();
-        let triangles = args.index_count as usize / 3;
-        self.args.push(args);
+    /// Makes the next `count` arguments part of a run.
+    #[inline]
+    fn extend(&mut self, program: P, stream: u8, page: u32, count: usize, triangles: usize) {
         match self.runs.last_mut() {
             Some(run) if run.program == program && (run.stream, run.page) == (stream, page) => {
-                run.draws.end += 1;
+                run.draws.end += count;
                 run.triangles += triangles;
             }
-            _ => self.runs.push(Run {
-                program,
-                stream,
-                page,
-                draws: start..start + 1,
-                triangles,
-            }),
+            last => {
+                let start = last.map_or(0, |run| run.draws.end);
+                self.runs.push(Run {
+                    program,
+                    stream,
+                    page,
+                    draws: start..start + count,
+                    triangles,
+                });
+            }
         }
     }
+}
+
+fn triangles(args: &DrawIndexedIndirect) -> usize {
+    args.index_count as usize / 3
 }
 
 /// The indexed draw of one record. Quads use the shared index buffer.
