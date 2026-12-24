@@ -460,6 +460,43 @@ fn range_allocator_never_overlaps_and_coalesces() {
 }
 
 #[test]
+fn empty_pages_go_and_their_numbers_come_back() {
+    let mut arena = PagedArena::new(1000);
+    let full: Vec<_> = (0..4).map(|_| arena.allocate(900, 4).unwrap()).collect();
+    assert!(full.iter().all(|(_, new)| *new));
+    let pages = [0, 1, 2, 3].map(|i: usize| full[i].0);
+    assert_eq!(pages.map(|a| a.page), [0, 1, 2, 3]);
+    assert!(arena.release_empty(0).is_empty());
+
+    // A submission still reads the second one.
+    arena.free_after(pages[1], 5);
+    arena.free(pages[2]);
+    assert_eq!((arena.used(), arena.pending_bytes()), (2700, 900));
+    assert!(arena.release_empty(1).is_empty(), "one stays");
+    assert_eq!(arena.release_empty(0), [2]);
+    arena.retire(4);
+    assert!(arena.release_empty(0).is_empty());
+    arena.retire(5);
+    assert_eq!(arena.release_empty(0), [1]);
+    assert_eq!((arena.page_count(), arena.used()), (2, 1800));
+
+    // The others stay where they are, and new ones fill the gap.
+    let (again, new) = arena.allocate(500, 4).unwrap();
+    assert!(new && again.page == 1);
+    arena.free(pages[0]);
+    arena.free(pages[3]);
+    // Into the fullest page that has room.
+    let (small, new) = arena.allocate(400, 4).unwrap();
+    assert!(!new && small.page == 1);
+    let (large, _) = arena.allocate(200, 4).unwrap();
+    assert_eq!(large.page, 0);
+    assert_eq!(arena.release_empty(0), [3]);
+    arena.free(large);
+    assert_eq!(arena.release_empty(0), [0]);
+    assert_eq!(arena.first_page(), Some(1));
+}
+
+#[test]
 fn draw_lists_forget_every_record_of_a_chunk() {
     let mut list = DrawList::new();
     let key = |x: i32, layer: Layer, stream: u8| DrawKey {

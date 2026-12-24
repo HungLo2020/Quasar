@@ -609,7 +609,7 @@ impl VoxelRenderer {
     /// geometry, the shared quad indices for everything else.
     pub(crate) fn index_buffer(&self, stream: u8, page: u32, quads: QuadIndices) -> &Buffer {
         if stream == STREAM_SMOOTH {
-            &self.streams[STREAM_SMOOTH as usize].buffers[page as usize]
+            self.streams[STREAM_SMOOTH as usize].buffer(page)
         } else {
             &self.quad_indices[&quads].0
         }

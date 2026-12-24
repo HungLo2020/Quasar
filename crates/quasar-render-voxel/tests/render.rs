@@ -853,6 +853,7 @@ fn every_stream_layer_and_cull_path_draws_at_any_arena_offset() {
     let target = ChunkKey::new(GRID, IVec3::ZERO);
     let mut combinations = 0;
     for cull in [CullMode::Auto, CullMode::Cpu] {
+        let mut most_pages = 0;
         let mut renderer = VoxelRenderer::new(
             &gpu,
             materials(&gpu),
@@ -939,6 +940,7 @@ fn every_stream_layer_and_cull_path_draws_at_any_arena_offset() {
                     };
                     assert_eq!(pixel(&rgba, 32, 32), expected, "{case}: depth pass");
                     renderer.set_visible_chunks(GRID, None);
+                    most_pages = most_pages.max(renderer.page_count());
                     for key in filler_keys.iter().chain([&target, &backdrop]) {
                         assert!(renderer.remove(*key), "{case}");
                     }
@@ -955,7 +957,7 @@ fn every_stream_layer_and_cull_path_draws_at_any_arena_offset() {
                 }
             }
         }
-        assert!(renderer.page_count() > 3, "later pages were exercised");
+        assert!(most_pages > 3, "later pages were exercised");
     }
     assert_eq!(combinations, 54);
 }

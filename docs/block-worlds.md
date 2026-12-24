@@ -272,7 +272,8 @@ models. Chunks hidden behind solid ground are skipped. In a shader pack, blocks
 write their normals to a target called `normal`.
 
 `VoxelDrawing::of(world).stats()` returns chunk, draw and memory counts for the last
-frame.
+frame. `geometry_bytes` is what the geometry takes, and `held_bytes` the memory reserved for it,
+which shrinks again when players leave a dense place.
 
 ## In the editor
 

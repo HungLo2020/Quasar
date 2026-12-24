@@ -89,8 +89,9 @@ pub struct VoxelDrawStats {
     /// Chunks whose geometry went to the GPU, and its bytes.
     pub uploaded_chunks: usize,
     pub uploaded_bytes: usize,
-    /// Everything there, in bytes.
+    /// All geometry there, in bytes, and the memory that is held for it.
     pub geometry_bytes: u64,
+    pub held_bytes: u64,
     /// Worlds, and what stores their geometry: worlds of the same blocks
     /// share it, and are drawn in one go.
     pub worlds: usize,
@@ -914,8 +915,9 @@ impl StandardPart for VoxelWorlds {
                 Ok(())
             }
             Step::Post => {
-                let bytes = self.shared.values().map(|s| s.voxels.geometry_bytes());
-                self.stats.geometry_bytes = bytes.sum();
+                let memory = self.shared.values().map(|s| s.voxels.geometry_memory());
+                (self.stats.geometry_bytes, self.stats.held_bytes) =
+                    memory.fold((0, 0), |(used, held), m| (used + m.used, held + m.held));
                 self.drawing.lock().stats = self.stats;
                 Ok(())
             }

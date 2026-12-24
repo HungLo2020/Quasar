@@ -112,7 +112,7 @@ impl VoxelRenderer {
             };
             for t in data.translucent.iter_mut().filter(|t| t.stale) {
                 Self::ordered_bytes(&t.words, &t.order, &mut bytes);
-                let buffer = &self.streams[t.stream as usize].buffers[t.allocation.page as usize];
+                let buffer = self.streams[t.stream as usize].buffer(t.allocation.page);
                 uploads.write(buffer, t.allocation.range.offset, &bytes);
                 t.stale = false;
             }

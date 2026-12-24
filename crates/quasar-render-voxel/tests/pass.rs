@@ -1573,3 +1573,98 @@ fn prepared_draws_fit_other_formats() {
     let mut encoder = gpu.encoder("nothing");
     assert!((renderer.prepare_draws(&gpu, &mut encoder, &pass, &nothing)).is_err());
 }
+
+/// Pages that chunks left go, also while passes keep what they drew, and
+/// their places are taken again.
+#[test]
+#[ignore = "requires Vulkan"]
+fn empty_pages_are_released() {
+    let gpu = Gpu::headless().unwrap();
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let mut renderer = flat_renderer_of(&gpu, CullMode::Auto, 1 << 16);
+    let chunk = |x: i32| ChunkKey::new(GRID, IVec3::new(x, 0, 0));
+    // Two layers of a chunk fill a page.
+    const QUADS: usize = 2000;
+    let upload = |renderer: &mut VoxelRenderer, x: i32, spot: f32| {
+        let shown = [spot, 4.0, 4.0, 0.0].map(f32::to_bits);
+        let mut words = shown.to_vec();
+        words.extend([1e6f32.to_bits(); 4].repeat(QUADS - 1));
+        let (min, max) = (Vec3::splat(-1.0), Vec3::splat(12.0));
+        let layers = [Layer::Opaque, Layer::Translucent]
+            .map(|layer| EncodedLayer::new(layer, words.clone(), QUADS as u32, min, max));
+        let place = ChunkPlacement::new(IVec3::ZERO);
+        renderer
+            .upload_encoded(&gpu, chunk(x), place, &layers)
+            .unwrap();
+    };
+    for x in 0..4 {
+        upload(&mut renderer, x, x as f32 * 3.0);
+    }
+    let mut listed = VoxelGeometryPass::new("listed", camera());
+    listed.shading = unlit();
+    listed.targets = vec![target(&color, Some([0.0; 4]))];
+    let red = VoxelProgram {
+        any_order: true,
+        ..paint("1.0, 0.0, 0.0, 1.0")
+    };
+    listed.layers = [Some(red), None, Some(paint("0.0, 0.0, 1.0, 1.0"))];
+    let steps = [Layer::Opaque, Layer::Translucent].map(|layer| {
+        (0..4).map(move |x| DrawStep {
+            chunk: chunk(x),
+            layer,
+            variants: VariantSet::ALL,
+        })
+    });
+    let mut kept = listed.clone();
+    kept.label = "kept".into();
+    kept.layers[2] = None;
+    kept.sequence = Some(steps[0].clone().collect());
+    listed.sequence = Some(steps.into_iter().flatten().collect());
+    let mut sorted = listed.clone();
+    sorted.label = "sorted".into();
+    sorted.sequence = None;
+    let look = |renderer: &mut VoxelRenderer| {
+        [&listed, &kept, &sorted].map(|pass| {
+            run(&gpu, renderer, pass);
+            quasar_frame::read_rgba(&gpu, &color).unwrap()
+        })
+    };
+    let page = 1u64 << 16;
+    let bytes = |chunks: u64| chunks * 2 * QUADS as u64 * 16;
+    let whole = look(&mut renderer);
+    let memory = |used, waiting, pages| GeometryMemory {
+        used,
+        waiting,
+        held: pages * page,
+    };
+    assert_eq!(renderer.geometry_memory(), memory(bytes(4), 0, 4));
+
+    // They were drawn in a pass that the GPU isn't known to have finished.
+    let last = renderer.prepare_pass(&gpu, &listed).unwrap();
+    gpu.queue.submit([last.commands]);
+    renderer.remove(chunk(1));
+    renderer.remove(chunk(2));
+    renderer.retire(last.submission - 1);
+    assert_eq!(renderer.geometry_memory(), memory(bytes(4), bytes(2), 4));
+    renderer.retire(last.submission);
+    assert_eq!(
+        renderer.geometry_memory(),
+        memory(bytes(2), 0, 3),
+        "one stays"
+    );
+    let left = look(&mut renderer);
+    assert!(left.iter().zip(&whole).all(|(left, whole)| left != whole));
+
+    // The empty one is filled first, then the released one comes back.
+    upload(&mut renderer, 1, 3.0);
+    assert_eq!(renderer.page_count(), 3);
+    upload(&mut renderer, 2, 6.0);
+    assert_eq!(renderer.geometry_memory(), memory(bytes(4), 0, 4));
+    assert!(look(&mut renderer) == whole);
+    for x in 0..4 {
+        renderer.remove(chunk(x));
+    }
+    renderer.wait_and_retire(&gpu).unwrap();
+    assert_eq!(renderer.geometry_memory(), memory(0, 0, 1));
+    assert!(look(&mut renderer).iter().flatten().all(|byte| *byte == 0));
+}

@@ -97,7 +97,9 @@ renderer.retire_completed(&gpu);
 Moving a grid needs only `set_grid`. `remove` drops a chunk. `submitted` and
 `retire_completed` let the renderer reuse memory once the GPU is done with it; without
 them it grows. Call `submitted` for each pass and `retire_completed` once a frame. They
-cost nothing while no memory waits. Frustum culling runs on the GPU where that is supported.
+cost nothing while no memory waits. Geometry lies in pages of `VoxelRendererConfig::page_bytes`
+(32 MB). New chunks go into the fullest page with room, and pages that become empty are
+released, except one of each kind of geometry. `geometry_memory` tells how much is used and held. Frustum culling runs on the GPU where that is supported.
 
 - `VoxelMaterials::new` takes square pictures and a list of `MaterialDef`s with tint,
   emission and an emission mask.

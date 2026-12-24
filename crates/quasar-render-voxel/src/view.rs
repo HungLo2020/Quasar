@@ -53,6 +53,16 @@ impl View {
 }
 
 impl VoxelRenderer {
+    /// Lets go of all bind groups, which keep their buffers. Those of draws
+    /// that wait go when their view is used again.
+    pub(crate) fn forget_groups(&mut self) {
+        self.resources_generation += 1;
+        let views = std::iter::once(&mut self.view).chain(&mut self.held_views);
+        for view in views.filter_map(Arc::get_mut) {
+            view.groups.clear();
+        }
+    }
+
     /// Starts a pass: puts the current view aside if draws that wait hold it.
     pub(crate) fn start_view(&mut self, gpu: &Gpu) {
         if Arc::get_mut(&mut self.view).is_some() {

@@ -123,14 +123,13 @@ impl VoxelRenderer {
             bytes.len() as u64,
         );
         // Group 0 needs some geometry page; overlays only read frame and grids.
-        if self.streams.iter().all(|s| s.buffers.is_empty()) {
+        if self.streams.iter().all(|s| s.arena.page_count() == 0) {
             let allocation = self.allocate(gpu, STREAM_PACKED, &[0u8; 16])?;
             self.streams[0].arena.free(allocation);
         }
-        let stream = (0..4u8)
-            .find(|s| !self.streams[*s as usize].buffers.is_empty())
-            .unwrap();
-        let group0 = self.group(gpu, stream, 0, shadow);
+        let first = |s: u8| Some((s, self.streams[s as usize].arena.first_page()?));
+        let (stream, page) = (0..4).find_map(first).expect("there is one now");
+        let group0 = self.group(gpu, stream, page, shadow);
         let overlay_group = gpu.device.create_bind_group(&BindGroupDescriptor {
             label: Some("voxel overlay"),
             layout: &self.overlay_layout,

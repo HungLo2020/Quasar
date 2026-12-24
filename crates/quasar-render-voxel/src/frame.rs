@@ -303,7 +303,9 @@ impl VoxelRenderer {
                 ),
                 (
                     8,
-                    self.streams[stream as usize].buffers[page as usize].as_entire_binding(),
+                    self.streams[stream as usize]
+                        .buffer(page)
+                        .as_entire_binding(),
                 ),
                 (9, view.frame.as_entire_binding()),
                 (10, view.grids.as_ref().unwrap().as_entire_binding()),

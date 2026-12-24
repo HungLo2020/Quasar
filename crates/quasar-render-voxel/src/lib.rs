@@ -68,7 +68,7 @@ pub use far::{FarStats, FarTerrain};
 pub use hybrid::{HybridCommands, HybridFrame, Stage};
 pub use materials::{MaterialDef, MaterialFilter, VoxelMaterials};
 pub use options::{
-    CullMode, GridLook, OverlayBox, UploadStats, VoxelPassOptions, VoxelPrograms,
+    CullMode, GeometryMemory, GridLook, OverlayBox, UploadStats, VoxelPassOptions, VoxelPrograms,
     VoxelRendererConfig, VoxelShading, VoxelStats, VoxelVertexFormat,
 };
 pub use pass::{
@@ -567,10 +567,20 @@ impl VoxelRenderer {
         self.chunks.contains_key(&key)
     }
 
+    /// What geometry takes of the GPU's memory.
+    pub fn geometry_memory(&self) -> GeometryMemory {
+        let arenas = self.streams.iter().map(|s| &s.arena);
+        GeometryMemory {
+            used: self.geometry_bytes(),
+            waiting: arenas.map(PagedArena::pending_bytes).sum(),
+            held: self.page_count() as u64 * self.config.page_bytes,
+        }
+    }
     /// Bytes of geometry currently allocated.
     pub fn geometry_bytes(&self) -> u64 {
         self.streams.iter().map(|s| s.arena.used()).sum()
     }
+    /// Pages of [`VoxelRendererConfig::page_bytes`] that hold it.
     pub fn page_count(&self) -> usize {
         self.streams.iter().map(|s| s.arena.page_count()).sum()
     }

@@ -353,6 +353,20 @@ pub struct VoxelStats {
     pub bind_groups_created: usize,
 }
 
+/// What geometry takes of the GPU's memory, in bytes
+/// ([`VoxelRenderer::geometry_memory`]).
+///
+/// [`VoxelRenderer::geometry_memory`]: crate::VoxelRenderer::geometry_memory
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GeometryMemory {
+    /// Geometry, including what waits.
+    pub used: u64,
+    /// Geometry that was removed or replaced and that the GPU may still read.
+    pub waiting: u64,
+    /// The pages that all of it lies in.
+    pub held: u64,
+}
+
 /// Geometry counts from one upload.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UploadStats {

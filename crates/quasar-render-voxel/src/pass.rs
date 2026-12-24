@@ -386,7 +386,7 @@ pub struct PreparedDraws {
     bound: Vec<Option<Arc<BoundProgram>>>,
     /// Indices of quads, and of each page of smooth geometry.
     quads: Buffer,
-    smooth: Vec<Buffer>,
+    smooth: Vec<Option<Buffer>>,
     blocks: Option<BlocksInUse>,
     _view: Arc<View>,
 }
@@ -413,10 +413,11 @@ impl PreparedDraws {
                 }
             }
             let indices = match run.stream {
-                STREAM_SMOOTH => &self.smooth[run.page as usize],
-                _ => &self.quads,
+                STREAM_SMOOTH => self.smooth[run.page as usize].as_ref(),
+                _ => Some(&self.quads),
             };
             let pipeline = &self.pipelines[&(run.program, run.stream)];
+            let indices = indices.expect("a page with geometry stays");
             recorder.state(pipeline, group, indices);
             recorder.run(&self.runs, run, self.args.as_ref());
         }

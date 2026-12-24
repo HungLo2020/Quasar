@@ -68,6 +68,17 @@ impl RangeAllocator {
         self.free_by_offset.remove(&offset);
         self.free_by_size.remove(&(size, offset));
     }
+    /// The size and offset of the smallest free block that fits even after
+    /// alignment padding.
+    fn find(&self, size: u64, align: u64) -> Option<(u64, u64)> {
+        let align = align.max(1);
+        let blocks = self.free_by_size.range((size, 0)..).copied();
+        let mut fitting = blocks.filter(|&(block, offset)| {
+            let padding = align_up(offset, align) - offset;
+            padding + size <= block
+        });
+        fitting.next()
+    }
     /// Allocates `size` bytes at an offset that is a multiple of `align`
     /// (any non-zero value, e.g. a 12-byte element size).
     pub fn allocate(&mut self, size: u64, align: u64) -> Option<Allocation> {
@@ -75,14 +86,8 @@ impl RangeAllocator {
             return Some(Allocation { offset: 0, size: 0 });
         }
         let align = align.max(1);
-        // The smallest block that fits even after alignment padding.
-        let padding = |offset| align_up(offset, align) - offset;
-        let (block_size, offset) = self
-            .free_by_size
-            .range((size, 0)..)
-            .copied()
-            .find(|&(block_size, offset)| padding(offset) + size <= block_size)?;
-        let padding = padding(offset);
+        let (block_size, offset) = self.find(size, align)?;
+        let padding = align_up(offset, align) - offset;
         self.remove_free(offset, block_size);
         if padding > 0 {
             self.insert_free(offset, padding);
@@ -157,12 +162,14 @@ pub struct PageAllocation {
     pub range: Allocation,
 }
 
-/// Fixed-size pages, each a [`RangeAllocator`]; new pages are added on
-/// demand (the caller creates a GPU buffer per page).
+/// Fixed-size pages, each a [`RangeAllocator`]. Pages are added on demand (the
+/// caller creates a GPU buffer for each), and go when they are empty and the
+/// caller [asks](Self::release_empty).
 #[derive(Clone, Debug)]
 pub struct PagedArena {
     page_size: u64,
-    pages: Vec<RangeAllocator>,
+    /// By number; `None` where a page was released.
+    pages: Vec<Option<RangeAllocator>>,
 }
 
 impl PagedArena {
@@ -175,47 +182,88 @@ impl PagedArena {
     pub fn page_size(&self) -> u64 {
         self.page_size
     }
+    /// How many pages there are now. After a release their numbers may be higher.
     pub fn page_count(&self) -> usize {
-        self.pages.len()
+        self.live().count()
     }
-    /// Allocates, adding a page if needed. Returns the allocation and whether
-    /// a new page was created (the caller must create its buffer).
+    /// The number of the first page.
+    pub fn first_page(&self) -> Option<u32> {
+        let first = self.pages.iter().position(Option::is_some);
+        first.map(|page| page as u32)
+    }
+    fn live(&self) -> impl Iterator<Item = &RangeAllocator> {
+        self.pages.iter().flatten()
+    }
+    fn page(&mut self, allocation: &PageAllocation) -> &mut RangeAllocator {
+        let page = self.pages[allocation.page as usize].as_mut();
+        page.expect("a page with allocations stays")
+    }
+    /// Allocates in the fullest page with room, so that others can run empty,
+    /// and adds a page if there is none. Returns the allocation and whether its
+    /// page is new (the caller must create its buffer). A new page takes the
+    /// lowest free number.
     pub fn allocate(&mut self, size: u64, align: u64) -> Option<(PageAllocation, bool)> {
         if size > self.page_size {
             return None;
         }
-        for (i, page) in self.pages.iter_mut().enumerate() {
-            if let Some(range) = page.allocate(size, align) {
-                return Some((
-                    PageAllocation {
-                        page: i as u32,
-                        range,
-                    },
-                    false,
-                ));
+        // Of equally full ones the first.
+        let mut fullest: Option<(usize, u64)> = None;
+        for (i, page) in self.pages.iter().enumerate() {
+            if let Some(page) = page
+                && fullest.is_none_or(|(_, used)| page.used() > used)
+                && page.find(size, align).is_some()
+            {
+                fullest = Some((i, page.used()));
             }
+        }
+        if let Some((i, _)) = fullest {
+            let range = self.pages[i].as_mut()?.allocate(size, align)?;
+            let page = i as u32;
+            return Some((PageAllocation { page, range }, false));
         }
         let mut page = RangeAllocator::new(self.page_size);
         let range = page.allocate(size, align)?;
-        self.pages.push(page);
-        Some((
-            PageAllocation {
-                page: (self.pages.len() - 1) as u32,
-                range,
-            },
-            true,
-        ))
+        let free = self.pages.iter().position(Option::is_none);
+        let number = free.unwrap_or_else(|| {
+            self.pages.push(None);
+            self.pages.len() - 1
+        });
+        self.pages[number] = Some(page);
+        let page = number as u32;
+        Some((PageAllocation { page, range }, true))
     }
     pub fn free(&mut self, allocation: PageAllocation) {
-        self.pages[allocation.page as usize].free(allocation.range);
+        self.page(&allocation).free(allocation.range);
     }
     pub fn free_after(&mut self, allocation: PageAllocation, submission: u64) {
-        self.pages[allocation.page as usize].free_after(allocation.range, submission);
+        self.page(&allocation)
+            .free_after(allocation.range, submission);
     }
     pub fn retire(&mut self, completed: u64) -> usize {
-        self.pages.iter_mut().map(|p| p.retire(completed)).sum()
+        let pages = self.pages.iter_mut().flatten();
+        pages.map(|p| p.retire(completed)).sum()
     }
+    /// Releases the pages that hold nothing and that no submission still reads,
+    /// except the first `keep` of them. Returns their numbers: the caller drops
+    /// their buffers. The other pages keep their numbers.
+    pub fn release_empty(&mut self, keep: usize) -> Vec<u32> {
+        // What waits for a submission still counts as used.
+        let is_empty = |p: &Option<RangeAllocator>| p.as_ref().is_some_and(|p| p.used() == 0);
+        let pages = self.pages.iter_mut().enumerate();
+        let empty = pages.filter(|(_, p)| is_empty(p)).skip(keep);
+        empty
+            .map(|(i, page)| {
+                *page = None;
+                i as u32
+            })
+            .collect()
+    }
+    /// Bytes in use, with those that wait for their submission.
     pub fn used(&self) -> u64 {
-        self.pages.iter().map(RangeAllocator::used).sum()
+        self.live().map(RangeAllocator::used).sum()
+    }
+    /// Bytes waiting for their submission to complete.
+    pub fn pending_bytes(&self) -> u64 {
+        self.live().map(RangeAllocator::pending_bytes).sum()
     }
 }

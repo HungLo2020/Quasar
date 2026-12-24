@@ -16,7 +16,16 @@ use vulkanic_gal::*;
 
 pub(crate) struct Stream {
     pub(crate) arena: PagedArena,
-    pub(crate) buffers: Vec<Buffer>,
+    /// By number of the page; `None` for those that were released.
+    pub(crate) buffers: Vec<Option<Buffer>>,
+}
+
+impl Stream {
+    /// The buffer of a page that has geometry.
+    pub(crate) fn buffer(&self, page: u32) -> &Buffer {
+        let buffer = self.buffers[page as usize].as_ref();
+        buffer.expect("a page with geometry stays")
+    }
 }
 
 pub(crate) struct ChunkData {
@@ -99,18 +108,20 @@ impl VoxelRenderer {
             if stream == STREAM_SMOOTH {
                 usage |= BufferUsages::INDEX;
             }
-            s.buffers.push(gpu.device.create_buffer(&BufferDescriptor {
+            let page = allocation.page as usize;
+            if s.buffers.len() <= page {
+                s.buffers.resize(page + 1, None);
+            }
+            s.buffers[page] = Some(gpu.device.create_buffer(&BufferDescriptor {
                 label: Some("voxel geometry page"),
                 size: self.config.page_bytes,
                 usage,
                 mapped_at_creation: false,
             }));
         }
-        gpu.queue.write_buffer(
-            &s.buffers[allocation.page as usize],
-            allocation.range.offset,
-            bytes,
-        );
+        let buffer = s.buffer(allocation.page);
+        gpu.queue
+            .write_buffer(buffer, allocation.range.offset, bytes);
         Ok(allocation)
     }
 

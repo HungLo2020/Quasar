@@ -61,14 +61,28 @@ impl Retirement {
 }
 
 impl VoxelRenderer {
-    /// Releases memory freed up to and including frame `completed`.
+    /// Releases memory freed up to and including frame `completed`. Pages that
+    /// become empty go back to the GPU, except for one of each kind.
     pub fn retire(&mut self, completed: u64) -> usize {
         self.retirement.retired(completed);
         self.cell_lights.retire(completed);
-        self.streams
-            .iter_mut()
-            .map(|s| s.arena.retire(completed))
-            .sum()
+        let (mut freed, mut released) = (0, false);
+        for s in &mut self.streams {
+            let retired = s.arena.retire(completed);
+            freed += retired;
+            if retired > 0 {
+                // One stays, so that a game at the edge of a page doesn't make
+                // and drop it all the time.
+                for page in s.arena.release_empty(1) {
+                    s.buffers[page as usize] = None;
+                    released = true;
+                }
+            }
+        }
+        if released {
+            self.forget_groups();
+        }
+        freed
     }
 
     /// Records that the commands of `submission` (a [`PreparedVoxels`]
@@ -82,8 +96,8 @@ impl VoxelRenderer {
     }
 
     /// Releases the memory of every submission reported through
-    /// [`Self::submitted`] that the GPU has finished. Never blocks, and does
-    /// nothing while no memory waits.
+    /// [`Self::submitted`] that the GPU has finished, see
+    /// [`Self::retire`]. Never blocks, and does nothing while no memory waits.
     ///
     /// While some waits, it asks the GPU. That submits the buffer and texture
     /// writes that the queue holds, so call it once a frame, best right after
