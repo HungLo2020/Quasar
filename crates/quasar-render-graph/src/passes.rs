@@ -176,6 +176,9 @@ impl Target {
         if self.storage {
             usage |= TextureUsages::STORAGE_BINDING;
         }
+        if self.desc.mipmaps {
+            usage |= MipMaker::usage(gpu, self.desc.format);
+        }
         let copies = Copies {
             name: &self.desc.name,
             format: self.desc.format,

@@ -122,6 +122,7 @@ impl GamePasses {
         // They may hold textures and buffers that are gone.
         next.bind_groups = BindGroups::default();
         next.mips = std::mem::take(&mut self.mips);
+        next.mips.clear();
         *self = next;
     }
 

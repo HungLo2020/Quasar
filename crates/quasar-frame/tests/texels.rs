@@ -198,3 +198,153 @@ fn what_does_not_fit_is_an_error() {
     assert!(empty.create(&gpu.device).is_err());
     assert!(desc.layers(1 << 20).create(&gpu.device).is_err());
 }
+
+/// One view for each level.
+fn levels(texture: &Texture) -> Vec<TextureView> {
+    let view = |level| {
+        texture.create_view(&TextureViewDescriptor {
+            base_mip_level: level,
+            mip_level_count: Some(1),
+            ..Default::default()
+        })
+    };
+    (0..texture.mip_level_count()).map(view).collect()
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn computed_mip_levels_are_the_drawn_ones() {
+    let gpu = Gpu::headless().unwrap();
+    let drawn = TextureUsages::TEXTURE_BINDING | ATTACHED;
+    assert_eq!(MipMaker::usage(&gpu, TextureFormat::Rgba8Unorm), drawn);
+    let own = MipFilter::Wgsl(
+        "fn mip(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>) -> vec4<f32> {
+            return max(a, d) * 0.7 + b * c;
+        }"
+        .into(),
+    );
+    let mut mips = MipMaker::new();
+    for (format, parts) in [
+        (TextureFormat::Rgba16Float, 4),
+        (TextureFormat::R32Float, 1),
+        (TextureFormat::Rgba32Float, 4),
+    ] {
+        let computed = MipMaker::usage(&gpu, format);
+        assert_eq!(computed, drawn | TextureUsages::STORAGE_BINDING);
+        // Odd, even and lopsided sizes.
+        for size in [(45, 23), (64, 32), (37, 3)] {
+            // Numbers without a pattern, from 0 to 1.
+            let mut seed = 1_u32;
+            let mut next = || {
+                seed = seed.wrapping_mul(48271) % 0x7fff_ffff;
+                seed as f32 / 0x7fff_ffff as f32
+            };
+            let count = size.0 * size.1 * parts;
+            let bytes: Vec<u8> = if format == TextureFormat::Rgba16Float {
+                // Halves between 0.5 and 1.
+                let half = |x: f32| 0x3800 | (x * 1023.0) as u16;
+                (0..count)
+                    .flat_map(|_| half(next()).to_le_bytes())
+                    .collect()
+            } else {
+                (0..count).flat_map(|_| next().to_le_bytes()).collect()
+            };
+            for filter in [&MipFilter::Average, &own] {
+                let made = [drawn, computed].map(|usage| {
+                    let desc = TextureDesc::new("mips", format, size).all_levels();
+                    let texture = desc.also(usage | READ).create(&gpu.device).unwrap();
+                    write_texels(&gpu, &texture, &TextureRegion::level(&texture, 0), &bytes)
+                        .unwrap();
+                    let mut encoder = gpu.encoder("mips");
+                    mips.make(&gpu, &mut encoder, &texture, filter).unwrap();
+                    gpu.queue.submit([encoder.finish()]);
+                    let level = |i| {
+                        let level = TextureRegion::level(&texture, i);
+                        read_texels(&gpu, &texture, &level).unwrap()
+                    };
+                    (1..texture.mip_level_count())
+                        .map(level)
+                        .collect::<Vec<_>>()
+                });
+                assert_eq!(made[0], made[1], "{format:?} {size:?} {filter:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn every_row_and_column_counts_in_the_average() {
+    let gpu = Gpu::headless().unwrap();
+    let format = TextureFormat::R32Float;
+    for size in [(45_u32, 45_u32), (7, 1), (6, 5), (3, 8)] {
+        // Only the last column and row are bright.
+        let bright = |x, y| {
+            if x == size.0 - 1 || y == size.1 - 1 {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        let texels = (0..size.1).flat_map(|y| (0..size.0).map(move |x| bright(x, y)));
+        let texels: Vec<f32> = texels.collect();
+        let mean = texels.iter().sum::<f32>() / texels.len() as f32;
+        let bytes: Vec<u8> = texels.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let desc = TextureDesc::new("odd", format, size).all_levels();
+        let desc = desc.also(MipMaker::usage(&gpu, format) | READ);
+        let texture = desc.create(&gpu.device).unwrap();
+        write_texels(&gpu, &texture, &TextureRegion::level(&texture, 0), &bytes).unwrap();
+        let mut encoder = gpu.encoder("mips");
+        MipMaker::new()
+            .make(&gpu, &mut encoder, &texture, &MipFilter::Average)
+            .unwrap();
+        gpu.queue.submit([encoder.finish()]);
+        for level in 1..texture.mip_level_count() {
+            let region = TextureRegion::level(&texture, level);
+            let bytes = read_texels(&gpu, &texture, &region).unwrap();
+            let values = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b));
+            let count = values.len() as f32;
+            let now = values.sum::<f32>() / count;
+            assert!(
+                (now - mean).abs() < 1e-5,
+                "{size:?} level {level}: {now} {mean}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn mip_levels_can_be_part_of_a_texture_or_textures_of_their_own() {
+    let gpu = Gpu::headless().unwrap();
+    let format = TextureFormat::R32Float;
+    let desc =
+        |size| TextureDesc::new("level", format, size).also(MipMaker::usage(&gpu, format) | READ);
+    let one = desc((64, 64)).all_levels().create(&gpu.device).unwrap();
+    let own: Vec<_> = [32, 16, 8]
+        .map(|size| desc((size, size)).create(&gpu.device).unwrap())
+        .into();
+    let half = 0.5_f32.to_le_bytes().repeat(32 * 32);
+    write_texels(&gpu, &one, &TextureRegion::level(&one, 1), &half).unwrap();
+    write_texels(&gpu, &own[0], &TextureRegion::level(&own[0], 0), &half).unwrap();
+    let mut mips = MipMaker::new();
+    let mut encoder = gpu.encoder("mips");
+    let own_views: Vec<_> = own.iter().map(|t| levels(t).remove(0)).collect();
+    for views in [&levels(&one)[1..4], &own_views] {
+        mips.make_views(&gpu, &mut encoder, format, views, &MipFilter::Average)
+            .unwrap();
+    }
+    gpu.queue.submit([encoder.finish()]);
+    let quarter = 0.5_f32.to_le_bytes().repeat(8 * 8);
+    let last = read_texels(&gpu, &one, &TextureRegion::level(&one, 3)).unwrap();
+    assert_eq!(last, quarter);
+    let last = read_texels(&gpu, &own[2], &TextureRegion::level(&own[2], 0)).unwrap();
+    assert_eq!(last, quarter);
+    // Not asked for.
+    let after = read_texels(&gpu, &one, &TextureRegion::level(&one, 4)).unwrap();
+    assert_eq!(after, vec![0; 4 * 4 * 4]);
+}

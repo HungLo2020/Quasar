@@ -620,6 +620,12 @@ tiles.encode(&gpu, &mut encoder, "moving tiles");
 Bytes are rows without padding, from the top, one layer after the other.
 `in_level` and `in_layer` move a `TextureRegion` to another mip level or layer.
 
+`MipMaker` draws each level. For HDR formats such as `Rgba16Float` it can also make all
+of them in one compute pass, which is less work for textures that change every frame.
+The texture then needs one more usage, so ask for it with
+`.also(MipMaker::usage(&gpu, format))`. The targets of `GamePasses` and shader packs do
+this already. For such a texture, keep one view for each level and call `make_views`.
+
 An average makes leaves and fences thinner with distance, because their alpha
 fades. `MipFilter::Wgsl` takes a function of yours that makes one texel from four.
 This one keeps their alpha up:

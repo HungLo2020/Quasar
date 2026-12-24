@@ -5,7 +5,7 @@ use super::*;
 use crate::targets::{Copies, scaled};
 use crate::{FeatureContext, FeatureOutput, FeatureStats};
 use quasar_frame::{
-    Gpu, GpuSteps, GraphicsResult, MipFilter, RenderTarget, TargetInfo, error, texture_2d,
+    Gpu, GpuSteps, GraphicsResult, MipFilter, MipMaker, RenderTarget, TargetInfo, error, texture_2d,
 };
 use quasar_math::{DMat4, DVec3, Mat4};
 
@@ -217,6 +217,9 @@ impl DataPipeline {
         if t.storage {
             usage |= TextureUsages::STORAGE_BINDING;
         }
+        if t.desc.mipmaps {
+            usage |= MipMaker::usage(gpu, t.format);
+        }
         let copies = Copies {
             name: &t.desc.name,
             format: t.format,
@@ -227,6 +230,7 @@ impl DataPipeline {
         }
         .create(gpu, (w, h))?;
         t.copies = Some((w, h, copies));
+        self.mips.clear(); // it may hold the old ones
         t.current = 0;
         Ok(())
     }

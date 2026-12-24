@@ -45,6 +45,7 @@ impl GamePasses {
             if self.targets[i].resize(gpu, size)? {
                 // They would keep the old textures alive.
                 self.bind_groups.clear();
+                self.mips.clear();
             }
         }
         Ok(())
