@@ -106,6 +106,11 @@ keys, [bind](input.md#actions) the actions `ui_up`, `ui_down`, `ui_left`,
 
 [Text](text.md#text-in-the-ui) shows the setup for real fonts.
 
+The number in an `Image` stands for a texture that you give the painter with
+`set_texture`. For one you rendered yourself on a transparent background, such as a
+preview of an item, use `set_premultiplied_texture`. Its edges come out too dark
+otherwise.
+
 `Ui::paint_list` returns drawing commands for a renderer of your own. Use one `Ui`
 per window.
 

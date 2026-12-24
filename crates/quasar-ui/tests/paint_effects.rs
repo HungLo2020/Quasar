@@ -416,6 +416,48 @@ mod drawn {
     }
 
     #[test]
+    fn a_rendered_preview_looks_like_the_same_picture_from_a_file() {
+        let mut textures = Textures::default();
+        // Half see-through red, as a file has it and as a graphics card
+        // leaves it on a transparent background.
+        let file = Image::new(1, 1, vec![255, 0, 0, 128]).unwrap();
+        let drawn = Image::new(1, 1, vec![128, 0, 0, 128]).unwrap();
+        let mask = Image::new(1, 1, vec![0, 0, 0, 128]).unwrap();
+        let (file, drawn) = (textures.insert(file), textures.insert(drawn));
+        let mut renderer = UiRenderer::new();
+        renderer.set_texture(9, textures.insert(mask));
+        for blend in [Blend::Alpha, Blend::Add] {
+            let mut ui = Ui::new(Theme::modern());
+            let tint = Color::rgba(200, 255, 255, 128);
+            for (y, tint) in [(0.0, Color::WHITE), (20.0, tint), (40.0, tint)] {
+                let widget = Widget::Image {
+                    image: 7,
+                    source: None,
+                    size: Vec2::new(1.0, 1.0),
+                    tint,
+                };
+                let id = ui.add_root(widget, at(0.0, y, 20.0, 20.0), Layer::Normal, false);
+                let style = NodeStyle::default().with_blend(blend);
+                ui.set_style(id, Some(style)).unwrap();
+                if y == 40.0 {
+                    ui.set_mask(id, Some(PaintMask::new(9))).unwrap();
+                }
+            }
+            settle(&mut ui);
+            renderer.set_texture(7, file);
+            let straight = draw(&ui, &mut renderer, &textures);
+            renderer.set_premultiplied_texture(7, drawn);
+            let rendered = draw(&ui, &mut renderer, &textures);
+            for y in [10, 30, 50] {
+                let [a, b] = [&straight, &rendered].map(|p| pixel(p, 10, y));
+                assert_ne!(a, BACK);
+                let off = a.iter().zip(b).map(|(a, b)| a.abs_diff(b)).max();
+                assert!(off <= Some(2), "{blend:?} at {y}: {a:?} and {b:?}");
+            }
+        }
+    }
+
+    #[test]
     fn an_inverted_selection_shows_letters_and_background_turned_around() {
         let theme = Theme {
             text_selection: SelectionStyle::INVERTED,
