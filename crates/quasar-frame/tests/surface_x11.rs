@@ -1,5 +1,5 @@
 //! A window's surface that changes size, has none for a while, and whose
-//! drawing fails. Run under `xvfb-run` with `QUASAR_X11_TESTS=1`; without it
+//! drawing fails or is cancelled. Run under `xvfb-run` with `QUASAR_X11_TESTS=1`; without it
 //! the test reports a skip.
 
 #[cfg(target_os = "linux")]
@@ -75,9 +75,17 @@ mod x11 {
                     assert!(drawn.is_none(), "nothing to draw on");
                 }
                 15 => {
-                    let failed = surface
-                        .render(gpu, CompletionPolicy::Poll, |_, _| Err(error("on purpose")));
-                    assert!(failed.is_err());
+                    // More of them than the window has images.
+                    for _ in 0..8 {
+                        let failed = surface
+                            .render(gpu, CompletionPolicy::Poll, |_, _| Err(error("on purpose")));
+                        assert!(failed.is_err(), "no image was left");
+                        let frame = surface.acquire(gpu)?.expect("an image");
+                        surface.cancel(frame);
+                    }
+                    let shown = surface.render(gpu, CompletionPolicy::Poll, clear)?;
+                    assert!(shown.is_some());
+                    assert!(!surface.needs_resize(), "it is made again only once");
                 }
                 18 => return Ok(Flow::Exit),
                 _ => {}

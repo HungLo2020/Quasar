@@ -68,7 +68,8 @@ picture.write_png("cube.png")?;
 
 To draw to a window, create a `FrameSurface` with `FrameSurface::for_window` and
 call its `render` with the same closure. It returns `None` while the window is
-minimized. [Windows](windows.md) shows the window loop, and
+minimized. If the closure fails, that frame isn't shown and the next one works again.
+That next one takes longer, so don't use it to skip frames with nothing new. [Windows](windows.md) shows the window loop, and
 `cargo run -p quasar-render-3d --example with_2d` draws 3D with a 2D HUD on
 top.
 

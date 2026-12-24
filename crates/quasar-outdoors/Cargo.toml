@@ -10,3 +10,6 @@ description = "Skies, what is in the air, and water with waves: what they look l
 [dependencies]
 quasar-math.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
