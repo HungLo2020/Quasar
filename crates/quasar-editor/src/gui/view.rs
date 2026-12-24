@@ -608,7 +608,7 @@ impl WorkbenchView {
         let zoom = self.zoom;
         canvas
             .set_projection(
-                (zoom != 1.0).then(|| [target.width as f32 / zoom, target.height as f32 / zoom]),
+                (zoom != 1.0).then_some([target.width as f32 / zoom, target.height as f32 / zoom]),
             )
             .map_err(|e| quasar_frame::error(e.to_string()))?;
         let painter = &mut self.painter;

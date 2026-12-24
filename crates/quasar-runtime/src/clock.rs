@@ -388,7 +388,7 @@ impl Clock {
         self.ticks_this_frame = due;
         self.interpolation = if self.mode == ClockMode::Running && self.sprint_remaining == 0 {
             planned_interpolation
-                .unwrap_or_else(|| self.accumulator.as_secs_f64() / self.interval.as_secs_f64())
+                .unwrap_or(self.accumulator.as_secs_f64() / self.interval.as_secs_f64())
         } else {
             0.0
         };

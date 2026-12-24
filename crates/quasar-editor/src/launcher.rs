@@ -511,7 +511,7 @@ impl Launcher {
         }
         if let Some(bar) = self.parts.bar {
             let (done, total) = self.progress;
-            let part = (total > 0).then(|| done as f32 / total as f32);
+            let part = (total > 0).then_some(done as f32 / total as f32);
             let _ = self.ui.set_progress(bar, part);
         }
         let start = self.log.len().saturating_sub(LOG_LINES);

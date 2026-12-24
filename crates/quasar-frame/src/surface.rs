@@ -74,9 +74,13 @@ fn closest(mode: PresentMode, modes: &[PresentMode]) -> PresentMode {
 /// What of a frame was submitted before its image was there.
 struct Early {
     started: Instant,
-    queries: Option<QuerySet>,
     /// How long it waited for the frame before it to be presented.
     wait_nanos: u64,
+    submitted: Submitted,
+}
+
+struct Submitted {
+    queries: Option<QuerySet>,
     submit_nanos: u64,
 }
 
@@ -85,7 +89,7 @@ pub struct SurfaceFrame {
     texture: SurfaceTexture,
     started: Instant,
     acquired: Instant,
-    early: Option<Early>,
+    early: Option<Submitted>,
     acquire_nanos: u64,
     /// How long presenting and polling took for the frame before, if another
     /// thread did that.
@@ -485,9 +489,11 @@ impl FrameSurface {
         gpu.queue.submit(commands);
         self.early = Some(Early {
             started,
-            queries,
             wait_nanos: nanos(submit - wait),
-            submit_nanos: nanos(submit.elapsed()),
+            submitted: Submitted {
+                queries,
+                submit_nanos: nanos(submit.elapsed()),
+            },
         });
     }
     pub fn acquire(&mut self, gpu: &Gpu) -> GraphicsResult<Option<SurfaceFrame>> {
@@ -541,7 +547,7 @@ impl FrameSurface {
             texture,
             started: early.as_ref().map_or(start, |early| early.started),
             acquired,
-            early,
+            early: early.map(|early| early.submitted),
             acquire_nanos: nanos(acquired - start) + waited,
             before,
             _lease: lease,
