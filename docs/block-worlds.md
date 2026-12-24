@@ -244,7 +244,8 @@ around those instead; a server gives one to each player. Changed chunks stay in
 memory after everybody has left.
 
 In a window, terrain is generated in the background, and characters and bodies
-wait at the edge of what is loaded. For a loading screen,
+wait at the edge of what is loaded. A large body, such as a ship, waits until the
+ground under all of it is loaded. For a loading screen,
 `Voxels::loaded_around` returns how many of the columns near a cell are
 ready. To load everything around the viewers at once, for example before the first
 frame, call `load_now` from an exclusive system:

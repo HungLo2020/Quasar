@@ -9,6 +9,7 @@ use quasar_runtime::{App, TimeSource};
 use quasar_systems::physics::*;
 use quasar_systems::voxel::*;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -503,6 +504,76 @@ fn a_character_walks_up_stairs_of_several_boxes() {
     }
     // Its middle is 0.9 above its feet.
     near(top, 3.9, 0.15);
+}
+
+/// A floor that is loaded from chunk -2 up to another one.
+struct Half(AtomicI32);
+
+impl BlockSource for Half {
+    fn layers(&self) -> std::ops::Range<i32> {
+        -2..6
+    }
+    fn is_loaded(&self, chunk: IVec3) -> bool {
+        (-2..self.0.load(Ordering::Relaxed)).contains(&chunk.x)
+    }
+    fn chunk(&self, chunk: IVec3) -> Solid {
+        if chunk.y < 0 {
+            Solid::FULL
+        } else {
+            Solid::OPEN
+        }
+    }
+    fn cell(&self, cell: IVec3) -> Cell {
+        match cell.y < 0 && self.is_loaded(cell.div_euclid(IVec3::splat(16))) {
+            true => Cell::Full,
+            false => Cell::Open,
+        }
+    }
+}
+
+/// A ship over chunks that are not loaded was inside walls: it got pushed
+/// about, and that took very long.
+#[test]
+fn a_ship_waits_until_the_ground_under_all_of_it_is_there() {
+    let ground = Arc::new(Half(AtomicI32::new(2)));
+    let mut game = own(ground.clone());
+    let ship = (
+        VoxelWorld::grid("blocks.toml"),
+        Body::default(),
+        Transform::from_xyz(-20.0, 20.0, 0.0),
+        Velocity {
+            linear: Vec3::Z * 4.0,
+            ..Velocity::default()
+        },
+    );
+    let ship = game.app.world_mut().spawn(ship).id();
+    load_now(game.app.world_mut());
+    let mut hull = game.app.world_mut().get_mut::<Voxels>(ship).unwrap();
+    hull.fill(IVec3::ZERO, IVec3::new(79, 2, 19), "stone")
+        .unwrap();
+    // Its blocks are only known after the first tick.
+    game.app.run_ticks(2);
+    let start = game.at(ship);
+    game.app.run_ticks(20);
+    assert_eq!(game.at(ship), start);
+
+    // It goes on as it was moving, and lands on the floor.
+    ground.0.store(5, Ordering::Relaxed);
+    let world = game.app.world_mut();
+    let blocks = world.get::<SolidBlocks>(game.world).unwrap();
+    for (x, y, z) in (2..5).flat_map(|x| (-2..6).flat_map(move |y| (-2..4).map(move |z| (x, y, z))))
+    {
+        blocks.changed(IVec3::new(x, y, z));
+    }
+    game.app.run_ticks(10);
+    let at = game.at(ship);
+    assert!((at.z - start.z - 2.0).abs() < 0.3, "{at}");
+    assert!(
+        (at.x - start.x).abs() < 0.01 && at.y < start.y - 0.5,
+        "{at}"
+    );
+    game.app.run_ticks(150);
+    near(game.at(ship).y, 0.0, 0.05);
 }
 
 /// One block world as the ground of several levels.
