@@ -29,5 +29,11 @@ quasar-pictures = { workspace = true, optional = true }
 png.workspace = true
 
 [dev-dependencies]
+quasar-app = { workspace = true, features = ["desktop"] }
+quasar-window.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan", "png"] }
 quasar-math.workspace = true
+
+[[test]]
+name = "window_x11"
+harness = false

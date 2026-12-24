@@ -154,10 +154,11 @@ impl GamePasses {
         validation_scope(gpu, || {
             for index in 0..self.passes.len() {
                 if self.passes[index].step.enabled {
-                    self.record_pass(gpu, encoder, index, &given, &mut written);
+                    self.record_pass(gpu, encoder, index, &given, &mut written)?;
                 }
             }
-        })
+            Ok(())
+        })?
     }
 
     /// Checks that a block's buffer was given and fits.
@@ -196,13 +197,15 @@ impl GamePasses {
         index: usize,
         given: &Externals,
         written: &mut HashSet<TextureRef>,
-    ) {
+    ) -> GraphicsResult<()> {
         let external = |i: usize| given.textures[i].expect("checked");
         let pass = &mut self.passes[index];
         for name in &pass.step.mips {
             let target = &self.targets[self.names.target(name).expect("checked")];
             let levels = &target.copies[target.front].levels;
-            self.mips.build(gpu, encoder, target.desc.format, levels);
+            let filter = MipFilter::Average;
+            self.mips
+                .make_views(gpu, encoder, target.desc.format, levels, &filter)?;
         }
 
         let images = pass.images.iter().map(|image| match image.texture {
@@ -330,5 +333,6 @@ impl GamePasses {
             let target = &mut self.targets[self.names.target(name).expect("checked")];
             target.front = 1 - target.front;
         }
+        Ok(())
     }
 }

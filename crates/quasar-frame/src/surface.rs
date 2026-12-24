@@ -1,8 +1,8 @@
 //! Drawing into a window: its surface, acquiring frames and presenting them.
 use crate::error::no_device;
 use crate::{
-    FrameReport, Gpu, GpuOptions, GpuTiming, GraphicsResult, RenderTarget, error, nanos,
-    texture_2d, timing,
+    FrameReport, Gpu, GpuOptions, GpuTiming, GraphicsResult, RenderTarget, TargetInfo, error,
+    nanos, texture_2d, timing,
 };
 use std::{fmt, sync::Arc, time::Instant};
 use vulkanic_gal::*;
@@ -13,12 +13,27 @@ pub enum CompletionPolicy {
     Poll,
 }
 
+/// What of a frame was submitted before its image was there.
+struct Early {
+    started: Instant,
+    queries: Option<QuerySet>,
+    submit_nanos: u64,
+}
+
 pub struct SurfaceFrame {
     pub target: RenderTarget,
     texture: SurfaceTexture,
     started: Instant,
+    early: Option<Early>,
     acquire_nanos: u64,
     _lease: Arc<()>,
+}
+impl SurfaceFrame {
+    /// How long the frame waited: for its image, and for work of it that was
+    /// [submitted early](FrameSurface::submit_early).
+    pub fn waited_nanos(&self) -> u64 {
+        self.acquire_nanos + self.early.as_ref().map_or(0, |early| early.submit_nanos)
+    }
 }
 type SurfaceFactory = Box<dyn Fn(&Instance) -> GraphicsResult<Surface<'static>> + Send + Sync>;
 /// Native surface lifecycle with safe window retention and explicit recovery.
@@ -32,6 +47,7 @@ pub struct FrameSurface {
     with_depth: bool,
     depth: Option<Texture>,
     lease: std::sync::Weak<()>,
+    early: Option<Early>,
 }
 impl FrameSurface {
     pub fn for_window<W>(window: Arc<W>, width: u32, height: u32) -> GraphicsResult<(Gpu, Self)>
@@ -119,6 +135,7 @@ impl FrameSurface {
             with_depth: true,
             depth: None,
             lease: std::sync::Weak::new(),
+            early: None,
         };
         result.configure(gpu)?;
         Ok(result)
@@ -210,17 +227,50 @@ impl FrameSurface {
     pub fn needs_resize(&self) -> bool {
         self.dirty
     }
-    pub fn acquire(&mut self, gpu: &Gpu) -> GraphicsResult<Option<SurfaceFrame>> {
+    /// What the next frame's target will be, before there is an image for
+    /// it. `None` while the window has no size.
+    ///
+    /// [`acquire`](Self::acquire) waits when the screen still shows or holds
+    /// all images. A frame that draws into textures of its own first can
+    /// record that before the wait, and keep the graphics card busy
+    /// meanwhile: call this, [`submit_early`](Self::submit_early), then
+    /// `acquire` and [`present`](Self::present) with the rest.
+    pub fn next_target(&mut self, gpu: &Gpu) -> GraphicsResult<Option<TargetInfo>> {
         if self.size.0 == 0 || self.size.1 == 0 {
             return Ok(None);
-        }
-        if self.lease.strong_count() != 0 {
-            return Err(error("a surface frame is already acquired"));
         }
         if self.dirty {
             self.configure(gpu)?;
         }
-        let depth = self.depth_view(gpu)?;
+        Ok(Some(TargetInfo {
+            depth: self.depth_view(gpu)?,
+            format: self.config.format,
+            usage: self.config.usage,
+            width: self.config.width,
+            height: self.config.height,
+        }))
+    }
+    /// Submits work of the frame that will be [acquired](Self::acquire) next
+    /// and doesn't touch its image. The frame, which began at `started`,
+    /// counts it in its report.
+    pub fn submit_early(&mut self, gpu: &Gpu, mut commands: Vec<CommandBuffer>, started: Instant) {
+        let queries = timing::start_frame(gpu, &mut commands);
+        let submit = Instant::now();
+        gpu.queue.submit(commands);
+        self.early = Some(Early {
+            started,
+            queries,
+            submit_nanos: nanos(submit.elapsed()),
+        });
+    }
+    pub fn acquire(&mut self, gpu: &Gpu) -> GraphicsResult<Option<SurfaceFrame>> {
+        let early = self.early.take();
+        if self.lease.strong_count() != 0 {
+            return Err(error("a surface frame is already acquired"));
+        }
+        let Some(info) = self.next_target(gpu)? else {
+            return Ok(None);
+        };
         let start = Instant::now();
         let texture = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(t) => t,
@@ -243,13 +293,14 @@ impl FrameSurface {
             }
         };
         let mut target = RenderTarget::from_texture(&texture.texture);
-        target.depth = depth;
+        target.depth = info.depth;
         let lease = Arc::new(());
         self.lease = Arc::downgrade(&lease);
         Ok(Some(SurfaceFrame {
             target,
             texture,
-            started: start,
+            started: early.as_ref().map_or(start, |early| early.started),
+            early,
             acquire_nanos: nanos(start.elapsed()),
             _lease: lease,
         }))
@@ -261,10 +312,14 @@ impl FrameSurface {
         mut commands: Vec<CommandBuffer>,
         policy: CompletionPolicy,
     ) -> GraphicsResult<FrameReport> {
-        let gpu_timing = timing::time_frame(gpu, &mut commands);
+        let (queries, early_nanos) = match frame.early {
+            Some(early) => (early.queries, early.submit_nanos),
+            None => (timing::start_frame(gpu, &mut commands), 0),
+        };
+        let gpu_timing = timing::end_frame(gpu, queries, &mut commands);
         let started = Instant::now();
         let index = gpu.queue.submit(commands);
-        let submit_nanos = nanos(started.elapsed());
+        let submit_nanos = nanos(started.elapsed()) + early_nanos;
         let present = Instant::now();
         gpu.queue.present(frame.texture);
         let present_nanos = nanos(present.elapsed());

@@ -1,5 +1,5 @@
 //! Textures for the targets of [`crate::pipeline`] and [`crate::passes`].
-use quasar_frame::{Gpu, GraphicsResult, error, validation_scope};
+use quasar_frame::{Gpu, GraphicsResult, TextureDesc, error, validation_scope};
 use vulkanic_gal::*;
 
 /// One copy of a target.
@@ -26,42 +26,17 @@ pub(crate) struct Copies<'a> {
 
 impl Copies<'_> {
     pub fn create(&self, gpu: &Gpu, (width, height): (u32, u32)) -> GraphicsResult<Vec<Copy>> {
-        let limits = gpu.device.limits();
-        let limit = match self.depth {
-            Some(_) => limits.max_texture_dimension_3d,
-            None => limits.max_texture_dimension_2d,
-        };
-        let depth = self.depth.unwrap_or(1);
-        if width.max(height).max(depth) > limit {
-            return Err(error(format!(
-                "target {}: larger than the device allows",
-                self.name
-            )));
+        let mut desc = TextureDesc::new(self.name, self.format, (width, height));
+        desc.usage = self.usage;
+        if self.mipmaps {
+            desc = desc.all_levels();
         }
-        let mip_level_count = if self.mipmaps {
-            32 - width.max(height).leading_zeros()
-        } else {
-            1
-        };
+        if let Some(depth) = self.depth {
+            desc = desc.volume(depth);
+        }
         let count = if self.ping_pong { 2 } else { 1 };
         let copy = |_| {
-            let texture = gpu.device.create_texture(&TextureDescriptor {
-                label: Some(self.name),
-                size: Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: depth,
-                },
-                mip_level_count,
-                sample_count: 1,
-                dimension: match self.depth {
-                    Some(_) => TextureDimension::D3,
-                    None => TextureDimension::D2,
-                },
-                format: self.format,
-                usage: self.usage,
-                view_formats: &[],
-            });
+            let texture = desc.create(&gpu.device)?;
             let level = |level| {
                 texture.create_view(&TextureViewDescriptor {
                     base_mip_level: level,
@@ -69,13 +44,14 @@ impl Copies<'_> {
                     ..Default::default()
                 })
             };
-            Copy {
+            Ok(Copy {
                 view: texture.create_view(&Default::default()),
-                levels: (0..mip_level_count).map(level).collect(),
+                levels: (0..desc.mip_levels).map(level).collect(),
                 texture,
-            }
+            })
         };
-        validation_scope(gpu, || (0..count).map(copy).collect())
+        validation_scope(gpu, || (0..count).map(copy).collect::<GraphicsResult<_>>())
+            .and_then(|copies| copies)
             .map_err(|e| error(format!("target {}: {e}", self.name)))
     }
 }

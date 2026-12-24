@@ -1,7 +1,8 @@
 //! Drawing without a window, and reading the pixels back.
+use crate::texels::{read_texels_with, readback_buffer};
 use crate::{
-    FrameReport, Gpu, GpuTiming, GraphicsResult, RenderTarget, error, nanos, record_and_submit,
-    texture_2d,
+    FrameReport, Gpu, GpuTiming, GraphicsResult, RenderTarget, TextureRegion, error, nanos,
+    record_and_submit, texture_2d,
 };
 use std::time::Instant;
 use vulkanic_gal::*;
@@ -44,7 +45,7 @@ impl OffscreenTarget {
         )?;
         let mut target = RenderTarget::from_texture(&texture);
         target.depth = Some(depth.create_view(&Default::default()));
-        let readback = readback_buffer(gpu, &texture)?;
+        let readback = rgba_buffer(gpu, &texture)?;
         Ok(Self {
             texture,
             target,
@@ -166,98 +167,29 @@ pub fn render_offscreen(
     Image::new(width, height, report.rgba)
 }
 
-/// Readback is explicit and padded for WebGPU copy alignment. Live rendering never calls this.
+/// Waits for the graphics card and returns the first level of an RGBA8 or
+/// BGRA8 texture as RGBA. [`read_texels`](crate::read_texels) reads parts and
+/// other formats.
 pub fn read_rgba(gpu: &Gpu, texture: &Texture) -> GraphicsResult<Vec<u8>> {
-    let buffer = readback_buffer(gpu, texture)?;
+    let buffer = rgba_buffer(gpu, texture)?;
     read_rgba_with(gpu, texture, &buffer)
 }
 
-fn readback_layout(texture: &Texture) -> GraphicsResult<(u32, u32, u64)> {
+fn rgba_buffer(gpu: &Gpu, texture: &Texture) -> GraphicsResult<Buffer> {
     if !matches!(
-        texture.format(),
-        TextureFormat::Rgba8Unorm
-            | TextureFormat::Rgba8UnormSrgb
-            | TextureFormat::Bgra8Unorm
-            | TextureFormat::Bgra8UnormSrgb
-    ) || !texture.usage().contains(TextureUsages::COPY_SRC)
-    {
-        return Err(error("readback requires a COPY_SRC RGBA8/BGRA8 texture"));
-    }
-    let row = texture
-        .width()
-        .checked_mul(4)
-        .ok_or_else(|| error("readback size overflow"))?;
-    let stride = row.div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
-    let size = u64::from(stride) * u64::from(texture.height());
-    if size > 256 * 1024 * 1024 {
-        return Err(error("readback exceeds 256 MiB budget"));
-    }
-    Ok((row, stride, size))
-}
-
-fn readback_buffer(gpu: &Gpu, texture: &Texture) -> GraphicsResult<Buffer> {
-    let (_, _, size) = readback_layout(texture)?;
-    Ok(gpu.device.create_buffer(&BufferDescriptor {
-        label: Some("RGBA readback"),
-        size,
-        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    }))
-}
-
-/// [`read_rgba`] into a caller-owned readback buffer (at least the padded
-/// texture size, `COPY_DST | MAP_READ`), so repeated reads allocate nothing
-/// on the GPU. Rows are copied whole and BGRA is swizzled four bytes at a
-/// time.
-fn read_rgba_with(gpu: &Gpu, texture: &Texture, buffer: &Buffer) -> GraphicsResult<Vec<u8>> {
-    let (row, stride, size) = readback_layout(texture)?;
-    if buffer.size() < size {
-        return Err(error("readback buffer is too small"));
-    }
-    let mut encoder = gpu.encoder("RGBA readback");
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        TexelCopyBufferInfo {
-            buffer,
-            layout: TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: Some(texture.height()),
-            },
-        },
-        texture.size(),
-    );
-    let index = gpu.queue.submit([encoder.finish()]);
-    let (send, recv) = std::sync::mpsc::sync_channel(1);
-    let slice = buffer.slice(..size);
-    slice.map_async(MapMode::Read, move |result| {
-        let _ = send.send(result);
-    });
-    gpu.device
-        .poll(PollType::Wait {
-            submission_index: Some(index),
-            timeout: Some(std::time::Duration::from_secs(30)),
-        })
-        .map_err(error)?;
-    recv.recv_timeout(std::time::Duration::from_secs(30))
-        .map_err(error)?
-        .map_err(error)?;
-    let mapped = slice.get_mapped_range().map_err(error)?;
-    let (row, stride) = (row as usize, stride as usize);
-    let mut rgba: Vec<u8> = Vec::with_capacity(row * texture.height() as usize);
-    if row == stride {
-        rgba.extend_from_slice(&mapped[..row * texture.height() as usize]);
-    } else {
-        for line in mapped.chunks_exact(stride) {
-            rgba.extend_from_slice(&line[..row]);
-        }
-    }
-    drop(mapped);
-    buffer.unmap();
-    if matches!(
-        texture.format(),
-        TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb
+        texture.format().remove_srgb_suffix(),
+        TextureFormat::Rgba8Unorm | TextureFormat::Bgra8Unorm
     ) {
+        return Err(error("read_rgba takes an RGBA8 or BGRA8 texture"));
+    }
+    readback_buffer(gpu, texture, &TextureRegion::level(texture, 0))
+}
+
+/// [`read_rgba`] through the buffer that [`rgba_buffer`] made.
+fn read_rgba_with(gpu: &Gpu, texture: &Texture, buffer: &Buffer) -> GraphicsResult<Vec<u8>> {
+    let region = TextureRegion::level(texture, 0);
+    let mut rgba = read_texels_with(gpu, texture, &region, buffer)?;
+    if texture.format().remove_srgb_suffix() == TextureFormat::Bgra8Unorm {
         swap_red_blue(&mut rgba);
     }
     Ok(rgba)

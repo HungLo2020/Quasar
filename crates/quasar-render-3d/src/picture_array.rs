@@ -1,5 +1,6 @@
 //! Pictures of any size as the layers of one texture.
 use super::*;
+use quasar_frame::{TextureDesc, TextureRegion, write_texels};
 
 /// A picture as RGBA8.
 #[derive(Clone, Copy, Debug)]
@@ -31,51 +32,21 @@ pub fn picture_array(
         most.clamp(1, LARGEST).next_power_of_two()
     };
     let (w, h) = (widest(|s| s.0), widest(|s| s.1));
-    let mips = w.max(h).ilog2() + 1;
-    let texture = gpu.device.create_texture(&TextureDescriptor {
-        label: Some("pictures"),
-        size: Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: pictures.len() as u32,
-        },
-        mip_level_count: mips,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: if color {
-            TextureFormat::Rgba8UnormSrgb
-        } else {
-            TextureFormat::Rgba8Unorm
-        },
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
+    let format = if color {
+        TextureFormat::Rgba8UnormSrgb
+    } else {
+        TextureFormat::Rgba8Unorm
+    };
+    let desc = TextureDesc::new("pictures", format, (w, h))
+        .layers(pictures.len() as u32)
+        .all_levels();
+    let texture = desc.create(&gpu.device)?;
     for (layer, picture) in pictures.iter().enumerate() {
         let mut level = scaled(picture, w, h);
         let (mut w, mut h) = (w, h);
-        for mip in 0..mips {
-            gpu.queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: mip,
-                    origin: Origin3d {
-                        z: layer as u32,
-                        ..Default::default()
-                    },
-                    aspect: TextureAspect::All,
-                },
-                &level,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(w * 4),
-                    rows_per_image: Some(h),
-                },
-                Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-            );
+        for mip in 0..desc.mip_levels {
+            let region = TextureRegion::level(&texture, mip).in_layer(layer as u32);
+            write_texels(gpu, &texture, &region, &level)?;
             let half = (w.div_ceil(2), h.div_ceil(2));
             level = scaled(
                 &Pixels {

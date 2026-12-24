@@ -5,7 +5,7 @@ use crate::{
 };
 use quasar_frame::{
     CompletionPolicy, FrameReport, FrameSurface, Gpu, GraphicsResult, OffscreenTarget,
-    RenderTarget, error, texture_2d,
+    RenderTarget, TextureDesc, error, rgba8_texture, texture_2d,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -519,29 +519,12 @@ impl RenderState2D {
             let (width, height) = assets
                 .dimensions(id)
                 .ok_or_else(|| error("missing dynamic texture metadata"))?;
-            let texture = texture_2d(
-                &gpu.device,
-                "2D dynamic generation",
-                width,
-                height,
-                gpu::TextureFormat::Rgba8Unorm,
-                gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
-            )?;
-            gpu.queue.write_texture(
-                texture.as_image_copy(),
-                &pixels,
-                gpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width * 4),
-                    rows_per_image: Some(height),
-                },
-                texture.size(),
-            );
+            let (_, view) = rgba8_texture(gpu, "2D dynamic generation", width, height, &pixels)?;
             self.stats.texture_upload_bytes += pixels.len();
             self.images.insert(
                 id,
                 TextureGpu {
-                    view: texture.create_view(&Default::default()),
+                    view,
                     dynamic: true,
                     initialized: true,
                 },
@@ -558,28 +541,14 @@ impl RenderState2D {
         let image = assets
             .texels(id)
             .ok_or_else(|| error("missing texture or unregistered external image"))?;
-        let texture = texture_2d(
-            &gpu.device,
-            "2D immutable image",
-            image.width,
-            image.height,
-            if image.bytes == 1 {
-                gpu::TextureFormat::R8Unorm
-            } else {
-                gpu::TextureFormat::Rgba8Unorm
-            },
-            gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
-        )?;
-        gpu.queue.write_texture(
-            texture.as_image_copy(),
-            image.data,
-            gpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(image.width * image.bytes),
-                rows_per_image: Some(image.height),
-            },
-            texture.size(),
-        );
+        let format = if image.bytes == 1 {
+            gpu::TextureFormat::R8Unorm
+        } else {
+            gpu::TextureFormat::Rgba8Unorm
+        };
+        let size = (image.width, image.height);
+        let texture =
+            TextureDesc::new("2D immutable image", format, size).filled(gpu, image.data)?;
         self.stats.texture_upload_bytes += image.data.len();
         self.images.insert(
             id,

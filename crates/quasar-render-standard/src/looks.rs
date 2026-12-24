@@ -11,15 +11,15 @@ use quasar_components::{
     ViewedLevel,
 };
 use quasar_ecs::prelude::*;
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
+use quasar_frame::{Gpu, GraphicsResult, RenderTarget, TargetInfo};
 use quasar_math::{Affine3A, Vec3};
 use quasar_render_3d::{
     BloomSettings, ColorGrade, EdgeSettings, Fog, GodRaySource, GodRays, HeightFog, Light,
     OutputEncoding, PostChain, PostSettings, SceneLook, SceneTarget, ScreenEffects, Tonemap,
     VignetteSettings,
 };
+use quasar_render_graph::RenderSnapshot;
 use quasar_render_graph::runtime::Extracted;
-use quasar_render_graph::{FeatureContext, RenderSnapshot};
 
 /// The looks of this frame (in the extracted snapshot), the one that
 /// covers the others last.
@@ -288,23 +288,28 @@ impl StandardPart for Looks {
         "looks"
     }
 
-    fn scene_target(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<Option<RenderTarget>> {
-        let lighting = super::lighting_of(ctx.snapshot);
-        let look = look_at(ctx.snapshot, super::eye_of(ctx.snapshot));
+    fn scene_target(
+        &mut self,
+        gpu: &Gpu,
+        snapshot: &RenderSnapshot<'_>,
+        output: &TargetInfo,
+    ) -> GraphicsResult<Option<RenderTarget>> {
+        let lighting = super::lighting_of(snapshot);
+        let look = look_at(snapshot, super::eye_of(snapshot));
         self.used = lighting.is_some()
-            || smooths(ctx.snapshot)
+            || smooths(snapshot)
             || look.is_some_and(|l| post(&l, None, false).is_some());
         if !self.used {
             self.scene = None;
             return Ok(None);
         }
-        let (width, height) = ctx.target.size();
+        let (width, height) = output.size();
         let scene = match self.scene.take() {
             Some(mut scene) => {
-                scene.resize(ctx.gpu, width, height)?;
+                scene.resize(gpu, width, height)?;
                 scene
             }
-            None => SceneTarget::new(ctx.gpu, width, height)?,
+            None => SceneTarget::new(gpu, width, height)?,
         };
         Ok(Some(self.scene.insert(scene).target().clone()))
     }

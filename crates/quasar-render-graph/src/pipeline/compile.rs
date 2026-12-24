@@ -3,8 +3,7 @@ use super::desc::{format, option_constants, parse_condition, sample_filterable, 
 use super::pictures::ShaderFn;
 use super::shadow::SHADOW_HELPER;
 use super::{DataPipeline, PackDir, PackFiles, Pass, PipelineDesc, PostInputs, ShaderDesc, Target};
-use crate::mips::MipBuilder;
-use quasar_frame::{Gpu, GraphicsResult, error, texture_2d};
+use quasar_frame::{Gpu, GraphicsResult, MipMaker, TextureDesc, error};
 use std::collections::BTreeMap;
 use std::path::Path;
 use vulkanic_gal::*;
@@ -143,31 +142,13 @@ impl DataPipeline {
         let mut images = BTreeMap::new();
         for image in &desc.images {
             let data = files.image(&image.path)?;
-            if data.rgba.len() != data.width as usize * data.height as usize * 4 {
-                return Err(error(format!("image {}: wrong byte count", image.name)));
-            }
-            let texture = texture_2d(
-                d,
-                &image.name,
-                data.width,
-                data.height,
-                if image.srgb {
-                    TextureFormat::Rgba8UnormSrgb
-                } else {
-                    TextureFormat::Rgba8Unorm
-                },
-                TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            )?;
-            gpu.queue.write_texture(
-                texture.as_image_copy(),
-                &data.rgba,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(data.width * 4),
-                    rows_per_image: Some(data.height),
-                },
-                texture.size(),
-            );
+            let format = if image.srgb {
+                TextureFormat::Rgba8UnormSrgb
+            } else {
+                TextureFormat::Rgba8Unorm
+            };
+            let size = (data.width, data.height);
+            let texture = TextureDesc::new(&image.name, format, size).filled(gpu, &data.rgba)?;
             images.insert(image.name.clone(), texture.create_view(&Default::default()));
         }
         let targets = desc
@@ -347,7 +328,7 @@ impl DataPipeline {
             inputs,
             samplers,
             shadow_sampler,
-            mips: MipBuilder::default(),
+            mips: MipMaker::default(),
             shadow: None,
             scene: None,
             options_dirty: false,

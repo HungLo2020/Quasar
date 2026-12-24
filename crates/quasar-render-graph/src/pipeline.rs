@@ -73,9 +73,8 @@
 //!
 //! With a [`crate::Composer`], [`crate::Composer::set_post`] routes every
 //! feature into the scene target and runs the pipeline after them.
-use crate::mips::MipBuilder;
 use crate::targets::Copy;
-use quasar_frame::RenderTarget;
+use quasar_frame::{MipMaker, RenderTarget};
 use std::collections::BTreeMap;
 use vulkanic_gal::*;
 
@@ -182,7 +181,7 @@ pub struct DataPipeline {
     inputs: Buffer,
     samplers: [Sampler; 3],
     shadow_sampler: Sampler,
-    mips: MipBuilder,
+    mips: MipMaker,
     shadow: Option<TextureView>,
     scene: Option<Scene>,
     options_dirty: bool,

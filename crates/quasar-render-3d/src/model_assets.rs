@@ -1,6 +1,7 @@
 //! Models from `quasar-assets` on the GPU.
 use super::*;
 use quasar_assets::model::*;
+use quasar_frame::{TextureDesc, TextureRegion, write_texels};
 use quasar_math::{Mat4, Vec3};
 pub struct UploadedTexture {
     texture: Texture,
@@ -20,45 +21,13 @@ impl UploadedTexture {
         let levels = image
             .mip_chain(color, sampler.mip.is_some(), max_bytes)
             .map_err(error)?;
-        if image.width > gpu.device.limits().max_texture_dimension_2d
-            || image.height > gpu.device.limits().max_texture_dimension_2d
-        {
-            return Err(error("image exceeds device dimension limit"));
-        }
-        let texture = gpu.device.create_texture(&TextureDescriptor {
-            label: Some("model texture"),
-            size: Extent3d {
-                width: image.width,
-                height: image.height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: levels.len() as u32,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8Unorm,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        for (mip, level) in levels.iter().enumerate() {
-            gpu.queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: mip as u32,
-                    origin: Origin3d::ZERO,
-                    aspect: TextureAspect::All,
-                },
-                &level.rgba,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(level.width * 4),
-                    rows_per_image: Some(level.height),
-                },
-                Extent3d {
-                    width: level.width,
-                    height: level.height,
-                    depth_or_array_layers: 1,
-                },
-            );
+        let size = (image.width, image.height);
+        let texture = TextureDesc::new("model texture", TextureFormat::Rgba8Unorm, size)
+            .levels(levels.len() as u32)
+            .create(&gpu.device)?;
+        for (mip, level) in (0..).zip(&levels) {
+            let region = TextureRegion::level(&texture, mip);
+            write_texels(gpu, &texture, &region, &level.rgba)?;
         }
         let filter = |f| match f {
             TextureFilter::Nearest => FilterMode::Nearest,

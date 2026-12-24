@@ -478,7 +478,9 @@ fn mistakes_in_a_pack_show_before_anything_is_drawn() {
         ),
     ] {
         let mut pipeline = pack(&format!(r#"{{"name":"bad","output":"t",{shader}}}"#)).unwrap();
-        let e = pipeline.prepare(&gpu, target.target()).expect_err(stage);
+        let e = pipeline
+            .prepare(&gpu, &target.target().info())
+            .expect_err(stage);
         assert!(e.to_string().contains("pass bad"), "{stage}: {e}");
     }
 }

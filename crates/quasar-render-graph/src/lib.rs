@@ -6,7 +6,8 @@
 //!   so the next tick can run while the GPU work is recorded.
 //! * [`RenderFeature`]: one step of the frame (a 3D world pass, a voxel
 //!   terrain pass, a 2D HUD, a raw wgpu pass via [`RawPass`]). Features run
-//!   in `(order, insertion)` order and return command buffers.
+//!   in `(order, insertion)` order. They return command buffers, or record
+//!   into a [`FrameRecorder`] that neighbours share.
 //! * [`Composer`]: the ordered features, with a per-feature report of
 //!   command buffers, CPU time and stats.
 //! * [`SubmitThread`]: an optional thread that owns the GPU, the composer
@@ -20,8 +21,8 @@
 //!   the `Render` schedule composes it inline or on the submit thread.
 
 use quasar_frame::{
-    FrameReport, FrameSurface, Gpu, GpuStepTimes, GpuSteps, GraphicsResult, OffscreenTarget,
-    RenderTarget, record_and_submit,
+    CompletionPolicy, FrameReport, FrameSurface, Gpu, GpuStepTimes, GpuSteps, GraphicsResult,
+    OffscreenTarget, RenderTarget, record_and_submit,
 };
 use std::any::{Any, TypeId};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel, sync_channel};
@@ -29,12 +30,14 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 use vulkanic_gal::{CommandBuffer, Device, Queue};
 
-mod mips;
 pub mod passes;
 pub mod pipeline;
+mod record;
 #[cfg(feature = "runtime")]
 pub mod runtime;
 mod targets;
+
+pub use record::FrameRecorder;
 
 enum Entry<'a> {
     Owned(Box<dyn Any + Send + Sync>),
@@ -251,9 +254,31 @@ impl FeatureOutput {
 /// One ordered step of a frame.
 pub trait RenderFeature: Any {
     fn name(&self) -> &str;
-    /// Records this frame's commands from the snapshot. A feature with
-    /// nothing to draw returns no commands.
-    fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput>;
+    /// Records this frame's commands from the snapshot into command buffers
+    /// of its own. A feature with nothing to draw returns none. A feature has
+    /// this or [`record`](Self::record).
+    fn prepare(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
+        let _ = ctx;
+        Ok(FeatureOutput::default())
+    }
+    /// Records this frame's work into `frame`, where it can share an encoder
+    /// and a render pass with its neighbours, and draw into textures of its
+    /// own before the window's image is there. Otherwise that is what
+    /// [`prepare`](Self::prepare) returns.
+    fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+        let Some(target) = frame.target()? else {
+            return Ok(FeatureStats::default());
+        };
+        let out = self.prepare(&FeatureContext {
+            gpu: frame.gpu,
+            target: &target,
+            snapshot: frame.snapshot,
+            frame: frame.frame,
+            steps: frame.steps,
+        })?;
+        frame.push(out.commands);
+        Ok(out.stats)
+    }
     /// What it could not draw and why (a missing image), for people:
     /// the editor shows it over the viewport.
     fn problems(&self) -> &[String] {
@@ -311,6 +336,8 @@ where
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeatureReport {
     pub name: String,
+    /// Command buffers of its own. Encoders it shares with others don't
+    /// count.
     pub command_buffers: usize,
     pub cpu_nanos: u64,
     pub stats: FeatureStats,
@@ -457,8 +484,9 @@ impl Composer {
         &self.last
     }
 
-    /// Records every enabled feature in order and returns their command
-    /// buffers in that order.
+    /// Records every enabled feature in order and returns the command
+    /// buffers in that order. For a window there is
+    /// [`render_window`](Self::render_window).
     pub fn compose(
         &mut self,
         gpu: &Gpu,
@@ -467,55 +495,97 @@ impl Composer {
     ) -> GraphicsResult<Vec<CommandBuffer>> {
         let mut commands = Vec::new();
         let steps = GpuSteps::begin(gpu, &mut commands);
-        let mut report = ComposeReport {
-            frame: self.frame,
-            features: Vec::with_capacity(self.slots.len()),
-            gpu_steps: None,
-        };
-        // Shorten the snapshot's lifetime to the frame.
-        let snapshot: &RenderSnapshot<'_> = snapshot;
-        let scene = match &mut self.post {
-            Some(post) => Some(post.scene_target(gpu, target)?),
-            None => None,
-        };
-        let ctx = FeatureContext {
-            gpu,
-            target: scene.as_ref().unwrap_or(target),
-            snapshot: shorten(snapshot),
-            frame: self.frame,
-            steps: &steps,
-        };
-        for slot in self.slots.iter_mut().filter(|s| s.enabled) {
-            let started = Instant::now();
-            let step = steps.start(&commands);
-            let out = slot.feature.prepare(&ctx)?;
-            report.features.push(FeatureReport {
-                name: slot.feature.name().to_owned(),
-                command_buffers: out.commands.len(),
-                cpu_nanos: quasar_frame::nanos(started.elapsed()),
-                stats: out.stats,
-            });
-            commands.extend(out.commands);
-            steps.end(step, &mut commands, slot.feature.name());
-        }
-        if let Some(post) = &mut self.post {
-            let started = Instant::now();
-            let step = steps.start(&commands);
-            let ctx = FeatureContext { target, ..ctx };
-            let out = post.run(&ctx)?;
-            report.features.push(FeatureReport {
-                name: "post".to_owned(),
-                command_buffers: out.commands.len(),
-                cpu_nanos: quasar_frame::nanos(started.elapsed()),
-                stats: out.stats,
-            });
-            commands.extend(out.commands);
-            steps.end(step, &mut commands, "post");
-        }
-        report.gpu_steps = steps.finish(&mut commands);
-        self.frame += 1;
+        let snapshot = shorten(snapshot);
+        let mut frame =
+            FrameRecorder::into_target(gpu, target, snapshot, self.frame, &steps, commands);
+        let mut report = self.record(&mut frame)?;
+        let (commands, times) = frame.finish();
+        report.gpu_steps = times;
         self.last = report;
         Ok(commands)
+    }
+
+    /// Composes one frame into a window and shows it. `None` if the window
+    /// has no image for it, such as while it is minimized.
+    ///
+    /// What doesn't touch the window's image is submitted before the wait
+    /// for it: with a [post-process](Self::set_post) everything else, and
+    /// without one what the first features [record](FrameRecorder) before
+    /// they ask for the target.
+    pub fn render_window(
+        &mut self,
+        gpu: &Gpu,
+        surface: &mut FrameSurface,
+        snapshot: &RenderSnapshot<'_>,
+        policy: CompletionPolicy,
+    ) -> GraphicsResult<Option<FrameReport>> {
+        let Some(info) = surface.next_target(gpu)? else {
+            return Ok(None);
+        };
+        let mut commands = Vec::new();
+        let steps = GpuSteps::begin(gpu, &mut commands);
+        let (window, snapshot) = ((surface, info), shorten(snapshot));
+        let mut frame =
+            FrameRecorder::into_window(gpu, window, snapshot, self.frame, &steps, commands);
+        let mut report = self.record(&mut frame)?;
+        let (shown, times) = frame.present(policy)?;
+        report.gpu_steps = times;
+        self.last = report;
+        Ok(shown)
+    }
+
+    fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<ComposeReport> {
+        let mut features = Vec::with_capacity(self.slots.len() + 1);
+        if let Some(post) = &mut self.post {
+            let scene = post.scene_target(frame.gpu, &frame.info())?;
+            frame.set_scene(Some(scene));
+        }
+        let mut feature =
+            |frame: &mut FrameRecorder<'_>,
+             name: &str,
+             record: &mut dyn FnMut(&mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats>|
+             -> GraphicsResult<()> {
+                let started = Instant::now();
+                let pushed = frame.pushed;
+                frame.start_step();
+                let stats = record(frame)?;
+                frame.end_step(name);
+                features.push(FeatureReport {
+                    name: name.to_owned(),
+                    command_buffers: frame.pushed - pushed,
+                    cpu_nanos: quasar_frame::nanos(started.elapsed()),
+                    stats,
+                });
+                Ok(())
+            };
+        for slot in self.slots.iter_mut().filter(|s| s.enabled) {
+            let name = slot.feature.name().to_owned();
+            feature(frame, &name, &mut |frame| slot.feature.record(frame))?;
+        }
+        if let Some(post) = &mut self.post {
+            frame.set_scene(None);
+            feature(frame, "post", &mut |frame| {
+                let Some(target) = frame.target()? else {
+                    return Ok(FeatureStats::default());
+                };
+                let out = post.run(&FeatureContext {
+                    gpu: frame.gpu,
+                    target: &target,
+                    snapshot: frame.snapshot,
+                    frame: frame.frame,
+                    steps: frame.steps,
+                })?;
+                frame.push(out.commands);
+                Ok(out.stats)
+            })?;
+        }
+        let report = ComposeReport {
+            frame: self.frame,
+            features,
+            gpu_steps: None,
+        };
+        self.frame += 1;
+        Ok(report)
     }
 
     /// Tells features the output size changed.
@@ -841,9 +911,7 @@ fn run_frame(
             }
         }
         Output::Surface(surface) => {
-            let report = surface.render(gpu, quasar_frame::CompletionPolicy::Poll, |gpu, t| {
-                composer.compose(gpu, t, &view)
-            })?;
+            let report = composer.render_window(gpu, surface, &view, CompletionPolicy::Poll)?;
             Ok(FrameResult {
                 frame: snapshot.frame,
                 presented: report.is_some(),

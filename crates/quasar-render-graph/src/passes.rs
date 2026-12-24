@@ -73,9 +73,8 @@
 //! read the [`Side::Front`] unless they ask for the other. Nothing flips by
 //! itself: a target's sides swap after the passes that name it in
 //! [`PassStep::flips`], and stay as they are into the next frame.
-use crate::mips::MipBuilder;
 use crate::targets::{Copies, Copy, scaled};
-use quasar_frame::{Gpu, GraphicsResult, error, validation_scope};
+use quasar_frame::{Gpu, GraphicsResult, MipFilter, MipMaker, error, validation_scope};
 use std::collections::{BTreeMap, HashMap};
 use vulkanic_gal::*;
 
@@ -260,5 +259,5 @@ pub struct GamePasses {
     buffers: BTreeMap<String, PassBlock>,
     buffer_externals: Vec<String>,
     passes: Vec<Pass>,
-    mips: MipBuilder,
+    mips: MipMaker,
 }

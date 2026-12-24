@@ -5,11 +5,11 @@ use quasar_components::{
     GlobalTransform, InLevel, Origins, OutOfSight, ViewedLevel, Water, WaterQuality, Wind,
 };
 use quasar_ecs::prelude::*;
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget, texture_2d};
+use quasar_frame::{Gpu, GraphicsResult, RenderTarget, TargetInfo, texture_2d};
 use quasar_math::{DVec3, Vec3};
 use quasar_render_3d::{Fog, SkyScene, WaterRenderer, WaterScene};
+use quasar_render_graph::RenderSnapshot;
 use quasar_render_graph::runtime::Extracted;
-use quasar_render_graph::{FeatureContext, RenderSnapshot};
 use quasar_runtime::{App, Clock, Extract};
 use quasar_systems::sky::SkySystems;
 use quasar_systems::water::{WaterNow, WaterPlugin, WaterSurface};
@@ -141,22 +141,26 @@ impl StandardPart for WaterPart {
         "water"
     }
 
-    fn scene_target(&mut self, ctx: &FeatureContext<'_>) -> GraphicsResult<Option<RenderTarget>> {
-        let frame = ctx.snapshot.get::<WaterFrame>();
+    fn scene_target(
+        &mut self,
+        gpu: &Gpu,
+        snapshot: &RenderSnapshot<'_>,
+        output: &TargetInfo,
+    ) -> GraphicsResult<Option<RenderTarget>> {
+        let frame = snapshot.get::<WaterFrame>();
         let high = frame.is_some_and(|f| f.quality == WaterQuality::High && !f.waters.is_empty());
-        let color = ctx.target.color.texture();
-        if !high || color.usage().contains(TextureUsages::COPY_SRC) {
+        if !high || output.usage.contains(TextureUsages::COPY_SRC) {
             self.own = None;
             return Ok(None);
         }
-        let (width, height) = ctx.target.size();
-        let format = ctx.target.format;
+        let (width, height) = output.size();
+        let format = output.format;
         let fits = |o: &Own| o.target.size() == (width, height) && o.texture.format() == format;
         let own = match self.own.take().filter(fits) {
             Some(own) => own,
             None => {
                 let texture = texture_2d(
-                    &ctx.gpu.device,
+                    &gpu.device,
                     "scene with water",
                     width,
                     height,

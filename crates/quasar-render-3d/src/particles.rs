@@ -14,7 +14,7 @@
 //! same in any order; others are drawn in the order of their slots, which suits
 //! small soft ones such as dust.
 use super::*;
-use quasar_frame::StagingBatch;
+use quasar_frame::{StagingBatch, rgba8_texture};
 use quasar_math::{Affine3A, Mat4, Vec3};
 use quasar_particles::{Particle, ParticleEffect, size_of};
 use std::sync::Arc;
@@ -230,24 +230,7 @@ impl ParticleSystem {
                 ),
             })
         })?;
-        let white = texture_2d(
-            &gpu.device,
-            "particle white",
-            1,
-            1,
-            TextureFormat::Rgba8Unorm,
-            TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
-        )?;
-        gpu.queue.write_texture(
-            white.as_image_copy(),
-            &[255; 4],
-            TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4),
-                rows_per_image: Some(1),
-            },
-            white.size(),
-        );
+        let (_, white) = rgba8_texture(gpu, "particle white", 1, 1, &[255; 4])?;
         let sampler = gpu.device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
@@ -282,7 +265,7 @@ impl ParticleSystem {
             draw_module,
             pipelines: HashMap::new(),
             sprite: None,
-            white: white.create_view(&Default::default()),
+            white,
             sampler,
             draw_group: None,
             no_depth: no_depth.create_view(&Default::default()),

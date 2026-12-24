@@ -19,9 +19,34 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 use crate::paint::format_slider_value;
 
+/// The texture of an image.
+#[derive(Clone, Copy)]
+struct Shown {
+    texture: TextureId,
+    premultiplied: bool,
+}
+
+impl Shown {
+    /// Draws `sprite`, whose tint is for colors that aren't multiplied.
+    fn draw(self, canvas: &mut Canvas, mut sprite: Sprite) {
+        let around = canvas.blend();
+        let blend = match around {
+            BlendMode::Alpha if self.premultiplied => BlendMode::Premultiplied,
+            BlendMode::Additive if self.premultiplied => BlendMode::AddOne,
+            _ => return canvas.sprite(sprite),
+        };
+        let RenderColor([r, g, b, a]) = sprite.tint;
+        let part = |v: u8| ((u16::from(v) * u16::from(a) + 127) / 255) as u8;
+        sprite.tint = RenderColor([part(r), part(g), part(b), a]);
+        canvas.set_blend(blend);
+        canvas.sprite(sprite);
+        canvas.set_blend(around);
+    }
+}
+
 #[derive(Default)]
 pub struct UiRenderer {
-    textures: BTreeMap<u64, TextureId>,
+    textures: BTreeMap<u64, Shown>,
     commands: Vec<PaintCommand>,
     clips: Vec<Rect>,
     /// What the canvas had before each push.
@@ -45,7 +70,22 @@ impl UiRenderer {
         Self::default()
     }
     pub fn set_texture(&mut self, image: u64, texture: TextureId) {
-        self.textures.insert(image, texture);
+        let shown = Shown {
+            texture,
+            premultiplied: false,
+        };
+        self.textures.insert(image, shown);
+    }
+    /// [`set_texture`](Self::set_texture) for one whose colors are already
+    /// multiplied by their alpha. That is what a game gets that draws onto a
+    /// transparent background, such as a preview of an item. It counts for
+    /// images drawn with [`Blend::Alpha`] and [`Blend::Add`].
+    pub fn set_premultiplied_texture(&mut self, image: u64, texture: TextureId) {
+        let shown = Shown {
+            texture,
+            premultiplied: true,
+        };
+        self.textures.insert(image, shown);
     }
     pub fn remove_texture(&mut self, image: u64) {
         self.textures.remove(&image);
@@ -191,20 +231,20 @@ impl UiRenderer {
                     source,
                     tint,
                 } => {
-                    if let Some(texture) = self.textures.get(image) {
-                        let mut sprite = Sprite::new(*texture, to_rect(*rect));
+                    if let Some(shown) = self.textures.get(image) {
+                        let mut sprite = Sprite::new(shown.texture, to_rect(*rect));
                         sprite.source = source.map(to_rect);
                         sprite.tint = to_color(*tint);
-                        canvas.sprite(sprite);
+                        shown.draw(canvas, sprite);
                     }
                 }
                 PaintCommand::NineSlice { rect, slice, scale } => {
-                    if let Some(texture) = self.textures.get(&slice.image) {
+                    if let Some(shown) = self.textures.get(&slice.image) {
                         for piece in crate::nine_slice(*rect, slice, *scale) {
-                            let mut sprite = Sprite::new(*texture, to_rect(piece.destination));
+                            let mut sprite = Sprite::new(shown.texture, to_rect(piece.destination));
                             sprite.source = Some(to_rect(piece.source));
                             sprite.tint = to_color(slice.tint);
-                            canvas.sprite(sprite);
+                            shown.draw(canvas, sprite);
                         }
                     }
                 }
@@ -245,9 +285,9 @@ impl UiRenderer {
                 } => {
                     self.masks.push(canvas.mask());
                     // A picture that isn't there yet hides nothing.
-                    if let Some(texture) = self.textures.get(image) {
+                    if let Some(shown) = self.textures.get(image) {
                         canvas.set_mask(Some(Mask {
-                            texture: *texture,
+                            texture: shown.texture,
                             destination: to_rect(*rect),
                             source: source.map(to_rect),
                         }));

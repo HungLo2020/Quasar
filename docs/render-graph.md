@@ -528,6 +528,62 @@ A card may lack a feature, so check `RenderDevice`'s `device.features()` before 
 use it. Without components, pass the options to `FrameSurface::for_window_with` or
 `Gpu::request_with`.
 
+## Textures of your own
+
+Your own shaders take any texture. `TextureDesc` in `quasar::frame` creates one in
+any format, with mip levels, layers or as a volume, and a `StagingBatch` changes
+parts of it during a frame:
+
+```rust
+use quasar::frame::{Gpu, MipFilter, MipMaker, StagingBatch, TextureDesc, TextureRegion};
+use quasar::gal::{TextureFormat, TextureUsages};
+
+let gpu = Gpu::headless()?;
+let picture = vec![255; 256 * 256 * 4];
+let atlas = TextureDesc::new("atlas", TextureFormat::Rgba8UnormSrgb, (256, 256))
+    .levels(5)
+    .also(TextureUsages::RENDER_ATTACHMENT) // for the mip levels
+    .filled(&gpu, &picture)?;
+
+let mut encoder = gpu.encoder("textures");
+let mut mips = MipMaker::new(); // keep it
+mips.make(&gpu, &mut encoder, &atlas, &MipFilter::Average)?;
+
+// Every frame: the tiles that move, in the order they are written.
+let mut tiles = StagingBatch::new(); // keep it
+let tile = TextureRegion::part((32, 0), (16, 16));
+tiles.write_texture(&atlas, &tile, &[0; 16 * 16 * 4])?;
+tiles.encode(&gpu, &mut encoder, "moving tiles");
+```
+
+| To do this | Use |
+|---|---|
+| Fill a texture outside a frame | `TextureDesc::filled`, `write_texels` |
+| Change many small parts in a frame | `StagingBatch::write_texture` |
+| Make mip levels | `MipMaker`, or `write_texels` for each level |
+| Copy between textures, such as the depth before water | `copy_texels` |
+| Read a texture back, for a test or a file | `read_texels`, `read_rgba` |
+
+Bytes are rows without padding, from the top, one layer after the other.
+`in_level` and `in_layer` move a `TextureRegion` to another mip level or layer.
+
+An average makes leaves and fences thinner with distance, because their alpha
+fades. `MipFilter::Wgsl` takes a function of yours that makes one texel from four.
+This one keeps their alpha up:
+
+```rust
+use quasar::frame::MipFilter;
+
+let leaves = MipFilter::Wgsl("
+    fn mip(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>) -> vec4<f32> {
+        let color = a.rgb * a.a + b.rgb * b.a + c.rgb * c.a + d.rgb * d.a;
+        let alpha = a.a + b.a + c.a + d.a;
+        return vec4(color / max(alpha, 0.001), min(alpha * 0.4, 1.0));
+    }".into());
+```
+
+`Depth32Float` can only be drawn to, copied as a whole level and read.
+
 ## Composing frames yourself
 
 The standard renderer is built on `quasar-render-graph`, which you can use with
@@ -566,9 +622,69 @@ snapshot.insert(Score(3));
 let image = composer.render_offscreen(&gpu, &target, &snapshot.view())?;
 ```
 
-`compose` returns the command buffers instead of a picture, for drawing to a
-window. `set_enabled` and `set_order` change features by name, `set_post` runs a
+`render_window` draws to a window's `FrameSurface`, and `compose` returns the
+command buffers for a target of yours. `set_enabled` and `set_order` change features by name, `set_post` runs a
 shader pack at the end, and `last_report` has the CPU time of each feature.
+
+### Sharing passes between features
+
+A frame of many small features spends much of its CPU time on starting render
+passes. A feature that has `record` in place of `prepare` can share one with its
+neighbours:
+
+```rust
+use quasar::frame::GraphicsResult;
+use quasar::gal::RenderPipeline;
+use quasar::render_graph::{FeatureStats, FrameRecorder, RenderFeature};
+
+struct Stars {
+    pipeline: RenderPipeline,
+}
+
+impl RenderFeature for Stars {
+    fn name(&self) -> &str {
+        "stars"
+    }
+    fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+        // Copy what changed with `frame.encoder()` first.
+        if let Some(pass) = frame.pass()? {
+            pass.set_pipeline(&self.pipeline);
+            pass.draw(0..6, 0..500);
+        }
+        Ok(FeatureStats { draws: 1, upload_bytes: 0 })
+    }
+}
+```
+
+| Call | Use it for |
+|---|---|
+| `pass` | Drawing over the frame, tested against its depth |
+| `color_pass` | The same without the depth, such as a HUD |
+| `pass_into` | Drawing over textures of yours, such as a G-buffer |
+| `encoder` | Uploads, compute and passes with other settings |
+| `push` | Command buffers you already have |
+
+Neighbours that ask for the same pass go on in it. Everything else ends it, so
+do uploads before the first draw. A feature starts with the viewport and
+scissor rectangle reset, and sets its own pipeline, bind groups and buffers.
+Fifty features with one draw each took 0.15 ms of CPU time this way, and 0.62 ms
+with a command buffer each. While [the GPU is timed](profiling.md), features
+share nothing, so that each has its own time.
+
+### Work before the window's image
+
+With a window, the frame may have to wait until the screen gives an image back.
+`render_window` waits only when something draws to the image, and sends
+what was recorded before to the graphics card first. Put features that draw
+into textures of their own, such as shadows, at the front, and give them
+`record`: it gets the image with `pass`, `color_pass` or `target`, and the size and
+format without waiting from `info`. A feature with `prepare` always waits.
+
+With a shader pack from `set_post`, and in the standard renderer with a camera
+look or `Lighting3d`, the scene is drawn into a texture, so all of it goes ahead.
+
+`target` and the passes are `None` when the window has no image, such as while it
+is minimized. Return early then.
 
 ### In an app
 

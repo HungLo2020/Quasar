@@ -1,5 +1,5 @@
 //! Voxel materials: one RGBA8 texture array plus a material table.
-use quasar_frame::{Gpu, GraphicsResult, error};
+use quasar_frame::{Gpu, GraphicsResult, TextureDesc, TextureRegion, error, write_texels};
 use vulkanic_gal::util::DeviceExt;
 use vulkanic_gal::*;
 
@@ -129,48 +129,17 @@ impl VoxelMaterials {
         {
             return Err(error("materials must reference existing texture layers"));
         }
-        let texture = gpu.device.create_texture(&TextureDescriptor {
-            label: Some("voxel material layers"),
-            size: Extent3d {
-                width: size,
-                height: size,
-                depth_or_array_layers: layers.len() as u32,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: if undecoded {
-                TextureFormat::Rgba8Unorm
-            } else {
-                TextureFormat::Rgba8UnormSrgb
-            },
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        for (layer, pixels) in layers.iter().enumerate() {
-            gpu.queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: 0,
-                    origin: Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: layer as u32,
-                    },
-                    aspect: TextureAspect::All,
-                },
-                pixels,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(size * 4),
-                    rows_per_image: Some(size),
-                },
-                Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: 1,
-                },
-            );
+        let format = if undecoded {
+            TextureFormat::Rgba8Unorm
+        } else {
+            TextureFormat::Rgba8UnormSrgb
+        };
+        let texture = TextureDesc::new("voxel material layers", format, (size, size))
+            .layers(layers.len() as u32)
+            .create(&gpu.device)?;
+        for (layer, pixels) in (0..).zip(layers) {
+            let region = TextureRegion::level(&texture, 0).in_layer(layer);
+            write_texels(gpu, &texture, &region, pixels)?;
         }
         let view = texture.create_view(&TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array),

@@ -1,5 +1,6 @@
 //! Copying bytes and pixels to the GPU in command order.
-use crate::{Gpu, GraphicsResult, error};
+use crate::texels::TextureCopy;
+use crate::{Gpu, GraphicsResult, TextureRegion, error};
 use vulkanic_gal::*;
 
 /// Grow a native COPY_DST buffer without invalidating references held by older commands.
@@ -52,7 +53,7 @@ pub fn staging_buffer(gpu: &Gpu, label: &str, data: &[u8]) -> Buffer {
     })
 }
 
-/// Several buffer uploads packed into one staging buffer.
+/// Several uploads to buffers and textures packed into one staging buffer.
 ///
 /// Each [`staging_buffer`] call allocates a mapped GPU buffer; a renderer that
 /// uploads several tables per frame (lights, shadows, instances, frame
@@ -67,7 +68,18 @@ pub fn staging_buffer(gpu: &Gpu, label: &str, data: &[u8]) -> Buffer {
 #[derive(Debug, Default)]
 pub struct StagingBatch {
     bytes: Vec<u8>,
-    copies: Vec<(Buffer, u64, u64, u64)>,
+    copies: Vec<Copy>,
+}
+
+#[derive(Debug)]
+enum Copy {
+    Buffer {
+        target: Buffer,
+        source: u64,
+        offset: u64,
+        size: u64,
+    },
+    Texture(TextureCopy),
 }
 
 impl StagingBatch {
@@ -93,8 +105,26 @@ impl StagingBatch {
             .len()
             .next_multiple_of(COPY_BUFFER_ALIGNMENT as usize);
         self.bytes.resize(padded, 0);
-        self.copies
-            .push((target.clone(), source, offset, data.len() as u64));
+        self.copies.push(Copy::Buffer {
+            target: target.clone(),
+            source,
+            offset,
+            size: data.len() as u64,
+        });
+    }
+
+    /// Queues `texels` for `region` of `texture`, such as a tile of an atlas
+    /// that moves: rows without padding, from the top, layer after layer. The
+    /// buffer has every row padded to 256 bytes.
+    pub fn write_texture(
+        &mut self,
+        texture: &Texture,
+        region: &TextureRegion,
+        texels: &[u8],
+    ) -> GraphicsResult<()> {
+        let copy = TextureCopy::stage(&mut self.bytes, texture, region, texels)?;
+        self.copies.push(Copy::Texture(copy));
+        Ok(())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -114,73 +144,38 @@ impl StagingBatch {
             return;
         }
         let staging = staging_buffer(gpu, label, &self.bytes);
-        for (target, source, offset, size) in self.copies.drain(..) {
-            encoder.copy_buffer_to_buffer(&staging, source, &target, offset, size);
+        for copy in self.copies.drain(..) {
+            match copy {
+                Copy::Buffer {
+                    target,
+                    source,
+                    offset,
+                    size,
+                } => encoder.copy_buffer_to_buffer(&staging, source, &target, offset, size),
+                Copy::Texture(copy) => copy.encode(encoder, &staging),
+            }
         }
         self.bytes.clear();
     }
 }
 
-/// Encode an RGBA8 upload in command order, including WebGPU row alignment.
-/// Unlike Queue::write_texture this transfer is inside caller timestamp intervals.
+/// Encodes an RGBA8 upload of a whole texture in command order. Unlike
+/// `Queue::write_texture`, it is inside the timestamps of the encoder. A
+/// [`StagingBatch`] writes parts, other formats and several textures at once.
 pub fn upload_rgba8(
     gpu: &Gpu,
     encoder: &mut CommandEncoder,
     texture: &Texture,
     pixels: &[u8],
 ) -> GraphicsResult<()> {
-    let row = texture
-        .width()
-        .checked_mul(4)
-        .ok_or_else(|| error("upload size overflow"))?;
-    if texture.dimension() != TextureDimension::D2
-        || texture.depth_or_array_layers() != 1
-        || texture.sample_count() != 1
-        || texture.mip_level_count() != 1
-        || !matches!(
-            texture.format(),
-            TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb
-        )
-        || !texture.usage().contains(TextureUsages::COPY_DST)
-        || pixels.len() as u64 != u64::from(row) * u64::from(texture.height())
-    {
-        return Err(error(
-            "upload requires matching RGBA8 pixels and a single-layer COPY_DST texture",
-        ));
+    if !matches!(
+        texture.format(),
+        TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb
+    ) {
+        return Err(error("upload_rgba8 takes an RGBA8 texture"));
     }
-    let stride = row.div_ceil(COPY_BYTES_PER_ROW_ALIGNMENT) * COPY_BYTES_PER_ROW_ALIGNMENT;
-    let size = u64::from(stride) * u64::from(texture.height());
-    if size > gpu.device.limits().max_buffer_size || size > 256 * 1024 * 1024 {
-        return Err(error(
-            "texture staging upload exceeds native limits or 256 MiB budget",
-        ));
-    }
-    let padded;
-    let bytes = if stride == row {
-        pixels
-    } else {
-        padded = pixels
-            .chunks_exact(row as usize)
-            .flat_map(|r| {
-                r.iter()
-                    .copied()
-                    .chain(std::iter::repeat_n(0, (stride - row) as usize))
-            })
-            .collect::<Vec<_>>();
-        &padded
-    };
-    let source = staging_buffer(gpu, "RGBA8 upload", bytes);
-    encoder.copy_buffer_to_texture(
-        TexelCopyBufferInfo {
-            buffer: &source,
-            layout: TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: Some(texture.height()),
-            },
-        },
-        texture.as_image_copy(),
-        texture.size(),
-    );
+    let mut batch = StagingBatch::new();
+    batch.write_texture(texture, &TextureRegion::level(texture, 0), pixels)?;
+    batch.encode(gpu, encoder, "RGBA8 upload");
     Ok(())
 }
