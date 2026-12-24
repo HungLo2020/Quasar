@@ -33,7 +33,7 @@ impl VoxelRenderer {
         origin: DVec3,
         clear: bool,
     ) -> GraphicsResult<PreparedVoxels> {
-        self.frame += 1;
+        let in_use = self.start_pass();
         let vp = (view_projection * DMat4::from_translation(origin)).as_mat4();
         let frustum = Frustum::new(vp);
         let mut encoder = gpu.encoder("voxel depth");
@@ -100,6 +100,7 @@ impl VoxelRenderer {
                 recorder.run(&runs, run, args.as_ref());
             }
         }
+        encoder.on_submitted_work_done(move || drop(in_use));
         Ok(PreparedVoxels {
             commands: encoder.finish(),
             stats,

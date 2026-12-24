@@ -928,7 +928,6 @@ fn draws_that_may_change_places_gather_by_page() {
         let stats = encoded.stats;
         assert_eq!(stats.reused_draws + stats.joined_draws, 24);
         gpu.queue.submit([encoder.finish()]);
-        renderer.submitted(encoded.submission);
         assert!(quasar_frame::read_rgba(&gpu, &color).unwrap() == shown[0]);
     }
 }
@@ -1136,7 +1135,6 @@ fn forgotten_programs_are_freed_and_made_again() {
     let recorded = renderer.prepare_pass(&gpu, &pass).unwrap();
     renderer.forget_programs();
     gpu.queue.submit([recorded.commands]);
-    renderer.submitted(recorded.submission);
     assert_eq!(show(quasar_frame::read_rgba(&gpu, &color).unwrap()), RED);
     assert_eq!(kept(), before);
     pass.layers[0] = Some(paint("0.0, 1.0, 0.0, 1.0"));

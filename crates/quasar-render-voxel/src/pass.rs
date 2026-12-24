@@ -7,6 +7,7 @@
 
 use crate::batch::{Recorder, Runs};
 use crate::color::faces_origin;
+use crate::retire::InUse;
 use crate::upload::class_code;
 use crate::view::View;
 use crate::{
@@ -404,6 +405,7 @@ pub struct PreparedDraws {
     quads: Buffer,
     smooth: Vec<Option<Buffer>>,
     blocks: Option<BlocksInUse>,
+    in_use: InUse,
     _view: Arc<View>,
 }
 
@@ -437,9 +439,8 @@ impl PreparedDraws {
             recorder.state(pipeline, group, indices);
             recorder.run(&self.runs, run, self.args.as_ref());
         }
-        if let Some(blocks) = self.blocks {
-            pass.on_submitted_work_done(move || drop(blocks));
-        }
+        let held = (self.blocks, self.in_use);
+        pass.on_submitted_work_done(move || drop(held));
     }
 }
 
@@ -832,7 +833,7 @@ impl VoxelRenderer {
                 "VoxelGeometryPass: at most {most} bind groups on this device"
             )));
         }
-        self.frame += 1;
+        let in_use = self.start_pass();
         let origin = pass.camera.position;
         let vp = pass.camera.relative_view_projection();
         if !vp.is_finite() {
@@ -926,6 +927,7 @@ impl VoxelRenderer {
             quads: self.index_buffer(STREAM_PACKED, 0, quads).clone(),
             smooth: self.streams[STREAM_SMOOTH as usize].buffers.clone(),
             blocks,
+            in_use,
             _view: self.view.clone(),
             runs,
         };

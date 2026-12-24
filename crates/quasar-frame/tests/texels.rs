@@ -401,3 +401,31 @@ fn uploads_of_waiting_commands_keep_their_bytes() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn small_uploads_keep_their_buffers_after_a_large_one() {
+    let gpu = Gpu::headless().unwrap();
+    let frame = |sizes: &[usize]| -> Vec<Buffer> {
+        let encoder = gpu.encoder("frame");
+        let buffers = sizes
+            .iter()
+            .map(|size| staging_buffer(&gpu, &encoder, &vec![1; *size]))
+            .collect();
+        gpu.queue.submit([encoder.finish()]);
+        gpu.wait().unwrap();
+        buffers
+    };
+    // As much as is kept in all.
+    frame(&[8 << 20]);
+    let small = [1000; 10];
+    frame(&small);
+    let kept = frame(&small);
+    for _ in 0..3 {
+        // A texture that comes in the middle of a game, too.
+        frame(&[8 << 20]);
+        let made = frame(&small);
+        let made = made.iter().filter(|b| !kept.contains(b)).count();
+        assert!(made <= 1, "{made} new buffers");
+    }
+}

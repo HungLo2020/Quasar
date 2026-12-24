@@ -27,8 +27,7 @@ fn draw(gpu: &Gpu, target: &RenderTarget, camera: &VoxelCamera, mesh: &MeshBuffe
     let (shading, options) = (VoxelShading::default(), VoxelPassOptions::default());
     let prepared = renderer.prepare(gpu, target, camera, lighting, None, &shading, &options)?;
     gpu.queue.submit([prepared.commands]);
-    renderer.submitted(prepared.submission);
-    renderer.retire_completed(gpu);
+    renderer.retire_completed();
     Ok(())
 }
 ```

@@ -220,8 +220,6 @@ struct Shared {
     blocks: Arc<BlockSet>,
     cpu_culling: bool,
     voxels: VoxelRenderer,
-    /// The last commands handed over, not reported to the renderer yet.
-    submitted: Option<u64>,
     /// Pictures that did not load, and when that was.
     missing: Vec<String>,
     /// The pictures.
@@ -480,7 +478,6 @@ impl VoxelWorlds {
             &shading,
             options,
         )?;
-        shared.submitted = Some(prepared.submission);
         self.stats.prepare_micros += started.elapsed().as_secs_f64() * 1e6;
         let stats = prepared.stats;
         add(&mut self.stats.pass, stats);
@@ -596,7 +593,6 @@ impl Shared {
             blocks: blocks.clone(),
             cpu_culling,
             voxels,
-            submitted: None,
             missing,
             seen,
             looked: Instant::now(),
@@ -607,10 +603,7 @@ impl Shared {
     /// Once a frame, before its worlds.
     fn update(&mut self, gpu: &Gpu, files: &AssetFiles) -> GraphicsResult<()> {
         self.used = false;
-        if let Some(submission) = self.submitted.take() {
-            self.voxels.submitted(submission);
-        }
-        self.voxels.retire_completed(gpu);
+        self.voxels.retire_completed();
         if self.looked.elapsed() <= RETRY {
             return Ok(());
         }
@@ -894,7 +887,6 @@ impl StandardPart for VoxelWorlds {
                             ctx.view.eye.as_dvec3(),
                             false,
                         )?;
-                        shared.submitted = Some(prepared.submission);
                         ctx.submit(prepared.commands);
                     }
                 }

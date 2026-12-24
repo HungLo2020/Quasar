@@ -1,5 +1,5 @@
 //! GPU tests for the voxel renderer (`--include-ignored` on a Vulkan device).
-use quasar_frame::{Gpu, OffscreenTarget};
+use quasar_frame::{Gpu, OffscreenTarget, TextureDesc};
 use quasar_math::{DQuat, DVec3, IVec3, Mat4, Vec3};
 use quasar_render_3d::{Light, Lighting, ShadingModel};
 use quasar_render_voxel::*;
@@ -8,6 +8,7 @@ use quasar_voxel::{
     GridId, GridTransform, Layer, Schema, Snapshot, StorageKind, Volume,
 };
 use quasar_voxel_mesh::*;
+use vulkanic_gal::{TextureFormat, TextureUsages};
 
 const SIZE: u32 = 64;
 const GRID: GridId = GridId(1);
@@ -633,7 +634,6 @@ fn completed_submissions_retire_frees_without_blocking() {
         .unwrap();
     let cam = camera(DVec3::new(2.5, 2.5, -6.0), DVec3::new(2.5, 2.5, 2.5));
     let target = OffscreenTarget::new(&gpu, SIZE, SIZE).unwrap();
-    let mut submission = 0;
     target
         .render(&gpu, |gpu, target| {
             let prepared = renderer.prepare(
@@ -645,19 +645,70 @@ fn completed_submissions_retire_frees_without_blocking() {
                 &unlit(),
                 &VoxelPassOptions::default(),
             )?;
-            submission = prepared.submission;
             Ok(vec![prepared.commands])
         })
         .unwrap();
-    // Nothing waits: retiring asks nothing of the GPU.
-    renderer.submitted(submission);
-    assert_eq!(renderer.retire_completed(&gpu), 0);
+    assert_eq!(renderer.retire_completed(), 0);
     // Removed after the frame that used it: freed once that frame completes.
     assert!(renderer.remove(key));
     assert!(renderer.geometry_bytes() > 0);
     gpu.wait().unwrap();
-    renderer.retire_completed(&gpu);
+    renderer.retire_completed();
     assert_eq!(renderer.geometry_bytes(), 0);
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn memory_stays_until_the_commands_that_read_it_are_done_or_dropped() {
+    let gpu = Gpu::headless().unwrap();
+    let mut b = blocks();
+    b.volume.set(b.block, IVec3::new(2, 2, 2), 1);
+    let mesh = greedy_mesh(&b, IVec3::ZERO);
+    let mut renderer =
+        VoxelRenderer::new(&gpu, materials(&gpu), VoxelRendererConfig::default()).unwrap();
+    renderer.set_grid(GRID, GridTransform::default(), 1.0);
+    let key = ChunkKey::new(GRID, IVec3::ZERO);
+    let cam = camera(DVec3::new(2.5, 2.5, -6.0), DVec3::new(2.5, 2.5, 2.5));
+    let color = TextureDesc::new("color", TextureFormat::Rgba8Unorm, (SIZE, SIZE))
+        .also(TextureUsages::RENDER_ATTACHMENT)
+        .create(&gpu.device)
+        .unwrap();
+    let program = "@fragment fn fs_program() -> @location(0) vec4<f32> { return vec4(1.0); }";
+    let mut pass = VoxelGeometryPass::new("waits", cam);
+    pass.layers[0] = Some(VoxelProgram::wgsl(program));
+    pass.targets = vec![PassTarget {
+        view: color.create_view(&Default::default()),
+        format: color.format(),
+        clear: None,
+    }];
+    for how in ["submitted", "dropped", "never drawn"] {
+        renderer
+            .upload(&gpu, key, ChunkPlacement::new(IVec3::ZERO), &mesh)
+            .unwrap();
+        let (mut commands, mut draws) = (None, None);
+        if how == "never drawn" {
+            let formats = PassFormats {
+                colors: vec![color.format()],
+                depth: None,
+                samples: 1,
+            };
+            let mut encoder = gpu.encoder("uploads");
+            draws = Some(renderer.prepare_draws(&gpu, &mut encoder, &pass, &formats));
+            gpu.queue.submit([encoder.finish()]);
+        } else {
+            commands = Some(renderer.prepare_pass(&gpu, &pass).unwrap().commands);
+        }
+        assert!(renderer.remove(key));
+        gpu.wait().unwrap();
+        assert_eq!(renderer.retire_completed(), 0, "{how}: still to be drawn");
+        if how == "submitted" {
+            gpu.queue.submit(commands.take());
+            gpu.wait().unwrap();
+        }
+        drop((commands, draws));
+        assert!(renderer.retire_completed() > 0, "{how}");
+        assert_eq!(renderer.geometry_bytes(), 0, "{how}");
+    }
 }
 
 #[test]

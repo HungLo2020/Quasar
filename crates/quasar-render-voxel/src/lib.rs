@@ -65,7 +65,7 @@ pub use cell_light::LightReach;
 pub use colored::colored_light_format;
 pub use encoded::{EncodedLayer, FaceGroup};
 pub use far::{FarStats, FarTerrain};
-pub use hybrid::{HybridCommands, HybridFrame, Stage};
+pub use hybrid::{HybridFrame, Stage};
 pub use materials::{MaterialDef, MaterialFilter, VoxelMaterials};
 pub use options::{
     CullMode, GeometryMemory, GridLook, OverlayBox, UploadStats, VoxelPassOptions, VoxelPrograms,

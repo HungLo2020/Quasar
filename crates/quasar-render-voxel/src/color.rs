@@ -87,7 +87,7 @@ impl VoxelRenderer {
                 "VoxelPassOptions: give the normal gbuffer or pack programs, not both",
             ));
         }
-        self.frame += 1;
+        let in_use = self.start_pass();
         let origin = camera.position;
         let vp = camera.relative_view_projection();
         if !vp.is_finite() {
@@ -325,6 +325,7 @@ impl VoxelRenderer {
             }
         }
         self.cull_cache = Some(cache);
+        encoder.on_submitted_work_done(move || drop(in_use));
         Ok(PreparedVoxels {
             commands: encoder.finish(),
             stats,

@@ -87,12 +87,19 @@ impl StagingPool {
         })
     }
 
-    /// Takes a mapped buffer back.
+    /// Takes a mapped buffer back. If that is too much to keep, the largest
+    /// ones go: small ones are needed again in every frame, while one for a
+    /// large texture would keep the room for itself.
     fn give(&self, buffer: Buffer) {
         let mut free = self.free();
-        let kept: u64 = free.iter().map(Buffer::size).sum();
-        if kept + buffer.size() <= Self::KEPT {
-            free.push(buffer);
+        free.push(buffer);
+        let mut kept: u64 = free.iter().map(Buffer::size).sum();
+        while kept > Self::KEPT {
+            let sizes = free.iter().enumerate();
+            let Some((largest, _)) = sizes.max_by_key(|(_, b)| b.size()) else {
+                break;
+            };
+            kept -= free.swap_remove(largest).size();
         }
     }
 

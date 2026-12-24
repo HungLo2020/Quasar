@@ -90,14 +90,12 @@ let prepared = renderer.prepare(
     &VoxelShading::default(), &VoxelPassOptions::default(),
 )?;
 gpu.queue.submit([prepared.commands]);
-renderer.submitted(prepared.submission);
-renderer.retire_completed(&gpu);
+renderer.retire_completed();
 ```
 
-Moving a grid needs only `set_grid`. `remove` drops a chunk. `submitted` and
-`retire_completed` let the renderer reuse memory once the GPU is done with it; without
-them it grows. Call `submitted` for each pass and `retire_completed` once a frame. They
-cost nothing while no memory waits. Geometry lies in pages of `VoxelRendererConfig::page_bytes`
+Moving a grid needs only `set_grid`. `remove` drops a chunk. Call
+`retire_completed` once a frame: it lets the renderer reuse memory that the GPU is done
+with, and without it memory grows. It doesn't wait for the GPU. Geometry lies in pages of `VoxelRendererConfig::page_bytes`
 (32 MB). New chunks go into the fullest page with room, and pages that become empty are
 released, except one of each kind of geometry. `geometry_memory` tells how much is used and held. Frustum culling runs on the GPU where that is supported.
 
@@ -111,7 +109,7 @@ released, except one of each kind of geometry. `geometry_memory` tells how much 
   vertex stage. It helps when chunks have many quads and costs extra draws otherwise, so
   measure it.
 
-To mix voxels and meshes in one frame, add each pass to a `HybridFrame`. It submits them in
+To mix voxels and meshes in one frame, add each pass to a `HybridFrame`. It puts them in
 the right order (shadows, opaque, decals, translucent, effects, post-processing) and
 returns an error if a pass is added too late.
 

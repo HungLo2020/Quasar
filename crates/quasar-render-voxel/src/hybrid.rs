@@ -19,22 +19,20 @@
 //! 6. [`Stage::Effects`]: particles and outlines.
 //! 7. [`Stage::Post`]: [`PostChain`] into the output, then the HUD.
 //!
-//! Adding work for an earlier stage after a later one is an error, and
-//! [`HybridCommands::submit`] submits everything and reports each voxel
-//! submission to its renderer ([`VoxelRenderer::submitted`]), which callers
-//! otherwise have to remember after every submit.
+//! Adding work for an earlier stage after a later one is an error.
 //!
 //! [`ShadowRenderState3D::prepare_into`]: quasar_render_3d::ShadowRenderState3D::prepare_into
+//! [`VoxelRenderer::prepare_depth`]: crate::VoxelRenderer::prepare_depth
 //! [`ShadowTarget::layer_view`]: quasar_render_3d::ShadowTarget::layer_view
 //! [`PassOptions::load`]: quasar_render_3d::PassOptions::load
 //! [`DecalRenderer`]: quasar_render_3d::DecalRenderer
 //! [`SurfaceRenderState3D::prepare_transparent`]: quasar_render_3d::SurfaceRenderState3D::prepare_transparent
 //! [`PostChain`]: quasar_render_3d::PostChain
 //! [`SceneTarget`]: quasar_render_3d::SceneTarget
-use crate::{PreparedVoxels, VoxelRenderer};
-use quasar_frame::{Gpu, GraphicsResult, error};
+use crate::PreparedVoxels;
+use quasar_frame::{GraphicsResult, error};
 use quasar_render_3d::{PassOptions, Prepared3D, PreparedShadows};
-use vulkanic_gal::{CommandBuffer, SubmissionIndex};
+use vulkanic_gal::CommandBuffer;
 
 /// Frame stages in submission order.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -53,7 +51,6 @@ pub enum Stage {
 #[derive(Default)]
 pub struct HybridFrame {
     commands: Vec<CommandBuffer>,
-    voxel_submissions: Vec<u64>,
     stage: Option<Stage>,
     opaque_drawn: bool,
 }
@@ -86,13 +83,12 @@ impl HybridFrame {
         Ok(())
     }
 
-    /// Adds a voxel pass at `stage` and remembers its submission.
+    /// Adds a voxel pass at `stage`.
     pub fn voxels(&mut self, stage: Stage, prepared: PreparedVoxels) -> GraphicsResult<()> {
         self.enter(stage)?;
         if stage == Stage::Opaque {
             self.opaque_drawn = true;
         }
-        self.voxel_submissions.push(prepared.submission);
         self.commands.push(prepared.commands);
         Ok(())
     }
@@ -134,37 +130,9 @@ impl HybridFrame {
         self.opaque_drawn
     }
 
-    pub fn finish(self) -> HybridCommands {
-        HybridCommands {
-            commands: self.commands,
-            voxel_submissions: self.voxel_submissions,
-        }
-    }
-}
-
-/// Ordered commands of one frame plus the voxel submissions they contain.
-pub struct HybridCommands {
-    pub commands: Vec<CommandBuffer>,
-    pub voxel_submissions: Vec<u64>,
-}
-
-impl HybridCommands {
-    /// Submits every command buffer in order, then reports each voxel
-    /// submission to `voxels`.
-    pub fn submit(self, gpu: &Gpu, voxels: &mut VoxelRenderer) -> SubmissionIndex {
-        let index = gpu.queue.submit(self.commands);
-        for submission in self.voxel_submissions {
-            voxels.submitted(submission);
-        }
-        index
-    }
-
-    /// For frame loops that submit the commands themselves (for example
-    /// `quasar_frame::OffscreenTarget::render`): call after that submit.
-    pub fn submitted(voxel_submissions: &[u64], voxels: &mut VoxelRenderer) {
-        for submission in voxel_submissions {
-            voxels.submitted(*submission);
-        }
+    /// The commands, in the order to submit them.
+    pub fn finish(self) -> Vec<CommandBuffer> {
+        self.commands
     }
 }
 

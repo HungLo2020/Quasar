@@ -56,7 +56,6 @@ pub struct Graphics {
     textures: Textures,
     stats: RendererStats,
     pub voxel_stats: VoxelStats,
-    pending_submissions: Vec<u64>,
     pub prepare_micros: f64,
 }
 
@@ -183,7 +182,6 @@ impl Graphics {
             textures: Textures::default(),
             stats: RendererStats::default(),
             voxel_stats: VoxelStats::default(),
-            pending_submissions: Vec::new(),
             prepare_micros: 0.0,
         })
     }
@@ -234,7 +232,7 @@ impl Graphics {
     }
 
     pub fn sync(&mut self, gal: &Gpu, world: &mut DriftWorld) -> GraphicsResult<()> {
-        self.voxels.retire_completed(gal);
+        self.voxels.retire_completed();
         for update in world.take_updates() {
             match update {
                 GeometryUpdate::Grid {
@@ -276,13 +274,7 @@ impl Graphics {
         Ok(())
     }
 
-    pub fn submitted(&mut self) {
-        let pending = std::mem::take(&mut self.pending_submissions);
-        quasar_render_voxel::HybridCommands::submitted(&pending, &mut self.voxels);
-    }
-
     pub fn finish(&mut self, gal: &Gpu) -> GraphicsResult<()> {
-        self.pending_submissions.clear();
         self.voxels.wait_and_retire(gal)
     }
 
@@ -471,9 +463,7 @@ impl Graphics {
             self.post.prepare_scene(gal, scene, target, &post)?,
         )?;
         self.prepare_micros = started.elapsed().as_secs_f64() * 1e6;
-        let frame = frame.finish();
-        self.pending_submissions = frame.voxel_submissions;
-        let mut commands = frame.commands;
+        let mut commands = frame.finish();
         let mut quads_2d = 0;
         if hud {
             let mut canvas = Canvas::new(target.width, target.height)

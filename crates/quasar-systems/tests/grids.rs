@@ -609,13 +609,11 @@ fn a_door_of_blocks_turns_on_the_ship_it_is_tied_to() {
     near(turned.translation, Vec3::new(8.0, 0.0, 0.0), 0.05);
 }
 
-/// Two arms of blocks in a row, held sideways by motors. Returns the angles of
-/// both, in degrees.
-fn motors_hold(force: f32, target: [Option<f32>; 2]) -> [f32; 2] {
-    let mut game = space();
+/// Two arms of blocks in a row, held sideways by motors.
+fn motor_arms(game: &mut Game, force: f32, target: [Option<f32>; 2]) -> [Entity; 2] {
     let mut above = None;
     let lengths = [3, 2];
-    let parts = [0, 1].map(|i| {
+    [0, 1].map(|i| {
         let at = [Vec3::Y * 100.0, Vec3::X * 3.0][i];
         let part = game.ship(
             IVec3::new(lengths[i], 1, 1),
@@ -638,12 +636,56 @@ fn motors_hold(force: f32, target: [Option<f32>; 2]) -> [f32; 2] {
         }
         above = Some(part);
         part
-    });
-    game.app.run_ticks(100);
-    parts.map(|part| {
-        let (axis, angle) = game.get::<Transform>(part).rotation.to_axis_angle();
-        angle.to_degrees() * axis.z.signum()
     })
+}
+
+/// In degrees.
+fn hinge_angle(game: &Game, part: Entity) -> f32 {
+    let (axis, angle) = game.get::<Transform>(part).rotation.to_axis_angle();
+    angle.to_degrees() * axis.z.signum()
+}
+
+fn motors_hold(force: f32, target: [Option<f32>; 2]) -> [f32; 2] {
+    let mut game = space();
+    let parts = motor_arms(&mut game, force, target);
+    game.app.run_ticks(100);
+    parts.map(|part| hinge_angle(&game, part))
+}
+
+#[test]
+fn an_arm_at_rest_feels_every_change_of_its_motor() {
+    type Change = fn(&mut Joint);
+    let changes: [(&str, Change, std::ops::Range<f32>); 5] = [
+        (
+            "weaker than its load",
+            |j| j.motor_force = 14.7,
+            -180.0..-30.0,
+        ),
+        ("off", |j| j.motor_force = 0.0, -180.0..-30.0),
+        ("target", |j| j.motor_target = Some(30.0), 29.5..30.5),
+        ("no target", |j| j.motor_target = None, 100.0..140.0),
+        (
+            "limits",
+            |j| {
+                j.joint = JointKind::Hinge {
+                    axis: [0.0, 0.0, 1.0],
+                    limits: [20.0, 60.0],
+                };
+            },
+            19.5..20.5,
+        ),
+    ];
+    for (name, change, expected) in changes {
+        let mut game = space();
+        let [_, outer] = motor_arms(&mut game, 1.0e6, [Some(0.0); 2]);
+        game.app.run_ticks(200);
+        let before = hinge_angle(&game, outer);
+        assert!(before.abs() < 0.5, "{name}: {before}");
+        change(&mut game.app.world_mut().get_mut::<Joint>(outer).unwrap());
+        game.app.run_ticks(40);
+        let after = hinge_angle(&game, outer);
+        assert!(expected.contains(&after), "{name}: {after}");
+    }
 }
 
 #[test]
