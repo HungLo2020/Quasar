@@ -265,7 +265,7 @@ impl Animation {
 }
 
 /// Where an [`Animation`] is. Written by the animation system every frame.
-#[derive(Component, Clone, Debug, Default, PartialEq)]
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize)]
 pub struct AnimationState {
     /// The clip that plays.
     pub clip: String,
@@ -280,14 +280,19 @@ pub struct AnimationState {
     /// What plays on parts of the model, from its
     /// [`AnimationLayers`](crate::AnimationLayers).
     pub layers: Vec<LayerState>,
+    #[serde(skip)]
     pub(crate) started: bool,
     /// Plays the same clip again, fading over from where it is.
+    #[serde(skip)]
     pub(crate) again: bool,
+    #[serde(skip)]
     looping: bool,
     /// Whether `previous` starts over at its end.
+    #[serde(skip)]
     previous_loops: bool,
     /// The last step: where it came from, whether backwards, and whether
     /// past the end.
+    #[serde(skip)]
     pub(crate) came: Option<(f32, bool, bool)>,
 }
 

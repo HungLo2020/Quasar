@@ -52,6 +52,9 @@ pub enum Kind {
     Component,
     /// A world resource.
     Resource,
+    /// A component that the engine keeps for others to read, such as how far an
+    /// agent has come. It is not part of scenes and can't be written.
+    State,
 }
 
 /// A reflection failure.
@@ -345,6 +348,33 @@ impl TypeRegistry {
         })
     }
 
+    /// Registers component `C` as a [`Kind::State`], under its short type name
+    /// unless something else has it.
+    pub fn register_state<C: Component + Serialize>(&mut self) -> &mut Self {
+        let name = short_name(std::any::type_name::<C>());
+        if self.types.contains_key(&name) {
+            return self;
+        }
+        const READ_ONLY: &str = "it can only be read";
+        self.insert(Registration {
+            name,
+            type_name: std::any::type_name::<C>(),
+            type_id: TypeId::of::<C>(),
+            kind: Kind::State,
+            get: |world, entity| {
+                let c = world.get::<C>(entity?)?;
+                Some(serde_json::to_value(c).map_err(|e| e.to_string()))
+            },
+            set: |_, _, _| Err(READ_ONLY.to_owned()),
+            remove: |_, _| false,
+            default: no_default,
+            check: |_| Err(READ_ONLY.to_owned()),
+            normalize: |_| Err(READ_ONLY.to_owned()),
+            order: |_| Err(READ_ONLY.to_owned()),
+            prepare: |_| Err(READ_ONLY.to_owned()),
+        })
+    }
+
     /// Registers resource `R` under its short type name.
     pub fn register_resource<R>(&mut self) -> &mut Self
     where
@@ -393,7 +423,9 @@ impl TypeRegistry {
 
     fn insert(&mut self, mut registration: Registration) -> &mut Self {
         // Several plugins may register the same type; its default stays.
-        if let Some(known) = self.types.get(&registration.name) {
+        let known = self.types.get(&registration.name);
+        // A game's own type may have the name of a state.
+        if let Some(known) = known.filter(|known| known.kind != Kind::State) {
             assert!(
                 known.type_id == registration.type_id,
                 "both {} and {} are called \"{}\": register one of them under \
@@ -496,7 +528,7 @@ fn read(world: &World, entity: Option<Entity>, path: &str) -> Result<Value, Refl
     let (name, fields) = split_path(path);
     let reg = registration(world, name)?;
     match (reg.kind, entity) {
-        (Kind::Component, None) | (Kind::Resource, Some(_)) => {
+        (Kind::Component | Kind::State, None) | (Kind::Resource, Some(_)) => {
             return Err(ReflectError::WrongKind(name.to_owned()));
         }
         _ => {}
@@ -516,7 +548,7 @@ fn write(
     let (name, fields) = split_path(path);
     let reg = registration(world, name)?;
     match (reg.kind, entity) {
-        (Kind::Component, None) | (Kind::Resource, Some(_)) => {
+        (Kind::Component | Kind::State, None) | (Kind::Resource, Some(_)) => {
             return Err(ReflectError::WrongKind(name.to_owned()));
         }
         _ => {}
@@ -573,12 +605,22 @@ pub fn reflect_set_resource(
 }
 
 /// Every registered component of `entity`, by name (sorted), as JSON.
+/// [`Kind::State`]s are left out.
 pub fn reflect_entity(world: &World, entity: Entity) -> BTreeMap<String, Value> {
+    reflect_kind(world, entity, Kind::Component)
+}
+
+/// Every registered [`Kind::State`] of `entity`, by name (sorted), as JSON.
+pub fn reflect_states(world: &World, entity: Entity) -> BTreeMap<String, Value> {
+    reflect_kind(world, entity, Kind::State)
+}
+
+fn reflect_kind(world: &World, entity: Entity, kind: Kind) -> BTreeMap<String, Value> {
     let mut out = BTreeMap::new();
     let Some(registry) = world.get_resource::<TypeRegistry>() else {
         return out;
     };
-    for reg in registry.iter().filter(|r| r.kind == Kind::Component) {
+    for reg in registry.iter().filter(|r| r.kind == kind) {
         if let Some(Ok(value)) = (reg.get)(world, Some(entity)) {
             out.insert(reg.name.clone(), value);
         }

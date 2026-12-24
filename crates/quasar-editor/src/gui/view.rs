@@ -136,6 +136,8 @@ pub struct WorkbenchView {
     pointer: Option<[f32; 2]>,
     /// Why the game's renderer could not be made.
     scene_error: Option<String>,
+    /// The bones that things are on are elsewhere than the picture shows.
+    bones_moved: bool,
     /// Monospace glyphs for the code editor and terminal.
     mono: Option<crate::mono::MonoFont>,
     /// Draws the code.
@@ -198,6 +200,7 @@ impl WorkbenchView {
             panel_images: Vec::new(),
             pointer: None,
             scene_error: None,
+            bones_moved: false,
             mono: None,
             code: quasar_text_view::TextViewPainter::new(crate::code::fonts::shared())
                 .map_err(|e| quasar_frame::error(e.to_string()))?,
@@ -452,6 +455,7 @@ impl WorkbenchView {
                 commands.extend(renderer.render(gpu, target.target(), &frame)?);
                 bench.set_ui_view(renderer.ui());
                 bench.set_flat_view(renderer.flat());
+                self.bones_moved = bench.set_bones(editor, renderer.bones());
             }
             if !solids.is_empty() {
                 let pass = match layer.solids.as_mut() {
@@ -528,7 +532,9 @@ impl WorkbenchView {
             commands.extend(self.render_scene(gpu, bench, editor, &solids));
             let loading = |l: &SceneLayer| l.renderer.as_ref().is_some_and(|r| r.is_loading());
             bench.set_loading(
-                self.pictures.is_working() || self.scene.as_ref().is_some_and(loading),
+                self.pictures.is_working()
+                    || self.bones_moved
+                    || self.scene.as_ref().is_some_and(loading),
             );
         }
         let scene = self

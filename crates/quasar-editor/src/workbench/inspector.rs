@@ -614,6 +614,10 @@ impl Fields<'_> {
         if ["Animation", "AnimationLayers", "Animator"].contains(&component) {
             clip_choices(editor, id, &mut rows);
         }
+        #[cfg(feature = "terrain")]
+        if component == "Terrain" {
+            generator_choices(editor, id, &mut rows);
+        }
         if component == "OnBone" {
             bone_choices(editor, id, &mut rows);
         }
@@ -1113,6 +1117,13 @@ pub fn clip_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
     for (address, none) in found.collect::<Vec<_>>() {
         name_choices(rows, &address, clips.clone(), none);
     }
+}
+
+/// The game's generators, as what `Terrain.generator` can be.
+#[cfg(feature = "terrain")]
+pub fn generator_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
+    let names = crate::tools::terrain::generators(editor);
+    name_choices(rows, &format!("{node}:Terrain.generator"), names, "(flat)");
 }
 
 /// The bones of the model that a node is on, as what `OnBone.bone` can be.

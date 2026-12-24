@@ -65,7 +65,7 @@ impl AnimationLayers {
 }
 
 /// Where one of the [`AnimationLayers`] is.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct LayerState {
     pub bone: String,
     pub state: AnimationState,

@@ -47,6 +47,8 @@ pub struct UiNode {
     pub text_scroll: f32,
     /// Characters a text field accepts (see [`Ui::set_text_filter`]).
     pub text_filter: Option<crate::CharFilter>,
+    /// See [`Ui::set_select_on_focus`].
+    pub select_on_focus: bool,
     /// `Ui` time of the text field's last edit or caret move, for blinking.
     pub caret_epoch: f64,
     /// Latest IME preedit for a focused text field.
@@ -128,6 +130,7 @@ impl UiNode {
             content_size: Vec2::ZERO,
             text_scroll: 0.0,
             text_filter: None,
+            select_on_focus: false,
             caret_epoch: 0.0,
             preedit: String::new(),
             preedit_cursor: 0,
@@ -321,6 +324,14 @@ impl Ui {
         filter: Option<crate::CharFilter>,
     ) -> UiResult<()> {
         self.node_mut(id)?.text_filter = filter;
+        Ok(())
+    }
+
+    /// Whether a click or Tab that gives text field `id` the focus selects all
+    /// of its text, so that typing replaces it. The next click puts the caret
+    /// where it is. Off by default; a [`Widget::NumberInput`] always does it.
+    pub fn set_select_on_focus(&mut self, id: NodeId, select: bool) -> UiResult<()> {
+        self.node_mut(id)?.select_on_focus = select;
         Ok(())
     }
 
@@ -1029,15 +1040,17 @@ impl Ui {
                 node.state.pressed = true;
                 node.state.press_t = 1.0;
             }
+            let mut selected = false;
             if self
                 .nodes
                 .get(&id)
                 .is_some_and(|node| node.widget.focusable())
             {
+                let fresh = self.focus != Some(id);
                 self.set_focus_internal(Some(id), frame);
-                self.focused_directly(id);
+                selected = self.focused_directly(id, fresh);
             }
-            if !matches!(self.nodes[&id].widget, Widget::Button { .. }) {
+            if !selected && !matches!(self.nodes[&id].widget, Widget::Button { .. }) {
                 self.press(id, pointer, input.active_modifiers().shift, measure, frame);
             }
             frame.consumed = true;

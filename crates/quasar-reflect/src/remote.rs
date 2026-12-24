@@ -6,7 +6,7 @@
 //! * `reflect.entities` `{"with": "Name"}`: entities (as `to_bits` numbers)
 //!   with any registered component, or with the named one.
 //! * `reflect.entity` `{"entity": n}`: every registered component of one
-//!   entity.
+//!   entity, with those that can only be read.
 //! * `reflect.get` `{"entity": n, "path": "Type.field"}`; omit `entity` for a
 //!   resource.
 //! * `reflect.set` `{"entity": n, "path": "Type.field", "value": v}`.
@@ -14,12 +14,13 @@
 
 use crate::{
     Kind, TypeRegistry, reflect_entity, reflect_get, reflect_remove, reflect_resource, reflect_set,
-    reflect_set_resource,
+    reflect_set_resource, reflect_states,
 };
 use quasar_ecs::prelude::*;
 use quasar_runtime::{App, Plugin};
 use quasar_tools::RemoteExt;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// Adds the `reflect.*` remote queries (and the registry if missing).
 pub struct ReflectRemotePlugin;
@@ -45,6 +46,13 @@ fn path_arg(args: &Value) -> Result<String, String> {
         .ok_or_else(|| "missing 'path'".to_owned())
 }
 
+/// The components of an entity, with those that can only be read.
+fn all(world: &World, entity: Entity) -> BTreeMap<String, Value> {
+    let mut all = reflect_entity(world, entity);
+    all.append(&mut reflect_states(world, entity));
+    all
+}
+
 impl Plugin for ReflectRemotePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TypeRegistry>()
@@ -56,7 +64,11 @@ impl Plugin for ReflectRemotePlugin {
                         .map(|r| {
                             json!({
                                 "name": r.name(),
-                                "kind": if r.kind() == Kind::Component { "component" } else { "resource" },
+                                "kind": match r.kind() {
+                                    Kind::Component => "component",
+                                    Kind::Resource => "resource",
+                                    Kind::State => "state",
+                                },
                                 "type": r.type_name(),
                             })
                         })
@@ -72,7 +84,7 @@ impl Plugin for ReflectRemotePlugin {
                 let entities: Vec<Entity> = q.iter(world).collect();
                 let mut out = Vec::new();
                 for e in entities {
-                    let components = reflect_entity(world, e);
+                    let components = all(world, e);
                     let keep = match &with {
                         Some(name) => components.contains_key(name),
                         None => !components.is_empty(),
@@ -86,7 +98,7 @@ impl Plugin for ReflectRemotePlugin {
             })
             .add_remote_query("reflect.entity", |world, args| {
                 let entity = entity_arg(world, args)?.ok_or("missing 'entity'")?;
-                Ok(json!(reflect_entity(world, entity)))
+                Ok(json!(all(world, entity)))
             })
             .add_remote_query("reflect.get", |world, args| {
                 let path = path_arg(args)?;

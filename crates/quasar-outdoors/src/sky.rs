@@ -1,7 +1,7 @@
 //! What a sky looks like at any hour, in any weather.
 use crate::weather::WeatherKind;
 use quasar_math::Vec3;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Most bodies of a [`Sky`] that are drawn.
 pub const MAX_BODIES: usize = 6;
@@ -15,6 +15,36 @@ pub struct SkyColors {
     pub horizon: [f32; 3],
     /// The light that comes from everywhere, also in shadows.
     pub ambient: [f32; 3],
+}
+
+impl SkyColors {
+    /// Reads some of the colors; the others are `self`'s.
+    fn read<'de, D: Deserializer<'de>>(self, from: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Part {
+            top: Option<[f32; 3]>,
+            horizon: Option<[f32; 3]>,
+            ambient: Option<[f32; 3]>,
+        }
+        let part = Part::deserialize(from)?;
+        Ok(Self {
+            top: part.top.unwrap_or(self.top),
+            horizon: part.horizon.unwrap_or(self.horizon),
+            ambient: part.ambient.unwrap_or(self.ambient),
+        })
+    }
+}
+
+fn read_day<'de, D: Deserializer<'de>>(from: D) -> Result<SkyColors, D::Error> {
+    Sky::default().day.read(from)
+}
+
+fn read_sunset<'de, D: Deserializer<'de>>(from: D) -> Result<SkyColors, D::Error> {
+    Sky::default().sunset.read(from)
+}
+
+fn read_night<'de, D: Deserializer<'de>>(from: D) -> Result<SkyColors, D::Error> {
+    Sky::default().night.read(from)
 }
 
 /// The sun, a moon, or whatever crosses a [`Sky`].
@@ -59,9 +89,13 @@ impl Default for SkyBody {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sky {
+    /// In a scene, colors that are left out stay the usual ones of that time.
+    #[serde(deserialize_with = "read_day")]
     pub day: SkyColors,
     /// While the sun is low.
+    #[serde(deserialize_with = "read_sunset")]
     pub sunset: SkyColors,
+    #[serde(deserialize_with = "read_night")]
     pub night: SkyColors,
     /// The sun first: day and night come from where it is.
     pub bodies: Vec<SkyBody>,
@@ -331,6 +365,15 @@ impl SkyNow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_that_are_left_out_stay_as_they_are() {
+        let sky = r#"{"night": {"top": [0.1, 0.0, 0.2]}, "sunset": {}}"#;
+        let sky: Sky = serde_json::from_str(sky).unwrap();
+        let mut same = Sky::default();
+        same.night.top = [0.1, 0.0, 0.2];
+        assert_eq!(sky, same);
+    }
 
     #[test]
     fn a_whole_day_has_no_jumps() {

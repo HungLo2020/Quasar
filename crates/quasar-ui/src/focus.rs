@@ -295,7 +295,7 @@ impl Ui {
         };
         self.set_focus_internal(Some(order[next]), frame);
         if tab {
-            self.focused_directly(order[next]);
+            self.focused_directly(order[next], true);
         }
     }
 

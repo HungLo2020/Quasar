@@ -140,7 +140,7 @@ pub enum AgentStatus {
 }
 
 /// How an [`Agent`] is doing, updated every tick.
-#[derive(Component, Clone, Debug, Default, PartialEq)]
+#[derive(Component, Clone, Debug, Default, PartialEq, Serialize)]
 pub struct AgentState {
     pub status: AgentStatus,
     /// Where it is going.

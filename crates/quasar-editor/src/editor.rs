@@ -76,6 +76,8 @@ pub struct Editor {
     play_starting: bool,
     /// See [`Editor::animated`].
     animated: BTreeMap<String, std::time::Instant>,
+    /// See [`Editor::set_bones`].
+    bones: xform::Bones,
     /// See [`Editor::try_out`].
     trying: bool,
     play_states: Vec<PlayStates>,
@@ -142,6 +144,7 @@ impl Editor {
             play_error: None,
             play_starting: false,
             animated: BTreeMap::new(),
+            bones: Default::default(),
             trying: false,
             play_states: Vec::new(),
             #[cfg(any(feature = "voxel", feature = "terrain"))]
@@ -677,7 +680,7 @@ impl Editor {
             let node = nodes.get(&id).expect("checked");
             let base = node.components.get(TRANSFORM).cloned();
             let mut x = base.as_ref().map(Xform::from_value).unwrap_or_default();
-            let parent = xform::parent_world(&nodes, node);
+            let parent = xform::parent_world_on(&nodes, &self.bones, node);
             f(self, &id, &mut x, &parent)?;
             let value = x.write(base.as_ref());
             commands.push(EditCommand::SetComponent {
@@ -687,6 +690,20 @@ impl Editor {
             });
         }
         self.edit(commands)
+    }
+
+    /// Where the bones are that nodes with an `OnBone` follow.
+    pub fn bones(&self) -> &xform::Bones {
+        &self.bones
+    }
+
+    /// Tells where those bones are (hosts that draw the models), so that
+    /// handles are at them and moving a node counts from there.
+    pub fn set_bones(&mut self, bones: xform::Bones) {
+        if self.bones != bones {
+            self.bones = bones;
+            self.revision += 1;
+        }
     }
 
     /// Tells the window that something it shows changed, for plugins that
@@ -932,7 +949,7 @@ impl Editor {
                 })
             }
             A::NodeDrop { ids } => {
-                let world = xform::world_transforms(self.scene());
+                let world = xform::world_transforms_on(self.scene(), &self.bones);
                 self.transform_edit(ids, |editor, id, x, parent| {
                     let down = crate::marks::above_ground(editor, &world, id)?;
                     let delta = [0.0, -down, 0.0];

@@ -47,7 +47,7 @@ impl Editor {
                     return self.bump();
                 }
                 let scene = self.live_scene().unwrap_or(self.scene());
-                let world = xform::world_transforms(scene);
+                let world = xform::world_transforms_on(scene, &self.bones);
                 let all: Vec<&String> = if ids.is_empty() {
                     world.keys().collect()
                 } else {
@@ -89,7 +89,7 @@ impl Editor {
                 let ids = self.ids(id.map(|id| vec![id]))?;
                 let id = ids.last().ok_or("nothing selected")?;
                 let scene = self.live_scene().unwrap_or(self.scene());
-                let at = xform::world_transforms(scene).remove(id);
+                let at = xform::world_transforms_on(scene, &self.bones).remove(id);
                 let at = at.ok_or_else(|| format!("no node '{id}'"))?;
                 self.state.camera.stand_in(&at);
                 self.bump()

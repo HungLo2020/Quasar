@@ -113,7 +113,8 @@ Only the picture follows. `GlobalTransform` and physics know nothing of the
 pose. To start a spark at the tip of the sword, read where it was last drawn
 with `DrawnTransforms::get`.
 
-In the editor, choose the bone from the list in the inspector.
+In the editor, choose the bone from the list in the inspector. The handles are
+then at the bone.
 
 ## Sprite sheets
 

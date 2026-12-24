@@ -113,6 +113,11 @@ app.world_mut().resource_mut::<TypeRegistry>().with_default::<Health>();
 `with_default` gives the editor the values that a new one starts with.
 `#[serde(default)]` lets a scene leave fields out.
 
+What your game works out itself, such as a boss's current phase, can be read
+from outside with [`--remote`](tools.md) too. Derive `Serialize` and call
+`register_state::<BossPhase>()` on the `TypeRegistry`. Such a component can't be
+written, and the editor doesn't offer it.
+
 ## Transforms and hierarchy
 
 `Transform` is the position, rotation and scale of an entity. Positions are

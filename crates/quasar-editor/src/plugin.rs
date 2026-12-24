@@ -267,6 +267,9 @@ pub fn preview_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// See [`ViewportTool::useful`].
+pub type ToolUse = Arc<dyn Fn(&Editor) -> bool + Send + Sync>;
+
 /// A viewport tool (a toolbar button). `tool.select` activates it.
 #[derive(Clone)]
 pub struct ViewportTool {
@@ -279,6 +282,9 @@ pub struct ViewportTool {
     /// The component of the nodes it works on. Selecting another node puts
     /// the tool down.
     pub component: Option<String>,
+    /// Whether there is something it can work on. Its button is only there
+    /// while there is; without this, always.
+    pub useful: Option<ToolUse>,
 }
 
 impl ViewportTool {
@@ -294,7 +300,14 @@ impl ViewportTool {
             paint: None,
             animation: None,
             component: None,
+            useful: None,
         }
+    }
+
+    /// See [`ViewportTool::useful`].
+    pub fn useful_when(mut self, useful: impl Fn(&Editor) -> bool + Send + Sync + 'static) -> Self {
+        self.useful = Some(Arc::new(useful));
+        self
     }
 
     /// See [`ViewportTool::component`].

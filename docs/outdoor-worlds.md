@@ -189,7 +189,7 @@ and `ambient` are ignored.
 
 | Field | |
 |---|---|
-| `day`, `sunset`, `night` | Colors at the `top` and the `horizon`, and the `ambient` light |
+| `day`, `sunset`, `night` | Colors at the `top` and the `horizon`, and the `ambient` light. Leave out what should stay as it is |
 | `bodies` | Up to 6 [suns and moons](#suns-and-moons); the first one also sets day and night. Default: a sun and a moon |
 | `stars`, `clouds`, `cloud_color` | Amounts from 0 to 1, and the color of clouds |
 | `picture` | Panorama, twice as wide as high, that replaces the drawn sky |

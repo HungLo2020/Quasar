@@ -143,6 +143,13 @@ impl Target {
         Ok(Self::World(node.to_owned()))
     }
 
+    /// Whether there is anything to work on.
+    fn any(editor: &Editor) -> bool {
+        let open = editor.state().document.as_ref();
+        world::nodes(editor.scene()).next().is_some()
+            || open.is_some_and(|path| path.ends_with(SUFFIX))
+    }
+
     /// What the document at `path` is.
     fn at(editor: &Editor, path: &str) -> Result<Self, String> {
         if path.ends_with(SUFFIX) {
@@ -1058,11 +1065,14 @@ impl EditorPlugin for VoxelPlugin {
             inspect,
         )?;
 
-        editor.add_tool(ViewportTool::new(TOOL, "Voxel", place_gesture).with_paint(place_paint));
-        editor
-            .add_tool(ViewportTool::new(SCULPT, "Sculpt", sculpt_gesture).with_paint(sculpt_paint));
-        editor.add_tool(ViewportTool::new(COPY, "Copy", copy_gesture).with_paint(copy_paint));
-        editor.add_tool(ViewportTool::new(STAMP, "Stamp", stamp_gesture).with_paint(stamp_paint));
+        for tool in [
+            ViewportTool::new(TOOL, "Voxel", place_gesture).with_paint(place_paint),
+            ViewportTool::new(SCULPT, "Sculpt", sculpt_gesture).with_paint(sculpt_paint),
+            ViewportTool::new(COPY, "Copy", copy_gesture).with_paint(copy_paint),
+            ViewportTool::new(STAMP, "Stamp", stamp_gesture).with_paint(stamp_paint),
+        ] {
+            editor.add_tool(tool.useful_when(Target::any));
+        }
         let offered = self.blocks.clone();
         editor.add_panel(Panel::new("Voxels", move |editor| panel(editor, &offered)));
         editor.add_inspector(world::COMPONENT, |editor, node, _| {

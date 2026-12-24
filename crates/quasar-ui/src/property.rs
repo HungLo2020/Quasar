@@ -339,11 +339,12 @@ impl PropertyGrid {
             }
             let fill = LayoutItem::size(Length::Fill, Length::Fixed(row_height));
             let editor = match &row.value {
-                PropertyValue::Number { value, integer, .. } => Editor::Number(ui.add_child(
-                    line,
-                    text_input(number_text(*value, *integer)),
-                    fill,
-                )?),
+                PropertyValue::Number { value, integer, .. } => {
+                    let field = text_input(number_text(*value, *integer));
+                    let field = ui.add_child(line, field, fill)?;
+                    ui.set_select_on_focus(field, true)?;
+                    Editor::Number(field)
+                }
                 PropertyValue::Bool(b) => Editor::Bool(ui.add_child(
                     line,
                     Widget::Checkbox {
@@ -389,7 +390,10 @@ impl PropertyGrid {
                             ui.set_text_color(cell, Some(letter_color(letter, ui.theme())))?;
                             handles.push(handle);
                         }
-                        ids.push(ui.add_child(line, text_input(number_text(*v, false)), fill)?);
+                        let field = text_input(number_text(*v, false));
+                        let field = ui.add_child(line, field, fill)?;
+                        ui.set_select_on_focus(field, true)?;
+                        ids.push(field);
                     }
                     Editor::Numbers(ids)
                 }

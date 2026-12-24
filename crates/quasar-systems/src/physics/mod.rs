@@ -252,6 +252,7 @@ impl Plugin for PhysicsPlugin {
             .with_default::<Collider>()
             .register_component::<Character>()
             .with_default::<Character>()
+            .register_state::<CharacterState>()
             .register_component::<Joint>()
             .with_default::<Joint>()
             .register_resource::<PhysicsSettings>()

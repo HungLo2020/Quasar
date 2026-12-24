@@ -129,6 +129,7 @@ impl Plugin for NavigationPlugin {
             .resource_mut::<TypeRegistry>()
             .register_component::<Agent>()
             .with_default::<Agent>()
+            .register_state::<AgentState>()
             .register_resource::<NavigationSettings>()
             .with_default::<NavigationSettings>();
     }

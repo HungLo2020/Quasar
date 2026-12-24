@@ -206,11 +206,11 @@ A script asks for it with `{"cmd":"query","name":"bots"}`. Quasar's plugins add 
 |---|---|---|
 | `reflect.types` | | Registered components and resources |
 | `reflect.entities` | `with` | Entities, all or those with a component |
-| `reflect.entity` | `entity` | All registered components of an entity |
-| `reflect.get`, `reflect.set` | `entity`, `path`, `value` | A field, such as `Transform.translation`. Without `entity`, of a resource. |
+| `reflect.entity` | `entity` | All registered components of an entity, also those that can only be read, such as `AgentState` |
+| `reflect.get`, `reflect.set` | `entity`, `path`, `value` | A field, such as `Transform.translation`. Without `entity`, of a resource. `set` puts fields with `#[serde(skip)]` back to their default |
 | `reflect.remove` | `entity`, `name` | Removes a component |
 | `scene.capture` | `name` | The entities that came from scenes, as a scene |
-| `scene.inspect` | `id` | The components of one of them, by its id in the scene |
+| `scene.inspect` | `id` | The components of one of them, by its id in the scene, also those that can only be read |
 | `scenes` | | Open scenes and loading progress |
 | `behaviours` | `entity` or `measure` | [Behaviours](behaviours.md) and how long they take |
 | `content` | `table`, `id` | [Content](content.md) packs and tables, or one record |
