@@ -299,7 +299,7 @@ fn wrong_bindings_say_what_the_shader_wants() {
         };
         let pass = scene.pass();
         let result = scene.renderer.prepare(&scene.gpu, &pass, &[draw]);
-        let error = result.err().expect(expected).to_string();
+        let error = result.expect_err(expected).to_string();
         assert!(error.contains(expected), "{error}");
     }
     scene.draw(&[(program, &good)]);
