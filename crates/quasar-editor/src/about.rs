@@ -11,6 +11,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("AgentTarget", "where an agent walks to"),
     ("Animation", "plays a clip of the model or sprite sheet"),
     ("Animator", "chooses which animation plays, by rules"),
+    ("Atmosphere", "clouds, haze, wind, rain and snow"),
     ("BlocksLight", "throws shadows in 2D light"),
     ("Body", "moves and falls by physics"),
     (
@@ -93,7 +94,6 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("VoxelViewer", "keeps the blocks around it loaded"),
     ("VoxelWorld", "a world made of blocks"),
     ("Water", "a sea, a lake or a river"),
-    ("Atmosphere", "clouds, haze, wind, rain and snow"),
     ("Wheel", "a wheel of a vehicle"),
     ("WorldPosition", "where it is in its level, exactly"),
 ];
