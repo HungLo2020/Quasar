@@ -87,6 +87,7 @@ struct ColliderEntry {
 struct JointEntry {
     handle: ImpulseJointHandle,
     joint: Joint,
+    drive: JointDrive,
     child: RigidBodyHandle,
     parent: RigidBodyHandle,
 }
@@ -388,6 +389,7 @@ impl Simulation {
                 touched.extend(pairs.filter_map(|other| pair(raw, walk.collider, other)));
             }
             self.vehicles.step(self.world.raw_mut(), h);
+            self.drive_joints();
             self.world.step_fixed();
         }
         self.world.drain_events();

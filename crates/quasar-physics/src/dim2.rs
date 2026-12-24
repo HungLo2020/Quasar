@@ -36,6 +36,12 @@ fn turned(_: rapier::math::Rotation, _: Vector) -> f32 {
     0.0
 }
 
+/// How far a rotation turns, in radians.
+#[cfg(feature = "dynamics")]
+fn angle(by: rapier::math::Rotation, _: rapier::dynamics::JointAxis) -> f32 {
+    by.angle()
+}
+
 #[cfg(feature = "dynamics")]
 mod large {
     include!("large.rs");
@@ -46,3 +52,9 @@ mod walk {
 }
 #[cfg(feature = "dynamics")]
 pub use walk::{WalkLiquid, WalkState, Walked, Walker};
+#[cfg(feature = "dynamics")]
+mod motor {
+    include!("motor.rs");
+}
+#[cfg(feature = "dynamics")]
+pub use motor::{JointDrive, JointMotor, set_motor};

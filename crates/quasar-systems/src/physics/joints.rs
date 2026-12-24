@@ -103,10 +103,20 @@ impl Simulation {
             JointEntry {
                 handle,
                 joint,
+                drive: JointDrive::default(),
                 child: child.handle,
                 parent,
             },
         );
+    }
+
+    /// Before each step: motors go on, or hold what they carry.
+    fn drive_joints(&mut self) {
+        for entry in self.joints.values_mut() {
+            if let Some((axis, motor)) = motor(&entry.joint) {
+                entry.drive.step(&mut self.world, entry.handle, axis, motor);
+            }
+        }
     }
 }
 
@@ -124,23 +134,34 @@ fn same_ties(a: &Joint, b: &Joint) -> bool {
 /// Sets what can change while a joint holds: limits and motor.
 fn adjust(joint: &mut GenericJoint, from: &Joint) {
     joint.set_contacts_enabled(from.collide);
-    let (axis, limits, speed) = match from.joint {
-        JointKind::Hinge { limits, .. } => (
-            JointAxis::AngX,
-            limits.map(f32::to_radians),
-            from.motor_speed.to_radians(),
-        ),
-        JointKind::Slider { limits, .. } => (JointAxis::LinX, limits, from.motor_speed),
+    let (axis, limits) = match from.joint {
+        JointKind::Hinge { limits, .. } => (JointAxis::AngX, limits.map(f32::to_radians)),
+        JointKind::Slider { limits, .. } => (JointAxis::LinX, limits),
         _ => return,
     };
-    let bit = JointAxesMask::from(axis);
-    joint.limit_axes.remove(bit);
-    joint.motor_axes.remove(bit);
+    joint.limit_axes.remove(JointAxesMask::from(axis));
     if limits[0] < limits[1] {
         joint.set_limits(axis, limits);
     }
-    if from.motor_force > 0.0 {
-        joint.set_motor_velocity(axis, speed, 100.0);
-        joint.set_motor_max_force(axis, from.motor_force);
+    set_motor(joint, axis, motor(from).map(|(_, motor)| motor));
+}
+
+/// What moves a joint, and along which axis.
+fn motor(joint: &Joint) -> Option<(JointAxis, JointMotor)> {
+    let motor = JointMotor {
+        speed: joint.motor_speed,
+        force: joint.motor_force,
+        target: joint.motor_target,
+    };
+    let turning = JointMotor {
+        speed: motor.speed.to_radians(),
+        target: motor.target.map(f32::to_radians),
+        ..motor
+    };
+    match joint.joint {
+        _ if joint.motor_force <= 0.0 => None,
+        JointKind::Hinge { .. } => Some((JointAxis::AngX, turning)),
+        JointKind::Slider { .. } => Some((JointAxis::LinX, motor)),
+        _ => None,
     }
 }

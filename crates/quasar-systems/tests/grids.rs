@@ -609,6 +609,58 @@ fn a_door_of_blocks_turns_on_the_ship_it_is_tied_to() {
     near(turned.translation, Vec3::new(8.0, 0.0, 0.0), 0.05);
 }
 
+/// Two arms of blocks in a row, held sideways by motors. Returns the angles of
+/// both, in degrees.
+fn motors_hold(force: f32, target: [Option<f32>; 2]) -> [f32; 2] {
+    let mut game = space();
+    let mut above = None;
+    let lengths = [3, 2];
+    let parts = [0, 1].map(|i| {
+        let at = [Vec3::Y * 100.0, Vec3::X * 3.0][i];
+        let part = game.ship(
+            IVec3::new(lengths[i], 1, 1),
+            Transform::from_translation(at),
+        );
+        let mut entity = game.app.world_mut().entity_mut(part);
+        entity.insert(Joint {
+            joint: JointKind::Hinge {
+                axis: [0.0, 0.0, 1.0],
+                limits: [0.0; 2],
+            },
+            anchor: [0.0, 0.5, 0.5],
+            motor_speed: if target[i].is_some() { 60.0 } else { 0.0 },
+            motor_force: force,
+            motor_target: target[i],
+            ..Joint::default()
+        });
+        if let Some(above) = above {
+            entity.insert(ChildOf(above));
+        }
+        above = Some(part);
+        part
+    });
+    game.app.run_ticks(100);
+    parts.map(|part| {
+        let (axis, angle) = game.get::<Transform>(part).rotation.to_axis_angle();
+        angle.to_degrees() * axis.z.signum()
+    })
+}
+
+#[test]
+fn motors_hold_an_arm_of_blocks_and_their_force_decides_whether() {
+    let force = 1.0e6;
+    let [inner, outer] = motors_hold(force, [Some(0.0); 2]);
+    assert!(inner.abs() < 0.5 && outer.abs() < 0.5, "{inner} {outer}");
+    let [inner, outer] = motors_hold(force, [Some(40.0), Some(-70.0)]);
+    assert!((inner - 40.0).abs() < 0.5, "{inner}");
+    assert!((outer + 70.0).abs() < 0.5, "{outer}");
+    // Without a target they stand still where they are.
+    let [inner, outer] = motors_hold(force, [None; 2]);
+    assert!(inner.abs() < 2.0 && outer.abs() < 2.0, "{inner} {outer}");
+    let [inner, _] = motors_hold(10.0, [Some(0.0); 2]);
+    assert!(inner.abs() > 30.0, "{inner}");
+}
+
 #[test]
 fn a_character_rides_a_ship_and_keeps_its_speed_when_it_jumps() {
     let mut game = no_gravity();

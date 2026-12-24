@@ -201,8 +201,27 @@ motor. This door swings 90° either way around its left edge:
 
 `anchor` is the point on the body where the joint is, measured from its centre.
 
+A motor turns a hinge at `motor_speed` degrees a second, or moves a slider that
+many units a second. `motor_force` is the most force it has for that, or torque
+for a hinge. Up to there it keeps its speed under any load; a heavier load
+pushes it away. A motor with speed 0 holds the joint still.
+
+Set `motor_target` to send it somewhere: an angle in degrees, or a distance,
+from where the joint started. It goes there at `motor_speed` and holds. With
+limits it stays between them, without limits a hinge takes the shorter way. This
+opens and closes a door, crane or piston:
+
+```rust
+fn turn(door: &mut Joint, open: bool) {
+    door.motor_speed = 90.0;
+    door.motor_force = 500.0;
+    door.motor_target = Some(if open { 90.0 } else { 0.0 });
+}
+```
+
 Long chains of heavy bodies sag. Raise `Body::joint_steps` on one of them; 8 to
-32 is enough for a crane arm. For cars, use [vehicles](vehicles.md) instead of
+32 is enough for a crane arm. A lift that jumps under a load much heavier than
+itself needs the same. For cars, use [vehicles](vehicles.md) instead of
 building one from joints.
 
 ## Common problems
@@ -284,6 +303,23 @@ if state.on_ground {
 }
 world.walk(player, &walker, &mut state, |_| false); // which sensors are ladders
 world.step_fixed();
+```
+
+### Joint motors
+
+Rapier's own motors give way to a load. `JointDrive` keeps one at its speed, or
+takes it to a target, with no more force than you allow. Keep one for each joint
+and call it before each step. Here angles are in radians:
+
+```rust
+use quasar_physics::dim3::{JointDrive, JointMotor, PhysicsWorld};
+use quasar_physics::rapier3d::prelude::*;
+
+fn step(world: &mut PhysicsWorld, crane: ImpulseJointHandle, drive: &mut JointDrive) {
+    let motor = JointMotor { speed: 0.5, force: 2000.0, target: Some(1.2) };
+    drive.step(world, crane, JointAxis::AngX, motor);
+    world.step_fixed();
+}
 ```
 
 ### Seats

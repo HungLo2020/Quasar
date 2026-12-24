@@ -55,6 +55,18 @@ fn turned(by: rapier::math::Rotation, up: Vector) -> f32 {
     quasar_math::wrap_angle(half * 2.0)
 }
 
+/// How far a rotation turns around an axis of a joint, in radians.
+#[cfg(feature = "dynamics")]
+fn angle(by: rapier::math::Rotation, axis: rapier::dynamics::JointAxis) -> f32 {
+    use rapier::dynamics::JointAxis;
+    let axis = match axis {
+        JointAxis::AngY => Vector::Y,
+        JointAxis::AngZ => Vector::Z,
+        _ => Vector::X,
+    };
+    turned(by, axis)
+}
+
 #[cfg(feature = "dynamics")]
 mod large {
     include!("large.rs");
@@ -65,6 +77,12 @@ mod walk {
 }
 #[cfg(feature = "dynamics")]
 pub use walk::{WalkLiquid, WalkState, Walked, Walker};
+#[cfg(feature = "dynamics")]
+mod motor {
+    include!("motor.rs");
+}
+#[cfg(feature = "dynamics")]
+pub use motor::{JointDrive, JointMotor, set_motor};
 
 pub use crate::shapes3::{Bounds3, PlacedShape3, PrimitiveFit3, RigidPose3, Shape3, ShapeError3};
 #[cfg(feature = "model-assets")]

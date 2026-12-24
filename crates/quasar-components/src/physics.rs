@@ -462,8 +462,13 @@ pub struct Joint {
     pub parent_anchor: [f32; 3],
     /// How fast a motor turns a hinge (degrees a second) or moves a slider.
     pub motor_speed: f32,
-    /// How strong the motor is; 0 has none.
+    /// The most force (or torque, for a hinge) that the motor has; 0 has none.
+    /// Up to there it keeps its speed or place under any load.
     pub motor_force: f32,
+    /// Where the motor goes and stays: an angle in degrees, or a distance, from
+    /// where the joint started. It gets there at `motor_speed`. Without one it
+    /// goes on and on.
+    pub motor_target: Option<f32>,
     /// Whether the two bump into each other.
     pub collide: bool,
 }
@@ -476,6 +481,7 @@ impl Default for Joint {
             parent_anchor: [0.0; 3],
             motor_speed: 0.0,
             motor_force: 0.0,
+            motor_target: None,
             collide: false,
         }
     }

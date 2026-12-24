@@ -1,6 +1,7 @@
 //! The simulation in 3D.
 use quasar_physics::dim3::{
-    ONE_WAY, PhysicsWorld, Pose, WalkLiquid, WalkState, Walker, move_bodies, rest_again,
+    JointDrive, JointMotor, ONE_WAY, PhysicsWorld, Pose, WalkLiquid, WalkState, Walker,
+    move_bodies, rest_again, set_motor,
 };
 use quasar_physics::rapier3d as rapier;
 use rapier::math::{AngVector, Rotation, Vector};
