@@ -76,7 +76,8 @@ first 2D game](first-2d-game.md) if you prefer to work in the editor. The
 
 ## The project
 
-- [Architecture](architecture.md): how the crates fit together, and what belongs in the engine
+- [What Quasar is, and what belongs in it](what-quasar-is.md): the goals, and how to decide whether a feature is built in
+- [Architecture](architecture.md): how the crates fit together
 - [Crates](crates.md): what each crate is for
 - [Changelog](changelog/CHANGELOG.md)
 - [Checks and releases](releasing.md)

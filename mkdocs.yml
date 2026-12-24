@@ -102,6 +102,7 @@ nav:
       - Desktop programs: desktop-programs.md
       - Text editors and terminals: text-editors.md
   - The project:
+      - What Quasar is: what-quasar-is.md
       - Architecture: architecture.md
       - Crates: crates.md
       - Changelog:
