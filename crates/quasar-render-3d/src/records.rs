@@ -15,7 +15,7 @@
 use super::models::clamp;
 use super::pipelines::{Compiled, PipelineMaker, parallel, unknown_program};
 use super::*;
-use quasar_frame::{BlocksInUse, ProgramBinder, ProgramBindings};
+use quasar_frame::{BlocksInUse, ProgramBinder, ProgramBindings, StagingBatch};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -144,7 +144,7 @@ pub struct RecordProgramId(pub(crate) u64);
 /// Writes go to the GPU at the next queue submission, before its commands.
 /// So between two submissions a batch has one content: use one batch per
 /// set of records a frame needs (draws can share a batch through record
-/// ranges).
+/// ranges). [`stage`](Self::stage) puts them in command order instead.
 pub struct RecordBatch {
     stride: u32,
     records: Vec<u8>,
@@ -176,6 +176,61 @@ impl RecordBatch {
     /// as needed and is reused. Contents equal to the last write upload
     /// nothing. Returns the bytes uploaded.
     pub fn write(&mut self, gpu: &Gpu, records: &[u8]) -> GraphicsResult<usize> {
+        let bytes = self.set_records(gpu, records)?;
+        if bytes > 0 {
+            gpu.queue
+                .write_buffer(&self.record_buffer, 0, &self.records);
+        }
+        Ok(bytes)
+    }
+    /// [`Self::write`] through `uploads`, which a frame can share between all
+    /// its batches: one upload is cheaper than many.
+    ///
+    /// The records are in place where the game encodes `uploads`, so do that
+    /// before the first pass that draws the batch. Don't mix this with
+    /// [`Self::write`] in one frame: that one goes first, whatever the order
+    /// of the calls.
+    pub fn stage(
+        &mut self,
+        gpu: &Gpu,
+        uploads: &mut StagingBatch,
+        records: &[u8],
+    ) -> GraphicsResult<usize> {
+        let bytes = self.set_records(gpu, records)?;
+        if bytes > 0 {
+            uploads.write(&self.record_buffer, 0, &self.records);
+        }
+        Ok(bytes)
+    }
+    /// Replaces the uniform block (binding 1): a camera, time, fog. Its
+    /// layout is the program's `var<uniform>`; it is padded to 16 bytes.
+    /// Contents equal to the last call upload nothing. Returns the bytes
+    /// uploaded.
+    pub fn set_uniform(&mut self, gpu: &Gpu, block: &[u8]) -> GraphicsResult<usize> {
+        let bytes = self.set_block(gpu, block)?;
+        if bytes > 0 {
+            gpu.queue
+                .write_buffer(&self.uniform_buffer, 0, &self.uniform);
+        }
+        Ok(bytes)
+    }
+    /// [`Self::set_uniform`] through `uploads`, with the rules of
+    /// [`Self::stage`].
+    pub fn stage_uniform(
+        &mut self,
+        gpu: &Gpu,
+        uploads: &mut StagingBatch,
+        block: &[u8],
+    ) -> GraphicsResult<usize> {
+        let bytes = self.set_block(gpu, block)?;
+        if bytes > 0 {
+            uploads.write(&self.uniform_buffer, 0, &self.uniform);
+        }
+        Ok(bytes)
+    }
+    /// Takes new records and makes room for them. Returns the bytes to
+    /// upload: 0 when nothing changed.
+    fn set_records(&mut self, gpu: &Gpu, records: &[u8]) -> GraphicsResult<usize> {
         if !records.len().is_multiple_of(self.stride as usize) {
             return Err(error("records must be a whole number of strides"));
         }
@@ -195,15 +250,11 @@ impl RecordBatch {
         }
         self.records.clear();
         self.records.extend_from_slice(records);
-        gpu.queue.write_buffer(&self.record_buffer, 0, records);
         self.uploaded += records.len() as u64;
         Ok(records.len())
     }
-    /// Replaces the uniform block (binding 1): a camera, time, fog. Its
-    /// layout is the program's `var<uniform>`; it is padded to 16 bytes.
-    /// Contents equal to the last call upload nothing. Returns the bytes
-    /// uploaded.
-    pub fn set_uniform(&mut self, gpu: &Gpu, block: &[u8]) -> GraphicsResult<usize> {
+    /// The same for the uniform block.
+    fn set_block(&mut self, gpu: &Gpu, block: &[u8]) -> GraphicsResult<usize> {
         let mut block = block.to_vec();
         block.resize(block.len().next_multiple_of(16).max(16), 0);
         if self.uniform == block {
@@ -216,7 +267,6 @@ impl RecordBatch {
             self.uniform_buffer = uniform(gpu, block.len() as u64);
             self.bind(gpu);
         }
-        gpu.queue.write_buffer(&self.uniform_buffer, 0, &block);
         self.uploaded += block.len() as u64;
         self.uniform = block;
         Ok(self.uniform.len())

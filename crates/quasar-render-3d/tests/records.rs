@@ -653,3 +653,45 @@ fn a_stencil_without_depth_masks_too() {
     assert_eq!(at(&gpu, &color, 0.0), [255; 4]);
     assert_eq!(at(&gpu, &color, 0.6), [0, 0, 255, 255]);
 }
+
+/// Unlike [`RecordBatch::write`], staged records are there from their place
+/// in the encoder on, so what was recorded before keeps the older ones.
+#[test]
+#[ignore = "requires Vulkan"]
+fn batches_share_one_upload_in_command_order() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    const CLEAR: [u8; 4] = [0, 0, 0, 255];
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = RecordRenderer::new(&gpu);
+    let program = RecordProgram::wgsl(BILLBOARDS, RecordVertices::Run(6));
+    let program = renderer.add_program(&gpu, program).unwrap();
+    let bytes = |color| -> Vec<u8> {
+        let square = square(0.0, 0.25, color);
+        square.iter().flat_map(|v| v.to_ne_bytes()).collect()
+    };
+    let offset = |x: f32| -> Vec<u8> { [x, 0.0].iter().flat_map(|v| v.to_ne_bytes()).collect() };
+    let mut batches = [(); 2].map(|()| renderer.batch(&gpu, 48).unwrap());
+    let mut uploads = quasar_frame::StagingBatch::new();
+    let mut encoder = gpu.encoder("frame");
+    let targets = [(); 2].map(|()| Targets::new(&gpu));
+    for (target, colors) in targets.iter().zip([[RED, GREEN], [GREEN, RED]]) {
+        for ((batch, color), x) in batches.iter_mut().zip(colors).zip([-0.5, 0.5]) {
+            let records = bytes(color);
+            assert_eq!(batch.stage(&gpu, &mut uploads, &records).unwrap(), 48);
+            assert_eq!(batch.stage(&gpu, &mut uploads, &records).unwrap(), 0);
+            assert!(batch.stage(&gpu, &mut uploads, &records[..7]).is_err());
+            let _ = (batch.stage_uniform(&gpu, &mut uploads, &offset(x))).unwrap();
+        }
+        uploads.encode(&gpu, &mut encoder, "records");
+        let mut pass = target.pass();
+        pass.targets[0].clear = Some([0.0, 0.0, 0.0, 1.0]);
+        let draws = batches.each_ref().map(|b| RecordDraw::new(program, b));
+        renderer.encode(&gpu, &mut encoder, &pass, &draws).unwrap();
+    }
+    gpu.queue.submit([encoder.finish()]);
+    let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    let seen = |i: usize| [-0.5, 0.0, 0.5].map(|x| at(&gpu, &targets[i].color, x));
+    assert_eq!(seen(0), [red, CLEAR, green]);
+    assert_eq!(seen(1), [green, CLEAR, red]);
+}

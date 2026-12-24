@@ -431,6 +431,31 @@ Command buffers from raw wgpu work in the same frame, since `Gpu` exposes the
 `device` and `queue`. For full-screen passes, use
 [`GamePasses` or a shader pack](render-graph.md).
 
+### Many batches in a frame
+
+Each `RecordBatch::write` and `set_uniform` that changes something is an upload of its own.
+A frame with many batches is cheaper when they share one:
+
+<!-- sample:
+let (gpu, encoder): (&quasar::frame::Gpu, &mut quasar::gal::CommandEncoder) = todo!();
+let mut batches: Vec<(quasar::render_3d::RecordBatch, Vec<u8>)> = todo!(); -->
+```rust
+use quasar::frame::StagingBatch;
+
+let mut uploads = StagingBatch::new(); // keep it
+for (batch, records) in &mut batches {
+    batch.stage(gpu, &mut uploads, records)?; // `stage_uniform` for the uniform block
+}
+uploads.encode(gpu, encoder, "records"); // before the passes that draw them
+```
+
+The new records are there from that place in the encoder on. Don't use `write` for the same
+batch in the same frame, because it always goes first.
+
+A camera that all batches read belongs in one `block` of a `ProgramBindings` list that all
+the draws share. It is then uploaded once for each call of `draw` or `encode`, not once for
+each batch.
+
 ## Features
 
 | Feature | Adds |
