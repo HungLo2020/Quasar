@@ -654,6 +654,66 @@ fn a_stencil_without_depth_masks_too() {
     assert_eq!(at(&gpu, &color, 0.6), [0, 0, 255, 255]);
 }
 
+/// Of many records only those that changed go to the graphics card, in blocks
+/// of 4 KiB, and the picture is the same as with all of them.
+#[test]
+#[ignore = "requires Vulkan"]
+fn only_changed_records_are_uploaded() {
+    let gpu = Gpu::headless().unwrap();
+    let count = 1000;
+    let mut renderer = RecordRenderer::new(&gpu);
+    let program = blended(RecordVertices::Run(6), "vs_main");
+    let program = renderer.add_program(&gpu, program).unwrap();
+    let mut batch = renderer.batch(&gpu, 48).unwrap();
+    let mut records = billboards(count);
+    assert_eq!(batch.write(&gpu, &records).unwrap(), 48_000);
+    let mut uploads = quasar_frame::StagingBatch::new(&gpu);
+    // Records become copies of others: the first, two with little between them,
+    // and two far apart.
+    let mut change = |records: &mut Vec<u8>, places: &[usize], staged: bool, uploaded: usize| {
+        for at in places {
+            let other = (at + 501) % 1000 * 48;
+            records.copy_within(other..other + 48, at * 48);
+        }
+        let mut encoder = gpu.encoder("uploads");
+        let sent = if staged {
+            batch.stage(&gpu, &mut uploads, records).unwrap()
+        } else {
+            batch.write(&gpu, records).unwrap()
+        };
+        uploads.encode(&mut encoder);
+        gpu.queue.submit([encoder.finish()]);
+        assert_eq!(sent, uploaded, "{places:?}");
+        let targets = Targets::new(&gpu);
+        let draw = RecordDraw::new(program, &batch);
+        let (commands, _) = renderer.prepare(&gpu, &targets.pass(), &[draw]).unwrap();
+        gpu.queue.submit([commands]);
+        let expected = plain(&gpu, records, records.len() as u32 / 48);
+        assert_eq!(targets.read(&gpu), expected, "{places:?}");
+    };
+    const BLOCK: usize = 4096;
+    for staged in [false, true] {
+        let shift = usize::from(staged) * 2;
+        change(&mut records, &[shift], staged, BLOCK);
+        change(&mut records, &[400 + shift, 650 + shift], staged, 4 * BLOCK);
+        change(
+            &mut records,
+            &[shift + 4, 995 + shift],
+            staged,
+            BLOCK + 48_000 % BLOCK,
+        );
+        change(&mut records, &[], staged, 0);
+    }
+    // Fewer upload nothing, more only what is new, and a new buffer everything.
+    let all = records.clone();
+    records.truncate(24_000);
+    change(&mut records, &[], true, 0);
+    records.extend_from_slice(&all[24_000..]);
+    change(&mut records, &[], true, 48_000 - 5 * BLOCK);
+    records.extend_from_slice(&all);
+    change(&mut records, &[], true, 96_000);
+}
+
 /// Unlike [`RecordBatch::write`], staged records are there from their place
 /// in the encoder on, so what was recorded before keeps the older ones.
 #[test]
@@ -672,7 +732,7 @@ fn batches_share_one_upload_in_command_order() {
     };
     let offset = |x: f32| -> Vec<u8> { [x, 0.0].iter().flat_map(|v| v.to_ne_bytes()).collect() };
     let mut batches = [(); 2].map(|()| renderer.batch(&gpu, 48).unwrap());
-    let mut uploads = quasar_frame::StagingBatch::new();
+    let mut uploads = quasar_frame::StagingBatch::new(&gpu);
     let mut encoder = gpu.encoder("frame");
     let targets = [(); 2].map(|()| Targets::new(&gpu));
     for (target, colors) in targets.iter().zip([[RED, GREEN], [GREEN, RED]]) {
@@ -683,7 +743,7 @@ fn batches_share_one_upload_in_command_order() {
             assert!(batch.stage(&gpu, &mut uploads, &records[..7]).is_err());
             let _ = (batch.stage_uniform(&gpu, &mut uploads, &offset(x))).unwrap();
         }
-        uploads.encode(&gpu, &mut encoder, "records");
+        uploads.encode(&mut encoder);
         let mut pass = target.pass();
         pass.targets[0].clear = Some([0.0, 0.0, 0.0, 1.0]);
         let draws = batches.each_ref().map(|b| RecordDraw::new(program, b));

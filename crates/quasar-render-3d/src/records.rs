@@ -148,6 +148,8 @@ pub struct RecordProgramId(pub(crate) u64);
 pub struct RecordBatch {
     stride: u32,
     records: Vec<u8>,
+    /// The bytes of `records` that the buffer doesn't have yet.
+    changed: Vec<Range<usize>>,
     uniform: Vec<u8>,
     record_buffer: Buffer,
     uniform_buffer: Buffer,
@@ -173,13 +175,14 @@ impl RecordBatch {
         self.uploaded
     }
     /// Replaces every record (`records` holds whole ones). The buffer grows
-    /// as needed and is reused. Contents equal to the last write upload
-    /// nothing. Returns the bytes uploaded.
+    /// as needed and is reused. Only the parts that differ from the last write
+    /// are uploaded, in blocks of 4 KiB. Returns the bytes uploaded.
     pub fn write(&mut self, gpu: &Gpu, records: &[u8]) -> GraphicsResult<usize> {
         let bytes = self.set_records(gpu, records)?;
-        if bytes > 0 {
+        for part in self.changed.drain(..) {
+            let at = part.start as u64;
             gpu.queue
-                .write_buffer(&self.record_buffer, 0, &self.records);
+                .write_buffer(&self.record_buffer, at, &self.records[part]);
         }
         Ok(bytes)
     }
@@ -197,8 +200,8 @@ impl RecordBatch {
         records: &[u8],
     ) -> GraphicsResult<usize> {
         let bytes = self.set_records(gpu, records)?;
-        if bytes > 0 {
-            uploads.write(&self.record_buffer, 0, &self.records);
+        for part in self.changed.drain(..) {
+            uploads.write(&self.record_buffer, part.start as u64, &self.records[part]);
         }
         Ok(bytes)
     }
@@ -228,14 +231,11 @@ impl RecordBatch {
         }
         Ok(bytes)
     }
-    /// Takes new records and makes room for them. Returns the bytes to
-    /// upload: 0 when nothing changed.
+    /// Takes new records, makes room for them and lists what
+    /// [`changed`](Self::changed). Returns how many bytes that is.
     fn set_records(&mut self, gpu: &Gpu, records: &[u8]) -> GraphicsResult<usize> {
         if !records.len().is_multiple_of(self.stride as usize) {
             return Err(error("records must be a whole number of strides"));
-        }
-        if self.records == records {
-            return Ok(0);
         }
         if records.len() as u64 > self.record_buffer.size() {
             let limit = gpu.device.limits().max_storage_buffer_binding_size;
@@ -247,11 +247,20 @@ impl RecordBatch {
             let size = (records.len() as u64).next_power_of_two().min(limit & !3);
             self.record_buffer = storage(gpu, size);
             self.bind(gpu);
+            // It is empty.
+            self.records.clear();
         }
-        self.records.clear();
-        self.records.extend_from_slice(records);
-        self.uploaded += records.len() as u64;
-        Ok(records.len())
+        differences(&self.records, records, &mut self.changed);
+        self.records.truncate(records.len());
+        let held = self.records.len();
+        for part in &self.changed {
+            let known = part.start.min(held)..part.end.min(held);
+            self.records[known.clone()].copy_from_slice(&records[known]);
+        }
+        self.records.extend_from_slice(&records[held..]);
+        let bytes = self.changed.iter().map(Range::len).sum();
+        self.uploaded += bytes as u64;
+        Ok(bytes)
     }
     /// The same for the uniform block.
     fn set_block(&mut self, gpu: &Gpu, block: &[u8]) -> GraphicsResult<usize> {
@@ -273,6 +282,27 @@ impl RecordBatch {
     }
     fn bind(&mut self, gpu: &Gpu) {
         self.group = batch_group(gpu, &self.layout, &self.record_buffer, &self.uniform_buffer);
+    }
+}
+
+/// Lists the parts of `new` that are not the same in `old`.
+fn differences(old: &[u8], new: &[u8], parts: &mut Vec<Range<usize>>) {
+    /// Bytes compared at once.
+    const BLOCK: usize = 4 << 10;
+    /// Blocks that are the same but cost less to send along than another
+    /// upload would.
+    const GAP: usize = 2 * BLOCK;
+    parts.clear();
+    for (i, block) in new.chunks(BLOCK).enumerate() {
+        let start = i * BLOCK;
+        let block = start..start + block.len();
+        if old.get(block.clone()) == Some(&new[block.clone()]) {
+            continue;
+        }
+        match parts.last_mut() {
+            Some(last) if block.start <= last.end + GAP => last.end = block.end,
+            _ => parts.push(block),
+        }
     }
 }
 
@@ -530,6 +560,7 @@ impl RecordRenderer {
         Ok(RecordBatch {
             stride,
             records: Vec::new(),
+            changed: Vec::new(),
             uniform: Vec::new(),
             group: batch_group(gpu, &self.maker.layout, &record_buffer, &uniform_buffer),
             record_buffer,

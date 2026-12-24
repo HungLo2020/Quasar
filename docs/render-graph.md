@@ -496,6 +496,14 @@ Measure before you do. In our test a tight loop became 20% faster without its
 counter, and a program with many array and texture reads 5 to 10% slower without the
 other checks.
 
+### Steps that share a render pass
+
+Steps in a row that draw over the same targets, such as a sky, its stars and its sun,
+are drawn in one render pass, which saves integrated graphics cards a lot of memory
+traffic. You don't have to do anything for it. A step starts a new pass if it clears a
+target, makes mip levels, uses storage textures or writes to a buffer.
+`GamePasses::render_passes` returns how many the last run took.
+
 ### Mistakes in a list
 
 A pass may list bindings its shader doesn't use. A shader that uses a binding
@@ -609,10 +617,10 @@ let mut mips = MipMaker::new(); // keep it
 mips.make(&gpu, &mut encoder, &atlas, &MipFilter::Average)?;
 
 // Every frame: the tiles that move, in the order they are written.
-let mut tiles = StagingBatch::new(); // keep it
+let mut tiles = StagingBatch::new(&gpu);
 let tile = TextureRegion::part((32, 0), (16, 16));
 tiles.write_texture(&atlas, &tile, &[0; 16 * 16 * 4])?;
-tiles.encode(&gpu, &mut encoder, "moving tiles");
+tiles.encode(&mut encoder);
 ```
 
 | To do this | Use |
@@ -622,6 +630,9 @@ tiles.encode(&gpu, &mut encoder, "moving tiles");
 | Make mip levels | `MipMaker`, or `write_texels` for each level |
 | Copy between textures, such as the depth before water | `copy_texels` |
 | Read a texture back, for a test or a file | `read_texels`, `read_rgba` |
+
+`Gpu` keeps the memory for a `StagingBatch` from frame to frame, at most 8 MiB, so make
+one wherever you need it. `Gpu::free_uploads` frees that memory.
 
 Bytes are rows without padding, from the top, one layer after the other.
 `in_level` and `in_layer` move a `TextureRegion` to another mip level or layer.

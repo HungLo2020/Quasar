@@ -422,9 +422,9 @@ impl UiFeature {
         self.draw(&mut canvas, drawing, &layouts);
         let mut shown = self.shown.take().filter(|(_, was)| was.target() == target);
         if let Some((was, prepared)) = &mut shown {
-            let mut uploads = StagingBatch::new();
+            let mut uploads = StagingBatch::new(ctx.gpu);
             (self.state).update_canvas(ctx.gpu, prepared, &canvas, &self.textures, &mut uploads)?;
-            uploads.encode(ctx.gpu, ctx.encoder(), "ui");
+            uploads.encode(ctx.encoder());
             was.clone_from(drawing);
         } else {
             let options = DisplayOptions::default();

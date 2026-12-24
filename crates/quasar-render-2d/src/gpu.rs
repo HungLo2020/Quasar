@@ -1300,7 +1300,7 @@ impl RenderState2D {
             gpu::BufferUsages::UNIFORM,
         )?;
         data.extend_from_slice(&frame_data);
-        let upload = quasar_frame::staging_buffer(gpu, "2D frame upload", &data);
+        let upload = quasar_frame::staging_buffer(gpu, encoder, &data);
         encoder.copy_buffer_to_buffer(
             &upload,
             0,

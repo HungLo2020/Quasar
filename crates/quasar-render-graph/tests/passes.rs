@@ -657,6 +657,64 @@ fn a_sky_is_drawn_over_the_scene() {
 
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
+fn steps_over_the_same_targets_share_a_render_pass() {
+    let gpu = Gpu::headless().unwrap();
+    let red = "return vec4(0.25, 0.0, 0.0, 0.0);";
+    let add = |name: &str, over: &str| GamePass::new(name, wgsl(red)).blended_over(over, BLEND_ADD);
+    let desc = GamePassesDesc {
+        targets: vec![
+            PassTarget::new("sky", RGBA8).ping_pong(),
+            PassTarget::new("other", RGBA8),
+        ],
+        externals: vec![PassExternal::new("out", RGBA8)],
+        passes: vec![
+            add("a", "sky").clear_side("sky", Side::Front, color(0.0, 1.0, 0.0, 1.0)),
+            add("b", "sky"),
+            add("c", "sky"),
+            show("sky", Side::Front),
+        ],
+        ..Default::default()
+    };
+    let run = |change: &dyn Fn(&mut Vec<GamePass>)| {
+        let mut desc = desc.clone();
+        change(&mut desc.passes);
+        let mut passes = GamePasses::new(&gpu, desc).unwrap();
+        let out = texture(&gpu, RGBA8);
+        let views = [("out", &view(&out))];
+        gpu.queue.submit([passes.run(&gpu, SIZE, &views).unwrap()]);
+        (pixel(&gpu, &out, 3, 3), passes.render_passes())
+    };
+    // Three over the sky, and one that shows it.
+    assert_eq!(run(&|_| {}), ([192, 255, 0, 255], 2));
+    // One in between that is off changes nothing.
+    let off = run(&|p| {
+        let mut off = add("off", "other");
+        off.step.enabled = false;
+        p.insert(1, off);
+    });
+    assert_eq!(off, ([192, 255, 0, 255], 2));
+    // A clear starts over, in a pass of its own.
+    let cleared = run(&|p| p[1].step.clears = p[0].step.clears.clone());
+    assert_eq!(cleared, ([128, 255, 0, 255], 3));
+    // Something else in between.
+    let between = run(&|p| p.insert(1, add("d", "other")));
+    assert_eq!(between, ([192, 255, 0, 255], 4));
+    // The other side is another texture: the last two draw into that one.
+    let flipped = run(&|p| p[0].step.flips = vec!["sky".into()]);
+    assert_eq!(flipped, ([128, 0, 0, 0], 3));
+    // What a step reads has to be stored first.
+    let read = run(&|p| {
+        let mut back = show("sky", Side::Back);
+        back.name = "read".into();
+        back.outputs = add("", "sky").outputs;
+        p[0].step.flips = vec!["sky".into()];
+        p.insert(1, back);
+    });
+    assert_eq!(read, ([192, 255, 0, 255], 3));
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
 fn a_step_needs_no_program() {
     let gpu = Gpu::headless().unwrap();
     let red = color(1.0, 0.0, 0.0, 1.0);

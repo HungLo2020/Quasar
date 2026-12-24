@@ -611,7 +611,7 @@ impl PostChain {
             let start = index * self.slot as usize;
             data[start..start + PARAM_BYTES as usize].copy_from_slice(&bytes(pass.params));
         }
-        let upload = quasar_frame::staging_buffer(gpu, "post chain upload", &data);
+        let upload = quasar_frame::staging_buffer(gpu, encoder, &data);
         let params = self.params.clone().expect("grown above");
         encoder.copy_buffer_to_buffer(&upload, 0, &params, 0, total);
         // Those of a scene that is gone would keep its textures. A few frames

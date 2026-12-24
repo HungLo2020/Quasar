@@ -433,8 +433,11 @@ Command buffers from raw wgpu work in the same frame, since `Gpu` exposes the
 
 ### Many batches in a frame
 
-Each `RecordBatch::write` and `set_uniform` that changes something is an upload of its own.
-A frame with many batches is cheaper when they share one:
+`RecordBatch::write` compares the records with the last ones and uploads only the parts that
+changed. So keep each record at its place from frame to frame: one that moves in the list
+changes everything after it.
+
+Each `write` and `set_uniform` that changes something is an upload of its own. A frame with many batches is cheaper when they share one:
 
 <!-- sample:
 let (gpu, encoder): (&quasar::frame::Gpu, &mut quasar::gal::CommandEncoder) = todo!();
@@ -442,11 +445,11 @@ let mut batches: Vec<(quasar::render_3d::RecordBatch, Vec<u8>)> = todo!(); -->
 ```rust
 use quasar::frame::StagingBatch;
 
-let mut uploads = StagingBatch::new(); // keep it
+let mut uploads = StagingBatch::new(gpu);
 for (batch, records) in &mut batches {
     batch.stage(gpu, &mut uploads, records)?; // `stage_uniform` for the uniform block
 }
-uploads.encode(gpu, encoder, "records"); // before the passes that draw them
+uploads.encode(encoder); // before the passes that draw them
 ```
 
 The new records are there from that place in the encoder on. Don't use `write` for the same

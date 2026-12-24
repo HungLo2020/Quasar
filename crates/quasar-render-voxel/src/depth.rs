@@ -37,7 +37,7 @@ impl VoxelRenderer {
         let vp = (view_projection * DMat4::from_translation(origin)).as_mat4();
         let frustum = Frustum::new(vp);
         let mut encoder = gpu.encoder("voxel depth");
-        let mut uploads = StagingBatch::new();
+        let mut uploads = StagingBatch::new(gpu);
         self.write_frame(
             gpu,
             &mut uploads,
@@ -71,7 +71,7 @@ impl VoxelRenderer {
         let runs = Runs::new(visible.iter().map(|r| ((), r)));
         let quads = QuadIndices::default();
         let args = self.upload_runs(gpu, &mut uploads, &runs, quads)?;
-        uploads.encode(gpu, &mut encoder, "voxel depth uploads");
+        uploads.encode(&mut encoder);
         runs.count(args.as_ref(), &mut stats);
         let groups = self.run_groups(gpu, &runs);
         {

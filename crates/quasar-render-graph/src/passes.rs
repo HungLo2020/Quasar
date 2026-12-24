@@ -260,7 +260,19 @@ struct Pass {
     images: Vec<Image>,
     blocks: Vec<Block>,
     outputs: Vec<(TextureRef, Side)>,
+    /// Whether it uses storage textures, or writes to buffers.
+    stores: bool,
     step: PassStep,
+}
+
+/// The render pass that the last step drew in, for the next one that draws
+/// over the same textures: each new pass would store and load them all.
+struct OpenPass {
+    pass: RenderPass<'static>,
+    /// What it draws into: each texture and which of its copies.
+    outputs: Vec<(TextureRef, usize)>,
+    /// What this step stored may be read by the next, which takes a new pass.
+    stores: bool,
 }
 
 /// What the game gave to one run.
@@ -281,4 +293,5 @@ pub struct GamePasses {
     passes: Vec<Pass>,
     mips: MipMaker,
     bind_groups: BindGroups,
+    render_passes: u32,
 }

@@ -62,6 +62,7 @@ pub struct Gpu {
     pub device: Device,
     pub queue: Queue,
     timestamps: std::sync::atomic::AtomicBool,
+    pub(crate) staging: std::sync::Arc<crate::upload::StagingPool>,
 }
 impl Gpu {
     pub fn headless() -> GraphicsResult<Self> {
@@ -116,6 +117,7 @@ impl Gpu {
             device,
             queue,
             timestamps: std::sync::atomic::AtomicBool::new(false),
+            staging: std::sync::Arc::default(),
         }
     }
     /// Enable optional per-frame native timestamp queries. Disabled for
@@ -142,6 +144,11 @@ impl Gpu {
             .poll(PollType::wait_indefinitely())
             .map(|_| ())
             .map_err(error)
+    }
+    /// Frees the buffers that [`StagingBatch`](crate::StagingBatch) keeps for
+    /// later frames, at most 8 MiB. New uploads make new ones.
+    pub fn free_uploads(&self) {
+        self.staging.clear();
     }
     pub fn encoder(&self, label: &str) -> CommandEncoder {
         self.device

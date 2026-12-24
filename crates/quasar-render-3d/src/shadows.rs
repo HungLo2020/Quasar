@@ -584,7 +584,7 @@ impl ShadowRenderState3D {
                 {
                     cache.groups.clear();
                 }
-                let upload = quasar_frame::staging_buffer(gpu, "shadow instance upload", &data);
+                let upload = quasar_frame::staging_buffer(gpu, &encoder, &data);
                 encoder.copy_buffer_to_buffer(
                     &upload,
                     0,

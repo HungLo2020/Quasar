@@ -264,6 +264,7 @@ fn authored_asset_reload_is_transactional_and_keeps_the_game_world_unchanged() {
 
 fn assert_no_owned_images(gpu: &Gpu) {
     gpu.wait().unwrap();
+    gpu.free_uploads();
     let report = gpu.instance.generate_report().expect("native wgpu report");
     assert_eq!(report.hub.textures.num_kept_from_user, 0, "{report:?}");
     assert_eq!(report.hub.texture_views.num_kept_from_user, 0, "{report:?}");

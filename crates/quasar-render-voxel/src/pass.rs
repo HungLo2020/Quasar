@@ -848,7 +848,7 @@ impl VoxelRenderer {
             stats.resorted_chunks = self.resort(origin, None);
         }
         // Everything that the pass uploads, in one staging buffer.
-        let mut uploads = StagingBatch::new();
+        let mut uploads = StagingBatch::new(gpu);
         self.upload_orders(&mut uploads);
         self.write_frame(gpu, &mut uploads, origin, vp, None, &pass.shading)?;
         let mut listed = ordered.then(|| self.take_listed(&pass.label));
@@ -910,7 +910,7 @@ impl VoxelRenderer {
             pipelines.insert((run.program, run.stream), pipeline);
         }
         let args = self.upload_runs(gpu, &mut uploads, &runs, quads)?;
-        uploads.encode(gpu, encoder, "voxel pass uploads");
+        uploads.encode(encoder);
         let groups = self.run_groups(gpu, &runs);
         runs.count(args.as_ref(), &mut stats);
         let bound = bound.iter();

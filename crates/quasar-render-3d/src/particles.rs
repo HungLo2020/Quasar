@@ -387,7 +387,7 @@ impl ParticleSystem {
         }
         let mut encoder = gpu.encoder("particles");
         let e = &self.effect;
-        let mut uploads = StagingBatch::new();
+        let mut uploads = StagingBatch::new(gpu);
         let flat = f32::from(e.flat);
         let [px, py, pz] = pull.to_array();
         let [sx, sy, sz] = shift.to_array();
@@ -398,7 +398,7 @@ impl ParticleSystem {
                 .chain(rules),
         );
         uploads.write(&self.step, 0, &data);
-        uploads.encode(gpu, &mut encoder, "particle step");
+        uploads.encode(&mut encoder);
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("particle simulate"),
             timestamp_writes: None,
@@ -410,13 +410,13 @@ impl ParticleSystem {
         if !self.pending.is_empty() {
             // More than there is room for: only the newest.
             let extra = self.pending.len().saturating_sub(self.capacity as usize);
-            let mut uploads = StagingBatch::new();
+            let mut uploads = StagingBatch::new(gpu);
             let new = &self.pending[extra..];
             for run in new.chunk_by(|a, b| a.0 + 1 == b.0) {
                 let data = bytes(run.iter().flat_map(|(_, p)| *p));
                 uploads.write(&self.particles, u64::from(run[0].0) * PARTICLE_BYTES, &data);
             }
-            uploads.encode(gpu, &mut encoder, "new particles");
+            uploads.encode(&mut encoder);
             self.pending.clear();
         }
         Ok(Some(encoder.finish()))
@@ -529,7 +529,7 @@ impl ParticleSystem {
         values.extend(colors.iter().flatten());
         values.resize(VIEW_BYTES as usize / 4, 0.);
         let data = bytes(values);
-        let upload = quasar_frame::staging_buffer(gpu, "particle view upload", &data);
+        let upload = quasar_frame::staging_buffer(gpu, encoder, &data);
         encoder.copy_buffer_to_buffer(&upload, 0, &self.view, 0, VIEW_BYTES);
         let depth = if soft > 0. {
             target.depth.as_ref()

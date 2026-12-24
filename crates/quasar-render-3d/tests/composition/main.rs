@@ -34,6 +34,7 @@ fn composed_pixels_preserve_world_and_share_texture_with_depth() {
     drop(demo);
     drop(target);
     gpu.wait().unwrap();
+    gpu.free_uploads();
     let h = gpu.instance.generate_report().unwrap().hub;
     assert_eq!(
         h.buffers.num_kept_from_user
@@ -350,6 +351,7 @@ fn many_outstanding_frames_survive_target_replacement() {
     drop(demo);
     gpu.queue.submit(pending);
     gpu.wait().unwrap();
+    gpu.free_uploads();
     let h = gpu.instance.generate_report().unwrap().hub;
     assert_eq!(
         h.buffers.num_kept_from_user

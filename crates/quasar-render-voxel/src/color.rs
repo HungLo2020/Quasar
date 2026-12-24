@@ -106,7 +106,7 @@ impl VoxelRenderer {
         let shadow_view = shadow.map(|s| s.texture_view().clone());
         let mut encoder = gpu.encoder("voxels");
         // Everything that the pass uploads, in one staging buffer.
-        let mut uploads = StagingBatch::new();
+        let mut uploads = StagingBatch::new(gpu);
         self.upload_orders(&mut uploads);
         self.write_frame(
             gpu,
@@ -177,10 +177,10 @@ impl VoxelRenderer {
                 facing_mask,
                 records,
             )?;
-            uploads.encode(gpu, &mut encoder, "voxel uploads");
+            uploads.encode(&mut encoder);
             self.record_cull(gpu, &mut encoder, cull_count);
         }
-        uploads.encode(gpu, &mut encoder, "voxel uploads");
+        uploads.encode(&mut encoder);
         let (extras, layer_programs) = match &options.programs {
             Some(programs) => self.layer_programs(gpu, programs)?,
             None => Default::default(),

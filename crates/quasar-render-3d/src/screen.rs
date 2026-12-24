@@ -231,7 +231,7 @@ impl ScreenEffects {
             let mut encoder = gpu.encoder(entry);
             let data = bytes(params);
             debug_assert_eq!(data.len() as u64, PARAM_BYTES);
-            let upload = quasar_frame::staging_buffer(gpu, "screen effect params", &data);
+            let upload = quasar_frame::staging_buffer(gpu, &encoder, &data);
             encoder.copy_buffer_to_buffer(
                 &upload,
                 0,

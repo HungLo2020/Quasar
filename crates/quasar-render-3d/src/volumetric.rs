@@ -294,11 +294,8 @@ impl VolumetricFog {
             )?;
             let mut encoder = gpu.encoder("volumetric fog");
             let params = bytes(params);
-            let upload = quasar_frame::staging_buffer(
-                gpu,
-                "volumetric fog upload",
-                &[params.as_slice(), &lights].concat(),
-            );
+            let upload =
+                quasar_frame::staging_buffer(gpu, &encoder, &[params.as_slice(), &lights].concat());
             encoder.copy_buffer_to_buffer(&upload, 0, &self.params, 0, PARAM_BYTES);
             encoder.copy_buffer_to_buffer(
                 &upload,

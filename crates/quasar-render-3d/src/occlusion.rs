@@ -224,7 +224,7 @@ impl AmbientOcclusion {
 
         checked(gpu, || {
             let mut encoder = gpu.encoder("ambient occlusion");
-            let upload = quasar_frame::staging_buffer(gpu, "ambient occlusion", &data);
+            let upload = quasar_frame::staging_buffer(gpu, &encoder, &data);
             encoder.copy_buffer_to_buffer(&upload, 0, &self.params, 0, data.len() as u64);
             let group = |picture: &TextureView| {
                 gpu.device.create_bind_group(&BindGroupDescriptor {

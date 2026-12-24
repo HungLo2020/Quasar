@@ -133,6 +133,7 @@ impl GamePasses {
             passes: Vec::new(),
             mips: MipMaker::default(),
             bind_groups: BindGroups::default(),
+            render_passes: 0,
         };
         let mut samplers = HashMap::new();
         for pass in desc.passes {
@@ -186,6 +187,7 @@ impl GamePasses {
                 images: Vec::new(),
                 blocks: Vec::new(),
                 outputs: Vec::new(),
+                stores: false,
                 step: desc.step,
             };
             self.check_step(&pass)?;
@@ -300,6 +302,7 @@ impl GamePasses {
         let limits = gpu.device.limits();
         let mut reads: Vec<(TextureRef, Side)> = Vec::new();
         let mut images: Vec<Image> = Vec::new();
+        let mut stores = false;
         let mut blocks: Vec<Block> = Vec::new();
         let mut entries = LayoutEntries::default();
         let mut bounds: BTreeMap<(u32, u32), Bound> = BTreeMap::new();
@@ -379,6 +382,13 @@ impl GamePasses {
                 }
                 _ => return Err(what(error("the pass has nothing at this binding"))),
             };
+            stores |= matches!(
+                used.resource,
+                ShaderResource::Storage {
+                    read_only: false,
+                    ..
+                }
+            );
             if entries.add(gpu, used, kind)? {
                 bounds.insert(at, bound);
             }
@@ -451,6 +461,7 @@ impl GamePasses {
             pipeline,
             groups,
             reads,
+            stores: stores || !images.is_empty(),
             images,
             blocks,
             outputs,

@@ -183,6 +183,7 @@ impl App {
             drop(self.graphics.take());
             drop(self.surface.take());
             gpu.wait()?;
+            gpu.free_uploads();
             if let Some(report) = gpu.instance.generate_report() {
                 let buffers = report.hub.buffers.num_kept_from_user;
                 let textures = report.hub.textures.num_kept_from_user;

@@ -114,7 +114,7 @@ impl VoxelRenderer {
         )? {
             self.resources_generation += 1;
         }
-        let staging = quasar_frame::staging_buffer(gpu, "voxel overlays", &bytes);
+        let staging = quasar_frame::staging_buffer(gpu, encoder, &bytes);
         encoder.copy_buffer_to_buffer(
             &staging,
             0,

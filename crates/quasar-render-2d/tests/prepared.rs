@@ -236,13 +236,13 @@ fn an_unchanged_canvas_makes_nothing_and_notices_new_images() {
         (canvas, [0, 255, 0, 255]),
         (with(9000, still), [0, 0, 255, 255]),
     ] {
-        let mut uploads = StagingBatch::new();
+        let mut uploads = StagingBatch::new(&gpu);
         state
             .update_canvas(&gpu, &mut kept, &canvas, &textures, &mut uploads)
             .unwrap();
         assert!(state.is_current(&kept, &textures));
         let mut encoder = gpu.encoder("uploads");
-        uploads.encode(&gpu, &mut encoder, "uploads");
+        uploads.encode(&mut encoder);
         gpu.queue.submit([encoder.finish()]);
         assert_eq!(show(&kept), color);
     }
@@ -258,7 +258,7 @@ fn an_unchanged_canvas_makes_nothing_and_notices_new_images() {
         &mut kept,
         &with(1, still),
         &textures,
-        &mut StagingBatch::new(),
+        &mut StagingBatch::new(&gpu),
     );
     assert!(refused.is_err());
     assert_eq!(show(&kept), [0, 0, 255, 255], "it is as it was");

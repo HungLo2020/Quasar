@@ -47,7 +47,7 @@ fn parts_of_any_format_come_back_as_they_were_written() {
         let tile = TextureRegion::part((3, 2), (5, 4)).in_level(1).in_layer(2);
         let row = TextureRegion::part((0, 1), (37, 1)).in_layer(3);
         let small = TextureRegion::part((8, 4), (1, 1)).in_level(2);
-        let mut batch = StagingBatch::new();
+        let mut batch = StagingBatch::new(&gpu);
         for (region, n) in [(tile, 20), (row, 37), (small, 1)] {
             batch.write_texture(&texture, &region, &texels(n)).unwrap();
         }
@@ -59,7 +59,7 @@ fn parts_of_any_format_come_back_as_they_were_written() {
         let last = vec![1; bytes as usize];
         batch.write_texture(&texture, &corner, &last).unwrap();
         encode(&gpu, |encoder| {
-            batch.encode(&gpu, encoder, "tiles");
+            batch.encode(encoder);
             Ok(())
         });
         assert!(batch.is_empty());
@@ -347,4 +347,57 @@ fn mip_levels_can_be_part_of_a_texture_or_textures_of_their_own() {
     // Not asked for.
     let after = read_texels(&gpu, &one, &TextureRegion::level(&one, 4)).unwrap();
     assert_eq!(after, vec![0; 4 * 4 * 4]);
+}
+
+/// Uploads of many frames go through buffers that are used again, and each
+/// frame's commands still see their own bytes.
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn uploads_of_waiting_commands_keep_their_bytes() {
+    let gpu = Gpu::headless().unwrap();
+    let texture = TextureDesc::new("out", TextureFormat::Rgba8Unorm, (64, 64))
+        .layers(40)
+        .also(READ)
+        .create(&gpu.device)
+        .unwrap();
+    let layer = |i: u32| TextureRegion::part((0, 0), (64, 64)).in_layer(i);
+    let mut batch = StagingBatch::new(&gpu);
+    let mut waiting = Vec::new();
+    for i in 0..40u32 {
+        let mut encoder = gpu.encoder("frame");
+        // More than one buffer holds, and rows with padding.
+        for y in 0..64 {
+            let row = TextureRegion::part((0, y), (64, 1)).in_layer(i);
+            batch
+                .write_texture(&texture, &row, &[i as u8 + 1; 256])
+                .unwrap();
+        }
+        let dot = TextureRegion::part((1, 1), (1, 1)).in_layer(i);
+        batch.write_texture(&texture, &dot, &[200; 4]).unwrap();
+        batch.encode(&mut encoder);
+        waiting.push(encoder.finish());
+        match i % 4 {
+            // Commands that never run lose nothing for the others.
+            1 => drop(waiting.pop()),
+            3 => {
+                waiting.reverse();
+                gpu.queue.submit(waiting.drain(..));
+            }
+            _ => {}
+        }
+        // One that is thrown away.
+        batch.write_texture(&texture, &dot, &[99; 4]).unwrap();
+        batch = StagingBatch::new(&gpu);
+    }
+    for i in 0..40u32 {
+        let mut expected = vec![if i % 4 == 1 { 0 } else { i as u8 + 1 }; 64 * 64 * 4];
+        if i % 4 != 1 {
+            expected[260..264].fill(200);
+        }
+        assert_eq!(
+            read_texels(&gpu, &texture, &layer(i)).unwrap(),
+            expected,
+            "{i}"
+        );
+    }
 }

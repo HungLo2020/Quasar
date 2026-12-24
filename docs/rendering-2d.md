@@ -350,9 +350,9 @@ let mut hud = state.prepare_canvas(gpu, canvas, textures, kind, options)?;
 
 // Every frame, before the pass:
 if hud_changed || !state.is_current(&hud, textures) {
-    let mut uploads = StagingBatch::new();
+    let mut uploads = StagingBatch::new(gpu);
     state.update_canvas(gpu, &mut hud, canvas, textures, &mut uploads)?;
-    uploads.encode(gpu, encoder, "hud");
+    uploads.encode(encoder);
 }
 // In the pass, after the world:
 hud.draw(&mut pass);

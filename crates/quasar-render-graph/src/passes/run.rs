@@ -155,14 +155,23 @@ impl GamePasses {
                 .map_err(|e| error(format!("pass {}: {e}", pass.name)))?;
         }
         let mut written = HashSet::new();
+        self.render_passes = 0;
         validation_scope(gpu, || {
+            let mut open = None;
             for index in 0..self.passes.len() {
                 if self.passes[index].step.enabled {
-                    self.record_pass(gpu, encoder, index, &given, &mut written)?;
+                    self.record_pass(gpu, encoder, index, &given, &mut written, &mut open)?;
                 }
             }
             Ok(())
         })?
+    }
+
+    /// How many render passes the last run took. Steps in a row that draw over
+    /// the same targets share one, unless one of them clears a target, makes
+    /// mip levels or has storage textures or buffers to write.
+    pub fn render_passes(&self) -> u32 {
+        self.render_passes
     }
 
     /// Checks that a block's buffer was given and fits.
@@ -185,9 +194,13 @@ impl GamePasses {
         index: usize,
         given: &Externals,
         written: &mut HashSet<TextureRef>,
+        open: &mut Option<OpenPass>,
     ) -> GraphicsResult<()> {
         let external = |i: usize| given.textures[i].expect("checked");
         let pass = &mut self.passes[index];
+        if !pass.step.mips.is_empty() {
+            *open = None;
+        }
         for name in &pass.step.mips {
             let target = &self.targets[self.names.target(name).expect("checked")];
             let levels = &target.copies[target.front].levels;
@@ -270,19 +283,47 @@ impl GamePasses {
             })
             .collect();
         if let Pipeline::Draw(pipeline, vertices) = &pass.pipeline {
-            let mut rp = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some(&pass.name),
-                color_attachments: &attachments,
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let copy = |(texture, side): &(TextureRef, Side)| match texture {
+                TextureRef::Target(i) => (*texture, self.targets[*i].index(*side)),
+                TextureRef::External(_) => (*texture, 0),
+            };
+            let outputs: Vec<_> = pass.outputs.iter().map(copy).collect();
+            let clears = |o: &(TextureRef, Side)| clears.iter().any(|(cleared, _)| cleared == o);
+            let joins = open
+                .as_ref()
+                .is_some_and(|open| open.outputs == outputs && !open.stores && !pass.stores)
+                && !pass.outputs.iter().any(clears);
+            if !joins {
+                // The one before ends here.
+                *open = None;
+                self.render_passes += 1;
+            }
+            let rp = &mut open
+                .get_or_insert_with(|| OpenPass {
+                    pass: encoder
+                        .begin_render_pass(&RenderPassDescriptor {
+                            label: Some(&pass.name),
+                            color_attachments: &attachments,
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        })
+                        .forget_lifetime(),
+                    outputs,
+                    stores: pass.stores,
+                })
+                .pass;
+            if joins {
+                rp.insert_debug_marker(&pass.name);
+            }
             rp.set_pipeline(pipeline);
             for (group, made) in pass.groups.iter().zip(&groups) {
                 rp.set_bind_group(group.index, made, &[]);
             }
             rp.draw(0..*vertices, 0..1);
+        } else {
+            *open = None;
         }
         if let Pipeline::Compute(pipeline) = &pass.pipeline {
             let mut cp = encoder.begin_compute_pass(&ComputePassDescriptor {
@@ -299,6 +340,7 @@ impl GamePasses {
 
         if let Pipeline::Nothing = &pass.pipeline {
             // One by one, because they may differ in size.
+            self.render_passes += clears.len() as u32;
             for (cleared, clear) in &clears {
                 drop(encoder.begin_render_pass(&RenderPassDescriptor {
                     label: Some(&pass.name),

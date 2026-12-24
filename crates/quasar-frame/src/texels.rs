@@ -111,6 +111,7 @@ fn mip_size(texture: &Texture, level: u32) -> Extent3d {
 }
 
 /// How the bytes of a region lie in memory.
+#[derive(Debug)]
 struct Rows {
     /// Bytes in a row of the caller's.
     row: u32,
@@ -327,38 +328,50 @@ pub(crate) struct TextureCopy {
     texture: Texture,
     region: TextureRegion,
     layout: TexelCopyBufferLayout,
+    rows: Rows,
 }
 
 impl TextureCopy {
-    /// Appends the rows of `bytes` to `staged`.
-    pub(crate) fn stage(
-        staged: &mut Vec<u8>,
+    /// Checks a write of `bytes`, which are still to be [written](Self::write).
+    pub(crate) fn new(
         texture: &Texture,
         region: &TextureRegion,
         bytes: &[u8],
     ) -> GraphicsResult<Self> {
-        // Copies start at a multiple of four and of a block's bytes.
-        const START: usize = 16;
         let rows = check_write(texture, region, bytes)?;
-        let start = staged.len().next_multiple_of(START);
-        if start as u64 + rows.padded() > MOST_BYTES {
-            return Err(error("more than 256 MiB in one staging batch"));
-        }
-        staged.resize(start, 0);
-        staged.reserve(rows.padded() as usize);
-        if rows.row == rows.stride {
-            staged.extend_from_slice(bytes);
-        } else {
-            for row in bytes.chunks_exact(rows.row as usize) {
-                staged.extend_from_slice(row);
-                staged.resize(staged.len() + (rows.stride - rows.row) as usize, 0);
-            }
+        if rows.padded() > MOST_BYTES {
+            return Err(error("more than 256 MiB in one write to a texture"));
         }
         Ok(Self {
             texture: texture.clone(),
             region: *region,
-            layout: rows.layout(start as u64, rows.stride),
+            layout: rows.layout(0, rows.stride),
+            rows,
         })
+    }
+
+    /// Bytes in the staging buffer.
+    pub(crate) fn size(&self) -> u64 {
+        self.rows.padded()
+    }
+
+    /// Where in the staging buffer they start.
+    pub(crate) fn start_at(&mut self, offset: u64) {
+        self.layout.offset = offset;
+    }
+
+    /// Copies the rows to their part of the staging buffer.
+    pub(crate) fn write(&self, mut staged: WriteOnly<'_, [u8]>, bytes: &[u8]) {
+        let (row, stride) = (self.rows.row as usize, self.rows.stride as usize);
+        if row == stride {
+            staged.copy_from_slice(bytes);
+            return;
+        }
+        for (i, line) in bytes.chunks_exact(row).enumerate() {
+            staged
+                .slice(i * stride..i * stride + row)
+                .copy_from_slice(line);
+        }
     }
 
     pub(crate) fn encode(&self, encoder: &mut CommandEncoder, staging: &Buffer) {

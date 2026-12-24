@@ -75,6 +75,7 @@ fn ui_renders_into_a_shared_offscreen_frame_and_resources_balance() {
 
     drop(state_2d);
     gal.wait().unwrap();
+    gal.free_uploads();
     assert_eq!(
         gal.instance
             .generate_report()
@@ -216,6 +217,7 @@ fn shaped_text_renders_through_shared_gal_and_reuses_atlas_pages() {
 
     drop(state_2d);
     gal.wait().unwrap();
+    gal.free_uploads();
     assert_eq!(
         gal.instance
             .generate_report()
@@ -375,6 +377,7 @@ fn shaped_text_clipping_and_resize_stay_inside_logical_bounds() {
 
     drop(state_2d);
     gal.wait().unwrap();
+    gal.free_uploads();
     assert_eq!(
         gal.instance
             .generate_report()

@@ -703,8 +703,8 @@ impl Core3D {
             self.groups.clear();
             self.last_shadow = Some(view.clone());
         }
-        let upload = quasar_frame::staging_buffer(gpu, "3D frame upload", data);
         let mut encoder = gpu.encoder("3D drawing");
+        let upload = quasar_frame::staging_buffer(gpu, &encoder, data);
         encoder.copy_buffer_to_buffer(
             &upload,
             0,
