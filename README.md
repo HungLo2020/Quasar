@@ -29,7 +29,7 @@ does can also be done in code or in a text file.
 - **Physics**: [rigid bodies, characters and joints](docs/physics.md), simulated
   by Rapier, and [vehicles](docs/vehicles.md).
 - **Worlds**: [voxel worlds](docs/block-worlds.md) with streaming and lighting,
-  [terrain, sky, weather and water](docs/outdoor-worlds.md), and
+  [terrain, sky, rain and water](docs/outdoor-worlds.md), and
   [tile worlds](docs/tile-worlds.md) larger than memory.
 - **Gameplay**: [scenes and levels](docs/whole-games.md), [saved games](docs/saves.md),
   [multiplayer](docs/multiplayer.md), [pathfinding](docs/nav.md),

@@ -344,7 +344,7 @@ in a `PropSet` on the GPU, culls them there and picks from up to four
 levels of detail. `PropShading::output_color_space` works as described under
 [Color spaces](#color-spaces).
 
-Terrain, foliage, sky, weather and water have renderers here as well; see
+Terrain, foliage, sky, rain and water have renderers here as well; see
 [Outdoor worlds](outdoor-worlds.md).
 
 ## Picking

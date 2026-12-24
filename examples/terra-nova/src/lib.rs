@@ -4,12 +4,13 @@
 //!
 //! The planet, the sky and the player are in `scenes/planet.scene.json`. What
 //! `life` changes, and when, is in `assets/planet.values.json`; the kinds of
-//! ground and plants are in files beside it. [`land`] is the shape of the
+//! ground, plants and weather are in files beside it. [`land`] is the shape of the
 //! hills. The code here has what is left: walking, flying, digging out
 //! crystals, felling trees, and putting down machines and rafts.
 pub mod land;
 pub mod measure;
 pub mod values;
+pub mod weather;
 
 use quasar::input::{Button, GamepadAxis, GamepadButton, MouseButton};
 use quasar::math::{Quat, Vec3};
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use values::*;
+use weather::*;
 
 /// How far the hands reach.
 const REACH: f32 = 6.0;
@@ -69,7 +71,10 @@ impl Plugin for TerraNova {
             .insert_resource(
                 ValueRules::read(&assets().join("planet.values.json")).expect("the values"),
             )
-            .add_plugins(ValuesPlugin)
+            .insert_resource(
+                WeatherKinds::read(&assets().join("weather.json")).expect("the weather"),
+            )
+            .add_plugins((ValuesPlugin, WeatherPlugin))
             .add_systems(Frame, (look, ride, drive, walk, act, hurry, tell).chain())
             .add_systems(FixedTick, (enliven, spin))
             .add_systems(TickEnd, arrive);

@@ -71,7 +71,7 @@ so use a git dependency and pin a
 | [`quasar-tilemap`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tilemap) | Tile maps, Tiled import, autotiles and chunked 2D worlds | [Tile worlds](tile-worlds.md) |
 | [`quasar-liquid`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-liquid) | Flowing liquids on any grid | [Tile worlds](tile-worlds.md) |
 | [`quasar-terrain`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-terrain) | Heightfield terrain, digging, painting and plant placement | [Outdoor worlds](outdoor-worlds.md) |
-| [`quasar-outdoors`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-outdoors) | Sky, weather and waves | [Outdoor worlds](outdoor-worlds.md) |
+| [`quasar-outdoors`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-outdoors) | Sky, clouds, rain and waves | [Outdoor worlds](outdoor-worlds.md) |
 
 ## Foundations
 

@@ -1,5 +1,5 @@
 //! Device-independent timing utilities, deterministic random numbers,
-//! coordinate hashes and noise, and game-feel helpers. No window, renderer,
+//! coordinate hashes and noise, and camera shake. No window, renderer,
 //! or application loop required.
 pub mod feel;
 pub mod hash;
@@ -10,7 +10,7 @@ mod rng;
 mod timing;
 mod viewport;
 
-pub use feel::{HitStop, Trauma, TraumaSettings};
+pub use feel::{Trauma, TraumaSettings};
 pub use hash::{FxBuildHasher, FxHashMap, FxHashSet, FxHasher};
 pub use noise::{Fractal, Noise};
 pub use ordered::{OrderedMap, OrderedSet};

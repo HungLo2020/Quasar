@@ -16,6 +16,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ),
     ("AnimationLayers", "plays clips on parts of the model"),
     ("Animator", "chooses which animation plays, by rules"),
+    ("Atmosphere", "clouds, haze, wind, rain and snow"),
     ("BlocksLight", "throws shadows in 2D light"),
     ("Body", "moves and falls by physics"),
     (
@@ -98,7 +99,6 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("VoxelViewer", "keeps the blocks around it loaded"),
     ("VoxelWorld", "a world made of blocks"),
     ("Water", "a sea, a lake or a river"),
-    ("Weather", "rain, snow, storm or clear sky"),
     ("Wheel", "a wheel of a vehicle"),
     ("WorldPosition", "where it is in its level, exactly"),
 ];

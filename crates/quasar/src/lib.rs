@@ -233,7 +233,7 @@ pub mod prelude {
     };
     #[cfg(feature = "sky")]
     pub use quasar_systems::sky::{
-        DayTime, Sky, SkyBody, SkyColors, SkyNow, SkyPlugin, Weather, WeatherKind, WeatherNow, Wind,
+        Atmosphere, DayTime, Sky, SkyBody, SkyColors, SkyNow, SkyPlugin, Wind,
     };
     #[cfg(feature = "sound")]
     pub use quasar_systems::sound::{

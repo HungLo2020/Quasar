@@ -249,34 +249,27 @@ further behind forever. `advance_with_report` returns how much time was dropped.
 `cargo run -p quasar-runtime --example own_loop` shows a loop of your own around
 an ECS app.
 
-## Hit-stop and camera shake
+## Camera shake
 
-`quasar_core::feel` has two effects for impacts. They work in any game, also in one
-made of components (feature `core`).
+`quasar_core::feel` shakes the camera for hits and explosions. It works in any game,
+also in one made of components (feature `core`).
 
 ```rust
-use quasar_core::feel::{HitStop, Trauma, TraumaSettings};
+use quasar_core::feel::{Trauma, TraumaSettings};
 
-let mut stop = HitStop::new(0.3);  // seconds before another stop can start
 let mut shake = Trauma::new(TraumaSettings::default(), 7);
 
 // On a big hit:
-stop.trigger(0.08);
-stop.slow_motion(0.2, 0.4);        // then 0.2 s at 40% speed
 shake.add(0.6);
 
 // Each frame:
-let dt = 1.0 / 60.0;
-let game_dt = stop.scale_dt(dt);   // 0 while frozen
-shake.update(dt);
+shake.update(1.0 / 60.0);
 let offset = shake.offset();       // add to the camera position
 let [yaw, pitch, roll] = shake.angles();
 ```
 
-With fixed ticks, skip them while `stop.frozen()` is true. Trauma runs from 0 to
-1 and fades by itself. The shake grows with its square, so small hits stay subtle.
-`set_enabled(false)` and `set_scale(0.0)` turn the effects off, for an accessibility
-option.
+Trauma runs from 0 to 1 and fades by itself. The shake grows with its square, so
+small hits stay subtle. `set_scale(0.0)` turns it off, for an accessibility option.
 
 ## Random numbers and noise
 

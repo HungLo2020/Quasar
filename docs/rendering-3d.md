@@ -57,7 +57,7 @@ Some components need extra features of `quasar`:
 
 | Feature | Adds |
 |---|---|
-| `sky` | `Sky`, `Weather`, `DayTime` ([Outdoor worlds](outdoor-worlds.md)) |
+| `sky` | `Sky`, `DayTime`, `Atmosphere` ([Outdoor worlds](outdoor-worlds.md)) |
 | `terrain` | `Terrain`, `Foliage` ([Outdoor worlds](outdoor-worlds.md)) |
 | `water` | `Water` ([Outdoor worlds](outdoor-worlds.md)) |
 | `particles` | `Particles` ([Particles](particles.md)) |

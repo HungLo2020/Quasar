@@ -42,7 +42,7 @@ first 2D game](first-2d-game.md) if you prefer to work in the editor. The
 - [Custom voxel worlds](custom-voxel-worlds.md): your own terrain, loading and storage
 - [Voxel library](voxel.md): the crates under block worlds
 - [Voxel rendering](voxel-rendering.md): visibility, drawing, your own shaders
-- [Outdoor worlds](outdoor-worlds.md): terrain, plants, sky, weather and water
+- [Outdoor worlds](outdoor-worlds.md): terrain, plants, sky, rain and water
 - [Tile worlds](tile-worlds.md): tile maps, large 2D worlds, 2D light and liquids
 - [World streaming](world.md): loading and saving parts of any large world
 
