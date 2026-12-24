@@ -10,6 +10,7 @@ does can also be done in code or in a text file.
 | `cargo run --release -p terra-nova` | `cargo run --release -p sunroom` | `cargo run --release -p voxel-blocks` |
 
 - **[Documentation](https://hunglo2020.github.io/Quasar/)**: guides for every part of the engine
+- **[What Quasar is, and what belongs in it](docs/what-quasar-is.md)**: its goals and its limits
 - **[Getting started](docs/getting-started.md)**: make a small 3D game
 - **[Examples](docs/examples.md)**: what each one shows
 - **[Changelog](docs/changelog/CHANGELOG.md)**
@@ -99,8 +100,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 Tests that need a GPU are ignored by default; run them with
-`-- --include-ignored`. Read [Architecture](docs/architecture.md) before adding
-a feature, and [Checks and releases](docs/releasing.md) for what CI runs.
+`-- --include-ignored`. Before adding a feature, read [what belongs in
+Quasar](docs/what-quasar-is.md#what-belongs-in-it) and
+[Architecture](docs/architecture.md). [Checks and releases](docs/releasing.md)
+says what CI runs.
 
 ## License
 
