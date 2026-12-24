@@ -1,6 +1,6 @@
 //! A camera that the player turns around a character.
-use quasar_components::vehicle::{ChaseCamera, Seat, Sitting};
-use quasar_components::{ComponentsPlugin, GlobalTransform, Transform};
+use quasar_components::vehicle::ChaseCamera;
+use quasar_components::{ComponentsPlugin, GlobalTransform, Seat, Sitting, Transform};
 use quasar_math::Vec3;
 use quasar_runtime::prelude::*;
 use quasar_systems::physics::*;

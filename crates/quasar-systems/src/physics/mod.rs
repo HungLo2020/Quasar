@@ -52,7 +52,6 @@ mod near;
     not(all(feature = "voxel", feature = "terrain", feature = "vehicles"))
 ))]
 mod no_blocks;
-#[cfg(feature = "vehicles")]
 mod seats;
 #[cfg(feature = "physics-3d")]
 mod three;
@@ -202,13 +201,14 @@ impl Plugin for PhysicsPlugin {
                 PostTick,
                 run.in_set(PhysicsSystems).before(propagate_transforms),
             );
+        seats::add(app);
         #[cfg(feature = "physics-3d")]
         if self.dimensions == Dimensions::Three {
             cameras::add(app);
         }
         #[cfg(feature = "vehicles")]
         if self.dimensions == Dimensions::Three {
-            seats::add(app);
+            vehicles::add(app);
         }
         #[cfg(feature = "tilemap")]
         {
@@ -472,6 +472,15 @@ impl Physics {
             Simulation::Two(_) => Dimensions::Two,
             #[cfg(feature = "physics-3d")]
             Simulation::Three(_) => Dimensions::Three,
+        }
+    }
+
+    pub(crate) fn is_flat(&self) -> bool {
+        match self.dimensions() {
+            #[cfg(feature = "physics-2d")]
+            Dimensions::Two => true,
+            #[cfg(feature = "physics-3d")]
+            Dimensions::Three => false,
         }
     }
 

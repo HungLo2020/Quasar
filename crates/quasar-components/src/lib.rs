@@ -45,8 +45,9 @@
 //! * [`particles`]: smoke, sparks and rain (`Particles`), simulated by
 //!   `quasar-systems` and drawn by the standard render plugin.
 //! * [`follow`]: a 2D camera that keeps up with a node (`FollowCamera`)
-//! * [`vehicle`]: cars and rovers (`Vehicle`, `Wheel`), seats and a camera
-//!   that keeps up.
+//! * [`seat`]: places to sit (`Seat`, `Sitting`), run by `quasar-systems`.
+//! * [`vehicle`]: cars and rovers (`Vehicle`, `Wheel`) and a camera that keeps
+//!   up.
 //! * [`view`]: which camera the player looks through.
 //! * [`assets`]: where the game's asset files are.
 //!
@@ -99,6 +100,7 @@ pub mod physics;
 pub mod position;
 pub mod render;
 pub mod save;
+pub mod seat;
 pub mod sky;
 pub mod sound;
 pub mod sprites;
@@ -137,12 +139,13 @@ pub use render::{
     PreviewEye, Projection, Shape, Sprite, Text,
 };
 pub use save::Persistent;
+pub use seat::{Seat, Sitting};
 pub use sky::{Atmosphere, DayTime, Sky, SkyBody, SkyColors, Wind};
 pub use sprites::{AnimationEvent, SpriteClip, SpriteSheet};
 pub use terrain::{Foliage, FoliageQuality, LoosePlant, Terrain};
 pub use tilemap::{TileMap, TileViewer, TileWorld};
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
-pub use vehicle::{ChaseCamera, Seat, Sitting, Vehicle, VehicleState, Wheel, WheelState};
+pub use vehicle::{ChaseCamera, Vehicle, VehicleState, Wheel, WheelState};
 pub use view::Viewpoint;
 pub use voxel::{VoxelViewer, VoxelWorld};
 pub use water::{Water, WaterQuality};

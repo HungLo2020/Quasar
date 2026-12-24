@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 default = ["dim2", "dynamics", "events"]
-dim2 = ["dep:rapier2d"]
+dim2 = ["dep:rapier2d", "dep:quasar-math"]
 dim3 = ["dep:rapier3d", "dep:quasar-math"]
 dynamics = []
 # Wheels and tracks for a body in 3D.

@@ -1,7 +1,7 @@
 //! Things with wheels, who sits in them, and the camera behind them.
 use quasar_components::physics::{Body, Character, CharacterState, Collider, Velocity};
 use quasar_components::vehicle::*;
-use quasar_components::{ComponentsPlugin, GlobalTransform, Transform};
+use quasar_components::{ComponentsPlugin, GlobalTransform, Seat, Sitting, Transform};
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
 use quasar_runtime::prelude::*;
@@ -317,14 +317,7 @@ fn getting_in_and_out() {
     app.world_mut().entity_mut(who).insert(Sitting(seat));
     run(&mut app, 5);
     app.world_mut().entity_mut(rover).despawn();
-    for i in 0..20 {
-        run(&mut app, 1);
-        println!(
-            "{i} {:?} {:?}",
-            place(&app, who).translation,
-            app.world().get::<CharacterState>(who)
-        );
-    }
+    run(&mut app, 20);
     assert!(app.world().get::<Sitting>(who).is_none());
     let left = place(&app, who).translation;
     assert!((left.y - 0.9).abs() < 0.1, "{left}");

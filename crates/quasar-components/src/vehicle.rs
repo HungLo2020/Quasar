@@ -1,6 +1,6 @@
-//! Things with wheels: [`Vehicle`], [`Wheel`], who sits in them
-//! ([`Seat`], [`Sitting`]) and a camera that keeps up ([`ChaseCamera`]).
-//! `quasar-systems` moves them, along with 3D physics.
+//! Things with wheels ([`Vehicle`], [`Wheel`]) and a camera that keeps up with
+//! what moves ([`ChaseCamera`]). `quasar-systems` moves them, along with 3D
+//! physics.
 use crate::physics::Body;
 use crate::transform::Transform;
 use quasar_ecs::prelude::*;
@@ -149,31 +149,6 @@ pub struct WheelState {
     /// Where it was put.
     pub rest: Option<Transform>,
 }
-
-/// A place to sit, on a [`Vehicle`] or anything else: who sits here is
-/// moved along. See [`Sitting`].
-#[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[require(Transform)]
-#[serde(default)]
-pub struct Seat {
-    /// Where they get out, from the seat. If something is in the way they
-    /// get out on the other side, or on top.
-    pub exit: [f32; 3],
-}
-
-impl Default for Seat {
-    fn default() -> Self {
-        Self {
-            exit: [-1.8, 0.0, 0.0],
-        }
-    }
-}
-
-/// Sits on a [`Seat`]: insert it to get in, and remove it to get out. While
-/// it is there a [`Character`](crate::physics::Character) neither walks nor
-/// is in anyone's way. It goes by itself when the seat does.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sitting(pub Entity);
 
 /// Makes a [`Camera`](crate::Camera) somewhere below a [`Vehicle`], or
 /// anything else that moves, stay behind it and look at it, without the
