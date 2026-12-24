@@ -7,7 +7,7 @@ use crate::{
     ChunkKey, GBUFFER_FORMAT, PreparedVoxels, QuadIndices, STREAM_SMOOTH, VoxelCamera,
     VoxelPassOptions, VoxelPrograms, VoxelRenderer, VoxelShading, VoxelStats,
 };
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries, error};
+use quasar_frame::{Gpu, GraphicsResult, RenderTarget, StagingBatch, bind_entries, error};
 use quasar_math::{Frustum, Mat4, Vec4};
 use quasar_render_3d::{Lighting, ShadowBinding};
 use quasar_voxel::{Face as VoxelFace, Layer};
@@ -105,10 +105,12 @@ impl VoxelRenderer {
         let depth = self.depth_view(gpu, target)?;
         let shadow_view = shadow.map(|s| s.texture_view().clone());
         let mut encoder = gpu.encoder("voxels");
-        self.upload_orders(gpu, &mut encoder);
+        // Everything that the pass uploads, in one staging buffer.
+        let mut uploads = StagingBatch::new();
+        self.upload_orders(&mut uploads);
         self.write_frame(
             gpu,
-            &mut encoder,
+            &mut uploads,
             origin,
             vp,
             Some((lighting, shadow)),
@@ -161,18 +163,24 @@ impl VoxelRenderer {
             facing_mask,
             &mut stats,
         );
+        let runs = Runs::new(direct.iter().map(|(layer, r)| (*layer, r)));
+        let quads = QuadIndices::default();
+        let args = self.upload_runs(gpu, &mut uploads, &runs, quads)?;
         // The lists are uploaded when they are made, also for later passes.
         if cull_count > 0 && (upload_records.is_some() || !indirect.is_empty()) {
             let records = upload_records.as_deref();
-            self.record_cull(
+            self.upload_cull(
                 gpu,
-                &mut encoder,
+                &mut uploads,
                 &frustum,
                 cull_count,
                 facing_mask,
                 records,
             )?;
+            uploads.encode(gpu, &mut encoder, "voxel uploads");
+            self.record_cull(gpu, &mut encoder, cull_count);
         }
+        uploads.encode(gpu, &mut encoder, "voxel uploads");
         let (extras, layer_programs) = match &options.programs {
             Some(programs) => self.layer_programs(gpu, programs)?,
             None => Default::default(),
@@ -189,9 +197,6 @@ impl VoxelRenderer {
                 self.pipeline(gpu, stream, kind_for(layer_index))?;
             }
         }
-        let runs = Runs::new(direct.iter().map(|(layer, r)| (*layer, r)));
-        let quads = QuadIndices::default();
-        let args = self.upload_runs(gpu, &mut encoder, &runs, quads)?;
         runs.count(args.as_ref(), &mut stats);
         let mut groups: Vec<(u8, u32, BindGroup)> = Vec::new();
         let needed: Vec<(u8, u32)> = indirect
@@ -464,17 +469,16 @@ impl VoxelRenderer {
         direct
     }
 
-    /// Culls on the GPU: uploads what is new and dispatches the compute pass.
-    fn record_cull(
+    /// Uploads what the compute pass that culls reads.
+    fn upload_cull(
         &mut self,
         gpu: &Gpu,
-        encoder: &mut CommandEncoder,
+        uploads: &mut StagingBatch,
         frustum: &Frustum,
         cull_count: u32,
         facing_mask: u32,
         records: Option<&[u8]>,
     ) -> GraphicsResult<()> {
-        let mut uploads = quasar_frame::StagingBatch::new();
         if let Some(cull_bytes) = records {
             let grew_records = Self::grow(
                 gpu,
@@ -505,7 +509,11 @@ impl VoxelRenderer {
         );
         debug_assert_eq!(plane_bytes.len(), 112);
         uploads.write(&self.cull_planes, 0, &plane_bytes);
-        uploads.encode(gpu, encoder, "voxel cull uploads");
+        Ok(())
+    }
+
+    /// Culls on the GPU.
+    fn record_cull(&mut self, gpu: &Gpu, encoder: &mut CommandEncoder, cull_count: u32) {
         if self
             .view
             .cull_group
@@ -537,7 +545,6 @@ impl VoxelRenderer {
         pass.set_pipeline(&self.cull_pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(cull_count.div_ceil(64), 1, 1);
-        Ok(())
     }
 
     /// The formats of a pack's extra outputs, and the shader of each layer

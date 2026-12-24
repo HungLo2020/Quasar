@@ -2,7 +2,7 @@
 use crate::batch::{Recorder, Runs};
 use crate::pipelines::PassKind;
 use crate::{PreparedVoxels, QuadIndices, VoxelRenderer, VoxelShading, VoxelStats};
-use quasar_frame::{Gpu, GraphicsResult};
+use quasar_frame::{Gpu, GraphicsResult, StagingBatch};
 use quasar_math::{DMat4, DVec3, Frustum};
 use quasar_voxel::Layer;
 use vulkanic_gal::*;
@@ -37,9 +37,10 @@ impl VoxelRenderer {
         let vp = (view_projection * DMat4::from_translation(origin)).as_mat4();
         let frustum = Frustum::new(vp);
         let mut encoder = gpu.encoder("voxel depth");
+        let mut uploads = StagingBatch::new();
         self.write_frame(
             gpu,
-            &mut encoder,
+            &mut uploads,
             origin,
             vp,
             None,
@@ -69,7 +70,8 @@ impl VoxelRenderer {
         }
         let runs = Runs::new(visible.iter().map(|r| ((), r)));
         let quads = QuadIndices::default();
-        let args = self.upload_runs(gpu, &mut encoder, &runs, quads)?;
+        let args = self.upload_runs(gpu, &mut uploads, &runs, quads)?;
+        uploads.encode(gpu, &mut encoder, "voxel depth uploads");
         runs.count(args.as_ref(), &mut stats);
         let groups = self.run_groups(gpu, &runs);
         {

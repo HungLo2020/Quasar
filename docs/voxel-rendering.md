@@ -202,7 +202,7 @@ one or more variants of a chunk's layer, given as a `VariantSet`. The fields are
 Set `VoxelProgram::any_order` on the programs of solid and cutout blocks if depth alone
 decides what shows. Chunks lie in several geometry pages
 (`VoxelRendererConfig::page_bytes`), and in a strict order each change of page takes a call
-of its own. With `any_order` the renderer groups the steps of a layer by variant and page, which
+of its own. With `any_order` the renderer groups the steps of a layer by program and page, which
 keeps the number of calls low however long the world streams. Your list then needs only one step
 per chunk and layer, near to far, and no sorting by variant:
 
@@ -220,6 +220,11 @@ fn draw_solid(pass: &mut VoxelGeometryPass, visible: &[(ChunkKey, VariantSet)]) 
     pass.sequence = Some(steps.collect());
 }
 ```
+
+The variants that a chunk uploads together lie next to each other in its geometry page. Those with
+neighbouring numbers and equal programs are therefore a single draw, also when each variant holds the
+faces of one direction. A variant you leave out splits it in two. `VoxelStats::joined_draws` counts
+the draws this saves.
 
 `encode_pass` does the same as `prepare_pass` in a command encoder that your game already
 has open, so a pass in the middle of your frame needs no command buffer of its own.

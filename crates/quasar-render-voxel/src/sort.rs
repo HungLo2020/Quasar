@@ -1,12 +1,11 @@
 //! Translucent quads, sorted again when the camera moves past them.
 use crate::grids::{GridSlot, region_base, region_of};
 use crate::{ChunkKey, VoxelRenderer};
-use quasar_frame::Gpu;
+use quasar_frame::StagingBatch;
 use quasar_math::DVec3;
 use quasar_voxel::Layer;
 use quasar_voxel_mesh::{PlaneSorter, SortKey};
 use quasar_voxel_view::PageAllocation;
-use vulkanic_gal::*;
 
 pub(crate) struct Translucent {
     pub(crate) stream: u8,
@@ -98,13 +97,12 @@ impl VoxelRenderer {
         resorted
     }
 
-    /// Uploads new orders of translucent quads with `encoder`, so that a pass
+    /// Uploads new orders of translucent quads with the pass's `uploads`, so that one
     /// prepared earlier for another camera keeps its own.
-    pub(crate) fn upload_orders(&mut self, gpu: &Gpu, encoder: &mut CommandEncoder) {
+    pub(crate) fn upload_orders(&mut self, uploads: &mut StagingBatch) {
         if self.stale_orders.is_empty() {
             return;
         }
-        let mut uploads = quasar_frame::StagingBatch::new();
         let mut bytes = std::mem::take(&mut self.upload_scratch);
         for key in std::mem::take(&mut self.stale_orders) {
             let Some(data) = self.chunks.get_mut(&key) else {
@@ -119,6 +117,5 @@ impl VoxelRenderer {
             self.sent_orders.push(key);
         }
         self.upload_scratch = bytes;
-        uploads.encode(gpu, encoder, "voxel quad orders");
     }
 }

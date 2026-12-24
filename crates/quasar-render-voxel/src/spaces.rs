@@ -9,6 +9,8 @@ use std::ops::Range;
 struct Slot {
     space: u32,
     at: u32,
+    /// How many records it draws.
+    records: u32,
 }
 
 /// The arguments of one [`Place`]. Those that aren't in use are zero, which
@@ -31,6 +33,8 @@ pub(crate) struct Spaces<P> {
     slots: Vec<Slot>,
     /// The slots of each step.
     steps: Vec<Range<u32>>,
+    /// The records of all draws.
+    records: usize,
     /// Arguments that changed since [`take_changed`](Self::take_changed).
     changed: Vec<u32>,
 }
@@ -42,6 +46,7 @@ impl<P> Default for Spaces<P> {
             index: FxHashMap::default(),
             slots: Vec::new(),
             steps: Vec::new(),
+            records: 0,
             changed: Vec::new(),
         }
     }
@@ -50,6 +55,10 @@ impl<P> Default for Spaces<P> {
 impl<P> Spaces<P> {
     pub fn take_changed(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.changed)
+    }
+
+    pub fn records(&self) -> usize {
+        self.records
     }
 }
 
@@ -72,10 +81,12 @@ impl<P: Copy> Spaces<P> {
         (number, start + room)
     }
 
-    /// The next draw, in the order of the steps, is argument `at`.
-    pub fn is_at(&mut self, space: u32, at: usize) {
+    /// The next draw, in the order of the steps, is argument `at` and draws
+    /// so many records.
+    pub fn is_at(&mut self, space: u32, at: usize, records: u32) {
         let at = at as u32;
-        self.slots.push(Slot { space, at });
+        self.records += records as usize;
+        self.slots.push(Slot { space, at, records });
     }
 
     /// Says how many draws there were after each step.
@@ -118,6 +129,7 @@ impl<P: Copy> Spaces<P> {
         for slot in &self.slots[step.start as usize..step.end as usize] {
             self.spaces[slot.space as usize].free.push(slot.at);
             self.changed.push(slot.at);
+            self.records -= slot.records as usize;
             clear(slot.at as usize);
         }
     }
@@ -135,9 +147,17 @@ impl<P: Copy> Spaces<P> {
             }
             None => return None,
         };
-        self.slots.push(Slot { space: number, at });
+        self.is_at(number, at as usize, 1);
         self.changed.push(at);
         Some(at as usize)
+    }
+
+    /// The last draw that was [put](Self::put) somewhere draws one record
+    /// more.
+    pub fn joined(&mut self) {
+        let last = self.slots.last_mut().expect("a draw to join");
+        last.records += 1;
+        self.records += 1;
     }
 
     /// The draws since `from` (see [`mark`](Self::mark)) were the next step.

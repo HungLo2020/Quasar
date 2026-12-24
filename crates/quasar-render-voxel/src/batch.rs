@@ -3,7 +3,7 @@
 use crate::spaces::Spaces;
 use crate::view::View;
 use crate::{STREAM_SMOOTH, VoxelRenderer, VoxelStats};
-use quasar_frame::{Gpu, GraphicsResult, error};
+use quasar_frame::{Gpu, GraphicsResult, StagingBatch, error};
 use quasar_voxel::FxHashMap;
 use quasar_voxel_view::{DrawIndexedIndirect, DrawRecord};
 use std::ops::Range;
@@ -85,11 +85,20 @@ impl Place {
     }
 }
 
+struct LooseDraw {
+    /// Its index in [`Loose::places`].
+    at: u32,
+    /// How many records it draws.
+    records: u32,
+    args: DrawIndexedIndirect,
+}
+
 /// Draws that wait to be put next to others of their [`Place`]. There are far
 /// fewer places than draws, so the places are sorted and not the draws.
 struct Loose<P> {
-    /// Each draw and its index in `places`.
-    draws: Vec<(u32, DrawIndexedIndirect)>,
+    draws: Vec<LooseDraw>,
+    /// Draws before this one are of an earlier step, and nothing joins them.
+    step: usize,
     /// Each with its program and number of draws, as they came.
     places: Vec<(Place, P, usize)>,
     index: FxHashMap<Place, u32>,
@@ -108,6 +117,11 @@ pub(crate) struct Runs<P> {
     /// they are all there, how many there were after each step.
     spaces: Option<Spaces<P>>,
     ends: Vec<u32>,
+    /// Records that a draw before them draws too, as long as nothing
+    /// [changed](Self::patch).
+    joined: usize,
+    /// Quads of the largest draw. It never gets less while draws change.
+    most_quads: u32,
 }
 
 impl<P> Default for Runs<P> {
@@ -119,6 +133,8 @@ impl<P> Default for Runs<P> {
             kept: None,
             spaces: None,
             ends: Vec::new(),
+            joined: 0,
+            most_quads: 0,
         }
     }
 }
@@ -127,6 +143,7 @@ impl<P> Default for Loose<P> {
     fn default() -> Self {
         Self {
             draws: Vec::new(),
+            step: 0,
             places: Vec::new(),
             index: FxHashMap::default(),
         }
@@ -136,6 +153,7 @@ impl<P> Default for Loose<P> {
 impl<P> Loose<P> {
     fn clear(&mut self) {
         self.draws.clear();
+        self.step = 0;
         self.places.clear();
         self.index.clear();
     }
@@ -149,10 +167,20 @@ impl<P> Runs<P> {
         self.kept = None;
         self.spaces = None;
         self.ends.clear();
+        self.joined = 0;
+        self.most_quads = 0;
     }
 
     pub fn draw_count(&self) -> usize {
         self.runs.iter().map(|run| run.live).sum()
+    }
+
+    /// Records that the draws are made of.
+    pub fn records(&self) -> usize {
+        match &self.spaces {
+            Some(spaces) => spaces.records(),
+            None => self.draw_count() + self.joined,
+        }
     }
 
     /// Counts what drawing them all does.
@@ -166,6 +194,7 @@ impl<P> Runs<P> {
             }
             stats.triangles += run.triangles;
         }
+        stats.joined_draws += self.records() - self.draw_count();
     }
 
     fn arg_bytes(&self, args: Range<usize>) -> Vec<u8> {
@@ -197,11 +226,21 @@ impl<P: Copy + PartialEq> Runs<P> {
         runs
     }
 
-    /// Adds the next draw of the pass.
+    /// Adds the next draw of the pass, or makes the last one larger.
     #[inline]
     pub fn push(&mut self, program: P, r: &DrawRecord) {
         self.settle();
         let args = draw_args(r);
+        let state = (program, r.key.stream, r.page);
+        if let (Some(run), Some(last)) = (self.runs.last_mut(), self.args.last_mut())
+            && (run.program, run.stream, run.page) == state
+            && join(last, &args, r.key.stream)
+        {
+            self.joined += 1;
+            run.triangles += triangles(&args);
+            self.most_quads = self.most_quads.max(last.index_count / 6);
+            return;
+        }
         self.args.push(args);
         self.extend(program, r.key.stream, r.page, 1, triangles(&args));
     }
@@ -215,6 +254,7 @@ impl<P: Copy + PartialEq> Runs<P> {
         let place = Place::new(class, r.key.stream, r.page);
         let Loose {
             draws,
+            step,
             places,
             index,
         } = &mut self.loose;
@@ -222,8 +262,23 @@ impl<P: Copy + PartialEq> Runs<P> {
             places.push((place, program, 0));
             places.len() as u32 - 1
         });
+        let args = draw_args(r);
+        if draws.len() > *step
+            && let Some(last) = draws.last_mut()
+            && last.at == at
+            && join(&mut last.args, &args, r.key.stream)
+        {
+            last.records += 1;
+            self.joined += 1;
+            self.most_quads = self.most_quads.max(last.args.index_count / 6);
+            return;
+        }
         places[at as usize].2 += 1;
-        draws.push((at, draw_args(r)));
+        draws.push(LooseDraw {
+            at,
+            records: 1,
+            args,
+        });
     }
 
     /// Puts the loose draws in their final places. Nothing added later goes
@@ -241,7 +296,7 @@ impl<P: Copy + PartialEq> Runs<P> {
         if let [(place, program, count)] = loose.places[..]
             && self.spaces.is_none()
         {
-            let drawn = loose.draws.iter().map(|(_, args)| args);
+            let drawn = loose.draws.iter().map(|draw| &draw.args);
             self.args.extend(drawn.clone());
             self.extend(
                 program,
@@ -267,10 +322,10 @@ impl<P: Copy + PartialEq> Runs<P> {
                 (numbers[at], end) = spaces.add(place, program, end, count);
             }
             self.args.resize(end, DrawIndexedIndirect::default());
-            for (at, args) in &loose.draws {
-                let to = &mut next[*at as usize];
-                self.args[*to] = *args;
-                spaces.is_at(numbers[*at as usize], *to);
+            for draw in &loose.draws {
+                let to = &mut next[draw.at as usize];
+                self.args[*to] = draw.args;
+                spaces.is_at(numbers[draw.at as usize], *to, draw.records);
                 *to += 1;
             }
             loose.clear();
@@ -283,9 +338,9 @@ impl<P: Copy + PartialEq> Runs<P> {
         }
         let mut start = self.args.len();
         self.args.resize(end, DrawIndexedIndirect::default());
-        for (at, args) in &loose.draws {
-            let to = &mut next[*at as usize];
-            self.args[*to] = *args;
+        for draw in &loose.draws {
+            let to = &mut next[draw.at as usize];
+            self.args[*to] = draw.args;
             *to += 1;
         }
         for at in sorted {
@@ -334,6 +389,7 @@ impl<P: Copy + PartialEq> Runs<P> {
         if let Some(spaces) = &self.spaces {
             let waiting = self.loose.draws.len() as u32;
             self.ends.push(spaces.mark() + waiting);
+            self.loose.step = waiting as usize;
         }
     }
 
@@ -381,6 +437,7 @@ impl<P: Copy + PartialEq> Runs<P> {
             spaces,
             runs: self,
             from: 0,
+            last: None,
             added: 0,
         })
     }
@@ -393,6 +450,8 @@ pub(crate) struct Patch<'a, P> {
     /// The slots of each step before.
     steps: Vec<Range<u32>>,
     from: u32,
+    /// The last draw of this step.
+    last: Option<(Place, usize)>,
     added: usize,
 }
 
@@ -411,13 +470,24 @@ impl<P: Copy + PartialEq> Patch<'_, P> {
 
     pub fn start_step(&mut self) {
         self.from = self.spaces.mark();
+        self.last = None;
     }
 
     /// Adds a draw to the step. `None`: there is no room for it.
     pub fn put(&mut self, class: u32, r: &DrawRecord) -> Option<()> {
         let place = Place::new(class, r.key.stream, r.page);
+        let args = draw_args(r);
+        if let Some((_, at)) = self.last.filter(|(last, _)| *last == place) {
+            let last = &mut self.runs.args[at];
+            if join(last, &args, r.key.stream) {
+                self.runs.most_quads = self.runs.most_quads.max(last.index_count / 6);
+                self.spaces.joined();
+                return Some(());
+            }
+        }
         let at = self.spaces.put(place)?;
-        self.runs.args[at] = draw_args(r);
+        self.runs.args[at] = args;
+        self.last = Some((place, at));
         self.added += 1;
         Some(())
     }
@@ -452,6 +522,23 @@ pub(crate) fn draw_args(r: &DrawRecord) -> DrawIndexedIndirect {
         base_vertex,
         first_instance: r.instance,
     }
+}
+
+/// Makes `last` draw what `next` does too, if that comes right after it in the
+/// page and is of the same chunk. The two need the same state.
+#[inline]
+fn join(last: &mut DrawIndexedIndirect, next: &DrawIndexedIndirect, stream: u8) -> bool {
+    let follows = if stream == STREAM_SMOOTH {
+        next.base_vertex == last.base_vertex
+            && next.first_index == last.first_index + last.index_count
+    } else {
+        next.base_vertex == last.base_vertex + (last.index_count / 6 * 4) as i32
+    };
+    let joins = follows && next.first_instance == last.first_instance;
+    if joins {
+        last.index_count += next.index_count;
+    }
+    joins
 }
 
 /// Sets a render pass's state only when it changes.
@@ -523,11 +610,11 @@ impl VoxelRenderer {
     pub(crate) fn upload_runs<P>(
         &mut self,
         gpu: &Gpu,
-        encoder: &mut CommandEncoder,
+        uploads: &mut StagingBatch,
         runs: &Runs<P>,
         quads: QuadIndices,
     ) -> GraphicsResult<Option<Buffer>> {
-        self.grow_quad_indices(gpu, quads)?;
+        self.grow_quad_indices(gpu, quads, runs.most_quads)?;
         if !runs.runs.iter().any(|run| self.batches(run)) {
             return Ok(None);
         }
@@ -544,18 +631,16 @@ impl VoxelRenderer {
             BufferUsages::INDIRECT,
         )?;
         if let Some(buffer) = args {
-            let mut uploads = quasar_frame::StagingBatch::new();
             uploads.write(buffer, 0, &bytes);
-            uploads.encode(gpu, encoder, "voxel draw args");
         }
         Ok(args.clone())
     }
 
     /// Gives `runs` that come back frame after frame a buffer of their own,
     /// so that later passes have nothing left to upload. It is filled when it
-    /// is made. What [changed](Runs::patch) goes with `encoder`: an earlier
+    /// is made. What [changed](Runs::patch) goes with `uploads`: an earlier
     /// pass that isn't submitted yet still draws what was there.
-    pub(crate) fn keep_args<P>(&self, gpu: &Gpu, encoder: &mut CommandEncoder, runs: &mut Runs<P>) {
+    pub(crate) fn keep_args<P>(&self, gpu: &Gpu, uploads: &mut StagingBatch, runs: &mut Runs<P>) {
         let mut changed = match &mut runs.spaces {
             Some(spaces) => spaces.take_changed(),
             None => Vec::new(),
@@ -564,13 +649,11 @@ impl VoxelRenderer {
             // Neighbours go together, also with a few others between them.
             const BETWEEN: u32 = 64;
             changed.sort_unstable();
-            let mut uploads = quasar_frame::StagingBatch::new();
             for part in changed.chunk_by(|a, b| b - a <= BETWEEN) {
                 let args = part[0] as usize..part[part.len() - 1] as usize + 1;
                 let offset = args.start as u64 * ARGS_BYTES;
                 uploads.write(buffer, offset, &runs.arg_bytes(args));
             }
-            uploads.encode(gpu, encoder, "changed voxel draw args");
             return;
         }
         if !runs.runs.iter().any(|run| self.batches(run)) {
@@ -615,10 +698,16 @@ impl VoxelRenderer {
         }
     }
 
-    /// Makes the shared quad indices cover the largest draw uploaded.
-    fn grow_quad_indices(&mut self, gpu: &Gpu, indices: QuadIndices) -> GraphicsResult<()> {
+    /// Makes the shared quad indices cover the largest draw uploaded, and one
+    /// of `joined` quads.
+    fn grow_quad_indices(
+        &mut self,
+        gpu: &Gpu,
+        indices: QuadIndices,
+        joined: u32,
+    ) -> GraphicsResult<()> {
         const QUAD_BYTES: u64 = 6 * 4;
-        let needed = self.most_quads.max(1);
+        let needed = self.most_quads.max(joined).max(1);
         if matches!(self.quad_indices.get(&indices), Some((_, quads)) if *quads >= needed) {
             return Ok(());
         }
@@ -712,6 +801,37 @@ mod tests {
         assert_eq!(firsts, [0, 3, 2, 5, 1, 4, 6, 7, 8]);
         let pages: Vec<_> = runs.runs.iter().map(|r| (r.page, r.draws.len())).collect();
         assert_eq!(pages, [(1, 2), (0, 2), (1, 2), (0, 1), (1, 1), (0, 1)]);
+    }
+
+    #[test]
+    fn records_that_follow_each_other_are_one_draw() {
+        let on = |stream, first, count| record(stream, 0, first, count);
+        let mut other_chunk = on(STREAM_PACKED, 9, 1);
+        other_chunk.instance += 1;
+        let records = [
+            on(STREAM_PACKED, 0, 2),
+            on(STREAM_PACKED, 2, 3),
+            on(STREAM_PACKED, 5, 1),
+            // One is missing in between, and the next ones are out of order.
+            on(STREAM_PACKED, 7, 2),
+            on(STREAM_PACKED, 7, 2),
+            other_chunk,
+            on(STREAM_SMOOTH, 0, 6),
+            on(STREAM_SMOOTH, 6, 3),
+        ];
+        let mut ordered = Runs::new(records.iter().map(|r| (0, r)));
+        let mut loose = Runs::default();
+        records.iter().for_each(|r| loose.push_loose(0, 0, r));
+        loose.settle();
+        for runs in [&mut ordered, &mut loose] {
+            let draws: Vec<_> = runs.args.iter().map(|a| a.index_count).collect();
+            assert_eq!(draws, [36, 12, 12, 6, 9]);
+            assert_eq!((runs.records(), runs.most_quads), (8, 6));
+            let mut stats = VoxelStats::default();
+            runs.count(None, &mut stats);
+            assert_eq!((stats.direct_draws, stats.joined_draws), (5, 3));
+            assert_eq!(stats.triangles, 25);
+        }
     }
 
     #[test]

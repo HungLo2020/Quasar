@@ -2,7 +2,8 @@
 use crate::view::View;
 use crate::{DEPTH_FORMAT, FRAME_BYTES, GridLook, VoxelRenderer, VoxelShading};
 use quasar_frame::{
-    Gpu, GraphicsResult, RenderTarget, bind_entries, texture_2d, validation_scope as checked,
+    Gpu, GraphicsResult, RenderTarget, StagingBatch, bind_entries, texture_2d,
+    validation_scope as checked,
 };
 use quasar_math::{DVec3, Mat4};
 use quasar_render_3d::{ColorSpace, Light, Lighting, LightingOptions, LitCamera3D, ShadowBinding};
@@ -35,7 +36,7 @@ impl VoxelRenderer {
     pub(crate) fn write_frame(
         &mut self,
         gpu: &Gpu,
-        encoder: &mut CommandEncoder,
+        uploads: &mut StagingBatch,
         origin: DVec3,
         view_projection: Mat4,
         lighting: Option<(Lighting<'_>, Option<&ShadowBinding>)>,
@@ -46,8 +47,6 @@ impl VoxelRenderer {
         let view = View::own(&mut self.view);
         // Whether the bind groups of this view are out of date, and of all.
         let (mut moved, mut changed) = (false, lights_moved);
-        // One staging allocation for every table this frame uploads.
-        let mut uploads = quasar_frame::StagingBatch::new();
         // Grid table (camera-relative, computed in f64).
         let cell_lights = &self.cell_lights;
         let reaches = view.reaches.unwrap_or(0);
@@ -258,7 +257,6 @@ impl VoxelRenderer {
         let frame = f32_bytes(frame);
         debug_assert_eq!(frame.len() as u64, FRAME_BYTES);
         uploads.write(&view.frame, 0, &frame);
-        uploads.encode(gpu, encoder, "voxel frame uploads");
         if moved {
             view.groups.clear();
             view.cull_group = None;

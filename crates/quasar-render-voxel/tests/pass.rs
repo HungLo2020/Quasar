@@ -125,9 +125,9 @@ fn unlit() -> VoxelShading {
     }
 }
 
-/// Draws of a pass, however they were sent.
+/// Records that a pass drew, however they were sent.
 fn draws(stats: &VoxelStats) -> usize {
-    stats.direct_draws + stats.batched_draws
+    stats.direct_draws + stats.batched_draws + stats.joined_draws
 }
 
 fn run(gpu: &Gpu, renderer: &mut VoxelRenderer, pass: &VoxelGeometryPass) -> VoxelStats {
@@ -925,7 +925,8 @@ fn draws_that_may_change_places_gather_by_page() {
         // The same pass in the middle of a frame that the game records.
         let mut encoder = gpu.encoder("the game's");
         let encoded = renderer.encode_pass(&gpu, &mut encoder, &pass).unwrap();
-        assert_eq!(encoded.stats.reused_draws, 24);
+        let stats = encoded.stats;
+        assert_eq!(stats.reused_draws + stats.joined_draws, 24);
         gpu.queue.submit([encoder.finish()]);
         renderer.submitted(encoded.submission);
         assert!(quasar_frame::read_rgba(&gpu, &color).unwrap() == shown[0]);
@@ -969,7 +970,12 @@ fn an_unchanged_sequence_is_worked_out_once() {
     let show = |renderer: &mut VoxelRenderer, pass: &VoxelGeometryPass| {
         let stats = run(&gpu, renderer, pass);
         let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
-        (pixel(&rgba, 32, 32), draws(&stats), stats.reused_draws)
+        // All of a pass's draws are reused, or none.
+        let reused = match stats.reused_draws {
+            0 => 0,
+            some => some + stats.joined_draws,
+        };
+        (pixel(&rgba, 32, 32), draws(&stats), reused)
     };
     assert_eq!(show(&mut renderer, &pass), (RED, 4, 0));
     // A pass that is prepared but never submitted leaves nothing half done.
@@ -1073,7 +1079,9 @@ fn variants_with_equal_programs_share_calls() {
         let stats = run(&gpu, &mut renderer, pass);
         assert_eq!(draws(&stats), CHUNKS as usize * usize::from(VARIANTS));
         let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
-        (stats.indirect_batches, pixel(&rgba, 32, 32))
+        // A single draw needs no batch.
+        let calls = stats.indirect_batches + stats.direct_draws;
+        (calls, pixel(&rgba, 32, 32))
     };
     let expect = |count| if batches { count } else { 0 };
     // One call for each page of geometry: a handful.
@@ -1090,6 +1098,58 @@ fn variants_with_equal_programs_share_calls() {
     blended.blend = vec![Some(BlendState::ALPHA_BLENDING)];
     pass.variants[5] = own(5, blended);
     assert!(calls(&pass).0 >= expect(CHUNKS as usize));
+}
+
+/// What a chunk's upload puts side by side is one draw, up to what the pass
+/// leaves out.
+#[test]
+#[ignore = "requires Vulkan"]
+fn neighbours_in_an_upload_are_one_draw() {
+    let gpu = Gpu::headless().unwrap();
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let mut renderer = flat_renderer(&gpu, CullMode::Auto);
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    let chunks = [0, 1].map(|x| ChunkKey::new(GRID, IVec3::new(x, 0, 0)));
+    let layers = [0, 1, 2].map(|variant| square(Layer::Opaque, variant));
+    for chunk in chunks {
+        renderer
+            .upload_encoded(&gpu, chunk, place, &layers)
+            .unwrap();
+    }
+    let mut pass = VoxelGeometryPass::new("joined", camera());
+    pass.shading = unlit();
+    pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+    pass.layers[0] = Some(paint("1.0, 0.0, 0.0, 1.0"));
+    let without_middle: VariantSet = [0u8, 2].into_iter().collect();
+    for any_order in [false, true] {
+        pass.layers[0].as_mut().unwrap().any_order = any_order;
+        for (variants, each, joined) in [(VariantSet::ALL, 1, 2), (without_middle, 2, 0)] {
+            let step = |chunk| DrawStep {
+                chunk,
+                layer: Layer::Opaque,
+                variants,
+            };
+            pass.sequence = Some(chunks.map(step).into());
+            let show = |renderer: &mut VoxelRenderer| {
+                let stats = run(&gpu, renderer, &pass);
+                let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+                assert_eq!(pixel(&rgba, 32, 32), RED);
+                (
+                    stats.direct_draws + stats.batched_draws,
+                    stats.joined_draws,
+                    stats.triangles,
+                )
+            };
+            let all = (2 * each, 2 * joined, 4 * (each + joined));
+            assert_eq!(show(&mut renderer), all);
+            // Replacing one chunk changes only its own draws.
+            renderer
+                .upload_encoded(&gpu, chunks[1], place, &layers)
+                .unwrap();
+            assert_eq!(show(&mut renderer), all);
+            assert_eq!(show(&mut renderer), all);
+        }
+    }
 }
 
 #[cfg(feature = "glsl")]
@@ -1329,7 +1389,7 @@ fn a_kept_sequence_follows_what_changes() {
             assert_eq!(stats.records, draws(&stats), "{round}");
             if shown.is_empty() {
                 reused += stats.reused_draws;
-                whole += draws(&stats);
+                whole += draws(&stats) - stats.joined_draws;
             } else {
                 assert_eq!(stats.reused_draws, 0);
             }

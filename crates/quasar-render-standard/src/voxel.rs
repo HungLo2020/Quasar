@@ -844,6 +844,7 @@ fn add(sum: &mut VoxelStats, pass: VoxelStats) {
     sum.indirect_batches += pass.indirect_batches;
     sum.direct_draws += pass.direct_draws;
     sum.batched_draws += pass.batched_draws;
+    sum.joined_draws += pass.joined_draws;
     sum.resorted_chunks += pass.resorted_chunks;
     sum.occlusion_culled += pass.occlusion_culled;
     sum.facing_culled += pass.facing_culled;

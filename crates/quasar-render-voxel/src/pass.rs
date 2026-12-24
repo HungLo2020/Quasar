@@ -14,7 +14,9 @@ use crate::{
     STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED, STREAM_SMOOTH, VariantSet, VoxelCamera,
     VoxelRenderer, VoxelShading, VoxelStats,
 };
-use quasar_frame::{BlocksInUse, BoundProgram, Gpu, GraphicsResult, ProgramInterface, error};
+use quasar_frame::{
+    BlocksInUse, BoundProgram, Gpu, GraphicsResult, ProgramInterface, StagingBatch, error,
+};
 use quasar_math::{DVec3, Frustum};
 use quasar_voxel::{Face as VoxelFace, FxHashMap, Layer};
 use quasar_voxel_view::DrawRecord;
@@ -71,8 +73,9 @@ pub struct VoxelProgram {
     /// on, neighbouring draws are put together by page: at most one call per
     /// page and stream for each stretch, in the game's order within a page.
     /// A stretch is all draws of one layer that follow each other, up to one
-    /// of a program without `any_order`. In it lower variants are drawn
-    /// first, whatever order the game lists them in.
+    /// of a program without `any_order`. In it, variants of one program that
+    /// are neighbours by number stay together, and those of other programs come
+    /// one after another.
     ///
     /// Turn it on for solid and cutout blocks, not for blended ones, and not
     /// where faces of different chunks lie in the same place.
@@ -111,7 +114,9 @@ pub struct LayerVariant {
 pub struct DrawStep {
     pub chunk: ChunkKey,
     pub layer: Layer,
-    /// Drawn from the lowest to the highest. One step with several variants
+    /// Drawn from the lowest to the highest. Those with neighbouring numbers and
+    /// one program are a single draw where their geometry follows each other,
+    /// as it does within an upload. One step with several variants
     /// costs less than a step for each. With
     /// [`any_order`](VoxelProgram::any_order), one step per chunk is all a
     /// layer needs.
@@ -319,6 +324,17 @@ impl<'a> Programs<'a> {
             None => self.layers.get(&layer).copied(),
         };
         program.map(|i| self.same[i])
+    }
+
+    /// The program of a layer's variant and the class that its draws are put
+    /// in when they may change places. Variants that follow each other and have one
+    /// program share the class of the first, so that a chunk's draws stay
+    /// together.
+    pub(crate) fn place(&self, layer: Layer, variant: u8) -> Option<(usize, u32)> {
+        let program = self.of(layer, variant)?;
+        let shares = |v: &u8| self.of(layer, *v) == Some(program);
+        let first = (0..variant).rev().take_while(shares).last();
+        Some((program, class_code(layer, first.unwrap_or(variant))))
     }
 }
 
@@ -815,11 +831,13 @@ impl VoxelRenderer {
         if !ordered && programs.all.iter().any(|p| p.layer == Layer::Translucent) {
             stats.resorted_chunks = self.resort(origin, None);
         }
-        self.upload_orders(gpu, encoder);
-        self.write_frame(gpu, encoder, origin, vp, None, &pass.shading)?;
+        // Everything that the pass uploads, in one staging buffer.
+        let mut uploads = StagingBatch::new();
+        self.upload_orders(&mut uploads);
+        self.write_frame(gpu, &mut uploads, origin, vp, None, &pass.shading)?;
         let mut listed = ordered.then(|| self.take_listed(&pass.label));
         let runs = if let Some(listed) = &mut listed {
-            self.list(gpu, encoder, pass, &programs, listed, &mut stats);
+            self.list(gpu, &mut uploads, pass, &programs, listed, &mut stats);
             listed.runs.clone()
         } else {
             let frustum = Frustum::new(vp);
@@ -876,7 +894,8 @@ impl VoxelRenderer {
             )?;
             pipelines.insert((run.program, run.stream), pipeline);
         }
-        let args = self.upload_runs(gpu, encoder, &runs, quads)?;
+        let args = self.upload_runs(gpu, &mut uploads, &runs, quads)?;
+        uploads.encode(gpu, encoder, "voxel pass uploads");
         let groups = self.run_groups(gpu, &runs);
         runs.count(args.as_ref(), &mut stats);
         let bound = bound.iter();

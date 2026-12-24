@@ -5,13 +5,12 @@ use crate::color::faces_origin;
 use crate::pass::{LAYERS, Programs};
 use crate::upload::{ChunkData, Class, class_code};
 use crate::{ChunkKey, DrawStep, VariantSet, VoxelGeometryPass, VoxelRenderer, VoxelStats};
-use quasar_frame::Gpu;
+use quasar_frame::{Gpu, StagingBatch};
 use quasar_voxel::{Face as VoxelFace, FxHashMap, FxHasher, Layer};
 use quasar_voxel_view::DrawRecord;
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
 use std::sync::Arc;
-use vulkanic_gal::CommandEncoder;
 
 type FxHashSet<T> = HashSet<T, BuildHasherDefault<FxHasher>>;
 
@@ -169,6 +168,35 @@ fn classes(chunk: &ChunkData, layer: Layer, variants: VariantSet) -> impl Iterat
     classes.filter(move |c| variants.contains((c.code - from) as u8))
 }
 
+/// The program of each class so far, with the class that its loose draws are
+/// put in, and which one was asked for last. Most draws are of the same class
+/// or, chunk after chunk, of the next.
+#[derive(Default)]
+struct Known {
+    classes: Vec<(u32, Option<(usize, u32)>)>,
+    last: usize,
+}
+
+impl Known {
+    fn last_layer(&self) -> Option<u32> {
+        self.classes.get(self.last).map(|(code, _)| code >> 8)
+    }
+
+    #[inline]
+    fn of(&mut self, programs: &Programs<'_>, layer: Layer, code: u32) -> Option<(usize, u32)> {
+        let is = |at: usize| self.classes.get(at).is_some_and(|k| k.0 == code);
+        if !is(self.last) {
+            let next = [self.last + 1, 0].into_iter().find(|at| is(*at));
+            let next = next.or_else(|| self.classes.iter().position(|k| k.0 == code));
+            self.last = next.unwrap_or_else(|| {
+                self.classes.push((code, programs.place(layer, code as u8)));
+                self.classes.len() - 1
+            });
+        }
+        self.classes[self.last].1
+    }
+}
+
 impl VoxelRenderer {
     /// What the last pass called `label` drew, or an empty one.
     pub(crate) fn take_listed(&mut self, label: &str) -> Listed {
@@ -195,7 +223,7 @@ impl VoxelRenderer {
     pub(crate) fn list(
         &self,
         gpu: &Gpu,
-        encoder: &mut CommandEncoder,
+        uploads: &mut StagingBatch,
         pass: &VoxelGeometryPass,
         programs: &Programs<'_>,
         listed: &mut Listed,
@@ -218,7 +246,7 @@ impl VoxelRenderer {
                 stats.records = listed.records;
                 stats.reused_draws = listed.runs.draw_count() - added;
                 if let Some(runs) = Arc::get_mut(&mut listed.runs) {
-                    self.keep_args(gpu, encoder, runs);
+                    self.keep_args(gpu, uploads, runs);
                 }
                 return;
             }
@@ -263,6 +291,7 @@ impl VoxelRenderer {
         // From here on, starting over is cheaper.
         let mut left = new.len() / 8 + LOOK_AHEAD;
         let (mut at_old, mut at_new) = (0, 0);
+        let mut known = Known::default();
         while at_old < old.len() || at_new < new.len() {
             // As far as nothing changes.
             let rest = old[at_old..].iter().zip(&new[at_new..]);
@@ -293,7 +322,7 @@ impl VoxelRenderer {
                 };
                 for class in classes(chunk, step.layer, step.variants) {
                     let records = class.records(chunk);
-                    let Some(program) = programs.of(step.layer, records[0].key.variant) else {
+                    let Some((program, place)) = known.of(programs, step.layer, class.code) else {
                         continue;
                     };
                     for r in records {
@@ -301,7 +330,7 @@ impl VoxelRenderer {
                         if r.key.facing.is_some() && programs.skips_facing[program] {
                             return None;
                         }
-                        patch.put(class.code, r)?;
+                        patch.put(place, r)?;
                     }
                 }
                 patch.end_step();
@@ -311,7 +340,7 @@ impl VoxelRenderer {
         let added = patch.finish();
         // Only passes that don't look at the camera get here: they draw every
         // record.
-        listed.records = listed.runs.draw_count();
+        listed.records = listed.runs.records();
         Some(added)
     }
 
@@ -334,30 +363,18 @@ impl VoxelRenderer {
         let mut any_camera = true;
         let mut sorted: Vec<DrawRecord> = Vec::new();
         let models = self.grid_matrices(origin);
-        // The program of each class so far, and which one was drawn last. Most
-        // draws are of the same class or, chunk after chunk, of the next.
-        let mut known: Vec<(u32, Option<usize>)> = Vec::new();
-        let mut last = 0;
+        let mut known = Known::default();
         // Draws what `chunk` has of a layer's `variants`.
         let mut step = |runs: &mut Runs<usize>, chunk: &ChunkData, layer, variants| {
             for class in classes(chunk, layer, variants) {
                 let mut records = class.records(chunk);
-                let is = |at: usize| known.get(at).is_some_and(|k| k.0 == class.code);
-                if !is(last) {
-                    let next = [last + 1, 0].into_iter().find(|at| is(*at));
-                    let next = next.or_else(|| known.iter().position(|k| k.0 == class.code));
-                    let next = next.unwrap_or_else(|| {
-                        known.push((class.code, programs.of(layer, records[0].key.variant)));
-                        known.len() - 1
-                    });
-                    // Layers stay in the game's order.
-                    if known[last].0 >> 8 != class.code >> 8 {
-                        runs.settle();
-                    }
-                    last = next;
+                let before = known.last_layer();
+                let program = known.of(programs, layer, class.code);
+                // Layers stay in the game's order.
+                if before.is_some_and(|before| before != class.code >> 8) {
+                    runs.settle();
                 }
-                let program = known[last].1;
-                let Some(program) = program else {
+                let Some((program, place)) = program else {
                     continue;
                 };
                 stats.records += records.len();
@@ -380,7 +397,7 @@ impl VoxelRenderer {
                         }
                     }
                     if programs.any_order[program] {
-                        runs.push_loose(class.code, program, r);
+                        runs.push_loose(place, program, r);
                     } else {
                         runs.push(program, r);
                     }

@@ -331,6 +331,10 @@ pub struct VoxelStats {
     /// neighbours. Those passes draw this many plus
     /// [`direct_draws`](Self::direct_draws).
     pub batched_draws: usize,
+    /// Records drawn together with the one before them, because their geometry
+    /// follows it in the page and nothing else differs. This many plus
+    /// `batched_draws` and `direct_draws` are the records that were drawn.
+    pub joined_draws: usize,
     /// Draws taken over from the last pass with the same label because their
     /// steps, programs and chunks are the same
     /// ([`VoxelGeometryPass::sequence`]): they cost next to no CPU time.
