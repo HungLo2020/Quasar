@@ -371,7 +371,7 @@ The editor has tools for other kinds of worlds:
   structures to stamp into it. Comes with the `voxel-world` feature.
 - Raise, paint and plant a [landscape](outdoor-worlds.md). Comes with the `terrain`
   feature.
-- Browse and place the kinds of things you defined in [content
+- Browse, change and place the things you defined in [content
   files](content.md). Comes with the `content` feature.
 - Edit `.clip.json` [animation clips](animation.md) on a timeline. Needs
   `editor-tools`.

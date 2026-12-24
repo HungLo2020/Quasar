@@ -190,9 +190,16 @@ old saves improve too.
 ## Tools
 
 The editor's **Content** panel shows every table and which files a record comes
-from, and places objects in the scene. Scripts use the actions `content.list`,
-`content.get` and `content.place` ([Scripting the
-editor](editor-automation.md)). A running game answers the [remote
+from, and places objects in the scene. **Edit** opens a record, so you can change
+its fields there. Only that field changes in the file; its comments and layout
+stay. If the game doesn't accept a value, nothing changes and the editor says
+why. Undo works as usual, and saving writes the file.
+
+When several packs change a record, your change goes into the highest one. New
+records are written in the file.
+
+Scripts use the actions `content.list`, `content.get`, `content.set` and
+`content.place` ([Scripting the editor](editor-automation.md)). A running game answers the [remote
 control](tools.md) query `content` and reloads on `content.reload`.
 
 ## Without components

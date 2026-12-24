@@ -55,7 +55,8 @@ pub type DocumentLoader =
 #[derive(Clone)]
 pub struct DocumentKind {
     pub name: String,
-    /// File name suffix, such as `.brushmap.json` or `.tmj`.
+    /// File name suffix, such as `.brushmap.json` or `.tmj`. Files of a
+    /// kind without one are only opened by the name of the kind.
     pub suffix: String,
     pub load: DocumentLoader,
     /// The panel to show when one is opened in the window.
@@ -296,7 +297,7 @@ impl Documents {
     pub fn kind_of(&self, path: &str) -> Option<&DocumentKind> {
         self.kinds
             .iter()
-            .filter(|k| path.ends_with(&k.suffix))
+            .filter(|k| !k.suffix.is_empty() && path.ends_with(&k.suffix))
             .max_by_key(|k| k.suffix.len())
     }
 

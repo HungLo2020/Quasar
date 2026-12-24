@@ -128,6 +128,8 @@ impl Form {
                         continue;
                     }
                 }
+                // Of any type: the action reads the text.
+                None if p["title"].is_string() => FormKind::Text,
                 _ => continue,
             };
             let hint = match &kind {
@@ -340,6 +342,7 @@ fn title_of(action: &str) -> String {
         "asset.rename" => return "Rename or move".into(),
         "particles.new" => return "New particle effect".into(),
         "material.new" => return "New material".into(),
+        "content.set" => return "Set a field".into(),
         "tilemap.new" => return "New tile map".into(),
         "tilemap.tileset.add" => return "Add tiles".into(),
         _ => {}
