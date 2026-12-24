@@ -44,6 +44,13 @@ chunks. Implement `TraversalPolicy` for other rules. `set_with` stores a number 
 each chunk, such as an index into your own array, which your policy and the results
 then receive.
 
+A game that keeps one traversal for many frames, for example of a wider view than the
+camera's, doesn't have to start over for each chunk that arrives. `extend_each` carries
+on from the chunks that were added or opened up, and reports only what came into sight.
+It returns `false` when a new traversal is needed, such as after a visited chunk was
+removed. Its documentation says which policies it suits; `FrustumPolicy` can miss a few
+chunks with it.
+
 - `StreamingPlanner` lists which chunks to load and unload around viewers, nearest first.
   For priorities, budgets and tickets, use [world streaming](world.md).
 - `LodSelector` picks octree nodes for smooth terrain. `sample_lod` fills a node with

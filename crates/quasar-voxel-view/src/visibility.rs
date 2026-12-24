@@ -339,6 +339,12 @@ pub struct VisibilityGraph {
     queue: Vec<u32>,
     /// Marks of the last traversal (visited, refused); 0 before the first.
     marks: (u32, u32),
+    /// Seeds that the last traversal could not visit.
+    missed_seeds: Vec<IVec3>,
+    /// A chunk that the last traversal visited was removed or lost openings.
+    shrunk: bool,
+    /// Nodes to leave once more ([`extend_each`](Self::extend_each)).
+    again: Vec<u32>,
 }
 
 impl VisibilityGraph {
@@ -347,7 +353,7 @@ impl VisibilityGraph {
     }
     /// Stores a chunk's mask (keeping its payload, 0 for a new chunk).
     pub fn set(&mut self, chunk: IVec3, connectivity: Connectivity) {
-        self.nodes.set(chunk, connectivity, None);
+        self.shrunk |= self.nodes.set(chunk, connectivity, None, self.marks.0);
     }
     /// Stores a chunk's mask with a game payload (an index into the game's
     /// own per-chunk data, for example). Traversal hooks get it
@@ -355,7 +361,7 @@ impl VisibilityGraph {
     /// and [`traverse_into`](Self::traverse_into) returns it with each
     /// visit.
     pub fn set_with(&mut self, chunk: IVec3, connectivity: Connectivity, payload: u32) {
-        self.nodes.set(chunk, connectivity, Some(payload));
+        self.shrunk |= (self.nodes).set(chunk, connectivity, Some(payload), self.marks.0);
     }
     /// A chunk's payload ([`set_with`](Self::set_with)).
     pub fn payload(&self, chunk: IVec3) -> Option<u32> {
@@ -381,7 +387,7 @@ impl VisibilityGraph {
         }
     }
     pub fn remove(&mut self, chunk: IVec3) {
-        self.nodes.remove(chunk);
+        self.shrunk |= self.nodes.remove(chunk, self.marks.0);
     }
     pub fn get(&self, chunk: IVec3) -> Option<Connectivity> {
         self.nodes
@@ -450,6 +456,8 @@ impl VisibilityGraph {
         mut visit: impl FnMut(Visit),
     ) {
         self.queue.clear();
+        self.missed_seeds.clear();
+        self.shrunk = false;
         let accumulate = policy.accumulate_entries();
         let (visited, rejected) = self.nodes.next_marks();
         self.marks = (visited, rejected);
@@ -461,6 +469,7 @@ impl VisibilityGraph {
         // faces and travelled directions.
         for &(seed, entered) in seeds {
             let Some(n) = nodes.node(seed) else {
+                self.missed_seeds.push(seed);
                 continue;
             };
             let node = &mut nodes.state[n as usize];
@@ -475,6 +484,7 @@ impl VisibilityGraph {
             }
             if !policy.admit_seed_with(seed, node.payload) {
                 node.mark = rejected;
+                self.missed_seeds.push(seed);
                 continue;
             }
             node.mark = visited;
@@ -530,6 +540,117 @@ impl VisibilityGraph {
                         rejected,
                     );
                 }
+            }
+        }
+    }
+
+    /// Continues the last traversal after chunks opened up or were added, and
+    /// calls `visit` for each chunk that it reaches now and didn't before.
+    /// `grown` holds every chunk that [`set`](Self::set) or
+    /// [`set_with`](Self::set_with) changed since. Costs about as much as
+    /// there are chunks in `grown` and new visits, however large the world.
+    ///
+    /// Returns `false`, without any visit, when only a new traversal can
+    /// tell what is visible: there was none yet, a visited chunk was removed
+    /// or lost openings, or a seed that was missing or refused is in
+    /// `grown`.
+    ///
+    /// Pass a policy that answers like the one of the last traversal. All of
+    /// its visits stay, so this suits a policy whose exits only grow with
+    /// more entry faces and never lead back towards the seed, with
+    /// [`accumulate_entries`](TraversalPolicy::accumulate_entries) on. From
+    /// one seed it then has visited the same chunks as a new traversal, in
+    /// another order. The default [`exits`](TraversalPolicy::exits) are not
+    /// of that kind, as they depend on the way that first led to a chunk:
+    /// the two can then differ by a few chunks.
+    #[inline]
+    pub fn extend_each(
+        &mut self,
+        grown: &[IVec3],
+        policy: &impl TraversalPolicy,
+        mut visit: impl FnMut(Visit),
+    ) -> bool {
+        let (visited, rejected) = self.marks;
+        if visited == 0 || self.shrunk || grown.iter().any(|c| self.missed_seeds.contains(c)) {
+            return false;
+        }
+        let accumulate = policy.accumulate_entries();
+        let nodes = &mut self.nodes;
+        let (queue, again) = (&mut self.queue, &mut self.again);
+        again.clear();
+        for &chunk in grown {
+            let Some(n) = nodes.node(chunk) else {
+                continue;
+            };
+            let node = &mut nodes.state[n as usize];
+            if node.mark == visited {
+                again.push(n);
+                continue;
+            }
+            // Its neighbours may lead here. A new payload may let it in.
+            node.mark = 0;
+            for near in nodes.links[n as usize] {
+                if (nodes.state.get(near as usize)).is_some_and(|near| near.mark == visited) {
+                    again.push(near);
+                }
+            }
+        }
+        let Nodes {
+            chunk,
+            state,
+            links,
+            ..
+        } = nodes;
+        let order = policy
+            .face_order()
+            .map(|face| (face.index(), face.bit(), face.opposite().bit()));
+        let mut head = queue.len();
+        loop {
+            // Visited chunks with a new way out come before new chunks, which
+            // may still get more entry faces while they wait.
+            let h = if let Some(n) = again.pop() {
+                n as usize
+            } else if let Some(&n) = queue.get(head) {
+                head += 1;
+                visit(Visit {
+                    chunk: chunk[n as usize],
+                    payload: state[n as usize].payload,
+                });
+                n as usize
+            } else {
+                return true;
+            };
+            let (at, here) = (chunk[h], state[h]);
+            let exits = policy.exits_with(
+                at,
+                here.payload,
+                here.entered,
+                here.travelled,
+                Connectivity(here.mask),
+            );
+            for (face, bit, entry) in order {
+                if exits & bit == 0 {
+                    continue;
+                }
+                let next = links[h][face];
+                let travelled = here.travelled | bit;
+                if accumulate
+                    && let Some(node) = state.get_mut(next as usize)
+                    && node.mark == visited
+                    && (node.queued as usize) < head
+                {
+                    // 0: a seed that could be left by every face.
+                    if node.entered != 0 && node.entered & entry == 0 {
+                        node.entered |= entry;
+                        node.travelled |= travelled;
+                        again.push(next);
+                    }
+                    continue;
+                }
+                reach(
+                    policy, chunk, state, queue, next, head, entry, travelled, accumulate, visited,
+                    rejected,
+                );
             }
         }
     }
@@ -668,7 +789,14 @@ impl Nodes {
 
     /// Stores a mask; `payload` `None` keeps the chunk's payload (0 when
     /// new). A new chunk is linked to its loaded neighbours both ways.
-    fn set(&mut self, c: IVec3, connectivity: Connectivity, payload: Option<u32>) {
+    /// Whether a node marked `visited` lost openings.
+    fn set(
+        &mut self,
+        c: IVec3,
+        connectivity: Connectivity,
+        payload: Option<u32>,
+        visited: u32,
+    ) -> bool {
         let (at, place) = brick_of(c);
         let brick = match self.bricks.get(&at) {
             Some(&brick) => brick,
@@ -677,11 +805,12 @@ impl Nodes {
         let n = brick * BRICK as u32 + place;
         if self.held_node(brick, place).is_some() {
             let state = &mut self.state[n as usize];
+            let lost = state.mask & !connectivity.0 != 0;
             state.mask = connectivity.0;
             if let Some(payload) = payload {
                 state.payload = payload;
             }
-            return;
+            return lost && state.mark == visited;
         }
         let mut near = [NO_NODE; 6];
         for face in Face::ALL {
@@ -705,12 +834,14 @@ impl Nodes {
             ..NodeState::default()
         };
         self.links[n as usize] = near;
+        false
     }
 
-    /// Removes a chunk, if it is there, and unlinks its neighbours.
-    fn remove(&mut self, c: IVec3) {
+    /// Removes a chunk, if it is there, and unlinks its neighbours. Whether
+    /// it was marked `visited`.
+    fn remove(&mut self, c: IVec3, visited: u32) -> bool {
         let Some(n) = self.node(c) else {
-            return;
+            return false;
         };
         for face in Face::ALL {
             let m = self.links[n as usize][face.index()];
@@ -727,6 +858,7 @@ impl Nodes {
             self.bricks.remove(&at);
             self.free.push(brick);
         }
+        self.state[n as usize].mark == visited
     }
 }
 

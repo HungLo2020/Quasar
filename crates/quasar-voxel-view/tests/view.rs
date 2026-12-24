@@ -791,3 +791,96 @@ fn every_viewer_gets_its_nearest_chunks_first() {
     let plan = planner.plan(16, &viewers, &[]);
     assert_eq!(plan.load[..2], [IVec3::ZERO, IVec3::new(10, 0, 0)]);
 }
+
+/// A view that keeps its chunks while more of the world arrives: away from
+/// `camera` only, and every way into a chunk counts.
+struct Keeps {
+    camera: IVec3,
+}
+impl TraversalPolicy for Keeps {
+    fn admit(&self, chunk: IVec3) -> bool {
+        // A few that are out of sight.
+        chunk.x.rem_euclid(5) != 3 || chunk.y.rem_euclid(3) != 1
+    }
+    fn accumulate_entries(&self) -> bool {
+        true
+    }
+    fn exits(&self, chunk: IVec3, entered: u8, _: u8, connectivity: Connectivity) -> u8 {
+        let away = |face: &Face| ((chunk - self.camera) * face.normal()).element_sum() >= 0;
+        let away = Face::ALL.into_iter().filter(away);
+        standard_exits(entered, 0, connectivity, true) & away.fold(0, |all, face| all | face.bit())
+    }
+}
+
+#[test]
+fn an_extended_traversal_visits_what_a_new_one_would() {
+    let mut rng = quasar_core::Rng::seed_from_u64(348);
+    let camera = IVec3::new(4, 4, 4);
+    let policy = Keeps { camera };
+    let (mut late, mut most) = (0, 0);
+    for _ in 0..40 {
+        let mut graph = VisibilityGraph::new();
+        let mut masks = std::collections::HashMap::new();
+        graph.set(camera, Connectivity::ALL);
+        let mut seen: Vec<_> = graph.traverse(camera, &policy);
+        for _ in 0..60 {
+            // Chunks arrive, some shut at first, and open up bit by bit.
+            let mut grown = Vec::new();
+            for _ in 0..rng.range_u32(1..100) {
+                let chunk = IVec3::from_array([0; 3].map(|_| rng.range_u32(0..9) as i32));
+                if chunk == camera {
+                    continue;
+                }
+                let mask: &mut Connectivity = masks.entry(chunk).or_default();
+                mask.0 |= (rng.next_u32() & rng.next_u32()) as u16 & 0x7fff;
+                graph.set(chunk, *mask);
+                grown.push(chunk);
+            }
+            let before = seen.len();
+            assert!(graph.extend_each(&grown, &policy, |visit| seen.push(visit.chunk)));
+            late += seen.len() - before;
+            assert!(seen.iter().all(|&c| graph.reach(c) == Reach::Visited));
+            let mut new = VisibilityGraph::new();
+            new.set(camera, Connectivity::ALL);
+            masks.iter().for_each(|(&c, &m)| new.set(c, m));
+            let sorted = |chunks: &[IVec3]| {
+                let mut chunks: Vec<_> = chunks.iter().map(|c| c.to_array()).collect();
+                chunks.sort_unstable();
+                chunks
+            };
+            assert_eq!(sorted(&seen), sorted(&new.traverse(camera, &policy)));
+        }
+        most = most.max(seen.len());
+    }
+    assert!(late > 5000 && most > 300, "{late} {most}");
+}
+
+#[test]
+fn a_traversal_is_not_extended_when_it_can_no_longer_be_right() {
+    let row = |x| IVec3::new(x, 0, 0);
+    let policy = Keeps { camera: row(0) };
+    let none = |_: Visit| panic!("nothing to visit");
+    let mut graph = VisibilityGraph::new();
+    assert!(!graph.extend_each(&[], &policy, none));
+    for x in [0, 1, 2, 7] {
+        graph.set(row(x), Connectivity::ALL);
+    }
+    graph.traverse(row(0), &policy);
+    assert!(graph.extend_each(&[row(1), row(50)], &policy, none));
+    // Not visited: it may shrink or go.
+    graph.set(row(7), Connectivity::NONE);
+    graph.remove(row(7));
+    assert!(graph.extend_each(&[], &policy, none));
+    // A visited one may not.
+    graph.set(row(2), Connectivity::NONE);
+    assert!(!graph.extend_each(&[row(2)], &policy, none));
+    graph.traverse(row(0), &policy);
+    graph.remove(row(2));
+    graph.set(row(2), Connectivity::ALL);
+    assert!(!graph.extend_each(&[row(2)], &policy, none));
+    // Where the camera is arrives last.
+    graph.remove(row(0));
+    assert!(graph.traverse(row(0), &policy).is_empty());
+    graph.set(row(0), Connectivity::ALL);
+    assert!(!graph.extend_each(&[row(0)], &policy, none));
+}
