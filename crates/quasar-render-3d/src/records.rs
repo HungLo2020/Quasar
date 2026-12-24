@@ -331,7 +331,7 @@ pub struct RecordPass {
 
 /// Attachment formats of a render pass, for drawing into one the game
 /// opened itself ([`RecordRenderer::draw`]).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct PassFormats {
     pub colors: Vec<TextureFormat>,
     pub depth: Option<TextureFormat>,

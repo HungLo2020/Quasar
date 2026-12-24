@@ -8,6 +8,7 @@ use quasar_voxel::{
     BlockCatalog, BlockDef, ChunkLayout, Cube16, Face, GridId, GridTransform, LightBrick, Snapshot,
 };
 use quasar_voxel_mesh::*;
+use vulkanic_gal::*;
 
 const SIZE: u32 = 128;
 const GRID: GridId = GridId(3);
@@ -349,13 +350,7 @@ fn new_light_needs_no_new_geometry_and_merged_faces_show_every_cell() {
 /// What is seen straight down from high above `x`, `z` on a floor of light
 /// levels: (block light, sky light) there.
 fn seen_from_above(gpu: &Gpu, renderer: &mut VoxelRenderer, at: DVec3) -> [u8; 3] {
-    let camera = VoxelCamera::looking(
-        at + DVec3::Y * 4.0,
-        -Vec3::Y,
-        Vec3::Z,
-        quasar_math::perspective(0.1, 1.0, 0.1, 100.0).unwrap(),
-    )
-    .unwrap();
+    let camera = above(at);
     let options = VoxelPassOptions {
         programs: Some(VoxelPrograms {
             layers: [Some(SHOW_SPOT.to_string()), None, None],
@@ -372,8 +367,17 @@ fn seen_from_above(gpu: &Gpu, renderer: &mut VoxelRenderer, at: DVec3) -> [u8; 3
     });
     let rgba = image.unwrap().rgba;
     renderer.wait_and_retire(gpu).unwrap();
+    middle(&rgba)
+}
+
+fn middle(rgba: &[u8]) -> [u8; 3] {
     let i = (8 * 16 + 8) * 4;
     [rgba[i], rgba[i + 1], rgba[i + 2]]
+}
+
+fn above(at: DVec3) -> VoxelCamera {
+    let projection = quasar_math::perspective(0.1, 1.0, 0.1, 100.0).unwrap();
+    VoxelCamera::looking(at + DVec3::Y * 4.0, -Vec3::Y, Vec3::Z, projection).unwrap()
 }
 
 #[test]
@@ -439,6 +443,43 @@ fn grids_light_and_shade_each_other_where_they_are() {
     // The lamp is 6 cells up: 6 of 15 levels, and a third of the sky.
     let under = look(&mut renderer, spot);
     assert!(near(under, [102, 85, 102]), "{under:?}");
+    // Draws that wait keep the ship where it was when they were prepared.
+    let mut waiting = Vec::new();
+    for at in [DVec3::ZERO, DVec3::X * 20.0] {
+        place(&mut renderer, at, DQuat::IDENTITY);
+        let camera = above(spot);
+        let mut pass = VoxelGeometryPass::new("waits", camera);
+        pass.layers[0] = Some(VoxelProgram::wgsl(SHOW_SPOT));
+        let formats = PassFormats {
+            colors: vec![TextureFormat::Rgba8Unorm],
+            depth: None,
+            samples: 1,
+        };
+        let mut encoder = gpu.encoder("uploads");
+        let draws = renderer.prepare_draws(&gpu, &mut encoder, &pass, &formats);
+        gpu.queue.submit([encoder.finish()]);
+        waiting.push(draws.unwrap());
+    }
+    assert_eq!(look(&mut renderer, spot), [0, 255, 0]);
+    let mut shown = waiting.into_iter().map(|draws| {
+        let target = OffscreenTarget::new(&gpu, 16, 16).unwrap();
+        let image = target.render(&gpu, |gpu, target| {
+            let mut encoder = gpu.encoder("waited");
+            draws.draw(&mut encoder.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &target.color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations::default(),
+                })],
+                ..Default::default()
+            }));
+            Ok(vec![encoder.finish()])
+        });
+        middle(&image.unwrap().rgba)
+    });
+    assert_eq!(shown.next(), Some(under));
+    assert_eq!(shown.next(), Some([0, 255, 0]));
     // It moves along without new light, a part of a cell at a time.
     place(&mut renderer, DVec3::new(-0.5, 0.0, 0.0), DQuat::IDENTITY);
     let moved = look(&mut renderer, spot);

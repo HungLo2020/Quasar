@@ -21,7 +21,8 @@ struct GridData {
     look: vec4<f32>,
     // Light of other grids: its own number among those whose light counts
     // everywhere (it has that in its cells), the number of one that only
-    // counts here (each 0 for none), and how many count everywhere.
+    // counts here (each 0 for none), how many count everywhere, and where
+    // all of them begin in `cell_lights`.
     light: vec4<u32>,
 };
 struct MaterialRecord {
@@ -206,7 +207,7 @@ fn with_cell_light(v: VertexOutput, at: vec3<f32>) -> VertexOutput {
     return out;
 }
 
-// Where a reach (`VoxelRenderer::set_light_reaches`) begins in `cell_lights`,
+// Where a reach (`VoxelRenderer::set_light_reaches`) begins after `first`,
 // and what it has there: three rows that take a place relative to the camera
 // to cells of the box, the way to the sky (0 for no shade), the chunks along
 // each side with the cells along a chunk's edge, and where the table with
@@ -220,9 +221,9 @@ fn reach_row(first: u32) -> vec4<f32> {
 
 // What another grid makes of the light at `position`: red, green and blue
 // from its lamps, and how much of the sky's light is left.
-fn reach_light(number: u32, position: vec3<f32>) -> vec4<f32> {
+fn reach_light(first: u32, number: u32, position: vec3<f32>) -> vec4<f32> {
     let none = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    let at = REACH_FIRST + (number - 1u) * REACH_WORDS;
+    let at = first + REACH_FIRST + (number - 1u) * REACH_WORDS;
     let p = vec4<f32>(position, 1.0);
     var q = vec3<f32>(dot(reach_row(at), p), dot(reach_row(at + 4u), p), dot(reach_row(at + 8u), p));
     let chunks = vec3<i32>(i32(cell_lights[at + 16u]), i32(cell_lights[at + 17u]), i32(cell_lights[at + 18u]));
@@ -282,12 +283,12 @@ fn surface_light(in: VertexOutput, normal: vec3<f32>) -> vec4<f32> {
     var shade = 0.0;
     for (var i = 1u; i <= others.z; i++) {
         if (i == others.x) { continue; }
-        let more = reach_light(i, position);
+        let more = reach_light(others.w, i, position);
         lamps = max(lamps, more.rgb);
         shade += 1.0 - more.a;
     }
     if (others.y != 0u) {
-        let more = reach_light(others.y, position);
+        let more = reach_light(others.w, others.y, position);
         lamps = max(lamps, more.rgb);
         shade += 1.0 - more.a;
     }

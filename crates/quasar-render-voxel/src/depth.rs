@@ -1,7 +1,7 @@
 //! The depth-only pass, for shadow maps.
 use crate::batch::{Recorder, Runs};
 use crate::pipelines::PassKind;
-use crate::{PreparedVoxels, VoxelRenderer, VoxelShading, VoxelStats};
+use crate::{PreparedVoxels, QuadIndices, VoxelRenderer, VoxelShading, VoxelStats};
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{DMat4, DVec3, Frustum};
 use quasar_voxel::Layer;
@@ -68,7 +68,9 @@ impl VoxelRenderer {
             self.pipeline(gpu, stream, PassKind::Depth)?;
         }
         let runs = Runs::new(visible.iter().map(|r| ((), r)));
-        self.upload_runs(gpu, &mut encoder, &runs)?;
+        let quads = QuadIndices::default();
+        let args = self.upload_runs(gpu, &mut encoder, &runs, quads)?;
+        runs.count(args.as_ref(), &mut stats);
         let groups = self.run_groups(gpu, &runs);
         {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
@@ -91,7 +93,9 @@ impl VoxelRenderer {
             let mut recorder = Recorder::new(&mut pass);
             for (run, group) in runs.runs.iter().zip(&groups) {
                 let pipeline = &self.pipelines[&(run.stream, PassKind::Depth)];
-                self.record_run(&mut recorder, pipeline, group, &runs, run, &mut stats);
+                let indices = self.index_buffer(run.stream, run.page, quads);
+                recorder.state(pipeline, group, indices);
+                recorder.run(&runs, run, args.as_ref());
             }
         }
         Ok(PreparedVoxels {

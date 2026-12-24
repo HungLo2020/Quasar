@@ -1,5 +1,6 @@
 //! Light per cell for uploaded geometry ([`VoxelRenderer::set_chunk_light`])
 //! and for other grids ([`VoxelRenderer::set_light_reaches`]).
+use crate::view::View;
 use crate::{ChunkKey, VoxelRenderer};
 use quasar_frame::{Gpu, GraphicsResult, error};
 use quasar_math::{DMat3, DVec3, IVec3, Vec3};
@@ -24,7 +25,7 @@ pub struct LightReach {
     pub sky: Option<Vec3>,
 }
 
-/// Room before the light of the chunks, in words: how many reaches there
+/// Room for what a view needs besides the light of the chunks, in words: how many reaches there
 /// are, those (`reach_light` in voxel.wgsl), and their tables of chunks.
 const HEAD: u32 = 1 << 16;
 const REACH_FIRST: usize = 4;
@@ -74,8 +75,9 @@ impl CellLights {
         slot.map_or([0; 2], |s| [s.first + 1, s.edge])
     }
 
-    /// `GridData::light` in voxel.wgsl.
-    pub(crate) fn numbers(&self, grid: GridId) -> [u32; 4] {
+    /// `GridData::light` in voxel.wgsl, when the [head](Self::head) begins at
+    /// word `reaches`.
+    pub(crate) fn numbers(&self, grid: GridId, reaches: u32) -> [u32; 4] {
         if self.reaches.is_empty() {
             return [0; 4];
         }
@@ -85,7 +87,7 @@ impl CellLights {
         };
         let all = self.reaches.iter().filter(|r| r.on.is_none()).count();
         let own = number(&|r| r.on.is_none() && r.of == grid);
-        [own, number(&|r| r.on == Some(grid)), all as u32, 0]
+        [own, number(&|r| r.on == Some(grid)), all as u32, reaches]
     }
 
     fn look_up(&mut self) {
@@ -112,11 +114,12 @@ impl CellLights {
         self.tables_old = false;
     }
 
-    /// The words before the light of the chunks, for a camera at `camera`;
-    /// nothing if no grid's light counts on others.
+    /// The words from `first` on that tell what [reaches](LightReach) others,
+    /// for a camera at `camera`; nothing if no grid's light does.
     pub(crate) fn head(
         &mut self,
         camera: DVec3,
+        first: u32,
         place: impl Fn(GridId) -> Option<(GridTransform, f64)>,
     ) -> Vec<u32> {
         if self.reaches.is_empty() {
@@ -148,7 +151,7 @@ impl CellLights {
             out[12..15].copy_from_slice(&sky.to_array().map(f32::to_bits));
             out[16..19].copy_from_slice(&size.to_array().map(|v| v as u32));
             out[19] = edge;
-            out[20] = tables as u32 + start;
+            out[20] = first + tables as u32 + start;
         }
         head
     }
@@ -201,6 +204,27 @@ impl CellLights {
 }
 
 impl VoxelRenderer {
+    /// Gives the view of the pass room for its [head](CellLights::head), if it
+    /// needs one. The first view has that before the light of the chunks.
+    /// Returns whether the buffer is another one now.
+    pub(crate) fn make_room_for_reaches(&mut self, gpu: &Gpu) -> GraphicsResult<bool> {
+        let lights = &mut self.cell_lights;
+        if lights.reaches.is_empty() || self.view.reaches.is_some() && lights.end >= HEAD {
+            return Ok(false);
+        }
+        let had = lights.buffer.clone();
+        let mut end = lights.end.max(HEAD);
+        if self.view.reaches.is_none() {
+            lights.make_room(gpu, end.saturating_add(HEAD))?;
+            View::own(&mut self.view).reaches = Some(end);
+            end += HEAD;
+        } else {
+            lights.make_room(gpu, end)?;
+        }
+        lights.end = end;
+        Ok(had != lights.buffer)
+    }
+
     /// Lights the geometry of `key` by the cells of `light`, instead of the
     /// light that was baked into it when it was meshed. New light is only
     /// this call: the geometry stays as it is, so light can follow a grid

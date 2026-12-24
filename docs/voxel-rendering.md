@@ -187,9 +187,9 @@ A pass with an `order` or `sequence` is cached under its `label`: while the list
 programs stay the same, the next pass with that label reuses its draws. Chunks outside the list can
 come and go meanwhile. If all programs of a `sequence` set `any_order`, a few steps or chunks that
 changed are replaced and the rest is kept, which pays off while a world streams. List one layer
-after another for that. Give each pass in a frame its own label. Passes with `face_groups` depend on the camera and are not cached. Both lists are
-`Arc` slices that the renderer shares instead of copying. Clone the same `Arc` into the pass while
-your list stays the same.
+after another for that. Give each pass in a frame its own label. Passes with `face_groups` depend on
+the camera and are not cached. Both lists are `Arc` slices that the renderer shares instead of
+copying. Clone the same `Arc` into the pass while your list stays the same.
 
 By default a pass culls against its camera and sorts translucent chunks. Set `order` or
 `sequence` to control exactly what is drawn and when. `EncodedLayer::with_variant` splits a
@@ -221,6 +221,42 @@ fn draw_solid(pass: &mut VoxelGeometryPass, visible: &[(ChunkKey, VariantSet)]) 
 
 `encode_pass` does the same as `prepare_pass` in a command encoder that your game already
 has open, so a pass in the middle of your frame needs no command buffer of its own.
+
+To draw voxels into a render pass that other things share, split it in two: `prepare_draws` does
+the uploads before the render pass, and `PreparedDraws::draw` draws inside it. Prepare all the
+voxels that the render pass gets before you open it:
+
+```rust
+use quasar_frame::GraphicsResult;
+use quasar_render_graph::FrameRecorder;
+use quasar_render_voxel::{PassFormats, VoxelGeometryPass, VoxelRenderer};
+
+fn draw_world(
+    frame: &mut FrameRecorder<'_>,
+    voxels: &mut VoxelRenderer,
+    solid: &VoxelGeometryPass,
+    water: &VoxelGeometryPass,
+) -> GraphicsResult<()> {
+    let gpu = frame.gpu;
+    let formats = PassFormats {
+        colors: vec![frame.info().format],
+        depth: frame.info().depth.as_ref().map(|depth| depth.texture().format()),
+        samples: 1,
+    };
+    let solid = voxels.prepare_draws(gpu, frame.encoder(), solid, &formats)?;
+    let water = voxels.prepare_draws(gpu, frame.encoder(), water, &formats)?;
+    if let Some(pass) = frame.pass()? {
+        solid.draw(pass);
+        // Models can go here, in the same render pass.
+        water.draw(pass);
+    }
+    Ok(())
+}
+```
+
+The formats are those of the open render pass, which may also have a stencil or several samples.
+The targets in the `VoxelGeometryPass` are not used. Upload and remove chunks before the first
+`prepare_draws` or after the last `draw`.
 
 Call `ProgramSource::shared` on programs that you use every frame, so that their source is
 hashed only once.

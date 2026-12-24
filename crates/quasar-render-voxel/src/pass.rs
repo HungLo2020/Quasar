@@ -8,12 +8,13 @@
 use crate::batch::{Recorder, Runs};
 use crate::color::faces_origin;
 use crate::upload::class_code;
+use crate::view::View;
 use crate::{
     ChunkKey, DEPTH_FORMAT, ELEMENT_BYTES, EncodedVoxels, PreparedVoxels, QuadIndices,
-    STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED, VariantSet, VoxelCamera, VoxelRenderer,
-    VoxelShading, VoxelStats,
+    STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED, STREAM_SMOOTH, VariantSet, VoxelCamera,
+    VoxelRenderer, VoxelShading, VoxelStats,
 };
-use quasar_frame::{Gpu, GraphicsResult, ProgramInterface, error};
+use quasar_frame::{BlocksInUse, BoundProgram, Gpu, GraphicsResult, ProgramInterface, error};
 use quasar_math::{DVec3, Frustum};
 use quasar_voxel::{Face as VoxelFace, FxHashMap, Layer};
 use quasar_voxel_view::DrawRecord;
@@ -22,9 +23,11 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use vulkanic_gal::*;
 
-/// Shader sources and colour attachments shared with
+/// Shader sources, colour attachments and their formats shared with
 /// [`RecordRenderer`](quasar_render_3d::RecordRenderer).
-pub use quasar_render_3d::{PassSampler, PassTarget, ProgramBindings, ProgramSource, SharedSource};
+pub use quasar_render_3d::{
+    PassFormats, PassSampler, PassTarget, ProgramBindings, ProgramSource, SharedSource,
+};
 
 /// One layer's program and render state in a [`VoxelGeometryPass`].
 ///
@@ -364,6 +367,65 @@ fn skips_facing(pass: &VoxelGeometryPass, program: &VoxelProgram) -> bool {
     pass.face_groups && program.cull == Some(Face::Back)
 }
 
+/// Voxels that are ready to be drawn into a render pass
+/// ([`VoxelRenderer::prepare_draws`]). They keep buffers of the renderer, which
+/// a later pass uses again once they are drawn or dropped.
+#[must_use = "nothing shows until they are drawn"]
+pub struct PreparedDraws {
+    pub stats: VoxelStats,
+    /// Like [`PreparedVoxels::submission`].
+    pub submission: u64,
+    runs: Arc<Runs<usize>>,
+    args: Option<Buffer>,
+    /// The renderer's own group, for each run.
+    groups: Vec<BindGroup>,
+    /// By program and stream.
+    pipelines: HashMap<(usize, u8), RenderPipeline>,
+    /// Groups from the pass, for all programs, and then those of each one.
+    given: Vec<BindGroup>,
+    bound: Vec<Option<Arc<BoundProgram>>>,
+    /// Indices of quads, and of each page of smooth geometry.
+    quads: Buffer,
+    smooth: Vec<Buffer>,
+    blocks: Option<BlocksInUse>,
+    _view: Arc<View>,
+}
+
+impl PreparedDraws {
+    /// Draws them into `pass`, over what is there. Its viewport and scissor
+    /// rectangle count, and its pipeline, bind groups and index buffer are
+    /// others afterwards.
+    pub fn draw(self, pass: &mut RenderPass<'_>) {
+        for (index, group) in (1..).zip(&self.given) {
+            pass.set_bind_group(index, group, &[]);
+        }
+        let first = 1 + self.given.len() as u32;
+        let mut recorder = Recorder::new(pass);
+        let mut set: Vec<Option<&(BindGroup, Vec<DynamicOffset>)>> = Vec::new();
+        for (run, group) in self.runs.runs.iter().zip(&self.groups) {
+            if let Some(bound) = &self.bound[run.program] {
+                let own = &bound.groups;
+                set.resize(set.len().max(own.len()), None);
+                for (index, (group, set)) in (first..).zip(own.iter().zip(&mut set)) {
+                    if set.replace(group) != Some(group) {
+                        recorder.pass.set_bind_group(index, &group.0, &group.1);
+                    }
+                }
+            }
+            let indices = match run.stream {
+                STREAM_SMOOTH => &self.smooth[run.page as usize],
+                _ => &self.quads,
+            };
+            let pipeline = &self.pipelines[&(run.program, run.stream)];
+            recorder.state(pipeline, group, indices);
+            recorder.run(&self.runs, run, self.args.as_ref());
+        }
+        if let Some(blocks) = self.blocks {
+            pass.on_submitted_work_done(move || drop(blocks));
+        }
+    }
+}
+
 /// Compiled modules of one program.
 pub(crate) struct ProgramModules {
     vertex: ShaderModule,
@@ -387,8 +449,7 @@ pub(crate) struct ProgramPipelineKey {
     depth_write: bool,
     depth_compare: CompareFunction,
     cull: Option<Face>,
-    targets: Vec<TextureFormat>,
-    depth: bool,
+    formats: PassFormats,
     groups: Vec<BindGroupLayout>,
 }
 
@@ -501,6 +562,7 @@ impl VoxelRenderer {
         program: &VoxelProgram,
         module_key: u64,
         pass: &VoxelGeometryPass,
+        formats: &PassFormats,
         bound: Option<usize>,
     ) -> GraphicsResult<RenderPipeline> {
         let given = pass.bind_groups.iter().map(|(layout, _)| layout);
@@ -514,15 +576,14 @@ impl VoxelRenderer {
             depth_write: program.depth_write,
             depth_compare: program.depth_compare,
             cull: program.cull,
-            targets: pass.targets.iter().map(|t| t.format).collect(),
-            depth: pass.depth.is_some(),
+            formats: formats.clone(),
             groups,
         };
         if let Some(pipeline) = self.pass_pipelines.get(&key) {
             return Ok(pipeline.clone());
         }
         let modules = &self.pass_modules[&module_key];
-        if modules.wgsl && !modules.fs_program && pass.targets.len() > 1 {
+        if modules.wgsl && !modules.fs_program && formats.colors.len() > 1 {
             return Err(error(
                 "VoxelProgram: extra colour targets need a fs_program to write them",
             ));
@@ -547,13 +608,13 @@ impl VoxelRenderer {
         } else {
             "fs_main"
         };
-        let targets: Vec<Option<ColorTargetState>> = pass
-            .targets
+        let targets: Vec<Option<ColorTargetState>> = formats
+            .colors
             .iter()
             .enumerate()
-            .map(|(i, target)| {
+            .map(|(i, format)| {
                 Some(ColorTargetState {
-                    format: target.format,
+                    format: *format,
                     blend: program.blend.get(i).copied().flatten(),
                     write_mask: ColorWrites::ALL,
                 })
@@ -589,14 +650,17 @@ impl VoxelRenderer {
                     front_face: FrontFace::Ccw,
                     ..Default::default()
                 },
-                depth_stencil: pass.depth.as_ref().map(|_| DepthStencilState {
-                    format: DEPTH_FORMAT,
+                depth_stencil: formats.depth.map(|format| DepthStencilState {
+                    format,
                     depth_write_enabled: Some(program.depth_write),
                     depth_compare: Some(program.depth_compare),
                     stencil: Default::default(),
                     bias: DepthBiasState::default(),
                 }),
-                multisample: Default::default(),
+                multisample: MultisampleState {
+                    count: formats.samples,
+                    ..Default::default()
+                },
                 fragment: modules.fragment.as_ref().map(|module| FragmentState {
                     module,
                     entry_point: Some(fragment_entry),
@@ -654,16 +718,79 @@ impl VoxelRenderer {
         self.prepare_with(gpu, |this| this.encode_pass_inner(gpu, encoder, pass))
     }
 
+    /// [`encode_pass`](Self::encode_pass) in two halves, for voxels that share
+    /// a render pass with other things. This one does all that has to come
+    /// before the render pass; [`PreparedDraws::draw`] draws into it. Its
+    /// attachments have `formats`, and `pass.targets` and `pass.depth` count
+    /// for nothing.
+    ///
+    /// Prepare as many as the render pass gets, each with its camera, and draw
+    /// them in any order. Don't upload or remove chunks until the last of them
+    /// is drawn. `encoder` gets the uploads, so submit it no later than the
+    /// render pass. Quads of translucent chunks are sorted for the camera of
+    /// the pass that was prepared last.
+    pub fn prepare_draws(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        pass: &VoxelGeometryPass,
+        formats: &PassFormats,
+    ) -> GraphicsResult<PreparedDraws> {
+        self.prepare_with(gpu, |this| {
+            this.prepare_draws_inner(gpu, encoder, pass, formats)
+        })
+    }
+
     fn encode_pass_inner(
         &mut self,
         gpu: &Gpu,
         encoder: &mut CommandEncoder,
         pass: &VoxelGeometryPass,
     ) -> GraphicsResult<EncodedVoxels> {
-        if pass.targets.len() > 8 {
+        let formats = PassFormats {
+            colors: pass.targets.iter().map(|t| t.format).collect(),
+            depth: pass.depth.is_some().then_some(DEPTH_FORMAT),
+            samples: 1,
+        };
+        let draws = self.prepare_draws_inner(gpu, encoder, pass, &formats)?;
+        let encoded = EncodedVoxels {
+            stats: draws.stats,
+            submission: draws.submission,
+        };
+        let colors: Vec<_> = pass.targets.iter().map(|t| Some(t.attachment())).collect();
+        draws.draw(&mut encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some(&pass.label),
+            color_attachments: &colors,
+            depth_stencil_attachment: pass.depth.as_ref().map(|(view, clear)| {
+                RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(Operations {
+                        load: if *clear {
+                            LoadOp::Clear(1.0)
+                        } else {
+                            LoadOp::Load
+                        },
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }
+            }),
+            ..Default::default()
+        }));
+        Ok(encoded)
+    }
+
+    fn prepare_draws_inner(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        pass: &VoxelGeometryPass,
+        formats: &PassFormats,
+    ) -> GraphicsResult<PreparedDraws> {
+        if formats.colors.len() > 8 {
             return Err(error("VoxelGeometryPass: at most 8 colour targets"));
         }
-        if pass.targets.is_empty() && pass.depth.is_none() {
+        if formats.colors.is_empty() && formats.depth.is_none() {
             return Err(error("VoxelGeometryPass: needs a colour or depth target"));
         }
         let most = gpu.device.limits().max_bind_groups as usize - 1;
@@ -690,17 +817,16 @@ impl VoxelRenderer {
         self.upload_orders(gpu, encoder);
         self.write_frame(gpu, encoder, origin, vp, None, &pass.shading)?;
         let mut listed = ordered.then(|| self.take_listed(&pass.label));
-        let mut culled;
         let runs = if let Some(listed) = &mut listed {
-            self.list(gpu, pass, &programs, origin, listed, &mut stats);
-            &mut listed.runs
+            self.list(gpu, encoder, pass, &programs, listed, &mut stats);
+            listed.runs.clone()
         } else {
-            culled = self.culled_draws(pass, &programs, origin, &Frustum::new(vp), &mut stats);
-            &mut culled
+            let frustum = Frustum::new(vp);
+            Arc::new(self.culled_draws(pass, &programs, origin, &frustum, &mut stats))
         };
-        runs.quad_indices = pass.quad_indices;
+        let quads = pass.quad_indices;
         // Modules and pipelines for every (program, stream) drawn.
-        let depth_only = pass.targets.is_empty();
+        let depth_only = formats.colors.is_empty();
         let modules = &programs.modules;
         let missing = modules
             .iter()
@@ -744,63 +870,34 @@ impl VoxelRenderer {
             let modules = modules[run.program];
             let bound = bound[run.program];
             let program = program.program;
-            let pipeline =
-                self.pass_pipeline(gpu, run.stream, layer, program, modules, pass, bound)?;
+            let pipeline = self.pass_pipeline(
+                gpu, run.stream, layer, program, modules, pass, formats, bound,
+            )?;
             pipelines.insert((run.program, run.stream), pipeline);
         }
-        self.upload_runs(gpu, encoder, runs)?;
-        let groups = self.run_groups(gpu, runs);
-        {
-            let colors: Vec<_> = pass.targets.iter().map(|t| Some(t.attachment())).collect();
-            let mut render = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some(&pass.label),
-                color_attachments: &colors,
-                depth_stencil_attachment: pass.depth.as_ref().map(|(view, clear)| {
-                    RenderPassDepthStencilAttachment {
-                        view,
-                        depth_ops: Some(Operations {
-                            load: if *clear {
-                                LoadOp::Clear(1.0)
-                            } else {
-                                LoadOp::Load
-                            },
-                            store: StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }
-                }),
-                ..Default::default()
-            });
-            for (index, (_, group)) in (1..).zip(&pass.bind_groups) {
-                render.set_bind_group(index, group, &[]);
-            }
-            let first = 1 + pass.bind_groups.len() as u32;
-            let mut recorder = Recorder::new(&mut render);
-            let mut set: Vec<Option<&(BindGroup, Vec<DynamicOffset>)>> = Vec::new();
-            for (run, group) in runs.runs.iter().zip(&groups) {
-                if let Some(bound) = bound[run.program] {
-                    let own = &self.pass_binder.bound(bound).groups;
-                    set.resize(set.len().max(own.len()), None);
-                    for (index, (group, set)) in (first..).zip(own.iter().zip(&mut set)) {
-                        if set.replace(group) != Some(group) {
-                            recorder.pass.set_bind_group(index, &group.0, &group.1);
-                        }
-                    }
-                }
-                let pipeline = &pipelines[&(run.program, run.stream)];
-                self.record_run(&mut recorder, pipeline, group, runs, run, &mut stats);
-            }
-            if let Some(blocks) = blocks {
-                render.on_submitted_work_done(move || drop(blocks));
-            }
-        }
+        let args = self.upload_runs(gpu, encoder, &runs, quads)?;
+        let groups = self.run_groups(gpu, &runs);
+        runs.count(args.as_ref(), &mut stats);
+        let bound = bound.iter();
+        let bound = bound.map(|at| Some(self.pass_binder.bound((*at)?).clone()));
+        let draws = PreparedDraws {
+            stats,
+            submission: self.frame,
+            args,
+            groups,
+            pipelines,
+            given: pass.bind_groups.iter().map(|(_, g)| g.clone()).collect(),
+            bound: bound.collect(),
+            quads: self.index_buffer(STREAM_PACKED, 0, quads).clone(),
+            smooth: self.streams[STREAM_SMOOTH as usize].buffers.clone(),
+            blocks,
+            _view: self.view.clone(),
+            runs,
+        };
         if let Some(listed) = listed {
             self.keep_listed(listed);
         }
-        Ok(EncodedVoxels {
-            stats,
-            submission: self.frame,
-        })
+        Ok(draws)
     }
 
     /// What a pass without an order draws: everything its camera can see,

@@ -1342,3 +1342,234 @@ fn a_kept_sequence_follows_what_changes() {
     assert!(renderer.page_count() > 2);
     assert!(reused * 10 > whole * 7, "{reused} of {whole}");
 }
+
+/// Passes with cameras, bindings and lists of their own are prepared one after
+/// the other and share a render pass. It looks as if each had its own.
+#[test]
+#[ignore = "requires Vulkan"]
+fn prepared_draws_share_a_render_pass() {
+    let gpu = Gpu::headless().unwrap();
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let depth = texture(&gpu, TextureFormat::Depth32Float);
+    let mut renderer = flat_renderer(&gpu, CullMode::Auto);
+    let chunks = [0, 1, 2, 3].map(|x| ChunkKey::new(GRID, IVec3::new(x, 0, 0)));
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    for (chunk, at) in chunks.iter().zip([0.0f32, 3.0, 6.0, 1.0]) {
+        let words = [at, at, 4.0, 0.0].map(f32::to_bits).to_vec();
+        let (min, max) = (Vec3::splat(-1.0), Vec3::splat(12.0));
+        let layers = [Layer::Opaque, Layer::Translucent]
+            .map(|layer| EncodedLayer::new(layer, words.clone(), 1, min, max));
+        renderer
+            .upload_encoded(&gpu, *chunk, place, &layers)
+            .unwrap();
+    }
+    let program = |any_order| VoxelProgram {
+        cull: None,
+        any_order,
+        ..VoxelProgram::wgsl(
+            "@group(1) @binding(0) var<uniform> tint: vec4<f32>;\n\
+             @fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> { return tint; }",
+        )
+    };
+    // The same label twice: the lists differ by a chunk, so what is kept of
+    // the first one is no longer right for the second.
+    let look = |right: f64, tint: [f32; 4], listed: &[usize]| {
+        let mut pass = VoxelGeometryPass::new("terrain", camera());
+        pass.camera.position.x += right;
+        pass.camera = VoxelCamera::looking(
+            pass.camera.position,
+            Vec3::Z,
+            Vec3::Y,
+            pass.camera.projection,
+        )
+        .unwrap();
+        pass.shading = unlit();
+        pass.layers[0] = Some(program(true));
+        let bytes: Vec<u8> = tint.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        pass.bindings.set_block(1, 0, &bytes);
+        let steps = listed.iter().map(|at| DrawStep {
+            chunk: chunks[*at],
+            layer: Layer::Opaque,
+            variants: VariantSet::ALL,
+        });
+        pass.sequence = Some(steps.collect());
+        pass
+    };
+    let mut sorted = look(1.0, [0.0, 0.0, 1.0, 1.0], &[]);
+    sorted.sequence = None;
+    sorted.layers = [None, None, Some(program(false))];
+    let mut passes = [
+        look(-3.0, [1.0, 0.0, 0.0, 1.0], &[0, 1, 2]),
+        look(4.0, [0.0, 1.0, 0.0, 1.0], &[0, 2]),
+        look(8.0, [1.0, 1.0, 0.0, 1.0], &[0, 3, 2]),
+        sorted,
+    ];
+    let clear = |encoder: &mut CommandEncoder| {
+        let mut nothing = VoxelGeometryPass::new("clear", camera());
+        nothing.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+        nothing.depth = Some((view(&depth), true));
+        let colors: Vec<_> = nothing
+            .targets
+            .iter()
+            .map(|t| Some(t.attachment()))
+            .collect();
+        drop(encoder.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &colors,
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &view(&depth),
+                depth_ops: Some(Operations {
+                    load: LoadOp::Clear(1.0),
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        }));
+    };
+    // The kept lists of the frames before are there from the second round on.
+    for round in 0..3 {
+        let mut encoder = gpu.encoder("clear");
+        clear(&mut encoder);
+        gpu.queue.submit([encoder.finish()]);
+        for pass in &mut passes {
+            pass.targets = vec![target(&color, None)];
+            pass.depth = Some((view(&depth), false));
+            run(&gpu, &mut renderer, pass);
+        }
+        let expected = quasar_frame::read_rgba(&gpu, &color).unwrap();
+
+        // One command buffer for all, each with a render pass of its own.
+        let mut encoder = gpu.encoder("apart");
+        clear(&mut encoder);
+        let mut apart = Vec::new();
+        for pass in &passes {
+            let encoded = renderer.encode_pass(&gpu, &mut encoder, pass).unwrap();
+            apart.push(draws(&encoded.stats));
+        }
+        gpu.queue.submit([encoder.finish()]);
+        let shown = quasar_frame::read_rgba(&gpu, &color).unwrap();
+        assert!(shown == expected, "{round}");
+        for (seen, what) in [
+            ([255, 0, 0], "red"),
+            ([0, 255, 0], "green"),
+            ([255, 255, 0], "yellow"),
+        ] {
+            let seen = expected.chunks(4).any(|p| p[..3] == seen);
+            assert!(seen, "{what} shows");
+        }
+
+        let mut encoder = gpu.encoder("together");
+        clear(&mut encoder);
+        let formats = PassFormats {
+            colors: vec![TextureFormat::Rgba8Unorm],
+            depth: Some(TextureFormat::Depth32Float),
+            samples: 1,
+        };
+        let prepared: Vec<PreparedDraws> = passes
+            .iter_mut()
+            .map(|pass| {
+                pass.targets.clear();
+                pass.depth = None;
+                (renderer.prepare_draws(&gpu, &mut encoder, pass, &formats)).unwrap()
+            })
+            .collect();
+        let together: Vec<usize> = prepared.iter().map(|p| draws(&p.stats)).collect();
+        assert_eq!(together, apart);
+        assert_eq!(together, [3, 2, 3, 4]);
+        {
+            let targets = [target(&color, None)];
+            let colors: Vec<_> = targets.iter().map(|t| Some(t.attachment())).collect();
+            let mut render = encoder.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &colors,
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &view(&depth),
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Load,
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            for draws in prepared {
+                draws.draw(&mut render);
+            }
+        }
+        gpu.queue.submit([encoder.finish()]);
+        let shared = quasar_frame::read_rgba(&gpu, &color).unwrap();
+        assert!(shared == expected, "{round}");
+        renderer.wait_and_retire(&gpu).unwrap();
+    }
+}
+
+/// A render pass of the game may have several samples and a stencil.
+#[test]
+#[ignore = "requires Vulkan"]
+fn prepared_draws_fit_other_formats() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = flat_renderer(&gpu, CullMode::Auto);
+    let layers = [square(Layer::Opaque, 0)];
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    renderer
+        .upload_encoded(&gpu, key(), place, &layers)
+        .unwrap();
+    let resolved = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let many = |format| {
+        gpu.device.create_texture(&TextureDescriptor {
+            label: None,
+            size: resolved.size(),
+            mip_level_count: 1,
+            sample_count: 4,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+    };
+    let formats = PassFormats {
+        colors: vec![TextureFormat::Rgba8Unorm],
+        depth: Some(TextureFormat::Depth24PlusStencil8),
+        samples: 4,
+    };
+    let color = view(&many(formats.colors[0]));
+    let depth = view(&many(formats.depth.unwrap()));
+    let mut pass = VoxelGeometryPass::new("many samples", camera());
+    pass.layers[0] = Some(paint("1.0, 0.0, 0.0, 1.0"));
+    let mut encoder = gpu.encoder("many samples");
+    let draws = renderer.prepare_draws(&gpu, &mut encoder, &pass, &formats);
+    let draws = draws.unwrap();
+    draws.draw(&mut encoder.begin_render_pass(&RenderPassDescriptor {
+        color_attachments: &[Some(RenderPassColorAttachment {
+            view: &color,
+            depth_slice: None,
+            resolve_target: Some(&view(&resolved)),
+            ops: Operations {
+                load: LoadOp::Clear(Color::BLACK),
+                store: StoreOp::Discard,
+            },
+        })],
+        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+            view: &depth,
+            depth_ops: Some(Operations {
+                load: LoadOp::Clear(1.0),
+                store: StoreOp::Discard,
+            }),
+            stencil_ops: Some(Operations {
+                load: LoadOp::Clear(0),
+                store: StoreOp::Discard,
+            }),
+        }),
+        ..Default::default()
+    }));
+    gpu.queue.submit([encoder.finish()]);
+    let rgba = quasar_frame::read_rgba(&gpu, &resolved).unwrap();
+    assert_eq!(pixel(&rgba, 32, 32), RED);
+
+    let nothing = PassFormats {
+        colors: Vec::new(),
+        depth: None,
+        samples: 1,
+    };
+    let mut encoder = gpu.encoder("nothing");
+    assert!((renderer.prepare_draws(&gpu, &mut encoder, &pass, &nothing)).is_err());
+}

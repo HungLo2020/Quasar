@@ -6,12 +6,12 @@ use crate::pass::{LAYERS, Programs};
 use crate::upload::{ChunkData, Class, class_code};
 use crate::{ChunkKey, DrawStep, VariantSet, VoxelGeometryPass, VoxelRenderer, VoxelStats};
 use quasar_frame::Gpu;
-use quasar_math::DVec3;
 use quasar_voxel::{Face as VoxelFace, FxHashMap, FxHasher, Layer};
 use quasar_voxel_view::DrawRecord;
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
 use std::sync::Arc;
+use vulkanic_gal::CommandEncoder;
 
 type FxHashSet<T> = HashSet<T, BuildHasherDefault<FxHasher>>;
 
@@ -27,7 +27,7 @@ pub(crate) struct Listed {
     /// only.
     once: bool,
     records: usize,
-    pub(crate) runs: Runs<usize>,
+    pub(crate) runs: Arc<Runs<usize>>,
 }
 
 /// Everything the draws of a pass in the game's order follow from.
@@ -195,9 +195,9 @@ impl VoxelRenderer {
     pub(crate) fn list(
         &self,
         gpu: &Gpu,
+        encoder: &mut CommandEncoder,
         pass: &VoxelGeometryPass,
         programs: &Programs<'_>,
-        origin: DVec3,
         listed: &mut Listed,
         stats: &mut VoxelStats,
     ) {
@@ -217,18 +217,25 @@ impl VoxelRenderer {
                 listed.from.sequence.clone_from(&pass.sequence);
                 stats.records = listed.records;
                 stats.reused_draws = listed.runs.draw_count() - added;
-                self.keep_args(gpu, &mut listed.runs);
+                if let Some(runs) = Arc::get_mut(&mut listed.runs) {
+                    self.keep_args(gpu, encoder, runs);
+                }
                 return;
             }
         }
-        listed.runs.clear();
+        // Draws that wait keep those they have.
+        if Arc::get_mut(&mut listed.runs).is_none() {
+            listed.runs = Arc::default();
+        }
+        let runs = Arc::get_mut(&mut listed.runs).expect("nothing else has it");
+        runs.clear();
         // Then a draw of a class can be anywhere among the others of the class.
         let layers = pass.sequence.as_deref().and_then(layers);
         let may_change = layers.is_some() && programs.any_order.iter().all(|any| *any);
         if may_change {
-            listed.runs.leave_room();
+            runs.leave_room();
         }
-        let any_camera = self.ordered_draws(pass, programs, origin, &mut listed.runs, stats);
+        let any_camera = self.ordered_draws(pass, programs, runs, stats);
         listed.records = stats.records;
         listed.once = !any_camera;
         if any_camera {
@@ -252,7 +259,7 @@ impl VoxelRenderer {
         if !is_same && layers(old) != layers(new) {
             return None;
         }
-        let mut patch = listed.runs.patch()?;
+        let mut patch = Arc::get_mut(&mut listed.runs)?.patch()?;
         // From here on, starting over is cheaper.
         let mut left = new.len() / 8 + LOOK_AHEAD;
         let (mut at_old, mut at_new) = (0, 0);
@@ -314,10 +321,10 @@ impl VoxelRenderer {
         &self,
         pass: &VoxelGeometryPass,
         programs: &Programs<'_>,
-        origin: DVec3,
         runs: &mut Runs<usize>,
         stats: &mut VoxelStats,
     ) -> bool {
+        let origin = pass.camera.position;
         let mut rank = [6u8; 6];
         for (at, face) in (0u8..).zip(pass.face_order) {
             rank[face.index()] = at;

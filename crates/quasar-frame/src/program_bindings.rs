@@ -675,7 +675,7 @@ impl ProgramBinder {
         Some(kept.at.1)
     }
 
-    pub fn bound(&self, index: usize) -> &BoundProgram {
+    pub fn bound(&self, index: usize) -> &Arc<BoundProgram> {
         &self.bound[index]
     }
 

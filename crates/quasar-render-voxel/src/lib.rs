@@ -58,6 +58,7 @@ mod sort;
 mod spaces;
 mod upload;
 mod variant_set;
+mod view;
 
 pub use batch::QuadIndices;
 pub use cell_light::LightReach;
@@ -71,8 +72,8 @@ pub use options::{
     VoxelRendererConfig, VoxelShading, VoxelStats, VoxelVertexFormat,
 };
 pub use pass::{
-    DrawStep, LayerVariant, PassSampler, PassTarget, ProgramBindings, ProgramSource, SharedSource,
-    VoxelGeometryPass, VoxelProgram,
+    DrawStep, LayerVariant, PassFormats, PassSampler, PassTarget, PreparedDraws, ProgramBindings,
+    ProgramSource, SharedSource, VoxelGeometryPass, VoxelProgram,
 };
 pub use variant_set::VariantSet;
 
@@ -84,6 +85,7 @@ use quasar_math::{DMat4, DVec3, IVec3, Mat4, Vec3};
 use quasar_voxel::{FxHashMap, GridId};
 use quasar_voxel_view::{DrawList, PagedArena};
 use std::collections::HashMap;
+use std::sync::Arc;
 use upload::{ChunkData, Stream};
 use vulkanic_gal::*;
 
@@ -234,15 +236,13 @@ pub struct VoxelRenderer {
     cull_layout: BindGroupLayout,
     cull_pipeline: ComputePipeline,
     instance_buffer: Option<Buffer>,
-    grid_buffer: Option<Buffer>,
-    lights_buffer: Option<Buffer>,
-    shadow_buffer: Option<Buffer>,
-    frame_buffer: Buffer,
+    /// The buffers of the pass being prepared, and those that were in use
+    /// when another one started.
+    view: Arc<view::View>,
+    held_views: Vec<Arc<view::View>>,
     cull_records: Option<Buffer>,
     cull_args: Option<Buffer>,
     cull_planes: Buffer,
-    /// Arguments of the batched draws of the pass being recorded.
-    run_args: Option<Buffer>,
     /// Per pattern in use: its indices for this many quads.
     quad_indices: HashMap<QuadIndices, (Buffer, u32)>,
     /// Quads of the largest draw uploaded so far.
@@ -251,17 +251,14 @@ pub struct VoxelRenderer {
     empty_shadow: TextureView,
     comparison: Sampler,
     materials: VoxelMaterials,
-    groups: HashMap<(u8, u32, Option<TextureView>), BindGroup>,
     depths: HashMap<TextureView, Texture>,
     resources_generation: u64,
-    groups_generation: u64,
     retirement: retire::Retirement,
     upload_scratch: Vec<u8>,
     visible_filters: HashMap<GridId, std::collections::HashSet<IVec3>>,
     /// Bumped whenever draw records or visibility filters change.
     draw_version: u64,
     cull_cache: Option<CullCache>,
-    cull_group: Option<(u64, BindGroup)>,
     /// Chunks with translucent layers (re-sorted per frame).
     translucent_keys: std::collections::BTreeSet<ChunkKey>,
     /// Chunks with a [stale](crate::sort::Translucent::stale) order, and those whose order
@@ -516,15 +513,8 @@ impl VoxelRenderer {
             cull_layout,
             cull_pipeline,
             instance_buffer: None,
-            grid_buffer: None,
-            lights_buffer: None,
-            shadow_buffer: None,
-            frame_buffer: gpu.device.create_buffer(&BufferDescriptor {
-                label: Some("voxel frame"),
-                size: FRAME_BYTES,
-                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            view: Arc::new(view::View::new(gpu, Some(0))),
+            held_views: Vec::new(),
             cull_records: None,
             cull_args: None,
             cull_planes: gpu.device.create_buffer(&BufferDescriptor {
@@ -533,23 +523,19 @@ impl VoxelRenderer {
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            run_args: None,
             quad_indices: HashMap::new(),
             most_quads: 0,
             overlay_buffer: None,
             empty_shadow,
             comparison,
             materials,
-            groups: HashMap::new(),
             depths: HashMap::new(),
             resources_generation: 1,
-            groups_generation: 0,
             retirement: retire::Retirement::default(),
             upload_scratch: Vec::new(),
             visible_filters: HashMap::new(),
             draw_version: 0,
             cull_cache: None,
-            cull_group: None,
             translucent_keys: std::collections::BTreeSet::new(),
             stale_orders: Vec::new(),
             sent_orders: Vec::new(),

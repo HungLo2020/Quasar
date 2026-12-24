@@ -1,6 +1,7 @@
 //! Turns a pass's draws, in their final order, into as few GPU calls as
 //! that order allows.
 use crate::spaces::Spaces;
+use crate::view::View;
 use crate::{STREAM_SMOOTH, VoxelRenderer, VoxelStats};
 use quasar_frame::{Gpu, GraphicsResult, error};
 use quasar_voxel::FxHashMap;
@@ -58,6 +59,13 @@ pub(crate) struct Run<P> {
     triangles: usize,
 }
 
+impl<P> Run<P> {
+    /// Whether one call can draw all of it, where the device has such calls.
+    fn is_batch(&self) -> bool {
+        self.draws.len() > 1
+    }
+}
+
 /// Draws that end up next to each other: their class, stream and page as one
 /// number, in the order of the three.
 #[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -91,8 +99,6 @@ struct Loose<P> {
 /// order never changes, except for [loose](Self::push_loose) draws.
 pub(crate) struct Runs<P> {
     pub runs: Vec<Run<P>>,
-    /// How this pass splits its quads.
-    pub quad_indices: QuadIndices,
     args: Vec<DrawIndexedIndirect>,
     loose: Loose<P>,
     /// The arguments in a buffer of their own, see
@@ -108,7 +114,6 @@ impl<P> Default for Runs<P> {
     fn default() -> Self {
         Self {
             runs: Vec::new(),
-            quad_indices: QuadIndices::default(),
             args: Vec::new(),
             loose: Loose::default(),
             kept: None,
@@ -148,6 +153,19 @@ impl<P> Runs<P> {
 
     pub fn draw_count(&self) -> usize {
         self.runs.iter().map(|run| run.live).sum()
+    }
+
+    /// Counts what drawing them all does.
+    pub fn count(&self, args: Option<&Buffer>, stats: &mut VoxelStats) {
+        for run in &self.runs {
+            if args.is_some() && run.is_batch() {
+                stats.indirect_batches += 1;
+                stats.batched_draws += run.live;
+            } else {
+                stats.direct_draws += run.live;
+            }
+            stats.triangles += run.triangles;
+        }
     }
 
     fn arg_bytes(&self, args: Range<usize>) -> Vec<u8> {
@@ -469,48 +487,75 @@ impl<'r, 'e> Recorder<'r, 'e> {
             self.indices = Some(indices.clone());
         }
     }
+
+    /// Draws one of `runs` with the state that was set. `args` is what
+    /// [`VoxelRenderer::upload_runs`] returned.
+    pub fn run<P>(&mut self, runs: &Runs<P>, run: &Run<P>, args: Option<&Buffer>) {
+        if let Some(buffer) = args
+            && run.is_batch()
+        {
+            let offset = run.draws.start as u64 * ARGS_BYTES;
+            let count = run.draws.len() as u32;
+            self.pass.multi_draw_indexed_indirect(buffer, offset, count);
+            return;
+        }
+        let args = &runs.args[run.draws.clone()];
+        for a in args.iter().filter(|a| a.index_count > 0) {
+            self.pass.draw_indexed(
+                a.first_index..a.first_index + a.index_count,
+                a.base_vertex,
+                a.first_instance..a.first_instance + 1,
+            );
+        }
+    }
 }
 
 impl VoxelRenderer {
-    /// Whether a run goes out as one indirect call (from two draws on).
+    /// Whether a run goes out as one indirect call.
     fn batches<P>(&self, run: &Run<P>) -> bool {
-        self.indirect && run.draws.len() > 1
+        self.indirect && run.is_batch()
     }
 
-    /// Copies the arguments of `runs`' indirect calls in `encoder`, before
-    /// the pass that [records](Self::record_run) them, and makes sure the
-    /// quad indices reach every draw.
+    /// Copies the arguments of `runs`' indirect calls in `encoder`, before the
+    /// pass that [records](Recorder::run) them, and makes sure the quad indices
+    /// reach every draw. Returns the buffer with the arguments, or `None` if
+    /// every draw is a call of its own.
     pub(crate) fn upload_runs<P>(
         &mut self,
         gpu: &Gpu,
         encoder: &mut CommandEncoder,
         runs: &Runs<P>,
-    ) -> GraphicsResult<()> {
-        self.grow_quad_indices(gpu, runs.quad_indices)?;
-        if runs.kept.is_some() || !runs.runs.iter().any(|run| self.batches(run)) {
-            return Ok(());
+        quads: QuadIndices,
+    ) -> GraphicsResult<Option<Buffer>> {
+        self.grow_quad_indices(gpu, quads)?;
+        if !runs.runs.iter().any(|run| self.batches(run)) {
+            return Ok(None);
+        }
+        if runs.kept.is_some() {
+            return Ok(runs.kept.clone());
         }
         let bytes = runs.arg_bytes(0..runs.args.len());
+        let args = &mut View::own(&mut self.view).args;
         Self::grow(
             gpu,
-            &mut self.run_args,
+            args,
             "voxel draw args",
             bytes.len() as u64,
             BufferUsages::INDIRECT,
         )?;
-        if let Some(buffer) = &self.run_args {
+        if let Some(buffer) = args {
             let mut uploads = quasar_frame::StagingBatch::new();
             uploads.write(buffer, 0, &bytes);
             uploads.encode(gpu, encoder, "voxel draw args");
         }
-        Ok(())
+        Ok(args.clone())
     }
 
     /// Gives `runs` that come back frame after frame a buffer of their own,
-    /// so that later passes have nothing left to upload. The buffer is filled
-    /// when it is made: it holds its arguments even if the commands of the
-    /// pass that made it are never submitted.
-    pub(crate) fn keep_args<P>(&self, gpu: &Gpu, runs: &mut Runs<P>) {
+    /// so that later passes have nothing left to upload. It is filled when it
+    /// is made. What [changed](Runs::patch) goes with `encoder`: an earlier
+    /// pass that isn't submitted yet still draws what was there.
+    pub(crate) fn keep_args<P>(&self, gpu: &Gpu, encoder: &mut CommandEncoder, runs: &mut Runs<P>) {
         let mut changed = match &mut runs.spaces {
             Some(spaces) => spaces.take_changed(),
             None => Vec::new(),
@@ -519,12 +564,13 @@ impl VoxelRenderer {
             // Neighbours go together, also with a few others between them.
             const BETWEEN: u32 = 64;
             changed.sort_unstable();
+            let mut uploads = quasar_frame::StagingBatch::new();
             for part in changed.chunk_by(|a, b| b - a <= BETWEEN) {
                 let args = part[0] as usize..part[part.len() - 1] as usize + 1;
                 let offset = args.start as u64 * ARGS_BYTES;
-                gpu.queue
-                    .write_buffer(buffer, offset, &runs.arg_bytes(args));
+                uploads.write(buffer, offset, &runs.arg_bytes(args));
             }
+            uploads.encode(gpu, encoder, "changed voxel draw args");
             return;
         }
         if !runs.runs.iter().any(|run| self.batches(run)) {
@@ -557,43 +603,6 @@ impl VoxelRenderer {
         let runs = runs.runs.iter();
         runs.map(|run| self.group(gpu, run.stream, run.page, None))
             .collect()
-    }
-
-    /// Draws one of `runs`, whose arguments [`Self::upload_runs`] uploaded.
-    pub(crate) fn record_run<P>(
-        &self,
-        recorder: &mut Recorder<'_, '_>,
-        pipeline: &RenderPipeline,
-        group: &BindGroup,
-        runs: &Runs<P>,
-        run: &Run<P>,
-        stats: &mut VoxelStats,
-    ) {
-        let indices = self.index_buffer(run.stream, run.page, runs.quad_indices);
-        recorder.state(pipeline, group, indices);
-        let args = &runs.args[run.draws.clone()];
-        match runs.kept.as_ref().or(self.run_args.as_ref()) {
-            Some(buffer) if self.batches(run) => {
-                let offset = run.draws.start as u64 * ARGS_BYTES;
-                let count = args.len() as u32;
-                recorder
-                    .pass
-                    .multi_draw_indexed_indirect(buffer, offset, count);
-                stats.indirect_batches += 1;
-                stats.batched_draws += run.live;
-            }
-            _ => {
-                for a in args.iter().filter(|a| a.index_count > 0) {
-                    recorder.pass.draw_indexed(
-                        a.first_index..a.first_index + a.index_count,
-                        a.base_vertex,
-                        a.first_instance..a.first_instance + 1,
-                    );
-                }
-                stats.direct_draws += run.live;
-            }
-        }
-        stats.triangles += run.triangles;
     }
 
     /// The indices a stream's draws read: the page itself for smooth

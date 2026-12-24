@@ -2,9 +2,10 @@
 use crate::batch::{ARGS_BYTES, Recorder, Runs, draw_args};
 use crate::frame::f32_bytes;
 use crate::pipelines::{Extras, PassKind};
+use crate::view::View;
 use crate::{
-    ChunkKey, GBUFFER_FORMAT, PreparedVoxels, STREAM_SMOOTH, VoxelCamera, VoxelPassOptions,
-    VoxelPrograms, VoxelRenderer, VoxelShading, VoxelStats,
+    ChunkKey, GBUFFER_FORMAT, PreparedVoxels, QuadIndices, STREAM_SMOOTH, VoxelCamera,
+    VoxelPassOptions, VoxelPrograms, VoxelRenderer, VoxelShading, VoxelStats,
 };
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries, error};
 use quasar_math::{Frustum, Mat4, Vec4};
@@ -189,7 +190,9 @@ impl VoxelRenderer {
             }
         }
         let runs = Runs::new(direct.iter().map(|(layer, r)| (*layer, r)));
-        self.upload_runs(gpu, &mut encoder, &runs)?;
+        let quads = QuadIndices::default();
+        let args = self.upload_runs(gpu, &mut encoder, &runs, quads)?;
+        runs.count(args.as_ref(), &mut stats);
         let mut groups: Vec<(u8, u32, BindGroup)> = Vec::new();
         let needed: Vec<(u8, u32)> = indirect
             .iter()
@@ -291,7 +294,7 @@ impl VoxelRenderer {
                     recorder.state(
                         &self.pipelines[&(*stream, kind)],
                         group_of(*stream, *page),
-                        self.index_buffer(*stream, *page, runs.quad_indices),
+                        self.index_buffer(*stream, *page, quads),
                     );
                     recorder.pass.multi_draw_indexed_indirect(
                         self.cull_args.as_ref().unwrap(),
@@ -304,7 +307,9 @@ impl VoxelRenderer {
                 for run in runs.runs.iter().filter(|run| run.program == layer_index) {
                     let pipeline = &self.pipelines[&(run.stream, kind)];
                     let group = group_of(run.stream, run.page);
-                    self.record_run(&mut recorder, pipeline, group, &runs, run, &mut stats);
+                    let indices = self.index_buffer(run.stream, run.page, quads);
+                    recorder.state(pipeline, group, indices);
+                    recorder.run(&runs, run, args.as_ref());
                 }
             }
             if let Some((group0, overlay_group, boxes)) = &overlay {
@@ -487,7 +492,6 @@ impl VoxelRenderer {
             )?;
             if grew_records || grew_args {
                 self.resources_generation += 1;
-                self.cull_group = None;
             }
             if let Some(buffer) = &self.cull_records {
                 uploads.write(buffer, 0, cull_bytes);
@@ -503,6 +507,7 @@ impl VoxelRenderer {
         uploads.write(&self.cull_planes, 0, &plane_bytes);
         uploads.encode(gpu, encoder, "voxel cull uploads");
         if self
+            .view
             .cull_group
             .as_ref()
             .is_none_or(|(generation, _)| *generation != self.resources_generation)
@@ -512,14 +517,15 @@ impl VoxelRenderer {
                 layout: &self.cull_layout,
                 entries: &bind_entries([
                     (0, self.cull_records.as_ref().unwrap().as_entire_binding()),
-                    (1, self.grid_buffer.as_ref().unwrap().as_entire_binding()),
+                    (1, self.view.grids.as_ref().unwrap().as_entire_binding()),
                     (2, self.cull_planes.as_entire_binding()),
                     (3, self.cull_args.as_ref().unwrap().as_entire_binding()),
                 ]),
             });
-            self.cull_group = Some((self.resources_generation, group));
+            View::own(&mut self.view).cull_group = Some((self.resources_generation, group));
         }
         let group = self
+            .view
             .cull_group
             .as_ref()
             .map(|(_, g)| g.clone())

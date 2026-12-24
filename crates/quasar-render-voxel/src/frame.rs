@@ -1,4 +1,5 @@
 //! What every pass shares: the per-frame tables, bind groups and depth texture.
+use crate::view::View;
 use crate::{DEPTH_FORMAT, FRAME_BYTES, GridLook, VoxelRenderer, VoxelShading};
 use quasar_frame::{
     Gpu, GraphicsResult, RenderTarget, bind_entries, texture_2d, validation_scope as checked,
@@ -40,11 +41,16 @@ impl VoxelRenderer {
         lighting: Option<(Lighting<'_>, Option<&ShadowBinding>)>,
         shading: &VoxelShading,
     ) -> GraphicsResult<()> {
-        let mut changed = false;
+        self.start_view(gpu);
+        let lights_moved = self.make_room_for_reaches(gpu)?;
+        let view = View::own(&mut self.view);
+        // Whether the bind groups of this view are out of date, and of all.
+        let (mut moved, mut changed) = (false, lights_moved);
         // One staging allocation for every table this frame uploads.
         let mut uploads = quasar_frame::StagingBatch::new();
         // Grid table (camera-relative, computed in f64).
         let cell_lights = &self.cell_lights;
+        let reaches = view.reaches.unwrap_or(0);
         let grids: Vec<f32> = self
             .grid_slots
             .iter()
@@ -54,20 +60,20 @@ impl VoxelRenderer {
                     None => (Mat4::IDENTITY, None),
                 };
                 let look = GridLook::packed(look);
-                let light = slot.map_or([0; 4], |s| cell_lights.numbers(s.grid));
+                let light = slot.map_or([0; 4], |s| cell_lights.numbers(s.grid, reaches));
                 let light = light.map(f32::from_bits);
                 model.to_cols_array().into_iter().chain(look).chain(light)
             })
             .collect();
         let grid_bytes = f32_bytes(grids);
-        changed |= Self::grow(
+        moved |= Self::grow(
             gpu,
-            &mut self.grid_buffer,
+            &mut view.grids,
             "voxel grids",
             grid_bytes.len() as u64,
             BufferUsages::STORAGE,
         )?;
-        if let Some(buffer) = &self.grid_buffer {
+        if let Some(buffer) = &view.grids {
             uploads.write(buffer, 0, &grid_bytes);
         }
         if self.cell_lights.buffer.is_none() {
@@ -84,13 +90,12 @@ impl VoxelRenderer {
             let slot = self.grid_slots[first as usize]?;
             Some((slot.transform, slot.cell))
         };
-        let head = self.cell_lights.head(origin, place);
+        let head = self.cell_lights.head(origin, reaches, place);
         if !head.is_empty()
             && let Some(buffer) = &self.cell_lights.buffer
-            && buffer.size() >= head.len() as u64 * 4
         {
             let bytes: Vec<u8> = head.iter().flat_map(|w| w.to_ne_bytes()).collect();
-            uploads.write(buffer, 0, &bytes);
+            uploads.write(buffer, u64::from(reaches) * 4, &bytes);
         }
         let instance_len = (self.instances.len() * 32) as u64;
         let grew = Self::grow(
@@ -202,24 +207,24 @@ impl VoxelRenderer {
                 f32_bytes([0.0f32; 28]),
             ),
         };
-        changed |= Self::grow(
+        moved |= Self::grow(
             gpu,
-            &mut self.lights_buffer,
+            &mut view.lights,
             "voxel lights",
             light_bytes.len() as u64,
             BufferUsages::STORAGE,
         )?;
-        changed |= Self::grow(
+        moved |= Self::grow(
             gpu,
-            &mut self.shadow_buffer,
+            &mut view.shadows,
             "voxel shadows",
             shadow_bytes.len() as u64,
             BufferUsages::STORAGE,
         )?;
-        if let Some(buffer) = &self.lights_buffer {
+        if let Some(buffer) = &view.lights {
             uploads.write(buffer, 0, &light_bytes);
         }
-        if let Some(buffer) = &self.shadow_buffer {
+        if let Some(buffer) = &view.shadows {
             uploads.write(buffer, 0, &shadow_bytes);
         }
         let model = shading.model.code();
@@ -252,8 +257,12 @@ impl VoxelRenderer {
         ]);
         let frame = f32_bytes(frame);
         debug_assert_eq!(frame.len() as u64, FRAME_BYTES);
-        uploads.write(&self.frame_buffer, 0, &frame);
+        uploads.write(&view.frame, 0, &frame);
         uploads.encode(gpu, encoder, "voxel frame uploads");
+        if moved {
+            view.groups.clear();
+            view.cull_group = None;
+        }
         if changed {
             self.resources_generation += 1;
         }
@@ -268,12 +277,13 @@ impl VoxelRenderer {
         shadow: Option<&TextureView>,
     ) -> BindGroup {
         let generation = self.resources_generation ^ (self.materials.generation << 32);
-        if generation != self.groups_generation || self.groups.len() > 512 {
-            self.groups.clear();
-            self.groups_generation = generation;
+        let view = View::own(&mut self.view);
+        if generation != view.generation || view.groups.len() > 512 {
+            view.groups.clear();
+            view.generation = generation;
         }
         let key = (stream, page, shadow.cloned());
-        if let Some(group) = self.groups.get(&key) {
+        if let Some(group) = view.groups.get(&key) {
             return group.clone();
         }
         let shadow_view = shadow.unwrap_or(&self.empty_shadow);
@@ -284,9 +294,9 @@ impl VoxelRenderer {
                 (0, BindingResource::TextureView(&self.materials.view)),
                 (1, BindingResource::Sampler(&self.materials.sampler)),
                 (2, self.materials.table.as_entire_binding()),
-                (3, self.lights_buffer.as_ref().unwrap().as_entire_binding()),
+                (3, view.lights.as_ref().unwrap().as_entire_binding()),
                 (5, BindingResource::TextureView(shadow_view)),
-                (6, self.shadow_buffer.as_ref().unwrap().as_entire_binding()),
+                (6, view.shadows.as_ref().unwrap().as_entire_binding()),
                 (
                     7,
                     self.instance_buffer.as_ref().unwrap().as_entire_binding(),
@@ -295,8 +305,8 @@ impl VoxelRenderer {
                     8,
                     self.streams[stream as usize].buffers[page as usize].as_entire_binding(),
                 ),
-                (9, self.frame_buffer.as_entire_binding()),
-                (10, self.grid_buffer.as_ref().unwrap().as_entire_binding()),
+                (9, view.frame.as_entire_binding()),
+                (10, view.grids.as_ref().unwrap().as_entire_binding()),
                 (
                     11,
                     self.cell_lights
@@ -308,7 +318,7 @@ impl VoxelRenderer {
                 (21, BindingResource::Sampler(&self.comparison)),
             ]),
         });
-        self.groups.insert(key, group.clone());
+        view.groups.insert(key, group.clone());
         group
     }
 
