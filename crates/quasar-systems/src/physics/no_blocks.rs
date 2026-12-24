@@ -13,6 +13,7 @@ pub(super) struct Mover {
     pub center: Vec3,
     pub min: Vec3,
     pub max: Vec3,
+    pub reach: Vec3,
     pub asleep: bool,
 }
 

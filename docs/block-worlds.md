@@ -202,6 +202,8 @@ by `version` and ask `changed_since` which chunks to look at again.
 A `VoxelOutline` on the world's entity, or on a child of it, draws a wireframe
 around a range of blocks. `VoxelOutline::around(cell)` fits one block.
 
+To let players sit on a block, such as a cushion, spawn a [`Seat`](physics.md#seats) at it when one is used.
+
 ## Saving what was built
 
 A world that is `Persistent` is saved with the rest of the game: see [scenes,
@@ -244,7 +246,8 @@ around those instead; a server gives one to each player. Changed chunks stay in
 memory after everybody has left.
 
 In a window, terrain is generated in the background, and characters and bodies
-wait at the edge of what is loaded. For a loading screen,
+wait at the edge of what is loaded. A large body, such as a ship, waits until the
+ground under all of it is loaded. For a loading screen,
 `Voxels::loaded_around` returns how many of the columns near a cell are
 ready. To load everything around the viewers at once, for example before the first
 frame, call `load_now` from an exclusive system:

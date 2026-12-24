@@ -9,6 +9,9 @@
 //!   joints, walking characters, collision events and
 //!   optional `quasar-spatial` index construction.
 //!
+//! `seat` finds where someone can stand who gets out of a seat, in these worlds
+//! or in your own.
+//!
 //! Both wrappers [`std::ops::Deref`] to Rapier's `PhysicsWorld`, so every
 //! advanced set, pipeline and query remains directly available. Rapier types
 //! are re-exported as `rapier2d` and `rapier3d`.
@@ -44,6 +47,8 @@ mod character3;
 pub mod dim2;
 #[cfg(feature = "dim3")]
 pub mod dim3;
+#[cfg(any(feature = "dim2", feature = "dim3"))]
+pub mod seat;
 #[cfg(feature = "dim3")]
 mod shapes3;
 #[cfg(feature = "vehicles")]

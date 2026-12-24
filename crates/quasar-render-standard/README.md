@@ -26,7 +26,7 @@ also opens a window.
 
 | Feature | Draws |
 |---|---|
-| `sky` | `Sky` and `Weather` |
+| `sky` | `Sky` and `Atmosphere` |
 | `terrain` | `Terrain` and `Foliage` |
 | `water` | `Water` |
 | `tilemap`, `liquid` | `TileMap`, and liquids in it |

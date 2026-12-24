@@ -16,7 +16,7 @@
 //!   adds by itself
 //! - `sprites`: `sprites::SpritePlugin`, and `follow::FollowCameraPlugin` for
 //!   2D cameras, which the standard renderer adds by itself
-//! - `sky`: `sky::SkyPlugin`, for days and weather, which the standard
+//! - `sky`: `sky::SkyPlugin`, for days and wind, which the standard
 //!   renderer adds by itself
 //! - `terrain`: `terrain::TerrainPlugin` with [`foliage`], which the physics and render
 //!   plugins add by themselves
@@ -36,7 +36,6 @@ pub mod content;
 #[cfg(any(
     feature = "particles",
     feature = "sprites",
-    feature = "sky",
     feature = "terrain",
     feature = "ui"
 ))]

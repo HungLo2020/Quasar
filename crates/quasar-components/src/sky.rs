@@ -1,7 +1,7 @@
-//! The sky, the time of day and the weather.
+//! The sky, the time of day and what is in the air.
 use crate::level::InLevel;
 use quasar_ecs::prelude::*;
-pub use quasar_outdoors::{SkyBody, SkyColors, WeatherKind};
+pub use quasar_outdoors::{SkyBody, SkyColors};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -72,7 +72,7 @@ impl DayTime {
 
 /// The sky around the whole scene: it colors the background, and lights
 /// everything with its sun and moon. The [`DayTime`] on the same entity
-/// moves them, and a [`Weather`] brings clouds and rain.
+/// moves them, and an [`Atmosphere`] brings clouds and rain.
 ///
 /// The first of its bodies that is above the horizon and gives light casts
 /// the shadows. A [level](crate::Level) has one sky; of several, the first
@@ -86,33 +86,20 @@ pub struct Sky(pub quasar_outdoors::Sky);
 
 crate::is_like!(Sky, quasar_outdoors::Sky);
 
-/// What the weather is. Changing [`kind`](quasar_outdoors::Weather::kind)
-/// blends into the new one. The kinds `clear`, `cloudy`, `rain`, `storm`,
-/// `snow`, `fog` and `dust` are built in.
+/// What is in the air now: more clouds, haze, wind, rain, snow and dust. It
+/// stays as it is until the game changes it, so weather is a system of the
+/// game that does.
 ///
-/// Its fields are those of [`quasar_outdoors::Weather`].
+/// Its fields are those of [`quasar_outdoors::Atmosphere`].
 #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[require(WeatherNow, InLevel)]
+#[require(InLevel)]
 #[serde(transparent)]
-pub struct Weather(pub quasar_outdoors::Weather);
+pub struct Atmosphere(pub quasar_outdoors::Atmosphere);
 
-crate::is_like!(Weather, quasar_outdoors::Weather);
-
-impl Weather {
-    pub fn new(kind: impl Into<String>) -> Self {
-        Self(quasar_outdoors::Weather::new(kind))
-    }
-}
-
-/// What a [`Weather`] is like right now, between two kinds while it changes.
-/// Its fields are those of [`quasar_outdoors::WeatherNow`].
-#[derive(Component, Clone, Debug, Default, PartialEq)]
-pub struct WeatherNow(pub quasar_outdoors::WeatherNow);
-
-crate::is_like!(WeatherNow, quasar_outdoors::WeatherNow);
+crate::is_like!(Atmosphere, quasar_outdoors::Atmosphere);
 
 /// The wind (a resource), which foliage, water and particles follow. The
-/// [`Weather`] sets it; without one a game may.
+/// [`Atmosphere`] of a level sets it; without one a game may.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Wind {

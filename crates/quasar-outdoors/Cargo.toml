@@ -5,9 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Skies, weather and water with waves: what they look like at any moment, without a renderer or entities."
+description = "Skies, what is in the air, and water with waves: what they look like at any moment, without a renderer or entities."
 
 [dependencies]
 quasar-math.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
 serde_json.workspace = true

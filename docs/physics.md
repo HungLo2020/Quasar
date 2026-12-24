@@ -100,6 +100,37 @@ Characters can also [climb ladders and drop through
 platforms](tile-worlds.md#platforms-and-ladders), and swim if they have
 `Floats`.
 
+## Seats
+
+A `Seat` holds a character in place: a chair, a cushion, the cockpit of a ship.
+It works in 2D and 3D, on things that stand still and on things that move. Insert
+`Sitting(seat)` on a character to sit it down, and remove it to let it get up:
+
+<!-- sample: let (player, seat) = (Entity::PLACEHOLDER, Entity::PLACEHOLDER); -->
+```rust
+commands.entity(player).insert(Sitting(seat));
+commands.entity(player).remove::<Sitting>();
+```
+
+A seated character moves and turns with the seat, also to another
+[level](whole-games.md), doesn't walk and doesn't collide. To let a player look
+around while seated, turn the camera and not the character. Your game decides
+who may sit where, which key does it and what the controls do meanwhile.
+
+The middle of the character goes where the seat is. For someone 1.8 high on a
+cushion of half a block, whose legs you don't draw, that is about 0.9 above the
+floor. To put a seat on something that moves, make it a child of it.
+
+A character gets out at the seat's `exit`, a position relative to the seat. If
+there is no room it tries the other side, behind and in front, then closer to
+the seat, then on top of it. It never ends up behind a wall, and on a moving
+ship it keeps the ship's speed. A body can be left through its own colliders,
+like a car through its doors, unless it is made of [blocks](moving-grids.md).
+
+If the seat is despawned, whoever sat there gets out the same way. So blocks that
+you can sit on need no seat until someone does: spawn it at the block when a
+player uses it, and despawn it when they get up or the block breaks.
+
 ## Detecting contact
 
 Set `trigger` on a collider that should detect things without blocking them.
@@ -254,6 +285,14 @@ if state.on_ground {
 world.walk(player, &walker, &mut state, |_| false); // which sensors are ladders
 world.step_fixed();
 ```
+
+### Seats
+
+`quasar_physics::seat::Leaving` finds the place where someone can stand who gets
+out of a seat. It asks your world three questions, through the trait
+`Surroundings`: how far a way is clear, where the ground is and whether a box
+fits. So it also works with collision of your own. Sitting itself needs no
+function: copy the seat's position and rotation each tick.
 
 ### Collision without simulation
 

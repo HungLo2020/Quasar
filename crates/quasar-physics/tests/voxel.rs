@@ -52,6 +52,7 @@ fn mover(at: Vec3) -> Mover<u32> {
         center: at,
         min: at - Vec3::ONE,
         max: at + Vec3::ONE,
+        reach: Vec3::ZERO,
         asleep: false,
     }
 }
@@ -491,4 +492,42 @@ fn ground_stays_for_those_who_need_it_when_the_layers_change() {
         follow(&mut ground, &[], 0..2);
     }
     assert_eq!(follow(&mut ground, &[], 0..2), 0);
+}
+
+/// What reaches into chunks that are not loaded waits until they are, instead
+/// of being pushed out of a wall.
+#[test]
+fn what_is_partly_over_missing_chunks_is_held() {
+    let mut ground = Ground::in_world(Vec3::ONE, Pose::IDENTITY, IVec3::ZERO);
+    let mut held = |min: Vec3, max: Vec3, reach: f32, end: i32, asleep: bool| {
+        let mover = Mover {
+            id: 1,
+            center: (min + max) / 2.0,
+            min,
+            max,
+            reach: Vec3::splat(reach),
+            asleep,
+        };
+        let mut found = Followed::default();
+        ground.follow(&[mover], 0..4, |c| c.x >= end, &mut found);
+        !found.held.is_empty()
+    };
+    // A ship from 0 to 100, with loaded ground up to 48, 96, 99 or 112.
+    let (from, to) = (Vec3::new(0.0, 8.0, 0.0), Vec3::new(100.0, 30.0, 40.0));
+    assert!(held(from, to, 0.0, 3, false));
+    assert!(held(from, to, 0.0, 6, false));
+    assert!(!held(from, to, 30.0, 7, false), "it only may get there");
+    // It rests, and its size isn't told again.
+    let middle = (from + to) / 2.0;
+    assert!(!held(middle, middle, 0.0, 7, true));
+    assert!(held(middle, middle, 0.0, 6, true));
+    assert!(held(from, to, 0.0, 6, true));
+    assert!(!held(from, to, 0.0, 7, true));
+    // Somebody who leans on the wall can go away again.
+    let (from, to) = (Vec3::new(95.5, 8.0, 0.0), Vec3::new(96.1, 9.8, 0.6));
+    assert!(!held(from, to, 2.0, 6, false));
+    assert!(held(from + Vec3::X, to + Vec3::X, 0.0, 6, false));
+    // Above all layers, nothing is missing.
+    let up = Vec3::Y * 90.0;
+    assert!(!held(from + up, to + up, 0.0, 0, false));
 }

@@ -1,0 +1,10 @@
+{
+  "clear": {},
+  "cloudy": {"clouds": 0.6, "gloom": 0.25, "sun": 0.55, "wind": [3.8, -1.4]},
+  "rain": {"clouds": 1, "gloom": 0.6, "sun": 0.12, "sight": 900, "haze": [0.36, 0.42, 0.48, 0.8],
+           "rain": 0.55, "wind": [4.7, -1.7]},
+  "storm": {"clouds": 1, "gloom": 0.85, "sun": 0.03, "sight": 450, "haze": [0.2, 0.24, 0.3, 0.9],
+            "rain": 1, "wind": [13.2, -4.8], "lightning": 8},
+  "dust": {"clouds": 0.4, "gloom": 0.3, "sun": 0.3, "sight": 160, "haze": [0.62, 0.42, 0.25, 0.95],
+           "dust": 1, "wind": [15, -5.5]}
+}

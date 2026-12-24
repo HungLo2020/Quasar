@@ -47,6 +47,8 @@ pub struct FrameSurface {
     with_depth: bool,
     depth: Option<Texture>,
     lease: std::sync::Weak<()>,
+    /// Whether an image was acquired that is not presented yet.
+    holds_image: bool,
     early: Option<Early>,
 }
 impl FrameSurface {
@@ -135,6 +137,7 @@ impl FrameSurface {
             with_depth: true,
             depth: None,
             lease: std::sync::Weak::new(),
+            holds_image: false,
             early: None,
         };
         result.configure(gpu)?;
@@ -154,6 +157,7 @@ impl FrameSurface {
         self.surface.configure(&gpu.device, &self.config);
         self.depth = None;
         self.dirty = false;
+        self.holds_image = false;
         Ok(())
     }
     pub fn reconfigure(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
@@ -239,7 +243,10 @@ impl FrameSurface {
         if self.size.0 == 0 || self.size.1 == 0 {
             return Ok(None);
         }
-        if self.dirty {
+        // A frame that was dropped instead of presented keeps its image on
+        // Vulkan, until the surface is configured again.
+        let is_dropped = self.holds_image && self.lease.strong_count() == 0;
+        if self.dirty || is_dropped {
             self.configure(gpu)?;
         }
         Ok(Some(TargetInfo {
@@ -296,6 +303,7 @@ impl FrameSurface {
         target.depth = info.depth;
         let lease = Arc::new(());
         self.lease = Arc::downgrade(&lease);
+        self.holds_image = true;
         Ok(Some(SurfaceFrame {
             target,
             texture,
@@ -322,6 +330,7 @@ impl FrameSurface {
         let submit_nanos = nanos(started.elapsed()) + early_nanos;
         let present = Instant::now();
         gpu.queue.present(frame.texture);
+        self.holds_image = false;
         let present_nanos = nanos(present.elapsed());
         let wait = Instant::now();
         match policy {
@@ -350,6 +359,11 @@ impl FrameSurface {
             ..Default::default()
         })
     }
+    /// Doesn't show a frame. Dropping it, as an error does, is the same.
+    ///
+    /// The next frame configures the surface again, which waits for the
+    /// graphics card. If there is nothing new to show, don't
+    /// [`acquire`](Self::acquire) a frame in the first place.
     pub fn cancel(&mut self, frame: SurfaceFrame) {
         drop(frame);
     }

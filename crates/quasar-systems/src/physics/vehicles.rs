@@ -11,7 +11,18 @@ use quasar_physics::rapier3d::dynamics::RigidBodyHandle;
 use quasar_physics::rapier3d::geometry::ColliderHandle;
 use quasar_physics::rapier3d::pipeline::{PhysicsWorld as Raw, QueryFilter};
 use quasar_physics::vehicle3::{self, Controls, Setup};
+use quasar_reflect::TypeRegistry;
+use quasar_runtime::App;
 use std::collections::BTreeMap;
+
+pub(super) fn add(app: &mut App) {
+    app.world_mut()
+        .get_resource_or_init::<TypeRegistry>()
+        .register_component::<Vehicle>()
+        .with_default::<Vehicle>()
+        .register_component::<Wheel>()
+        .with_default::<Wheel>();
+}
 
 /// What drives in this tick.
 #[derive(Default)]

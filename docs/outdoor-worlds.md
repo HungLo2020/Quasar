@@ -1,14 +1,14 @@
 # Outdoor worlds
 
 Quasar has components for heightmap terrain, vegetation, skies with a day and
-night cycle, weather, and water with waves. Use them together or one at a time.
+night cycle, clouds, rain and snow, and water with waves. Use them together or one at a time.
 `StandardRenderPlugin` runs and draws them. With `PhysicsPlugin::three_d()`,
 terrain and tree trunks are solid and objects float.
 
 | Component | Feature of `quasar` | |
 |---|---|---|
 | `Terrain`, `Foliage`, `LoosePlant` | `terrain` (includes `sky`) | [Terrain](#terrain) and [vegetation](#vegetation) |
-| `Sky`, `DayTime`, `Weather` | `sky` | [Sky, time and weather](#sky-time-and-weather) |
+| `Sky`, `DayTime`, `Atmosphere` | `sky` | [Sky, time and air](#sky-time-and-air) |
 | `Water`, `Floats` | `water` (includes `sky`) | [Seas, lakes and rivers](#water) |
 
 Add these next to `render`. A server without graphics leaves `render` out: 3D
@@ -172,13 +172,13 @@ fn chop(axe: Res<Axe>, mut lands: Query<(&TerrainLand, &Foliage, &mut TerrainPla
 The ray is in the terrain's space, as for `TerrainLand`. If the terrain is not
 at the origin, convert the ray and the new entity's position.
 
-## Sky, time and weather
+## Sky, time and air
 
 ```json
 { "id": "sky", "components": {
     "Sky": {},
     "DayTime": { "hour": 8, "day_length": 1200 },
-    "Weather": { "random": ["clear", "clear", "cloudy", "rain"], "lasts": [120, 300] } } }
+    "Atmosphere": { "clouds": 0.3 } } }
 ```
 
 ### Sky
@@ -224,30 +224,49 @@ fn sleep(mut times: Query<&mut DayTime>) {
 }
 ```
 
-### Weather
+### Clouds, wind and rain
 
-`Weather` has a `kind`: `clear`, `cloudy`, `rain`, `storm`, `snow`, `fog` or
-`dust`. Set it to another one and the weather blends over `change` seconds
-(default 20). With kinds in `random`, the weather picks from them by itself and
-each lasts between the two times in `lasts`; list a kind twice to make it twice
-as likely. Rain and snow stay out from under roofs unless `roofs` is `false`.
-
-`file` names a JSON file with your own kinds, or changes to the built-in ones.
-The built-in kinds have no sound of their own, so this is also where to add it:
+`Atmosphere` is what is in the air. It goes on the entity with the `Sky` or on one of
+its own:
 
 ```json
-{ "rain": { "sound": "sounds/rain.ogg", "volume": 0.6 },
-  "acid rain": { "clouds": 1, "gloom": 0.5, "sun": 0.2, "sight": 400,
-    "haze": [0.4, 0.5, 0.2, 0.8], "rain": 0.8, "rain_color": [0.6, 0.9, 0.2, 0.4], "wind": 6 } }
+"Atmosphere": { "clouds": 1, "gloom": 0.6, "sun": 0.12, "sight": 900,
+                "haze": [0.36, 0.42, 0.48, 0.8], "rain": 0.55, "wind": [4.7, -1.7] }
 ```
 
-A kind can also set `snow`, `dust` and their colors, `lightning` (strikes per
-minute) and a `thunder` sound.
+| Field | Default | |
+|---|---|---|
+| `clouds`, `gloom` | `0`, `0` | Clouds on top of the sky's own, and how dark they are |
+| `sun` | `1` | How much of the sun's light comes through |
+| `sight`, `haze` | `0`, none | Distance at which haze hides everything, and its color with its strength as the fourth number |
+| `rain`, `snow`, `dust` | `0` | How much falls or blows about. Each has a color, such as `rain_color` |
+| `roofs` | `true` | Rain and snow stay out from under roofs |
+| `wind` | `[1.9, -0.7]` | Velocity along X and Z. Plants, waves and particles follow it |
+| `flash` | `0` | Lights up the sky, for lightning |
 
-Weather has no effect on gameplay by itself. `WeatherNow`, on the same entity,
-has the current blend, such as `now.rain`. The `Wind` resource has the wind's
-velocity, which plants, waves and particles follow. Its speed comes from the kind of
-weather and its direction from `Weather::wind_from`, in degrees (0 is −Z, 90 is +X).
+Nothing in it changes by itself. For weather, change the fields from a system in
+`PreTick` before `SkySystems`:
+
+```rust
+use quasar::systems::sky::SkySystems;
+
+fn cloud_over(clock: Res<Clock>, mut airs: Query<&mut Atmosphere>) {
+    let step = clock.step_duration().as_secs_f32();
+    for mut air in &mut airs {
+        air.clouds = (air.clouds + step / 20.0).min(1.0);
+        air.rain = (air.clouds - 0.8).max(0.0) * 3.0;
+    }
+}
+
+app.add_systems(PreTick, cloud_over.before(SkySystems));
+```
+
+[Terra Nova's `weather.rs`](https://github.com/HungLo2020/Quasar/blob/main/examples/terra-nova/src/weather.rs)
+is a whole weather system to copy: kinds of weather in a JSON file, which take turns
+and blend into each other, with lightning.
+
+The `Wind` resource has the wind of every level. Without an `Atmosphere` you can set it
+yourself.
 
 ## Water
 
@@ -307,11 +326,12 @@ drives many fields from one number with a JSON file, and is easy to copy.
   sees those of the level it is in. `waters.level(level)` and `wind.level(level)`
   read another one.
 - **Saved games:** changes to terrain and plants are saved automatically. Add
-  `Persistent` to the entity with `DayTime` and `Weather` to save them as well.
+  `Persistent` to the entity with `DayTime` and `Atmosphere` to save them as well.
 - **Large worlds:** terrain and waves stay in place when a `MovingOrigin` shifts
   the world.
 - **Multiplayer:** add `Shared` to the terrain entity and to the one with
-  `DayTime` and `Weather`. Only the host changes the land; clients send it a
+  `DayTime` and `Atmosphere`. Run your weather only on the host, with
+  `run_if(decides)`. Only the host changes the land, too; clients send it a
   request. See [Multiplayer](multiplayer.md).
 
 [Scenes and levels](whole-games.md) covers levels and moving origins, and [Saved
@@ -375,24 +395,21 @@ threads can do. `Changes` stores edits as JSON.
 ### Sky and water without components
 
 [`quasar-outdoors`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-outdoors)
-computes skies, weather and waves for a moment in time:
+computes skies and waves for a moment in time:
 
 <!-- sample: let (seconds, boat) = (0.0, Vec3::ZERO); -->
 ```rust
-use quasar_outdoors::{Sky, SkyNow, Water, WaterSurface, WeatherKind};
+use quasar_outdoors::{Atmosphere, Sky, SkyNow, Water, WaterSurface};
 
-let rain = WeatherKind::built_in("rain").unwrap();
-let evening = SkyNow::at(&Sky::default(), 18.5, Some(&rain), 0.0);
+let rain = Atmosphere { clouds: 1.0, gloom: 0.6, rain: 0.5, ..Atmosphere::default() };
+let evening = SkyNow::at(&Sky::default(), 18.5, Some(&rain));
 
 let sea = Water::sea();
-let wind = [rain.wind, 0.0];
-let surface = WaterSurface::new(&sea, Vec3::ZERO, wind, seconds);
+let surface = WaterSurface::new(&sea, Vec3::ZERO, rain.wind, seconds);
 let depth = surface.depth(boat);
 ```
 
-The last argument of `SkyNow::at` is the brightness of lightning. `WeatherRun`
-does what the `Weather` component does over time, and `WaterSurface::soak` tells
-how much of a box is under water. To draw the results with `quasar-render-3d`,
+`WaterSurface::soak` tells how much of a box is under water. To draw the results with `quasar-render-3d`,
 use `SkyScene::new`, `Falling::of` for rain, snow and dust, and `WaterScene`
 with `WaterRenderer`. Call `WaterRenderer::begin_frame` once per frame, before the
 first water.

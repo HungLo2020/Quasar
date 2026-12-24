@@ -162,6 +162,8 @@ pub mod prelude {
         Animation, AnimationState, Camera, Light, LightKind, Mesh, OnBone, Projection, Shape,
         Sprite, Text,
     };
+    #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
+    pub use quasar_components::seat::{Seat, Sitting};
     #[cfg(any(feature = "render", feature = "sprites"))]
     pub use quasar_components::sprites::{AnimationEvent, SpriteClip, SpriteSheet};
     #[cfg(feature = "game-ui")]
@@ -171,9 +173,7 @@ pub mod prelude {
         UiSettings, UiSlider, UiTextBox, UiTip, UiToggle,
     };
     #[cfg(feature = "physics-3d")]
-    pub use quasar_components::vehicle::{
-        ChaseCamera, Seat, Sitting, Vehicle, VehicleState, Wheel, WheelState,
-    };
+    pub use quasar_components::vehicle::{ChaseCamera, Vehicle, VehicleState, Wheel, WheelState};
     #[cfg(feature = "components")]
     pub use quasar_components::{
         AssetRoot, BehaviourAppExt, BehaviourSystems, Behaviours, ComponentsPlugin, Dice,
@@ -233,7 +233,7 @@ pub mod prelude {
     };
     #[cfg(feature = "sky")]
     pub use quasar_systems::sky::{
-        DayTime, Sky, SkyBody, SkyColors, SkyNow, SkyPlugin, Weather, WeatherKind, WeatherNow, Wind,
+        Atmosphere, DayTime, Sky, SkyBody, SkyColors, SkyNow, SkyPlugin, Wind,
     };
     #[cfg(feature = "sound")]
     pub use quasar_systems::sound::{

@@ -142,7 +142,8 @@ impl Ground {
         let part = |v: f32| (v / wide).floor() as i32;
         let mut wanted = BTreeSet::new();
         for mover in movers {
-            let (min, max) = (mover.min - self.at - AHEAD, mover.max - self.at + AHEAD);
+            let around = mover.reach + AHEAD;
+            let (min, max) = (mover.min - self.at - around, mover.max - self.at + around);
             if !min.is_finite() || !max.is_finite() {
                 continue;
             }

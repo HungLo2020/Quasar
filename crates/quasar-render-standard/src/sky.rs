@@ -40,7 +40,7 @@ pub(super) fn install(app: &mut App, parts: &StandardParts, files: &AssetFiles) 
 
 /// `Extract`: copies the sky into a [`SkyFrame`].
 pub fn extract_sky(mut out: ResMut<Extracted>, sky: Res<quasar_systems::sky::SkyNow>) {
-    if sky.is_there || sky.weather.is_some() {
+    if sky.is_there || sky.air.is_some() {
         out.insert(SkyFrame(sky.0.clone()));
     }
 }
@@ -219,8 +219,8 @@ impl StandardPart for WeatherPart {
         };
         match step {
             Step::Prepare => {
-                let wet = |w: &quasar_systems::sky::WeatherKind| w.rain > 0.0 || w.snow > 0.0;
-                self.used = sky.roofs && sky.weather.as_ref().is_some_and(wet);
+                let wet = |w: &quasar_outdoors::Atmosphere| w.rain > 0.0 || w.snow > 0.0;
+                self.used = sky.roofs && sky.air.as_ref().is_some_and(wet);
                 if !self.used {
                     self.roof = None;
                     return Ok(());

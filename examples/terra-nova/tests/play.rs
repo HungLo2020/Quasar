@@ -247,3 +247,30 @@ fn it_is_brown_first_and_green_and_blue_later() {
         "{sky:?} {ground:?}"
     );
 }
+
+#[test]
+fn weather_takes_turns_without_a_jump() {
+    use terra_nova::weather::Weather;
+    let mut game = Game::new(None);
+    let world = game.0.world_mut();
+    let mut all = world.query::<&mut Weather>();
+    let mut weather = all.single_mut(world).unwrap();
+    // Those of the scene come with `life`, which stays as it is here.
+    weather.random = vec!["storm".into(), "dust".into(), "clear".into()];
+    (weather.lasts, weather.left, weather.change) = ([4.0, 5.0], 0.0, 2.0);
+    let (mut kinds, mut flashes) = (std::collections::BTreeSet::new(), 0);
+    let mut before = game.one::<Atmosphere>();
+    for _ in 0..60 * 60 {
+        game.ticks(1);
+        let air = game.one::<Atmosphere>();
+        for (a, b) in [(before.clouds, air.clouds), (before.rain, air.rain)] {
+            assert!((a - b).abs() < 0.02, "{a} {b}");
+        }
+        flashes += u32::from(air.flash > before.flash);
+        assert_eq!(game.0.world().resource::<Wind>().velocity, air.wind);
+        kinds.insert(game.one::<Weather>().kind);
+        before = air;
+    }
+    assert_eq!(kinds.len(), 3, "{kinds:?}");
+    assert!(flashes > 0);
+}

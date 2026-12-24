@@ -68,7 +68,8 @@ picture.write_png("cube.png")?;
 
 To draw to a window, create a `FrameSurface` with `FrameSurface::for_window` and
 call its `render` with the same closure. It returns `None` while the window is
-minimized. [Windows](windows.md) shows the window loop, and
+minimized. If the closure fails, that frame isn't shown and the next one works again.
+That next one takes longer, so don't use it to skip frames with nothing new. [Windows](windows.md) shows the window loop, and
 `cargo run -p quasar-render-3d --example with_2d` draws 3D with a 2D HUD on
 top.
 
@@ -344,7 +345,7 @@ in a `PropSet` on the GPU, culls them there and picks from up to four
 levels of detail. `PropShading::output_color_space` works as described under
 [Color spaces](#color-spaces).
 
-Terrain, foliage, sky, weather and water have renderers here as well; see
+Terrain, foliage, sky, rain and water have renderers here as well; see
 [Outdoor worlds](outdoor-worlds.md).
 
 ## Picking

@@ -17,7 +17,7 @@ app.insert_resource(AssetRoot::folder("my-game/assets"));
 Paths in scenes and components are relative to this folder and use `/` on every system,
 such as `textures/moss.png`. They can't leave the folder with `..` or a link.
 
-Materials, tile maps, sprite sheets, weather and other text files are checked once a
+Materials, tile maps, sprite sheets and other text files are checked once a
 second and read again when you save them. Pictures are read once, until the
 source changes or the game restarts.
 

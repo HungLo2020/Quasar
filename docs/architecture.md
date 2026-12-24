@@ -20,23 +20,8 @@ already has its own loop and data can use single libraries, or drive the
 runtime from its loop ([Apps and schedules](runtime.md)). [Crates](crates.md)
 lists them all.
 
-## Does it belong here?
-
-Quasar is a general engine. Before building anything, including a fix or
-feature that a game asked for, answer two questions in the issue or the commit:
-
-1. **Does it belong in a general engine?** Things that many kinds of games share
-   do: bodies, light, sound, paths, saves. The rules of one kind of game don't:
-   recipes, inventories, build modes, one game's level format. Those go in the
-   game or an example. If a game only needs a hook or a setting to do the job
-   itself, add that and no more.
-2. **What is the smallest clean and fast form?** One implementation, named after
-   what it does and not after the game that asked. If only some games need it,
-   put it behind a feature that is off by default. Don't add things because
-   they might be useful later.
-
-If the answer to the first question is no, don't build it here, however small it
-is. The same questions decide whether existing code stays.
+Whether something belongs in Quasar at all is decided by [What Quasar is, and what
+belongs in it](what-quasar-is.md). Read it before you build anything.
 
 ## Two ways to use a feature, one implementation
 
@@ -74,7 +59,7 @@ has to move into the library, not a pattern to follow.
 | `quasar-render-2d` | `Lighting2d`, `Light2d`, `BlocksLight` | Canvas, palettes, masks | |
 | `quasar-terrain` | `Terrain`, `Foliage`, `LoosePlant` | | |
 | `quasar-tilemap` | `TileMap`, `TileWorld`, `TileViewer` | | |
-| `quasar-outdoors` | `Sky`, `Weather`, `WeatherNow`, `Water` | | |
+| `quasar-outdoors` | `Sky`, `Atmosphere`, `Water` | | |
 | `quasar-particles` | `Particles` | | |
 | `quasar-liquid` | `InLiquid`, `Floats`; liquid tiles | Liquid in voxels | |
 | `quasar-voxel`, `quasar-voxel-mesh`, `quasar-voxel-view`, `quasar-voxel-world`, `quasar-render-voxel` | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` | Smooth terrain, beveled blocks | Some lighting rules |
@@ -99,6 +84,9 @@ These crates are called from code and have no component: `quasar-app`, `quasar-c
 - **wgpu and `bevy_ecs` stay behind one crate each**, `vulkanic-gal` and
   `quasar-ecs`. Everything else, games included, imports them from there, so a
   version bump happens in one place. A test enforces this.
+- **Quasar's renderers and direct GPU code share a frame.** A game can use the
+  high-level renderers and its own `vulkanic-gal` calls on the same device, in
+  the same frame, and share buffers and textures without copying them.
 - **Files go through `AssetFiles`.** Nothing above `quasar-assets` opens an asset
   by its path on disk. That is what makes packs, mods and single-file games work.
 - **Simulation doesn't depend on frame rate.** Game rules run in fixed ticks, and
@@ -108,7 +96,8 @@ These crates are called from code and have no component: `quasar-app`, `quasar-c
   sound card, so that tests and servers can run it.
 - **The editor stays optional.** Whatever it does to a project is a named action
   that scripts can call, it saves only readable text, and a shipped game never
-  compiles it.
+  compiles it. It is built with `quasar-ui`, the same UI that games use, and not
+  with Qt, GTK or another toolkit.
 - **Use the shared math types.** Public APIs take the glam types from
   `quasar-math`. Plain arrays are for GPU structs, file formats and the few
   crates without a math dependency. When two crates must each have their own

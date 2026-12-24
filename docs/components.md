@@ -32,12 +32,12 @@ app.add_plugins((
 | Feature | Adds | Plugin |
 |---|---|---|
 | `render` | `Camera`, `Mesh`, `Light`, `Sprite`, `Text`, `Animation`, `Look`, realistic light and the UI | `StandardRenderPlugin` |
-| `physics-2d`, `physics-3d` | Bodies, colliders, characters, joints | `PhysicsPlugin` |
-| `vehicles` | Cars, seats and a chase camera (3D) | `PhysicsPlugin` |
+| `physics-2d`, `physics-3d` | Bodies, colliders, characters, joints, seats, and a chase camera in 3D | `PhysicsPlugin` |
+| `vehicles` | Cars and tanks (3D) | `PhysicsPlugin` |
 | `navigation` | Pathfinding agents. Needs a physics feature | `NavigationPlugin` |
 | `sound` | Sounds and music | `SoundPlugin` |
 | `terrain` | Landscapes and plants | with `render` |
-| `sky` | Sky, time of day, weather | with `render` |
+| `sky` | Sky, time of day, clouds, wind, rain and snow | with `render` |
 | `water` | Seas, lakes, rivers | with `render` |
 | `tilemap` | Tile maps and large tile worlds | with `render` |
 | `lights-2d` | Light and shadow in 2D | with `render` |
@@ -72,11 +72,11 @@ defaults as JSON.
 | [Particles](particles.md) | `Particles` |
 | [UI](game-ui.md) | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiDrag`, `UiDrop`, `UiTip`, `UiEffect` |
 | [Audio](audio.md) | `Sound`, `SoundListener` |
-| [Physics](physics.md) | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint` |
-| [Vehicles](vehicles.md) | `Vehicle`, `Wheel`, `Seat`, `ChaseCamera` |
+| [Physics](physics.md) | `Body`, `Collider`, `Character`, `Velocity`, `Force`, `Joint`, `Seat` |
+| [Vehicles](vehicles.md) | `Vehicle`, `Wheel`, `ChaseCamera` |
 | [Pathfinding](nav.md) | `Agent` |
 | [Tile worlds](tile-worlds.md) | `TileMap`, `TileWorld`, `TileViewer`, `Lighting2d`, `Light2d`, `BlocksLight`, `Floats` |
-| [Outdoor worlds](outdoor-worlds.md) | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Weather`, `Water`, `Floats` |
+| [Outdoor worlds](outdoor-worlds.md) | `Terrain`, `Foliage`, `LoosePlant`, `Sky`, `DayTime`, `Atmosphere`, `Water`, `Floats` |
 | [Block worlds](block-worlds.md), [moving voxel grids](moving-grids.md) | `VoxelWorld`, `VoxelViewer`, `VoxelOutline` |
 | [Saved games](saves.md) | `Persistent` |
 | [Scenes and levels](whole-games.md) | `Level`, `KeepsAwake`, `Keep`, `OnlyIn`, `WorldPosition`, `MovingOrigin` |

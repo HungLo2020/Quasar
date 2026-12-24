@@ -2,8 +2,7 @@
 
 Vehicles have wheels with springs, an engine, brakes and steering, or run on
 tracks. They drive on colliders, [terrain](outdoor-worlds.md) and
-[blocks](block-worlds.md). This page also covers seats to get in and out of, and
-a camera that follows a vehicle.
+[blocks](block-worlds.md). This page also covers a camera that follows a vehicle.
 
 Turn on the feature `vehicles` in `quasar`, which includes 3D physics, and add
 `PhysicsPlugin::three_d()`. To try a finished rover, run
@@ -86,18 +85,9 @@ the vehicle shorter and wider.
 
 ## Seats
 
-Insert `Sitting(seat)` on a character to put it in a seat, and remove it to get
-out:
-
-<!-- sample: let (player, seat) = (Entity::PLACEHOLDER, Entity::PLACEHOLDER); -->
-```rust
-commands.entity(player).insert(Sitting(seat));
-commands.entity(player).remove::<Sitting>();
-```
-
-A seated character moves with the seat, doesn't walk and doesn't collide. It
-gets out at the seat's `exit`, or on the other side or on top if that place is
-blocked. `Seat` works on anything, such as a boat, a chair or a turret.
+To let a player drive, give the vehicle a [`Seat`](physics.md#seats), as in the
+example above. The player's character gets in and out through the vehicle's
+sides, and lands next to it.
 
 ## Chase camera
 
@@ -106,6 +96,9 @@ keeps out of walls and the ground. `distance`, `height`, `look_up` and `speed`
 adjust it. To let the player turn the view, see [third-person
 cameras](rendering-3d.md#third-person-camera). For a view from the driver's seat, make a plain `Camera` a child of
 the vehicle. Switch between cameras with `Camera::active`.
+
+`ChaseCamera` follows anything that moves, such as a ship or a boat, and doesn't
+need the feature `vehicles`, only `physics-3d`.
 
 ## In a physics world of your own
 

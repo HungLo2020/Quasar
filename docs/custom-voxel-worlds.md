@@ -153,6 +153,11 @@ let ground = commands.spawn(SolidBlocks::new(my_chunks)).id();
 
 - Physics always asks in chunks of 16³ cells, whatever size yours have.
 - Call `SolidBlocks::changed` for each chunk that was edited, loaded or unloaded.
+- Characters and small things stop at the edge of chunks that aren't loaded. A body that
+  reaches into one, such as a large ship, is held until the chunk is there, and
+  then moves on as before. So load the ground under all of a ship. For chunks
+  that never come, such as those past the end of your world, return `true` from
+  `is_loaded` and `Solid::OPEN` or `Solid::FULL` from `chunk`.
 - `Cell::Part` is a box within the cell and `Cell::Parts` several. A box can be up
   to 2 high; return `true` from `has_tall_cells` if any is higher than 1.
 - The source is shared by an `Arc`. If it changes, it needs a lock, which is best held

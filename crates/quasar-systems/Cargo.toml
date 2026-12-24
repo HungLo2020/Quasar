@@ -9,10 +9,10 @@ description = "What makes quasar-components work in a game on quasar-runtime: ph
 
 [features]
 default = []
-# `Body`, `Collider`, `Character`, `Joint`...
+# `Body`, `Collider`, `Character`, `Joint`, `Seat`... and `ChaseCamera` in 3D.
 physics-2d = ["physics", "quasar-physics/dim2", "quasar-nav?/crowd2d"]
 physics-3d = ["physics", "quasar-physics/dim3", "quasar-nav?/crowd3d"]
-# `Vehicle`, `Wheel`, `Seat` and `ChaseCamera`.
+# `Vehicle` and `Wheel`.
 vehicles = ["physics-3d", "quasar-physics/vehicles"]
 # What both have in common; does nothing alone.
 physics = [
@@ -42,7 +42,7 @@ liquid = ["quasar-tilemap?/liquid"]
 # `Terrain`: loads landscapes and makes what is seen of them; solid with 3D
 # physics.
 terrain = ["dep:quasar-terrain", "dep:quasar-math", "dep:quasar-jobs", "quasar-nav?/terrain"]
-# `Sky`, `DayTime` and `Weather`.
+# `Sky`, `DayTime` and `Atmosphere`.
 sky = ["dep:quasar-outdoors"]
 # `Water`: waves, and what floats on them with 3D physics.
 water = ["dep:quasar-math", "dep:quasar-outdoors", "quasar-nav?/water"]
@@ -168,7 +168,7 @@ required-features = ["physics-3d", "terrain"]
 
 [[test]]
 name = "chase_camera"
-required-features = ["physics-3d", "vehicles"]
+required-features = ["physics-3d"]
 
 [[test]]
 name = "terrain"
@@ -205,6 +205,10 @@ required-features = ["navigation", "particles", "physics-3d", "save-tools", "vox
 [[test]]
 name = "multiplayer"
 required-features = ["multiplayer", "physics-3d", "tilemap", "voxel"]
+
+[[test]]
+name = "seats"
+required-features = ["physics-2d", "physics-3d", "voxel"]
 
 [[test]]
 name = "vehicles"

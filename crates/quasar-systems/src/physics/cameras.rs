@@ -1,44 +1,27 @@
 //! Cameras that keep up with what moves.
+use super::seats::{carry, put};
 use super::{Physics, PhysicsSystems, global};
 use quasar_components::physics::{Body, Character};
-use quasar_components::vehicle::{ChaseCamera, Sitting, Vehicle};
-use quasar_components::{InLevel, Transform, propagate_transforms};
+use quasar_components::vehicle::{ChaseCamera, Vehicle};
+use quasar_components::{InLevel, Sitting, propagate_transforms};
 use quasar_ecs::prelude::*;
-use quasar_math::{Affine3A, Quat, Vec3};
+use quasar_math::{Quat, Vec3};
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::{App, Clock, PostTick};
 
 pub(super) fn add(app: &mut App) {
     app.add_systems(
         PostTick,
-        chase.after(PhysicsSystems).before(propagate_transforms),
+        // After who sits was put in place.
+        chase
+            .after(PhysicsSystems)
+            .after(carry)
+            .before(propagate_transforms),
     );
     let mut types = app.world_mut().get_resource_or_init::<TypeRegistry>();
     types
         .register_component::<ChaseCamera>()
         .with_default::<ChaseCamera>();
-}
-
-/// Puts an entity somewhere in the world, whatever its parent is.
-pub(super) fn put(world: &mut World, entity: Entity, at: Vec3, turn: Quat) {
-    let parent = world.get::<ChildOf>(entity).map(ChildOf::parent);
-    let base = parent.map_or(Affine3A::IDENTITY, |p| global(world, p));
-    let (_, above, _) = base.to_scale_rotation_translation();
-    let (at, turn) = (
-        base.inverse().transform_point3(at),
-        (above.inverse() * turn).normalize(),
-    );
-    if at.is_finite()
-        && turn.is_finite()
-        && let Some(mut t) = world.get_mut::<Transform>(entity)
-    {
-        let (translation, rotation) = (at, turn);
-        t.set_if_neq(Transform {
-            translation,
-            rotation,
-            ..*t
-        });
-    }
 }
 
 /// What a camera remembers from tick to tick.
@@ -49,7 +32,7 @@ struct Chasing {
 }
 
 /// Moves the cameras after what they follow.
-pub(super) fn chase(world: &mut World) {
+fn chase(world: &mut World) {
     let dt = world.resource::<Clock>().step_duration().as_secs_f32();
     let mut all = world.query::<(Entity, &ChaseCamera, Option<&Chasing>)>();
     let all: Vec<_> = all

@@ -598,7 +598,8 @@ impl Simulation {
             let asleep = body.is_sleeping() && set == entry.velocity;
             if asleep && !lands && self.blocks.knows(*e) {
                 let (center, min, max) = (entry.place.at, entry.place.at, entry.place.at);
-                movers.push(Mover { id: *e, center, min, max, asleep });
+                let reach = Vec3::ZERO;
+                movers.push(Mover { id: *e, center, min, max, reach, asleep });
                 continue;
             }
             let mut speed = set.linear.abs().max(vec3(body.linvel()).abs());
@@ -622,8 +623,9 @@ impl Simulation {
             movers.push(Mover {
                 id: *e,
                 center: entry.place.at,
-                min: min - reach,
-                max: max + reach,
+                min,
+                max,
+                reach,
                 asleep,
             });
         }

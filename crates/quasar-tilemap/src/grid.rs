@@ -54,6 +54,8 @@ pub struct GridLayer {
     pub tint: [u8; 4],
     /// Every tile in it is solid.
     pub solid: bool,
+    /// Light passes every tile in it, daylight too: a painted sky, a fence.
+    pub see_through: bool,
     /// What is in it, if it has objects instead of tiles.
     pub objects: Option<Vec<Object>>,
 }
@@ -214,6 +216,7 @@ impl Grid {
                 parallax: layer.parallax,
                 tint: layer.tint,
                 solid: truth(&layer.properties, solid) == Some(true),
+                see_through: truth(&layer.properties, "see_through") == Some(true),
                 objects,
             });
         }

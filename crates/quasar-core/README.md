@@ -23,7 +23,7 @@ quasar-core = { git = "https://github.com/HungLo2020/Quasar" }
   random terrain and textures, and `hash` has fast hash maps.
 - `OrderedMap` and `OrderedSet` iterate in insertion order, for simulations that must
   repeat exactly.
-- `HitStop` and `Trauma` pause the action and shake the camera when something hits.
+- `Trauma` shakes the camera when something hits.
 - `Viewport` fits a picture of a fixed size into a window.
 
 The feature `serde` makes `Rng` serializable.

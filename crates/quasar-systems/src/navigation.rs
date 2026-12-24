@@ -43,8 +43,8 @@ mod lands;
 pub use quasar_components::navigation::*;
 
 use crate::physics::{
-    Body, BodyKind, Character, CharacterState, Dimensions, Physics, PhysicsSettings,
-    PhysicsSystems, Velocity, global, gravity_of, is_ladder,
+    Body, BodyKind, Character, CharacterState, Physics, PhysicsSettings, PhysicsSystems, Velocity,
+    global, gravity_of, is_ladder,
 };
 #[cfg(feature = "tilemap")]
 use crate::physics::{SeenTiles, seen};
@@ -166,12 +166,7 @@ pub struct Navigation {
 }
 
 fn is_flat(world: &World) -> bool {
-    match world.resource::<Physics>().dimensions() {
-        #[cfg(feature = "physics-2d")]
-        Dimensions::Two => true,
-        #[cfg(feature = "physics-3d")]
-        Dimensions::Three => false,
-    }
+    world.resource::<Physics>().is_flat()
 }
 
 fn abilities(agent: &Agent) -> Abilities {

@@ -637,7 +637,7 @@ fn needs_features(app: &mut App) {
     #[cfg(not(feature = "terrain"))]
     needs!("terrain": Terrain, LoosePlant);
     #[cfg(not(feature = "sky"))]
-    needs!("sky": Sky, Weather);
+    needs!("sky": Sky, Atmosphere);
     #[cfg(not(feature = "water"))]
     needs!("water": Water);
     #[cfg(not(feature = "tilemap"))]

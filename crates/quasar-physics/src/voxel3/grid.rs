@@ -60,8 +60,11 @@ const WHOLE: [[Vec3; 2]; 1] = [[Vec3::ZERO, Vec3::ONE]];
 pub trait BlockSource: Send + Sync {
     /// The chunks that there are upwards, loaded or not.
     fn layers(&self) -> Range<i32>;
-    /// Whether the blocks of a chunk are there. What moves waits at the edge
-    /// of those that are not. Asked often.
+    /// Whether the blocks of a chunk are there. What moves stops at the edge
+    /// of those that are not, and what reaches into one waits until it is
+    /// there: a ship is held as long as a part of it does. Say yes for chunks
+    /// that never come, such as those past the end of the world, and
+    /// [`Solid::OPEN`] or [`Solid::FULL`] for what is in them. Asked often.
     fn is_loaded(&self, chunk: IVec3) -> bool;
     /// What is solid in a chunk that is loaded: [`Solid::OPEN`],
     /// [`Solid::FULL`] or [`Solid::of`] its cells.
@@ -273,7 +276,8 @@ impl VoxelMass {
 /// What [`VoxelGrid::follow`] found out about the movers.
 #[derive(Clone, Debug)]
 pub struct Followed<K> {
-    /// What has to stay where it is, because the ground there is not loaded.
+    /// What has to stay where it is, because it reaches into ground that is
+    /// not loaded.
     pub held: BTreeSet<K>,
     /// Who rested on something that changed.
     pub wake: BTreeSet<K>,
@@ -306,8 +310,9 @@ struct Claim {
     /// Within the layers that there were.
     first: IVec3,
     last: IVec3,
-    /// The chunk it is in.
-    middle: IVec3,
+    /// Those that it reaches into by more than a cell, and the one that its
+    /// middle is in. None are left where the first is above the last.
+    inside: [IVec3; 2],
     /// The cells it can touch.
     cells: [IVec3; 2],
     /// The round in which it was seen last.
@@ -316,7 +321,10 @@ struct Claim {
 
 /// The chunks a claim is about.
 fn chunks_of(claim: &Claim) -> impl Iterator<Item = [i32; 3]> + use<> {
-    let (first, last) = (claim.first, claim.last);
+    chunks_in(claim.first, claim.last)
+}
+
+fn chunks_in(first: IVec3, last: IVec3) -> impl Iterator<Item = [i32; 3]> {
     (first.y..=last.y).flat_map(move |y| {
         (first.z..=last.z).flat_map(move |z| (first.x..=last.x).map(move |x| [x, y, z]))
     })
@@ -834,41 +842,41 @@ impl<K: Copy + Ord> VoxelGrid<K> {
 
     /// What `mover` can reach in `layers`, unless it is nowhere.
     fn claim(&self, mover: &Mover<K>, inside: &Affine3A, layers: &Range<i32>) -> Option<Claim> {
-        let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-        for corner in 0..8 {
-            let pick = |bit: u32, axis: usize| {
-                if corner >> bit & 1 == 0 {
-                    mover.min[axis]
-                } else {
-                    mover.max[axis]
-                }
-            };
-            let at = inside.transform_point3(Vec3::new(pick(0, 0), pick(1, 1), pick(2, 2)));
-            lo = lo.min(at);
-            hi = hi.max(at);
-        }
-        if !lo.is_finite() || !hi.is_finite() {
+        let middle = inside.transform_point3((mover.min + mover.max) / 2.0);
+        let half = inside.matrix3.abs() * ((mover.max - mover.min) / 2.0);
+        let reach = inside.matrix3.abs() * mover.reach;
+        let (lo, hi) = (middle - half, middle + half);
+        let (from, to) = (lo - reach - AHEAD, hi + reach + AHEAD);
+        if !from.is_finite() || !to.is_finite() {
             return None;
         }
         let center = self.base + inside.transform_point3(mover.center).floor().as_ivec3();
         let (middle, _) = split(center);
-        let cells = [lo - AHEAD, hi + AHEAD].map(|v| self.base + v.floor().as_ivec3());
+        // Less than a cell doesn't count: what stands at a wall isn't stuck.
+        let inside = [
+            (self.base + (lo + 1.0).floor().as_ivec3()).min(center),
+            (self.base + (hi - 1.0).floor().as_ivec3()).max(center),
+        ];
+        let cells = [from, to].map(|v| self.base + v.floor().as_ivec3());
         let [mut first, mut last] =
             cells.map(|c| split(c).0.clamp(middle - FARTHEST, middle + FARTHEST));
         first.y = first.y.max(layers.start);
         last.y = last.y.min(layers.end - 1);
+        let [from, to] = inside.map(|c| split(c).0);
         Some(Claim {
             first,
             last,
-            middle,
+            inside: [from.max(first), to.min(last)],
             cells,
             seen: self.round,
         })
     }
 
     /// Works out which chunks of ground the movers need. All of them have to
-    /// be there each time. Adds to `found`. `layers` are the chunks upwards
-    /// that the world has, and `missing` says which of them are not loaded.
+    /// be there each time. One that is in a chunk that is not loaded, with its
+    /// middle or by more than a cell, is held. Adds to `found`. `layers` are
+    /// the chunks upwards that the world has, and `missing` says which of them
+    /// are not loaded.
     pub fn follow(
         &mut self,
         movers: &[Mover<K>],
@@ -879,11 +887,18 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         self.round += 1;
         let moved = std::mem::take(&mut self.moved);
         let inside = self.inside();
-        let missing = |c: &Claim| layers.contains(&c.middle.y) && missing(c.middle);
+        let missing = |c: &Claim| {
+            let [first, last] = c.inside;
+            chunks_in(first, last).any(|at| missing(IVec3::from(at)))
+        };
         for mover in movers {
             let old = self.claims.get_mut(&mover.id);
-            if let Some(old) = old.filter(|c| mover.asleep && !moved && !missing(c)) {
-                old.seen = self.round;
+            if let Some(old) = old.filter(|_| mover.asleep && !moved) {
+                if missing(old) {
+                    found.held.insert(mover.id);
+                } else {
+                    old.seen = self.round;
+                }
                 continue;
             }
             let Some(new) = self.claim(mover, &inside, &layers) else {

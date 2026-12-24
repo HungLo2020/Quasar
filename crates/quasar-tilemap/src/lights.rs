@@ -16,7 +16,8 @@ fn color(text: &str) -> Option<[f32; 3]> {
 /// A tile gives light with the property `light`, a color such as `#ffaa55`,
 /// and `light_strength` makes it brighter or dimmer. Solid tiles stop light.
 /// All others only keep the sky out, unless they are a [`PLATFORM`], can be
-/// [climbed](CLIMB) or have the property `see_through`.
+/// [climbed](CLIMB) or have the property `see_through`. On a layer it counts
+/// for all of its tiles.
 #[derive(Default)]
 pub struct GridLight {
     /// The grid it was made from.
@@ -110,6 +111,9 @@ impl GridLight {
                                 continue;
                             }
                             let mut kind = kinds.get(gid as usize).copied().unwrap_or_default();
+                            if layer.see_through {
+                                (kind.covers, kind.solid) = (false, false);
+                            }
                             kind.solid |= layer.solid && kind.covers;
                             out.add(x, y, kind);
                         }
@@ -240,6 +244,21 @@ mod tests {
         );
         assert_eq!(color("#ffff00"), Some([1.0, 1.0, 0.0]));
         assert_eq!((color("red"), color("#ff")), (None, None));
+    }
+
+    #[test]
+    fn a_layer_can_let_daylight_in() {
+        let mut map = map();
+        let mut light = GridLight::default();
+        let mut changes = |map: &Map| light.update(&Grid::new(map, "solid").unwrap(), all());
+        assert!(changes(&map));
+        let property = serde_json::json!({"name": "see_through", "type": "bool", "value": true});
+        let property = serde_json::from_value(property).unwrap();
+        map.layers[0].properties.push(property);
+        assert!(changes(&map));
+        // For light the wall behind is now as good as gone.
+        map.layers[0].visible = false;
+        assert!(!changes(&map));
     }
 
     #[test]

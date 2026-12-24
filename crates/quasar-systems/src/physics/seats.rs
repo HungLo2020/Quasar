@@ -1,29 +1,23 @@
 //! Who sits on a [`Seat`].
-use super::cameras::put;
-use super::{Gone, Physics, PhysicsSystems, global};
-use quasar_components::physics::{Collider, ColliderShape};
-use quasar_components::vehicle::{Seat, Sitting, Vehicle, Wheel};
-use quasar_components::{InLevel, propagate_transforms};
+use super::{Gone, Physics, PhysicsSystems, global, gravity_of};
+use quasar_components::level::move_to_level;
+use quasar_components::physics::{Body, BodyKind, CharacterState, Collider, ColliderShape};
+use quasar_components::physics::{Character, Velocity};
+use quasar_components::{InLevel, Seat, Sitting, Transform, VoxelWorld, propagate_transforms};
 use quasar_ecs::prelude::*;
-use quasar_math::{Quat, Vec3};
+use quasar_math::{Affine3A, Quat, Vec3};
+use quasar_physics::seat::{Leaving, Left, Surroundings};
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::{App, PostTick};
 
 pub(super) fn add(app: &mut App) {
     app.add_systems(
         PostTick,
-        carry
-            .after(PhysicsSystems)
-            .before(super::cameras::chase)
-            .before(propagate_transforms),
+        carry.after(PhysicsSystems).before(propagate_transforms),
     );
     let world = app.world_mut();
     world
         .get_resource_or_init::<TypeRegistry>()
-        .register_component::<Vehicle>()
-        .with_default::<Vehicle>()
-        .register_component::<Wheel>()
-        .with_default::<Wheel>()
         .register_component::<Seat>()
         .with_default::<Seat>();
     world.add_observer(|t: On<Add<Sitting>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
@@ -36,23 +30,64 @@ pub(super) fn add(app: &mut App) {
     );
 }
 
-/// Where someone sat last, to get out from there.
-#[derive(Component, Clone, Copy)]
-struct Sat(Entity);
+/// Where someone sat last, to get out from there, also when it is gone.
+#[derive(Component, Clone, Copy, PartialEq)]
+struct Sat {
+    on: Entity,
+    seat: Seat,
+}
+
+/// Puts an entity somewhere in the world, whatever its parent is.
+pub(super) fn put(world: &mut World, entity: Entity, at: Vec3, turn: Quat) {
+    let parent = world.get::<ChildOf>(entity).map(ChildOf::parent);
+    let base = parent.map_or(Affine3A::IDENTITY, |p| global(world, p));
+    let (_, above, _) = base.to_scale_rotation_translation();
+    let (at, turn) = (
+        base.inverse().transform_point3(at),
+        (above.inverse() * turn).normalize(),
+    );
+    if at.is_finite()
+        && turn.is_finite()
+        && let Some(mut t) = world.get_mut::<Transform>(entity)
+    {
+        let (translation, rotation) = (at, turn);
+        t.set_if_neq(Transform {
+            translation,
+            rotation,
+            ..*t
+        });
+    }
+}
 
 /// Moves everyone along with their seat.
-fn carry(world: &mut World) {
-    let mut all = world.query::<(Entity, &Sitting)>();
+pub(super) fn carry(world: &mut World, all: &mut QueryState<(Entity, &Sitting)>) {
     let all: Vec<_> = all.iter(world).map(|(e, s)| (e, s.0)).collect();
-    for (entity, seat) in all {
-        if world.get::<Seat>(seat).is_none() {
+    for (entity, on) in all {
+        let Some(seat) = world.get::<Seat>(on).copied() else {
             world.entity_mut(entity).remove::<Sitting>();
             continue;
+        };
+        let (_, turn, mut at) = global(world, on).to_scale_rotation_translation();
+        if world.resource::<Physics>().is_flat() {
+            // Z is only the drawing order.
+            at.z = global(world, entity).translation.z;
         }
-        let (_, turn, at) = global(world, seat).to_scale_rotation_translation();
+        let level = world.get::<InLevel>(on).copied().unwrap_or_default();
+        if world.get::<InLevel>(entity).is_some_and(|l| *l != level) {
+            let scale = world
+                .get::<Transform>(entity)
+                .map_or(Vec3::ONE, |t| t.scale);
+            let there = Transform {
+                translation: at,
+                rotation: turn,
+                scale,
+            };
+            move_to_level(world, entity, level, there);
+        }
         put(world, entity, at, turn);
-        if world.get::<Sat>(entity).is_none_or(|s| s.0 != seat) {
-            world.entity_mut(entity).insert(Sat(seat));
+        let sat = Sat { on, seat };
+        if world.get::<Sat>(entity) != Some(&sat) {
+            world.entity_mut(entity).insert(sat);
         }
     }
 }
@@ -68,6 +103,35 @@ fn size(collider: Option<&Collider>) -> (f32, f32) {
     }
 }
 
+/// What is around who gets out.
+struct Around<'a> {
+    world: &'a World,
+    physics: &'a Physics,
+    who: Entity,
+    /// The bodies the seat is on that they can get out through.
+    doors: Vec<Entity>,
+}
+
+impl Surroundings for Around<'_> {
+    fn clear(&self, from: Vec3, way: Vec3, far: f32) -> f32 {
+        let others = |e| e != self.who && !self.doors.contains(&e);
+        let hit = self.physics.cast_ray_where(from, way, far, others);
+        hit.map_or(far, |h| h.distance)
+    }
+
+    fn ground(&self, from: Vec3, far: f32) -> Option<f32> {
+        let others = |e| e != self.who;
+        let hit = self.physics.cast_ray_where(from, Vec3::NEG_Y, far, others);
+        hit.map(|h| h.distance)
+    }
+
+    fn fits(&self, center: Vec3, half: Vec3, turn: Quat) -> bool {
+        let trigger = |e| self.world.get::<Collider>(e).is_some_and(|c| c.trigger);
+        let found = self.physics.within_box(center, half, turn);
+        found.into_iter().all(|e| e == self.who || trigger(e))
+    }
+}
+
 /// Puts someone who sat beside the seat, upright, where there is room.
 fn get_out(world: &mut World, entity: Entity) {
     let Ok(mut it) = world.get_entity_mut(entity) else {
@@ -77,40 +141,67 @@ fn get_out(world: &mut World, entity: Entity) {
     if it.contains::<Sitting>() {
         return;
     }
-    let Some(seat) = it.take::<Sat>().map(|s| s.0) else {
+    let Some(Sat { on, seat }) = it.take::<Sat>() else {
         return;
     };
-    let Some(exit) = world.get::<Seat>(seat).map(|s| Vec3::from_array(s.exit)) else {
-        return;
-    };
-    let from = global(world, seat);
-    let (_, turn, at) = from.to_scale_rotation_translation();
-    let ahead = turn * Vec3::NEG_Z;
-    let upright = Quat::from_rotation_y((-ahead.x).atan2(-ahead.z));
-    let (wide, high) = size(world.get::<Collider>(entity));
+    // Where they are is where the seat was.
+    let from = world.get_entity(on).map_or(entity, |_| on);
+    let (_, turn, at) = global(world, from).to_scale_rotation_translation();
+    let (radius, half_height) = size(world.get::<Collider>(entity));
     let level = world.get::<InLevel>(entity).copied().unwrap_or_default();
-    let mut to = at + Vec3::Y * (high * 2.0 + 1.0);
-    if let Some(physics) = world.resource::<Physics>().level(level) {
-        let others = |e: Entity| e != entity;
-        let mirrored = Vec3::new(-exit.x, exit.y, exit.z);
-        let behind = Vec3::new(0.0, exit.y, exit.x.abs().max(exit.z.abs()) * 1.5);
-        let place = [exit, mirrored, behind].into_iter().find_map(|exit| {
-            let exit = at + upright * exit;
-            // Down onto the ground there, from as high as the seat.
-            let hit =
-                physics.cast_ray_where(exit + Vec3::Y * high, Vec3::NEG_Y, high * 8.0, others);
-            let ground = hit.map_or(exit.y - high, |h| h.point.y);
-            let place = Vec3::new(exit.x, ground + high + 0.05, exit.z);
-            let half = Vec3::new(wide, (high - 0.1).max(0.05), wide);
-            let free = physics
-                .within_box(place + Vec3::Y * 0.1, half, upright)
-                .into_iter()
-                .all(|e| e == entity || world.get::<Collider>(e).is_some_and(|c| c.trigger));
-            free.then_some(place)
-        });
-        if let Some(place) = place {
-            to = place;
-        }
+    let above = |e: &Entity| world.get::<ChildOf>(*e).map(ChildOf::parent);
+    let bodies: Vec<Entity> = std::iter::successors(Some(from), above)
+        .filter(|e| *e != entity && world.get::<Body>(*e).is_some())
+        .collect();
+    // A car has doors. The walls of a house or of a ship made of blocks are
+    // walls.
+    let has_doors = |e: &Entity| {
+        let moves = |b: &Body| b.kind != BodyKind::Static;
+        // The blocks may be a node below the body.
+        let below = world.get::<Children>(*e).into_iter().flatten().copied();
+        let mut own = std::iter::once(*e).chain(below);
+        world.get::<Body>(*e).is_some_and(moves)
+            && own.all(|e| world.get::<VoxelWorld>(e).is_none())
+    };
+    let doors = bodies.iter().copied().filter(has_doors).collect();
+    let all = world.resource::<Physics>();
+    let leaving = Leaving {
+        seat: at,
+        turn,
+        exit: Vec3::from_array(seat.exit),
+        radius,
+        half_height,
+        falls: gravity_of(world, level) != Vec3::ZERO
+            && world
+                .get::<Character>(entity)
+                .is_none_or(|c| c.gravity != 0.0),
+    };
+    let Some(physics) = all.level(level) else {
+        return;
+    };
+    let mut left: Left = leaving.find(&Around {
+        world,
+        physics,
+        who: entity,
+        doors,
+    });
+    if physics.is_flat() {
+        left.at.z = global(world, entity).translation.z;
     }
-    put(world, entity, to, upright);
+    // They are as fast as what they sat on, or it would leave them behind.
+    let speed = bodies.first().and_then(|e| {
+        let velocity = world.get::<Velocity>(*e)?;
+        let arm = left.at - physics.center_of_mass(*e)?;
+        let spin = velocity.angular * (std::f32::consts::PI / 180.0);
+        Some(velocity.linear + spin.cross(arm))
+    });
+    put(world, entity, left.at, left.turn);
+    if let Some(mut state) = world.get_mut::<CharacterState>(entity) {
+        *state = CharacterState {
+            on_ground: left.on_ground,
+            carried: speed.unwrap_or_default(),
+            on: bodies.first().copied(),
+            ..CharacterState::default()
+        };
+    }
 }

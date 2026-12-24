@@ -1,16 +1,8 @@
-//! Game-feel helpers: hit-stop (freeze frames), time scaling and trauma
-//! camera shake.
-//!
-//! These are small, engine-generic state machines with no renderer or
-//! window dependency. Feed them the frame's real `dt`; they return the
-//! simulation `dt` (for [`HitStop`]) or a camera offset (for [`Trauma`]).
+//! Camera shake for hits and explosions. It knows nothing of renderers: feed
+//! it the seconds of a frame and add what it returns to the camera.
 //!
 //! ```
-//! use quasar_core::feel::{HitStop, Trauma, TraumaSettings};
-//!
-//! let mut stop = HitStop::new(0.3);
-//! stop.trigger(0.08);                  // a big hit freezes the game briefly
-//! assert_eq!(stop.scale_dt(1.0 / 60.0), 0.0);
+//! use quasar_core::feel::{Trauma, TraumaSettings};
 //!
 //! let mut shake = Trauma::new(TraumaSettings::default(), 7);
 //! shake.add(0.6);
@@ -19,101 +11,6 @@
 //! assert!(offset.iter().any(|v| *v != 0.0));
 //! ```
 use crate::noise::Noise;
-
-/// Freeze-frame ("hit-stop") with an optional slow-motion tail and a
-/// cooldown so rapid hits do not stall the game.
-#[derive(Clone, Debug, PartialEq)]
-pub struct HitStop {
-    remaining: f32,
-    slow_remaining: f32,
-    slow_scale: f32,
-    cooldown: f32,
-    cooldown_left: f32,
-    enabled: bool,
-}
-
-impl HitStop {
-    /// `cooldown` seconds must pass after a stop starts before another can.
-    pub fn new(cooldown: f32) -> Self {
-        Self {
-            remaining: 0.0,
-            slow_remaining: 0.0,
-            slow_scale: 1.0,
-            cooldown: cooldown.max(0.0),
-            cooldown_left: 0.0,
-            enabled: true,
-        }
-    }
-    /// Turns stops off (for example from an accessibility option); pending
-    /// stops end at once.
-    pub fn set_enabled(&mut self, enabled: bool) {
-        self.enabled = enabled;
-        if !enabled {
-            self.clear();
-        }
-    }
-    pub fn enabled(&self) -> bool {
-        self.enabled
-    }
-    /// Freezes for `seconds` (extending, never shortening, an active stop).
-    /// Returns `false` when disabled or cooling down.
-    pub fn trigger(&mut self, seconds: f32) -> bool {
-        if !self.enabled || self.cooldown_left > 0.0 || seconds.is_nan() || seconds <= 0.0 {
-            return false;
-        }
-        self.remaining = self.remaining.max(seconds);
-        self.cooldown_left = self.cooldown;
-        true
-    }
-    /// Plays the game at `scale` (0..1) for `seconds` after any freeze ends.
-    pub fn slow_motion(&mut self, seconds: f32, scale: f32) {
-        if self.enabled && seconds > 0.0 {
-            self.slow_remaining = self.slow_remaining.max(seconds);
-            self.slow_scale = scale.clamp(0.0, 1.0);
-        }
-    }
-    /// True while frozen: skip simulation ticks (keep rendering and audio).
-    pub fn frozen(&self) -> bool {
-        self.remaining > 0.0
-    }
-    /// Current time scale: 0 while frozen, the slow-motion scale during the
-    /// tail, otherwise 1.
-    pub fn time_scale(&self) -> f32 {
-        if self.remaining > 0.0 {
-            0.0
-        } else if self.slow_remaining > 0.0 {
-            self.slow_scale
-        } else {
-            1.0
-        }
-    }
-    /// Advances the timers by real `dt` and returns the scaled simulation
-    /// time for this frame. Time spent inside a freeze is not simulated.
-    pub fn scale_dt(&mut self, dt: f32) -> f32 {
-        let dt = dt.max(0.0);
-        self.cooldown_left = (self.cooldown_left - dt).max(0.0);
-        let mut left = dt;
-        let frozen = left.min(self.remaining);
-        self.remaining -= frozen;
-        left -= frozen;
-        let slow = left.min(self.slow_remaining);
-        self.slow_remaining -= slow;
-        left -= slow;
-        slow * self.slow_scale + left
-    }
-    /// Ends any freeze and slow motion (for example on a scene change).
-    pub fn clear(&mut self) {
-        self.remaining = 0.0;
-        self.slow_remaining = 0.0;
-        self.cooldown_left = 0.0;
-    }
-}
-
-impl Default for HitStop {
-    fn default() -> Self {
-        Self::new(0.3)
-    }
-}
 
 /// Settings for [`Trauma`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -243,39 +140,6 @@ impl Trauma {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hit_stop_freezes_then_resumes_and_cools_down() {
-        let mut stop = HitStop::new(0.3);
-        assert!(stop.trigger(0.05));
-        assert!(stop.frozen());
-        assert!(!stop.trigger(0.2), "cooldown blocks a second stop");
-        assert_eq!(stop.scale_dt(0.02), 0.0);
-        // 0.03 s of freeze left; the rest of a 0.05 s frame is simulated.
-        let sim = stop.scale_dt(0.05);
-        assert!((sim - 0.02).abs() < 1e-6, "{sim}");
-        assert!(!stop.frozen());
-        assert_eq!(stop.scale_dt(0.1), 0.1);
-        stop.scale_dt(0.3);
-        assert!(stop.trigger(0.01));
-        stop.set_enabled(false);
-        assert!(!stop.frozen());
-        assert!(!stop.trigger(1.0));
-    }
-
-    #[test]
-    fn slow_motion_follows_the_freeze() {
-        let mut stop = HitStop::new(0.0);
-        stop.trigger(0.1);
-        stop.slow_motion(0.2, 0.25);
-        assert_eq!(stop.time_scale(), 0.0);
-        let sim = stop.scale_dt(0.2); // 0.1 frozen + 0.1 at quarter speed
-        assert!((sim - 0.025).abs() < 1e-6, "{sim}");
-        assert_eq!(stop.time_scale(), 0.25);
-        let sim = stop.scale_dt(0.2); // 0.1 slow + 0.1 normal
-        assert!((sim - 0.125).abs() < 1e-6, "{sim}");
-        assert_eq!(stop.time_scale(), 1.0);
-    }
 
     #[test]
     fn trauma_decays_and_shake_grows_faster_than_trauma() {

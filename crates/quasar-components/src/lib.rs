@@ -33,8 +33,8 @@
 //!   `quasar-systems`.
 //! * [`terrain`]: large smooth landscapes (`Terrain`, `Foliage`), run by
 //!   `quasar-systems`.
-//! * [`sky`]: the sky, the time of day and the weather (`Sky`, `DayTime`,
-//!   `Weather`), run by `quasar-systems`.
+//! * [`sky`]: the sky, the time of day and what is in the air (`Sky`,
+//!   `DayTime`, `Atmosphere`), run by `quasar-systems`.
 //! * [`water`]: seas, lakes and rivers (`Water`), run by `quasar-systems`.
 //! * [`material`]: what things are made of (`Material`) and realistic light
 //!   (`Lighting3d`, `BouncedLight`, `ReflectionProbe`), drawn by the standard render plugin.
@@ -45,8 +45,9 @@
 //! * [`particles`]: smoke, sparks and rain (`Particles`), simulated by
 //!   `quasar-systems` and drawn by the standard render plugin.
 //! * [`follow`]: a 2D camera that keeps up with a node (`FollowCamera`)
-//! * [`vehicle`]: cars and rovers (`Vehicle`, `Wheel`), seats and a camera
-//!   that keeps up.
+//! * [`seat`]: places to sit (`Seat`, `Sitting`), run by `quasar-systems`.
+//! * [`vehicle`]: cars and rovers (`Vehicle`, `Wheel`) and a camera that keeps
+//!   up.
 //! * [`view`]: which camera the player looks through.
 //! * [`assets`]: where the game's asset files are.
 //!
@@ -99,6 +100,7 @@ pub mod physics;
 pub mod position;
 pub mod render;
 pub mod save;
+pub mod seat;
 pub mod sky;
 pub mod sound;
 pub mod sprites;
@@ -137,12 +139,13 @@ pub use render::{
     PreviewEye, Projection, Shape, Sprite, Text,
 };
 pub use save::Persistent;
-pub use sky::{DayTime, Sky, SkyBody, SkyColors, Weather, WeatherKind, WeatherNow, Wind};
+pub use seat::{Seat, Sitting};
+pub use sky::{Atmosphere, DayTime, Sky, SkyBody, SkyColors, Wind};
 pub use sprites::{AnimationEvent, SpriteClip, SpriteSheet};
 pub use terrain::{Foliage, FoliageQuality, LoosePlant, Terrain};
 pub use tilemap::{TileMap, TileViewer, TileWorld};
 pub use transform::{GlobalTransform, Transform, propagate_transforms};
-pub use vehicle::{ChaseCamera, Seat, Sitting, Vehicle, VehicleState, Wheel, WheelState};
+pub use vehicle::{ChaseCamera, Vehicle, VehicleState, Wheel, WheelState};
 pub use view::Viewpoint;
 pub use voxel::{VoxelViewer, VoxelWorld};
 pub use water::{Water, WaterQuality};
@@ -237,8 +240,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<Sky>()
             .register_component::<DayTime>()
             .with_default::<DayTime>()
-            .register_component::<Weather>()
-            .with_default::<Weather>()
+            .register_component::<Atmosphere>()
+            .with_default::<Atmosphere>()
             .register_component::<Water>()
             .with_default::<Water>()
             .register_resource::<WaterQuality>()
