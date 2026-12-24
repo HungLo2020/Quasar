@@ -169,9 +169,27 @@ fn show_prompt(
 ```
 
 `Key::display_name_for_layout(layout)` gives the letter that a key types on the
-player's own keyboard, for example `Z` for `Key::KeyY` on a German one. The layout is
-in the window's input state (`key_layout()`), which only games [without
-components](#without-components) can reach.
+player's own keyboard, for example `Z` for `Key::KeyY` on a German one. For a controls
+screen, the layout is in the resource `KeyboardLayout`:
+
+```rust
+/// A label that names a key.
+#[derive(Component)]
+struct KeyName(Key);
+
+fn show_keys(layout: Res<KeyboardLayout>, mut labels: Query<(&KeyName, &mut UiLabel)>) {
+    if layout.is_changed() {
+        for (key, mut label) in &mut labels {
+            label.text = key.0.display_name_for_layout(&layout.0).into_owned();
+        }
+    }
+}
+```
+
+On X11 the names are known from the start. Elsewhere Quasar learns each one when the
+player first presses that key, and until then you get the name on a US keyboard. Games
+[without components](#without-components) find the layout in the window's input state
+(`key_layout()`).
 
 ## Gamepads
 

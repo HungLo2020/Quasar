@@ -79,10 +79,12 @@ pub use clock::{
 };
 pub use files::{game_dir, main_scene};
 pub use gamepads::Gamepads;
-pub use input::{ActionBindings, Input, VirtualInput};
+pub use input::{ActionBindings, Input, KeyboardLayout, VirtualInput};
 pub use jobs::{EngineJobs, JobWorkers, JobsPlugin, split_workers};
 #[cfg(feature = "desktop")]
 pub use quasar_app::{AppConfig as WindowedConfig, DesktopErrorPolicy, FramePacing};
+#[cfg(feature = "desktop")]
+pub use quasar_window::{FullscreenMode, VideoModeInfo};
 #[cfg(feature = "desktop")]
 pub use run::{DeviceEvents, PrimaryWindow, WindowEvents, run_windowed};
 pub use run::{HeadlessRun, run_headless};
@@ -93,6 +95,8 @@ pub use server::{
     run_server,
 };
 
+#[cfg(feature = "desktop")]
+pub use window::FullscreenState;
 pub use window::{WindowRequests, WindowSize, WindowState, init_window_resources};
 
 pub use quasar_ecs as ecs;
@@ -122,17 +126,17 @@ pub mod prelude {
         ActionBindings, AfterTick, App, AppExit, Backlog, BetweenTicks, BetweenTicksWork, Clock,
         ClockMode, EngineJobs, Extract, FixedRate, FixedTick, Frame, FramePlanner, FrameTime,
         FrozenTick, Gamepads, HeadlessRun, Input, InputSchedule, JobWorkers, JobsPlugin,
-        ListenServer, ListenServerBuilder, ListenServerPlugin, LoopStage, PacingContext,
-        PacingDecision, PacingPolicy, Plugin, PostTick, PreFrame, PreTick, Render, Role,
-        ScheduleMode, ServerEvent, ServerHandle, ServerIdle, ServerLoopStats, ServerPacing,
+        KeyboardLayout, ListenServer, ListenServerBuilder, ListenServerPlugin, LoopStage,
+        PacingContext, PacingDecision, PacingPolicy, Plugin, PostTick, PreFrame, PreTick, Render,
+        Role, ScheduleMode, ServerEvent, ServerHandle, ServerIdle, ServerLoopStats, ServerPacing,
         ServerProgress, ServerRun, ServerStatus, Shutdown, SprintReport, Startup, Suspend,
         TickDeadline, TickEnd, TickPlan, TickPlanner, TimeSource, VirtualInput, WindowRequests,
         WindowSize, WindowState, run_headless, run_server,
     };
     #[cfg(feature = "desktop")]
     pub use crate::{
-        DesktopErrorPolicy, DeviceEvents, FramePacing, PrimaryWindow, WindowEvents, WindowedConfig,
-        run_windowed,
+        DesktopErrorPolicy, DeviceEvents, FramePacing, FullscreenMode, FullscreenState,
+        PrimaryWindow, VideoModeInfo, WindowEvents, WindowedConfig, run_windowed,
     };
     pub use quasar_ecs::prelude::*;
 }

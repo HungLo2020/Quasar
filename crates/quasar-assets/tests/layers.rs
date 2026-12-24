@@ -227,7 +227,54 @@ fn a_directory_lists_what_it_can_read() {
         let expected = ["a/1", "a/b/2", "a/b/c/3", "link/2", "link/c/3", "z"];
         assert_eq!(list(None, true), expected);
         assert_eq!(list(Some("out"), true), [""; 0]);
+        let folders = |folder: Option<&str>| {
+            let found = source.folders(folder.map(p).as_ref()).unwrap();
+            found.iter().map(|p| p.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(folders(None), ["a", "empty", "link"]);
+        assert_eq!(folders(Some("link")), ["link/c"]);
+        assert_eq!(folders(Some("out")), [""; 0]);
+        assert_eq!(folders(Some("missing")), [""; 0]);
+
+        // The same for single files, by every question about them.
+        symlink(root.join("z"), root.join("in.txt")).unwrap();
+        let outside = directory.path().join("outside/secret");
+        symlink(outside, root.join("out.txt")).unwrap();
+        for file in ["in.txt", "link/2", "a/up/z"] {
+            source.read(&p(file)).unwrap();
+            assert!(source.exists(&p(file)) && source.stamp(&p(file)).is_some());
+        }
+        for (file, kind) in [
+            ("out.txt", AssetErrorKind::InvalidPath),
+            ("out/secret", AssetErrorKind::InvalidPath),
+            ("out", AssetErrorKind::InvalidPath),
+            ("broken", AssetErrorKind::NotFound),
+            ("a", AssetErrorKind::NotFound),
+            ("a/missing", AssetErrorKind::NotFound),
+        ] {
+            assert_eq!(source.read(&p(file)).unwrap_err().kind(), kind, "{file}");
+            assert!(!source.exists(&p(file)) && source.stamp(&p(file)).is_none());
+        }
+
+        // A layer has no file behind such a link, so the one below counts.
+        let mut stack = LayeredSource::new("game");
+        stack.push("base", self::source("base", &["out.txt"]));
+        stack.push("disk", Arc::new(source.clone()));
+        assert_eq!(text(&stack.read(&p("out.txt")).unwrap()), "base");
+        assert!(stack.stamp(&p("out.txt")).is_some());
     }
+}
+
+/// A file that is too large doesn't bring back the one that it replaces.
+#[test]
+fn a_file_that_cannot_be_read_still_covers_those_below() {
+    let mut top = MemorySource::new("top");
+    top.insert("a.txt", "a long text").unwrap();
+    let mut stack = LayeredSource::new("game");
+    stack.push("base", source("base", &["a.txt"]));
+    stack.push("top", Arc::new(top));
+    let error = stack.read_limited(&p("a.txt"), 5).unwrap_err();
+    assert_eq!(error.kind(), AssetErrorKind::Budget);
 }
 
 /// Lines of every layer's copy, the highest layer's last.

@@ -29,3 +29,9 @@ quasar-window = { workspace = true, optional = true }
 [[example]]
 name = "runtime-headless"
 path = "examples/headless.rs"
+
+# winit wants its event loop on the main thread, so there is no harness.
+[[test]]
+name = "window_x11"
+path = "tests/window_x11.rs"
+harness = false

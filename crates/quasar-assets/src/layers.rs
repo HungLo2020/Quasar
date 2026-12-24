@@ -230,9 +230,30 @@ impl LayeredSource {
         None
     }
 
-    fn find_or_missing(&self, path: &AssetPath) -> Result<&Layer, AssetError> {
-        let missing = || AssetError::at(AssetErrorKind::NotFound, path, "in no layer");
-        self.find(path).ok_or_else(missing)
+    /// What `read` gets from the highest layer that has the file. Reading is
+    /// also how to find out whether a layer has it, so that it is looked up once.
+    fn read_with(
+        &self,
+        path: &AssetPath,
+        read: impl Fn(&dyn AssetSource) -> Result<Vec<u8>, AssetError>,
+    ) -> Result<Vec<u8>, AssetError> {
+        for layer in self.layers.iter().rev() {
+            match read(&*layer.source) {
+                Ok(bytes) => return Ok(bytes),
+                Err(e) if e.kind() == AssetErrorKind::NotFound => {}
+                // It has the file, but it can't be read.
+                Err(e) if layer.source.exists(path) => return Err(e),
+                Err(_) => {}
+            }
+            if layer.hides(path) {
+                break;
+            }
+        }
+        Err(AssetError::at(
+            AssetErrorKind::NotFound,
+            path,
+            "in no layer",
+        ))
     }
 }
 
@@ -241,11 +262,10 @@ impl AssetSource for LayeredSource {
         &self.name
     }
     fn read(&self, path: &AssetPath) -> Result<Vec<u8>, AssetError> {
-        self.find_or_missing(path)?.source.read(path)
+        self.read_with(path, |source| source.read(path))
     }
     fn read_limited(&self, path: &AssetPath, max_bytes: usize) -> Result<Vec<u8>, AssetError> {
-        let layer = self.find_or_missing(path)?;
-        layer.source.read_limited(path, max_bytes)
+        self.read_with(path, |source| source.read_limited(path, max_bytes))
     }
     fn exists(&self, path: &AssetPath) -> bool {
         self.find(path).is_some()
@@ -283,10 +303,17 @@ impl AssetSource for LayeredSource {
     }
     fn stamp(&self, path: &AssetPath) -> Option<u64> {
         // A layer above that gets the file is a change too.
-        let layer = self.find(path)?;
-        let mut hasher = DefaultHasher::new();
-        (&layer.name, layer.source.stamp(path)?).hash(&mut hasher);
-        Some(hasher.finish())
+        for layer in self.layers.iter().rev() {
+            if let Some(stamp) = layer.source.stamp(path) {
+                let mut hasher = DefaultHasher::new();
+                (&layer.name, stamp).hash(&mut hasher);
+                return Some(hasher.finish());
+            }
+            if layer.hides(path) {
+                break;
+            }
+        }
+        None
     }
     /// Where it is read from, or the lowest layer that is a folder.
     fn disk_path(&self, path: &AssetPath) -> Option<PathBuf> {

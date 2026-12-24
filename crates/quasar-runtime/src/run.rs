@@ -79,14 +79,16 @@ pub use desktop::{DeviceEvents, PrimaryWindow, WindowEvents, run_windowed};
 mod desktop {
     use super::*;
     use crate::app::Suspend;
-    use crate::input::{ActionBindings, Input, VirtualInput};
-    use crate::window::{WindowRequests, WindowSize, WindowState, init_window_resources};
+    use crate::input::{ActionBindings, Input, KeyboardLayout, VirtualInput};
+    use crate::window::{
+        FullscreenState, WindowRequests, WindowSize, WindowState, init_window_resources,
+    };
     use quasar_app::{AppConfig, AppContext, Application, DesktopApplication, Flow, TimingConfig};
     use quasar_ecs::prelude::*;
     use quasar_input::Bindings;
-    use quasar_window::GameWindow;
     use quasar_window::winit::event::{DeviceEvent, WindowEvent};
     use quasar_window::winit::window::Window;
+    use quasar_window::{FullscreenMode, GameWindow};
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicI32, Ordering};
@@ -128,6 +130,8 @@ mod desktop {
         #[cfg(feature = "gamepads")]
         gamepads: Option<crate::gamepads::NativeGamepads>,
         bindings_generation: u64,
+        /// Something came that can change the keyboard's layout.
+        check_layout: bool,
         code: Arc<AtomicI32>,
         error: Arc<Mutex<Option<String>>>,
     }
@@ -160,6 +164,23 @@ mod desktop {
             state.fullscreen = context.window.is_some_and(GameWindow::fullscreen);
             state.drawable = context.drawable();
             world.insert_resource(state);
+            if let Some(window) = context.window {
+                // Written only when they change, for systems that look for changes.
+                let mut screen = world.resource_mut::<FullscreenState>();
+                let mode = window.fullscreen_mode();
+                let unsupported = window.platform().exclusive_unsupported();
+                if (screen.mode, screen.exclusive_unsupported) != (mode, unsupported) {
+                    screen.mode = mode;
+                    screen.exclusive_unsupported = unsupported;
+                }
+                if std::mem::take(&mut self.check_layout) {
+                    let layout = window.input.key_layout();
+                    let mut known = world.resource_mut::<KeyboardLayout>();
+                    if known.0 != *layout {
+                        known.0.clone_from(layout);
+                    }
+                }
+            }
         }
 
         fn apply_requests(&mut self, context: &AppContext<'_>) {
@@ -180,11 +201,27 @@ mod desktop {
                     Err(error) => eprintln!("quasar-runtime: cursor capture unavailable: {error}"),
                 }
             }
-            if let Some(enabled) = requests.fullscreen {
-                window.set_fullscreen(enabled);
+            let covering = |fullscreen| match fullscreen {
+                true => FullscreenMode::Borderless,
+                false => FullscreenMode::Windowed,
+            };
+            let mut screen = world.resource_mut::<FullscreenState>();
+            for mode in [requests.fullscreen.map(covering), requests.fullscreen_mode]
+                .into_iter()
+                .flatten()
+            {
+                let outcome = window.set_fullscreen_mode(mode);
+                screen.mode = outcome.applied;
+                screen.fallback = outcome.fallback;
             }
             if requests.toggle_fullscreen {
-                window.toggle_fullscreen();
+                screen.mode = window
+                    .set_fullscreen_mode(covering(!window.fullscreen()))
+                    .applied;
+                screen.fallback = None;
+            }
+            if requests.video_modes {
+                screen.video_modes = window.video_modes();
             }
             if let Some((width, height)) = requests.size {
                 let _ = window
@@ -306,6 +343,10 @@ mod desktop {
             if matches!(event, WindowEvent::RedrawRequested) {
                 return Ok(());
             }
+            self.check_layout |= matches!(
+                event,
+                WindowEvent::KeyboardInput { .. } | WindowEvent::Focused(_)
+            );
             let world = self.app.world_mut();
             world.resource_mut::<WindowEvents>().0.push(event.clone());
             Ok(())
@@ -341,6 +382,7 @@ mod desktop {
             #[cfg(feature = "gamepads")]
             gamepads: crate::gamepads::NativeGamepads::open(),
             bindings_generation: 0,
+            check_layout: true,
             code: code.clone(),
             error: error.clone(),
         };
@@ -402,6 +444,7 @@ mod desktop {
                 #[cfg(feature = "gamepads")]
                 gamepads: None,
                 bindings_generation: 0,
+                check_layout: true,
                 code: Arc::default(),
                 error: Arc::default(),
             };

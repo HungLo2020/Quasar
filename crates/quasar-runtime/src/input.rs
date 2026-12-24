@@ -1,7 +1,7 @@
 //! Input as a resource.
 
 use quasar_ecs::prelude::*;
-use quasar_input::{Bindings, FrameInput, InputCommand, InputState};
+use quasar_input::{Bindings, FrameInput, InputCommand, InputState, KeyLayout};
 
 /// This frame's input snapshot (a resource every [`crate::App`] has). The
 /// windowed runner fills it from the window; without a window it is empty
@@ -13,6 +13,13 @@ use quasar_input::{Bindings, FrameInput, InputCommand, InputState};
 /// when no tick was due in the frame the key went down.
 #[derive(Resource, Default, Debug, Clone)]
 pub struct Input(pub FrameInput);
+
+/// The letters on the player's own keyboard (a resource), for key names on a
+/// controls screen: `key.display_name_for_layout(&layout.0)`. Changes when
+/// the player switches to another layout. Empty without a window, which gives
+/// the names of a US keyboard.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct KeyboardLayout(pub KeyLayout);
 
 /// Action bindings for the app's input (a resource). Installed when the
 /// window is created; [`ActionBindings::set`] installs new bindings from

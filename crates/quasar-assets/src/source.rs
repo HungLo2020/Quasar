@@ -110,6 +110,18 @@ pub(crate) fn in_folder<'a>(
     paths.filter(inside).cloned().collect()
 }
 
+/// Why a file can't be read.
+struct Refusal(AssetErrorKind, String);
+impl From<io::Error> for Refusal {
+    fn from(error: io::Error) -> Self {
+        let kind = match error.kind() {
+            io::ErrorKind::NotFound => AssetErrorKind::NotFound,
+            _ => AssetErrorKind::Io,
+        };
+        Self(kind, error.to_string())
+    }
+}
+
 /// Filesystem source rooted at a canonical directory.
 #[derive(Clone, Debug)]
 pub struct FileSource {
@@ -141,6 +153,57 @@ impl FileSource {
     pub fn with_max_file_bytes(mut self, bytes: usize) -> Self {
         self.max_file_bytes = bytes;
         self
+    }
+    /// Opens a file that is there and in the root, with few questions to the
+    /// system. `None` if only [`Self::resolve`] can tell whether it is.
+    fn open_quickly(&self, file: &Path) -> io::Result<Option<(fs::File, fs::Metadata)>> {
+        let metadata = fs::metadata(file)?;
+        // Linux says where an open file really is, whatever links led there.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if metadata.is_file()
+            && let Ok(open) = fs::File::open(file)
+        {
+            use std::os::fd::AsRawFd;
+            let real = fs::read_link(format!("/proc/self/fd/{}", open.as_raw_fd()));
+            if real.is_ok_and(|real| real.starts_with(&self.root)) {
+                return Ok(Some((open, metadata)));
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let _ = metadata;
+        Ok(None)
+    }
+    /// Where a file really is, after all links. It must be in the root.
+    fn resolve(&self, file: &Path) -> Result<(PathBuf, fs::Metadata), Refusal> {
+        let real = fs::canonicalize(file)?;
+        if !real.starts_with(&self.root) {
+            return Err(Refusal(
+                AssetErrorKind::InvalidPath,
+                "asset escapes its mount root".into(),
+            ));
+        }
+        let metadata = fs::metadata(&real)?;
+        if !metadata.is_file() {
+            return Err(Refusal(
+                AssetErrorKind::NotFound,
+                "asset is not a regular file".into(),
+            ));
+        }
+        Ok((real, metadata))
+    }
+    fn open(&self, file: &Path) -> Result<(fs::File, fs::Metadata), Refusal> {
+        if let Some(open) = self.open_quickly(file)? {
+            return Ok(open);
+        }
+        let (real, metadata) = self.resolve(file)?;
+        Ok((fs::File::open(real)?, metadata))
+    }
+    /// What the system says about a file that can be read from here.
+    fn metadata(&self, file: &Path) -> Option<fs::Metadata> {
+        match self.open_quickly(file).ok()? {
+            Some((_, metadata)) => Some(metadata),
+            None => self.resolve(file).ok().map(|(_, metadata)| metadata),
+        }
     }
     /// Adds the files of one directory. `above` holds the real paths of it
     /// and the directories it was reached through.
@@ -220,29 +283,9 @@ impl AssetSource for FileSource {
         if let Some(draft) = drafts::get(&joined) {
             return Ok(draft.to_vec());
         }
-        let canonical = fs::canonicalize(&joined).map_err(|error| {
-            let kind = match error.kind() {
-                std::io::ErrorKind::NotFound => AssetErrorKind::NotFound,
-                _ => AssetErrorKind::Io,
-            };
-            AssetError::at(kind, path, error.to_string())
-        })?;
-        if !canonical.starts_with(&self.root) {
-            return Err(AssetError::at(
-                AssetErrorKind::InvalidPath,
-                path,
-                "asset escapes its mount root",
-            ));
-        }
-        let metadata = fs::metadata(&canonical)
-            .map_err(|error| AssetError::at(AssetErrorKind::Io, path, error.to_string()))?;
-        if !metadata.is_file() {
-            return Err(AssetError::at(
-                AssetErrorKind::NotFound,
-                path,
-                "asset is not a regular file",
-            ));
-        }
+        let (file, metadata) = self
+            .open(&joined)
+            .map_err(|Refusal(kind, message)| AssetError::at(kind, path, message))?;
         if metadata.len() > max_bytes as u64 {
             return Err(AssetError::at(
                 AssetErrorKind::Budget,
@@ -254,8 +297,6 @@ impl AssetSource for FileSource {
                 ),
             ));
         }
-        let file = fs::File::open(&canonical)
-            .map_err(|error| AssetError::at(AssetErrorKind::Io, path, error.to_string()))?;
         let mut bytes = Vec::with_capacity((metadata.len() as usize).min(max_bytes));
         file.take((max_bytes as u64).saturating_add(1))
             .read_to_end(&mut bytes)
@@ -271,13 +312,7 @@ impl AssetSource for FileSource {
     }
     fn exists(&self, path: &AssetPath) -> bool {
         let joined = self.root.join(path.to_path_buf());
-        if drafts::version(&joined).is_some() {
-            return true;
-        }
-        let Ok(joined) = fs::canonicalize(joined) else {
-            return false;
-        };
-        joined.starts_with(&self.root) && joined.is_file()
+        drafts::version(&joined).is_some() || self.metadata(&joined).is_some()
     }
     fn list(
         &self,
@@ -305,23 +340,35 @@ impl AssetSource for FileSource {
         Ok(paths)
     }
     fn folders(&self, folder: Option<&AssetPath>) -> Result<Vec<AssetPath>, AssetError> {
-        let inside = folder.map_or_else(PathBuf::new, AssetPath::to_path_buf);
-        let Ok(entries) = fs::read_dir(self.root.join(inside)) else {
+        let directory = match folder {
+            Some(folder) => fs::canonicalize(self.root.join(folder.to_path_buf())),
+            None => Ok(self.root.clone()),
+        };
+        let inside = |real: &PathBuf| real.starts_with(&self.root);
+        let Some(entries) = directory
+            .ok()
+            .filter(inside)
+            .and_then(|directory| fs::read_dir(directory).ok())
+        else {
             return Ok(Vec::new());
         };
         let mut found: Vec<_> = entries
             .flatten()
             .filter_map(|entry| {
-                // Not a link that leads out of the root.
-                let real = fs::canonicalize(entry.path()).ok()?;
-                let name = entry.file_name();
-                let name = name.to_str()?;
-                let path = match folder {
-                    Some(folder) => folder.join(name),
-                    None => AssetPath::parse(name),
+                let kind = entry.file_type().ok()?;
+                let is_ours = if kind.is_symlink() {
+                    // Not one that leads out of the root.
+                    let real = fs::canonicalize(entry.path()).ok()?;
+                    inside(&real) && real.is_dir()
+                } else {
+                    kind.is_dir()
                 };
-                let is_ours = real.is_dir() && real.starts_with(&self.root);
-                path.ok().filter(|_| is_ours)
+                let name = entry.file_name();
+                let name = name.to_str().filter(|_| is_ours)?;
+                match folder {
+                    Some(folder) => folder.join(name).ok(),
+                    None => AssetPath::parse(name).ok(),
+                }
             })
             .collect();
         found.sort();
@@ -333,7 +380,7 @@ impl AssetSource for FileSource {
         if let Some(draft) = drafts::version(&file) {
             ("draft", draft).hash(&mut hasher);
         } else {
-            let data = fs::metadata(&file).ok().filter(fs::Metadata::is_file)?;
+            let data = self.metadata(&file)?;
             (data.modified().ok(), data.len()).hash(&mut hasher);
         }
         Some(hasher.finish())

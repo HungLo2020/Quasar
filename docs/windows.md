@@ -71,6 +71,47 @@ To start with a limit, set `frame_interval` in `WindowedConfig`.
 Going fullscreen covers the monitor with a borderless window at the desktop's
 resolution. It doesn't change the monitor's mode.
 
+### Video settings
+
+A settings screen can also offer the monitor's own video modes (exclusive fullscreen).
+Ask for the list when the screen opens, because the system takes a moment to answer.
+`FullscreenState` has it from the next frame:
+
+```rust
+#[derive(Component)]
+struct VideoSettings;
+
+fn open_settings(opened: Query<(), Added<VideoSettings>>, mut window: ResMut<WindowRequests>) {
+    if !opened.is_empty() {
+        window.list_video_modes();
+    }
+}
+
+/// The player chose a line of the list: `None` is borderless.
+fn choose(screen: &FullscreenState, line: Option<usize>, window: &mut WindowRequests) {
+    let mode = line.and_then(|line| screen.video_modes.get(line));
+    window.set_fullscreen_mode(match mode {
+        Some(mode) => FullscreenMode::Exclusive(*mode),
+        None => FullscreenMode::Borderless,
+    });
+}
+
+fn explain(screen: Res<FullscreenState>) {
+    if screen.is_changed() && let Some(reason) = &screen.fallback {
+        println!("Using borderless fullscreen: {reason}");
+    }
+}
+app.add_systems(Frame, (open_settings, explain));
+```
+
+`VideoModeInfo` prints as `1920x1080 @ 144 Hz, 32-bit`. A mode from the player's saved
+settings works too: the closest one of the same size is taken, and
+`FullscreenState::mode` says which. If the monitor has none of that size, the window
+becomes borderless and `fallback` says why.
+
+Exclusive fullscreen works on X11 and Windows. Elsewhere `exclusive_unsupported` has the
+reason, so you can leave the list out. `toggle_fullscreen` always goes to borderless.
+
 ## Capturing the cursor
 
 For mouse look, capture the cursor. It is then hidden and stays in the window, and
@@ -210,11 +251,10 @@ Pass device events to `window.process_device(&event)` too, for mouse look. Call
 resized meanwhile. `native()` and `shared_native()` give the winit window, for
 creating a surface.
 
-`GameWindow` can do a few things that `WindowRequests` can't:
+[Video settings](#video-settings) work the same here, with `video_modes()` and
+`set_fullscreen_mode`, which returns what came of it. `GameWindow` can also do a few
+things that `WindowRequests` can't:
 
-- `set_fullscreen_mode(FullscreenMode::Exclusive(mode))` changes the monitor's
-  resolution, with a mode from `video_modes()`. It works on X11 and Windows. Elsewhere
-  the window becomes borderless, and the returned `FullscreenOutcome` says so.
 - `set_cursor_shape`, `set_icon`, `set_maximized` and `dark()` (whether the desktop
   uses a dark theme).
 - `cursor_capture()` says how the cursor is held. Where it can't be locked, it is

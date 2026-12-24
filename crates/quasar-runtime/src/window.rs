@@ -3,6 +3,8 @@
 
 use crate::App;
 use quasar_ecs::prelude::*;
+#[cfg(feature = "desktop")]
+use quasar_window::{FullscreenMode, VideoModeInfo};
 use std::time::Duration;
 
 /// Inner window size in physical pixels and the scale factor (a resource).
@@ -32,6 +34,26 @@ pub struct WindowState {
     pub drawable: bool,
 }
 
+/// How the window covers the screen, and what the monitor offers (a
+/// resource), for a video settings screen. Ask for changes with
+/// [`WindowRequests::set_fullscreen_mode`].
+#[cfg(feature = "desktop")]
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+pub struct FullscreenState {
+    /// The mode in effect. For an exclusive one, the monitor's mode that
+    /// was closest to the requested one.
+    pub mode: FullscreenMode,
+    /// Why the last request for an exclusive mode ended in borderless
+    /// fullscreen. `None` when it didn't.
+    pub fallback: Option<String>,
+    /// Why exclusive fullscreen is never available here, such as on Wayland
+    /// and macOS. `None` where it can be asked for.
+    pub exclusive_unsupported: Option<&'static str>,
+    /// The modes of the window's monitor, largest and fastest first. Empty
+    /// until [`WindowRequests::list_video_modes`] asks for them.
+    pub video_modes: Vec<VideoModeInfo>,
+}
+
 /// Window changes requested by systems (a resource). Applied after the
 /// `Frame` schedule and after `Render`.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
@@ -43,7 +65,13 @@ pub struct WindowRequests {
     pub ime_allowed: Option<bool>,
     /// Switch fullscreen on or off.
     pub fullscreen: Option<bool>,
-    /// Toggle fullscreen (applied after `fullscreen`).
+    /// Switch to this fullscreen mode (applied after `fullscreen`).
+    #[cfg(feature = "desktop")]
+    pub fullscreen_mode: Option<FullscreenMode>,
+    /// Fill [`FullscreenState::video_modes`] anew.
+    #[cfg(feature = "desktop")]
+    pub video_modes: bool,
+    /// Toggle fullscreen (applied after the two above).
     pub toggle_fullscreen: bool,
     /// Request a logical inner size.
     pub size: Option<(u32, u32)>,
@@ -52,13 +80,34 @@ pub struct WindowRequests {
 }
 
 impl WindowRequests {
-    /// Requests fullscreen on or off.
+    /// Requests borderless fullscreen on or off.
     pub fn set_fullscreen(&mut self, enabled: bool) {
         self.fullscreen = Some(enabled);
         self.toggle_fullscreen = false;
+        #[cfg(feature = "desktop")]
+        {
+            self.fullscreen_mode = None;
+        }
     }
 
-    /// Requests a fullscreen toggle.
+    /// Requests a window, borderless fullscreen or a video mode of the
+    /// monitor. [`FullscreenState`] says from the next frame what came of it.
+    #[cfg(feature = "desktop")]
+    pub fn set_fullscreen_mode(&mut self, mode: FullscreenMode) {
+        self.fullscreen_mode = Some(mode);
+        self.fullscreen = None;
+        self.toggle_fullscreen = false;
+    }
+
+    /// Asks for the video modes of the monitor that the window is on. They are
+    /// in [`FullscreenState::video_modes`] from the next frame. Asking takes
+    /// the system a moment, so do it when a settings screen opens.
+    #[cfg(feature = "desktop")]
+    pub fn list_video_modes(&mut self) {
+        self.video_modes = true;
+    }
+
+    /// Requests a switch between a window and borderless fullscreen.
     pub fn toggle_fullscreen(&mut self) {
         self.toggle_fullscreen = !self.toggle_fullscreen;
     }
@@ -82,15 +131,18 @@ impl WindowRequests {
 }
 
 /// Adds the resources systems of a windowed app read and write
-/// ([`WindowSize`], [`WindowState`], [`WindowRequests`] and the event
-/// lists), where missing. `run_windowed` does it itself; a host that
+/// ([`WindowSize`], [`WindowState`], [`WindowRequests`],
+/// [`KeyboardLayout`](crate::KeyboardLayout), the event lists and so on),
+/// where missing. `run_windowed` does it itself; a host that
 /// shows the game in a view of its own (the editor's play mode) calls
 /// this and keeps [`WindowSize`] and [`WindowState`] up to date.
 pub fn init_window_resources(app: &mut App) {
     app.init_resource::<WindowSize>()
         .init_resource::<WindowState>()
-        .init_resource::<WindowRequests>();
+        .init_resource::<WindowRequests>()
+        .init_resource::<crate::KeyboardLayout>();
     #[cfg(feature = "desktop")]
-    app.init_resource::<crate::run::WindowEvents>()
+    app.init_resource::<FullscreenState>()
+        .init_resource::<crate::run::WindowEvents>()
         .init_resource::<crate::run::DeviceEvents>();
 }
