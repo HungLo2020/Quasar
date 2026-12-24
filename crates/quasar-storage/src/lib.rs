@@ -3,12 +3,14 @@
 mod disk;
 mod program;
 mod save;
+mod saver;
 pub mod slots;
 pub use disk::{free_space, remove_unfinished_saves};
 pub use program::ProgramPaths;
 pub use save::{
     Expect, FileChange, FileVersion, FileWatch, SaveError, SaveOptions, SaveProblem, save_file,
 };
+pub use saver::FileSaver;
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::{

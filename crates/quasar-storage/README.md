@@ -21,7 +21,7 @@ quasar-storage = { git = "https://github.com/HungLo2020/Quasar" }
 - `slots` keeps saved games in slots, with older copies in case the newest is damaged.
 - `save_file` and `FileWatch` save the user's own documents. They keep permissions and
   links, and notice when another program changed the file.
-
+- `FileSaver` does the same on a thread of its own, so that no frame waits for the disk.
 - `free_space` returns how much room is left on a disk, and `remove_unfinished_saves`
   deletes what a killed program left half written.
 

@@ -84,7 +84,8 @@ installed, because its own folder may not be writable. It has `config`, `data`, 
 
 For documents that belong to the user, use `save_file` instead of `write_json`. It keeps
 permissions and links, and notices when another program changed the file. See
-[desktop programs](desktop-programs.md).
+[desktop programs](desktop-programs.md). `FileSaver` saves [in the
+background](saves.md#files-of-your-own).
 
 ## Command-line options
 

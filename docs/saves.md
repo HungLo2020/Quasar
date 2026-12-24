@@ -126,6 +126,36 @@ numbered folder or in `.quasar`; those are cleaned up.
 To control the names and contents of the files as well, see [A save
 format](exact-games.md#a-save-format).
 
+## Files of your own
+
+`SavesPlugin` writes in the background by itself. A game that keeps files of its own,
+such as one per player or statistics, can do the same with `FileSaver`. It works
+without the plugin and without an `App`:
+
+```rust
+use quasar::storage::{FileSaver, SaveOptions};
+use std::path::Path;
+
+let world = Path::new("worlds/north");
+let saver = FileSaver::new()?; // one for the whole program
+saver.save(&world.join("player.json"), b"{}".to_vec(), SaveOptions::default());
+
+// When the world closes: wait for its files, not for those of other worlds.
+for (file, error) in saver.finish(world) {
+    eprintln!("{}: {error}", file.display());
+}
+```
+
+`save` returns at once. If a file is saved again before its turn, only the newest contents
+are written. `read` and `exists` already know contents that still wait.
+
+A file that could not be saved, for example on a full disk, stays in memory. `failed`
+lists such files, `retry` saves them again and `forget` gives them up. To close a world without
+stopping the frame, ask `is_saving(folder)` each frame instead of calling `finish`.
+
+A program that is killed loses what still waits. Use `save_file` for a file that must be on
+the disk before you go on.
+
 ## Changing components between versions
 
 New fields take their `#[serde(default)]` value, and components that no longer
