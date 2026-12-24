@@ -545,6 +545,7 @@ use quasar::render_graph::runtime::WindowPresentation;
 app.insert_resource(WindowPresentation(Presentation {
     mode: PresentMode::Mailbox, // no limit and no tearing
     latency: 2,
+    own_thread: true,
 }));
 ```
 
@@ -554,6 +555,11 @@ app.insert_resource(WindowPresentation(Presentation {
 - `latency` is how many frames may wait to be shown, 3 by default. More of them can
   raise the frame rate when the graphics card is the slow part. Fewer make the game
   answer sooner.
+- `own_thread` shows frames on another thread, while the next one is already recorded. It
+  is off by default. Turn it on for a high frame rate without vertical sync when the
+  processor is the limit. It only helps if a frame starts in textures of its own, as with
+  a post-process, because features that draw straight into the window wait for its image
+  first. It works with and without a [`SubmitThread`](#rendering-on-another-thread).
 
 Without components, `FrameSurface` and `SubmitThread` have `set_presentation`.
 `FrameSurface::present_modes` lists what the display can do.

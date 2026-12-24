@@ -1,12 +1,13 @@
 //! A window's surface that changes size, has none for a while, and whose
-//! drawing fails or is cancelled. Run under `xvfb-run` with `QUASAR_X11_TESTS=1`; without it
+//! drawing fails or is cancelled, first with one thread and then with two. Run under `xvfb-run` with `QUASAR_X11_TESTS=1`; without it
 //! the test reports a skip.
 
 #[cfg(target_os = "linux")]
 mod x11 {
     use quasar_app::{AppConfig, AppContext, Application, DesktopApplication, Flow, run};
     use quasar_frame::{
-        CompletionPolicy, FrameSurface, Gpu, GraphicsError, GraphicsResult, RenderTarget, error,
+        CompletionPolicy, FrameSurface, Gpu, GraphicsError, GraphicsResult, Presentation,
+        RenderTarget, error,
     };
     use quasar_window::{WindowConfig, winit::dpi::LogicalSize};
     use vulkanic_gal::*;
@@ -15,6 +16,7 @@ mod x11 {
     struct Test {
         surface: Option<(Gpu, FrameSurface)>,
         drawn: u32,
+        own_thread: bool,
     }
 
     fn clear(gpu: &Gpu, target: &RenderTarget) -> GraphicsResult<Vec<CommandBuffer>> {
@@ -87,7 +89,17 @@ mod x11 {
                     assert!(shown.is_some());
                     assert!(!surface.needs_resize(), "it is made again only once");
                 }
-                18 => return Ok(Flow::Exit),
+                18 if self.own_thread => return Ok(Flow::Exit),
+                18 => {
+                    self.own_thread = true;
+                    self.drawn = 0;
+                    let wanted = Presentation {
+                        own_thread: true,
+                        ..surface.presentation()
+                    };
+                    surface.set_presentation(gpu, wanted)?;
+                    assert_eq!(surface.presentation(), wanted);
+                }
                 _ => {}
             }
             assert!(context.frame < 2000, "stuck after {} frames", self.drawn);
@@ -96,6 +108,31 @@ mod x11 {
 
         fn shutdown(&mut self, _: &mut AppContext<'_>) -> GraphicsResult<()> {
             let (gpu, mut surface) = self.surface.take().unwrap();
+            // Back to one thread, with an image that no frame has used.
+            let one = Presentation {
+                own_thread: false,
+                ..surface.presentation()
+            };
+            surface.set_presentation(&gpu, one)?;
+            assert!(
+                surface
+                    .render(&gpu, CompletionPolicy::Poll, clear)?
+                    .is_some()
+            );
+            surface.set_presentation(
+                &gpu,
+                Presentation {
+                    own_thread: true,
+                    ..one
+                },
+            )?;
+            for policy in [
+                CompletionPolicy::Poll,
+                CompletionPolicy::Wait,
+                CompletionPolicy::Poll,
+            ] {
+                assert!(surface.render(&gpu, policy, clear)?.is_some());
+            }
             surface.finish(&gpu)?;
             drop(surface);
             gpu.wait()?;

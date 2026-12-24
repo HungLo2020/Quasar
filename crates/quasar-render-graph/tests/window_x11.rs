@@ -127,16 +127,20 @@ mod x11 {
             let modes = surface.present_modes(&gpu);
             let mut thread = SubmitThread::spawn(gpu, Output::Surface(surface), |_| {
                 let mut composer = Composer::new();
-                composer.add(0, Window);
+                composer.add(0, Offscreen(None)).add(1, Window);
                 Ok(composer)
             })?;
             let size = thread.surface().unwrap().0;
-            let wanted = |mode, latency| Presentation { mode, latency };
+            let wanted = |mode, latency, own_thread| Presentation {
+                mode,
+                latency,
+                own_thread,
+            };
             let changes = [
-                wanted(PresentMode::Fifo, 1),
-                wanted(PresentMode::Mailbox, 2),
-                wanted(PresentMode::AutoNoVsync, 0),
-                wanted(PresentMode::Immediate, 2),
+                wanted(PresentMode::Fifo, 1, false),
+                wanted(PresentMode::Mailbox, 2, true),
+                wanted(PresentMode::AutoNoVsync, 0, true),
+                wanted(PresentMode::Immediate, 2, false),
             ];
             for change in changes {
                 thread.set_presentation(change)?;

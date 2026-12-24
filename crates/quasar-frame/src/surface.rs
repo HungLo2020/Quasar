@@ -4,7 +4,15 @@ use crate::{
     FrameReport, Gpu, GpuOptions, GpuTiming, GraphicsResult, RenderTarget, TargetInfo, error,
     nanos, texture_2d, timing,
 };
-use std::{fmt, sync::Arc, time::Instant};
+use std::{
+    fmt,
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender, channel},
+    },
+    thread::JoinHandle,
+    time::Instant,
+};
 use vulkanic_gal::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,12 +32,20 @@ pub struct Presentation {
     /// when the graphics card is the slow part, fewer make the game answer
     /// sooner.
     pub latency: u32,
+    /// Whether another thread hands the frames to the system and waits for
+    /// the next image, while the next frame is already recorded. That gives
+    /// more frames a second where the CPU limits them, if a frame draws into
+    /// textures of its own first: with [`FrameSurface::submit_early`], or in
+    /// a composer with a post-process. It is no use with vsync, or when the
+    /// graphics card is the slow part.
+    pub own_thread: bool,
 }
 impl Default for Presentation {
     fn default() -> Self {
         Self {
             mode: PresentMode::AutoVsync,
             latency: 3,
+            own_thread: false,
         }
     }
 }
@@ -69,6 +85,9 @@ pub struct SurfaceFrame {
     acquired: Instant,
     early: Option<Early>,
     acquire_nanos: u64,
+    /// How long presenting and polling took for the frame before, if another
+    /// thread did that.
+    before: (u64, u64),
     _lease: Arc<()>,
 }
 impl SurfaceFrame {
@@ -78,13 +97,102 @@ impl SurfaceFrame {
         self.acquire_nanos + self.early.as_ref().map_or(0, |early| early.submit_nanos)
     }
 }
+/// Presents frames on a thread of its own, and gets the image of the next
+/// one. Work is submitted before that and never there: what a feature writes
+/// with `Queue::write_buffer` goes with the next submission, so a frame may
+/// only be recorded once the one before it is submitted.
+struct Presenter {
+    frames: Option<Sender<(Arc<Surface<'static>>, SurfaceTexture)>>,
+    images: Receiver<NextImage>,
+    /// A frame is there whose [`NextImage`] did not come back yet.
+    is_busy: bool,
+    thread: Option<JoinHandle<()>>,
+}
+
+struct NextImage {
+    image: CurrentSurfaceTexture,
+    /// How the frame before it was presented.
+    polled: Result<PollStatus, PollError>,
+    present_nanos: u64,
+    poll_nanos: u64,
+}
+
+impl Presenter {
+    fn new(gpu: &Gpu) -> GraphicsResult<Self> {
+        let (frames, to_present) = channel::<(Arc<Surface<'static>>, SurfaceTexture)>();
+        let (done, images) = channel();
+        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        let thread = std::thread::Builder::new()
+            .name("quasar-present".into())
+            .spawn(move || {
+                for (surface, texture) in to_present {
+                    let started = Instant::now();
+                    queue.present(texture);
+                    let presented = Instant::now();
+                    let polled = device.poll(PollType::Poll);
+                    let poll_nanos = nanos(presented.elapsed());
+                    let image = surface.get_current_texture();
+                    drop(surface);
+                    let next = NextImage {
+                        image,
+                        polled,
+                        present_nanos: nanos(presented - started),
+                        poll_nanos,
+                    };
+                    if done.send(next).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(error)?;
+        Ok(Self {
+            frames: Some(frames),
+            images,
+            is_busy: false,
+            thread: Some(thread),
+        })
+    }
+
+    fn present(&mut self, surface: &Arc<Surface<'static>>, texture: SurfaceTexture) {
+        let frames = self.frames.as_ref().expect("there until it is dropped");
+        // If the thread is gone, `wait` says so.
+        let _ = frames.send((surface.clone(), texture));
+        self.is_busy = true;
+    }
+
+    /// Waits until the frame is presented and the next image is there. `None`
+    /// if there was no frame.
+    fn wait(&mut self) -> GraphicsResult<Option<NextImage>> {
+        if !std::mem::take(&mut self.is_busy) {
+            return Ok(None);
+        }
+        let next = self.images.recv();
+        next.map(Some)
+            .map_err(|_| error("the thread that presents frames stopped"))
+    }
+}
+
+impl Drop for Presenter {
+    fn drop(&mut self) {
+        self.frames = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 type SurfaceFactory = Box<dyn Fn(&Instance) -> GraphicsResult<Surface<'static>> + Send + Sync>;
 /// Native surface lifecycle with safe window retention and explicit recovery.
 pub struct FrameSurface {
-    pub surface: Surface<'static>,
+    // The images have to go before their surface: these fields stay first.
+    presenter: Option<Presenter>,
+    /// What the presenter gave back that no frame has used yet.
+    next: Option<NextImage>,
+    pub surface: Arc<Surface<'static>>,
     pub config: SurfaceConfiguration,
     recreate: SurfaceFactory,
     size: (u32, u32),
+    own_thread: bool,
     dirty: bool,
     /// Whether frames get a depth texture, and the one they get.
     with_depth: bool,
@@ -167,16 +275,23 @@ impl FrameSurface {
             .copied()
             .find(|f| matches!(f, TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm))
             .unwrap_or(config.format);
-        let Presentation { mode, latency } = Presentation::default();
+        let Presentation {
+            mode,
+            latency,
+            own_thread,
+        } = Presentation::default();
         config.present_mode = mode;
         config.desired_maximum_frame_latency = latency;
         let mut result = Self {
-            surface,
+            presenter: None,
+            next: None,
+            surface: Arc::new(surface),
             config,
             recreate: Box::new(move |instance| {
                 instance.create_surface(window.clone()).map_err(error)
             }),
             size: (width, height),
+            own_thread,
             dirty: true,
             with_depth: true,
             depth: None,
@@ -196,12 +311,24 @@ impl FrameSurface {
         if self.size.0 == 0 || self.size.1 == 0 {
             return Ok(());
         }
+        // An image that waits for the next frame has the old configuration.
+        self.collect()?;
+        self.next = None;
         self.config.width = self.size.0;
         self.config.height = self.size.1;
         self.surface.configure(&gpu.device, &self.config);
         self.depth = None;
         self.dirty = false;
         self.holds_image = false;
+        Ok(())
+    }
+    /// Waits for the presenter, if it has a frame.
+    fn collect(&mut self) -> GraphicsResult<()> {
+        if let Some(presenter) = &mut self.presenter
+            && let Some(next) = presenter.wait()?
+        {
+            self.next = Some(next);
+        }
         Ok(())
     }
     pub fn reconfigure(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
@@ -212,13 +339,19 @@ impl FrameSurface {
     pub fn set_presentation(&mut self, gpu: &Gpu, wanted: Presentation) -> GraphicsResult<()> {
         self.config.present_mode = closest(wanted.mode, &self.present_modes(gpu));
         self.config.desired_maximum_frame_latency = wanted.latency.max(1);
-        self.reconfigure(gpu)
+        self.own_thread = wanted.own_thread;
+        self.reconfigure(gpu)?;
+        if !self.own_thread {
+            self.presenter = None;
+        }
+        Ok(())
     }
     /// How frames get to the screen.
     pub fn presentation(&self) -> Presentation {
         Presentation {
             mode: self.config.present_mode,
             latency: self.config.desired_maximum_frame_latency,
+            own_thread: self.own_thread,
         }
     }
     /// The modes that the surface has, for a settings menu. The two automatic
@@ -335,7 +468,17 @@ impl FrameSurface {
             return Ok(None);
         };
         let start = Instant::now();
-        let texture = match self.surface.get_current_texture() {
+        self.collect()?;
+        let mut before = (0, 0);
+        let image = match self.next.take() {
+            Some(next) => {
+                next.polled.map_err(error)?;
+                before = (next.present_nanos, next.poll_nanos);
+                next.image
+            }
+            None => self.surface.get_current_texture(),
+        };
+        let texture = match image {
             CurrentSurfaceTexture::Success(t) => t,
             CurrentSurfaceTexture::Suboptimal(t) => {
                 self.dirty = true;
@@ -347,7 +490,7 @@ impl FrameSurface {
                 return Ok(None);
             }
             CurrentSurfaceTexture::Lost => {
-                self.surface = (self.recreate)(&gpu.instance)?;
+                self.surface = Arc::new((self.recreate)(&gpu.instance)?);
                 self.dirty = true;
                 return Ok(None);
             }
@@ -368,6 +511,7 @@ impl FrameSurface {
             acquired,
             early,
             acquire_nanos: nanos(acquired - start),
+            before,
             _lease: lease,
         }))
     }
@@ -397,10 +541,20 @@ impl FrameSurface {
         let gpu_timing = timing::end_frame(gpu, queries, &mut commands);
         let index = gpu.queue.submit(commands);
         let submitted = Instant::now();
-        gpu.queue.present(frame.texture);
         self.holds_image = false;
+        let has_presenter = self.own_thread && policy == CompletionPolicy::Poll;
+        if has_presenter {
+            let presenter = match &mut self.presenter {
+                Some(presenter) => presenter,
+                None => self.presenter.insert(Presenter::new(gpu)?),
+            };
+            presenter.present(&self.surface, frame.texture);
+        } else {
+            gpu.queue.present(frame.texture);
+        }
         let presented = Instant::now();
         match policy {
+            _ if has_presenter => {}
             CompletionPolicy::Wait => {
                 gpu.device
                     .poll(PollType::Wait {
@@ -414,15 +568,19 @@ impl FrameSurface {
             }
         }
         let done = Instant::now();
+        let (present_nanos, wait_nanos) = match has_presenter {
+            true => frame.before,
+            false => (nanos(presented - submitted), nanos(done - presented)),
+        };
         let gpu_frame_nanos = gpu_timing.as_ref().and_then(GpuTiming::nanos);
         Ok(FrameReport {
             gpu_timing,
             gpu_frame_nanos,
             blocking_waits: u64::from(policy == CompletionPolicy::Wait),
             submit_nanos: nanos(submitted - started) + early_nanos,
-            present_nanos: nanos(presented - submitted),
+            present_nanos,
             acquire_nanos: frame.acquire_nanos,
-            wait_nanos: nanos(done - presented),
+            wait_nanos,
             cpu_frame_nanos: nanos(done - frame.started),
             ..Default::default()
         })
@@ -436,6 +594,7 @@ impl FrameSurface {
         drop(frame);
     }
     pub fn finish(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
+        self.collect()?;
         gpu.wait()
     }
 }
