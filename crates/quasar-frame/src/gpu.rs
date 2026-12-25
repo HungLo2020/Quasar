@@ -70,6 +70,42 @@ impl Gpu {
         let instance = Instance::new(InstanceDescriptor::new_without_display_handle_from_env());
         Self::request(instance, None)
     }
+    /// A device that needs no graphics card and draws nothing, for a game's own
+    /// tests. The code that draws runs as ever: textures, pipelines and passes
+    /// are made and checked, and frames are reported. But no shader runs, and
+    /// a texture that is read back is all zeros.
+    ///
+    /// Tests can have one each at the same time. It has every feature, and
+    /// textures as large as on a desktop graphics card, so it can't tell what a
+    /// player's computer is able to do. [`headless`](Self::headless) never
+    /// chooses it.
+    #[cfg(feature = "noop")]
+    pub fn without_card() -> GraphicsResult<Self> {
+        let mut choice = InstanceDescriptor::new_without_display_handle();
+        choice.backends = Backends::NOOP;
+        choice.backend_options.noop = NoopBackendOptions {
+            enable: true,
+            // Without limits, wgpu itself runs out of room.
+            limits: Some(Limits {
+                max_texture_dimension_1d: 16384,
+                max_texture_dimension_2d: 16384,
+                max_texture_dimension_3d: 2048,
+                max_texture_array_layers: 2048,
+                max_bind_groups: 8,
+                max_bind_groups_plus_vertex_buffers: 24,
+                max_vertex_buffers: 16,
+                max_color_attachments: 8,
+                min_uniform_buffer_offset_alignment: 256,
+                min_storage_buffer_offset_alignment: 256,
+                ..Limits::unlimited()
+            }),
+            ..NoopBackendOptions::default()
+        };
+        let instance = Instance::new(choice);
+        let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()));
+        let adapter = adapter.map_err(error)?;
+        Self::with_adapter(instance, adapter, &GpuOptions::default())
+    }
     pub fn request(instance: Instance, surface: Option<&Surface<'_>>) -> GraphicsResult<Self> {
         Self::request_with(instance, surface, &GpuOptions::default())
     }
@@ -83,6 +119,13 @@ impl Gpu {
             &instance, surface,
         ))
         .map_err(no_device)?;
+        Self::with_adapter(instance, adapter, options)
+    }
+    fn with_adapter(
+        instance: Instance,
+        adapter: Adapter,
+        options: &GpuOptions,
+    ) -> GraphicsResult<Self> {
         // Optional capabilities are requested only when the adapter has them;
         // renderers check `device.features()` and fall back otherwise.
         let optional = Features::TIMESTAMP_QUERY

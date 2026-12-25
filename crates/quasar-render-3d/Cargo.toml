@@ -42,7 +42,7 @@ quasar-window.workspace = true
 serde_json.workspace = true
 quasar-core.workspace = true
 quasar-profile.workspace = true
-quasar-frame = { workspace = true, features = ["vulkan"] }
+quasar-frame = { workspace = true, features = ["vulkan", "noop"] }
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }
 quasar-animation = { workspace = true, features = ["model"] }
 quasar-assets = { workspace = true, features = ["gltf"] }

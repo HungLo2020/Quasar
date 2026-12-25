@@ -60,7 +60,7 @@ def main() -> int:
     crates = {p.parent.name for p in (ROOT / "crates").glob("*/Cargo.toml")}
     used = {name.replace("_", "-") for name in re.findall(r"\b(quasar_\w+|vulkanic_gal)::", source)} & crates
     manifest = ['[package]\nname = "doc-samples"\nversion = "0.0.0"\nedition = "2024"\n[workspace]\n[dependencies]']
-    manifest.append(f"quasar = {{ path = {json.dumps(str(ROOT / 'crates/quasar'))}, features = [\"full\"] }}")
+    manifest.append(f"quasar = {{ path = {json.dumps(str(ROOT / 'crates/quasar'))}, features = [\"full\", \"noop\"] }}")
     manifest += [f"{name} = {{ path = {json.dumps(str(ROOT / 'crates' / name))} }}" for name in sorted(used)]
     manifest += ['serde = { version = "1", features = ["derive"] }', 'serde_json = "1"']
     with tempfile.TemporaryDirectory(prefix="quasar-doc-samples-") as folder:

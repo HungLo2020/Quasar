@@ -753,3 +753,19 @@ fn too_many_rooms_are_an_error() {
     let layers = gpu.device.limits().max_texture_array_layers;
     assert!(SurroundingsRenderer::new(&gpu, layers + 1).is_err());
 }
+
+/// Offsets into buffers have to be multiples of up to 256, which few of the
+/// graphics cards in use ask for.
+#[test]
+fn screen_effects_work_with_the_strictest_offsets() {
+    let gpu = Gpu::without_card().unwrap();
+    let scene = SceneTarget::new(&gpu, SIZE, SIZE).unwrap();
+    let mut effects = ScreenEffects::new(&gpu).unwrap();
+    let rays = GodRays {
+        source: GodRaySource::Position([0., 6., -10.]),
+        ..GodRays::default()
+    };
+    let rays = effects.prepare_god_rays(&gpu, &scene, front_camera(), &rays);
+    let edges = effects.prepare_edges(&gpu, &scene, front_camera(), &EdgeSettings::default());
+    gpu.queue.submit([rays.unwrap(), edges.unwrap()]);
+}

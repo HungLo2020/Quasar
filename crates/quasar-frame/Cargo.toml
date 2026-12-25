@@ -12,6 +12,8 @@ vulkan = ["vulkanic-gal/vulkan"]
 gles = ["vulkanic-gal/gles"]
 metal = ["vulkanic-gal/metal"]
 dx12 = ["vulkanic-gal/dx12"]
+# A device that draws nothing and needs no graphics card, for tests.
+noop = ["vulkanic-gal/noop"]
 native = ["vulkanic-gal/vulkan", "vulkanic-gal/metal", "vulkanic-gal/dx12", "vulkanic-gal/gles"]
 png = ["dep:png"]
 # Reads what SPIR-V programs use.

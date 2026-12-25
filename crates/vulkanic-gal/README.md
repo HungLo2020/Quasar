@@ -24,7 +24,7 @@ vulkanic-gal = { git = "https://github.com/HungLo2020/Quasar" }
 
 The features have the same names as in wgpu. `vulkan`, `metal`, `dx12` and
 `gles` are on by default; `webgpu`, `webgl`, `spirv`, `glsl`, `naga-ir`,
-`counters` and `trace` are off.
+`counters`, `trace` and `noop` are off.
 
 In the `quasar` crate, use the `gal` feature (`quasar::gal`).
 

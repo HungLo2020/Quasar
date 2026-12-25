@@ -18,6 +18,8 @@ vulkan = ["gal", "vulkanic-gal?/vulkan"]
 metal = ["gal", "vulkanic-gal?/metal"]
 dx12 = ["gal", "vulkanic-gal?/dx12"]
 gles = ["gal", "vulkanic-gal?/gles"]
+# `Gpu::without_card`, for the tests of a game. Not in `full`.
+noop = ["frame", "quasar-frame/noop"]
 # Crates are taken with their own default features (as if depended on
 # directly), so the renderers have their native backends. `physics` is both
 # 2D and 3D; a game that needs one builds faster with `physics-2d` or

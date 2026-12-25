@@ -823,3 +823,33 @@ app.world_mut().insert_non_send(Renderer::threaded(thread));
 on a submit thread.
 
 To find out which part of a frame is slow, see [Profiling](profiling.md).
+
+### Testing without a graphics card
+
+`Gpu::headless` draws without a window, but still needs a driver. For tests of your own
+drawing code there is a device that needs none. Turn on the `noop` feature for your tests:
+
+```toml
+[dev-dependencies]
+quasar = { git = "https://github.com/HungLo2020/Quasar", features = ["noop"] }
+```
+
+```rust
+use quasar::frame::{Gpu, OffscreenTarget, validation_scope};
+use quasar::render_graph::{Composer, RenderSnapshot};
+
+let gpu = Gpu::without_card()?;
+let target = OffscreenTarget::new(&gpu, 320, 180)?;
+let mut composer = Composer::new();
+// Add your features here.
+let snapshot = RenderSnapshot::new(0);
+validation_scope(&gpu, || composer.render_offscreen(&gpu, &target, &snapshot))??;
+assert_eq!(composer.last_report().features.len(), 0);
+```
+
+Your code runs as it does in the game. Textures, pipelines and passes are checked, so a pipeline
+that doesn't fit its target is an error here too. But no shader runs, and textures that you read
+back are all zeros. Test pictures with `Gpu::headless`. The device also has every
+feature and large limits, so it can't tell what a player's graphics card is able to do.
+
+Each test can open its own, and they can run side by side. Your game's own build doesn't change.

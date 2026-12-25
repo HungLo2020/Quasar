@@ -31,6 +31,7 @@ buffers for a shader of your own, for the renderers that run one.
 |---|---|
 | `native` | All desktop backends: `vulkan`, `metal`, `dx12`, `gles` |
 | `png` | `Image::write_png` |
+| `noop` | `Gpu::without_card`, for tests on computers without a graphics card |
 | `spirv` | `parse_spirv`, for renderers that take SPIR-V |
 
 No backend is on by default, so choose at least one.

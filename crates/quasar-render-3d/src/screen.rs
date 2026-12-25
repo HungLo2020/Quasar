@@ -111,6 +111,9 @@ impl GodRays {
 }
 
 const PARAM_BYTES: u64 = 128;
+/// From the parameters of one effect to those of the next. Some graphics cards
+/// only take offsets that are multiples of this.
+const SLOT_BYTES: u64 = 256;
 
 /// Ink edges and god rays over a scene. See the module docs.
 pub struct ScreenEffects {
@@ -158,7 +161,7 @@ impl ScreenEffects {
         })?;
         let params = gpu.device.create_buffer(&BufferDescriptor {
             label: Some("screen effect params"),
-            size: PARAM_BYTES * 2,
+            size: SLOT_BYTES * 2,
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -230,13 +233,7 @@ impl ScreenEffects {
             let data = bytes(params);
             debug_assert_eq!(data.len() as u64, PARAM_BYTES);
             let upload = quasar_frame::staging_buffer(gpu, &encoder, &data);
-            encoder.copy_buffer_to_buffer(
-                &upload,
-                0,
-                &self.params,
-                slot * PARAM_BYTES,
-                PARAM_BYTES,
-            );
+            encoder.copy_buffer_to_buffer(&upload, 0, &self.params, slot * SLOT_BYTES, PARAM_BYTES);
             let group = gpu.device.create_bind_group(&BindGroupDescriptor {
                 label: Some(entry),
                 layout: &self.layout,
@@ -246,7 +243,7 @@ impl ScreenEffects {
                         1,
                         BindingResource::Buffer(BufferBinding {
                             buffer: &self.params,
-                            offset: slot * PARAM_BYTES,
+                            offset: slot * SLOT_BYTES,
                             size: BufferSize::new(PARAM_BYTES),
                         }),
                     ),
