@@ -31,35 +31,38 @@ impl OpenPass {
     }
 }
 
-/// Begins a pass over what the textures hold.
+/// Clears with the value, or keeps what is there.
+fn starting_with<V>(clear: Option<V>) -> Operations<V> {
+    Operations {
+        load: clear.map_or(LoadOp::Load, LoadOp::Clear),
+        store: StoreOp::Store,
+    }
+}
+
+/// Begins a pass over what the textures hold, or over the values they are
+/// cleared with.
 fn begin(
     encoder: &mut CommandEncoder,
-    colors: &[&TextureView],
-    depth: Option<&TextureView>,
+    colors: &[(&TextureView, Option<Color>)],
+    depth: Option<(&TextureView, Option<f32>)>,
 ) -> RenderPass<'static> {
     let colors: Vec<_> = colors
         .iter()
-        .map(|view| {
+        .map(|&(view, clear)| {
             Some(RenderPassColorAttachment {
                 view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Load,
-                    store: StoreOp::Store,
-                },
+                ops: starting_with(clear),
             })
         })
         .collect();
     let pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("frame"),
         color_attachments: &colors,
-        depth_stencil_attachment: depth.map(|view| RenderPassDepthStencilAttachment {
+        depth_stencil_attachment: depth.map(|(view, clear)| RenderPassDepthStencilAttachment {
             view,
-            depth_ops: Some(Operations {
-                load: LoadOp::Load,
-                store: StoreOp::Store,
-            }),
+            depth_ops: Some(starting_with(clear)),
             stencil_ops: None,
         }),
         ..Default::default()
@@ -73,7 +76,8 @@ fn begin(
 ///
 /// * [`pass`](Self::pass) and [`color_pass`](Self::color_pass) draw over the
 ///   frame's target, and [`pass_into`](Self::pass_into) over textures of the
-///   game. Neighbours that draw to the same ones share one render pass.
+///   game, which [`clear_into`](Self::clear_into) clears first. Neighbours
+///   that draw to the same ones share one render pass.
 /// * [`encoder`](Self::encoder) is for uploads, compute and passes of the
 ///   feature's own. Neighbours share it.
 /// * [`push`](Self::push) takes finished command buffers.
@@ -235,6 +239,8 @@ impl<'f> FrameRecorder<'f> {
     /// A pass that draws over what is in textures of the game, such as a
     /// G-buffer, which are `size` large. Neighbours that name the same ones
     /// share it, as with [`pass`](Self::pass).
+    ///
+    /// [`clear_into`](Self::clear_into) clears them first.
     pub fn pass_into(
         &mut self,
         colors: &[&TextureView],
@@ -249,13 +255,8 @@ impl<'f> FrameRecorder<'f> {
             self.pass = None;
         }
         if self.pass.is_none() {
-            let pass = begin(self.encoder(), colors, depth);
-            self.pass = Some(OpenPass {
-                pass,
-                colors: colors.iter().copied().cloned().collect(),
-                depth: depth.cloned(),
-            });
-            self.inherited = false;
+            let colors: Vec<_> = colors.iter().map(|&view| (view, None)).collect();
+            self.open(&colors, depth.map(|view| (view, None)));
         }
         let inherited = std::mem::take(&mut self.inherited);
         let pass = &mut self.pass.as_mut().expect("just opened").pass;
@@ -266,6 +267,37 @@ impl<'f> FrameRecorder<'f> {
             pass.set_blend_constant(Color::TRANSPARENT);
         }
         pass
+    }
+
+    /// A new pass into textures of the game that starts by clearing those
+    /// with a value, and draws over what is in the others. Neighbours after
+    /// it that name the same textures in [`pass_into`](Self::pass_into) go on
+    /// in it, and clear nothing.
+    ///
+    /// This costs less than a pass of its own for the clear, most of all on
+    /// graphics cards that draw in tiles.
+    pub fn clear_into(
+        &mut self,
+        colors: &[(&TextureView, Option<Color>)],
+        depth: Option<(&TextureView, Option<f32>)>,
+    ) -> &mut RenderPass<'static> {
+        self.open(colors, depth);
+        &mut self.pass.as_mut().expect("just opened").pass
+    }
+
+    /// Opens a pass in place of the one that is open.
+    fn open(
+        &mut self,
+        colors: &[(&TextureView, Option<Color>)],
+        depth: Option<(&TextureView, Option<f32>)>,
+    ) {
+        let pass = begin(self.encoder(), colors, depth);
+        self.pass = Some(OpenPass {
+            pass,
+            colors: colors.iter().map(|&(view, _)| view.clone()).collect(),
+            depth: depth.map(|(view, _)| view.clone()),
+        });
+        self.inherited = false;
     }
 
     /// Adds finished command buffers after everything so far.

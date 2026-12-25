@@ -746,6 +746,7 @@ impl RenderFeature for Stars {
 | `pass` | Drawing over the frame, tested against its depth |
 | `color_pass` | The same without the depth, such as a HUD |
 | `pass_into` | Drawing over textures of yours, such as a G-buffer |
+| `clear_into` | The same in a new pass that first clears the textures you give a value |
 | `encoder` | Uploads, compute and passes with other settings |
 | `push` | Command buffers you already have |
 

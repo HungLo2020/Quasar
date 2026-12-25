@@ -417,3 +417,126 @@ fn passes_into_textures_of_the_game_are_shared_until_another_is_named() {
     assert_eq!(commands.len(), 1);
     gpu.queue.submit(commands);
 }
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_pass_that_clears_is_shared_with_the_neighbour_after_it() {
+    /// Clears one picture and the depth, and draws over the left half.
+    struct Left(RenderPipeline, [TextureView; 3]);
+    /// Goes on with the pipeline of the pass that it shares.
+    struct Right([TextureView; 3]);
+
+    impl RenderFeature for Left {
+        fn name(&self) -> &str {
+            "left"
+        }
+        fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+            let [cleared, kept, depth] = &self.1;
+            // The same textures, but nothing goes on in an earlier pass.
+            frame.pass_into(&[cleared, kept], Some(depth), (8, 8));
+            let colors = [(cleared, Some(Color::BLUE)), (kept, None)];
+            let pass = frame.clear_into(&colors, Some((depth, Some(0.5))));
+            pass.set_pipeline(&self.0);
+            pass.set_scissor_rect(0, 0, 4, 4);
+            // The first is behind the cleared depth.
+            pass.draw(0..3, 1..2);
+            pass.set_scissor_rect(0, 4, 4, 4);
+            pass.draw(0..3, 0..1);
+            Ok(FeatureStats::default())
+        }
+    }
+    impl RenderFeature for Right {
+        fn name(&self) -> &str {
+            "right"
+        }
+        fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+            let [cleared, kept, depth] = &self.0;
+            let pass = frame.pass_into(&[cleared, kept], Some(depth), (8, 8));
+            pass.set_scissor_rect(4, 4, 4, 4);
+            pass.draw(0..3, 0..1);
+            Ok(FeatureStats::default())
+        }
+    }
+
+    let gpu = Gpu::headless().unwrap();
+    let texture = |format, usage| {
+        let usage = usage | TextureUsages::RENDER_ATTACHMENT;
+        quasar_frame::texture_2d(&gpu.device, "own", 8, 8, format, usage).unwrap()
+    };
+    let color = TextureFormat::Rgba8Unorm;
+    let copied = TextureUsages::COPY_SRC | TextureUsages::COPY_DST;
+    let (cleared, kept) = (texture(color, copied), texture(color, copied));
+    let depth = texture(TextureFormat::Depth32Float, TextureUsages::empty());
+    let gray = [9; 8 * 8 * 4];
+    for texture in [&cleared, &kept] {
+        gpu.queue.write_texture(
+            texture.as_image_copy(),
+            &gray,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(32),
+                rows_per_image: None,
+            },
+            texture.size(),
+        );
+    }
+    let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
+        label: None,
+        source: ShaderSource::Wgsl(
+            "@vertex fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32)
+                -> @builtin(position) vec4<f32> {
+                let at = vec2(f32((i << 1) & 2), f32(i & 2));
+                return vec4(at * 2.0 - 1.0, select(0.25, 0.75, n == 1), 1.0);
+            }
+            struct Out { @location(0) a: vec4<f32>, @location(1) b: vec4<f32> }
+            @fragment fn fs() -> Out { return Out(vec4(1.0), vec4(1.0)); }"
+                .into(),
+        ),
+    });
+    let pipeline = gpu.create_render_pipeline(&RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: VertexState {
+            module: &module,
+            entry_point: None,
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(DepthStencilState {
+            format: TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(FragmentState {
+            module: &module,
+            entry_point: None,
+            compilation_options: Default::default(),
+            targets: &[Some(color.into()), Some(color.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let views = || [&cleared, &kept, &depth].map(|t| t.create_view(&Default::default()));
+    let views = views();
+    let target = OffscreenTarget::new(&gpu, 8, 8).unwrap();
+    let mut c = Composer::new();
+    c.add(0, Left(pipeline, views.clone())).add(1, Right(views));
+    let snapshot = RenderSnapshot::new(0);
+    // Drawing without a pipeline is an error, so the two share the pass.
+    let compose = || {
+        let commands = c.compose(&gpu, target.target(), &snapshot).unwrap();
+        gpu.queue.submit(commands);
+    };
+    quasar_frame::validation_scope(&gpu, compose).unwrap();
+
+    let white = [255; 4];
+    for (texture, untouched) in [(&cleared, [0, 0, 255, 255]), (&kept, [9; 4])] {
+        let rgba = quasar_frame::read_rgba(&gpu, texture).unwrap();
+        let pixels = [(1, 1), (6, 1), (1, 6), (6, 6)].map(|(x, y)| pixel(&rgba, 8, x, y));
+        assert_eq!(pixels, [untouched, untouched, white, white]);
+    }
+}
