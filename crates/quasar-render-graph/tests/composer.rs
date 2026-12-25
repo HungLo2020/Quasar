@@ -540,3 +540,137 @@ fn a_pass_that_clears_is_shared_with_the_neighbour_after_it() {
         assert_eq!(pixels, [untouched, untouched, white, white]);
     }
 }
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_mask_in_the_stencil_counts_in_the_passes_after_it() {
+    /// Draws a mask over half of the picture, or white where there is none.
+    struct Masked {
+        /// With where it starts.
+        mask: Option<(RenderPipeline, u32)>,
+        draw: RenderPipeline,
+        color: TextureView,
+        depth: TextureView,
+        separate: bool,
+    }
+    impl RenderFeature for Masked {
+        fn name(&self) -> &str {
+            "masked"
+        }
+        fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+            let size = (8, 8);
+            if let Some((mask, x)) = &self.mask {
+                let clear = Some((&self.depth, Some(1.0)));
+                let pass = frame.clear_into(&[(&self.color, Some(Color::BLUE))], clear);
+                pass.set_pipeline(mask);
+                pass.set_stencil_reference(1);
+                pass.set_scissor_rect(*x, 0, 4, 8);
+                pass.draw(0..3, 0..1);
+            } else {
+                if self.separate {
+                    frame.encoder();
+                }
+                let pass = frame.pass_into(&[&self.color], Some(&self.depth), size);
+                pass.set_pipeline(&self.draw);
+                pass.set_stencil_reference(1);
+                pass.draw(0..3, 0..1);
+            }
+            Ok(FeatureStats::default())
+        }
+    }
+
+    let gpu = Gpu::headless().unwrap();
+    let texture = |format, usage| {
+        let usage = usage | TextureUsages::RENDER_ATTACHMENT;
+        quasar_frame::texture_2d(&gpu.device, "own", 8, 8, format, usage).unwrap()
+    };
+    let picture = texture(TextureFormat::Rgba8Unorm, TextureUsages::COPY_SRC);
+    let depth = texture(TextureFormat::Depth24PlusStencil8, TextureUsages::empty());
+    let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
+        label: None,
+        source: ShaderSource::Wgsl(
+            "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                let at = vec2(f32((i << 1) & 2), f32(i & 2));
+                return vec4(at * 2.0 - 1.0, 0.5, 1.0);
+            }
+            @fragment fn fs() -> @location(0) vec4<f32> { return vec4(1.0); }"
+                .into(),
+        ),
+    });
+    let pipeline = |compare, pass_op, write_mask| {
+        let face = StencilFaceState {
+            compare,
+            pass_op,
+            ..Default::default()
+        };
+        gpu.create_render_pipeline(&RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: VertexState {
+                module: &module,
+                entry_point: None,
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth24PlusStencil8,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Always),
+                stencil: StencilState {
+                    front: face,
+                    back: face,
+                    read_mask: 0xff,
+                    write_mask: 0xff,
+                },
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(FragmentState {
+                module: &module,
+                entry_point: None,
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let mask = pipeline(
+        CompareFunction::Always,
+        StencilOperation::Replace,
+        ColorWrites::empty(),
+    );
+    let draw = pipeline(
+        CompareFunction::NotEqual,
+        StencilOperation::Keep,
+        ColorWrites::ALL,
+    );
+    let target = OffscreenTarget::new(&gpu, 8, 8).unwrap();
+    // In the pass of the mask, and in one of its own.
+    for separate in [false, true] {
+        let feature = |mask| Masked {
+            mask,
+            draw: draw.clone(),
+            color: picture.create_view(&Default::default()),
+            depth: depth.create_view(&Default::default()),
+            separate,
+        };
+        let mut c = Composer::new();
+        // Nothing is left of the first mask.
+        c.add(0, feature(Some((mask.clone(), 4))))
+            .add(1, feature(Some((mask.clone(), 0))))
+            .add(2, feature(None));
+        let snapshot = RenderSnapshot::new(0);
+        let compose = || c.compose(&gpu, target.target(), &snapshot);
+        let commands = quasar_frame::validation_scope(&gpu, compose);
+        gpu.queue.submit(commands.unwrap().unwrap());
+        let rgba = quasar_frame::read_rgba(&gpu, &picture).unwrap();
+        assert_eq!(pixel(&rgba, 8, 1, 4), [0, 0, 255, 255], "masked");
+        assert_eq!(pixel(&rgba, 8, 6, 4), [255; 4], "not masked");
+    }
+}

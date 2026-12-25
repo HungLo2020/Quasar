@@ -753,6 +753,8 @@ impl RenderFeature for Stars {
 Neighbours that ask for the same pass go on in it. Everything else ends it, so
 do uploads before the first draw. A feature starts with the viewport and
 scissor rectangle reset, and sets its own pipeline, bind groups and buffers.
+If your depth texture has a stencil, such as `Depth24PlusStencil8`, draws in these passes can
+write it and test against it, and `clear_into` sets it to 0 where it clears the depth.
 Voxels can share a pass too, see [your own shaders](voxel-rendering.md#your-own-shaders).
 Fifty features with one draw each took 0.15 ms of CPU time this way, and 0.62 ms
 with a command buffer each. While [the GPU is timed](profiling.md), features

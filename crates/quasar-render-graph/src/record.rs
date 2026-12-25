@@ -60,10 +60,16 @@ fn begin(
     let pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("frame"),
         color_attachments: &colors,
-        depth_stencil_attachment: depth.map(|(view, clear)| RenderPassDepthStencilAttachment {
-            view,
-            depth_ops: Some(starting_with(clear)),
-            stencil_ops: None,
+        depth_stencil_attachment: depth.map(|(view, clear)| {
+            let format = view.texture().format();
+            RenderPassDepthStencilAttachment {
+                view,
+                depth_ops: format.has_depth_aspect().then(|| starting_with(clear)),
+                // It goes with the depth.
+                stencil_ops: format
+                    .has_stencil_aspect()
+                    .then(|| starting_with(clear.map(|_| 0))),
+            }
         }),
         ..Default::default()
     });
@@ -238,7 +244,8 @@ impl<'f> FrameRecorder<'f> {
 
     /// A pass that draws over what is in textures of the game, such as a
     /// G-buffer, which are `size` large. Neighbours that name the same ones
-    /// share it, as with [`pass`](Self::pass).
+    /// share it, as with [`pass`](Self::pass). A depth texture whose format has
+    /// a stencil brings that along: draws can test it and write to it.
     ///
     /// [`clear_into`](Self::clear_into) clears them first.
     pub fn pass_into(
@@ -272,7 +279,7 @@ impl<'f> FrameRecorder<'f> {
     /// A new pass into textures of the game that starts by clearing those
     /// with a value, and draws over what is in the others. Neighbours after
     /// it that name the same textures in [`pass_into`](Self::pass_into) go on
-    /// in it, and clear nothing.
+    /// in it, and clear nothing. A stencil is cleared to 0 along with its depth.
     ///
     /// This costs less than a pass of its own for the clear, most of all on
     /// graphics cards that draw in tiles.
