@@ -293,26 +293,25 @@ fn pipeline(
     entry: &'static str,
     target: ColorTargetState,
 ) -> RenderPipeline {
-    gpu.device
-        .create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some(entry),
-            layout: Some(layout),
-            vertex: VertexState {
-                module,
-                entry_point: Some("fullscreen"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(FragmentState {
-                module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                targets: &[Some(target)],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
+    gpu.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: Some(layout),
+        vertex: VertexState {
+            module,
+            entry_point: Some("fullscreen"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(FragmentState {
+            module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(target)],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }

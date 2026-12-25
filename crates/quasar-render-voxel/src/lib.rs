@@ -432,23 +432,21 @@ impl VoxelRenderer {
             label: Some("voxel cull"),
             source: ShaderSource::Wgsl(include_str!("cull.wgsl").into()),
         });
-        let cull_pipeline = gpu
-            .device
-            .create_compute_pipeline(&ComputePipelineDescriptor {
-                label: Some("voxel cull"),
-                layout: Some(
-                    &gpu.device
-                        .create_pipeline_layout(&PipelineLayoutDescriptor {
-                            label: Some("voxel cull"),
-                            bind_group_layouts: &[Some(&cull_layout)],
-                            immediate_size: 0,
-                        }),
-                ),
-                module: &cull_module,
-                entry_point: Some("cull"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
+        let cull_pipeline = gpu.create_compute_pipeline(&ComputePipelineDescriptor {
+            label: Some("voxel cull"),
+            layout: Some(
+                &gpu.device
+                    .create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some("voxel cull"),
+                        bind_group_layouts: &[Some(&cull_layout)],
+                        immediate_size: 0,
+                    }),
+            ),
+            module: &cull_module,
+            entry_point: Some("cull"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         // A 2-layer array view is required by the binding type.
         let empty_shadow = gpu
             .device

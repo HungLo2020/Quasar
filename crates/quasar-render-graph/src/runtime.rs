@@ -127,6 +127,12 @@ pub struct WindowGraphics {
     /// Whether the window has a depth texture for the features that draw
     /// into it ([`FrameSurface::set_depth`](quasar_frame::FrameSurface::set_depth)).
     pub depth: bool,
+    /// Where compiled shaders are kept, so that the next start is faster
+    /// ([`Gpu::keep_pipelines`]). By default a folder in the player's cache
+    /// folder, named after the program
+    /// ([`ProgramPaths::of_this_program`](quasar_storage::ProgramPaths::of_this_program)).
+    /// `None`: nothing is kept.
+    pub pipelines: Option<std::path::PathBuf>,
 }
 
 #[cfg(feature = "window")]
@@ -135,6 +141,9 @@ impl Default for WindowGraphics {
         Self {
             gpu: GpuOptions::default(),
             depth: true,
+            pipelines: quasar_storage::ProgramPaths::of_this_program()
+                .ok()
+                .map(|paths| paths.cache.join("pipelines")),
         }
     }
 }
@@ -231,7 +240,7 @@ impl Renderer {
     ) -> GraphicsResult<Self> {
         let window = window.0.clone();
         let size = window.inner_size();
-        let (gpu, mut surface) = quasar_frame::FrameSurface::for_window_with(
+        let (mut gpu, mut surface) = quasar_frame::FrameSurface::for_window_with(
             window,
             size.width.max(1),
             size.height.max(1),
@@ -239,6 +248,11 @@ impl Renderer {
             &graphics.gpu,
         )?;
         surface.set_depth(graphics.depth);
+        if let Some(directory) = &graphics.pipelines
+            && let Err(e) = gpu.keep_pipelines(directory)
+        {
+            eprintln!("compiled shaders are not kept: {e}");
+        }
         let composer = setup.build(&gpu)?;
         Ok(Self {
             mode: Mode::Window(Box::new(Windowed {

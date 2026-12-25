@@ -448,7 +448,7 @@ impl TerrainRenderer {
             blend: None,
             write_mask: ColorWrites::ALL,
         })];
-        d.create_render_pipeline(&RenderPipelineDescriptor {
+        gpu.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("terrain"),
             layout: Some(&layout),
             vertex: VertexState {

@@ -316,7 +316,7 @@ impl SurroundingsRenderer {
                 immediate_size: 0,
             });
             let pipeline = |entry| {
-                d.create_compute_pipeline(&ComputePipelineDescriptor {
+                gpu.create_compute_pipeline(&ComputePipelineDescriptor {
                     label: Some(entry),
                     layout: Some(&pipeline_layout),
                     module: &module,

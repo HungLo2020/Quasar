@@ -219,7 +219,7 @@ impl MipMaker {
                 source: ShaderSource::Wgsl(format!("{SHARED}{how}{made}").into()),
             });
             if stored.is_some() {
-                let pipeline = d.create_compute_pipeline(&ComputePipelineDescriptor {
+                let pipeline = gpu.create_compute_pipeline(&ComputePipelineDescriptor {
                     label,
                     layout: Some(&layout),
                     module: &module,
@@ -229,7 +229,7 @@ impl MipMaker {
                 });
                 return (Pipeline::Compute(pipeline), group);
             }
-            let pipeline = d.create_render_pipeline(&RenderPipelineDescriptor {
+            let pipeline = gpu.create_render_pipeline(&RenderPipelineDescriptor {
                 label,
                 layout: Some(&layout),
                 vertex: VertexState {

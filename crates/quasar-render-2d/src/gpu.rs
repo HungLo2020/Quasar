@@ -691,55 +691,54 @@ impl RenderState2D {
             ..Default::default()
         };
         let pipeline = quasar_frame::validation_scope(gpu, || {
-            gpu.device
-                .create_render_pipeline(&gpu::RenderPipelineDescriptor {
-                    label: Some("2D pipeline"),
-                    layout: Some(&self.layout),
-                    vertex: gpu::VertexState {
-                        module: &self.shader,
-                        entry_point: Some("vertex"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
+            gpu.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+                label: Some("2D pipeline"),
+                layout: Some(&self.layout),
+                vertex: gpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some("vertex"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: gpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: depth.map(|format| gpu::DepthStencilState {
+                    format,
+                    depth_write_enabled: format.has_depth_aspect().then_some(false),
+                    depth_compare: format
+                        .has_depth_aspect()
+                        .then_some(gpu::CompareFunction::Always),
+                    stencil: gpu::StencilState {
+                        front: face,
+                        back: face,
+                        read_mask: u32::from(pixels.read_mask),
+                        write_mask: u32::from(pixels.write_mask),
                     },
-                    primitive: gpu::PrimitiveState {
-                        cull_mode: None,
-                        ..Default::default()
-                    },
-                    depth_stencil: depth.map(|format| gpu::DepthStencilState {
+                    bias: Default::default(),
+                }),
+                multisample: gpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                fragment: Some(gpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some("fragment"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(gpu::ColorTargetState {
                         format,
-                        depth_write_enabled: format.has_depth_aspect().then_some(false),
-                        depth_compare: format
-                            .has_depth_aspect()
-                            .then_some(gpu::CompareFunction::Always),
-                        stencil: gpu::StencilState {
-                            front: face,
-                            back: face,
-                            read_mask: u32::from(pixels.read_mask),
-                            write_mask: u32::from(pixels.write_mask),
+                        blend: blend_state(blend),
+                        write_mask: if pixels.color_write {
+                            gpu::ColorWrites::ALL
+                        } else {
+                            gpu::ColorWrites::empty()
                         },
-                        bias: Default::default(),
-                    }),
-                    multisample: gpu::MultisampleState {
-                        count: samples,
-                        ..Default::default()
-                    },
-                    fragment: Some(gpu::FragmentState {
-                        module: &self.shader,
-                        entry_point: Some("fragment"),
-                        compilation_options: Default::default(),
-                        targets: &[Some(gpu::ColorTargetState {
-                            format,
-                            blend: blend_state(blend),
-                            write_mask: if pixels.color_write {
-                                gpu::ColorWrites::ALL
-                            } else {
-                                gpu::ColorWrites::empty()
-                            },
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
         })?;
         self.pipelines.insert(key, pipeline);
         Ok(())

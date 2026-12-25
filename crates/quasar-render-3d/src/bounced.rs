@@ -387,7 +387,7 @@ impl BouncedLightRenderer {
                     bind_group_layouts: &[Some(&layouts[layout])],
                     immediate_size: 0,
                 });
-                d.create_compute_pipeline(&ComputePipelineDescriptor {
+                gpu.create_compute_pipeline(&ComputePipelineDescriptor {
                     label: Some(entry),
                     layout: Some(&layout),
                     module: &module,

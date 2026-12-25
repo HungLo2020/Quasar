@@ -410,7 +410,7 @@ impl FoliageRenderer {
             0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x3, 4 => Uint32
         ];
         let plants = vertex_attr_array![5 => Float32x4, 6 => Snorm16x4, 7 => Snorm16x2];
-        d.create_render_pipeline(&RenderPipelineDescriptor {
+        gpu.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("foliage"),
             layout: Some(&layout),
             vertex: VertexState {

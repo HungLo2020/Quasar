@@ -353,37 +353,36 @@ impl ShadowRenderState3D {
             })
         })?;
         let pipeline = checked(gpu, || {
-            gpu.device
-                .create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some("shadow pipeline"),
-                    layout: Some(&layout),
-                    vertex: VertexState {
-                        module: &vertex,
-                        entry_point: Some("main"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: PrimitiveState {
-                        cull_mode: None,
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(DepthStencilState {
-                        format: TextureFormat::Depth32Float,
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(CompareFunction::LessEqual),
-                        stencil: Default::default(),
-                        bias: config.raster_bias,
-                    }),
-                    multisample: Default::default(),
-                    fragment: Some(FragmentState {
-                        module: &fragment,
-                        entry_point: Some("main"),
-                        compilation_options: Default::default(),
-                        targets: &[],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
+            gpu.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("shadow pipeline"),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: &vertex,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(DepthStencilState {
+                    format: TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: config.raster_bias,
+                }),
+                multisample: Default::default(),
+                fragment: Some(FragmentState {
+                    module: &fragment,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
         })?;
         let sampler = gpu.device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,

@@ -400,9 +400,10 @@ impl WorkbenchApp {
         }
         let window = context.window.ok_or_else(|| GuiError("no window".into()))?;
         let size = window.inner_size();
-        let (gpu, surface) =
+        let (mut gpu, surface) =
             FrameSurface::for_window(window.shared_native(), size.width, size.height)
                 .map_err(|e| GuiError(e.to_string()))?;
+        crate::gui::keep_pipelines(&mut gpu);
         let mut view =
             WorkbenchView::new(&gpu, self.text.take()).map_err(|e| GuiError(e.to_string()))?;
         if let Err(e) = view.set_content(&gpu, &self.content) {

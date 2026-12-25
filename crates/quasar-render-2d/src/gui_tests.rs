@@ -574,28 +574,27 @@ fn fill_pipeline(gpu: &Gpu, format: vulkanic_gal::TextureFormat) -> vulkanic_gal
                 .into(),
         ),
     });
-    gpu.device
-        .create_render_pipeline(&g::RenderPipelineDescriptor {
-            label: Some("fill"),
-            layout: None,
-            vertex: g::VertexState {
-                module: &shader,
-                entry_point: Some("v"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(g::FragmentState {
-                module: &shader,
-                entry_point: Some("f"),
-                compilation_options: Default::default(),
-                targets: &[Some(format.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
+    gpu.create_render_pipeline(&g::RenderPipelineDescriptor {
+        label: Some("fill"),
+        layout: None,
+        vertex: g::VertexState {
+            module: &shader,
+            entry_point: Some("v"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(g::FragmentState {
+            module: &shader,
+            entry_point: Some("f"),
+            compilation_options: Default::default(),
+            targets: &[Some(format.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 #[cfg(feature = "gpu")]
@@ -1148,39 +1147,37 @@ fn standard_quads(
         label: Some("standard sprite"),
         source: g::ShaderSource::Wgsl(source.into()),
     });
-    let pipeline = gpu
-        .device
-        .create_render_pipeline(&g::RenderPipelineDescriptor {
-            label: Some("standard sprite"),
-            layout: None,
-            vertex: g::VertexState {
-                module: &shader,
-                entry_point: Some("v"),
-                compilation_options: Default::default(),
-                buffers: &[Some(g::VertexBufferLayout {
-                    array_stride: 16,
-                    step_mode: g::VertexStepMode::Vertex,
-                    attributes: &g::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
-                })],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(g::DepthStencilState {
-                format: g::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(g::CompareFunction::Always),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(g::FragmentState {
-                module: &shader,
-                entry_point: Some("f"),
-                compilation_options: Default::default(),
-                targets: &[Some(g::TextureFormat::Rgba8Unorm.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+    let pipeline = gpu.create_render_pipeline(&g::RenderPipelineDescriptor {
+        label: Some("standard sprite"),
+        layout: None,
+        vertex: g::VertexState {
+            module: &shader,
+            entry_point: Some("v"),
+            compilation_options: Default::default(),
+            buffers: &[Some(g::VertexBufferLayout {
+                array_stride: 16,
+                step_mode: g::VertexStepMode::Vertex,
+                attributes: &g::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
+            })],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(g::DepthStencilState {
+            format: g::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(g::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(g::FragmentState {
+            module: &shader,
+            entry_point: Some("f"),
+            compilation_options: Default::default(),
+            targets: &[Some(g::TextureFormat::Rgba8Unorm.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
     let bind = gpu.device.create_bind_group(&g::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),

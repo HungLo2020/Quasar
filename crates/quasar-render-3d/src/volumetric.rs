@@ -209,33 +209,31 @@ impl VolumetricFog {
                 operation: BlendOperation::Add,
             },
         };
-        let pipeline = gpu
-            .device
-            .create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some("volumetric fog"),
-                layout: Some(&self.pipeline_layout),
-                vertex: VertexState {
-                    module: &self.module,
-                    entry_point: Some("fullscreen"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(FragmentState {
-                    module: &self.module,
-                    entry_point: Some("march"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(ColorTargetState {
-                        format,
-                        blend: Some(blend),
-                        write_mask: ColorWrites::COLOR,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
+        let pipeline = gpu.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("volumetric fog"),
+            layout: Some(&self.pipeline_layout),
+            vertex: VertexState {
+                module: &self.module,
+                entry_point: Some("fullscreen"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(FragmentState {
+                module: &self.module,
+                entry_point: Some("march"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: Some(blend),
+                    write_mask: ColorWrites::COLOR,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         self.pipelines.insert(format, pipeline);
     }
 

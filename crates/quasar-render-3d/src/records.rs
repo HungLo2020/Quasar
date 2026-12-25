@@ -543,9 +543,8 @@ impl RecordRenderer {
         }
     }
 
-    /// Makes later pipelines through the device's pipeline cache, so that
-    /// the next run finds them compiled (`Gpu::load_pipeline_cache` and
-    /// `Gpu::save_pipeline_cache` in `quasar-frame`).
+    /// Makes later pipelines through a cache of your own instead of the one
+    /// that `Gpu::keep_pipelines` keeps by itself.
     pub fn set_pipeline_cache(&mut self, cache: Option<PipelineCache>) {
         self.maker.cache = cache;
     }

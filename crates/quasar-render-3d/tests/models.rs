@@ -611,6 +611,32 @@ fn compiled_pipelines_are_kept_for_the_next_run() {
     assert!(gpu.save_pipeline_cache(&fresh, &directory).unwrap());
 }
 
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_kept_cache_saves_itself() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = directory.path().join("cache");
+    let run = || {
+        let mut gpu = Gpu::headless().unwrap();
+        if !gpu.keep_pipelines(&directory).unwrap() {
+            assert!(!gpu.device.features().contains(Features::PIPELINE_CACHE));
+            assert!(gpu.pipeline_cache().is_none());
+            return None;
+        }
+        let before = gpu.pipeline_cache().unwrap().get_data();
+        // Neither the renderer nor the test hands a cache around.
+        let mut renderer = RecordRenderer::new(&gpu);
+        let program = renderer.add_program(&gpu, by_layout()).unwrap();
+        assert!(renderer.warm_up(&gpu, program, &formats(), &[]).unwrap());
+        Some((before, gpu.pipeline_cache().unwrap().get_data()))
+    };
+    let Some((_, made)) = run() else { return };
+    let files: Vec<_> = std::fs::read_dir(&directory).unwrap().collect();
+    assert_eq!(files.len(), 1, "written when the device went");
+    let (found, _) = run().unwrap();
+    assert_eq!(found, made, "the next run starts with all of them");
+}
+
 /// Plants whose tops move further with the wind than their feet.
 const PLANT: &str = "
 struct Plant { position: vec3<f32>, size: f32 }

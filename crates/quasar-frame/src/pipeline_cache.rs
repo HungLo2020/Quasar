@@ -1,6 +1,9 @@
 //! Pipelines the driver compiled in an earlier run, kept in a file.
 use crate::{Gpu, GraphicsResult, error, validation_scope};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
 use vulkanic_gal::*;
 
 /// Marks the file and its layout; the checksum of the rest follows.
@@ -70,31 +73,205 @@ impl Gpu {
     /// it after the game made its pipelines, such as when loading ends.
     /// Returns whether anything was written: nothing is when the file holds
     /// the same already.
+    ///
+    /// [`Self::keep_pipelines`] does this by itself.
     pub fn save_pipeline_cache(
         &self,
         cache: &PipelineCache,
         directory: &Path,
     ) -> GraphicsResult<bool> {
-        let Some((path, data)) = self.pipeline_cache_file(directory).zip(cache.get_data()) else {
+        match self.pipeline_cache_file(directory) {
+            Some(path) => save(cache, &path),
+            None => Ok(false),
+        }
+    }
+
+    /// Keeps every pipeline that Quasar's renderers and
+    /// [`Self::create_render_pipeline`] make from now on in `directory`, so
+    /// that the next run finds them compiled. Call it before you make the
+    /// renderers.
+    ///
+    /// A thread of its own writes the file at most ten seconds after a new
+    /// pipeline, and what is left when the `Gpu` is dropped. A game that is
+    /// killed loses only what is newer. A write that fails is tried again
+    /// after the next new pipeline.
+    ///
+    /// Returns whether the device can do it (only Vulkan can). It fails when
+    /// `directory` can't be made or read.
+    ///
+    /// The driver trusts the file. Keep `directory` in the user's own cache
+    /// folder, never in anything downloaded or shared.
+    pub fn keep_pipelines(&mut self, directory: &Path) -> GraphicsResult<bool> {
+        // What the last call kept is written first: it may be the same file.
+        self.pipelines = None;
+        let Some(path) = self.pipeline_cache_file(directory) else {
             return Ok(false);
         };
-        if std::fs::read(&path).is_ok_and(|file| contents(&file) == Some(&data)) {
-            return Ok(false);
-        }
-        let mut file = MAGIC.to_vec();
-        file.extend(checksum(&data).to_le_bytes());
-        file.extend(data);
-        // Never half a file: written next to it, then moved into place.
-        let part = path.with_extension(format!("{}.part", std::process::id()));
         std::fs::create_dir_all(directory)
-            .and_then(|()| std::fs::write(&part, &file))
-            .and_then(|()| std::fs::rename(&part, &path))
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&part);
-                error(format!("{}: {e}", path.display()))
-            })?;
+            .map_err(|e| error(format!("{}: {e}", directory.display())))?;
+        let Some(cache) = self.load_pipeline_cache(directory)? else {
+            return Ok(false);
+        };
+        self.pipelines = Some(KeptPipelines::new(cache, path)?);
         Ok(true)
     }
+
+    /// The cache of [`Self::keep_pipelines`], for code that needs the cache
+    /// itself. Pipelines made with it directly are written along with the
+    /// next one that goes through this `Gpu`.
+    pub fn pipeline_cache(&self) -> Option<&PipelineCache> {
+        self.pipelines.as_ref().map(|kept| &kept.cache)
+    }
+
+    /// `device.create_render_pipeline`, through the cache of
+    /// [`Self::keep_pipelines`] unless `desc` has one.
+    pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline {
+        match &self.pipelines {
+            Some(kept) if desc.cache.is_none() => {
+                let pipeline = self
+                    .device
+                    .create_render_pipeline(&RenderPipelineDescriptor {
+                        cache: Some(&kept.cache),
+                        ..desc.clone()
+                    });
+                kept.saver.note();
+                pipeline
+            }
+            _ => self.device.create_render_pipeline(desc),
+        }
+    }
+
+    /// `device.create_compute_pipeline`, through the cache of
+    /// [`Self::keep_pipelines`] unless `desc` has one.
+    pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor<'_>) -> ComputePipeline {
+        match &self.pipelines {
+            Some(kept) if desc.cache.is_none() => {
+                let pipeline = self
+                    .device
+                    .create_compute_pipeline(&ComputePipelineDescriptor {
+                        cache: Some(&kept.cache),
+                        ..desc.clone()
+                    });
+                kept.saver.note();
+                pipeline
+            }
+            _ => self.device.create_compute_pipeline(desc),
+        }
+    }
+}
+
+/// Writes `cache` to `path`, unless the file holds the same already.
+fn save(cache: &PipelineCache, path: &Path) -> GraphicsResult<bool> {
+    let Some(data) = cache.get_data() else {
+        return Ok(false);
+    };
+    if std::fs::read(path).is_ok_and(|file| contents(&file) == Some(&data)) {
+        return Ok(false);
+    }
+    let mut file = MAGIC.to_vec();
+    file.extend(checksum(&data).to_le_bytes());
+    file.extend(data);
+    // Never half a file: written next to it, then moved into place.
+    let part = path.with_extension(format!("{}.part", std::process::id()));
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&part, &file))
+        .and_then(|()| std::fs::rename(&part, path))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            error(format!("{}: {e}", path.display()))
+        })?;
+    Ok(true)
+}
+
+/// How long the saver gathers new pipelines before it writes them.
+const GATHER: Duration = Duration::from_secs(10);
+
+/// The cache of [`Gpu::keep_pipelines`] and the thread that writes it.
+pub(crate) struct KeptPipelines {
+    cache: PipelineCache,
+    saver: Saver,
+}
+
+impl KeptPipelines {
+    fn new(cache: PipelineCache, path: PathBuf) -> GraphicsResult<Self> {
+        let written = cache.clone();
+        let saver = Saver::new(GATHER, move || {
+            // Without the file the next run only starts slower.
+            let _ = save(&written, &path);
+        })
+        .map_err(error)?;
+        Ok(Self { cache, saver })
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    new: bool,
+    closing: bool,
+}
+
+/// Calls `save` on a thread of its own, some time after a [`note`](Self::note)
+/// and when it is dropped.
+struct Saver {
+    pending: Arc<(Mutex<Pending>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Saver {
+    fn new(gather: Duration, mut save: impl FnMut() + Send + 'static) -> std::io::Result<Self> {
+        let pending = Arc::<(Mutex<Pending>, Condvar)>::default();
+        let shared = pending.clone();
+        let thread = std::thread::Builder::new()
+            .name("pipeline cache".into())
+            .spawn(move || {
+                let (state, changed) = &*shared;
+                loop {
+                    let state = lock(state);
+                    let state = changed
+                        .wait_while(state, |s| !s.new && !s.closing)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    let (mut state, _) = changed
+                        .wait_timeout_while(state, gather, |s| !s.closing)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    let new = std::mem::take(&mut state.new);
+                    let closing = state.closing;
+                    drop(state);
+                    if new {
+                        save();
+                    }
+                    if closing {
+                        return;
+                    }
+                }
+            })?;
+        Ok(Self {
+            pending,
+            thread: Some(thread),
+        })
+    }
+
+    /// There is something new to save.
+    fn note(&self) {
+        let mut state = lock(&self.pending.0);
+        if !std::mem::replace(&mut state.new, true) {
+            self.pending.1.notify_one();
+        }
+    }
+}
+
+impl Drop for Saver {
+    fn drop(&mut self) {
+        lock(&self.pending.0).closing = true;
+        self.pending.1.notify_one();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn lock(state: &Mutex<Pending>) -> MutexGuard<'_, Pending> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -115,5 +292,28 @@ mod tests {
             damaged[i] ^= 1;
             assert_eq!(contents(&damaged), None, "byte {i}");
         }
+    }
+
+    #[test]
+    fn new_pipelines_are_saved_together_and_at_the_end() {
+        let (sender, saves) = std::sync::mpsc::channel();
+        let count = sender.clone();
+        let saver = Saver::new(Duration::from_millis(50), move || sender.send(()).unwrap());
+        let saver = saver.unwrap();
+        for _ in 0..100 {
+            saver.note();
+        }
+        saves.recv_timeout(Duration::from_secs(20)).unwrap();
+        // Nothing new, nothing to write.
+        drop(saver);
+        drop(count);
+        assert_eq!(saves.iter().count(), 0);
+
+        let (sender, saves) = std::sync::mpsc::channel();
+        let saver = Saver::new(Duration::from_secs(3600), move || sender.send(()).unwrap());
+        let saver = saver.unwrap();
+        saver.note();
+        drop(saver);
+        assert_eq!(saves.iter().count(), 1, "what is left at the end");
     }
 }

@@ -176,15 +176,14 @@ impl ParticleSystem {
                     bind_group_layouts: &[Some(&simulate_layout)],
                     immediate_size: 0,
                 });
-            gpu.device
-                .create_compute_pipeline(&ComputePipelineDescriptor {
-                    label: Some("particle simulate"),
-                    layout: Some(&layout),
-                    module: &module,
-                    entry_point: Some("simulate"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
+            gpu.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("particle simulate"),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("simulate"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
         })?;
         let simulate_group = gpu.device.create_bind_group(&BindGroupDescriptor {
             label: Some("particle simulate"),
@@ -462,39 +461,37 @@ impl ParticleSystem {
             BlendMode::Alpha
         };
         if !self.pipelines.contains_key(&key) {
-            let pipeline = gpu
-                .device
-                .create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some("particles"),
-                    layout: Some(&self.draw_pipeline_layout),
-                    vertex: VertexState {
-                        module: &self.draw_module,
-                        entry_point: Some("vs_main"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: PrimitiveState::default(),
-                    depth_stencil: key.1.then(|| DepthStencilState {
-                        format: TextureFormat::Depth32Float,
-                        depth_write_enabled: Some(false),
-                        depth_compare: Some(CompareFunction::LessEqual),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: Default::default(),
-                    fragment: Some(FragmentState {
-                        module: &self.draw_module,
-                        entry_point: Some("fs_main"),
-                        compilation_options: Default::default(),
-                        targets: &[Some(ColorTargetState {
-                            format: target.format,
-                            blend: Some(blend.state()),
-                            write_mask: ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                });
+            let pipeline = gpu.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("particles"),
+                layout: Some(&self.draw_pipeline_layout),
+                vertex: VertexState {
+                    module: &self.draw_module,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: key.1.then(|| DepthStencilState {
+                    format: TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(FragmentState {
+                    module: &self.draw_module,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(ColorTargetState {
+                        format: target.format,
+                        blend: Some(blend.state()),
+                        write_mask: ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
             self.pipelines.insert(key, pipeline);
         }
         let soft = self.soft_distance > 0. && target.depth.is_some();

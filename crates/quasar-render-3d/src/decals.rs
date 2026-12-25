@@ -122,43 +122,41 @@ impl DecalRenderer {
         if self.pipelines.contains_key(&key) {
             return;
         }
-        let pipeline = gpu
-            .device
-            .create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some("decals"),
-                layout: Some(&self.pipeline_layout),
-                vertex: VertexState {
-                    module: &self.module,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
+        let pipeline = gpu.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("decals"),
+            layout: Some(&self.pipeline_layout),
+            vertex: VertexState {
+                module: &self.module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            // Back faces only: one fragment per covered pixel, even with
+            // the camera inside the box.
+            primitive: PrimitiveState {
+                cull_mode: Some(Face::Front),
+                front_face: if mirrored {
+                    FrontFace::Cw
+                } else {
+                    FrontFace::Ccw
                 },
-                // Back faces only: one fragment per covered pixel, even with
-                // the camera inside the box.
-                primitive: PrimitiveState {
-                    cull_mode: Some(Face::Front),
-                    front_face: if mirrored {
-                        FrontFace::Cw
-                    } else {
-                        FrontFace::Ccw
-                    },
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(FragmentState {
-                    module: &self.module,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(ColorTargetState {
-                        format,
-                        blend: Some(blend.state()),
-                        write_mask: ColorWrites::COLOR,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(FragmentState {
+                module: &self.module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: Some(blend.state()),
+                    write_mask: ColorWrites::COLOR,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         self.pipelines.insert(key, pipeline);
     }
 

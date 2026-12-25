@@ -4269,6 +4269,7 @@ dependencies = [
  "quasar-math",
  "quasar-pictures",
  "quasar-runtime",
+ "quasar-storage",
  "quasar-window",
  "serde",
  "serde_json",

@@ -312,42 +312,41 @@ impl Core3D {
             })
         }));
         let pipeline = checked(gpu, || {
-            gpu.device
-                .create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some("3D pipeline"),
-                    layout: Some(&self.layout),
-                    vertex: VertexState {
-                        module: &self.vertex,
-                        entry_point: Some("main"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
+            gpu.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("3D pipeline"),
+                layout: Some(&self.layout),
+                vertex: VertexState {
+                    module: &self.vertex,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState {
+                    cull_mode: key.cull.then_some(Face::Back),
+                    front_face: if key.mirrored {
+                        FrontFace::Cw
+                    } else {
+                        FrontFace::Ccw
                     },
-                    primitive: PrimitiveState {
-                        cull_mode: key.cull.then_some(Face::Back),
-                        front_face: if key.mirrored {
-                            FrontFace::Cw
-                        } else {
-                            FrontFace::Ccw
-                        },
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(DepthStencilState {
-                        format: TextureFormat::Depth32Float,
-                        depth_write_enabled: Some(key.depth_write),
-                        depth_compare: Some(CompareFunction::LessEqual),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: Default::default(),
-                    fragment: Some(FragmentState {
-                        module: &self.fragment,
-                        entry_point: Some("main"),
-                        compilation_options: Default::default(),
-                        targets: &targets,
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
+                    ..Default::default()
+                },
+                depth_stencil: Some(DepthStencilState {
+                    format: TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(key.depth_write),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(FragmentState {
+                    module: &self.fragment,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    targets: &targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
         })?;
         self.pipelines.insert(key, pipeline);
         Ok(())

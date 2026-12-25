@@ -38,37 +38,36 @@ impl VoxelRenderer {
                 immediate_size: 0,
             });
         let pipeline = checked(gpu, || {
-            gpu.device
-                .create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some("voxel overlay"),
-                    layout: Some(&layout),
-                    vertex: VertexState {
-                        module: &self.module,
-                        entry_point: Some("vs_overlay"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: PrimitiveState {
-                        topology: PrimitiveTopology::LineList,
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(DepthStencilState {
-                        format: DEPTH_FORMAT,
-                        depth_write_enabled: Some(false),
-                        depth_compare: Some(CompareFunction::LessEqual),
-                        stencil: Default::default(),
-                        bias: DepthBiasState::default(),
-                    }),
-                    multisample: Default::default(),
-                    fragment: Some(FragmentState {
-                        module: &self.module,
-                        entry_point: Some("fs_overlay"),
-                        compilation_options: Default::default(),
-                        targets: &targets,
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
+            gpu.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("voxel overlay"),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: &self.module,
+                    entry_point: Some("vs_overlay"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState {
+                    topology: PrimitiveTopology::LineList,
+                    ..Default::default()
+                },
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: DepthBiasState::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(FragmentState {
+                    module: &self.module,
+                    entry_point: Some("fs_overlay"),
+                    compilation_options: Default::default(),
+                    targets: &targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
         })?;
         self.overlay_pipelines.insert((format, extras), pipeline);
         Ok(())

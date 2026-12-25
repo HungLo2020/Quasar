@@ -93,9 +93,29 @@ To test another card or backend, set the environment variables
 `WGPU_ADAPTER_NAME` (part of the card's name) and `WGPU_BACKEND` (`vulkan`,
 `metal`, `dx12` or `gl`).
 
-On Vulkan, `gpu.load_pipeline_cache(folder)` and `gpu.save_pipeline_cache`
-keep compiled shaders between runs, which shortens later starts. Use a folder in
-the user's cache directory.
+### Compiled shaders
+
+Compiling shaders takes much of a first start. On Vulkan, keep the results for the
+next one:
+
+```rust
+use quasar::frame::Gpu;
+use quasar::storage::ProgramPaths;
+
+let mut gpu = Gpu::headless()?;
+gpu.keep_pipelines(&ProgramPaths::of_this_program()?.cache.join("pipelines"))?;
+// Now make the renderers.
+```
+
+All of Quasar's renderers use the cache then. For pipelines of your own, call
+`gpu.create_render_pipeline` and `gpu.create_compute_pipeline` in place of the
+device's functions. A thread in the background writes new pipelines to the folder within
+ten seconds, and the rest when the `Gpu` is dropped. The driver trusts these files, so
+use a folder that belongs to the user, never one with downloads. Games that draw with
+`RenderGraphPlugin` do all this [by themselves](render-graph.md#device-features-and-memory).
+
+If you want to choose the moment of each write, use `gpu.load_pipeline_cache` and
+`gpu.save_pipeline_cache`.
 
 ## Choosing a renderer
 

@@ -36,6 +36,14 @@ impl ProgramPaths {
         Self::resolve(name, Platform::CURRENT, |key| std::env::var_os(key))
     }
 
+    /// The folders for the running program, called after its file (without
+    /// `.exe`).
+    pub fn of_this_program() -> io::Result<Self> {
+        let program = std::env::current_exe()?;
+        let name = program.file_stem().and_then(|name| name.to_str());
+        Self::discover(name.unwrap_or_default())
+    }
+
     fn resolve(
         name: &str,
         platform: Platform,
@@ -146,6 +154,15 @@ mod tests {
         let paths = ProgramPaths::resolve("slate", Platform::Xdg, moved).unwrap();
         assert_eq!(paths.config, Path::new("/cfg/slate"));
         assert_eq!(paths.cache, Path::new("/home/a/.cache/slate"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_running_program_names_its_folders() {
+        // Cargo calls this program quasar_storage-<hash>.
+        let paths = ProgramPaths::of_this_program().unwrap();
+        let name = paths.cache.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("quasar_storage-"), "{name}");
     }
 
     #[test]

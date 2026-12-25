@@ -135,7 +135,7 @@ pub(crate) fn over(
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
     });
-    d.create_render_pipeline(&RenderPipelineDescriptor {
+    gpu.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some("sky"),
         layout: Some(&layout),
         vertex: VertexState {

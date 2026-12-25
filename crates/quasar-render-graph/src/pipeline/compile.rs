@@ -34,15 +34,14 @@ impl Pass {
         if self.desc.compute.is_some() {
             if self.compute.is_none() {
                 let pipeline = quasar_frame::validation_scope(gpu, || {
-                    gpu.device
-                        .create_compute_pipeline(&ComputePipelineDescriptor {
-                            label: Some(&self.desc.name),
-                            layout: Some(&self.pipeline_layout),
-                            module,
-                            entry_point: Some("cs"),
-                            compilation_options: Default::default(),
-                            cache: None,
-                        })
+                    gpu.create_compute_pipeline(&ComputePipelineDescriptor {
+                        label: Some(&self.desc.name),
+                        layout: Some(&self.pipeline_layout),
+                        module,
+                        entry_point: Some("cs"),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    })
                 });
                 self.compute = Some(pipeline.map_err(wrong)?);
             }
@@ -56,28 +55,27 @@ impl Pass {
             .map(|format| Some((*format).into()))
             .collect();
         let pipeline = quasar_frame::validation_scope(gpu, || {
-            gpu.device
-                .create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some(&self.desc.name),
-                    layout: Some(&self.pipeline_layout),
-                    vertex: VertexState {
-                        module,
-                        entry_point: Some("quasar_fullscreen"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: PrimitiveState::default(),
-                    depth_stencil: None,
-                    multisample: Default::default(),
-                    fragment: Some(FragmentState {
-                        module,
-                        entry_point: Some("fs"),
-                        compilation_options: Default::default(),
-                        targets: &targets,
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
+            gpu.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(&self.desc.name),
+                layout: Some(&self.pipeline_layout),
+                vertex: VertexState {
+                    module,
+                    entry_point: Some("quasar_fullscreen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(FragmentState {
+                    module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
         });
         self.render.push((formats, pipeline.map_err(wrong)?));
         Ok(())

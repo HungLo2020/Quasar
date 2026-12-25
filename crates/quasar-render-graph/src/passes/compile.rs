@@ -27,8 +27,8 @@ impl GamePasses {
         Self::with_cache(gpu, desc, None)
     }
 
-    /// Like [`new`](Self::new), with compiled pipelines kept in `cache`
-    /// (`Gpu::load_pipeline_cache`).
+    /// Like [`new`](Self::new), with compiled pipelines in a `cache` of your
+    /// own instead of the one that `Gpu::keep_pipelines` keeps by itself.
     pub fn with_cache(
         gpu: &Gpu,
         desc: GamePassesDesc,
@@ -562,31 +562,29 @@ fn pipeline(
                 compilation_options: Default::default(),
                 cache,
             };
-            return Pipeline::Compute(gpu.device.create_compute_pipeline(&desc));
+            return Pipeline::Compute(gpu.create_compute_pipeline(&desc));
         }
     };
-    let pipeline = gpu
-        .device
-        .create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(layout),
-            vertex: VertexState {
-                module: &vertex.module,
-                entry_point: Some(&vertex.entry),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(FragmentState {
-                module: &fragment.module,
-                entry_point: Some(&fragment.entry),
-                compilation_options: Default::default(),
-                targets,
-            }),
-            multiview_mask: None,
-            cache,
-        });
+    let pipeline = gpu.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: VertexState {
+            module: &vertex.module,
+            entry_point: Some(&vertex.entry),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(FragmentState {
+            module: &fragment.module,
+            entry_point: Some(&fragment.entry),
+            compilation_options: Default::default(),
+            targets,
+        }),
+        multiview_mask: None,
+        cache,
+    });
     Pipeline::Draw(pipeline, vertices)
 }

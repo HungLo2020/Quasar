@@ -406,32 +406,31 @@ impl PostChain {
             alpha: BlendComponent::REPLACE,
         });
         let pipeline = checked(gpu, || {
-            gpu.device
-                .create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some(key.entry),
-                    layout: Some(&self.pipeline_layout),
-                    vertex: VertexState {
-                        module: &self.module,
-                        entry_point: Some("fullscreen"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: Default::default(),
-                    depth_stencil: None,
-                    multisample: Default::default(),
-                    fragment: Some(FragmentState {
-                        module: &self.module,
-                        entry_point: Some(key.entry),
-                        compilation_options: Default::default(),
-                        targets: &[Some(ColorTargetState {
-                            format: key.format,
-                            blend,
-                            write_mask: ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
+            gpu.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(key.entry),
+                layout: Some(&self.pipeline_layout),
+                vertex: VertexState {
+                    module: &self.module,
+                    entry_point: Some("fullscreen"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(FragmentState {
+                    module: &self.module,
+                    entry_point: Some(key.entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(ColorTargetState {
+                        format: key.format,
+                        blend,
+                        write_mask: ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
         })?;
         self.pipelines.insert(key, pipeline);
         Ok(())

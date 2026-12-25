@@ -407,39 +407,37 @@ impl Lights2D {
             Pass::Apply(format) => format,
             _ => LIGHT_FORMAT,
         };
-        let pipeline = gpu
-            .device
-            .create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some(color),
-                layout: Some(&self.layout),
-                vertex: VertexState {
-                    module: &self.module,
-                    entry_point: Some(corner),
-                    compilation_options: Default::default(),
-                    buffers: match pass {
-                        Pass::Apply(_) => &[],
-                        _ => &buffers,
-                    },
+        let pipeline = gpu.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(color),
+            layout: Some(&self.layout),
+            vertex: VertexState {
+                module: &self.module,
+                entry_point: Some(corner),
+                compilation_options: Default::default(),
+                buffers: match pass {
+                    Pass::Apply(_) => &[],
+                    _ => &buffers,
                 },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(FragmentState {
-                    module: &self.module,
-                    entry_point: Some(color),
-                    compilation_options: Default::default(),
-                    targets: &[Some(ColorTargetState {
-                        format,
-                        blend: Some(BlendState {
-                            color: blend,
-                            alpha: BlendComponent::REPLACE,
-                        }),
-                        write_mask: ColorWrites::COLOR,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(FragmentState {
+                module: &self.module,
+                entry_point: Some(color),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format,
+                    blend: Some(BlendState {
+                        color: blend,
+                        alpha: BlendComponent::REPLACE,
+                    }),
+                    write_mask: ColorWrites::COLOR,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         self.pipelines.insert(pass, pipeline);
     }
 

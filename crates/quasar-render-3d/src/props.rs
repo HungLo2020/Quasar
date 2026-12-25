@@ -347,7 +347,7 @@ impl PropRenderer {
                 label: Some("prop cull"),
                 source: ShaderSource::Wgsl(include_str!("props_cull.wgsl").into()),
             });
-            let pipeline = d.create_compute_pipeline(&ComputePipelineDescriptor {
+            let pipeline = gpu.create_compute_pipeline(&ComputePipelineDescriptor {
                 label: Some("prop cull"),
                 layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
                     label: Some("prop cull"),
@@ -534,7 +534,7 @@ impl PropRenderer {
             bind_group_layouts: &[Some(&self.draw_layout)],
             immediate_size: 0,
         });
-        let pipeline = d.create_render_pipeline(&RenderPipelineDescriptor {
+        let pipeline = gpu.create_render_pipeline(&RenderPipelineDescriptor {
             label: Some("props"),
             layout: Some(&layout),
             vertex: VertexState {

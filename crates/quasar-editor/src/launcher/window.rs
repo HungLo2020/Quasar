@@ -87,9 +87,10 @@ impl App {
         }
         let window = context.window.ok_or_else(|| Error("no window".into()))?;
         let size = window.inner_size();
-        let (gpu, surface) =
+        let (mut gpu, surface) =
             FrameSurface::for_window(window.shared_native(), size.width, size.height)
                 .map_err(err)?;
+        crate::gui::keep_pipelines(&mut gpu);
         let mut ui = UiRenderer::new();
         if let Some(text) = self.text.take() {
             ui.enable_text(text);

@@ -153,36 +153,35 @@ impl PipelineMaker {
                     },
                 }
             });
-            gpu.device
-                .create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some("records"),
-                    layout: Some(&layout),
-                    vertex: VertexState {
-                        module: &compiled.vertex,
-                        entry_point: Some(&program.vertex_entry),
-                        compilation_options: Default::default(),
-                        buffers: &buffers,
-                    },
-                    primitive: PrimitiveState {
-                        topology: program.topology,
-                        cull_mode: program.cull,
-                        front_face: program.front_face,
-                        ..Default::default()
-                    },
-                    depth_stencil,
-                    multisample: MultisampleState {
-                        count: formats.samples,
-                        ..Default::default()
-                    },
-                    fragment: program.fragment_entry.as_ref().map(|name| FragmentState {
-                        module: &compiled.fragment,
-                        entry_point: Some(name),
-                        compilation_options: Default::default(),
-                        targets: &targets,
-                    }),
-                    multiview_mask: None,
-                    cache: self.cache.as_ref(),
-                })
+            gpu.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some("records"),
+                layout: Some(&layout),
+                vertex: VertexState {
+                    module: &compiled.vertex,
+                    entry_point: Some(&program.vertex_entry),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                primitive: PrimitiveState {
+                    topology: program.topology,
+                    cull_mode: program.cull,
+                    front_face: program.front_face,
+                    ..Default::default()
+                },
+                depth_stencil,
+                multisample: MultisampleState {
+                    count: formats.samples,
+                    ..Default::default()
+                },
+                fragment: program.fragment_entry.as_ref().map(|name| FragmentState {
+                    module: &compiled.fragment,
+                    entry_point: Some(name),
+                    compilation_options: Default::default(),
+                    targets: &targets,
+                }),
+                multiview_mask: None,
+                cache: self.cache.as_ref(),
+            })
         })
     }
 }

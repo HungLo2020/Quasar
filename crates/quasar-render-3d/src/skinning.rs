@@ -647,15 +647,14 @@ impl SkinningPass {
                 label: Some("skinning"),
                 source: ShaderSource::Wgsl(include_str!("skinning.wgsl").into()),
             });
-            gpu.device
-                .create_compute_pipeline(&ComputePipelineDescriptor {
-                    label: Some("skinning"),
-                    layout: Some(&pipeline_layout),
-                    module: &module,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
+            gpu.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some("skinning"),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            })
         })?;
         Ok(Self {
             pipeline,

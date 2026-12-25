@@ -63,6 +63,7 @@ pub struct Gpu {
     pub queue: Queue,
     timestamps: std::sync::atomic::AtomicBool,
     pub(crate) staging: std::sync::Arc<crate::upload::StagingPool>,
+    pub(crate) pipelines: Option<crate::pipeline_cache::KeptPipelines>,
 }
 impl Gpu {
     pub fn headless() -> GraphicsResult<Self> {
@@ -118,6 +119,7 @@ impl Gpu {
             queue,
             timestamps: std::sync::atomic::AtomicBool::new(false),
             staging: std::sync::Arc::default(),
+            pipelines: None,
         }
     }
     /// Enable optional per-frame native timestamp queries. Disabled for

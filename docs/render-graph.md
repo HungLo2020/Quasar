@@ -589,13 +589,20 @@ app.insert_resource(WindowGraphics {
         features: Features::FLOAT32_FILTERABLE | Features::BGRA8UNORM_STORAGE,
         memory_hints: MemoryHints::MemoryUsage, // small blocks, for a small game
     },
-    depth: true, // the window's depth texture; the standard renderer uses it
+    ..WindowGraphics::default()
 });
 ```
 
 A card may lack a feature, so check `RenderDevice`'s `device.features()` before you
 use it. Without components, pass the options to `FrameSurface::for_window_with` or
-`Gpu::request_with`.
+`Gpu::request_with`. With `depth: false` the window has no depth texture; the standard
+renderer needs one.
+
+On Vulkan, a game also keeps its compiled shaders, so that it starts faster the next
+time. They are in the player's cache folder, such as `~/.cache/<program>/pipelines`. A
+portable game sets another folder in `pipelines`, and `None` keeps nothing. For your
+own shaders, call `gpu.create_render_pipeline` and `gpu.create_compute_pipeline` in
+place of the device's functions, and they are kept too.
 
 ## Textures of your own
 

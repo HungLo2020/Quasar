@@ -158,52 +158,51 @@ impl OutlineRenderer {
     }
 
     fn mask_pipeline(&self, gpu: &Gpu, occluded: bool) -> RenderPipeline {
-        gpu.device
-            .create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some("outline mask"),
-                layout: Some(&self.mask_pipeline_layout),
-                vertex: VertexState {
-                    module: &self.mask_module,
-                    entry_point: Some("vs_mask"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
+        gpu.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("outline mask"),
+            layout: Some(&self.mask_pipeline_layout),
+            vertex: VertexState {
+                module: &self.mask_module,
+                entry_point: Some("vs_mask"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: PrimitiveState::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(if occluded {
+                    CompareFunction::Greater
+                } else {
+                    CompareFunction::LessEqual
+                }),
+                stencil: Default::default(),
+                // Lets the outlined mesh's own front faces (already in the
+                // scene depth) pass the visible test.
+                bias: DepthBiasState {
+                    constant: if occluded { 0 } else { -2 },
+                    slope_scale: if occluded { 0. } else { -1. },
+                    clamp: 0.,
                 },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(if occluded {
-                        CompareFunction::Greater
-                    } else {
-                        CompareFunction::LessEqual
-                    }),
-                    stencil: Default::default(),
-                    // Lets the outlined mesh's own front faces (already in the
-                    // scene depth) pass the visible test.
-                    bias: DepthBiasState {
-                        constant: if occluded { 0 } else { -2 },
-                        slope_scale: if occluded { 0. } else { -1. },
-                        clamp: 0.,
-                    },
+            }),
+            multisample: Default::default(),
+            fragment: Some(FragmentState {
+                module: &self.mask_module,
+                entry_point: Some(if occluded {
+                    "fs_occluded"
+                } else {
+                    "fs_visible"
                 }),
-                multisample: Default::default(),
-                fragment: Some(FragmentState {
-                    module: &self.mask_module,
-                    entry_point: Some(if occluded {
-                        "fs_occluded"
-                    } else {
-                        "fs_visible"
-                    }),
-                    compilation_options: Default::default(),
-                    targets: &[Some(ColorTargetState {
-                        format: TextureFormat::R8Uint,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::R8Uint,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
     }
 
     /// Outlines `draws` over `scene` (after its opaque pass) with the camera
@@ -389,33 +388,31 @@ impl OutlineRenderer {
             }
             let target = scene.target();
             if !self.composite.contains_key(&target.format) {
-                let pipeline = gpu
-                    .device
-                    .create_render_pipeline(&RenderPipelineDescriptor {
-                        label: Some("outline composite"),
-                        layout: Some(&self.composite_pipeline_layout),
-                        vertex: VertexState {
-                            module: &self.composite_module,
-                            entry_point: Some("vs_full"),
-                            compilation_options: Default::default(),
-                            buffers: &[],
-                        },
-                        primitive: PrimitiveState::default(),
-                        depth_stencil: None,
-                        multisample: Default::default(),
-                        fragment: Some(FragmentState {
-                            module: &self.composite_module,
-                            entry_point: Some("fs_composite"),
-                            compilation_options: Default::default(),
-                            targets: &[Some(ColorTargetState {
-                                format: target.format,
-                                blend: Some(BlendMode::Alpha.state()),
-                                write_mask: ColorWrites::COLOR,
-                            })],
-                        }),
-                        multiview_mask: None,
-                        cache: None,
-                    });
+                let pipeline = gpu.create_render_pipeline(&RenderPipelineDescriptor {
+                    label: Some("outline composite"),
+                    layout: Some(&self.composite_pipeline_layout),
+                    vertex: VertexState {
+                        module: &self.composite_module,
+                        entry_point: Some("vs_full"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(FragmentState {
+                        module: &self.composite_module,
+                        entry_point: Some("fs_composite"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(ColorTargetState {
+                            format: target.format,
+                            blend: Some(BlendMode::Alpha.state()),
+                            write_mask: ColorWrites::COLOR,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                });
                 self.composite.insert(target.format, pipeline);
             }
             let group = gpu.device.create_bind_group(&BindGroupDescriptor {

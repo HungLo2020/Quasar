@@ -92,7 +92,7 @@ impl ScreenReflections {
                 immediate_size: 0,
             });
             ["keep", "shrink"].map(|entry| {
-                d.create_compute_pipeline(&ComputePipelineDescriptor {
+                gpu.create_compute_pipeline(&ComputePipelineDescriptor {
                     label: Some(entry),
                     layout: Some(&pipeline_layout),
                     module: &module,

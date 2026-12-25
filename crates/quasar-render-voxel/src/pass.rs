@@ -651,48 +651,46 @@ impl VoxelRenderer {
                 bind_group_layouts: &layouts,
                 immediate_size: 0,
             });
-        let pipeline = gpu
-            .device
-            .create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some("voxel pass program"),
-                layout: Some(&pipeline_layout),
-                vertex: VertexState {
-                    module: &modules.vertex,
-                    entry_point: Some(&vertex_entry),
-                    compilation_options: PipelineCompilationOptions {
-                        constants,
-                        ..Default::default()
-                    },
-                    buffers: &[],
-                },
-                primitive: PrimitiveState {
-                    cull_mode: program.cull,
-                    front_face: FrontFace::Ccw,
+        let pipeline = gpu.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("voxel pass program"),
+            layout: Some(&pipeline_layout),
+            vertex: VertexState {
+                module: &modules.vertex,
+                entry_point: Some(&vertex_entry),
+                compilation_options: PipelineCompilationOptions {
+                    constants,
                     ..Default::default()
                 },
-                depth_stencil: formats.depth.map(|format| DepthStencilState {
-                    format,
-                    depth_write_enabled: Some(program.depth_write),
-                    depth_compare: Some(program.depth_compare),
-                    stencil: Default::default(),
-                    bias: DepthBiasState::default(),
-                }),
-                multisample: MultisampleState {
-                    count: formats.samples,
+                buffers: &[],
+            },
+            primitive: PrimitiveState {
+                cull_mode: program.cull,
+                front_face: FrontFace::Ccw,
+                ..Default::default()
+            },
+            depth_stencil: formats.depth.map(|format| DepthStencilState {
+                format,
+                depth_write_enabled: Some(program.depth_write),
+                depth_compare: Some(program.depth_compare),
+                stencil: Default::default(),
+                bias: DepthBiasState::default(),
+            }),
+            multisample: MultisampleState {
+                count: formats.samples,
+                ..Default::default()
+            },
+            fragment: modules.fragment.as_ref().map(|module| FragmentState {
+                module,
+                entry_point: Some(fragment_entry),
+                compilation_options: PipelineCompilationOptions {
+                    constants,
                     ..Default::default()
                 },
-                fragment: modules.fragment.as_ref().map(|module| FragmentState {
-                    module,
-                    entry_point: Some(fragment_entry),
-                    compilation_options: PipelineCompilationOptions {
-                        constants,
-                        ..Default::default()
-                    },
-                    targets: &targets,
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         self.pass_pipelines.insert(key, pipeline.clone());
         Ok(pipeline)
     }

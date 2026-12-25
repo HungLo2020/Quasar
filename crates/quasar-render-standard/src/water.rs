@@ -306,7 +306,7 @@ impl Blit {
                 bind_group_layouts: &[Some(&self.layout)],
                 immediate_size: 0,
             });
-            let pipeline = d.create_render_pipeline(&RenderPipelineDescriptor {
+            let pipeline = gpu.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some("finished water"),
                 layout: Some(&layout),
                 vertex: VertexState {

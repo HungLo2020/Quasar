@@ -274,7 +274,7 @@ impl WaterRenderer {
             shader_location,
         };
         let pipeline = checked(gpu, || {
-            d.create_render_pipeline(&RenderPipelineDescriptor {
+            gpu.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some("water"),
                 layout: Some(&layout),
                 vertex: VertexState {
