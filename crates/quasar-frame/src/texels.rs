@@ -323,15 +323,28 @@ pub(crate) fn read_texels_with(
 }
 
 /// A queued write to a texture, whose rows lie in the staging buffer.
+///
+/// Copies need [`COPY_BYTES_PER_ROW_ALIGNMENT`] bytes from row to row. That is
+/// far more than the texels of a narrow region, such as the side of a volume,
+/// so its parts lie next to each other: the rows of one are in the padding of
+/// the others.
 #[derive(Debug)]
 pub(crate) struct TextureCopy {
     texture: Texture,
     region: TextureRegion,
-    layout: TexelCopyBufferLayout,
+    start: u64,
     rows: Rows,
+    /// How many layers or, if there are more of those, rows a part has.
+    each: u32,
+    /// Bytes from one part to the next.
+    beside: u32,
 }
 
 impl TextureCopy {
+    /// Bytes that each further part has to save, since it is a copy of its own.
+    /// Measured: writing as many takes about as long as recording a copy.
+    const WORTH: u64 = 4 << 10;
+
     /// Checks a write of `bytes`, which are still to be [written](Self::write).
     pub(crate) fn new(
         texture: &Texture,
@@ -339,25 +352,55 @@ impl TextureCopy {
         bytes: &[u8],
     ) -> GraphicsResult<Self> {
         let rows = check_write(texture, region, bytes)?;
-        if rows.padded() > MOST_BYTES {
-            return Err(error("more than 256 MiB in one write to a texture"));
+        // Some formats are only copied from multiples of it.
+        let beside = rows.row.next_multiple_of(COPY_BUFFER_ALIGNMENT as u32);
+        let long = rows.layers.max(rows.rows);
+        let most = (rows.stride / beside).min(long);
+        let padded = rows.padded();
+        let mut parts = 1;
+        while parts * 2 <= most && padded / u64::from(parts * 2) >= u64::from(parts) * Self::WORTH {
+            parts *= 2;
         }
-        Ok(Self {
+        let copy = Self {
             texture: texture.clone(),
             region: *region,
-            layout: rows.layout(0, rows.stride),
+            start: 0,
+            each: long.div_ceil(parts),
+            beside,
             rows,
-        })
+        };
+        if copy.size() > MOST_BYTES {
+            return Err(error("more than 256 MiB in one write to a texture"));
+        }
+        Ok(copy)
+    }
+
+    fn by_layers(&self) -> bool {
+        self.rows.layers >= self.rows.rows
+    }
+
+    fn parts(&self) -> u32 {
+        self.rows.layers.max(self.rows.rows).div_ceil(self.each)
+    }
+
+    /// Rows in a layer of a part, and its layers.
+    fn part(&self) -> (u32, u32) {
+        if self.by_layers() {
+            (self.rows.rows, self.each)
+        } else {
+            (self.each, self.rows.layers)
+        }
     }
 
     /// Bytes in the staging buffer.
     pub(crate) fn size(&self) -> u64 {
-        self.rows.padded()
+        let (rows, layers) = self.part();
+        u64::from(self.rows.stride) * u64::from(rows) * u64::from(layers)
     }
 
     /// Where in the staging buffer they start.
     pub(crate) fn start_at(&mut self, offset: u64) {
-        self.layout.offset = offset;
+        self.start = offset;
     }
 
     /// Copies the rows to their part of the staging buffer.
@@ -367,21 +410,56 @@ impl TextureCopy {
             staged.copy_from_slice(bytes);
             return;
         }
-        for (i, line) in bytes.chunks_exact(row).enumerate() {
-            staged
-                .slice(i * stride..i * stride + row)
-                .copy_from_slice(line);
+        let (rows, layers) = (self.rows.rows as usize, self.rows.layers as usize);
+        let (part_rows, part_layers) = self.part();
+        let (part_rows, part_layers) = (part_rows as usize, part_layers as usize);
+        // From the first byte to the last, a line of all parts at a time: memory
+        // that the graphics card reads can be slow to write here and there.
+        let mut all = vec![0; self.parts() as usize * self.beside as usize];
+        for line in 0..part_rows * part_layers {
+            let (layer, y) = (line / part_rows, line % part_rows);
+            for (part, beside) in all.chunks_exact_mut(self.beside as usize).enumerate() {
+                let (layer, y) = if self.by_layers() {
+                    (part * part_layers + layer, y)
+                } else {
+                    (layer, part * part_rows + y)
+                };
+                // The last part can be smaller.
+                if layer < layers && y < rows {
+                    let from = (layer * rows + y) * row;
+                    beside[..row].copy_from_slice(&bytes[from..from + row]);
+                }
+            }
+            let at = line * stride;
+            staged.slice(at..at + all.len()).copy_from_slice(&all);
         }
     }
 
     pub(crate) fn encode(&self, encoder: &mut CommandEncoder, staging: &Buffer) {
-        encoder.copy_buffer_to_texture(
-            TexelCopyBufferInfo {
-                buffer: staging,
-                layout: self.layout,
-            },
-            self.region.place(&self.texture),
-            self.region.extent(),
-        );
+        let (axis, block, long) = if self.by_layers() {
+            (2, 1, self.rows.layers)
+        } else {
+            let (_, height) = self.texture.format().block_dimensions();
+            (1, height, self.rows.rows)
+        };
+        for part in 0..self.parts() {
+            let before = part * self.each;
+            let mut region = self.region;
+            region.origin[axis] += before * block;
+            region.size[axis] = self.each.min(long - before) * block;
+            let layout = TexelCopyBufferLayout {
+                offset: self.start + u64::from(part * self.beside),
+                bytes_per_row: Some(self.rows.stride),
+                rows_per_image: Some(self.part().0),
+            };
+            encoder.copy_buffer_to_texture(
+                TexelCopyBufferInfo {
+                    buffer: staging,
+                    layout,
+                },
+                region.place(&self.texture),
+                region.extent(),
+            );
+        }
     }
 }

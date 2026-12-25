@@ -223,6 +223,10 @@ impl StagingBatch {
 
     /// Queues `texels` for `region` of `texture`, such as a tile of an atlas
     /// that moves: rows without padding, from the top, layer after layer.
+    ///
+    /// The graphics card copies rows that are 256 bytes apart. A narrow region
+    /// with many rows, such as the side of a volume that follows the camera, is
+    /// copied in up to 64 parts that share that space.
     pub fn write_texture(
         &mut self,
         texture: &Texture,

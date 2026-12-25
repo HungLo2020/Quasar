@@ -643,6 +643,10 @@ tiles.encode(&mut encoder);
 `Gpu` keeps the memory for a `StagingBatch` from frame to frame, at most 8 MiB, so make
 one wherever you need it. `Gpu::free_uploads` frees that memory.
 
+A volume that follows the camera, for light or fog, only needs its new side in each step.
+Its narrow sides are packed: a side of 1 x 128 x 256 bytes
+uploads 128 KiB, not the 8 MiB that its rows would take on their own.
+
 Bytes are rows without padding, from the top, one layer after the other.
 `in_level` and `in_layer` move a `TextureRegion` to another mip level or layer.
 

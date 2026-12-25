@@ -108,6 +108,71 @@ fn volumes_and_arrays_are_written_at_once_and_copied() {
     );
 }
 
+/// Rows of a copy are 256 bytes apart. The side of a volume that follows the
+/// camera has a few bytes in each.
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn narrow_parts_are_staged_without_most_of_the_padding() {
+    use TextureFormat::*;
+    let options = GpuOptions {
+        features: Features::TEXTURE_COMPRESSION_BC,
+        ..GpuOptions::default()
+    };
+    let instance = Instance::new(InstanceDescriptor::new_without_display_handle_from_env());
+    let gpu = Gpu::request_with(instance, None, &options).unwrap();
+    // The format with the size of its volume, a box, and the most bytes for it.
+    let cases = [
+        (R8Uint, [20, 128, 256], [3, 0, 0], [1, 128, 256], 128 << 10),
+        (R8Uint, [20, 128, 256], [2, 5, 9], [7, 67, 131], 128 << 10),
+        (Rg8Uint, [20, 200, 9], [1, 11, 2], [3, 181, 5], 64 << 10),
+        (Rgba16Float, [20, 90, 90], [4, 0, 1], [9, 90, 89], 1 << 20),
+        // Wide or small ones are copied at once.
+        (R8Uint, [256, 128, 2], [0, 0, 1], [256, 128, 1], 32 << 10),
+        (Rgba8Unorm, [64, 64, 1], [16, 0, 0], [16, 16, 1], 4 << 10),
+        (Bc1RgbaUnorm, [16, 512, 1], [4, 8, 0], [4, 492, 1], 16 << 10),
+    ];
+    for (format, [width, height, depth], origin, size, most) in cases {
+        let compressed = format.is_compressed();
+        if compressed && !gpu.device.features().contains(options.features) {
+            continue;
+        }
+        let desc = TextureDesc::new("volume", format, (width, height)).also(READ);
+        let desc = if compressed { desc } else { desc.volume(depth) };
+        let bytes = |[width, height, depth]: [u32; 3]| {
+            let (x, y) = format.block_dimensions();
+            let blocks = (width / x) * (height / y) * depth;
+            // Never a float that isn't a number.
+            let bytes = count(blocks, format.block_copy_size(None).unwrap());
+            bytes.into_iter().map(|b| b & 0x3f).collect::<Vec<u8>>()
+        };
+        let before: Vec<u8> = bytes([width, height, depth])
+            .iter()
+            .map(|b| !b & 0x3f)
+            .collect();
+        let [staged, direct] = [0, 1].map(|_| desc.filled(&gpu, &before).unwrap());
+        let region = TextureRegion {
+            level: 0,
+            origin,
+            size,
+        };
+        let texels = bytes(size);
+        write_texels(&gpu, &direct, &region, &texels).unwrap();
+        let mut batch = StagingBatch::new(&gpu);
+        batch.write_texture(&staged, &region, &texels).unwrap();
+        assert!(batch.len() <= most, "{size:?} {format:?}: {}", batch.len());
+        // Again, from the middle of a buffer.
+        batch.write_texture(&staged, &region, &texels).unwrap();
+        encode(&gpu, |encoder| {
+            batch.encode(encoder);
+            Ok(())
+        });
+        let all = TextureRegion::level(&staged, 0);
+        let [staged, direct] = [staged, direct].map(|t| read_texels(&gpu, &t, &all).unwrap());
+        assert!(staged == direct, "{size:?} {format:?}");
+        assert!(staged != before);
+    }
+}
+
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn depth_is_copied_whole_and_read_back() {
