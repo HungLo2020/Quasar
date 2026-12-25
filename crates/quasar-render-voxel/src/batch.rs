@@ -1,5 +1,6 @@
 //! Turns a pass's draws, in their final order, into as few GPU calls as
 //! that order allows.
+use crate::in_order::Steps;
 use crate::spaces::Spaces;
 use crate::view::View;
 use crate::{STREAM_SMOOTH, VoxelRenderer, VoxelStats};
@@ -55,9 +56,9 @@ pub(crate) struct Run<P> {
     pub stream: u8,
     pub page: u32,
     /// Its arguments, and how many of them draw something.
-    draws: Range<usize>,
+    pub draws: Range<usize>,
     live: usize,
-    triangles: usize,
+    pub triangles: usize,
 }
 
 impl<P> Run<P> {
@@ -118,9 +119,11 @@ pub(crate) struct Runs<P> {
     /// they are all there, how many there were after each step.
     spaces: Option<Spaces<P>>,
     ends: Vec<u32>,
-    /// Records that a draw before them draws too, as long as nothing
-    /// [changed](Self::patch).
-    joined: usize,
+    /// What each step drew, if they [keep their order](Self::keep_order).
+    pub steps: Option<Steps>,
+    /// Records that a draw before them draws too. Without use when there is
+    /// room between the draws.
+    pub joined: usize,
     /// Quads of the largest draw. It never gets less while draws change.
     most_quads: u32,
 }
@@ -134,6 +137,7 @@ impl<P> Default for Runs<P> {
             kept: None,
             spaces: None,
             ends: Vec::new(),
+            steps: None,
             joined: 0,
             most_quads: 0,
         }
@@ -168,8 +172,25 @@ impl<P> Runs<P> {
         self.kept = None;
         self.spaces = None;
         self.ends.clear();
+        self.steps = None;
         self.joined = 0;
         self.most_quads = 0;
+    }
+
+    pub fn args(&self) -> &[DrawIndexedIndirect] {
+        &self.args
+    }
+
+    pub fn reserve(&mut self, draws: usize, runs: usize) {
+        self.args.reserve(draws + draws / 8);
+        self.runs.reserve(runs + runs / 8);
+    }
+
+    /// Takes the buffer with the arguments of `old`, which these draws are a
+    /// new version of.
+    pub fn stays_in(&mut self, old: &mut Self) {
+        self.kept = old.kept.take();
+        self.most_quads = self.most_quads.max(old.most_quads);
     }
 
     pub fn draw_count(&self) -> usize {
@@ -240,10 +261,22 @@ impl<P: Copy + PartialEq> Runs<P> {
             self.joined += 1;
             run.triangles += triangles(&args);
             self.most_quads = self.most_quads.max(last.index_count / 6);
+            if let Some(steps) = &mut self.steps {
+                steps.add(true, self.args.len());
+            }
             return;
         }
         self.args.push(args);
+        if let Some(steps) = &mut self.steps {
+            steps.add(false, self.args.len());
+        }
         self.extend(program, r.key.stream, r.page, 1, triangles(&args));
+    }
+
+    /// Adds draws of an earlier list that were part of `run`.
+    pub fn append(&mut self, run: &Run<P>, args: &[DrawIndexedIndirect], triangles: usize) {
+        self.args.extend_from_slice(args);
+        self.extend(run.program, run.stream, run.page, args.len(), triangles);
     }
 
     /// Adds a draw that may change places with the loose ones next to it.
@@ -386,7 +419,17 @@ impl<P: Copy + PartialEq> Runs<P> {
         self.spaces = Some(Spaces::default());
     }
 
+    /// Remembers what each step draws, so that the next list can take over what
+    /// [stays](crate::in_order::InOrder). Without [loose](Self::push_loose)
+    /// draws only. Say where each step [ends](Self::end_step).
+    pub fn keep_order(&mut self) {
+        self.steps = Some(Steps::default());
+    }
+
     pub fn end_step(&mut self) {
+        if let Some(steps) = &mut self.steps {
+            steps.end_step(self.args.len());
+        }
         if let Some(spaces) = &self.spaces {
             let waiting = self.loose.draws.len() as u32;
             self.ends.push(spaces.mark() + waiting);
@@ -431,9 +474,9 @@ impl<P: Copy + PartialEq> Runs<P> {
 
     /// To change some of the steps, if there is room between the draws. When it
     /// isn't [finished](Patch::finish), the draws are of no use anymore.
-    pub fn patch(&mut self) -> Option<Patch<'_, P>> {
+    pub fn patch(&mut self) -> Option<InRoom<'_, P>> {
         let mut spaces = self.spaces.take().filter(|s| !s.is_worn())?;
-        Some(Patch {
+        Some(InRoom {
             steps: spaces.begin(),
             spaces,
             runs: self,
@@ -444,8 +487,28 @@ impl<P: Copy + PartialEq> Runs<P> {
     }
 }
 
-/// Goes through the steps of [`Runs`] and changes some, see [`Runs::patch`].
-pub(crate) struct Patch<'a, P> {
+/// Goes through the steps of [`Runs`], from the first to the last, and changes
+/// some. After a `None`, all have to be listed again.
+pub(crate) trait Patch<P> {
+    /// These of the old steps are the next ones.
+    fn keep(&mut self, steps: Range<usize>) -> Option<()>;
+
+    /// Takes out what this old step drew.
+    fn free(&mut self, step: usize) -> Option<()>;
+
+    fn start_step(&mut self);
+
+    /// Adds a draw to the step.
+    fn put(&mut self, class: u32, program: P, r: &DrawRecord) -> Option<()>;
+
+    fn end_step(&mut self);
+
+    /// Returns how many draws were added.
+    fn finish(self) -> usize;
+}
+
+/// Changes draws in place, see [`Runs::patch`].
+pub(crate) struct InRoom<'a, P> {
     runs: &'a mut Runs<P>,
     spaces: Spaces<P>,
     /// The slots of each step before.
@@ -456,26 +519,25 @@ pub(crate) struct Patch<'a, P> {
     added: usize,
 }
 
-impl<P: Copy + PartialEq> Patch<'_, P> {
-    /// These of the old steps are the next ones.
-    pub fn keep(&mut self, steps: Range<usize>) {
+impl<P: Copy + PartialEq> Patch<P> for InRoom<'_, P> {
+    fn keep(&mut self, steps: Range<usize>) -> Option<()> {
         self.spaces.keep(&self.steps[steps]);
+        Some(())
     }
 
-    /// Takes out what this old step drew.
-    pub fn free(&mut self, step: usize) {
+    fn free(&mut self, step: usize) -> Option<()> {
         let args = &mut self.runs.args;
         let clear = |at: usize| args[at] = DrawIndexedIndirect::default();
         self.spaces.free(self.steps[step].clone(), clear);
+        Some(())
     }
 
-    pub fn start_step(&mut self) {
+    fn start_step(&mut self) {
         self.from = self.spaces.mark();
         self.last = None;
     }
 
-    /// Adds a draw to the step. `None`: there is no room for it.
-    pub fn put(&mut self, class: u32, r: &DrawRecord) -> Option<()> {
+    fn put(&mut self, class: u32, _: P, r: &DrawRecord) -> Option<()> {
         let place = Place::new(class, r.key.stream, r.page);
         let args = draw_args(r);
         if let Some((_, at)) = self.last.filter(|(last, _)| *last == place) {
@@ -486,6 +548,7 @@ impl<P: Copy + PartialEq> Patch<'_, P> {
                 return Some(());
             }
         }
+        // `None`: there is no room for it.
         let at = self.spaces.put(place)?;
         self.runs.args[at] = args;
         self.last = Some((place, at));
@@ -493,19 +556,18 @@ impl<P: Copy + PartialEq> Patch<'_, P> {
         Some(())
     }
 
-    pub fn end_step(&mut self) {
+    fn end_step(&mut self) {
         self.spaces.end_step(self.from);
     }
 
-    /// Returns how many draws were added.
-    pub fn finish(self) -> usize {
+    fn finish(self) -> usize {
         self.runs.lay_out(&self.spaces);
         self.runs.spaces = Some(self.spaces);
         self.added
     }
 }
 
-fn triangles(args: &DrawIndexedIndirect) -> usize {
+pub(crate) fn triangles(args: &DrawIndexedIndirect) -> usize {
     args.index_count as usize / 3
 }
 
@@ -642,26 +704,35 @@ impl VoxelRenderer {
     /// is made. What [changed](Runs::patch) goes with `uploads`: an earlier
     /// pass that isn't submitted yet still draws what was there.
     pub(crate) fn keep_args<P>(&self, gpu: &Gpu, uploads: &mut StagingBatch, runs: &mut Runs<P>) {
-        let mut changed = match &mut runs.spaces {
-            Some(spaces) => spaces.take_changed(),
-            None => Vec::new(),
+        let changed = match (&mut runs.spaces, &mut runs.steps) {
+            (Some(spaces), _) => {
+                // Neighbours go together, also with a few others between them.
+                const BETWEEN: u32 = 64;
+                let mut changed = spaces.take_changed();
+                changed.sort_unstable();
+                let parts = changed.chunk_by(|a, b| b - a <= BETWEEN);
+                let parts = parts.map(|p| p[0] as usize..p[p.len() - 1] as usize + 1);
+                parts.collect()
+            }
+            (None, Some(steps)) => steps.take_changed(),
+            (None, None) => Vec::new(),
         };
-        if let Some(buffer) = &runs.kept {
-            // Neighbours go together, also with a few others between them.
-            const BETWEEN: u32 = 64;
-            changed.sort_unstable();
-            for part in changed.chunk_by(|a, b| b - a <= BETWEEN) {
-                let args = part[0] as usize..part[part.len() - 1] as usize + 1;
+        let bytes = runs.args.len() as u64 * ARGS_BYTES;
+        if let Some(buffer) = runs.kept.as_ref().filter(|kept| kept.size() >= bytes) {
+            for args in changed {
                 let offset = args.start as u64 * ARGS_BYTES;
                 uploads.write(buffer, offset, &runs.arg_bytes(args));
             }
             return;
         }
+        runs.kept = None;
         if !runs.runs.iter().any(|run| self.batches(run)) {
             return;
         }
         let bytes = runs.arg_bytes(0..runs.args.len());
-        let size = bytes.len() as u64;
+        // Lists that keep their order get longer.
+        let more = runs.steps.is_some() as u64 * (runs.args.len() as u64 / 8 + 8);
+        let size = bytes.len() as u64 + more * ARGS_BYTES;
         // `upload_runs` reports what is too large.
         if size > gpu.device.limits().max_buffer_size {
             return;
@@ -676,7 +747,7 @@ impl VoxelRenderer {
         let Ok(mut mapped) = buffer.slice(..).get_mapped_range_mut() else {
             return;
         };
-        mapped.copy_from_slice(&bytes);
+        mapped.slice(..bytes.len()).copy_from_slice(&bytes);
         drop(mapped);
         buffer.unmap();
         runs.kept = Some(buffer);

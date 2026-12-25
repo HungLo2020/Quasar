@@ -1,7 +1,8 @@
 //! What passes in the game's order drew, kept for the next pass of the same
 //! name. While chunks stream in, most of it stays the same.
-use crate::batch::Runs;
+use crate::batch::{Patch, Runs};
 use crate::color::faces_origin;
+use crate::in_order::InOrder;
 use crate::pass::{LAYERS, Programs};
 use crate::upload::{ChunkData, Class, class_code};
 use crate::{ChunkKey, DrawStep, VariantSet, VoxelGeometryPass, VoxelRenderer, VoxelStats};
@@ -36,6 +37,8 @@ struct ListedFrom {
     changes: u64,
     order: Option<Arc<[ChunkKey]>>,
     sequence: Option<Arc<[DrawStep]>>,
+    /// The steps that one of the two stands for.
+    steps: Arc<[DrawStep]>,
     /// `None`: nothing was drawn yet.
     face_order: Option<[VoxelFace; 6]>,
     same: Vec<usize>,
@@ -47,16 +50,21 @@ struct ListedFrom {
 
 impl ListedFrom {
     /// Copies it all into the memory of the last time.
-    fn set(&mut self, pass: &VoxelGeometryPass, programs: &Programs<'_>, changes: u64) {
-        self.changes = changes;
-        self.order.clone_from(&pass.order);
-        self.sequence.clone_from(&pass.sequence);
+    fn set(&mut self, pass: &VoxelGeometryPass, programs: &Programs<'_>) {
         self.face_order = Some(pass.face_order);
         self.same.clone_from(&programs.same);
         self.layers.clone_from(&programs.layers);
         self.variants.clone_from(&programs.variants);
         self.skips_facing.clone_from(&programs.skips_facing);
         self.any_order.clone_from(&programs.any_order);
+    }
+
+    /// The list that the draws are of now.
+    fn set_list(&mut self, pass: &VoxelGeometryPass, steps: Arc<[DrawStep]>, changes: u64) {
+        self.changes = changes;
+        self.order.clone_from(&pass.order);
+        self.sequence.clone_from(&pass.sequence);
+        self.steps = steps;
     }
 
     /// Whether the same list gives the same draws.
@@ -68,6 +76,26 @@ impl ListedFrom {
             && self.layers == programs.layers
             && self.variants == programs.variants
     }
+}
+
+/// The steps of a pass. An order stands for one of each chunk in each layer.
+fn steps(pass: &VoxelGeometryPass, programs: &Programs<'_>) -> Arc<[DrawStep]> {
+    let Some(order) = &pass.order else {
+        return pass.sequence.clone().unwrap_or_default();
+    };
+    // Once per chunk, however often it is listed.
+    let mut seen = FxHashSet::with_capacity_and_hasher(order.len(), Default::default());
+    let chunks = order.iter().filter(|key| seen.insert(**key));
+    let chunks: Vec<ChunkKey> = chunks.copied().collect();
+    let layers = LAYERS.into_iter().filter(|layer| programs.draws(*layer));
+    let steps = layers.flat_map(|layer| {
+        chunks.iter().map(move |&chunk| DrawStep {
+            chunk,
+            layer,
+            variants: VariantSet::ALL,
+        })
+    });
+    steps.collect()
 }
 
 /// Whether an order or a sequence has one of these chunks.
@@ -197,6 +225,39 @@ impl Known {
     }
 }
 
+/// Puts a chunk's records in the order of the faces that a pass asks for.
+struct Faces {
+    /// `None`: they are in that order.
+    rank: Option<[u8; 6]>,
+    sorted: Vec<DrawRecord>,
+}
+
+impl Faces {
+    fn new(order: [VoxelFace; 6]) -> Self {
+        let mut rank = [6u8; 6];
+        for (at, face) in (0u8..).zip(order) {
+            rank[face.index()] = at;
+        }
+        Self {
+            rank: (order != VoxelFace::ALL).then_some(rank),
+            sorted: Vec::new(),
+        }
+    }
+
+    fn sort<'a>(&'a mut self, records: &'a [DrawRecord]) -> &'a [DrawRecord] {
+        let Some(rank) = self.rank.filter(|_| records.len() > 1) else {
+            return records;
+        };
+        self.sorted.clear();
+        self.sorted.extend_from_slice(records);
+        self.sorted.sort_unstable_by_key(|r| {
+            let face = r.key.facing.map_or(7, |face| rank[face.index()]);
+            (r.key.stream, face)
+        });
+        &self.sorted
+    }
+}
+
 impl VoxelRenderer {
     /// What the last pass called `label` drew, or an empty one.
     pub(crate) fn take_listed(&mut self, label: &str) -> Listed {
@@ -235,14 +296,17 @@ impl VoxelRenderer {
             && let Some(changed) = self.changes.since(listed.from.changes)
         {
             let is_same = listed.from.order == pass.order && listed.from.sequence == pass.sequence;
+            let steps = match is_same {
+                true => listed.from.steps.clone(),
+                false => steps(pass, programs),
+            };
             let added = if is_same && !lists(pass, &changed) {
                 Some(0)
             } else {
-                self.patch(pass, programs, &changed, listed)
+                self.patch(pass, &steps, programs, &changed, listed)
             };
             if let Some(added) = added {
-                listed.from.changes = now;
-                listed.from.sequence.clone_from(&pass.sequence);
+                listed.from.set_list(pass, steps, now);
                 stats.records = listed.records;
                 stats.reused_draws = listed.runs.draw_count() - added;
                 if let Some(runs) = Arc::get_mut(&mut listed.runs) {
@@ -257,17 +321,19 @@ impl VoxelRenderer {
         }
         let runs = Arc::get_mut(&mut listed.runs).expect("nothing else has it");
         runs.clear();
-        // Then a draw of a class can be anywhere among the others of the class.
-        let layers = pass.sequence.as_deref().and_then(layers);
-        let may_change = layers.is_some() && programs.any_order.iter().all(|any| *any);
-        if may_change {
+        let steps = steps(pass, programs);
+        if !programs.any_order.contains(&true) {
+            runs.keep_order();
+        } else if !programs.any_order.contains(&false) && layers(&steps).is_some() {
+            // Then a draw of a class can be anywhere among the others of the class.
             runs.leave_room();
         }
-        let any_camera = self.ordered_draws(pass, programs, runs, stats);
+        let any_camera = self.ordered_draws(pass, &steps, programs, runs, stats);
         listed.records = stats.records;
         listed.once = !any_camera;
         if any_camera {
-            listed.from.set(pass, programs, now);
+            listed.from.set(pass, programs);
+            listed.from.set_list(pass, steps, now);
         }
     }
 
@@ -277,17 +343,37 @@ impl VoxelRenderer {
     fn patch(
         &self,
         pass: &VoxelGeometryPass,
+        new: &[DrawStep],
         programs: &Programs<'_>,
         changed: &FxHashSet<ChunkKey>,
         listed: &mut Listed,
     ) -> Option<usize> {
-        let old: &[DrawStep] = listed.from.sequence.as_deref()?;
-        let new: &[DrawStep] = pass.sequence.as_deref()?;
-        let is_same = listed.from.sequence == pass.sequence;
-        if !is_same && layers(old) != layers(new) {
-            return None;
-        }
-        let mut patch = Arc::get_mut(&mut listed.runs)?.patch()?;
+        let old: &[DrawStep] = &listed.from.steps;
+        let runs = Arc::get_mut(&mut listed.runs)?;
+        let faces = Faces::new(pass.face_order);
+        let added = if runs.steps.is_some() {
+            self.patch_steps((old, new), faces, programs, changed, InOrder::new(runs)?)?
+        } else {
+            if !std::ptr::eq(old, new) && layers(old) != layers(new) {
+                return None;
+            }
+            self.patch_steps((old, new), faces, programs, changed, runs.patch()?)?
+        };
+        // Only passes that don't look at the camera get here: they draw every
+        // record.
+        listed.records = listed.runs.records();
+        Some(added)
+    }
+
+    fn patch_steps(
+        &self,
+        (old, new): (&[DrawStep], &[DrawStep]),
+        mut faces: Faces,
+        programs: &Programs<'_>,
+        changed: &FxHashSet<ChunkKey>,
+        mut patch: impl Patch<usize>,
+    ) -> Option<usize> {
+        let is_same = std::ptr::eq(old, new);
         // From here on, starting over is cheaper.
         let mut left = new.len() / 8 + LOOK_AHEAD;
         let (mut at_old, mut at_new) = (0, 0);
@@ -300,7 +386,7 @@ impl VoxelRenderer {
                     (is_same || was == is) && (changed.is_empty() || !changed.contains(&is.chunk))
                 })
                 .count();
-            patch.keep(at_old..at_old + same);
+            patch.keep(at_old..at_old + same)?;
             (at_old, at_new) = (at_old + same, at_new + same);
             let (old, new) = (&old[at_old..], &new[at_new..]);
             if old.is_empty() && new.is_empty() {
@@ -313,35 +399,31 @@ impl VoxelRenderer {
                 Differs::Swapped => (1, 1),
             };
             left = left.checked_sub(gone + come)?;
-            (at_old..at_old + gone).for_each(|step| patch.free(step));
+            for step in at_old..at_old + gone {
+                patch.free(step)?;
+            }
             for step in &new[..come] {
                 patch.start_step();
-                let Some(chunk) = self.chunks.get(&step.chunk) else {
-                    patch.end_step();
-                    continue;
-                };
-                for class in classes(chunk, step.layer, step.variants) {
-                    let records = class.records(chunk);
-                    let Some((program, place)) = known.of(programs, step.layer, class.code) else {
-                        continue;
-                    };
-                    for r in records {
-                        // The camera would decide about this one.
-                        if r.key.facing.is_some() && programs.skips_facing[program] {
-                            return None;
+                if let Some(chunk) = self.chunks.get(&step.chunk) {
+                    for class in classes(chunk, step.layer, step.variants) {
+                        let program = known.of(programs, step.layer, class.code);
+                        let Some((program, place)) = program else {
+                            continue;
+                        };
+                        for r in faces.sort(class.records(chunk)) {
+                            // The camera would decide about this one.
+                            if r.key.facing.is_some() && programs.skips_facing[program] {
+                                return None;
+                            }
+                            patch.put(place, program, r)?;
                         }
-                        patch.put(place, r)?;
                     }
                 }
                 patch.end_step();
             }
             (at_old, at_new) = (at_old + gone, at_new + come);
         }
-        let added = patch.finish();
-        // Only passes that don't look at the camera get here: they draw every
-        // record.
-        listed.records = listed.runs.records();
-        Some(added)
+        Some(patch.finish())
     }
 
     /// Fills `runs` with what a pass in the game's own order draws. Returns
@@ -349,27 +431,24 @@ impl VoxelRenderer {
     fn ordered_draws(
         &self,
         pass: &VoxelGeometryPass,
+        steps: &[DrawStep],
         programs: &Programs<'_>,
         runs: &mut Runs<usize>,
         stats: &mut VoxelStats,
     ) -> bool {
-        let origin = pass.camera.position;
-        let mut rank = [6u8; 6];
-        for (at, face) in (0u8..).zip(pass.face_order) {
-            rank[face.index()] = at;
-        }
-        // Chunks keep their records in the usual order of faces.
-        let resorts = pass.face_order != VoxelFace::ALL;
+        let mut faces = Faces::new(pass.face_order);
         let mut any_camera = true;
-        let mut sorted: Vec<DrawRecord> = Vec::new();
-        let models = self.grid_matrices(origin);
+        let models = self.grid_matrices(pass.camera.position);
         let mut known = Known::default();
-        // Draws what `chunk` has of a layer's `variants`.
-        let mut step = |runs: &mut Runs<usize>, chunk: &ChunkData, layer, variants| {
-            for class in classes(chunk, layer, variants) {
-                let mut records = class.records(chunk);
+        for step in steps {
+            let Some(chunk) = self.chunks.get(&step.chunk) else {
+                runs.end_step();
+                continue;
+            };
+            for class in classes(chunk, step.layer, step.variants) {
+                let records = class.records(chunk);
                 let before = known.last_layer();
-                let program = known.of(programs, layer, class.code);
+                let program = known.of(programs, step.layer, class.code);
                 // Layers stay in the game's order.
                 if before.is_some_and(|before| before != class.code >> 8) {
                     runs.settle();
@@ -378,16 +457,7 @@ impl VoxelRenderer {
                     continue;
                 };
                 stats.records += records.len();
-                if resorts && records.len() > 1 {
-                    sorted.clear();
-                    sorted.extend_from_slice(records);
-                    sorted.sort_unstable_by_key(|r| {
-                        let face = r.key.facing.map_or(7, |face| rank[face.index()]);
-                        (r.key.stream, face)
-                    });
-                    records = &sorted;
-                }
-                for r in records {
+                for r in faces.sort(records) {
                     if r.key.facing.is_some() && programs.skips_facing[program] {
                         any_camera = false;
                         let grid = self.instance_grid(r.instance) as usize;
@@ -403,24 +473,7 @@ impl VoxelRenderer {
                     }
                 }
             }
-        };
-        if let Some(sequence) = &pass.sequence {
-            for entry in sequence.iter() {
-                if let Some(chunk) = self.chunks.get(&entry.chunk) {
-                    step(runs, chunk, entry.layer, entry.variants);
-                }
-                runs.end_step();
-            }
-        } else if let Some(order) = &pass.order {
-            // Once per chunk, however often it is listed.
-            let mut seen = FxHashSet::default();
-            let listed = order.iter().filter(|key| seen.insert(**key));
-            let chunks: Vec<&ChunkData> = listed.filter_map(|key| self.chunks.get(key)).collect();
-            for layer in LAYERS {
-                for chunk in &chunks {
-                    step(runs, chunk, layer, VariantSet::ALL);
-                }
-            }
+            runs.end_step();
         }
         runs.settle();
         runs.finish();

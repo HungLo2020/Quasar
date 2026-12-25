@@ -47,6 +47,7 @@ pub mod far;
 mod frame;
 mod grids;
 pub mod hybrid;
+mod in_order;
 mod instances;
 mod listed;
 mod materials;

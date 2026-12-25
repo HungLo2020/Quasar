@@ -211,9 +211,9 @@ each takes what it uses. It is the same `ProgramBindings` that
 
 A pass with an `order` or `sequence` is cached under its `label`: while the list, its chunks and the
 programs stay the same, the next pass with that label reuses its draws. Chunks outside the list can
-come and go meanwhile. If all programs of a `sequence` set `any_order`, a few steps or chunks that
-changed are replaced and the rest is kept, which pays off while a world streams. List one layer
-after another for that. Give each pass in a frame its own label. Passes with `face_groups` depend on
+come and go meanwhile. When a few of its chunks or steps change, as while a world streams, only
+those are worked out again. For that, set `any_order` (see below) on all programs of a pass or on
+none, and if you set it, list one layer after another. Give each pass in a frame its own label. Passes with `face_groups` depend on
 the camera and are not cached. Both lists are `Arc` slices that the renderer shares instead of
 copying. Clone the same `Arc` into the pass while your list stays the same.
 

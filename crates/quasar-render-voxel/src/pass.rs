@@ -189,12 +189,13 @@ pub struct VoxelGeometryPass {
     /// sequence drew, by [`label`](Self::label). While the list, its chunks
     /// and the programs stay the same, a pass is drawn from that for next to
     /// no CPU time ([`VoxelStats::reused_draws`]); chunks that are not in the
-    /// list may change. When some steps or chunks of a sequence differ, only
-    /// those are worked out again, if all its programs draw in
-    /// [any order](VoxelProgram::any_order) and it goes through the layers
-    /// one after another. Otherwise it starts over. So give each pass of a
-    /// frame its own label. A pass that skips [face groups](Self::face_groups)
-    /// depends on the camera and is worked out every time.
+    /// list may change. When some steps or chunks differ, only those are
+    /// worked out again. It starts over when most of the list differs, when
+    /// only some of the programs draw in [any order](VoxelProgram::any_order),
+    /// or when all do and the steps come back to an earlier layer. So give each
+    /// pass of a frame its own label. A pass that skips
+    /// [face groups](Self::face_groups) depends on the camera and is worked
+    /// out every time.
     pub sequence: Option<Arc<[DrawStep]>>,
     /// Order of a chunk's face-direction groups in passes with an
     /// [`order`](Self::order) or [`sequence`](Self::sequence); quads facing
@@ -318,6 +319,11 @@ impl<'a> Programs<'a> {
             skips_facing,
             any_order,
         }
+    }
+
+    /// Whether the pass draws anything of a layer.
+    pub(crate) fn draws(&self, layer: Layer) -> bool {
+        self.all.iter().any(|program| program.layer == layer)
     }
 
     /// The one that draws a layer's variant, if the pass draws it.

@@ -6,8 +6,8 @@
 //! other) with `VoxelRenderer::prepare_pass` and a `sequence`: once with all
 //! geometry in one page, then with small pages that the sequence mixes, as a
 //! world does that has streamed for a while, first in exactly that order and
-//! then with `VoxelProgram::any_order`, and last with one step for all of a
-//! chunk's variants. Each case is measured with a new sequence, with that of
+//! then with `VoxelProgram::any_order`, then with one step for all of a chunk's
+//! variants, and last with an `order` in place of the sequence. Each case is measured with a new list, with that of
 //! the pass before, after one of its chunks was uploaded again, and with one
 //! step less, as while a world streams. Prints JSON;
 //! `--check` fails when the median misses its target or when neighbouring
@@ -72,6 +72,8 @@ enum Case {
     Gathered,
     /// The same with one step for each chunk.
     PerChunk,
+    /// Chunks in different pages, in exactly the `order` of the pass.
+    Order,
 }
 
 fn measure(gpu: &Gpu, case: Case) -> Cost {
@@ -133,7 +135,7 @@ fn measure(gpu: &Gpu, case: Case) -> Cost {
             variants,
         }
     };
-    let steps: Vec<DrawStep> = if case == Case::PerChunk {
+    let steps: Vec<DrawStep> = if matches!(case, Case::PerChunk | Case::Order) {
         chunks.iter().map(step(VariantSet::ALL)).collect()
     } else {
         (0..VARIANTS)
@@ -147,13 +149,24 @@ fn measure(gpu: &Gpu, case: Case) -> Cost {
         [steps, shorter].map(Arc::<[DrawStep]>::from)
     });
 
+    let orders = sequences.each_ref().map(|lists| {
+        lists.each_ref().map(|steps| {
+            let chunks = steps.iter().map(|step| step.chunk);
+            chunks.collect::<Arc<[ChunkKey]>>()
+        })
+    });
+
     let target = OffscreenTarget::new(gpu, 320, 180).expect("target");
     let mut samples = [const { Vec::new() }; 4];
     let mut frames = Vec::new();
     let mut stats = VoxelStats::default();
     for frame in 0..200 {
         let kind = frame % 4;
-        pass.sequence = Some(sequences[frame / 4 % 2][kind / 3].clone());
+        if case == Case::Order {
+            pass.order = Some(orders[frame / 4 % 2][kind / 3].clone());
+        } else {
+            pass.sequence = Some(sequences[frame / 4 % 2][kind / 3].clone());
+        }
         if kind == 2 {
             upload(&mut renderer, frame as i32 * 7);
         }
@@ -199,6 +212,7 @@ fn main() {
         let mixed = measure(&gpu, Case::Mixed);
         let gathered = measure(&gpu, Case::Gathered);
         let per_chunk = measure(&gpu, Case::PerChunk);
+        let order = measure(&gpu, Case::Order);
         // Devices without indirect draws get one call per draw.
         let batched = one.stats.indirect_batches > 0;
         let most = |calls: f64| batched.then_some(calls);
@@ -208,10 +222,14 @@ fn main() {
             Metric::exact("calls", calls(&one), most(one.most_calls)),
             Metric::timed("prepare_new_median_us", one.new, None),
             Metric::timed("prepare_median_us", one.kept, most(1500.0)),
+            Metric::timed("uploaded_median_us", one.uploaded, None),
+            Metric::timed("shorter_median_us", one.shorter, None),
             Metric::timed("frame_median_us", one.frame, None),
             Metric::exact("mixed_calls", calls(&mixed), None),
             Metric::timed("mixed_prepare_new_median_us", mixed.new, None),
             Metric::timed("mixed_prepare_median_us", mixed.kept, None),
+            Metric::timed("mixed_uploaded_median_us", mixed.uploaded, None),
+            Metric::timed("mixed_shorter_median_us", mixed.shorter, None),
             Metric::exact(
                 "gathered_calls",
                 calls(&gathered),
@@ -230,6 +248,11 @@ fn main() {
             Metric::timed("per_chunk_prepare_median_us", per_chunk.kept, None),
             Metric::timed("per_chunk_uploaded_median_us", per_chunk.uploaded, None),
             Metric::timed("per_chunk_shorter_median_us", per_chunk.shorter, None),
+            Metric::exact("order_calls", calls(&order), None),
+            Metric::timed("order_prepare_new_median_us", order.new, None),
+            Metric::timed("order_prepare_median_us", order.kept, None),
+            Metric::timed("order_uploaded_median_us", order.uploaded, None),
+            Metric::timed("order_shorter_median_us", order.shorter, None),
         ]
     };
     let report = MicroGate::default().run(check, &mut measure);

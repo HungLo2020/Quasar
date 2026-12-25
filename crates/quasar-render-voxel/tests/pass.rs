@@ -1030,11 +1030,10 @@ fn an_unchanged_sequence_is_worked_out_once() {
     let show = |renderer: &mut VoxelRenderer, pass: &VoxelGeometryPass| {
         let stats = run(&gpu, renderer, pass);
         let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
-        // All of a pass's draws are reused, or none.
-        let reused = match stats.reused_draws {
-            0 => 0,
-            some => some + stats.joined_draws,
-        };
+        let reused = stats.reused_draws;
+        // Draws that are part of another one count when all are reused.
+        let all = reused + stats.joined_draws;
+        let reused = if all == draws(&stats) { all } else { reused };
         (pixel(&rgba, 32, 32), draws(&stats), reused)
     };
     assert_eq!(show(&mut renderer, &pass), (RED, 4, 0));
@@ -1061,9 +1060,10 @@ fn an_unchanged_sequence_is_worked_out_once() {
     renderer.remove(other);
     assert_eq!(show(&mut renderer, &pass), (RED, 4, 4));
 
-    // Another order, another program, another corner order, other chunks.
+    // Another order, another program, another corner order, other chunks. The
+    // steps that are the same as before are kept.
     Arc::make_mut(pass.sequence.as_mut().unwrap()).reverse();
-    assert_eq!(show(&mut renderer, &pass), (GREEN, 4, 0));
+    assert_eq!(show(&mut renderer, &pass), (GREEN, 4, 1));
     assert_eq!(show(&mut renderer, &pass), (GREEN, 4, 4));
     pass.variants[0].program = Some(paint("0.0, 0.0, 1.0, 1.0"));
     assert_eq!(show(&mut renderer, &pass).0, BLUE);
@@ -1074,7 +1074,7 @@ fn an_unchanged_sequence_is_worked_out_once() {
     pass.quad_indices = QuadIndices::new([1, 2, 3, 1, 3, 0]).unwrap();
     assert_eq!(show(&mut renderer, &pass), (RED, 4, 4));
     renderer.remove(b);
-    assert_eq!(show(&mut renderer, &pass), (RED, 2, 0));
+    assert_eq!(show(&mut renderer, &pass), (RED, 2, 2));
     let order = pass.sequence.take().unwrap();
     pass.order = Some([a].into());
     assert_eq!(show(&mut renderer, &pass), (RED, 2, 0));
@@ -1378,11 +1378,33 @@ fn vs_program(v: VertexOutput) -> VertexOutput {
     }
 }
 
-/// Chunks come, go and change while a sequence is kept. Whatever happened, it
-/// draws just what a pass draws that starts anew.
+/// How a pass lists its chunks.
+#[derive(Clone, Copy, PartialEq)]
+enum Lists {
+    Order,
+    Sequence,
+    /// A sequence with a step for each variant.
+    Variants,
+}
+
 #[test]
 #[ignore = "requires Vulkan"]
-fn a_kept_sequence_follows_what_changes() {
+fn kept_lists_in_any_order_follow_what_changes() {
+    follows_what_changes(Lists::Sequence, true);
+    follows_what_changes(Lists::Order, true);
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn kept_lists_in_their_order_follow_what_changes() {
+    follows_what_changes(Lists::Sequence, false);
+    follows_what_changes(Lists::Order, false);
+    follows_what_changes(Lists::Variants, false);
+}
+
+/// Chunks come, go and change while a list is kept. Whatever happened, it
+/// draws just what a pass draws that starts anew.
+fn follows_what_changes(lists_as: Lists, any_order: bool) {
     let gpu = Gpu::headless().unwrap();
     let color = texture(&gpu, TextureFormat::Rgba8Unorm);
     // Small pages, so that chunks change pages too.
@@ -1392,23 +1414,30 @@ fn a_kept_sequence_follows_what_changes() {
         some = some.wrapping_mul(1_103_515_245).wrapping_add(12345);
         (some >> 16) % below
     };
-    // Every draw adds a little to where it is, so none is missed, whatever the
-    // order.
+    // Every draw adds a little to where it is, so none is missed. Where the
+    // order counts, it also takes away half of what is there.
     let add = BlendComponent {
         src_factor: BlendFactor::One,
-        dst_factor: BlendFactor::One,
+        dst_factor: match any_order {
+            true => BlendFactor::One,
+            false => BlendFactor::OneMinusSrcAlpha,
+        },
         operation: BlendOperation::Add,
+    };
+    let strength = match any_order {
+        true => "1.0",
+        false => "vec4(vec3(40.0), 127.0)",
     };
     let program = |tint: &str| VoxelProgram {
         cull: None,
         depth_write: false,
-        any_order: true,
+        any_order,
         blend: vec![Some(BlendState {
             color: add,
             alpha: add,
         })],
         ..VoxelProgram::wgsl(format!(
-            "@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> {{ return in.custom * {tint}; }}"
+            "@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> {{ return in.custom * {tint} * {strength}; }}"
         ))
     };
     let chunk = |at: u32| ChunkKey::new(GRID, IVec3::new(at as i32, 0, 0));
@@ -1485,7 +1514,25 @@ fn a_kept_sequence_follows_what_changes() {
             order.reverse();
         }
         let steps = order.map(|(layer, list)| list.iter().map(move |at| step(layer, *at)));
-        pass.sequence = Some(steps.into_iter().flatten().collect());
+        let steps = steps.into_iter().flatten();
+        match lists_as {
+            Lists::Order => pass.order = Some(lists[0].iter().map(|at| chunk(*at)).collect()),
+            Lists::Sequence => pass.sequence = Some(steps.collect()),
+            Lists::Variants => {
+                let each = |step: DrawStep| {
+                    [0u8, 1, 2].map(|variant| DrawStep {
+                        variants: variant.into(),
+                        ..step
+                    })
+                };
+                // Now and then a single one is missing.
+                let mut steps: Vec<_> = steps.flat_map(each).collect();
+                if random(4) == 0 {
+                    steps.remove(random(steps.len() as u32) as usize);
+                }
+                pass.sequence = Some(steps.into());
+            }
+        }
         let mut shown = Vec::new();
         for label in ["kept".to_string(), format!("new {round}")] {
             pass.label = label;
