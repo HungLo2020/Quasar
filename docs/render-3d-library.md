@@ -505,6 +505,10 @@ can remove a model as soon as its next frame doesn't show it. The frames that ar
 on their way draw it as before, even if another model gets its room. Draw the frames in
 the order they were made. If one is dropped, its models are uploaded with the next one.
 
+If the game's thread has no `Gpu` at all, begin with `ModelPlacer::new(12)?` or
+`ModelPlacer::without_indices(12)?`. They return the same two halves, and the first `apply` makes
+the buffers. Each can grow to 256 MiB, which every device supports.
+
 ### Many batches in a frame
 
 `RecordBatch::write` compares the records with the last ones and uploads only the parts that
@@ -527,7 +531,11 @@ uploads.encode(encoder); // before the passes that draw them
 ```
 
 The new records are there from that place in the encoder on. Don't use `write` for the same
-batch in the same frame, because it always goes first.
+batch in the same frame, because it always goes first. If the frame fails and you drop its
+commands, the next frame uploads the records again.
+
+For data that is not in a batch, such as a storage buffer of your own,
+[`DiffBuffer`](render-graph.md#buffers-that-change-a-little) does the same.
 
 A camera that all batches read belongs in one `block` of a `ProgramBindings` list that all
 the draws share. It is then uploaded once for each call of `draw` or `encode`, not once for

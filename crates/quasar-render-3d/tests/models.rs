@@ -711,7 +711,7 @@ fn models_can_be_made_on_one_thread_and_drawn_on_another() {
             (bytes(all.as_flattened()), Vec::new())
         }
     };
-    for indexed in [true, false] {
+    for (indexed, split) in [(true, true), (false, true), (true, false), (false, false)] {
         // Room for four models, so later ones make them grow.
         let models = match indexed {
             true => ModelBuffer::with_capacity(&gpu, 12, 16, 24),
@@ -719,9 +719,19 @@ fn models_can_be_made_on_one_thread_and_drawn_on_another() {
         };
         let mut models = models.unwrap();
         let (vertices, indices) = model(0, indexed);
-        let first = models.add(&gpu, &vertices, &indices).unwrap();
+        let (mut placer, mut placed, first);
+        if split {
+            first = models.add(&gpu, &vertices, &indices).unwrap();
+            (placer, placed) = models.split();
+        } else {
+            // The device comes with the first frame.
+            (placer, placed) = match indexed {
+                true => ModelPlacer::new(12).unwrap(),
+                false => ModelPlacer::without_indices(12).unwrap(),
+            };
+            first = placer.add(vertices.clone(), &indices).unwrap();
+        }
         assert_eq!(first.index_count(), indices.len() as u32);
-        let (mut placer, mut placed) = models.split();
         let wrong = if indexed { &[][..] } else { &[0, 1, 2] };
         assert!(placer.add(vertices, wrong).is_err());
 
@@ -782,12 +792,54 @@ fn models_can_be_made_on_one_thread_and_drawn_on_another() {
         }
         assert_eq!(maker.join().unwrap(), 7);
         assert_eq!(placed.index_buffer().is_some(), indexed);
-        assert_eq!(placed.generation(), 1, "it grew once");
-        assert_eq!(
-            placed.vertex_buffer().size(),
-            12 * 2 * if indexed { 16 } else { 24 }
-        );
+        let (grew, vertices) = match (split, indexed) {
+            (true, true) => (1, 2 * 16),
+            (true, false) => (1, 2 * 24),
+            // It has more room to begin with.
+            (false, _) => (0, 1024),
+        };
+        assert_eq!(placed.generation(), grew);
+        assert_eq!(placed.vertex_buffer().size(), 12 * vertices);
     }
+}
+
+/// The buffers are made for all that is there when the device is, also when
+/// that is nothing.
+#[test]
+#[ignore = "requires Vulkan"]
+fn models_placed_without_a_device_get_buffers_that_fit() {
+    assert!(ModelPlacer::new(6).is_err());
+    let gpu = Gpu::headless().unwrap();
+    let room = |placed: &PlacedModels| {
+        let indices = placed.index_buffer().unwrap().size() / 4;
+        (placed.vertex_buffer().size() / 12, indices)
+    };
+    let (mut placer, mut placed) = ModelPlacer::new(12).unwrap();
+    let nothing = placer.changes();
+    let large = placer.add(vec![0; 12 * 3000], &[2999; 6000]).unwrap();
+    let one = placer.changes();
+    placed.apply(&gpu, nothing).unwrap();
+    assert_eq!(room(&placed), (1024, 4096));
+    assert_eq!(placed.generation(), 0);
+    placed.apply(&gpu, one).unwrap();
+    assert_eq!(room(&placed), (3000, 8192));
+    assert_eq!(placed.generation(), 1);
+    assert_eq!(large.instances(0..1).indices, 0..6000);
+
+    let (mut placer, mut placed) = ModelPlacer::new(12).unwrap();
+    placer.add(vec![0; 12 * 3000], &[0; 3]).unwrap();
+    // Refused where it is added, not when the frame is drawn.
+    assert!(placer.add(vec![0; 257 << 20], &[0; 3]).is_err());
+    placed.apply(&gpu, placer.changes()).unwrap();
+    assert_eq!(room(&placed), (3000, 4096));
+    assert_eq!(placed.generation(), 0, "made once, large enough");
+}
+
+#[test]
+#[should_panic(expected = "PlacedModels::apply")]
+fn models_have_no_buffers_before_the_first_frame() {
+    let (_, placed) = ModelPlacer::new(12).unwrap();
+    placed.vertex_buffer();
 }
 
 #[test]

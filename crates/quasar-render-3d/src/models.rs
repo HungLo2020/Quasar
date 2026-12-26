@@ -269,6 +269,15 @@ struct Waiting {
     sizes: (u32, u32),
 }
 
+/// Room for this many vertices and indices to begin with.
+const VERTICES: u32 = 1024;
+const INDICES: u32 = 4096;
+
+/// The largest buffer that every device can make.
+fn portable_limit() -> u64 {
+    Limits::downlevel_defaults().max_buffer_size
+}
+
 type Queue = Arc<Mutex<VecDeque<Waiting>>>;
 
 /// The models up to one moment, for the frame that is drawn from them
@@ -277,7 +286,8 @@ type Queue = Arc<Mutex<VecDeque<Waiting>>>;
 pub struct ModelChanges(u64);
 
 /// The half of a [`ModelBuffer`] that adds and removes models, in the thread
-/// that makes frames. It needs no graphics card. From [`ModelBuffer::split`].
+/// that makes frames. It needs no graphics card. From [`ModelPlacer::new`], or
+/// from [`ModelBuffer::split`].
 ///
 /// The frames that are on their way may be drawn later. So give each one the
 /// [`changes`](Self::changes) that it was made with, next to its draws, and
@@ -298,6 +308,58 @@ pub struct ModelPlacer {
 }
 
 impl ModelPlacer {
+    /// Both halves of an empty [`ModelBuffer`] for vertices of `stride` bytes
+    /// (a multiple of 4), where there is no [`Gpu`] at hand. The first
+    /// [`PlacedModels::apply`] makes the buffers.
+    ///
+    /// They get as large as 256 MiB each, which every device can make. For
+    /// more, [split](ModelBuffer::split) a `ModelBuffer`.
+    pub fn new(stride: u32) -> GraphicsResult<(Self, PlacedModels)> {
+        Self::pair(stride, VERTICES, Some(INDICES), portable_limit())
+    }
+    /// [`Self::new`] for models that are only vertices.
+    pub fn without_indices(stride: u32) -> GraphicsResult<(Self, PlacedModels)> {
+        Self::pair(stride, VERTICES, None, portable_limit())
+    }
+
+    fn pair(
+        stride: u32,
+        vertices: u32,
+        indices: Option<u32>,
+        limit: u64,
+    ) -> GraphicsResult<(Self, PlacedModels)> {
+        if stride == 0 || !stride.is_multiple_of(4) {
+            return Err(error("vertex stride must be a positive multiple of 4"));
+        }
+        let vertices = vertices.max(1);
+        let indices = indices.map(|count| count.max(1));
+        if u64::from(vertices) * u64::from(stride) > limit
+            || u64::from(indices.unwrap_or(0)) * 4 > limit
+        {
+            return Err(error("models exceed the device's buffer size"));
+        }
+        let queue = Queue::default();
+        let placer = Self {
+            stride,
+            vertex_space: Space::new(vertices),
+            index_space: indices.map(Space::new),
+            limit,
+            models: HashSet::new(),
+            next: 0,
+            change: 0,
+            queue: queue.clone(),
+        };
+        let placed = PlacedModels {
+            stride,
+            buffers: None,
+            sizes: (vertices, indices),
+            generation: 0,
+            queue,
+            ready: VecDeque::new(),
+        };
+        Ok((placer, placed))
+    }
+
     fn place(&self, vertices: &[u8], indices: &[u32]) -> GraphicsResult<Place> {
         if vertices.is_empty() || !vertices.len().is_multiple_of(self.stride as usize) {
             return Err(error("a model needs a whole number of vertices"));
@@ -426,12 +488,25 @@ fn index_bytes(indices: &[u32]) -> Vec<u8> {
     indices.iter().flat_map(|i| i.to_ne_bytes()).collect()
 }
 
-/// The buffers of a [`ModelBuffer`], for whoever draws from them. From
-/// [`ModelBuffer::split`], for a thread of its own.
-pub struct PlacedModels {
-    stride: u32,
+struct Buffers {
     vertices: Buffer,
     indices: Option<Buffer>,
+}
+
+/// The buffers of a [`ModelBuffer`], for whoever draws from them. From
+/// [`ModelBuffer::split`] or [`ModelPlacer::new`], for a thread of its own.
+///
+/// # Panics
+///
+/// Those of [`ModelPlacer::new`] have no buffers before the first
+/// [`apply`](Self::apply) succeeded. Asking for them, also with
+/// [`draws`](Self::draws), panics.
+pub struct PlacedModels {
+    stride: u32,
+    /// `None` until a device is there.
+    buffers: Option<Buffers>,
+    /// How large they are, in vertices and indices, or will be.
+    sizes: (u32, Option<u32>),
     generation: u64,
     queue: Queue,
     /// Out of the queue, but not uploaded yet.
@@ -448,76 +523,92 @@ impl PlacedModels {
             let count = queue.partition_point(|waiting| waiting.change <= changes.0);
             self.ready.extend(queue.drain(..count));
         }
-        let Some(last) = self.ready.back() else {
-            return Ok(());
-        };
-        let size = |buffer: &Buffer, stride| buffer.size() / u64::from(stride);
-        let more = |size: u64, wanted| (size < u64::from(wanted)).then_some(wanted);
-        let grown = (
-            more(size(&self.vertices, self.stride), last.sizes.0),
-            (self.indices.as_ref()).and_then(|b| more(size(b, 4), last.sizes.1)),
-        );
-        self.grow(gpu, grown)?;
+        let (mut vertices, mut indices) = self.sizes;
+        if let Some(last) = self.ready.back() {
+            vertices = vertices.max(last.sizes.0);
+            indices = indices.map(|count| count.max(last.sizes.1));
+        }
+        self.resize(gpu, (vertices, indices))?;
         for waiting in std::mem::take(&mut self.ready) {
             self.write(gpu, &waiting.model, &waiting.vertices, &waiting.indices);
         }
         Ok(())
     }
 
-    /// Replaces buffers by larger ones with the same contents. After an error
-    /// they are as before.
-    fn grow(&mut self, gpu: &Gpu, sizes: (Option<u32>, Option<u32>)) -> GraphicsResult<()> {
-        if sizes == (None, None) {
+    /// Makes the buffers, or replaces those that are smaller than this by larger
+    /// ones with the same contents. After an error they are as before.
+    fn resize(&mut self, gpu: &Gpu, sizes: (u32, Option<u32>)) -> GraphicsResult<()> {
+        if self.buffers.is_some() && sizes == self.sizes {
             return Ok(());
         }
-        let larger = quasar_frame::validation_scope(gpu, || {
-            (
-                sizes.0.map(|n| vertex_buffer(gpu, self.stride, n)),
-                sizes.1.map(|n| index_buffer(gpu, n)),
-            )
+        let old = self.buffers.as_ref();
+        let vertices = old.map(|b| &b.vertices).filter(|_| sizes.0 == self.sizes.0);
+        let indices = old.and_then(|b| b.indices.as_ref());
+        let indices = indices.filter(|_| sizes.1 == self.sizes.1);
+        let new = quasar_frame::validation_scope(gpu, || Buffers {
+            vertices: vertices
+                .cloned()
+                .unwrap_or_else(|| vertex_buffer(gpu, self.stride, sizes.0)),
+            indices: sizes.1.map(|count| {
+                let same = indices.cloned();
+                same.unwrap_or_else(|| index_buffer(gpu, count))
+            }),
         })?;
-        let mut encoder = gpu.encoder("grow models");
-        for (slot, larger) in [
-            (Some(&mut self.vertices), larger.0),
-            (self.indices.as_mut(), larger.1),
-        ] {
-            if let (Some(slot), Some(buffer)) = (slot, larger) {
-                encoder.copy_buffer_to_buffer(slot, 0, &buffer, 0, slot.size());
-                *slot = buffer;
+        if let Some(old) = old {
+            let mut encoder = gpu.encoder("grow models");
+            let pairs = [
+                (Some(&old.vertices), Some(&new.vertices)),
+                (old.indices.as_ref(), new.indices.as_ref()),
+            ];
+            for (old, new) in pairs {
+                if let (Some(old), Some(new)) = (old, new)
+                    && old != new
+                {
+                    encoder.copy_buffer_to_buffer(old, 0, new, 0, old.size());
+                }
             }
+            gpu.queue.submit([encoder.finish()]);
+            self.generation += 1;
         }
-        gpu.queue.submit([encoder.finish()]);
-        self.generation += 1;
+        self.buffers = Some(new);
+        self.sizes = sizes;
         Ok(())
     }
 
     fn write(&self, gpu: &Gpu, model: &ModelId, vertices: &[u8], indices: &[u8]) {
+        let buffers = self.buffers();
         let at = u64::from(model.first_vertex) * u64::from(self.stride);
-        gpu.queue.write_buffer(&self.vertices, at, vertices);
-        if let Some(buffer) = &self.indices {
+        gpu.queue.write_buffer(&buffers.vertices, at, vertices);
+        if let Some(buffer) = &buffers.indices {
             let at = u64::from(model.first_index) * 4;
             gpu.queue.write_buffer(buffer, at, indices);
         }
+    }
+
+    fn buffers(&self) -> &Buffers {
+        let buffers = self.buffers.as_ref();
+        buffers.expect("call `PlacedModels::apply` before drawing the first frame")
     }
 
     /// Draws `ranges` out of these buffers, through a program with one
     /// vertex buffer. For a program that reads them as a storage buffer, set
     /// [`ModelDraws::vertices`] to `&[]`.
     pub fn draws<'a>(&'a self, ranges: &'a [ModelRange]) -> ModelDraws<'a> {
+        let buffers = self.buffers();
         ModelDraws {
-            vertices: std::slice::from_ref(&self.vertices),
-            indices: self.indices.as_ref(),
+            vertices: std::slice::from_ref(&buffers.vertices),
+            indices: buffers.indices.as_ref(),
             index_format: IndexFormat::Uint32,
             ranges,
         }
     }
     /// Every model's vertices; also usable as a storage buffer.
     pub fn vertex_buffer(&self) -> &Buffer {
-        &self.vertices
+        &self.buffers().vertices
     }
     /// Every model's indices (`u32`), if they have any.
     pub fn index_buffer(&self) -> Option<&Buffer> {
-        self.indices.as_ref()
+        self.buffers().indices.as_ref()
     }
     /// Changes when the buffers were replaced by larger ones: bind groups
     /// made with [`Self::vertex_buffer`] must then be made again. Models
@@ -535,7 +626,8 @@ impl PlacedModels {
 /// draw and index it with `vertex_index`.
 ///
 /// A game that draws on another thread than it makes its models in
-/// [splits](Self::split) it.
+/// [splits](Self::split) it, or begins with the halves
+/// ([`ModelPlacer::new`]).
 pub struct ModelBuffer {
     placer: ModelPlacer,
     placed: PlacedModels,
@@ -553,7 +645,7 @@ impl std::ops::Deref for ModelBuffer {
 impl ModelBuffer {
     /// An empty one for vertices of `stride` bytes (a multiple of 4).
     pub fn new(gpu: &Gpu, stride: u32) -> GraphicsResult<Self> {
-        Self::with_capacity(gpu, stride, 1024, 4096)
+        Self::with_capacity(gpu, stride, VERTICES, INDICES)
     }
     /// One with room for this many vertices and indices. It grows as needed.
     pub fn with_capacity(
@@ -562,7 +654,7 @@ impl ModelBuffer {
         vertices: u32,
         indices: u32,
     ) -> GraphicsResult<Self> {
-        Self::make(gpu, stride, vertices, Some(indices.max(1)))
+        Self::make(gpu, stride, vertices, Some(indices))
     }
     /// One for models that are only vertices, such as triangles that a program
     /// reads from a storage buffer, with room for this many. It grows as
@@ -572,43 +664,10 @@ impl ModelBuffer {
     }
 
     fn make(gpu: &Gpu, stride: u32, vertices: u32, indices: Option<u32>) -> GraphicsResult<Self> {
-        if stride == 0 || !stride.is_multiple_of(4) {
-            return Err(error("vertex stride must be a positive multiple of 4"));
-        }
         let limit = gpu.device.limits().max_buffer_size;
-        let vertices = vertices.max(1);
-        if u64::from(vertices) * u64::from(stride) > limit
-            || u64::from(indices.unwrap_or(0)) * 4 > limit
-        {
-            return Err(error("models exceed the device's buffer size"));
-        }
-        let (vertex_data, index_data) = quasar_frame::validation_scope(gpu, || {
-            (
-                vertex_buffer(gpu, stride, vertices),
-                indices.map(|indices| index_buffer(gpu, indices)),
-            )
-        })?;
-        let queue = Queue::default();
-        Ok(Self {
-            placer: ModelPlacer {
-                stride,
-                vertex_space: Space::new(vertices),
-                index_space: indices.map(Space::new),
-                limit,
-                models: HashSet::new(),
-                next: 0,
-                change: 0,
-                queue: queue.clone(),
-            },
-            placed: PlacedModels {
-                stride,
-                vertices: vertex_data,
-                indices: index_data,
-                generation: 0,
-                queue,
-                ready: VecDeque::new(),
-            },
-        })
+        let (placer, mut placed) = ModelPlacer::pair(stride, vertices, indices, limit)?;
+        placed.resize(gpu, placed.sizes)?;
+        Ok(Self { placer, placed })
     }
 
     /// Uploads a model: whole vertices, and indices counted from its own
@@ -618,7 +677,9 @@ impl ModelBuffer {
     pub fn add(&mut self, gpu: &Gpu, vertices: &[u8], indices: &[u32]) -> GraphicsResult<ModelId> {
         // The buffers first, so that a failure changes nothing.
         let place = self.placer.place(vertices, indices)?;
-        self.placed.grow(gpu, place.grown)?;
+        let held = self.placed.sizes;
+        let sizes = (place.grown.0.unwrap_or(held.0), place.grown.1.or(held.1));
+        self.placed.resize(gpu, sizes)?;
         self.placer.take(&place);
         self.placed
             .write(gpu, &place.model, vertices, &index_bytes(indices));

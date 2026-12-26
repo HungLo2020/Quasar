@@ -6,32 +6,11 @@ use quasar_frame::{
 };
 use quasar_math::{DVec3, Mat4};
 use quasar_render_3d::{ColorSpace, Light, Lighting, LightingOptions, LitCamera3D, ShadowBinding};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::Ordering;
 use vulkanic_gal::*;
 
 pub(crate) fn f32_bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
     values.into_iter().flat_map(f32::to_ne_bytes).collect()
-}
-
-/// Goes with commands that have uploads. If it is dropped before they ran,
-/// they never will.
-struct Sent(Option<Arc<AtomicBool>>);
-
-impl Sent {
-    fn arrived(mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for Sent {
-    fn drop(&mut self) {
-        if let Some(lost) = &self.0 {
-            lost.store(true, Ordering::Release);
-        }
-    }
 }
 
 /// What a pass sees besides the grids, as in the shader's tables.
@@ -352,9 +331,8 @@ impl VoxelRenderer {
             return 0;
         }
         let bytes = uploads.len();
+        uploads.set_if_lost(self.lost.clone());
         uploads.encode(encoder);
-        let sent = Sent(Some(self.lost.clone()));
-        encoder.on_submitted_work_done(move || sent.arrived());
         bytes
     }
 

@@ -754,4 +754,11 @@ fn batches_share_one_upload_in_command_order() {
     let seen = |i: usize| [-0.5, 0.0, 0.5].map(|x| at(&gpu, &targets[i].color, x));
     assert_eq!(seen(0), [red, CLEAR, green]);
     assert_eq!(seen(1), [green, CLEAR, red]);
+
+    // What a dropped frame had comes again.
+    let records = bytes(RED);
+    let batch = &mut batches[0];
+    batch.stage(&gpu, &mut uploads, &records).unwrap();
+    drop(uploads);
+    assert_eq!(batch.write(&gpu, &records).unwrap(), 48);
 }

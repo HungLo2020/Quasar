@@ -662,6 +662,33 @@ portable game sets another folder in `pipelines`, and `None` keeps nothing. For 
 own shaders, call `gpu.create_render_pipeline` and `gpu.create_compute_pipeline` in
 place of the device's functions, and they are kept too.
 
+## Buffers that change a little
+
+Often a game has all of a buffer's contents at hand in every frame, but only a little of it
+changed, such as the bones of the models that move. Hand everything to a `DiffBuffer`. It keeps
+a copy and uploads only the blocks of 4 KiB that differ:
+
+<!-- sample: let (gpu, encoder, bones): (&quasar::frame::Gpu, &mut quasar::gal::CommandEncoder, Vec<u8>) = todo!(); -->
+```rust
+use quasar::frame::{DiffBuffer, StagingBatch};
+use quasar::gal::BufferUsages;
+
+// Keep it. It has room for 64 KiB, and grows when it needs more.
+let mut buffer = DiffBuffer::new(gpu, "bones", BufferUsages::STORAGE, 64 << 10)?;
+
+// Every frame, before the pass that reads it:
+let mut uploads = StagingBatch::new(gpu);
+buffer.stage(gpu, &mut uploads, &bones)?;
+uploads.encode(encoder);
+```
+
+One `StagingBatch` can serve all buffers of a frame, which is cheaper than an upload for each.
+Outside a frame, `write` does it at once. Use `buffer.buffer()` in your bindings. If you make a
+bind group with it, make it again when `buffer.generation()` has changed.
+
+If a frame fails and its commands are dropped, the next call uploads everything again. For a
+buffer that you update in your own way, `StagingBatch::set_if_lost` tells you the same.
+
 ## Textures of your own
 
 Your own shaders take any texture. `TextureDesc` in `quasar::frame` creates one in

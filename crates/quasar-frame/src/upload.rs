@@ -1,6 +1,7 @@
 //! Copying bytes and pixels to the GPU in command order.
 use crate::texels::TextureCopy;
 use crate::{Gpu, GraphicsResult, TextureRegion, error};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use vulkanic_gal::*;
 
@@ -32,10 +33,15 @@ pub fn grow_buffer(
         return Ok(false);
     }
     let aligned_limit = limit / COPY_BUFFER_ALIGNMENT * COPY_BUFFER_ALIGNMENT;
-    let capacity = size
+    let mut capacity = size
         .checked_next_power_of_two()
         .unwrap_or(size)
         .min(aligned_limit);
+    let bound = gpu.device.limits().max_uniform_buffer_binding_size;
+    if usage.contains(BufferUsages::UNIFORM) && size <= bound {
+        // Still small enough to be bound whole.
+        capacity = capacity.min(bound);
+    }
     *slot = Some(gpu.device.create_buffer(&BufferDescriptor {
         label: Some(label),
         size: capacity,
@@ -156,6 +162,26 @@ pub struct StagingBatch {
     buffers: Vec<(Buffer, u64)>,
     /// Each from one of `buffers`.
     copies: Vec<(usize, Copy)>,
+    receipt: Receipt,
+}
+
+/// Goes with writes until they arrive. If it is dropped before that, they never
+/// will.
+#[derive(Debug, Default)]
+struct Receipt(Vec<Arc<AtomicBool>>);
+
+impl Receipt {
+    fn arrived(mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for Receipt {
+    fn drop(&mut self) {
+        for lost in &self.0 {
+            lost.store(true, Ordering::Release);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -178,6 +204,7 @@ impl StagingBatch {
             pool: gpu.staging.clone(),
             buffers: Vec::new(),
             copies: Vec::new(),
+            receipt: Receipt::default(),
         }
     }
 
@@ -256,6 +283,14 @@ impl StagingBatch {
         self.copies.push((0, copy));
     }
 
+    /// Sets `lost` if what is written so far never gets to the graphics card,
+    /// because the batch is dropped, or the commands that it was encoded into
+    /// are never submitted. Whoever writes only what changed then has to write
+    /// everything again, as a [`DiffBuffer`](crate::DiffBuffer) does.
+    pub fn set_if_lost(&mut self, lost: Arc<AtomicBool>) {
+        self.receipt.0.push(lost);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.copies.is_empty()
     }
@@ -291,6 +326,10 @@ impl StagingBatch {
             }
         }
         self.buffers.clear();
+        if !self.receipt.0.is_empty() {
+            let receipt = std::mem::take(&mut self.receipt);
+            encoder.on_submitted_work_done(move || receipt.arrived());
+        }
     }
 }
 

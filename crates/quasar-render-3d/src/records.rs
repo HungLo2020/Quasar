@@ -15,7 +15,9 @@
 use super::models::clamp;
 use super::pipelines::{Compiled, PipelineMaker, unknown_program};
 use super::*;
-use quasar_frame::{BlocksInUse, ProgramBinder, ProgramBindings, StagingBatch, parallel};
+use quasar_frame::{
+    BlocksInUse, DiffBuffer, ProgramBinder, ProgramBindings, StagingBatch, parallel,
+};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -147,24 +149,22 @@ pub struct RecordProgramId(pub(crate) u64);
 /// ranges). [`stage`](Self::stage) puts them in command order instead.
 pub struct RecordBatch {
     stride: u32,
-    records: Vec<u8>,
-    /// The bytes of `records` that the buffer doesn't have yet.
-    changed: Vec<Range<usize>>,
-    uniform: Vec<u8>,
-    record_buffer: Buffer,
-    uniform_buffer: Buffer,
+    records: DiffBuffer,
+    uniform: DiffBuffer,
     layout: BindGroupLayout,
     group: BindGroup,
+    /// The generations of the two buffers in `group`.
+    bound: (u64, u64),
     uploaded: u64,
 }
 
 impl RecordBatch {
     /// Records in the batch.
     pub fn len(&self) -> u32 {
-        (self.records.len() / self.stride as usize) as u32
+        (self.records.bytes().len() / self.stride as usize) as u32
     }
     pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
+        self.records.bytes().is_empty()
     }
     /// Bytes per record.
     pub fn stride(&self) -> u32 {
@@ -178,13 +178,9 @@ impl RecordBatch {
     /// as needed and is reused. Only the parts that differ from the last write
     /// are uploaded, in blocks of 4 KiB. Returns the bytes uploaded.
     pub fn write(&mut self, gpu: &Gpu, records: &[u8]) -> GraphicsResult<usize> {
-        let bytes = self.set_records(gpu, records)?;
-        for part in self.changed.drain(..) {
-            let at = part.start as u64;
-            gpu.queue
-                .write_buffer(&self.record_buffer, at, &self.records[part]);
-        }
-        Ok(bytes)
+        self.check(records)?;
+        let bytes = self.records.write(gpu, records)?;
+        Ok(self.uploaded(gpu, bytes))
     }
     /// [`Self::write`] through `uploads`, which a frame can share between all
     /// its batches: one upload is cheaper than many.
@@ -192,30 +188,25 @@ impl RecordBatch {
     /// The records are in place where the game encodes `uploads`, so do that
     /// before the first pass that draws the batch. Don't mix this with
     /// [`Self::write`] in one frame: that one goes first, whatever the order
-    /// of the calls.
+    /// of the calls. If `uploads` or the commands with them are dropped, the
+    /// next call uploads everything again.
     pub fn stage(
         &mut self,
         gpu: &Gpu,
         uploads: &mut StagingBatch,
         records: &[u8],
     ) -> GraphicsResult<usize> {
-        let bytes = self.set_records(gpu, records)?;
-        for part in self.changed.drain(..) {
-            uploads.write(&self.record_buffer, part.start as u64, &self.records[part]);
-        }
-        Ok(bytes)
+        self.check(records)?;
+        let bytes = self.records.stage(gpu, uploads, records)?;
+        Ok(self.uploaded(gpu, bytes))
     }
     /// Replaces the uniform block (binding 1): a camera, time, fog. Its
     /// layout is the program's `var<uniform>`; it is padded to 16 bytes.
     /// Contents equal to the last call upload nothing. Returns the bytes
     /// uploaded.
     pub fn set_uniform(&mut self, gpu: &Gpu, block: &[u8]) -> GraphicsResult<usize> {
-        let bytes = self.set_block(gpu, block)?;
-        if bytes > 0 {
-            gpu.queue
-                .write_buffer(&self.uniform_buffer, 0, &self.uniform);
-        }
-        Ok(bytes)
+        let bytes = self.uniform.write(gpu, &uniform_block(gpu, block)?)?;
+        Ok(self.uploaded(gpu, bytes))
     }
     /// [`Self::set_uniform`] through `uploads`, with the rules of
     /// [`Self::stage`].
@@ -225,117 +216,50 @@ impl RecordBatch {
         uploads: &mut StagingBatch,
         block: &[u8],
     ) -> GraphicsResult<usize> {
-        let bytes = self.set_block(gpu, block)?;
-        if bytes > 0 {
-            uploads.write(&self.uniform_buffer, 0, &self.uniform);
-        }
-        Ok(bytes)
+        let block = uniform_block(gpu, block)?;
+        let bytes = self.uniform.stage(gpu, uploads, &block)?;
+        Ok(self.uploaded(gpu, bytes))
     }
-    /// Takes new records, makes room for them and lists what
-    /// [`changed`](Self::changed). Returns how many bytes that is.
-    fn set_records(&mut self, gpu: &Gpu, records: &[u8]) -> GraphicsResult<usize> {
+    fn check(&self, records: &[u8]) -> GraphicsResult<()> {
         if !records.len().is_multiple_of(self.stride as usize) {
             return Err(error("records must be a whole number of strides"));
         }
-        if records.len() as u64 > self.record_buffer.size() {
-            let limit = gpu.device.limits().max_storage_buffer_binding_size;
-            if records.len() as u64 > limit {
-                return Err(error(
-                    "record batch exceeds the device's storage buffer size",
-                ));
-            }
-            let size = (records.len() as u64).next_power_of_two().min(limit & !3);
-            self.record_buffer = storage(gpu, size);
-            self.bind(gpu);
-            // It is empty.
-            self.records.clear();
-        }
-        differences(&self.records, records, &mut self.changed);
-        self.records.truncate(records.len());
-        let held = self.records.len();
-        for part in &self.changed {
-            let known = part.start.min(held)..part.end.min(held);
-            self.records[known.clone()].copy_from_slice(&records[known]);
-        }
-        self.records.extend_from_slice(&records[held..]);
-        let bytes = self.changed.iter().map(Range::len).sum();
+        Ok(())
+    }
+    /// Counts what was uploaded, and binds a buffer that was replaced.
+    fn uploaded(&mut self, gpu: &Gpu, bytes: usize) -> usize {
         self.uploaded += bytes as u64;
-        Ok(bytes)
-    }
-    /// The same for the uniform block.
-    fn set_block(&mut self, gpu: &Gpu, block: &[u8]) -> GraphicsResult<usize> {
-        let mut block = block.to_vec();
-        block.resize(block.len().next_multiple_of(16).max(16), 0);
-        if self.uniform == block {
-            return Ok(0);
+        let generations = (self.records.generation(), self.uniform.generation());
+        if self.bound != generations {
+            self.bound = generations;
+            self.group = batch_group(gpu, &self.layout, &self.records, &self.uniform);
         }
-        if block.len() as u64 > gpu.device.limits().max_uniform_buffer_binding_size {
-            return Err(error("record uniform block exceeds the device's limit"));
-        }
-        if block.len() as u64 > self.uniform_buffer.size() {
-            self.uniform_buffer = uniform(gpu, block.len() as u64);
-            self.bind(gpu);
-        }
-        self.uploaded += block.len() as u64;
-        self.uniform = block;
-        Ok(self.uniform.len())
-    }
-    fn bind(&mut self, gpu: &Gpu) {
-        self.group = batch_group(gpu, &self.layout, &self.record_buffer, &self.uniform_buffer);
+        bytes
     }
 }
 
-/// Lists the parts of `new` that are not the same in `old`.
-fn differences(old: &[u8], new: &[u8], parts: &mut Vec<Range<usize>>) {
-    /// Bytes compared at once.
-    const BLOCK: usize = 4 << 10;
-    /// Blocks that are the same but cost less to send along than another
-    /// upload would.
-    const GAP: usize = 2 * BLOCK;
-    parts.clear();
-    for (i, block) in new.chunks(BLOCK).enumerate() {
-        let start = i * BLOCK;
-        let block = start..start + block.len();
-        if old.get(block.clone()) == Some(&new[block.clone()]) {
-            continue;
-        }
-        match parts.last_mut() {
-            Some(last) if block.start <= last.end + GAP => last.end = block.end,
-            _ => parts.push(block),
-        }
+/// `block` with the padding that a uniform block needs.
+fn uniform_block(gpu: &Gpu, block: &[u8]) -> GraphicsResult<Vec<u8>> {
+    let mut block = block.to_vec();
+    block.resize(block.len().next_multiple_of(16).max(16), 0);
+    if block.len() as u64 > gpu.device.limits().max_uniform_buffer_binding_size {
+        return Err(error("record uniform block exceeds the device's limit"));
     }
-}
-
-fn storage(gpu: &Gpu, size: u64) -> Buffer {
-    gpu.device.create_buffer(&BufferDescriptor {
-        label: Some("records"),
-        size,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
-fn uniform(gpu: &Gpu, size: u64) -> Buffer {
-    gpu.device.create_buffer(&BufferDescriptor {
-        label: Some("record uniforms"),
-        size,
-        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
+    Ok(block)
 }
 
 fn batch_group(
     gpu: &Gpu,
     layout: &BindGroupLayout,
-    records: &Buffer,
-    uniform: &Buffer,
+    records: &DiffBuffer,
+    uniform: &DiffBuffer,
 ) -> BindGroup {
     gpu.device.create_bind_group(&BindGroupDescriptor {
         label: Some("record batch"),
         layout,
         entries: &bind_entries([
-            (0, records.as_entire_binding()),
-            (1, uniform.as_entire_binding()),
+            (0, records.buffer().as_entire_binding()),
+            (1, uniform.buffer().as_entire_binding()),
         ]),
     })
 }
@@ -544,16 +468,15 @@ impl RecordRenderer {
         if stride == 0 || !stride.is_multiple_of(4) {
             return Err(error("record stride must be a positive multiple of 4"));
         }
-        let record_buffer = storage(gpu, u64::from(stride).max(256));
-        let uniform_buffer = uniform(gpu, 256);
+        let size = u64::from(stride).max(256);
+        let records = DiffBuffer::new(gpu, "records", BufferUsages::STORAGE, size)?;
+        let uniform = DiffBuffer::new(gpu, "record uniforms", BufferUsages::UNIFORM, 256)?;
         Ok(RecordBatch {
             stride,
-            records: Vec::new(),
-            changed: Vec::new(),
-            uniform: Vec::new(),
-            group: batch_group(gpu, &self.maker.layout, &record_buffer, &uniform_buffer),
-            record_buffer,
-            uniform_buffer,
+            group: batch_group(gpu, &self.maker.layout, &records, &uniform),
+            bound: (0, 0),
+            records,
+            uniform,
             layout: self.maker.layout.clone(),
             uploaded: 0,
         })
