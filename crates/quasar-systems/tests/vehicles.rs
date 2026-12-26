@@ -194,6 +194,23 @@ fn it_turns_right_without_tipping_over() {
 }
 
 #[test]
+fn it_is_faster_in_a_turn_where_its_grip_is_not_shared() {
+    let after = |shared_grip| {
+        let mut app = app();
+        road(&mut app);
+        let rover = rover(&mut app, Transform::from_xyz(0.0, 0.8, 0.0));
+        let mut vehicle = app.world_mut().get_mut::<Vehicle>(rover).unwrap();
+        (vehicle.shared_grip, vehicle.acceleration) = (shared_grip, 12.0);
+        run(&mut app, 20);
+        set(&mut app, rover, 1.0, 1.0, 0.0);
+        run(&mut app, 60);
+        speed(&app, rover)
+    };
+    let (shared, apart) = (after(1.0), after(0.0));
+    assert!(apart > shared + 0.2, "{shared} {apart}");
+}
+
+#[test]
 fn its_brakes_hold_it_on_a_slope() {
     let mut app = app();
     let tilt = Quat::from_rotation_x(20f32.to_radians());

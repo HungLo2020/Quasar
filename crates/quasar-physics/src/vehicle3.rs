@@ -80,6 +80,13 @@ pub struct Setup {
     /// How easily it tips over: 1 as in life. With less it leans less in a
     /// bend, and rights itself when it lies on its side or flies; 0 the most.
     pub tipping: f32,
+    /// Whether a wheel holds ahead and to the side with one grip: 1 as in
+    /// life, where one that slides sideways has little left to drive or brake
+    /// with. At 0 it has all its grip for each. Vehicles with more than two
+    /// rows of wheels need less than 1 to keep their drive in a turn, as some
+    /// of their wheels always slide. Tracks have
+    /// [`track_side_grip`](Self::track_side_grip).
+    pub shared_grip: f32,
     /// How well tracks hold the ground sideways, of how well they hold it
     /// ahead. Tracks slide sideways to turn: with less they turn more easily.
     pub track_side_grip: f32,
@@ -99,6 +106,7 @@ impl Default for Setup {
             braking: 12.0,
             rolling: 0.6,
             tipping: 0.4,
+            shared_grip: 1.0,
             track_side_grip: 0.4,
             track_climb: 1.0,
         }
@@ -114,6 +122,7 @@ impl Setup {
             braking: at_least(self.braking, 0.0),
             rolling: at_least(self.rolling, 0.0),
             tipping: within(self.tipping, 0.0, 1.0),
+            shared_grip: within(self.shared_grip, 0.0, 1.0),
             track_side_grip: within(self.track_side_grip, 0.05, 1.0),
             track_climb: within(self.track_climb, 0.0, 4.0),
         }
@@ -717,7 +726,7 @@ impl Vehicle {
         for c in &contacts {
             now.push(c.arm, c.along * c.engine);
         }
-        hold(&mut contacts, &mut now);
+        hold(&mut contacts, &mut now, setup.shared_grip);
         set_upright(&mut now, &step, setup.tipping, load.center);
         let lift = lift(&contacts, &now);
         now.linear += lift.linear;
@@ -1183,8 +1192,9 @@ fn lift(contacts: &[Contact], now: &Moving) -> Both {
     }
 }
 
-/// Pushes by what the ground holds, ahead and to the side.
-fn hold(contacts: &mut [Contact], now: &mut Moving) {
+/// Pushes by what the ground holds, ahead and to the side: out of one grip
+/// where `shared` is 1, and with all of it for each at 0.
+fn hold(contacts: &mut [Contact], now: &mut Moving, shared: f32) {
     for _ in 0..ROUNDS {
         for c in &mut *contacts {
             let off = now.at(c.arm) - c.ground;
@@ -1202,12 +1212,17 @@ fn hold(contacts: &mut [Contact], now: &mut Moving) {
                 c.slip = if c.hold > 0.0 { used / c.hold } else { 0.0 };
             } else {
                 let along = c.engine + c.brake;
-                let wanted = along.hypot(c.across);
+                let both = along.hypot(c.across);
+                let wanted = both * shared + along.abs().max(c.across.abs()) * (1.0 - shared);
                 c.slip = if c.hold > 0.0 { wanted / c.hold } else { 0.0 };
-                if wanted > c.hold {
-                    let part = c.hold / wanted;
-                    c.brake = along * part - c.engine;
-                    c.across *= part;
+                if both > c.hold {
+                    let held = |push: f32| {
+                        let alone = push.clamp(-c.hold, c.hold);
+                        push * (c.hold / both) * shared + alone * (1.0 - shared)
+                    };
+                    let (along, across) = (held(along), held(c.across));
+                    c.brake = along - c.engine;
+                    c.across = across;
                 }
             }
             let push = c.along * (c.brake - old_brake) + c.side * (c.across - old_across);

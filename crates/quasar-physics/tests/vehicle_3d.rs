@@ -1129,3 +1129,68 @@ fn stairs_never_stop_it() {
         }
     }
 }
+
+/// Full throttle and full lock for 4 seconds: how much faster it got, and how
+/// far it turned, in degrees.
+fn turns(mut vehicle: Vehicle, shared_grip: f32, brake: f32) -> (f32, f32) {
+    vehicle.setup.shared_grip = shared_grip;
+    vehicle.setup.acceleration = 12.0;
+    vehicle.setup.braking = 16.0;
+    let mut test = Test::new(vehicle);
+    let start = Vector::new(0.0, 0.0, -10.0);
+    test.world.bodies[test.body].set_linvel(start, true);
+    let mut turned = 0.0;
+    let throttle = 1.0 - brake;
+    for _ in 0..240 {
+        let before = test.heading();
+        test.run(Controls::wheels(throttle, 1.0, brake), 1);
+        turned += (test.heading() - before + 540.0).rem_euclid(360.0) - 180.0;
+    }
+    assert!(test.is_upright());
+    (test.body().linvel().length() - 10.0, turned)
+}
+
+#[test]
+fn six_wheels_keep_their_drive_in_a_turn_where_grip_is_not_shared() {
+    let six = || {
+        let mut six = car();
+        for x in [-1.2, 1.2] {
+            six.wheels.push(Wheel {
+                at: Vector::new(x, -0.4, 0.0),
+                ..Wheel::default()
+            });
+        }
+        six
+    };
+    let [shared, half, apart] = [1.0, 0.5, 0.0].map(|shared| turns(six(), shared, 0.0));
+    let four = turns(car(), 0.0, 0.0);
+    let text = format!("{shared:?} {half:?} {apart:?}, with four {four:?}");
+    // It gets about as fast as with four wheels, which all roll.
+    assert!((apart.0 / four.0 - 1.0).abs() < 0.1, "{text}");
+    assert!(shared.0 < apart.0 * 0.7, "{text}");
+    assert!((shared.0..apart.0).contains(&half.0), "{text}");
+    // And still turns.
+    assert!(apart.1 > shared.1 * 0.7, "{text}");
+    // Brakes work as well in a turn as straight ahead.
+    let brakes = [1.0, 0.0].map(|shared| turns(six(), shared, 1.0));
+    assert!(brakes[1].0 < -9.9, "{brakes:?}");
+}
+
+#[test]
+fn shared_grip_changes_nothing_straight_ahead() {
+    let goes = |shared_grip| {
+        let mut vehicle = car();
+        vehicle.setup.shared_grip = shared_grip;
+        let mut test = Test::new(vehicle);
+        test.run(Controls::wheels(1.0, 0.0, 0.0), 120);
+        test.run(Controls::wheels(0.0, 0.0, 1.0), 30);
+        test.at().z
+    };
+    let (shared, apart) = (goes(1.0), goes(0.0));
+    assert!((shared - apart).abs() < 0.01, "{shared} {apart}");
+    assert_eq!(
+        goes(f32::NAN),
+        apart,
+        "nonsense is the nearest that makes sense"
+    );
+}

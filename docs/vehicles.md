@@ -65,6 +65,7 @@ keep their grip.
 | Shorter stopping distance | `Vehicle::braking` |
 | More or less sliding | `Wheel::grip`: 0.3 is ice, 1 a road, 2 a race car (default 1.2) |
 | Slippery ground | `Collider::friction` of the ground, or the [`friction`](block-worlds.md#the-block-file) of a block. A wheel holds in proportion to it: at 0.5, the default, with all its `grip`, and at 0.05 with a tenth |
+| Full drive in a turn with three or more rows of wheels | `Vehicle::shared_grip` = 0. Some of their wheels always slide sideways in a turn. The default, 1, is as in life: a wheel that slides sideways has little grip left for driving and braking |
 | Softer suspension | Lower `Wheel::spring` and `damping`, raise `travel` |
 | Front-, rear- or all-wheel drive | `Wheel::drives` |
 | Tighter turns | `Wheel::steers` in degrees. Negative values on the rear wheels steer them the other way |

@@ -52,6 +52,12 @@ pub struct Vehicle {
     /// How easily it tips over: 1 as in life. With less it leans less in a
     /// bend, and rights itself when it lies on its side or flies; 0 the most.
     pub tipping: f32,
+    /// Whether a wheel holds ahead and to the side with one grip: 1 as in
+    /// life, where one that slides sideways has little left to drive or brake
+    /// with. At 0 it has all its grip for each. Vehicles with more than two
+    /// rows of wheels need less than 1 to keep their drive in a turn. Does
+    /// nothing for `tracks`.
+    pub shared_grip: f32,
     /// It runs on tracks, like a tank: all wheels on a side turn together,
     /// and it steers by turning the two sides at different speeds, on the
     /// spot too. `drives`, `steers` and `brakes` of its wheels do nothing.
@@ -77,6 +83,7 @@ impl Default for Vehicle {
             braking: 12.0,
             rolling: 0.6,
             tipping: 0.4,
+            shared_grip: 1.0,
             tracks: false,
             track_side_grip: 0.4,
             track_climb: 1.0,
