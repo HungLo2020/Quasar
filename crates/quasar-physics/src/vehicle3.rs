@@ -615,6 +615,7 @@ impl Vehicle {
         let sides = wheels.iter().map(|w| w.at.x);
         let (left, right) = sides.fold((f32::MAX, f32::MIN), |(l, r), x| (l.min(x), r.max(x)));
         let step = Step {
+            body: handle,
             h,
             at: place.translation,
             turn,
@@ -641,7 +642,9 @@ impl Vehicle {
         // Standing on the ground.
         let on_tracks = matches!(controls.drive, Drive::Tracks { .. });
         let belts = on_tracks && setup.track_climb > 0.0;
-        let moves = self.without_lift(body.linvel(), body.angvel());
+        let joined = Joined::to(world, handle, h);
+        let load = Load::of(body, joined.as_ref(), &step);
+        let moves = self.without_lift(body.linvel(), body.angvel(), load.center);
         let found: Vec<_> = wheels
             .iter()
             .zip(&self.wheels)
@@ -667,8 +670,6 @@ impl Vehicle {
             }
         }
 
-        let joined = Joined::to(world, handle, h);
-        let load = Load::of(body, joined.as_ref(), &step);
         let mut now = Moving::of(body, joined.as_ref());
         let before = Both {
             linear: now.linear,
@@ -747,21 +748,23 @@ impl Vehicle {
             speed: now.linear.dot(step.forward),
             on_ground: contacts.len() as u32,
             brake: Some(controls.brake),
-            lifted: lift.linear,
+            lifted: lift.linear + lift.angular.cross(load.center),
             tilted: lift.angular,
         };
     }
 
     /// How it moves without what only lifted it in the last step, as far as
     /// that is still there.
-    fn without_lift(&self, linear: Vector, angular: Vector) -> Both {
+    fn without_lift(&self, linear: Vector, angular: Vector, center: Vector) -> Both {
         let without = |goes: Vector, by: Vector| {
             let way = by.normalize_or_zero();
             goes - way * goes.dot(way).clamp(0.0, by.length())
         };
+        let slower = without(angular, self.state.tilted);
+        let goes = without(linear + angular.cross(center), self.state.lifted);
         Both {
-            linear: without(linear, self.state.lifted),
-            angular: without(angular, self.state.tilted),
+            linear: goes - slower.cross(center),
+            angular: slower,
         }
     }
 
@@ -801,6 +804,7 @@ impl Vehicle {
             step.turn.inverse() * (step.middle + load.weighs - step.at),
         );
         let mut contacts = Vec::new();
+        let mut low = None;
         for (i, (w, found)) in wheels.iter().zip(found).enumerate() {
             let state = &mut self.wheels[i].state;
             let Some(g) = found else {
@@ -828,6 +832,22 @@ impl Vehicle {
             let ahead = g.normal.cross(axis).normalize_or(step.forward);
             // `cross` of up and right points ahead.
             let side = ahead.cross(g.normal);
+            // How far an edge took the wheel up in this step.
+            let edge = state.middle.map_or(0.0, |last| {
+                (g.middle - last - ground * step.h).dot(g.normal)
+            });
+            // The springs take as much of it as there is room below the hull,
+            // or that would meet the next stair. The rest takes the vehicle
+            // along, unless it lies on its side. Tracks get up by their belt.
+            let is_upright = step.up.dot(-step.pull.normalize_or_zero()) > UPRIGHT;
+            let rise = if on_tracks || !is_upright || edge < w.radius * 0.01 {
+                g.rise
+            } else {
+                let low = *low.get_or_insert_with(|| underside(world, step.body));
+                let room = low - (w.at.y - w.radius) - g.edge.max(edge);
+                let soft = room.clamp(0.0, w.travel);
+                g.rise.max((g.up + g.rise - soft).min(edge))
+            };
             state.climb = climb(state, &g, ahead, ground * step.h, w.radius);
             state.middle = Some(g.middle);
 
@@ -858,7 +878,7 @@ impl Vehicle {
                 } else {
                     (w.travel - g.up) / step.h
                 },
-                rise: if is_belt { 0.0 } else { g.rise / step.h },
+                rise: if is_belt { 0.0 } else { rise / step.h },
                 weight: weight * step.h,
                 lift: 0.0,
                 engine: 0.0,
@@ -1051,6 +1071,7 @@ impl Load {
 
 /// The body of a vehicle at the start of a step of `h` seconds.
 struct Step {
+    body: RigidBodyHandle,
     h: f32,
     at: Vector,
     turn: Rotation,
@@ -1135,14 +1156,22 @@ fn press(contacts: &mut [Contact], now: &mut Moving, h: f32) {
 /// its springs give way.
 fn lift(contacts: &[Contact], now: &Moving) -> Both {
     let mut goes = Moving { ..*now };
-    let mut lifts = vec![0.0_f32; contacts.len()];
+    if contacts.iter().all(|c| c.rise <= 0.0) {
+        return Both::default();
+    }
+    // The other wheels stay where they are for that, and don't dip.
+    let mut lifts: Vec<_> = contacts
+        .iter()
+        .map(|c| {
+            (
+                c.rise.max((now.at(c.arm) - c.ground).dot(c.normal)),
+                0.0_f32,
+            )
+        })
+        .collect();
     for _ in 0..ROUNDS {
-        for (c, lift) in contacts
-            .iter()
-            .zip(&mut lifts)
-            .filter(|(c, _)| c.rise > 0.0)
-        {
-            let off = c.rise - (goes.at(c.arm) - c.ground).dot(c.normal);
+        for (c, (rise, lift)) in contacts.iter().zip(&mut lifts) {
+            let off = *rise - (goes.at(c.arm) - c.ground).dot(c.normal);
             let to = (*lift + off / goes.gives(c.arm, c.normal)).max(0.0);
             goes.push(c.arm, c.normal * (to - *lift));
             *lift = to;
@@ -1230,6 +1259,7 @@ fn push(
 }
 
 /// What is under a wheel, or under the belt around it.
+#[derive(Clone)]
 struct Ground {
     collider: ColliderHandle,
     point: Vector,
@@ -1239,6 +1269,8 @@ struct Ground {
     up: f32,
     /// How much further than its spring gives way.
     rise: f32,
+    /// How high this is over the lowest ground below the wheel.
+    edge: f32,
     middle: Vector,
     /// How far the step takes the wheel to get there.
     shift: Vector,
@@ -1306,6 +1338,16 @@ fn climb(state: &WheelState, g: &Ground, ahead: Vector, carried: Vector, radius:
     state.climb + ((up / along).clamp(-STEEPEST, STEEPEST) - state.climb) * part
 }
 
+/// How low the hull goes, on the vehicle's own Y axis.
+fn underside(world: &PhysicsWorld, body: RigidBodyHandle) -> f32 {
+    let colliders = world.bodies.get(body).map_or(&[][..], |b| b.colliders());
+    let hulls = colliders.iter().filter_map(|c| world.colliders.get(*c));
+    hulls
+        .filter(|c| !c.is_sensor() && c.is_enabled())
+        .filter_map(|c| Some(c.shape().compute_aabb(c.position_wrt_parent()?).mins.y))
+        .fold(f32::MAX, f32::min)
+}
+
 /// Whether the ground is still where the wheel stood on it.
 fn is_there(world: &PhysicsWorld, filter: QueryFilter<'_>, w: &Wheel, up: Vector) -> bool {
     const ROOM: f32 = 0.02;
@@ -1361,6 +1403,7 @@ fn find_ground(
             middle: top - up * down,
             shift: Vector::ZERO,
             rise: 0.0,
+            edge: 0.0,
             belt: None,
         })
     };
@@ -1384,11 +1427,12 @@ fn find_ground(
         let along = along * radius;
         let under = (radius * radius - along * along).sqrt();
         let from = top + ahead * along + right * (across * w.width);
-        cast(from, across, under).filter(|g| g.up >= -travel)
+        cast(from, across, under)
     };
-    let height = |g: &Option<Ground>| g.as_ref().map_or(-travel, |g| g.up);
+    let height = |g: &Option<Ground>| g.as_ref().map_or(-travel, |g| g.up.max(-travel));
     let found = FEELERS.map(|(along, across)| feel(along, across));
-    let below = found[0].as_ref().map_or(level, |g| g.normal);
+    let near = found[0].as_ref().filter(|g| g.up >= -travel);
+    let below = near.map_or(level, |g| g.normal);
     let highest = (0..FEELERS.len())
         .reduce(|a, b| {
             if height(&found[b]) > height(&found[a]) {
@@ -1404,7 +1448,7 @@ fn find_ground(
     let inner = highest.saturating_sub(2);
     let mut off = FEELERS[inner].0;
     let is_edge = highest > 0 && height(&found[highest]) > height(&found[inner]) + radius * 0.1;
-    let mut best = found.into_iter().nth(highest).flatten();
+    let mut best = found[highest].clone().filter(|g| g.up >= -travel);
     for _ in 0..if is_edge { 4 } else { 0 } {
         let middle = (on + off) * 0.5;
         let g = feel(middle, across);
@@ -1413,6 +1457,10 @@ fn find_ground(
         } else {
             off = middle;
         }
+    }
+    if let Some(best) = &mut best {
+        let over = |g: &Ground| (best.point - g.point).dot(best.normal);
+        best.edge = found.iter().flatten().map(over).fold(0.0, f32::max);
     }
     let Some(belt) = belt.filter(|_| level.dot(up) > UPRIGHT) else {
         return best.map(|b| b.within(travel));
@@ -1470,6 +1518,6 @@ const FEELERS: [(f32, f32); 9] = [
     (-0.5, 0.0),
     (0.71, -0.4),
     (-0.71, 0.4),
-    (0.87, 0.0),
-    (-0.87, 0.0),
+    (0.98, 0.0),
+    (-0.98, 0.0),
 ];

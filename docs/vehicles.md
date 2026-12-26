@@ -82,11 +82,15 @@ A wheel rolls over steps up to about its radius, at full speed. The vehicle
 loses only the speed that lifting its weight costs, as on a slope of the same
 height. Its nose goes up about as steeply as its wheels stand on the step.
 
-Wheels feel an edge one tick ahead and lift the vehicle over it in time. Where
-an edge is higher than `Wheel::travel`, they lift it by the rest at once, and
-without throwing it up. If a vehicle still stops dead at a step, its collider hit
-it, because it is lower than the step or reaches further ahead than the wheels.
-Leave room below the collider, or put the wheels closer to the ends.
+Wheels feel an edge one tick ahead and lift the vehicle over it in time. The springs
+take as much of an edge as there is room below the collider. The rest lifts the body
+together with the wheel, without throwing it, so that its front clears the next stair.
+That takes only a tick or two, so for a softer ride over high edges leave more room, or
+let the camera follow smoothly.
+
+If a vehicle still stops dead at a step, its collider hit it,
+because it is lower than the step or reaches further ahead than the wheels. Leave
+room below the collider, or put the wheels closer to the ends.
 
 ## Loads and trailers
 

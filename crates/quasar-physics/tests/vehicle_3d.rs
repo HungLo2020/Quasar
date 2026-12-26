@@ -1021,3 +1021,111 @@ fn a_step_higher_than_its_wheels_climb_stops_it() {
         }
     }
 }
+
+/// A light car with wheels of radius 0.5 at full throttle up 8 stairs, each
+/// `high` and `deep`. Its hull is `clear` of the ground.
+struct Flight {
+    rate: f32,
+    gravity: f32,
+    room: f32,
+    high: f32,
+    deep: f32,
+    clear: f32,
+    mass: f32,
+}
+
+impl Flight {
+    /// How fast it comes, how slow it gets on the stairs, how fast it is at
+    /// their end, and how far its nose goes up in degrees.
+    fn run(self) -> (f32, f32, f32, f32) {
+        let h = 1.0 / self.rate;
+        let mut config = WorldConfig::default();
+        config.step.fixed_dt = h;
+        let mut world = PhysicsWorld::new(config).unwrap();
+        world.insert(
+            RigidBodyBuilder::fixed().translation(Vector::new(0.0, -0.5, 0.0)),
+            ColliderBuilder::cuboid(10.0, 0.5, 200.0),
+        );
+        for i in 0..8 {
+            let half = (i + 1) as f32 * self.high / 2.0;
+            let deep = if i == 7 { 100.0 } else { self.deep };
+            let at = -(i as f32) * self.deep - deep / 2.0;
+            world.insert(
+                RigidBodyBuilder::fixed().translation(Vector::new(0.0, half, at)),
+                ColliderBuilder::cuboid(10.0, half, deep / 2.0),
+            );
+        }
+        let hull = ColliderBuilder::cuboid(0.5, 0.25, 2.5)
+            .translation(Vector::Y * (self.clear - 0.25))
+            .mass(self.mass);
+        let start = Vector::new(0.0, 0.5, 2.5 + self.room);
+        let body = RigidBodyBuilder::dynamic().translation(start);
+        let (body, _) = world.insert(body.gravity_scale(self.gravity), hull);
+        let wheels = [(-1.0, -2.0), (1.0, -2.0), (-1.0, 2.0), (1.0, 2.0)].map(|(x, z)| Wheel {
+            at: Vector::new(x, 0.0, z),
+            radius: 0.5,
+            width: 0.5,
+            travel: 0.25,
+            spring: 2.01,
+            damping: 0.7,
+            ..Wheel::default()
+        });
+        let setup = Setup {
+            acceleration: 13.3,
+            top_speed: 30.0,
+            ..Setup::default()
+        };
+        let mut car = Vehicle::new(setup, wheels.into());
+        let (mut came, mut least, mut most) = (0.0, f32::MAX, 0.0_f32);
+        for _ in 0..(self.rate * 20.0) as u32 {
+            let controls = Controls::wheels(1.0, 0.0, 0.0);
+            car.drive(&mut world, body, controls, QueryFilter::default(), h);
+            world.step_fixed();
+            let body = &world.bodies[body];
+            let (at, speed) = (body.translation().z, -body.linvel().z);
+            if at > 2.5 {
+                came = speed;
+                continue;
+            }
+            least = least.min(speed);
+            let nose = (body.rotation() * Vector::NEG_Z).y;
+            most = most.max(nose.asin().to_degrees());
+            if at < -8.0 * self.deep - 3.0 {
+                return (came, least, speed, most);
+            }
+        }
+        (came, least, 0.0, most)
+    }
+}
+
+/// Its hull never meets the next stair, wherever it is on the tick before,
+/// as long as it is not lower than the stair.
+#[test]
+fn stairs_never_stop_it() {
+    for (high, clear) in [(0.2, 0.25), (0.35, 0.4), (0.5, 0.5), (0.5, 0.8)] {
+        for deep in [1.0_f32, 1.5, 2.5, 4.0] {
+            // As steep as its wheels stand, and what it leans back.
+            let slope = (high / deep).atan().to_degrees().max(7.0) + 10.0;
+            for (gravity, mass) in [(1.0, 7.0), (2.04, 40.0)] {
+                for rate in [20.0, 30.0, 60.0] {
+                    for i in 0..8 {
+                        let flight = Flight {
+                            rate,
+                            gravity,
+                            room: 0.2 + i as f32 * 0.47,
+                            high,
+                            deep,
+                            clear,
+                            mass,
+                        };
+                        let how = format!("{high} {clear} {deep} {mass} {rate} {i}");
+                        let (came, least, end, most) = flight.run();
+                        let how = format!("{how}: {came} {least} {end} {most}");
+                        assert!(least > came * 0.95 && end > came, "{how}");
+                        assert!(most < slope, "{how}");
+                    }
+                }
+            }
+        }
+    }
+}
