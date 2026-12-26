@@ -34,6 +34,6 @@ pub use spirv::parse_spirv;
 pub use spirv::split_combined_samplers;
 pub use surface::{CompletionPolicy, FrameSurface, Presentation, SurfaceFrame, wait_until_done};
 pub use texels::{TextureRegion, copy_texels, read_texels, write_texels};
-pub use texture::{RenderTarget, TargetInfo, TextureDesc, rgba8_texture, texture_2d};
+pub use texture::{PassFormats, RenderTarget, TargetInfo, TextureDesc, rgba8_texture, texture_2d};
 pub use timing::{FrameReport, GpuStep, GpuStepTimes, GpuSteps, GpuTiming, StepStart, nanos};
 pub use upload::{StagingBatch, grow_buffer, staging_buffer, upload_rgba8};

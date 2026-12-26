@@ -1,5 +1,5 @@
 //! What the game says about its passes: programs, bindings, targets, steps.
-use quasar_frame::{MipFilter, PassSampler};
+use quasar_frame::{MipFilter, PassFormats, PassSampler};
 use vulkanic_gal::naga as ir;
 use vulkanic_gal::*;
 
@@ -218,6 +218,9 @@ pub struct GamePass {
     pub vertices: u32,
     /// What [`vertex`](Self::vertex) was written for.
     pub clip_y: ClipY,
+    /// The render passes that it can draw in while they are open. See
+    /// [`within`](Self::within).
+    pub within: Vec<PassFormats>,
     pub step: PassStep,
 }
 
@@ -257,6 +260,7 @@ impl GamePass {
             outputs: Vec::new(),
             vertices: 3,
             clip_y: ClipY::Up,
+            within: Vec::new(),
             step: PassStep::default(),
         }
     }
@@ -265,6 +269,16 @@ impl GamePass {
         self.vertex = Some(shader);
         self.vertices = vertices;
         self.clip_y = clip_y;
+        self
+    }
+    /// Lets [`GamePasses::record_frame`](super::GamePasses::record_frame) draw
+    /// it into the frame's open render pass if that has these formats. The
+    /// pass draws to the outputs first, in the same order, and may have more
+    /// colors and a depth, which stay as they are. It has one sample per pixel.
+    ///
+    /// Each of them is one more pipeline to compile. Add as many as you need.
+    pub fn within(mut self, formats: PassFormats) -> Self {
+        self.within.push(formats);
         self
     }
     pub fn bind(mut self, group: u32, binding: u32, source: BindingSource) -> Self {

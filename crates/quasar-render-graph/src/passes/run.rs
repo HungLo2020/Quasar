@@ -1,6 +1,30 @@
 //! Using compiled passes: buffers, targets, and recording each frame.
 use super::*;
+use crate::record::{FrameRecorder, OpenPass as FramePass};
 use std::collections::HashSet;
+
+/// Where a run is recorded.
+enum Onto<'a, 'f> {
+    Encoder(&'a mut CommandEncoder),
+    Frame(&'a mut FrameRecorder<'f>),
+}
+
+impl Onto<'_, '_> {
+    /// Ends the pass that the frame has open.
+    fn encoder(&mut self) -> &mut CommandEncoder {
+        match self {
+            Self::Encoder(encoder) => encoder,
+            Self::Frame(frame) => frame.encoder(),
+        }
+    }
+
+    fn open_pass(&self) -> Option<&FramePass> {
+        match self {
+            Self::Encoder(_) => None,
+            Self::Frame(frame) => frame.open_pass(),
+        }
+    }
+}
 
 impl GamePasses {
     pub fn pass_names(&self) -> impl Iterator<Item = &str> {
@@ -124,6 +148,44 @@ impl GamePasses {
         buffers: &[(&str, BufferSlice<'_>)],
         steps: &GpuSteps,
     ) -> GraphicsResult<()> {
+        let onto = Onto::Encoder(encoder);
+        self.record_onto(gpu, onto, size, externals, buffers, steps)
+    }
+
+    /// Like [`record`](Self::record), into a frame, with its
+    /// [steps](FrameRecorder::steps) as in [`record_steps`](Self::record_steps).
+    ///
+    /// If the frame has a render pass open, passes draw into that one instead
+    /// of ending it, and the game goes on in it afterwards. That needs:
+    ///
+    /// * its formats in [`GamePass::within`], and the outputs of the pass as
+    ///   its first textures: give the same views as to
+    ///   [`pass_into`](FrameRecorder::pass_into), without mip levels,
+    /// * a pass that reads none of its textures, clears nothing, makes no mip
+    ///   levels, and writes no storage textures or buffers,
+    /// * a GPU that isn't timed.
+    ///
+    /// All others take a render pass of their own, with the same result.
+    pub fn record_frame(
+        &mut self,
+        frame: &mut FrameRecorder<'_>,
+        size: (u32, u32),
+        externals: &[(&str, &TextureView)],
+        buffers: &[(&str, BufferSlice<'_>)],
+    ) -> GraphicsResult<()> {
+        let (gpu, steps) = (frame.gpu, frame.steps);
+        self.record_onto(gpu, Onto::Frame(frame), size, externals, buffers, steps)
+    }
+
+    fn record_onto(
+        &mut self,
+        gpu: &Gpu,
+        mut onto: Onto<'_, '_>,
+        size: (u32, u32),
+        externals: &[(&str, &TextureView)],
+        buffers: &[(&str, BufferSlice<'_>)],
+        steps: &GpuSteps,
+    ) -> GraphicsResult<()> {
         self.resize(gpu, size)?;
         self.bind_groups.sweep();
         let mut given = Externals {
@@ -176,11 +238,16 @@ impl GamePasses {
             let mut open = None;
             for index in 0..self.passes.len() {
                 if self.passes[index].step.enabled {
-                    self.record_pass(gpu, encoder, index, &given, &mut written, &mut open)?;
-                    if steps.is_timing() {
+                    let timed = steps.is_timing();
+                    if timed {
+                        // Ends the pass that the frame has open.
+                        onto.encoder();
+                    }
+                    self.record_pass(gpu, &mut onto, index, &given, &mut written, &mut open)?;
+                    if timed {
                         open = None;
                         let name = &self.passes[index].name;
-                        steps.end_in(encoder, format_args!("{}: {name}", self.label));
+                        steps.end_in(onto.encoder(), format_args!("{}: {name}", self.label));
                     }
                 }
             }
@@ -188,7 +255,8 @@ impl GamePasses {
         })?
     }
 
-    /// How many render passes the last run took. Steps in a row that draw over
+    /// How many render passes the last run took, without those that the frame
+    /// had open. Steps in a row that draw over
     /// the same targets share one, unless one of them clears a target, makes
     /// mip levels or has storage textures or buffers to write.
     pub fn render_passes(&self) -> u32 {
@@ -211,7 +279,7 @@ impl GamePasses {
     fn record_pass(
         &mut self,
         gpu: &Gpu,
-        encoder: &mut CommandEncoder,
+        onto: &mut Onto<'_, '_>,
         index: usize,
         given: &Externals,
         written: &mut HashSet<TextureRef>,
@@ -227,7 +295,7 @@ impl GamePasses {
             let levels = &target.copies[target.front].levels;
             self.mips.make_views(
                 gpu,
-                encoder,
+                onto.encoder(),
                 target.desc.format,
                 levels,
                 &target.desc.mip_filter,
@@ -314,44 +382,72 @@ impl GamePasses {
             };
             let outputs: Vec<_> = pass.outputs.iter().map(copy).collect();
             let clears = |o: &(TextureRef, Side)| clears.iter().any(|(cleared, _)| cleared == o);
-            let joins = open
-                .as_ref()
-                .is_some_and(|open| open.outputs == outputs && !open.stores && !pass.stores)
-                && !pass.outputs.iter().any(clears);
-            if !joins {
-                // The one before ends here.
-                *open = None;
-                self.render_passes += 1;
+            let clears = pass.outputs.iter().any(clears);
+            let shared = (onto.open_pass())
+                .filter(|_| !clears && !pass.stores)
+                .and_then(|frame| {
+                    let is_read = pass.reads.iter().any(|&(texture, side)| match texture {
+                        TextureRef::Target(i) => {
+                            let target = &self.targets[i];
+                            frame.has(&target.copies[target.index(side)].texture)
+                        }
+                        TextureRef::External(i) => frame.has(external(i).texture()),
+                    });
+                    let ours = attachments.iter().flatten().map(|a| a.view);
+                    let is_first = ours.eq(frame.colors.iter().take(outputs.len()));
+                    let mut within = pass.within.iter();
+                    let made = within.find(|(formats, _)| frame.has_formats(formats));
+                    let (_, pipeline) = made.filter(|_| is_first && !is_read)?;
+                    Some((pipeline, frame.size()?))
+                });
+            let draw = |rp: &mut RenderPass<'_>, pipeline: &RenderPipeline, joins: bool| {
+                if joins {
+                    rp.insert_debug_marker(&pass.name);
+                }
+                rp.set_pipeline(pipeline);
+                for (group, made) in pass.groups.iter().zip(&groups) {
+                    rp.set_bind_group(group.index, made, &[]);
+                }
+                rp.draw(0..*vertices, 0..1);
+            };
+            if let (Some((within, size)), Onto::Frame(frame)) = (shared, &mut *onto) {
+                if let Some(rp) = frame.share_pass(size) {
+                    draw(rp, within, true);
+                }
+            } else {
+                let joins = !clears
+                    && open.as_ref().is_some_and(|open| {
+                        open.outputs == outputs && !open.stores && !pass.stores
+                    });
+                if !joins {
+                    // The one before ends here.
+                    *open = None;
+                    self.render_passes += 1;
+                }
+                let rp = &mut open
+                    .get_or_insert_with(|| OpenPass {
+                        pass: onto
+                            .encoder()
+                            .begin_render_pass(&RenderPassDescriptor {
+                                label: Some(&pass.name),
+                                color_attachments: &attachments,
+                                depth_stencil_attachment: None,
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            })
+                            .forget_lifetime(),
+                        outputs,
+                        stores: pass.stores,
+                    })
+                    .pass;
+                draw(rp, pipeline, joins);
             }
-            let rp = &mut open
-                .get_or_insert_with(|| OpenPass {
-                    pass: encoder
-                        .begin_render_pass(&RenderPassDescriptor {
-                            label: Some(&pass.name),
-                            color_attachments: &attachments,
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        })
-                        .forget_lifetime(),
-                    outputs,
-                    stores: pass.stores,
-                })
-                .pass;
-            if joins {
-                rp.insert_debug_marker(&pass.name);
-            }
-            rp.set_pipeline(pipeline);
-            for (group, made) in pass.groups.iter().zip(&groups) {
-                rp.set_bind_group(group.index, made, &[]);
-            }
-            rp.draw(0..*vertices, 0..1);
         } else {
             *open = None;
         }
         if let Pipeline::Compute(pipeline) = &pass.pipeline {
-            let mut cp = encoder.begin_compute_pass(&ComputePassDescriptor {
+            let mut cp = onto.encoder().begin_compute_pass(&ComputePassDescriptor {
                 label: Some(&pass.name),
                 timestamp_writes: None,
             });
@@ -367,7 +463,7 @@ impl GamePasses {
             // One by one, because they may differ in size.
             self.render_passes += clears.len() as u32;
             for (cleared, clear) in &clears {
-                drop(encoder.begin_render_pass(&RenderPassDescriptor {
+                drop(onto.encoder().begin_render_pass(&RenderPassDescriptor {
                     label: Some(&pass.name),
                     color_attachments: &[attachment(*cleared, Some(clear))],
                     ..Default::default()

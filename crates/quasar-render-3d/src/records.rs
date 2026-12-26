@@ -409,16 +409,6 @@ pub struct RecordPass {
     pub depth: Option<PassDepth>,
 }
 
-/// Attachment formats of a render pass, for drawing into one the game
-/// opened itself ([`RecordRenderer::draw`]).
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct PassFormats {
-    pub colors: Vec<TextureFormat>,
-    pub depth: Option<TextureFormat>,
-    /// Samples per pixel (1: no multisampling).
-    pub samples: u32,
-}
-
 /// What a recording did.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RecordStats {

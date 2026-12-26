@@ -15,6 +15,7 @@ pub(super) struct Origin {
     compute: bool,
     vertices: u32,
     clip_y: ClipY,
+    within: Vec<PassFormats>,
     bindings: Vec<PassBinding>,
     outputs: Vec<PassOutput>,
     /// What is behind each name in the bindings and outputs.
@@ -165,6 +166,7 @@ impl GamePasses {
             compute,
             vertices: pass.vertices,
             clip_y: pass.clip_y,
+            within: pass.within.clone(),
             named: bindings.chain(outputs).collect(),
             bindings: pass.bindings.clone(),
             outputs: pass.outputs.clone(),

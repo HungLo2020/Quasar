@@ -1,6 +1,7 @@
 //! Making the programs and pipelines of a [`RecordRenderer`], on the drawing
 //! thread or apart from it.
-use super::records::{PassFormats, RecordProgram, RecordProgramId, RecordVertices};
+use super::PassFormats;
+use super::records::{RecordProgram, RecordProgramId, RecordVertices};
 use super::*;
 use quasar_frame::{LayoutCache, ProgramBindings, ProgramInterface};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};

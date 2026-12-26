@@ -182,7 +182,11 @@ impl GamePasses {
         samplers: &mut HashMap<PassSampler, Sampler>,
     ) -> GraphicsResult<Pass> {
         if matches!(desc.program, PassProgram::Nothing) {
-            if desc.vertex.is_some() || !desc.bindings.is_empty() || !desc.outputs.is_empty() {
+            if desc.vertex.is_some()
+                || !desc.bindings.is_empty()
+                || !desc.outputs.is_empty()
+                || !desc.within.is_empty()
+            {
                 return Err(error(
                     "a pass without a program has no vertex program, bindings or outputs",
                 ));
@@ -196,6 +200,7 @@ impl GamePasses {
                 images: Vec::new(),
                 blocks: Vec::new(),
                 outputs: Vec::new(),
+                within: Vec::new(),
                 stores: false,
                 step: desc.step,
             };
@@ -306,6 +311,19 @@ impl GamePasses {
         }
         if (1..outputs.len()).any(|i| outputs[..i].contains(&outputs[i])) {
             return Err(error("a pass writes each output once"));
+        }
+        for formats in &desc.within {
+            let own = outputs.iter().map(|(texture, _)| self.format(*texture));
+            if outputs.is_empty()
+                || formats.samples != 1
+                || outputs.len() > formats.colors.len()
+                || !own.zip(&formats.colors).all(|(own, open)| own == *open)
+            {
+                return Err(error(
+                    "a render pass that it draws within has to begin with its outputs \
+                     and have one sample per pixel",
+                ));
+            }
         }
 
         let limits = gpu.device.limits();
@@ -421,7 +439,7 @@ impl GamePasses {
                 })
             })
             .collect();
-        let (groups, pipeline) = validation_scope(gpu, || {
+        let (groups, pipeline, within) = validation_scope(gpu, || {
             let mut groups: Vec<Group> = Vec::new();
             for (index, layout) in (0..).zip(entries.groups()) {
                 if layout.is_empty() {
@@ -453,16 +471,23 @@ impl GamePasses {
                     bind_group_layouts: &layouts,
                     immediate_size: 0,
                 });
-            let pipeline = pipeline(
-                gpu,
-                &desc.name,
-                &layout,
-                &stages,
-                desc.vertices,
-                &color_targets,
-                cache,
-            );
-            (groups, pipeline)
+            let within = desc.within.iter().filter_map(|formats| {
+                let left_alone = formats.colors[outputs.len()..].iter().map(|format| {
+                    Some(ColorTargetState {
+                        format: *format,
+                        blend: None,
+                        write_mask: ColorWrites::empty(),
+                    })
+                });
+                let targets: Vec<_> = color_targets.iter().cloned().chain(left_alone).collect();
+                match pipeline(gpu, &desc, &layout, &stages, &targets, Some(formats), cache) {
+                    Pipeline::Draw(pipeline, _) => Some((formats.clone(), pipeline)),
+                    _ => None,
+                }
+            });
+            let within: Vec<_> = within.collect();
+            let own = pipeline(gpu, &desc, &layout, &stages, &color_targets, None, cache);
+            (groups, own, within)
         })?;
         let pass = Pass {
             name: desc.name,
@@ -474,6 +499,7 @@ impl GamePasses {
             images,
             blocks,
             outputs,
+            within,
             step: desc.step,
         };
         self.check_step(&pass)?;
@@ -553,13 +579,14 @@ fn vs(@builtin(vertex_index) i: u32) -> Out {
 
 fn pipeline(
     gpu: &Gpu,
-    label: &str,
+    pass: &GamePass,
     layout: &PipelineLayout,
     stages: &Stages,
-    vertices: u32,
     targets: &[Option<ColorTargetState>],
+    within: Option<&PassFormats>,
     cache: Option<&PipelineCache>,
 ) -> Pipeline {
+    let label = pass.name.as_str();
     let (vertex, fragment) = match stages {
         Stages::Draw(vertex, fragment) => (vertex, fragment),
         Stages::Compute(stage) => {
@@ -584,7 +611,15 @@ fn pipeline(
             buffers: &[],
         },
         primitive: PrimitiveState::default(),
-        depth_stencil: None,
+        depth_stencil: within
+            .and_then(|open| open.depth)
+            .map(|format| DepthStencilState {
+                format,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
         multisample: Default::default(),
         fragment: Some(FragmentState {
             module: &fragment.module,
@@ -595,5 +630,5 @@ fn pipeline(
         multiview_mask: None,
         cache,
     });
-    Pipeline::Draw(pipeline, vertices)
+    Pipeline::Draw(pipeline, pass.vertices)
 }

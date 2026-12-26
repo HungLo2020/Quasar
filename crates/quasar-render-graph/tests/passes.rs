@@ -807,6 +807,117 @@ fn steps_over_the_same_targets_share_a_render_pass() {
 
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
+fn steps_draw_into_the_frames_open_pass() {
+    let gpu = Gpu::headless().unwrap();
+    let depth_format = TextureFormat::Depth32Float;
+    let normal_format = TextureFormat::Bgra8Unorm;
+    let formats = PassFormats {
+        colors: vec![RGBA8, normal_format],
+        depth: Some(depth_format),
+        samples: 1,
+    };
+    let add = |name: &str| {
+        GamePass::new(name, wgsl("return vec4(0.25, 0.0, 0.0, 0.0);"))
+            .blended_over("out", BLEND_ADD)
+            .within(formats.clone())
+    };
+    let desc = GamePassesDesc {
+        name: "fades".into(),
+        targets: vec![PassTarget::new("mask", RGBA8)],
+        externals: vec![
+            PassExternal::new("out", RGBA8),
+            PassExternal::new("in", RGBA8),
+        ],
+        passes: vec![add("a"), add("b")],
+        ..Default::default()
+    };
+    // Reads `in`, and adds what it finds.
+    let read = || {
+        let mut read = show("in", Side::Front);
+        read.outputs = add("").outputs;
+        read.within(formats.clone())
+    };
+    // The picture and how many passes of their own the steps took.
+    let run = |change: &dyn Fn(&mut Vec<GamePass>), with_normals: bool, reads_out: bool| {
+        let mut desc = desc.clone();
+        change(&mut desc.passes);
+        let mut passes = GamePasses::new(&gpu, desc).unwrap();
+        let [out, other] = [0, 1].map(|_| texture(&gpu, RGBA8));
+        let (normals, depth) = (texture(&gpu, normal_format), texture(&gpu, depth_format));
+        let [out_view, other_view, normals_view, depth_view] =
+            [&out, &other, &normals, &depth].map(view);
+        fill(&gpu, &other, color(0.0, 0.0, 0.5, 0.0));
+        let read = if reads_out { &out_view } else { &other_view };
+        let snapshot = RenderSnapshot::new(0);
+        let record = |frame: &mut FrameRecorder<'_>| {
+            let blue = Some(color(0.0, 0.0, 0.25, 1.0));
+            let green = Some(color(0.0, 1.0, 0.0, 1.0));
+            let mut colors = vec![(&out_view, green)];
+            if with_normals {
+                colors.push((&normals_view, blue));
+            }
+            // What the game sets doesn't count for the steps.
+            let pass = frame.clear_into(&colors, Some((&depth_view, Some(0.5))));
+            pass.set_scissor_rect(0, 0, 1, 1);
+            pass.set_viewport(0.0, 0.0, 1.0, 1.0, 0.0, 1.0);
+            let views = [("out", &out_view), ("in", read)];
+            passes.record_frame(frame, SIZE, &views, &[])?;
+            // The game goes on.
+            let colors: Vec<_> = colors.iter().map(|(view, _)| *view).collect();
+            frame.pass_into(&colors, Some(&depth_view), SIZE);
+            Ok(())
+        };
+        let work = validation_scope(&gpu, || {
+            FrameRecorder::without_target(&gpu, &snapshot, record)
+        });
+        gpu.queue.submit(work.unwrap().unwrap().commands);
+        gpu.wait().unwrap();
+        if with_normals {
+            let stay = pixel(&gpu, &normals, 3, 3);
+            assert_eq!(stay, [0, 0, 64, 255], "the normals stay");
+        }
+        (pixel(&gpu, &out, 3, 3), passes.render_passes())
+    };
+    let as_it_is = |_: &mut Vec<GamePass>| {};
+    let drawn = [128, 255, 0, 255];
+    assert_eq!(run(&as_it_is, true, false), (drawn, 0));
+    // A step that isn't made for the pass takes one of its own, and those
+    // after it join that.
+    assert_eq!(run(&as_it_is, false, false), (drawn, 1));
+    assert_eq!(run(&|p| p[0].within.clear(), true, false), (drawn, 1));
+    assert_eq!(run(&|p| p[1].within.clear(), true, false), (drawn, 1));
+    // So does one that clears.
+    let clears = |p: &mut Vec<GamePass>| {
+        p[0] = add("a").clear_side("out", Side::Front, color(0.0, 0.0, 1.0, 1.0));
+    };
+    assert_eq!(run(&clears, true, false), ([128, 0, 255, 255], 1));
+    // One that draws to something else.
+    let elsewhere = |p: &mut Vec<GamePass>| {
+        let mut other = add("mask");
+        other.outputs[0].name = "mask".into();
+        p.insert(1, other);
+    };
+    assert_eq!(run(&elsewhere, true, false), (drawn, 2));
+    // It may read any texture that the pass doesn't draw to.
+    assert_eq!(
+        run(&|p| p[1] = read(), true, false),
+        ([64, 255, 128, 255], 0)
+    );
+
+    // Only passes that begin with the outputs can be drawn in.
+    let wrong = |change: &dyn Fn(&mut PassFormats)| {
+        let mut desc = desc.clone();
+        change(&mut desc.passes[0].within[0]);
+        GamePasses::new(&gpu, desc).is_err()
+    };
+    assert!(!wrong(&|_| {}));
+    assert!(wrong(&|formats| formats.colors.reverse()));
+    assert!(wrong(&|formats| formats.colors.clear()));
+    assert!(wrong(&|formats| formats.samples = 4));
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
 fn a_step_needs_no_program() {
     let gpu = Gpu::headless().unwrap();
     let red = color(1.0, 0.0, 0.0, 1.0);

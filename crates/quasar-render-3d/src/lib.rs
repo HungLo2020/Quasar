@@ -100,13 +100,13 @@ pub use props::{
     PropPassOptions, PropRenderer, PropSet, PropShading, PropStats, PropView,
 };
 pub(crate) use quasar_frame::validation_scope as checked;
-pub use quasar_frame::{BindingKind, PassSampler, ProgramBindings};
+pub use quasar_frame::{BindingKind, PassFormats, PassSampler, ProgramBindings};
 use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget, bind_entries, error, texture_2d};
 /// Shared math types and conventions (re-exported for convenience).
 pub use quasar_math;
 pub use records::{
-    PassDepth, PassFormats, RecordBatch, RecordDraw, RecordPass, RecordProgram, RecordProgramId,
-    RecordRenderer, RecordStats, RecordVertices,
+    PassDepth, RecordBatch, RecordDraw, RecordPass, RecordProgram, RecordProgramId, RecordRenderer,
+    RecordStats, RecordVertices,
 };
 pub use scene_target::{SCENE_FORMAT, SceneTarget};
 pub use screen::{EdgeSettings, GodRaySource, GodRays, ScreenEffects};

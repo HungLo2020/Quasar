@@ -100,7 +100,7 @@ pub use desc::{
     PassBuffer, PassClear, PassExternal, PassOutput, PassProgram, PassShader, PassStep, PassTarget,
     ShaderCode, Side, TargetSize,
 };
-pub use quasar_frame::PassSampler;
+pub use quasar_frame::{PassFormats, PassSampler};
 
 /// A target or an external, by index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -260,6 +260,8 @@ struct Pass {
     images: Vec<Image>,
     blocks: Vec<Block>,
     outputs: Vec<(TextureRef, Side)>,
+    /// For drawing in passes that are open, see [`GamePass::within`].
+    within: Vec<(PassFormats, RenderPipeline)>,
     /// Whether it uses storage textures, or writes to buffers.
     stores: bool,
     step: PassStep,

@@ -53,6 +53,16 @@ impl TargetInfo {
         (self.width, self.height)
     }
 }
+/// The formats of a render pass's attachments. Pipelines that draw into a pass
+/// which is open have to be made for them.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct PassFormats {
+    pub colors: Vec<TextureFormat>,
+    pub depth: Option<TextureFormat>,
+    /// Samples per pixel (1: no multisampling).
+    pub samples: u32,
+}
+
 /// What a texture is made from. [`new`](Self::new) describes a flat one that
 /// is written once and sampled, and the other functions change that.
 ///

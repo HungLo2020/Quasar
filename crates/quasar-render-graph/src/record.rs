@@ -3,7 +3,7 @@
 use crate::RenderSnapshot;
 use quasar_frame::{
     CompletionPolicy, FrameReport, FrameSurface, Gpu, GpuStepTimes, GpuSteps, GraphicsResult,
-    RenderTarget, StepStart, SurfaceFrame, TargetInfo, nanos,
+    PassFormats, RenderTarget, StepStart, SurfaceFrame, TargetInfo, nanos,
 };
 use std::{fmt::Display, time::Instant};
 use vulkanic_gal::*;
@@ -19,16 +19,51 @@ enum Image {
 }
 
 /// A pass that the next feature may go on with.
-struct OpenPass {
+pub(crate) struct OpenPass {
     pass: RenderPass<'static>,
-    colors: Vec<TextureView>,
-    depth: Option<TextureView>,
+    pub(crate) colors: Vec<TextureView>,
+    pub(crate) depth: Option<TextureView>,
 }
 
 impl OpenPass {
     fn draws_to(&self, colors: &[&TextureView], depth: Option<&TextureView>) -> bool {
         self.colors.iter().eq(colors.iter().copied()) && self.depth.as_ref() == depth
     }
+
+    fn textures(&self) -> impl Iterator<Item = &Texture> {
+        let views = self.colors.iter().chain(&self.depth);
+        views.map(TextureView::texture)
+    }
+
+    /// Whether it draws to any part of `texture`.
+    pub(crate) fn has(&self, texture: &Texture) -> bool {
+        self.textures().any(|t| t == texture)
+    }
+
+    /// `None` if a view may be of a smaller level, which it doesn't tell.
+    pub(crate) fn size(&self) -> Option<(u32, u32)> {
+        let texture = self.textures().next()?;
+        (texture.mip_level_count() == 1).then(|| (texture.width(), texture.height()))
+    }
+
+    pub(crate) fn has_formats(&self, formats: &PassFormats) -> bool {
+        let format = |view: &TextureView| view.texture().format();
+        let samples = self.textures().next().map(Texture::sample_count);
+        self.colors
+            .iter()
+            .map(format)
+            .eq(formats.colors.iter().copied())
+            && self.depth.as_ref().map(format) == formats.depth
+            && samples == Some(formats.samples)
+    }
+}
+
+/// The state that a feature finds in a pass.
+fn reset(pass: &mut RenderPass<'_>, (width, height): (u32, u32)) {
+    pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+    pass.set_scissor_rect(0, 0, width, height);
+    pass.set_stencil_reference(0);
+    pass.set_blend_constant(Color::TRANSPARENT);
 }
 
 /// Clears with the value, or keeps what is there.
@@ -312,7 +347,7 @@ impl<'f> FrameRecorder<'f> {
         &mut self,
         colors: &[&TextureView],
         depth: Option<&TextureView>,
-        (width, height): (u32, u32),
+        size: (u32, u32),
     ) -> &mut RenderPass<'static> {
         if self
             .pass
@@ -328,12 +363,23 @@ impl<'f> FrameRecorder<'f> {
         let inherited = std::mem::take(&mut self.inherited);
         let pass = &mut self.pass.as_mut().expect("just opened").pass;
         if inherited {
-            pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
-            pass.set_scissor_rect(0, 0, width, height);
-            pass.set_stencil_reference(0);
-            pass.set_blend_constant(Color::TRANSPARENT);
+            reset(pass, size);
         }
         pass
+    }
+
+    /// The pass that is open.
+    pub(crate) fn open_pass(&self) -> Option<&OpenPass> {
+        self.pass.as_ref()
+    }
+
+    /// The open pass, for someone who draws in between: both they and those
+    /// after them find its state as in a new one.
+    pub(crate) fn share_pass(&mut self, size: (u32, u32)) -> Option<&mut RenderPass<'static>> {
+        self.inherited = true;
+        let pass = &mut self.pass.as_mut()?.pass;
+        reset(pass, size);
+        Some(pass)
     }
 
     /// A new pass into textures of the game that starts by clearing those

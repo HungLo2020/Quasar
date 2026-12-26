@@ -508,6 +508,45 @@ target, makes mip levels, uses storage textures or writes to a buffer.
 To find out how long each step takes on the graphics card, use `record_steps`, see
 [Times of single passes](profiling.md#times-of-single-passes).
 
+### Steps in a render pass of the frame
+
+A feature often draws a step or two between draws that go into the frame's own color
+and depth: a fade, or fog over the distance. `record_frame` draws them into the render
+pass that is already open there, so that the graphics card doesn't store and load the
+whole picture in between. Tell each step with `within` what that pass draws to:
+
+<!-- sample: let (mut desc, frame, size): (quasar::render_graph::passes::GamePassesDesc, &mut quasar::render_graph::FrameRecorder<'_>, (u32, u32)) = todo!(); let (gpu, color, depth): (&quasar::frame::Gpu, quasar::gal::TextureView, quasar::gal::TextureView) = todo!(); -->
+```rust
+use quasar::gal::TextureFormat;
+use quasar::render_graph::passes::{GamePasses, PassFormats};
+
+let open = PassFormats {
+    colors: vec![TextureFormat::Rgba16Float],
+    depth: Some(TextureFormat::Depth32Float),
+    samples: 1,
+};
+for pass in &mut desc.passes {
+    pass.within = vec![open.clone()];
+}
+let mut fades = GamePasses::new(gpu, desc)?;
+
+// In `record`, every frame:
+frame.pass_into(&[&color], Some(&depth), size); // The scene.
+fades.record_frame(frame, size, &[("frame", &color)], &[])?;
+frame.pass_into(&[&color], Some(&depth), size); // Goes on in the same pass.
+```
+
+The pass may have more textures than the step draws to, such as the depth here. They
+stay as they are. A step gets a render pass of its own, with the same result, if
+
+- the open pass has other formats, or doesn't begin with the views the step draws to
+- the step reads a texture that the pass draws to, its depth included
+- the step clears something, makes mip levels, or writes storage textures or buffers
+- the textures have mip levels, or the [GPU is timed](profiling.md#times-of-single-passes)
+
+`render_passes` doesn't count the steps drawn this way, so 0 means that all of them were.
+Each entry of `within` is one more pipeline to compile in `GamePasses::new`.
+
 ### Mistakes in a list
 
 A pass may list bindings its shader doesn't use. A shader that uses a binding
@@ -779,6 +818,7 @@ impl RenderFeature for Stars {
 | `color_pass` | The same without the depth, such as a HUD |
 | `pass_into` | Drawing over textures of yours, such as a G-buffer |
 | `clear_into` | The same in a new pass that first clears the textures you give a value |
+| `GamePasses::record_frame` | [Your own passes](#steps-in-a-render-pass-of-the-frame), in the open pass where they can be |
 | `encoder` | Uploads, compute and passes with other settings |
 | `push` | Command buffers you already have |
 
