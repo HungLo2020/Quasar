@@ -34,6 +34,82 @@ mod x11 {
         }
     }
 
+    /// Keeps the graphics card busy for some milliseconds, if the snapshot
+    /// says so.
+    struct Slow;
+
+    impl RenderFeature for Slow {
+        fn name(&self) -> &str {
+            "slow"
+        }
+        fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+            if frame.snapshot.contains::<Slow>() {
+                let buffer = frame.gpu.device.create_buffer(&BufferDescriptor {
+                    label: None,
+                    size: 32 << 20,
+                    usage: BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let mut encoder = frame.gpu.encoder("slow");
+                for _ in 0..8 {
+                    encoder.clear_buffer(&buffer, 0, None);
+                }
+                frame.push(vec![encoder.finish()]);
+            }
+            Ok(FeatureStats::default())
+        }
+    }
+
+    fn is_done(device: &Device, submission: &SubmissionIndex) -> bool {
+        let now = PollType::Wait {
+            submission_index: Some(submission.clone()),
+            timeout: Some(std::time::Duration::ZERO),
+        };
+        device.poll(now).is_ok()
+    }
+
+    /// Whether each `submit` waits until the graphics card has only
+    /// `limit` frames left, also when frames fail or have no window.
+    fn limits_unfinished(thread: &mut SubmitThread, limit: u32) -> GraphicsResult<()> {
+        let (size, _) = thread.surface().unwrap();
+        thread.set_presentation(Presentation {
+            mode: PresentMode::AutoNoVsync,
+            own_thread: true,
+            unfinished: Some(limit),
+            ..Presentation::default()
+        })?;
+        let mut submissions = Vec::new();
+        for frame in 0..12 {
+            let mut snapshot = OwnedSnapshot::new(frame);
+            snapshot.insert(Slow);
+            match frame {
+                4 => _ = snapshot.insert(Fail),
+                6 => thread.resize(0, 0)?,
+                8 => thread.resize(size.0, size.1)?,
+                _ => {}
+            }
+            thread.submit(snapshot, false)?;
+            if thread.pending() > limit as usize {
+                let result = thread.try_result().expect("the frame is submitted");
+                let finished = frame - u64::from(limit);
+                assert_eq!(result.is_err(), finished == 4);
+                submissions.push(result.ok().and_then(|r| r.report.submission));
+                assert_eq!(
+                    submissions.last().unwrap().is_none(),
+                    [4, 6, 7].contains(&finished),
+                    "{finished}"
+                );
+            }
+            for submission in submissions.iter().flatten() {
+                assert!(is_done(thread.device().0, submission), "{limit}: {frame}");
+            }
+        }
+        while thread.pending() > 0 {
+            thread.wait_result()?;
+        }
+        Ok(())
+    }
+
     /// Draws to the window, and fails when the snapshot says so.
     struct Window;
 
@@ -127,7 +203,7 @@ mod x11 {
             let modes = surface.present_modes(&gpu);
             let mut thread = SubmitThread::spawn(gpu, Output::Surface(surface), |_| {
                 let mut composer = Composer::new();
-                composer.add(0, Offscreen(None)).add(1, Window);
+                composer.add(0, Offscreen(None)).add(1, Window).add(2, Slow);
                 Ok(composer)
             })?;
             let size = thread.surface().unwrap().0;
@@ -135,6 +211,7 @@ mod x11 {
                 mode,
                 latency,
                 own_thread,
+                unfinished: None,
             };
             let changes = [
                 wanted(PresentMode::Fifo, 1, false),
@@ -150,6 +227,10 @@ mod x11 {
                     assert!(thread.wait_result()?.presented, "{change:?}");
                 }
             }
+            for limit in [2, 0, 1] {
+                limits_unfinished(&mut thread, limit)?;
+            }
+            thread.set_presentation(changes[3])?;
             let (gpu, output, _) = thread.finish()?;
             let Output::Surface(mut surface) = output else {
                 unreachable!()

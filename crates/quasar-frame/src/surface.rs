@@ -5,6 +5,7 @@ use crate::{
     nanos, texture_2d, timing,
 };
 use std::{
+    collections::VecDeque,
     fmt,
     sync::{
         Arc,
@@ -39,6 +40,16 @@ pub struct Presentation {
     /// a composer with a post-process. It is no use with vsync, or when the
     /// graphics card is the slow part.
     pub own_thread: bool,
+    /// How many frames the graphics card may still have to finish when the
+    /// game goes on to its next one; `None` for no limit. Where the graphics
+    /// card is the slow part, a limit of 1 or 2 keeps the frames evenly spaced
+    /// and the game quick to answer. 0 costs frames a second.
+    /// [`Self::latency`] only counts frames that wait to be shown.
+    ///
+    /// [`FrameSurface::present`] waits for that after it has submitted a
+    /// frame, so read the player's input after it. With a submit thread, its
+    /// `submit` waits instead, in the thread that makes the frames.
+    pub unfinished: Option<u32>,
 }
 impl Default for Presentation {
     fn default() -> Self {
@@ -46,6 +57,7 @@ impl Default for Presentation {
             mode: PresentMode::AutoVsync,
             latency: 3,
             own_thread: false,
+            unfinished: None,
         }
     }
 }
@@ -58,6 +70,16 @@ impl Presentation {
         };
         Self { mode, ..self }
     }
+}
+
+/// Waits until the graphics card has finished a submission, such as
+/// [`FrameReport::submission`], and all before it. Fails after 30 seconds.
+pub fn wait_until_done(device: &Device, submission: SubmissionIndex) -> GraphicsResult<()> {
+    let wait = PollType::Wait {
+        submission_index: Some(submission),
+        timeout: Some(std::time::Duration::from_secs(30)),
+    };
+    device.poll(wait).map(|_| ()).map_err(error)
 }
 
 /// `mode`, or the closest that a surface with `modes` always takes.
@@ -220,6 +242,9 @@ pub struct FrameSurface {
     recreate: SurfaceFactory,
     size: (u32, u32),
     own_thread: bool,
+    unfinished: Option<u32>,
+    /// The last frames, oldest first, while `unfinished` limits them.
+    submitted: VecDeque<SubmissionIndex>,
     dirty: bool,
     /// Whether frames get a depth texture, and the one they get.
     with_depth: bool,
@@ -306,6 +331,7 @@ impl FrameSurface {
             mode,
             latency,
             own_thread,
+            unfinished,
         } = Presentation::default();
         config.present_mode = mode;
         config.desired_maximum_frame_latency = latency;
@@ -319,6 +345,8 @@ impl FrameSurface {
             }),
             size: (width, height),
             own_thread,
+            unfinished,
+            submitted: VecDeque::new(),
             dirty: true,
             with_depth: true,
             depth: None,
@@ -367,6 +395,7 @@ impl FrameSurface {
         self.config.present_mode = closest(wanted.mode, &self.present_modes(gpu));
         self.config.desired_maximum_frame_latency = wanted.latency.max(1);
         self.own_thread = wanted.own_thread;
+        self.unfinished = wanted.unfinished;
         self.reconfigure(gpu)?;
         if !self.own_thread {
             self.presenter = None;
@@ -379,6 +408,7 @@ impl FrameSurface {
             mode: self.config.present_mode,
             latency: self.config.desired_maximum_frame_latency,
             own_thread: self.own_thread,
+            unfinished: self.unfinished,
         }
     }
     /// The modes that the surface has, for a settings menu. The two automatic
@@ -414,6 +444,17 @@ impl FrameSurface {
         }
         let depth = self.depth.as_ref();
         Ok(depth.map(|t| t.create_view(&Default::default())))
+    }
+    /// Counts a frame that was submitted, and returns the one that the
+    /// graphics card has to finish before the next.
+    fn limit_unfinished(&mut self, frame: &SubmissionIndex) -> Option<SubmissionIndex> {
+        let Some(limit) = self.unfinished else {
+            self.submitted.clear();
+            return None;
+        };
+        self.submitted.push_back(frame.clone());
+        let over = self.submitted.len().checked_sub(limit as usize)?;
+        self.submitted.drain(..over).next_back()
     }
     /// Whether it waits for the screen.
     pub fn vsync(&self) -> bool {
@@ -591,17 +632,15 @@ impl FrameSurface {
             gpu.queue.present(frame.texture);
         }
         let presented = Instant::now();
-        match policy {
-            _ if has_presenter => {}
-            CompletionPolicy::Wait => {
-                gpu.device
-                    .poll(PollType::Wait {
-                        submission_index: Some(index),
-                        timeout: Some(std::time::Duration::from_secs(30)),
-                    })
-                    .map_err(error)?;
-            }
-            CompletionPolicy::Poll => {
+        let wait_for = match policy {
+            CompletionPolicy::Wait => Some(index.clone()),
+            CompletionPolicy::Poll => self.limit_unfinished(&index),
+        };
+        let blocking_waits = u64::from(wait_for.is_some());
+        match wait_for {
+            Some(frame) => wait_until_done(&gpu.device, frame)?,
+            None if has_presenter => {}
+            None => {
                 gpu.device.poll(PollType::Poll).map_err(error)?;
             }
         }
@@ -614,7 +653,8 @@ impl FrameSurface {
         Ok(FrameReport {
             gpu_timing,
             gpu_frame_nanos,
-            blocking_waits: u64::from(policy == CompletionPolicy::Wait),
+            blocking_waits,
+            submission: Some(index),
             submit_nanos: nanos(submitted - started) + early_nanos,
             present_nanos,
             acquire_nanos: frame.acquire_nanos,

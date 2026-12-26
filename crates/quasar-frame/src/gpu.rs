@@ -236,9 +236,10 @@ pub fn record_and_submit(
     let index = gpu.queue.submit(commands);
     let submitted = Instant::now();
     Ok((
-        index,
+        index.clone(),
         FrameReport {
             gpu_timing,
+            submission: Some(index),
             prepare_nanos: nanos(prepared - started),
             submit_nanos: nanos(submitted - prepared),
             cpu_frame_nanos: nanos(submitted - started),

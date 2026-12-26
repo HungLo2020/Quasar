@@ -37,6 +37,9 @@ pub struct FrameReport {
     pub gpu_frame_nanos: Option<u64>,
     /// Raw timestamps behind [`Self::gpu_frame_nanos`].
     pub gpu_timing: Option<GpuTiming>,
+    /// The frame's last submission, for
+    /// [`wait_until_done`](crate::wait_until_done).
+    pub submission: Option<SubmissionIndex>,
 }
 
 pub fn nanos(duration: std::time::Duration) -> u64 {

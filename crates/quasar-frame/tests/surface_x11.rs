@@ -19,6 +19,32 @@ mod x11 {
         own_thread: bool,
     }
 
+    fn is_done(device: &Device, submission: &SubmissionIndex) -> bool {
+        let now = PollType::Wait {
+            submission_index: Some(submission.clone()),
+            timeout: Some(std::time::Duration::ZERO),
+        };
+        device.poll(now).is_ok()
+    }
+
+    /// Work that takes the graphics card some milliseconds.
+    fn slow(gpu: &Gpu, target: &RenderTarget) -> GraphicsResult<Vec<CommandBuffer>> {
+        let size = 32 << 20;
+        let buffer = gpu.device.create_buffer(&BufferDescriptor {
+            label: None,
+            size,
+            usage: BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.encoder("slow");
+        for _ in 0..8 {
+            encoder.clear_buffer(&buffer, 0, None);
+        }
+        let mut commands = vec![encoder.finish()];
+        commands.extend(clear(gpu, target)?);
+        Ok(commands)
+    }
+
     fn clear(gpu: &Gpu, target: &RenderTarget) -> GraphicsResult<Vec<CommandBuffer>> {
         let mut encoder = gpu.encoder("clear");
         drop(encoder.begin_render_pass(&RenderPassDescriptor {
@@ -148,6 +174,35 @@ mod x11 {
                 }
                 let commands = clear(&gpu, &frame.target)?;
                 surface.present(&gpu, frame, commands, CompletionPolicy::Poll)?;
+            }
+            // Presented on another thread: here a software driver waits for
+            // the frame's work.
+            for unfinished in [Some(2), Some(0), Some(1)] {
+                let limited = Presentation {
+                    mode: PresentMode::AutoNoVsync,
+                    own_thread: true,
+                    unfinished,
+                    ..one
+                };
+                surface.set_presentation(&gpu, limited)?;
+                assert_eq!(surface.presentation(), limited);
+                let mut frames = Vec::new();
+                for i in 0..6 {
+                    if i == 3 {
+                        // A frame that fails doesn't count.
+                        let failed =
+                            surface.render(&gpu, CompletionPolicy::Poll, |_, _| Err(error("no")));
+                        assert!(failed.is_err());
+                    }
+                    let shown = surface.render(&gpu, CompletionPolicy::Poll, slow)?;
+                    let report = shown.expect("an image");
+                    let waited = report.blocking_waits == 1;
+                    assert_eq!(waited, i >= unfinished.unwrap(), "{unfinished:?}: {i}");
+                    frames.push(report.submission.unwrap());
+                    for frame in frames.iter().rev().skip(unfinished.unwrap() as usize) {
+                        assert!(is_done(&gpu.device, frame), "{unfinished:?}: frame {i}");
+                    }
+                }
             }
             surface.finish(&gpu)?;
             drop(surface);

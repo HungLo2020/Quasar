@@ -557,6 +557,7 @@ app.insert_resource(WindowPresentation(Presentation {
     mode: PresentMode::Mailbox, // no limit and no tearing
     latency: 2,
     own_thread: true,
+    unfinished: Some(2),
 }));
 ```
 
@@ -573,9 +574,19 @@ app.insert_resource(WindowPresentation(Presentation {
   first. It works with and without a [`SubmitThread`](#rendering-on-another-thread).
   When the graphics card is the limit it gains nothing, so measure it on both kinds of
   computers.
+- `unfinished` is how many frames the graphics card may still have to finish when the game
+  goes on to the next one. There is no limit by default. `latency` only counts frames that
+  wait to be shown, so on a slow graphics card more of them can pile up: the game then
+  answers late, and its frame times can jump. `Some(2)` or `Some(1)` prevents that, and
+  `Some(0)` costs frames per second. With frames of 19 ms on a software renderer,
+  `Some(1)` cut the time from the start of a frame to its picture from 58 to 39 ms at the
+  same frame rate, and `Some(0)` to 22 ms with 15 % fewer frames.
 
 Without components, `FrameSurface` and `SubmitThread` have `set_presentation`.
-`FrameSurface::present_modes` lists what the display can do.
+`FrameSurface::present_modes` lists what the display can do. With `unfinished`, a surface
+waits at the end of `present`, and a `SubmitThread` at the end of `submit`, so read the
+player's input after that call. To wait at another moment, give the `submission` of a
+frame's report to `quasar::frame::wait_until_done`.
 
 ## Device features and memory
 
@@ -807,7 +818,9 @@ The `RenderDevice` resource gives any system the wgpu device and queue.
 ### Rendering on another thread
 
 `SubmitThread` moves all GPU work to its own thread, so the game can simulate
-the next tick while a frame is recorded. The game gets at most one frame ahead.
+the next tick while a frame is recorded. The game gets at most one frame ahead of
+that thread, and [`unfinished`](#vertical-sync-and-frame-latency) limits how far it
+gets ahead of the graphics card.
 Build the composer in the closure; it is created on that thread, so features
 don't have to be `Send`:
 

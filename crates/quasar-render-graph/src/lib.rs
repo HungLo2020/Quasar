@@ -28,7 +28,7 @@ use std::any::{Any, TypeId};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
-use vulkanic_gal::{CommandBuffer, Device, Queue};
+use vulkanic_gal::{CommandBuffer, Device, Queue, SubmissionIndex};
 
 pub mod passes;
 pub mod pipeline;
@@ -664,6 +664,10 @@ type Owned = GraphicsResult<(Gpu, Output)>;
 pub struct SubmitThread {
     jobs: Option<SyncSender<Job>>,
     results: Receiver<GraphicsResult<FrameResult>>,
+    /// The submission of each frame, `None` if it failed or wasn't shown.
+    submissions: Receiver<Option<SubmissionIndex>>,
+    /// Frames whose submission wasn't received yet.
+    not_received: usize,
     handle: Option<JoinHandle<Owned>>,
     pending: usize,
     device: Device,
@@ -684,6 +688,7 @@ impl SubmitThread {
         // Without a limit: the thread must never wait for someone to look at
         // the results, who may be waiting for it in `submit`.
         let (result_tx, results) = channel();
+        let (submission_tx, submissions) = channel();
         let (ready_tx, ready_rx) = sync_channel::<GraphicsResult<()>>(1);
         let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
         let surface = match &output {
@@ -724,9 +729,14 @@ impl SubmitThread {
                             let result = std::mem::replace(&mut between, Ok(())).and_then(|()| {
                                 run_frame(&gpu, &mut composer, &mut output, &snapshot, readback)
                             });
+                            let submission = result.as_ref().ok();
+                            let submission = submission.and_then(|r| r.report.submission.clone());
+                            // First the result: it is there once `submit`
+                            // has waited for the submission.
                             if result_tx.send(result).is_err() {
                                 break;
                             }
+                            let _ = submission_tx.send(submission);
                         }
                     }
                 }
@@ -737,6 +747,8 @@ impl SubmitThread {
         let mut thread = Self {
             jobs: Some(jobs),
             results,
+            submissions,
+            not_received: 0,
             handle: Some(handle),
             pending: 0,
             device,
@@ -766,7 +778,10 @@ impl SubmitThread {
             .map_err(|_| quasar_frame::error("submit thread stopped"))
     }
 
-    /// Queues a frame. Blocks only while another frame is already queued.
+    /// Queues a frame. Blocks while another frame is already queued, and
+    /// then until the graphics card has no more frames left than
+    /// [`Presentation::unfinished`] allows. So make the next frame, and read
+    /// the player's input for it, after this.
     pub fn submit(&mut self, snapshot: OwnedSnapshot, readback: bool) -> GraphicsResult<()> {
         self.jobs
             .as_ref()
@@ -774,7 +789,34 @@ impl SubmitThread {
             .send(Job::Frame { snapshot, readback })
             .map_err(|_| quasar_frame::error("submit thread stopped"))?;
         self.pending += 1;
-        Ok(())
+        self.not_received += 1;
+        self.limit_unfinished()
+    }
+
+    fn limit_unfinished(&mut self) -> GraphicsResult<()> {
+        let limit = self.surface.and_then(|(_, shown)| shown.unfinished);
+        let mut wait_for = None;
+        while self.not_received > 0 {
+            let submission = match limit {
+                Some(limit) if self.not_received > limit as usize => {
+                    let stopped = |_| quasar_frame::error("submit thread stopped");
+                    self.submissions.recv().map_err(stopped)?
+                }
+                Some(_) => break,
+                None => match self.submissions.try_recv() {
+                    Ok(submission) => submission,
+                    Err(_) => break,
+                },
+            };
+            self.not_received -= 1;
+            wait_for = submission.or(wait_for);
+        }
+        match wait_for {
+            Some(submission) if limit.is_some() => {
+                quasar_frame::wait_until_done(&self.device, submission)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Resizes the output (surfaces) and tells the features.
