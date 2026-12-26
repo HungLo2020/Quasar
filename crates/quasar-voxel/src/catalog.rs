@@ -87,6 +87,11 @@ pub struct BlockDef {
     /// default is 1.
     #[cfg_attr(feature = "serde", serde(default = "unit_density"))]
     pub density: f32,
+    /// How much it holds back what slides or drives on it: 0 is as slippery
+    /// as can be, ice is about 0.03. `None` is like the rest of the ground,
+    /// 0.5.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub friction: Option<f32>,
 }
 
 #[cfg(feature = "serde")]
@@ -185,6 +190,7 @@ impl BlockDef {
             boxes: Vec::new(),
             solid: Vec::new(),
             density: 1.0,
+            friction: None,
         }
     }
     /// A solid box inside one cell (slab, cut-away wall, pedestal); see
@@ -308,6 +314,7 @@ impl BlockDef {
             boxes: Vec::new(),
             solid: Vec::new(),
             density: 1.0,
+            friction: None,
         }
     }
     pub fn with_layer(mut self, layer: Layer) -> Self {
@@ -341,6 +348,10 @@ impl BlockDef {
     }
     pub fn with_density(mut self, density: f32) -> Self {
         self.density = density;
+        self
+    }
+    pub fn with_friction(mut self, friction: f32) -> Self {
+        self.friction = Some(friction);
         self
     }
     pub fn with_model(mut self, model: u32) -> Self {

@@ -298,6 +298,10 @@ impl BlockSet {
         if !(r.density.is_finite() && r.density >= 0.0) {
             return Err("density must be 0 or more".into());
         }
+        if r.friction.is_some_and(|f| !(f.is_finite() && f >= 0.0)) {
+            return Err("friction must be 0 or more".into());
+        }
+        def.friction = r.friction;
         def.density = r.density;
         def.collision = r.solid.unwrap_or(r.shape == Form::Cube);
         let dims = r.dims.levels("dims")?;
@@ -435,6 +439,7 @@ struct Record {
     solid: Option<bool>,
     #[serde(default = "one")]
     density: f32,
+    friction: Option<f32>,
     /// What the game wants to know about it.
     #[serde(default, rename = "own")]
     _own: serde::de::IgnoredAny,
@@ -466,6 +471,7 @@ mod tests {
             texture = "dirt.png"
             height = 0.5
             density = 2.5
+            friction = 0.03
             [[block]]
             name = "fern"
             texture = "fern.png"
@@ -489,6 +495,8 @@ mod tests {
         assert!(def("slab").collision && !def("fern").collision && !def("water").collision);
         assert_eq!(set.tiles[2].image, TileImage::Color([255, 128, 0, 255]));
         assert_eq!((def("slab").density, def("grass").density), (2.5, 1.0));
+        assert_eq!(def("slab").friction, Some(0.03));
+        assert_eq!(def("grass").friction, None);
         assert_eq!(def("fern").layer, Layer::Cutout);
         assert!(set.tiles[3].cutout && set.models.get(def("fern").model).is_some());
         assert_eq!(set.light_of(2), [15, 8, 0]);
@@ -509,6 +517,10 @@ mod tests {
             ("name = \"a\"\ncolor = \"#fff000\"\nlight = 16", "0 to 15"),
             ("name = \"a\"\ncolor = \"#fff000\"\nheight = 2.0", "height"),
             ("name = \"a\"\ncolor = \"#fff000\"\ndensity = -1", "density"),
+            (
+                "name = \"a\"\ncolor = \"#fff000\"\nfriction = -1",
+                "friction",
+            ),
             (
                 "name = \"a\"\ncolor = \"#fff000\"\nboxes = [[[0, 0, 0], [1, 2, 1]]]",
                 "within 0 and 1",

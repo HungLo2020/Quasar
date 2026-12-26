@@ -149,11 +149,37 @@ fn all_alike(voxels: &Voxels, chunk: IVec3) -> Option<(Cell, f32)> {
 /// }
 /// ```
 pub fn solid_chunk(voxels: &Voxels, chunk: IVec3) -> Solid {
-    match all_alike(voxels, chunk) {
+    let solid = match all_alike(voxels, chunk) {
         Some((Cell::Full, _)) => Solid::FULL,
-        Some(_) => Solid::OPEN,
+        Some(_) => return Solid::OPEN,
         None => cells(voxels, chunk).map_or(Solid::OPEN, |mut cells| Solid::of(|at| cells(at).0)),
+    };
+    let friction = |block| voxels.blocks().catalog.get(block)?.friction;
+    let Some(cells) = voxels.volume().chunk(chunk) else {
+        return solid;
+    };
+    let cells = cells.storage(voxels.channels().block);
+    if let Some(block) = cells.uniform() {
+        return match friction(block) {
+            Some(value) => solid.with_friction(|_| Some(value)),
+            None => solid,
+        };
     }
+    let mut blocks = vec![AIR; Cube16::VOLUME];
+    cells.decode_into(&mut blocks);
+    let mut last = AIR;
+    let mut any = false;
+    for block in &blocks {
+        // Mostly it is the same block again.
+        if *block != last {
+            last = *block;
+            any |= friction(last).is_some();
+        }
+    }
+    if !any {
+        return solid;
+    }
+    solid.with_friction(|at| friction(blocks[Cube16::index_of(at.as_uvec3())]))
 }
 
 /// How solid a cell of `voxels` is. Open where nothing is loaded.

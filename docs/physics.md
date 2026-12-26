@@ -346,6 +346,9 @@ can be any size.
 
 - Fill it with `set_chunk`, or implement `BlockSource` to read from storage you
   already have.
+- `Solid::with_friction` makes some cells slippery. `build` passes that to your colliders,
+  whose combine rule decides how it mixes with the friction of a body. With `Min` ice
+  is slippery for everything.
 - `VoxelGrid::in_world` is terrain. Call `follow` and `build` each step.
 - `VoxelGrid::on_body` is a ship. Call `set_weight` after `build` to give the
   body the mass of its blocks, and `settle` after each step.

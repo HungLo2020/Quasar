@@ -160,6 +160,11 @@ let ground = commands.spawn(SolidBlocks::new(my_chunks)).id();
   `is_loaded` and `Solid::OPEN` or `Solid::FULL` from `chunk`.
 - `Cell::Part` is a box within the cell and `Cell::Parts` several. A box can be up
   to 2 high; return `true` from `has_tall_cells` if any is higher than 1.
+- For ice, mud and the like, return `Solid::of(…).with_friction(|at| …)` from `chunk`.
+  It says `Some` friction for cells of their own kind and `None` for the rest, which
+  have 0.5. Wheels, tracks and sliding bodies feel it; characters walk as they are
+  told. Leave it out for chunks without such cells, and use only a few different
+  values, because each one makes a collider of its own.
 - The source is shared by an `Arc`. If it changes, it needs a lock, which is best held
   for a whole `chunk` call.
 

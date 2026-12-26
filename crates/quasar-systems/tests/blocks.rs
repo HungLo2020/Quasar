@@ -21,6 +21,10 @@ color = "#808080"
 name = "dirt"
 color = "#604020"
 [[block]]
+name = "ice"
+color = "#a0d0ff"
+friction = 0.03
+[[block]]
 name = "slab"
 color = "#a0a0a0"
 box = [[0, 0, 0], [1, 0.5, 1]]
@@ -851,4 +855,33 @@ fn physics_goes_on_after_its_schedule_was_off() {
     // The one that is gone isn't in the way.
     near(game.at(cube).y, 0.4, 0.02);
     near(game.at(new).y, 0.4, 0.02);
+}
+
+#[test]
+fn things_slide_further_on_slippery_blocks() {
+    let mut game = flat();
+    game.app.run_ticks(60);
+    // Ice to the east, as deep as a whole chunk.
+    let (a, b) = (IVec3::new(4, -20, -20), IVec3::new(12, -1, 30));
+    game.blocks().fill(a, b, "ice").unwrap();
+    let push = |game: &mut Game, x| {
+        let slide = Velocity {
+            linear: Vec3::new(0.0, 0.0, 3.0),
+            ..Velocity::default()
+        };
+        let one = game.cube(x, 0.41, -10.0);
+        game.app.world_mut().entity_mut(one).insert(slide);
+        one
+    };
+    let (stone, ice) = (push(&mut game, -8.0), push(&mut game, 8.0));
+    game.app.run_ticks(40);
+    // v² / 2 µ g is 0.9 on stone. On ice it still goes after two seconds.
+    near(game.at(stone).z, -9.1, 0.3);
+    assert!(game.at(ice).z > -5.0, "{}", game.at(ice));
+    // It stops soon where the ice is replaced.
+    game.blocks().fill(a, b, "stone").unwrap();
+    game.app.run_ticks(3);
+    let from = game.at(ice).z;
+    game.app.run_ticks(60);
+    near(game.at(ice).z, from, 1.0);
 }

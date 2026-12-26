@@ -531,3 +531,160 @@ fn what_is_partly_over_missing_chunks_is_held() {
     let up = Vec3::Y * 90.0;
     assert!(!held(from + up, to + up, 0.0, 0, false));
 }
+
+/// Flat ground of 4 x 4 chunks, with a slab half as high on some cells.
+/// `friction` is for each cell from above.
+fn slippery(
+    slab: impl Fn(IVec3) -> bool,
+    friction: impl Fn(IVec3) -> Option<f32>,
+) -> (Ground, PhysicsWorld) {
+    let mut ground = Ground::in_world(Vec3::ONE, Pose::IDENTITY, IVec3::ZERO);
+    for (x, z) in (-2..2).flat_map(|x| (-2..2).map(move |z| (x, z))) {
+        let chunk = IVec3::new(x, -1, z);
+        paint(&mut ground, chunk, &slab, &friction);
+    }
+    let mut world = PhysicsWorld::new(WorldConfig3::default()).unwrap();
+    let mut found = Followed::default();
+    let all = Mover {
+        min: Vec3::new(-30.0, -1.0, -30.0),
+        max: Vec3::new(30.0, 1.0, 30.0),
+        ..mover(Vec3::ZERO)
+    };
+    ground.follow(&[all], -1..0, |_| false, &mut found);
+    build(&mut ground, &mut world);
+    (ground, world)
+}
+
+fn paint(
+    ground: &mut Ground,
+    chunk: IVec3,
+    slab: impl Fn(IVec3) -> bool,
+    friction: impl Fn(IVec3) -> Option<f32>,
+) {
+    let cell = |at: IVec3| match slab(chunk * EDGE + at) && at.y == EDGE - 1 {
+        true => shape(2),
+        false => Cell::Full,
+    };
+    let solid = Solid::of(cell).with_friction(|at| friction(chunk * EDGE + at));
+    ground.set_chunk(chunk, solid, VoxelMass::default(), false);
+}
+
+fn build(ground: &mut Ground, world: &mut PhysicsWorld) {
+    ground.build(
+        world.raw_mut(),
+        |_| false,
+        |shape| ColliderBuilder::new(shape).friction_combine_rule(CoefficientCombineRule::Min),
+    );
+}
+
+/// A box that slides over the ground. Returns where it is each step.
+fn slide(world: &mut PhysicsWorld, at: Vec3, speed: Vec3, friction: f32) -> Vec<Vec3> {
+    let body = RigidBodyBuilder::dynamic().translation(at).linvel(speed);
+    let cube = ColliderBuilder::cuboid(0.4, 0.4, 0.4).friction(friction);
+    let (body, _) = world.insert(body, cube);
+    let steps = (0..240).map(|_| {
+        world.step();
+        world.raw().bodies[body].translation()
+    });
+    steps.collect()
+}
+
+#[test]
+fn cells_can_be_slippery() {
+    // Ice to the east, full cells and slabs, and usual ground to the west.
+    let ice = |cell: IVec3| (cell.x >= 0).then_some(0.05);
+    let (mut ground, mut world) = slippery(|cell| cell.z >= 0, ice);
+    let speed = Vec3::new(0.0, 0.0, 4.0);
+    let far = |world: &mut _, x| {
+        let from = Vec3::new(x, 0.41, -20.0);
+        slide(world, from, speed, 0.5)[239].z - from.z
+    };
+    // v² / 2 µ g is 1.6 on the usual one, and 16 on ice.
+    let usual = far(&mut world, -10.5);
+    assert!((1.4..1.8).contains(&usual), "{usual}");
+    let on_ice = far(&mut world, 10.5);
+    assert!((10.0..16.5).contains(&on_ice), "{on_ice}");
+    // Slabs are slippery too.
+    for (x, friction) in [(-10.5, 0.5), (10.5, 0.05)] {
+        let above = Vec3::new(x, -0.4, 10.5);
+        let hits = world.raw().colliders.iter().filter(|(_, c)| {
+            let is_parts = c.shape().as_compound().is_some();
+            is_parts && c.shape().distance_to_point(c.position(), above, true) < 0.2
+        });
+        let hits: Vec<f32> = hits.map(|(_, c)| c.friction()).collect();
+        assert_eq!(hits, [friction]);
+    }
+    // The ice melts, with the same shape.
+    let before = world.raw().colliders.len();
+    for (x, z) in [(0, -2), (0, -1), (1, -2), (1, -1)] {
+        paint(&mut ground, IVec3::new(x, -1, z), |_| false, |_| None);
+    }
+    let mut found = Followed::default();
+    let near = Mover {
+        min: Vec3::new(-30.0, -1.0, -30.0),
+        max: Vec3::new(30.0, 1.0, 30.0),
+        ..mover(Vec3::ZERO)
+    };
+    ground.follow(&[near], -1..0, |_| false, &mut found);
+    assert!(found.wake.contains(&7), "who rested on it feels it");
+    build(&mut ground, &mut world);
+    assert_eq!(world.raw().colliders.len(), before);
+    let melted = far(&mut world, 20.5);
+    assert!((1.4..1.8).contains(&melted), "{melted}");
+}
+
+#[test]
+fn nothing_catches_where_slippery_cells_begin() {
+    let mixed = |cell: IVec3| match (cell.x + 2 * cell.z).rem_euclid(5) {
+        0 | 1 => Some(0.02),
+        2 => Some(0.2),
+        _ => None,
+    };
+    for speed in [Vec3::new(9.0, 0.0, 1.3), Vec3::new(-2.0, 0.0, -9.0)] {
+        let (_, mut world) = slippery(|_| false, mixed);
+        let from = (speed * -2.0).with_y(0.41);
+        let way = slide(&mut world, from, speed, 0.0);
+        let highest = way.iter().map(|at| at.y).fold(0.0, f32::max);
+        assert!(highest < 0.415, "{highest}");
+        let end = from + speed * 4.0;
+        assert!(way[239].distance(end) < 0.4, "{} is not {end}", way[239]);
+    }
+}
+
+#[test]
+#[cfg(feature = "vehicles")]
+fn a_car_takes_as_much_longer_to_stop_as_the_ground_holds_less() {
+    use quasar_physics::vehicle3::{Controls, Setup, Vehicle, Wheel};
+    let stops = |hold: f32| {
+        let (_, mut world) = slippery(|_| false, |_| (hold < 1.0).then_some(0.5 * hold));
+        // The faster it is, the less the rest of the way it stands counts.
+        let speed = Vec3::new(0.0, 0.0, -15.0 * hold.sqrt());
+        let at = Vec3::new(0.5, 0.9, 25.0);
+        let body = RigidBodyBuilder::dynamic().translation(at).linvel(speed);
+        let hull = ColliderBuilder::cuboid(1.2, 0.35, 2.2).mass(1000.0);
+        let (body, _) = world.insert(body, hull);
+        let places = [(-1.2, -1.6), (1.2, -1.6), (-1.2, 1.6), (1.2, 1.6)];
+        let wheels = places.map(|(x, z)| Wheel {
+            at: Vec3::new(x, -0.4, z),
+            grip: 1.1,
+            ..Wheel::default()
+        });
+        let mut car = Vehicle::new(Setup::default(), wheels.to_vec());
+        for _ in 0..600 {
+            let h = world.config().step.fixed_dt;
+            let filter = QueryFilter::default();
+            let brake = Controls::wheels(0.0, 0.0, 1.0);
+            car.drive(world.raw_mut(), body, brake, filter, h);
+            world.step();
+        }
+        let body = &world.raw().bodies[body];
+        assert!(body.linvel().length() < 0.1, "{hold}: {}", body.linvel());
+        at.z - body.translation().z
+    };
+    let usual = stops(1.0);
+    for hold in [0.5, 0.05, 0.03] {
+        // With this speed it should be the same way.
+        let way = stops(hold);
+        assert!((way / usual - 1.0).abs() < 0.2, "{hold}: {way} not {usual}");
+    }
+}

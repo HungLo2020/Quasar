@@ -127,6 +127,7 @@ shape = "cross"
 | `dims` | Light lost by passing through it, 0 to 15 or `[red, green, blue]`. Use it for leaves, water and tinted glass |
 | `glow`, `glow_mask` | Emissive color, and a picture that limits it to parts of the block |
 | `density` | Weight per volume in a [moving grid](moving-grids.md), default 1 |
+| `friction` | How well things hold on to it. Without it 0.5, like other ground; ice is about 0.03. Not for characters, which walk as they are told |
 | `own` | Anything. The engine ignores it, so your game can read its own data from the same file |
 
 Block and picture files reload while the game runs. Worlds are saved by block

@@ -67,7 +67,8 @@ pub trait BlockSource: Send + Sync {
     /// [`Solid::OPEN`] or [`Solid::FULL`] for what is in them. Asked often.
     fn is_loaded(&self, chunk: IVec3) -> bool;
     /// What is solid in a chunk that is loaded: [`Solid::OPEN`],
-    /// [`Solid::FULL`] or [`Solid::of`] its cells.
+    /// [`Solid::FULL`] or [`Solid::of`] its cells. With
+    /// [`Solid::with_friction`] some of them can be slippery.
     fn chunk(&self, chunk: IVec3) -> Solid;
     /// How solid one cell is, anywhere. [`Cell::Open`] where nothing is
     /// loaded.
@@ -79,9 +80,17 @@ pub trait BlockSource: Send + Sync {
     }
 }
 
-/// What is solid in a chunk.
+/// What is solid in a chunk, and how slippery it is.
 #[derive(Clone, PartialEq)]
-pub struct Solid(Inner);
+pub struct Solid {
+    inner: Inner,
+    /// The cells with a friction of their own, a bit for each, by friction.
+    /// None twice, and from the lowest up.
+    frictions: Vec<(f32, Bits)>,
+}
+
+/// A bit for each cell of a chunk.
+type Bits = Box<[u64; 64]>;
 
 #[derive(Clone, PartialEq)]
 enum Inner {
@@ -126,9 +135,16 @@ fn split(cell: IVec3) -> (IVec3, IVec3) {
 
 impl Solid {
     /// A chunk with nothing solid in it.
-    pub const OPEN: Self = Self(Inner::Open);
+    pub const OPEN: Self = Self::new(Inner::Open);
     /// A chunk that is solid all over.
-    pub const FULL: Self = Self(Inner::Full);
+    pub const FULL: Self = Self::new(Inner::Full);
+
+    const fn new(inner: Inner) -> Self {
+        Self {
+            inner,
+            frictions: Vec::new(),
+        }
+    }
 
     /// Asks for each cell of a chunk, from 0 to 15 on each axis.
     pub fn of(mut cell: impl FnMut(IVec3) -> Cell) -> Self {
@@ -152,21 +168,62 @@ impl Solid {
         } else if solid.parts.is_empty() && solid.full.iter().all(|w| *w == 0) {
             Self::OPEN
         } else {
-            Self(Inner::Cells(Box::new(solid)))
+            Self::new(Inner::Cells(Box::new(solid)))
         }
     }
 
+    /// Gives cells a friction of their own, such as ice. `friction` is asked
+    /// for each solid cell, from 0 to 15 on each axis, and says `None` for
+    /// one that is like the rest of the ground.
+    ///
+    /// Each value makes a collider of its own, so use a few and not one for
+    /// every cell. Chunks without such cells need no call.
+    ///
+    /// ```
+    /// use quasar_physics::voxel3::{Cell, Solid};
+    ///
+    /// let floor = Solid::of(|cell| if cell.y == 0 { Cell::Full } else { Cell::Open });
+    /// // Half of it is ice.
+    /// let floor = floor.with_friction(|cell| (cell.x < 8).then_some(0.03));
+    /// ```
+    #[must_use]
+    pub fn with_friction(mut self, mut friction: impl FnMut(IVec3) -> Option<f32>) -> Self {
+        self.frictions.clear();
+        for i in 0..(EDGE * EDGE * EDGE) as usize {
+            let cell = local(i);
+            if !self.any(cell, &mut |_| true) {
+                continue;
+            }
+            let Some(value) = friction(cell).filter(|f| f.is_finite()) else {
+                continue;
+            };
+            let value = value.max(0.0);
+            let at = self.frictions.partition_point(|(f, _)| *f < value);
+            if self.frictions.get(at).is_none_or(|(f, _)| *f != value) {
+                self.frictions.insert(at, (value, Box::new([0; 64])));
+            }
+            self.frictions[at].1[i / 64] |= 1 << (i % 64);
+        }
+        self
+    }
+
+    /// The friction of a cell, if it has one of its own.
+    fn friction(&self, index: usize) -> Option<f32> {
+        let of = |(_, bits): &&(f32, Bits)| bits[index / 64] >> (index % 64) & 1 == 1;
+        self.frictions.iter().find(of).map(|(f, _)| *f)
+    }
+
     fn is_open(&self) -> bool {
-        matches!(self.0, Inner::Open)
+        matches!(self.inner, Inner::Open)
     }
 
     /// Whether something reaches up out of its cell.
     fn is_tall(&self) -> bool {
-        matches!(&self.0, Inner::Cells(cells) if cells.tall)
+        matches!(&self.inner, Inner::Cells(cells) if cells.tall)
     }
 
     fn is_full(&self, local: IVec3) -> bool {
-        match &self.0 {
+        match &self.inner {
             Inner::Open => false,
             Inner::Full => true,
             Inner::Cells(c) => {
@@ -178,7 +235,7 @@ impl Solid {
 
     /// The full cells of a row along x, a bit for each.
     fn row(&self, y: i32, z: i32) -> u16 {
-        match &self.0 {
+        match &self.inner {
             Inner::Open => 0,
             Inner::Full => u16::MAX,
             Inner::Cells(c) => {
@@ -193,7 +250,7 @@ impl Solid {
         if self.is_full(local) {
             return check(WHOLE[0]);
         }
-        match &self.0 {
+        match &self.inner {
             Inner::Cells(c) if !c.parts.is_empty() => {
                 let mut parts = parts_at(&c.parts, index(local) as u16).iter();
                 parts.any(|(_, part)| check(*part))
@@ -204,15 +261,15 @@ impl Solid {
 }
 
 /// The box of cells, from the first to the last, that are not solid in the
-/// same way in both.
+/// same way in both, or not as slippery.
 fn difference(a: &Solid, b: &Solid) -> Option<(IVec3, IVec3)> {
-    let word = |s: &Solid, i: usize| match &s.0 {
+    let word = |s: &Solid, i: usize| match &s.inner {
         Inner::Open => 0,
         Inner::Full => u64::MAX,
         Inner::Cells(c) => c.full[i],
     };
     fn parts(s: &Solid) -> &[Part] {
-        match &s.0 {
+        match &s.inner {
             Inner::Cells(c) => &c.parts,
             _ => &[],
         }
@@ -224,6 +281,10 @@ fn difference(a: &Solid, b: &Solid) -> Option<(IVec3, IVec3)> {
             cells.push(local(i * 64 + bits.trailing_zeros() as usize));
             bits &= bits - 1;
         }
+    }
+    if a.frictions != b.frictions {
+        let all = 0..(EDGE * EDGE * EDGE) as usize;
+        cells.extend(all.filter(|i| a.friction(*i) != b.friction(*i)).map(local));
     }
     let (a, b) = (parts(a), parts(b));
     if a != b {
@@ -292,11 +353,16 @@ impl<K> Default for Followed<K> {
     }
 }
 
-/// The colliders of a chunk: its whole cells, and the others.
+/// A box in place.
+type Placed = (Pose, SharedShape);
+
+/// What tells the colliders of a chunk apart: whether they are its whole
+/// cells or the others, and their friction, if it is not that of the ground.
+type Kind = (bool, Option<f32>);
+
 #[derive(Default)]
 struct Chunk {
-    cubes: Option<ColliderHandle>,
-    parts: Option<ColliderHandle>,
+    colliders: Vec<(Kind, ColliderHandle)>,
     /// How many things are near, and steps since the last one was.
     near: u32,
     idle: u32,
@@ -621,8 +687,8 @@ impl<K: Copy + Ord> VoxelGrid<K> {
 
     fn move_colliders(&self, world: &mut RapierWorld) {
         for (at, chunk) in &self.chunks {
-            for handle in [chunk.cubes, chunk.parts].into_iter().flatten() {
-                if let Some(collider) = world.colliders.get_mut(handle) {
+            for (_, handle) in &chunk.colliders {
+                if let Some(collider) = world.colliders.get_mut(*handle) {
                     let corner = self.corner(*at);
                     match self.body {
                         Some(_) => collider.set_position_wrt_parent(corner),
@@ -642,9 +708,11 @@ impl<K: Copy + Ord> VoxelGrid<K> {
             *body = new;
         }
         for chunk in self.chunks.values_mut() {
-            for slot in [&mut chunk.cubes, &mut chunk.parts] {
-                *slot = slot.and_then(|old| moved.collider(old));
-            }
+            chunk.colliders.retain_mut(|(_, handle)| {
+                let new = moved.collider(*handle);
+                *handle = new.unwrap_or(*handle);
+                new.is_some()
+            });
         }
     }
 
@@ -716,9 +784,11 @@ impl<K: Copy + Ord> VoxelGrid<K> {
         !std::mem::take(&mut self.changed).is_empty()
     }
 
-    /// Its whole cells that something can touch.
-    fn cubes(&self, chunk: IVec3) -> Option<SharedShape> {
-        let solid = self.solids.get(&chunk).filter(|s| !s.is_open())?;
+    /// Its whole cells that something can touch, by friction.
+    fn cubes(&self, chunk: IVec3) -> Vec<(Option<f32>, SharedShape)> {
+        let Some(solid) = self.solids.get(&chunk).filter(|s| !s.is_open()) else {
+            return Vec::new();
+        };
         // Which cells are full: a bit for each along x, for all y and z. With
         // one more on every side, of the chunks around this one.
         const SIZE: usize = EDGE as usize + 2;
@@ -780,10 +850,47 @@ impl<K: Copy + Ord> VoxelGrid<K> {
             }
         }
         if list.is_empty() {
-            return None;
+            return Vec::new();
         }
-        let mut cubes = Cubes::new(self.scale, &list);
-        // Nothing may catch on the seams between chunks.
+        if solid.frictions.is_empty() {
+            return vec![(None, self.joined(&list, outside))];
+        }
+        // Those that are slippery in another way are like another chunk.
+        let all: Vec<_> = list
+            .iter()
+            .map(|c| (*c, solid.friction(index(*c))))
+            .collect();
+        let mut kinds: Vec<Option<f32>> = Vec::new();
+        for (_, friction) in &all {
+            if !kinds.contains(friction) {
+                kinds.push(*friction);
+            }
+        }
+        let shape = |kind: Option<f32>| {
+            let own = all.iter().filter(|(_, f)| *f == kind).map(|(c, _)| *c);
+            let own: Vec<IVec3> = own.collect();
+            let is_own = |c: IVec3| solid.friction(index(c)) == kind;
+            let mut around = outside.clone();
+            around.retain(|(cell, _)| is_own(*cell));
+            for cell in &own {
+                for side in Face::ALL.map(Face::normal) {
+                    let next = *cell + side;
+                    let is_here = next.min_element() >= 0 && next.max_element() < EDGE;
+                    if is_here && solid.is_full(next) && !is_own(next) {
+                        around.push((*cell, next));
+                    }
+                }
+            }
+            (kind, self.joined(&own, around))
+        };
+        kinds.into_iter().map(shape).collect()
+    }
+
+    /// A shape of whole cells that knows those next to it which are not part
+    /// of it, so that nothing catches on the seams. `outside` has them, each
+    /// after the cell that it is next to.
+    fn joined(&self, list: &[IVec3], outside: Vec<(IVec3, IVec3)>) -> SharedShape {
+        let mut cubes = Cubes::new(self.scale, list);
         if !outside.is_empty() {
             let around: Vec<IVec3> = outside.iter().map(|(_, next)| *next).collect();
             let mut around = Cubes::new(self.scale, &around);
@@ -796,39 +903,48 @@ impl<K: Copy + Ord> VoxelGrid<K> {
                 cubes.propagate_voxel_change(&mut around, cell, IVec3::ZERO);
             }
         }
-        Some(SharedShape::new(cubes))
+        SharedShape::new(cubes)
     }
 
-    /// The other solid cells.
-    fn parts(&self, chunk: IVec3) -> Option<SharedShape> {
-        let Some(Solid(Inner::Cells(cells))) = self.solids.get(&chunk) else {
-            return None;
+    /// The other solid cells, by friction.
+    fn parts(&self, chunk: IVec3) -> Vec<(Option<f32>, SharedShape)> {
+        let Some(solid) = self.solids.get(&chunk) else {
+            return Vec::new();
         };
-        let boxes: Vec<(Pose, SharedShape)> = cells
-            .parts
-            .iter()
-            .filter(|(_, [a, b])| (*b - *a).min_element() > 1e-4)
-            .map(|(i, [a, b])| {
-                let center = (local(usize::from(*i)).as_vec3() + (*a + *b) / 2.0) * self.scale;
-                let half = (*b - *a) / 2.0 * self.scale;
-                (
-                    Pose::from_translation(center),
-                    SharedShape::cuboid(half.x, half.y, half.z),
-                )
-            })
-            .collect();
-        (!boxes.is_empty()).then(|| SharedShape::compound(boxes))
+        let Inner::Cells(cells) = &solid.inner else {
+            return Vec::new();
+        };
+        let mut kinds: Vec<(Option<f32>, Vec<Placed>)> = Vec::new();
+        for (i, [a, b]) in &cells.parts {
+            if (*b - *a).min_element() <= 1e-4 {
+                continue;
+            }
+            let i = usize::from(*i);
+            let center = (local(i).as_vec3() + (*a + *b) / 2.0) * self.scale;
+            let half = (*b - *a) / 2.0 * self.scale;
+            let shape = SharedShape::cuboid(half.x, half.y, half.z);
+            let one = (Pose::from_translation(center), shape);
+            let friction = solid.friction(i);
+            match kinds.iter_mut().find(|(f, _)| *f == friction) {
+                Some((_, boxes)) => boxes.push(one),
+                None => kinds.push((friction, vec![one])),
+            }
+        }
+        let shape = |(friction, boxes)| (friction, SharedShape::compound(boxes));
+        kinds.into_iter().map(shape).collect()
     }
 
     /// Everything a chunk is made of.
-    fn shapes(&self, chunk: IVec3, missing: bool) -> [Option<SharedShape>; 2] {
-        if !missing {
-            return [self.cubes(chunk), self.parts(chunk)];
+    fn shapes(&self, chunk: IVec3, missing: bool) -> Vec<(Kind, SharedShape)> {
+        if missing {
+            let half = self.scale * (EDGE as f32 / 2.0);
+            let wall = SharedShape::cuboid(half.x, half.y, half.z);
+            let wall = SharedShape::compound(vec![(Pose::from_translation(half), wall)]);
+            return vec![((false, None), wall)];
         }
-        let half = self.scale * (EDGE as f32 / 2.0);
-        let wall = SharedShape::cuboid(half.x, half.y, half.z);
-        let wall = SharedShape::compound(vec![(Pose::from_translation(half), wall)]);
-        [None, Some(wall)]
+        let cubes = self.cubes(chunk).into_iter().map(|(f, s)| ((true, f), s));
+        let parts = self.parts(chunk).into_iter().map(|(f, s)| ((false, f), s));
+        cubes.chain(parts).collect()
     }
 
     /// Where a chunk's colliders are: in the world, or on the body.
@@ -962,7 +1078,8 @@ impl<K: Copy + Ord> VoxelGrid<K> {
 
     /// Makes, updates and removes colliders. `missing` says which chunks are
     /// not loaded: those are walls. `collider` makes a collider of a shape,
-    /// with the friction and so on of the ground. On a body, colliders weigh
+    /// with the friction and so on of the ground, except where cells have
+    /// [their own](Solid::with_friction). On a body, colliders weigh
     /// nothing: see [`weight`](Self::weight).
     pub fn build(
         &mut self,
@@ -995,8 +1112,8 @@ impl<K: Copy + Ord> VoxelGrid<K> {
                 None => false,
             };
             if left {
-                for handle in [chunk.cubes, chunk.parts].into_iter().flatten() {
-                    world.remove_collider(handle);
+                for (_, handle) in &chunk.colliders {
+                    world.remove_collider(*handle);
                 }
                 if self.source.is_some() {
                     self.solids.remove(&IVec3::from(*at));
@@ -1005,24 +1122,31 @@ impl<K: Copy + Ord> VoxelGrid<K> {
             }
             if std::mem::take(&mut chunk.stale) {
                 chunk.wall = missing(IVec3::from(*at));
-                let shapes = self.shapes(IVec3::from(*at), chunk.wall);
-                for (slot, shape) in [&mut chunk.cubes, &mut chunk.parts].into_iter().zip(shapes) {
-                    match (shape, slot.and_then(|h| world.colliders.get_mut(h))) {
+                let mut old = std::mem::take(&mut chunk.colliders);
+                for (kind, shape) in self.shapes(IVec3::from(*at), chunk.wall) {
+                    let same = old.iter().position(|(k, _)| *k == kind);
+                    let same = same.map(|i| old.swap_remove(i).1);
+                    let handle = match same.and_then(|h| Some((h, world.colliders.get_mut(h)?))) {
                         // Kept, so that what stands on it never misses it.
-                        (Some(shape), Some(old)) => old.set_shape(shape),
-                        (Some(shape), None) => {
+                        Some((handle, old)) => {
+                            old.set_shape(shape);
+                            handle
+                        }
+                        None => {
                             let mut built = collider(shape).position(self.corner(*at));
+                            if let (_, Some(friction)) = kind {
+                                built = built.friction(friction);
+                            }
                             if on.is_some() {
                                 built = built.density(0.0);
                             }
-                            *slot = Some(world.insert_collider(built, on));
+                            world.insert_collider(built, on)
                         }
-                        (None, _) => {
-                            if let Some(handle) = slot.take() {
-                                world.remove_collider(handle);
-                            }
-                        }
-                    }
+                    };
+                    chunk.colliders.push((kind, handle));
+                }
+                for (_, handle) in old {
+                    world.remove_collider(handle);
                 }
             }
             true
@@ -1033,7 +1157,7 @@ impl<K: Copy + Ord> VoxelGrid<K> {
     /// Removes its colliders. Its body stays.
     pub fn clear(&mut self, world: &mut RapierWorld) {
         for chunk in std::mem::take(&mut self.chunks).into_values() {
-            for handle in [chunk.cubes, chunk.parts].into_iter().flatten() {
+            for (_, handle) in chunk.colliders {
                 world.remove_collider(handle);
             }
         }

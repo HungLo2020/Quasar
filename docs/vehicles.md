@@ -64,6 +64,7 @@ keep their grip.
 | Faster | `Vehicle::top_speed`, `acceleration` and `reverse_speed` |
 | Shorter stopping distance | `Vehicle::braking` |
 | More or less sliding | `Wheel::grip`: 0.3 is ice, 1 a road, 2 a race car (default 1.2) |
+| Slippery ground | `Collider::friction` of the ground, or the [`friction`](block-worlds.md#the-block-file) of a block. A wheel holds in proportion to it: at 0.5, the default, with all its `grip`, and at 0.05 with a tenth |
 | Softer suspension | Lower `Wheel::spring` and `damping`, raise `travel` |
 | Front-, rear- or all-wheel drive | `Wheel::drives` |
 | Tighter turns | `Wheel::steers` in degrees. Negative values on the rear wheels steer them the other way |
