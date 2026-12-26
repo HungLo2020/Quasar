@@ -79,8 +79,8 @@
 //! [`PassStep::flips`], and stay as they are into the next frame.
 use crate::targets::{Copies, Copy, scaled};
 use quasar_frame::{
-    BindGroups, BoundValue, Gpu, GraphicsResult, MipFilter, MipMaker, UsedResource, error,
-    validation_scope,
+    BindGroups, BoundValue, Gpu, GpuSteps, GraphicsResult, MipFilter, MipMaker, UsedResource,
+    error, validation_scope,
 };
 use replace::Origin;
 use std::{

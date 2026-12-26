@@ -108,6 +108,22 @@ impl GamePasses {
         externals: &[(&str, &TextureView)],
         buffers: &[(&str, BufferSlice<'_>)],
     ) -> GraphicsResult<()> {
+        let steps = GpuSteps::default();
+        self.record_steps(gpu, encoder, size, externals, buffers, &steps)
+    }
+
+    /// [`record`](Self::record), with each pass as a step of its own in
+    /// `steps`, named `list: pass`. While they are timed, passes don't share a
+    /// render pass.
+    pub fn record_steps(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut CommandEncoder,
+        size: (u32, u32),
+        externals: &[(&str, &TextureView)],
+        buffers: &[(&str, BufferSlice<'_>)],
+        steps: &GpuSteps,
+    ) -> GraphicsResult<()> {
         self.resize(gpu, size)?;
         self.bind_groups.sweep();
         let mut given = Externals {
@@ -161,6 +177,11 @@ impl GamePasses {
             for index in 0..self.passes.len() {
                 if self.passes[index].step.enabled {
                     self.record_pass(gpu, encoder, index, &given, &mut written, &mut open)?;
+                    if steps.is_timing() {
+                        open = None;
+                        let name = &self.passes[index].name;
+                        steps.end_in(encoder, format_args!("{}: {name}", self.label));
+                    }
                 }
             }
             Ok(())

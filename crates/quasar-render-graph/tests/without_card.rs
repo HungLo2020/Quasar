@@ -18,9 +18,11 @@ impl RenderFeature for Fog {
         let side = TextureRegion::part((3, 0), (1, 16));
         uploads.write_texture(&self.volume, &side, &[1; 16])?;
         uploads.encode(frame.encoder());
+        frame.end_step("fog: uploads");
         let pass = frame.pass()?.expect("a picture");
         pass.set_pipeline(&self.pipeline);
         pass.draw(0..3, 0..1);
+        frame.end_step(format_args!("fog: {}", "sky"));
         Ok(FeatureStats {
             draws: 1,
             ..Default::default()
@@ -87,6 +89,11 @@ fn frames_are_composed_and_reported_without_a_graphics_card() {
         assert_eq!(picture.rgba, vec![0; 64 * 32 * 4]);
         let features = &c.last_report().features;
         assert_eq!((features.len(), features[0].stats.draws), (1, 1));
+        let steps = &c.last_report().gpu_steps;
+        let steps = steps.as_ref().map(|times| times.get().unwrap());
+        let names = steps.map(|steps| steps.iter().map(|s| s.name.as_str()).collect());
+        let expected = timed.then(|| vec!["fog: uploads", "fog: sky"]);
+        assert_eq!(names, expected);
     }
     c.release(&gpu).unwrap();
 }

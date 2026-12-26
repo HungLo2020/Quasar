@@ -550,7 +550,7 @@ impl Composer {
                 let pushed = frame.pushed;
                 frame.start_step();
                 let stats = record(frame)?;
-                frame.end_step(name);
+                frame.end_feature(name);
                 let started = std::mem::replace(&mut last, Instant::now());
                 features.push(FeatureReport {
                     name: name.to_owned(),

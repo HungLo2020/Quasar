@@ -1,7 +1,9 @@
 //! Passes with the game's own programs (`--include-ignored` on a Vulkan
 //! device).
 #![cfg(feature = "spirv")]
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget, read_rgba, texture_2d, validation_scope};
+use quasar_frame::{
+    Gpu, GpuSteps, GraphicsResult, RenderTarget, read_rgba, texture_2d, validation_scope,
+};
 use quasar_render_graph::passes::*;
 use quasar_render_graph::*;
 use vulkanic_gal::*;
@@ -662,6 +664,7 @@ fn steps_over_the_same_targets_share_a_render_pass() {
     let red = "return vec4(0.25, 0.0, 0.0, 0.0);";
     let add = |name: &str, over: &str| GamePass::new(name, wgsl(red)).blended_over(over, BLEND_ADD);
     let desc = GamePassesDesc {
+        name: "sky".into(),
         targets: vec![
             PassTarget::new("sky", RGBA8).ping_pong(),
             PassTarget::new("other", RGBA8),
@@ -711,6 +714,33 @@ fn steps_over_the_same_targets_share_a_render_pass() {
         p.insert(1, back);
     });
     assert_eq!(read, ([192, 255, 0, 255], 3));
+
+    // Each has a time of its own, but only while they are timed.
+    let mut passes = GamePasses::new(&gpu, desc).unwrap();
+    let mut timed = || {
+        let out = texture(&gpu, RGBA8);
+        let views = [("out", &view(&out))];
+        let mut commands = Vec::new();
+        let steps = GpuSteps::begin(&gpu, &mut commands);
+        let mut encoder = gpu.encoder("frame");
+        let run = passes.record_steps(&gpu, &mut encoder, SIZE, &views, &[], &steps);
+        run.unwrap();
+        commands.push(encoder.finish());
+        let times = steps.finish(&mut commands);
+        gpu.queue.submit(commands);
+        gpu.wait().unwrap();
+        assert_eq!(pixel(&gpu, &out, 3, 3), [192, 255, 0, 255]);
+        (times, passes.render_passes())
+    };
+    assert_eq!(timed(), (None, 2));
+    gpu.set_gpu_timestamps(true);
+    if gpu.gpu_timestamps_supported() {
+        let (times, count) = timed();
+        let times = times.unwrap();
+        let names = times.get().unwrap().iter().map(|step| step.name.as_str());
+        let expected = ["sky: a", "sky: b", "sky: c", "sky: show sky"];
+        assert_eq!((names.collect::<Vec<_>>(), count), (expected.into(), 4));
+    }
 }
 
 #[test]

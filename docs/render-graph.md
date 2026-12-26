@@ -504,6 +504,9 @@ traffic. You don't have to do anything for it. A step starts a new pass if it cl
 target, makes mip levels, uses storage textures or writes to a buffer.
 `GamePasses::render_passes` returns how many the last run took.
 
+To find out how long each step takes on the graphics card, use `record_steps`, see
+[Times of single passes](profiling.md#times-of-single-passes).
+
 ### Mistakes in a list
 
 A pass may list bindings its shader doesn't use. A shader that uses a binding

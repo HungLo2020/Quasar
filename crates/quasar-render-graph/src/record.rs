@@ -5,7 +5,7 @@ use quasar_frame::{
     CompletionPolicy, FrameReport, FrameSurface, Gpu, GpuStepTimes, GpuSteps, GraphicsResult,
     RenderTarget, StepStart, SurfaceFrame, TargetInfo, nanos,
 };
-use std::time::Instant;
+use std::{fmt::Display, time::Instant};
 use vulkanic_gal::*;
 
 /// Where the frame ends up.
@@ -98,7 +98,8 @@ pub struct FrameRecorder<'f> {
     /// Frames composed before this one.
     pub frame: u64,
     /// Times this frame's steps on the GPU. A feature is one step, unless it
-    /// ends steps of its own here; then it does so for all of its work.
+    /// ends steps of its own, here or with [`end_step`](Self::end_step); then
+    /// it does so for all of its work.
     pub steps: &'f GpuSteps,
     info: TargetInfo,
     /// Drawn into in place of the image, until the post-process runs.
@@ -307,6 +308,15 @@ impl<'f> FrameRecorder<'f> {
         self.inherited = false;
     }
 
+    /// Everything that the feature recorded since its last step was `name`.
+    /// While the GPU isn't timed, this does nothing, and an open pass goes on.
+    pub fn end_step(&mut self, name: impl Display) {
+        let steps = self.steps;
+        if steps.is_timing() {
+            steps.end_in(self.encoder(), name);
+        }
+    }
+
     /// Adds finished command buffers after everything so far.
     pub fn push(&mut self, commands: impl IntoIterator<Item = CommandBuffer>) {
         let mut commands = commands.into_iter().peekable();
@@ -341,7 +351,7 @@ impl<'f> FrameRecorder<'f> {
 
     /// Ends the step. Only what is in an encoder of its own can be timed, so
     /// features share none while they are.
-    pub(crate) fn end_step(&mut self, name: &str) {
+    pub(crate) fn end_feature(&mut self, name: &str) {
         if self.steps.is_timing() {
             self.close();
             self.steps.end(self.step, &mut self.commands, name);

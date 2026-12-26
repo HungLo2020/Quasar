@@ -56,8 +56,42 @@ Only steps that did something are listed:
 work on two steps at once, so use the numbers to compare steps, not as
 exact costs.
 
-To split one of your own passes into smaller steps, call
-`ctx.steps.end_in(&mut encoder, "name")` after each group of draws.
+### Times of single passes
+
+A feature of yours is one step. To see which of its passes is slow, end a step after each:
+
+<!-- sample: use quasar::frame::{GraphicsResult, RenderTarget}; use quasar::render_graph::{FeatureStats, FrameRecorder, RenderFeature}; use quasar::render_graph::passes::GamePasses; use quasar::render_voxel::{VoxelGeometryPass, VoxelRenderer}; -->
+```rust
+struct World {
+    voxels: VoxelRenderer,
+    terrain: VoxelGeometryPass,
+    water: VoxelGeometryPass,
+    effects: GamePasses,
+}
+
+impl RenderFeature for World {
+    fn name(&self) -> &str {
+        "world"
+    }
+    fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+        for pass in [&self.terrain, &self.water] {
+            self.voxels.encode_pass(frame.gpu, frame.encoder(), pass)?;
+            frame.end_step(&pass.label);
+        }
+        // One step for each of its passes, such as `effects: blur`.
+        let (gpu, steps, size) = (frame.gpu, frame.steps, frame.info().size());
+        self.effects.record_steps(gpu, frame.encoder(), size, &[], &[], steps)?;
+        Ok(FeatureStats::default())
+    }
+}
+```
+
+`end_step` also works after draws into `frame.pass()` or `frame.pass_into(...)`. While the GPU
+isn't timed it does nothing, and features go on sharing passes, so you can leave the calls in.
+Steps of the same name are added up, and a frame can have 511.
+
+Parts of the standard renderer and features with `prepare` have an encoder of their own. There,
+call `ctx.steps.end_in(&mut encoder, "name")` between two passes.
 
 If you render on a [submit thread](render-graph.md), call
 `gpu.set_gpu_timestamps(true)` before you create it; `gpu_times` has no effect
