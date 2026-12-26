@@ -93,9 +93,8 @@ Steps of the same name are added up, and a frame can have 511.
 Parts of the standard renderer and features with `prepare` have an encoder of their own. There,
 call `ctx.steps.end_in(&mut encoder, "name")` between two passes.
 
-If you render on a [submit thread](render-graph.md), call
-`gpu.set_gpu_timestamps(true)` before you create it; `gpu_times` has no effect
-there.
+`gpu_times` also works on a [submit thread](render-graph.md#rendering-on-another-thread).
+Without components, call `set_gpu_timestamps` on any clone of its `Gpu`.
 
 ## Collecting many frames
 

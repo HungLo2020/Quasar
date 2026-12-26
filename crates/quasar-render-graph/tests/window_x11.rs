@@ -101,7 +101,10 @@ mod x11 {
                 );
             }
             for submission in submissions.iter().flatten() {
-                assert!(is_done(thread.device().0, submission), "{limit}: {frame}");
+                assert!(
+                    is_done(&thread.gpu().device, submission),
+                    "{limit}: {frame}"
+                );
             }
         }
         while thread.pending() > 0 {

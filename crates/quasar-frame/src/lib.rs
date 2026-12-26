@@ -1,5 +1,6 @@
 //! Optional native-wgpu setup, presentation and readback helpers.
 //! Renderers and applications can use the same upstream types without these helpers.
+mod depth;
 mod error;
 mod gpu;
 mod mips;
@@ -14,6 +15,7 @@ mod texels;
 mod texture;
 mod timing;
 mod upload;
+pub use depth::DepthCopier;
 pub use error::{GraphicsError, GraphicsResult, error, error_chain};
 pub use gpu::{Gpu, GpuOptions, bind_entries, block_on, record_and_submit, validation_scope};
 pub use mips::{MipFilter, MipMaker};

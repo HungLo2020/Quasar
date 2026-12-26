@@ -494,3 +494,61 @@ fn small_uploads_keep_their_buffers_after_a_large_one() {
         assert!(made <= 1, "{made} new buffers");
     }
 }
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_drawn_copy_of_depth_is_exact() {
+    use TextureFormat::*;
+    let gpu = Gpu::headless().unwrap();
+    let mut copier = DepthCopier::new();
+    let desc = |format, usage| {
+        TextureDesc::new("depth", format, (64, 32))
+            .also(usage | READ)
+            .create(&gpu.device)
+            .unwrap()
+    };
+    let bound = TextureUsages::TEXTURE_BINDING;
+    // Only this one can be filled with bytes.
+    let source = desc(Depth16Unorm, bound | TextureUsages::COPY_DST);
+    let bytes: Vec<_> = (0..64 * 32u16)
+        .flat_map(|i| (i * 32 + i / 64).to_ne_bytes())
+        .collect();
+    let whole = TextureRegion::level(&source, 0);
+    write_texels(&gpu, &source, &whole, &bytes).unwrap();
+    let target = desc(Depth16Unorm, ATTACHED);
+    let [from, to] = [&source, &target].map(|t| t.create_view(&Default::default()));
+    encode(&gpu, |encoder| {
+        copier.copy(&gpu, encoder, &from, &to)?;
+        copier.copy(&gpu, encoder, &from, &to)
+    });
+    assert_eq!(read_texels(&gpu, &target, &whole).unwrap(), bytes);
+
+    // Values between those of 16 bits, drawn to one and copied to the other.
+    let [a, b] = [bound | ATTACHED, ATTACHED].map(|usage| desc(Depth32Float, usage));
+    let [from, to] = [&a, &b].map(|t| t.create_view(&Default::default()));
+    let depth = 0.123_456_79_f32;
+    encode(&gpu, |encoder| {
+        encoder.begin_render_pass(&RenderPassDescriptor {
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &from,
+                depth_ops: Some(Operations {
+                    load: LoadOp::Clear(depth),
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        copier.copy(&gpu, encoder, &from, &to)
+    });
+    let copied = read_texels(&gpu, &b, &whole).unwrap();
+    assert_eq!(copied, depth.to_ne_bytes().repeat(64 * 32));
+
+    let stencil = desc(Depth24PlusStencil8, bound | ATTACHED);
+    let stencil = stencil.create_view(&Default::default());
+    let other = source.create_view(&Default::default());
+    let mut encoder = gpu.encoder("test");
+    for (from, to) in [(&stencil, &stencil), (&other, &to)] {
+        assert!(copier.copy(&gpu, &mut encoder, from, to).is_err());
+    }
+}

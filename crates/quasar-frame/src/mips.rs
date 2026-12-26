@@ -97,12 +97,7 @@ fn stored(gpu: &Gpu, format: TextureFormat) -> Option<&'static str> {
         TextureFormat::Rg11b10Ufloat => "rg11b10ufloat",
         _ => return None,
     };
-    let features = gpu.device.features();
-    let can = if features.contains(Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
-        gpu.adapter.get_texture_format_features(format)
-    } else {
-        format.guaranteed_format_features(features)
-    };
+    let can = gpu.format_features(format);
     (can.allowed_usages.contains(TextureUsages::STORAGE_BINDING)
         && can
             .flags

@@ -617,7 +617,9 @@ fn a_kept_cache_saves_itself() {
     let directory = tempfile::tempdir().unwrap();
     let directory = directory.path().join("cache");
     let run = || {
-        let mut gpu = Gpu::headless().unwrap();
+        let gpu = Gpu::headless().unwrap();
+        // Also for a handle that is older, on another thread.
+        let other = gpu.clone();
         if !gpu.keep_pipelines(&directory).unwrap() {
             assert!(!gpu.device.features().contains(Features::PIPELINE_CACHE));
             assert!(gpu.pipeline_cache().is_none());
@@ -627,7 +629,11 @@ fn a_kept_cache_saves_itself() {
         // Neither the renderer nor the test hands a cache around.
         let mut renderer = RecordRenderer::new(&gpu);
         let program = renderer.add_program(&gpu, by_layout()).unwrap();
-        assert!(renderer.warm_up(&gpu, program, &formats(), &[]).unwrap());
+        let mut warm = |gpu| renderer.warm_up(gpu, program, &formats(), &[]).unwrap();
+        assert!(std::thread::scope(|s| s
+            .spawn(|| warm(&other))
+            .join()
+            .unwrap()));
         Some((before, gpu.pipeline_cache().unwrap().get_data()))
     };
     let Some((_, made)) = run() else { return };
@@ -635,6 +641,30 @@ fn a_kept_cache_saves_itself() {
     assert_eq!(files.len(), 1, "written when the device went");
     let (found, _) = run().unwrap();
     assert_eq!(found, made, "the next run starts with all of them");
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn kept_pipelines_can_be_written_at_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let gpu = Gpu::headless().unwrap();
+    assert!(!gpu.save_kept_pipelines().unwrap());
+    if !gpu.keep_pipelines(directory.path()).unwrap() {
+        return;
+    }
+    let mut renderer = RecordRenderer::new(&gpu);
+    let program = renderer.add_program(&gpu, by_layout()).unwrap();
+    renderer.warm_up(&gpu, program, &formats(), &[]).unwrap();
+    let others = [(); 4].map(|_| gpu.clone());
+    let written = std::thread::scope(|s| {
+        let saves = others
+            .each_ref()
+            .map(|gpu| s.spawn(|| gpu.save_kept_pipelines()));
+        saves.map(|save| usize::from(save.join().unwrap().unwrap()))
+    });
+    assert_eq!(written.iter().sum::<usize>(), 1);
+    let files: Vec<_> = std::fs::read_dir(directory.path()).unwrap().collect();
+    assert_eq!(files.len(), 1);
 }
 
 /// Plants whose tops move further with the wind than their feet.

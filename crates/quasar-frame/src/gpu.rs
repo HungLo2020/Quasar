@@ -3,7 +3,10 @@ use crate::error::no_device;
 use crate::{FrameReport, GraphicsResult, error, nanos, timing};
 use std::{
     future::Future,
-    sync::Arc,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll, Wake, Waker},
     time::Instant,
 };
@@ -55,15 +58,21 @@ impl Default for GpuOptions {
     }
 }
 
-/// Convenience owner only. Fields are unmodified upstream objects and may be shared directly.
+/// The device and what goes with it. The fields are wgpu's own objects.
+///
+/// A clone is another handle to the same device, for a thread that makes
+/// textures or pipelines on the side. All of them share the pipelines of
+/// [`keep_pipelines`](Self::keep_pipelines), whether frames are timed and the
+/// memory for uploads, no matter which one changes that.
+#[derive(Clone)]
 pub struct Gpu {
     pub instance: Instance,
     pub adapter: Adapter,
     pub device: Device,
     pub queue: Queue,
-    timestamps: std::sync::atomic::AtomicBool,
-    pub(crate) staging: std::sync::Arc<crate::upload::StagingPool>,
-    pub(crate) pipelines: Option<crate::pipeline_cache::KeptPipelines>,
+    timestamps: Arc<AtomicBool>,
+    pub(crate) staging: Arc<crate::upload::StagingPool>,
+    pub(crate) pipelines: Arc<RwLock<Option<crate::pipeline_cache::KeptPipelines>>>,
 }
 impl Gpu {
     pub fn headless() -> GraphicsResult<Self> {
@@ -75,12 +84,26 @@ impl Gpu {
     /// are made and checked, and frames are reported. But no shader runs, and
     /// a texture that is read back is all zeros.
     ///
-    /// Tests can have one each at the same time. It has every feature, and
-    /// textures as large as on a desktop graphics card, so it can't tell what a
-    /// player's computer is able to do. [`headless`](Self::headless) never
-    /// chooses it.
+    /// Tests can have one each at the same time. It has the features that
+    /// [`headless`](Self::headless) asks for, and textures as large as on a
+    /// desktop graphics card, so it can't tell what a player's computer is
+    /// able to do. `headless` never chooses it.
     #[cfg(feature = "noop")]
     pub fn without_card() -> GraphicsResult<Self> {
+        Self::without_card_with(&GpuOptions::default())
+    }
+    /// [`without_card`](Self::without_card) with the features that the game
+    /// asks a real device for. It has all but
+    /// `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` and experimental ones.
+    ///
+    /// So a texture can only be used as WebGPU promises for its format and
+    /// these features: `Rg11b10Ufloat` can be drawn to with
+    /// `RG11B10UFLOAT_RENDERABLE`, but nothing makes `R8Uint` a storage
+    /// texture, although desktop cards can do that. wgpu's `noop` backend knows
+    /// no more. Ask [`format_features`](Self::format_features) what
+    /// a format can do, not the adapter, which answers "nothing" here.
+    #[cfg(feature = "noop")]
+    pub fn without_card_with(options: &GpuOptions) -> GraphicsResult<Self> {
         let mut choice = InstanceDescriptor::new_without_display_handle();
         choice.backends = Backends::NOOP;
         choice.backend_options.noop = NoopBackendOptions {
@@ -104,7 +127,13 @@ impl Gpu {
         let instance = Instance::new(choice);
         let adapter = block_on(instance.request_adapter(&RequestAdapterOptions::default()));
         let adapter = adapter.map_err(error)?;
-        Self::with_adapter(instance, adapter, &GpuOptions::default())
+        // With it, the adapter decides about formats, and this one allows none.
+        let unusable = Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        let options = GpuOptions {
+            features: options.features - unusable,
+            ..options.clone()
+        };
+        Self::with_adapter(instance, adapter, &options)
     }
     pub fn request(instance: Instance, surface: Option<&Surface<'_>>) -> GraphicsResult<Self> {
         Self::request_with(instance, surface, &GpuOptions::default())
@@ -152,17 +181,17 @@ impl Gpu {
         })?;
         Ok(Self::from_parts(instance, adapter, device, queue))
     }
-    /// Adopt caller-created native objects without creating or translating a device.
-    /// All four objects must belong to the same upstream instance/adapter/device.
+    /// Takes a device that the caller made. All four belong together. For
+    /// another handle to the device of a `Gpu`, clone that instead.
     pub fn from_parts(instance: Instance, adapter: Adapter, device: Device, queue: Queue) -> Self {
         Self {
             instance,
             adapter,
             device,
             queue,
-            timestamps: std::sync::atomic::AtomicBool::new(false),
-            staging: std::sync::Arc::default(),
-            pipelines: None,
+            timestamps: Arc::default(),
+            staging: Arc::default(),
+            pipelines: Arc::default(),
         }
     }
     /// Enable optional per-frame native timestamp queries. Disabled for
@@ -171,8 +200,7 @@ impl Gpu {
     /// [`FrameReport::gpu_frame_nanos`] is filled for every frame, including
     /// headless [`OffscreenTarget::render`](crate::OffscreenTarget::render) benchmarks.
     pub fn set_gpu_timestamps(&self, enabled: bool) {
-        self.timestamps
-            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        self.timestamps.store(enabled, Ordering::Relaxed);
     }
     /// Whether the device can time frames (see [`Self::set_gpu_timestamps`]).
     pub fn gpu_timestamps_supported(&self) -> bool {
@@ -182,7 +210,17 @@ impl Gpu {
     }
     /// Whether frames are currently timed.
     pub fn gpu_timestamps_enabled(&self) -> bool {
-        self.timestamps.load(std::sync::atomic::Ordering::Relaxed)
+        self.timestamps.load(Ordering::Relaxed)
+    }
+    /// What this device allows for textures of `format`. The adapter's own
+    /// answer only holds with `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`.
+    pub fn format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
+        let features = self.device.features();
+        if features.contains(Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
+            self.adapter.get_texture_format_features(format)
+        } else {
+            format.guaranteed_format_features(features)
+        }
     }
     pub fn wait(&self) -> GraphicsResult<()> {
         self.device

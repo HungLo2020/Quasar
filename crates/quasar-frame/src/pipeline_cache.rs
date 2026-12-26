@@ -1,7 +1,7 @@
 //! Pipelines the driver compiled in an earlier run, kept in a file.
 use crate::{Gpu, GraphicsResult, error, validation_scope};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLockReadGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use vulkanic_gal::*;
@@ -92,7 +92,8 @@ impl Gpu {
     /// renderers.
     ///
     /// A thread of its own writes the file at most ten seconds after a new
-    /// pipeline, and what is left when the `Gpu` is dropped. A game that is
+    /// pipeline, and what is left when the last clone of the `Gpu` is dropped or
+    /// in [`Self::save_kept_pipelines`]. A game that is
     /// killed loses only what is newer. A write that fails is tried again
     /// after the next new pipeline.
     ///
@@ -101,9 +102,13 @@ impl Gpu {
     ///
     /// The driver trusts the file. Keep `directory` in the user's own cache
     /// folder, never in anything downloaded or shared.
-    pub fn keep_pipelines(&mut self, directory: &Path) -> GraphicsResult<bool> {
+    pub fn keep_pipelines(&self, directory: &Path) -> GraphicsResult<bool> {
         // What the last call kept is written first: it may be the same file.
-        self.pipelines = None;
+        let mut pipelines = self
+            .pipelines
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *pipelines = None;
         let Some(path) = self.pipeline_cache_file(directory) else {
             return Ok(false);
         };
@@ -112,26 +117,41 @@ impl Gpu {
         let Some(cache) = self.load_pipeline_cache(directory)? else {
             return Ok(false);
         };
-        self.pipelines = Some(KeptPipelines::new(cache, path)?);
+        *pipelines = Some(KeptPipelines::new(cache, path)?);
         Ok(true)
+    }
+
+    fn kept(&self) -> RwLockReadGuard<'_, Option<KeptPipelines>> {
+        self.pipelines
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes the new pipelines of [`Self::keep_pipelines`] now, for example
+    /// when loading ends. Returns whether there were any.
+    pub fn save_kept_pipelines(&self) -> GraphicsResult<bool> {
+        match &*self.kept() {
+            Some(kept) => kept.file.save(),
+            None => Ok(false),
+        }
     }
 
     /// The cache of [`Self::keep_pipelines`], for code that needs the cache
     /// itself. Pipelines made with it directly are written along with the
     /// next one that goes through this `Gpu`.
-    pub fn pipeline_cache(&self) -> Option<&PipelineCache> {
-        self.pipelines.as_ref().map(|kept| &kept.cache)
+    pub fn pipeline_cache(&self) -> Option<PipelineCache> {
+        self.kept().as_ref().map(|kept| kept.file.cache.clone())
     }
 
     /// `device.create_render_pipeline`, through the cache of
     /// [`Self::keep_pipelines`] unless `desc` has one.
     pub fn create_render_pipeline(&self, desc: &RenderPipelineDescriptor<'_>) -> RenderPipeline {
-        match &self.pipelines {
+        match &*self.kept() {
             Some(kept) if desc.cache.is_none() => {
                 let pipeline = self
                     .device
                     .create_render_pipeline(&RenderPipelineDescriptor {
-                        cache: Some(&kept.cache),
+                        cache: Some(&kept.file.cache),
                         ..desc.clone()
                     });
                 kept.saver.note();
@@ -144,12 +164,12 @@ impl Gpu {
     /// `device.create_compute_pipeline`, through the cache of
     /// [`Self::keep_pipelines`] unless `desc` has one.
     pub fn create_compute_pipeline(&self, desc: &ComputePipelineDescriptor<'_>) -> ComputePipeline {
-        match &self.pipelines {
+        match &*self.kept() {
             Some(kept) if desc.cache.is_none() => {
                 let pipeline = self
                     .device
                     .create_compute_pipeline(&ComputePipelineDescriptor {
-                        cache: Some(&kept.cache),
+                        cache: Some(&kept.file.cache),
                         ..desc.clone()
                     });
                 kept.saver.note();
@@ -189,19 +209,39 @@ const GATHER: Duration = Duration::from_secs(10);
 
 /// The cache of [`Gpu::keep_pipelines`] and the thread that writes it.
 pub(crate) struct KeptPipelines {
-    cache: PipelineCache,
+    file: Arc<CacheFile>,
     saver: Saver,
+}
+
+struct CacheFile {
+    cache: PipelineCache,
+    path: PathBuf,
+    /// Held while the file is written.
+    writes: Mutex<()>,
+}
+
+impl CacheFile {
+    fn save(&self) -> GraphicsResult<bool> {
+        let _alone = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        save(&self.cache, &self.path)
+    }
 }
 
 impl KeptPipelines {
     fn new(cache: PipelineCache, path: PathBuf) -> GraphicsResult<Self> {
-        let written = cache.clone();
+        let writes = Mutex::new(());
+        let file = Arc::new(CacheFile {
+            cache,
+            path,
+            writes,
+        });
+        let written = file.clone();
         let saver = Saver::new(GATHER, move || {
             // Without the file the next run only starts slower.
-            let _ = save(&written, &path);
+            let _ = written.save();
         })
         .map_err(error)?;
-        Ok(Self { cache, saver })
+        Ok(Self { file, saver })
     }
 }
 

@@ -39,7 +39,7 @@ pub use view::{WorkbenchView, editor_text};
 
 /// Keeps compiled shaders in the person's cache folder, so that the editor
 /// and its launcher open faster the next time.
-pub(crate) fn keep_pipelines(gpu: &mut Gpu) {
+pub(crate) fn keep_pipelines(gpu: &Gpu) {
     // Without a folder they only start slower.
     if let Ok(paths) = quasar_storage::ProgramPaths::discover("quasar") {
         let _ = gpu.keep_pipelines(&paths.cache.join("pipelines"));

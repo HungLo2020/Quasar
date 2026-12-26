@@ -651,7 +651,8 @@ tiles.encode(&mut encoder);
 | Fill a texture outside a frame | `TextureDesc::filled`, `write_texels` |
 | Change many small parts in a frame | `StagingBatch::write_texture` |
 | Make mip levels | `MipMaker`, or `write_texels` for each level |
-| Copy between textures, such as the depth before water | `copy_texels` |
+| Copy between textures | `copy_texels` |
+| Copy the depth so far, to read it while more is drawn with it | `DepthCopier` |
 | Read a texture back, for a test or a file | `read_texels`, `read_rgba` |
 
 `Gpu` keeps the memory for a `StagingBatch` from frame to frame, at most 8 MiB, so make
@@ -669,6 +670,11 @@ of them in one compute pass, which is less work for textures that change every f
 The texture then needs one more usage, so ask for it with
 `.also(MipMaker::usage(&gpu, format))`. The targets of `GamePasses` and shader packs do
 this already. For such a texture, keep one view for each level and call `make_views`.
+
+`DepthCopier` draws its copy, because the transfer in `copy_texels` makes some graphics
+cards, such as AMD's, slower at every later depth test. Keep one, and the views you give it.
+A pass that tests against the depth without writing it needs no copy: it can read
+the same texture.
 
 An average makes leaves and fences thinner with distance, because their alpha
 fades. `MipFilter::Wgsl` takes a function of yours that makes one texel from four.
@@ -813,7 +819,8 @@ app.insert_resource(RenderSetup::new(|_gpu| {
 ```
 
 Systems in `Extract` fill `Extracted`, as [above](#passing-data-from-the-game).
-The `RenderDevice` resource gives any system the wgpu device and queue.
+The `RenderDevice` resource gives any system the renderer's `Gpu`. Clone it for a job that
+makes textures or pipelines, and they are made with the same cache as the renderer's.
 
 ### Rendering on another thread
 
@@ -836,7 +843,8 @@ app.world_mut().insert_non_send(Renderer::threaded(thread));
 ```
 
 `Output::Surface` draws to a window. `RenderRequests::picture` isn't available
-on a submit thread.
+on a submit thread. Other threads can go on making textures and pipelines with a clone of
+the `Gpu`; `SubmitThread::gpu` has it.
 
 To find out which part of a frame is slow, see [Profiling](profiling.md).
 
@@ -865,7 +873,13 @@ assert_eq!(composer.last_report().features.len(), 0);
 
 Your code runs as it does in the game. Textures, pipelines and passes are checked, so a pipeline
 that doesn't fit its target is an error here too. But no shader runs, and textures that you read
-back are all zeros. Test pictures with `Gpu::headless`. The device also has every
-feature and large limits, so it can't tell what a player's graphics card is able to do.
+back are all zeros. Test pictures with `Gpu::headless`. The device also has large limits, so it
+can't tell what a player's graphics card is able to do.
+
+If your game asks for device features, pass the same `GpuOptions` to
+`Gpu::without_card_with`. A texture can only do what WebGPU promises for its format and those
+features. Desktop cards can do more, such as storage textures in `R8Uint`; test those with
+`Gpu::headless`. To find out what a format can do, ask `gpu.format_features(format)`, which
+is right on every device.
 
 Each test can open its own, and they can run side by side. Your game's own build doesn't change.

@@ -6,7 +6,7 @@
 //! [`RenderGraphPlugin`]. Each frame, systems in `Extract` add values to
 //! `ResMut<Extracted>`; [`render_frame`] (in `Render`) takes the snapshot,
 //! composes it and stores the outcome in [`LastFrame`]. [`RenderDevice`]
-//! gives any system the wgpu device and queue.
+//! gives any system the `Gpu`.
 
 use crate::{ComposeReport, Composer, FrameResult, OwnedSnapshot, SubmitThread};
 use quasar_ecs::prelude::*;
@@ -72,21 +72,17 @@ impl std::fmt::Debug for RenderSetup {
     }
 }
 
-/// The wgpu device and queue, for systems that create GPU resources. It is
-/// there from the first frame that a [`Renderer`] draws, and changes when
-/// there is a new one (after a suspend, for example).
+/// The [`Renderer`]'s own [`Gpu`], for systems that create GPU resources, also
+/// in jobs: clone it. It is there from the first frame that a renderer draws,
+/// and changes when there is a new one (after a suspend, for example).
 #[derive(Resource, Clone)]
-pub struct RenderDevice {
-    pub device: vulkanic_gal::Device,
-    pub queue: vulkanic_gal::Queue,
-}
+pub struct RenderDevice(pub Gpu);
 
-impl RenderDevice {
-    pub fn from_gpu(gpu: &Gpu) -> Self {
-        Self {
-            device: gpu.device.clone(),
-            queue: gpu.queue.clone(),
-        }
+impl std::ops::Deref for RenderDevice {
+    type Target = Gpu;
+
+    fn deref(&self) -> &Gpu {
+        &self.0
     }
 }
 
@@ -97,8 +93,7 @@ pub struct RenderRequests {
     pub readback: bool,
     /// Measure how long the GPU takes for each frame
     /// ([`FrameReport::gpu_timing`]) and for each step in it
-    /// ([`ComposeReport::gpu_steps`]), where it can. Not on a submit thread:
-    /// there, call [`Gpu::set_gpu_timestamps`] before it starts.
+    /// ([`ComposeReport::gpu_steps`]), where it can.
     pub gpu_times: bool,
     /// Also draws the next frame in that size, without the on-screen UI, into
     /// [`LastFrame::picture`]: for a list of saved games, or to share. It
@@ -240,7 +235,7 @@ impl Renderer {
     ) -> GraphicsResult<Self> {
         let window = window.0.clone();
         let size = window.inner_size();
-        let (mut gpu, mut surface) = quasar_frame::FrameSurface::for_window_with(
+        let (gpu, mut surface) = quasar_frame::FrameSurface::for_window_with(
             window,
             size.width.max(1),
             size.height.max(1),
@@ -265,12 +260,12 @@ impl Renderer {
         })
     }
 
-    fn device(&self) -> Option<(&vulkanic_gal::Device, &vulkanic_gal::Queue)> {
+    fn gpu(&self) -> Option<&Gpu> {
         match &self.mode {
-            Mode::Inline(i) => Some((&i.gpu.device, &i.gpu.queue)),
+            Mode::Inline(i) => Some(&i.gpu),
             #[cfg(feature = "window")]
-            Mode::Window(w) => Some((&w.gpu.device, &w.gpu.queue)),
-            Mode::Thread(t) => Some(t.device()),
+            Mode::Window(w) => Some(&w.gpu),
+            Mode::Thread(t) => Some(t.gpu()),
             Mode::Stopped => None,
         }
     }
@@ -314,6 +309,11 @@ impl Renderer {
 
     /// Finishes outstanding frames and releases every GPU resource.
     pub fn shutdown(&mut self) -> GraphicsResult<Vec<FrameResult>> {
+        if let Some(gpu) = self.gpu()
+            && let Err(e) = gpu.save_kept_pipelines()
+        {
+            eprintln!("compiled shaders are not kept: {e}");
+        }
         match std::mem::replace(&mut self.mode, Mode::Stopped) {
             Mode::Inline(inline) => {
                 let Inline {
@@ -370,11 +370,10 @@ pub fn render_frame(world: &mut World) {
     let Some(mut renderer) = world.remove_non_send::<Renderer>() else {
         return;
     };
-    if let Some((device, queue)) = renderer.device()
-        && (world.get_resource::<RenderDevice>()).is_none_or(|d| d.device != *device)
+    if let Some(gpu) = renderer.gpu()
+        && (world.get_resource::<RenderDevice>()).is_none_or(|d| d.device != gpu.device)
     {
-        let (device, queue) = (device.clone(), queue.clone());
-        world.insert_resource(RenderDevice { device, queue });
+        world.insert_resource(RenderDevice(gpu.clone()));
     }
     snapshot.frame = renderer.frame;
     renderer.frame += 1;
@@ -456,6 +455,7 @@ pub fn render_frame(world: &mut World) {
             }
         }
         Mode::Thread(thread) => {
+            thread.gpu().set_gpu_timestamps(gpu_times);
             let mut ask = || {
                 if let Some((size, last)) = thread.surface() {
                     if let Some((width, height)) = window_size(world).filter(|s| *s != size) {

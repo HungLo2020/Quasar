@@ -126,3 +126,25 @@ fn many_tests_can_have_one_at_once() {
         }
     });
 }
+
+#[test]
+fn it_has_the_features_that_a_game_asks_for() {
+    let format = TextureFormat::Rg11b10Ufloat;
+    let drawn = |features| {
+        let options = GpuOptions {
+            features,
+            ..GpuOptions::default()
+        };
+        let gpu = Gpu::without_card_with(&options).unwrap();
+        let usage = TextureUsages::RENDER_ATTACHMENT;
+        let desc = TextureDesc::new("hdr", format, (8, 8)).also(usage);
+        let made = validation_scope(&gpu, || desc.create(&gpu.device).unwrap()).is_ok();
+        let allowed = gpu.format_features(format).allowed_usages;
+        assert_eq!(made, allowed.contains(usage), "{features:?}");
+        made
+    };
+    let own = Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+    assert!(!drawn(Features::empty()));
+    assert!(!drawn(own), "the adapter allows no texture at all");
+    assert!(drawn(Features::RG11B10UFLOAT_RENDERABLE | own));
+}

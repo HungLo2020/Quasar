@@ -28,7 +28,7 @@ use std::any::{Any, TypeId};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, channel, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
-use vulkanic_gal::{CommandBuffer, Device, Queue, SubmissionIndex};
+use vulkanic_gal::{CommandBuffer, SubmissionIndex};
 
 pub mod passes;
 pub mod pipeline;
@@ -670,8 +670,7 @@ pub struct SubmitThread {
     not_received: usize,
     handle: Option<JoinHandle<Owned>>,
     pending: usize,
-    device: Device,
-    queue: Queue,
+    gpu: Gpu,
     /// What a surface was last asked for.
     surface: Option<((u32, u32), Presentation)>,
 }
@@ -690,7 +689,7 @@ impl SubmitThread {
         let (result_tx, results) = channel();
         let (submission_tx, submissions) = channel();
         let (ready_tx, ready_rx) = sync_channel::<GraphicsResult<()>>(1);
-        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        let shared = gpu.clone();
         let surface = match &output {
             Output::Surface(surface) => Some((surface.size(), surface.presentation())),
             Output::Offscreen(_) => None,
@@ -751,8 +750,7 @@ impl SubmitThread {
             not_received: 0,
             handle: Some(handle),
             pending: 0,
-            device,
-            queue,
+            gpu: shared,
             surface,
         };
         match ready_rx.recv() {
@@ -813,7 +811,7 @@ impl SubmitThread {
         }
         match wait_for {
             Some(submission) if limit.is_some() => {
-                quasar_frame::wait_until_done(&self.device, submission)
+                quasar_frame::wait_until_done(&self.gpu.device, submission)
             }
             _ => Ok(()),
         }
@@ -852,10 +850,9 @@ impl SubmitThread {
         self.surface
     }
 
-    /// The device and queue the thread draws with, to create resources on
-    /// other threads.
-    pub fn device(&self) -> (&Device, &Queue) {
-        (&self.device, &self.queue)
+    /// What the thread draws with, to create resources on other threads.
+    pub fn gpu(&self) -> &Gpu {
+        &self.gpu
     }
 
     /// Frames submitted but not yet collected.

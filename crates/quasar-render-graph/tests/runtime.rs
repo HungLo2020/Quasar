@@ -91,7 +91,12 @@ fn extract_then_render_inline_and_threaded() {
         assert_eq!(last.frame, 4);
         // Tick 5 extracted a shade of 0.5 (sRGB-unaware Rgba8Unorm).
         assert_eq!(&last.rgba.unwrap()[..4], &[128, 128, 128, 255]);
-        assert!(app.world().get_resource::<RenderDevice>().is_some());
+        let gpu = app.world().resource::<RenderDevice>().0.clone();
+        for timed in [true, false] {
+            app.world_mut().resource_mut::<RenderRequests>().gpu_times = timed;
+            app.frame(Duration::ZERO);
+            assert_eq!(gpu.gpu_timestamps_enabled(), timed, "it is the renderer's");
+        }
         let mut renderer = app.world_mut().remove_non_send::<Renderer>().unwrap();
         renderer.shutdown().unwrap();
     }

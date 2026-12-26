@@ -24,14 +24,15 @@ For a window, `FrameSurface::for_window` returns the device and the surface.
 It recovers when the window is resized, minimized or loses its surface.
 
 `TextureDesc` and `StagingBatch` create textures in any format and change parts of
-them, and `MipMaker` makes their mip levels. `ProgramBindings` lists the textures and
-buffers for a shader of your own, for the renderers that run one.
+them, `MipMaker` makes their mip levels, and `DepthCopier` copies depth.
+`ProgramBindings` lists the textures and buffers for a shader of your own, for the
+renderers that run one.
 
 | Feature | Adds |
 |---|---|
 | `native` | All desktop backends: `vulkan`, `metal`, `dx12`, `gles` |
 | `png` | `Image::write_png` |
-| `noop` | `Gpu::without_card`, for tests on computers without a graphics card |
+| `noop` | `Gpu::without_card` and `without_card_with`, for tests on computers without a graphics card |
 | `spirv` | `parse_spirv`, for renderers that take SPIR-V |
 
 No backend is on by default, so choose at least one.

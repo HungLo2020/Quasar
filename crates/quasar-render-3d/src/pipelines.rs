@@ -300,12 +300,7 @@ impl PipelineBuild {
         made: Vec<PipelineRequest>,
     ) -> Self {
         Self {
-            gpu: Gpu::from_parts(
-                gpu.instance.clone(),
-                gpu.adapter.clone(),
-                gpu.device.clone(),
-                gpu.queue.clone(),
-            ),
+            gpu: gpu.clone(),
             maker,
             known,
             made,

@@ -102,7 +102,7 @@ next one:
 use quasar::frame::Gpu;
 use quasar::storage::ProgramPaths;
 
-let mut gpu = Gpu::headless()?;
+let gpu = Gpu::headless()?;
 gpu.keep_pipelines(&ProgramPaths::of_this_program()?.cache.join("pipelines"))?;
 // Now make the renderers.
 ```
@@ -110,12 +110,15 @@ gpu.keep_pipelines(&ProgramPaths::of_this_program()?.cache.join("pipelines"))?;
 All of Quasar's renderers use the cache then. For pipelines of your own, call
 `gpu.create_render_pipeline` and `gpu.create_compute_pipeline` in place of the
 device's functions. A thread in the background writes new pipelines to the folder within
-ten seconds, and the rest when the `Gpu` is dropped. The driver trusts these files, so
+ten seconds, and the rest when the last clone of the `Gpu` is dropped. The driver trusts these files, so
 use a folder that belongs to the user, never one with downloads. Games that draw with
 `RenderGraphPlugin` do all this [by themselves](render-graph.md#device-features-and-memory).
 
-If you want to choose the moment of each write, use `gpu.load_pipeline_cache` and
-`gpu.save_pipeline_cache`.
+`gpu.save_kept_pipelines` writes at once, for example when loading ends. For a cache that
+you hand around yourself, there are `gpu.load_pipeline_cache` and `gpu.save_pipeline_cache`.
+
+A thread that makes textures or pipelines on the side takes a `gpu.clone()`. That is
+another handle to the same device, with the same cache.
 
 ## Choosing a renderer
 
