@@ -38,6 +38,7 @@ quasar-jobs = { path = "crates/quasar-jobs" }
 quasar-profile = { path = "crates/quasar-profile", default-features = false }
 quasar-sim = { path = "crates/quasar-sim", default-features = false }
 quasar-net = { path = "crates/quasar-net" }
+quasar-tls = { path = "crates/quasar-tls" }
 quasar-spatial = { path = "crates/quasar-spatial", default-features = false }
 quasar-outdoors = { path = "crates/quasar-outdoors" }
 quasar-particles = { path = "crates/quasar-particles" }

@@ -77,6 +77,12 @@ pub use prediction::{
 pub use quasar_net::{
     LinkConditions, MemoryNetwork, MemoryTransport, Reader, Transport, UdpTransport, Writer,
 };
+#[cfg(feature = "tls")]
+pub use quasar_tls as tls;
+#[cfg(feature = "tls")]
+pub use stream::TlsListener;
+#[cfg(feature = "websocket")]
+pub use stream::websocket;
 #[cfg(feature = "streams")]
 pub use stream::{
     ByteStream, Frame, Framing, LengthPrefix, LengthPrefixed, MemoryConnector, MemoryListener,

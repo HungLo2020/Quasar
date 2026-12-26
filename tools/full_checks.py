@@ -84,6 +84,9 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             step("cargo test --locked -p quasar-config --all-features --test content"),
             step("cargo test --locked -p quasar-net"),
             step("cargo run --locked -p quasar-net --example net_duel"),
+            step("cargo test --locked -p quasar-tls -p quasar-http"),
+            step("cargo check --locked -p quasar-replicate --all-targets --features tls"),
+            step("cargo check --locked -p quasar-replicate --all-targets --features websocket"),
             step("cargo check --locked -p quasar-physics --no-default-features --all-targets"),
             step("cargo check --locked -p quasar-physics --no-default-features --features dim3 --all-targets"),
             step("cargo check --locked -p quasar-animation --all-targets"),
@@ -650,7 +653,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             ),
             named(
                 "Check the umbrella crate's features one at a time",
-                "for f in core math input window app jobs sim config storage desktop-services icons pictures jpeg webp gif bmp document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation vehicles animation nav text system-fonts text-view text-view,ui,render-2d ui game-ui audio mp3 flac aac sound net gal frame render-2d render-3d tilemap particles lights-2d terrain sky water voxel voxel-mesh voxel-bevel voxel-view render-voxel tools reflect scene components systems world voxel-world render-graph render render,terrain render,sky render,water render,tilemap render,particles render,lights-2d render,tilemap,liquid render,spirv replicate streams editor editor-gui editor-tools memory test check check,voxel-world; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
+                "for f in core math input window app jobs sim config storage desktop-services icons pictures jpeg webp gif bmp document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation vehicles animation nav text system-fonts text-view text-view,ui,render-2d ui game-ui audio mp3 flac aac sound net http gal frame render-2d render-3d tilemap particles lights-2d terrain sky water voxel voxel-mesh voxel-bevel voxel-view render-voxel tools reflect scene components systems world voxel-world render-graph render render,terrain render,sky render,water render,tilemap render,particles render,lights-2d render,tilemap,liquid render,spirv replicate streams tls websocket editor editor-gui editor-tools memory test check check,voxel-world; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
                 1.5,
             ),
             named(

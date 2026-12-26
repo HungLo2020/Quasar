@@ -52,7 +52,8 @@ first 2D game](first-2d-game.md) if you prefer to work in the editor. The
 - [Pathfinding](nav.md)
 - [Animation](animation.md)
 - [Spatial queries](spatial.md)
-- [Networking](networking.md): client/server, prediction, lockstep and rollback
+- [Networking](networking.md): client/server, prediction, lockstep and rollback,
+  encrypted streams, WebSocket, downloads
 - [Deterministic simulation](simulation.md): replays and snapshots
 
 ## Engine services

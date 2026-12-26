@@ -12,6 +12,10 @@ default = []
 # Byte streams for a protocol of the game's own, connections on a thread of
 # their own, and the TCP transport, which is built on them.
 streams = ["dep:polling"]
+# Encrypted byte streams: `TlsListener` for a server, `TlsStream` for a client.
+tls = ["streams", "dep:quasar-tls"]
+# A server for WebSocket clients, on byte streams.
+websocket = ["streams", "dep:tungstenite"]
 
 [dependencies]
 quasar-net.workspace = true
@@ -21,6 +25,11 @@ serde = { workspace = true }
 postcard = { workspace = true }
 # Sleeping until a socket is ready: epoll, kqueue or the Windows equivalent.
 polling = { version = "3.11", optional = true }
+quasar-tls = { workspace = true, optional = true }
+tungstenite = { version = "0.30", optional = true }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
 
 [[test]]
 name = "driver"
@@ -33,3 +42,11 @@ required-features = ["streams"]
 [[test]]
 name = "stream_server"
 required-features = ["streams"]
+
+[[test]]
+name = "tls"
+required-features = ["tls"]
+
+[[test]]
+name = "websocket"
+required-features = ["tls", "websocket"]

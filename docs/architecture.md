@@ -74,10 +74,10 @@ These components belong to the engine layer itself and have no library under the
 
 These crates are called from code and have no component: `quasar-app`, `quasar-config`,
 `quasar-core`, `quasar-desktop`, `quasar-diagnostics`, `quasar-document`, `quasar-frame`,
-`quasar-icons`, `quasar-input`, `quasar-jobs`, `quasar-lsp`, `quasar-math`, `quasar-memory`,
-`quasar-pictures`, `quasar-process`, `quasar-profile`, `quasar-sim`,
+`quasar-http`, `quasar-icons`, `quasar-input`, `quasar-jobs`, `quasar-lsp`, `quasar-math`,
+`quasar-memory`, `quasar-pictures`, `quasar-process`, `quasar-profile`, `quasar-sim`,
 `quasar-spatial`, `quasar-syntax`, `quasar-terminal`, `quasar-text`, `quasar-text-view`,
-`quasar-window` and `vulkanic-gal`.
+`quasar-tls`, `quasar-window` and `vulkanic-gal`.
 
 ## Rules for code
 

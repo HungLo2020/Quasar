@@ -90,21 +90,62 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     }
 }
 
+/// A file that appears under its name only once it is complete, for contents
+/// that come in pieces, such as a download. Until [`finish`](Self::finish) it
+/// is a temporary file in the same folder, and dropping it deletes that. What
+/// a killed program leaves behind goes with [`remove_unfinished_saves`].
+#[derive(Debug)]
+pub struct NewFile {
+    file: tempfile::NamedTempFile,
+    path: PathBuf,
+}
+
+impl NewFile {
+    /// Starts a file that will be at `path`, and makes the folders above it.
+    pub fn create(path: &Path) -> io::Result<Self> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let file = disk::unfinished(parent, &mut tempfile::Builder::new())?;
+        let path = path.to_owned();
+        Ok(Self { file, path })
+    }
+
+    /// Waits until everything written is on the disk. [`finish`](Self::finish)
+    /// does it too, and is quick if this was called just before.
+    pub fn sync(&self) -> io::Result<()> {
+        self.file.as_file().sync_all()
+    }
+
+    /// Puts the file in its place. A file that was there is replaced at once.
+    pub fn finish(self) -> io::Result<()> {
+        self.sync()?;
+        self.file.persist(&self.path).map_err(|error| error.error)?;
+        Ok(())
+    }
+}
+
+impl Write for NewFile {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.file.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
 /// Atomically replace a file with already serialized bytes. The temporary file is
 /// created beside the destination and synced before replacement. The new file
 /// does not keep the old one's permissions, and a link is replaced: for files
 /// that belong to the user rather than to the program, use [`save_file`].
+/// For contents that come in pieces there is [`NewFile`].
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    let mut file = disk::unfinished(parent, &mut tempfile::Builder::new())?;
+    let mut file = NewFile::create(path)?;
     file.write_all(bytes)?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    file.finish()
 }
 
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {

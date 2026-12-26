@@ -470,6 +470,13 @@ pub trait WaitStream: ByteStream {
     fn has_input(&self) -> bool {
         false
     }
+
+    /// Whether the stream has to be able to write before it can go on.
+    /// `backlog` says that the connection has something for it. A stream that
+    /// holds bytes back itself (TLS) or can't take any yet says so here.
+    fn wants_write(&self, backlog: bool) -> bool {
+        backlog
+    }
 }
 
 impl WaitStream for TcpStream {

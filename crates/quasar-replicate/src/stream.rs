@@ -30,7 +30,9 @@
 //! Streams are anything that implements [`ByteStream`]: [`TcpStream`](std::net::TcpStream) or the
 //! in-memory [`memory_stream_pair`] (tests, and a listen server joined to
 //! its local client). Listeners implement [`StreamListener`]:
-//! [`TcpListener`](std::net::TcpListener) or [`MemoryListener`]. Nothing here creates threads;
+//! [`TcpListener`](std::net::TcpListener) or [`MemoryListener`], and around
+//! one of these `TlsListener` (feature `tls`) for encryption and
+//! `websocket::WebSocketListener` (feature `websocket`). Nothing here creates threads;
 //! call `update(now_ms)` each tick (or from `BetweenTicks` work, sleeping in
 //! [`StreamServer::wait`] while there is nothing to do). For a
 //! connection on a thread of its own there is
@@ -85,6 +87,10 @@ mod framing;
 mod memory;
 mod packet_link;
 mod server;
+#[cfg(feature = "tls")]
+mod tls;
+#[cfg(feature = "websocket")]
+pub mod websocket;
 
 pub use framing::{
     Frame, Framing, LengthPrefix, LengthPrefixed, PacketTransform, StreamCipher, read_varint,
@@ -94,6 +100,9 @@ pub use memory::{MemoryConnector, MemoryListener, MemoryStream, memory_stream_pa
 pub use packet_link::{PacketLink, PacketLinkConfig, packet_link_pair};
 pub use server::{StreamEvent, StreamListener, StreamServer, connect_tcp};
 
+#[cfg(feature = "tls")]
+pub use tls::TlsListener;
+
 use crate::wait::{WaitGroup, WaitStream, Waiter, Waker, Woken};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -101,6 +110,10 @@ use std::time::Duration;
 
 /// A non-blocking byte stream: reads and writes return
 /// [`io::ErrorKind::WouldBlock`] instead of waiting.
+///
+/// A stream with a protocol of its own can return
+/// [`io::ErrorKind::Interrupted`] from a read that got a sign of life but no
+/// data. The connection reads on, and doesn't count as idle.
 pub trait ByteStream: Read + Write + Send {}
 impl<T: Read + Write + Send> ByteStream for T {}
 
@@ -562,7 +575,8 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
     /// Writes what the stream takes up to the flush barrier
     /// ([`mark_flush`](Self::mark_flush)), until it says `WouldBlock`.
     /// Returns whether everything up to the barrier is written (packets
-    /// behind it, from [`send_buffered`](Self::send_buffered), stay).
+    /// behind it, from [`send_buffered`](Self::send_buffered), stay), also
+    /// by a stream that holds bytes back itself.
     pub fn flush(&mut self, now: u64) -> bool {
         loop {
             let limit = (self.marked_total - self.written_total) as usize;
@@ -582,8 +596,9 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
                 Err(e) => self.close(closed_reason(&e)),
             }
         }
-        let _ = self.stream.flush();
-        self.marked_total == self.written_total
+        // Whether it broke shows the next read or write.
+        let held = matches!(self.stream.flush(), Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+        self.marked_total == self.written_total && !held
     }
 
     /// Reads what the stream has, until it says `WouldBlock` or the read
@@ -610,7 +625,9 @@ impl<S: ByteStream, St: Copy> StreamConnection<S, St> {
                     self.count(now, n, 0);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    self.last_received = Some(now);
+                }
                 Err(e) => self.close(closed_reason(&e)),
             }
         }
@@ -772,7 +789,7 @@ impl<S: WaitStream, St: Copy> StreamConnection<S, St> {
         if self.closed.is_some() || (read && self.stream.has_input()) {
             return Ok(Woken::Ready);
         }
-        let write = self.has_backlog();
+        let write = self.stream.wants_write(self.has_backlog());
         self.waiter()?.wait(read, write, timeout)
     }
 
@@ -783,7 +800,7 @@ impl<S: WaitStream, St: Copy> StreamConnection<S, St> {
         if self.closed.is_some() || (read && self.stream.has_input()) {
             return Ok(true);
         }
-        let write = self.has_backlog();
+        let write = self.stream.wants_write(self.has_backlog());
         let waiter = self.waiter()?;
         waiter.join(group, key, read, write)?;
         Ok(read && waiter.take_news())

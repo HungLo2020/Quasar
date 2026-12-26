@@ -1,0 +1,19 @@
+[package]
+name = "quasar-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Downloads over HTTP and HTTPS in the background, with progress, limits and checksums, for the Quasar game engine."
+
+[dependencies]
+quasar-storage.workspace = true
+quasar-tls.workspace = true
+sha1 = "0.11"
+sha2 = "0.11"
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+tempfile.workspace = true

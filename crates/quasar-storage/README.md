@@ -22,6 +22,7 @@ quasar-storage = { git = "https://github.com/HungLo2020/Quasar" }
 - `save_file` and `FileWatch` save the user's own documents. They keep permissions and
   links, and notice when another program changed the file.
 - `FileSaver` does the same on a thread of its own, so that no frame waits for the disk.
+- `NewFile` is for a file that arrives in pieces: it appears once it is complete.
 - `free_space` returns how much room is left on a disk, and `remove_unfinished_saves`
   deletes what a killed program left half written.
 

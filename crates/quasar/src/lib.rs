@@ -51,6 +51,8 @@ pub use quasar_document as document;
 pub use quasar_editor as editor;
 #[cfg(feature = "frame")]
 pub use quasar_frame as frame;
+#[cfg(feature = "http")]
+pub use quasar_http as http;
 #[cfg(feature = "icons")]
 pub use quasar_icons as icons;
 #[cfg(feature = "input")]

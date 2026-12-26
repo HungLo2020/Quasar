@@ -1,7 +1,7 @@
 # Networking
 
-This page covers Quasar's networking libraries, for games that don't use
-components or need more control. To let friends join a game made of components,
+This page covers Quasar's networking libraries: for downloads, and for games that
+don't use components or need more control. To let friends join a game made of components,
 read [Multiplayer](multiplayer.md) instead.
 
 | You need | Use |
@@ -9,9 +9,13 @@ read [Multiplayer](multiplayer.md) instead.
 | Exactly the same game on every machine, sending only inputs (fighting games, RTS) | [Lockstep and rollback](#lockstep-and-rollback) with `quasar-net` |
 | A server that decides, with clients that predict and interpolate | [Client and server](#client-and-server) with `quasar-replicate` |
 | To speak an existing or your own TCP protocol | [Byte streams](#byte-streams) with `quasar-replicate` |
+| A TCP protocol nobody can read or change on the way | [Encrypted streams](#encrypted-streams) with `quasar-replicate` |
+| To talk with browsers, or with tools that speak WebSocket | [WebSocket server](#websocket-server) with `quasar-replicate` |
+| To get files from the web | [Downloads](#downloads) with `quasar-http` |
 
-In the `quasar` crate these are the features `net`, `replicate` and `streams`.
-None of the libraries encrypts traffic by itself.
+In the `quasar` crate these are the features `net`, `replicate`, `streams`, `tls`,
+`websocket` and `http`. Only downloads over HTTPS and streams with `tls` are encrypted
+without work of your own.
 
 ## Lockstep and rollback
 
@@ -151,7 +155,7 @@ before they connect. A packet that doesn't get shorter is sent as it is.
 `decompress` is told how long a packet may become and must stop there, or a few
 hostile bytes could fill the memory.
 
-**Quasar has no cipher of its own.** Everything that `Server` and `Client` send can
+**Quasar doesn't encrypt these connections by itself.** Everything that `Server` and `Client` send can
 be read and changed on the way until your game supplies one through the
 `Encryption` trait. Use an authenticated cipher from a library, such as
 ChaCha20-Poly1305, and make its nonce from the packet number that `seal` and
@@ -417,3 +421,143 @@ the other side slows down.
 `packet_link_pair` connects two ends in the same process with the same functions
 and no bytes in between, optionally with simulated latency. Write your code
 against the `Connection` trait and it works with both.
+
+### Encrypted streams
+
+With the feature `tls`, byte streams are encrypted with TLS, the same as HTTPS. On the
+server, put a `TlsListener` around the TCP listener:
+
+<!-- sample:
+use quasar_replicate::{LengthPrefixed, StreamConfig, StreamServer};
+use std::net::TcpListener;
+let framing = || LengthPrefixed::u32_le(1 << 20); -->
+```rust
+use quasar_replicate::{TlsListener, tls::TlsIdentity};
+
+let certificate = std::fs::read("certificate.pem")?;
+let key = std::fs::read("key.pem")?;
+let identity = TlsIdentity::from_pem(&certificate, &key)?;
+
+let listener = TlsListener::new(TcpListener::bind("0.0.0.0:7700")?, identity);
+let mut server = StreamServer::new(listener, StreamConfig::default(), framing, ());
+```
+
+On the client, put a `TlsStream` around the TCP stream:
+
+<!-- sample:
+use quasar_replicate::{LengthPrefixed, StreamConnection, stream::connect_tcp};
+use std::time::Duration; -->
+```rust
+use quasar_replicate::tls::{TlsClient, TlsStream, Trust};
+
+let client = TlsClient::new(&Trust::System)?; // keep it for later connections
+let stream = connect_tcp("play.example.com:7700", Duration::from_secs(5))?;
+let stream = TlsStream::connect(stream, "play.example.com", &client)?;
+let connection = StreamConnection::new(stream, LengthPrefixed::u32_le(1 << 20), ());
+```
+
+Everything else works as before, `StreamDriver` too.
+
+- **Certificates.** `Trust::System` accepts servers with a certificate from a public
+  authority, such as Let's Encrypt. If players run servers without one, ship your own
+  certificate and use `Trust::Only`. There is no way to switch the check off.
+- **Files.** Certificate and key are PEM files, and the key can't have a password.
+  `TlsListener::set_identity` uses a renewed certificate for everyone who connects after
+  that.
+- **Who is connected.** The server reports a connection before the two ends agreed on
+  keys. Trust it only after its first packet, and check who the player is yourself.
+- **Building.** Encryption comes from the library ring, which has parts in C. Cargo
+  builds them with the C compiler that Rust already uses for linking. On Windows on ARM,
+  install clang too. To build for another kind of machine, you need a C compiler for it.
+
+## WebSocket server
+
+With the feature `websocket`, a browser or any other WebSocket client can connect to your
+game, for example an admin page for a dedicated server. A `WebSocketListener` makes a
+`StreamServer` in which every packet is one message:
+
+```rust
+use quasar_replicate::StreamConfig;
+use quasar_replicate::websocket::{WebSocketAnswer, WebSocketConfig, WebSocketListener};
+use std::net::TcpListener;
+
+let listener = TcpListener::bind("127.0.0.1:7800")?;
+let password = "Bearer swordfish"; // read it from your settings
+let listener = WebSocketListener::new(listener, WebSocketConfig::default(), move |request| {
+    if request.path() != "/admin" {
+        WebSocketAnswer::Refuse(404)
+    } else if request.header("Authorization") != Some(password) {
+        WebSocketAnswer::Refuse(401)
+    } else {
+        WebSocketAnswer::Accept
+    }
+});
+let mut server = listener.into_server(StreamConfig::default(), ());
+
+// Each tick, with a clock in milliseconds:
+server.update(0)?;
+while let Some((client, _, message)) = server.receive() {
+    println!("{}", String::from_utf8_lossy(&message));
+    server.send(client, br#"{"players": 3}"#)?;
+}
+```
+
+- To encrypt it, give it a [`TlsListener`](#encrypted-streams) in place of the TCP
+  listener. Do that whenever it can be reached from other computers, because the password
+  is readable otherwise.
+- Browsers can't send an `Authorization` header. They can offer protocols, which
+  `request.protocols()` lists. Answer with one of them: `WebSocketAnswer::AcceptProtocol`.
+- Any website can make its visitors' browsers connect to your server, also to one on
+  their own computer. If you let browsers in, check the header `Origin` too.
+- Messages are text, or bytes with `MessageKind::Binary`. A client that sends the other
+  kind, or a message over 1 MB (`max_message`), is disconnected.
+- Quiet clients are asked every 10 seconds whether they are still there
+  (`ping_after`). Keep that shorter than `StreamConfig::idle_timeout_ms`, and call
+  `update` at least that often.
+
+There is no WebSocket client.
+
+## Downloads
+
+`quasar-http` gets files over HTTP and HTTPS. Each request runs on its own thread, so no
+frame waits for it:
+
+```rust
+use quasar_http::{Checksum, Http, Request};
+
+let http = Http::default(); // keep it for later requests
+let mut request = Request::new("https://example.com/maps/canyon.zip").max_size(50 << 20);
+let sha256 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+if let Some(checksum) = Checksum::from_hex(sha256) {
+    request = request.checksum(checksum);
+}
+let mut download = http.download(request, "maps/canyon.zip");
+
+// Every frame:
+let progress = download.progress();
+println!("{} of {:?} bytes", progress.received, progress.total);
+match download.poll() {
+    None => {} // still running
+    Some(Ok(_)) => println!("the map is there"),
+    Some(Err(error)) => println!("no map: {error}"),
+}
+```
+
+The file only appears under its name once all of it arrived and the checksum is right.
+`cancel`, or dropping the `Transfer`, ends it without a file. For something small, such as
+news or a list of servers, `Http::fetch` puts the answer in `Response::body`.
+
+| Limit | Set with | Unless you set it |
+|---|---|---|
+| Largest size | `Request::max_size` | 256 MB |
+| Time for all of it | `Request::time_limit` | None |
+| Time without anything arriving | `HttpConfig::silence_timeout` | 30 seconds |
+| Redirects to another address | `HttpConfig::max_redirects` | 8 |
+
+If an address comes from somebody else, such as the server a player joined, ask the
+player first. The request comes from the player's computer, so it can reach their home
+network, and the server that gets it sees their IP address.
+
+HTTPS checks the server's certificate like [encrypted streams](#encrypted-streams) do, with
+`HttpConfig::trust`, and never goes on to an address without HTTPS. The library can't send
+files or forms.

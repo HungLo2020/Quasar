@@ -56,7 +56,9 @@ so use a git dependency and pin a
 | [`quasar-spatial`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-spatial) | AABBs, rays, frustums and a spatial hash | [Spatial queries](spatial.md) |
 | [`quasar-sim`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-sim) | Fixed-step simulation with journals, snapshots and replays | [Deterministic simulation](simulation.md) |
 | [`quasar-net`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-net) | Peer-to-peer lockstep and rollback for `quasar-sim` | [Networking](networking.md) |
-| [`quasar-replicate`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-replicate) | Client/server networking with prediction and lag compensation | [Networking](networking.md) |
+| [`quasar-replicate`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-replicate) | Client/server networking with prediction and lag compensation, TCP and WebSocket servers | [Networking](networking.md) |
+| [`quasar-http`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-http) | Downloads over HTTP and HTTPS | [Networking](networking.md#downloads) |
+| [`quasar-tls`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-tls) | Encryption for any byte stream | [Networking](networking.md#encrypted-streams) |
 
 ## Worlds
 

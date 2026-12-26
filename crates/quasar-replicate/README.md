@@ -31,9 +31,11 @@ quasar-replicate = { git = "https://github.com/HungLo2020/Quasar" }
 
 The feature `streams` (off by default) adds the TCP transport and
 `StreamConnection`, for speaking your own or an existing TCP protocol, also on a
-separate thread.
+separate thread. `tls` encrypts such streams, and `websocket` adds a server for browsers and
+other WebSocket clients. Building `tls` needs the same as
+[`quasar-tls`](../quasar-tls/README.md).
 
-In the `quasar` crate, `replicate` and `streams` are this library, and
+In the `quasar` crate, the features with these names are this library, and
 `multiplayer` adds the components.
 
 Guide: [Networking](../../docs/networking.md)

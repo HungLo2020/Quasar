@@ -25,7 +25,7 @@ noop = ["frame", "quasar-frame/noop"]
 # 2D and 3D; a game that needs one builds faster with `physics-2d` or
 # `physics-3d`.
 # Everything (renderers with their default native backends).
-full = ["core", "check", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "jpeg", "webp", "gif", "bmp", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "zip", "diagnostics", "profile", "spatial", "physics", "vehicles", "animation", "nav", "navigation", "text", "text-view", "ui", "game-ui", "audio", "mp3", "flac", "aac", "sound", "net", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "particles", "lights-2d", "terrain", "sky", "water", "liquid", "voxel", "voxel-mesh", "voxel-bevel", "voxel-view", "render-voxel", "tools", "reflect", "scene", "saves", "multiplayer", "components", "content", "systems", "world", "voxel-world", "render-graph", "render", "spirv", "replicate", "streams", "editor", "editor-gui", "editor-tools", "memory", "test"]
+full = ["core", "check", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "jpeg", "webp", "gif", "bmp", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "zip", "diagnostics", "profile", "spatial", "physics", "vehicles", "animation", "nav", "navigation", "text", "text-view", "ui", "game-ui", "audio", "mp3", "flac", "aac", "sound", "net", "http", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "particles", "lights-2d", "terrain", "sky", "water", "liquid", "voxel", "voxel-mesh", "voxel-bevel", "voxel-view", "render-voxel", "tools", "reflect", "scene", "saves", "multiplayer", "components", "content", "systems", "world", "voxel-world", "render-graph", "render", "spirv", "replicate", "streams", "tls", "websocket", "editor", "editor-gui", "editor-tools", "memory", "test"]
 core = ["dep:quasar-core"]
 math = ["dep:quasar-math", "quasar-ui?/math"]
 input = ["dep:quasar-input"]
@@ -85,6 +85,9 @@ aac = ["audio", "quasar-audio/aac"]
 # The Sound component.
 sound = ["audio", "systems", "quasar-systems/sound-device", "quasar-editor?/sound"]
 net = ["dep:quasar-net"]
+# Downloads over HTTP and HTTPS. This and `tls` compile a little C, with the
+# compiler that Rust already links with.
+http = ["dep:quasar-http"]
 gal = ["dep:vulkanic-gal"]
 frame = ["dep:quasar-frame"]
 # PNG encoding for frames (`quasar::frame::Image::write_png`), and PNG images
@@ -144,6 +147,9 @@ render = ["render-graph", "dep:quasar-render-standard", "quasar-render-standard/
 spirv = ["quasar-render-graph?/spirv", "quasar-render-3d?/spirv", "quasar-render-voxel?/spirv"]
 replicate = ["dep:quasar-replicate", "net"]
 streams = ["replicate", "quasar-replicate/streams"]
+# Encryption for `streams`, and a server for WebSocket clients.
+tls = ["streams", "quasar-replicate/tls"]
+websocket = ["streams", "quasar-replicate/websocket"]
 memory = ["dep:quasar-memory"]
 editor = ["dep:quasar-editor", "quasar-editor/tools", "scene", "tools", "ui"]
 # The windowed editor (for a project's editor binary).
@@ -188,6 +194,7 @@ quasar-text-view = { path = "../quasar-text-view", optional = true }
 quasar-ui = { path = "../quasar-ui", optional = true }
 quasar-audio = { path = "../quasar-audio", optional = true }
 quasar-net = { path = "../quasar-net", optional = true }
+quasar-http = { path = "../quasar-http", optional = true }
 vulkanic-gal = { path = "../vulkanic-gal", optional = true }
 quasar-frame = { path = "../quasar-frame", optional = true }
 quasar-render-2d = { path = "../quasar-render-2d", optional = true }
