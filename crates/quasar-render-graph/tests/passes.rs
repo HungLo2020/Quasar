@@ -1027,6 +1027,8 @@ fn a_step_needs_no_program() {
         [Side::Front, Side::Back].map(|side| passes.target("sides", side).unwrap().clone());
     near(pixel(&gpu, &front, 1, 1), [255, 0, 0, 255]);
     near(pixel(&gpu, &back, 1, 1), [0, 255, 0, 255]);
+    // `out` and both sides are of one size, the ten others of ten sizes.
+    assert_eq!(passes.render_passes(), 11);
 
     let fails = |pass: GamePass, says: &str| {
         let mut desc = desc.clone();
@@ -1116,4 +1118,72 @@ fn targets_and_buffers_outlive_the_passes() {
     assert_eq!(history(&passes, Side::Front), first);
     let (_, tinted) = draw(&mut passes);
     near(tinted, [64, 64, 64, 128]);
+}
+
+/// What fits in one render pass is cleared in one.
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_step_clears_textures_of_one_size_together() {
+    let gpu = Gpu::headless().unwrap();
+    let limits = gpu.device.limits();
+    let shade = |i: usize| color(i as f64 / 16.0, 0.0, 0.0, 1.0);
+    let shown = |i: usize| [(i as f64 / 16.0 * 255.0).round() as u8, 0, 0, 255];
+    // The step clears each of `names` to a shade of its own. Says how many
+    // render passes that takes, and how a texture looks.
+    let run = |targets: Vec<PassTarget>, names: &[&str]| {
+        let clear = |step: GamePass, (i, name): (usize, &&str)| step.clear(*name, shade(i));
+        let desc = GamePassesDesc {
+            targets,
+            externals: vec![PassExternal::new("a", RGBA8), PassExternal::new("b", RGBA8)],
+            passes: vec![
+                names
+                    .iter()
+                    .enumerate()
+                    .fold(GamePass::step("begin"), clear),
+            ],
+            ..Default::default()
+        };
+        let mut passes = GamePasses::new(&gpu, desc).unwrap();
+        // Two names for the same texture.
+        let out = texture(&gpu, RGBA8);
+        let views = [("a", &view(&out)), ("b", &view(&out))];
+        gpu.queue.submit([passes.run(&gpu, SIZE, &views).unwrap()]);
+        (passes, out)
+    };
+    let targets = |format, count: usize| -> Vec<_> {
+        let target = |i| PassTarget::new(format!("t{i}"), format).fixed(16, 16);
+        (0..count).map(target).collect()
+    };
+    let names: Vec<_> = (0..10).map(|i| format!("t{i}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+
+    for (format, bytes) in [(RGBA8, 8), (TextureFormat::Rgba32Float, 16)] {
+        let (passes, _) = run(targets(format, 10), &names);
+        let fit = limits
+            .max_color_attachments
+            .min(limits.max_color_attachment_bytes_per_sample / bytes);
+        assert_eq!(passes.render_passes(), 10_u32.div_ceil(fit), "{format:?}");
+        if format == RGBA8 {
+            for (i, name) in names.iter().enumerate() {
+                let target = passes.target(name, Side::Front).unwrap();
+                near(pixel(&gpu, target, 3, 3), shown(i));
+            }
+        }
+    }
+
+    // Other sizes go on their own, mips and an order that mixes them don't matter.
+    let mut mixed = targets(RGBA8, 4);
+    mixed[1] = mixed[1].clone().fixed(8, 8);
+    mixed[2] = mixed[2].clone().mipmaps();
+    let (passes, _) = run(mixed, &names[..4]);
+    assert_eq!(passes.render_passes(), 2);
+    for (i, name) in names[..4].iter().enumerate() {
+        let target = passes.target(name, Side::Front).unwrap();
+        near(pixel(&gpu, target, 3, 3), shown(i));
+    }
+
+    // The last of several values stays.
+    let (passes, out) = run(vec![], &["a", "b", "a", "b"]);
+    assert_eq!(passes.render_passes(), 4);
+    near(pixel(&gpu, &out, 3, 3), shown(3));
 }

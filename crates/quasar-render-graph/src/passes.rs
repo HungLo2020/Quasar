@@ -89,6 +89,7 @@ use std::{
 };
 use vulkanic_gal::*;
 
+mod clear;
 mod compile;
 mod desc;
 mod program;

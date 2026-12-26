@@ -1,4 +1,5 @@
 //! Using compiled passes: buffers, targets, and recording each frame.
+use super::clear::{Clear, take_pass};
 use super::*;
 use crate::record::{FrameRecorder, OpenPass as FramePass};
 use std::collections::HashSet;
@@ -372,20 +373,20 @@ impl GamePasses {
         let clears: Vec<_> = clears
             .filter(|((texture, _), clear)| !(clear.first_write && written.contains(texture)))
             .collect();
-        let attachment = |(texture, side): (TextureRef, Side), clear: Option<&PassClear>| {
-            let view = match texture {
-                TextureRef::Target(i) => {
-                    let target = &self.targets[i];
-                    &target.copies[target.index(side)].levels[0]
-                }
-                TextureRef::External(i) => external(i),
-            };
+        let view_of = |(texture, side): (TextureRef, Side)| match texture {
+            TextureRef::Target(i) => {
+                let target = &self.targets[i];
+                &target.copies[target.index(side)].levels[0]
+            }
+            TextureRef::External(i) => external(i),
+        };
+        let attachment = |view, clear: Option<Color>| {
             Some(RenderPassColorAttachment {
                 view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: Operations {
-                    load: clear.map_or(LoadOp::Load, |c| LoadOp::Clear(c.color)),
+                    load: clear.map_or(LoadOp::Load, LoadOp::Clear),
                     store: StoreOp::Store,
                 },
             })
@@ -395,7 +396,7 @@ impl GamePasses {
             .iter()
             .map(|output| {
                 let clear = clears.iter().find(|(cleared, _)| cleared == output);
-                attachment(*output, clear.map(|(_, clear)| *clear))
+                attachment(view_of(*output), clear.map(|(_, clear)| clear.color))
             })
             .collect();
         if let Pipeline::Draw(pipeline, vertices) = &pass.pipeline {
@@ -483,12 +484,28 @@ impl GamePasses {
         }
 
         if let Pipeline::Nothing = &pass.pipeline {
-            // One by one, because they may differ in size.
-            self.render_passes += clears.len() as u32;
-            for (cleared, clear) in &clears {
+            let mut left: Vec<_> = clears
+                .iter()
+                .map(|(cleared, clear)| {
+                    let view = view_of(*cleared);
+                    let is_target = matches!(cleared.0, TextureRef::Target(_));
+                    Clear {
+                        view,
+                        is_full: is_target || view.texture().mip_level_count() == 1,
+                        color: clear.color,
+                    }
+                })
+                .collect();
+            let limits = gpu.device.limits();
+            while !left.is_empty() {
+                self.render_passes += 1;
+                let attachments: Vec<_> = take_pass(&mut left, &limits)
+                    .iter()
+                    .map(|clear| attachment(clear.view, Some(clear.color)))
+                    .collect();
                 drop(onto.encoder().begin_render_pass(&RenderPassDescriptor {
                     label: Some(&pass.name),
-                    color_attachments: &[attachment(*cleared, Some(clear))],
+                    color_attachments: &attachments,
                     ..Default::default()
                 }));
             }

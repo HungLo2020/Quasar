@@ -383,6 +383,9 @@ GamePass::step("begin")
     .clear_side("scene", Side::Front, Color::BLACK);
 ```
 
+Textures of the same size are cleared together, as many in one render pass as the
+graphics card allows.
+
 ### Compute passes
 
 `GamePass::compute` runs a compute program, for things like light that spreads
