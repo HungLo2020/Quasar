@@ -364,6 +364,13 @@ pub struct VoxelStats {
     ///
     /// [`VoxelGeometryPass::bindings`]: crate::VoxelGeometryPass::bindings
     pub bind_groups_created: usize,
+    /// Pipelines that had to be made for this pass, which can take long: 0 in
+    /// a steady frame. To make those of a [`VoxelGeometryPass`] ahead of time
+    /// see [`VoxelRenderer::pipeline_build`].
+    ///
+    /// [`VoxelGeometryPass`]: crate::VoxelGeometryPass
+    /// [`VoxelRenderer::pipeline_build`]: crate::VoxelRenderer::pipeline_build
+    pub pipelines_created: usize,
     /// Bytes that the pass copied to buffers before it draws. With 0 it
     /// recorded no copy at all.
     pub upload_bytes: usize,

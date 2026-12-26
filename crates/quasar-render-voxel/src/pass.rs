@@ -7,28 +7,28 @@
 
 use crate::batch::{Args, Recorder, Runs};
 use crate::color::faces_origin;
+use crate::pass_programs::{check_pass, module_key};
 use crate::retire::InUse;
 use crate::upload::class_code;
 use crate::{
     ChunkKey, DEPTH_FORMAT, ELEMENT_BYTES, EncodedVoxels, PreparedVoxels, QuadIndices,
-    STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED, STREAM_SMOOTH, VariantSet, VoxelCamera,
-    VoxelRenderer, VoxelShading, VoxelStats,
+    STREAM_CUSTOM, STREAM_PACKED, STREAM_SMOOTH, VariantSet, VoxelCamera, VoxelRenderer,
+    VoxelShading, VoxelStats,
 };
 use quasar_frame::{
-    BlocksInUse, BoundProgram, Gpu, GraphicsResult, ProgramInterface, StagingBatch, error,
+    BlocksInUse, BoundProgram, Gpu, GraphicsResult, ProgramBinder, StagingBatch, error,
 };
 use quasar_math::{DVec3, Frustum};
 use quasar_voxel::{Face as VoxelFace, FxHashMap, Layer};
 use quasar_voxel_view::DrawRecord;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use vulkanic_gal::*;
 
 /// Shader sources, colour attachments and their formats shared with
 /// [`RecordRenderer`](quasar_render_3d::RecordRenderer).
 pub use quasar_render_3d::{
-    PassFormats, PassSampler, PassTarget, ProgramBindings, ProgramSource, SharedSource,
+    BindingKind, PassFormats, PassSampler, PassTarget, ProgramBindings, ProgramSource, SharedSource,
 };
 
 /// One layer's program and render state in a [`VoxelGeometryPass`].
@@ -235,7 +235,7 @@ impl VoxelGeometryPass {
     }
 
     /// Every program of the pass: the layers' own, then the variants'.
-    fn programs(&self) -> Vec<PassProgram<'_>> {
+    pub(crate) fn programs(&self) -> Vec<PassProgram<'_>> {
         let layers = LAYERS.into_iter().zip(&self.layers);
         let layers = layers.map(|(layer, p)| (layer, None, p));
         let variants = self
@@ -260,10 +260,10 @@ pub(crate) const LAYERS: [Layer; 3] = [Layer::Opaque, Layer::Cutout, Layer::Tran
 
 /// A program that a pass draws with, for one variant or for the rest of the
 /// layer (`None`).
-struct PassProgram<'a> {
-    layer: Layer,
-    variant: Option<u8>,
-    program: &'a VoxelProgram,
+pub(crate) struct PassProgram<'a> {
+    pub layer: Layer,
+    pub variant: Option<u8>,
+    pub program: &'a VoxelProgram,
 }
 
 /// The program of every layer and variant of a pass, by index.
@@ -284,9 +284,8 @@ pub(crate) struct Programs<'a> {
 }
 
 impl<'a> Programs<'a> {
-    fn new(pass: &'a VoxelGeometryPass) -> Self {
+    fn new(pass: &'a VoxelGeometryPass, depth_only: bool) -> Self {
         let all = pass.programs();
-        let depth_only = pass.targets.is_empty();
         let modules: Vec<u64> = all
             .iter()
             .map(|p| module_key(p.program, depth_only))
@@ -360,7 +359,7 @@ type DrawsLike = (
 
 impl PassProgram<'_> {
     /// What programs know their layer by. Only WGSL ones are told (`LAYER`).
-    fn layer_code(&self) -> u8 {
+    pub fn layer_code(&self) -> u8 {
         if !matches!(self.program.source.get(), ProgramSource::Wgsl(_)) {
             return 0;
         }
@@ -451,269 +450,17 @@ impl PreparedDraws {
     }
 }
 
-/// Compiled modules of one program.
-pub(crate) struct ProgramModules {
-    vertex: ShaderModule,
-    /// `None`: depth-only (no fragment stage).
-    fragment: Option<ShaderModule>,
-    /// WGSL: entry points are suffixed per stream; otherwise `main`.
-    wgsl: bool,
-    vs_program: bool,
-    fs_program: bool,
-    /// What the program uses of the pass's own groups, once a pass with
-    /// [`VoxelGeometryPass::bindings`] asked.
-    interface: Option<ProgramInterface>,
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct ProgramPipelineKey {
-    stream: u8,
-    layer: u8,
-    program: u64,
-    blend: Vec<Option<BlendState>>,
-    depth_write: bool,
-    depth_compare: CompareFunction,
-    cull: Option<Face>,
-    formats: PassFormats,
-    groups: Vec<BindGroupLayout>,
-}
-
-/// Identifies a program's compiled modules.
-fn module_key(program: &VoxelProgram, depth_only: bool) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    program.source.key().hash(&mut hasher);
-    program.alpha_cutoff.map(f32::to_bits).hash(&mut hasher);
-    hasher.finish() ^ u64::from(depth_only)
-}
-
 impl VoxelRenderer {
-    /// A WGSL program with the voxel shader in front, and whether it has a
-    /// vertex and a fragment stage of its own.
-    fn full_source(&self, source: &str, cutoff: f32) -> (String, bool, bool) {
-        let vs_program = source.contains("fn vs_program");
-        let fs_program = source.contains("fn fs_program");
-        let mut wrappers = String::new();
-        if vs_program {
-            for stream in ["packed", "model", "custom", "smooth"] {
-                wrappers.push_str(&format!(
-                    "@vertex\nfn vs_{stream}_program(@builtin(vertex_index) vertex: u32, \
-                     @builtin(instance_index) instance: u32) -> VertexOutput {{\n\
-                     \x20   return vs_program(vertex_{stream}(vertex, instance));\n}}\n"
-                ));
-            }
-        }
-        let full = format!(
-            "{}\nconst ALPHA_CUTOFF: f32 = {cutoff:?};\n{source}\n{wrappers}",
-            self.source
-        );
-        (full, vs_program, fs_program)
-    }
-
-    /// Finds out what a compiled program uses of the pass's own groups.
-    fn program_interface(&mut self, program: &VoxelProgram, key: u64) -> GraphicsResult<()> {
-        if self.pass_modules[&key].interface.is_some() {
-            return Ok(());
-        }
-        let cutoff = program.alpha_cutoff.unwrap_or(-1.0);
-        let interface = match program.source.get() {
-            ProgramSource::Wgsl(source) => {
-                let (full, ..) = self.full_source(source, cutoff);
-                // The renderer's own stages only read group 0, and what one
-                // of the wrappers uses, all do.
-                let own = |entry: &str| entry == "fs_program" || entry == "vs_packed_program";
-                ProgramSource::Wgsl(full).interface(&[], own)?
-            }
-            source => {
-                let cutoff = format!("{cutoff:?}");
-                source.interface(&[("ALPHA_CUTOFF", &cutoff)], |_| true)?
-            }
-        };
-        let modules = self.pass_modules.get_mut(&key).expect("just read");
-        modules.interface = Some(interface);
-        Ok(())
-    }
-
-    fn program_modules(
-        &mut self,
-        gpu: &Gpu,
-        program: &VoxelProgram,
-        key: u64,
-        depth_only: bool,
-    ) -> GraphicsResult<()> {
-        if self.pass_modules.contains_key(&key) {
-            return Ok(());
-        }
-        let cutoff = program.alpha_cutoff.unwrap_or(-1.0);
-        let modules = match program.source.get() {
-            ProgramSource::Wgsl(source) => {
-                let (full, vs_program, fs_program) = self.full_source(source, cutoff);
-                let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
-                    label: Some("voxel pass program"),
-                    source: ShaderSource::Wgsl(full.into()),
-                });
-                ProgramModules {
-                    vertex: module.clone(),
-                    fragment: (!depth_only || fs_program).then_some(module),
-                    wgsl: true,
-                    vs_program,
-                    fs_program,
-                    interface: None,
-                }
-            }
-            source => {
-                let cutoff = format!("{cutoff:?}");
-                let defines = [("ALPHA_CUTOFF", cutoff.as_str())];
-                let (vertex, fragment) = source.compile(gpu, "voxel pass program", &defines)?;
-                ProgramModules {
-                    vertex,
-                    fragment: Some(fragment),
-                    wgsl: false,
-                    vs_program: true,
-                    fs_program: true,
-                    interface: None,
-                }
-            }
-        };
-        self.pass_modules.insert(key, modules);
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn pass_pipeline(
-        &mut self,
-        gpu: &Gpu,
-        stream: u8,
-        layer: u8,
-        program: &VoxelProgram,
-        module_key: u64,
-        pass: &VoxelGeometryPass,
-        formats: &PassFormats,
-        bound: Option<usize>,
-    ) -> GraphicsResult<RenderPipeline> {
-        let given = pass.bind_groups.iter().map(|(layout, _)| layout);
-        let own = bound.map(|i| &self.pass_binder.bound(i).layouts.groups);
-        let groups: Vec<_> = given.chain(own.into_iter().flatten()).cloned().collect();
-        let key = ProgramPipelineKey {
-            stream,
-            layer,
-            program: module_key,
-            blend: program.blend.clone(),
-            depth_write: program.depth_write,
-            depth_compare: program.depth_compare,
-            cull: program.cull,
-            formats: formats.clone(),
-            groups,
-        };
-        if let Some(pipeline) = self.pass_pipelines.get(&key) {
-            return Ok(pipeline.clone());
-        }
-        let modules = &self.pass_modules[&module_key];
-        if modules.wgsl && !modules.fs_program && formats.colors.len() > 1 {
-            return Err(error(
-                "VoxelProgram: extra colour targets need a fs_program to write them",
-            ));
-        }
-        let base = match stream {
-            STREAM_PACKED => "vs_packed",
-            STREAM_MODEL => "vs_model",
-            STREAM_CUSTOM => "vs_custom",
-            _ => "vs_smooth",
-        };
-        let vertex_entry = if !modules.wgsl {
-            "main".to_string()
-        } else if modules.vs_program {
-            format!("{base}_program")
-        } else {
-            base.to_string()
-        };
-        let fragment_entry = if !modules.wgsl {
-            "main"
-        } else if modules.fs_program {
-            "fs_program"
-        } else {
-            "fs_main"
-        };
-        let targets: Vec<Option<ColorTargetState>> = formats
-            .colors
-            .iter()
-            .enumerate()
-            .map(|(i, format)| {
-                Some(ColorTargetState {
-                    format: *format,
-                    blend: program.blend.get(i).copied().flatten(),
-                    write_mask: ColorWrites::ALL,
-                })
-            })
-            .collect();
-        let layer_constant = [("LAYER", f64::from(layer))];
-        let constants: &[(&str, f64)] = if modules.wgsl { &layer_constant } else { &[] };
-        let mut layouts = vec![Some(&self.layout)];
-        layouts.extend(key.groups.iter().map(Some));
-        let pipeline_layout = gpu
-            .device
-            .create_pipeline_layout(&PipelineLayoutDescriptor {
-                label: Some("voxel pass program"),
-                bind_group_layouts: &layouts,
-                immediate_size: 0,
-            });
-        let pipeline = gpu.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("voxel pass program"),
-            layout: Some(&pipeline_layout),
-            vertex: VertexState {
-                module: &modules.vertex,
-                entry_point: Some(&vertex_entry),
-                compilation_options: PipelineCompilationOptions {
-                    constants,
-                    ..Default::default()
-                },
-                buffers: &[],
-            },
-            primitive: PrimitiveState {
-                cull_mode: program.cull,
-                front_face: FrontFace::Ccw,
-                ..Default::default()
-            },
-            depth_stencil: formats.depth.map(|format| DepthStencilState {
-                format,
-                depth_write_enabled: Some(program.depth_write),
-                depth_compare: Some(program.depth_compare),
-                stencil: Default::default(),
-                bias: DepthBiasState::default(),
-            }),
-            multisample: MultisampleState {
-                count: formats.samples,
-                ..Default::default()
-            },
-            fragment: modules.fragment.as_ref().map(|module| FragmentState {
-                module,
-                entry_point: Some(fragment_entry),
-                compilation_options: PipelineCompilationOptions {
-                    constants,
-                    ..Default::default()
-                },
-                targets: &targets,
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        self.pass_pipelines.insert(key, pipeline.clone());
-        Ok(pipeline)
-    }
-
-    fn forget_pass_programs(&mut self) {
-        self.pass_modules.clear();
-        self.pass_pipelines.clear();
-    }
-
     /// Frees every program that the game has drawn with, their pipelines and
     /// what was bound for them. Call it when the game changes its set of
     /// shaders, such as after a reload: otherwise the old ones stay until there
-    /// are more than 64. Chunks stay, commands already recorded are valid, and
-    /// the next pass compiles what it draws with.
+    /// are more than 64, and those that it [installed](Self::install) for good.
+    /// Chunks stay, commands already recorded are valid, and the next pass
+    /// compiles what it draws with.
     pub fn forget_programs(&mut self) {
         self.forget_layer_programs();
-        self.forget_pass_programs();
-        self.pass_binder = Default::default();
+        self.pass_programs.forget();
+        self.pass_binder = ProgramBinder::new(self.pass_programs.layouts());
     }
 
     /// Records one geometry pass with pack programs: each layer that has a
@@ -833,18 +580,7 @@ impl VoxelRenderer {
         pass: &VoxelGeometryPass,
         formats: &PassFormats,
     ) -> GraphicsResult<PreparedDraws> {
-        if formats.colors.len() > 8 {
-            return Err(error("VoxelGeometryPass: at most 8 colour targets"));
-        }
-        if formats.colors.is_empty() && formats.depth.is_none() {
-            return Err(error("VoxelGeometryPass: needs a colour or depth target"));
-        }
-        let most = gpu.device.limits().max_bind_groups as usize - 1;
-        if pass.bind_groups.len() > most {
-            return Err(error(format!(
-                "VoxelGeometryPass: at most {most} bind groups on this device"
-            )));
-        }
+        check_pass(gpu, pass.bind_groups.len(), formats)?;
         let in_use = self.start_pass();
         let origin = pass.camera.position;
         let vp = pass.camera.relative_view_projection();
@@ -855,7 +591,8 @@ impl VoxelRenderer {
             return Err(error("VoxelGeometryPass: set order or sequence, not both"));
         }
         let mut stats = VoxelStats::default();
-        let programs = Programs::new(pass);
+        let depth_only = formats.colors.is_empty();
+        let programs = Programs::new(pass, depth_only);
         let ordered = pass.order.is_some() || pass.sequence.is_some();
         if !ordered && programs.all.iter().any(|p| p.layer == Layer::Translucent) {
             stats.resorted_chunks = self.resort(origin, None);
@@ -874,31 +611,17 @@ impl VoxelRenderer {
         };
         let quads = pass.quad_indices;
         // Modules and pipelines for every (program, stream) drawn.
-        let depth_only = formats.colors.is_empty();
         let modules = &programs.modules;
-        let missing = modules
-            .iter()
-            .filter(|key| !self.pass_modules.contains_key(key))
-            .count();
-        // Makes room before the first program: all of this pass's stay.
-        if missing > 0 && self.pass_modules.len() + missing > 64 {
-            self.forget_pass_programs();
-        }
-        for (p, key) in programs.all.iter().zip(modules) {
-            self.program_modules(gpu, p.program, *key, depth_only)
-                .map_err(|e| error(format!("voxel pass program: {e}")))?;
-        }
+        let to_compile = programs.all.iter().map(|p| p.program);
+        let to_compile = to_compile.zip(modules.iter().copied());
+        self.pass_programs.compile(gpu, to_compile, depth_only)?;
         // What the pass gives each program, by index.
         let mut bound: Vec<Option<usize>> = vec![None; programs.all.len()];
         self.pass_binder.start();
         if !pass.bindings.is_empty() {
             let first = 1 + pass.bind_groups.len() as u32;
-            for (key, p) in modules.iter().zip(&programs.all) {
-                self.program_interface(p.program, *key)?;
-            }
-            for (key, bound) in modules.iter().zip(&mut bound) {
-                let interface = self.pass_modules[key].interface.as_ref();
-                let interface = interface.expect("found above");
+            for ((key, p), bound) in modules.iter().zip(&programs.all).zip(&mut bound) {
+                let interface = self.pass_programs.interface(p.program, *key)?;
                 let ready = self
                     .pass_binder
                     .bind(gpu, interface, &pass.bindings, first)?;
@@ -915,11 +638,14 @@ impl VoxelRenderer {
             let program = &programs.all[run.program];
             let layer = program.layer_code();
             let modules = modules[run.program];
-            let bound = bound[run.program];
+            let given = pass.bind_groups.iter().map(|(layout, _)| layout);
+            let own = bound[run.program].map(|i| &self.pass_binder.bound(i).layouts.groups);
+            let groups = given.chain(own.into_iter().flatten()).cloned().collect();
             let program = program.program;
-            let pipeline = self.pass_pipeline(
-                gpu, run.stream, layer, program, modules, pass, formats, bound,
-            )?;
+            let (pipeline, made) = self
+                .pass_programs
+                .pipeline(gpu, run.stream, layer, program, modules, formats, groups)?;
+            stats.pipelines_created += usize::from(made);
             pipelines.insert((run.program, run.stream), pipeline);
         }
         let args = self.upload_runs(gpu, &mut uploads, &runs, quads)?;

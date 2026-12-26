@@ -1204,6 +1204,257 @@ fn forgotten_programs_are_freed_and_made_again() {
     run(&gpu, &mut renderer, &pass);
 }
 
+/// What a pass draws with is compiled on another thread, before there is any
+/// chunk, and the first pass that draws with it compiles nothing.
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_pass_is_compiled_ahead_of_its_first_draw() {
+    let gpu = Gpu::headless().unwrap();
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let formats = PassFormats {
+        colors: vec![color.format()],
+        depth: None,
+        samples: 1,
+    };
+    let tinted = |green: f32| {
+        let program = VoxelProgram::wgsl(format!(
+            "@group(1) @binding(0) var picture: texture_2d<f32>;
+@group(1) @binding(1) var nearest: sampler;
+@group(1) @binding(2) var<uniform> tint: vec4<f32>;
+@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> {{
+    let blue = textureSampleLevel(picture, nearest, vec2(0.5), 0.0);
+    return vec4(tint.x, {green:?}, blue.z, 1.0);
+}}"
+        ));
+        VoxelProgram {
+            cull: None,
+            ..program
+        }
+    };
+    let mut ahead = VoxelGeometryPass::new("world", camera());
+    ahead.layers[0] = Some(tinted(0.0));
+    ahead.layers[2] = Some(tinted(1.0));
+    let mut pass = ahead.clone();
+    ahead.bindings = ProgramBindings::new()
+        .placeholder(1, 0, BindingKind::Texture(TextureFormat::Rgba8Unorm))
+        .placeholder(1, 1, BindingKind::Sampler(SamplerBindingType::Filtering))
+        .placeholder(1, 2, BindingKind::MovingUniform);
+    let blue = quasar_frame::TextureDesc::new("blue", TextureFormat::Rgba8Unorm, (1, 1))
+        .filled(&gpu, &[0, 0, 255, 255])
+        .unwrap();
+    pass.shading = unlit();
+    pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+    pass.bindings = ProgramBindings::new()
+        .texture(1, 0, &view(&blue))
+        .sampler(1, 1, PassSampler::NEAREST)
+        .block(1, 2, &[0u8; 16]);
+
+    let mut renderer = flat_renderer(&gpu, CullMode::Auto);
+    let build = |renderer: &VoxelRenderer, pass: &VoxelGeometryPass| {
+        let mut build = renderer.pipeline_build(&gpu);
+        build.add_pass(pass, &formats);
+        // Once more, as another pass of a frame would.
+        build.add_pass(pass, &formats);
+        std::thread::spawn(|| build.run()).join().unwrap()
+    };
+    let built = build(&renderer, &ahead);
+    // Two programs, for the game's quads and for smooth geometry.
+    let installed = renderer.install(built);
+    assert_eq!((installed.pipelines, installed.failures), (4, vec![]));
+    let again = build(&renderer, &ahead);
+    assert_eq!(renderer.install(again).pipelines, 0);
+
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    let layers = [square(Layer::Opaque, 0), square(Layer::Translucent, 0)];
+    let show = |renderer: &mut VoxelRenderer, layer: usize| {
+        renderer
+            .upload_encoded(&gpu, key(), place, &layers[layer..][..1])
+            .unwrap();
+        let stats = run(&gpu, renderer, &pass);
+        assert_eq!(draws(&stats), 1);
+        let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+        (stats.pipelines_created, pixel(&rgba, 32, 32))
+    };
+    let cyan = [0, 255, 255, 255];
+    assert_eq!(show(&mut renderer, 0), (0, BLUE));
+    assert_eq!(show(&mut renderer, 1), (0, cyan));
+
+    // Without it, the first draw of each layer compiles.
+    let mut other = flat_renderer(&gpu, CullMode::Auto);
+    assert_eq!(show(&mut other, 0), (1, BLUE));
+    assert_eq!(show(&mut other, 0), (0, BLUE));
+    assert_eq!(show(&mut other, 1), (1, cyan));
+
+    // A new set that shares a program with the old one, which goes in between.
+    let mut next = ahead.clone();
+    next.layers[2] = Some(tinted(0.5));
+    let next = build(&renderer, &next);
+    renderer.forget_programs();
+    assert_eq!(renderer.install(next).pipelines, 4);
+    assert_eq!(show(&mut renderer, 0), (0, BLUE));
+    assert_eq!(show(&mut renderer, 1), (1, cyan), "not in the new set");
+
+    // Installed programs stay, however many others the game draws with.
+    let mut many = pass.clone();
+    for i in 0..100 {
+        many.layers[0] = Some(paint(&format!("1.0, 0.0, 0.0, {i}.0 + 1.0")));
+        renderer.prepare_pass(&gpu, &many).unwrap();
+    }
+    assert_eq!(show(&mut renderer, 0), (0, BLUE));
+}
+
+/// What doesn't compile is told by pass and layer, and the rest is there.
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_program_that_fails_to_compile_ahead_leaves_the_others() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = flat_renderer(&gpu, CullMode::Auto);
+    let formats = |colors| PassFormats {
+        colors: vec![TextureFormat::Rgba8Unorm; colors],
+        depth: None,
+        samples: 1,
+    };
+    let broken = LayerVariant {
+        layer: Layer::Opaque,
+        variant: 3,
+        program: Some(paint("nonsense")),
+    };
+    let mut mixed = VoxelGeometryPass::new("mixed", camera());
+    mixed.layers[0] = Some(paint("1.0, 0.0, 0.0, 1.0"));
+    mixed.variants = vec![broken];
+    let mut plain = VoxelGeometryPass::new("plain", camera());
+    plain.layers[1] = Some(VoxelProgram::wgsl(""));
+    let mut build = renderer.pipeline_build(&gpu).with_threads(2);
+    build.add_pass(&mixed, &formats(1));
+    build.add_pass(&plain, &formats(2));
+    build.add_pass(&plain, &formats(9));
+    let built = build.run();
+    let names: Vec<_> = built
+        .failures()
+        .iter()
+        .map(|f| (f.label.as_str(), f.layer, f.variant))
+        .collect();
+    let plain_cutout = ("plain", Layer::Cutout, None);
+    let expected = [
+        ("mixed", Layer::Opaque, Some(3)),
+        plain_cutout,
+        plain_cutout,
+    ];
+    assert_eq!(names, expected);
+    let texts: Vec<_> = built.failures().iter().map(|f| &f.error).collect();
+    for (text, part) in texts.iter().zip(["nonsense", "fs_program", "at most 8"]) {
+        assert!(text.to_string().contains(part), "{text}");
+    }
+    let installed = renderer.install(built);
+    assert_eq!((installed.pipelines, installed.failures.len()), (2, 3));
+
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    let mut show = |pass: &mut VoxelGeometryPass, variant| {
+        let layers = [square(Layer::Opaque, variant)];
+        renderer
+            .upload_encoded(&gpu, key(), place, &layers)
+            .unwrap();
+        pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+        let prepared = renderer.prepare_pass(&gpu, pass)?;
+        gpu.queue.submit([prepared.commands]);
+        Ok::<_, quasar_frame::GraphicsError>(prepared.stats.pipelines_created)
+    };
+    // It fails in every pass, also in the second.
+    assert!(show(&mut mixed, 3).is_err());
+    assert!(show(&mut mixed, 3).is_err());
+    mixed.variants.clear();
+    assert_eq!(show(&mut mixed, 0).unwrap(), 0);
+    let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+    assert_eq!(pixel(&rgba, 32, 32), RED);
+}
+
+/// GLSL and SPIR-V programs have one vertex stage for all kinds of geometry,
+/// and so one pipeline.
+#[cfg(feature = "glsl")]
+#[test]
+#[ignore = "requires Vulkan"]
+fn glsl_programs_need_one_pipeline() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = renderer(&gpu);
+    let mut pass = VoxelGeometryPass::new("glsl", camera());
+    pass.layers[0] = Some(VoxelProgram {
+        source: ProgramSource::Glsl {
+            vertex: "#version 450\nvoid main() { gl_Position = vec4(0.0); }".into(),
+            fragment: "#version 450\nvoid main() {}".into(),
+        },
+        ..VoxelProgram::wgsl("")
+    });
+    let formats = PassFormats {
+        colors: Vec::new(),
+        depth: Some(TextureFormat::Depth32Float),
+        samples: 1,
+    };
+    let mut build = renderer.pipeline_build(&gpu);
+    build.add_pass(&pass, &formats);
+    let installed = renderer.install(build.run());
+    assert_eq!((installed.pipelines, installed.failures), (1, vec![]));
+    let depth = texture(&gpu, TextureFormat::Depth32Float);
+    pass.depth = Some((view(&depth), true));
+    let stats = run(&gpu, &mut renderer, &pass);
+    assert!(draws(&stats) > 0);
+    assert_eq!(stats.pipelines_created, 0);
+}
+
+/// The formats decide whether a program has colour to write, not the targets
+/// of the pass, which `prepare_draws` leaves aside.
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_program_draws_depth_and_colour_by_the_formats() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = renderer(&gpu);
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let depth = texture(&gpu, TextureFormat::Depth32Float);
+    let mut pass = VoxelGeometryPass::new("both", camera());
+    pass.shading = unlit();
+    // The built-in shading, which a pass without colour leaves out.
+    pass.layers[0] = Some(VoxelProgram::wgsl(""));
+    let mut draw = |colors: Vec<TextureFormat>| {
+        let shown = view(&color);
+        let attachments: Vec<_> = colors
+            .iter()
+            .map(|_| {
+                Some(RenderPassColorAttachment {
+                    view: &shown,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations::default(),
+                })
+            })
+            .collect();
+        let formats = PassFormats {
+            colors,
+            depth: Some(depth.format()),
+            samples: 1,
+        };
+        let mut encoder = gpu.encoder("both");
+        let draws = renderer.prepare_draws(&gpu, &mut encoder, &pass, &formats);
+        let draws = draws.unwrap();
+        draws.draw(&mut encoder.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &attachments,
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &view(&depth),
+                depth_ops: Some(Operations {
+                    load: LoadOp::Clear(1.0),
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        }));
+        gpu.queue.submit([encoder.finish()]);
+    };
+    draw(Vec::new());
+    draw(vec![color.format()]);
+    let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+    assert_eq!(pixel(&rgba, 32, 32), RED);
+}
+
 /// What a chunk's upload puts side by side is one draw, up to what the pass
 /// leaves out.
 #[test]

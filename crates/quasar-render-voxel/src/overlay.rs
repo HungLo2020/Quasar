@@ -8,14 +8,15 @@ use quasar_math::{DVec3, IVec3};
 use vulkanic_gal::*;
 
 impl VoxelRenderer {
+    /// Makes the pipeline if it isn't there yet. Returns how many that were.
     pub(crate) fn overlay_pipeline(
         &mut self,
         gpu: &Gpu,
         format: TextureFormat,
         extras: Extras,
-    ) -> GraphicsResult<()> {
+    ) -> GraphicsResult<usize> {
         if self.overlay_pipelines.contains_key(&(format, extras)) {
-            return Ok(());
+            return Ok(0);
         }
         let mut targets = vec![Some(ColorTargetState {
             format,
@@ -70,7 +71,7 @@ impl VoxelRenderer {
             })
         })?;
         self.overlay_pipelines.insert((format, extras), pipeline);
-        Ok(())
+        Ok(1)
     }
 
     /// The bind groups for `overlays` and how many of them there are to

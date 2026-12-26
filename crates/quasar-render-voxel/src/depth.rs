@@ -66,7 +66,7 @@ impl VoxelRenderer {
             }
         }
         for &stream in self.streams_in_use() {
-            self.pipeline(gpu, stream, PassKind::Depth)?;
+            stats.pipelines_created += self.pipeline(gpu, stream, PassKind::Depth)?;
         }
         let runs = Runs::new(visible.iter().map(|r| ((), r)));
         let quads = QuadIndices::default();

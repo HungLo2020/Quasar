@@ -22,9 +22,15 @@ pub(crate) enum PassKind {
 }
 
 impl VoxelRenderer {
-    pub(crate) fn pipeline(&mut self, gpu: &Gpu, stream: u8, kind: PassKind) -> GraphicsResult<()> {
+    /// Makes a pipeline that isn't there yet. Returns how many that were.
+    pub(crate) fn pipeline(
+        &mut self,
+        gpu: &Gpu,
+        stream: u8,
+        kind: PassKind,
+    ) -> GraphicsResult<usize> {
         if self.pipelines.contains_key(&(stream, kind)) {
-            return Ok(());
+            return Ok(0);
         }
         let entry_point = match stream {
             STREAM_PACKED => "vs_packed",
@@ -142,7 +148,7 @@ impl VoxelRenderer {
             })
         })?;
         self.pipelines.insert((stream, kind), pipeline);
-        Ok(())
+        Ok(1)
     }
 
     /// Compiles a pack program appended to the voxel shader (once per

@@ -220,6 +220,35 @@ copying. Clone the same `Arc` into the pass while your list stays the same.
 The renderer keeps the programs it has drawn with. When your game reloads or switches its shaders,
 call `forget_programs` to free the old ones. The chunks stay, and the next pass compiles what it needs.
 
+#### Compile them ahead of time
+
+A pass compiles a program when it first draws with it, for example when the first water comes into
+view, and that frame is late. To avoid it, compile the programs on another thread while the game
+loads or keeps drawing. No chunk has to exist for it:
+
+<!-- sample: let (gpu, voxels, water, formats): (&quasar_frame::Gpu, &mut quasar_render_voxel::VoxelRenderer, quasar_render_voxel::VoxelGeometryPass, quasar_render_voxel::PassFormats) = todo!(); -->
+```rust
+let mut build = voxels.pipeline_build(gpu);
+build.add_pass(&water, &formats);
+let worker = std::thread::spawn(|| build.run());
+
+// In a later frame, when `worker.is_finished()`:
+let installed = voxels.install(worker.join().unwrap());
+for failure in &installed.failures {
+    eprintln!("{} {:?}: {}", failure.label, failure.layer, failure.error);
+}
+```
+
+Give `add_pass` each pass as you will draw it, with the formats of its render pass. All layers and
+variants that have a program are compiled. Textures and buffers that don't exist yet can be
+placeholders, as for [records](render-3d-library.md#your-own-shaders). `run` uses all processors
+unless you set `with_threads`, and `install` takes next to no time. A pass that draws before that
+compiles what it needs itself.
+
+Installed programs stay until you call `forget_programs`. To switch to another set of shaders, call
+it just before `install`. `VoxelStats::pipelines_created` tells how many pipelines a pass had to
+make. In a steady frame it is 0.
+
 By default a pass culls against its camera and sorts translucent chunks. Set `order` or
 `sequence` to control exactly what is drawn and when. `EncodedLayer::with_variant` splits a
 layer into more material classes, each with its own program in `variants`. A `DrawStep` draws

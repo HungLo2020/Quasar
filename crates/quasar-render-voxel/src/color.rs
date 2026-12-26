@@ -193,7 +193,7 @@ impl VoxelRenderer {
         };
         for &(layer_index, _) in &layers {
             for &stream in self.streams_in_use() {
-                self.pipeline(gpu, stream, kind_for(layer_index))?;
+                stats.pipelines_created += self.pipeline(gpu, stream, kind_for(layer_index))?;
             }
         }
         runs.count(args.as_ref(), &mut stats);
@@ -218,7 +218,7 @@ impl VoxelRenderer {
             extras
         };
         if !options.overlays.is_empty() {
-            self.overlay_pipeline(gpu, target.format, overlay_extras)?;
+            stats.pipelines_created += self.overlay_pipeline(gpu, target.format, overlay_extras)?;
         }
         let overlay =
             self.overlay_resources(gpu, &mut encoder, &options.overlays, shadow_view.as_ref())?;

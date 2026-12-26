@@ -54,6 +54,7 @@ mod materials;
 mod options;
 mod overlay;
 mod pass;
+mod pass_programs;
 mod pipelines;
 mod retire;
 mod sort;
@@ -74,8 +75,11 @@ pub use options::{
     VoxelRendererConfig, VoxelShading, VoxelStats, VoxelVertexFormat,
 };
 pub use pass::{
-    DrawStep, LayerVariant, PassFormats, PassSampler, PassTarget, PreparedDraws, ProgramBindings,
-    ProgramSource, SharedSource, VoxelGeometryPass, VoxelProgram,
+    BindingKind, DrawStep, LayerVariant, PassFormats, PassSampler, PassTarget, PreparedDraws,
+    ProgramBindings, ProgramSource, SharedSource, VoxelGeometryPass, VoxelProgram,
+};
+pub use pass_programs::{
+    BuiltVoxelPipelines, InstalledVoxelPipelines, VoxelBuildFailure, VoxelPipelineBuild,
 };
 pub use variant_set::VariantSet;
 
@@ -228,7 +232,7 @@ pub struct VoxelRenderer {
     pipeline_layout: PipelineLayout,
     module: ShaderModule,
     /// The module's source, for pack programs appended to it.
-    source: String,
+    source: Arc<str>,
     program_modules: HashMap<u64, ShaderModule>,
     pipelines: HashMap<(u8, PassKind), RenderPipeline>,
     overlay_layout: BindGroupLayout,
@@ -266,8 +270,7 @@ pub struct VoxelRenderer {
     translucent_keys: std::collections::BTreeSet<ChunkKey>,
     /// Chunks with a [stale](crate::sort::Translucent::stale) order.
     stale_orders: Vec<ChunkKey>,
-    pass_modules: HashMap<u64, pass::ProgramModules>,
-    pass_pipelines: HashMap<pass::ProgramPipelineKey, RenderPipeline>,
+    pass_programs: pass_programs::PassPrograms,
     pass_binder: quasar_frame::ProgramBinder,
     /// The draws of the last passes in the game's order.
     listed: Vec<listed::Listed>,
@@ -360,16 +363,17 @@ impl VoxelRenderer {
                 \x20   return place(instance, vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0));\n}\n"
                 .to_string(),
         };
-        let source = format!(
+        let source: Arc<str> = format!(
             "diagnostic(off, derivative_uniformity);\n{}\n{}\n{}\n{}",
             quasar_render_3d::LIGHTING_WGSL,
             quasar_voxel_mesh::WGSL_FORMATS,
             include_str!("voxel.wgsl"),
             custom_wgsl
-        );
+        )
+        .into();
         let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
             label: Some("quasar voxels"),
-            source: ShaderSource::Wgsl(source.clone().into()),
+            source: ShaderSource::Wgsl((&*source).into()),
         });
         let layout = gpu
             .device
@@ -485,6 +489,7 @@ impl VoxelRenderer {
             arena: PagedArena::new(config.page_bytes),
             buffers: Vec::new(),
         };
+        let pass_programs = pass_programs::PassPrograms::new(source.clone(), layout.clone());
         Ok(Self {
             config,
             gpu_cull,
@@ -537,9 +542,8 @@ impl VoxelRenderer {
             cull_cache: None,
             translucent_keys: std::collections::BTreeSet::new(),
             stale_orders: Vec::new(),
-            pass_modules: HashMap::new(),
-            pass_pipelines: HashMap::new(),
-            pass_binder: Default::default(),
+            pass_binder: quasar_frame::ProgramBinder::new(pass_programs.layouts()),
+            pass_programs,
             listed: Vec::new(),
             changes: listed::Changes::default(),
             cell_lights: Default::default(),
