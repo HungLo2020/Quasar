@@ -24,12 +24,23 @@ pub struct OffscreenReport {
 }
 impl OffscreenTarget {
     pub fn new(gpu: &Gpu, width: u32, height: u32) -> GraphicsResult<Self> {
+        Self::with_format(gpu, width, height, TextureFormat::Rgba8Unorm)
+    }
+    /// One in another format, such as that of the game's window, so that the
+    /// same pipelines draw into both. It takes RGBA8 and BGRA8, with or
+    /// without sRGB. The pixels that it reads back are RGBA all the same.
+    pub fn with_format(
+        gpu: &Gpu,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+    ) -> GraphicsResult<Self> {
         let texture = texture_2d(
             &gpu.device,
             "offscreen color",
             width,
             height,
-            TextureFormat::Rgba8Unorm,
+            format,
             TextureUsages::RENDER_ATTACHMENT
                 | TextureUsages::TEXTURE_BINDING
                 | TextureUsages::COPY_SRC
@@ -52,6 +63,14 @@ impl OffscreenTarget {
             _depth: depth,
             readback,
         })
+    }
+    /// Makes its textures anew, empty, if the size is another one. The format
+    /// stays.
+    pub fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) -> GraphicsResult<()> {
+        if self.size() != (width, height) {
+            *self = Self::with_format(gpu, width, height, self.target.format)?;
+        }
+        Ok(())
     }
     pub fn release(self, _gpu: &Gpu) -> GraphicsResult<()> {
         Ok(())

@@ -98,6 +98,14 @@ fn extract_then_render_inline_and_threaded() {
             assert_eq!(gpu.gpu_timestamps_enabled(), timed, "it is the renderer's");
         }
         let mut renderer = app.world_mut().remove_non_send::<Renderer>().unwrap();
+        renderer.resize(16, 4).unwrap();
+        renderer.resize(0, 0).unwrap();
+        app.world_mut().insert_non_send(renderer);
+        app.frame(Duration::ZERO);
+        flush(app.world_mut()).unwrap();
+        let rgba = app.world().resource::<LastFrame>().rgba.clone();
+        assert_eq!(rgba.unwrap().len(), 16 * 4 * 4);
+        let mut renderer = app.world_mut().remove_non_send::<Renderer>().unwrap();
         renderer.shutdown().unwrap();
     }
 }

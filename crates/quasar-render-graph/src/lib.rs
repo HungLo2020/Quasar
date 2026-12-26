@@ -673,6 +673,8 @@ pub struct SubmitThread {
     gpu: Gpu,
     /// What a surface was last asked for.
     surface: Option<((u32, u32), Presentation)>,
+    /// [`Presentation::unfinished`], for either output.
+    unfinished: Option<u32>,
 }
 
 impl SubmitThread {
@@ -713,10 +715,16 @@ impl SubmitThread {
                 while let Ok(job) = job_rx.recv() {
                     match job {
                         Job::Resize(w, h) => {
-                            if let Output::Surface(surface) = &mut output {
-                                surface.resize(w, h);
-                            }
-                            between = between.and(composer.resize(&gpu, w, h));
+                            let resized = match &mut output {
+                                Output::Surface(surface) => {
+                                    surface.resize(w, h);
+                                    Ok(())
+                                }
+                                Output::Offscreen(_) if w == 0 || h == 0 => continue,
+                                Output::Offscreen(target) => target.resize(&gpu, w, h),
+                            };
+                            let told = resized.and_then(|()| composer.resize(&gpu, w, h));
+                            between = between.and(told);
                         }
                         Job::Present(wanted) => {
                             if let Output::Surface(surface) = &mut output {
@@ -751,6 +759,7 @@ impl SubmitThread {
             handle: Some(handle),
             pending: 0,
             gpu: shared,
+            unfinished: surface.and_then(|(_, shown)| shown.unfinished),
             surface,
         };
         match ready_rx.recv() {
@@ -792,7 +801,7 @@ impl SubmitThread {
     }
 
     fn limit_unfinished(&mut self) -> GraphicsResult<()> {
-        let limit = self.surface.and_then(|(_, shown)| shown.unfinished);
+        let limit = self.unfinished;
         let mut wait_for = None;
         while self.not_received > 0 {
             let submission = match limit {
@@ -817,7 +826,9 @@ impl SubmitThread {
         }
     }
 
-    /// Resizes the output (surfaces) and tells the features.
+    /// Resizes the output for the frames submitted after this, and tells the
+    /// features. An offscreen target keeps its size when this one is 0, as that
+    /// of a minimized window.
     pub fn resize(&mut self, width: u32, height: u32) -> GraphicsResult<()> {
         self.jobs
             .as_ref()
@@ -830,9 +841,11 @@ impl SubmitThread {
         Ok(())
     }
 
-    /// Changes how a surface shows the frames submitted after this. Does
-    /// nothing for an offscreen target.
+    /// Changes how a surface shows the frames submitted after this. For an
+    /// offscreen target only [`Presentation::unfinished`] counts, which it has
+    /// no limit for at first.
     pub fn set_presentation(&mut self, wanted: Presentation) -> GraphicsResult<()> {
+        self.unfinished = wanted.unfinished;
         let Some((_, last)) = &mut self.surface else {
             return Ok(());
         };

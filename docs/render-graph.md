@@ -924,8 +924,16 @@ let thread = SubmitThread::spawn(gpu, Output::Offscreen(target), |_gpu| Ok(Compo
 app.world_mut().insert_non_send(Renderer::threaded(thread));
 ```
 
-`Output::Surface` draws to a window. `RenderRequests::picture` isn't available
-on a submit thread. Other threads can go on making textures and pipelines with a clone of
+`Output::Surface` draws to a window. An offscreen output is good for tests and recordings
+that take the same path as the frames players see:
+
+- `resize` changes the size from the next frame on. With components, call
+  `Renderer::resize`.
+- `OffscreenTarget::with_format` makes the target in the format of your window, such as
+  `Bgra8Unorm`, so that your pipelines fit. Pixels are read back as RGBA all the same.
+- `set_presentation` limits the unfinished frames, as for a window.
+
+`RenderRequests::picture` isn't available on a submit thread. Other threads can go on making textures and pipelines with a clone of
 the `Gpu`; `SubmitThread::gpu` has it.
 
 To find out which part of a frame is slow, see [Profiling](profiling.md).

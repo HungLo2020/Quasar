@@ -1,4 +1,4 @@
-use quasar_frame::{Gpu, GraphicsResult, OffscreenTarget, RenderTarget};
+use quasar_frame::{Gpu, GraphicsResult, OffscreenTarget, Presentation, RenderTarget};
 use quasar_render_graph::*;
 use vulkanic_gal::*;
 
@@ -288,6 +288,73 @@ fn a_submit_thread_that_stopped_says_so_once() {
     assert!(first.is_err());
     assert!(thread.try_result().is_none());
     assert_eq!(thread.pending(), 0);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn an_offscreen_output_follows_the_window() {
+    /// Clears to the size it was told, and notes the one it draws into.
+    #[derive(Default)]
+    struct Told((u32, u32));
+    impl RenderFeature for Told {
+        fn name(&self) -> &str {
+            "told"
+        }
+        fn resize(&mut self, _: &Gpu, width: u32, height: u32) -> GraphicsResult<()> {
+            self.0 = (width, height);
+            Ok(())
+        }
+        fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+            let target = frame.target()?.expect("offscreen");
+            assert_eq!(target.format, TextureFormat::Bgra8Unorm);
+            assert!(self.0 == (0, 0) || self.0 == target.size());
+            let red = Color {
+                r: 1.0,
+                ..Color::BLACK
+            };
+            frame.clear_into(&[(&target.color, Some(red))], None);
+            Ok(FeatureStats::default())
+        }
+    }
+    let gpu = Gpu::headless().unwrap();
+    let target = OffscreenTarget::with_format(&gpu, 8, 8, TextureFormat::Bgra8Unorm).unwrap();
+    let mut thread = SubmitThread::spawn(gpu, Output::Offscreen(target), |_| {
+        let mut composer = Composer::new();
+        composer.add(0, Told::default());
+        Ok(composer)
+    })
+    .unwrap();
+    // A window that is minimized changes nothing.
+    let sizes = [(8, 8), (20, 10), (0, 0), (20, 10), (6, 4)];
+    let pixels = [64, 200, 200, 200, 24];
+    let limit = Presentation {
+        unfinished: Some(1),
+        ..Presentation::default()
+    };
+    thread.set_presentation(limit).unwrap();
+    assert!(thread.surface().is_none());
+    for (frame, (width, height)) in sizes.into_iter().enumerate() {
+        thread.resize(width, height).unwrap();
+        thread
+            .submit(OwnedSnapshot::new(frame as u64), true)
+            .unwrap();
+        // One frame may be left, so the others are there.
+        let mut left = thread.pending();
+        while let Some(result) = thread.try_result() {
+            left -= 1;
+            let result = result.unwrap();
+            let rgba = result.rgba.unwrap();
+            assert_eq!(rgba.len(), pixels[result.frame as usize] * 4);
+            assert_eq!(rgba[..4], [255, 0, 0, 255], "red comes first");
+        }
+        assert!(left <= 1, "{left} frames left");
+    }
+    let (_, output, rest) = thread.finish().unwrap();
+    assert!(rest.len() <= 1);
+    assert!(matches!(output, Output::Offscreen(target) if target.size() == (6, 4)));
+
+    let gpu = Gpu::headless().unwrap();
+    assert!(OffscreenTarget::with_format(&gpu, 8, 8, TextureFormat::R8Unorm).is_err());
 }
 
 /// Draws the triangle in a pass that it shares with its neighbours, and may

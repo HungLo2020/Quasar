@@ -297,6 +297,19 @@ impl Renderer {
         quasar_frame::Image::new(width, height, drawn?.rgba)
     }
 
+    /// Changes the size of an offscreen renderer from the next frame on. One
+    /// that draws into a window follows its size by itself.
+    pub fn resize(&mut self, width: u32, height: u32) -> GraphicsResult<()> {
+        match &mut self.mode {
+            Mode::Inline(i) if width > 0 && height > 0 => {
+                i.target.resize(&i.gpu, width, height)?;
+                i.composer.resize(&i.gpu, width, height)
+            }
+            Mode::Thread(thread) if thread.surface().is_none() => thread.resize(width, height),
+            _ => Ok(()),
+        }
+    }
+
     /// The composer of an inline renderer.
     pub fn composer_mut(&mut self) -> Option<&mut Composer> {
         match &mut self.mode {
