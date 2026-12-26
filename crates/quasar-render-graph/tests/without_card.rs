@@ -98,6 +98,83 @@ fn frames_are_composed_and_reported_without_a_graphics_card() {
     c.release(&gpu).unwrap();
 }
 
+/// A feature that draws into its own texture, and over the picture if there is
+/// one.
+struct Icons(TextureView);
+
+impl RenderFeature for Icons {
+    fn name(&self) -> &str {
+        "icons"
+    }
+    fn record(&mut self, frame: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
+        frame.clear_into(&[(&self.0, Some(Color::RED))], None);
+        frame.pass_into(&[&self.0], None, (8, 8));
+        frame.end_step("icons");
+        let over = u64::from(frame.pass()?.is_some()) + u64::from(frame.color_pass()?.is_some());
+        assert_eq!(frame.target()?.is_some(), over > 0);
+        assert_eq!(frame.info().size() == (0, 0), over == 0);
+        Ok(FeatureStats {
+            draws: over,
+            upload_bytes: frame.frame,
+        })
+    }
+}
+
+#[test]
+fn features_record_outside_a_frame_too() {
+    let gpu = Gpu::without_card().unwrap();
+    let target = OffscreenTarget::new(&gpu, 64, 32).unwrap();
+    let usage = TextureUsages::RENDER_ATTACHMENT;
+    let icons = TextureDesc::new("icons", TextureFormat::Rgba8Unorm, (8, 8)).also(usage);
+    let icons = icons.create(&gpu.device).unwrap();
+    let mut c = Composer::new();
+    c.add(0, Icons(icons.create_view(&Default::default())));
+    c.add(1, fog(&gpu, target.target().format).unwrap());
+    let snapshot = RenderSnapshot::new(0);
+    c.render_offscreen(&gpu, &target, &snapshot).unwrap();
+    let before = c.last_report().clone();
+    assert_eq!(before.features[0].stats.draws, 2);
+
+    for timed in [false, true] {
+        gpu.set_gpu_timestamps(timed);
+        let mut stats = FeatureStats::default();
+        let record = || {
+            FrameRecorder::without_target(&gpu, &snapshot, |frame| {
+                frame.frame = 7;
+                stats = c.feature_mut::<Icons>().unwrap().record(frame)?;
+                Ok(())
+            })
+        };
+        let work = validation_scope(&gpu, record).unwrap().unwrap();
+        assert_eq!((stats.draws, stats.upload_bytes), (0, 7));
+        // While it is timed, one buffer begins the time and one reads it.
+        assert_eq!(work.commands.len(), if timed { 3 } else { 1 });
+        gpu.queue.submit(work.commands);
+        gpu.wait().unwrap();
+        let steps = work.gpu_steps.map(|times| times.get().unwrap().to_vec());
+        let names = steps.map(|steps| steps.into_iter().map(|s| s.name).collect::<Vec<_>>());
+        assert_eq!(names, timed.then(|| vec!["icons".to_owned()]));
+    }
+    assert_eq!((c.frames(), c.last_report()), (1, &before));
+
+    // A feature with `prepare` finds no target, and an error comes back.
+    struct Prepares;
+    impl RenderFeature for Prepares {
+        fn name(&self) -> &str {
+            "prepares"
+        }
+        fn prepare(&mut self, _: &FeatureContext<'_>) -> GraphicsResult<FeatureOutput> {
+            unreachable!("there is no target")
+        }
+    }
+    gpu.set_gpu_timestamps(false);
+    let nothing = |frame: &mut FrameRecorder<'_>| Prepares.record(frame).map(drop);
+    let nothing = FrameRecorder::without_target(&gpu, &snapshot, nothing).unwrap();
+    assert!(nothing.commands.is_empty());
+    let failed = |_: &mut FrameRecorder<'_>| Err(error("no icons"));
+    assert!(FrameRecorder::without_target(&gpu, &snapshot, failed).is_err());
+}
+
 /// Mistakes are found all the same.
 #[test]
 fn a_pipeline_for_another_format_is_an_error() {

@@ -807,6 +807,40 @@ look or `Lighting3d`, the scene is drawn into a texture, so all of it goes ahead
 `target` and the passes are `None` when the window has no image, such as while it
 is minimized. Return early then.
 
+### Work outside a frame
+
+Sometimes a game draws into its own textures when no frame is being made: pages of an
+atlas while a level loads, or icons of items. `FrameRecorder::without_target` records such
+work with the same code as a feature:
+
+<!-- sample:
+struct Icons;
+impl quasar::render_graph::RenderFeature for Icons {
+    fn name(&self) -> &str { "icons" }
+    fn record(&mut self, _: &mut FrameRecorder<'_>) -> quasar::frame::GraphicsResult<quasar::render_graph::FeatureStats> { todo!() }
+}
+let (gpu, composer): (&quasar::frame::Gpu, &mut quasar::render_graph::Composer) = todo!(); -->
+```rust
+use quasar::render_graph::{FrameRecorder, RenderFeature, RenderSnapshot};
+
+let snapshot = RenderSnapshot::new(0);
+let work = FrameRecorder::without_target(gpu, &snapshot, |frame| {
+    if let Some(icons) = composer.feature_mut::<Icons>() {
+        icons.record(frame)?;
+    }
+    Ok(())
+})?;
+gpu.queue.submit(work.commands);
+```
+
+There is no picture to draw over, so `target`, `pass` and `color_pass` are `None`, as with
+a window that has no image. Other features don't run, and the composer doesn't count a
+frame. While the GPU is timed, `work.gpu_steps` has the times of the steps that ended with
+`end_step`.
+
+In an app, the `Gpu` is in the `RenderDevice` resource. With a `SubmitThread`, do this in
+`edit`.
+
 ### In an app
 
 To use your own composer in a Quasar app instead of the standard renderer, add

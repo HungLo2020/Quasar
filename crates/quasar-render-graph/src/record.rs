@@ -76,6 +76,15 @@ fn begin(
     pass.forget_lifetime()
 }
 
+/// What was recorded [without a target](FrameRecorder::without_target).
+pub struct RecordedWork {
+    /// To submit, in this order.
+    pub commands: Vec<CommandBuffer>,
+    /// How long the GPU takes for each [step](FrameRecorder::end_step), as in
+    /// [`ComposeReport::gpu_steps`](crate::ComposeReport::gpu_steps).
+    pub gpu_steps: Option<GpuStepTimes>,
+}
+
 /// Takes the work of a frame, feature by feature
 /// ([`RenderFeature::record`](crate::RenderFeature::record)). In order of
 /// what they cost:
@@ -144,6 +153,56 @@ impl<'f> FrameRecorder<'f> {
             inherited: false,
             pushed: 0,
         }
+    }
+
+    /// Records work outside a frame, with the code that records it in one:
+    /// atlas pages while a level loads, icons of items, or a renderer that a
+    /// test looks at. No [`Composer`](crate::Composer) is needed, and those
+    /// there are take no notice.
+    ///
+    /// As with a window that has no image, [`target`](Self::target),
+    /// [`pass`](Self::pass) and [`color_pass`](Self::color_pass) are `None`, so
+    /// features that only have `prepare` draw nothing. The size in
+    /// [`info`](Self::info) is 0, and so is [`frame`](Self::frame), unless
+    /// `record` sets it.
+    ///
+    /// ```no_run
+    /// # use quasar_frame::{Gpu, GraphicsResult};
+    /// # use quasar_render_graph::{FrameRecorder, RenderSnapshot};
+    /// # use vulkanic_gal::{Color, TextureView};
+    /// # fn f(gpu: &Gpu, icon: &TextureView) -> GraphicsResult<()> {
+    /// let snapshot = RenderSnapshot::new(0);
+    /// let work = FrameRecorder::without_target(gpu, &snapshot, |frame| {
+    ///     let pass = frame.clear_into(&[(icon, Some(Color::TRANSPARENT))], None);
+    ///     // Draw with `pass`.
+    ///     Ok(())
+    /// })?;
+    /// gpu.queue.submit(work.commands);
+    /// # Ok(()) }
+    /// ```
+    pub fn without_target(
+        gpu: &Gpu,
+        snapshot: &RenderSnapshot<'_>,
+        record: impl FnOnce(&mut FrameRecorder<'_>) -> GraphicsResult<()>,
+    ) -> GraphicsResult<RecordedWork> {
+        let mut commands = Vec::new();
+        let steps = GpuSteps::begin(gpu, &mut commands);
+        let info = TargetInfo {
+            depth: None,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsages::empty(),
+            width: 0,
+            height: 0,
+        };
+        let snapshot = crate::shorten(snapshot);
+        let mut frame =
+            FrameRecorder::new(gpu, snapshot, 0, &steps, commands, info, Image::Missing);
+        record(&mut frame)?;
+        let (commands, gpu_steps) = frame.finish();
+        Ok(RecordedWork {
+            commands,
+            gpu_steps,
+        })
     }
 
     /// A frame that goes into `target`.

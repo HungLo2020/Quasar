@@ -275,10 +275,20 @@ mod tests {
                 end => return end,
             }
         };
-        let mut editor = StartedEditor::start(&exe, dir.path()).unwrap();
+        // While another test starts a program, that one may still hold the
+        // file that was just written, and Linux runs no file that is open.
+        let start = || loop {
+            match StartedEditor::start(&exe, dir.path()) {
+                Err(e) if e.contains("Text file busy") => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                started => return started.unwrap(),
+            }
+        };
+        let mut editor = start();
         assert_eq!(end(&mut editor), Err("no such scene".into()));
         std::fs::write(&exe, "#!/bin/sh\ntouch $QUASAR_EDITOR_READY\nsleep 1\n").unwrap();
-        let mut editor = StartedEditor::start(&exe, dir.path()).unwrap();
+        let mut editor = start();
         assert_eq!(end(&mut editor), Ok(true));
     }
 

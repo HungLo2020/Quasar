@@ -37,7 +37,7 @@ mod record;
 pub mod runtime;
 mod targets;
 
-pub use record::FrameRecorder;
+pub use record::{FrameRecorder, RecordedWork};
 
 enum Entry<'a> {
     Owned(Box<dyn Any + Send + Sync>),
