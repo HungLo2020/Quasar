@@ -450,8 +450,8 @@ encoder.
 
 ### Compiling without a pause
 
-`GamePasses::new` compiles every program, which can take longer than a frame.
-Call it on another thread, such as in a [job](jobs.md), and use the passes once
+`GamePasses::new` compiles every program, which can take longer than a frame, although
+it uses all processors. Call it on another thread, such as in a [job](jobs.md), and use the passes once
 they are there. A run compiles none of your programs. `with_cache` makes the next
 start of the game faster.
 

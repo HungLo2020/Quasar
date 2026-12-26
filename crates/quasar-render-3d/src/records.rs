@@ -13,9 +13,9 @@
 //! own vertex format ([`RecordVertices::Model`]). Model draws and record
 //! draws mix freely in one list.
 use super::models::clamp;
-use super::pipelines::{Compiled, PipelineMaker, parallel, unknown_program};
+use super::pipelines::{Compiled, PipelineMaker, unknown_program};
 use super::*;
-use quasar_frame::{BlocksInUse, ProgramBinder, ProgramBindings, StagingBatch};
+use quasar_frame::{BlocksInUse, ProgramBinder, ProgramBindings, StagingBatch, parallel};
 use std::ops::Range;
 use std::sync::Arc;
 

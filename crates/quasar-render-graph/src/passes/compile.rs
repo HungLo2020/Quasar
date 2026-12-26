@@ -1,8 +1,11 @@
 //! Checking a description and compiling its passes.
 use super::program::{self, Stage};
 use super::*;
-use quasar_frame::{BindingKind, GraphicsError, LayoutEntries, ShaderResource, filterable};
+use quasar_frame::{
+    BindingKind, GraphicsError, LayoutEntries, ShaderResource, filterable, parallel,
+};
 use std::collections::BTreeSet;
+use std::sync::Mutex;
 use vulkanic_gal::naga as ir;
 
 /// The compiled programs of a pass.
@@ -22,7 +25,7 @@ impl Stages {
 }
 
 impl GamePasses {
-    /// Checks the description and compiles every pass.
+    /// Checks the description and compiles every pass, on all processors.
     pub fn new(gpu: &Gpu, desc: GamePassesDesc) -> GraphicsResult<Self> {
         Self::with_cache(gpu, desc, None)
     }
@@ -144,24 +147,41 @@ impl GamePasses {
             bind_groups: BindGroups::default(),
             render_passes: 0,
         };
-        let mut samplers = HashMap::new();
-        for pass in desc.passes {
-            let name = pass.name.clone();
-            if made.passes.iter().any(|p| p.name == name) {
-                return Err(error(format!("two passes are named `{name}`")));
+        let mut seen = BTreeSet::new();
+        for pass in &desc.passes {
+            if !seen.insert(&pass.name) {
+                return Err(error(format!("two passes are named `{}`", pass.name)));
             }
+        }
+        let named = |name: &str, e| error(format!("pass {name}: {e}"));
+        let (mut passes, mut new) = (Vec::new(), Vec::new());
+        for (i, pass) in desc.passes.into_iter().enumerate() {
             let origin = made.origin(&pass);
-            let pass = match old.and_then(|old| made.reuse(old, &pass, &origin)) {
-                Some(reused) => made.check_step(&reused).map(|()| reused),
-                None => made.compile(gpu, pass, origin, cache, &mut samplers),
-            }
-            .map_err(|e| error(format!("pass {name}: {e}")))?;
-            for image in &pass.images {
-                if let TextureRef::Target(i) = image.texture {
-                    made.targets[i].storage = true;
+            match old.and_then(|old| made.reuse(old, &pass, &origin)) {
+                Some(reused) => {
+                    let checked = made.check_step(&reused);
+                    passes.push((
+                        i,
+                        checked.map_err(|e| named(&pass.name, e)).map(|()| reused),
+                    ));
                 }
+                None => new.push((i, pass, origin)),
             }
-            made.passes.push(pass);
+        }
+        // Most of the time goes into the programs, which don't need each other.
+        let samplers = Mutex::default();
+        passes.extend(parallel(None, new, |(i, pass, origin)| {
+            let name = pass.name.clone();
+            let made = made.compile(gpu, pass, origin, cache, &samplers);
+            (i, made.map_err(|e| named(&name, e)))
+        }));
+        passes.sort_unstable_by_key(|(i, _)| *i);
+        let passes = passes.into_iter().map(|(_, pass)| pass);
+        made.passes = passes.collect::<GraphicsResult<_>>()?;
+        for image in made.passes.iter().flat_map(|pass| &pass.images) {
+            if let TextureRef::Target(i) = image.texture {
+                made.targets[i].storage = true;
+            }
         }
         Ok(made)
     }
@@ -179,7 +199,7 @@ impl GamePasses {
         desc: GamePass,
         origin: Origin,
         cache: Option<&PipelineCache>,
-        samplers: &mut HashMap<PassSampler, Sampler>,
+        samplers: &Mutex<HashMap<PassSampler, Sampler>>,
     ) -> GraphicsResult<Pass> {
         if matches!(desc.program, PassProgram::Nothing) {
             if desc.vertex.is_some()
@@ -344,6 +364,7 @@ impl GamePasses {
             };
             let (kind, bound) = match (source, sampler) {
                 (_, Some(sampler)) => {
+                    let mut samplers = samplers.lock().expect("no panic");
                     let made = samplers
                         .entry(sampler)
                         .or_insert_with(|| sampler.create(gpu));

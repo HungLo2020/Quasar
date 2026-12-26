@@ -916,6 +916,74 @@ fn steps_draw_into_the_frames_open_pass() {
     assert!(wrong(&|formats| formats.samples = 4));
 }
 
+/// Programs are compiled on several threads.
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn many_passes_keep_their_order() {
+    let gpu = Gpu::headless().unwrap();
+    // Each halves what is there and adds its own part.
+    let halve = BlendState {
+        color: BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::SrcAlpha,
+            operation: BlendOperation::Add,
+        },
+        alpha: BlendComponent::REPLACE,
+    };
+    let pass = |i: usize| {
+        let body = format!("return vec4({}, 0.0, 0.0, 0.5);", (i % 5) as f32 / 10.0);
+        GamePass::new(format!("p{i}"), wgsl(&body)).blended("out", halve)
+    };
+    let desc = GamePassesDesc {
+        name: "many".into(),
+        externals: vec![PassExternal::new("out", RGBA8)],
+        passes: (0..24).map(pass).collect(),
+        ..Default::default()
+    };
+    let draws = |passes: &mut GamePasses| {
+        let out = texture(&gpu, RGBA8);
+        fill(&gpu, &out, Color::BLACK);
+        let run = passes.run(&gpu, SIZE, &[("out", &view(&out))]);
+        gpu.queue.submit([run.unwrap()]);
+        pixel(&gpu, &out, 3, 3)
+    };
+    let red = |order: &[usize]| {
+        let red = order
+            .iter()
+            .fold(0.0, |red, i| red / 2.0 + (i % 5) as f64 / 10.0);
+        [(red * 255.0).round() as u8, 0, 0, 128]
+    };
+    let mut passes = GamePasses::new(&gpu, desc.clone()).unwrap();
+    near(draws(&mut passes), red(&(0..24).collect::<Vec<_>>()));
+
+    // Old and new ones take turns.
+    let order: Vec<usize> = (0..24).rev().flat_map(|i| [i, i + 100]).collect();
+    let mut changed = desc.clone();
+    changed.passes = order.iter().map(|i| pass(*i)).collect();
+    passes.set_passes(&gpu, changed, None).unwrap();
+    near(draws(&mut passes), red(&order));
+
+    // The first mistake is the one that is told, whichever is found first.
+    let mut wrong = desc;
+    for i in [20, 9, 11] {
+        // Only the device finds this one.
+        wrong.passes[i].outputs[0].blend = Some(BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::SrcAlpha,
+                operation: BlendOperation::Max,
+            },
+            ..halve
+        });
+    }
+    wrong.passes[21].outputs[0].name = "nope".into();
+    let told = GamePasses::new(&gpu, wrong.clone()).err().unwrap().0;
+    assert!(told.starts_with("pass p9: "), "{told}");
+    wrong.passes[3].name = "p2".into();
+    let told = GamePasses::new(&gpu, wrong).err().unwrap().0;
+    assert_eq!(told, "two passes are named `p2`");
+}
+
 #[test]
 #[ignore = "requires a Vulkan-capable graphics device"]
 fn a_step_needs_no_program() {

@@ -5,6 +5,7 @@ mod error;
 mod gpu;
 mod mips;
 mod offscreen;
+mod parallel;
 mod pipeline_cache;
 mod program_bindings;
 mod sampler;
@@ -20,6 +21,7 @@ pub use error::{GraphicsError, GraphicsResult, error, error_chain};
 pub use gpu::{Gpu, GpuOptions, bind_entries, block_on, record_and_submit, validation_scope};
 pub use mips::{MipFilter, MipMaker};
 pub use offscreen::{Image, OffscreenReport, OffscreenTarget, read_rgba, render_offscreen};
+pub use parallel::parallel;
 pub use program_bindings::{
     BindGroups, BlocksInUse, BoundProgram, BoundValue, LayoutCache, ProgramBinder, ProgramBindings,
     ProgramInterface, ProgramLayouts,
