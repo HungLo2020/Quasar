@@ -1,5 +1,4 @@
 //! What every pass shares: the per-frame tables, bind groups and depth texture.
-use crate::view::View;
 use crate::{DEPTH_FORMAT, FRAME_BYTES, GridLook, VoxelRenderer, VoxelShading};
 use quasar_frame::{
     Gpu, GraphicsResult, RenderTarget, StagingBatch, bind_entries, texture_2d,
@@ -7,10 +6,39 @@ use quasar_frame::{
 };
 use quasar_math::{DVec3, Mat4};
 use quasar_render_3d::{ColorSpace, Light, Lighting, LightingOptions, LitCamera3D, ShadowBinding};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use vulkanic_gal::*;
 
 pub(crate) fn f32_bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
     values.into_iter().flat_map(f32::to_ne_bytes).collect()
+}
+
+/// Goes with commands that have uploads. If it is dropped before they ran,
+/// they never will.
+struct Sent(Option<Arc<AtomicBool>>);
+
+impl Sent {
+    fn arrived(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        if let Some(lost) = &self.0 {
+            lost.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// What a pass sees besides the grids, as in the shader's tables.
+pub(crate) struct Seen {
+    pub frame: Vec<u8>,
+    pub lights: Vec<u8>,
+    pub shadows: Vec<u8>,
 }
 
 impl VoxelRenderer {
@@ -30,8 +58,39 @@ impl VoxelRenderer {
         )
     }
 
-    /// Uploads per-frame tables through staging copies in `encoder` so every
-    /// pass of a frame sees the values it was prepared with.
+    /// Where the grids are for a camera at `origin`, computed in f64, with the
+    /// view's [head](Self::head) from word `first` on.
+    pub(crate) fn grid_bytes(&self, origin: DVec3, first: u32) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.grid_slots.len() * 96);
+        // `GridData` in voxel.wgsl.
+        let mut words = [[0; 4]; 24];
+        for slot in &self.grid_slots {
+            let (model, look) = match slot {
+                Some(slot) => (slot.camera_relative(origin), slot.look),
+                None => (Mat4::IDENTITY, None),
+            };
+            let light = slot.map_or([0; 4], |s| self.cell_lights.numbers(s.grid, first));
+            words[..16].copy_from_slice(&model.to_cols_array().map(f32::to_ne_bytes));
+            words[16..20].copy_from_slice(&GridLook::packed(look).map(f32::to_ne_bytes));
+            words[20..].copy_from_slice(&light.map(u32::to_ne_bytes));
+            bytes.extend_from_slice(words.as_flattened());
+        }
+        bytes
+    }
+
+    /// See [`CellLights::head`](crate::cell_light::CellLights::head).
+    pub(crate) fn head(&self, origin: DVec3, first: u32) -> Vec<u32> {
+        let place = |grid| {
+            let slot = *self.grid_regions.get(&grid)?.first()?;
+            let slot = self.grid_slots[slot as usize]?;
+            Some((slot.transform, slot.cell))
+        };
+        self.cell_lights.head(origin, first, place)
+    }
+
+    /// Uploads what changed of the tables that a pass reads, through staging
+    /// copies in its encoder, so every pass of a frame sees the values it was
+    /// prepared with.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn write_frame(
         &mut self,
@@ -42,39 +101,9 @@ impl VoxelRenderer {
         lighting: Option<(Lighting<'_>, Option<&ShadowBinding>)>,
         shading: &VoxelShading,
     ) -> GraphicsResult<()> {
-        self.start_view(gpu);
-        let lights_moved = self.make_room_for_reaches(gpu, uploads)?;
-        let view = View::own(&mut self.view);
-        // Whether the bind groups of this view are out of date, and of all.
-        let (mut moved, mut changed) = (false, lights_moved);
-        // Grid table (camera-relative, computed in f64).
-        let cell_lights = &self.cell_lights;
-        let reaches = view.reaches.unwrap_or(0);
-        let grids: Vec<f32> = self
-            .grid_slots
-            .iter()
-            .flat_map(|slot| {
-                let (model, look) = match slot {
-                    Some(slot) => (slot.camera_relative(origin), slot.look),
-                    None => (Mat4::IDENTITY, None),
-                };
-                let look = GridLook::packed(look);
-                let light = slot.map_or([0; 4], |s| cell_lights.numbers(s.grid, reaches));
-                let light = light.map(f32::from_bits);
-                model.to_cols_array().into_iter().chain(look).chain(light)
-            })
-            .collect();
-        let grid_bytes = f32_bytes(grids);
-        moved |= Self::grow(
-            gpu,
-            &mut view.grids,
-            "voxel grids",
-            grid_bytes.len() as u64,
-            BufferUsages::STORAGE,
-        )?;
-        if let Some(buffer) = &view.grids {
-            uploads.write(buffer, 0, &grid_bytes);
-        }
+        let seen = self.seen(origin, view_projection, lighting, shading)?;
+        self.show(gpu, uploads, origin, seen)?;
+        let mut changed = false;
         if self.cell_lights.buffer.is_none() {
             changed |= Self::grow(
                 gpu,
@@ -83,18 +112,6 @@ impl VoxelRenderer {
                 64,
                 BufferUsages::STORAGE | BufferUsages::COPY_SRC,
             )?;
-        }
-        let place = |grid| {
-            let first = *self.grid_regions.get(&grid)?.first()?;
-            let slot = self.grid_slots[first as usize]?;
-            Some((slot.transform, slot.cell))
-        };
-        let head = self.cell_lights.head(origin, reaches, place);
-        if !head.is_empty()
-            && let Some(buffer) = &self.cell_lights.buffer
-        {
-            let bytes: Vec<u8> = head.iter().flat_map(|w| w.to_ne_bytes()).collect();
-            uploads.write(buffer, u64::from(reaches) * 4, &bytes);
         }
         let instance_len = self.instances.bytes();
         let grew = Self::grow(
@@ -111,6 +128,20 @@ impl VoxelRenderer {
         if let Some(buffer) = &self.instance_buffer {
             self.instances.upload(uploads, buffer);
         }
+        if changed {
+            self.resources_generation += 1;
+        }
+        Ok(())
+    }
+
+    /// What a pass sees, apart from the grids.
+    fn seen(
+        &self,
+        origin: DVec3,
+        view_projection: Mat4,
+        lighting: Option<(Lighting<'_>, Option<&ShadowBinding>)>,
+        shading: &VoxelShading,
+    ) -> GraphicsResult<Seen> {
         // Lights rebased to the camera so positions stay precise; fog height
         // moves with it (positions in the shader are camera-relative).
         let camera = LitCamera3D {
@@ -200,26 +231,6 @@ impl VoxelRenderer {
                 f32_bytes([0.0f32; 28]),
             ),
         };
-        moved |= Self::grow(
-            gpu,
-            &mut view.lights,
-            "voxel lights",
-            light_bytes.len() as u64,
-            BufferUsages::STORAGE,
-        )?;
-        moved |= Self::grow(
-            gpu,
-            &mut view.shadows,
-            "voxel shadows",
-            shadow_bytes.len() as u64,
-            BufferUsages::STORAGE,
-        )?;
-        if let Some(buffer) = &view.lights {
-            uploads.write(buffer, 0, &light_bytes);
-        }
-        if let Some(buffer) = &view.shadows {
-            uploads.write(buffer, 0, &shadow_bytes);
-        }
         let model = shading.model.code();
         let fog = shading.fog;
         let mut frame: Vec<f32> = view_projection.to_cols_array().to_vec();
@@ -250,15 +261,11 @@ impl VoxelRenderer {
         ]);
         let frame = f32_bytes(frame);
         debug_assert_eq!(frame.len() as u64, FRAME_BYTES);
-        uploads.write(&view.frame, 0, &frame);
-        if moved {
-            view.groups.clear();
-            view.cull_group = None;
-        }
-        if changed {
-            self.resources_generation += 1;
-        }
-        Ok(())
+        Ok(Seen {
+            frame,
+            lights: light_bytes,
+            shadows: shadow_bytes,
+        })
     }
 
     pub(crate) fn group(
@@ -269,7 +276,7 @@ impl VoxelRenderer {
         shadow: Option<&TextureView>,
     ) -> BindGroup {
         let generation = self.resources_generation ^ (self.materials.generation << 32);
-        let view = View::own(&mut self.view);
+        let view = self.views.now_mut();
         if generation != view.generation || view.groups.len() > 512 {
             view.groups.clear();
             view.generation = generation;
@@ -286,9 +293,9 @@ impl VoxelRenderer {
                 (0, BindingResource::TextureView(&self.materials.view)),
                 (1, BindingResource::Sampler(&self.materials.sampler)),
                 (2, self.materials.table.as_entire_binding()),
-                (3, view.lights.as_ref().unwrap().as_entire_binding()),
+                (3, view.lights.binding()),
                 (5, BindingResource::TextureView(shadow_view)),
-                (6, view.shadows.as_ref().unwrap().as_entire_binding()),
+                (6, view.shadows.binding()),
                 (
                     7,
                     self.instance_buffer.as_ref().unwrap().as_entire_binding(),
@@ -299,8 +306,8 @@ impl VoxelRenderer {
                         .buffer(page)
                         .as_entire_binding(),
                 ),
-                (9, view.frame.as_entire_binding()),
-                (10, view.grids.as_ref().unwrap().as_entire_binding()),
+                (9, view.frame.binding()),
+                (10, view.grids.binding()),
                 (
                     11,
                     self.cell_lights
@@ -317,27 +324,52 @@ impl VoxelRenderer {
     }
 
     /// Prepares one pass. If that fails, the uploads it recorded are lost
-    /// with its commands, and the next pass makes them again.
+    /// with its commands, and the next pass makes them again. So it does after
+    /// a game has dropped commands.
     pub(crate) fn prepare_with<T>(
         &mut self,
         gpu: &Gpu,
         prepare: impl FnOnce(&mut Self) -> GraphicsResult<T>,
     ) -> GraphicsResult<T> {
-        self.sent_orders.clear();
+        if self.lost.swap(false, Ordering::AcqRel) {
+            self.upload_again();
+        }
         let result = checked(gpu, || prepare(self)).and_then(|result| result);
         if result.is_err() {
-            self.instances.all_changed();
-            self.cull_cache = None;
-            for key in std::mem::take(&mut self.sent_orders) {
-                let translucent = self.chunks.get_mut(&key).map(|c| &mut c.translucent);
-                translucent
-                    .into_iter()
-                    .flatten()
-                    .for_each(|t| t.stale = true);
-                self.stale_orders.push(key);
-            }
+            self.upload_again();
         }
         result
+    }
+
+    /// Encodes the uploads of a pass, and notes when they get lost. Returns
+    /// their bytes.
+    pub(crate) fn encode_pass_uploads(
+        &self,
+        uploads: &mut StagingBatch,
+        encoder: &mut CommandEncoder,
+    ) -> usize {
+        if uploads.is_empty() {
+            return 0;
+        }
+        let bytes = uploads.len();
+        uploads.encode(encoder);
+        let sent = Sent(Some(self.lost.clone()));
+        encoder.on_submitted_work_done(move || sent.arrived());
+        bytes
+    }
+
+    /// The next pass uploads all that passes upload.
+    fn upload_again(&mut self) {
+        self.views.forget_uploads();
+        self.instances.all_changed();
+        self.cull_cache = None;
+        self.listed.clear();
+        for key in &self.translucent_keys {
+            if let Some(chunk) = self.chunks.get_mut(key) {
+                chunk.translucent.iter_mut().for_each(|t| t.stale = true);
+                self.stale_orders.push(*key);
+            }
+        }
     }
 
     pub(crate) fn depth_view(

@@ -288,6 +288,13 @@ fn draw_world(
 }
 ```
 
+If a frame draws voxels in several render passes, such as a shadow map and the camera's, prepare
+all of them before the first one. Preparing copies what changed to the graphics card, and copies
+between two render passes make it wait. Passes with the same camera and shading share what they
+read, so only the first one copies it. `VoxelStats::upload_bytes` is what a pass copied, 0 if
+nothing changed. Submit the commands in the order you prepared them. If you drop some, the next pass
+copies everything again.
+
 The formats are those of the open render pass, which may also have a stencil or several samples.
 The targets in the `VoxelGeometryPass` are not used. Upload and remove chunks before the first
 `prepare_draws` or after the last `draw`.

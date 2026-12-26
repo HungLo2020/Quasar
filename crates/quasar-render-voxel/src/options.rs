@@ -364,6 +364,9 @@ pub struct VoxelStats {
     ///
     /// [`VoxelGeometryPass::bindings`]: crate::VoxelGeometryPass::bindings
     pub bind_groups_created: usize,
+    /// Bytes that the pass copied to buffers before it draws. With 0 it
+    /// recorded no copy at all.
+    pub upload_bytes: usize,
 }
 
 /// What geometry takes of the GPU's memory, in bytes

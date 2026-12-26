@@ -1713,6 +1713,111 @@ fn prepared_draws_share_a_render_pass() {
     }
 }
 
+/// The chunk's solid blocks or its glass, seen by a camera at `right`.
+fn seen_from(right: f64, layer: Layer, onto: &Texture) -> VoxelGeometryPass {
+    let mut pass = VoxelGeometryPass::new(format!("{layer:?}"), camera());
+    pass.camera.position.x += right;
+    pass.shading = unlit();
+    let solid = layer == Layer::Opaque;
+    pass.targets = vec![target(onto, solid.then_some([0.0, 0.0, 0.0, 1.0]))];
+    pass.layers[if solid { 0 } else { 2 }] = Some(VoxelProgram::wgsl(""));
+    let step = DrawStep {
+        chunk: key(),
+        layer,
+        variants: VariantSet::ALL,
+    };
+    pass.sequence = Some([step].into());
+    pass
+}
+
+/// Both, one after the other, drawn by a renderer that has drawn nothing else.
+fn seen_anew(gpu: &Gpu, right: f64) -> Vec<u8> {
+    let onto = texture(gpu, TextureFormat::Rgba8Unorm);
+    let mut renderer = renderer(gpu);
+    for layer in [Layer::Opaque, Layer::Translucent] {
+        run(gpu, &mut renderer, &seen_from(right, layer, &onto));
+    }
+    quasar_frame::read_rgba(gpu, &onto).unwrap()
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn passes_that_see_the_same_upload_it_once() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = renderer(&gpu);
+    let [sun, eye] = [(); 2].map(|_| texture(&gpu, TextureFormat::Rgba8Unorm));
+    let formats = PassFormats {
+        colors: vec![TextureFormat::Rgba8Unorm],
+        depth: None,
+        samples: 1,
+    };
+    // Both cameras move, and stand still in the last frame. In every other one
+    // the draws are prepared ahead of all render passes.
+    for (frame, at) in [0.0, 0.5, 1.0, 1.5, 2.0, 2.0].into_iter().enumerate() {
+        let mut encoder = gpu.encoder("frame");
+        let passes = [Layer::Opaque, Layer::Translucent]
+            .map(|layer| [seen_from(at - 3.0, layer, &sun), seen_from(at, layer, &eye)]);
+        let mut uploaded = Vec::new();
+        if frame % 2 == 0 {
+            for pass in passes.iter().flatten() {
+                let encoded = renderer.encode_pass(&gpu, &mut encoder, pass);
+                uploaded.push(encoded.unwrap().stats.upload_bytes);
+            }
+        } else {
+            let mut waiting = Vec::new();
+            for pass in passes.iter().flatten() {
+                let draws = renderer.prepare_draws(&gpu, &mut encoder, pass, &formats);
+                waiting.push((pass, draws.unwrap()));
+            }
+            for (pass, draws) in waiting {
+                uploaded.push(draws.stats.upload_bytes);
+                draws.draw(&mut encoder.begin_render_pass(&RenderPassDescriptor {
+                    color_attachments: &[Some(pass.targets[0].attachment())],
+                    ..Default::default()
+                }));
+            }
+        }
+        gpu.queue.submit([encoder.finish()]);
+        for (shown, at) in [(&sun, at - 3.0), (&eye, at)] {
+            let shown = quasar_frame::read_rgba(&gpu, shown).unwrap();
+            assert!(shown == seen_anew(&gpu, at), "{frame} {at}");
+        }
+        // The first frame shows that the passes take turns.
+        if frame > 0 {
+            assert_eq!(uploaded[2..], [0, 0], "{frame}");
+            assert_eq!(uploaded[0] == 0, frame == 5, "{frame}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn what_dropped_commands_would_have_uploaded_comes_again() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = renderer(&gpu);
+    let onto = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let both = [Layer::Opaque, Layer::Translucent].map(|layer| seen_from(1.0, layer, &onto));
+    // First everything, and then only another place of the camera.
+    for before in [None, Some(0.0)] {
+        if let Some(before) = before {
+            run(
+                &gpu,
+                &mut renderer,
+                &seen_from(before, Layer::Opaque, &onto),
+            );
+        }
+        for pass in &both {
+            drop(renderer.prepare_pass(&gpu, pass).unwrap());
+        }
+        for pass in &both {
+            run(&gpu, &mut renderer, pass);
+        }
+        let shown = quasar_frame::read_rgba(&gpu, &onto).unwrap();
+        assert!(shown == seen_anew(&gpu, 1.0), "{before:?}");
+    }
+    assert_eq!(run(&gpu, &mut renderer, &both[0]).upload_bytes, 0);
+}
+
 /// A render pass of the game may have several samples and a stencil.
 #[test]
 #[ignore = "requires Vulkan"]

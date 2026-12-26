@@ -5,11 +5,10 @@
 //! group, targets and projection. [`VoxelGeometryPass`] describes one such
 //! pass; the renderer keeps owning geometry, instances and grid transforms.
 
-use crate::batch::{Recorder, Runs};
+use crate::batch::{Args, Recorder, Runs};
 use crate::color::faces_origin;
 use crate::retire::InUse;
 use crate::upload::class_code;
-use crate::view::View;
 use crate::{
     ChunkKey, DEPTH_FORMAT, ELEMENT_BYTES, EncodedVoxels, PreparedVoxels, QuadIndices,
     STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED, STREAM_SMOOTH, VariantSet, VoxelCamera,
@@ -401,7 +400,7 @@ pub struct PreparedDraws {
     /// Like [`PreparedVoxels::submission`].
     pub submission: u64,
     runs: Arc<Runs<usize>>,
-    args: Option<Buffer>,
+    args: Option<Args>,
     /// The renderer's own group, for each run.
     groups: Vec<BindGroup>,
     /// By program and stream.
@@ -414,7 +413,7 @@ pub struct PreparedDraws {
     smooth: Vec<Option<Buffer>>,
     blocks: Option<BlocksInUse>,
     in_use: InUse,
-    _view: Arc<View>,
+    _view: Arc<()>,
 }
 
 impl PreparedDraws {
@@ -744,10 +743,13 @@ impl VoxelRenderer {
     /// for a game that draws voxels in the middle of a frame it records
     /// itself: no command buffer of its own.
     ///
-    /// No render pass may be open on `encoder`. It also gets the uploads of
-    /// what changed since the last pass, so submit it, before anything that
-    /// is prepared later. After an error it may hold part of the pass: drop
-    /// it. Validation errors in recorded commands surface when the caller
+    /// No render pass may be open on `encoder`. It also gets copies of what
+    /// changed since the last pass ([`VoxelStats::upload_bytes`]), so submit
+    /// it before anything that is prepared later. Between render passes such
+    /// copies make the graphics card wait. A frame that draws voxels several
+    /// times is faster with [`prepare_draws`](Self::prepare_draws) for all of
+    /// them before its first render pass. After an error, `encoder` may hold
+    /// part of the pass: drop it. Validation errors in recorded commands surface when the caller
     /// finishes the encoder.
     pub fn encode_pass(
         &mut self,
@@ -766,8 +768,12 @@ impl VoxelRenderer {
     ///
     /// Prepare as many as the render pass gets, each with its camera, and draw
     /// them in any order. Don't upload or remove chunks until the last of them
-    /// is drawn. `encoder` gets the uploads, so submit it no later than the
-    /// render pass. Quads of translucent chunks are sorted for the camera of
+    /// is drawn. `encoder` gets copies of what changed since the last pass, so
+    /// submit it no later than the render pass, and before anything that is
+    /// prepared later. Best prepare the voxels of all render passes of a frame
+    /// ahead of the first one: copies between them make the graphics card
+    /// wait. Those with the same camera and shading share what they read.
+    /// Quads of translucent chunks are sorted for the camera of
     /// the pass that was prepared last.
     pub fn prepare_draws(
         &mut self,
@@ -917,7 +923,7 @@ impl VoxelRenderer {
             pipelines.insert((run.program, run.stream), pipeline);
         }
         let args = self.upload_runs(gpu, &mut uploads, &runs, quads)?;
-        uploads.encode(encoder);
+        stats.upload_bytes = self.encode_pass_uploads(&mut uploads, encoder);
         let groups = self.run_groups(gpu, &runs);
         runs.count(args.as_ref(), &mut stats);
         let bound = bound.iter();
@@ -934,7 +940,7 @@ impl VoxelRenderer {
             smooth: self.streams[STREAM_SMOOTH as usize].buffers.clone(),
             blocks,
             in_use,
-            _view: self.view.clone(),
+            _view: self.views.now().in_use.clone(),
             runs,
         };
         if let Some(listed) = listed {

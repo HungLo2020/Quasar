@@ -1,7 +1,6 @@
 //! Light per cell for uploaded geometry ([`VoxelRenderer::set_chunk_light`])
 //! and for other grids ([`VoxelRenderer::set_light_reaches`]).
 use crate::upload::send;
-use crate::view::View;
 use crate::{ChunkKey, VoxelRenderer};
 use quasar_frame::{Gpu, GraphicsResult, StagingBatch, error};
 use quasar_math::{DMat3, DVec3, IVec3, Vec3};
@@ -91,7 +90,15 @@ impl CellLights {
         [own, number(&|r| r.on == Some(grid)), all as u32, reaches]
     }
 
-    fn look_up(&mut self) {
+    pub(crate) fn has_reaches(&self) -> bool {
+        !self.reaches.is_empty()
+    }
+
+    /// Finds the chunks of the reaches again if they changed.
+    pub(crate) fn look_up(&mut self) {
+        if !self.tables_old {
+            return;
+        }
         self.tables.clear();
         self.starts.clear();
         self.edges.clear();
@@ -116,18 +123,16 @@ impl CellLights {
     }
 
     /// The words from `first` on that tell what [reaches](LightReach) others,
-    /// for a camera at `camera`; nothing if no grid's light does.
+    /// for a camera at `camera`, after [`Self::look_up`]; nothing if no grid's
+    /// light does.
     pub(crate) fn head(
-        &mut self,
+        &self,
         camera: DVec3,
         first: u32,
         place: impl Fn(GridId) -> Option<(GridTransform, f64)>,
     ) -> Vec<u32> {
         if self.reaches.is_empty() {
             return Vec::new();
-        }
-        if self.tables_old {
-            self.look_up();
         }
         let tables = REACH_FIRST + MOST_REACHES * REACH_WORDS;
         let mut head = vec![0; tables + self.tables.len()];
@@ -224,14 +229,14 @@ impl VoxelRenderer {
         // The game may have encoded the uploads of this frame before.
         let mut staged = self.staged.is_some().then_some(uploads);
         let lights = &mut self.cell_lights;
-        if lights.reaches.is_empty() || self.view.reaches.is_some() && lights.end >= HEAD {
+        if lights.reaches.is_empty() || self.views.now().reaches.is_some() && lights.end >= HEAD {
             return Ok(false);
         }
         let had = lights.buffer.clone();
         let mut end = lights.end.max(HEAD);
-        if self.view.reaches.is_none() {
+        if self.views.now().reaches.is_none() {
             lights.make_room(gpu, staged.take(), end.saturating_add(HEAD))?;
-            View::own(&mut self.view).reaches = Some(end);
+            self.views.now_mut().reaches = Some(end);
             end += HEAD;
         } else {
             lights.make_room(gpu, staged.take(), end)?;

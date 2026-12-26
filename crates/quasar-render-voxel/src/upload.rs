@@ -107,8 +107,9 @@ impl VoxelRenderer {
     /// Encodes the uploads since the last call, with
     /// [`VoxelRendererConfig::staged_uploads`]. Returns their bytes.
     ///
-    /// Call it once a frame, after the uploads, and submit `encoder` before
-    /// the passes that draw them. It has to be submitted: chunks whose upload
+    /// Call it once a frame, after the uploads and before the frame's first
+    /// render pass, because it records copies. Submit `encoder` before the
+    /// passes that draw them. It has to be submitted: chunks whose upload
     /// is lost have no geometry until they are uploaded again.
     ///
     /// [`VoxelRendererConfig::staged_uploads`]: crate::VoxelRendererConfig::staged_uploads

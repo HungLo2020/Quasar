@@ -473,6 +473,17 @@ fn grids_light_each_other(staged: bool) {
     // The lamp is 6 cells up: 6 of 15 levels, and a third of the sky.
     let under = look(&mut renderer, spot);
     assert!(near(under, [102, 85, 102]), "{under:?}");
+    // Two cameras that take turns, each with its own way to the ship.
+    let edge = spot + DVec3::X * 3.0;
+    let at_edge = look(&mut renderer, edge);
+    assert!(!near(at_edge, under), "{at_edge:?}");
+    let take_turns = |r: &mut VoxelRenderer| {
+        for _ in 0..3 {
+            assert!(near(look(r, spot), under));
+            assert_eq!(look(r, edge), at_edge);
+        }
+    };
+    take_turns(&mut renderer);
     // Draws that wait keep the ship where it was when they were prepared.
     let mut waiting = Vec::new();
     for at in [DVec3::ZERO, DVec3::X * 20.0] {
@@ -559,7 +570,9 @@ fn grids_light_each_other(staged: bool) {
             .set_chunk_light(&gpu, far, &LightBrick::from_fn(16, |_| 0))
             .unwrap();
         if i % 7 == 0 {
-            let mut pass = VoxelGeometryPass::new("waits", above(spot));
+            // Another camera each time, or they would share theirs.
+            let at = spot + DVec3::X * f64::from(i) * 0.01;
+            let mut pass = VoxelGeometryPass::new("waits", above(at));
             pass.layers[0] = Some(VoxelProgram::wgsl(SHOW_SPOT));
             let formats = PassFormats {
                 colors: vec![TextureFormat::Rgba8Unorm],
@@ -578,6 +591,7 @@ fn grids_light_each_other(staged: bool) {
     }
     let seen = look(&mut renderer, spot);
     assert!(near(seen, under), "{seen:?} {under:?}");
+    take_turns(&mut renderer);
     drop(waiting);
     // Where light from outside doesn't get in, lamps don't either.
     let shut = LightBrick::from_fn(16, |c| {

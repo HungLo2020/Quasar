@@ -2,7 +2,6 @@
 use crate::batch::{ARGS_BYTES, Recorder, Runs, draw_args};
 use crate::frame::f32_bytes;
 use crate::pipelines::{Extras, PassKind};
-use crate::view::View;
 use crate::{
     ChunkKey, GBUFFER_FORMAT, PreparedVoxels, QuadIndices, STREAM_SMOOTH, VoxelCamera,
     VoxelPassOptions, VoxelPrograms, VoxelRenderer, VoxelShading, VoxelStats,
@@ -177,10 +176,10 @@ impl VoxelRenderer {
                 facing_mask,
                 records,
             )?;
-            uploads.encode(&mut encoder);
+            stats.upload_bytes += self.encode_pass_uploads(&mut uploads, &mut encoder);
             self.record_cull(gpu, &mut encoder, cull_count);
         }
-        uploads.encode(&mut encoder);
+        stats.upload_bytes += self.encode_pass_uploads(&mut uploads, &mut encoder);
         let (extras, layer_programs) = match &options.programs {
             Some(programs) => self.layer_programs(gpu, programs)?,
             None => Default::default(),
@@ -516,7 +515,8 @@ impl VoxelRenderer {
     /// Culls on the GPU.
     fn record_cull(&mut self, gpu: &Gpu, encoder: &mut CommandEncoder, cull_count: u32) {
         if self
-            .view
+            .views
+            .now()
             .cull_group
             .as_ref()
             .is_none_or(|(generation, _)| *generation != self.resources_generation)
@@ -526,15 +526,16 @@ impl VoxelRenderer {
                 layout: &self.cull_layout,
                 entries: &bind_entries([
                     (0, self.cull_records.as_ref().unwrap().as_entire_binding()),
-                    (1, self.view.grids.as_ref().unwrap().as_entire_binding()),
+                    (1, self.views.now().grids.binding()),
                     (2, self.cull_planes.as_entire_binding()),
                     (3, self.cull_args.as_ref().unwrap().as_entire_binding()),
                 ]),
             });
-            View::own(&mut self.view).cull_group = Some((self.resources_generation, group));
+            self.views.now_mut().cull_group = Some((self.resources_generation, group));
         }
         let group = self
-            .view
+            .views
+            .now()
             .cull_group
             .as_ref()
             .map(|(_, g)| g.clone())

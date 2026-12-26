@@ -236,10 +236,11 @@ pub struct VoxelRenderer {
     cull_layout: BindGroupLayout,
     cull_pipeline: ComputePipeline,
     instance_buffer: Option<Buffer>,
-    /// The buffers of the pass being prepared, and those that were in use
-    /// when another one started.
-    view: Arc<view::View>,
-    held_views: Vec<Arc<view::View>>,
+    views: view::Views,
+    /// Buffers with the arguments of batched draws.
+    args: Vec<batch::Args>,
+    /// Commands with uploads were dropped.
+    lost: Arc<std::sync::atomic::AtomicBool>,
     cull_records: Option<Buffer>,
     cull_args: Option<Buffer>,
     cull_planes: Buffer,
@@ -263,10 +264,8 @@ pub struct VoxelRenderer {
     cull_cache: Option<CullCache>,
     /// Chunks with translucent layers (re-sorted per frame).
     translucent_keys: std::collections::BTreeSet<ChunkKey>,
-    /// Chunks with a [stale](crate::sort::Translucent::stale) order, and those whose order
-    /// the pass being prepared uploads.
+    /// Chunks with a [stale](crate::sort::Translucent::stale) order.
     stale_orders: Vec<ChunkKey>,
-    sent_orders: Vec<ChunkKey>,
     pass_modules: HashMap<u64, pass::ProgramModules>,
     pass_pipelines: HashMap<pass::ProgramPipelineKey, RenderPipeline>,
     pass_binder: quasar_frame::ProgramBinder,
@@ -511,8 +510,9 @@ impl VoxelRenderer {
             cull_layout,
             cull_pipeline,
             instance_buffer: None,
-            view: Arc::new(view::View::new(gpu, Some(0))),
-            held_views: Vec::new(),
+            views: Default::default(),
+            args: Vec::new(),
+            lost: Default::default(),
             cull_records: None,
             cull_args: None,
             cull_planes: gpu.device.create_buffer(&BufferDescriptor {
@@ -537,7 +537,6 @@ impl VoxelRenderer {
             cull_cache: None,
             translucent_keys: std::collections::BTreeSet::new(),
             stale_orders: Vec::new(),
-            sent_orders: Vec::new(),
             pass_modules: HashMap::new(),
             pass_pipelines: HashMap::new(),
             pass_binder: Default::default(),

@@ -2,12 +2,12 @@
 //! that order allows.
 use crate::in_order::Steps;
 use crate::spaces::Spaces;
-use crate::view::View;
 use crate::{STREAM_SMOOTH, VoxelRenderer, VoxelStats};
 use quasar_frame::{Gpu, GraphicsResult, StagingBatch, error};
 use quasar_voxel::FxHashMap;
 use quasar_voxel_view::{DrawIndexedIndirect, DrawRecord};
 use std::ops::Range;
+use std::sync::Arc;
 use vulkanic_gal::util::DeviceExt;
 use vulkanic_gal::*;
 
@@ -206,7 +206,7 @@ impl<P> Runs<P> {
     }
 
     /// Counts what drawing them all does.
-    pub fn count(&self, args: Option<&Buffer>, stats: &mut VoxelStats) {
+    pub fn count(&self, args: Option<&Args>, stats: &mut VoxelStats) {
         for run in &self.runs {
             if args.is_some() && run.is_batch() {
                 stats.indirect_batches += 1;
@@ -640,8 +640,8 @@ impl<'r, 'e> Recorder<'r, 'e> {
 
     /// Draws one of `runs` with the state that was set. `args` is what
     /// [`VoxelRenderer::upload_runs`] returned.
-    pub fn run<P>(&mut self, runs: &Runs<P>, run: &Run<P>, args: Option<&Buffer>) {
-        if let Some(buffer) = args
+    pub fn run<P>(&mut self, runs: &Runs<P>, run: &Run<P>, args: Option<&Args>) {
+        if let Some(Args { buffer, .. }) = args
             && run.is_batch()
         {
             let offset = run.draws.start as u64 * ARGS_BYTES;
@@ -660,6 +660,14 @@ impl<'r, 'e> Recorder<'r, 'e> {
     }
 }
 
+/// The buffer with the arguments of a pass's batched draws. No other pass
+/// writes to it while draws that wait have it too.
+#[derive(Clone)]
+pub(crate) struct Args {
+    buffer: Buffer,
+    in_use: Arc<()>,
+}
+
 impl VoxelRenderer {
     /// Whether a run goes out as one indirect call.
     fn batches<P>(&self, run: &Run<P>) -> bool {
@@ -676,27 +684,35 @@ impl VoxelRenderer {
         uploads: &mut StagingBatch,
         runs: &Runs<P>,
         quads: QuadIndices,
-    ) -> GraphicsResult<Option<Buffer>> {
+    ) -> GraphicsResult<Option<Args>> {
         self.grow_quad_indices(gpu, quads, runs.most_quads)?;
         if !runs.runs.iter().any(|run| self.batches(run)) {
             return Ok(None);
         }
-        if runs.kept.is_some() {
-            return Ok(runs.kept.clone());
+        if let Some(buffer) = runs.kept.clone() {
+            let in_use = Arc::default();
+            return Ok(Some(Args { buffer, in_use }));
         }
         let bytes = runs.arg_bytes(0..runs.args.len());
-        let args = &mut View::own(&mut self.view).args;
+        // One that no draws wait with.
+        let mut all = self.args.iter_mut();
+        let free = all.position(|args| Arc::get_mut(&mut args.in_use).is_some());
+        let mut buffer = free.map(|at| self.args.swap_remove(at).buffer);
         Self::grow(
             gpu,
-            args,
+            &mut buffer,
             "voxel draw args",
             bytes.len() as u64,
             BufferUsages::INDIRECT,
         )?;
-        if let Some(buffer) = args {
-            uploads.write(buffer, 0, &bytes);
-        }
-        Ok(args.clone())
+        let Some(buffer) = buffer else {
+            return Ok(None);
+        };
+        uploads.write(&buffer, 0, &bytes);
+        let in_use = Arc::default();
+        let args = Args { buffer, in_use };
+        self.args.push(args.clone());
+        Ok(Some(args))
     }
 
     /// Gives `runs` that come back frame after frame a buffer of their own,

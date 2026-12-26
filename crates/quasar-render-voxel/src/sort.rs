@@ -114,7 +114,6 @@ impl VoxelRenderer {
                 uploads.write(buffer, t.allocation.range.offset, &bytes);
                 t.stale = false;
             }
-            self.sent_orders.push(key);
         }
         self.upload_scratch = bytes;
     }
