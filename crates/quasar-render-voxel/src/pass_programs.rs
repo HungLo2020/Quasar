@@ -44,6 +44,7 @@ struct PipelineKey {
     depth_write: bool,
     depth_compare: CompareFunction,
     cull: Option<Face>,
+    front_face: FrontFace,
     formats: PassFormats,
     groups: Vec<BindGroupLayout>,
 }
@@ -247,7 +248,7 @@ impl Maker {
                 },
                 primitive: PrimitiveState {
                     cull_mode: key.cull,
-                    front_face: FrontFace::Ccw,
+                    front_face: key.front_face,
                     ..Default::default()
                 },
                 depth_stencil: formats.depth.map(|format| DepthStencilState {
@@ -393,6 +394,7 @@ impl PipelineKey {
             depth_write: program.depth_write,
             depth_compare: program.depth_compare,
             cull: program.cull,
+            front_face: program.front_face,
             formats: formats.clone(),
             groups,
         }

@@ -6,7 +6,7 @@
 //! pass; the renderer keeps owning geometry, instances and grid transforms.
 
 use crate::batch::{Args, Recorder, Runs};
-use crate::color::faces_origin;
+use crate::facing::faces;
 use crate::pass_programs::{check_pass, module_key};
 use crate::retire::InUse;
 use crate::upload::class_code;
@@ -64,6 +64,12 @@ pub struct VoxelProgram {
     pub depth_compare: CompareFunction,
     /// Faces culled (`None`: double-sided, for water or foliage).
     pub cull: Option<Face>,
+    /// Which way round a quad's corners go on the screen when it faces the
+    /// camera (default `Ccw`). Give `Cw` when the program draws upside down,
+    /// with y turned down. Then [`cull`](Self::cull) and
+    /// `@builtin(front_facing)` still mean the same faces, and the pass can
+    /// [skip face groups](VoxelGeometryPass::face_groups).
+    pub front_face: FrontFace,
     /// In a pass with an [`order`](VoxelGeometryPass::order) or a
     /// [`sequence`](VoxelGeometryPass::sequence): these draws may change
     /// places, because depth decides what shows (default `false`).
@@ -93,6 +99,7 @@ impl VoxelProgram {
             depth_write: true,
             depth_compare: CompareFunction::LessEqual,
             cull: Some(Face::Back),
+            front_face: FrontFace::Ccw,
             any_order: false,
         }
     }
@@ -192,9 +199,10 @@ pub struct VoxelGeometryPass {
     /// worked out again. It starts over when most of the list differs, when
     /// only some of the programs draw in [any order](VoxelProgram::any_order),
     /// or when all do and the steps come back to an earlier layer. So give each
-    /// pass of a frame its own label. A pass that skips
-    /// [face groups](Self::face_groups) depends on the camera and is worked
-    /// out every time.
+    /// pass of a frame its own label. In a pass that skips
+    /// [face groups](Self::face_groups), a camera or grid that moves is
+    /// another difference: chunks come into it when one of their groups turns
+    /// up or away.
     pub sequence: Option<Arc<[DrawStep]>>,
     /// Order of a chunk's face-direction groups in passes with an
     /// [`order`](Self::order) or [`sequence`](Self::sequence); quads facing
@@ -202,7 +210,8 @@ pub struct VoxelGeometryPass {
     pub face_order: [VoxelFace; 6],
     /// Skip face-direction groups that cannot face this pass's camera
     /// (default `true`; see [`VoxelPassOptions::face_groups`]), in layers
-    /// whose program culls back faces. Turn it off for a pass that wants
+    /// whose program culls back faces. It works for each grid the way it is
+    /// turned, and for projections without perspective. Turn it off for a pass that wants
     /// every face whatever its culling.
     ///
     /// [`VoxelPassOptions::face_groups`]: crate::VoxelPassOptions::face_groups
@@ -354,6 +363,7 @@ type DrawsLike = (
     bool,
     CompareFunction,
     Option<Face>,
+    FrontFace,
     bool,
 );
 
@@ -380,6 +390,7 @@ impl PassProgram<'_> {
             p.depth_write,
             p.depth_compare,
             p.cull,
+            p.front_face,
             p.any_order,
         )
     }
@@ -687,6 +698,7 @@ impl VoxelRenderer {
     ) -> Runs<usize> {
         let mut runs = Runs::default();
         let models = self.grid_matrices(origin);
+        let eye = pass.camera.eye();
         for layer in LAYERS {
             let mut visible: Vec<(f32, usize, &DrawRecord)> = Vec::new();
             for r in self.draws.records().filter(|r| r.key.layer == layer) {
@@ -697,8 +709,7 @@ impl VoxelRenderer {
                 let model = &models[self.instance_grid(r.instance) as usize];
                 if !frustum.sees_box_in(model, r.min, r.max) {
                     stats.cpu_culled += 1;
-                } else if skips_facing(pass, programs.all[program].program)
-                    && !faces_origin(model, r)
+                } else if skips_facing(pass, programs.all[program].program) && !faces(model, eye, r)
                 {
                     stats.facing_culled += 1;
                 } else {

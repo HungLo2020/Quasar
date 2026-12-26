@@ -1,7 +1,7 @@
 //! GPU tests for shader-pack geometry passes (`--include-ignored` on a
 //! Vulkan device).
 use quasar_frame::Gpu;
-use quasar_math::{DVec3, IVec3, Vec3};
+use quasar_math::{DQuat, DVec3, IVec3, Mat4, Vec3};
 use quasar_render_3d::ShadingModel;
 use quasar_render_voxel::*;
 use quasar_voxel::{
@@ -22,6 +22,11 @@ fn pixel(rgba: &[u8], x: u32, y: u32) -> [u8; 4] {
 
 /// A red 4³ cube at (4..8)³ and a glass block at (10, 6, 6).
 fn renderer(gpu: &Gpu) -> VoxelRenderer {
+    renderer_with(gpu, &[key()])
+}
+
+/// The same in each of `chunks`.
+fn renderer_with(gpu: &Gpu, chunks: &[ChunkKey]) -> VoxelRenderer {
     let mut schema = Schema::new();
     let block = schema.channel("block", StorageKind::Paletted, AIR);
     let mut catalog = BlockCatalog::new();
@@ -72,9 +77,11 @@ fn renderer(gpu: &Gpu) -> VoxelRenderer {
     )
     .unwrap();
     renderer.set_grid(GRID, GridTransform::default(), 1.0);
-    renderer
-        .upload(gpu, key(), ChunkPlacement::new(IVec3::ZERO), &mesh)
-        .unwrap();
+    for chunk in chunks {
+        renderer.set_grid(chunk.grid, GridTransform::default(), 1.0);
+        let place = ChunkPlacement::new(chunk.chunk * 16);
+        renderer.upload(gpu, *chunk, place, &mesh).unwrap();
+    }
     renderer
 }
 
@@ -497,6 +504,94 @@ fn passes_skip_face_groups_turned_away_only_when_back_faces_cull() {
     for image in &images[1..] {
         assert_eq!(image, &images[0], "skipping face groups changes no pixel");
     }
+}
+
+/// A list that is kept while the camera and a grid move draws what a new one
+/// does, and no pixel is missing.
+#[test]
+#[ignore = "requires Vulkan"]
+fn kept_passes_skip_what_turns_away_as_things_move() {
+    const SHIP: GridId = GridId(9);
+    let gpu = Gpu::headless().unwrap();
+    let land = (0..64).map(|i| ChunkKey::new(GRID, IVec3::new(i % 8, 0, i / 8)));
+    let ship = [0, 1].map(|x| ChunkKey::new(SHIP, IVec3::new(x, 0, 0)));
+    let chunks: Vec<ChunkKey> = land.chain(ship).collect();
+    let mut renderer = renderer_with(&gpu, &chunks);
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let depth = texture(&gpu, TextureFormat::Depth32Float);
+    let perspective = quasar_math::perspective(1.2, 1.0, 0.1, 500.0).unwrap();
+    // It also shows what is behind the camera, as those of shadow maps do.
+    let parallel = quasar_math::orthographic(-40.0, 40.0, -40.0, 40.0, 0.0, 400.0).unwrap()
+        * Mat4::from_translation(Vec3::NEG_Z * 200.0);
+    let upside_down = Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0));
+    let mut reused = 0;
+    for (name, projection, front_face) in [
+        ("perspective", perspective, FrontFace::Ccw),
+        ("upside down", upside_down * perspective, FrontFace::Cw),
+        ("parallel", parallel, FrontFace::Ccw),
+    ] {
+        for (any_order, sequence) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut pass = VoxelGeometryPass::new(name, camera());
+            pass.shading = unlit();
+            pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+            pass.depth = Some((view(&depth), true));
+            pass.layers[0] = Some(VoxelProgram {
+                front_face,
+                any_order,
+                // Each side has another colour.
+                ..VoxelProgram::wgsl(
+                    "@fragment fn fs_program(in: VertexOutput, @builtin(front_facing) front: bool) \
+                     -> @location(0) vec4<f32> { \
+                         return vec4(in.normal * 0.4 + 0.5, f32(front)); }",
+                )
+            });
+            if sequence {
+                let steps = chunks.iter().map(|&chunk| DrawStep {
+                    chunk,
+                    layer: Layer::Opaque,
+                    variants: VariantSet::ALL,
+                });
+                pass.sequence = Some(steps.collect());
+            } else {
+                pass.order = Some(chunks.clone().into());
+            }
+            for i in 0..40 {
+                let what = format!("{name}, {any_order}, {sequence}, {i}");
+                let t = f64::from(i);
+                // Along, between and over the cubes, and later around them.
+                let position = DVec3::new(20.0 + t * 1.7, 14.0 - t * 0.4, 30.0 + t);
+                let way = Vec3::new((t * 0.3).sin() as f32, -0.3, (t * 0.3).cos() as f32);
+                pass.camera =
+                    VoxelCamera::looking(position, way, Vec3::Y, projection).expect("camera");
+                let turn = GridTransform {
+                    position: DVec3::new(50.0, 12.0 + t * 0.2, 50.0),
+                    rotation: DQuat::from_rotation_y(t * 0.2) * DQuat::from_rotation_x(t * 0.05),
+                };
+                renderer.set_grid(SHIP, turn, 1.0);
+                let stats = run(&gpu, &mut renderer, &pass);
+                let image = quasar_frame::read_rgba(&gpu, &color).unwrap();
+                assert!(stats.facing_culled > 60, "{what}: {stats:?}");
+                assert_eq!(stats.records, draws(&stats) + stats.facing_culled, "{what}");
+                reused += stats.reused_draws;
+
+                let mut new = pass.clone();
+                new.label = what.clone();
+                let as_new = run(&gpu, &mut renderer, &new);
+                assert_eq!(
+                    (stats.records, stats.facing_culled, stats.triangles),
+                    (as_new.records, as_new.facing_culled, as_new.triangles),
+                    "{what}"
+                );
+                new.face_groups = false;
+                let all = run(&gpu, &mut renderer, &new);
+                assert_eq!(all.facing_culled, 0);
+                let whole = quasar_frame::read_rgba(&gpu, &color).unwrap();
+                assert!(whole.chunks(4).any(|p| p[..3] != [0; 3]), "{what}");
+                assert!(image == whole, "{what}: no pixel is missing");
+            }
+        }
+    }
+    assert!(reused > 40_000, "most stays: {reused}");
 }
 
 /// A renderer whose quads are a position and a colour for programs that want

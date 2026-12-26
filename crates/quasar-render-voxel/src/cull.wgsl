@@ -22,6 +22,9 @@ struct Planes {
     // x: record count, y: plane count, z: layers whose face groups are
     // skipped when they cannot face the camera (bit per layer)
     info: vec4<u32>,
+    // where the camera's lines of sight come from; w 0: the way to it, for
+    // parallel ones
+    eye: vec4<f32>,
 };
 struct DrawArgs {
     index_count: u32,
@@ -68,9 +71,8 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let facing = bitcast<u32>(r.min.w);
     let layer = bitcast<u32>(r.max.w);
     if (inside && facing != 0u && (frustum.info.z & (1u << layer)) != 0u) {
-        // The camera sits at the origin of camera-relative space: it can
-        // see a +axis group only from beyond the group's lowest plane on
-        // that axis, a -axis group only from below its highest.
+        // It can see a +axis group only from beyond the group's lowest plane
+        // on that axis, a -axis group only from below its highest.
         let face = facing - 1u;
         let positive = (face & 1u) == 1u;
         var normal = model[face / 2u].xyz;
@@ -81,7 +83,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
             normal = -normal;
         }
         let world = (model * vec4<f32>(corner, 1.0)).xyz;
-        inside = dot(normal, -world) > 0.0;
+        inside = dot(normal, frustum.eye.xyz - world * frustum.eye.w) > 0.0;
     }
     var out: DrawArgs;
     out.index_count = r.draw.y;

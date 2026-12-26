@@ -7,8 +7,9 @@
 //! geometry in one page, then with small pages that the sequence mixes, as a
 //! world does that has streamed for a while, first in exactly that order and
 //! then with `VoxelProgram::any_order`, then with one step for all of a chunk's
-//! variants, and last with an `order` in place of the sequence. Each case is measured with a new list, with that of
-//! the pass before, after one of its chunks was uploaded again, and with one
+//! variants, then with an `order` in place of the sequence, and last with face
+//! groups that are skipped while the camera flies along. Each case is measured
+//! with a new list, with that of the pass before, after one of its chunks was uploaded again, and with one
 //! step less, as while a world streams. Prints JSON;
 //! `--check` fails when the median misses its target or when neighbouring
 //! draws are no longer batched (release builds). See `render_benchmark` for
@@ -17,7 +18,7 @@ use quasar_frame::{Gpu, OffscreenTarget};
 use quasar_math::{DVec3, IVec3, Vec3};
 use quasar_profile::micro::{Metric, MicroGate};
 use quasar_render_voxel::*;
-use quasar_voxel::{GridId, GridTransform, Layer};
+use quasar_voxel::{Face, GridId, GridTransform, Layer};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -74,11 +75,14 @@ enum Case {
     PerChunk,
     /// Chunks in different pages, in exactly the `order` of the pass.
     Order,
+    /// Like `PerChunk`, with a group for each side of the blocks, and a camera
+    /// that moves through the world.
+    Facing,
 }
 
 fn measure(gpu: &Gpu, case: Case) -> Cost {
     let mixed = case != Case::OnePage;
-    let any_order = matches!(case, Case::Gathered | Case::PerChunk);
+    let any_order = matches!(case, Case::Gathered | Case::PerChunk | Case::Facing);
     let materials = VoxelMaterials::solid_colors(gpu, &[[120, 120, 120, 255]]).expect("materials");
     let format = VoxelVertexFormat::new(1, FORMAT, |_, words| words.push(0));
     let mut config = VoxelRendererConfig::default();
@@ -95,8 +99,20 @@ fn measure(gpu: &Gpu, case: Case) -> Cost {
         let layers: Vec<EncodedLayer> = (0..VARIANTS)
             .map(|variant| {
                 let words = (0..QUADS).collect();
-                EncodedLayer::new(Layer::Opaque, words, QUADS, Vec3::ZERO, Vec3::splat(16.0))
-                    .with_variant(variant)
+                let (min, max) = (Vec3::ZERO, Vec3::splat(16.0));
+                let mut layer = EncodedLayer::new(Layer::Opaque, words, QUADS, min, max);
+                if case == Case::Facing {
+                    // They reach to another block in each chunk.
+                    let inset = Vec3::splat((i * 7 % 16) as f32 * 0.5);
+                    let group = |(side, facing)| FaceGroup {
+                        facing: Some(facing),
+                        quads: QUADS / 6 + u32::from(side < QUADS % 6),
+                        min: min + inset,
+                        max: max - inset,
+                    };
+                    layer.groups = (0..).zip(Face::ALL).map(group).collect();
+                }
+                layer.with_variant(variant)
             })
             .collect();
         renderer
@@ -135,7 +151,7 @@ fn measure(gpu: &Gpu, case: Case) -> Cost {
             variants,
         }
     };
-    let steps: Vec<DrawStep> = if matches!(case, Case::PerChunk | Case::Order) {
+    let steps: Vec<DrawStep> = if matches!(case, Case::PerChunk | Case::Order | Case::Facing) {
         chunks.iter().map(step(VariantSet::ALL)).collect()
     } else {
         (0..VARIANTS)
@@ -162,6 +178,11 @@ fn measure(gpu: &Gpu, case: Case) -> Cost {
     let mut stats = VoxelStats::default();
     for frame in 0..200 {
         let kind = frame % 4;
+        if case == Case::Facing {
+            // 20 blocks a second at 60 frames a second, right through.
+            pass.camera.position = DVec3::splat(60.0 + frame as f64 * 0.2);
+            pass.camera.view = quasar_math::DMat4::from_translation(-pass.camera.position);
+        }
         if case == Case::Order {
             pass.order = Some(orders[frame / 4 % 2][kind / 3].clone());
         } else {
@@ -213,6 +234,7 @@ fn main() {
         let gathered = measure(&gpu, Case::Gathered);
         let per_chunk = measure(&gpu, Case::PerChunk);
         let order = measure(&gpu, Case::Order);
+        let facing = measure(&gpu, Case::Facing);
         // Devices without indirect draws get one call per draw.
         let batched = one.stats.indirect_batches > 0;
         let most = |calls: f64| batched.then_some(calls);
@@ -253,6 +275,11 @@ fn main() {
             Metric::timed("order_prepare_median_us", order.kept, None),
             Metric::timed("order_uploaded_median_us", order.uploaded, None),
             Metric::timed("order_shorter_median_us", order.shorter, None),
+            Metric::exact("facing_calls", calls(&facing), most(facing.most_calls)),
+            Metric::timed("facing_prepare_new_median_us", facing.new, None),
+            Metric::timed("facing_prepare_median_us", facing.kept, most(1500.0)),
+            Metric::timed("facing_uploaded_median_us", facing.uploaded, None),
+            Metric::timed("facing_shorter_median_us", facing.shorter, None),
         ]
     };
     let report = MicroGate::default().run(check, &mut measure);

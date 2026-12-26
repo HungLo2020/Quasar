@@ -43,6 +43,7 @@ mod color;
 mod colored;
 mod depth;
 mod encoded;
+mod facing;
 pub mod far;
 mod frame;
 mod grids;
@@ -209,6 +210,9 @@ pub struct EncodedVoxels {
     /// Like [`PreparedVoxels::submission`].
     pub submission: u64,
 }
+
+/// The frustum's planes, the counts and the eye that `cull.wgsl` reads.
+const CULL_PLANE_BYTES: u64 = 6 * 16 + 16 + 16;
 
 /// See the crate docs.
 pub struct VoxelRenderer {
@@ -522,7 +526,7 @@ impl VoxelRenderer {
             cull_args: None,
             cull_planes: gpu.device.create_buffer(&BufferDescriptor {
                 label: Some("voxel cull planes"),
-                size: 112,
+                size: CULL_PLANE_BYTES,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),

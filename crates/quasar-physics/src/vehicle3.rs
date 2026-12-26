@@ -704,7 +704,7 @@ impl Vehicle {
             now.push(c.arm, c.along * c.engine);
         }
         hold(&mut contacts, &mut now);
-        set_upright(&mut now, &step, setup.tipping);
+        set_upright(&mut now, &step, setup.tipping, load.center);
         now.linear -= falls.linear;
         now.angular -= falls.angular;
         // The wheels push only the vehicle. The joints pass that on.
@@ -1128,15 +1128,18 @@ fn hold(contacts: &mut [Contact], now: &mut Moving) {
     }
 }
 
-/// Rights what leans far over, the more the less it may tip.
-fn set_upright(now: &mut Moving, step: &Step, tipping: f32) {
+/// Rights what leans far over, the more the less it may tip. It turns around
+/// `center`, that of the vehicle and its load.
+fn set_upright(now: &mut Moving, step: &Step, tipping: f32, center: Vector) {
     let level = -step.pull.normalize_or_zero();
     let over = step.up.dot(level).clamp(-1.0, 1.0).acos() - LEANS;
     if level != Vector::ZERO && over > 0.0 {
         // On its back, over its side.
         let axis = step.up.cross(level).normalize_or(step.forward);
         let rights = (over * 25.0).min(12.0) - now.angular.dot(axis) * 3.0;
-        now.angular += axis * (rights * (1.0 - tipping) * step.h);
+        let turn = axis * (rights * (1.0 - tipping) * step.h);
+        now.angular += turn;
+        now.linear -= turn.cross(center);
     }
 }
 

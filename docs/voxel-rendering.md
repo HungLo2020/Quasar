@@ -107,7 +107,9 @@ released, except one of each kind of geometry. `geometry_memory` tells how much 
 - `prepare_depth` draws voxels into a shadow map of the 3D renderer.
 - `VoxelRendererConfig::face_groups` skips faces that point away from the camera before the
   vertex stage. It helps when chunks have many quads and costs extra draws otherwise, so
-  measure it.
+  measure it. Programs of your own that draw upside down, with y turned down, set
+  `VoxelProgram::front_face` to `Cw` and keep `cull: Some(Face::Back)`: that is how the pass
+  knows which faces it may skip.
 
 To mix voxels and meshes in one frame, add each pass to a `HybridFrame`. It puts them in
 the right order (shadows, opaque, decals, translucent, effects, post-processing) and
@@ -213,8 +215,9 @@ A pass with an `order` or `sequence` is cached under its `label`: while the list
 programs stay the same, the next pass with that label reuses its draws. Chunks outside the list can
 come and go meanwhile. When a few of its chunks or steps change, as while a world streams, only
 those are worked out again. For that, set `any_order` (see below) on all programs of a pass or on
-none, and if you set it, list one layer after another. Give each pass in a frame its own label. Passes with `face_groups` depend on
-the camera and are not cached. Both lists are `Arc` slices that the renderer shares instead of
+none, and if you set it, list one layer after another. Give each pass in a frame its own label. With `face_groups`,
+a kept pass also leaves out faces that point away from the camera, and works out again only the
+steps whose visible sides changed. Both lists are `Arc` slices that the renderer shares instead of
 copying. Clone the same `Arc` into the pass while your list stays the same.
 
 The renderer keeps the programs it has drawn with. When your game reloads or switches its shaders,

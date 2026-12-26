@@ -1516,7 +1516,15 @@ fn face_groups_change_no_pixel_from_any_side_of_a_rotated_grid() {
                 )
                 .unwrap();
         }
-        for (i, cam) in scattered_cameras().iter().enumerate() {
+        // One without perspective can look away from the blocks, and shows the
+        // sides that face away from where it is.
+        let mut cameras = scattered_cameras();
+        let mut parallel = camera(DVec3::new(50.0, -10.0, 20.0), DVec3::new(84.0, -27.0, 32.0));
+        parallel.projection = quasar_math::orthographic(-20.0, 20.0, -20.0, 20.0, 0.0, 200.0)
+            .unwrap()
+            * Mat4::from_translation(Vec3::NEG_Z * 100.0);
+        cameras.push(parallel);
+        for (i, cam) in cameras.iter().enumerate() {
             let (grouped, stats) = render(
                 &gpu,
                 &mut renderer,
@@ -1541,8 +1549,8 @@ fn face_groups_change_no_pixel_from_any_side_of_a_rotated_grid() {
                 grouped.chunks(4).any(|p| p != [0, 0, 0, 255]),
                 "{cull:?} camera {i}: something drawn"
             );
-            assert_eq!(
-                grouped, all,
+            assert!(
+                grouped == all,
                 "{cull:?} camera {i}: face groups change no pixel"
             );
         }

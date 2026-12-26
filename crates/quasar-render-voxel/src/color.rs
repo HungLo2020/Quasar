@@ -1,5 +1,6 @@
 //! The colour pass and the culling of its draws.
 use crate::batch::{ARGS_BYTES, Recorder, Runs, draw_args};
+use crate::facing::faces;
 use crate::frame::f32_bytes;
 use crate::pipelines::{Extras, PassKind};
 use crate::{
@@ -26,22 +27,6 @@ pub(crate) struct CullCache {
     /// Records culled on the CPU each frame: (layer, record).
     cpu: Vec<(u8, DrawRecord)>,
     cull_count: u32,
-}
-
-/// Whether any face of a face-direction group can face a camera at the
-/// origin of camera-relative space (`model`: the record's grid to camera
-/// relative). Records facing any way always can.
-pub(crate) fn faces_origin(model: &Mat4, r: &DrawRecord) -> bool {
-    let Some(face) = r.key.facing else {
-        return true;
-    };
-    let axis = model.col(face.axis()).truncate();
-    let (normal, corner) = if face.is_positive() {
-        (axis, r.min)
-    } else {
-        (-axis, r.max)
-    };
-    normal.dot(-model.transform_point3(corner)) > 0.0
 }
 
 /// Face-group code in a GPU cull record: 0 for any direction, else the
@@ -153,13 +138,14 @@ impl VoxelRenderer {
         // camera: those that cull back faces (the cutout layer is
         // double-sided).
         let facing_mask: u32 = if options.face_groups { 0b101 } else { 0 };
+        let eye = camera.eye();
         let direct = self.direct_draws(
             &frustum,
             &models,
             &layers,
             listed.map(|keys| &keys[..]),
             &cache.cpu,
-            facing_mask,
+            (facing_mask, eye),
             &mut stats,
         );
         let runs = Runs::new(direct.iter().map(|(layer, r)| (*layer, r)));
@@ -173,7 +159,7 @@ impl VoxelRenderer {
                 &mut uploads,
                 &frustum,
                 cull_count,
-                facing_mask,
+                (facing_mask, eye),
                 records,
             )?;
             stats.upload_bytes += self.encode_pass_uploads(&mut uploads, &mut encoder);
@@ -413,7 +399,7 @@ impl VoxelRenderer {
         layers: &[(u8, Layer)],
         listed: Option<&[ChunkKey]>,
         cpu: &[(u8, DrawRecord)],
-        facing_mask: u32,
+        (facing_mask, eye): (u32, Vec4),
         stats: &mut VoxelStats,
     ) -> Vec<(u8, DrawRecord)> {
         let mut direct: Vec<(u8, DrawRecord)> = Vec::new();
@@ -442,7 +428,7 @@ impl VoxelRenderer {
                 let model = &models[self.instance_grid(r.instance) as usize];
                 if !frustum.sees_box_in(model, r.min, r.max) {
                     stats.cpu_culled += 1;
-                } else if facing_mask & (1 << layer_index) != 0 && !faces_origin(model, r) {
+                } else if facing_mask & (1 << layer_index) != 0 && !faces(model, eye, r) {
                     stats.facing_culled += 1;
                 } else {
                     visible.push(*r);
@@ -476,7 +462,7 @@ impl VoxelRenderer {
         uploads: &mut StagingBatch,
         frustum: &Frustum,
         cull_count: u32,
-        facing_mask: u32,
+        (facing_mask, eye): (u32, Vec4),
         records: Option<&[u8]>,
     ) -> GraphicsResult<()> {
         if let Some(cull_bytes) = records {
@@ -507,7 +493,8 @@ impl VoxelRenderer {
                 .iter()
                 .flat_map(|v| v.to_ne_bytes()),
         );
-        debug_assert_eq!(plane_bytes.len(), 112);
+        plane_bytes.extend(f32_bytes(eye.to_array()));
+        debug_assert_eq!(plane_bytes.len() as u64, crate::CULL_PLANE_BYTES);
         uploads.write(&self.cull_planes, 0, &plane_bytes);
         Ok(())
     }

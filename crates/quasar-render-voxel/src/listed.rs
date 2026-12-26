@@ -1,12 +1,13 @@
 //! What passes in the game's order drew, kept for the next pass of the same
 //! name. While chunks stream in, most of it stays the same.
 use crate::batch::{Patch, Runs};
-use crate::color::faces_origin;
+use crate::facing::{Looking, Looks};
 use crate::in_order::InOrder;
 use crate::pass::{LAYERS, Programs};
 use crate::upload::{ChunkData, Class, class_code};
 use crate::{ChunkKey, DrawStep, VariantSet, VoxelGeometryPass, VoxelRenderer, VoxelStats};
 use quasar_frame::{Gpu, StagingBatch};
+use quasar_math::Vec3;
 use quasar_voxel::{Face as VoxelFace, FxHashMap, FxHasher, Layer};
 use quasar_voxel_view::DrawRecord;
 use std::collections::HashSet;
@@ -23,10 +24,8 @@ pub(crate) struct Listed {
     used: u64,
     /// What the draws were made from.
     from: ListedFrom,
-    /// They were made from the camera too, so they are good for one pass
-    /// only.
-    once: bool,
-    records: usize,
+    /// What they leave out for the camera.
+    looks: Looks,
     pub(crate) runs: Arc<Runs<usize>>,
 }
 
@@ -291,8 +290,13 @@ impl VoxelRenderer {
         stats: &mut VoxelStats,
     ) {
         let now = self.changes.now();
-        if !listed.once
-            && listed.from.suits(pass, programs)
+        // What faces away depends on the camera.
+        let eyes = programs
+            .skips_facing
+            .contains(&true)
+            .then(|| self.eyes(&pass.camera));
+        let eyes = eyes.as_deref();
+        if listed.from.suits(pass, programs)
             && let Some(changed) = self.changes.since(listed.from.changes)
         {
             let is_same = listed.from.order == pass.order && listed.from.sequence == pass.sequence;
@@ -300,14 +304,16 @@ impl VoxelRenderer {
                 true => listed.from.steps.clone(),
                 false => steps(pass, programs),
             };
-            let added = if is_same && !lists(pass, &changed) {
+            let looks_same = eyes.is_none_or(|eyes| listed.looks.hold(eyes));
+            let added = if is_same && looks_same && !lists(pass, &changed) {
                 Some(0)
             } else {
-                self.patch(pass, &steps, programs, &changed, listed)
+                self.patch(pass, &steps, programs, &changed, eyes, listed)
             };
             if let Some(added) = added {
                 listed.from.set_list(pass, steps, now);
-                stats.records = listed.records;
+                stats.facing_culled = listed.looks.hidden();
+                stats.records = listed.runs.records() + stats.facing_culled;
                 stats.reused_draws = listed.runs.draw_count() - added;
                 if let Some(runs) = Arc::get_mut(&mut listed.runs) {
                     self.keep_args(gpu, uploads, runs);
@@ -328,13 +334,12 @@ impl VoxelRenderer {
             // Then a draw of a class can be anywhere among the others of the class.
             runs.leave_room();
         }
-        let any_camera = self.ordered_draws(pass, &steps, programs, runs, stats);
-        listed.records = stats.records;
-        listed.once = !any_camera;
-        if any_camera {
-            listed.from.set(pass, programs);
-            listed.from.set_list(pass, steps, now);
-        }
+        let looks = std::mem::take(&mut listed.looks);
+        let looking = Looking::new(eyes, looks);
+        listed.looks = self.ordered_draws(pass, &steps, programs, looking, runs, stats);
+        stats.facing_culled = listed.looks.hidden();
+        listed.from.set(pass, programs);
+        listed.from.set_list(pass, steps, now);
     }
 
     /// Changes only the draws of steps that are new or gone and of chunks that
@@ -346,22 +351,31 @@ impl VoxelRenderer {
         new: &[DrawStep],
         programs: &Programs<'_>,
         changed: &FxHashSet<ChunkKey>,
+        eyes: Option<&[Vec3]>,
         listed: &mut Listed,
     ) -> Option<usize> {
         let old: &[DrawStep] = &listed.from.steps;
         let runs = Arc::get_mut(&mut listed.runs)?;
         let faces = Faces::new(pass.face_order);
+        let was = &listed.looks;
+        let mut looking = Looking::new(eyes, Looks::default());
+        let look = (was, &mut looking);
         let added = if runs.steps.is_some() {
-            self.patch_steps((old, new), faces, programs, changed, InOrder::new(runs)?)?
+            self.patch_steps(
+                (old, new),
+                faces,
+                programs,
+                changed,
+                look,
+                InOrder::new(runs)?,
+            )?
         } else {
             if !std::ptr::eq(old, new) && layers(old) != layers(new) {
                 return None;
             }
-            self.patch_steps((old, new), faces, programs, changed, runs.patch()?)?
+            self.patch_steps((old, new), faces, programs, changed, look, runs.patch()?)?
         };
-        // Only passes that don't look at the camera get here: they draw every
-        // record.
-        listed.records = listed.runs.records();
+        listed.looks = looking.finish();
         Some(added)
     }
 
@@ -371,6 +385,7 @@ impl VoxelRenderer {
         mut faces: Faces,
         programs: &Programs<'_>,
         changed: &FxHashSet<ChunkKey>,
+        (was, looking): (&Looks, &mut Looking<'_>),
         mut patch: impl Patch<usize>,
     ) -> Option<usize> {
         let is_same = std::ptr::eq(old, new);
@@ -381,12 +396,16 @@ impl VoxelRenderer {
         while at_old < old.len() || at_new < new.len() {
             // As far as nothing changes.
             let rest = old[at_old..].iter().zip(&new[at_new..]);
-            let same = rest
-                .take_while(|(was, is)| {
-                    (is_same || was == is) && (changed.is_empty() || !changed.contains(&is.chunk))
+            let same = (at_old..)
+                .zip(rest)
+                .take_while(|(at, (old, new))| {
+                    (is_same || old == new)
+                        && (changed.is_empty() || !changed.contains(&new.chunk))
+                        && looking.keeps(was, *at)
                 })
                 .count();
             patch.keep(at_old..at_old + same)?;
+            looking.keep(was, at_old..at_old + same);
             (at_old, at_new) = (at_old + same, at_new + same);
             let (old, new) = (&old[at_old..], &new[at_new..]);
             if old.is_empty() && new.is_empty() {
@@ -411,15 +430,14 @@ impl VoxelRenderer {
                             continue;
                         };
                         for r in faces.sort(class.records(chunk)) {
-                            // The camera would decide about this one.
-                            if r.key.facing.is_some() && programs.skips_facing[program] {
-                                return None;
+                            if !programs.skips_facing[program] || looking.sees(self, r) {
+                                patch.put(place, program, r)?;
                             }
-                            patch.put(place, program, r)?;
                         }
                     }
                 }
                 patch.end_step();
+                looking.end_step();
             }
             (at_old, at_new) = (at_old + gone, at_new + come);
         }
@@ -427,22 +445,22 @@ impl VoxelRenderer {
     }
 
     /// Fills `runs` with what a pass in the game's own order draws. Returns
-    /// whether they are the same for every camera.
+    /// what it leaves out.
     fn ordered_draws(
         &self,
         pass: &VoxelGeometryPass,
         steps: &[DrawStep],
         programs: &Programs<'_>,
+        mut looking: Looking<'_>,
         runs: &mut Runs<usize>,
         stats: &mut VoxelStats,
-    ) -> bool {
+    ) -> Looks {
         let mut faces = Faces::new(pass.face_order);
-        let mut any_camera = true;
-        let models = self.grid_matrices(pass.camera.position);
         let mut known = Known::default();
         for step in steps {
             let Some(chunk) = self.chunks.get(&step.chunk) else {
                 runs.end_step();
+                looking.end_step();
                 continue;
             };
             for class in classes(chunk, step.layer, step.variants) {
@@ -458,13 +476,8 @@ impl VoxelRenderer {
                 };
                 stats.records += records.len();
                 for r in faces.sort(records) {
-                    if r.key.facing.is_some() && programs.skips_facing[program] {
-                        any_camera = false;
-                        let grid = self.instance_grid(r.instance) as usize;
-                        if !faces_origin(&models[grid], r) {
-                            stats.facing_culled += 1;
-                            continue;
-                        }
+                    if programs.skips_facing[program] && !looking.sees(self, r) {
+                        continue;
                     }
                     if programs.any_order[program] {
                         runs.push_loose(place, program, r);
@@ -474,10 +487,11 @@ impl VoxelRenderer {
                 }
             }
             runs.end_step();
+            looking.end_step();
         }
         runs.settle();
         runs.finish();
-        any_camera
+        looking.finish()
     }
 }
 

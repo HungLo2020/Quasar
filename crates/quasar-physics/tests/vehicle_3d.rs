@@ -581,6 +581,8 @@ struct Loaded {
     head: Option<RigidBodyHandle>,
     joint: Option<ImpulseJointHandle>,
     car: Vehicle,
+    /// Full throttle.
+    go: Controls,
     h: f32,
 }
 
@@ -621,12 +623,16 @@ impl Loaded {
             } => {
                 let on = world.insert(body(at + HEAD), cube.mass(mass)).0;
                 let up = Rotation::from_rotation_arc(Vector::X, Vector::Y);
+                let free = match joint {
+                    JointAxesMask::LOCKED_REVOLUTE_AXES => JointAxis::AngX,
+                    _ => JointAxis::LinX,
+                };
                 let mut joint = GenericJoint::new(joint);
                 joint.set_local_frame1(Pose::from_parts(HEAD, up));
                 joint.set_local_frame2(Pose::from_parts(Vector::ZERO, up));
                 joint.set_contacts_enabled(false);
                 if let Some(limits) = limits {
-                    joint.set_limits(JointAxis::LinX, limits);
+                    joint.set_limits(free, limits);
                 }
                 if let Some(target) = target {
                     joint.set_motor_position(JointAxis::LinX, target, 400.0, 40.0);
@@ -654,6 +660,7 @@ impl Loaded {
             head,
             joint: joined,
             car: Vehicle::new(setup, wheels.into()),
+            go: Controls::wheels(1.0, 0.0, 0.0),
             h,
         }
     }
@@ -681,10 +688,23 @@ impl Loaded {
         let mut slowest = f32::MAX;
         for i in 0..(2.0 / self.h) as u32 {
             each(self, i as f32 * self.h);
-            self.step(Controls::wheels(1.0, 0.0, 0.0));
+            self.step(self.go);
             slowest = slowest.min(-self.body().linvel().z);
         }
         (slowest, -self.body().linvel().z)
+    }
+
+    /// Five road wheels a side, driven as two tracks.
+    fn put_on_tracks(&mut self) {
+        let wheels = (0..10).map(|i| Wheel {
+            at: Vector::new([-1.5, 1.5][i % 2], -0.5, (i / 2) as f32 - 2.0),
+            radius: 0.5,
+            width: 0.5,
+            travel: 0.6,
+            ..Wheel::default()
+        });
+        self.car = Vehicle::new(self.car.setup, wheels.collect());
+        self.go = Controls::tracks(1.0, 1.0, 0.0);
     }
 
     fn add_step(&mut self, high: f32) {
@@ -826,6 +846,62 @@ fn a_trailer_follows_round_a_bend() {
         assert!((0.1..1.2).contains(&bend), "{rate}: it bends by {bend}");
         for body in [car, behind] {
             assert!((body.rotation() * Vector::Y).y > 0.95);
+        }
+    }
+}
+
+/// A hinge held still carries like any other joint, on wheels and on tracks,
+/// and what lies on its side is righted with its load.
+#[test]
+fn a_load_on_a_hinge_is_carried_on_wheels_and_on_tracks() {
+    let hinge = |mass| With::On {
+        mass,
+        joint: JointAxesMask::LOCKED_REVOLUTE_AXES,
+        limits: Some([0.0, 0.0]),
+        target: None,
+    };
+    let run = |with, tracks: bool, high: f32| {
+        let mut t = Loaded::new(with, 20.0, 7.8);
+        if high > 0.0 {
+            t.add_step(high);
+        }
+        if tracks {
+            t.put_on_tracks();
+        }
+        t.slowest(|_, _| {})
+    };
+    for tracks in [false, true] {
+        for high in [0.0, 0.5] {
+            let inside = run(With::Inside(8.0), tracks, high);
+            for with in [hinge(8.0), slider(8.0, [0.0, 0.0], None), fixed(8.0)] {
+                let on = run(with, tracks, high);
+                let what = format!("{tracks} {high} {with:?}: {on:?} {inside:?}");
+                assert!(on.0 > 7.0 && (on.1 - inside.1).abs() < 0.5, "{what}");
+            }
+        }
+    }
+    // Laid on its side: how upright it is after each half second.
+    let rights = |with| {
+        let mut t = Loaded::new(with, 20.0, 0.0);
+        let still = Controls::wheels(0.0, 0.0, 0.0);
+        t.run(still, 1.0);
+        let on_side = Rotation::from_rotation_z(1.2);
+        for body in [Some(t.body), t.head].into_iter().flatten() {
+            let body = &mut t.world.raw_mut().bodies[body];
+            let at = on_side * (body.translation() - Vector::Y) + Vector::Y * 2.5;
+            body.set_position(Pose::from_parts(at, on_side * *body.rotation()), true);
+        }
+        [0; 6].map(|_| {
+            t.run(still, 0.5);
+            (t.body().rotation() * Vector::Y).y
+        })
+    };
+    for mass in [8.0, 30.0] {
+        let inside = rights(With::Inside(mass));
+        for with in [hinge(mass), fixed(mass)] {
+            let on = rights(with);
+            let near = on.iter().zip(&inside).all(|(a, b)| (a - b).abs() < 0.1);
+            assert!(near, "{with:?}: {on:?} {inside:?}");
         }
     }
 }
