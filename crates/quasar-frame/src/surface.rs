@@ -390,12 +390,28 @@ impl FrameSurface {
         self.dirty = true;
         self.configure(gpu)
     }
-    /// Changes how frames get to the screen, and reconfigures the surface.
+    /// Changes how frames get to the screen. This makes the window's images
+    /// anew, which can take the time of a frame, unless nothing but
+    /// [`Presentation::unfinished`] changes: a game can choose that one from
+    /// the length of its frames, as often as it likes.
     pub fn set_presentation(&mut self, gpu: &Gpu, wanted: Presentation) -> GraphicsResult<()> {
-        self.config.present_mode = closest(wanted.mode, &self.present_modes(gpu));
-        self.config.desired_maximum_frame_latency = wanted.latency.max(1);
-        self.own_thread = wanted.own_thread;
         self.unfinished = wanted.unfinished;
+        let mode = closest(wanted.mode, &self.present_modes(gpu));
+        let latency = wanted.latency.max(1);
+        let config = &mut self.config;
+        if !self.dirty
+            && (mode, latency, wanted.own_thread)
+                == (
+                    config.present_mode,
+                    config.desired_maximum_frame_latency,
+                    self.own_thread,
+                )
+        {
+            return Ok(());
+        }
+        config.present_mode = mode;
+        config.desired_maximum_frame_latency = latency;
+        self.own_thread = wanted.own_thread;
         self.reconfigure(gpu)?;
         if !self.own_thread {
             self.presenter = None;

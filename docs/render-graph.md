@@ -622,7 +622,9 @@ app.insert_resource(WindowPresentation(Presentation {
   `Some(1)` cut the time from the start of a frame to its picture from 58 to 39 ms at the
   same frame rate, and `Some(0)` to 22 ms with 15 % fewer frames. In a real game, 1 was
   best for heavy scenes of about 50 frames a second. In light scenes of about 180, 1 cost
-  8 % of the frames and 2 cost 2 %, with fewer slow ones.
+  8 % of the frames and 2 cost 2 %, with fewer slow ones. You can change it at any time,
+  such as when a new quality setting makes frames longer. The other fields make the
+  window's images anew, which can cost a frame.
 
 Without components, `FrameSurface` and `SubmitThread` have `set_presentation`.
 `FrameSurface::present_modes` lists what the display can do. With `unfinished`, a surface

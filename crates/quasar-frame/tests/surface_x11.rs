@@ -204,6 +204,21 @@ mod x11 {
                     }
                 }
             }
+            // Another limit alone leaves the window's images as they are, also
+            // the one that a frame has. Other changes can't.
+            let frame = surface.acquire(&gpu)?.expect("an image");
+            let mut wanted = Presentation {
+                unfinished: Some(3),
+                ..surface.presentation()
+            };
+            surface.set_presentation(&gpu, wanted)?;
+            assert_eq!(surface.presentation(), wanted);
+            wanted.latency += 1;
+            assert!(surface.set_presentation(&gpu, wanted).is_err());
+            assert!(surface.needs_resize());
+            surface.cancel(frame);
+            surface.set_presentation(&gpu, wanted)?;
+            assert!(!surface.needs_resize());
             surface.finish(&gpu)?;
             drop(surface);
             gpu.wait()?;
