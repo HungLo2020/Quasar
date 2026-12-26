@@ -27,7 +27,7 @@ pub enum RecordVertices {
     Run(u32),
     /// One instance of `n` vertices per record: record `instance_index`.
     Instanced(u32),
-    /// An indexed model per record: record `instance_index`. The draw says
+    /// A model per record: record `instance_index`. The draw says
     /// which model ([`RecordDraw::models`]), so one program and pipeline
     /// serve models of any size. The topology must be a list.
     Model,
@@ -856,10 +856,12 @@ impl RecordRenderer {
                             pass.set_vertex_buffer(i as u32, buffer.slice(..));
                         }
                     }
-                    let index = (models.indices, models.index_format);
-                    if indices != Some(index) {
-                        pass.set_index_buffer(index.0.slice(..), index.1);
-                        indices = Some(index);
+                    let index = models.indices.map(|b| (b, models.index_format));
+                    if let Some((buffer, format)) = index
+                        && indices != index
+                    {
+                        pass.set_index_buffer(buffer.slice(..), format);
+                        indices = index;
                     }
                     for range in models.ranges {
                         let instances = clamp(&range.instances, &records);
@@ -868,7 +870,12 @@ impl RecordRenderer {
                         }
                         stats.draws += 1;
                         stats.records += instances.len();
-                        pass.draw_indexed(range.indices.clone(), range.base_vertex, instances);
+                        if index.is_some() {
+                            let indices = range.indices.clone();
+                            pass.draw_indexed(indices, range.base_vertex, instances);
+                        } else {
+                            pass.draw(range.vertices().expect("checked above"), instances);
+                        }
                     }
                     continue;
                 }

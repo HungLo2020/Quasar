@@ -81,7 +81,10 @@ pub use model_assets::{
     MaterialConversion, ModelUploadOptions, UploadedModel, UploadedTexture, classic_shine,
     finish_image,
 };
-pub use models::{ModelBuffer, ModelDraws, ModelId, ModelRange, VertexLayout};
+pub use models::{
+    ModelBuffer, ModelChanges, ModelDraws, ModelId, ModelPlacer, ModelRange, PlacedModels,
+    VertexLayout,
+};
 pub use occlusion::{AmbientOcclusion, OcclusionSettings};
 pub use outline::{MAX_OUTLINE_STYLES, OutlineDraw, OutlineRenderer, OutlineStyle};
 pub use particles::{ParticleCamera, ParticleSystem};

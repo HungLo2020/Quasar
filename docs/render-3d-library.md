@@ -454,6 +454,57 @@ Command buffers from raw wgpu work in the same frame, since `Gpu` exposes the
 `device` and `queue`. For full-screen passes, use
 [`GamePasses` or a shader pack](render-graph.md).
 
+### Models of your own
+
+`ModelBuffer` keeps many models of one vertex format in one vertex and one index buffer.
+Drawing different ones then needs no change of buffers:
+
+<!-- sample:
+let (gpu, program, batch): (&quasar::frame::Gpu, quasar::render_3d::RecordProgramId, &quasar::render_3d::RecordBatch) = todo!();
+let (vertices, indices): (Vec<u8>, Vec<u32>) = todo!(); -->
+```rust
+use quasar::render_3d::{ModelBuffer, RecordDraw};
+
+let mut models = ModelBuffer::new(gpu, 12)?; // 12 bytes a vertex
+let rock = models.add(gpu, &vertices, &indices)?;
+
+// The rock, for the first 50 records of the batch.
+let ranges = [rock.instances(0..50)];
+let draw = RecordDraw::models(program, batch, models.draws(&ranges));
+```
+
+The program is made with `RecordVertices::Model`. It reads the vertices through a
+`VertexLayout`, or from `models.vertex_buffer()` as a storage buffer. For models that are
+only vertices, use `ModelBuffer::without_indices` and give `add` an empty list of indices.
+
+The buffers are replaced by larger ones when they are full. If you made a bind group with
+them, make it again when `models.generation()` has changed.
+
+If your game makes models on one thread and draws on another, as with a
+[`SubmitThread`](render-graph.md#rendering-on-another-thread), split the buffer:
+
+<!-- sample:
+let gpu: &quasar::frame::Gpu = todo!();
+let (vertices, indices): (Vec<u8>, Vec<u32>) = todo!();
+let models: quasar::render_3d::ModelBuffer = todo!(); -->
+```rust
+let (mut placer, mut placed) = models.split();
+
+// On the game's thread. No graphics card is needed here.
+let tree = placer.add(vertices, &indices)?;
+let ranges = vec![tree.instances(0..1)];
+let changes = placer.changes(); // send it with the frame's ranges
+
+// On the thread that draws, before the frame is drawn:
+placed.apply(gpu, changes)?;
+let models = placed.draws(&ranges);
+```
+
+`apply` uploads the models that were added up to that frame, and no later ones. So the game
+can remove a model as soon as its next frame doesn't show it. The frames that are still
+on their way draw it as before, even if another model gets its room. Draw the frames in
+the order they were made. If one is dropped, its models are uploaded with the next one.
+
 ### Many batches in a frame
 
 `RecordBatch::write` compares the records with the last ones and uploads only the parts that

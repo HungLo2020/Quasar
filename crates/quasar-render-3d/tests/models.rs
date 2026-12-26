@@ -468,7 +468,7 @@ fn mistakes_are_errors_and_leave_the_encoder_usable() {
                 model,
                 &batch,
                 ModelDraws {
-                    indices: models.vertex_buffer(),
+                    indices: Some(models.vertex_buffer()),
                     ..models.draws(&ranges)
                 },
             ),
@@ -665,6 +665,192 @@ fn kept_pipelines_can_be_written_at_once() {
     assert_eq!(written.iter().sum::<usize>(), 1);
     let files: Vec<_> = std::fs::read_dir(directory.path()).unwrap().collect();
     assert_eq!(files.len(), 1);
+}
+
+/// Frames that are made before the ones before them are drawn, as with a submit
+/// thread.
+#[test]
+#[ignore = "requires Vulkan"]
+fn models_can_be_made_on_one_thread_and_drawn_on_another() {
+    struct Frame {
+        changes: ModelChanges,
+        ranges: Vec<ModelRange>,
+        places: Vec<usize>,
+    }
+    const WAITING: usize = 6;
+    const COUNT: usize = 40;
+    let gpu = Gpu::headless().unwrap();
+    let screen = Screen::new(&gpu);
+    let mut renderer = RecordRenderer::new(&gpu);
+    let program = RecordProgram::wgsl(format!("{FOLIAGE}{BY_STORAGE}"), RecordVertices::Model);
+    let program = renderer.add_program(&gpu, program).unwrap();
+    let mut batch = renderer.batch(&gpu, 32).unwrap();
+    let whole = record([0.0, 0.0], 1.0, GREEN);
+    batch.write(&gpu, &bytes(&whole)).unwrap();
+
+    // Each model fills one cell of 4 x 4, and is the only one of its size.
+    let cell = |place: usize| {
+        [
+            (place % 4) as f32 * 0.5 - 0.75,
+            (place / 4) as f32 * 0.5 - 0.75,
+        ]
+    };
+    let model = move |place: usize, indexed: bool| {
+        let (corners, indices) = square();
+        let at = |i: usize| {
+            let corner = corners[i * 12..][..12].as_chunks::<4>().0;
+            let corner = [corner[0], corner[1]].map(f32::from_ne_bytes);
+            let [x, y] = cell(place);
+            [x + corner[0] * 0.2, y + corner[1] * 0.2, 0.0]
+        };
+        if indexed {
+            let corners = [0, 1, 2, 3].map(at);
+            (bytes(corners.as_flattened()), indices)
+        } else {
+            let all: Vec<_> = indices.iter().map(|&i| at(i as usize)).collect();
+            (bytes(all.as_flattened()), Vec::new())
+        }
+    };
+    for indexed in [true, false] {
+        // Room for four models, so later ones make them grow.
+        let models = match indexed {
+            true => ModelBuffer::with_capacity(&gpu, 12, 16, 24),
+            false => ModelBuffer::without_indices(&gpu, 12, 24),
+        };
+        let mut models = models.unwrap();
+        let (vertices, indices) = model(0, indexed);
+        let first = models.add(&gpu, &vertices, &indices).unwrap();
+        assert_eq!(first.index_count(), indices.len() as u32);
+        let (mut placer, mut placed) = models.split();
+        let wrong = if indexed { &[][..] } else { &[0, 1, 2] };
+        assert!(placer.add(vertices, wrong).is_err());
+
+        let (sender, frames) = std::sync::mpsc::sync_channel::<Frame>(WAITING);
+        let maker = std::thread::spawn(move || {
+            let mut held = std::collections::VecDeque::from([(0, first)]);
+            for i in 1..=COUNT {
+                // Two go and up to three come, so the room of old ones is
+                // taken while frames that show them still wait.
+                let most = if i > COUNT / 2 { 7 } else { 3 };
+                while held.len() + 2 > most {
+                    assert!(placer.remove(held.pop_front().unwrap().1));
+                }
+                let next = held.back().unwrap().0 + 1;
+                for place in next..next + 2 {
+                    let (vertices, indices) = model(place % 16, indexed);
+                    held.push_back((place, placer.add(vertices, &indices).unwrap()));
+                }
+                let frame = Frame {
+                    changes: placer.changes(),
+                    ranges: held.iter().map(|(_, m)| m.instances(0..1)).collect(),
+                    places: held.iter().map(|(place, _)| place % 16).collect(),
+                };
+                sender.send(frame).unwrap();
+            }
+            placer.len()
+        });
+        // Until the queue is full, nothing is drawn.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        for (i, frame) in frames.iter().enumerate() {
+            // Some frames never get there.
+            if i % 7 == 3 {
+                continue;
+            }
+            placed.apply(&gpu, frame.changes).unwrap();
+            let groups = [storage_group(&gpu, placed.vertex_buffer())];
+            let draw = RecordDraw {
+                bind_groups: &groups,
+                ..RecordDraw::models(
+                    program,
+                    &batch,
+                    ModelDraws {
+                        vertices: &[],
+                        ..placed.draws(&frame.ranges)
+                    },
+                )
+            };
+            let (image, stats) = screen.draw(&gpu, &mut renderer, &[draw]);
+            assert_eq!(stats.draws, frame.ranges.len());
+            for place in 0..16 {
+                let [x, y] = cell(place);
+                let expected = match frame.places.contains(&place) {
+                    true => GREEN,
+                    false => NOTHING,
+                };
+                assert_eq!(pixel(&image, x, y), expected, "frame {i}, place {place}");
+            }
+        }
+        assert_eq!(maker.join().unwrap(), 7);
+        assert_eq!(placed.index_buffer().is_some(), indexed);
+        assert_eq!(placed.generation(), 1, "it grew once");
+        assert_eq!(
+            placed.vertex_buffer().size(),
+            12 * 2 * if indexed { 16 } else { 24 }
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires Vulkan"]
+fn models_without_indices_go_through_a_vertex_layout_too() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = RecordRenderer::new(&gpu);
+    let screen = Screen::new(&gpu);
+    let program = renderer.add_program(&gpu, by_layout()).unwrap();
+    let mut batch = renderer.batch(&gpu, 32).unwrap();
+    let records = [
+        record([-0.5, 0.0], 0.3, RED),
+        record([0.5, 0.0], 0.3, GREEN),
+    ];
+    batch.write(&gpu, &bytes(records.as_flattened())).unwrap();
+    let (corners, indices) = square();
+    let corners: Vec<u8> = (indices.iter())
+        .flat_map(|&i| corners[i as usize * 12..][..12].to_vec())
+        .collect();
+    let mut flat = ModelBuffer::without_indices(&gpu, 12, 6).unwrap();
+    flat.add(&gpu, &corners, &[]).unwrap();
+    let second = flat.add(&gpu, &corners, &[]).unwrap();
+    assert_eq!((second.vertex_count(), second.index_count()), (6, 0));
+    let mut indexed = ModelBuffer::new(&gpu, 12).unwrap();
+    let (vertices, indices) = square();
+    let other = indexed.add(&gpu, &vertices, &indices).unwrap();
+
+    // The lower right half, next to a whole one with indices.
+    let ranges = [second.part(0..3, 0..1)];
+    let others = [other.instances(1..2)];
+    let draws = [
+        RecordDraw::models(program, &batch, flat.draws(&ranges)),
+        RecordDraw::models(program, &batch, indexed.draws(&others)),
+        RecordDraw::models(program, &batch, flat.draws(&ranges)),
+    ];
+    let (image, stats) = screen.draw(&gpu, &mut renderer, &draws);
+    assert_eq!((stats.draws, stats.pipelines_created), (3, 1));
+    assert_eq!(pixel(&image, -0.4, -0.1), RED);
+    assert_eq!(pixel(&image, -0.6, 0.1), NOTHING);
+    assert_eq!(pixel(&image, 0.4, 0.1), GREEN);
+
+    let pass = |ranges: &[ModelRange], renderer: &mut RecordRenderer| {
+        let pass = RecordPass {
+            label: "models".into(),
+            targets: vec![PassTarget {
+                view: screen.0.create_view(&Default::default()),
+                format: COLOR,
+                clear: None,
+            }],
+            depth: None,
+        };
+        let draw = RecordDraw::models(program, &batch, flat.draws(ranges));
+        renderer.prepare(&gpu, &pass, &[draw]).map(|_| ())
+    };
+    let bad = |base_vertex, end| ModelRange {
+        indices: 0..end,
+        base_vertex,
+        instances: 0..1,
+    };
+    assert!(pass(&[bad(6, 6)], &mut renderer).is_ok());
+    for range in [bad(6, 7), bad(-1, 3), bad(i32::MAX, 3)] {
+        assert!(pass(&[range], &mut renderer).is_err());
+    }
 }
 
 /// Plants whose tops move further with the wind than their feet.

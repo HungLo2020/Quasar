@@ -1,7 +1,9 @@
-//! Indexed models in the game's own vertex format, drawn by
+//! Models in the game's own vertex format, drawn by
 //! [`RecordRenderer`] next to its record draws.
 use super::*;
+use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// One vertex buffer of a model program: what a vertex holds, in the game's
 /// own layout ([`RecordProgram::vertex_buffers`]).
@@ -43,7 +45,8 @@ impl VertexLayout {
 /// model, or one of its pieces.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ModelRange {
-    /// Indices drawn, counted from the start of the index buffer.
+    /// Indices drawn, counted from the start of the index buffer. Of models
+    /// without indices, the vertices drawn, counted from `base_vertex`.
     pub indices: Range<u32>,
     /// Added to each index. The program's `vertex_index` has it added too.
     pub base_vertex: i32,
@@ -52,13 +55,24 @@ pub struct ModelRange {
     pub instances: Range<u32>,
 }
 
+impl ModelRange {
+    /// What a model without indices draws, counted from the start of the
+    /// vertex buffer.
+    pub(crate) fn vertices(&self) -> Option<Range<u32>> {
+        let from = |at| self.base_vertex.checked_add_unsigned(at);
+        let [start, end] = [self.indices.start, self.indices.end].map(from);
+        Some(u32::try_from(start?).ok()?..u32::try_from(end?).ok()?)
+    }
+}
+
 /// The models of a [`RecordDraw`], drawn in the order of `ranges`.
 #[derive(Clone, Copy, Debug)]
 pub struct ModelDraws<'a> {
     /// One for each of the program's vertex buffers, in order. Empty when
     /// the program reads its vertices from a bind group instead.
     pub vertices: &'a [Buffer],
-    pub indices: &'a Buffer,
+    /// `None` for models without indices.
+    pub indices: Option<&'a Buffer>,
     pub index_format: IndexFormat,
     pub ranges: &'a [ModelRange],
 }
@@ -79,7 +93,8 @@ impl ModelDraws<'_> {
             )));
         }
         let usable = |buffer: &Buffer, usage| buffer.usage().contains(usage);
-        if !usable(self.indices, BufferUsages::INDEX)
+        let has_indices = |b| usable(b, BufferUsages::INDEX);
+        if !self.indices.is_none_or(has_indices)
             || !self
                 .vertices
                 .iter()
@@ -89,18 +104,28 @@ impl ModelDraws<'_> {
                 "model buffers need the usages VERTEX and INDEX to be drawn from",
             ));
         }
-        let indices = self.indices.size() / self.index_format.byte_size() as u64;
-        let mut last = 0;
+        let index_bytes = self.index_format.byte_size() as u64;
+        let indices = self.indices.map(|b| b.size() / index_bytes);
+        let (mut last, mut last_vertex) = (0, 0);
         for range in self.ranges {
             let instances = clamp(&range.instances, &records);
             if range.indices.is_empty() || instances.is_empty() {
                 continue;
             }
-            if u64::from(range.indices.end) > indices {
-                return Err(error(format!(
-                    "model range {:?} is outside the index buffer ({indices} indices)",
-                    range.indices
-                )));
+            match indices {
+                Some(count) if u64::from(range.indices.end) > count => {
+                    return Err(error(format!(
+                        "model range {:?} is outside the index buffer ({count} indices)",
+                        range.indices
+                    )));
+                }
+                Some(_) => {}
+                None => {
+                    let end = range.vertices().ok_or_else(|| {
+                        error(format!("model range {range:?} is no range of vertices"))
+                    })?;
+                    last_vertex = last_vertex.max(end.end);
+                }
             }
             last = last.max(instances.end);
         }
@@ -111,11 +136,12 @@ impl ModelDraws<'_> {
                 .map(|a| a.offset + a.format.size())
                 .max()
                 .unwrap_or(0);
-            if layout.step == VertexStepMode::Instance
-                && last > 0
-                && u64::from(last - 1) * layout.stride + end > buffer.size()
-            {
-                return Err(error("a per-instance vertex buffer is too short"));
+            let (count, what) = match layout.step {
+                VertexStepMode::Instance => (last, "instance"),
+                VertexStepMode::Vertex => (last_vertex, "vertex"),
+            };
+            if count > 0 && u64::from(count - 1) * layout.stride + end > buffer.size() {
+                return Err(error(format!("a per-{what} buffer is too short")));
             }
         }
         Ok(())
@@ -170,14 +196,16 @@ impl Space {
         }
         self.free.insert(start, count);
     }
+    /// Where the free run at the end starts, or would.
+    fn end(&self) -> u32 {
+        let tail = self.free.last_key_value();
+        tail.filter(|(start, length)| *start + *length == self.size)
+            .map_or(self.size, |(&start, _)| start)
+    }
     /// The size that surely has room for `count` more: at least doubled, or
     /// what `limit` allows.
     fn grown(&self, count: u32, limit: u64) -> GraphicsResult<u32> {
-        let tail = self.free.last_key_value();
-        let used = tail
-            .filter(|(start, length)| *start + *length == self.size)
-            .map_or(self.size, |(&start, _)| start);
-        let needed = u64::from(used) + u64::from(count);
+        let needed = u64::from(self.end()) + u64::from(count);
         let limit = limit.min(u64::from(u32::MAX));
         if needed > limit {
             return Err(error("models exceed the device's buffer size"));
@@ -199,12 +227,16 @@ pub struct ModelId {
 impl ModelId {
     /// The whole model, drawn for these records of a batch.
     pub fn instances(&self, instances: Range<u32>) -> ModelRange {
-        self.part(0..self.indices, instances)
+        self.part(0..u32::MAX, instances)
     }
-    /// Some of the model's indices (one of its materials, say), drawn for
-    /// these records of a batch.
+    /// Some of the model's indices (one of its materials, say), or of its
+    /// vertices if it has no indices, drawn for these records of a batch.
     pub fn part(&self, indices: Range<u32>, instances: Range<u32>) -> ModelRange {
-        let indices = clamp(&indices, &(0..self.indices));
+        let count = match self.indices {
+            0 => self.vertices,
+            count => count,
+        };
+        let indices = clamp(&indices, &(0..count));
         ModelRange {
             indices: self.first_index + indices.start..self.first_index + indices.end,
             base_vertex: self.first_vertex as i32,
@@ -219,21 +251,303 @@ impl ModelId {
     }
 }
 
+/// Where the next model goes, and how large the buffers have to be for it.
+struct Place {
+    model: ModelId,
+    /// In vertices and indices. `None`: they stay as they are.
+    grown: (Option<u32>, Option<u32>),
+}
+
+/// A model on its way to a [`PlacedModels`].
+struct Waiting {
+    /// The [`ModelChanges`] that it belongs to.
+    change: u64,
+    model: ModelId,
+    vertices: Vec<u8>,
+    indices: Vec<u8>,
+    /// How large the buffers have to be, in vertices and indices.
+    sizes: (u32, u32),
+}
+
+type Queue = Arc<Mutex<VecDeque<Waiting>>>;
+
+/// The models up to one moment, for the frame that is drawn from them
+/// ([`ModelPlacer::changes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelChanges(u64);
+
+/// The half of a [`ModelBuffer`] that adds and removes models, in the thread
+/// that makes frames. It needs no graphics card. From [`ModelBuffer::split`].
+///
+/// The frames that are on their way may be drawn later. So give each one the
+/// [`changes`](Self::changes) that it was made with, next to its draws, and
+/// [`PlacedModels::apply`] them before it is drawn. As frames are drawn in
+/// order, a model that takes the room of a removed one is uploaded after the last
+/// frame that shows the old one.
+pub struct ModelPlacer {
+    stride: u32,
+    vertex_space: Space,
+    /// `None` for models without indices.
+    index_space: Option<Space>,
+    /// The device's largest buffer.
+    limit: u64,
+    models: HashSet<ModelId>,
+    next: u64,
+    change: u64,
+    queue: Queue,
+}
+
+impl ModelPlacer {
+    fn place(&self, vertices: &[u8], indices: &[u32]) -> GraphicsResult<Place> {
+        if vertices.is_empty() || !vertices.len().is_multiple_of(self.stride as usize) {
+            return Err(error("a model needs a whole number of vertices"));
+        }
+        let too_many = |_| error("a model has too many vertices or indices");
+        let vertex_count =
+            u32::try_from(vertices.len() / self.stride as usize).map_err(too_many)?;
+        let index_count = u32::try_from(indices.len()).map_err(too_many)?;
+        if self.index_space.is_some() == indices.is_empty() {
+            return Err(error(match indices.is_empty() {
+                true => "a model needs indices, unless its buffer is made `without_indices`",
+                false => "these models have no indices",
+            }));
+        }
+        if indices.iter().any(|&index| index >= vertex_count) {
+            return Err(error("a model index is outside its vertices"));
+        }
+        let find = |space: &Space, count, limit| match space.find(count) {
+            Some(first) => Ok((first, None)),
+            None => {
+                let size = space.grown(count, limit)?;
+                Ok((space.end(), Some(size)))
+            }
+        };
+        // `base_vertex` is signed.
+        let most = (self.limit / u64::from(self.stride)).min(i32::MAX as u64);
+        let (first_vertex, more_vertices) = find(&self.vertex_space, vertex_count, most)?;
+        let (first_index, more_indices) = match &self.index_space {
+            Some(space) => find(space, index_count, self.limit / 4)?,
+            None => (0, None),
+        };
+        Ok(Place {
+            model: ModelId {
+                first_vertex,
+                vertices: vertex_count,
+                first_index,
+                indices: index_count,
+                serial: self.next,
+            },
+            grown: (more_vertices, more_indices),
+        })
+    }
+
+    fn take(&mut self, place: &Place) {
+        let Place { model, grown } = place;
+        for (space, grown, first, count) in [
+            (
+                Some(&mut self.vertex_space),
+                grown.0,
+                model.first_vertex,
+                model.vertices,
+            ),
+            (
+                self.index_space.as_mut(),
+                grown.1,
+                model.first_index,
+                model.indices,
+            ),
+        ] {
+            let Some(space) = space else { continue };
+            if let Some(size) = grown {
+                space.grow(size);
+            }
+            space.take(first, count);
+        }
+        self.next += 1;
+        self.models.insert(*model);
+    }
+
+    /// Adds a model: whole vertices, and indices counted from its own first
+    /// vertex (none for models [without](ModelBuffer::without_indices)). It can
+    /// be drawn in frames that get the [`changes`](Self::changes) from now on.
+    pub fn add(&mut self, vertices: Vec<u8>, indices: &[u32]) -> GraphicsResult<ModelId> {
+        let place = self.place(&vertices, indices)?;
+        self.take(&place);
+        let waiting = Waiting {
+            change: self.change + 1,
+            model: place.model,
+            vertices,
+            indices: index_bytes(indices),
+            sizes: (
+                self.vertex_space.size,
+                self.index_space.as_ref().map_or(0, |space| space.size),
+            ),
+        };
+        lock(&self.queue).push_back(waiting);
+        Ok(place.model)
+    }
+
+    /// Frees a model's room for later ones; `false` when it is gone already.
+    /// Frames that already have their [`changes`](Self::changes) may still
+    /// draw it, others not.
+    pub fn remove(&mut self, model: ModelId) -> bool {
+        let removed = self.models.remove(&model);
+        if removed {
+            self.vertex_space
+                .release(model.first_vertex, model.vertices);
+            if let Some(space) = &mut self.index_space {
+                space.release(model.first_index, model.indices);
+            }
+        }
+        removed
+    }
+
+    /// What a frame needs whose draws are made now. Put it in the frame's
+    /// snapshot.
+    pub fn changes(&mut self) -> ModelChanges {
+        self.change += 1;
+        ModelChanges(self.change)
+    }
+
+    /// Models held.
+    pub fn len(&self) -> usize {
+        self.models.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.models.is_empty()
+    }
+}
+
+fn lock(queue: &Queue) -> std::sync::MutexGuard<'_, VecDeque<Waiting>> {
+    queue.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn index_bytes(indices: &[u32]) -> Vec<u8> {
+    indices.iter().flat_map(|i| i.to_ne_bytes()).collect()
+}
+
+/// The buffers of a [`ModelBuffer`], for whoever draws from them. From
+/// [`ModelBuffer::split`], for a thread of its own.
+pub struct PlacedModels {
+    stride: u32,
+    vertices: Buffer,
+    indices: Option<Buffer>,
+    generation: u64,
+    queue: Queue,
+    /// Out of the queue, but not uploaded yet.
+    ready: VecDeque<Waiting>,
+}
+
+impl PlacedModels {
+    /// Uploads the models that a frame needs. Call it before the frame is
+    /// drawn, for frames in the order they were made. The changes of a frame
+    /// that was never drawn come with the next one's.
+    pub fn apply(&mut self, gpu: &Gpu, changes: ModelChanges) -> GraphicsResult<()> {
+        {
+            let mut queue = lock(&self.queue);
+            let count = queue.partition_point(|waiting| waiting.change <= changes.0);
+            self.ready.extend(queue.drain(..count));
+        }
+        let Some(last) = self.ready.back() else {
+            return Ok(());
+        };
+        let size = |buffer: &Buffer, stride| buffer.size() / u64::from(stride);
+        let more = |size: u64, wanted| (size < u64::from(wanted)).then_some(wanted);
+        let grown = (
+            more(size(&self.vertices, self.stride), last.sizes.0),
+            (self.indices.as_ref()).and_then(|b| more(size(b, 4), last.sizes.1)),
+        );
+        self.grow(gpu, grown)?;
+        for waiting in std::mem::take(&mut self.ready) {
+            self.write(gpu, &waiting.model, &waiting.vertices, &waiting.indices);
+        }
+        Ok(())
+    }
+
+    /// Replaces buffers by larger ones with the same contents. After an error
+    /// they are as before.
+    fn grow(&mut self, gpu: &Gpu, sizes: (Option<u32>, Option<u32>)) -> GraphicsResult<()> {
+        if sizes == (None, None) {
+            return Ok(());
+        }
+        let larger = quasar_frame::validation_scope(gpu, || {
+            (
+                sizes.0.map(|n| vertex_buffer(gpu, self.stride, n)),
+                sizes.1.map(|n| index_buffer(gpu, n)),
+            )
+        })?;
+        let mut encoder = gpu.encoder("grow models");
+        for (slot, larger) in [
+            (Some(&mut self.vertices), larger.0),
+            (self.indices.as_mut(), larger.1),
+        ] {
+            if let (Some(slot), Some(buffer)) = (slot, larger) {
+                encoder.copy_buffer_to_buffer(slot, 0, &buffer, 0, slot.size());
+                *slot = buffer;
+            }
+        }
+        gpu.queue.submit([encoder.finish()]);
+        self.generation += 1;
+        Ok(())
+    }
+
+    fn write(&self, gpu: &Gpu, model: &ModelId, vertices: &[u8], indices: &[u8]) {
+        let at = u64::from(model.first_vertex) * u64::from(self.stride);
+        gpu.queue.write_buffer(&self.vertices, at, vertices);
+        if let Some(buffer) = &self.indices {
+            let at = u64::from(model.first_index) * 4;
+            gpu.queue.write_buffer(buffer, at, indices);
+        }
+    }
+
+    /// Draws `ranges` out of these buffers, through a program with one
+    /// vertex buffer. For a program that reads them as a storage buffer, set
+    /// [`ModelDraws::vertices`] to `&[]`.
+    pub fn draws<'a>(&'a self, ranges: &'a [ModelRange]) -> ModelDraws<'a> {
+        ModelDraws {
+            vertices: std::slice::from_ref(&self.vertices),
+            indices: self.indices.as_ref(),
+            index_format: IndexFormat::Uint32,
+            ranges,
+        }
+    }
+    /// Every model's vertices; also usable as a storage buffer.
+    pub fn vertex_buffer(&self) -> &Buffer {
+        &self.vertices
+    }
+    /// Every model's indices (`u32`), if they have any.
+    pub fn index_buffer(&self) -> Option<&Buffer> {
+        self.indices.as_ref()
+    }
+    /// Changes when the buffers were replaced by larger ones: bind groups
+    /// made with [`Self::vertex_buffer`] must then be made again. Models
+    /// keep their place, and frames that were submitted keep the old buffers.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
 /// Many models of one vertex format in one vertex and one index buffer, so
 /// that drawing different ones needs no buffer switch.
 ///
 /// Programs read the vertices through a [`VertexLayout`], or from a storage
-/// buffer: bind [`Self::vertex_buffer`] in a group of the draw and index it
-/// with `vertex_index`.
+/// buffer: bind [`vertex_buffer`](PlacedModels::vertex_buffer) in a group of the
+/// draw and index it with `vertex_index`.
+///
+/// A game that draws on another thread than it makes its models in
+/// [splits](Self::split) it.
 pub struct ModelBuffer {
-    stride: u32,
-    vertices: Buffer,
-    indices: Buffer,
-    vertex_space: Space,
-    index_space: Space,
-    models: std::collections::HashSet<ModelId>,
-    next: u64,
-    generation: u64,
+    placer: ModelPlacer,
+    placed: PlacedModels,
+}
+
+/// What can be drawn: the buffers.
+impl std::ops::Deref for ModelBuffer {
+    type Target = PlacedModels;
+
+    fn deref(&self) -> &PlacedModels {
+        &self.placed
+    }
 }
 
 impl ModelBuffer {
@@ -248,149 +562,89 @@ impl ModelBuffer {
         vertices: u32,
         indices: u32,
     ) -> GraphicsResult<Self> {
+        Self::make(gpu, stride, vertices, Some(indices.max(1)))
+    }
+    /// One for models that are only vertices, such as triangles that a program
+    /// reads from a storage buffer, with room for this many. It grows as
+    /// needed.
+    pub fn without_indices(gpu: &Gpu, stride: u32, vertices: u32) -> GraphicsResult<Self> {
+        Self::make(gpu, stride, vertices, None)
+    }
+
+    fn make(gpu: &Gpu, stride: u32, vertices: u32, indices: Option<u32>) -> GraphicsResult<Self> {
         if stride == 0 || !stride.is_multiple_of(4) {
             return Err(error("vertex stride must be a positive multiple of 4"));
         }
         let limit = gpu.device.limits().max_buffer_size;
-        let (vertices, indices) = (vertices.max(1), indices.max(1));
-        if u64::from(vertices) * u64::from(stride) > limit || u64::from(indices) * 4 > limit {
+        let vertices = vertices.max(1);
+        if u64::from(vertices) * u64::from(stride) > limit
+            || u64::from(indices.unwrap_or(0)) * 4 > limit
+        {
             return Err(error("models exceed the device's buffer size"));
         }
         let (vertex_data, index_data) = quasar_frame::validation_scope(gpu, || {
             (
                 vertex_buffer(gpu, stride, vertices),
-                index_buffer(gpu, indices),
+                indices.map(|indices| index_buffer(gpu, indices)),
             )
         })?;
+        let queue = Queue::default();
         Ok(Self {
-            stride,
-            vertices: vertex_data,
-            indices: index_data,
-            vertex_space: Space::new(vertices),
-            index_space: Space::new(indices),
-            models: Default::default(),
-            next: 0,
-            generation: 0,
+            placer: ModelPlacer {
+                stride,
+                vertex_space: Space::new(vertices),
+                index_space: indices.map(Space::new),
+                limit,
+                models: HashSet::new(),
+                next: 0,
+                change: 0,
+                queue: queue.clone(),
+            },
+            placed: PlacedModels {
+                stride,
+                vertices: vertex_data,
+                indices: index_data,
+                generation: 0,
+                queue,
+                ready: VecDeque::new(),
+            },
         })
     }
 
     /// Uploads a model: whole vertices, and indices counted from its own
     /// first vertex. When the buffers have no room left they are replaced
-    /// by larger ones with the same contents ([`Self::generation`]).
+    /// by larger ones with the same contents
+    /// ([`generation`](PlacedModels::generation)).
     pub fn add(&mut self, gpu: &Gpu, vertices: &[u8], indices: &[u32]) -> GraphicsResult<ModelId> {
-        if vertices.is_empty() || !vertices.len().is_multiple_of(self.stride as usize) {
-            return Err(error("a model needs a whole number of vertices"));
-        }
-        let too_many = |_| error("a model has too many vertices or indices");
-        let vertex_count =
-            u32::try_from(vertices.len() / self.stride as usize).map_err(too_many)?;
-        let index_count = u32::try_from(indices.len()).map_err(too_many)?;
-        if index_count == 0 {
-            return Err(error("a model needs indices"));
-        }
-        if indices.iter().any(|&index| index >= vertex_count) {
-            return Err(error("a model index is outside its vertices"));
-        }
-        let limit = gpu.device.limits().max_buffer_size;
-        let stride = u64::from(self.stride);
-        // Both sizes first, so that a failure changes nothing.
-        let grow = |space: &Space, count, limit| match space.find(count) {
-            Some(_) => Ok(None),
-            None => space.grown(count, limit).map(Some),
-        };
-        let more_vertices = grow(
-            &self.vertex_space,
-            vertex_count,
-            // `base_vertex` is signed.
-            (limit / stride).min(i32::MAX as u64),
-        )?;
-        let more_indices = grow(&self.index_space, index_count, limit / 4)?;
-        let larger = quasar_frame::validation_scope(gpu, || {
-            (
-                more_vertices.map(|n| (n, vertex_buffer(gpu, self.stride, n))),
-                more_indices.map(|n| (n, index_buffer(gpu, n))),
-            )
-        })?;
-        if larger.0.is_some() || larger.1.is_some() {
-            let mut encoder = gpu.encoder("grow models");
-            for (slot, space, larger) in [
-                (&mut self.vertices, &mut self.vertex_space, larger.0),
-                (&mut self.indices, &mut self.index_space, larger.1),
-            ] {
-                if let Some((size, buffer)) = larger {
-                    encoder.copy_buffer_to_buffer(slot, 0, &buffer, 0, slot.size());
-                    *slot = buffer;
-                    space.grow(size);
-                }
-            }
-            gpu.queue.submit([encoder.finish()]);
-            self.generation += 1;
-        }
-        let first_vertex = self.vertex_space.find(vertex_count).expect("grown above");
-        let first_index = self.index_space.find(index_count).expect("grown above");
-        self.vertex_space.take(first_vertex, vertex_count);
-        self.index_space.take(first_index, index_count);
-        gpu.queue
-            .write_buffer(&self.vertices, u64::from(first_vertex) * stride, vertices);
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
-        gpu.queue
-            .write_buffer(&self.indices, u64::from(first_index) * 4, &bytes);
-        let id = ModelId {
-            first_vertex,
-            vertices: vertex_count,
-            first_index,
-            indices: index_count,
-            serial: self.next,
-        };
-        self.next += 1;
-        self.models.insert(id);
-        Ok(id)
+        // The buffers first, so that a failure changes nothing.
+        let place = self.placer.place(vertices, indices)?;
+        self.placed.grow(gpu, place.grown)?;
+        self.placer.take(&place);
+        self.placed
+            .write(gpu, &place.model, vertices, &index_bytes(indices));
+        Ok(place.model)
     }
 
     /// Frees a model's room for later ones; `false` when it is gone already.
     /// Do it after submitting the frames that draw it: a model added in its
     /// place is uploaded before any commands submitted later.
     pub fn remove(&mut self, model: ModelId) -> bool {
-        let removed = self.models.remove(&model);
-        if removed {
-            self.vertex_space
-                .release(model.first_vertex, model.vertices);
-            self.index_space.release(model.first_index, model.indices);
-        }
-        removed
+        self.placer.remove(model)
     }
 
-    /// Draws `ranges` out of these buffers, through a program with one
-    /// vertex buffer. For a program that reads them as a storage buffer, set
-    /// [`ModelDraws::vertices`] to `&[]`.
-    pub fn draws<'a>(&'a self, ranges: &'a [ModelRange]) -> ModelDraws<'a> {
-        ModelDraws {
-            vertices: std::slice::from_ref(&self.vertices),
-            indices: &self.indices,
-            index_format: IndexFormat::Uint32,
-            ranges,
-        }
+    /// For a game that makes frames in one thread and draws them in another,
+    /// as with a submit thread: the first half stays, the second goes where the
+    /// frames are drawn. The models in it stay.
+    pub fn split(self) -> (ModelPlacer, PlacedModels) {
+        (self.placer, self.placed)
     }
-    /// Every model's vertices; also usable as a storage buffer.
-    pub fn vertex_buffer(&self) -> &Buffer {
-        &self.vertices
-    }
-    /// Every model's indices (`u32`).
-    pub fn index_buffer(&self) -> &Buffer {
-        &self.indices
-    }
-    /// Changes when the buffers were replaced by larger ones: bind groups
-    /// made with [`Self::vertex_buffer`] must then be made again. Models
-    /// keep their place.
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
+
     /// Models held.
     pub fn len(&self) -> usize {
-        self.models.len()
+        self.placer.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.models.is_empty()
+        self.placer.is_empty()
     }
 }
 
