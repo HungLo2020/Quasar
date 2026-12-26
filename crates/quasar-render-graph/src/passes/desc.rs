@@ -1,5 +1,5 @@
 //! What the game says about its passes: programs, bindings, targets, steps.
-use quasar_frame::PassSampler;
+use quasar_frame::{MipFilter, PassSampler};
 use vulkanic_gal::naga as ir;
 use vulkanic_gal::*;
 
@@ -380,6 +380,8 @@ pub struct PassTarget {
     pub ping_pong: bool,
     /// Has mip levels, filled when a pass asks ([`PassStep::mips`]).
     pub mipmaps: bool,
+    /// How they are made.
+    pub mip_filter: MipFilter,
 }
 
 impl PassTarget {
@@ -391,6 +393,7 @@ impl PassTarget {
             size: TargetSize::Scale(1.0),
             ping_pong: false,
             mipmaps: false,
+            mip_filter: MipFilter::Average,
         }
     }
     pub fn scale(mut self, scale: f32) -> Self {
@@ -413,6 +416,11 @@ impl PassTarget {
     pub fn mipmaps(mut self) -> Self {
         self.mipmaps = true;
         self
+    }
+    /// Has mip levels that are made with `filter`.
+    pub fn mipmaps_by(mut self, filter: MipFilter) -> Self {
+        self.mip_filter = filter;
+        self.mipmaps()
     }
 }
 

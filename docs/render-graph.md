@@ -279,6 +279,7 @@ Packs can also have:
 | `"size": [w, h]` on a target | A fixed size instead of `scale` |
 | `"keep": true`, `"clear_color"` | Keep a target's contents between frames, or clear it to a color |
 | `"mipmaps": true` | Build mipmaps after each write |
+| `"mip_filter": "linear"` | Build them like a chain of blits, see [mip levels](#textures-of-your-own) |
 | `"ping_pong": true` | Two copies, so a pass can read last frame's result. Can't be combined with `keep` |
 | `"images": [{"name": "noise", "path": "noise.png"}]` | Images from the pack |
 | `"outputs": ["a", "b"]` on a pass | Write several targets at once |
@@ -675,6 +676,11 @@ this already. For such a texture, keep one view for each level and call `make_vi
 cards, such as AMD's, slower at every later depth test. Keep one, and the views you give it.
 A pass that tests against the depth without writing it needs no copy: it can read
 the same texture.
+
+Some effects, such as a bloom from another engine, were made with levels that are blitted
+from each other with a linear filter. `MipFilter::Linear` makes those. They only differ in sizes
+that are odd, where a blit skips a part of the texture. `GamePasses` has it too, with
+`PassTarget::mipmaps_by(MipFilter::Linear)`.
 
 An average makes leaves and fences thinner with distance, because their alpha
 fades. `MipFilter::Wgsl` takes a function of yours that makes one texel from four.

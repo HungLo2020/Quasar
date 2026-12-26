@@ -314,7 +314,8 @@ fn computed_mip_levels_are_the_drawn_ones() {
             } else {
                 (0..count).flat_map(|_| next().to_le_bytes()).collect()
             };
-            for filter in [&MipFilter::Average, &own] {
+            let linear = filterable(&gpu, format).then_some(&MipFilter::Linear);
+            for filter in [&MipFilter::Average, &own].into_iter().chain(linear) {
                 let made = [drawn, computed].map(|usage| {
                     let desc = TextureDesc::new("mips", format, size).all_levels();
                     let texture = desc.also(usage | READ).create(&gpu.device).unwrap();
@@ -380,6 +381,45 @@ fn every_row_and_column_counts_in_the_average() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_linear_filter_makes_what_a_chain_of_blits_does() {
+    let gpu = Gpu::headless().unwrap();
+    let made = |filter: MipFilter, size: (u32, u32)| {
+        let desc = TextureDesc::new("odd", TextureFormat::Rgba8Unorm, size).levels(2);
+        // Steps of 40 to the right, of 100 down.
+        let texel = |x, y| [(x * 40) as u8, (y * 100) as u8, 0, 255];
+        let texels = (0..size.1).flat_map(|y| (0..size.0).flat_map(move |x| texel(x, y)));
+        let texels: Vec<u8> = texels.collect();
+        let desc = desc.also(READ | ATTACHED);
+        let texture = desc.filled(&gpu, &texels).unwrap();
+        let mut mips = MipMaker::new();
+        encode(&gpu, |encoder| mips.make(&gpu, encoder, &texture, &filter));
+        read_texels(&gpu, &texture, &TextureRegion::level(&texture, 1)).unwrap()
+    };
+    // In the middle of each half of the row: at 0.75 and 3.25 of 0 to 4.
+    let blitted = made(MipFilter::Linear, (5, 1));
+    assert_eq!(blitted, [30, 0, 0, 255, 130, 0, 0, 255]);
+    assert_eq!(made(MipFilter::Average, (5, 1))[0], 32);
+    // The third row of three stays out.
+    assert_eq!(made(MipFilter::Linear, (2, 3)), [20, 100, 0, 255]);
+    let even = made(MipFilter::Average, (6, 2));
+    assert_eq!(made(MipFilter::Linear, (6, 2)), even);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_format_without_a_filter_is_an_error() {
+    let gpu = Gpu::headless().unwrap();
+    let format = TextureFormat::R32Float;
+    assert!(!filterable(&gpu, format), "not asked for");
+    let desc = TextureDesc::new("heights", format, (8, 8)).levels(2);
+    let texture = desc.also(ATTACHED).create(&gpu.device).unwrap();
+    let mut encoder = gpu.encoder("mips");
+    let made = MipMaker::new().make(&gpu, &mut encoder, &texture, &MipFilter::Linear);
+    assert!(made.unwrap_err().0.contains("R32Float"));
 }
 
 #[test]

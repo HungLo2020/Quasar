@@ -225,9 +225,13 @@ impl GamePasses {
         for name in &pass.step.mips {
             let target = &self.targets[self.names.target(name).expect("checked")];
             let levels = &target.copies[target.front].levels;
-            let filter = MipFilter::Average;
-            self.mips
-                .make_views(gpu, encoder, target.desc.format, levels, &filter)?;
+            self.mips.make_views(
+                gpu,
+                encoder,
+                target.desc.format,
+                levels,
+                &target.desc.mip_filter,
+            )?;
         }
 
         let mut groups = Vec::with_capacity(pass.groups.len());

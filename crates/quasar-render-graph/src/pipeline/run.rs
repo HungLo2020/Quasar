@@ -5,7 +5,7 @@ use super::*;
 use crate::targets::{Copies, scaled};
 use crate::{FeatureContext, FeatureOutput, FeatureStats};
 use quasar_frame::{
-    Gpu, GpuSteps, GraphicsResult, MipFilter, MipMaker, RenderTarget, TargetInfo, error, texture_2d,
+    Gpu, GpuSteps, GraphicsResult, MipMaker, RenderTarget, TargetInfo, error, texture_2d,
 };
 use quasar_math::{DMat4, DVec3, Mat4};
 
@@ -264,7 +264,7 @@ impl DataPipeline {
     ) -> GraphicsResult<()> {
         let t = &self.targets[index];
         let copy = &t.copies.as_ref().expect("allocated").2[t.current];
-        let filter = MipFilter::Average;
+        let filter = t.desc.mip_filter.filter();
         (self.mips).make_views(gpu, encoder, t.format, &copy.levels, &filter)
     }
 

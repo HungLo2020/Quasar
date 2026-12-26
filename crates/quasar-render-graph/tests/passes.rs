@@ -2,7 +2,8 @@
 //! device).
 #![cfg(feature = "spirv")]
 use quasar_frame::{
-    Gpu, GpuSteps, GraphicsResult, RenderTarget, read_rgba, texture_2d, validation_scope,
+    Gpu, GpuSteps, GraphicsResult, MipFilter, OffscreenTarget, RenderTarget, read_rgba, texture_2d,
+    validation_scope,
 };
 use quasar_render_graph::passes::*;
 use quasar_render_graph::*;
@@ -366,6 +367,67 @@ fn mips_are_rebuilt_only_when_asked() {
     near(draw(&mut passes), [0; 4]);
     passes.step_mut("read").unwrap().mips = vec!["t".into()];
     near(draw(&mut passes), [128; 4]);
+}
+
+/// Targets and shader packs choose how their levels are made.
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn mips_of_a_target_can_be_blitted() {
+    let gpu = Gpu::headless().unwrap();
+    // The last of five columns is white: its share is 0.25 in a blit, and
+    // 0.4 in an average.
+    let last = "return vec4(select(0.0, 1.0, uv.x > 0.8));";
+    let desc = |format, filter| GamePassesDesc {
+        name: "mips".into(),
+        externals: vec![PassExternal::new("out", RGBA8)],
+        targets: vec![PassTarget::new("t", format).fixed(5, 1).mipmaps_by(filter)],
+        passes: vec![
+            GamePass::new("last", wgsl(last)).output("t"),
+            GamePass::new("read", wgsl("return textureSampleLevel(t, s, uv, 1.0);"))
+                .texture(0, 0, "t", PassSampler::NEAREST)
+                .sampler(0, 1, PassSampler::MIPMAPPED)
+                .mips("t")
+                .output("out"),
+        ],
+        ..Default::default()
+    };
+    let half = TextureFormat::Rgba16Float;
+    let out = texture(&gpu, RGBA8);
+    for (filter, share) in [(MipFilter::Average, 102), (MipFilter::Linear, 64)] {
+        let mut passes = GamePasses::new(&gpu, desc(half, filter)).unwrap();
+        let commands = passes.run(&gpu, SIZE, &[("out", &view(&out))]).unwrap();
+        gpu.queue.submit([commands]);
+        near(pixel(&gpu, &out, SIZE.0 - 1, 0), [share; 4]);
+    }
+    let full = desc(TextureFormat::Rgba32Float, MipFilter::Linear);
+    let e = GamePasses::new(&gpu, full).err().expect("not filterable").0;
+    assert!(e.contains("no linear filter"), "{e}");
+
+    let pack = |format: &str, filter: &str| {
+        let json = r#"{"format": 1, "name": "mips",
+            "targets": [{"name": "t", "format": "FORMAT", "size": [5, 1], "mipmaps": true FILTER}],
+            "passes": [
+                {"name": "last", "output": "t", "shader": {"source": "@fragment fn fs(in: QuasarVertex) -> @location(0) vec4<f32> { return vec4(select(0.0, 1.0, in.uv.x > 0.8)); }"}},
+                {"name": "read", "inputs": ["t"], "output": "output", "shader": {"source": "@fragment fn fs(in: QuasarVertex) -> @location(0) vec4<f32> { return textureLoad(t, vec2(1, 0), 1); }"}}
+            ]}"#;
+        let json = json.replace("FORMAT", format).replace("FILTER", filter);
+        let desc = pipeline::PipelineDesc::from_json(&json).unwrap();
+        pipeline::DataPipeline::new(&gpu, desc, |_| unreachable!())
+    };
+    let linear = r#", "mip_filter": "linear""#;
+    let target = OffscreenTarget::new(&gpu, 4, 4).unwrap();
+    let snapshot = RenderSnapshot::new(0);
+    for (filter, share) in [("", 102_u8), (linear, 64)] {
+        let mut composer = Composer::new();
+        composer.set_post(Some(Box::new(pack("rgba16float", filter).unwrap())));
+        let picture = composer.render_offscreen(&gpu, &target, &snapshot).unwrap();
+        assert!(
+            picture.rgba[0].abs_diff(share) <= 2,
+            "{filter}: {:?}",
+            &picture.rgba[..4]
+        );
+    }
+    assert!(pack("rgba32float", linear).is_err());
 }
 
 #[test]

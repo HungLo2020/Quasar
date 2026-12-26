@@ -1,5 +1,5 @@
 //! What a pipeline file says, and whether it makes sense.
-use quasar_frame::{GraphicsResult, error};
+use quasar_frame::{GraphicsResult, MipFilter, error};
 use serde::{Deserialize, Serialize};
 use vulkanic_gal::TextureFormat;
 
@@ -18,6 +18,29 @@ pub const DRAW_KINDS: [&str; 8] = [
     "weather",
     "shadow",
 ];
+
+/// How a target's mip levels are made: `"average"` or `"linear"`. See
+/// [`MipFilter`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetMips {
+    #[default]
+    Average,
+    Linear,
+}
+
+impl TargetMips {
+    pub(super) fn filter(self) -> MipFilter {
+        match self {
+            Self::Average => MipFilter::Average,
+            Self::Linear => MipFilter::Linear,
+        }
+    }
+
+    fn is_average(&self) -> bool {
+        *self == Self::Average
+    }
+}
 
 /// An intermediate render target.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -42,6 +65,9 @@ pub struct TargetDesc {
     /// A full mip chain, rebuilt after each pass that writes it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub mipmaps: bool,
+    /// How the chain is made.
+    #[serde(default, skip_serializing_if = "TargetMips::is_average")]
+    pub mip_filter: TargetMips,
     /// Two copies flipped after each pass that writes it (see the module
     /// docs).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -396,6 +422,12 @@ impl PipelineDesc {
             readable.push(image.name.clone());
         }
         for t in &self.targets {
+            if t.mip_filter == TargetMips::Linear && !filterable(format(&t.format)?) {
+                return Err(error(format!(
+                    "target {}: {} has no linear filter",
+                    t.name, t.format
+                )));
+            }
             claim(&t.name, &mut taken)?;
             format(&t.format)?;
             match t.size {

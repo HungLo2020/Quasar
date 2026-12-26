@@ -85,6 +85,15 @@ impl GamePasses {
                 return Err(error(format!("target {}: no mips for integers", t.name)));
             }
         }
+        for t in &desc.targets {
+            if t.mipmaps && t.mip_filter == MipFilter::Linear && !filterable(gpu, t.format) {
+                let format = t.format;
+                return Err(error(format!(
+                    "target {}: {format:?} has no linear filter",
+                    t.name
+                )));
+            }
+        }
         let mut buffers = BTreeMap::new();
         for b in &desc.buffers {
             let size = b.size.max(1).next_multiple_of(16);

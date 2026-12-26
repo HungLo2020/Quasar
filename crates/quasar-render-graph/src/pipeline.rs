@@ -88,6 +88,7 @@ use desc::Condition;
 pub use desc::{
     BufferDesc, ComputeDesc, DRAW_KINDS, FORMATS, GbufferDesc, ImageDesc, OptionDesc, OptionValue,
     PIPELINE_FORMAT, PassDesc, PipelineDesc, ProgramDesc, ShaderDesc, ShadowDesc, TargetDesc,
+    TargetMips,
 };
 pub use pictures::{ImageData, PackDir, PackFiles, Picture, decode_picture};
 pub use run::PostProcess;

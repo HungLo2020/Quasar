@@ -1,5 +1,7 @@
 //! Making the mip levels of a texture on the graphics card.
-use crate::{BindGroups, BoundValue, Gpu, GraphicsResult, error, validation_scope};
+use crate::{
+    BindGroups, BoundValue, Gpu, GraphicsResult, PassSampler, error, filterable, validation_scope,
+};
 use vulkanic_gal::*;
 
 /// `made(p)` is the texel at `p` of the smaller level.
@@ -68,6 +70,16 @@ fn made(at: vec2<i32>) -> vec4<f32> {
 }
 ";
 
+/// One sample in the middle of the texel. An even size makes that the average
+/// of four, an odd one of two rows or columns out of three.
+const SAMPLED: &str = "
+@group(0) @binding(2) var smooth_sampler: sampler;
+fn made(at: vec2<i32>) -> vec4<f32> {
+    let size = max(textureDimensions(src) / 2u, vec2(1u));
+    return textureSampleLevel(src, smooth_sampler, (vec2<f32>(at) + 0.5) / vec2<f32>(size), 0.0);
+}
+";
+
 /// How a texel of a mip level is made from the level above.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum MipFilter {
@@ -75,6 +87,12 @@ pub enum MipFilter {
     /// where the level above has an odd width or height.
     #[default]
     Average,
+    /// One sample with a linear filter in the middle of the texel, as when each
+    /// level is blitted from the one above. The same as [`Average`](Self::Average)
+    /// for even sizes. In an odd one it weighs two rows or columns out of
+    /// three, so small levels drift a little. For effects that were made with
+    /// such levels, in formats that can be [filtered](crate::filterable).
+    Linear,
     /// A WGSL function of the game that makes it from four texels,
     /// `fn mip(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>) -> vec4<f32>`,
     /// with constants and functions of its own beside it if need be.
@@ -118,6 +136,7 @@ struct Made {
     computes: bool,
     pipeline: Pipeline,
     group: BindGroupLayout,
+    sampler: Option<Sampler>,
 }
 
 /// Fills the mip levels of textures from their first one, and keeps the
@@ -159,9 +178,16 @@ impl MipMaker {
         if let Some(index) = self.pipelines.iter().position(same) {
             return Ok(index);
         }
+        let samples = *filter == MipFilter::Linear;
+        if samples && !filterable(gpu, format) {
+            return Err(error(format!(
+                "{format:?} has no linear filter for mip levels"
+            )));
+        }
         let stored = stored(gpu, format).filter(|_| computes);
         let made = match filter {
             MipFilter::Average => AVERAGE.to_owned(),
+            MipFilter::Linear => SAMPLED.to_owned(),
             MipFilter::Wgsl(source) => format!("{OF_FOUR}{source}"),
         };
         let how = match stored {
@@ -184,7 +210,9 @@ impl MipMaker {
             let mut entries = vec![entry(
                 0,
                 BindingType::Texture {
-                    sample_type: TextureSampleType::Float { filterable: false },
+                    sample_type: TextureSampleType::Float {
+                        filterable: samples,
+                    },
                     view_dimension: TextureViewDimension::D2,
                     multisampled: false,
                 },
@@ -198,6 +226,10 @@ impl MipMaker {
                         view_dimension: TextureViewDimension::D2,
                     },
                 ));
+            }
+            if samples {
+                let filters = SamplerBindingType::Filtering;
+                entries.push(entry(2, BindingType::Sampler(filters)));
             }
             let label = Some("mip levels");
             let group = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -254,6 +286,7 @@ impl MipMaker {
             computes,
             pipeline,
             group,
+            sampler: samples.then(|| PassSampler::LINEAR.create(gpu)),
         });
         Ok(self.pipelines.len() - 1)
     }
@@ -331,7 +364,9 @@ impl MipMaker {
         let mut group = |pair: &[TextureView]| {
             let count = if computes { 2 } else { 1 };
             let views = pair[..count].iter().cloned().map(BoundValue::Texture);
-            groups.get(gpu, &made.group, (0..).zip(views))
+            let sampler = made.sampler.iter().cloned();
+            let sampler = sampler.map(|sampler| (2, BoundValue::Sampler(sampler)));
+            groups.get(gpu, &made.group, (0..).zip(views).chain(sampler))
         };
         match &made.pipeline {
             Pipeline::Compute(pipeline) => {
