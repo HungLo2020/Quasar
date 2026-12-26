@@ -1,5 +1,6 @@
 //! How long the GPU takes, for whole frames and for the steps in them.
-use crate::Gpu;
+use crate::step_pictures::Taking;
+use crate::{Gpu, RenderTarget};
 use std::cell::RefCell;
 use std::fmt::Display;
 use std::sync::{Arc, OnceLock};
@@ -70,15 +71,22 @@ const MAX_STEPS: u32 = 511;
 
 struct Active {
     device: Device,
-    queries: QuerySet,
-    period: f64,
     names: RefCell<Vec<String>>,
+    clock: Option<Clock>,
+    pictures: Option<Taking>,
 }
 
-/// Times the steps of one frame on the GPU: shadows, water, bloom.
+struct Clock {
+    queries: QuerySet,
+    period: f64,
+}
+
+/// Times the steps of one frame on the GPU: shadows, water, bloom. It also
+/// takes [pictures](Gpu::picture_steps) of what they draw.
 ///
 /// While [`Gpu::set_gpu_timestamps`] is off, or where the graphics card
-/// can't time, it records nothing and every call returns at once.
+/// can't time, and nobody asked for pictures, it records nothing and every
+/// call returns at once.
 ///
 /// A step lasts from the end of the one before it to its own end, so work
 /// that no step names counts towards the next one.
@@ -128,22 +136,52 @@ impl StepStart {
 
 impl GpuSteps {
     /// Starts timing a frame whose work goes into `commands`, if the GPU can
-    /// and [`Gpu::set_gpu_timestamps`] is on. [`Self::default`] never times.
+    /// and [`Gpu::set_gpu_timestamps`] is on, or if somebody asked for
+    /// [pictures](Gpu::picture_steps). [`Self::default`] never does either.
     pub fn begin(gpu: &Gpu, commands: &mut Vec<CommandBuffer>) -> Self {
-        if !times(gpu) {
+        let pictures = Taking::begin(gpu);
+        let clock = times(gpu).then(|| {
+            let queries = query_set(gpu, "step timestamps", MAX_STEPS + 1);
+            commands.push(stamp(&gpu.device, &queries, 0));
+            Clock {
+                queries,
+                period: f64::from(gpu.queue.get_timestamp_period()),
+            }
+        });
+        if clock.is_none() && pictures.is_none() {
             return Self(None);
         }
-        let queries = query_set(gpu, "step timestamps", MAX_STEPS + 1);
-        commands.push(stamp(&gpu.device, &queries, 0));
         Self(Some(Active {
             device: gpu.device.clone(),
-            queries,
-            period: f64::from(gpu.queue.get_timestamp_period()),
             names: RefCell::default(),
+            clock,
+            pictures,
         }))
     }
 
-    /// Whether this frame is timed.
+    /// What the current step draws to, for its [picture](Gpu::picture_steps).
+    /// A step can tell in several calls. The render passes of a frame recorder
+    /// and of game passes tell it by themselves.
+    pub fn draws_to(&self, colors: &[&TextureView], depth: Option<&TextureView>) {
+        if let Some(pictures) = self.pictures() {
+            pictures.draws_to(colors, depth);
+        }
+    }
+
+    /// What steps from here on draw to if they don't tell. With `None`, as at
+    /// first, they have no picture, and what was told so far is forgotten.
+    pub fn set_target(&self, target: Option<&RenderTarget>) {
+        if let Some(pictures) = self.pictures() {
+            pictures.set_target(target);
+        }
+    }
+
+    fn pictures(&self) -> Option<&Taking> {
+        self.0.as_ref()?.pictures.as_ref()
+    }
+
+    /// Whether this frame's steps are timed or have their picture taken, so
+    /// that each needs render passes of its own.
     pub fn is_timing(&self) -> bool {
         self.0.is_some()
     }
@@ -162,18 +200,21 @@ impl GpuSteps {
         if let Some(active) = &self.0
             && commands.len() != start.commands
             && self.len() == start.steps
-            && let Some(query) = active.add(name)
         {
-            commands.push(stamp(&active.device, &active.queries, query));
+            let mut encoder = active
+                .device
+                .create_command_encoder(&CommandEncoderDescriptor {
+                    label: Some("step end"),
+                });
+            active.end(&mut encoder, name);
+            commands.push(encoder.finish());
         }
     }
 
     /// Ends a step inside an encoder, between two passes.
     pub fn end_in(&self, encoder: &mut CommandEncoder, name: impl Display) {
-        if let Some(active) = &self.0
-            && let Some(query) = active.add(name)
-        {
-            encoder.write_timestamp(&active.queries, query);
+        if let Some(active) = &self.0 {
+            active.end(encoder, name);
         }
     }
 
@@ -186,38 +227,46 @@ impl GpuSteps {
     pub fn finish(&self, commands: &mut Vec<CommandBuffer>) -> Option<GpuStepTimes> {
         let active = self.0.as_ref()?;
         let names = active.names.take();
-        let times = GpuStepTimes(Arc::default());
-        let result = times.0.clone();
         let mut encoder = active
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
-                label: Some("step times"),
+                label: Some("steps"),
             });
-        let count = names.len() as u32 + 1;
-        let period = active.period;
-        read(
-            &active.device,
-            &mut encoder,
-            &active.queries,
-            count,
-            move |ticks| {
+        if let Some(pictures) = &active.pictures {
+            pictures.finish(&mut encoder);
+        }
+        let times = active.clock.as_ref().map(|clock| {
+            let times = GpuStepTimes(Arc::default());
+            let result = times.0.clone();
+            let count = names.len() as u32 + 1;
+            let period = clock.period;
+            let done = move |ticks: Option<Vec<u64>>| {
                 let _ = result.set(ticks.map_or_else(Vec::new, |t| add_up(names, &t, period)));
-            },
-        );
+            };
+            read(&active.device, &mut encoder, &clock.queries, count, done);
+            times
+        });
         commands.push(encoder.finish());
-        Some(times)
+        times
     }
 }
 
 impl Active {
-    /// The query for a step's end, if there is one left.
-    fn add(&self, name: impl Display) -> Option<u32> {
+    /// Ends a step, if there is room for one more.
+    fn end(&self, encoder: &mut CommandEncoder, name: impl Display) {
         let mut names = self.names.borrow_mut();
-        let query = names.len() as u32 + 1;
-        (query <= MAX_STEPS).then(|| {
-            names.push(name.to_string());
-            query
-        })
+        let step = names.len() as u32;
+        if step == MAX_STEPS {
+            return;
+        }
+        let name = name.to_string();
+        if let Some(clock) = &self.clock {
+            encoder.write_timestamp(&clock.queries, step + 1);
+        }
+        if let Some(pictures) = &self.pictures {
+            pictures.take(encoder, step, &name);
+        }
+        names.push(name);
     }
 }
 

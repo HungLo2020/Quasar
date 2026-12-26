@@ -670,6 +670,7 @@ impl PostChain {
             render.set_bind_group(0, group, &[(index as u64 * self.slot) as u32]);
             render.draw(0..3, 0..1);
             drop(render);
+            steps.draws_to(&[&pass.target], None);
             let step = step_name(pass.entry);
             if passes.get(index + 1).map(|p| step_name(p.entry)) != Some(step) {
                 steps.end_in(encoder, step);

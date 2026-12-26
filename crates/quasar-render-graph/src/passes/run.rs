@@ -242,6 +242,7 @@ impl GamePasses {
                     if timed {
                         // Ends the pass that the frame has open.
                         onto.encoder();
+                        self.tell(index, &given, steps);
                     }
                     self.record_pass(gpu, &mut onto, index, &given, &mut written, &mut open)?;
                     if timed {
@@ -273,6 +274,28 @@ impl GamePasses {
         block
             .used
             .check_part(limits, &what, slice.offset(), slice.size())
+    }
+
+    /// Tells what a pass will draw to.
+    fn tell(&self, index: usize, given: &Externals, steps: &GpuSteps) {
+        let pass = &self.passes[index];
+        let cleared = pass.step.clears.iter().filter_map(|clear| {
+            let texture = self.names.get(&clear.name).ok()?;
+            let is_all = matches!(pass.pipeline, Pipeline::Nothing);
+            is_all.then(|| (texture, side_of(&self.targets, texture, clear.side)))
+        });
+        let images = pass.images.iter().filter(|image| image.written);
+        let images = images.map(|image| (image.texture, image.side));
+        for (texture, side) in pass.outputs.iter().copied().chain(images).chain(cleared) {
+            let view = match texture {
+                TextureRef::Target(i) => {
+                    let target = &self.targets[i];
+                    &target.copies[target.index(side)].levels[0]
+                }
+                TextureRef::External(i) => given.textures[i].expect("checked"),
+            };
+            steps.draws_to(&[view], None);
+        }
     }
 
     /// Records one pass. Names and externals are checked.

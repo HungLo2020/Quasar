@@ -527,6 +527,8 @@ impl DataPipeline {
                 rp.set_bind_group(0, &group, &[]);
                 rp.draw(0..3, 0..1);
             }
+            let drawn: Vec<_> = writes.iter().map(|(_, view)| view).collect();
+            steps.draws_to(&drawn, None);
             // Flip ping-pong targets and rebuild mip chains.
             for (index, _) in &writes {
                 let Some(index) = *index else { continue };

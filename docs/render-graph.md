@@ -834,6 +834,43 @@ Fifty features with one draw each took 0.15 ms of CPU time this way, and 0.62 ms
 with a command buffer each. While [the GPU is timed](profiling.md), features
 share nothing, so that each has its own time.
 
+### Finding the step that draws it wrong
+
+When a picture is wrong, look at what each step of the frame drew. `picture_steps` makes
+the next frame copy the colors and depths that every step drew into:
+
+<!-- sample: let gpu = &quasar::frame::Gpu::headless()?; let draw_a_frame = || (); -->
+```rust
+let pictures = gpu.picture_steps(""); // "" is every step, "post" only those with it in the name.
+draw_a_frame();
+gpu.wait()?; // Or ask again some frames later.
+
+std::fs::create_dir_all("steps")?;
+for picture in pictures.get().into_iter().flatten() {
+    let name = picture.file_name(); // Such as 012-sky-c0 or 012-sky-depth.
+    match &picture.image {
+        Ok(image) => image.write_png(format!("steps/{name}.png"))?,
+        Err(reason) => println!("{name}: {reason}"),
+    }
+}
+```
+
+Sorted by name, the files are in the frame's order, so you can flip through them. With
+components, the `RenderDevice` resource has the `Gpu`. It works without a window and with
+a software driver too, so a test can save the pictures when it fails.
+
+- Colors are clamped to 0 to 1, without their alpha. Depth is stretched: the smallest
+  value is black, the largest white.
+- The steps are the same as in [Profiling](profiling.md#times-of-single-passes), including those
+  you end with `end_step`. The standard renderer, `GamePasses` and everything drawn with
+  `pass`, `pass_into` and `clear_into` tell by themselves what they draw to. For work on
+  `frame.encoder()`, such as a pass you begin there or `VoxelRenderer::encode_pass`, call `frame.steps.draws_to(&[&color], Some(&depth))` before
+  the step ends. Otherwise the picture shows the frame's target, if the feature asked for it.
+- A texture needs the usage `TEXTURE_BINDING` and one sample per pixel. The window's own
+  image has no such usage, so its pictures are an error that says so. Draw the frame into
+  an `OffscreenTarget` to see that one too.
+- The frame needs 8 MB for each picture at 1920 x 1080. Pick steps by name if there are many.
+
 ### Work before the window's image
 
 With a window, the frame may have to wait until the screen gives an image back.

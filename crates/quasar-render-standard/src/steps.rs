@@ -535,6 +535,13 @@ fn own_target(
     Ok(frame.target()?.map(|t| RenderTarget { depth, ..t }))
 }
 
+/// The next step draws to these.
+fn tell_maps(steps: &GpuSteps, maps: &[ShadowMap]) {
+    for map in maps {
+        steps.draws_to(&[], Some(&map.depth));
+    }
+}
+
 /// Lets `part` draw, as a step of its own in the frame's times.
 fn timed(
     part: &mut Box<dyn StandardPart>,
@@ -542,6 +549,11 @@ fn timed(
     ctx: &mut StepContext<'_>,
 ) -> GraphicsResult<()> {
     let start = ctx.steps.start(ctx.commands);
+    match step {
+        Step::Shadows => tell_maps(ctx.steps, ctx.shadow_maps),
+        Step::Post => ctx.steps.set_target(Some(ctx.output)),
+        _ => {}
+    }
     part.draw(step, ctx)?;
     let name = format_args!("{}: {}", step.name(), part.name());
     ctx.steps.end(start, ctx.commands, name);
@@ -636,6 +648,8 @@ impl RenderFeature for StandardFeature {
 
         let mut commands = Vec::new();
         let steps = ctx.steps;
+        // Until the scene is cleared, steps draw to something else.
+        steps.set_target(None);
         let mut stats = FeatureStats::default();
         let mut normals: Option<TextureView> = None;
         let mut indirect: Option<IndirectLight> = None;
@@ -717,9 +731,10 @@ impl RenderFeature for StandardFeature {
             binding = Some(prepared.binding().clone());
             let start = steps.start(&commands);
             commands.push(prepared.commands);
-            steps.end(start, &mut commands, "shadows");
             drop(casters);
             let maps = self.shadows.maps(&plan);
+            tell_maps(steps, &maps);
+            steps.end(start, &mut commands, "shadows");
             for part in parts.iter_mut().filter(|p| p.casts_shadows()) {
                 timed(part, Step::Shadows, step!(&scene, &scene, None, &maps))?;
             }
@@ -738,6 +753,7 @@ impl RenderFeature for StandardFeature {
             let (work, draws) = state.prepare(gpu, map, &casters)?;
             let start = steps.start(&commands);
             commands.extend(work);
+            tell_maps(steps, std::slice::from_ref(map));
             steps.end(start, &mut commands, "shadows");
             stats.draws += draws;
         }
@@ -821,6 +837,7 @@ impl RenderFeature for StandardFeature {
             // buffers before the work is done.
             gpu.queue.submit(commands.drain(..));
         }
+        steps.set_target(Some(&scene));
         let start = steps.start(&commands);
         commands.push(clear(gpu, &scene, color));
         steps.end(start, &mut commands, "clear");

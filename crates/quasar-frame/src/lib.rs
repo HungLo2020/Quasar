@@ -11,6 +11,7 @@ mod program_bindings;
 mod sampler;
 mod shader_interface;
 mod spirv;
+mod step_pictures;
 mod surface;
 mod texels;
 mod texture;
@@ -34,6 +35,7 @@ pub use shader_interface::{
 #[cfg(feature = "spirv")]
 pub use spirv::parse_spirv;
 pub use spirv::split_combined_samplers;
+pub use step_pictures::{StepPicture, StepPictures};
 pub use surface::{CompletionPolicy, FrameSurface, Presentation, SurfaceFrame, wait_until_done};
 pub use texels::{TextureRegion, copy_texels, read_texels, write_texels};
 pub use texture::{PassFormats, RenderTarget, TargetInfo, TextureDesc, rgba8_texture, texture_2d};

@@ -71,6 +71,7 @@ pub struct Gpu {
     pub device: Device,
     pub queue: Queue,
     timestamps: Arc<AtomicBool>,
+    pub(crate) pictures: crate::step_pictures::Requested,
     pub(crate) staging: Arc<crate::upload::StagingPool>,
     pub(crate) pipelines: Arc<RwLock<Option<crate::pipeline_cache::KeptPipelines>>>,
 }
@@ -190,6 +191,7 @@ impl Gpu {
             device,
             queue,
             timestamps: Arc::default(),
+            pictures: Arc::default(),
             staging: Arc::default(),
             pipelines: Arc::default(),
         }

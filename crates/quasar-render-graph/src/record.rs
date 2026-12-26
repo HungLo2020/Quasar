@@ -279,6 +279,12 @@ impl<'f> FrameRecorder<'f> {
     /// What the frame is drawn into. `None` if a window has no image for
     /// this frame: there is nothing more to draw then.
     pub fn target(&mut self) -> GraphicsResult<Option<RenderTarget>> {
+        let target = self.find_target()?;
+        self.steps.set_target(target.as_ref());
+        Ok(target)
+    }
+
+    fn find_target(&mut self) -> GraphicsResult<Option<RenderTarget>> {
         if let Some(scene) = &self.scene {
             return Ok(Some(scene.clone()));
         }
@@ -405,6 +411,8 @@ impl<'f> FrameRecorder<'f> {
         depth: Option<(&TextureView, Option<f32>)>,
     ) {
         let pass = begin(self.encoder(), colors, depth);
+        let views: Vec<_> = colors.iter().map(|&(view, _)| view).collect();
+        self.steps.draws_to(&views, depth.map(|(view, _)| view));
         self.pass = Some(OpenPass {
             pass,
             colors: colors.iter().map(|&(view, _)| view.clone()).collect(),
@@ -414,7 +422,8 @@ impl<'f> FrameRecorder<'f> {
     }
 
     /// Everything that the feature recorded since its last step was `name`.
-    /// While the GPU isn't timed, this does nothing, and an open pass goes on.
+    /// While the GPU isn't timed and no [pictures](Gpu::picture_steps) are
+    /// taken, this does nothing, and an open pass goes on.
     pub fn end_step(&mut self, name: impl Display) {
         let steps = self.steps;
         if steps.is_timing() {
@@ -451,6 +460,7 @@ impl<'f> FrameRecorder<'f> {
 
     pub(crate) fn start_step(&mut self) {
         self.inherited = true;
+        self.steps.set_target(None);
         self.step = self.steps.start(&self.commands);
     }
 

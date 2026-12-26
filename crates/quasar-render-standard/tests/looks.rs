@@ -211,7 +211,7 @@ fn an_area_has_a_look_of_its_own() {
 
 #[test]
 #[ignore = "needs a GPU"]
-fn each_step_of_a_frame_is_timed_when_asked() {
+fn each_step_of_a_frame_is_timed_and_shown_when_asked() {
     use quasar_render_graph::runtime::{LastFrame, RenderRequests, RenderSetup, Renderer};
     let mut app = app();
     let bloom = Look {
@@ -222,6 +222,7 @@ fn each_step_of_a_frame_is_timed_when_asked() {
     world.spawn((bloom, Transform::IDENTITY));
     let gpu = quasar_frame::Gpu::headless().unwrap();
     let supported = gpu.gpu_timestamps_supported();
+    let shared = gpu.clone();
     let composer = world.resource::<RenderSetup>().build(&gpu).unwrap();
     let renderer = Renderer::inline_offscreen(gpu, composer, SIZE.0, SIZE.1).unwrap();
     world.insert_non_send(renderer);
@@ -251,4 +252,38 @@ fn each_step_of_a_frame_is_timed_when_asked() {
         let whole = timed.report.gpu_frame_nanos.unwrap();
         assert!(0 < all && all <= whole, "{all} of {whole}");
     }
+
+    // The same steps show what they drew.
+    let pictures = shared.picture_steps("");
+    assert!(plain.rgba == frame(false).rgba, "pictures change no pixels");
+    let pictures = pictures.get().expect("read back, so it is done");
+    let mut drawn: Vec<(&str, usize)> = Vec::new();
+    for picture in pictures {
+        let image = picture.image.as_ref().unwrap();
+        if let Some(folder) = std::env::var_os("QUASAR_TEST_PICTURES") {
+            let file = format!("step-{}.png", picture.file_name());
+            let path = std::path::Path::new(&folder).join(file);
+            image.write_png(path).unwrap();
+        }
+        match drawn.last_mut() {
+            Some((name, count)) if *name == picture.name => *count += 1,
+            _ => drawn.push((&picture.name, 1)),
+        }
+    }
+    let names: Vec<_> = drawn.iter().map(|(name, _)| *name).collect();
+    let expected = [
+        "shadows",
+        "clear",
+        "solid: objects",
+        "post: bloom",
+        "post: colors",
+    ];
+    assert_eq!(names, expected);
+    let [clear, objects] = [1, 2].map(|i| drawn[i].1);
+    assert_eq!((clear, objects), (2, 2), "color and depth");
+    let last = pictures.last().unwrap().image.as_ref().unwrap();
+    assert!(
+        plain.rgba.as_deref() == Some(&last.rgba),
+        "the frame itself"
+    );
 }
