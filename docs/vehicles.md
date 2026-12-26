@@ -85,6 +85,19 @@ body reaches the next step before the wheels have lifted it. Leave room below
 the collider (0.2 units is enough for steps of 0.5 at 9 units a second) or put
 the wheels closer to the ends.
 
+## Loads and trailers
+
+A vehicle carries and pulls whatever is tied to it with a
+[joint](physics.md#joints), and what is tied to that in turn. The springs hold
+the extra weight up, and the engine and the brakes move it, as if it were part
+of the vehicle. So it accelerates the same and climbs the same steps with a
+load. A load high above the wheels can still tip it over in a bend.
+
+A joint passes on only what it holds. A trailer on a `Ball` joint is pulled, but
+turns by itself; give it wheels of its own. A slider or a hinge passes on the
+load where a motor or a limit holds it. Ropes and springs just pull, and their
+weight isn't added.
+
 ## Tracks
 
 With `"tracks": true` the vehicle steers like a tank: all wheels on one side

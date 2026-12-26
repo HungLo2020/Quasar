@@ -37,9 +37,12 @@
 //! ```
 use crate::rapier3d::dynamics::{RigidBody, RigidBodyHandle};
 use crate::rapier3d::geometry::{ColliderHandle, Ray};
-use crate::rapier3d::math::{Rotation, Vector};
+use crate::rapier3d::math::{Matrix, Rotation, Vector};
 use crate::rapier3d::pipeline::{PhysicsWorld, QueryFilter, QueryFilterFlags};
 use std::f32::consts::TAU;
+
+mod joined;
+use joined::{Both, Joined};
 
 /// How strongly the earth pulls.
 const PULL: f32 = 9.81;
@@ -370,28 +373,48 @@ impl Contact {
     }
 }
 
-/// How a car moves, while a step is worked out.
+/// How a car moves, while a step is worked out, with what is joined to it.
 struct Moving {
     linear: Vector,
     angular: Vector,
-    lightness: f32,
-    /// What a push that turns does to the turning.
-    ease: [Vector; 3],
+    /// What a push does to moving and to turning, and what a push that turns
+    /// does to turning. What that does to moving is `turns` transposed.
+    light: Matrix,
+    turns: Matrix,
+    moves: Matrix,
+    ease: Matrix,
 }
 
 impl Moving {
-    fn of(body: &RigidBody) -> Self {
-        let ease = body.mass_properties().effective_world_inv_inertia;
+    fn of(body: &RigidBody, joined: Option<&Joined>) -> Self {
+        let [light, turns, ease] = joined.map_or_else(
+            || {
+                let ease = body.mass_properties().effective_world_inv_inertia;
+                let ease = [Vector::X, Vector::Y, Vector::Z].map(|axis| ease * axis);
+                [
+                    Matrix::from_diagonal(Vector::splat(1.0 / body.mass())),
+                    Matrix::ZERO,
+                    Matrix::from_cols(ease[0], ease[1], ease[2]),
+                ]
+            },
+            |j| j.light,
+        );
         Self {
             linear: body.linvel(),
             angular: body.angvel(),
-            lightness: 1.0 / body.mass(),
-            ease: [Vector::X, Vector::Y, Vector::Z].map(|axis| ease * axis),
+            light,
+            turns,
+            moves: turns.transpose(),
+            ease,
         }
     }
 
-    fn turned(&self, by: Vector) -> Vector {
-        self.ease[0] * by.x + self.ease[1] * by.y + self.ease[2] * by.z
+    /// How much faster it gets by a push, and by one that turns.
+    fn faster(&self, push: Vector, turn: Vector) -> Both {
+        Both {
+            linear: self.light * push + self.moves * turn,
+            angular: self.turns * push + self.ease * turn,
+        }
     }
 
     fn at(&self, arm: Vector) -> Vector {
@@ -400,13 +423,14 @@ impl Moving {
 
     /// How much faster a push of 1 makes it there.
     fn gives(&self, arm: Vector, way: Vector) -> f32 {
-        let turn = self.turned(arm.cross(way)).cross(arm);
-        self.lightness + way.dot(turn)
+        let by = self.faster(way, arm.cross(way));
+        way.dot(by.linear + by.angular.cross(arm))
     }
 
     fn push(&mut self, arm: Vector, push: Vector) {
-        self.linear += push * self.lightness;
-        self.angular += self.turned(arm.cross(push));
+        let by = self.faster(push, arm.cross(push));
+        self.linear += by.linear;
+        self.angular += by.angular;
     }
 }
 
@@ -539,6 +563,9 @@ impl Vehicle {
     /// collider of the body collides with. The wheels find colliders where the
     /// last step of the world, or `CollisionWorld::update`, left them.
     ///
+    /// Bodies joined to `body` with impulse joints are carried and pulled as
+    /// part of it, as far as the joints hold them.
+    ///
     /// Does nothing when `body` is gone, disabled or not dynamic.
     pub fn drive(
         &mut self,
@@ -584,7 +611,6 @@ impl Vehicle {
             middle: body.center_of_mass(),
             up: turn * Vector::Y,
             forward: turn * Vector::NEG_Z,
-            mass: body.mass(),
             pull: gravity * body.gravity_scale(),
             speed: body.linvel().dot(turn * Vector::NEG_Z),
             between: (left + right) * 0.5,
@@ -629,26 +655,49 @@ impl Vehicle {
             }
         }
 
-        let mut now = Moving::of(body);
-        now.linear += step.pull * h;
-        let mut contacts = self.stand(world, &wheels, found, &step);
+        let joined = Joined::to(world, handle, h);
+        let load = Load::of(body, joined.as_ref(), &step);
+        let mut now = Moving::of(body, joined.as_ref());
+        let before = Both {
+            linear: now.linear,
+            angular: now.angular,
+        };
+        // The world lets it fall by this in the step.
+        let falls = joined.map_or(
+            Both {
+                linear: step.pull * h,
+                ..Both::default()
+            },
+            |j| now.faster(j.weight.linear, j.weight.angular),
+        );
+        now.linear += falls.linear;
+        now.angular += falls.angular;
+        let mut contacts = self.stand(world, &wheels, found, &step, &load);
         press(&mut contacts, &mut now, h);
         for c in &mut contacts {
             c.hold *= c.lift;
             // Grip works on it higher up than where the wheels touch, or it
             // tips over like a toy.
-            let high = -c.arm.dot(step.up) * (1.0 - setup.tipping);
+            let high = (load.center - c.arm).dot(step.up) * (1.0 - setup.tipping);
             c.arm += step.up * high;
         }
 
         let mut tracks = [Track::default(); 2];
         match controls.drive {
             Drive::Wheels { throttle, .. } => {
-                let (brake, heavy) = (controls.brake, step.mass * h);
+                let (brake, heavy) = (controls.brake, load.ahead * h);
                 self.engine(&wheels, throttle, brake, step.speed, heavy, &mut contacts);
             }
             Drive::Tracks { .. } => {
-                tracks = run_tracks(&setup, &wheels, controls, &now, &step, &mut contacts);
+                tracks = run_tracks(
+                    &setup,
+                    &wheels,
+                    controls,
+                    &now,
+                    &step,
+                    load.ahead,
+                    &mut contacts,
+                );
             }
         }
         for c in &contacts {
@@ -656,8 +705,27 @@ impl Vehicle {
         }
         hold(&mut contacts, &mut now);
         set_upright(&mut now, &step, setup.tipping);
-        now.linear -= step.pull * h;
-        push(world, handle, &contacts, &now, controls.drives() || is_new);
+        now.linear -= falls.linear;
+        now.angular -= falls.angular;
+        // The wheels push only the vehicle. The joints pass that on.
+        let own = joined.map_or(
+            Both {
+                linear: now.linear,
+                angular: now.angular,
+            },
+            |j| {
+                let push = j.inertia.push_for(Both {
+                    linear: now.linear - before.linear,
+                    angular: now.angular - before.angular,
+                });
+                let ease = body.mass_properties().effective_world_inv_inertia;
+                Both {
+                    linear: before.linear + push.linear / body.mass(),
+                    angular: before.angular + ease * push.angular,
+                }
+            },
+        );
+        push(world, handle, &contacts, own, controls.drives() || is_new);
         self.turn_wheels(&wheels, controls, &contacts, &tracks, &now, &step);
         self.state = VehicleState {
             speed: now.linear.dot(step.forward),
@@ -693,9 +761,13 @@ impl Vehicle {
         wheels: &[Wheel],
         found: Vec<Option<Ground>>,
         step: &Step,
+        load: &Load,
     ) -> Vec<Contact> {
         let places: Vec<Vector> = wheels.iter().map(|w| w.at).collect();
-        let shares = shares(&places, step.turn.inverse() * (step.middle - step.at));
+        let shares = shares(
+            &places,
+            step.turn.inverse() * (step.middle + load.weighs - step.at),
+        );
         let mut contacts = Vec::new();
         for (i, (w, found)) in wheels.iter().zip(found).enumerate() {
             let state = &mut self.wheels[i].state;
@@ -728,10 +800,11 @@ impl Vehicle {
             state.middle = Some(g.middle);
 
             // The spring carries its part of the weight where it was mounted.
-            let own = step.mass * shares[i];
+            let own = load.up * shares[i];
+            let weight = load.weight * shares[i];
             let swing = TAU * w.spring;
             let (mut k, c) = (own * swing * swing, 2.0 * w.damping * own * swing);
-            let mut push = own * step.pull.length();
+            let mut push = weight;
             let deep = g.up - w.travel * 0.7;
             if deep > 0.0 && g.belt.is_none() {
                 // The end of the spring is much harder. A belt gives way more.
@@ -755,7 +828,7 @@ impl Vehicle {
                 climb: state.climb,
                 rests: push,
                 stiff: k * step.h + c,
-                weight: own * step.pull.length() * step.h,
+                weight: weight * step.h,
                 lift: 0.0,
                 engine: 0.0,
                 brake: 0.0,
@@ -907,6 +980,42 @@ fn track(setup: &Setup, controls: Controls, part: f32, goes: f32) -> Track {
     Track { target, by }
 }
 
+/// How heavy a vehicle is, with what is joined to it.
+struct Load {
+    /// Its mass to move ahead and up. They differ where a joint lets a part of
+    /// the load go one way and not the other.
+    ahead: f32,
+    up: f32,
+    /// How strongly it presses on its wheels.
+    weight: f32,
+    /// Where it presses, and where its mass is, both from the middle of its own
+    /// body.
+    weighs: Vector,
+    center: Vector,
+}
+
+impl Load {
+    fn of(body: &RigidBody, joined: Option<&Joined>, step: &Step) -> Self {
+        let Some(joined) = joined else {
+            return Self {
+                ahead: body.mass(),
+                up: body.mass(),
+                weight: body.mass() * step.pull.length(),
+                weighs: Vector::ZERO,
+                center: Vector::ZERO,
+            };
+        };
+        let Both { linear, angular } = joined.weight;
+        Self {
+            ahead: joined.mass(step.forward),
+            up: joined.mass(step.up),
+            weight: linear.dot(step.pull.normalize_or_zero()).max(0.0) / step.h,
+            weighs: linear.cross(angular) / linear.length_squared().max(f32::MIN_POSITIVE),
+            center: joined.center(),
+        }
+    }
+}
+
 /// The body of a vehicle at the start of a step of `h` seconds.
 struct Step {
     h: f32,
@@ -916,7 +1025,6 @@ struct Step {
     middle: Vector,
     up: Vector,
     forward: Vector,
-    mass: f32,
     pull: Vector,
     /// How fast it goes forward.
     speed: f32,
@@ -938,6 +1046,7 @@ fn run_tracks(
     controls: Controls,
     now: &Moving,
     step: &Step,
+    mass: f32,
     contacts: &mut [Contact],
 ) -> [Track; 2] {
     let mut tracks = [Track::default(); 2];
@@ -963,7 +1072,7 @@ fn run_tracks(
         for i in &on {
             let c = &mut contacts[*i];
             c.run = track.target;
-            c.most_brake = track.by * step.h * step.mass * 0.5 / all as f32;
+            c.most_brake = track.by * step.h * mass * 0.5 / all as f32;
             c.aside = Some(setup.track_side_grip);
         }
     }
@@ -1036,7 +1145,7 @@ fn push(
     world: &mut PhysicsWorld,
     body: RigidBodyHandle,
     contacts: &[Contact],
-    now: &Moving,
+    now: Both,
     wake: bool,
 ) {
     if now.linear.is_finite()

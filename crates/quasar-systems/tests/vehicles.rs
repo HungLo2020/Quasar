@@ -1,5 +1,5 @@
 //! Things with wheels, who sits in them, and the camera behind them.
-use quasar_components::physics::{Body, Character, CharacterState, Collider, Velocity};
+use quasar_components::physics::{Body, Character, CharacterState, Collider, Joint, Velocity};
 use quasar_components::vehicle::*;
 use quasar_components::{ComponentsPlugin, GlobalTransform, Seat, Sitting, Transform};
 use quasar_ecs::prelude::*;
@@ -139,6 +139,34 @@ fn it_drives_brakes_and_goes_back() {
     let back = speed(&app, rover);
     assert!((-6.5..-4.5).contains(&back), "{back}");
     assert!(is_upright(&app, rover));
+}
+
+/// A load on a `Joint` weighs on the wheels and is pulled like the rest of it.
+#[test]
+fn it_carries_what_is_joined_to_it() {
+    let drive = |load: Option<f32>| {
+        let mut app = app();
+        road(&mut app);
+        let rover = rover(&mut app, Transform::from_xyz(0.0, 0.8, 0.0));
+        if let Some(mass) = load {
+            let body = Body {
+                mass,
+                ..Body::default()
+            };
+            let cube = Collider::cuboid(0.8, 0.8, 0.8);
+            let at = Transform::from_xyz(0.0, 0.8, 0.0);
+            let load = (body, cube, Joint::default(), at, ChildOf(rover));
+            app.world_mut().spawn(load);
+        }
+        run(&mut app, 40);
+        let high = place(&app, rover).translation.y;
+        set(&mut app, rover, 1.0, 0.0, 0.0);
+        run(&mut app, 20);
+        (high, speed(&app, rover))
+    };
+    let (alone, loaded) = (drive(None), drive(Some(1200.0)));
+    assert!((alone.0 - loaded.0).abs() < 0.02, "{alone:?} {loaded:?}");
+    assert!((alone.1 - loaded.1).abs() < 0.3, "{alone:?} {loaded:?}");
 }
 
 #[test]

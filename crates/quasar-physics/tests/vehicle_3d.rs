@@ -537,3 +537,295 @@ fn a_belt_changes_nothing_on_slopes() {
     assert!((with - without).length() < 1.0, "{with} {without}");
     assert!((fast - as_fast).abs() < 0.5, "{fast} {as_fast}");
 }
+
+/// What is on a vehicle: a box above it, or behind it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum With {
+    Nothing,
+    /// Part of its own body.
+    Inside(f32),
+    /// On a joint that lets it move along or around these axes, but no further
+    /// than `limits`, driven by a motor to `target`.
+    On {
+        mass: f32,
+        joint: JointAxesMask,
+        limits: Option<[f32; 2]>,
+        target: Option<f32>,
+    },
+}
+
+const HEAD: Vector = Vector::new(0.0, 1.1, 0.0);
+
+fn fixed(mass: f32) -> With {
+    With::On {
+        mass,
+        joint: JointAxesMask::LOCKED_FIXED_AXES,
+        limits: None,
+        target: None,
+    }
+}
+
+fn slider(mass: f32, limits: [f32; 2], target: Option<f32>) -> With {
+    With::On {
+        mass,
+        joint: JointAxesMask::LOCKED_PRISMATIC_AXES,
+        limits: Some(limits),
+        target,
+    }
+}
+
+/// A light car with a load, in a world of `rate` steps a second.
+struct Loaded {
+    world: PhysicsWorld,
+    body: RigidBodyHandle,
+    head: Option<RigidBodyHandle>,
+    joint: Option<ImpulseJointHandle>,
+    car: Vehicle,
+    h: f32,
+}
+
+impl Loaded {
+    fn new(with: With, rate: f32, speed: f32) -> Self {
+        let h = 1.0 / rate;
+        let mut config = WorldConfig::default();
+        config.step.fixed_dt = h;
+        let mut world = PhysicsWorld::new(config).unwrap();
+        world.insert(
+            RigidBodyBuilder::fixed().translation(Vector::new(0.0, -0.5, 0.0)),
+            ColliderBuilder::cuboid(50.0, 0.5, 200.0),
+        );
+        let at = Vector::new(0.0, 1.0, 8.0);
+        let body = |at| {
+            RigidBodyBuilder::dynamic()
+                .translation(at)
+                .gravity_scale(2.0)
+                .linvel(Vector::NEG_Z * speed)
+        };
+        let hull = ColliderBuilder::cuboid(1.5, 0.5, 2.5).mass(15.0);
+        let hull = world.insert(body(at), hull).0;
+        let cube = ColliderBuilder::cuboid(0.5, 0.5, 0.5);
+        let (mut head, mut joined) = (None, None);
+        match with {
+            With::Nothing => {}
+            With::Inside(mass) => {
+                let raw = world.raw_mut();
+                let cube = cube.translation(HEAD).mass(mass);
+                raw.colliders
+                    .insert_with_parent(cube, hull, &mut raw.bodies);
+            }
+            With::On {
+                mass,
+                joint,
+                limits,
+                target,
+            } => {
+                let on = world.insert(body(at + HEAD), cube.mass(mass)).0;
+                let up = Rotation::from_rotation_arc(Vector::X, Vector::Y);
+                let mut joint = GenericJoint::new(joint);
+                joint.set_local_frame1(Pose::from_parts(HEAD, up));
+                joint.set_local_frame2(Pose::from_parts(Vector::ZERO, up));
+                joint.set_contacts_enabled(false);
+                if let Some(limits) = limits {
+                    joint.set_limits(JointAxis::LinX, limits);
+                }
+                if let Some(target) = target {
+                    joint.set_motor_position(JointAxis::LinX, target, 400.0, 40.0);
+                }
+                joined = Some(world.raw_mut().insert_impulse_joint(hull, on, joint));
+                head = Some(on);
+            }
+        }
+        let wheels = [(-1.5, -2.0), (1.5, -2.0), (-1.5, 2.0), (1.5, 2.0)];
+        let wheels = wheels.map(|(x, z)| Wheel {
+            at: Vector::new(x, -0.5, z),
+            radius: 0.5,
+            width: 0.5,
+            travel: 0.6,
+            ..Wheel::default()
+        });
+        let setup = Setup {
+            acceleration: 10.0,
+            top_speed: 30.0,
+            ..Setup::default()
+        };
+        Self {
+            world,
+            body: hull,
+            head,
+            joint: joined,
+            car: Vehicle::new(setup, wheels.into()),
+            h,
+        }
+    }
+
+    fn step(&mut self, controls: Controls) {
+        let filter = QueryFilter::default();
+        self.car
+            .drive(&mut self.world, self.body, controls, filter, self.h);
+        self.world.step_fixed();
+    }
+
+    fn run(&mut self, controls: Controls, seconds: f32) {
+        for _ in 0..(seconds / self.h).round() as u32 {
+            self.step(controls);
+        }
+    }
+
+    fn body(&self) -> &RigidBody {
+        &self.world.bodies[self.body]
+    }
+
+    /// Drives on for 2 seconds and says how slow it was at its slowest, and how
+    /// fast it is then.
+    fn slowest(&mut self, mut each: impl FnMut(&mut Self, f32)) -> (f32, f32) {
+        let mut slowest = f32::MAX;
+        for i in 0..(2.0 / self.h) as u32 {
+            each(self, i as f32 * self.h);
+            self.step(Controls::wheels(1.0, 0.0, 0.0));
+            slowest = slowest.min(-self.body().linvel().z);
+        }
+        (slowest, -self.body().linvel().z)
+    }
+
+    fn add_step(&mut self, high: f32) {
+        self.world.insert(
+            RigidBodyBuilder::fixed().translation(Vector::new(0.0, high / 2.0, -51.0)),
+            ColliderBuilder::cuboid(10.0, high / 2.0, 50.0),
+        );
+    }
+}
+
+/// What is joined to it is carried and pulled as if it were part of it.
+#[test]
+fn a_load_on_a_joint_climbs_steps_like_one_inside() {
+    for rate in [20.0, 60.0] {
+        for high in [0.0, 0.3, 0.5] {
+            for speed in [5.0, 7.8, 10.0] {
+                let run = |with| {
+                    let mut t = Loaded::new(with, rate, speed);
+                    if high > 0.0 {
+                        t.add_step(high);
+                    }
+                    t.slowest(|_, _| {})
+                };
+                let inside = run(With::Inside(8.0));
+                for with in [
+                    With::Nothing,
+                    fixed(1.0),
+                    fixed(8.0),
+                    slider(8.0, [0.0, 0.0], None),
+                    slider(8.0, [0.0, 2.0], None),
+                    slider(8.0, [0.0, 2.0], Some(1.0)),
+                ] {
+                    let (slowest, end) = run(with);
+                    let what = format!("{rate} {high} {speed} {with:?}: {slowest} {end}");
+                    assert!(slowest > speed * 0.9, "{what}");
+                    assert!((end - inside.1).abs() < 1.0, "{what} {inside:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Its springs carry the load, however heavy, and it stands still.
+#[test]
+fn a_load_on_a_joint_presses_on_the_springs_no_more_than_one_inside() {
+    for rate in [20.0, 60.0] {
+        let run = |with| {
+            let mut t = Loaded::new(with, rate, 0.0);
+            t.run(Controls::wheels(0.0, 0.0, 1.0), 4.0);
+            let at = t.body().translation();
+            t.run(Controls::wheels(0.0, 0.0, 1.0), 1.0);
+            assert_eq!(t.body().translation(), at, "it sleeps: {with:?}");
+            at.y
+        };
+        let alone = run(With::Nothing);
+        for mass in [8.0, 75.0] {
+            for with in [
+                With::Inside(mass),
+                fixed(mass),
+                slider(mass, [0.0, 2.0], None),
+            ] {
+                let high = run(with);
+                assert!(
+                    (high - alone).abs() < 0.02,
+                    "{rate} {with:?}: {high} {alone}"
+                );
+            }
+        }
+        let held = run(slider(15.0, [0.0, 2.0], Some(1.0)));
+        assert!((held - alone).abs() < 0.05, "{rate}: {held} {alone}");
+    }
+}
+
+/// It holds while the joint moves the load, also on a step.
+#[test]
+fn a_load_that_moves_does_not_stop_it() {
+    for rate in [20.0, 60.0] {
+        let mut t = Loaded::new(slider(8.0, [0.0, 3.0], Some(0.0)), rate, 7.8);
+        t.add_step(0.5);
+        let mut far = 0.0_f32;
+        let (slowest, end) = t.slowest(|t, now| {
+            let target = if now % 1.0 < 0.5 { 2.0 } else { 0.0 };
+            let joint = t.joint.unwrap();
+            let joint = t.world.raw_mut().impulse_joints.get_mut(joint, true);
+            let joint = &mut joint.unwrap().data;
+            joint.set_motor_position(JointAxis::LinX, target, 400.0, 40.0);
+            let head = t.world.bodies[t.head.unwrap()].translation();
+            far = far.max((head - t.body().translation()).length());
+        });
+        assert!(far > 2.5, "it goes up: {far}");
+        assert!(slowest > 7.0 && end > 15.0, "{rate}: {slowest} {end}");
+        let up = t.body().rotation() * Vector::Y;
+        assert!(up.y > 0.95, "{up}");
+    }
+}
+
+/// A hitch pulls a trailer, but doesn't carry it stiffly.
+#[test]
+fn a_trailer_follows_round_a_bend() {
+    for rate in [20.0, 60.0] {
+        let mut t = Loaded::new(With::Nothing, rate, 0.0);
+        for wheel in &mut t.car.wheels[..2] {
+            wheel.steers = 30.0;
+        }
+        let trailer = t.world.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(Vector::new(0.0, 1.0, 14.5))
+                .gravity_scale(2.0),
+            ColliderBuilder::cuboid(1.5, 0.5, 2.5).mass(15.0),
+        );
+        let hitch = SphericalJointBuilder::new()
+            .local_anchor1(Vector::new(0.0, 0.0, 3.2))
+            .local_anchor2(Vector::new(0.0, 0.0, -3.3));
+        let raw = t.world.raw_mut();
+        raw.insert_impulse_joint(t.body, trailer.0, hitch.build());
+        // Its own two wheels, a little behind its middle.
+        let wheels = [-1.5, 1.5].map(|x| Wheel {
+            at: Vector::new(x, -0.5, 0.5),
+            radius: 0.5,
+            drives: false,
+            ..Wheel::default()
+        });
+        let mut axle = Vehicle::new(Setup::default(), wheels.into());
+        let mut run = |t: &mut Loaded, controls, seconds: f32| {
+            for _ in 0..(seconds * rate) as u32 {
+                let (free, all) = (Controls::wheels(0.0, 0.0, 0.0), QueryFilter::default());
+                axle.drive(&mut t.world, trailer.0, free, all, t.h);
+                t.step(controls);
+            }
+        };
+        run(&mut t, Controls::wheels(0.0, 0.0, 0.0), 1.0);
+        run(&mut t, Controls::wheels(1.0, 0.0, 0.0), 1.0);
+        let speed = t.car.state.speed;
+        assert!((7.0..10.5).contains(&speed), "{speed}");
+        run(&mut t, Controls::wheels(0.2, 0.4, 0.0), 1.0);
+        let ahead = |body: &RigidBody| body.rotation() * Vector::NEG_Z;
+        let (car, behind) = (t.body(), &t.world.bodies[trailer.0]);
+        let bend = ahead(car).angle_between(ahead(behind));
+        assert!((0.1..1.2).contains(&bend), "{rate}: it bends by {bend}");
+        for body in [car, behind] {
+            assert!((body.rotation() * Vector::Y).y > 0.95);
+        }
+    }
+}
