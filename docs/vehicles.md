@@ -80,10 +80,13 @@ contact point, how fast it turns and how much it slips.
 
 A wheel rolls over steps up to about its radius, at full speed. The vehicle
 loses only the speed that lifting its weight costs, as on a slope of the same
-height. If a vehicle stops dead at a step, its collider hit it: the end of the
-body reaches the next step before the wheels have lifted it. Leave room below
-the collider (0.2 units is enough for steps of 0.5 at 9 units a second) or put
-the wheels closer to the ends.
+height. Its nose goes up about as steeply as its wheels stand on the step.
+
+Wheels feel an edge one tick ahead and lift the vehicle over it in time. Where
+an edge is higher than `Wheel::travel`, they lift it by the rest at once, and
+without throwing it up. If a vehicle still stops dead at a step, its collider hit
+it, because it is lower than the step or reaches further ahead than the wheels.
+Leave room below the collider, or put the wheels closer to the ends.
 
 ## Loads and trailers
 
