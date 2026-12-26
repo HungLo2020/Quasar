@@ -121,6 +121,7 @@ impl Vehicles {
                         spring: wheel.spring,
                         damping: wheel.damping,
                         grip: wheel.grip,
+                        slip_angle: wheel.slip_angle,
                         drives: wheel.drives,
                         steers: wheel.steers,
                         brakes: wheel.brakes,

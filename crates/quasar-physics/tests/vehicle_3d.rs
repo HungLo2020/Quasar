@@ -1130,6 +1130,26 @@ fn stairs_never_stop_it() {
     }
 }
 
+/// A car with a third row of wheels in the middle.
+fn six() -> Vehicle {
+    let mut six = car();
+    for x in [-1.2, 1.2] {
+        six.wheels.push(Wheel {
+            at: Vector::new(x, -0.4, 0.0),
+            ..Wheel::default()
+        });
+    }
+    six
+}
+
+/// The same with tyres that give sideways.
+fn soft(mut vehicle: Vehicle, slip_angle: f32) -> Vehicle {
+    for w in &mut vehicle.wheels {
+        w.slip_angle = slip_angle;
+    }
+    vehicle
+}
+
 /// Full throttle and full lock for 4 seconds: how much faster it got, and how
 /// far it turned, in degrees.
 fn turns(mut vehicle: Vehicle, shared_grip: f32, brake: f32) -> (f32, f32) {
@@ -1152,16 +1172,6 @@ fn turns(mut vehicle: Vehicle, shared_grip: f32, brake: f32) -> (f32, f32) {
 
 #[test]
 fn six_wheels_keep_their_drive_in_a_turn_where_grip_is_not_shared() {
-    let six = || {
-        let mut six = car();
-        for x in [-1.2, 1.2] {
-            six.wheels.push(Wheel {
-                at: Vector::new(x, -0.4, 0.0),
-                ..Wheel::default()
-            });
-        }
-        six
-    };
     let [shared, half, apart] = [1.0, 0.5, 0.0].map(|shared| turns(six(), shared, 0.0));
     let four = turns(car(), 0.0, 0.0);
     let text = format!("{shared:?} {half:?} {apart:?}, with four {four:?}");
@@ -1193,4 +1203,51 @@ fn shared_grip_changes_nothing_straight_ahead() {
         apart,
         "nonsense is the nearest that makes sense"
     );
+}
+
+#[test]
+fn three_rows_turn_better_with_tyres_that_give() {
+    let after = |angle| turns(soft(six(), angle), 0.0, 0.0);
+    let all @ [stiff, some, more] = [0.0, 3.0, 6.0].map(after);
+    assert!(some.1 > stiff.1 * 1.5 && more.1 > some.1, "{all:?}");
+    // It costs no speed.
+    assert!(more.0 > stiff.0 * 0.9, "{all:?}");
+}
+
+#[test]
+fn tyres_that_give_hold_as_well_where_it_stands() {
+    let creeps = |angle| {
+        let mut test = Test::new(soft(car(), angle));
+        // Pulled to its side, as on a slope of 20 degrees.
+        let weight = test.body().mass() * 9.81 * 20f32.to_radians().tan();
+        let from = test.at();
+        test.world.bodies[test.body].add_force(Vector::X * weight, true);
+        test.run(Controls::wheels(0.0, 0.0, 1.0), 300);
+        (test.at() - from).length()
+    };
+    let (stiff, gives) = (creeps(0.0), creeps(8.0));
+    assert!(
+        (gives - stiff).abs() < 0.005 && gives < 0.05,
+        "{stiff} {gives}"
+    );
+}
+
+#[test]
+fn tyres_that_give_roll_askew_under_a_push_to_the_side() {
+    // Half of what its grip of 1.2 holds.
+    let askew = |angle: f32| {
+        let mut test = Test::new(soft(car(), angle));
+        test.world.bodies[test.body].set_linvel(Vector::NEG_Z * 10.0, true);
+        let push = test.body().mass() * 9.81 * 0.6;
+        test.world.bodies[test.body].add_force(Vector::X * push, true);
+        test.run(Controls::wheels(0.2, 0.0, 0.0), 120);
+        let (turn, goes) = (*test.body().rotation(), test.body().linvel());
+        let own = turn.inverse() * goes;
+        own.x.atan2(-own.z).to_degrees()
+    };
+    let stiff = askew(0.0);
+    for angle in [4.0, 8.0] {
+        let more = askew(angle) - stiff;
+        assert!((more / angle - 0.5).abs() < 0.05, "{more} of {angle}");
+    }
 }

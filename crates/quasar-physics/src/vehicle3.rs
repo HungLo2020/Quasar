@@ -84,7 +84,8 @@ pub struct Setup {
     /// life, where one that slides sideways has little left to drive or brake
     /// with. At 0 it has all its grip for each. Vehicles with more than two
     /// rows of wheels need less than 1 to keep their drive in a turn, as some
-    /// of their wheels always slide. Tracks have
+    /// of their wheels always slide, and some
+    /// [`slip_angle`](Wheel::slip_angle) to turn well. Tracks have
     /// [`track_side_grip`](Self::track_side_grip).
     pub shared_grip: f32,
     /// How well tracks hold the ground sideways, of how well they hold it
@@ -226,6 +227,11 @@ pub struct Wheel {
     /// How well it holds the ground. 0.3 is ice, 1 a road, 2 a race car.
     /// The friction of the ground counts too; this is for 0.5, the usual one.
     pub grip: f32,
+    /// How far askew it rolls, in degrees, before it holds sideways with all
+    /// its grip. Real tyres need 3 to 10. With 0 it holds at once, like a
+    /// rail: then more than two rows of wheels hold each other back in a
+    /// turn. It holds a vehicle that stands just as well.
+    pub slip_angle: f32,
     /// Whether the engine turns it.
     pub drives: bool,
     /// How far steering turns it, in degrees. Negative turns it the other
@@ -248,6 +254,7 @@ impl Default for Wheel {
             spring: 1.6,
             damping: 0.5,
             grip: 1.2,
+            slip_angle: 0.0,
             drives: true,
             steers: 0.0,
             brakes: true,
@@ -280,6 +287,7 @@ impl Wheel {
             spring: at_least(self.spring, 0.1).min(20.0),
             damping: at_least(self.damping, 0.0).min(4.0),
             grip: at_least(self.grip, 0.0),
+            slip_angle: within(self.slip_angle, 0.0, 45.0),
             steers: within(self.steers, -89.0, 89.0),
             ..self
         }
@@ -381,6 +389,9 @@ struct Contact {
     run: f32,
     aside: Option<f32>,
     across: f32,
+    /// How fast it slides sideways for each push that way, see
+    /// [`Wheel::slip_angle`].
+    gives: f32,
     slip: f32,
 }
 
@@ -699,6 +710,11 @@ impl Vehicle {
         press(&mut contacts, &mut now, h);
         for c in &mut contacts {
             c.hold *= c.lift;
+            if c.hold > 0.0 && !on_tracks {
+                let rolls = (now.at(c.arm) - c.ground).dot(c.ahead).abs();
+                let askew = wheels[c.wheel].slip_angle.to_radians().tan();
+                c.gives = rolls * askew / c.hold;
+            }
             // Grip works on it higher up than where the wheels touch, or it
             // tips over like a toy.
             let high = (load.center - c.arm).dot(step.up) * (1.0 - setup.tipping);
@@ -896,6 +912,7 @@ impl Vehicle {
                 run: 0.0,
                 aside: None,
                 across: 0.0,
+                gives: 0.0,
                 slip: 0.0,
             });
         }
@@ -1201,7 +1218,8 @@ fn hold(contacts: &mut [Contact], now: &mut Moving, shared: f32) {
             let (old_brake, old_across) = (c.brake, c.across);
             let brake = c.brake - (off.dot(c.along) - c.run) / now.gives(c.arm, c.along);
             c.brake = brake.clamp(-c.most_brake, c.most_brake);
-            c.across -= off.dot(c.side) / now.gives(c.arm, c.side);
+            let slides = off.dot(c.side) + c.gives * c.across;
+            c.across -= slides / (now.gives(c.arm, c.side) + c.gives);
             if let Some(aside) = c.aside {
                 // The engine drags a track around by force: only what it
                 // leaves holds it sideways.

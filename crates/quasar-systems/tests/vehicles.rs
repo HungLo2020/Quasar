@@ -211,6 +211,26 @@ fn it_is_faster_in_a_turn_where_its_grip_is_not_shared() {
 }
 
 #[test]
+fn its_tyres_give_as_much_as_it_says() {
+    let sideways = |slip_angle| {
+        let mut app = app();
+        road(&mut app);
+        let rover = rover(&mut app, Transform::from_xyz(0.0, 0.8, 0.0));
+        let mut wheels = app.world_mut().query::<&mut Wheel>();
+        for mut wheel in wheels.iter_mut(app.world_mut()) {
+            wheel.slip_angle = slip_angle;
+        }
+        set(&mut app, rover, 0.5, 0.3, 0.0);
+        run(&mut app, 60);
+        let goes = app.world().get::<Velocity>(rover).unwrap().linear;
+        let own = place(&app, rover).rotation.inverse() * goes;
+        (own.x / own.z).atan().abs().to_degrees()
+    };
+    let (stiff, gives) = (sideways(0.0), sideways(10.0));
+    assert!((gives - stiff).abs() > 0.5, "{stiff} {gives}");
+}
+
+#[test]
 fn its_brakes_hold_it_on_a_slope() {
     let mut app = app();
     let tilt = Quat::from_rotation_x(20f32.to_radians());

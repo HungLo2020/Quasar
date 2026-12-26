@@ -55,7 +55,8 @@ pub struct Vehicle {
     /// Whether a wheel holds ahead and to the side with one grip: 1 as in
     /// life, where one that slides sideways has little left to drive or brake
     /// with. At 0 it has all its grip for each. Vehicles with more than two
-    /// rows of wheels need less than 1 to keep their drive in a turn. Does
+    /// rows of wheels need less than 1 to keep their drive in a turn, and
+    /// some [`slip_angle`](Wheel::slip_angle) to turn well. Does
     /// nothing for `tracks`.
     pub shared_grip: f32,
     /// It runs on tracks, like a tank: all wheels on a side turn together,
@@ -117,6 +118,11 @@ pub struct Wheel {
     pub damping: f32,
     /// How well it holds the ground. 0.3 is ice, 1 a road, 2 a race car.
     pub grip: f32,
+    /// How far askew it rolls, in degrees, before it holds sideways with all
+    /// its grip. Real tyres need 3 to 10. With 0 it holds at once, like a
+    /// rail: then more than two rows of wheels hold each other back in a
+    /// turn. It holds a vehicle that stands just as well.
+    pub slip_angle: f32,
     /// Whether the engine turns it.
     pub drives: bool,
     /// How far steering turns it, in degrees. Negative turns it the other
@@ -135,6 +141,7 @@ impl Default for Wheel {
             spring: 1.6,
             damping: 0.5,
             grip: 1.2,
+            slip_angle: 0.0,
             drives: true,
             steers: 0.0,
             brakes: true,
