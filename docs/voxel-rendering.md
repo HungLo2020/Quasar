@@ -410,8 +410,8 @@ use it:
 The texture needs the usage `TEXTURE_BINDING` and one sample. Making the pyramid costs about
 20 µs of processor time and one small compute step for each frame, whose cost on the graphics card
 grows with the size of the picture. Testing the clusters costs next to nothing. In a test on the
-far land above, a frame of our software driver went from 73 to 13 ms when everything beyond 150
-units was hidden. Measure on a weak card before you turn it on there.
+far land above, the pass went from 73 to 13 ms on our software driver when everything beyond 150
+units was hidden, and making the pyramid added about 6 ms. Measure on a weak card before you turn it on there.
 
 ### Distant terrain
 
