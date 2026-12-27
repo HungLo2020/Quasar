@@ -334,6 +334,61 @@ fn png_write_round_trips_rgba() {
     let image = Image::load_png(&path).unwrap();
     assert_eq!(image.rgba(), &pixels);
     assert!(write_png(&path, 2, 2, &pixels[..4]).is_err());
+    let bytes = encode_png(2, 2, &pixels).unwrap();
+    assert_eq!(bytes, std::fs::read(&path).unwrap());
+    assert!(encode_png(2, 2, &pixels[..4]).is_err());
+    assert!(encode_png(0, 2, &[]).is_err());
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn an_animated_png_is_its_still_picture() {
+    let still = [1, 2, 3, 4, 5, 6, 7, 8];
+    for separate in [false, true] {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_animated(2, 0).unwrap();
+        encoder.set_sep_def_img(separate).unwrap();
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&still).unwrap();
+        for frame in 0..1 + u8::from(separate) {
+            writer.write_image_data(&[90 + frame; 8]).unwrap();
+        }
+        writer.finish().unwrap();
+        let image = Image::decode_png(&bytes[..]).unwrap();
+        assert_eq!((image.width(), image.height()), (2, 1));
+        assert_eq!(image.rgba(), still);
+    }
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn how_large_a_png_may_be_is_up_to_the_game() {
+    let read = |bytes: &[u8], max_bytes| {
+        let options = PngOptions {
+            max_bytes,
+            ..PngOptions::default()
+        };
+        Image::decode_png_with(bytes, options)
+    };
+    let small = encode_png(2, 2, &[7; 16]).unwrap();
+    assert!(read(&small, 16).is_ok());
+    let error = read(&small, 15).unwrap_err().to_string();
+    assert!(error.contains("2x2") && error.contains("15"), "{error}");
+    // Just over 4096 x 4096.
+    let (width, height) = (16384, 1025);
+    let large = encode_png(width, height, &vec![9; (width * height * 4) as usize]).unwrap();
+    assert!(Image::decode_png(&large[..]).is_err());
+    let image = read(&large, 128 * 1024 * 1024).unwrap();
+    assert_eq!((image.width(), image.height()), (width, height));
+    // More than an image can be.
+    let mut wide = Vec::new();
+    let encoder = png::Encoder::new(&mut wide, 16385, 1);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[0; 16385]).unwrap();
+    writer.finish().unwrap();
+    assert!(read(&wide, usize::MAX).is_err());
 }
 
 #[test]
@@ -498,12 +553,19 @@ fn png_checksums_are_ignored_only_on_request() {
         chunks.push((good[at + 4..at + 8].to_vec(), at + 8 + length));
         at += length + 12;
     }
+    let ignoring = |file: &[u8]| {
+        let options = PngOptions {
+            ignore_checksums: true,
+            ..PngOptions::default()
+        };
+        Image::decode_png_with(file, options)
+    };
     for name in [b"IHDR", b"IDAT"] {
         let checksum = chunks.iter().find(|(n, _)| n == name).unwrap().1;
         let mut bad = good.clone();
         bad[checksum] ^= 0xff;
         assert!(Image::decode_png(&bad[..]).is_err());
-        let image = Image::decode_png_ignoring_checksums(&bad[..]).unwrap();
+        let image = ignoring(&bad[..]).unwrap();
         assert_eq!((image.width(), image.height()), (2, 1));
         assert_eq!(image.rgba(), [1, 2, 3, 4, 5, 6, 7, 8]);
     }
@@ -512,11 +574,11 @@ fn png_checksums_are_ignored_only_on_request() {
     let mut bad = good.clone();
     bad[pixels - 1] ^= 0xff;
     bad[pixels] ^= 0xff;
-    let image = Image::decode_png_ignoring_checksums(&bad[..]).unwrap();
+    let image = ignoring(&bad[..]).unwrap();
     assert_eq!(image.rgba(), [1, 2, 3, 4, 5, 6, 7, 8]);
     // What can't be read is still an error.
-    assert!(Image::decode_png_ignoring_checksums(&good[..pixels - 6]).is_err());
-    assert!(Image::decode_png_ignoring_checksums(&b"invalid"[..]).is_err());
+    assert!(ignoring(&good[..pixels - 6]).is_err());
+    assert!(ignoring(&b"invalid"[..]).is_err());
 }
 
 #[cfg(feature = "png")]

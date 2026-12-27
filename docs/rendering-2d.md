@@ -193,9 +193,19 @@ let pixels = renderer.render_to_image(&canvas, &textures)?; // RGBA, 320 x 180
 turn on `jpeg`, which includes it.
 
 `Image::load_png` and `Image::decode_png` refuse a file with a wrong checksum, because it
-is probably damaged. Some programs always write wrong ones. To open such files anyway, for
-example from a player's texture pack, use `Image::decode_png_ignoring_checksums`. If the
-file really is damaged, the picture may have wrong pixels.
+is probably damaged. They also refuse pictures over 64 MiB in memory, which is 4096 x 4096.
+Files from players, such as texture packs, may need more than that. `Image::decode_png_with`
+takes `PngOptions`:
+
+| Option | Effect |
+|---|---|
+| `ignore_checksums` | Opens files with wrong checksums, which some programs always write. If a file really is damaged, the picture may have wrong pixels |
+| `max_bytes` | The largest picture in memory, at 4 bytes a pixel. No side can be over 16384 |
+
+An animated PNG loads as its still picture.
+
+`write_png` saves RGBA pixels as a file, and `encode_png` returns the bytes of that file
+instead, to send them or store them elsewhere.
 
 For a window, create the renderer with `Renderer2D::for_window(window, size,
 options)`, call `present(&canvas, &textures)` every frame and `resize` when the

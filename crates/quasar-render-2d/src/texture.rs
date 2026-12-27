@@ -208,6 +208,29 @@ impl Textures {
     }
 }
 
+/// How [`Image::decode_png_with`] reads a file.
+#[cfg(feature = "png")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PngOptions {
+    /// Whether to read files with wrong checksums, which some programs write.
+    /// A damaged picture may then load with wrong pixels. Off by default.
+    pub ignore_checksums: bool,
+    /// How large the picture may be in memory, with 4 bytes a pixel. A file of
+    /// a few kilobytes can ask for all of it. The default is 64 MiB, which is
+    /// 4096 x 4096. No side can be over 16384, which is the most that graphics
+    /// cards commonly take.
+    pub max_bytes: usize,
+}
+#[cfg(feature = "png")]
+impl Default for PngOptions {
+    fn default() -> Self {
+        Self {
+            ignore_checksums: false,
+            max_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
 #[cfg(feature = "png")]
 impl Image {
     /// Decodes a picture: a PNG and, with the feature `pictures`, whatever
@@ -229,20 +252,29 @@ impl Image {
         Self::decode(&bytes).map_err(|e| named(&e))
     }
     /// Bounded CPU decode of PNG RGB/RGBA/grayscale/indexed images to RGBA8.
-    /// No graphics device is required. Both decoder and output have 64 MiB caps.
-    /// Fails if a checksum in the file is wrong.
+    /// No graphics device is required. Of an animated PNG it is the still
+    /// picture that programs without animations show. Limits are those of
+    /// [`PngOptions::default`].
     pub fn decode_png(reader: impl std::io::Read) -> Result<Self> {
-        Self::read_png(png::Decoder::new(reader))
+        Self::decode_png_with(reader, PngOptions::default())
     }
-    /// [`decode_png`](Self::decode_png) for files from elsewhere, such as
-    /// players' mods, that some programs write with wrong checksums. It
-    /// doesn't check them, so a damaged picture may load with wrong pixels.
-    pub fn decode_png_ignoring_checksums(reader: impl std::io::Read) -> Result<Self> {
+    /// [`decode_png`](Self::decode_png) for files that need something else,
+    /// such as those of players.
+    ///
+    /// ```
+    /// # use quasar_render_2d::{Image, PngOptions, encode_png};
+    /// # let file = encode_png(1, 1, &[255; 4])?;
+    /// let options = PngOptions {
+    ///     ignore_checksums: true,
+    ///     max_bytes: 256 * 1024 * 1024,
+    /// };
+    /// let image = Image::decode_png_with(&file[..], options)?;
+    /// # assert_eq!(image.rgba(), [255; 4]);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn decode_png_with(reader: impl std::io::Read, options: PngOptions) -> Result<Self> {
         let mut decoder = png::Decoder::new(reader);
-        decoder.ignore_checksums(true);
-        Self::read_png(decoder)
-    }
-    fn read_png(mut decoder: png::Decoder<impl std::io::Read>) -> Result<Self> {
+        decoder.ignore_checksums(options.ignore_checksums);
         decoder.set_limits(png::Limits {
             bytes: 64 * 1024 * 1024,
         });
@@ -256,14 +288,12 @@ impl Image {
             || info.height == 0
             || info.width > 16384
             || info.height > 16384
-            || bytes > 64 * 1024 * 1024
+            || bytes > options.max_bytes as u64
         {
-            return Err(invalid("PNG exceeds image bounds or 64 MiB decoded limit"));
-        }
-        if info.animation_control.is_some() {
-            return Err(invalid(
-                "APNG is not supported; use an explicit sprite atlas animation",
-            ));
+            return Err(invalid(format!(
+                "a PNG of {}x{} is over the limit of 16384 a side or {} bytes decoded",
+                info.width, info.height, options.max_bytes
+            )));
         }
         let mut buffer = vec![0; reader.output_buffer_size()];
         let frame = reader
@@ -271,7 +301,10 @@ impl Image {
             .map_err(|e| invalid(format!("PNG pixels: {e}")))?;
         let source = &buffer[..frame.buffer_size()];
         let rgba = match frame.color_type {
-            png::ColorType::Rgba => source.to_vec(),
+            png::ColorType::Rgba => {
+                buffer.truncate(frame.buffer_size());
+                buffer
+            }
             png::ColorType::Rgb => source
                 .as_chunks::<3>()
                 .0
@@ -297,6 +330,7 @@ impl Image {
 }
 
 /// Saves tightly packed, top-to-bottom RGBA8 pixels without a graphics device.
+/// [`encode_png`] into a file.
 #[cfg(feature = "png")]
 pub fn write_png(
     path: impl AsRef<std::path::Path>,
@@ -304,6 +338,15 @@ pub fn write_png(
     height: u32,
     rgba: &[u8],
 ) -> Result<()> {
+    let bytes = encode_png(width, height, rgba)?;
+    std::fs::write(path.as_ref(), bytes)
+        .map_err(|e| invalid(format!("{}: {e}", path.as_ref().display())))
+}
+
+/// The bytes of a PNG file of tightly packed, top-to-bottom RGBA8 pixels, for
+/// what is sent or stored elsewhere. Needs no graphics device.
+#[cfg(feature = "png")]
+pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
     if width == 0 || height == 0 || width > 16384 || height > 16384 {
         return Err(invalid("PNG dimensions must be 1..16384"));
     }
@@ -311,10 +354,8 @@ pub fn write_png(
     if rgba.len() as u64 != expected {
         return Err(invalid("RGBA length does not match PNG dimensions"));
     }
-    let file = std::fs::File::create(path.as_ref())
-        .map_err(|e| invalid(format!("{}: {e}", path.as_ref().display())))?;
-    let mut file = std::io::BufWriter::new(file);
-    let mut encoder = png::Encoder::new(&mut file, width, height);
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder
@@ -324,7 +365,7 @@ pub fn write_png(
             writer.finish()
         })
         .map_err(|e| invalid(format!("PNG write: {e}")))?;
-    std::io::Write::flush(&mut file).map_err(|e| invalid(format!("PNG write: {e}")))
+    Ok(bytes)
 }
 
 #[cfg(feature = "assets")]
