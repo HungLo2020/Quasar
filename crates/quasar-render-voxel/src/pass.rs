@@ -217,6 +217,12 @@ pub struct VoxelGeometryPass {
     ///
     /// [`VoxelPassOptions::face_groups`]: crate::VoxelPassOptions::face_groups
     pub face_groups: bool,
+    /// Of translucent chunks draw only the quads that face the camera, where the
+    /// game [said](VoxelRenderer::set_translucent_facing) which those are, in
+    /// layers whose program culls back faces. `false` by default. For passes
+    /// from the camera that the chunks' orders were made for, and not for shadow
+    /// maps.
+    pub translucent_facing: bool,
     /// Leave out the [clusters](crate::EncodedLayer::clusters) of each chunk that
     /// are outside this pass's view, and with [`face_groups`](Self::face_groups)
     /// those that face away from its camera, in layers whose program culls back
@@ -267,6 +273,7 @@ impl VoxelGeometryPass {
             sequence: None,
             face_order: VoxelFace::ALL,
             face_groups: true,
+            translucent_facing: false,
             cull: None,
             occluders: None,
             quad_indices: QuadIndices::default(),
@@ -322,6 +329,9 @@ pub(crate) struct Programs<'a> {
     /// away are left out then.
     pub(crate) culls: Option<Culls>,
     pub(crate) turns_away: Vec<bool>,
+    /// For each one whether it draws only the part of translucent chunks that
+    /// [faces](crate::upload::ChunkData::facing) the camera.
+    pub(crate) only_facing: Vec<bool>,
     /// For each one whether its draws may change places.
     pub(crate) any_order: Vec<bool>,
 }
@@ -346,6 +356,8 @@ impl<'a> Programs<'a> {
             Some(_) => vec![false; all.len()],
             None => turns_away.clone(),
         };
+        let culls_back = all.iter().map(|p| p.program.cull == Some(Face::Back));
+        let only_facing = culls_back.map(|c| c && pass.translucent_facing).collect();
         let any_order = all.iter().map(|p| p.program.any_order).collect();
         let mut layers = FxHashMap::default();
         let mut variants: FxHashMap<_, _> = pass
@@ -368,6 +380,7 @@ impl<'a> Programs<'a> {
             skips_facing,
             culls,
             turns_away,
+            only_facing,
             any_order,
         }
     }
@@ -437,6 +450,15 @@ impl PassProgram<'_> {
             p.front_face,
             p.any_order,
         )
+    }
+}
+
+fn chunk_of(record: &DrawRecord) -> ChunkKey {
+    let key = &record.key;
+    ChunkKey {
+        grid: key.grid,
+        chunk: key.chunk,
+        level: key.level,
     }
 }
 
@@ -790,7 +812,13 @@ impl VoxelRenderer {
             }
             for (_, program, r) in visible {
                 if layer == Layer::Translucent {
-                    runs.push(program, r);
+                    if programs.only_facing[program]
+                        && let Some(chunk) = self.chunks.get(&chunk_of(r))
+                    {
+                        runs.push(program, &chunk.facing(r));
+                    } else {
+                        runs.push(program, r);
+                    }
                 } else {
                     let class = class_code(layer, r.key.variant);
                     runs.push_loose(class, program, r);
@@ -820,10 +848,7 @@ impl VoxelRenderer {
         order: &[u32],
     ) -> GraphicsResult<bool> {
         let custom_words = self.custom.as_ref().map(|f| f.words_per_quad as u64);
-        let Some(data) = self.chunks.get_mut(&key) else {
-            return Ok(false);
-        };
-        let Some(t) = data.translucent.iter_mut().find(|t| t.variant == variant) else {
+        let Some(t) = self.translucent(key, variant) else {
             return Ok(false);
         };
         let per = match t.stream {
@@ -844,6 +869,10 @@ impl VoxelRenderer {
         t.order = order.to_vec();
         t.fixed = true;
         t.stale = true;
+        let counted = t.facing.take().is_some();
+        if counted {
+            self.changes.push(key);
+        }
         self.stale_orders.push(key);
         Ok(true)
     }

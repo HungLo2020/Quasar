@@ -611,7 +611,8 @@ fn kept_passes_skip_what_turns_away_as_things_move() {
 }
 
 /// A renderer whose quads are a position and a colour for programs that want
-/// it, so that a test can put geometry anywhere.
+/// it, so that a test can put geometry anywhere. With an alpha of 2 they are
+/// turned around, towards [`camera`].
 fn flat_renderer(gpu: &Gpu, cull: CullMode) -> VoxelRenderer {
     flat_renderer_of(gpu, cull, VoxelRendererConfig::default().page_bytes)
 }
@@ -626,8 +627,10 @@ fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
         bitcast<f32>(geometry[base + 2u]),
     );
     var corners = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(4.0, 0.0), vec2(4.0, 4.0), vec2(0.0, 4.0));
-    var out = place(instance, least + vec3(corners[corner], 0.0), vec3(0.0, 0.0, -1.0));
-    out.custom = unpack4x8unorm(geometry[base + 3u]);
+    let color = geometry[base + 3u];
+    let turned = select(corner, 3u - corner, (color >> 24u) == 2u);
+    var out = place(instance, least + vec3(corners[turned], 0.0), vec3(0.0, 0.0, -1.0));
+    out.custom = unpack4x8unorm(color);
     return out;
 }
 "#;
@@ -2575,4 +2578,171 @@ fn hidden_clusters_leave_no_trace() {
         }
     }
     assert!(drawn * 10 < whole * 9, "{drawn} of {whole}");
+}
+
+/// Where the game says which quads of a chunk face the camera, a pass draws only
+/// those, and nobody sees a difference. A pass that doesn't ask draws all.
+#[test]
+#[ignore = "requires Vulkan"]
+fn translucent_quads_that_face_away_are_left_out() {
+    const CHUNKS: i32 = 24;
+    const QUADS: u32 = 10;
+    let gpu = Gpu::headless().unwrap();
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let mut renderer = flat_renderer(&gpu, CullMode::Auto);
+    let mut some = 411u32;
+    let mut random = move |below: u32| {
+        some = some.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (some >> 16) % below
+    };
+    let chunk = |at: i32| ChunkKey::new(GRID, IVec3::new(at, 0, 0));
+    // Which quads of each variant show the camera their backs.
+    let mut away = vec![[[false; QUADS as usize]; 2]; CHUNKS as usize];
+    let program = VoxelProgram {
+        cull: Some(Face::Back),
+        depth_write: false,
+        blend: vec![Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING)],
+        ..VoxelProgram::wgsl(
+            "@fragment fn fs_program(in: VertexOutput) -> @location(0) vec4<f32> \
+             { return vec4(in.custom.rgb, 0.5); }",
+        )
+    };
+    let mut pass = VoxelGeometryPass::new("", camera());
+    pass.shading = unlit();
+    pass.targets = vec![target(&color, Some([0.0; 4]))];
+    pass.layers[2] = Some(program.clone());
+    let steps = (0..CHUNKS).map(|at| DrawStep {
+        chunk: chunk(at),
+        layer: Layer::Translucent,
+        variants: VariantSet::ALL,
+    });
+    let steps: Arc<[DrawStep]> = steps.collect();
+    let order: Arc<[ChunkKey]> = (0..CHUNKS).map(chunk).collect();
+    // How many triangles all of them have.
+    let all = (CHUNKS as u32 * 2 * QUADS * 2) as usize;
+    let mut left_out = 0;
+    for round in 0..60 {
+        for at in 0..CHUNKS {
+            let is_new = round == 0 || random(8) == 0;
+            if is_new {
+                let layers = [0u8, 1].map(|variant| {
+                    let mut words = Vec::new();
+                    for away in &mut away[at as usize][usize::from(variant)] {
+                        *away = random(2) == 0;
+                        let place = [(); 2].map(|()| random(24) as f32 / 2.0 - 1.0);
+                        words.extend([place[0], place[1], 4.0].map(f32::to_bits));
+                        let [r, g, b] = [(); 3].map(|()| random(100) as u8);
+                        let alpha = 2 - u8::from(*away);
+                        words.push(u32::from_le_bytes([r, g, b, alpha]));
+                    }
+                    let (min, max) = (Vec3::splat(-4.0), Vec3::splat(16.0));
+                    EncodedLayer::new(Layer::Translucent, words, QUADS, min, max)
+                        .with_variant(variant)
+                });
+                let place = ChunkPlacement::new(IVec3::ZERO);
+                renderer
+                    .upload_encoded(&gpu, chunk(at), place, &layers)
+                    .unwrap();
+            }
+            for variant in [0u8, 1] {
+                if !is_new && random(3) > 0 {
+                    continue;
+                }
+                // Those that face the camera come first.
+                let away = &away[at as usize][usize::from(variant)];
+                let mut order: Vec<u32> = (0..QUADS).collect();
+                for i in 0..QUADS {
+                    order.swap(i as usize, random(QUADS) as usize);
+                }
+                order.sort_by_key(|i| away[*i as usize]);
+                let count = away.iter().filter(|away| !**away).count() as u32;
+                assert!(
+                    renderer
+                        .set_translucent_variant_order(chunk(at), variant, &order)
+                        .unwrap()
+                );
+                assert!(
+                    renderer
+                        .set_translucent_facing(chunk(at), variant, count)
+                        .unwrap()
+                );
+            }
+        }
+        let mut shown = Vec::new();
+        let listings = [
+            (None, None),
+            (Some(order.clone()), None),
+            (None, Some(steps.clone())),
+        ];
+        for (i, (order, sequence)) in listings.into_iter().enumerate() {
+            (pass.order, pass.sequence) = (order, sequence);
+            for cull in [None, Some(CullMode::Auto), Some(CullMode::Cpu)] {
+                pass.cull = cull;
+                for (facing, label) in [
+                    (false, "all".to_string()),
+                    (true, "kept".to_string()),
+                    (true, format!("new {round}")),
+                ] {
+                    pass.translucent_facing = facing;
+                    pass.label = format!("{label} {i} {cull:?}");
+                    let stats = run(&gpu, &mut renderer, &pass);
+                    let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+                    if facing {
+                        assert!(stats.triangles < all, "{round} {}", pass.label);
+                        left_out += all - stats.triangles;
+                    } else {
+                        assert_eq!(stats.triangles, all, "{round} {}", pass.label);
+                    }
+                    shown.push((i, rgba));
+                }
+            }
+        }
+        // Chunks far to near may come in another order than listed.
+        for (i, rgba) in &shown {
+            let first = shown.iter().find(|(first, _)| first.min(&1) == i.min(&1));
+            assert!(rgba == &first.unwrap().1, "{round} {i}");
+        }
+        assert_ne!(pixel(&shown[0].1, 32, 32), [0; 4]);
+    }
+    assert!(left_out > 100 * all, "{left_out}");
+
+    // A pass that shows both sides draws all.
+    pass.translucent_facing = true;
+    pass.layers[2].as_mut().unwrap().cull = None;
+    assert_eq!(run(&gpu, &mut renderer, &pass).triangles, all);
+    pass.layers[2] = Some(program);
+    // Nothing of a chunk is seen, and then all of it again with a new order.
+    pass.sequence = None;
+    pass.cull = None;
+    pass.order = Some([chunk(0)].into());
+    let order: Vec<u32> = (0..QUADS).collect();
+    for variant in [0, 1] {
+        assert!(
+            renderer
+                .set_translucent_facing(chunk(0), variant, 0)
+                .unwrap()
+        );
+    }
+    assert_eq!(run(&gpu, &mut renderer, &pass).triangles, 0);
+    for variant in [0, 1] {
+        renderer
+            .set_translucent_variant_order(chunk(0), variant, &order)
+            .unwrap();
+    }
+    let whole = run(&gpu, &mut renderer, &pass).triangles;
+    assert_eq!(whole, 4 * QUADS as usize);
+    // What makes no sense.
+    assert!(
+        renderer
+            .set_translucent_facing(chunk(0), 0, QUADS + 1)
+            .is_err()
+    );
+    assert!(!renderer.set_translucent_facing(chunk(0), 7, 1).unwrap());
+    assert!(!renderer.set_translucent_facing(chunk(-1), 0, 1).unwrap());
+    let layer = square(Layer::Translucent, 0);
+    let place = ChunkPlacement::new(IVec3::ZERO);
+    renderer
+        .upload_encoded(&gpu, chunk(0), place, &[layer])
+        .unwrap();
+    assert_eq!(run(&gpu, &mut renderer, &pass).triangles, 2);
 }

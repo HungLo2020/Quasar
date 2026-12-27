@@ -413,6 +413,33 @@ grows with the size of the picture. Testing the clusters costs next to nothing. 
 far land above, the pass went from 73 to 13 ms on our software driver when everything beyond 150
 units was hidden, and making the pyramid added about 6 ms. Measure on a weak card before you turn it on there.
 
+#### Leave out the backs of see-through quads
+
+The translucent quads of a chunk are in one order, far to near, so they can't be split by direction
+as those of solid blocks are. If you set that order yourself, put the quads that face the camera
+first and say how many they are:
+
+<!-- sample: let mut pass: quasar_render_voxel::VoxelGeometryPass = todo!();
+let mut renderer: quasar_render_voxel::VoxelRenderer = todo!();
+let (chunk, order, facing): (quasar_render_voxel::ChunkKey, Vec<u32>, u32) = todo!(); -->
+```rust
+// Those that face the camera, far to near, and then the others in any order.
+renderer.set_translucent_order(chunk, &order)?;
+// Variant 0 of the layer.
+renderer.set_translucent_facing(chunk, 0, facing)?;
+
+pass.translucent_facing = true;
+```
+
+Layers whose program culls back faces then draw only the first ones, and the picture is the same.
+Say it again whenever the camera crosses the plane of a quad: a new order forgets the number, and
+without one all quads are drawn. Leave `translucent_facing` off in passes from another camera, such as a
+shadow map, and don't put the others last if a pass blends both sides of the quads.
+
+It pays where the vertex program is large and there is much glass. On our software driver, a million quads of
+which half faced away took about 40% less time for a frame, and preparing the pass took as long as before.
+The orders that Quasar sorts itself don't have this.
+
 ### Distant terrain
 
 `FarTerrain` draws the ground beyond the loaded chunks as coarse tiles that double in size

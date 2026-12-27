@@ -255,8 +255,21 @@ impl VoxelRenderer {
     fn finish_chunk(&mut self, key: ChunkKey, mut data: ChunkData) {
         self.draw_version += 1;
         self.changes.push(key);
-        let clusters = std::mem::take(&mut data.new_clusters);
+        let mut clusters = std::mem::take(&mut data.new_clusters);
+        for t in &mut data.translucent {
+            let is_own = |r: &&DrawRecord| {
+                let key = (r.key.layer, r.key.stream, r.key.variant);
+                key == (Layer::Translucent, t.stream, t.variant)
+            };
+            if let Some(record) = data.records.iter().find(is_own) {
+                t.facing_cluster = clusters.len() as u32;
+                clusters.push(clusters[record.first_cluster as usize]);
+            }
+        }
         let first = self.clusters.add(&clusters);
+        for t in &mut data.translucent {
+            t.facing_cluster += first;
+        }
         data.clusters = (first, clusters.len());
         for r in &mut data.records {
             r.first_cluster += first;
@@ -454,6 +467,8 @@ impl VoxelRenderer {
                 allocation,
                 fixed,
                 stale: false,
+                facing: None,
+                facing_cluster: 0,
             });
         } else {
             self.insert_groups(
@@ -603,6 +618,8 @@ impl VoxelRenderer {
                             allocation,
                             fixed: false,
                             stale: false,
+                            facing: None,
+                            facing_cluster: 0,
                         });
                     }
                 }

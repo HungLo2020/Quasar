@@ -47,6 +47,7 @@ struct ListedFrom {
     skips_facing: Vec<bool>,
     culls: Option<Culls>,
     turns_away: Vec<bool>,
+    only_facing: Vec<bool>,
     any_order: Vec<bool>,
 }
 
@@ -60,6 +61,7 @@ impl ListedFrom {
         self.skips_facing.clone_from(&programs.skips_facing);
         self.culls = programs.culls;
         self.turns_away.clone_from(&programs.turns_away);
+        self.only_facing.clone_from(&programs.only_facing);
         self.any_order.clone_from(&programs.any_order);
     }
 
@@ -78,6 +80,7 @@ impl ListedFrom {
             && self.skips_facing == programs.skips_facing
             && self.culls == programs.culls
             && self.turns_away == programs.turns_away
+            && self.only_facing == programs.only_facing
             && self.any_order == programs.any_order
             && self.layers == programs.layers
             && self.variants == programs.variants
@@ -438,7 +441,12 @@ impl VoxelRenderer {
                             continue;
                         };
                         for r in faces.sort(class.records(chunk)) {
-                            if !programs.skips_facing[program] || looking.sees(self, r) {
+                            if programs.skips_facing[program] && !looking.sees(self, r) {
+                                continue;
+                            }
+                            if programs.only_facing[program] {
+                                patch.put(place, program, &chunk.facing(r))?;
+                            } else {
                                 patch.put(place, program, r)?;
                             }
                         }
@@ -487,6 +495,13 @@ impl VoxelRenderer {
                     if programs.skips_facing[program] && !looking.sees(self, r) {
                         continue;
                     }
+                    let facing;
+                    let r = if programs.only_facing[program] {
+                        facing = chunk.facing(r);
+                        &facing
+                    } else {
+                        r
+                    };
                     if programs.any_order[program] {
                         runs.push_loose(place, program, r);
                     } else {

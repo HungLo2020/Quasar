@@ -106,6 +106,10 @@ impl Clusters {
         self.free[size].push(first);
     }
 
+    pub fn change(&mut self, at: u32) -> &mut Row {
+        self.rows.change(at)
+    }
+
     pub fn all_changed(&mut self) {
         self.rows.all_changed();
     }

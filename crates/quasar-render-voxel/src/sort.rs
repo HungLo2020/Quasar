@@ -1,11 +1,12 @@
 //! Translucent quads, sorted again when the camera moves past them.
 use crate::grids::{GridSlot, region_base, region_of};
+use crate::upload::ChunkData;
 use crate::{ChunkKey, VoxelRenderer};
-use quasar_frame::StagingBatch;
+use quasar_frame::{GraphicsResult, StagingBatch, error};
 use quasar_math::DVec3;
 use quasar_voxel::Layer;
 use quasar_voxel_mesh::{PlaneSorter, SortKey};
-use quasar_voxel_view::PageAllocation;
+use quasar_voxel_view::{DrawRecord, PageAllocation};
 
 pub(crate) struct Translucent {
     pub(crate) stream: u8,
@@ -22,9 +23,79 @@ pub(crate) struct Translucent {
     pub(crate) fixed: bool,
     /// `order` has yet to go to the GPU.
     pub(crate) stale: bool,
+    /// How many of `order`, from the start, face the camera, if the game said it
+    /// ([`VoxelRenderer::set_translucent_facing`]).
+    pub(crate) facing: Option<u32>,
+    /// The cluster of those. No record has it.
+    pub(crate) facing_cluster: u32,
+}
+
+impl Translucent {
+    /// The part of the layer's record that faces the camera.
+    fn facing(&self, record: &DrawRecord) -> Option<DrawRecord> {
+        Some(DrawRecord {
+            count: self.facing?,
+            first_cluster: self.facing_cluster,
+            ..*record
+        })
+    }
+}
+
+impl ChunkData {
+    /// What to draw of `record` where only what faces the camera is wanted.
+    pub(crate) fn facing(&self, record: &DrawRecord) -> DrawRecord {
+        let key = &record.key;
+        let is = |t: &&Translucent| (t.stream, t.variant) == (key.stream, key.variant);
+        let own = match key.layer {
+            Layer::Translucent => self.translucent.iter().find(is),
+            _ => None,
+        };
+        own.and_then(|t| t.facing(record)).unwrap_or(*record)
+    }
 }
 
 impl VoxelRenderer {
+    /// Says that the first `quads` of the order that the game
+    /// [set](Self::set_translucent_order) for a chunk face its camera, and that
+    /// the others show it their backs. Passes with
+    /// [`translucent_facing`](crate::VoxelGeometryPass::translucent_facing) draw only the
+    /// first ones then. A new order or a new upload of the chunk forgets it.
+    /// Returns `false` when the chunk has no translucent quads of `variant`.
+    pub fn set_translucent_facing(
+        &mut self,
+        key: ChunkKey,
+        variant: u8,
+        quads: u32,
+    ) -> GraphicsResult<bool> {
+        let Some(t) = self.translucent(key, variant) else {
+            return Ok(false);
+        };
+        if !t.fixed {
+            return Err(error(
+                "set_translucent_facing: set the order of the quads first",
+            ));
+        }
+        if quads as usize > t.order.len() {
+            return Err(error(format!(
+                "set_translucent_facing: {quads} of {} quads",
+                t.order.len()
+            )));
+        }
+        if t.facing != Some(quads) {
+            t.facing = Some(quads);
+            let cluster = t.facing_cluster;
+            // It faces any way, so its count is all of the word.
+            self.clusters.change(cluster)[7] = quads;
+            self.changes.push(key);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn translucent(&mut self, key: ChunkKey, variant: u8) -> Option<&mut Translucent> {
+        let translucent = &mut self.chunks.get_mut(&key)?.translucent;
+        translucent.iter_mut().find(|t| t.variant == variant)
+    }
+
     /// The chunks with translucent geometry and the box around it, in its
     /// grid's voxel space, in a stable order.
     pub fn translucent_chunks(&self) -> impl Iterator<Item = (ChunkKey, [DVec3; 2])> {
