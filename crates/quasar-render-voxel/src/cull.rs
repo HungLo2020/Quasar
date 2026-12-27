@@ -4,7 +4,7 @@ use crate::batch::{ARGS_BYTES, Args, Run, Runs};
 use crate::frame::f32_bytes;
 use crate::rows::{Row, Rows};
 use crate::{FaceGroup, STREAM_SMOOTH, VoxelCamera, VoxelRenderer, VoxelStats};
-use quasar_frame::{Gpu, GraphicsResult, StagingBatch, bind_entries};
+use quasar_frame::{FurthestDepth, Gpu, GraphicsResult, StagingBatch, TextureDesc, bind_entries};
 use quasar_math::{DVec3, Frustum, Mat4, Vec3, Vec4};
 use quasar_voxel::Face;
 use quasar_voxel_view::DrawIndexedIndirect;
@@ -13,13 +13,28 @@ use std::sync::Arc;
 use vulkanic_gal::util::DeviceExt;
 use vulkanic_gal::*;
 
-/// The six planes, the eye and the counts, as `Sight` in `cull.wgsl`.
-const SIGHT_BYTES: u64 = 6 * 16 + 16 + 16;
+/// `Sight` in `cull.wgsl`: the six planes, the eye, the counts, and a matrix
+/// and a size for the occluders.
+const SIGHT_BYTES: u64 = 6 * 16 + 16 + 16 + 64 + 16;
+/// In the counts: `HIDDEN`, `REVERSED` and `SAME` in `cull.wgsl`.
+const HIDDEN: u32 = 1;
+const REVERSED: u32 = 2;
+const SAME: u32 = 4;
 /// What a cluster is, above its count.
 const KIND: u32 = 29;
 const SMOOTH: u32 = 7;
 /// In [`Slots::starts`]: the draw's program culls back faces.
 const FACING: u32 = 1 << 31;
+
+/// What can hide geometry from a [`VoxelGeometryPass`](crate::VoxelGeometryPass::occluders):
+/// a depth picture, and the camera that it was taken with.
+#[derive(Clone, Debug)]
+pub struct Occluders {
+    /// From a [`DepthPyramid`](quasar_frame::DepthPyramid).
+    pub depth: FurthestDepth,
+    /// The camera at the time, whose picture filled the whole depth texture.
+    pub camera: VoxelCamera,
+}
 
 /// How the clusters of a list of draws are culled.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,6 +125,16 @@ pub(crate) struct Sight {
     /// back faces.
     pub skips_facing: bool,
     origin: DVec3,
+    behind: Option<Behind>,
+}
+
+/// The [`Occluders`] of a pass, with what the shader needs of them.
+struct Behind {
+    /// From here to their picture.
+    into: Mat4,
+    size: [u32; 2],
+    how: u32,
+    view: TextureView,
 }
 
 /// The draws that are left of a list, and if the GPU culls it, what does that
@@ -123,14 +148,37 @@ impl Sight {
             eye: camera.eye(),
             skips_facing,
             origin: camera.position,
+            behind: None,
         }
+    }
+
+    /// Leaves out what is hidden behind `occluders`, if the GPU does it.
+    pub fn behind(mut self, camera: &VoxelCamera, occluders: &Occluders) -> Self {
+        let (depth, from) = (&occluders.depth, &occluders.camera);
+        let moved = (camera.position - from.position).as_vec3();
+        let into = from.relative_view_projection();
+        let is_same = moved == Vec3::ZERO && into == camera.relative_view_projection();
+        let flag = |is: bool, flag| if is { flag } else { 0 };
+        self.behind = Some(Behind {
+            into: into * Mat4::from_translation(moved),
+            size: depth.size,
+            how: HIDDEN | flag(depth.reversed, REVERSED) | flag(is_same, SAME),
+            view: depth.view.clone(),
+        });
+        self
     }
 
     fn bytes(&self, draws: u32) -> Vec<u8> {
         let mut bytes = f32_bytes(self.frustum.planes().iter().flat_map(Vec4::to_array));
         bytes.extend(f32_bytes(self.eye.to_array()));
-        let info = [draws, u32::from(self.skips_facing), 0, 0];
+        let behind = self.behind.as_ref();
+        let how = behind.map_or(0, |b| b.how);
+        let info = [draws, u32::from(self.skips_facing), how, 0];
         bytes.extend(info.map(u32::to_ne_bytes).as_flattened());
+        let into = behind.map_or(Mat4::IDENTITY, |b| b.into);
+        bytes.extend(f32_bytes(into.to_cols_array()));
+        let [width, height] = behind.map_or([1, 1], |b| b.size).map(|s| s as f32);
+        bytes.extend(f32_bytes([width, height, 0.0, 0.0]));
         debug_assert_eq!(bytes.len() as u64, SIGHT_BYTES);
         bytes
     }
@@ -210,6 +258,8 @@ pub(crate) struct Culler {
     layout: BindGroupLayout,
     pipeline: ComputePipeline,
     sight: Buffer,
+    /// Bound where a pass has no occluders.
+    nothing: TextureView,
 }
 
 /// What a pass culls before it draws.
@@ -244,6 +294,16 @@ impl Culler {
                     read(4),
                     entry(5, BufferBindingType::Uniform),
                     entry(6, write),
+                    BindGroupLayoutEntry {
+                        binding: 7,
+                        visibility: ShaderStages::COMPUTE,
+                        ty: BindingType::Texture {
+                            sample_type: TextureSampleType::Float { filterable: false },
+                            view_dimension: TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
                 ],
             });
         let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
@@ -271,10 +331,13 @@ impl Culler {
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let nothing = TextureDesc::new("nothing", TextureFormat::R32Float, (1, 1));
+        let nothing = nothing.create(&gpu.device)?;
         Ok(Self {
             layout,
             pipeline,
             sight,
+            nothing: nothing.create_view(&Default::default()),
         })
     }
 
@@ -394,6 +457,8 @@ impl VoxelRenderer {
         clusters.rows.upload(uploads, cluster_buffer);
         let draws = runs.args().len() as u32;
         uploads.write(&self.culler.sight, 0, &sight.bytes(draws));
+        let behind = sight.behind.as_ref().map(|b| &b.view);
+        let behind = behind.unwrap_or(&self.culler.nothing);
         let group = gpu.device.create_bind_group(&BindGroupDescriptor {
             label: Some("voxel cull"),
             layout: &self.culler.layout,
@@ -405,6 +470,7 @@ impl VoxelRenderer {
                 (4, self.views.now().grids.binding()),
                 (5, self.culler.sight.as_entire_binding()),
                 (6, args.buffer.as_entire_binding()),
+                (7, BindingResource::TextureView(behind)),
             ]),
         });
         Ok(Some((Culling { group, draws }, args)))

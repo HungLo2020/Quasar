@@ -376,6 +376,43 @@ few clusters between visible ones can still be drawn. Leave `cull` off in a pass
 program moves the geometry out of the boxes. `VoxelStats::clusters_culled` counts what the
 processor left out. What the graphics card leaves out isn't counted.
 
+#### Leave out what is hidden
+
+Where the graphics card culls, a pass can also leave out clusters that are behind something
+nearer. Give it the depth that is there already, for example of the near land, as a `DepthPyramid`:
+
+<!-- sample: let mut pass: quasar_render_voxel::VoxelGeometryPass = todo!();
+let (gpu, mut encoder, depth): (&quasar_frame::Gpu, quasar::gal::CommandEncoder, quasar::gal::TextureView) = todo!(); -->
+```rust
+use quasar_frame::DepthPyramid;
+use quasar_render_voxel::{CullMode, Occluders};
+
+// Once. `true` if your larger depths are nearer.
+let mut pyramid = DepthPyramid::new(gpu, false)?;
+
+// In each frame, after the near land is drawn and before the far land.
+pass.cull = Some(CullMode::Auto);
+pass.occluders = Some(Occluders {
+    depth: pyramid.make(gpu, &mut encoder, &depth)?,
+    camera: pass.camera,
+});
+```
+
+`camera` is the one that the depth was drawn with, over the whole texture. There are two ways to
+use it:
+
+- **This frame's depth**, as above. The picture stays the same.
+- **The last frame's depth**, with the last frame's camera. Land then hides land of the same pass
+  too, so more is left out. But what comes out from behind something shows one frame late, and
+  where only a gap thinner than a pixel showed it, it can be missing for a frame. What the last
+  frame didn't have in its picture is always drawn.
+
+The texture needs the usage `TEXTURE_BINDING` and one sample. Making the pyramid costs about
+20 µs of processor time and one small compute step for each frame, whose cost on the graphics card
+grows with the size of the picture. Testing the clusters costs next to nothing. In a test on the
+far land above, a frame of our software driver went from 73 to 13 ms when everything beyond 150
+units was hidden. Measure on a weak card before you turn it on there.
+
 ### Distant terrain
 
 `FarTerrain` draws the ground beyond the loaded chunks as coarse tiles that double in size

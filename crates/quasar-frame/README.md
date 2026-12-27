@@ -24,7 +24,8 @@ For a window, `FrameSurface::for_window` returns the device and the surface.
 It recovers when the window is resized, minimized or loses its surface.
 
 `TextureDesc` and `StagingBatch` create textures in any format and change parts of
-them, `MipMaker` makes their mip levels, and `DepthCopier` copies depth.
+them, `MipMaker` makes their mip levels, `DepthCopier` copies depth, and
+`DepthPyramid` finds out what is hidden behind it.
 `DiffBuffer` takes all of a buffer's contents every frame and uploads what changed.
 `ProgramBindings` lists the textures and buffers for a shader of your own, for the
 renderers that run one.

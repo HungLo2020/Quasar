@@ -37,8 +37,13 @@ struct Sight {
     // where the camera's lines of sight come from; w 0: the way to it, for
     // parallel ones
     eye: vec4<f32>,
-    // x: listed draws, y: whether clusters that face away are left out
+    // x: listed draws, y: whether clusters that face away are left out, z: what
+    // to do with what is hidden (`HIDDEN`)
     info: vec4<u32>,
+    // where the camera of the occluders sees things, relative to this one
+    behind: mat4x4<f32>,
+    // width and height of their picture in pixels
+    pixels: vec4<f32>,
 };
 struct DrawArgs {
     index_count: u32,
@@ -57,9 +62,66 @@ struct DrawArgs {
 @group(0) @binding(4) var<storage, read> grids: array<GridData>;
 @group(0) @binding(5) var<uniform> sight: Sight;
 @group(0) @binding(6) var<storage, read_write> args: array<DrawArgs>;
+// How far away the occluders are at most, see `FurthestDepth`.
+@group(0) @binding(7) var furthest: texture_2d<f32>;
 
 const SMOOTH: u32 = 7u;
 const SLOT: u32 = 0x7fffffffu;
+// In `sight.info.z`: there are occluders, larger depths of theirs are nearer,
+// and they were seen from here, so that nothing past their picture matters.
+const HIDDEN: u32 = 1u;
+const REVERSED: u32 = 2u;
+const SAME: u32 = 4u;
+// Rounding can put a box this much further away than what is drawn of it.
+const ROOM: f32 = 1e-6;
+// A box reaches over at most this many texels each way.
+const TEXELS: i32 = 4;
+
+// Whether all of a box is behind the occluders. `into` takes its numbers to
+// their picture.
+fn is_hidden(low: vec3<f32>, high: vec3<f32>, into: mat4x4<f32>) -> bool {
+    let sign = select(1.0, -1.0, (sight.info.z & REVERSED) != 0u);
+    var near = 1e30;
+    var first = vec2<f32>(1e30);
+    var last = vec2<f32>(-1e30);
+    for (var i = 0u; i < 8u; i++) {
+        let corner = select(low, high, (vec3<u32>(i) & vec3<u32>(1u, 2u, 4u)) != vec3<u32>(0u));
+        let at = into * vec4<f32>(corner, 1.0);
+        if (at.w <= 0.0) {
+            return false;
+        }
+        near = min(near, sign * at.z / at.w);
+        let pixel = (vec2<f32>(0.5, -0.5) * at.xy / at.w + 0.5) * sight.pixels.xy;
+        first = min(first, pixel);
+        last = max(last, pixel);
+    }
+    let is_outside = any(first < vec2<f32>(0.0)) || any(last > sight.pixels.xy);
+    if (is_outside && (sight.info.z & SAME) == 0u) {
+        return false;
+    }
+    let end = sight.pixels.xy - 1.0;
+    // Texels of the first level have two pixels each way.
+    var start = vec2<i32>(clamp(floor(first - 0.1), vec2<f32>(0.0), end)) / 2;
+    var stop = vec2<i32>(clamp(floor(last + 0.1), vec2<f32>(0.0), end)) / 2;
+    let levels = i32(textureNumLevels(furthest));
+    var level = 0;
+    while (any(stop - start >= vec2<i32>(TEXELS))) {
+        level++;
+        if (level == levels) {
+            return false;
+        }
+        start /= 2;
+        stop /= 2;
+    }
+    for (var y = start.y; y <= stop.y; y++) {
+        for (var x = start.x; x <= stop.x; x++) {
+            if (textureLoad(furthest, vec2<i32>(x, y), level).r + ROOM >= near) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 @compute @workgroup_size(64)
 fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -85,6 +147,9 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let eye = from_eye * mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
     let cell = dot(model[0].xyz, model[0].xyz) * sight.eye.w;
 
+    let hides = (sight.info.z & HIDDEN) != 0u;
+    let behind = sight.behind * model;
+
     var open = DrawArgs();
     var next = 0u;
     for (var c = 0u; c < draw.clusters; c++) {
@@ -107,7 +172,7 @@ fn cull(@builtin(global_invocation_id) id: vec3<u32>) {
                 seen = seen && eye[axis] < cluster.max[axis] * cell;
             }
         }
-        if (!seen) {
+        if (!seen || (hides && is_hidden(cluster.min, cluster.max, behind))) {
             continue;
         }
         if (open.index_count > 0u && (cluster.first == next || slot + 1u == end)) {

@@ -1,6 +1,6 @@
 //! GPU tests for shader-pack geometry passes (`--include-ignored` on a
 //! Vulkan device).
-use quasar_frame::Gpu;
+use quasar_frame::{DepthPyramid, Gpu, TextureDesc};
 use quasar_math::{DQuat, DVec3, IVec3, Mat4, Vec3};
 use quasar_render_3d::ShadingModel;
 use quasar_render_voxel::*;
@@ -2402,4 +2402,177 @@ fn empty_pages_are_released() {
     renderer.wait_and_retire(&gpu).unwrap();
     assert_eq!(renderer.geometry_memory(), memory(0, 0, 1));
     assert!(look(&mut renderer).iter().flatten().all(|byte| *byte == 0));
+}
+
+/// What is hidden behind the depth that is there already, or behind what was
+/// seen from the same place another way, is no part of the picture.
+#[test]
+#[ignore = "requires Vulkan"]
+fn hidden_clusters_leave_no_trace() {
+    const SHIP: GridId = GridId(9);
+    const WALL: GridId = GridId(10);
+    let gpu = Gpu::headless().unwrap();
+    let all = (0..8 * 4 * 8).map(|i| IVec3::new(i % 8, i / 8 % 4, i / 32));
+    let ship = (0..4).map(|x| ChunkKey::new(SHIP, IVec3::new(x, 0, 0)));
+    let all = all.map(|at| ChunkKey::new(GRID, at)).chain(ship);
+    let wall = ChunkKey::new(WALL, IVec3::ZERO);
+    let chunks: Vec<_> = [wall].into_iter().chain(all).collect();
+    let mut renderer = renderer_with(&gpu, &chunks);
+    if !renderer.uses_gpu_culling() {
+        return;
+    }
+    let turn = GridTransform {
+        position: DVec3::new(40.0, 40.0, 40.0),
+        rotation: DQuat::from_rotation_y(0.7) * DQuat::from_rotation_x(0.3),
+    };
+    renderer.set_grid(SHIP, turn, 1.5);
+    let before = GridTransform {
+        position: DVec3::new(-10.0, -30.0, -42.0),
+        ..GridTransform::default()
+    };
+    renderer.set_grid(WALL, before, 10.0);
+    let color = texture(&gpu, TextureFormat::Rgba8Unorm);
+    let shows = |fill: &str| {
+        let mut program = paint(fill);
+        program.cull = Some(Face::Back);
+        program
+    };
+    // Where on the chunk it is, so that no two spots look alike.
+    let picture = shows("fract(in.local * 0.37), 1.0");
+    let depth = TextureDesc::new("depth", TextureFormat::Depth32Float, (SIZE, SIZE))
+        .also(TextureUsages::RENDER_ATTACHMENT)
+        .create(&gpu.device)
+        .unwrap();
+    let clear = |to: f32| {
+        let mut encoder = gpu.encoder("clear");
+        encoder.begin_render_pass(&RenderPassDescriptor {
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &view(&depth),
+                depth_ops: Some(Operations {
+                    load: LoadOp::Clear(to),
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        gpu.queue.submit([encoder.finish()]);
+    };
+    let (mut drawn, mut whole) = (0u64, 0u64);
+    for reversed in [false, true] {
+        let mut pyramid = DepthPyramid::new(&gpu, reversed).unwrap();
+        let mut furthest = || {
+            let mut encoder = gpu.encoder("pyramid");
+            let made = pyramid.make(&gpu, &mut encoder, &view(&depth)).unwrap();
+            gpu.queue.submit([encoder.finish()]);
+            made
+        };
+        let mut picture = picture.clone();
+        let mut projection = quasar_math::perspective(1.0, 1.0, 0.1, 500.0).unwrap();
+        if reversed {
+            picture.depth_compare = CompareFunction::GreaterEqual;
+            let turned = [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0, 0.0],
+                [0.0, 0.0, 1.0, 1.0],
+            ];
+            projection = Mat4::from_cols_array_2d(&turned) * projection;
+        }
+        let far = if reversed { 0.0 } else { 1.0 };
+        // Every fragment counts, also those behind others.
+        let count = VoxelProgram {
+            blend: vec![Some(BlendState {
+                color: BlendComponent {
+                    src_factor: BlendFactor::One,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                },
+                alpha: BlendComponent::REPLACE,
+            })],
+            depth_write: false,
+            depth_compare: CompareFunction::Always,
+            ..shows("0.05, 0.05, 0.05, 1.0")
+        };
+        for i in 0..8 {
+            let t = i as f32;
+            let position = DVec3::new(-20.0 + 25.0 * f64::from(t), 30.0, -15.0);
+            let look = |turn: f32| {
+                let way = Vec3::new((0.6 - t * 0.2 + turn).sin(), 0.05, 1.0);
+                VoxelCamera::looking(position, way, Vec3::Y, projection).unwrap()
+            };
+            let mut pass = VoxelGeometryPass::new("whole", look(0.0));
+            pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
+            pass.depth = Some((view(&depth), false));
+            pass.layers[0] = Some(picture.clone());
+            pass.order = Some(chunks.clone().into());
+            clear(far);
+            run(&gpu, &mut renderer, &pass);
+            let expected = quasar_frame::read_rgba(&gpu, &color).unwrap();
+            assert!(expected.chunks(4).any(|p| p[..3] != [0; 3]));
+
+            // The near half, and then the rest behind it.
+            let half = chunks.len() / 4;
+            pass.label = "near".into();
+            pass.order = Some(chunks[..half].into());
+            clear(far);
+            run(&gpu, &mut renderer, &pass);
+            pass.label = "rest".into();
+            pass.order = Some(chunks[half..].into());
+            pass.targets[0].clear = None;
+            pass.cull = Some(CullMode::Auto);
+            pass.occluders = Some(Occluders {
+                depth: furthest(),
+                camera: pass.camera,
+            });
+            run(&gpu, &mut renderer, &pass);
+            let shown = quasar_frame::read_rgba(&gpu, &color).unwrap();
+            assert!(shown == expected, "{reversed} {i}: this frame's depth");
+
+            // The camera turns around where it is, and nothing comes out from
+            // behind anything. What it didn't see before may be there.
+            for turn in [0.0, 0.1, 0.9] {
+                let mut next = pass.clone();
+                next.label = "turned".into();
+                next.camera = look(turn);
+                next.order = Some(chunks.clone().into());
+                next.targets[0].clear = Some([0.0, 0.0, 0.0, 1.0]);
+                next.depth = Some((view(&depth), false));
+                next.occluders = None;
+                clear(far);
+                run(&gpu, &mut renderer, &next);
+                let expected = quasar_frame::read_rgba(&gpu, &color).unwrap();
+
+                let mut before = next.clone();
+                before.camera = look(0.0);
+                clear(far);
+                run(&gpu, &mut renderer, &before);
+                next.occluders = Some(Occluders {
+                    depth: furthest(),
+                    camera: before.camera,
+                });
+                clear(far);
+                run(&gpu, &mut renderer, &next);
+                let shown = quasar_frame::read_rgba(&gpu, &color).unwrap();
+                // Turned, a pixel can look between two of the last picture.
+                let pixels = shown.chunks(4).zip(expected.chunks(4));
+                let others = pixels.filter(|(a, b)| a != b).count();
+                let most = if turn == 0.0 { 0 } else { 8 };
+                assert!(others <= most, "{reversed} {i} {turn}: {others}");
+
+                next.depth = None;
+                next.layers[0] = Some(count.clone());
+                let hiding = next.occluders.clone();
+                let mut fragments = |occluders: Option<Occluders>| {
+                    next.occluders = occluders;
+                    run(&gpu, &mut renderer, &next);
+                    let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+                    rgba.chunks(4).map(|p| u64::from(p[0])).sum::<u64>()
+                };
+                drawn += fragments(hiding);
+                whole += fragments(None);
+            }
+        }
+    }
+    assert!(drawn * 10 < whole * 9, "{drawn} of {whole}");
 }

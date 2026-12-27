@@ -69,6 +69,7 @@ mod view;
 pub use batch::QuadIndices;
 pub use cell_light::LightReach;
 pub use colored::colored_light_format;
+pub use cull::Occluders;
 pub use encoded::{EncodedLayer, FaceGroup};
 pub use far::{FarStats, FarTerrain};
 pub use hybrid::{HybridFrame, Stage};

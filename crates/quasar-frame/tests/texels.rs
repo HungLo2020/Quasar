@@ -592,3 +592,105 @@ fn a_drawn_copy_of_depth_is_exact() {
         assert!(copier.copy(&gpu, &mut encoder, from, to).is_err());
     }
 }
+
+/// Every texel has the furthest depth of the pixels below it, and those past
+/// the edge of the picture don't count.
+#[test]
+#[ignore = "requires a Vulkan-capable graphics device"]
+fn a_depth_pyramid_has_the_furthest_depth_of_each_square() {
+    let gpu = Gpu::headless().unwrap();
+    let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
+        label: None,
+        source: ShaderSource::Wgsl(
+            "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                return vec4(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
+            }
+            @fragment fn fs(@builtin(position) at: vec4<f32>) -> @builtin(frag_depth) f32 {
+                return f32((u32(at.x) * 7919u + u32(at.y) * 104729u) % 4096u) / 4096.0;
+            }"
+            .into(),
+        ),
+    });
+    let depth_at = |x: u32, y: u32| ((x * 7919 + y * 104_729) % 4096) as f32 / 4096.0;
+    let format = TextureFormat::Depth32Float;
+    let pipeline = gpu
+        .device
+        .create_render_pipeline(&RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: VertexState {
+                module: &module,
+                entry_point: None,
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(DepthStencilState {
+                format,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(FragmentState {
+                module: &module,
+                entry_point: None,
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+    for reversed in [false, true] {
+        let mut pyramid = DepthPyramid::new(&gpu, reversed).unwrap();
+        for (width, height) in [(300, 131), (1, 1), (128, 256)] {
+            let depth = TextureDesc::new("depth", format, (width, height))
+                .also(ATTACHED)
+                .create(&gpu.device)
+                .unwrap();
+            let depth = depth.create_view(&Default::default());
+            let mut made = None;
+            encode(&gpu, |encoder| {
+                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                    depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                        view: &depth,
+                        depth_ops: Some(Operations::default()),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_pipeline(&pipeline);
+                pass.draw(0..3, 0..1);
+                drop(pass);
+                made = Some(pyramid.make(&gpu, encoder, &depth)?);
+                Ok(())
+            });
+            let made = made.unwrap();
+            assert_eq!((made.size, made.reversed), ([width, height], reversed));
+            let texture = made.view.texture();
+            for level in 0..texture.mip_level_count() {
+                let size = [texture.width() >> level, texture.height() >> level];
+                let region = TextureRegion::part((0, 0), size.into()).in_level(level);
+                let bytes = read_texels(&gpu, texture, &region).unwrap();
+                let texels = bytes.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b));
+                let edge = 2 << level;
+                for (i, texel) in (0..).zip(texels) {
+                    let (x, y) = (i % size[0] * edge, i / size[0] * edge);
+                    let pixels = (y..height.min(y + edge))
+                        .flat_map(|y| (x..width.min(x + edge)).map(move |x| (x, y)));
+                    let sign = if reversed { -1.0 } else { 1.0 };
+                    let furthest = pixels
+                        .map(|(x, y)| depth_at(x, y) * sign)
+                        .fold(-1.0, f32::max);
+                    assert_eq!(texel, furthest, "{width}x{height} {level} {x} {y}");
+                }
+            }
+        }
+        let color = TextureDesc::new("color", TextureFormat::Rgba8Unorm, (4, 4));
+        let color = color.create(&gpu.device).unwrap();
+        let mut encoder = gpu.encoder("test");
+        let view = color.create_view(&Default::default());
+        assert!(pyramid.make(&gpu, &mut encoder, &view).is_err());
+    }
+}

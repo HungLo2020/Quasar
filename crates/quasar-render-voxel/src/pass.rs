@@ -6,7 +6,7 @@
 //! pass; the renderer keeps owning geometry, instances and grid transforms.
 
 use crate::batch::{Args, Recorder, Runs};
-use crate::cull::{Culls, Sight};
+use crate::cull::{Culls, Occluders, Sight};
 use crate::facing::faces;
 use crate::pass_programs::{check_pass, module_key};
 use crate::retire::InUse;
@@ -234,6 +234,16 @@ pub struct VoxelGeometryPass {
     /// [`CullMode::Auto`]: crate::CullMode::Auto
     /// [`CullMode::Cpu`]: crate::CullMode::Cpu
     pub cull: Option<CullMode>,
+    /// With [`cull`](Self::cull), also leave out the clusters that are hidden
+    /// behind what a depth picture shows. `None` by default.
+    ///
+    /// With what is drawn already in this frame, from the same camera, the
+    /// picture stays the same. With the picture of the last frame, more is hidden,
+    /// but what comes out from behind something shows one frame late.
+    /// The depth of an object that this pass draws again never hides it.
+    /// [`CullMode::Cpu`](crate::CullMode::Cpu), and graphics cards that can't
+    /// cull, draw what is hidden.
+    pub occluders: Option<Occluders>,
     /// The corners of every quad's two triangles (default `0 1 2, 0 2 3`),
     /// for passes that must match another renderer pixel for pixel. Vertex
     /// programs still get `quad * 4 + corner`.
@@ -258,6 +268,7 @@ impl VoxelGeometryPass {
             face_order: VoxelFace::ALL,
             face_groups: true,
             cull: None,
+            occluders: None,
             quad_indices: QuadIndices::default(),
         }
     }
@@ -657,7 +668,10 @@ impl VoxelRenderer {
         };
         let mut culling = None;
         let runs = if programs.culls.is_some() {
-            let sight = Sight::new(&pass.camera, true);
+            let mut sight = Sight::new(&pass.camera, true);
+            if let Some(occluders) = &pass.occluders {
+                sight = sight.behind(&pass.camera, occluders);
+            }
             let culls_back = |program: usize| programs.turns_away[program];
             let culled = self.cull(gpu, &mut uploads, runs, &sight, culls_back, &mut stats)?;
             culling = culled.1;

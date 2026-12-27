@@ -730,6 +730,7 @@ tiles.encode(&mut encoder);
 | Make mip levels | `MipMaker`, or `write_texels` for each level |
 | Copy between textures | `copy_texels` |
 | Copy the depth so far, to read it while more is drawn with it | `DepthCopier` |
+| Find out what is [hidden behind the depth so far](voxel-rendering.md#leave-out-what-is-hidden) | `DepthPyramid` |
 | Read a texture back, for a test or a file | `read_texels`, `read_rgba` |
 
 `Gpu` keeps the memory for a `StagingBatch` from frame to frame, at most 8 MiB, so make
