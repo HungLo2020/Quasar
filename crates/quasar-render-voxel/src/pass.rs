@@ -6,12 +6,13 @@
 //! pass; the renderer keeps owning geometry, instances and grid transforms.
 
 use crate::batch::{Args, Recorder, Runs};
+use crate::cull::{Culls, Sight};
 use crate::facing::faces;
 use crate::pass_programs::{check_pass, module_key};
 use crate::retire::InUse;
 use crate::upload::class_code;
 use crate::{
-    ChunkKey, DEPTH_FORMAT, ELEMENT_BYTES, EncodedVoxels, PreparedVoxels, QuadIndices,
+    ChunkKey, CullMode, DEPTH_FORMAT, ELEMENT_BYTES, EncodedVoxels, PreparedVoxels, QuadIndices,
     STREAM_CUSTOM, STREAM_PACKED, STREAM_SMOOTH, VariantSet, VoxelCamera, VoxelRenderer,
     VoxelShading, VoxelStats,
 };
@@ -216,6 +217,23 @@ pub struct VoxelGeometryPass {
     ///
     /// [`VoxelPassOptions::face_groups`]: crate::VoxelPassOptions::face_groups
     pub face_groups: bool,
+    /// Leave out the [clusters](crate::EncodedLayer::clusters) of each chunk that
+    /// are outside this pass's view, and with [`face_groups`](Self::face_groups)
+    /// those that face away from its camera, in layers whose program culls back
+    /// faces. The picture and the order of what is drawn stay the same.
+    /// `None` (the default): chunks are drawn whole.
+    ///
+    /// The camera doesn't change the pass's list of draws then, so an
+    /// [`order`](Self::order) or a [`sequence`](Self::sequence) stays as it is
+    /// while the camera moves. It costs one small compute step before the render
+    /// pass with [`CullMode::Auto`], or some CPU time for each cluster with
+    /// [`CullMode::Cpu`]. Use it where triangles are what a pass takes its time
+    /// for, but not where a pass moves its vertices to other places than the
+    /// boxes say.
+    ///
+    /// [`CullMode::Auto`]: crate::CullMode::Auto
+    /// [`CullMode::Cpu`]: crate::CullMode::Cpu
+    pub cull: Option<CullMode>,
     /// The corners of every quad's two triangles (default `0 1 2, 0 2 3`),
     /// for passes that must match another renderer pixel for pixel. Vertex
     /// programs still get `quad * 4 + corner`.
@@ -239,6 +257,7 @@ impl VoxelGeometryPass {
             sequence: None,
             face_order: VoxelFace::ALL,
             face_groups: true,
+            cull: None,
             quad_indices: QuadIndices::default(),
         }
     }
@@ -288,12 +307,16 @@ pub(crate) struct Programs<'a> {
     pub(crate) variants: FxHashMap<(Layer, u8), Option<usize>>,
     /// For each one whether the pass leaves out its quads that face away.
     pub(crate) skips_facing: Vec<bool>,
+    /// How the clusters are culled, and for each program whether those that face
+    /// away are left out then.
+    pub(crate) culls: Option<Culls>,
+    pub(crate) turns_away: Vec<bool>,
     /// For each one whether its draws may change places.
     pub(crate) any_order: Vec<bool>,
 }
 
 impl<'a> Programs<'a> {
-    fn new(pass: &'a VoxelGeometryPass, depth_only: bool) -> Self {
+    fn new(pass: &'a VoxelGeometryPass, depth_only: bool, gpu_cull: bool) -> Self {
         let all = pass.programs();
         let modules: Vec<u64> = all
             .iter()
@@ -303,7 +326,15 @@ impl<'a> Programs<'a> {
         let same = (0..all.len())
             .map(|i| *first.entry(all[i].draws_like(modules[i])).or_insert(i))
             .collect();
-        let skips_facing = all.iter().map(|p| skips_facing(pass, p.program)).collect();
+        let turns_away: Vec<bool> = all.iter().map(|p| skips_facing(pass, p.program)).collect();
+        let culls = pass.cull.map(|cull| Culls {
+            on_gpu: gpu_cull && cull == CullMode::Auto,
+            parts: 8,
+        });
+        let skips_facing = match culls {
+            Some(_) => vec![false; all.len()],
+            None => turns_away.clone(),
+        };
         let any_order = all.iter().map(|p| p.program.any_order).collect();
         let mut layers = FxHashMap::default();
         let mut variants: FxHashMap<_, _> = pass
@@ -324,6 +355,8 @@ impl<'a> Programs<'a> {
             layers,
             variants,
             skips_facing,
+            culls,
+            turns_away,
             any_order,
         }
     }
@@ -603,7 +636,7 @@ impl VoxelRenderer {
         }
         let mut stats = VoxelStats::default();
         let depth_only = formats.colors.is_empty();
-        let programs = Programs::new(pass, depth_only);
+        let programs = Programs::new(pass, depth_only, self.gpu_cull);
         let ordered = pass.order.is_some() || pass.sequence.is_some();
         if !ordered && programs.all.iter().any(|p| p.layer == Layer::Translucent) {
             stats.resorted_chunks = self.resort(origin, None);
@@ -613,12 +646,24 @@ impl VoxelRenderer {
         self.upload_orders(&mut uploads);
         self.write_frame(gpu, &mut uploads, origin, vp, None, &pass.shading)?;
         let mut listed = ordered.then(|| self.take_listed(&pass.label));
+        let mut new;
         let runs = if let Some(listed) = &mut listed {
             self.list(gpu, &mut uploads, pass, &programs, listed, &mut stats);
-            listed.runs.clone()
+            &mut listed.runs
         } else {
-            let frustum = Frustum::new(vp);
-            Arc::new(self.culled_draws(pass, &programs, origin, &frustum, &mut stats))
+            new =
+                Arc::new(self.culled_draws(pass, &programs, origin, &Frustum::new(vp), &mut stats));
+            &mut new
+        };
+        let mut culling = None;
+        let runs = if programs.culls.is_some() {
+            let sight = Sight::new(&pass.camera, true);
+            let culls_back = |program: usize| programs.turns_away[program];
+            let culled = self.cull(gpu, &mut uploads, runs, &sight, culls_back, &mut stats)?;
+            culling = culled.1;
+            culled.0
+        } else {
+            runs.clone()
         };
         let quads = pass.quad_indices;
         // Modules and pipelines for every (program, stream) drawn.
@@ -659,8 +704,15 @@ impl VoxelRenderer {
             stats.pipelines_created += usize::from(made);
             pipelines.insert((run.program, run.stream), pipeline);
         }
-        let args = self.upload_runs(gpu, &mut uploads, &runs, quads)?;
+        self.grow_quad_indices(gpu, quads, &runs)?;
+        let args = match &culling {
+            Some((_, args)) => Some(args.clone()),
+            None => self.upload_runs(gpu, &mut uploads, &runs)?,
+        };
         stats.upload_bytes = self.encode_pass_uploads(&mut uploads, encoder);
+        if let Some((culling, _)) = &culling {
+            self.culler.record(encoder, culling);
+        }
         let groups = self.run_groups(gpu, &runs);
         runs.count(args.as_ref(), &mut stats);
         let bound = bound.iter();
@@ -696,9 +748,9 @@ impl VoxelRenderer {
         frustum: &Frustum,
         stats: &mut VoxelStats,
     ) -> Runs<usize> {
-        let mut runs = Runs::default();
-        let models = self.grid_matrices(origin);
+        let mut runs = Runs::culled(programs.culls);
         let eye = pass.camera.eye();
+        let models = self.grid_matrices(origin);
         for layer in LAYERS {
             let mut visible: Vec<(f32, usize, &DrawRecord)> = Vec::new();
             for r in self.draws.records().filter(|r| r.key.layer == layer) {

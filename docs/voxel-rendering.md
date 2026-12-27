@@ -339,6 +339,38 @@ steps per frame, leave `InstanceFlags::VALIDATION_INDIRECT_CALL` out of the flag
 your `InstanceDescriptor`, or start the game with `WGPU_VALIDATION_INDIRECT_CALL=0`.
 Wrong arguments from your own shaders then reach the driver unchecked.
 
+#### Leave out what the camera can't see
+
+A chunk of far land can have thousands of quads, and often only a corner of it is in view. Set
+`cull` on a pass to leave out the rest:
+
+<!-- sample: let mut pass: quasar_render_voxel::VoxelGeometryPass = todo!(); -->
+```rust
+use quasar_render_voxel::CullMode;
+
+pass.cull = Some(CullMode::Auto);
+```
+
+The quads of each layer are split into clusters, small groups that follow each other. Each has a
+box around it and, if all its quads face the same way, a direction. The pass leaves out the
+clusters that are outside its view and, in programs that cull back faces, those that face away.
+What remains is drawn in the same order, and the picture is the same.
+
+`Auto` does this on the graphics card, in a small compute step before the render pass. Where the
+card can't, and with `CullMode::Cpu`, the processor does it. The camera then no longer changes the
+pass's list, so a pass with an `order` or `sequence` keeps it while the player looks around.
+
+Quasar makes the clusters for `upload` and `encode_layer`. If you encode the quads yourself, call
+`EncodedLayer::split` with the size and the box of each quad, and quads that are close to each
+other should also follow each other. 64 to 256 quads for each cluster work well.
+
+Measure whether it pays. In `pass_benchmark`, far land of 324 chunks and 2 million triangles draws
+0.6 million of them and costs about 0.1 ms more processor time in each pass. Passes over small
+chunks gain little. A chunk becomes at most 8 draws, because each one costs processor time, so a
+few clusters between visible ones can still be drawn. Leave `cull` off in a pass whose vertex
+program moves the geometry out of the boxes. `VoxelStats::clusters_culled` counts what the
+processor left out. What the graphics card leaves out isn't counted.
+
 ### Distant terrain
 
 `FarTerrain` draws the ground beyond the loaded chunks as coarse tiles that double in size

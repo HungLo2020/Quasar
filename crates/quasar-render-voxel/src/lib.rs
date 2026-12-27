@@ -41,6 +41,7 @@ mod batch;
 mod cell_light;
 mod color;
 mod colored;
+mod cull;
 mod depth;
 mod encoded;
 mod facing;
@@ -58,6 +59,7 @@ mod pass;
 mod pass_programs;
 mod pipelines;
 mod retire;
+mod rows;
 mod sort;
 mod spaces;
 mod upload;
@@ -211,9 +213,6 @@ pub struct EncodedVoxels {
     pub submission: u64,
 }
 
-/// The frustum's planes, the counts and the eye that `cull.wgsl` reads.
-const CULL_PLANE_BYTES: u64 = 6 * 16 + 16 + 16;
-
 /// See the crate docs.
 pub struct VoxelRenderer {
     config: VoxelRendererConfig,
@@ -241,17 +240,14 @@ pub struct VoxelRenderer {
     pipelines: HashMap<(u8, PassKind), RenderPipeline>,
     overlay_layout: BindGroupLayout,
     overlay_pipelines: HashMap<(TextureFormat, Extras), RenderPipeline>,
-    cull_layout: BindGroupLayout,
-    cull_pipeline: ComputePipeline,
+    culler: cull::Culler,
+    clusters: cull::Clusters,
     instance_buffer: Option<Buffer>,
     views: view::Views,
     /// Buffers with the arguments of batched draws.
     args: Vec<batch::Args>,
     /// Commands with uploads were dropped.
     lost: Arc<std::sync::atomic::AtomicBool>,
-    cull_records: Option<Buffer>,
-    cull_args: Option<Buffer>,
-    cull_planes: Buffer,
     /// Per pattern in use: its indices for this many quads.
     quad_indices: HashMap<QuadIndices, (Buffer, u32)>,
     /// Quads of the largest draw uploaded so far.
@@ -282,15 +278,10 @@ pub struct VoxelRenderer {
     cell_lights: cell_light::CellLights,
 }
 
-/// Bindings >= 100 are compute-only (cull layout), renumbered by 100.
 fn entry(binding: u32, ty: BindingType) -> BindGroupLayoutEntry {
     BindGroupLayoutEntry {
-        binding: binding % 100,
-        visibility: if binding >= 100 {
-            ShaderStages::COMPUTE
-        } else {
-            ShaderStages::VERTEX_FRAGMENT
-        },
+        binding,
+        visibility: ShaderStages::VERTEX_FRAGMENT,
         ty,
         count: None,
     }
@@ -425,36 +416,6 @@ impl VoxelRenderer {
                 bind_group_layouts: &[Some(&layout)],
                 immediate_size: 0,
             });
-        let cull_layout = gpu
-            .device
-            .create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: Some("voxel cull"),
-                entries: &[
-                    storage(100, true),
-                    storage(101, true),
-                    uniform(102),
-                    storage(103, false),
-                ],
-            });
-        let cull_module = gpu.device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("voxel cull"),
-            source: ShaderSource::Wgsl(include_str!("cull.wgsl").into()),
-        });
-        let cull_pipeline = gpu.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: Some("voxel cull"),
-            layout: Some(
-                &gpu.device
-                    .create_pipeline_layout(&PipelineLayoutDescriptor {
-                        label: Some("voxel cull"),
-                        bind_group_layouts: &[Some(&cull_layout)],
-                        immediate_size: 0,
-                    }),
-            ),
-            module: &cull_module,
-            entry_point: Some("cull"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
         // A 2-layer array view is required by the binding type.
         let empty_shadow = gpu
             .device
@@ -516,20 +477,12 @@ impl VoxelRenderer {
             pipelines: HashMap::new(),
             overlay_layout,
             overlay_pipelines: HashMap::new(),
-            cull_layout,
-            cull_pipeline,
+            culler: cull::Culler::new(gpu)?,
+            clusters: Default::default(),
             instance_buffer: None,
             views: Default::default(),
             args: Vec::new(),
             lost: Default::default(),
-            cull_records: None,
-            cull_args: None,
-            cull_planes: gpu.device.create_buffer(&BufferDescriptor {
-                label: Some("voxel cull planes"),
-                size: CULL_PLANE_BYTES,
-                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
             quad_indices: HashMap::new(),
             most_quads: 0,
             overlay_buffer: None,

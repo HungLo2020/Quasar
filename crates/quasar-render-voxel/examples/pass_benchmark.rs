@@ -7,10 +7,12 @@
 //! geometry in one page, then with small pages that the sequence mixes, as a
 //! world does that has streamed for a while, first in exactly that order and
 //! then with `VoxelProgram::any_order`, then with one step for all of a chunk's
-//! variants, then with an `order` in place of the sequence, and last with face
+//! variants, then with an `order` in place of the sequence, and with face
 //! groups that are skipped while the camera flies along. Each case is measured
 //! with a new list, with that of the pass before, after one of its chunks was uploaded again, and with one
-//! step less, as while a world streams. Prints JSON;
+//! step less, as while a world streams. Last comes far land of a million quads
+//! with a camera that turns: drawn whole, and with its clusters culled on the
+//! graphics card and on the CPU. Prints JSON;
 //! `--check` fails when the median misses its target or when neighbouring
 //! draws are no longer batched (release builds). See `render_benchmark` for
 //! how the gate treats busy machines.
@@ -225,6 +227,88 @@ fn measure(gpu: &Gpu, case: Case) -> Cost {
     }
 }
 
+/// Far land: few chunks with many quads each, and a camera that turns.
+const FAR_SIDE: i32 = 18;
+const FAR_QUADS: u32 = 56 * 56;
+
+const FAR_FORMAT: &str = "
+fn custom_vertex(quad: u32, corner: u32, instance: u32) -> VertexOutput {
+    let cell = geometry[quad * CUSTOM_WORDS];
+    let across = array<vec2<f32>, 4>(vec2(0.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 0.0))[corner];
+    let at = vec2(f32(cell % 56u), f32(cell / 56u)) + across;
+    return place(instance, vec3(at.x, 0.0, at.y), vec3(0.0, 1.0, 0.0));
+}
+";
+
+/// What a pass over far land costs in microseconds, with its clusters culled in
+/// some way: the pass, the whole frame and the stats of the last one.
+fn measure_far(gpu: &Gpu, cull: Option<CullMode>) -> (f64, f64, VoxelStats) {
+    let materials = VoxelMaterials::solid_colors(gpu, &[[120, 120, 120, 255]]).expect("materials");
+    let format = VoxelVertexFormat::new(1, FAR_FORMAT, |_, words| words.push(0));
+    let config = VoxelRendererConfig::default();
+    let mut renderer =
+        VoxelRenderer::with_vertex_format(gpu, materials, config, format).expect("renderer");
+    renderer.set_grid(GRID, GridTransform::default(), 1.0);
+    // Quads that are close together follow each other: 8 x 8 at a time.
+    let mut cells: Vec<u32> = (0..FAR_QUADS).collect();
+    cells.sort_by_key(|cell| (cell / 56 / 8, cell % 56 / 8, *cell));
+    let mut order = Vec::new();
+    for i in 0..FAR_SIDE * FAR_SIDE {
+        let at = IVec3::new(i % FAR_SIDE, 0, i / FAR_SIDE);
+        let max = Vec3::new(56.0, 0.0, 56.0);
+        let mut layer = EncodedLayer::new(Layer::Opaque, cells.clone(), FAR_QUADS, Vec3::ZERO, max);
+        layer.split(128, |quad| {
+            let cell = cells[quad as usize];
+            let min = Vec3::new((cell % 56) as f32, 0.0, (cell / 56) as f32);
+            (Some(Face::PosY), min, min + Vec3::new(1.0, 0.0, 1.0))
+        });
+        let key = ChunkKey::new(GRID, at);
+        renderer
+            .upload_encoded(gpu, key, ChunkPlacement::new(at * 56), &[layer])
+            .expect("upload");
+        order.push(key);
+    }
+    let projection = quasar_math::perspective(1.2, 16.0 / 9.0, 0.1, 1200.0).expect("projection");
+    let target = OffscreenTarget::new(gpu, 320, 180).expect("target");
+    let camera = |frame: usize| {
+        let turn = frame as f32 * 0.05;
+        let way = Vec3::new(turn.sin(), -0.2, turn.cos());
+        VoxelCamera::looking(DVec3::new(500.0, 40.0, 500.0), way, Vec3::Y, projection)
+    };
+    let mut pass = VoxelGeometryPass::new("far", camera(0).expect("camera"));
+    pass.layers[0] = Some(program(0));
+    pass.order = Some(order.into());
+    pass.cull = cull;
+    let (mut samples, mut frames) = (Vec::new(), Vec::new());
+    let mut stats = VoxelStats::default();
+    for frame in 0..100 {
+        pass.camera = camera(frame).expect("camera");
+        let whole = Instant::now();
+        target
+            .render(gpu, |gpu, target| {
+                pass.targets = vec![PassTarget {
+                    view: target.color.clone(),
+                    format: target.format,
+                    clear: Some([0.0; 4]),
+                }];
+                let started = Instant::now();
+                let prepared = renderer.prepare_pass(gpu, &pass)?;
+                samples.push(started.elapsed().as_secs_f64() * 1e6);
+                stats = prepared.stats;
+                Ok(vec![prepared.commands])
+            })
+            .expect("frame");
+        renderer.wait_and_retire(gpu).expect("retire");
+        frames.push(whole.elapsed().as_secs_f64() * 1e6);
+    }
+    let median = |samples: &mut Vec<f64>| {
+        samples.drain(..10);
+        samples.sort_by(f64::total_cmp);
+        samples[samples.len() / 2]
+    };
+    (median(&mut samples), median(&mut frames), stats)
+}
+
 fn main() {
     let check = std::env::args().any(|a| a == "--check");
     let gpu = Gpu::headless().expect("GPU");
@@ -235,6 +319,8 @@ fn main() {
         let per_chunk = measure(&gpu, Case::PerChunk);
         let order = measure(&gpu, Case::Order);
         let facing = measure(&gpu, Case::Facing);
+        let far = [None, Some(CullMode::Auto), Some(CullMode::Cpu)];
+        let [far, far_gpu, far_cpu] = far.map(|cull| measure_far(&gpu, cull));
         // Devices without indirect draws get one call per draw.
         let batched = one.stats.indirect_batches > 0;
         let most = |calls: f64| batched.then_some(calls);
@@ -280,6 +366,14 @@ fn main() {
             Metric::timed("facing_prepare_median_us", facing.kept, most(1500.0)),
             Metric::timed("facing_uploaded_median_us", facing.uploaded, None),
             Metric::timed("facing_shorter_median_us", facing.shorter, None),
+            Metric::exact("far_triangles", far.2.triangles as f64, None),
+            Metric::exact("far_culled_triangles", far_cpu.2.triangles as f64, None),
+            Metric::timed("far_prepare_median_us", far.0, None),
+            Metric::timed("far_gpu_culled_prepare_median_us", far_gpu.0, most(1500.0)),
+            Metric::timed("far_cpu_culled_prepare_median_us", far_cpu.0, most(1500.0)),
+            Metric::timed("far_frame_median_us", far.1, None),
+            Metric::timed("far_gpu_culled_frame_median_us", far_gpu.1, None),
+            Metric::timed("far_cpu_culled_frame_median_us", far_cpu.1, None),
         ]
     };
     let report = MicroGate::default().run(check, &mut measure);

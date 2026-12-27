@@ -84,6 +84,7 @@ impl<'a, P: Copy + PartialEq> InOrder<'a, P> {
         let was = runs.steps.take()?;
         let old = std::mem::take(runs);
         let mut new = Runs::default();
+        new.culls = old.culls;
         new.keep_order();
         new.reserve(old.args().len(), old.runs.len());
         Some(Self {

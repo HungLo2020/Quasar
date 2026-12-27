@@ -92,7 +92,7 @@ impl VoxelRenderer {
                 BufferUsages::STORAGE | BufferUsages::COPY_SRC,
             )?;
         }
-        let instance_len = self.instances.bytes();
+        let instance_len = self.instances.rows.bytes();
         let grew = Self::grow(
             gpu,
             &mut self.instance_buffer,
@@ -102,10 +102,10 @@ impl VoxelRenderer {
         )?;
         changed |= grew;
         if grew {
-            self.instances.all_changed();
+            self.instances.rows.all_changed();
         }
         if let Some(buffer) = &self.instance_buffer {
-            self.instances.upload(uploads, buffer);
+            self.instances.rows.upload(uploads, buffer);
         }
         if changed {
             self.resources_generation += 1;
@@ -339,7 +339,8 @@ impl VoxelRenderer {
     /// The next pass uploads all that passes upload.
     fn upload_again(&mut self) {
         self.views.forget_uploads();
-        self.instances.all_changed();
+        self.instances.rows.all_changed();
+        self.clusters.all_changed();
         self.cull_cache = None;
         self.listed.clear();
         for key in &self.translucent_keys {

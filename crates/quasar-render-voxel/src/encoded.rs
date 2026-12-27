@@ -54,6 +54,74 @@ pub struct FaceGroup {
     pub max: Vec3,
 }
 
+impl FaceGroup {
+    /// The box around both. Quads that face different ways face any way.
+    fn and(self, other: Self) -> Self {
+        Self {
+            facing: self.facing.filter(|_| self.facing == other.facing),
+            quads: self.quads + other.quads,
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
+
+    /// One quad.
+    pub(crate) fn of(quad: &Quad) -> Self {
+        let [first, rest @ ..] = quad.positions;
+        Self {
+            facing: quad.facing(),
+            quads: 1,
+            min: rest.iter().fold(first, |min, p| min.min(*p)),
+            max: rest.iter().fold(first, |max, p| max.max(*p)),
+        }
+    }
+}
+
+/// The most quads of a cluster that the renderer makes itself.
+pub(crate) const CLUSTER: u32 = 128;
+
+/// Puts quads that follow each other into clusters.
+pub(crate) struct Clusterer {
+    most: u32,
+    /// How many of `clusters` are of earlier groups.
+    done: usize,
+    pub clusters: Vec<FaceGroup>,
+}
+
+impl Clusterer {
+    pub fn new(most: u32) -> Self {
+        Self {
+            most,
+            done: 0,
+            clusters: Vec::new(),
+        }
+    }
+
+    pub fn add(&mut self, quad: FaceGroup) {
+        if let Some(last) = self.clusters[self.done..].last_mut() {
+            // One direction is worth more than a few quads.
+            let turns = last.facing.is_some() && last.facing != quad.facing;
+            if last.quads < self.most && !(turns && last.quads >= self.most / 4) {
+                *last = last.and(quad);
+                return;
+            }
+        }
+        self.clusters.push(quad);
+    }
+
+    /// What follows goes into other clusters. Returns the box around the group,
+    /// without a direction, if it has quads.
+    pub fn end_group(&mut self) -> Option<FaceGroup> {
+        let group = self.clusters[self.done..].iter().copied();
+        self.done = self.clusters.len();
+        let group = group.reduce(FaceGroup::and)?;
+        Some(FaceGroup {
+            facing: None,
+            ..group
+        })
+    }
+}
+
 /// One layer of a chunk as quads already encoded in the renderer's
 /// [`VoxelVertexFormat`] (`words_per_quad` words each), for
 /// [`VoxelRenderer::upload_encoded`]. Build it anywhere (a meshing worker),
@@ -85,6 +153,13 @@ pub struct EncodedLayer {
     ///
     /// [`VoxelPassOptions::face_groups`]: crate::VoxelPassOptions::face_groups
     pub groups: Vec<FaceGroup>,
+    /// The quads of `words` in smaller runs, for passes that
+    /// [cull](crate::VoxelGeometryPass::cull) them one by one. In order and as
+    /// many quads as the groups have together, with none reaching from one
+    /// group into the next. The same direction can come up many times. Empty:
+    /// each group is one. See [`split`](Self::split). Ignored for translucent
+    /// layers.
+    pub clusters: Vec<FaceGroup>,
     /// Translucent layers: one [`SortKey`] per quad, in `words` order, so
     /// the renderer can sort back to front. Empty: never sorted
     /// automatically (drawn in upload order or as set by
@@ -107,6 +182,7 @@ impl EncodedLayer {
                 min,
                 max,
             }],
+            clusters: Vec::new(),
             sort_keys: Vec::new(),
         }
     }
@@ -119,6 +195,46 @@ impl EncodedLayer {
     /// The same layer with this [`user`](Self::user) value.
     pub fn with_user(self, user: u32) -> Self {
         Self { user, ..self }
+    }
+
+    /// Splits each group into [clusters](Self::clusters) of up to `most` quads
+    /// that follow each other. `quad` says for each, counted from the start of
+    /// the layer, which way it faces and what box it is in. The quads stay in
+    /// their order, so clusters are small when quads that follow each other are
+    /// close together. 64 to 256 quads are a good size.
+    ///
+    /// ```
+    /// use quasar_math::Vec3;
+    /// use quasar_render_voxel::EncodedLayer;
+    /// use quasar_voxel::{Face, Layer};
+    ///
+    /// // A row of 1000 floor tiles, one word each.
+    /// let max = Vec3::new(1000.0, 0.0, 1.0);
+    /// let mut layer = EncodedLayer::new(Layer::Opaque, (0..1000).collect(), 1000, Vec3::ZERO, max);
+    /// layer.split(128, |quad| {
+    ///     let min = Vec3::new(quad as f32, 0.0, 0.0);
+    ///     (Some(Face::PosY), min, min + Vec3::new(1.0, 0.0, 1.0))
+    /// });
+    /// assert_eq!(layer.clusters.len(), 8);
+    /// assert_eq!(layer.clusters[1].min.x, 128.0);
+    /// ```
+    pub fn split(&mut self, most: u32, mut quad: impl FnMut(u32) -> (Option<Face>, Vec3, Vec3)) {
+        let mut clusterer = Clusterer::new(most.max(1));
+        let mut first = 0;
+        for group in &self.groups {
+            for index in first..first + group.quads {
+                let (facing, min, max) = quad(index);
+                clusterer.add(FaceGroup {
+                    facing,
+                    quads: 1,
+                    min,
+                    max,
+                });
+            }
+            first += group.quads;
+            clusterer.end_group();
+        }
+        self.clusters = clusterer.clusters;
     }
 
     /// Makes the layer one run facing any way (no face groups).
@@ -152,25 +268,16 @@ impl VoxelVertexFormat {
         let buckets = face_buckets(quads, !translucent);
         let mut words = Vec::with_capacity(quads.len() * self.words_per_quad as usize);
         let mut groups = Vec::new();
+        let mut clusterer = Clusterer::new(CLUSTER);
         for (index, bucket) in buckets.iter().enumerate() {
-            if bucket.is_empty() {
-                continue;
-            }
-            let mut min = Vec3::splat(f32::INFINITY);
-            let mut max = Vec3::splat(f32::NEG_INFINITY);
             for quad in bucket {
                 VoxelRenderer::encode_custom(self, quad, &mut words);
-                for p in quad.positions {
-                    min = min.min(p);
-                    max = max.max(p);
-                }
+                clusterer.add(FaceGroup::of(quad));
             }
-            groups.push(FaceGroup {
+            groups.extend(clusterer.end_group().map(|group| FaceGroup {
                 facing: group_facing(index),
-                quads: bucket.len() as u32,
-                min,
-                max,
-            });
+                ..group
+            }));
         }
         EncodedLayer {
             layer,
@@ -178,6 +285,7 @@ impl VoxelVertexFormat {
             user: 0,
             words,
             groups,
+            clusters: clusterer.clusters,
             sort_keys: if translucent {
                 quads.iter().map(SortKey::of).collect()
             } else {

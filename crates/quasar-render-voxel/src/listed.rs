@@ -1,6 +1,7 @@
 //! What passes in the game's order drew, kept for the next pass of the same
 //! name. While chunks stream in, most of it stays the same.
 use crate::batch::{Patch, Runs};
+use crate::cull::Culls;
 use crate::facing::{Looking, Looks};
 use crate::in_order::InOrder;
 use crate::pass::{LAYERS, Programs};
@@ -44,6 +45,8 @@ struct ListedFrom {
     layers: FxHashMap<Layer, usize>,
     variants: FxHashMap<(Layer, u8), Option<usize>>,
     skips_facing: Vec<bool>,
+    culls: Option<Culls>,
+    turns_away: Vec<bool>,
     any_order: Vec<bool>,
 }
 
@@ -55,6 +58,8 @@ impl ListedFrom {
         self.layers.clone_from(&programs.layers);
         self.variants.clone_from(&programs.variants);
         self.skips_facing.clone_from(&programs.skips_facing);
+        self.culls = programs.culls;
+        self.turns_away.clone_from(&programs.turns_away);
         self.any_order.clone_from(&programs.any_order);
     }
 
@@ -71,6 +76,8 @@ impl ListedFrom {
         self.face_order == Some(pass.face_order)
             && self.same == programs.same
             && self.skips_facing == programs.skips_facing
+            && self.culls == programs.culls
+            && self.turns_away == programs.turns_away
             && self.any_order == programs.any_order
             && self.layers == programs.layers
             && self.variants == programs.variants
@@ -327,6 +334,7 @@ impl VoxelRenderer {
         }
         let runs = Arc::get_mut(&mut listed.runs).expect("nothing else has it");
         runs.clear();
+        runs.culls = programs.culls;
         let steps = steps(pass, programs);
         if !programs.any_order.contains(&true) {
             runs.keep_order();

@@ -50,9 +50,17 @@ impl Frustum {
     /// Whether a box of something that `model` places can be seen.
     #[inline]
     pub fn sees_box_in(&self, model: &Mat4, min: Vec3, max: Vec3) -> bool {
+        self.within(model).sees_box(min, max)
+    }
+
+    /// The same planes in the numbers of something that `model` places, to test
+    /// many boxes of it. Their normals then have the length of its scale.
+    #[inline]
+    pub fn within(&self, model: &Mat4) -> Self {
         let into = model.transpose();
-        let planes = self.planes.map(|plane| into * plane);
-        Self { planes }.sees_box(min, max)
+        Self {
+            planes: self.planes.map(|plane| into * plane),
+        }
     }
 
     #[inline]

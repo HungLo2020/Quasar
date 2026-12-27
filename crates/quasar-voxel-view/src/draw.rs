@@ -74,6 +74,10 @@ pub struct DrawRecord {
     pub max: Vec3,
     /// Per-draw instance slot (chunk origin / transform index).
     pub instance: u32,
+    /// The parts of it that a renderer culls one by one: the first in the
+    /// renderer's own table, and how many.
+    pub first_cluster: u32,
+    pub clusters: u32,
 }
 
 impl DrawRecord {

@@ -1,13 +1,15 @@
 //! Puts chunks' geometry into the pages, and takes it out and frees it again.
+use crate::encoded::{CLUSTER, Clusterer};
 use crate::grids::{region_base, region_of};
+use crate::rows::Row;
 use crate::sort::Translucent;
 use crate::{
-    ChunkKey, ChunkPlacement, EncodedLayer, STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED,
-    STREAM_SMOOTH, UploadStats, VoxelRenderer, VoxelVertexFormat, encoded,
+    ChunkKey, ChunkPlacement, EncodedLayer, FaceGroup, STREAM_CUSTOM, STREAM_MODEL, STREAM_PACKED,
+    STREAM_SMOOTH, UploadStats, VoxelRenderer, VoxelVertexFormat, cull, encoded,
 };
 use quasar_frame::{Gpu, GraphicsResult, StagingBatch, error};
 use quasar_math::{IVec3, Vec3};
-use quasar_voxel::{Face as VoxelFace, Layer};
+use quasar_voxel::Layer;
 use quasar_voxel_mesh::{
     MeshBuffers, ModelVertex, PackedQuad, PackedSmoothVertex, PlaneSorter, Quad, SortKey,
 };
@@ -46,6 +48,10 @@ pub(crate) struct ChunkData {
     /// The runs of `records` with one layer and variant.
     pub(crate) classes: Vec<Class>,
     pub(crate) translucent: Vec<Translucent>,
+    /// The clusters of all records while it is uploaded, and where they are
+    /// afterwards. Until then the records count from the first of them.
+    new_clusters: Vec<Row>,
+    clusters: (u32, usize),
 }
 
 impl ChunkData {
@@ -223,6 +229,8 @@ impl VoxelRenderer {
             records: Vec::new(),
             classes: Vec::new(),
             translucent: Vec::new(),
+            new_clusters: Vec::new(),
+            clusters: (0, 0),
         })
     }
 
@@ -247,6 +255,13 @@ impl VoxelRenderer {
     fn finish_chunk(&mut self, key: ChunkKey, mut data: ChunkData) {
         self.draw_version += 1;
         self.changes.push(key);
+        let clusters = std::mem::take(&mut data.new_clusters);
+        let first = self.clusters.add(&clusters);
+        data.clusters = (first, clusters.len());
+        for r in &mut data.records {
+            r.first_cluster += first;
+            self.draws.insert(*r);
+        }
         data.records.sort_unstable_by_key(listed_order);
         for (first, r) in (0..).zip(&data.records) {
             let code = class_code(r.key.layer, r.key.variant);
@@ -267,7 +282,8 @@ impl VoxelRenderer {
 
     /// Records one draw per non-empty group of an allocation whose
     /// elements are laid out group after group. Bounds are chunk-local;
-    /// records hold them in grid voxel units.
+    /// records hold them in grid voxel units. Without `clusters` each group is
+    /// one.
     #[allow(clippy::too_many_arguments)]
     fn insert_groups(
         &mut self,
@@ -275,17 +291,37 @@ impl VoxelRenderer {
         (layer, variant, user): (Layer, u8, u32),
         stream: u8,
         allocation: &PageAllocation,
-        groups: impl IntoIterator<Item = (Option<VoxelFace>, u32, Vec3, Vec3)>,
+        groups: &[FaceGroup],
+        clusters: &[FaceGroup],
         data: &mut ChunkData,
     ) {
         let instance = self.instance_with(data, user);
         let origin = data.corner;
         let scale = data.placement.scale;
         let mut first = (allocation.range.offset / self.element_bytes(stream)) as u32;
-        for (facing, count, min, max) in groups {
-            if count == 0 {
-                continue;
+        let place = |group: &FaceGroup| FaceGroup {
+            min: origin + group.min * scale,
+            max: origin + group.max * scale,
+            ..*group
+        };
+        let mut clusters = clusters.iter();
+        for group in groups.iter().filter(|group| group.quads > 0) {
+            let first_cluster = data.new_clusters.len() as u32;
+            let mut end = first;
+            while end < first + group.quads {
+                let cluster = clusters.next().unwrap_or(group);
+                let row = cull::row(stream, &place(cluster), end);
+                end += cluster.quads;
+                if cluster.quads > 0 {
+                    data.new_clusters.push(row);
+                }
             }
+            let FaceGroup {
+                facing,
+                quads: count,
+                min,
+                max,
+            } = place(group);
             let k = DrawKey {
                 grid: key.grid,
                 chunk: key.chunk,
@@ -301,11 +337,12 @@ impl VoxelRenderer {
                 first,
                 count,
                 base_vertex: 0,
-                min: origin + min * scale,
-                max: origin + max * scale,
+                min,
+                max,
                 instance,
+                first_cluster,
+                clusters: data.new_clusters.len() as u32 - first_cluster,
             };
-            self.draws.insert(record);
             data.records.push(record);
             self.most_quads = self.most_quads.max(count);
             first += count;
@@ -353,6 +390,24 @@ impl VoxelRenderer {
             }
         }
         let translucent = encoded.layer == Layer::Translucent;
+        if !translucent && !encoded.clusters.is_empty() {
+            let ends = |groups: &[FaceGroup]| -> Vec<u32> {
+                let mut end = 0;
+                let ends = groups.iter().map(|group| {
+                    end += group.quads;
+                    end
+                });
+                ends.collect()
+            };
+            let clusters = ends(&encoded.clusters);
+            let fits = |end: &u32| *end == 0 || clusters.binary_search(end).is_ok();
+            if clusters.last() != Some(&(quads as u32)) || !ends(&encoded.groups).iter().all(fits) {
+                return Err(error(format!(
+                    "encoded {:?} layer: its clusters don't add up to its groups",
+                    encoded.layer
+                )));
+            }
+        }
         if translucent && !encoded.sort_keys.is_empty() && encoded.sort_keys.len() != quads {
             return Err(error(
                 "encoded translucent layer: give one sort key per quad, or none",
@@ -375,7 +430,13 @@ impl VoxelRenderer {
                 (encoded.layer, encoded.variant, encoded.user),
                 STREAM_CUSTOM,
                 &allocation,
-                [(None, quads as u32, min, max)],
+                &[FaceGroup {
+                    facing: None,
+                    quads: quads as u32,
+                    min,
+                    max,
+                }],
+                &[],
                 data,
             );
             let fixed = encoded.sort_keys.is_empty();
@@ -400,10 +461,8 @@ impl VoxelRenderer {
                 (encoded.layer, encoded.variant, encoded.user),
                 STREAM_CUSTOM,
                 &allocation,
-                encoded
-                    .groups
-                    .iter()
-                    .map(|g| (g.facing, g.quads, g.min, g.max)),
+                &encoded.groups,
+                &encoded.clusters,
                 data,
             );
         }
@@ -465,24 +524,25 @@ impl VoxelRenderer {
                 // Packed quads (opaque and cutout quads that fit the compact
                 // format), group by group; the rest are model quads.
                 bytes.clear();
-                let mut packed: Vec<(Option<VoxelFace>, u32, Vec3, Vec3)> = Vec::new();
+                let mut packed: Vec<FaceGroup> = Vec::new();
+                let mut clusterer = Clusterer::new(CLUSTER);
                 let mut model: [Vec<&Quad>; encoded::GROUPS] = Default::default();
                 for (index, bucket) in buckets.iter().enumerate() {
-                    let mut count = 0;
-                    let mut bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
                     for quad in bucket {
                         match (!translucent).then(|| PackedQuad::encode(quad)) {
                             Some(Ok(p)) => {
                                 bytes.extend(p.0.iter().flat_map(|w| w.to_ne_bytes()));
-                                count += 1;
-                                bounds = Self::bounds_with(bounds, quad);
+                                clusterer.add(FaceGroup::of(quad));
                             }
                             _ => model[index].push(quad),
                         }
                     }
-                    packed.push((encoded::group_facing(index), count, bounds.0, bounds.1));
+                    packed.extend(clusterer.end_group().map(|group| FaceGroup {
+                        facing: encoded::group_facing(index),
+                        ..group
+                    }));
                 }
-                let packed_count: u32 = packed.iter().map(|g| g.1).sum();
+                let packed_count: u32 = packed.iter().map(|g| g.quads).sum();
                 if packed_count > 0 {
                     let allocation = self.allocate(gpu, STREAM_PACKED, bytes)?;
                     self.insert_groups(
@@ -490,7 +550,8 @@ impl VoxelRenderer {
                         (*layer, 0, 0),
                         STREAM_PACKED,
                         &allocation,
-                        packed,
+                        &packed,
+                        &clusterer.clusters,
                         data,
                     );
                     data.allocations.push((STREAM_PACKED, allocation));
@@ -501,19 +562,20 @@ impl VoxelRenderer {
                 if model_count > 0 {
                     let mut words: Vec<u32> = Vec::with_capacity(model_count * 20);
                     let mut groups = Vec::new();
+                    let mut clusterer = Clusterer::new(CLUSTER);
                     for (index, bucket) in model.iter().enumerate() {
-                        let mut bounds =
-                            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
                         for quad in bucket {
                             words.extend(ModelVertex::quad(quad).iter().flat_map(|v| v.0));
-                            bounds = Self::bounds_with(bounds, quad);
+                            clusterer.add(FaceGroup::of(quad));
                         }
-                        groups.push((
-                            encoded::group_facing(index),
-                            bucket.len() as u32,
-                            bounds.0,
-                            bounds.1,
-                        ));
+                        groups.extend(clusterer.end_group().map(|group| FaceGroup {
+                            facing: encoded::group_facing(index),
+                            ..group
+                        }));
+                    }
+                    if translucent {
+                        // Sorted quads change places.
+                        clusterer.clusters.clear();
                     }
                     bytes.clear();
                     bytes.extend(words.iter().flat_map(|w| w.to_ne_bytes()));
@@ -523,7 +585,8 @@ impl VoxelRenderer {
                         (*layer, 0, 0),
                         STREAM_MODEL,
                         &allocation,
-                        groups,
+                        &groups,
+                        &clusterer.clusters,
                         data,
                     );
                     data.allocations.push((STREAM_MODEL, allocation));
@@ -576,8 +639,17 @@ impl VoxelRenderer {
                     min,
                     max,
                     instance: data.instance,
+                    first_cluster: data.new_clusters.len() as u32,
+                    clusters: 1,
                 };
-                self.draws.insert(record);
+                let whole = FaceGroup {
+                    facing: None,
+                    quads: record.count,
+                    min,
+                    max,
+                };
+                let row = cull::row(STREAM_SMOOTH, &whole, record.first);
+                data.new_clusters.push(row);
                 data.records.push(record);
                 data.allocations.push((STREAM_SMOOTH, allocation));
                 stats.smooth_triangles += buffers.indices.len() / 3;
@@ -624,12 +696,6 @@ impl VoxelRenderer {
         result.map(|()| stats)
     }
 
-    fn bounds_with((lo, hi): (Vec3, Vec3), quad: &Quad) -> (Vec3, Vec3) {
-        quad.positions
-            .iter()
-            .fold((lo, hi), |(lo, hi), p| (lo.min(*p), hi.max(*p)))
-    }
-
     /// Removes a chunk's geometry and [light](Self::set_chunk_light); its
     /// memory is reused after the current frame is retired.
     pub fn remove(&mut self, key: ChunkKey) -> bool {
@@ -644,6 +710,7 @@ impl VoxelRenderer {
         self.translucent_keys.remove(&key);
         self.draw_version += 1;
         self.changes.push(key);
+        self.clusters.remove(data.clusters.0, data.clusters.1);
         for record in &data.records {
             self.draws.remove(&record.key);
         }

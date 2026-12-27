@@ -1,5 +1,6 @@
 //! Turns a pass's draws, in their final order, into as few GPU calls as
 //! that order allows.
+use crate::cull::{Culls, Slots};
 use crate::in_order::Steps;
 use crate::spaces::Spaces;
 use crate::{STREAM_SMOOTH, VoxelRenderer, VoxelStats};
@@ -112,9 +113,17 @@ pub(crate) struct Runs<P> {
     pub runs: Vec<Run<P>>,
     args: Vec<DrawIndexedIndirect>,
     loose: Loose<P>,
+    /// `None`: they are drawn as they are. Otherwise their clusters are culled
+    /// first, and each has the number of its clusters in place of the
+    /// instances, and its first cluster in place of the first index.
+    pub culls: Option<Culls>,
     /// The arguments in a buffer of their own, see
     /// [`keep_args`](Self::keep_args).
-    kept: Option<Buffer>,
+    pub kept: Option<Buffer>,
+    /// For those that the GPU culls.
+    pub slots: Option<Slots>,
+    /// Draws came or went since `slots` were made.
+    pub moved: bool,
     /// Where each draw is, if they can be [changed](Self::patch), and until
     /// they are all there, how many there were after each step.
     spaces: Option<Spaces<P>>,
@@ -134,7 +143,10 @@ impl<P> Default for Runs<P> {
             runs: Vec::new(),
             args: Vec::new(),
             loose: Loose::default(),
+            culls: None,
             kept: None,
+            slots: None,
+            moved: false,
             spaces: None,
             ends: Vec::new(),
             steps: None,
@@ -165,11 +177,21 @@ impl<P> Loose<P> {
 }
 
 impl<P> Runs<P> {
+    pub fn culled(culls: Option<Culls>) -> Self {
+        Self {
+            culls,
+            ..Self::default()
+        }
+    }
+
     pub fn clear(&mut self) {
         self.runs.clear();
         self.args.clear();
         self.loose.clear();
+        self.culls = None;
         self.kept = None;
+        self.slots = None;
+        self.moved = false;
         self.spaces = None;
         self.ends.clear();
         self.steps = None;
@@ -190,7 +212,14 @@ impl<P> Runs<P> {
     /// new version of.
     pub fn stays_in(&mut self, old: &mut Self) {
         self.kept = old.kept.take();
+        self.slots = old.slots.take();
+        self.moved = true;
         self.most_quads = self.most_quads.max(old.most_quads);
+    }
+
+    /// Makes sure that the indices reach every draw of `others` too.
+    pub fn covers(&mut self, others: &Self) {
+        self.most_quads = self.most_quads.max(others.most_quads);
     }
 
     pub fn draw_count(&self) -> usize {
@@ -208,7 +237,7 @@ impl<P> Runs<P> {
     /// Counts what drawing them all does.
     pub fn count(&self, args: Option<&Args>, stats: &mut VoxelStats) {
         for run in &self.runs {
-            if args.is_some() && run.is_batch() {
+            if args.is_some_and(|args| args.is_culled || run.is_batch()) {
                 stats.indirect_batches += 1;
                 stats.batched_draws += run.live;
             } else {
@@ -239,6 +268,22 @@ impl<P> Runs<P> {
     }
 }
 
+impl<P> Runs<P> {
+    /// How a record is listed.
+    #[inline]
+    fn args_of(&self, r: &DrawRecord) -> DrawIndexedIndirect {
+        let args = draw_args(r);
+        match self.culls {
+            None => args,
+            Some(_) => DrawIndexedIndirect {
+                instance_count: r.clusters,
+                first_index: r.first_cluster,
+                ..args
+            },
+        }
+    }
+}
+
 impl<P: Copy + PartialEq> Runs<P> {
     pub fn new<'a>(draws: impl IntoIterator<Item = (P, &'a DrawRecord)>) -> Self {
         let mut runs = Self::default();
@@ -252,11 +297,11 @@ impl<P: Copy + PartialEq> Runs<P> {
     #[inline]
     pub fn push(&mut self, program: P, r: &DrawRecord) {
         self.settle();
-        let args = draw_args(r);
+        let args = self.args_of(r);
         let state = (program, r.key.stream, r.page);
         if let (Some(run), Some(last)) = (self.runs.last_mut(), self.args.last_mut())
             && (run.program, run.stream, run.page) == state
-            && join(last, &args, r.key.stream)
+            && join(last, &args, r.key.stream, self.culls)
         {
             self.joined += 1;
             run.triangles += triangles(&args);
@@ -275,6 +320,9 @@ impl<P: Copy + PartialEq> Runs<P> {
 
     /// Adds draws of an earlier list that were part of `run`.
     pub fn append(&mut self, run: &Run<P>, args: &[DrawIndexedIndirect], triangles: usize) {
+        if args.is_empty() {
+            return;
+        }
         self.args.extend_from_slice(args);
         self.extend(run.program, run.stream, run.page, args.len(), triangles);
     }
@@ -286,6 +334,7 @@ impl<P: Copy + PartialEq> Runs<P> {
     #[inline]
     pub fn push_loose(&mut self, class: u32, program: P, r: &DrawRecord) {
         let place = Place::new(class, r.key.stream, r.page);
+        let args = self.args_of(r);
         let Loose {
             draws,
             step,
@@ -296,11 +345,10 @@ impl<P: Copy + PartialEq> Runs<P> {
             places.push((place, program, 0));
             places.len() as u32 - 1
         });
-        let args = draw_args(r);
         if draws.len() > *step
             && let Some(last) = draws.last_mut()
             && last.at == at
-            && join(&mut last.args, &args, r.key.stream)
+            && join(&mut last.args, &args, r.key.stream, self.culls)
         {
             last.records += 1;
             self.joined += 1;
@@ -450,6 +498,7 @@ impl<P: Copy + PartialEq> Runs<P> {
     /// Makes the runs of draws that have room between them. What is not in
     /// use draws nothing, so a run can go over it.
     fn lay_out(&mut self, spaces: &Spaces<P>) {
+        self.moved = true;
         self.runs.clear();
         for (place, program, draws, live) in spaces.in_use() {
             let (stream, page) = (place.stream(), place.page());
@@ -539,10 +588,10 @@ impl<P: Copy + PartialEq> Patch<P> for InRoom<'_, P> {
 
     fn put(&mut self, class: u32, _: P, r: &DrawRecord) -> Option<()> {
         let place = Place::new(class, r.key.stream, r.page);
-        let args = draw_args(r);
+        let args = self.runs.args_of(r);
         if let Some((_, at)) = self.last.filter(|(last, _)| *last == place) {
             let last = &mut self.runs.args[at];
-            if join(last, &args, r.key.stream) {
+            if join(last, &args, r.key.stream, self.runs.culls) {
                 self.runs.most_quads = self.runs.most_quads.max(last.index_count / 6);
                 self.spaces.joined();
                 return Some(());
@@ -590,7 +639,17 @@ pub(crate) fn draw_args(r: &DrawRecord) -> DrawIndexedIndirect {
 /// Makes `last` draw what `next` does too, if that comes right after it in the
 /// page and is of the same chunk. The two need the same state.
 #[inline]
-fn join(last: &mut DrawIndexedIndirect, next: &DrawIndexedIndirect, stream: u8) -> bool {
+fn join(
+    last: &mut DrawIndexedIndirect,
+    next: &DrawIndexedIndirect,
+    stream: u8,
+    culls: Option<Culls>,
+) -> bool {
+    if culls.is_some()
+        && (stream == STREAM_SMOOTH || next.first_index != last.first_index + last.instance_count)
+    {
+        return false;
+    }
     let follows = if stream == STREAM_SMOOTH {
         next.base_vertex == last.base_vertex
             && next.first_index == last.first_index + last.index_count
@@ -599,6 +658,9 @@ fn join(last: &mut DrawIndexedIndirect, next: &DrawIndexedIndirect, stream: u8) 
     };
     let joins = follows && next.first_instance == last.first_instance;
     if joins {
+        if culls.is_some() {
+            last.instance_count += next.instance_count;
+        }
         last.index_count += next.index_count;
     }
     joins
@@ -641,6 +703,13 @@ impl<'r, 'e> Recorder<'r, 'e> {
     /// Draws one of `runs` with the state that was set. `args` is what
     /// [`VoxelRenderer::upload_runs`] returned.
     pub fn run<P>(&mut self, runs: &Runs<P>, run: &Run<P>, args: Option<&Args>) {
+        if let (Some(args), Some(slots)) = (args.filter(|args| args.is_culled), &runs.slots) {
+            let draws = slots.of(run);
+            let offset = u64::from(draws.start) * ARGS_BYTES;
+            self.pass
+                .multi_draw_indexed_indirect(&args.buffer, offset, draws.len() as u32);
+            return;
+        }
         if let Some(Args { buffer, .. }) = args
             && run.is_batch()
         {
@@ -664,7 +733,9 @@ impl<'r, 'e> Recorder<'r, 'e> {
 /// writes to it while draws that wait have it too.
 #[derive(Clone)]
 pub(crate) struct Args {
-    buffer: Buffer,
+    pub buffer: Buffer,
+    /// They were written by the GPU, for a list of clusters.
+    pub is_culled: bool,
     in_use: Arc<()>,
 }
 
@@ -675,44 +746,58 @@ impl VoxelRenderer {
     }
 
     /// Copies the arguments of `runs`' indirect calls in `encoder`, before the
-    /// pass that [records](Recorder::run) them, and makes sure the quad indices
-    /// reach every draw. Returns the buffer with the arguments, or `None` if
+    /// pass that [records](Recorder::run) them. Returns the buffer with the arguments, or `None` if
     /// every draw is a call of its own.
     pub(crate) fn upload_runs<P>(
         &mut self,
         gpu: &Gpu,
         uploads: &mut StagingBatch,
         runs: &Runs<P>,
-        quads: QuadIndices,
     ) -> GraphicsResult<Option<Args>> {
-        self.grow_quad_indices(gpu, quads, runs.most_quads)?;
         if !runs.runs.iter().any(|run| self.batches(run)) {
             return Ok(None);
         }
         if let Some(buffer) = runs.kept.clone() {
-            let in_use = Arc::default();
-            return Ok(Some(Args { buffer, in_use }));
+            return Ok(Some(Args {
+                buffer,
+                is_culled: false,
+                in_use: Arc::default(),
+            }));
         }
         let bytes = runs.arg_bytes(0..runs.args.len());
-        // One that no draws wait with.
-        let mut all = self.args.iter_mut();
-        let free = all.position(|args| Arc::get_mut(&mut args.in_use).is_some());
-        let mut buffer = free.map(|at| self.args.swap_remove(at).buffer);
-        Self::grow(
-            gpu,
-            &mut buffer,
-            "voxel draw args",
-            bytes.len() as u64,
-            BufferUsages::INDIRECT,
-        )?;
-        let Some(buffer) = buffer else {
-            return Ok(None);
-        };
-        uploads.write(&buffer, 0, &bytes);
-        let in_use = Arc::default();
-        let args = Args { buffer, in_use };
-        self.args.push(args.clone());
+        let args = self.take_args(gpu, bytes.len() as u64, false)?;
+        uploads.write(&args.buffer, 0, &bytes);
         Ok(Some(args))
+    }
+
+    /// A buffer for arguments that no draws wait with. The GPU writes those of
+    /// draws that it culls.
+    pub(crate) fn take_args(
+        &mut self,
+        gpu: &Gpu,
+        bytes: u64,
+        is_culled: bool,
+    ) -> GraphicsResult<Args> {
+        let mut usage = BufferUsages::INDIRECT;
+        if is_culled {
+            usage |= BufferUsages::STORAGE;
+        }
+        if cfg!(test) {
+            usage |= BufferUsages::COPY_SRC;
+        }
+        let mut all = self.args.iter_mut();
+        let free = all.position(|args| {
+            args.is_culled == is_culled && Arc::get_mut(&mut args.in_use).is_some()
+        });
+        let mut buffer = free.map(|at| self.args.swap_remove(at).buffer);
+        Self::grow(gpu, &mut buffer, "voxel draw args", bytes, usage)?;
+        let args = Args {
+            buffer: buffer.expect("made if there was none"),
+            is_culled,
+            in_use: Arc::default(),
+        };
+        self.args.push(args.clone());
+        Ok(args)
     }
 
     /// Gives `runs` that come back frame after frame a buffer of their own,
@@ -742,7 +827,17 @@ impl VoxelRenderer {
             return;
         }
         runs.kept = None;
-        if !runs.runs.iter().any(|run| self.batches(run)) {
+        let (is_read, usage) = match runs.culls {
+            None => {
+                let is_read = runs.runs.iter().any(|run| self.batches(run));
+                (is_read, BufferUsages::INDIRECT)
+            }
+            Some(culls) => {
+                let is_read = culls.on_gpu && !runs.args.is_empty();
+                (is_read, BufferUsages::STORAGE)
+            }
+        };
+        if !is_read {
             return;
         }
         let bytes = runs.arg_bytes(0..runs.args.len());
@@ -756,7 +851,7 @@ impl VoxelRenderer {
         let buffer = gpu.device.create_buffer(&BufferDescriptor {
             label: Some("kept voxel draw args"),
             size,
-            usage: BufferUsages::INDIRECT | BufferUsages::COPY_DST,
+            usage: usage | BufferUsages::COPY_DST,
             mapped_at_creation: true,
         });
         // Without it `upload_runs` goes on uploading them.
@@ -786,16 +881,16 @@ impl VoxelRenderer {
         }
     }
 
-    /// Makes the shared quad indices cover the largest draw uploaded, and one
-    /// of `joined` quads.
-    fn grow_quad_indices(
+    /// Makes the shared quad indices cover the largest draw uploaded, and those
+    /// of `runs`.
+    pub(crate) fn grow_quad_indices<P>(
         &mut self,
         gpu: &Gpu,
         indices: QuadIndices,
-        joined: u32,
+        runs: &Runs<P>,
     ) -> GraphicsResult<()> {
         const QUAD_BYTES: u64 = 6 * 4;
-        let needed = self.most_quads.max(joined).max(1);
+        let needed = self.most_quads.max(runs.most_quads).max(1);
         if matches!(self.quad_indices.get(&indices), Some((_, quads)) if *quads >= needed) {
             return Ok(());
         }
@@ -847,6 +942,8 @@ mod tests {
             min: Vec3::ZERO,
             max: Vec3::ONE,
             instance: 5,
+            first_cluster: 0,
+            clusters: 1,
         }
     }
 

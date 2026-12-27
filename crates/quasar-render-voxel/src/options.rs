@@ -6,10 +6,11 @@ use quasar_voxel::GridId;
 use quasar_voxel_mesh::Quad;
 use vulkanic_gal::*;
 
-/// How opaque/cutout draws are culled.
+/// Where a renderer or a [pass](crate::VoxelGeometryPass::cull) culls.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CullMode {
-    /// GPU culling with multi-draw indirect when supported, else CPU.
+    /// On the graphics card where it has compute shaders and indirect draws,
+    /// otherwise on the CPU. Both leave out the same.
     #[default]
     Auto,
     /// Always CPU frustum culling and direct draws, one call each.
@@ -330,6 +331,10 @@ pub struct VoxelStats {
     pub records: usize,
     /// Records rejected on the CPU.
     pub cpu_culled: usize,
+    /// [Clusters](crate::EncodedLayer::clusters) left out on the CPU. Those
+    /// that the graphics card leaves out are not known here, and
+    /// [`triangles`](Self::triangles) still counts them.
+    pub clusters_culled: usize,
     pub triangles: usize,
     /// Multi-draw calls, of the GPU-culled path and of
     /// [`batched_draws`](Self::batched_draws).

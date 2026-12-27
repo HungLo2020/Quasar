@@ -70,7 +70,8 @@ impl VoxelRenderer {
         }
         let runs = Runs::new(visible.iter().map(|r| ((), r)));
         let quads = QuadIndices::default();
-        let args = self.upload_runs(gpu, &mut uploads, &runs, quads)?;
+        self.grow_quad_indices(gpu, quads, &runs)?;
+        let args = self.upload_runs(gpu, &mut uploads, &runs)?;
         stats.upload_bytes = self.encode_pass_uploads(&mut uploads, &mut encoder);
         runs.count(args.as_ref(), &mut stats);
         let groups = self.run_groups(gpu, &runs);

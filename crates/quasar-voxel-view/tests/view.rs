@@ -517,6 +517,8 @@ fn draw_lists_forget_every_record_of_a_chunk() {
         min: Vec3::ZERO,
         max: Vec3::splat(16.0),
         instance: k.chunk.x as u32,
+        first_cluster: 0,
+        clusters: 1,
     };
     list.insert(record(key(0, Layer::Opaque, 0), 0, 0, 10));
     list.insert(record(key(1, Layer::Opaque, 0), 0, 10, 5));
@@ -766,6 +768,8 @@ fn face_groups_face_the_camera_only_from_their_side() {
         min: Vec3::new(0.0, 4.0, 0.0),
         max: Vec3::new(16.0, 9.0, 16.0),
         instance: 0,
+        first_cluster: 0,
+        clusters: 1,
     };
     let up = record(Some(quasar_voxel::Face::PosY));
     let down = record(Some(quasar_voxel::Face::NegY));

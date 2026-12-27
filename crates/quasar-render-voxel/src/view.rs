@@ -71,7 +71,6 @@ pub(crate) struct View {
     /// what they were made from.
     pub groups: HashMap<(u8, u32, Option<TextureView>), BindGroup>,
     pub generation: u64,
-    pub cull_group: Option<(u64, BindGroup)>,
     /// Draws that wait have it too.
     pub in_use: Arc<()>,
     /// The last pass that used it.
@@ -231,7 +230,6 @@ impl VoxelRenderer {
         ];
         if moved.contains(&true) {
             view.groups.clear();
-            view.cull_group = None;
         }
         Ok(())
     }

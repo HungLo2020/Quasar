@@ -588,6 +588,22 @@ fn kept_passes_skip_what_turns_away_as_things_move() {
                 let whole = quasar_frame::read_rgba(&gpu, &color).unwrap();
                 assert!(whole.chunks(4).any(|p| p[..3] != [0; 3]), "{what}");
                 assert!(image == whole, "{what}: no pixel is missing");
+                // The same with the clusters of each chunk culled.
+                new.face_groups = true;
+                for cull in [CullMode::Auto, CullMode::Cpu] {
+                    new.cull = Some(cull);
+                    new.label = format!("{name}, {any_order}, {sequence}, {cull:?}");
+                    let stats = run(&gpu, &mut renderer, &new);
+                    let culled = quasar_frame::read_rgba(&gpu, &color).unwrap();
+                    assert!(culled == whole, "{what}, {cull:?}: no pixel is missing");
+                    if cull == CullMode::Cpu {
+                        assert!(stats.clusters_culled > 60, "{what}: {stats:?}");
+                        assert!(stats.triangles < as_new.triangles, "{what}");
+                    } else if i > 0 {
+                        // Moving changes nothing about its list.
+                        assert_eq!(stats.reused_draws, stats.batched_draws, "{what}");
+                    }
+                }
             }
         }
     }
@@ -1748,6 +1764,41 @@ fn kept_lists_in_their_order_follow_what_changes() {
     follows_what_changes(Lists::Variants, false);
 }
 
+/// Clusters have to end where the groups do, and have all quads.
+#[test]
+#[ignore = "requires Vulkan"]
+fn clusters_add_up_to_their_groups() {
+    let gpu = Gpu::headless().unwrap();
+    let mut renderer = flat_renderer(&gpu, CullMode::Auto);
+    let (min, max) = (Vec3::ZERO, Vec3::splat(4.0));
+    let mut layer = EncodedLayer::new(Layer::Opaque, vec![0; 40], 10, min, max);
+    let group = |quads| FaceGroup {
+        facing: None,
+        quads,
+        min,
+        max,
+    };
+    layer.groups = vec![group(4), group(0), group(6)];
+    layer.groups[2].facing = Some(quasar_voxel::Face::PosX);
+    layer.split(3, |_| (None, min, max));
+    let quads = |layer: &EncodedLayer| -> Vec<u32> {
+        layer.clusters.iter().map(|cluster| cluster.quads).collect()
+    };
+    assert_eq!(quads(&layer), [3, 1, 3, 3]);
+    let mut upload = |clusters: &[u32]| {
+        layer.clusters = clusters.iter().map(|quads| group(*quads)).collect();
+        let place = ChunkPlacement::new(IVec3::ZERO);
+        let layers = std::slice::from_ref(&layer);
+        renderer.upload_encoded(&gpu, key(), place, layers).is_ok()
+    };
+    for fits in [&[][..], &[4, 6], &[1, 3, 0, 6], &[2, 2, 5, 1]] {
+        assert!(upload(fits), "{fits:?}");
+    }
+    for wrong in [&[10][..], &[4, 5], &[4, 7], &[5, 5]] {
+        assert!(!upload(wrong), "{wrong:?}");
+    }
+}
+
 /// Chunks come, go and change while a list is kept. Whatever happened, it
 /// draws just what a pass draws that starts anew.
 fn follows_what_changes(lists_as: Lists, any_order: bool) {
@@ -1804,7 +1855,14 @@ fn follows_what_changes(lists_as: Lists, any_order: bool) {
                 // What is out of sight fills the pages.
                 let mut words = quad.to_vec();
                 words.extend([1e6f32.to_bits(); 4].repeat(79));
-                EncodedLayer::new(layer, words, 80, min, max).with_variant(variant)
+                let place = Vec3::from_array([0, 1, 2].map(|i| f32::from_bits(quad[i])));
+                let mut layer = EncodedLayer::new(layer, words, 80, min, max);
+                layer.split(16, |index| match index {
+                    0 => (None, place, place + Vec3::new(4.0, 4.0, 0.0)),
+                    _ => (None, Vec3::splat(1e6), Vec3::splat(1e6 + 4.0)),
+                });
+                assert_eq!(layer.clusters.len(), 5);
+                layer.with_variant(variant)
             })
         });
         let layers: Vec<_> = (layers.into_iter().flatten())
@@ -1894,6 +1952,15 @@ fn follows_what_changes(lists_as: Lists, any_order: bool) {
             shown.push((draws(&stats), stats.triangles, rgba));
         }
         assert!(shown[0] == shown[1], "{round}");
+        for cull in [CullMode::Auto, CullMode::Cpu] {
+            pass.label = format!("{cull:?}");
+            pass.cull = Some(cull);
+            let stats = run(&gpu, &mut renderer, &pass);
+            let rgba = quasar_frame::read_rgba(&gpu, &color).unwrap();
+            assert!(rgba == shown[0].2, "{round}, {cull:?}");
+            assert!(cull == CullMode::Auto || stats.clusters_culled > 20);
+        }
+        pass.cull = None;
         assert_ne!(pixel(&shown[0].2, 32, 32), [0; 4]);
     }
     assert!(renderer.page_count() > 2);
