@@ -33,6 +33,8 @@ pub struct Occluders {
     /// From a [`DepthPyramid`](quasar_frame::DepthPyramid).
     pub depth: FurthestDepth,
     /// The camera at the time, whose picture filled the whole depth texture.
+    /// It may see less far than the pass does. Where the depth is at its far end,
+    /// nothing was drawn, and nothing is hidden.
     pub camera: VoxelCamera,
 }
 

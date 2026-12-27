@@ -2462,6 +2462,7 @@ fn hidden_clusters_leave_no_trace() {
         gpu.queue.submit([encoder.finish()]);
     };
     let (mut drawn, mut whole) = (0u64, 0u64);
+    let mut hid_behind_near = 0;
     for reversed in [false, true] {
         let mut pyramid = DepthPyramid::new(&gpu, reversed).unwrap();
         let mut furthest = || {
@@ -2471,16 +2472,22 @@ fn hidden_clusters_leave_no_trace() {
             made
         };
         let mut picture = picture.clone();
-        let mut projection = quasar_math::perspective(1.0, 1.0, 0.1, 500.0).unwrap();
-        if reversed {
-            picture.depth_compare = CompareFunction::GreaterEqual;
+        let up_to = |far: f32| {
+            let projection = quasar_math::perspective(1.0, 1.0, 0.1, far).unwrap();
             let turned = [
                 [1.0, 0.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0, 0.0],
                 [0.0, 0.0, -1.0, 0.0],
                 [0.0, 0.0, 1.0, 1.0],
             ];
-            projection = Mat4::from_cols_array_2d(&turned) * projection;
+            match reversed {
+                true => Mat4::from_cols_array_2d(&turned) * projection,
+                false => projection,
+            }
+        };
+        let projection = up_to(500.0);
+        if reversed {
+            picture.depth_compare = CompareFunction::GreaterEqual;
         }
         let far = if reversed { 0.0 } else { 1.0 };
         // Every fragment counts, also those behind others.
@@ -2532,6 +2539,33 @@ fn hidden_clusters_leave_no_trace() {
             let shown = quasar_frame::read_rgba(&gpu, &color).unwrap();
             assert!(shown == expected, "{reversed} {i}: this frame's depth");
 
+            // Near land whose camera sees less far. It is drawn over the rest
+            // again, which is in the picture where there is no near land.
+            let mut near = pass.clone();
+            near.label = "nearer".into();
+            near.order = Some(chunks[..half].into());
+            near.camera.projection = up_to(60.0);
+            (near.cull, near.occluders) = (None, None);
+            let mut both = |occluders: Option<Occluders>| {
+                let mut rest = pass.clone();
+                rest.label = "further".into();
+                rest.occluders = occluders;
+                rest.targets[0].clear = Some([0.0, 0.0, 0.0, 1.0]);
+                clear(far);
+                run(&gpu, &mut renderer, &rest);
+                let rest = quasar_frame::read_rgba(&gpu, &color).unwrap();
+                clear(far);
+                run(&gpu, &mut renderer, &near);
+                (rest, quasar_frame::read_rgba(&gpu, &color).unwrap())
+            };
+            let (alone, expected) = both(None);
+            let (left, shown) = both(Some(Occluders {
+                depth: furthest(),
+                camera: near.camera,
+            }));
+            assert!(shown == expected, "{reversed} {i}: a nearer far plane");
+            hid_behind_near += usize::from(left != alone);
+
             // The camera turns around where it is, and nothing comes out from
             // behind anything. What it didn't see before may be there.
             for turn in [0.0, 0.1, 0.9] {
@@ -2578,6 +2612,7 @@ fn hidden_clusters_leave_no_trace() {
         }
     }
     assert!(drawn * 10 < whole * 9, "{drawn} of {whole}");
+    assert!(hid_behind_near > 4, "{hid_behind_near} of 16");
 }
 
 /// Where the game says which quads of a chunk face the camera, a pass draws only

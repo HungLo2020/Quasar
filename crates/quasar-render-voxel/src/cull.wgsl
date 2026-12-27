@@ -81,6 +81,7 @@ const TEXELS: i32 = 4;
 // their picture.
 fn is_hidden(low: vec3<f32>, high: vec3<f32>, into: mat4x4<f32>) -> bool {
     let sign = select(1.0, -1.0, (sight.info.z & REVERSED) != 0u);
+    let nothing = max(sign, 0.0);
     var near = 1e30;
     var first = vec2<f32>(1e30);
     var last = vec2<f32>(-1e30);
@@ -115,7 +116,9 @@ fn is_hidden(low: vec3<f32>, high: vec3<f32>, into: mat4x4<f32>) -> bool {
     }
     for (var y = start.y; y <= stop.y; y++) {
         for (var x = start.x; x <= stop.x; x++) {
-            if (textureLoad(furthest, vec2<i32>(x, y), level).r + ROOM >= near) {
+            let far = textureLoad(furthest, vec2<i32>(x, y), level).r;
+            // Where nothing was drawn, nothing hides what is even further away.
+            if (far >= nothing || far + ROOM >= near) {
                 return false;
             }
         }

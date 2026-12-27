@@ -398,8 +398,9 @@ pass.occluders = Some(Occluders {
 });
 ```
 
-`camera` is the one that the depth was drawn with, over the whole texture. There are two ways to
-use it:
+`camera` is the one that the depth was drawn with, over the whole texture. It may have a nearer far
+plane than the pass. Clear the depth to its far end, 1 or for reversed depth 0: where it still has
+that value nothing was drawn, and nothing is hidden. There are two ways to use it:
 
 - **This frame's depth**, as above. The picture stays the same.
 - **The last frame's depth**, with the last frame's camera. Land then hides land of the same pass

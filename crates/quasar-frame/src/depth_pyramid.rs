@@ -70,7 +70,9 @@ pub struct FurthestDepth {
     /// `R32Float`, with 7 levels. A texel of the first covers 2x2 pixels and
     /// has the depth that is furthest away in them, always the largest number:
     /// where the depth is [reversed](Self::reversed), it is negative. Past the
-    /// right and lower edge of the picture there is nothing far away.
+    /// right and lower edge of the picture there is nothing far away. A 1, or
+    /// a 0 where it is reversed, says that nothing was drawn in some of its
+    /// pixels, if the depth was cleared to that.
     pub view: TextureView,
     /// Size of the depth texture in pixels.
     pub size: [u32; 2],
