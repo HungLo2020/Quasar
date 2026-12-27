@@ -146,10 +146,12 @@ impl Maker {
         let modules = checked(gpu, || match program.source.get() {
             ProgramSource::Wgsl(source) => {
                 let (full, vs_program, fs_program) = self.full_source(source, cutoff);
-                let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
-                    label: Some(label),
-                    source: ShaderSource::Wgsl(full.into()),
-                });
+                // SAFETY: the choice of who made the program, who vouches
+                // for it together with the voxel shader.
+                #[allow(unsafe_code)]
+                let full =
+                    unsafe { ProgramSource::Wgsl(full).with_checks(program.source.checks()) };
+                let (module, _) = full.compile(gpu, label, &[])?;
                 Ok(ProgramModules {
                     vertex: module.clone(),
                     fragment: (!depth_only || fs_program).then_some(module),
@@ -159,10 +161,10 @@ impl Maker {
                     interface: OnceLock::new(),
                 })
             }
-            source => {
+            _ => {
                 let cutoff = format!("{cutoff:?}");
                 let defines = [("ALPHA_CUTOFF", cutoff.as_str())];
-                let (vertex, fragment) = source.compile(gpu, label, &defines)?;
+                let (vertex, fragment) = program.source.compile(gpu, label, &defines)?;
                 Ok(ProgramModules {
                     vertex,
                     fragment: Some(fragment),

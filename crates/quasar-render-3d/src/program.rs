@@ -20,7 +20,8 @@ pub enum ProgramSource {
         fragment: Vec<u32>,
     },
     /// Any of the others, hashed once and cheap to clone
-    /// ([`ProgramSource::shared`]).
+    /// ([`ProgramSource::shared`]), or with fewer checks
+    /// ([`ProgramSource::with_checks`]).
     Shared(SharedSource),
 }
 
@@ -28,14 +29,36 @@ pub enum ProgramSource {
 #[derive(Clone, Debug)]
 pub struct SharedSource {
     source: std::sync::Arc<ProgramSource>,
+    checks: ShaderRuntimeChecks,
     key: u64,
 }
 
 impl PartialEq for SharedSource {
     fn eq(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.source, &other.source)
-            || (self.key == other.key && self.source == other.source)
+        flags(self.checks) == flags(other.checks)
+            && (std::sync::Arc::ptr_eq(&self.source, &other.source)
+                || (self.key == other.key && self.source == other.source))
     }
+}
+
+/// Every choice there is, to compare them.
+fn flags(checks: ShaderRuntimeChecks) -> [bool; 6] {
+    let ShaderRuntimeChecks {
+        bounds_checks,
+        force_loop_bounding,
+        ray_query_initialization_tracking,
+        task_shader_dispatch_tracking,
+        mesh_shader_primitive_indices_clamp,
+        int_div_checks,
+    } = checks;
+    [
+        bounds_checks,
+        force_loop_bounding,
+        ray_query_initialization_tracking,
+        task_shader_dispatch_tracking,
+        mesh_shader_primitive_indices_clamp,
+        int_div_checks,
+    ]
 }
 
 impl ProgramSource {
@@ -48,11 +71,49 @@ impl ProgramSource {
             source => Self::Shared(SharedSource {
                 key: source.key(),
                 source: std::sync::Arc::new(source),
+                checks: ShaderRuntimeChecks::checked(),
             }),
         }
     }
 
-    /// The source itself, without the sharing.
+    /// Chooses the checks that are added to both stages: a clamp on every
+    /// array index, a counter in every loop, a guard on every integer
+    /// division. Without this all of them are. The result is
+    /// [shared](Self::shared). Measure your program with and without: many
+    /// gain nothing.
+    ///
+    /// # Safety
+    /// Without them, a program that indexes past the end of an array or
+    /// never leaves a loop can do anything, such as crash the driver
+    /// (see [`Device::create_shader_module_trusted`] and each field of
+    /// [`ShaderRuntimeChecks`]). WGSL for voxels is compiled together with
+    /// the voxel shader, which looks up what the geometry names: without
+    /// `bounds_checks`, every material in it must be in the renderer's table.
+    #[allow(unsafe_code)]
+    pub unsafe fn with_checks(self, checks: ShaderRuntimeChecks) -> Self {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let Self::Shared(mut shared) = self.shared() else {
+            unreachable!("`shared` shares it")
+        };
+        shared.checks = checks;
+        shared.key = shared.source.key();
+        if flags(checks) != flags(ShaderRuntimeChecks::checked()) {
+            let mut hasher = DefaultHasher::new();
+            (shared.key, flags(checks)).hash(&mut hasher);
+            shared.key = hasher.finish();
+        }
+        Self::Shared(shared)
+    }
+
+    /// The checks that are added to it, all without [`Self::with_checks`].
+    pub fn checks(&self) -> ShaderRuntimeChecks {
+        match self {
+            Self::Shared(shared) => shared.checks,
+            _ => ShaderRuntimeChecks::checked(),
+        }
+    }
+
+    /// The source itself, without the sharing and its choice of checks.
     pub fn get(&self) -> &Self {
         match self {
             Self::Shared(shared) => &shared.source,
@@ -84,17 +145,26 @@ impl ProgramSource {
         label: &str,
         defines: &[(&str, &str)],
     ) -> GraphicsResult<(ShaderModule, ShaderModule)> {
-        match self {
+        let module = |source: ShaderSource<'_>| {
+            let label = Some(label);
+            // SAFETY: only `with_checks` leaves checks out, whose caller
+            // vouches for the program.
+            #[allow(unsafe_code)]
+            unsafe {
+                gpu.device.create_shader_module_trusted(
+                    ShaderModuleDescriptor { label, source },
+                    self.checks(),
+                )
+            }
+        };
+        match self.get() {
+            Self::Glsl { vertex, fragment } => glsl(module, vertex, fragment, defines),
+            Self::SpirV { vertex, fragment } => spirv(module, vertex, fragment),
             Self::Wgsl(source) => {
-                let module = gpu.device.create_shader_module(ShaderModuleDescriptor {
-                    label: Some(label),
-                    source: ShaderSource::Wgsl(source.as_str().into()),
-                });
+                let module = module(ShaderSource::Wgsl(source.as_str().into()));
                 Ok((module.clone(), module))
             }
-            Self::Glsl { vertex, fragment } => glsl(gpu, label, vertex, fragment, defines),
-            Self::SpirV { vertex, fragment } => spirv(gpu, label, vertex, fragment),
-            Self::Shared(shared) => shared.source.compile(gpu, label, defines),
+            Self::Shared(_) => unreachable!("a shared source holds none"),
         }
     }
 
@@ -164,20 +234,16 @@ impl PassTarget {
 
 #[cfg(feature = "glsl")]
 fn glsl(
-    gpu: &Gpu,
-    label: &str,
+    module: impl Fn(ShaderSource<'_>) -> ShaderModule,
     vertex: &str,
     fragment: &str,
     defines: &[(&str, &str)],
 ) -> GraphicsResult<(ShaderModule, ShaderModule)> {
     let module = |source: &str, stage| {
-        gpu.device.create_shader_module(ShaderModuleDescriptor {
-            label: Some(label),
-            source: ShaderSource::Glsl {
-                shader: source.into(),
-                stage,
-                defines,
-            },
+        module(ShaderSource::Glsl {
+            shader: source.into(),
+            stage,
+            defines,
         })
     };
     Ok((
@@ -188,8 +254,7 @@ fn glsl(
 
 #[cfg(not(feature = "glsl"))]
 fn glsl(
-    _: &Gpu,
-    _: &str,
+    _: impl Fn(ShaderSource<'_>) -> ShaderModule,
     _: &str,
     _: &str,
     _: &[(&str, &str)],
@@ -236,22 +301,20 @@ fn parse_spirv(_: &[u32], _: &[u32]) -> GraphicsResult<Vec<ir::Module>> {
 
 #[cfg(feature = "spirv")]
 fn spirv(
-    gpu: &Gpu,
-    label: &str,
+    module: impl Fn(ShaderSource<'_>) -> ShaderModule,
     vertex: &[u32],
     fragment: &[u32],
 ) -> GraphicsResult<(ShaderModule, ShaderModule)> {
-    let module = |words: &[u32]| {
-        gpu.device.create_shader_module(ShaderModuleDescriptor {
-            label: Some(label),
-            source: ShaderSource::SpirV(words.into()),
-        })
-    };
+    let module = |words: &[u32]| module(ShaderSource::SpirV(words.into()));
     Ok((module(vertex), module(fragment)))
 }
 
 #[cfg(not(feature = "spirv"))]
-fn spirv(_: &Gpu, _: &str, _: &[u32], _: &[u32]) -> GraphicsResult<(ShaderModule, ShaderModule)> {
+fn spirv(
+    _: impl Fn(ShaderSource<'_>) -> ShaderModule,
+    _: &[u32],
+    _: &[u32],
+) -> GraphicsResult<(ShaderModule, ShaderModule)> {
     Err(error(NO_SPIRV))
 }
 
@@ -278,5 +341,27 @@ mod tests {
             fragment: vec![2],
         };
         assert_ne!(glsl.key(), spirv.key());
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn the_choice_of_checks_is_part_of_a_source() {
+        let source = || ProgramSource::Wgsl("a".into());
+        // SAFETY: nothing here is compiled.
+        let with = |source: ProgramSource, checks| unsafe { source.with_checks(checks) };
+        let all = ShaderRuntimeChecks::checked();
+        let mut loops = all;
+        loops.force_loop_bounding = false;
+
+        assert!(source().checks().bounds_checks);
+        assert_eq!(with(source(), all), source().shared());
+        assert_eq!(with(source(), all).key(), source().key());
+        let free = with(source(), loops);
+        assert!(!free.checks().force_loop_bounding && free.checks().bounds_checks);
+        assert_ne!(free, source().shared());
+        assert_ne!(free.key(), source().key());
+        assert_eq!(free, with(source().shared(), loops).shared());
+        assert_eq!(free.key(), with(source().shared(), loops).key());
+        assert_eq!(with(free, all), source().shared());
     }
 }

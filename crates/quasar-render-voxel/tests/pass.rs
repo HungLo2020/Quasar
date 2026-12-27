@@ -1660,7 +1660,13 @@ void main() { shown = color; }
     pass.targets = vec![target(&color, Some([0.0, 0.0, 0.0, 1.0]))];
     pass.order = Some(chunks.into());
     let mut program = paint("0.0, 0.0, 0.0, 0.0");
-    for source in [source.clone(), source.shared()] {
+    // SAFETY: it has no loops or divisions, and its indices are in range.
+    #[allow(unsafe_code)]
+    let trusted = unsafe {
+        let source = source.clone();
+        source.with_checks(ShaderRuntimeChecks::unchecked())
+    };
+    for source in [source.clone(), source.shared(), trusted] {
         program.source = source;
         pass.layers[0] = Some(program.clone());
         run(&gpu, &mut renderer, &pass);

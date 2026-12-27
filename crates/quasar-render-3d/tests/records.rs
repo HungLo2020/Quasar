@@ -464,19 +464,27 @@ layout(location = 0) out vec4 result;
 void main() { result = color; }"
             .into(),
     };
-    let program = RecordProgram::new(source, RecordVertices::Instanced(3));
-    let program = renderer.add_program(&gpu, program).unwrap();
+    // SAFETY: it only reads the records that there are.
+    #[allow(unsafe_code)]
+    let trusted = unsafe {
+        let source = source.clone();
+        source.with_checks(ShaderRuntimeChecks::unchecked())
+    };
     let mut batch = renderer.batch(&gpu, 16).unwrap();
     let colors = [1.0f32, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0];
     batch
         .write(&gpu, &colors.map(f32::to_ne_bytes).concat())
         .unwrap();
-    let targets = Targets::new(&gpu);
-    let draws = [RecordDraw::new(program, &batch)];
-    let (commands, _) = renderer.prepare(&gpu, &targets.pass(), &draws).unwrap();
-    gpu.queue.submit([commands]);
-    let image = quasar_frame::read_rgba(&gpu, &targets.color).unwrap();
-    assert_eq!(image[..4], [0, 255, 255, 255]);
+    for source in [source, trusted] {
+        let program = RecordProgram::new(source, RecordVertices::Instanced(3));
+        let program = renderer.add_program(&gpu, program).unwrap();
+        let targets = Targets::new(&gpu);
+        let draws = [RecordDraw::new(program, &batch)];
+        let (commands, _) = renderer.prepare(&gpu, &targets.pass(), &draws).unwrap();
+        gpu.queue.submit([commands]);
+        let image = quasar_frame::read_rgba(&gpu, &targets.color).unwrap();
+        assert_eq!(image[..4], [0, 255, 255, 255]);
+    }
 }
 
 /// A square at `x` in clip space, `half` wide each way.

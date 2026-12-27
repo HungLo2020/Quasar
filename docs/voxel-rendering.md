@@ -334,6 +334,11 @@ The targets in the `VoxelGeometryPass` are not used. Upload and remove chunks be
 Call `ProgramSource::shared` on programs that you use every frame, so that their source is
 hashed only once.
 
+wgpu adds [safety checks](render-graph.md#checks-in-your-programs) to every program. With
+`ProgramSource::with_checks` you can leave some out of a program that you trust. A WGSL
+program is compiled together with the voxel shader, so without `bounds_checks` your
+geometry must name only materials that the renderer has.
+
 wgpu validates every indirect draw, also in release builds. If you draw many thousand
 steps per frame, leave `InstanceFlags::VALIDATION_INDIRECT_CALL` out of the flags of
 your `InstanceDescriptor`, or start the game with `WGPU_VALIDATION_INDIRECT_CALL=0`.

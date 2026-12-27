@@ -496,6 +496,9 @@ checks.force_loop_bounding = false;
 let march = unsafe { PassShader::spirv(words).with_checks(checks) };
 ```
 
+`ProgramSource::with_checks` does the same for the programs of voxel passes and of the
+records and models that you draw yourself.
+
 Measure before you do. In our test a tight loop became 20% faster without its
 counter, and a program with many array and texture reads 5 to 10% slower without the
 other checks.
