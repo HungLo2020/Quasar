@@ -181,6 +181,7 @@ impl Vehicles {
                 braking: vehicle.braking,
                 rolling: vehicle.rolling,
                 tipping: vehicle.tipping,
+                righting: vehicle.righting,
                 shared_grip: vehicle.shared_grip,
                 load_grip: vehicle.load_grip,
                 track_side_grip: vehicle.track_side_grip,

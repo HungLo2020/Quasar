@@ -78,8 +78,11 @@ pub struct Setup {
     /// How much slower it gets each second by just rolling.
     pub rolling: f32,
     /// How easily it tips over: 1 as in life. With less it leans less in a
-    /// bend, and rights itself when it lies on its side or flies; 0 the most.
+    /// bend and as it brakes or speeds up; 0 the least.
     pub tipping: f32,
+    /// How strongly it turns itself back up when it leans far over, on its
+    /// side as well as in the air: 0 not at all, as in life, 1 the most.
+    pub righting: f32,
     /// Whether a wheel holds ahead and to the side with one grip: 1 as in
     /// life, where one that slides sideways has little left to drive or brake
     /// with. At 0 it has all its grip for each. Vehicles with more than two
@@ -113,6 +116,7 @@ impl Default for Setup {
             braking: 12.0,
             rolling: 0.6,
             tipping: 0.4,
+            righting: 0.6,
             shared_grip: 1.0,
             load_grip: 1.0,
             track_side_grip: 0.4,
@@ -130,6 +134,7 @@ impl Setup {
             braking: at_least(self.braking, 0.0),
             rolling: at_least(self.rolling, 0.0),
             tipping: within(self.tipping, 0.0, 1.0),
+            righting: within(self.righting, 0.0, 1.0),
             shared_grip: within(self.shared_grip, 0.0, 1.0),
             load_grip: within(self.load_grip, 0.0, 1.0),
             track_side_grip: within(self.track_side_grip, 0.05, 1.0),
@@ -779,7 +784,7 @@ impl Vehicle {
             now.push(c.arm, c.along * c.engine);
         }
         hold(&mut contacts, &mut now, setup.shared_grip);
-        set_upright(&mut now, &step, setup.tipping, load.center);
+        set_upright(&mut now, &step, setup.righting, load.center);
         let lift = lift(&contacts, &now);
         now.linear += lift.linear;
         now.angular += lift.angular;
@@ -1298,16 +1303,16 @@ fn hold(contacts: &mut [Contact], now: &mut Moving, shared: f32) {
     }
 }
 
-/// Rights what leans far over, the more the less it may tip. It turns around
+/// Rights what leans far over, as strongly as `righting` says. It turns around
 /// `center`, that of the vehicle and its load.
-fn set_upright(now: &mut Moving, step: &Step, tipping: f32, center: Vector) {
+fn set_upright(now: &mut Moving, step: &Step, righting: f32, center: Vector) {
     let level = -step.pull.normalize_or_zero();
     let over = step.up.dot(level).clamp(-1.0, 1.0).acos() - LEANS;
     if level != Vector::ZERO && over > 0.0 {
         // On its back, over its side.
         let axis = step.up.cross(level).normalize_or(step.forward);
-        let rights = (over * 25.0).min(12.0) - now.angular.dot(axis) * 3.0;
-        let turn = axis * (rights * (1.0 - tipping) * step.h);
+        let turns = (over * 25.0).min(12.0) - now.angular.dot(axis) * 3.0;
+        let turn = axis * (turns * righting * step.h);
         now.angular += turn;
         now.linear -= turn.cross(center);
     }

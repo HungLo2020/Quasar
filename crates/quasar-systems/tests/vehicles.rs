@@ -211,6 +211,22 @@ fn it_is_faster_in_a_turn_where_its_grip_is_not_shared() {
 }
 
 #[test]
+fn it_rights_itself_as_much_as_it_says() {
+    let falls = |righting| {
+        let mut app = app();
+        let nose_down =
+            Transform::from_xyz(0.0, 90.0, 0.0).with_rotation(Quat::from_rotation_x(-1.5));
+        let rover = rover(&mut app, nose_down);
+        let mut vehicle = app.world_mut().get_mut::<Vehicle>(rover).unwrap();
+        vehicle.righting = righting;
+        run(&mut app, 90);
+        (place(&app, rover).rotation * Vec3::Y).y
+    };
+    let (helped, free) = (falls(0.6), falls(0.0));
+    assert!(helped > 0.7 && free < 0.2, "{helped} {free}");
+}
+
+#[test]
 fn a_loaded_front_changes_its_turns_as_much_as_it_says() {
     let turned = |load_grip| {
         let mut app = app();

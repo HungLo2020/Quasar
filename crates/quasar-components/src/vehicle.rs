@@ -50,8 +50,11 @@ pub struct Vehicle {
     /// How much slower it gets each second by just rolling.
     pub rolling: f32,
     /// How easily it tips over: 1 as in life. With less it leans less in a
-    /// bend, and rights itself when it lies on its side or flies; 0 the most.
+    /// bend and as it brakes or speeds up; 0 the least.
     pub tipping: f32,
+    /// How strongly it turns itself back up when it leans far over, on its
+    /// side as well as in the air: 0 not at all, as in life, 1 the most.
+    pub righting: f32,
     /// Whether a wheel holds ahead and to the side with one grip: 1 as in
     /// life, where one that slides sideways has little left to drive or brake
     /// with. At 0 it has all its grip for each. Vehicles with more than two
@@ -90,6 +93,7 @@ impl Default for Vehicle {
             braking: 12.0,
             rolling: 0.6,
             tipping: 0.4,
+            righting: 0.6,
             shared_grip: 1.0,
             load_grip: 1.0,
             tracks: false,

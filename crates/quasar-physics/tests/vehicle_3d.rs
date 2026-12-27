@@ -211,6 +211,7 @@ fn a_mount_says_which_way_a_wheel_goes() {
 fn nonsense_does_no_harm() {
     let mut vehicle = car();
     vehicle.setup.acceleration = f32::NAN;
+    vehicle.setup.righting = f32::NAN;
     vehicle.wheels[0].spring = f32::INFINITY;
     vehicle.wheels[1].radius = -1.0;
     vehicle.wheels[2].turn = Rotation::from_xyzw(0.0, 0.0, 0.0, 0.0);
@@ -1450,4 +1451,73 @@ fn wheels_weigh_what_they_should_where_they_are() {
     // Two of 50 that are 3 away, and 1 along from the middle of it all.
     let more = turns[1] - turns[0];
     assert!((more - (900.0 + 200.0)).abs() < 10.0, "{more}");
+}
+
+/// A car that leaves a ledge nose down keeps its spin where the game wants no
+/// help, and what lies on its side stays there. How far it may tip on the
+/// ground has no part in it.
+#[test]
+fn righting_is_the_games_choice() {
+    let up = |t: &Test| (t.body().rotation() * Vector::Y).y;
+    let car = |tipping, righting| {
+        let mut vehicle = car();
+        vehicle.setup.tipping = tipping;
+        vehicle.setup.righting = righting;
+        Test::new(vehicle)
+    };
+    let still = Controls::wheels(0.0, 0.0, 0.0);
+    for tipping in [0.0, 0.4, 1.0] {
+        let flies = |righting| {
+            let mut t = car(tipping, righting);
+            let spin = Vector::new(-0.9, 0.0, 0.0);
+            let body = &mut t.world.raw_mut().bodies[t.body];
+            body.set_translation(Vector::new(0.0, 60.0, 0.0), true);
+            body.set_linvel(Vector::new(0.0, 0.0, -18.0), true);
+            body.set_angvel(spin, true);
+            t.run(still, 120);
+            (up(&t), (t.body().angvel() - spin).length())
+        };
+        let (free, helped) = (flies(0.0), flies(0.6));
+        assert!(free.0 < 0.0 && free.1 < 0.1, "{tipping}: {free:?}");
+        assert!(helped.0 > 0.7, "{tipping}: {helped:?}");
+
+        let on_side = |righting| {
+            let mut t = car(tipping, righting);
+            let body = &mut t.world.raw_mut().bodies[t.body];
+            let turn = Rotation::from_rotation_z(1.5);
+            body.set_position(Pose::from_parts(Vector::new(0.0, 1.3, 0.0), turn), true);
+            t.run(still, 240);
+            up(&t)
+        };
+        let (stays, gets_up) = (on_side(0.0), on_side(0.6));
+        assert!(
+            stays < 0.3 && gets_up > 0.95,
+            "{tipping}: {stays} {gets_up}"
+        );
+    }
+}
+
+/// The lean in a bend and the climb of tracks come from `tipping` alone.
+#[test]
+fn righting_changes_nothing_on_the_ground() {
+    let drives = |mut vehicle: Vehicle, righting, controls: Controls| {
+        vehicle.setup.righting = righting;
+        let mut t = Test::new(vehicle);
+        let step = ColliderBuilder::cuboid(200.0, 0.5, 100.0);
+        let at = Vector::new(0.0, 0.0, -108.0);
+        t.world
+            .insert(RigidBodyBuilder::fixed().translation(at), step);
+        t.run(controls, 240);
+        t.at()
+    };
+    for (vehicle, controls) in [
+        (car(), Controls::wheels(1.0, 1.0, 0.0)),
+        (tank(), Controls::tracks(1.0, 1.0, 0.0)),
+    ] {
+        let free = drives(vehicle.clone(), 0.0, controls);
+        assert_eq!(free, drives(vehicle, 0.6, controls));
+    }
+    // The tank did climb.
+    let top = drives(tank(), 0.0, Controls::tracks(1.0, 1.0, 0.0));
+    assert!(top.y > 1.2 && top.z < -10.0, "{top}");
 }
