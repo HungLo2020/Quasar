@@ -1130,6 +1130,138 @@ fn stairs_never_stop_it() {
     }
 }
 
+/// A car without a drive on stairs of `high` and `deep` that go up ahead of
+/// it, or on a slope as steep.
+struct Coasts {
+    rate: f32,
+    high: f32,
+    deep: f32,
+    slope: bool,
+    /// How far up its middle is, along the ground.
+    up: f32,
+}
+
+impl Coasts {
+    /// Stands on its brakes until it sleeps, and then goes at `speed` with
+    /// `brake` for so many seconds. How far it is back down after that, how
+    /// fast it goes then, and how high it was at most over where it stood.
+    fn run(self, brake: f32, speed: f32, seconds: f32) -> (f32, f32, f32) {
+        let h = 1.0 / self.rate;
+        let mut config = WorldConfig::default();
+        config.step.fixed_dt = h;
+        let mut world = PhysicsWorld::new(config).unwrap();
+        world.insert(
+            RigidBodyBuilder::fixed().translation(Vector::new(0.0, -0.5, 100.0)),
+            ColliderBuilder::cuboid(10.0, 0.5, 100.0),
+        );
+        let lean = (self.high / self.deep).atan();
+        if self.slope {
+            let turn = Rotation::from_rotation_x(lean);
+            let at = turn * Vector::new(0.0, -0.5, -30.0);
+            world.insert(
+                RigidBodyBuilder::fixed().pose(Pose::from_parts(at, turn)),
+                ColliderBuilder::cuboid(10.0, 0.5, 30.0),
+            );
+        } else {
+            for i in 0..(50.0 / self.deep) as i32 {
+                let half = (i + 1) as f32 * self.high / 2.0;
+                let at = Vector::new(0.0, half, -(i as f32 + 0.5) * self.deep);
+                world.insert(
+                    RigidBodyBuilder::fixed().translation(at),
+                    ColliderBuilder::cuboid(10.0, half, self.deep / 2.0),
+                );
+            }
+        }
+        let at = Vector::new(0.0, (self.up + 0.5) * lean.tan() + 0.6, -self.up);
+        let hull = ColliderBuilder::cuboid(0.9, 0.25, 2.2)
+            .translation(Vector::Y * 0.75)
+            .mass(20.0);
+        let pose = Pose::from_parts(at, Rotation::from_rotation_x(lean));
+        let (body, _) = world.insert(RigidBodyBuilder::dynamic().pose(pose), hull);
+        let wheels = [(-1.0, -2.0), (1.0, -2.0), (-1.0, 2.0), (1.0, 2.0)].map(|(x, z)| Wheel {
+            at: Vector::new(x, 0.0, z),
+            radius: 0.5,
+            width: 0.4,
+            travel: 0.1,
+            ..Wheel::default()
+        });
+        let mut car = Vehicle::new(Setup::default(), wheels.into());
+        let mut go = |world: &mut PhysicsWorld, brake| {
+            let controls = Controls::wheels(0.0, 0.0, brake);
+            car.drive(world, body, controls, QueryFilter::default(), h);
+            world.step_fixed();
+            world.bodies[body].translation()
+        };
+        let mut from = at;
+        for _ in 0..(self.rate * 5.0) as u32 {
+            from = go(&mut world, 1.0);
+        }
+        if speed != 0.0 {
+            let ahead = world.bodies[body].rotation() * Vector::NEG_Z;
+            world.bodies[body].set_linvel(ahead * speed, true);
+        }
+        let (mut at, mut most) = (from, 0.0_f32);
+        for _ in 0..(self.rate * seconds) as u32 {
+            at = go(&mut world, brake);
+            most = most.max(at.y - from.y);
+        }
+        (at.z - from.z, world.bodies[body].linvel().length(), most)
+    }
+}
+
+/// A wheel on an edge is pushed along the line from there to its middle, so
+/// stairs are a slope for a car that rolls freely.
+#[test]
+fn it_rolls_down_stairs_as_down_a_slope() {
+    for rate in [20.0, 60.0, 120.0] {
+        for (high, deep) in [(0.125, 0.25), (0.25, 0.5), (0.5, 1.0), (0.5, 0.75)] {
+            let coasts = |slope, i| Coasts {
+                rate,
+                high,
+                deep,
+                slope,
+                up: 25.0 + deep * i as f32 / 8.0,
+            };
+            let (far, ..) = coasts(true, 0).run(0.0, 0.0, 3.0);
+            // On large steps it may stand with all its wheels on flat ground,
+            // and it falls from edge to edge.
+            let (least, all) = if deep < 0.3 { (far * 0.6, 8) } else { (2.5, 6) };
+            let mut rolled = 0;
+            for i in 0..8 {
+                let how = format!("{rate} {high} {deep} {i} {far}");
+                let (down, speed, _) = coasts(false, i).run(0.0, 0.0, 3.0);
+                rolled += u32::from(down > least && speed > 1.0);
+                assert!(down > -0.05, "{how}: {down}");
+                let (down, ..) = coasts(false, i).run(1.0, 0.0, 3.0);
+                assert!(down.abs() < 0.1, "{how}: {down}");
+            }
+            assert!(rolled >= all, "{rate} {high} {deep}: {rolled}");
+        }
+    }
+}
+
+/// Coasting up takes it no higher than its speed is worth.
+#[test]
+fn it_coasts_up_small_stairs_no_higher_than_up_a_slope() {
+    for rate in [60.0, 120.0] {
+        for (high, deep) in [(0.125, 0.25), (0.25, 0.5)] {
+            for i in 0..8 {
+                let coasts = Coasts {
+                    rate,
+                    high,
+                    deep,
+                    slope: false,
+                    up: 10.0 + deep * i as f32 / 8.0,
+                };
+                let (_, _, most) = coasts.run(0.0, 6.0, 2.0);
+                let worth = 6.0 * 6.0 / (2.0 * 9.81);
+                let how = format!("{rate} {high} {deep} {i}: {most} {worth}");
+                assert!(most > worth * 0.3 && most < worth * 1.3, "{how}");
+            }
+        }
+    }
+}
+
 /// A car with a third row of wheels in the middle.
 fn six() -> Vehicle {
     let mut six = car();

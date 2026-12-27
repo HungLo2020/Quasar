@@ -94,6 +94,11 @@ together with the wheel, without throwing it, so that its front clears the next 
 That takes only a tick or two, so for a softer ride over high edges leave more room, or
 let the camera follow smoothly.
 
+A car without a throttle rolls down stairs as it does down a slope: each edge pushes
+its wheels away from it. Small steps cost it little speed. On large ones it falls from
+edge to edge and gets less fast, and it can stand still where all its wheels are on flat
+ground. Brakes hold it, as on a slope. Tracks lie over the edges and stay where they are.
+
 If a vehicle still stops dead at a step, its collider hit it,
 because it is lower than the step or reaches further ahead than the wheels. Leave
 room below the collider, or put the wheels closer to the ends.

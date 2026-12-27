@@ -378,6 +378,8 @@ struct Contact {
     ground: Vector,
     /// How steeply edges take it up, see [`climb`].
     climb: f32,
+    /// How steeply the edge it stands on pushes it back, see [`Ground::leans`].
+    leans: f32,
     /// The part of that with which a track lifts the car.
     carries: f32,
     /// How strongly its spring pushes now, how much more for each unit a
@@ -410,9 +412,9 @@ struct Contact {
 
 impl Contact {
     /// How its spring pushes when it lifts by `lift`. Edges push back by what
-    /// lifting the weight over them costs, and no more.
+    /// lifting the weight over them costs, and no more, unless it rolls freely.
     fn press(&self, lift: f32) -> Vector {
-        self.normal * lift - self.ahead * (self.climb * lift.min(self.weight))
+        self.normal * lift - self.ahead * (self.climb * lift.min(self.weight) + self.leans * lift)
     }
 }
 
@@ -734,7 +736,7 @@ impl Vehicle {
         (now.linear, now.angular) = (moves.linear, moves.angular);
         now.linear += falls.linear;
         now.angular += falls.angular;
-        let mut contacts = self.stand(world, &wheels, found, &step, &load, on_tracks);
+        let mut contacts = self.stand(world, &wheels, found, &step, &load, controls);
         press(&mut contacts, &mut now, h);
         let pressed = contacts.iter().filter(|c| c.lift > 0.0);
         let even = pressed.clone().map(|c| c.lift).sum::<f32>() / pressed.count().max(1) as f32;
@@ -855,8 +857,14 @@ impl Vehicle {
         found: Vec<Option<Ground>>,
         step: &Step,
         load: &Load,
-        on_tracks: bool,
+        controls: Controls,
     ) -> Vec<Contact> {
+        let on_tracks = matches!(controls.drive, Drive::Tracks { .. });
+        // How freely it rolls. A track lies over edges, and holds.
+        let free = match controls.drive {
+            Drive::Wheels { throttle, .. } => (1.0 - throttle.abs() * 5.0).max(0.0),
+            Drive::Tracks { .. } => 0.0,
+        };
         let places: Vec<Vector> = wheels.iter().map(|w| w.at).collect();
         let shares = shares(
             &places,
@@ -909,6 +917,12 @@ impl Vehicle {
             };
             state.climb = climb(state, &g, ahead, ground * step.h, w.radius);
             state.middle = Some(g.middle);
+            // Slow, or on its way down, one that rolls freely goes where the
+            // edge pushes it. Up steps and fast, that would throw it back.
+            let speed = g.shift.length() / step.h;
+            let slow = (-speed * speed / (step.pull.length() * w.radius).max(1e-3)).exp();
+            let down = g.sinks / speed.max(1e-3);
+            let pushed = free * slow.max((down * 4.0).clamp(0.0, 1.0));
 
             // The spring carries its part of the weight where it was mounted.
             let own = load.up * shares[i];
@@ -927,7 +941,8 @@ impl Vehicle {
                 ground,
                 hold: w.grip * friction,
                 normal: g.normal,
-                climb: state.climb,
+                climb: state.climb * (1.0 - pushed),
+                leans: g.leans.clamp(-STEEPEST, STEEPEST) * pushed,
                 carries: if on_tracks { state.climb } else { 0.0 },
                 rests: weight + k * g.up,
                 stiff: k * step.h + c,
@@ -1199,7 +1214,7 @@ fn press(contacts: &mut [Contact], now: &mut Moving, h: f32) {
     for _ in 0..ROUNDS {
         for c in &mut *contacts {
             let goes = now.at(c.arm) - c.ground;
-            let closing = goes.dot(c.ahead) * c.carries - goes.dot(c.normal);
+            let closing = goes.dot(c.ahead) * (c.carries + c.leans) - goes.dot(c.normal);
             let wanted = (c.rests + c.stiff * closing) * h;
             let more = (wanted - c.lift) / (1.0 + c.stiff * h * now.gives(c.arm, c.normal));
             let mut lift = (c.lift + more).max(0.0);
@@ -1338,9 +1353,15 @@ struct Ground {
     rise: f32,
     /// How high this is over the lowest ground below the wheel.
     edge: f32,
+    /// How far the way from an edge to the middle of the wheel leans back, for
+    /// each unit up. A round wheel is pushed that way. Negative for an edge
+    /// behind its middle, and 0 where this is no edge.
+    leans: f32,
     middle: Vector,
     /// How far the step takes the wheel to get there.
     shift: Vector,
+    /// How fast it comes down on the ground.
+    sinks: f32,
     /// How steeply a belt pulls up, along the way ahead, if it is the belt
     /// that touches this.
     belt: Option<f32>,
@@ -1469,8 +1490,10 @@ fn find_ground(
             up: travel - down,
             middle: top - up * down,
             shift: Vector::ZERO,
+            sinks: 0.0,
             rise: 0.0,
             edge: 0.0,
+            leans: 0.0,
             belt: None,
         })
     };
@@ -1481,11 +1504,13 @@ fn find_ground(
     let under = on.and_then(|g| world.bodies.get(world.colliders.get(g.collider)?.parent()?));
     let ground = under.map_or(Vector::ZERO, |b| b.velocity_at_point(top));
     let goes = moves.linear + moves.angular.cross(top - step.middle) - ground;
-    let shift = (goes - normal * goes.dot(normal)) * step.h;
+    let sinks = -goes.dot(normal);
+    let shift = (goes + normal * sinks) * step.h;
     let top = top + shift;
     let cast = |from: Vector, across: f32, under: f32| {
         cast(from, across, under).map(|g| Ground {
             shift,
+            sinks,
             middle: g.middle + shift,
             ..g
         })
@@ -1500,34 +1525,50 @@ fn find_ground(
     let found = FEELERS.map(|(along, across)| feel(along, across));
     let near = found[0].as_ref().filter(|g| g.up >= -travel);
     let below = near.map_or(level, |g| g.normal);
-    let highest = (0..FEELERS.len())
-        .reduce(|a, b| {
-            if height(&found[b]) > height(&found[a]) {
-                b
-            } else {
-                a
+    let mut best: Option<Ground> = None;
+    for g in found.iter().flatten().filter(|g| g.up >= -travel) {
+        if g.up > height(&best) || best.is_none() {
+            best = Some(g.clone());
+        }
+    }
+    // There is an edge between two of them where the ground of the outer one
+    // ends above that of the inner one. It looks for where exactly, if the
+    // wheel could stand on it.
+    let mut edge_at = None;
+    let under = |along: f32| radius * (1.0 - along * along).sqrt();
+    for outer in 1..FEELERS.len() {
+        let inner = outer.saturating_sub(2);
+        let ((mut on, across), mut off) = (FEELERS[outer], FEELERS[inner].0);
+        let Some(mut there) = found[outer].clone() else {
+            continue;
+        };
+        let ends = found[inner]
+            .as_ref()
+            .map_or(f32::MAX, |low| (there.point - low.point).dot(there.normal));
+        let most = there.up + under(off) - under(on);
+        if ends < radius * 0.1 || most <= height(&best) {
+            continue;
+        }
+        for _ in 0..4 {
+            let middle = (on + off) * 0.5;
+            match feel(middle, across) {
+                Some(g) if g.up > there.up => (on, there) = (middle, g),
+                _ => off = middle,
             }
-        })
-        .unwrap_or(0);
-    // Between the one that is on an edge and the next one towards its middle,
-    // it looks for where the edge is.
-    let (mut on, across) = FEELERS[highest];
-    let inner = highest.saturating_sub(2);
-    let mut off = FEELERS[inner].0;
-    let is_edge = highest > 0 && height(&found[highest]) > height(&found[inner]) + radius * 0.1;
-    let mut best = found[highest].clone().filter(|g| g.up >= -travel);
-    for _ in 0..if is_edge { 4 } else { 0 } {
-        let middle = (on + off) * 0.5;
-        let g = feel(middle, across);
-        if height(&g) > height(&best) {
-            (on, best) = (middle, g);
-        } else {
-            off = middle;
+        }
+        if there.up >= height(&best) {
+            (best, edge_at) = (Some(there), Some(on));
         }
     }
     if let Some(best) = &mut best {
         let over = |g: &Ground| (best.point - g.point).dot(best.normal);
         best.edge = found.iter().flatten().map(over).fold(0.0, f32::max);
+        if let Some(on) = edge_at {
+            // The way from there to its middle, over the ground there.
+            let from = level * under(on) - ahead * (on * radius);
+            let along = ahead - best.normal * ahead.dot(best.normal);
+            best.leans = -from.dot(along.normalize_or_zero()) / from.dot(best.normal).max(1e-3);
+        }
     }
     let Some(belt) = belt.filter(|_| level.dot(up) > UPRIGHT) else {
         return best.map(|b| b.within(travel));
