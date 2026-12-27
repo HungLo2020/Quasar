@@ -74,7 +74,7 @@ keep their grip.
 | Tighter turns | `Wheel::steers` in degrees. Negative values on the rear wheels steer them the other way |
 | Wheels that weigh something | `Wheel::mass`. It counts where the wheel is, so heavy wheels far out make a vehicle slower to turn. The default is 0. If `Body::mass` is set, that stays the weight of the whole vehicle and the wheels get their share of it |
 | Less or more leaning in turns | `Vehicle::tipping`, 0.4 by default. 1 is as in life. Less also moves less load between the wheels as the vehicle brakes and speeds up |
-| Free tumbling in the air, or a vehicle that stays on its side | `Vehicle::righting` = 0. The default, 0.6, turns a vehicle that leans far over back up, also in the air |
+| Free tumbling in the air, or a vehicle that stays on its side | `Vehicle::righting` = 0. The default, 0.6, turns a vehicle that leans far over back up, also in the air. Short tracked vehicles need it to climb steps as high as their wheels, so for those set it to 0 only while `VehicleState::on_ground` is 0. A vehicle on its side then stays there if none of its wheels touches anything |
 | Realistic rollovers | `Vehicle::tipping` = 1 and `righting` = 0 |
 
 Wheels stand where you placed them at any gravity, because their springs are

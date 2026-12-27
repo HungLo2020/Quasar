@@ -402,6 +402,8 @@ struct Cart {
     below: f32,
     long: f32,
     climbs: f32,
+    /// Whether it rights itself in the air too, not only on its tracks.
+    helped_in_air: bool,
     /// Ahead or back.
     way: f32,
 }
@@ -450,6 +452,9 @@ impl Cart {
         let mut top = None;
         for _ in 0..(self.rate * 12.0) as u32 {
             let controls = Controls::tracks(self.way, self.way, 0.0);
+            if !self.helped_in_air {
+                cart.setup.righting = if cart.state.on_ground > 0 { 0.6 } else { 0.0 };
+            }
             cart.drive(&mut world, body, controls, QueryFilter::default(), h);
             world.step_fixed();
             let body = &world.bodies[body];
@@ -467,7 +472,7 @@ impl Cart {
 }
 
 /// From standing and at speed, however long the vehicle is, with a fifth of
-/// a wheel of room below its hull.
+/// a wheel of room below its hull. It needs no help while it is in the air.
 #[test]
 fn tracks_climb_steps_as_high_as_their_wheels() {
     for gravity in [1.0, 2.04] {
@@ -475,7 +480,7 @@ fn tracks_climb_steps_as_high_as_their_wheels() {
             for room in [0.6, 2.0, 10.0] {
                 for (long, below) in [(3.0, 0.2), (3.0, 0.5), (5.0, 0.2), (9.0, 0.5)] {
                     for high in [0.5, 1.0] {
-                        for way in [1.0, -1.0] {
+                        for (way, helped_in_air) in [(1.0, true), (-1.0, true), (1.0, false)] {
                             let how = format!("{gravity} {rate} {room} {long} {below} {high}");
                             let (top, down) = Cart {
                                 rate,
@@ -485,11 +490,15 @@ fn tracks_climb_steps_as_high_as_their_wheels() {
                                 below,
                                 long,
                                 climbs: 1.0,
+                                helped_in_air,
                                 way,
                             }
                             .run();
-                            assert!(top.is_some_and(|v| v > 5.0), "{how} {way}: {top:?}");
-                            assert!(down, "{how} {way}");
+                            assert!(
+                                top.is_some_and(|v| v > 5.0),
+                                "{how} {way} {helped_in_air}: {top:?}"
+                            );
+                            assert!(down, "{how} {way} {helped_in_air}");
                         }
                     }
                 }
@@ -509,6 +518,7 @@ fn how_high_tracks_climb_is_the_games_choice() {
             below: 0.5,
             long: 5.0,
             climbs,
+            helped_in_air: true,
             way: 1.0,
         }
         .run()
