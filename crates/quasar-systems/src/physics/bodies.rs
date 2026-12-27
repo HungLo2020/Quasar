@@ -45,6 +45,7 @@ impl Simulation {
                 asleep: false,
                 forced: false,
                 lift: 0.0,
+                mass: 0.0,
             }
         });
         let Some(target) = self.world.raw_mut().bodies.get_mut(entry.handle) else {
@@ -69,12 +70,14 @@ impl Simulation {
         new
     }
 
-    /// Shares a body's mass out over its colliders by size.
+    /// Shares a body's mass out over its colliders by size, and over its
+    /// blocks and wheels by what they weigh.
     fn weigh(&mut self, world: &World, e: Entity) {
-        let Some(entry) = self.bodies.get(&e) else {
+        let mass = mass_of(world, e);
+        let Some(entry) = self.bodies.get_mut(&e) else {
             return;
         };
-        let mass = world.get::<Body>(e).map_or(0.0, |b| b.mass.max(0.0));
+        entry.mass = mass;
         let raw = self.world.raw_mut();
         let Some(body) = raw.bodies.get(entry.handle) else {
             return;
@@ -90,7 +93,8 @@ impl Simulation {
             })
             .map(|(h, c)| (h, if c.is_sensor() { 0.0 } else { c.volume() }))
             .collect();
-        let blocks = self.blocks.mass(e);
+        let wheels: Option<MassProperties> = self.vehicles.weight(e);
+        let blocks = self.blocks.mass(e) + wheels.map_or(0.0, |w| w.mass());
         let total: f32 = blocks + parts.iter().map(|(_, v)| v).sum::<f32>();
         let mut weight = blocks;
         for (handle, volume) in parts {
@@ -119,11 +123,21 @@ impl Simulation {
         };
         let share = if mass > 0.0 && total > 0.0 { mass / total } else { 1.0 };
         if let Some(body) = raw.bodies.get_mut(entry.handle)
-            && !self.blocks.weigh(e, share, extra, body, &raw.colliders)
+            && !self.blocks.weigh(e, share, extra, wheels, body, &raw.colliders)
         {
-            body.set_additional_mass(extra, true);
+            if let Some(mut wheels) = wheels {
+                wheels.set_mass(wheels.mass() * share, true);
+                body.set_additional_mass_properties(wheels, true);
+            } else {
+                body.set_additional_mass(extra, true);
+            }
         }
     }
+}
+
+/// The weight a body was given, or 0.
+fn mass_of(world: &World, e: Entity) -> f32 {
+    world.get::<Body>(e).map_or(0.0, |b| b.mass.max(0.0))
 }
 
 /// Sets a body's own settings.

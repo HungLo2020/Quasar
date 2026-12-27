@@ -35,9 +35,9 @@
 //! assert!(vehicle.wheels[0].state.ground.is_some());
 //! # Ok::<(), quasar_physics::PhysicsError>(())
 //! ```
-use crate::rapier3d::dynamics::{RigidBody, RigidBodyHandle};
+use crate::rapier3d::dynamics::{MassProperties, RigidBody, RigidBodyHandle};
 use crate::rapier3d::geometry::{ColliderHandle, Ray};
-use crate::rapier3d::math::{Matrix, Rotation, Vector};
+use crate::rapier3d::math::{Matrix, Pose, Rotation, Vector};
 use crate::rapier3d::pipeline::{PhysicsWorld, QueryFilter, QueryFilterFlags};
 use std::f32::consts::TAU;
 
@@ -226,6 +226,9 @@ pub struct Wheel {
     pub turn: Rotation,
     pub radius: f32,
     pub width: f32,
+    /// What it weighs, for [`Vehicle::weight`]. 0 is nothing: then what is
+    /// above it carries all the weight.
+    pub mass: f32,
     /// How far it can go up, and down, from [`at`](Self::at).
     pub travel: f32,
     /// How stiff its spring is: how often it would swing in a second.
@@ -258,6 +261,7 @@ impl Default for Wheel {
             turn: Rotation::IDENTITY,
             radius: 0.4,
             width: 0.25,
+            mass: 0.0,
             travel: 0.25,
             spring: 1.6,
             damping: 0.5,
@@ -291,6 +295,7 @@ impl Wheel {
             },
             radius: at_least(self.radius, 0.01),
             width: at_least(self.width, 0.01),
+            mass: at_least(self.mass, 0.0),
             travel: at_least(self.travel, 0.001),
             spring: at_least(self.spring, 0.1).min(20.0),
             damping: at_least(self.damping, 0.0).min(4.0),
@@ -561,6 +566,21 @@ impl Vehicle {
             wheels,
             state: VehicleState::default(),
         }
+    }
+
+    /// What its wheels weigh, each as a cylinder where it is mounted. Give it
+    /// to the body, once and when a [`Wheel::mass`] changed, with
+    /// [`set_additional_mass_properties`](RigidBody::set_additional_mass_properties).
+    pub fn weight(&self) -> MassProperties {
+        let wheels = self.wheels.iter().map(|w| w.sound());
+        let wheels = wheels.filter(|w| w.mass > 0.0).map(|w| {
+            let mut weight = MassProperties::from_cylinder(1.0, w.width * 0.5, w.radius);
+            weight.set_mass(w.mass, true);
+            // Rapier's cylinders stand upright.
+            let lies = w.turn * Rotation::from_rotation_z(std::f32::consts::FRAC_PI_2);
+            weight.transform_by(&Pose::from_parts(w.at, lies))
+        });
+        wheels.fold(MassProperties::default(), |sum, one| sum + one)
     }
 
     /// What to do with tracks to drive `body` like a vehicle on wheels:

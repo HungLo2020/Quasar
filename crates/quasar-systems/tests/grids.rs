@@ -19,6 +19,20 @@ name = "lead"
 color = "#404050"
 density = 9.0
 [[block]]
+name = "sign"
+color = "#ffffff"
+solid = false
+mass = 1.0
+[[block]]
+name = "flower"
+color = "#ffffff"
+solid = false
+[[block]]
+name = "beam"
+color = "#a0a0a0"
+height = 0.5
+mass = 1.0
+[[block]]
 name = "slab"
 color = "#a0a0a0"
 height = 0.5
@@ -755,4 +769,78 @@ fn a_character_rides_a_ship_and_keeps_its_speed_when_it_jumps() {
     assert!((after - before).with_y(0.0).length() < 0.2, "{after}");
     game.app.run_ticks(30);
     near(on_ship(&game), before, 0.3);
+}
+
+#[test]
+fn a_block_can_weigh_something_whatever_its_shape() {
+    let mut game = no_gravity();
+    let ship = game.ship(IVec3::new(4, 1, 1), Transform::IDENTITY);
+    let mut set = |at: [i32; 3], name| game.blocks(ship).set(IVec3::from(at), name).unwrap();
+    // Walked through, but on board. The flower weighs nothing.
+    set([3, 1, 0], "sign");
+    set([0, 1, 0], "flower");
+    // Half as high, and as heavy as the others.
+    set([3, 0, 1], "beam");
+    game.app.run_ticks(1);
+    let body = game.body(ship);
+    assert!((body.mass() - 6.0).abs() < 1e-4, "{}", body.mass());
+    let middle = Vec3::new(8.0 + 3.5 + 3.5, 2.0 + 1.5 + 0.25, 2.0 + 0.5 + 1.5) / 6.0;
+    near(body.local_center_of_mass(), middle, 1e-4);
+
+    // Also where nothing else is, and until it is gone.
+    game.blocks(ship)
+        .fill(IVec3::new(16, 0, 0), IVec3::new(31, 15, 15), "sign")
+        .unwrap();
+    game.app.run_ticks(1);
+    let mass = game.body(ship).mass();
+    assert!((mass - 4102.0).abs() < 0.1, "{mass}");
+    game.blocks(ship)
+        .fill(IVec3::new(16, 0, 0), IVec3::new(31, 15, 15), "air")
+        .unwrap();
+    game.blocks(ship).set(IVec3::new(3, 1, 0), "air").unwrap();
+    game.app.run_ticks(1);
+    let mass = game.body(ship).mass();
+    assert!((mass - 5.0).abs() < 1e-3, "{mass}");
+}
+
+#[cfg(feature = "vehicles")]
+#[test]
+fn wheels_weigh_beside_blocks() {
+    use quasar_components::vehicle::{Vehicle, Wheel};
+    let mut game = no_gravity();
+    let ship = game.ship(IVec3::new(4, 1, 2), Transform::from_xyz(50.0, 9.0, 0.0));
+    let world = game.app.world_mut();
+    world.entity_mut(ship).insert(Vehicle::default());
+    let wheel = |z: f32| {
+        let mass = 4.0;
+        let wheel = Wheel {
+            mass,
+            ..Wheel::default()
+        };
+        (wheel, Transform::from_xyz(0.5, -0.5, z), ChildOf(ship))
+    };
+    let wheels = [world.spawn(wheel(-3.0)).id(), world.spawn(wheel(5.0)).id()];
+    game.app.run_ticks(2);
+    let middle = Vec3::new(2.0 * 8.0 + 0.5 * 8.0, 0.5 * 8.0 - 0.5 * 8.0, 16.0) / 16.0;
+    let body = game.body(ship);
+    assert!((body.mass() - 16.0).abs() < 1e-3, "{}", body.mass());
+    near(body.local_center_of_mass(), middle, 1e-3);
+
+    // They have their share of a weight that is set.
+    game.app.world_mut().get_mut::<Body>(ship).unwrap().mass = 100.0;
+    game.app.run_ticks(1);
+    let body = game.body(ship);
+    assert!((body.mass() - 100.0).abs() < 1e-2, "{}", body.mass());
+    near(body.local_center_of_mass(), middle, 1e-3);
+
+    game.app.world_mut().get_mut::<Body>(ship).unwrap().mass = 0.0;
+    game.app
+        .world_mut()
+        .get_mut::<Wheel>(wheels[0])
+        .unwrap()
+        .mass = 0.0;
+    game.app.world_mut().despawn(wheels[1]);
+    game.app.run_ticks(1);
+    let mass = game.body(ship).mass();
+    assert!((mass - 8.0).abs() < 1e-3, "{mass}");
 }

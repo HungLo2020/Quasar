@@ -76,6 +76,28 @@ fn bodies_fall_rest_and_keep_their_drawing_order() {
 }
 
 #[test]
+fn a_body_can_become_heavier() {
+    both(|mut app, d| {
+        app.world_mut().resource_mut::<PhysicsSettings>().gravity = Vec3::ZERO;
+        let push = Force {
+            push: v(4.0, 0.0, 0.0),
+            turn: Vec3::ZERO,
+        };
+        let body = Body {
+            mass: 2.0,
+            ..Body::default()
+        };
+        let thing = (body, Collider::sphere(0.5), push, Transform::IDENTITY);
+        let thing = app.world_mut().spawn(thing).id();
+        ticks(&mut app, 20);
+        near(get::<Velocity>(&app, thing).linear.x, 2.0, 0.02, d);
+        app.world_mut().get_mut::<Body>(thing).unwrap().mass = 8.0;
+        ticks(&mut app, 20);
+        near(get::<Velocity>(&app, thing).linear.x, 2.5, 0.02, d);
+    });
+}
+
+#[test]
 fn velocity_force_mass_and_locks_steer_a_body() {
     both(|mut app, d| {
         app.world_mut().resource_mut::<PhysicsSettings>().gravity = Vec3::ZERO;

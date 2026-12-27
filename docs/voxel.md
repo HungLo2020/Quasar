@@ -234,7 +234,7 @@ let engine = catalog.add(BlockDef::cube("engine", 2).with_footprint(vec![IVec3::
 ```
 
 A block can have different materials per side, a shape made of boxes, collision boxes
-that differ from it, light emission, a density, and a footprint of several
+that differ from it, light emission, a density or `mass`, and a footprint of several
 cells. Use `place`, `check_place` and `remove` of the catalog for blocks with a
 footprint or an `Orientation` (24 rotations), so that all their cells stay
 consistent. `with_mounts` sets the sides on which a block holds on to its neighbors.

@@ -1286,3 +1286,36 @@ fn load_grip_says_how_a_heavy_front_turns_it() {
     assert!(by_load > 1.1 && even < 0.9, "{all:?}");
     assert!((some - 1.0).abs() < 0.1, "{all:?}");
 }
+
+#[test]
+fn wheels_weigh_what_they_should_where_they_are() {
+    let mut world = PhysicsWorld::default();
+    let body = world.insert_body(RigidBodyBuilder::dynamic());
+    world.insert_collider(
+        ColliderBuilder::cuboid(0.9, 0.35, 1.9).mass(100.0),
+        Some(body),
+    );
+    let wheel = |x, mass| Wheel {
+        at: Vector::new(x, 0.0, -2.0),
+        mass,
+        ..Wheel::default()
+    };
+    let car = |mass| Vehicle::new(Setup::default(), vec![wheel(-3.0, mass), wheel(3.0, mass)]);
+    assert_eq!(car(0.0).weight().mass(), 0.0);
+    assert_eq!(car(f32::NAN).weight().mass(), 0.0);
+    let mut turns = Vec::new();
+    for mass in [0.0, 50.0] {
+        let raw = world.raw_mut();
+        let body = &mut raw.bodies[body];
+        body.set_additional_mass_properties(car(mass).weight(), true);
+        body.recompute_mass_properties_from_colliders(&raw.colliders);
+        let own = body.mass_properties().local_mprops;
+        assert!((own.mass() - (100.0 + 2.0 * mass)).abs() < 1e-2);
+        assert!((own.local_com.z + 2.0 * mass / (50.0 + mass) * 1.0).abs() < 1e-3);
+        let inertia = own.reconstruct_inertia_matrix();
+        turns.push(inertia.y_axis.y);
+    }
+    // Two of 50 that are 3 away, and 1 along from the middle of it all.
+    let more = turns[1] - turns[0];
+    assert!((more - (900.0 + 200.0)).abs() < 10.0, "{more}");
+}

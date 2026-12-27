@@ -46,7 +46,8 @@ With a `Body` it falls, flies and collides like any other [body](physics.md), an
 `Velocity`, `Force` and joints apply to it. It can also be a child of the entity
 that has the body. Without a body it stays where its `Transform` puts it and is
 still solid. Its mass and center of mass come from the volume and `density` of its
-blocks, unless you set `Body::mass`.
+blocks, unless you set `Body::mass`. Give signs, torches and other blocks that nothing
+collides with a [`mass`](block-worlds.md#the-block-file) if they should count too.
 
 Characters can walk around on a moving ship. They stay upright, so a tilted deck is
 a slope. To make the camera turn with the ship, add `CharacterState::turned` to

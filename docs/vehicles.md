@@ -72,6 +72,7 @@ keep their grip.
 | Softer suspension | Lower `Wheel::spring` and `damping`, raise `travel` |
 | Front-, rear- or all-wheel drive | `Wheel::drives` |
 | Tighter turns | `Wheel::steers` in degrees. Negative values on the rear wheels steer them the other way |
+| Wheels that weigh something | `Wheel::mass`. It counts where the wheel is, so heavy wheels far out make a vehicle slower to turn. The default is 0. If `Body::mass` is set, that stays the weight of the whole vehicle and the wheels get their share of it |
 | Realistic rollovers | `Vehicle::tipping` = 1. The default, 0.4, leans less in turns and helps the vehicle back on its wheels |
 
 Wheels stand where you placed them at any gravity, because their springs are
@@ -177,6 +178,8 @@ world.step_fixed();
 - `Controls::tracks(left, right, brake)` drives each side separately.
 - `Wheel::pose` returns where to draw a wheel, and `Wheel::state` its contact,
   speed and slip.
+- Wheels with a `mass` weigh something once you give `Vehicle::weight` to the body with
+  `set_additional_mass_properties`.
 - The `QueryFilter` limits what wheels can stand on. They never stand on their
   own body.
 - To save a vehicle, save the body, `Vehicle::state` and the state of each wheel.

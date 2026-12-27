@@ -19,7 +19,7 @@ use quasar_components::Sitting;
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
 use rapier::dynamics::{
-    CoefficientCombineRule, GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, LockedAxes, RigidBody,
+    CoefficientCombineRule, GenericJoint, ImpulseJointHandle, JointAxesMask, JointAxis, LockedAxes, MassProperties, RigidBody,
     RigidBodyBuilder, RigidBodyHandle, RigidBodyType, RopeJointBuilder, SpringJointBuilder,
 };
 use rapier::geometry::{
@@ -47,6 +47,8 @@ struct BodyEntry {
     forced: bool,
     /// How much a liquid lifted it in the last tick.
     lift: f32,
+    /// The weight it was given when it was last weighed.
+    mass: f32,
 }
 
 /// Everything a collider's shape follows from.
@@ -339,12 +341,15 @@ impl Simulation {
             let _ = self.world.set_gravity(config.gravity);
             let _ = self.world.set_step_config(config.step);
         }
-        self.vehicles.follow(world, self.level, |e| {
+        let weigh = self.vehicles.follow(world, self.level, |e| {
             let entry = self.bodies.get(&e);
             entry
                 .filter(|b| b.kind == BodyKind::Dynamic)
                 .map(|b| b.handle)
         });
+        for e in weigh {
+            self.weigh(world, e);
+        }
         self.follow_blocks(world, gravity, dt);
         let lifts = self.drive(world, gravity, dt);
         for e in std::mem::take(&mut self.came) {
@@ -482,6 +487,7 @@ impl Simulation {
             }
         }
 
+        let mut weigh = BTreeSet::new();
         // A post that got a body is an ordinary body from now on.
         self.posts
             .retain(|e| world.get::<Body>(*e).is_none() && world.get::<Character>(*e).is_none());
@@ -489,6 +495,9 @@ impl Simulation {
         for (e, character) in changes.bodies.iter().copied().chain(posts) {
             if self.place_body(world, e, character) {
                 below(world, e, &mut colliders, &mut joints);
+            }
+            if (self.bodies.get(&e)).is_some_and(|b| b.mass != mass_of(world, e)) {
+                weigh.insert(e);
             }
         }
         for e in &changes.parents {
@@ -498,7 +507,6 @@ impl Simulation {
         // Files that were missing may have arrived.
         colliders.extend(self.failed.keys());
         colliders.retain(|e| self.is_here(world, *e) && !sits(world, *e));
-        let mut weigh = BTreeSet::new();
         for e in colliders {
             weigh.extend(self.place_collider(world, e, root));
         }

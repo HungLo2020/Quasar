@@ -72,7 +72,7 @@ impl Blocks {
         0.0
     }
 
-    pub fn weigh<B, C>(&self, _: Entity, _: f32, _: f32, _: &mut B, _: &C) -> bool {
+    pub fn weigh<W, B, C>(&self, _: Entity, _: f32, _: f32, _: W, _: &mut B, _: &C) -> bool {
         false
     }
 
@@ -104,7 +104,18 @@ pub(super) struct Vehicles;
 
 #[cfg(any(feature = "physics-2d", not(feature = "vehicles")))]
 impl Vehicles {
-    pub fn follow<H>(&mut self, _: &mut World, _: InLevel, _: impl Fn(Entity) -> Option<H>) {}
+    pub fn follow<H>(
+        &mut self,
+        _: &mut World,
+        _: InLevel,
+        _: impl Fn(Entity) -> Option<H>,
+    ) -> Vec<Entity> {
+        Vec::new()
+    }
+
+    pub fn weight<M>(&self, _: Entity) -> Option<M> {
+        None
+    }
 
     pub fn hand_over<M>(&mut self, _: &mut Self, _: Entity, _: &M) {}
 

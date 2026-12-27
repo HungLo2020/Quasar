@@ -117,6 +117,11 @@ pub struct VehicleState {
 pub struct Wheel {
     pub radius: f32,
     pub width: f32,
+    /// What it weighs. That counts in the weight of the vehicle where the
+    /// wheel was put: wheels far out make it slower to turn, and heavy ones
+    /// low down harder to tip over. With a [`Body::mass`](crate::physics::Body::mass)
+    /// it is the wheel's share of that. 0, the default, is nothing.
+    pub mass: f32,
     /// How far it can go up, and down, from where it was put.
     pub travel: f32,
     /// How stiff its spring is: how often it would swing in a second.
@@ -144,6 +149,7 @@ impl Default for Wheel {
         Self {
             radius: 0.4,
             width: 0.25,
+            mass: 0.0,
             travel: 0.25,
             spring: 1.6,
             damping: 0.5,

@@ -176,6 +176,7 @@ impl BlockSet {
     /// texture = "blocks/stone.png"
     /// height = 0.5                    # or box = [[min], [max]]
     /// density = 2.5                   # weight for its size in a moving grid
+    ///                                 # (mass = 2.5: whatever its size)
     ///
     /// [[block]]
     /// name = "stair"
@@ -298,11 +299,15 @@ impl BlockSet {
         if !(r.density.is_finite() && r.density >= 0.0) {
             return Err("density must be 0 or more".into());
         }
+        if r.mass.is_some_and(|m| !(m.is_finite() && m >= 0.0)) {
+            return Err("mass must be 0 or more".into());
+        }
         if r.friction.is_some_and(|f| !(f.is_finite() && f >= 0.0)) {
             return Err("friction must be 0 or more".into());
         }
         def.friction = r.friction;
         def.density = r.density;
+        def.mass = r.mass;
         def.collision = r.solid.unwrap_or(r.shape == Form::Cube);
         let dims = r.dims.levels("dims")?;
         let id = self.add(def);
@@ -439,6 +444,7 @@ struct Record {
     solid: Option<bool>,
     #[serde(default = "one")]
     density: f32,
+    mass: Option<f32>,
     friction: Option<f32>,
     /// What the game wants to know about it.
     #[serde(default, rename = "own")]
@@ -476,6 +482,7 @@ mod tests {
             name = "fern"
             texture = "fern.png"
             shape = "cross"
+            mass = 0.2
             [[block]]
             name = "water"
             color = "#2040ff80"
@@ -495,6 +502,7 @@ mod tests {
         assert!(def("slab").collision && !def("fern").collision && !def("water").collision);
         assert_eq!(set.tiles[2].image, TileImage::Color([255, 128, 0, 255]));
         assert_eq!((def("slab").density, def("grass").density), (2.5, 1.0));
+        assert_eq!((def("slab").mass, def("fern").mass), (None, Some(0.2)));
         assert_eq!(def("slab").friction, Some(0.03));
         assert_eq!(def("grass").friction, None);
         assert_eq!(def("fern").layer, Layer::Cutout);
@@ -517,6 +525,7 @@ mod tests {
             ("name = \"a\"\ncolor = \"#fff000\"\nlight = 16", "0 to 15"),
             ("name = \"a\"\ncolor = \"#fff000\"\nheight = 2.0", "height"),
             ("name = \"a\"\ncolor = \"#fff000\"\ndensity = -1", "density"),
+            ("name = \"a\"\ncolor = \"#fff000\"\nmass = -1", "mass"),
             (
                 "name = \"a\"\ncolor = \"#fff000\"\nfriction = -1",
                 "friction",

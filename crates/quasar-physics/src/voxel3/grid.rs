@@ -299,7 +299,8 @@ fn difference(a: &Solid, b: &Solid) -> Option<(IVec3, IVec3)> {
 
 impl VoxelMass {
     /// Adds the solid cells of a chunk. `cell` is asked for each cell, from 0
-    /// to 15 on each axis, and says how much a full one weighs.
+    /// to 15 on each axis, and says how much a full one weighs. For what weighs
+    /// something without being solid, say [`Cell::Full`] here.
     pub fn add_chunk(&mut self, chunk: IVec3, mut cell: impl FnMut(IVec3) -> (Cell, f32)) {
         let corner = (chunk * EDGE).as_vec3();
         for y in 0..EDGE {

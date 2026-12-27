@@ -513,3 +513,42 @@ fn on_tracks_it_climbs_what_wheels_cannot() {
     assert!(!gets(true, 0.0));
     assert!(!gets(false, 1.0));
 }
+
+#[test]
+fn wheels_weigh_where_they_were_put() {
+    let mut app = app();
+    road(&mut app);
+    let rover = rover(&mut app, Transform::from_xyz(0.0, 0.8, 0.0));
+    app.world_mut().get_mut::<Body>(rover).unwrap().mass = 0.0;
+    run(&mut app, 5);
+    let weighs = |app: &App| {
+        let physics = app.world().resource::<Physics>().dim3().unwrap();
+        let mut bodies = physics.raw().bodies.iter();
+        let body = bodies.find(|(_, b)| b.is_dynamic()).unwrap().1;
+        (body.mass(), body.local_center_of_mass())
+    };
+    // 1.6 by 0.6 by 3.6.
+    let (own, middle) = weighs(&app);
+    assert!((own - 3.456).abs() < 1e-3 && middle.length() < 1e-4);
+    let world = app.world_mut();
+    for (i, mut wheel) in world.query::<&mut Wheel>().iter_mut(world).enumerate() {
+        wheel.mass = if i < 2 { 1.0 } else { 3.0 };
+    }
+    run(&mut app, 100);
+    let (mass, middle) = weighs(&app);
+    assert!((mass - own - 8.0).abs() < 1e-3, "{mass}");
+    let at = Vec3::new(0.0, -0.4 * 8.0, 1.4 * 4.0) / mass;
+    assert!(middle.distance(at) < 0.01, "{middle} {at}");
+    // It still stands as it was put, and rests.
+    let now = place(&app, rover);
+    assert!(
+        now.translation.distance(Vec3::new(0.0, 0.8, 0.0)) < 0.03,
+        "{now:?}"
+    );
+    run(&mut app, 50);
+    assert_eq!(place(&app, rover), now);
+
+    app.world_mut().entity_mut(rover).remove::<Vehicle>();
+    run(&mut app, 1);
+    assert!((weighs(&app).0 - own).abs() < 1e-3);
+}

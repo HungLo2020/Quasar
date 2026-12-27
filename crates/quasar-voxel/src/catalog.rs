@@ -84,9 +84,15 @@ pub struct BlockDef {
     #[cfg_attr(feature = "serde", serde(default))]
     pub solid: Vec<[[f32; 3]; 2]>,
     /// How heavy it is for its size, in games where blocks have weight. The
-    /// default is 1.
+    /// default is 1. What doesn't collide weighs nothing, unless it has a
+    /// [`mass`](Self::mass).
     #[cfg_attr(feature = "serde", serde(default = "unit_density"))]
     pub density: f32,
+    /// What it weighs in each of its cells, if the cells have a size of 1,
+    /// whatever its shape and also if nothing collides with it. `None` goes
+    /// by its `density` and how much of the cell is solid.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub mass: Option<f32>,
     /// How much it holds back what slides or drives on it: 0 is as slippery
     /// as can be, ice is about 0.03. `None` is like the rest of the ground,
     /// 0.5.
@@ -190,6 +196,7 @@ impl BlockDef {
             boxes: Vec::new(),
             solid: Vec::new(),
             density: 1.0,
+            mass: None,
             friction: None,
         }
     }
@@ -288,6 +295,20 @@ impl BlockDef {
             [a.min(b), a.max(b)]
         })
     }
+    /// How dense what it weighs is: its solid boxes, or its whole cell if
+    /// nothing collides with it. That is its [`density`](Self::density), or
+    /// what gives it its [`mass`](Self::mass).
+    pub fn solid_density(&self) -> f32 {
+        let Some(mass) = self.mass else {
+            return if self.collision { self.density } else { 0.0 };
+        };
+        if !self.collision {
+            return mass;
+        }
+        let size = |[a, b]: [Vec3; 2]| (b - a).max(Vec3::ZERO).element_product();
+        let volume: f32 = self.solid_boxes(Orientation::IDENTITY).map(size).sum();
+        if volume > 0.0 { mass / volume } else { 0.0 }
+    }
     /// Whether it is solid in its whole cell and nowhere else.
     pub fn is_solid_cube(&self) -> bool {
         self.solid.is_empty() && !self.is_partial()
@@ -314,6 +335,7 @@ impl BlockDef {
             boxes: Vec::new(),
             solid: Vec::new(),
             density: 1.0,
+            mass: None,
             friction: None,
         }
     }
@@ -348,6 +370,10 @@ impl BlockDef {
     }
     pub fn with_density(mut self, density: f32) -> Self {
         self.density = density;
+        self
+    }
+    pub fn with_mass(mut self, mass: f32) -> Self {
+        self.mass = Some(mass);
         self
     }
     pub fn with_friction(mut self, friction: f32) -> Self {

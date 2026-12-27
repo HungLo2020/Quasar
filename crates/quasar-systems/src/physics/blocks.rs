@@ -67,7 +67,7 @@ impl SolidBlocks {
     }
 }
 
-/// How solid the cells of a chunk are, and how much a full one weighs.
+/// How solid the cells of a chunk are, and how much a full or open one weighs.
 /// `None` if nothing is loaded there.
 fn cells(voxels: &Voxels, chunk: IVec3) -> Option<impl FnMut(IVec3) -> (Cell, f32)> {
     let mut blocks = vec![AIR; Cube16::VOLUME];
@@ -82,12 +82,17 @@ fn cells(voxels: &Voxels, chunk: IVec3) -> Option<impl FnMut(IVec3) -> (Cell, f3
     Some(move |at: IVec3| {
         let block = blocks[Cube16::index_of(at.as_uvec3())];
         if last.0 != block {
-            let def = catalog.get(block).filter(|def| def.collision);
             last = (
                 block,
-                match def {
+                match catalog.get(block) {
                     None => (Some(Cell::Open), 0.0),
-                    Some(def) => (def.is_solid_cube().then_some(Cell::Full), def.density),
+                    Some(def) => {
+                        let cell = match def.collision {
+                            true => def.is_solid_cube().then_some(Cell::Full),
+                            false => Some(Cell::Open),
+                        };
+                        (cell, def.solid_density())
+                    }
                 },
             );
         }
@@ -112,8 +117,9 @@ fn all_alike(voxels: &Voxels, chunk: IVec3) -> Option<(Cell, f32)> {
     let block = cells.storage(voxels.channels().block).uniform()?;
     match voxels.blocks().catalog.get(block) {
         Some(def) if def.collision && !def.is_solid_cube() => None,
-        Some(def) if def.collision => Some((Cell::Full, def.density)),
-        _ => Some((Cell::Open, 0.0)),
+        Some(def) if def.collision => Some((Cell::Full, def.solid_density())),
+        Some(def) => Some((Cell::Open, def.solid_density())),
+        None => Some((Cell::Open, 0.0)),
     }
 }
 
@@ -199,19 +205,23 @@ fn boxes_in(voxels: &Voxels, cell: IVec3) -> Cell {
     }
 }
 
-/// What the solid blocks of a chunk weigh.
+/// What the blocks of a chunk weigh.
 fn weight_of(voxels: &Voxels, chunk: IVec3) -> VoxelMass {
     let mut mass = VoxelMass::default();
     if let Some((_, density)) = all_alike(voxels, chunk) {
         let corner = chunk * EDGE;
         mass.add_box(corner.as_vec3(), (corner + EDGE).as_vec3(), density);
-    } else if let Some(cells) = cells(voxels, chunk) {
-        mass.add_chunk(chunk, cells);
+    } else if let Some(mut cells) = cells(voxels, chunk) {
+        mass.add_chunk(chunk, |at| match cells(at) {
+            // Something to walk through that has a weight.
+            (Cell::Open, density) if density > 0.0 => (Cell::Full, density),
+            other => other,
+        });
     }
     mass
 }
 
-/// What all solid blocks of a grid weigh.
+/// What all blocks of a grid weigh.
 pub(crate) fn weight(voxels: &Voxels) -> VoxelMass {
     let chunks = voxels.volume().chunk_coords();
     chunks.into_iter().map(|c| weight_of(voxels, c)).sum()
@@ -533,13 +543,14 @@ impl Blocks {
         self.of(Some(body)).map(|t| t.grid.mass()).sum()
     }
 
-    /// Gives a body the weight of its blocks, times `share`, and `extra`
+    /// Gives a body the weight of its blocks and wheels, times `share`, and `extra`
     /// where it is. Returns false for one without blocks.
     pub fn weigh(
         &self,
         entity: Entity,
         share: f32,
         extra: f32,
+        wheels: Option<MassProperties>,
         body: &mut RigidBody,
         colliders: &ColliderSet,
     ) -> bool {
@@ -547,7 +558,7 @@ impl Blocks {
         if weights.peek().is_none() {
             return false;
         }
-        let mut weight = weights.fold(MassProperties::default(), |sum, one| sum + one);
+        let mut weight = weights.fold(wheels.unwrap_or_default(), |sum, one| sum + one);
         weight.set_mass(weight.mass() * share, true);
         if extra > 0.0 {
             weight += SharedShape::ball(0.5).mass_properties(extra / std::f32::consts::FRAC_PI_6);

@@ -7,7 +7,7 @@ use quasar_components::{Transform, multiplayer::Replica};
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
 use quasar_physics::dim3::Moved;
-use quasar_physics::rapier3d::dynamics::RigidBodyHandle;
+use quasar_physics::rapier3d::dynamics::{MassProperties, RigidBodyHandle};
 use quasar_physics::rapier3d::geometry::ColliderHandle;
 use quasar_physics::rapier3d::pipeline::{PhysicsWorld as Raw, QueryFilter};
 use quasar_physics::vehicle3::{self, Controls, Setup};
@@ -36,6 +36,27 @@ struct Car {
     drives: vehicle3::Vehicle,
     /// Of each wheel of `drives`.
     nodes: Vec<Node>,
+    /// What its body was last told that its wheels weigh, and where.
+    weighed: Vec<(f32, Vec3)>,
+    weight: Option<MassProperties>,
+}
+
+impl Car {
+    /// Looks what the wheels weigh. Returns whether that changed.
+    fn weigh(&mut self) -> bool {
+        let wheels = self.drives.wheels.iter().filter(|w| w.mass > 0.0);
+        let weighs: Vec<_> = wheels.map(|w| (w.mass, w.at)).collect();
+        // Where they are is only as exact as where the vehicle is.
+        let same = |((a, at), (b, was)): (&(f32, Vec3), &(f32, Vec3))| {
+            a == b && at.abs_diff_eq(*was, 0.01)
+        };
+        if weighs.len() == self.weighed.len() && weighs.iter().zip(&self.weighed).all(same) {
+            return false;
+        }
+        self.weight = (!weighs.is_empty()).then(|| self.drives.weight());
+        self.weighed = weighs;
+        true
+    }
 }
 
 /// The node of a wheel.
@@ -59,13 +80,15 @@ impl Vehicles {
         }
     }
 
-    /// Looks what drives in this level.
+    /// Looks what drives in this level. Returns whose wheels weigh something
+    /// else now.
     pub fn follow(
         &mut self,
         world: &mut World,
         level: InLevel,
         body: impl Fn(Entity) -> Option<RigidBodyHandle>,
-    ) {
+    ) -> Vec<Entity> {
+        let mut weigh = Vec::new();
         let mut before = std::mem::take(&mut self.all);
         let mut found = world.query_filtered::<(Entity, &InLevel, &Vehicle), Without<Replica>>();
         let found: Vec<_> = found
@@ -88,6 +111,8 @@ impl Vehicles {
                     vehicle,
                     drives: vehicle3::Vehicle::default(),
                     nodes: Vec::new(),
+                    weighed: Vec::new(),
+                    weight: None,
                 });
             let mut wheels = Vec::new();
             let mut stack = vec![entity];
@@ -117,6 +142,7 @@ impl Vehicles {
                         turn: Quat::IDENTITY,
                         radius: wheel.radius * scale,
                         width: wheel.width * scale,
+                        mass: wheel.mass,
                         travel: wheel.travel * scale,
                         spring: wheel.spring,
                         damping: wheel.damping,
@@ -160,7 +186,7 @@ impl Vehicles {
                 track_side_grip: vehicle.track_side_grip,
                 track_climb: vehicle.track_climb,
             };
-            let car = Car {
+            let mut car = Car {
                 handle,
                 vehicle,
                 drives: vehicle3::Vehicle {
@@ -169,9 +195,23 @@ impl Vehicles {
                     state: known.drives.state,
                 },
                 nodes,
+                weighed: known.weighed,
+                weight: known.weight,
             };
+            if car.weigh() {
+                weigh.push(entity);
+            }
             self.all.insert(entity, car);
         }
+        // Those that no longer drive have no wheels.
+        let gone = before.into_iter().filter(|(_, car)| car.weight.is_some());
+        weigh.extend(gone.map(|(e, _)| e));
+        weigh
+    }
+
+    /// What the wheels of `entity` weigh, on its body, if they do.
+    pub fn weight(&self, entity: Entity) -> Option<MassProperties> {
+        self.all.get(&entity)?.weight
     }
 
     /// How far the wheels of `entity` reach out of its middle.
