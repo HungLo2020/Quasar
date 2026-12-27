@@ -352,6 +352,9 @@ can be any size.
 - `VoxelGrid::in_world` is terrain. Call `follow` and `build` each step.
 - `VoxelGrid::on_body` is a ship. Call `set_weight` after `build` to give the
   body the mass of its blocks, and `settle` after each step.
+- In a Rapier world of your own, set `narrow_phase` to `voxel3::narrow_phase()`. The worlds of
+  `quasar-physics` have it already. Without it, large grids that touch each other cost several
+  times as much.
 
 `move_bodies` transfers bodies to another `PhysicsWorld` with their velocity,
 colliders and joints, for games that keep a physics world per level.

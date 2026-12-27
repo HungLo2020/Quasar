@@ -1,9 +1,15 @@
-//! Work on several threads, such as compiling programs.
+//! Work that has to be done now, on several threads and without a pool.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// `work` on every item, on up to `threads` threads (`None`: one per
 /// processor). Results keep the items' order. With one thread it runs on the
-/// caller's.
+/// caller's. Starting threads takes about 0.1 ms: this is for work that takes
+/// longer.
+///
+/// ```
+/// let squares = quasar_jobs::parallel(None, vec![1, 2, 3], |n| n * n);
+/// assert_eq!(squares, [1, 4, 9]);
+/// ```
 pub fn parallel<T: Send, R: Send>(
     threads: Option<usize>,
     items: Vec<T>,

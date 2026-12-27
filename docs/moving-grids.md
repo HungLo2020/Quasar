@@ -62,6 +62,12 @@ A grid at rest costs almost nothing until something touches it or its blocks
 change. An edit rebuilds only the chunks it touched. Grids that use the same
 block file are drawn together and share their pictures on the GPU.
 
+A moving grid costs about as much as the edges and corners that it touches something
+with, not as its number of blocks. Five hollow ships of 200 x 50 x 50 blocks that slide
+over flat ground take under 1 ms in each physics step. The first step with a new grid
+makes its colliders, on all processors: about 25 ms with four for one such ship. If many large ships
+arrive together, spawn them a few ticks apart.
+
 ## Breaking apart
 
 With `splits` on, parts that lose their connection to the rest become entities of

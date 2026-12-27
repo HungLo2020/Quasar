@@ -7,7 +7,8 @@ its progress and be canceled. In `quasar`, turn on the feature `jobs`.
 
 The systems of a component game already run in parallel. Use jobs for work that lasts
 several frames, and [scopes](#splitting-work-within-a-frame) to split one heavy
-calculation.
+calculation. For a rare one that takes several milliseconds, `quasar_jobs::parallel` works on
+each item of a list on all processors, without a pool.
 
 ## In a component game
 

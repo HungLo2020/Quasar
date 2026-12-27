@@ -21,6 +21,7 @@ spirv = ["vulkanic-gal/spirv"]
 
 [dependencies]
 quasar-core.workspace = true
+quasar-jobs.workspace = true
 vulkanic-gal = { workspace = true, features = ["naga-ir"] }
 png = { workspace = true, optional = true }
 

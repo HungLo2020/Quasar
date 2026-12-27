@@ -21,4 +21,6 @@ quasar-jobs = { git = "https://github.com/HungLo2020/Quasar" }
 without threads (`JobPool::manual()`) runs jobs when you say so, for tests. The feature
 `diagnostics` logs jobs.
 
+`parallel` works on each item of a list on all processors right away, without a pool.
+
 Guide: [Background jobs](../../docs/jobs.md)

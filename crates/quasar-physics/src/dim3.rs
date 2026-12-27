@@ -31,6 +31,13 @@ fn array(value: Vector) -> [f32; DIM] {
     [value.x, value.y, value.z]
 }
 
+fn narrow_phase() -> rapier::geometry::NarrowPhase {
+    #[cfg(feature = "voxel")]
+    return crate::voxel3::narrow_phase();
+    #[cfg(not(feature = "voxel"))]
+    rapier::geometry::NarrowPhase::new()
+}
+
 include!("world.rs");
 
 /// Something that moves over ground whose colliders are only made near it.

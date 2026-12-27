@@ -68,47 +68,66 @@ impl SolidBlocks {
 }
 
 /// How solid the cells of a chunk are, and how much a full or open one weighs.
-/// `None` if nothing is loaded there.
-fn cells(voxels: &Voxels, chunk: IVec3) -> Option<impl FnMut(IVec3) -> (Cell, f32)> {
-    let mut blocks = vec![AIR; Cube16::VOLUME];
-    let cells = voxels.volume().chunk(chunk)?;
-    let cells = cells.storage(voxels.channels().block);
-    cells.decode_into(&mut blocks);
-    let catalog = &voxels.blocks().catalog;
-    // Turned blocks of the same shape share their boxes.
-    let mut turned: Vec<((u16, Orientation), Cell)> = Vec::new();
-    // Mostly it is the same block again.
-    let mut last = (AIR, (Some(Cell::Open), 0.0));
-    Some(move |at: IVec3| {
-        let block = blocks[Cube16::index_of(at.as_uvec3())];
-        if last.0 != block {
-            last = (
-                block,
-                match catalog.get(block) {
-                    None => (Some(Cell::Open), 0.0),
-                    Some(def) => {
-                        let cell = match def.collision {
-                            true => def.is_solid_cube().then_some(Cell::Full),
-                            false => Some(Cell::Open),
-                        };
-                        (cell, def.solid_density())
-                    }
-                },
-            );
+struct Cells<'a> {
+    voxels: &'a Voxels,
+    chunk: IVec3,
+    blocks: Vec<u16>,
+    /// Turned blocks of the same shape share their boxes.
+    turned: Vec<((u16, Orientation), Cell)>,
+    /// Mostly it is the same block again. `None`: it depends on the cell.
+    last: (u16, Option<Cell>, f32),
+}
+
+impl<'a> Cells<'a> {
+    /// `None` if nothing is loaded there.
+    fn of(voxels: &'a Voxels, chunk: IVec3) -> Option<Self> {
+        let mut blocks = vec![AIR; Cube16::VOLUME];
+        let cells = voxels.volume().chunk(chunk)?;
+        let cells = cells.storage(voxels.channels().block);
+        cells.decode_into(&mut blocks);
+        Some(Self {
+            voxels,
+            chunk,
+            blocks,
+            turned: Vec::new(),
+            last: (AIR, Some(Cell::Open), 0.0),
+        })
+    }
+
+    #[inline]
+    fn at(&mut self, at: IVec3) -> (Cell, f32) {
+        let block = self.blocks[Cube16::index_of(at.as_uvec3())];
+        if self.last.0 != block {
+            self.look_up(block);
         }
-        let (cell, density) = &last.1;
-        let cell = cell.clone().unwrap_or_else(|| {
-            let at = chunk * EDGE + at;
-            let shape = (block, voxels.orientation(at));
-            if let Some((_, cell)) = turned.iter().find(|(s, _)| *s == shape) {
-                return cell.clone();
-            }
-            let cell = boxes_in(voxels, at);
-            turned.push((shape, cell.clone()));
-            cell
-        });
-        (cell, *density)
-    })
+        let cell = match &self.last.1 {
+            Some(cell) => cell.clone(),
+            None => self.boxes(at),
+        };
+        (cell, self.last.2)
+    }
+
+    #[cold]
+    fn look_up(&mut self, block: u16) {
+        let def = self.voxels.blocks().catalog.get(block);
+        let cell = match def {
+            Some(def) if def.collision => def.is_solid_cube().then_some(Cell::Full),
+            _ => Some(Cell::Open),
+        };
+        self.last = (block, cell, def.map_or(0.0, |def| def.solid_density()));
+    }
+
+    #[cold]
+    fn boxes(&mut self, at: IVec3) -> Cell {
+        let at = self.chunk * EDGE + at;
+        let shape = (self.last.0, self.voxels.orientation(at));
+        if let Some((_, cell)) = self.turned.iter().find(|(s, _)| *s == shape) {
+            return cell.clone();
+        }
+        let cell = boxes_in(self.voxels, at);
+        self.turned.push((shape, cell.clone()));
+        cell
+    }
 }
 
 /// The block that all of a chunk is made of, if it is open or full.
@@ -158,7 +177,9 @@ pub fn solid_chunk(voxels: &Voxels, chunk: IVec3) -> Solid {
     let solid = match all_alike(voxels, chunk) {
         Some((Cell::Full, _)) => Solid::FULL,
         Some(_) => return Solid::OPEN,
-        None => cells(voxels, chunk).map_or(Solid::OPEN, |mut cells| Solid::of(|at| cells(at).0)),
+        None => {
+            Cells::of(voxels, chunk).map_or(Solid::OPEN, |mut cells| Solid::of(|at| cells.at(at).0))
+        }
     };
     let friction = |block| voxels.blocks().catalog.get(block)?.friction;
     let Some(cells) = voxels.volume().chunk(chunk) else {
@@ -211,8 +232,8 @@ fn weight_of(voxels: &Voxels, chunk: IVec3) -> VoxelMass {
     if let Some((_, density)) = all_alike(voxels, chunk) {
         let corner = chunk * EDGE;
         mass.add_box(corner.as_vec3(), (corner + EDGE).as_vec3(), density);
-    } else if let Some(mut cells) = cells(voxels, chunk) {
-        mass.add_chunk(chunk, |at| match cells(at) {
+    } else if let Some(mut cells) = Cells::of(voxels, chunk) {
+        mass.add_chunk(chunk, |at| match cells.at(at) {
             // Something to walk through that has a weight.
             (Cell::Open, density) if density > 0.0 => (Cell::Full, density),
             other => other,
@@ -308,13 +329,18 @@ impl Terrain {
             }
         };
         seen.version = voxels.version();
-        for chunk in changed {
-            let weight = match self.body {
-                Some(_) => weight_of(voxels, chunk),
-                None => VoxelMass::default(),
+        // A whole ship at once is worth more threads.
+        let threads = (changed.len() < 64).then_some(1);
+        let is_on_body = self.body.is_some();
+        let read = quasar_jobs::parallel(threads, changed, |chunk| {
+            let weight = match is_on_body {
+                true => weight_of(voxels, chunk),
+                false => VoxelMass::default(),
             };
+            (chunk, solid_chunk(voxels, chunk), weight)
+        });
+        for (chunk, solid, weight) in read {
             let missing = voxels.is_missing(chunk.x, chunk.z);
-            let solid = solid_chunk(voxels, chunk);
             self.grid.set_chunk(chunk, solid, weight, missing);
         }
         true

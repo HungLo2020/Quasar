@@ -2,6 +2,7 @@
 mod background;
 mod error;
 mod handle;
+mod parallel;
 mod pool;
 mod progress;
 mod scope;
@@ -9,6 +10,7 @@ mod state;
 
 pub use error::{JobError, JobErrorKind};
 pub use handle::{JobDependency, JobHandle};
+pub use parallel::parallel;
 pub use pool::{JobMetrics, JobPool, JobPoolConfig};
 pub use progress::{JobProgress, JobUpdate, ProgressUnit};
 pub use scope::Scope;

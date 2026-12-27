@@ -249,6 +249,7 @@ impl PhysicsWorld {
         let config = config.validate()?;
         let mut inner = RapierWorld {
             gravity: vector(config.gravity),
+            narrow_phase: narrow_phase(),
             ..RapierWorld::default()
         };
         inner.integration_parameters.dt = config.step.fixed_dt;
@@ -477,6 +478,7 @@ impl CollisionWorld {
     pub fn new() -> Self {
         let inner = RapierWorld {
             gravity: vector([0.0; DIM]),
+            narrow_phase: narrow_phase(),
             ..RapierWorld::default()
         };
         Self {

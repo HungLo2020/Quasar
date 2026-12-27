@@ -28,6 +28,10 @@ fn array(value: Vector) -> [f32; DIM] {
     [value.x, value.y]
 }
 
+fn narrow_phase() -> rapier::geometry::NarrowPhase {
+    rapier::geometry::NarrowPhase::new()
+}
+
 include!("world.rs");
 
 /// In 2D nothing turns around the way up.

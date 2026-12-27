@@ -10,8 +10,10 @@ use rapier3d::geometry::SharedShape;
 use rapier3d::math::{Pose, Vector};
 
 mod grid;
+mod touch;
 
 pub use grid::{BlockSource, Cell, EDGE, Followed, Solid, VoxelGrid, set_weight};
+pub use touch::narrow_phase;
 
 /// A triangle mesh from every smooth layer of `mesh` (chunk-local units),
 /// placed at grid voxel `origin` with `scale` voxels per unit.
