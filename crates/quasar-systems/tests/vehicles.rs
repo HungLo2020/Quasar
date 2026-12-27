@@ -211,6 +211,29 @@ fn it_is_faster_in_a_turn_where_its_grip_is_not_shared() {
 }
 
 #[test]
+fn a_loaded_front_changes_its_turns_as_much_as_it_says() {
+    let turned = |load_grip| {
+        let mut app = app();
+        road(&mut app);
+        let rover = rover(&mut app, Transform::from_xyz(0.0, 0.8, 0.0));
+        let mut vehicle = app.world_mut().get_mut::<Vehicle>(rover).unwrap();
+        (vehicle.load_grip, vehicle.acceleration) = (load_grip, 12.0);
+        let load = Collider {
+            density: 4000.0,
+            ..Collider::cuboid(0.8, 0.4, 0.4)
+        };
+        let ahead = Transform::from_xyz(0.0, 0.0, -1.2);
+        app.world_mut().spawn((load, ahead, ChildOf(rover)));
+        run(&mut app, 20);
+        set(&mut app, rover, 1.0, 1.0, 0.0);
+        run(&mut app, 60);
+        place(&app, rover).translation
+    };
+    let (by_load, even) = (turned(1.0), turned(0.0));
+    assert!(by_load.distance(even) > 0.3, "{by_load} {even}");
+}
+
+#[test]
 fn its_tyres_give_as_much_as_it_says() {
     let sideways = |slip_angle| {
         let mut app = app();

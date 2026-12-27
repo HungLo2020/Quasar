@@ -59,6 +59,12 @@ pub struct Vehicle {
     /// some [`slip_angle`](Wheel::slip_angle) to turn well. Does
     /// nothing for `tracks`.
     pub shared_grip: f32,
+    /// How much the load on a wheel counts for how well it holds: at 1 in
+    /// proportion, so that the heavier end holds more, and at 0 not at all, so
+    /// that all wheels on the ground hold the same. Real tyres are a little
+    /// below 1. With less, it matters less for the turns of a vehicle with
+    /// more than two rows of wheels where its load is.
+    pub load_grip: f32,
     /// It runs on tracks, like a tank: all wheels on a side turn together,
     /// and it steers by turning the two sides at different speeds, on the
     /// spot too. `drives`, `steers` and `brakes` of its wheels do nothing.
@@ -85,6 +91,7 @@ impl Default for Vehicle {
             rolling: 0.6,
             tipping: 0.4,
             shared_grip: 1.0,
+            load_grip: 1.0,
             tracks: false,
             track_side_grip: 0.4,
             track_climb: 1.0,

@@ -88,6 +88,12 @@ pub struct Setup {
     /// [`slip_angle`](Wheel::slip_angle) to turn well. Tracks have
     /// [`track_side_grip`](Self::track_side_grip).
     pub shared_grip: f32,
+    /// How much the load on a wheel counts for how well it holds: at 1 in
+    /// proportion, so that the heavier end holds more, and at 0 not at all, so
+    /// that all wheels on the ground hold the same. Real tyres are a little
+    /// below 1. With less, it matters less for the turns of a vehicle with
+    /// more than two rows of wheels where its load is.
+    pub load_grip: f32,
     /// How well tracks hold the ground sideways, of how well they hold it
     /// ahead. Tracks slide sideways to turn: with less they turn more easily.
     pub track_side_grip: f32,
@@ -108,6 +114,7 @@ impl Default for Setup {
             rolling: 0.6,
             tipping: 0.4,
             shared_grip: 1.0,
+            load_grip: 1.0,
             track_side_grip: 0.4,
             track_climb: 1.0,
         }
@@ -124,6 +131,7 @@ impl Setup {
             rolling: at_least(self.rolling, 0.0),
             tipping: within(self.tipping, 0.0, 1.0),
             shared_grip: within(self.shared_grip, 0.0, 1.0),
+            load_grip: within(self.load_grip, 0.0, 1.0),
             track_side_grip: within(self.track_side_grip, 0.05, 1.0),
             track_climb: within(self.track_climb, 0.0, 4.0),
         }
@@ -708,8 +716,14 @@ impl Vehicle {
         now.angular += falls.angular;
         let mut contacts = self.stand(world, &wheels, found, &step, &load, on_tracks);
         press(&mut contacts, &mut now, h);
+        let pressed = contacts.iter().filter(|c| c.lift > 0.0);
+        let even = pressed.clone().map(|c| c.lift).sum::<f32>() / pressed.count().max(1) as f32;
         for c in &mut contacts {
-            c.hold *= c.lift;
+            c.hold *= if setup.load_grip < 1.0 && c.lift > 0.0 {
+                even * (c.lift / even).powf(setup.load_grip)
+            } else {
+                c.lift
+            };
             if c.hold > 0.0 && !on_tracks {
                 let rolls = (now.at(c.arm) - c.ground).dot(c.ahead).abs();
                 let askew = wheels[c.wheel].slip_angle.to_radians().tan();

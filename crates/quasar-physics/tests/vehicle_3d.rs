@@ -1251,3 +1251,38 @@ fn tyres_that_give_roll_askew_under_a_push_to_the_side() {
         assert!((more / angle - 0.5).abs() < 0.05, "{more} of {angle}");
     }
 }
+
+#[test]
+fn load_grip_says_how_a_heavy_front_turns_it() {
+    let turned = |load_grip: f32, ahead: f32| {
+        let mut vehicle = soft(six(), 3.0);
+        vehicle.setup.load_grip = load_grip;
+        vehicle.setup.shared_grip = 0.0;
+        vehicle.setup.acceleration = 12.0;
+        let mut test = Test::new(vehicle);
+        // A load of a third of its own weight, on the middle or ahead of it.
+        let load = ColliderBuilder::cuboid(0.3, 0.1, 0.3)
+            .mass(1000.0)
+            .translation(Vector::NEG_Z * ahead);
+        let world = test.world.raw_mut();
+        world
+            .colliders
+            .insert_with_parent(load, test.body, &mut world.bodies);
+        test.run(Controls::wheels(0.0, 0.0, 1.0), 30);
+        test.world.bodies[test.body].set_linvel(Vector::NEG_Z * 10.0, true);
+        let mut turned = 0.0;
+        for _ in 0..240 {
+            let before = test.heading();
+            test.run(Controls::wheels(1.0, 1.0, 0.0), 1);
+            turned += (test.heading() - before + 540.0).rem_euclid(360.0) - 180.0;
+        }
+        assert!(test.is_upright());
+        turned
+    };
+    let changes = |load_grip| turned(load_grip, 1.2) / turned(load_grip, 0.0);
+    // A heavy front turns it further where that holds more, and less far where
+    // it holds no more than the others.
+    let all @ [by_load, some, even] = [1.0, 0.6, 0.0].map(changes);
+    assert!(by_load > 1.1 && even < 0.9, "{all:?}");
+    assert!((some - 1.0).abs() < 0.1, "{all:?}");
+}
