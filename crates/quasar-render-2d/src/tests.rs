@@ -340,6 +340,20 @@ fn png_write_round_trips_rgba() {
     assert!(encode_png(0, 2, &[]).is_err());
 }
 
+#[test]
+fn pixels_come_and_go_without_a_copy() {
+    let pixels = vec![7; 16];
+    let at = pixels.as_ptr();
+    let image = Image::new(2, 2, pixels).unwrap();
+    assert_eq!(image.rgba().as_ptr(), at);
+    let shared = image.clone();
+    let mut own = image.into_rgba();
+    own[0] = 1;
+    assert_eq!((own[0], shared.rgba()[0]), (1, 7));
+    let shared = shared.into_rgba();
+    assert_eq!(shared.as_ptr(), at);
+}
+
 #[cfg(feature = "png")]
 #[test]
 fn an_animated_png_is_its_still_picture() {

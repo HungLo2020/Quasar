@@ -204,6 +204,9 @@ takes `PngOptions`:
 
 An animated PNG loads as its still picture.
 
+To cut a picture up or change it, take its pixels with `Image::into_rgba`. They are not
+copied, unless there is a clone of the image.
+
 `write_png` saves RGBA pixels as a file, and `encode_png` returns the bytes of that file
 instead, to send them or store them elsewhere.
 

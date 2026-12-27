@@ -23,10 +23,12 @@ impl TextureId {
 pub struct Image {
     pub(crate) width: u32,
     pub(crate) height: u32,
-    pub(crate) rgba: Arc<[u8]>,
+    /// A `Vec` inside, so that decoded pixels come and go without a copy.
+    pub(crate) rgba: Arc<Vec<u8>>,
 }
 impl Image {
-    pub fn new(width: u32, height: u32, rgba: impl Into<Arc<[u8]>>) -> Result<Self> {
+    /// A picture of RGBA8 pixels. A `Vec` is taken as it is, without a copy.
+    pub fn new(width: u32, height: u32, rgba: impl Into<Vec<u8>>) -> Result<Self> {
         let rgba = rgba.into();
         if width == 0
             || height == 0
@@ -39,7 +41,7 @@ impl Image {
         Ok(Self {
             width,
             height,
-            rgba,
+            rgba: Arc::new(rgba),
         })
     }
     pub fn width(&self) -> u32 {
@@ -50,6 +52,11 @@ impl Image {
     }
     pub fn rgba(&self) -> &[u8] {
         &self.rgba
+    }
+    /// The pixels, to change or to keep. Without a copy, unless there is a
+    /// clone of this image.
+    pub fn into_rgba(self) -> Vec<u8> {
+        Arc::unwrap_or_clone(self.rgba)
     }
 }
 /// A single-channel image: one byte per texel, how much of the texel is
