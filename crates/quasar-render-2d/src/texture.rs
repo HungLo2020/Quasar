@@ -230,8 +230,19 @@ impl Image {
     }
     /// Bounded CPU decode of PNG RGB/RGBA/grayscale/indexed images to RGBA8.
     /// No graphics device is required. Both decoder and output have 64 MiB caps.
+    /// Fails if a checksum in the file is wrong.
     pub fn decode_png(reader: impl std::io::Read) -> Result<Self> {
+        Self::read_png(png::Decoder::new(reader))
+    }
+    /// [`decode_png`](Self::decode_png) for files from elsewhere, such as
+    /// players' mods, that some programs write with wrong checksums. It
+    /// doesn't check them, so a damaged picture may load with wrong pixels.
+    pub fn decode_png_ignoring_checksums(reader: impl std::io::Read) -> Result<Self> {
         let mut decoder = png::Decoder::new(reader);
+        decoder.ignore_checksums(true);
+        Self::read_png(decoder)
+    }
+    fn read_png(mut decoder: png::Decoder<impl std::io::Read>) -> Result<Self> {
         decoder.set_limits(png::Limits {
             bytes: 64 * 1024 * 1024,
         });

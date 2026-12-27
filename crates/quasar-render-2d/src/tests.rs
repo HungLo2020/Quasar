@@ -479,6 +479,48 @@ fn png_decode_expands_color_types_and_rejects_corruption() {
 
 #[cfg(feature = "png")]
 #[test]
+fn png_checksums_are_ignored_only_on_request() {
+    let mut good = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut good, 2, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[1, 2, 3, 4, 5, 6, 7, 8])
+            .unwrap();
+    }
+    // A chunk is its length, its name, its data and a checksum.
+    let mut chunks = Vec::new();
+    let mut at = 8;
+    while at < good.len() {
+        let length = u32::from_be_bytes(good[at..at + 4].try_into().unwrap()) as usize;
+        chunks.push((good[at + 4..at + 8].to_vec(), at + 8 + length));
+        at += length + 12;
+    }
+    for name in [b"IHDR", b"IDAT"] {
+        let checksum = chunks.iter().find(|(n, _)| n == name).unwrap().1;
+        let mut bad = good.clone();
+        bad[checksum] ^= 0xff;
+        assert!(Image::decode_png(&bad[..]).is_err());
+        let image = Image::decode_png_ignoring_checksums(&bad[..]).unwrap();
+        assert_eq!((image.width(), image.height()), (2, 1));
+        assert_eq!(image.rgba(), [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+    // The pixels have a checksum of their own, at the end of their data.
+    let pixels = chunks.iter().find(|(n, _)| n == b"IDAT").unwrap().1;
+    let mut bad = good.clone();
+    bad[pixels - 1] ^= 0xff;
+    bad[pixels] ^= 0xff;
+    let image = Image::decode_png_ignoring_checksums(&bad[..]).unwrap();
+    assert_eq!(image.rgba(), [1, 2, 3, 4, 5, 6, 7, 8]);
+    // What can't be read is still an error.
+    assert!(Image::decode_png_ignoring_checksums(&good[..pixels - 6]).is_err());
+    assert!(Image::decode_png_ignoring_checksums(&b"invalid"[..]).is_err());
+}
+
+#[cfg(feature = "png")]
+#[test]
 fn other_pictures_need_the_pictures_feature() {
     let files = concat!(
         env!("CARGO_MANIFEST_DIR"),

@@ -192,6 +192,11 @@ let pixels = renderer.render_to_image(&canvas, &textures)?; // RGBA, 320 x 180
 `Image::load_png` needs the feature `png` of `quasar-render-2d`. Through `quasar`,
 turn on `jpeg`, which includes it.
 
+`Image::load_png` and `Image::decode_png` refuse a file with a wrong checksum, because it
+is probably damaged. Some programs always write wrong ones. To open such files anyway, for
+example from a player's texture pack, use `Image::decode_png_ignoring_checksums`. If the
+file really is damaged, the picture may have wrong pixels.
+
 For a window, create the renderer with `Renderer2D::for_window(window, size,
 options)`, call `present(&canvas, &textures)` every frame and `resize` when the
 window changes size. `present` returns `PresentOutcome::Deferred` when nothing
