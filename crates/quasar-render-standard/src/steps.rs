@@ -792,7 +792,9 @@ impl RenderFeature for StandardFeature {
             parts.iter().flat_map(|p| p.shadow_casters()).collect();
         let quality = ctx.snapshot.get::<LookFrame>().map(|f| f.shadows);
         let quality = quality.unwrap_or_default();
+        let time = frame.map_or(0.0, |f| f.time);
         let shadows = &mut self.shadows;
+        shadows.time = time;
         if steps.takes_pictures() {
             shadows.forget();
         }
@@ -824,7 +826,7 @@ impl RenderFeature for StandardFeature {
             parts.iter().flat_map(|p| p.shadow_casters()).collect()
         };
         for (map, state) in own.iter().zip(&mut self.own_shadows) {
-            let (work, draws) = state.prepare(gpu, map, &casters)?;
+            let (work, draws) = state.prepare(gpu, map, &casters, time)?;
             let start = steps.start(&commands);
             commands.extend(work);
             tell_maps(steps, std::slice::from_ref(map));
@@ -882,6 +884,7 @@ impl RenderFeature for StandardFeature {
             let casters: Vec<ShadowCaster<'_>> =
                 parts.iter().flat_map(|p| p.shadow_casters()).collect();
             let shadows = &mut probes.shadows;
+            shadows.time = time;
             let prepared = cast(shadows, gpu, &items, &side.view, quality, &casters, &parts)?;
             drop(casters);
             let mut binding = None;

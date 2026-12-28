@@ -182,6 +182,13 @@ impl Clock {
         self.interpolation
     }
 
+    /// The time in seconds of what is drawn, which is between the last two
+    /// ticks.
+    pub fn drawn_time(&self) -> f64 {
+        let behind = self.step.as_secs_f64() * (1.0 - self.interpolation);
+        (self.sim_time.as_secs_f64() - behind).max(0.0)
+    }
+
     /// Ticks scheduled in the current frame.
     pub fn ticks_this_frame(&self) -> u32 {
         self.ticks_this_frame

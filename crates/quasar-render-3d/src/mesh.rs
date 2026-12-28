@@ -200,6 +200,15 @@ impl Mesh {
     pub fn set_face_policy(&mut self, policy: MeshFacePolicy) {
         self.face_policy = policy;
     }
+    /// The same with bounds that lie `further` out on every side, for a
+    /// shader that moves its vertices so far
+    /// ([`MaterialShader::reach`](crate::MaterialShader::reach)).
+    pub fn reaching(&self, further: f32) -> Self {
+        let mut mesh = self.clone();
+        let (min, max) = self.bounds;
+        mesh.bounds = (min.map(|v| v - further), max.map(|v| v + further));
+        mesh
+    }
     pub fn local_bounds(&self) -> ([f32; 3], [f32; 3]) {
         self.bounds
     }

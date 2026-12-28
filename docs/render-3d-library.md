@@ -177,6 +177,8 @@ objects, because blending needs linear values.
 `finish_map` (occlusion in red, roughness in green, metal in blue), a `blend`
 mode and `receives_shadows`. If normal maps look inside out, set `flip_y`.
 
+Its `shader` is a WGSL [shader of your own](material-shaders.md#without-components).
+
 ## Shadows
 
 Draw shadow maps with `ShadowRenderState3D`, then pass them to the renderer:

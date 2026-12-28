@@ -19,6 +19,7 @@ mod levels;
 mod lighting;
 mod lit_group;
 mod look;
+mod material_shader;
 mod mesh;
 #[cfg(feature = "model-assets")]
 mod model_assets;
@@ -86,6 +87,10 @@ pub use lighting::{
 };
 pub use lit_group::LitGroup;
 pub use look::SceneLook;
+pub use material_shader::{
+    CompiledShader, MATERIAL_WGSL, MAX_SHADER_TEXTURES, MaterialShader, MaterialShaderError,
+    ParameterKind, ShaderMaterial, ShaderParameter,
+};
 use mesh::mirrored;
 pub use mesh::{Mesh, MeshFacePolicy, Vertex};
 #[cfg(feature = "model-assets")]

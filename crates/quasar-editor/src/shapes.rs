@@ -3,7 +3,7 @@
 //! built-in mesh or read from a model file.
 //!
 //! [`Shapes`] reads each model once, and again when its file changes; so it
-//! does for the names of a model's clips and bones.
+//! does for the names of a model's clips and bones, and shaders.
 use crate::view::{Rgba, ViewCamera, ViewPaint};
 use crate::xform::{self, V3, Xform};
 use quasar_assets::{AssetCache, AssetFiles};
@@ -155,6 +155,8 @@ pub struct Shapes {
     prefabs: Mutex<AssetCache<Arc<Scene>>>,
     clips: Mutex<BTreeMap<PathBuf, Names>>,
     bones: Mutex<BTreeMap<PathBuf, Names>>,
+    #[cfg(feature = "gui")]
+    shaders: Mutex<AssetCache<quasar_render_3d::MaterialShader>>,
 }
 
 impl std::fmt::Debug for Shapes {
@@ -179,6 +181,21 @@ impl Shapes {
             Ok(clips.into_iter().map(|clip| clip.name).collect())
         };
         names(&self.clips, (root, path), read)
+    }
+
+    /// The shader of materials at `path`, or what is wrong with it.
+    #[cfg(feature = "gui")]
+    pub fn shader(
+        &self,
+        files: &AssetFiles,
+        path: &str,
+    ) -> Result<quasar_render_3d::MaterialShader, String> {
+        let mut all = self.shaders.lock().unwrap_or_else(|e| e.into_inner());
+        let found = all.get(files, path, |files, path| {
+            let text = files.read_text(path).map_err(|e| e.message().to_owned())?;
+            quasar_render_3d::MaterialShader::new(&text).map_err(|e| e.to_string())
+        });
+        found.content.clone()
     }
 
     /// The names of the bones in the model at `path` in the asset folder

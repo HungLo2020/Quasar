@@ -198,6 +198,12 @@ impl ShadowAtlas {
         self.config
     }
 
+    /// The time in seconds for every later map, for casters with a
+    /// [`shader`](ShadowCaster::shader).
+    pub fn set_time(&mut self, seconds: f32) {
+        self.pass.time = seconds;
+    }
+
     /// Draws what is in the maps again wherever something changed since the
     /// last time. Draw your own things into [`PreparedAtlas::drawn`] after it.
     pub fn prepare(

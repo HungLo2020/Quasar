@@ -3,6 +3,7 @@ use crate::Transform;
 use crate::look::ToneCurve;
 use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The end of the name of a material's file, a [`MaterialFile`].
 pub const MATERIAL: &str = ".material.json";
@@ -55,6 +56,49 @@ pub struct Material {
     /// How much it bends light, as the index of refraction: 1.33 for water,
     /// 1.5 for glass, 2.4 for diamond. More also mirrors more.
     pub refraction: f32,
+    /// A shader of your own (`.wgsl` in the asset folder) that changes all of
+    /// the above in each place, or moves its corners: a flag, lava, a shield.
+    /// See the guide on shaders for materials.
+    pub shader: String,
+    /// Settings and pictures of the shader, by name. It has usual values for
+    /// what is left out.
+    pub parameters: BTreeMap<String, ParameterValue>,
+}
+
+/// A setting of a [`Material::shader`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ParameterValue {
+    Switch(bool),
+    Number(f32),
+    /// A color, a direction and the like: 2 to 4 numbers.
+    Numbers(Vec<f32>),
+    /// A picture in the asset folder.
+    Picture(String),
+}
+
+impl From<bool> for ParameterValue {
+    fn from(on: bool) -> Self {
+        Self::Switch(on)
+    }
+}
+
+impl From<f32> for ParameterValue {
+    fn from(number: f32) -> Self {
+        Self::Number(number)
+    }
+}
+
+impl<const N: usize> From<[f32; N]> for ParameterValue {
+    fn from(numbers: [f32; N]) -> Self {
+        Self::Numbers(numbers.to_vec())
+    }
+}
+
+impl From<&str> for ParameterValue {
+    fn from(picture: &str) -> Self {
+        Self::Picture(picture.to_owned())
+    }
 }
 
 impl Default for Material {
@@ -74,6 +118,8 @@ impl Default for Material {
             transmission: 0.0,
             thickness: 0.0,
             refraction: 1.5,
+            shader: String::new(),
+            parameters: BTreeMap::new(),
         }
     }
 }
@@ -104,6 +150,21 @@ impl Material {
             transmission: 1.0,
             ..Self::default()
         }
+    }
+
+    /// A shader of your own, a `.wgsl` in the asset folder.
+    pub fn shader(path: impl Into<String>) -> Self {
+        Self {
+            shader: path.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Sets the setting `name` of its shader: a number, a list of numbers, a
+    /// switch, or the path of a picture.
+    pub fn with(mut self, name: impl Into<String>, value: impl Into<ParameterValue>) -> Self {
+        self.parameters.insert(name.into(), value.into());
+        self
     }
 
     /// The material in a file.

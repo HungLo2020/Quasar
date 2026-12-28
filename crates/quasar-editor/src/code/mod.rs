@@ -11,6 +11,8 @@ pub mod build;
 pub mod fonts;
 pub mod generate;
 pub mod lsp;
+#[cfg(feature = "gui")]
+mod shader;
 pub mod view;
 pub mod workspace;
 

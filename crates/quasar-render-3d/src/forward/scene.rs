@@ -354,6 +354,11 @@ impl MeshScene {
         if material.lit.base.transparent || material.blend.is_some() {
             return Err(error("a mesh scene draws only solid things"));
         }
+        if material.shader.is_some() {
+            return Err(error(
+                "a mesh scene has no materials with shaders of their own",
+            ));
+        }
         if levels.len() > MAX_SCENE_LEVELS || !levels.iter().all(has_same_points) {
             return Err(error("a scene mesh has invalid simpler versions"));
         }
@@ -385,6 +390,7 @@ impl MeshScene {
             emissive: material.emissive_map.as_ref(),
             finish: material.finish_map.as_ref(),
             receives_shadows: material.receives_shadows,
+            shader: None,
             blend: None,
         };
         let values = surface_values(Mat4::IDENTITY, &input, None, false);
@@ -1320,6 +1326,7 @@ impl Core3D {
             depth_write: true,
             cull: kind.cull,
             mirrored: kind.mirrored,
+            shader: 0,
             extras,
         }
     }
@@ -1335,7 +1342,10 @@ impl Core3D {
         }
         let scene = self.scene.as_mut().expect("just made");
         if !scene.pipelines.contains_key(&key) {
-            let pipeline = pipeline(gpu, &scene.layout, &scene.vertex, &self.fragment, key)?;
+            let pipeline = {
+                let modules = [&scene.vertex, &self.fragment];
+                pipeline(gpu, &scene.layout, modules, None, key)?
+            };
             scene.pipelines.insert(key, pipeline);
         }
         Ok(())

@@ -7,7 +7,9 @@ pub const DEFAULT_LIT_FRAGMENT_SHADER: &str = concat!(
     include_str!("lighting.wgsl"),
     include_str!("octahedron.wgsl"),
     include_str!("indirect.wgsl"),
-    include_str!("surface_body.frag.wgsl")
+    include_str!("surface.wgsl"),
+    include_str!("surface_body.frag.wgsl"),
+    include_str!("surface_main.frag.wgsl")
 );
 
 /// Shared WGSL lighting module: `Light`/`Lights`/`Shadow`/`Shadows`

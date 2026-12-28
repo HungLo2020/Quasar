@@ -53,6 +53,10 @@ pub struct SurfaceMaterial {
     pub emissive_map: Option<EmissiveMap>,
     pub finish_map: Option<FinishMap>,
     pub receives_shadows: bool,
+    /// A shader of your own that changes all of the above in each place, or
+    /// moves its vertices. It is told the time with
+    /// [`SurfaceRenderState3D::set_time`].
+    pub shader: Option<ShaderMaterial>,
     /// How it combines with what is behind it; `None` is
     /// [`BlendMode::Alpha`] for a transparent material and no blending for
     /// an opaque one. Draws of [`SurfaceRenderState3D::prepare_transparent`]
@@ -67,6 +71,7 @@ impl From<LitMaterial> for SurfaceMaterial {
             emissive_map: None,
             finish_map: None,
             receives_shadows: true,
+            shader: None,
             blend: None,
         }
     }
@@ -84,6 +89,7 @@ impl<'a> SurfaceDraw3D<'a> {
             texture_view: self.material.lit.base.texture_view.clone(),
             alpha_cutoff: self.material.lit.alpha_cutoff,
             opacity: self.material.lit.base.tint[3],
+            shader: self.material.shader.clone(),
             revision: 0,
         }
     }
@@ -202,6 +208,7 @@ impl SurfaceRenderState3D {
                 emissive: d.material.emissive_map.as_ref(),
                 finish: d.material.finish_map.as_ref(),
                 receives_shadows: d.material.receives_shadows,
+                shader: d.material.shader.as_ref(),
                 blend: d.material.blend,
             })
             .collect();
@@ -283,6 +290,11 @@ impl SurfaceRenderState3D {
         }
         self.options.fog = fog;
         Ok(())
+    }
+    /// The time in seconds for every later pass, for materials with a
+    /// [`shader`](SurfaceMaterial::shader).
+    pub fn set_time(&mut self, seconds: f32) {
+        self.core.time = seconds;
     }
     /// What materials with [`LitMaterial::transmission`] show, for every later
     /// pass: a [`SceneCopy`] of what is drawn so far. Without one they are

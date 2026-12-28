@@ -24,6 +24,7 @@ first 2D game](first-2d-game.md) if you prefer to work in the editor. The
 
 - [3D scenes](rendering-3d.md): models, lights, shadows, fog and post-processing
 - [Realistic materials and light](realistic-lighting.md): PBR, bounced light, reflections
+- [Shaders for materials](material-shaders.md): your own surfaces and moving vertices, in WGSL
 - [2D scenes](rendering-2d.md): sprites, sprite sheets, cameras and drawing with code
 - [Particles](particles.md)
 - [The renderer](render-graph.md): how a frame is drawn, custom passes, shader packs

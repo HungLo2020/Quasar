@@ -9,7 +9,7 @@ use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::Mat4;
 use quasar_render_3d::{
     BounceThing, LitMaterial, MAX_SCENE_LEVELS, Mesh as GpuMesh, MeshScene, PassOptions, PropCull,
-    SceneMesh, SceneMeshId, ScenePass, SurfaceMaterial, SurfaceRenderState3D,
+    SceneMesh, SceneMeshId, ScenePass, ShaderMaterial, SurfaceMaterial, SurfaceRenderState3D,
 };
 use quasar_systems::models::{PoseChanges, SceneModel};
 use std::collections::{HashMap, HashSet};
@@ -42,6 +42,7 @@ impl Hash for LookKey {
         self.texture.hash(to);
         if let Some(m) = &self.material {
             (&m.file, &m.normal_map, &m.roughness_map, &m.metal_map).hash(to);
+            m.shader.hash(to);
             [m.metal, m.roughness, m.transmission]
                 .map(f32::to_bits)
                 .hash(to);
@@ -53,7 +54,7 @@ impl Hash for LookKey {
 #[derive(PartialEq)]
 struct Made {
     material: Option<MaterialFile>,
-    pictures: Option<[Option<TextureView>; 4]>,
+    pictures: Option<([Option<TextureView>; 4], Option<ShaderMaterial>)>,
     /// Which model it is, and how many of its parts light can bounce off.
     model: Option<(usize, usize)>,
 }
@@ -79,7 +80,8 @@ struct Thing {
     item: Arc<MeshItem>,
     look: usize,
     /// None if it can't stay on the graphics card, because its far side, its
-    /// bones or another model of it depend on the camera or the time.
+    /// bones or another model of it depend on the camera or the time, or it
+    /// has a shader of its own.
     parts: Option<Vec<Part>>,
     bounces: Vec<BounceThing>,
 }
@@ -377,7 +379,8 @@ impl Objects {
                 closed: !super::objects::is_flat(&item.mesh.shape),
             });
         }
-        if meshes.iter().any(|m| m.material.lit.base.transparent) {
+        let is_loose = |m: &SurfaceMaterial| m.lit.base.transparent || m.shader.is_some();
+        if meshes.iter().any(|m| is_loose(&m.material)) {
             thing.bounces.clear();
             return Ok(thing);
         }
@@ -401,14 +404,15 @@ impl Objects {
     }
 }
 
-/// The pictures that it is made of.
-fn pictures(m: SurfaceMaterial) -> [Option<TextureView>; 4] {
-    [
+/// The pictures that it is made of, and its shader.
+fn pictures(m: SurfaceMaterial) -> ([Option<TextureView>; 4], Option<ShaderMaterial>) {
+    let pictures = [
         Some(m.lit.base.texture_view),
         m.normal_map.map(|n| n.texture_view),
         m.emissive_map.map(|e| e.texture_view),
         m.finish_map.map(|f| f.texture_view),
-    ]
+    ];
+    (pictures, m.shader)
 }
 
 /// The bones of a model as its file has them.

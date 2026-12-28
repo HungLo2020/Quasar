@@ -692,7 +692,7 @@ impl CodePanels {
             }
             "ctrl+x" => {
                 let text = ws.files[i].cut();
-                ws.sync_lsp(i);
+                ws.text_changed(i);
                 ws.touch();
                 self.clipboard_set(text);
             }
@@ -700,7 +700,7 @@ impl CodePanels {
                 if let Some(text) = self.clipboard_get() {
                     let ws = workspace(editor);
                     ws.files[i].paste(&text);
-                    ws.sync_lsp(i);
+                    ws.text_changed(i);
                     ws.touch();
                 }
             }

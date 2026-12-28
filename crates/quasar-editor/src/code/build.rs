@@ -553,7 +553,7 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
                 None => ws.active.ok_or("no file is open")?,
             };
             let changed = format_file(&mut ws.files[i])?;
-            ws.sync_lsp(i);
+            ws.text_changed(i);
             ws.touch();
             Ok(json!({"changed": changed}))
         },

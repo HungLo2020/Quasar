@@ -73,6 +73,8 @@ struct PipelineKey {
     depth_write: bool,
     cull: bool,
     mirrored: bool,
+    /// The shader of the material and its variant, or 0.
+    shader: u64,
     /// Formats of the program's attachments after the colour.
     extras: [Option<TextureFormat>; 7],
 }
@@ -85,6 +87,7 @@ pub(crate) struct Input<'a> {
     pub(crate) emissive: Option<&'a EmissiveMap>,
     pub(crate) finish: Option<&'a FinishMap>,
     pub(crate) receives_shadows: bool,
+    pub(crate) shader: Option<&'a ShaderMaterial>,
     /// Blend override from the transparent pass; `None` derives alpha
     /// blending from `base.transparent`.
     pub(crate) blend: Option<BlendMode>,
@@ -97,6 +100,7 @@ struct Batch<'a> {
     finish: TextureView,
     sampler: Sampler,
     normal_sampler: Sampler,
+    shader: Option<&'a ShaderMaterial>,
     key: PipelineKey,
     first: u32,
     count: u32,
@@ -152,6 +156,9 @@ pub(crate) struct Core3D {
     pub(crate) depths: HashMap<(u32, u32), TextureView>,
     submission: SubmissionConfig,
     pub(crate) work: RenderWork,
+    /// In seconds, for shaders of materials, and what `batch_buffer` has.
+    pub(crate) time: f32,
+    known_time: f32,
     released: bool,
     #[cfg(feature = "diagnostics")]
     pub(crate) diagnostics: quasar_diagnostics::Diagnostics,
@@ -174,7 +181,7 @@ impl Core3D {
             storage_entry(1, ShaderStages::VERTEX),
             BindGroupLayoutEntry {
                 binding: 2,
-                visibility: ShaderStages::VERTEX,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
                 ty: BindingType::Buffer {
                     ty: BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -272,7 +279,12 @@ impl Core3D {
             instances: None,
             light_buffer: None,
             shadow_buffer: None,
-            batch_buffer: buffer(gpu, "3D batch base", &[0; 16], BufferUsages::UNIFORM),
+            batch_buffer: buffer(
+                gpu,
+                "3D batch base",
+                &[0; 16],
+                BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            ),
             groups: HashMap::new(),
             last_shadow: None,
             lit,
@@ -302,16 +314,35 @@ impl Core3D {
             depths: HashMap::new(),
             submission,
             work: RenderWork::default(),
+            time: 0.,
+            known_time: 0.,
             released: false,
             #[cfg(feature = "diagnostics")]
             diagnostics: quasar_diagnostics::Diagnostics::default(),
         })
     }
-    fn pipeline(&mut self, gpu: &Gpu, key: PipelineKey) -> GraphicsResult<()> {
+    fn pipeline(
+        &mut self,
+        gpu: &Gpu,
+        key: PipelineKey,
+        shader: Option<&ShaderMaterial>,
+    ) -> GraphicsResult<()> {
         if self.pipelines.contains_key(&key) {
             return Ok(());
         }
-        let pipeline = pipeline(gpu, &self.layout, &self.vertex, &self.fragment, key)?;
+        let pipeline = match shader {
+            None => pipeline(gpu, &self.layout, [&self.vertex, &self.fragment], None, key)?,
+            Some(shader) => {
+                // Those of files that were written again pile up.
+                let of_shaders = self.pipelines.keys().filter(|k| k.shader != 0);
+                if of_shaders.count() >= MOST_SHADER_PIPELINES {
+                    self.pipelines.retain(|k, _| k.shader == 0);
+                }
+                let layout = shader_layout(gpu, &self.bindings, shader);
+                let module = shader.module(false);
+                pipeline(gpu, &layout, [module; 2], Some(shader), key)?
+            }
+        };
         self.pipelines.insert(key, pipeline);
         Ok(())
     }
@@ -349,6 +380,12 @@ impl Core3D {
                     .sum(),
                 uniform_upload_bytes: data.len(),
             };
+            if self.time != self.known_time && batches.iter().any(|b| b.shader.is_some()) {
+                let words = [0, self.time.to_bits(), 0, 0];
+                let words: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
+                gpu.queue.write_buffer(&self.batch_buffer, 0, &words);
+                self.known_time = self.time;
+            }
             let mut encoder = self.upload(gpu, &mut data, lights, shadow)?;
             let groups: Vec<_> = (batches.iter())
                 .map(|b| self.draw_group(gpu, b, shadow))
@@ -359,6 +396,9 @@ impl Core3D {
                 for (b, group) in batches.iter().zip(&groups) {
                     pass.set_pipeline(&self.pipelines[&b.key]);
                     pass.set_bind_group(0, group, &[]);
+                    if let Some(shader) = b.shader {
+                        pass.set_bind_group(1, shader.group(), &[]);
+                    }
                     pass.set_index_buffer(
                         b.mesh.indices.as_ref().unwrap().slice(..),
                         IndexFormat::Uint32,
@@ -499,9 +539,10 @@ impl Core3D {
                 depth_write,
                 cull,
                 mirrored: cull && mirrored(d.model),
+                shader: d.shader.map_or(0, ShaderMaterial::variant),
                 extras,
             };
-            self.pipeline(gpu, key)?;
+            self.pipeline(gpu, key, d.shader)?;
             let values = self.draw_values(camera, d, key)?;
             data.extend(bytes(values));
             let normal = d.normal.map_or(&self.normal, |n| &n.texture_view).clone();
@@ -524,6 +565,7 @@ impl Core3D {
                 && b.sampler == sampler
                 && b.normal_sampler == normal_sampler
                 && b.key == key
+                && b.shader == d.shader
             {
                 b.count += 1;
             } else {
@@ -535,6 +577,7 @@ impl Core3D {
                     finish,
                     sampler,
                     normal_sampler,
+                    shader: d.shader,
                     key,
                     first: visible,
                     count: 1,
@@ -833,13 +876,38 @@ impl Core3D {
     }
 }
 
+/// Most pipelines of materials' shaders that are kept.
+const MOST_SHADER_PIPELINES: usize = 512;
+
+/// What a pipeline binds that draws with the shader of a material: `first`,
+/// and what the shader has.
+pub(crate) fn shader_layout(
+    gpu: &Gpu,
+    first: &BindGroupLayout,
+    shader: &ShaderMaterial,
+) -> PipelineLayout {
+    gpu.device
+        .create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("3D layout with a shader"),
+            bind_group_layouts: &[Some(first), Some(shader.layout())],
+            immediate_size: 0,
+        })
+}
+
+/// Its modules and `shader`'s variant; without one, they have a `main`.
 fn pipeline(
     gpu: &Gpu,
     layout: &PipelineLayout,
-    vertex: &ShaderModule,
-    fragment: &ShaderModule,
+    [vertex, fragment]: [&ShaderModule; 2],
+    shader: Option<&ShaderMaterial>,
     key: PipelineKey,
 ) -> GraphicsResult<RenderPipeline> {
+    let entry = |own| Some(if shader.is_some() { own } else { "main" });
+    let constants = shader.map_or(Vec::new(), ShaderMaterial::constants);
+    let options = || PipelineCompilationOptions {
+        constants: &constants,
+        ..Default::default()
+    };
     let mut targets = vec![Some(ColorTargetState {
         format: key.format,
         blend: key.blend.map(BlendMode::state),
@@ -858,8 +926,8 @@ fn pipeline(
             layout: Some(layout),
             vertex: VertexState {
                 module: vertex,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
+                entry_point: entry("shaped_vertex"),
+                compilation_options: options(),
                 buffers: &[],
             },
             primitive: PrimitiveState {
@@ -881,8 +949,8 @@ fn pipeline(
             multisample: Default::default(),
             fragment: Some(FragmentState {
                 module: fragment,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
+                entry_point: entry("shaded_surface"),
+                compilation_options: options(),
                 targets: &targets,
             }),
             multiview_mask: None,
@@ -986,6 +1054,7 @@ impl RenderState3D {
                 normal: None,
                 emissive: None,
                 finish: None,
+                shader: None,
                 receives_shadows: false,
                 blend: None,
             })

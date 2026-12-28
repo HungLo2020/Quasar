@@ -1420,6 +1420,8 @@ impl Workbench {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (scene_path, selection, filter, asset_folder, hidden, hide_ui).hash(&mut h);
         (level, locked, document, tool, theme, shortcuts).hash(&mut h);
+        // What a panel shows of a file may be on its way.
+        quasar_assets::drafts::changes().hash(&mut h);
         let mode = PlayState { tick: 0, ..*play };
         as_text(&(gizmo, mode, tools)).hash(&mut h);
         if play.mode != PlayMode::Stopped {

@@ -344,6 +344,10 @@ a value. [Realistic materials and light](realistic-lighting.md) explains the
 fields. While an object uses a file, its own material fields are ignored and the
 inspector hides them.
 
+**New shader…** makes a [shader for materials](material-shaders.md). Name it in the
+`shader` field of a material, and its parameters appear below. The viewport follows
+while you edit the shader in the Code panel.
+
 ### Animations of models
 
 Adding a model that has animation clips also adds an `Animation`. Choose a clip in

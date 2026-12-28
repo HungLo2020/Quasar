@@ -194,6 +194,9 @@ pub struct StandardFrame {
     pub bounced: Option<(BouncedLight, Vec3)>,
     /// The rooms that are mirrored in what is in them.
     pub probes: Vec<ProbeItem>,
+    /// The time in seconds that shaders of materials are told. It starts over
+    /// every hour, before small steps get lost in it.
+    pub time: f32,
 }
 
 impl StandardFrame {
@@ -253,7 +256,7 @@ pub fn extract_standard(
     lighting: Query<(Entity, &Lighting3d, &InLevel)>,
     bounced: Query<(Entity, &BouncedLight, &GlobalTransform, &InLevel)>,
     probes: Query<(Entity, &ReflectionProbe, &GlobalTransform, &InLevel)>,
-    root: Res<AssetRoot>,
+    (root, clock): (Res<AssetRoot>, Res<quasar_runtime::Clock>),
     mut sheets: ResMut<SpriteSheets>,
     #[cfg(feature = "sky")] sky: Option<Res<SkyNow>>,
     poses: Option<Res<DrawnPoses>>,
@@ -301,6 +304,7 @@ pub fn extract_standard(
         }),
         meshes: moving,
         still: resting.end(),
+        time: (clock.drawn_time() % 3600.0) as f32,
         sprites: sprites
             .iter()
             .filter(|(.., l)| here(l))

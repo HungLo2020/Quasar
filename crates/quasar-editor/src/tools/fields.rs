@@ -19,7 +19,25 @@ pub fn tidy(value: &Value) -> Value {
                 json!(short)
             }
         }
+        Value::Object(all) => all.iter().map(|(k, v)| (k.clone(), tidy(v))).collect(),
         other => other.clone(),
+    }
+}
+
+/// A value as text on one line, with room after its commas and colons.
+#[cfg(feature = "tools")]
+fn on_a_line(value: &Value) -> String {
+    match value {
+        Value::Array(all) => {
+            let all: Vec<_> = all.iter().map(on_a_line).collect();
+            format!("[{}]", all.join(", "))
+        }
+        Value::Object(all) => {
+            let field = |(name, v): (&String, &Value)| format!("{}: {}", json!(name), on_a_line(v));
+            let all: Vec<_> = all.iter().map(field).collect();
+            format!("{{{}}}", all.join(", "))
+        }
+        value => value.to_string(),
     }
 }
 
@@ -47,13 +65,7 @@ pub fn text_of<T: Serialize + Default>(
     let own = own_fields(value, names.clone());
     let lines: Vec<String> = names
         .filter_map(|name| Some((name, own.get(name)?)))
-        .map(|(name, value)| match value {
-            Value::String(_) => format!("{indent}  \"{name}\": {value}"),
-            value => {
-                let value = value.to_string().replace(',', ", ");
-                format!("{indent}  \"{name}\": {value}")
-            }
-        })
+        .map(|(name, value)| format!("{indent}  \"{name}\": {}", on_a_line(value)))
         .collect();
     match lines.is_empty() {
         true => format!("{indent}{{}}"),

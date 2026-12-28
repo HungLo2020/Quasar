@@ -395,6 +395,7 @@ fn its_shadows_are_those_of_the_same_casters() {
                 texture_view: t.material.lit.base.texture_view.clone(),
                 alpha_cutoff: 0.0,
                 opacity: 1.0,
+                shader: None,
                 revision: 0,
             })
             .collect();

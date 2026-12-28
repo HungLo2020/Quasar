@@ -193,6 +193,7 @@ fn posed_meshes_draw_and_cast_shadows_where_the_joints_put_them() {
                 texture_view: white.clone(),
                 alpha_cutoff: 0.,
                 opacity: 1.,
+                shader: None,
                 revision: 0,
             }];
             let maps = shadows.prepare(

@@ -17,6 +17,7 @@ struct Yard {
     post: Mesh,
     lamps: Vec<Vec3>,
     posts: Vec<Vec3>,
+
     revision: u64,
 }
 
@@ -56,6 +57,7 @@ impl Yard {
             texture_view: self.white.clone(),
             alpha_cutoff: 0.0,
             opacity: 1.0,
+            shader: None,
             revision: self.revision,
         });
         posts.collect()

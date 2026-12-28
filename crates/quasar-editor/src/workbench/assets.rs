@@ -545,7 +545,10 @@ impl Workbench {
                 let open = ActionRequest::new("doc.open", json!({ "path": i.path }));
                 self.perform(editor, open);
             }
-            Some(_) => self.run(editor, Command::Instance),
+            Some(i) => match super::menus::edit_shader(editor, &i.path) {
+                Some(open) => self.run(editor, Command::Act(open)),
+                None => self.run(editor, Command::Instance),
+            },
             _ => {}
         }
     }

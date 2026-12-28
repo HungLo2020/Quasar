@@ -275,9 +275,23 @@ const NEW_ASSETS: &[(&str, &str, &str)] = &[
         "effect.particles.json",
     ),
     ("material.new", "New material…", "new.material.json"),
+    ("shader.new", "New shader…", "new.wgsl"),
     ("timeline.new", "New clips…", "new.clips.json"),
     ("tree.new", "New behaviour tree…", "new.tree.json"),
 ];
+
+/// Opens the shader at `path` in the code editor, if it is one.
+pub(super) fn edit_shader(editor: &Editor, path: &str) -> Option<ActionRequest> {
+    #[cfg(feature = "gui")]
+    if path.ends_with(crate::tools::shaders::SUFFIX)
+        && editor.actions().iter().any(|a| a.name == "code.open")
+    {
+        let file = crate::tools::shaders::file_of(editor, path);
+        return Some(ActionRequest::new("code.open", json!({ "path": file })));
+    }
+    let _ = (editor, path);
+    None
+}
 
 impl Workbench {
     /// The menu bar.
@@ -394,6 +408,10 @@ impl Workbench {
             }
             if editor.documents().kind_of(path).is_some() {
                 let open = ActionRequest::new("doc.open", json!({ "path": path }));
+                let open = serde_json::to_string(&open).expect("requests serialize");
+                items.push(MenuItem::new("Edit", open));
+            }
+            if let Some(open) = edit_shader(editor, path) {
                 let open = serde_json::to_string(&open).expect("requests serialize");
                 items.push(MenuItem::new("Edit", open));
             }

@@ -122,6 +122,7 @@ fn native_lighting_normals_and_shadow_maps_change_expected_pixels() {
         texture_view: view.clone(),
         alpha_cutoff: 0.,
         opacity: 1.,
+        shader: None,
         revision: 0,
     }];
     let views = [ShadowView {

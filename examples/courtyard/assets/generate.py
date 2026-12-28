@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Makes the two figures: `hero.glb` with its clips, and `guard.glb`, who is
 built differently, whose bones have other names, and who has no clips at all.
-`takes.glb` has long clips for motion matching. Also draws the paving.
+`takes.glb` has long clips for motion matching. Also makes the cloth of the
+banners, and draws the paving.
 Needs numpy and Pillow.
 
     python3 assets/generate.py
@@ -799,6 +800,32 @@ def write(name, colors, names=None, moving=True, height=1.0, head=1.0, **more):
     save(name, model, file)
 
 
+def cloth(name, wide=1.0, long=2.0, columns=8, rows=24):
+    """A flat piece that hangs from its upper edge. A shader moves it."""
+    y, x = np.mgrid[0:rows + 1, 0:columns + 1]
+    uv = np.stack([x / columns, y / rows], -1).reshape(-1, 2)
+    points = np.stack([(uv[:, 0] - 0.5) * wide, -uv[:, 1] * long, uv[:, 0] * 0], 1)
+    first = (y[:-1, :-1] * (columns + 1) + x[:-1, :-1]).reshape(-1, 1)
+    below = first + columns + 1
+    faces = np.concatenate([first, below, below + 1, first, below + 1, first + 1], 1)
+    file = File()
+    part = {
+        "attributes": {
+            "POSITION": file.add(points.astype("<f4"), "VEC3", 34962),
+            "NORMAL": file.add(np.tile([0, 0, 1], [len(points), 1]).astype("<f4"), "VEC3", 34962),
+            "TEXCOORD_0": file.add(uv.astype("<f4"), "VEC2", 34962),
+        },
+        "indices": file.add(faces.reshape(-1).astype("<u2"), "SCALAR", 34963),
+        "material": 0,
+    }
+    save(name, {
+        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"name": name, "mesh": 0}],
+        "meshes": [{"name": name, "primitives": [part]}],
+        "materials": [{"name": "cloth", "doubleSided": True,
+                       "pbrMetallicRoughness": {"metallicFactor": 0, "roughnessFactor": 0.9}}],
+    }, file)
+
+
 def paving(size=256):
     """Four slabs with gaps, in an image that repeats, and its bumps."""
     random = np.random.default_rng(3)
@@ -838,6 +865,7 @@ for _side in SIDES:
 if __name__ == "__main__":
     HERE.mkdir(parents=True, exist_ok=True)
     paving()
+    cloth("banner")
     write_takes("takes")
     write("hero", [(46, 40, 38), (92, 62, 44), (52, 66, 96), (60, 44, 34),
                    (196, 88, 52), (226, 172, 134), (74, 46, 30)])

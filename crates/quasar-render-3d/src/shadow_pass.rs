@@ -14,6 +14,7 @@ struct Batch {
     index_count: u32,
     image: TextureView,
     sampler: Sampler,
+    shader: Option<ShaderMaterial>,
     instances: std::ops::Range<u32>,
 }
 
@@ -77,6 +78,11 @@ pub(crate) struct ShadowPass {
     batch_buffer: Buffer,
     bindings: BindGroupLayout,
     pipeline: RenderPipeline,
+    /// By the variant of a material's shader.
+    shaded: HashMap<u64, RenderPipeline>,
+    bias: DepthBiasState,
+    /// In seconds, for those.
+    pub time: f32,
     /// Clears an area.
     wipe: RenderPipeline,
     sampler: Sampler,
@@ -88,6 +94,62 @@ pub(crate) fn is_valid_bias(bias: &DepthBiasState) -> bool {
         && bias.slope_scale >= 0.
         && bias.constant >= 0
         && bias.clamp.is_finite()
+}
+
+/// The programs of a pipeline.
+struct Stages<'a> {
+    vertex: &'a ShaderModule,
+    fragment: Option<&'a ShaderModule>,
+    /// The names of their functions.
+    entries: [&'a str; 2],
+    constants: &'a [(&'a str, f64)],
+}
+
+/// A pipeline for depth alone.
+fn depth_pipeline(
+    gpu: &Gpu,
+    label: &str,
+    layout: &PipelineLayout,
+    stages: Stages<'_>,
+    compare: CompareFunction,
+    bias: DepthBiasState,
+) -> GraphicsResult<RenderPipeline> {
+    let options = || PipelineCompilationOptions {
+        constants: stages.constants,
+        ..Default::default()
+    };
+    checked(gpu, || {
+        gpu.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: VertexState {
+                module: stages.vertex,
+                entry_point: Some(stages.entries[0]),
+                compilation_options: options(),
+                buffers: &[],
+            },
+            primitive: PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(compare),
+                stencil: Default::default(),
+                bias,
+            }),
+            multisample: Default::default(),
+            fragment: stages.fragment.map(|module| FragmentState {
+                module,
+                entry_point: Some(stages.entries[1]),
+                compilation_options: options(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    })
 }
 
 impl ShadowPass {
@@ -139,38 +201,13 @@ impl ShadowPass {
                 bind_group_layouts: groups,
                 immediate_size: 0,
             });
-            checked(gpu, || {
-                gpu.create_render_pipeline(&RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&layout),
-                    vertex: VertexState {
-                        module: vertex,
-                        entry_point: Some("main"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: PrimitiveState {
-                        cull_mode: None,
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(DepthStencilState {
-                        format: TextureFormat::Depth32Float,
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(compare),
-                        stencil: Default::default(),
-                        bias,
-                    }),
-                    multisample: Default::default(),
-                    fragment: fragment.map(|module| FragmentState {
-                        module,
-                        entry_point: Some("main"),
-                        compilation_options: Default::default(),
-                        targets: &[],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            })
+            let stages = Stages {
+                vertex,
+                fragment,
+                entries: ["main"; 2],
+                constants: &[],
+            };
+            depth_pipeline(gpu, label, &layout, stages, compare, bias)
         };
         Ok(Self {
             instances: None,
@@ -192,6 +229,9 @@ impl ShadowPass {
                 CompareFunction::Always,
                 DepthBiasState::default(),
             )?,
+            shaded: HashMap::new(),
+            bias,
+            time: 0.,
             bindings,
             sampler: d.create_sampler(&SamplerDescriptor {
                 mag_filter: FilterMode::Linear,
@@ -223,12 +263,23 @@ impl ShadowPass {
                     .to_cols_array()
                     .into_iter()
                     .chain(c.model.to_cols_array())
-                    .chain([c.alpha_cutoff, c.opacity, c.mesh.vertex_base as f32, 0.]),
+                    .chain([
+                        c.alpha_cutoff,
+                        c.opacity,
+                        c.mesh.vertex_base as f32,
+                        // A map with one that needs it is drawn again
+                        // whenever time goes on.
+                        (c.shader.as_ref())
+                            .filter(|s| s.shader().uses_time())
+                            .map_or(0., |_| self.time),
+                    ]),
             ));
             let number = all.revisions.len() as u32;
             all.revisions.push(c.revision);
             let same = |l: &ShadowCaster<'_>| {
-                l.mesh.shares_buffers(c.mesh) && l.texture_view == c.texture_view
+                l.mesh.shares_buffers(c.mesh)
+                    && l.texture_view == c.texture_view
+                    && l.shader == c.shader
             };
             if merge && last.is_some_and(same) {
                 all.batches
@@ -244,6 +295,7 @@ impl ShadowPass {
                     index_count: c.mesh.count,
                     image: c.texture_view.clone(),
                     sampler: sampler.unwrap_or(&self.sampler).clone(),
+                    shader: c.shader.clone(),
                     instances: number..number + 1,
                 });
             }
@@ -286,6 +338,31 @@ impl ShadowPass {
         encoder.copy_buffer_to_buffer(&upload, 0, instances, 0, data.len() as u64);
         for map in maps {
             for b in &map.gathered.batches {
+                if let Some(shader) = &b.shader
+                    && !self.shaded.contains_key(&shader.variant())
+                {
+                    if self.shaded.len() >= 512 {
+                        self.shaded.clear();
+                    }
+                    let layout = forward::shader_layout(gpu, &self.bindings, shader);
+                    let module = shader.module(true);
+                    let constants = shader.constants();
+                    let stages = Stages {
+                        vertex: module,
+                        fragment: Some(module),
+                        entries: ["shaped_vertex", "shaded_surface"],
+                        constants: &constants,
+                    };
+                    let pipeline = depth_pipeline(
+                        gpu,
+                        "shadow pipeline with a shader",
+                        &layout,
+                        stages,
+                        CompareFunction::LessEqual,
+                        self.bias,
+                    )?;
+                    self.shaded.insert(shader.variant(), pipeline);
+                }
                 self.groups.entry(b.key()).or_insert_with(|| {
                     gpu.device.create_bind_group(&BindGroupDescriptor {
                         label: Some("shadow draw"),
@@ -329,8 +406,19 @@ impl ShadowPass {
                     pass.set_pipeline(&self.wipe);
                     pass.draw(0..3, 0..1);
                 }
-                pass.set_pipeline(&self.pipeline);
+                let mut set = None;
                 for b in &gathered.batches {
+                    let variant = b.shader.as_ref().map(ShaderMaterial::variant);
+                    if set != Some(variant) {
+                        // One of so many shaders that it was dropped again
+                        // casts the shadow of its mesh.
+                        let own = variant.and_then(|v| self.shaded.get(&v));
+                        pass.set_pipeline(own.unwrap_or(&self.pipeline));
+                        set = Some(variant);
+                    }
+                    if let Some(shader) = &b.shader {
+                        pass.set_bind_group(1, shader.group(), &[]);
+                    }
                     pass.set_bind_group(0, &self.groups[&b.key()], &[]);
                     pass.set_index_buffer(b.indices.slice(..), IndexFormat::Uint32);
                     let which = first + b.instances.start..first + b.instances.end;

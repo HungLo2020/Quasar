@@ -74,6 +74,10 @@ const FIELDS: &[(&str, &[Field])] = &[
         ("tiles", "Repeat", "how often its pictures repeat across a shape, each way"),
         ("cutout", "Cut out", "leaves out what is less opaque than this: 0.5 for leaves and fences"),
     ]),
+    ("Shader", &[
+        ("shader", "Shader", "a shader of your own (.wgsl) that changes how it looks in each place"),
+        ("parameters", "Settings", "settings and pictures of the shader, by name; null takes one back to what it usually is"),
+    ]),
 ];
 
 /// An open material.
@@ -139,7 +143,17 @@ fn set_fields(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let doc: &MaterialDoc = super::doc_for(editor, args, hint)?;
     let mut now = values_of(&doc.material);
     for (name, ..) in fields() {
-        if let Some(value) = args.get(name) {
+        if let (Some(Value::Object(own)), "parameters") = (args.get(name), *name) {
+            for (name, value) in own {
+                match value {
+                    Value::Null => {
+                        let all = now["parameters"].as_object_mut();
+                        all.and_then(|all| all.remove(name));
+                    }
+                    value => now["parameters"][name] = value.clone(),
+                }
+            }
+        } else if let Some(value) = args.get(name) {
             let (least, most) = match *name {
                 "normal_strength" => (0.0, 8.0),
                 "thickness" => (0.0, 1.0e4),
@@ -273,6 +287,7 @@ impl EditorPlugin for MaterialsPlugin {
         for (name, _, about) in fields() {
             set[name] = match &usual[name] {
                 Value::String(_) => json!({"type": "string", "description": about}),
+                Value::Object(_) => json!({"type": "object", "description": about}),
                 Value::Array(all) => {
                     json!({"type": "array", "items": {"type": "number"}, "minItems": all.len(), "maxItems": all.len(), "description": about})
                 }
@@ -294,13 +309,17 @@ impl EditorPlugin for MaterialsPlugin {
             match value["file"].as_str().unwrap_or_default() {
                 // A node of a prefab is changed in the prefab.
                 "" if editor.scene().node(id).is_none() => Vec::new(),
-                "" => vec![PanelItem::ask(
-                    "Save as a file…",
-                    ActionRequest::new(
-                        "material.new",
-                        json!({"path": format!("materials/{id}{SUFFIX}"), "node": id, "like": null}),
-                    ),
-                )],
+                "" => {
+                    let mut items = about_shader(editor, value);
+                    items.push(PanelItem::ask(
+                        "Save as a file…",
+                        ActionRequest::new(
+                            "material.new",
+                            json!({"path": format!("materials/{id}{SUFFIX}"), "node": id, "like": null}),
+                        ),
+                    ));
+                    items
+                }
                 file => vec![PanelItem::button(
                     "Edit material",
                     ActionRequest::new("doc.open", json!({ "path": file })),
@@ -311,6 +330,37 @@ impl EditorPlugin for MaterialsPlugin {
     }
 }
 
+/// What is wrong with the shader of a material, and a button to change it.
+#[cfg_attr(not(feature = "gui"), expect(unused_variables))]
+fn about_shader(editor: &Editor, material: &Value) -> Vec<PanelItem> {
+    #[cfg(feature = "gui")]
+    return super::shaders::about(editor, material["shader"].as_str().unwrap_or_default());
+    #[cfg(not(feature = "gui"))]
+    Vec::new()
+}
+
+/// The settings of a material's shader, those that it doesn't say as they
+/// usually are.
+fn settings(editor: &Editor, material: &Value) -> Vec<(String, Value)> {
+    let own = material["parameters"].as_object();
+    #[cfg(feature = "gui")]
+    {
+        let path = material["shader"].as_str().unwrap_or_default();
+        let mut all = super::shaders::settings_of(editor, path);
+        for (name, value) in &mut all {
+            if let Some(own) = own.and_then(|own| own.get(name)) {
+                *value = own.clone();
+            }
+        }
+        if !all.is_empty() {
+            return all;
+        }
+    }
+    let _ = editor;
+    let own = own.into_iter().flatten();
+    own.map(|(name, v)| (name.clone(), v.clone())).collect()
+}
+
 /// What a field of a material is edited as.
 fn property(name: &str, value: &Value) -> PropertyValue {
     match value {
@@ -318,14 +368,23 @@ fn property(name: &str, value: &Value) -> PropertyValue {
         Value::Array(all) => PropertyValue::Numbers {
             values: all.iter().filter_map(Value::as_f64).collect(),
             speed: if name == "tiles" { 0.05 } else { 0.01 },
-            color: name != "tiles",
+            color: name.contains("color") || name == "emissive",
         },
+        Value::Bool(on) => PropertyValue::Bool(*on),
         value => PropertyValue::Number {
             value: value.as_f64().unwrap_or(0.0),
             speed: 0.01,
             integer: false,
         },
     }
+}
+
+/// `glow_color` as people write it: "Glow color".
+fn label_of(name: &str) -> String {
+    let text = name.replace('_', " ");
+    let mut letters = text.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters.clone()).collect()
 }
 
 fn panel(editor: &Editor) -> Vec<PanelItem> {
@@ -364,6 +423,15 @@ fn panel(editor: &Editor) -> Vec<PanelItem> {
         .map(|(heading, fields)| {
             let mut column = vec![PanelItem::heading(*heading)];
             for (name, label, _) in *fields {
+                if *name == "parameters" {
+                    column.extend(settings(editor, &values).into_iter().map(|(name, value)| {
+                        let set = act("material.set", json!({}));
+                        let key = format!("parameters.{name}");
+                        PanelItem::field(label_of(&name), property(&name, &value), set, key)
+                    }));
+                    column.extend(about_shader(editor, &values));
+                    continue;
+                }
                 let value = property(name, &values[*name]);
                 let set = act("material.set", json!({}));
                 column.push(PanelItem::field(*label, value, set, *name));
@@ -401,5 +469,14 @@ mod tests {
             );
             assert!(!text.contains("00001") && !text.contains(".0,"), "{text}");
         }
+        let lava = Material::shader("lava.wgsl")
+            .with("glow_color", [1.0, 0.1, 0.0])
+            .with("dots", "a,b.png");
+        let lava = MaterialFile {
+            material: lava,
+            ..MaterialFile::default()
+        };
+        let settings = r#""parameters": {"dots": "a,b.png", "glow_color": [1, 0.1, 0]}"#;
+        assert!(file_text(&lava).contains(settings), "{}", file_text(&lava));
     }
 }

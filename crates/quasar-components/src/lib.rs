@@ -140,7 +140,8 @@ pub use look::{
     ShadowQuality, ToneCurve,
 };
 pub use material::{
-    BouncedLight, Lighting3d, Material, MaterialFile, ReflectionProbe, ReflectionRefresh,
+    BouncedLight, Lighting3d, Material, MaterialFile, ParameterValue, ReflectionProbe,
+    ReflectionRefresh,
 };
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use multiplayer::{EachPlayer, Elsewhere, Mine, Owner, PlayerId, SeenByOthers, Shared};

@@ -66,8 +66,7 @@ pub fn extract_water(
     if waters.is_empty() {
         return;
     }
-    let step = clock.step_duration().as_secs_f64();
-    let time = clock.elapsed().as_secs_f64() - step * (1.0 - clock.interpolation());
+    let time = clock.drawn_time();
     let level = viewed.map_or(InLevel::MAIN, |v| v.level());
     let origin = origins.map_or(DVec3::ZERO, |o| o.of(level));
     let wind = wind.level(level);

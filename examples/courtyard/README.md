@@ -57,12 +57,17 @@ What to look at:
   the hero fall, also in the middle of a run or down the stairs. Run into the
   guard to throw them over.
 
+* **Banners and embers.** [banner.wgsl](assets/shaders/banner.wgsl) moves flat cloth
+  and draws the pattern on it; the two banners only have other parameters.
+  [embers.wgsl](assets/shaders/embers.wgsl) makes a plain ball glow. In the editor,
+  select `banner_west` and press **Edit shader**.
+
 What is a file and what is code:
 
 * [scenes/yard.scene.json](scenes/yard.scene.json): the yard, the figures, their
   blends, the motion matching and what moves their bones.
-* [assets](assets): the gate's clips, and the figures and paving, which
-  [generate.py](assets/generate.py) makes.
+* [assets](assets): the gate's clips, the shaders, and the figures, cloth and paving,
+  which [generate.py](assets/generate.py) makes.
 * [src/lib.rs](src/lib.rs): the keys, the feet, the lever and who falls.
 * [src/guard.rs](src/guard.rs): the guard's actions and facts.
 * [editor](editor): the editor for this game. It is never part of the game.
@@ -73,5 +78,6 @@ cargo test -p courtyard -- --include-ignored     # also draws it, on a GPU
 ```
 
 Guides: [Animation](../../docs/animation.md), [Pathfinding](../../docs/nav.md),
-[Behaviour trees](../../docs/behaviour-trees.md). All examples:
+[Behaviour trees](../../docs/behaviour-trees.md),
+[Shaders for materials](../../docs/material-shaders.md). All examples:
 [docs/examples.md](../../docs/examples.md).

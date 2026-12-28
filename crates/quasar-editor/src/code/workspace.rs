@@ -274,6 +274,8 @@ impl CodeWorkspace {
         if let Some(lsp) = &mut self.lsp {
             lsp.open(&self.files[i]);
         }
+        #[cfg(feature = "gui")]
+        super::shader::text_changed(self, i);
         self.touch();
         Ok(i)
     }
@@ -291,6 +293,8 @@ impl CodeWorkspace {
         if let Some(lsp) = &mut self.lsp {
             lsp.client.close(&f.path);
         }
+        #[cfg(feature = "gui")]
+        super::shader::closed(&f.path);
         self.active = if self.files.is_empty() {
             None
         } else {
@@ -331,6 +335,8 @@ impl CodeWorkspace {
             if let Some(lsp) = &mut self.lsp {
                 lsp.client.close(&f.path);
             }
+            #[cfg(feature = "gui")]
+            super::shader::closed(&f.path);
             f.set_path(new);
             if let Some(lsp) = &mut self.lsp {
                 lsp.open(f);
@@ -358,6 +364,8 @@ impl CodeWorkspace {
             let f = &self.files[i];
             lsp.client.saved(&f.path, f.document());
         }
+        #[cfg(feature = "gui")]
+        super::shader::text_changed(self, i);
         Ok(())
     }
 
@@ -404,7 +412,7 @@ impl CodeWorkspace {
         let changed = self.files[i].run(command);
         if changed {
             self.hover = None;
-            self.sync_lsp(i);
+            self.text_changed(i);
             if !typed {
                 self.completion = None;
             }
@@ -413,12 +421,15 @@ impl CodeWorkspace {
         changed
     }
 
-    /// Sends the file's new text to the language server.
-    pub fn sync_lsp(&mut self, i: usize) {
+    /// Tells those who read the file about its new text: the language server,
+    /// and the viewport, which shows a shader before it is saved.
+    pub fn text_changed(&mut self, i: usize) {
         if let Some(lsp) = &mut self.lsp {
             let f = &self.files[i];
             lsp.client.sync(&f.path, f.document());
         }
+        #[cfg(feature = "gui")]
+        super::shader::text_changed(self, i);
     }
 
     /// Reloads files changed on disk that have no unsaved edits.
@@ -427,7 +438,7 @@ impl CodeWorkspace {
         for i in 0..self.files.len() {
             if self.files[i].reload_if_changed().unwrap_or(false) {
                 out.push(self.relative(&self.files[i].path.clone()));
-                self.sync_lsp(i);
+                self.text_changed(i);
             }
         }
         if !out.is_empty() {
@@ -792,7 +803,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         |ws, args| {
             let i = target(ws, args)?;
             ws.files[i].reload()?;
-            ws.sync_lsp(i);
+            ws.text_changed(i);
             ws.touch();
             Ok(file_state(ws, i))
         },
@@ -839,7 +850,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
                 ws.hover = None;
                 ws.completion = None;
             }
-            ws.sync_lsp(i);
+            ws.text_changed(i);
             ws.touch();
             if args["save"].as_bool().unwrap_or(true) {
                 ws.save(i)?;
@@ -929,7 +940,7 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
                     None => json!({"matches": 0}),
                 }
             };
-            ws.sync_lsp(i);
+            ws.text_changed(i);
             ws.touch();
             Ok(out)
         },

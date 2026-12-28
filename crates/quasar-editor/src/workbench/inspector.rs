@@ -31,6 +31,21 @@ pub(super) struct Look<'a> {
 /// has now is another.
 fn changed_from(editor: &Editor, component: &str, full: &Value, path: &str) -> Option<Value> {
     let default = editor.schema().default_value(component)?;
+    #[cfg(feature = "gui")]
+    let default = match component {
+        // The settings of its shader are what the shader has them as.
+        "Material" => {
+            let mut own = default.clone();
+            own["shader"] = full["shader"].clone();
+            let own = crate::tools::shaders::with_settings(editor, &own);
+            own.map_or(default.clone(), |own| {
+                let mut default = default;
+                default["parameters"] = own["parameters"].clone();
+                default
+            })
+        }
+        _ => default,
+    };
     let address = path.split('#').next()?;
     let field = address.split_once(':')?.1;
     let field = field.split_once('.').map_or("", |(_, field)| field);
@@ -621,6 +636,16 @@ impl Fields<'_> {
             }
             None => value,
         };
+        #[cfg(feature = "gui")]
+        let whole;
+        #[cfg(feature = "gui")]
+        let value = match crate::tools::shaders::with_settings(editor, value) {
+            Some(all) if component == "Material" => {
+                whole = all;
+                &whole
+            }
+            _ => value,
+        };
         let mut rows = property_rows(editor.schema(), id, component, value);
         if ["Animation", "AnimationLayers", "Animator"].contains(&component) {
             clip_choices(editor, id, &mut rows);
@@ -875,11 +900,15 @@ fn takes_file(component: &str, field: &str, value: &PropertyValue) -> bool {
         return matches!(value, PropertyValue::Asset(_));
     };
     let name = field.rsplit('.').next().unwrap_or(field);
+    if field.starts_with("Material.parameters.") {
+        // A shader's settings that are text are its pictures.
+        return true;
+    }
     let known = match name {
         // A label's, and what else is written out.
         "text" | "title" | "name" | "action" | "hint" | "tip" => false,
         "file" | "font" | "image" | "material" | "model" | "picture" | "texture" => true,
-        "grounds" | "heights" | "map" | "plants" | "rules" | "scene" | "thunder" => {
+        "grounds" | "heights" | "map" | "plants" | "rules" | "scene" | "shader" | "thunder" => {
             is_ours(component)
         }
         "sound" => component != "Sound",
@@ -903,6 +932,8 @@ pub(super) fn file_fits(address: &str, path: &str) -> bool {
     let ends = |ends: &[&str]| ends.iter().any(|end| low.ends_with(end));
     let sound = || ends(&[".ogg", ".wav", ".mp3", ".flac"]);
     match name {
+        _ if field.contains("parameters.") && known => is_picture(path),
+        "shader" if known => ends(&[".wgsl"]),
         // Only a component's may be a sheet.
         "image" => is_picture(path) || (component != name && low.ends_with(crate::assets::SHEET)),
         "texture" | "picture" => is_picture(path),

@@ -167,7 +167,8 @@ pub mod prelude {
     };
     #[cfg(feature = "render")]
     pub use quasar_components::material::{
-        BouncedLight, Lighting3d, Material, MaterialFile, ReflectionProbe, ReflectionRefresh,
+        BouncedLight, Lighting3d, Material, MaterialFile, ParameterValue, ReflectionProbe,
+        ReflectionRefresh,
     };
     #[cfg(feature = "render")]
     pub use quasar_components::particles::{ParticleEffect, Particles};

@@ -143,6 +143,7 @@ impl SurfaceRenderState3D {
                     emissive: d.material.emissive_map.as_ref(),
                     finish: d.material.finish_map.as_ref(),
                     receives_shadows: d.material.receives_shadows,
+                    shader: d.material.shader.as_ref(),
                     blend: Some(d.blend),
                 }
             })

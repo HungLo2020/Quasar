@@ -579,7 +579,7 @@ fn write(ws: &mut CodeWorkspace, rel: &str, text: &str) -> Result<(), String> {
         // Read from the top, not from the end of what was written.
         ws.files[i].go_to(Pos::new(0, 0));
     }
-    ws.sync_lsp(i);
+    ws.text_changed(i);
     ws.save(i)?;
     Ok(())
 }

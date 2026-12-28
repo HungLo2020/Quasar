@@ -277,6 +277,8 @@ pub(super) struct Prepared {
 pub(super) struct Shadows {
     atlas: Option<ShadowAtlas>,
     sizes: Sizes,
+    /// For casters with a shader.
+    pub time: f32,
 }
 
 impl Shadows {
@@ -307,6 +309,7 @@ impl Shadows {
             Some(atlas) => atlas,
             none => none.insert(ShadowAtlas::new(gpu, config)?),
         };
+        atlas.set_time(self.time);
         let prepared = atlas.prepare(gpu, &maps, casters)?;
         let binding = prepared.binding().clone();
         let drawn = prepared.drawn.into_iter().map(|d| ShadowMap {
@@ -349,6 +352,7 @@ impl OwnMap {
         gpu: &Gpu,
         map: &ShadowMap,
         casters: &[ShadowCaster<'_>],
+        time: f32,
     ) -> GraphicsResult<(Vec<CommandBuffer>, u64)> {
         if casters.is_empty() {
             let mut encoder = gpu.encoder("clear shadow map");
@@ -379,6 +383,7 @@ impl OwnMap {
             settings: ShadowSettings::default(),
             casters,
         };
+        state.set_time(time);
         let target = target.clone().with_layer(0, map.depth.view.clone());
         let prepared = state.prepare_into(gpu, &[view], &target)?;
         Ok((vec![prepared.commands], prepared.stats.draws as u64))

@@ -94,6 +94,9 @@ pub struct ShadowCaster<'a> {
     pub texture_view: TextureView,
     pub alpha_cutoff: f32,
     pub opacity: f32,
+    /// The shader of its material: what it makes see-through or moves is so
+    /// in the shadow too.
+    pub shader: Option<ShaderMaterial>,
     /// Another number whenever the vertices of `mesh` were written again, as
     /// for something that bends. A [`ShadowAtlas`] keeps maps in which nothing
     /// changed.
@@ -351,6 +354,11 @@ impl ShadowRenderState3D {
     #[cfg(feature = "diagnostics")]
     pub fn set_diagnostics(&mut self, d: quasar_diagnostics::Diagnostics) {
         self.diagnostics = d;
+    }
+    /// The time in seconds for every later map, for casters with a
+    /// [`shader`](ShadowCaster::shader).
+    pub fn set_time(&mut self, seconds: f32) {
+        self.pass.time = seconds;
     }
     pub fn set_texture_sampler(
         &mut self,

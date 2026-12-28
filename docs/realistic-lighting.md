@@ -136,6 +136,11 @@ Some limits:
   any costs nothing.
 - Without `Lighting3d`, glass is only see-through.
 
+### Your own shader
+
+`shader` names a WGSL file that changes the surface in each place, for lava, cloth in
+the wind or a force field. See [Shaders for materials](material-shaders.md).
+
 ### Material files
 
 Put a material that several objects share in a file ending in `.material.json`:

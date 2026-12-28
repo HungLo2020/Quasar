@@ -885,6 +885,15 @@ fn bounce(
     })
 }
 
+/// `mesh` with the room that the shader of its material needs.
+fn reaching(mesh: GpuMesh, material: &SurfaceMaterial) -> GpuMesh {
+    let reach = material.shader.as_ref().map_or(0.0, |s| s.shader().reach());
+    if reach > 0.0 {
+        return mesh.reaching(reach);
+    }
+    mesh
+}
+
 /// The pass that draws a part's meshes.
 pub(super) fn surface(gpu: &Gpu) -> GraphicsResult<SurfaceRenderState3D> {
     SurfaceRenderState3D::with_submission(
@@ -917,13 +926,10 @@ impl Objects {
         self.see_through.clear();
         self.glass.start();
         self.bounces.clear();
-        for problems in [
-            &mut self.own_problems,
-            &mut self.materials.problems,
-            &mut self.pictures.problems,
-        ] {
-            problems.sweep();
-        }
+        self.own_problems.sweep();
+        self.pictures.problems.sweep();
+        self.materials.start();
+        self.surface.set_time(frame.time);
         let bounces = ctx.bounces();
         let adds_up = ctx.adds_up();
         let realistic = ctx.realistic().is_some();
@@ -1065,6 +1071,7 @@ impl Objects {
                             let now = (mesh.clone(), d.model);
                             self.last.insert((m.entity, i), now);
                         }
+                        mesh = reaching(mesh, &material);
                         if material.lit.base.transparent && !realistic {
                             // Its material may have been solid before.
                             mesh.set_opaque_alpha(false);
@@ -1100,7 +1107,7 @@ impl Objects {
                         m.mesh.layer,
                         Placed {
                             before: was,
-                            mesh,
+                            mesh: reaching(mesh, &material),
                             model: m.world,
                             material,
                             casts_shadow: m.mesh.shadows && !m.mesh.unlit,
