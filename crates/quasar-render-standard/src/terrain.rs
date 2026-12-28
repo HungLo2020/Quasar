@@ -2,12 +2,12 @@
 use super::bounced::Sorted;
 use super::material::average_light;
 use super::pictures::{Problems, read_picture};
-use super::{StandardPart, StandardParts, Step, StepContext, TERRAIN_ORDER};
+use super::{SceneView, StandardPart, StandardParts, Step, StepContext, TERRAIN_ORDER};
 use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::{GlobalTransform, InLevel, OutOfSight, Terrain, ViewedLevel};
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
-use quasar_math::{Affine3A, Vec3};
+use quasar_math::{Affine3A, Mat4, Vec3};
 use quasar_render_3d::{
     BounceThing, Pixels, TerrainRenderer, TerrainScene, TerrainStats, chosen_light,
 };
@@ -351,6 +351,12 @@ impl StandardPart for Terrains {
 
     fn bounces(&self) -> Vec<BounceThing> {
         self.terrains.iter().flat_map(One::bounces).collect()
+    }
+
+    fn shadow_stamp(&self, view_projection: Mat4, view: &SceneView) -> Option<u64> {
+        let casting = self.terrains.iter().filter(|t| t.item.shadows);
+        let stamps = casting.map(|t| t.renderer.depth_stamp(view_projection, view.eye));
+        Some(stamps.fold(0, u64::wrapping_add))
     }
 
     fn casts_shadows(&self) -> bool {

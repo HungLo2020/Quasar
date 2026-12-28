@@ -674,16 +674,10 @@ impl Core3D {
                 BufferUsages::STORAGE,
             )?;
         }
-        let mut shadow_values = vec![shadow.map_or(0., |s| s.records.len() as f32), 0., 0., 0.];
-        if let Some(s) = shadow {
-            for r in &s.records {
-                shadow_values.extend(*r);
-            }
-        }
-        if shadow_values.len() == 4 {
-            shadow_values.resize(28, 0.);
-        }
-        let shadow_data = bytes(shadow_values);
+        let shadow_data = shadow.map_or_else(
+            ShadowBinding::no_records_bytes,
+            ShadowBinding::records_bytes,
+        );
         let shadow_offset = data.len() as u64;
         if self.lit {
             data.extend_from_slice(&shadow_data);

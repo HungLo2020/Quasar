@@ -204,8 +204,8 @@ nearest probes are used; where boxes overlap, the smaller one wins.
 
 ## Making it faster
 
-- Shorten the `range` of lamps and turn off `shadows` on small ones
-  ([shadow limits](rendering-3d.md)).
+- Shorten the `range` of lamps, and turn off `shadows` for those that move all
+  the time or are surrounded by things that do ([Shadows](rendering-3d.md#shadows)).
 - Set `screen_reflections` or `occlusion` to `0`, or raise `BouncedLight`'s
   `spacing`.
 - Draw fewer pixels with [`RenderScale`](rendering-3d.md#render-scale).

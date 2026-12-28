@@ -128,7 +128,11 @@ The trait has more methods, which you implement only when needed:
 
 - `shadow_casters` returns meshes that cast shadows. For geometry the 3D
   library can't draw, return `true` from `casts_shadows` and draw into
-  `ctx.shadow_maps` during `Shadows`.
+  `ctx.shadow_maps` during `Shadows`. Begin each pass with `map.depth.pass(&mut encoder, "name")`,
+  because a map is a part of a larger texture.
+- `shadow_stamp` lets shadow maps be kept while nothing moves. Return a
+  number that changes whenever your shadows in that map do. Without it, every
+  map is drawn again in every frame as soon as your part casts shadows.
 - `see_through` lists transparent objects with their distance, and
   `draw_see_through` draws the ones it is given. The renderer sorts them
   among all other transparent objects.

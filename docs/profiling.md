@@ -45,7 +45,7 @@ Only steps that did something are listed:
 
 | Step | What it measures |
 |---|---|
-| `shadows` | Drawing meshes into shadow maps |
+| `shadows` | Drawing meshes into shadow maps. Missing when nothing moved and all maps were [kept](rendering-3d.md#shadows) |
 | `solid: objects`, `after solid: ambient occlusion`, ... | One [part of the renderer](render-graph.md) in one step, including your own parts |
 | `post: bloom`, `post: colors`, `post: smooth edges` | The scene's [`Look`](rendering-3d.md) |
 | `post: fit to the window` | [`EdgeSmoothing::Temporal` and `RenderScale`](rendering-3d.md#smooth-edges) |

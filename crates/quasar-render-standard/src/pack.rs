@@ -279,7 +279,7 @@ impl StandardPart for Pack {
                     front: false,
                     light,
                     view_projection: map.view_projection.as_mat4(),
-                    depth: map.view,
+                    depth: map.view.into(),
                 });
                 let normals = pipeline.gbuffer("normal");
                 self.normals = normals

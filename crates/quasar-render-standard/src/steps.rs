@@ -12,11 +12,11 @@ use super::frames::{self, Frames};
 use super::probes::{Probes, ROOMS};
 use super::screen::Screen;
 use super::surroundings::Around;
-use super::{StandardFrame, light_of, lighting_of, shadows};
+use super::{LightItem, LookFrame, StandardFrame, light_of, lighting_of, shadows};
 use super::{bounced, occlusion};
-use quasar_components::Lighting3d;
+use quasar_components::{Lighting3d, ShadowQuality};
 use quasar_ecs::prelude::*;
-use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget, TargetInfo};
+use quasar_frame::{DepthArea, Gpu, GpuSteps, GraphicsResult, RenderTarget, TargetInfo};
 use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::{
     AmbientOcclusion, BounceThing, ColorSpace, IndirectLight, Light, Lighting, LitCamera3D, Moved,
@@ -118,9 +118,9 @@ pub struct ShadowMap {
     pub light: usize,
     /// World to the map's clip space, depth 0 to 1.
     pub view_projection: Mat4,
-    /// The depth attachment. It already holds other parts' shadows: load
-    /// it, don't clear it.
-    pub depth: TextureView,
+    /// Where to draw it. It already holds other parts' shadows, and other maps
+    /// lie around it: draw with [`DepthArea::pass`].
+    pub depth: DepthArea,
     /// Whether the surfaces that face it are wanted, as for the height of
     /// the ground. Shadow maps may hold the other side of things, which
     /// makes better shadows.
@@ -139,7 +139,8 @@ pub struct StepContext<'f> {
     pub lights: &'f [Light],
     /// The shadow maps to shade with, from [`Step::Solid`] on.
     pub shadows: Option<&'f ShadowBinding>,
-    /// The maps to draw into in [`Step::Shadows`]; empty in other steps.
+    /// The maps to draw into in [`Step::Shadows`]; empty in other steps. Maps
+    /// in which nothing changed are not among them.
     pub shadow_maps: &'f [ShadowMap],
     /// Where solid things write their normals beside their colour, if a part
     /// asked for them ([`StandardPart::normals`]).
@@ -253,6 +254,16 @@ pub trait StandardPart: Any {
     /// [`Step::Shadows`].
     fn casts_shadows(&self) -> bool {
         false
+    }
+
+    /// Stands for all that this part would draw into a shadow map with this
+    /// `view_projection`: as long as it is the same, that looks the same, and
+    /// the map may be kept as it is. `None`, the default, if that isn't known:
+    /// then the map is drawn again in every frame. Called after
+    /// [`Step::Prepare`] if [`Self::casts_shadows`].
+    fn shadow_stamp(&self, view_projection: Mat4, view: &SceneView) -> Option<u64> {
+        let _ = (view_projection, view);
+        None
     }
 
     /// Shadow maps of this part's own, for everything that casts shadows
@@ -558,10 +569,35 @@ fn own_target(
     Ok(frame.target()?.map(|t| RenderTarget { depth, ..t }))
 }
 
+/// Draws the shadow maps that changed: with `casters`, and those that `parts`
+/// have to draw into themselves.
+fn cast(
+    shadows: &mut shadows::Shadows,
+    gpu: &Gpu,
+    lights: &[LightItem],
+    view: &SceneView,
+    quality: ShadowQuality,
+    casters: &[ShadowCaster<'_>],
+    parts: &[&mut Box<dyn StandardPart>],
+) -> GraphicsResult<Option<shadows::Prepared>> {
+    let own: Vec<_> = parts.iter().filter(|p| p.casts_shadows()).collect();
+    if casters.is_empty() && own.is_empty() {
+        return Ok(None);
+    }
+    shadows.prepare(gpu, lights, view, quality, casters, |view_projection| {
+        let mut all = 0u64;
+        for part in &own {
+            let one = part.shadow_stamp(view_projection, view)?;
+            all = (all ^ one).wrapping_mul(0x100_0000_01b3).rotate_left(29);
+        }
+        Some(all)
+    })
+}
+
 /// The next step draws to these.
 fn tell_maps(steps: &GpuSteps, maps: &[ShadowMap]) {
     for map in maps {
-        steps.draws_to(&[], Some(&map.depth));
+        steps.draws_to(&[], Some(&map.depth.view));
     }
 }
 
@@ -747,28 +783,29 @@ impl RenderFeature for StandardFeature {
         // Shadows: meshes through one pass, then parts with their own.
         let casters: Vec<ShadowCaster<'_>> =
             parts.iter().flat_map(|p| p.shadow_casters()).collect();
-        let plan = if casters.is_empty() && !parts.iter().any(|p| p.casts_shadows()) {
-            Vec::new()
-        } else {
-            shadows::plan(&items, &view)
-        };
+        let quality = ctx.snapshot.get::<LookFrame>().map(|f| f.shadows);
+        let quality = quality.unwrap_or_default();
+        let shadows = &mut self.shadows;
+        if steps.takes_pictures() {
+            shadows.forget();
+        }
+        let prepared = cast(shadows, gpu, &items, &view, quality, &casters, &parts)?;
+        drop(casters);
         let mut binding = None;
-        if !plan.is_empty() {
-            let prepared = self.shadows.prepare(gpu, &plan, &casters)?;
+        if let Some(prepared) = prepared {
             stats.draws += prepared.stats.draws as u64;
             stats.upload_bytes += prepared.stats.uniform_upload_bytes as u64;
-            binding = Some(prepared.binding().clone());
-            let start = steps.start(&commands);
-            commands.push(prepared.commands);
-            drop(casters);
-            let maps = self.shadows.maps(&plan);
-            tell_maps(steps, &maps);
-            steps.end(start, &mut commands, "shadows");
-            for part in parts.iter_mut().filter(|p| p.casts_shadows()) {
-                timed(part, Step::Shadows, step!(&scene, &scene, None, &maps))?;
+            binding = Some(prepared.binding);
+            let maps = prepared.maps;
+            if !maps.is_empty() {
+                let start = steps.start(&commands);
+                commands.push(prepared.commands);
+                tell_maps(steps, &maps);
+                steps.end(start, &mut commands, "shadows");
+                for part in parts.iter_mut().filter(|p| p.casts_shadows()) {
+                    timed(part, Step::Shadows, step!(&scene, &scene, None, &maps))?;
+                }
             }
-        } else {
-            drop(casters);
         }
         let shadows = binding.as_ref();
         let own: Vec<ShadowMap> = parts.iter().flat_map(|p| p.shadow_maps()).collect();
@@ -836,23 +873,19 @@ impl RenderFeature for StandardFeature {
             }
             let casters: Vec<ShadowCaster<'_>> =
                 parts.iter().flat_map(|p| p.shadow_casters()).collect();
-            let plan = if casters.is_empty() && !parts.iter().any(|p| p.casts_shadows()) {
-                Vec::new()
-            } else {
-                shadows::plan(&items, &side.view)
-            };
+            let shadows = &mut probes.shadows;
+            let prepared = cast(shadows, gpu, &items, &side.view, quality, &casters, &parts)?;
+            drop(casters);
             let mut binding = None;
-            if !plan.is_empty() {
-                let prepared = probes.shadows.prepare(gpu, &plan, &casters)?;
-                binding = Some(prepared.binding().clone());
-                commands.push(prepared.commands);
-                drop(casters);
-                let maps = probes.shadows.maps(&plan);
-                for part in parts.iter_mut().filter(|p| p.casts_shadows()) {
-                    part.draw(Step::Shadows, side!(None, &maps))?;
+            if let Some(prepared) = prepared {
+                binding = Some(prepared.binding);
+                let maps = prepared.maps;
+                if !maps.is_empty() {
+                    commands.push(prepared.commands);
+                    for part in parts.iter_mut().filter(|p| p.casts_shadows()) {
+                        part.draw(Step::Shadows, side!(None, &maps))?;
+                    }
                 }
-            } else {
-                drop(casters);
             }
             commands.push(clear(gpu, &side.target, color));
             for part in &mut parts {
@@ -974,7 +1007,8 @@ impl RenderFeature for StandardFeature {
         }
         self.probes.release(gpu)?;
         self.frames = Frames::default();
-        self.shadows.release(gpu)
+        self.shadows.release();
+        gpu.wait()
     }
 }
 

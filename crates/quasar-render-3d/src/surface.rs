@@ -84,6 +84,7 @@ impl<'a> SurfaceDraw3D<'a> {
             texture_view: self.material.lit.base.texture_view.clone(),
             alpha_cutoff: self.material.lit.alpha_cutoff,
             opacity: self.material.lit.base.tint[3],
+            revision: 0,
         }
     }
 }
@@ -125,8 +126,8 @@ impl SurfaceRenderState3D {
         if max_lights > 4096 {
             return Err(error("light budget exceeds 4096"));
         }
-        if max_shadows > 16 {
-            return Err(error("shadow budget exceeds 16"));
+        if max_shadows > MAX_SHADOW_MAPS {
+            return Err(error("shadow budget exceeds 512"));
         }
         Ok(Self {
             core: Core3D::new(gpu, true, submission, fragment)?,

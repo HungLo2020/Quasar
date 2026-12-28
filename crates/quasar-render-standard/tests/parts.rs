@@ -101,6 +101,7 @@ impl StandardPart for Cubes {
                 texture_view: self.white.clone(),
                 alpha_cutoff: 0.0,
                 opacity: 1.0,
+                revision: 0,
             })
             .collect()
     }

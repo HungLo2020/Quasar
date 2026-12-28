@@ -35,6 +35,8 @@ mod rescale;
 mod scene_target;
 mod screen;
 mod screen_reflections;
+mod shadow_atlas;
+mod shadow_pass;
 mod shadows;
 mod skinning;
 mod sky;
@@ -114,9 +116,12 @@ pub use rescale::Rescaler;
 pub use scene_target::{SCENE_FORMAT, SceneTarget};
 pub use screen::{EdgeSettings, GodRaySource, GodRays, ScreenEffects};
 pub use screen_reflections::{ScreenReflections, ScreenReflectionsBinding};
+pub use shadow_atlas::{
+    AtlasConfig, AtlasMap, AtlasRequest, DrawnMap, PreparedAtlas, SMALLEST_MAP, ShadowAtlas,
+};
 pub use shadows::{
-    PreparedShadows, ShadowBinding, ShadowCaster, ShadowConfig, ShadowFilter, ShadowRenderState3D,
-    ShadowSettings, ShadowStats, ShadowTarget, ShadowView,
+    MAX_SHADOW_MAPS, PreparedShadows, ShadowBinding, ShadowCaster, ShadowConfig, ShadowFilter,
+    ShadowRenderState3D, ShadowSettings, ShadowStats, ShadowTarget, ShadowView,
 };
 pub use skinning::{
     MAX_JOINTS, SkinInfluence, SkinnedCrowd, SkinnedMesh, SkinningPass, skin_vertices,

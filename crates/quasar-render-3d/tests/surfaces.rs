@@ -74,6 +74,7 @@ fn surface_suite(submission: SubmissionConfig) {
         texture_view: view.clone(),
         alpha_cutoff: 0.,
         opacity: 1.,
+        revision: 0,
     };
     let light_view = quasar_math::orthographic(-2., 2., -2., 2., 0.1, 10.).unwrap()
         * quasar_math::look_at(
@@ -552,6 +553,7 @@ fn reordered_frames(submission: SubmissionConfig) {
         texture_view: view.clone(),
         alpha_cutoff: 0.,
         opacity: 1.,
+        revision: 0,
     }];
     let mut pending = vec![];
     for strength in [0., 1., 0.5] {
@@ -742,6 +744,7 @@ fn shadow_and_surface_validation_rejects_invalid_data_before_recording() {
             texture_view: view.clone(),
             alpha_cutoff: 0.,
             opacity: 1.,
+            revision: 0,
         },
         ShadowCaster {
             mesh: &mesh,
@@ -749,6 +752,7 @@ fn shadow_and_surface_validation_rejects_invalid_data_before_recording() {
             texture_view: view.clone(),
             alpha_cutoff: 0.,
             opacity: 1.,
+            revision: 0,
         },
     ];
     assert!(
@@ -1098,6 +1102,7 @@ fn explicit_shadow_target_reuse_keeps_whole_frame_snapshots_correct() {
         texture_view: view,
         alpha_cutoff: 0.,
         opacity: 1.,
+        revision: 0,
     }];
     let target = OffscreenTarget::new(&gpu, 128, 128).unwrap();
     let mut frames = Vec::new();

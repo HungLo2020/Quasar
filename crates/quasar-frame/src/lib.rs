@@ -1,6 +1,7 @@
 //! Optional native-wgpu setup, presentation and readback helpers.
 //! Renderers and applications can use the same upstream types without these helpers.
 mod depth;
+mod depth_area;
 mod depth_pyramid;
 mod diff_buffer;
 mod error;
@@ -19,6 +20,7 @@ mod texture;
 mod timing;
 mod upload;
 pub use depth::DepthCopier;
+pub use depth_area::DepthArea;
 pub use depth_pyramid::{DepthPyramid, FurthestDepth};
 pub use diff_buffer::DiffBuffer;
 pub use error::{GraphicsError, GraphicsResult, error, error_chain};

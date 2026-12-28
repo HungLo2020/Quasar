@@ -9,7 +9,7 @@ use super::{
 use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::render::{Light, LightKind};
 use quasar_ecs::prelude::*;
-use quasar_frame::{Gpu, GraphicsResult};
+use quasar_frame::{DepthArea, Gpu, GraphicsResult};
 use quasar_math::Vec3;
 use quasar_math::glam::camera::rh::proj::directx::orthographic;
 use quasar_math::glam::camera::rh::view::look_to_mat4 as look_to;
@@ -206,7 +206,7 @@ impl StandardPart for WeatherPart {
         roof.map(|r| ShadowMap {
             light: 0,
             view_projection: r.view_projection,
-            depth: r.depth.clone(),
+            depth: DepthArea::from(&r.depth),
             front: true,
         })
         .collect()

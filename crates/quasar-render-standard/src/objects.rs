@@ -10,13 +10,14 @@ use quasar_ecs::prelude::Entity;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::{
-    BlendMode, BounceThing, LitMaterial, MAX_INSTANCES, Material, MaterialConversion,
-    Mesh as GpuMesh, MeshData, MeshFacePolicy, Moved, MovedShape, PassOptions, ShadingModel,
-    ShadowCaster, SkinnedCrowd, SkinningPass, SubmissionConfig, SurfaceDraw3D, SurfaceMaterial,
-    SurfaceRenderState3D, UploadedModel,
+    BlendMode, BounceThing, LitMaterial, MAX_INSTANCES, MAX_SHADOW_MAPS, Material,
+    MaterialConversion, Mesh as GpuMesh, MeshData, MeshFacePolicy, Moved, MovedShape, PassOptions,
+    ShadingModel, ShadowCaster, SkinnedCrowd, SkinningPass, SubmissionConfig, SurfaceDraw3D,
+    SurfaceMaterial, SurfaceRenderState3D, UploadedModel,
 };
 use quasar_systems::models::{self, Models};
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::Discriminant;
 use std::sync::Arc;
 use std::time::Instant;
@@ -104,6 +105,8 @@ pub(super) struct Placed {
     pub model: Mat4,
     pub material: SurfaceMaterial,
     pub casts_shadow: bool,
+    /// Another number for each pose.
+    pub pose: u64,
     /// A ball or the like that nobody sees from inside.
     pub closed: bool,
     /// Where it was in the last frame, if somewhere else or in another pose.
@@ -508,6 +511,15 @@ impl Objects {
     }
 }
 
+/// Another number for each pose.
+fn pose_number(bones: &[[[f32; 4]; 4]]) -> u64 {
+    let mut number = DefaultHasher::new();
+    for bone in bones {
+        bone.map(|c| c.map(f32::to_bits)).hash(&mut number);
+    }
+    number.finish()
+}
+
 /// The light that bounces off something solid with `material`, whose pictures
 /// give back `pictures`: that of its color and that of its glow.
 fn bounce(
@@ -539,7 +551,7 @@ pub(super) fn surface(gpu: &Gpu) -> GraphicsResult<SurfaceRenderState3D> {
     SurfaceRenderState3D::with_submission(
         gpu,
         super::MAX_LIGHTS,
-        16,
+        MAX_SHADOW_MAPS,
         SubmissionConfig {
             instancing: true,
             frustum_culling: true,
@@ -713,6 +725,7 @@ impl Objects {
                         continue;
                     };
                     let pose = &poses[path.as_str()][*slot];
+                    let number = pose_number(pose);
                     for (i, part) in model.draws(*slot, world, pose).into_iter().enumerate() {
                         let d = part.draw;
                         let mut material = d.material;
@@ -767,6 +780,7 @@ impl Objects {
                             model: d.model,
                             material,
                             casts_shadow: m.mesh.shadows,
+                            pose: if part.skinned { number } else { 0 },
                             closed: false,
                         });
                     }
@@ -837,6 +851,7 @@ impl Objects {
                         model: world,
                         material,
                         casts_shadow: m.mesh.shadows && !m.mesh.unlit,
+                        pose: 0,
                         closed: !matches!(shape, Shape::Plane | Shape::Quad),
                     });
                 }
@@ -871,6 +886,7 @@ impl Objects {
                     ..Material::textured(image)
                 }),
                 casts_shadow: false,
+                pose: 0,
                 closed: false,
             };
             (at, placed)
@@ -1001,7 +1017,11 @@ impl StandardPart for Objects {
 
     fn shadow_casters(&self) -> Vec<ShadowCaster<'_>> {
         let casters = self.solid.iter().filter(|p| p.casts_shadow);
-        casters.map(|p| p.draw().shadow_caster()).collect()
+        let casters = casters.map(|p| ShadowCaster {
+            revision: p.pose,
+            ..p.draw().shadow_caster()
+        });
+        casters.collect()
     }
 
     fn moved(&self) -> Vec<Moved<'_>> {

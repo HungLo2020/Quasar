@@ -172,6 +172,7 @@ impl StandardPart for Sprites {
                     ..Material::textured(&picture.view)
                 }),
                 casts_shadow: false,
+                pose: 0,
                 closed: false,
             });
         }

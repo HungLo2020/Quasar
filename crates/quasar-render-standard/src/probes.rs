@@ -381,6 +381,7 @@ impl Probes {
     }
 
     pub fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
-        self.shadows.release(gpu)
+        self.shadows.release();
+        gpu.wait()
     }
 }

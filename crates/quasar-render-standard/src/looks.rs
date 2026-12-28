@@ -8,7 +8,7 @@
 use super::{SceneView, StandardPart, Step, StepContext};
 use quasar_components::{
     EdgeSmoothing, GlobalTransform, InLevel, Lighting3d, Look, LookQuality, Origins, RenderScale,
-    ToneCurve, ViewedLevel,
+    ShadowQuality, ToneCurve, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, TargetInfo};
@@ -29,14 +29,21 @@ pub struct LookFrame {
     pub quality: LookQuality,
     pub edges: EdgeSmoothing,
     pub scale: RenderScale,
+    pub shadows: ShadowQuality,
 }
+
+/// The graphics options that a game set.
+type GraphicsOptions<'w> = (
+    Option<Res<'w, LookQuality>>,
+    Option<Res<'w, EdgeSmoothing>>,
+    Option<Res<'w, RenderScale>>,
+    Option<Res<'w, ShadowQuality>>,
+);
 
 /// `Extract`: copies the looks into a [`LookFrame`].
 pub fn extract_looks(
     mut out: ResMut<Extracted>,
-    quality: Option<Res<LookQuality>>,
-    edges: Option<Res<EdgeSmoothing>>,
-    scale: Option<Res<RenderScale>>,
+    (quality, edges, scale, shadows): GraphicsOptions,
     viewed: Option<Res<ViewedLevel>>,
     origins: Option<Res<Origins>>,
     looks: Query<(Entity, &Look, &GlobalTransform, &InLevel)>,
@@ -46,7 +53,8 @@ pub fn extract_looks(
     let up = origins.map_or(0.0, |o| o.of(viewed.level()).y);
     let shown = looks.iter().filter(|(.., level)| viewed.shows(Some(level)));
     let mut all: Vec<_> = shown.map(|(e, look, at, _)| (e, look, at)).collect();
-    if all.is_empty() && quality.is_none() && edges.is_none() && scale.is_none() {
+    let set = quality.is_some() || edges.is_some() || scale.is_some() || shadows.is_some();
+    if all.is_empty() && !set {
         return;
     }
     // Areas cover the look for everywhere; among equals the first counts.
@@ -64,6 +72,7 @@ pub fn extract_looks(
         quality: quality.map_or_else(LookQuality::default, |q| *q),
         edges: edges.map_or_else(EdgeSmoothing::default, |e| *e),
         scale: scale.map_or_else(RenderScale::default, |s| *s),
+        shadows: shadows.map_or_else(ShadowQuality::default, |s| *s),
     });
 }
 

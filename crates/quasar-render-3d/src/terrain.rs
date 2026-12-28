@@ -3,11 +3,13 @@ use crate::lit_group::LitGroup;
 use crate::picture_array::{Pixels, picture_array};
 use crate::{FULL_LIGHTING_WGSL, Fog, Lighting, LitCamera3D, ShadowBinding, checked};
 use quasar_frame::{
-    Gpu, GraphicsResult, RenderTarget, TextureRegion, bind_entries, texture_2d, write_texels,
+    DepthArea, Gpu, GraphicsResult, RenderTarget, TextureRegion, bind_entries, texture_2d,
+    write_texels,
 };
 use quasar_math::{Frustum, Mat4, Vec3};
 use quasar_terrain::{Drawn, Grounds, MAX_GROUNDS, TILE, Tile};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use vulkanic_gal::util::DeviceExt;
 use vulkanic_gal::*;
@@ -130,6 +132,24 @@ struct Square {
     bytes: [u8; 64],
     min: Vec3,
     max: Vec3,
+    /// How far away it begins to turn into its parent, and has.
+    between: Option<[f32; 2]>,
+}
+
+impl Square {
+    /// Whether its shape changes with every step of the camera: between two
+    /// distances, a square turns into the coarser one.
+    fn turns(&self, eye: Vec3, above: f32, place: Vec3) -> bool {
+        let Some([from, to]) = self.between else {
+            return false;
+        };
+        let (min, max) = (self.min - place, self.max - place);
+        let away = |x: f32, z: f32| Vec3::new(x - eye.x, above, z - eye.z).length();
+        let near = away(eye.x.clamp(min.x, max.x), eye.z.clamp(min.z, max.z));
+        let far = |eye: f32, a: f32, b: f32| if eye * 2.0 < a + b { b } else { a };
+        let far = away(far(eye.x, min.x, max.x), far(eye.z, min.z, max.z));
+        near < to && far > from
+    }
 }
 
 /// Draws one terrain.
@@ -383,6 +403,7 @@ impl TerrainRenderer {
                 bytes,
                 min: min + scene.place,
                 max: Vec3::new(corner[0] + wide, high.max(phigh), corner[1] + wide) + scene.place,
+                between: parent.map(|_| drawn.turns),
             });
         }
         Ok(true)
@@ -513,7 +534,7 @@ impl TerrainRenderer {
         let commands = self.pass(
             gpu,
             &[Some(color)],
-            target.depth.as_ref(),
+            target.depth.as_ref().map(DepthArea::from).as_ref(),
             pipeline,
             [&lights, &group],
             count,
@@ -527,13 +548,37 @@ impl TerrainRenderer {
         Ok(Some((commands, stats)))
     }
 
+    /// Stands for all that [`draw_depth`](Self::draw_depth) draws with this
+    /// `view_projection` and `eye`: as long as it is the same, that looks the
+    /// same. 0 if there is nothing.
+    pub fn depth_stamp(&self, view_projection: Mat4, eye: Vec3) -> u64 {
+        let seen = Frustum::new(view_projection);
+        let mut stamp = DefaultHasher::new();
+        let mut any = false;
+        for square in &self.squares {
+            if !seen.sees_box(square.min, square.max) {
+                continue;
+            }
+            any = true;
+            square.bytes.hash(&mut stamp);
+            if square.turns(eye - self.place, self.above, self.place) {
+                eye.to_array().map(f32::to_bits).hash(&mut stamp);
+            }
+        }
+        if !any {
+            return 0;
+        }
+        self.place.to_array().map(f32::to_bits).hash(&mut stamp);
+        stamp.finish() | 1
+    }
+
     /// Draws only its depth, as seen by a light. Into a shadow map go the
     /// sides away from the light, so that no slope darkens itself; with
     /// `front` those that face it.
     pub fn draw_depth(
         &mut self,
         gpu: &Gpu,
-        depth: &TextureView,
+        depth: impl Into<DepthArea>,
         view_projection: Mat4,
         eye: Vec3,
         front: bool,
@@ -560,7 +605,7 @@ impl TerrainRenderer {
         Ok(Some(self.pass(
             gpu,
             &[],
-            Some(depth),
+            Some(&depth.into()),
             pipeline,
             groups,
             count,
@@ -571,7 +616,7 @@ impl TerrainRenderer {
         &self,
         gpu: &Gpu,
         colors: &[Option<RenderPassColorAttachment<'_>>],
-        depth: Option<&TextureView>,
+        depth: Option<&DepthArea>,
         pipeline: &RenderPipeline,
         groups: [&BindGroup; 2],
         count: u32,
@@ -581,8 +626,8 @@ impl TerrainRenderer {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("terrain"),
                 color_attachments: colors,
-                depth_stencil_attachment: depth.map(|view| RenderPassDepthStencilAttachment {
-                    view,
+                depth_stencil_attachment: depth.map(|to| RenderPassDepthStencilAttachment {
+                    view: &to.view,
                     depth_ops: Some(Operations {
                         load: LoadOp::Load,
                         store: StoreOp::Store,
@@ -591,6 +636,9 @@ impl TerrainRenderer {
                 }),
                 ..Default::default()
             });
+            if let Some(depth) = depth {
+                depth.limit(&mut pass);
+            }
             pass.set_pipeline(pipeline);
             for (i, group) in groups.into_iter().enumerate() {
                 pass.set_bind_group(i as u32, group, &[]);

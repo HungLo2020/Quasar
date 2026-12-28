@@ -1,6 +1,6 @@
 //! The built-in part `foliage`: what grows on landscapes.
 use super::pictures::Problems;
-use super::{FOLIAGE_ORDER, StandardPart, StandardParts, Step, StepContext};
+use super::{FOLIAGE_ORDER, SceneView, StandardPart, StandardParts, Step, StepContext};
 use quasar_assets::model::ModelAlpha;
 use quasar_components::{
     AssetRoot, DrawnTransforms, GlobalTransform, InLevel, OutOfSight, ViewedLevel,
@@ -399,6 +399,12 @@ impl StandardPart for FoliagePart {
 
     fn is_loading(&self) -> bool {
         self.all.iter().any(|o| o.loading)
+    }
+
+    fn shadow_stamp(&self, view_projection: Mat4, view: &SceneView) -> Option<u64> {
+        // The wind moves them all the time.
+        let sway = |o: &One| o.renderer.casts_into(view_projection, view.eye);
+        (!self.all.iter().any(sway)).then_some(0)
     }
 
     fn casts_shadows(&self) -> bool {

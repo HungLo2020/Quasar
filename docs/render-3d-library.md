@@ -221,6 +221,49 @@ a point light. List the most detailed view first.
 if shadows separate from their objects. `filter` goes from `Hard` over `Pcf3`
 (the default) and `Pcf5` to `Smooth`.
 
+### Shadows of many lights
+
+`ShadowAtlas` puts the maps of many lights into one texture, each as large as that
+light deserves. It keeps a map until its light or something in it moves. This one has a
+spotlight with a map 1024 pixels wide and a lamp whose six maps can be smaller:
+
+<!-- sample: use quasar_render_3d::*; let gpu = quasar_frame::Gpu::headless()?; let views = [quasar_math::Mat4::IDENTITY; 7]; let casters: Vec<ShadowCaster> = vec![]; -->
+```rust
+let mut atlas = ShadowAtlas::new(&gpu, AtlasConfig::default())?;
+
+// Every frame. The most important light comes first.
+let wanted = [
+    AtlasRequest { maps: 1, size: 1024, least: 256 },
+    AtlasRequest { maps: 6, size: 512, least: 128 },
+];
+let sizes = atlas.config().fit(&wanted); // Less if there isn't room, 0 for none.
+let light_of = |view: usize| usize::from(view > 0);
+let maps: Vec<_> = (views.iter().enumerate())
+    .filter(|(i, _)| sizes[light_of(*i)] > 0)
+    .map(|(i, view)| AtlasMap {
+        light_index: light_of(i),
+        view_projection: *view,
+        settings: ShadowSettings::default(),
+        size: sizes[light_of(i)],
+        reach: None,
+        others: Some(0),
+    })
+    .collect();
+let shadows = atlas.prepare(&gpu, &maps, &casters)?;
+```
+
+Give `shadows.binding()` to the renderer and submit `shadows.commands` first, as
+above. To keep maps that show the same, the atlas compares the meshes, places
+and textures of the casters. When you change what is inside a mesh or a texture, change the
+caster's `revision` too.
+
+To draw things of your own into the maps, set `others` to a number that changes
+whenever they do, and draw them into each of `shadows.drawn`, the maps that
+are drawn again. A map is only a part of the texture, so begin the pass with
+`map.depth.pass(&mut encoder, "my shadows")`. With `others: None`, a map is drawn
+again every time. `reach` is the center and radius of what the light can reach, which
+saves time when there are many lights.
+
 ## Transparency
 
 Give transparent objects to `prepare_transparent` after the solid ones. It sorts

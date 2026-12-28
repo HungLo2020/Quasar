@@ -1,6 +1,19 @@
 //! Explicit, bounded shadow passes on the caller's device. No scene/object registry.
 use super::*;
+use crate::shadow_pass::{DrawMap, ShadowPass};
 use quasar_math::Mat4;
+
+/// Most maps for one pass.
+pub const MAX_SHADOW_MAPS: usize = 512;
+/// Numbers in the record of a map, as `Shadow` in lighting.wgsl.
+pub(crate) const RECORD: usize = 28;
+/// Where the light's number is in a record.
+const LIGHT: usize = 16;
+/// Where the record with a light's number says which map is its first (from 1).
+const FIRST: usize = 27;
+/// A light's number is below this.
+const MOST_LIGHTS: usize = 4096;
+
 /// How the edges of shadows are softened.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShadowFilter {
@@ -49,7 +62,7 @@ impl Default for ShadowSettings {
 pub struct ShadowConfig {
     /// Square map extent, 32..=4096 subject to device/memory limits.
     pub resolution: u32,
-    /// Maps per preparation, 1..=16: one per view, so one for a spot light,
+    /// Maps per preparation, 1..=16 (a [`ShadowAtlas`] has more): one per view, so one for a spot light,
     /// several for cascades or the faces around a point light.
     pub max_maps: usize,
     /// Total visible caster draws across all maps in one preparation.
@@ -81,6 +94,10 @@ pub struct ShadowCaster<'a> {
     pub texture_view: TextureView,
     pub alpha_cutoff: f32,
     pub opacity: f32,
+    /// Another number whenever the vertices of `mesh` were written again, as
+    /// for something that bends. A [`ShadowAtlas`] keeps maps in which nothing
+    /// changed.
+    pub revision: u64,
 }
 /// One explicit light-space view; no scene fitting or discovery. A light may
 /// have several views (cascades, the six faces around a point light), listed
@@ -104,7 +121,7 @@ pub struct ShadowStats {
 #[derive(Clone, Debug)]
 pub struct ShadowBinding {
     pub(crate) view: TextureView,
-    pub(crate) records: Vec<[f32; 24]>,
+    pub(crate) records: Vec<[f32; RECORD]>,
 }
 impl ShadowBinding {
     pub fn texture_view(&self) -> &TextureView {
@@ -114,33 +131,42 @@ impl ShadowBinding {
     /// `origin` (camera-relative rendering): each map's matrix becomes
     /// `view_projection · translate(origin)`, computed in `f64`.
     pub fn records_bytes_rebased(&self, origin: [f64; 3]) -> Vec<u8> {
-        let mut values = vec![self.records.len() as f32, 0., 0., 0.];
-        for record in &self.records {
+        self.encoded(|record| {
             let m: [f64; 16] = std::array::from_fn(|i| f64::from(record[i]));
-            let mut rebased = *record;
             // Column 3 += M · (origin, 0).
             for row in 0..4 {
                 let shift: f64 = (0..3).map(|c| m[c * 4 + row] * origin[c]).sum();
-                rebased[12 + row] = (m[12 + row] + shift) as f32;
+                record[12 + row] = (m[12 + row] + shift) as f32;
             }
-            values.extend(rebased);
-        }
-        if values.len() == 4 {
-            values.resize(28, 0.);
-        }
-        values.into_iter().flat_map(f32::to_ne_bytes).collect()
+        })
     }
     /// The shadow records storage buffer read by [`crate::LIGHTING_WGSL`]
     /// (header plus one record per map), for external pipelines.
     pub fn records_bytes(&self) -> Vec<u8> {
-        let mut values = vec![self.records.len() as f32, 0., 0., 0.];
-        for record in &self.records {
-            values.extend(record);
+        self.encoded(|_| {})
+    }
+    /// For [`crate::LIGHTING_WGSL`] in a pass without shadows.
+    pub fn no_records_bytes() -> Vec<u8> {
+        bytes([0.; 4 + RECORD])
+    }
+    fn encoded(&self, change: impl Fn(&mut [f32; RECORD])) -> Vec<u8> {
+        let mut records = self.records.clone();
+        records.iter_mut().for_each(change);
+        // The maps of a light follow each other, and the record with the
+        // light's number says where they begin.
+        records.sort_by(|a, b| a[LIGHT].total_cmp(&b[LIGHT]));
+        let count = records.len();
+        let lights = records.last().map_or(0, |r| r[LIGHT] as usize + 1);
+        let firsts: Vec<_> = (0..count)
+            .filter(|i| *i == 0 || records[i - 1][LIGHT] != records[*i][LIGHT])
+            .map(|i| (records[i][LIGHT] as usize, i))
+            .collect();
+        records.resize(count.max(lights).max(1), [0.; RECORD]);
+        for (light, first) in firsts {
+            records[light][FIRST] = first as f32 + 1.;
         }
-        if values.len() == 4 {
-            values.resize(28, 0.);
-        }
-        values.into_iter().flat_map(f32::to_ne_bytes).collect()
+        let head = [count as f32, 0., 0., 0.];
+        bytes(head.into_iter().chain(records.into_iter().flatten()))
     }
     pub fn map_count(&self) -> usize {
         self.records.len()
@@ -149,7 +175,7 @@ impl ShadowBinding {
 pub struct PreparedShadows {
     pub commands: CommandBuffer,
     pub stats: ShadowStats,
-    binding: ShadowBinding,
+    pub(crate) binding: ShadowBinding,
 }
 impl PreparedShadows {
     pub fn binding(&self) -> &ShadowBinding {
@@ -240,25 +266,9 @@ impl ShadowTarget {
         self.view.texture()
     }
 }
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct ShadowGroupKey {
-    vertices: Buffer,
-    image: TextureView,
-    sampler: Sampler,
-}
-#[derive(Default)]
-struct ShadowLayerCache {
-    instances: Option<Buffer>,
-    groups: HashMap<ShadowGroupKey, BindGroup>,
-}
 pub struct ShadowRenderState3D {
     config: ShadowConfig,
-    layers: Vec<ShadowLayerCache>,
-    batch_buffer: Buffer,
-    bindings: BindGroupLayout,
-    pipeline: RenderPipeline,
-    sampler: Sampler,
-    samplers: BTreeMap<TextureView, Sampler>,
+    pass: ShadowPass,
     submission: SubmissionConfig,
     work: RenderWork,
     released: bool,
@@ -278,10 +288,7 @@ impl ShadowConfig {
             || !(1..=16).contains(&self.max_maps)
             || self.max_maps.max(2) as u32 > gpu.device.limits().max_texture_array_layers
             || !(1..=MAX_INSTANCES).contains(&self.max_casters)
-            || !self.raster_bias.slope_scale.is_finite()
-            || self.raster_bias.slope_scale < 0.
-            || self.raster_bias.constant < 0
-            || !self.raster_bias.clamp.is_finite()
+            || !shadow_pass::is_valid_bias(&self.raster_bias)
             || self.depth_bytes().is_none_or(|b| b > self.max_depth_bytes)
         {
             return Err(error(
@@ -300,107 +307,11 @@ impl ShadowRenderState3D {
         config: ShadowConfig,
         submission: SubmissionConfig,
     ) -> GraphicsResult<Self> {
-        if gpu.device.limits().max_storage_buffers_per_shader_stage < 2 {
-            return Err(error("shadow rendering requires vertex storage buffers"));
-        }
         config.validate(gpu)?;
         submission.validate(gpu)?;
-        let entries = [
-            image_entry(0, TextureViewDimension::D2, false),
-            storage_entry(1, ShaderStages::VERTEX),
-            BindGroupLayoutEntry {
-                binding: 2,
-                visibility: ShaderStages::VERTEX_FRAGMENT,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            storage_entry(7, ShaderStages::VERTEX_FRAGMENT),
-            sampler_entry(16, false),
-        ];
-        let bindings = gpu
-            .device
-            .create_bind_group_layout(&BindGroupLayoutDescriptor {
-                label: Some("shadow resources"),
-                entries: &entries,
-            });
-        let layout = gpu
-            .device
-            .create_pipeline_layout(&PipelineLayoutDescriptor {
-                label: Some("shadow layout"),
-                bind_group_layouts: &[Some(&bindings)],
-                immediate_size: 0,
-            });
-        let vertex = checked(gpu, || {
-            gpu.device.create_shader_module(ShaderModuleDescriptor {
-                label: Some("shadow vertex WGSL"),
-                source: ShaderSource::Wgsl(
-                    concat!(
-                        include_str!("vertices.wgsl"),
-                        include_str!("shadow.vert.wgsl")
-                    )
-                    .into(),
-                ),
-            })
-        })?;
-        let fragment = checked(gpu, || {
-            gpu.device.create_shader_module(ShaderModuleDescriptor {
-                label: Some("shadow alpha WGSL"),
-                source: ShaderSource::Wgsl(include_str!("shadow.frag.wgsl").into()),
-            })
-        })?;
-        let pipeline = checked(gpu, || {
-            gpu.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some("shadow pipeline"),
-                layout: Some(&layout),
-                vertex: VertexState {
-                    module: &vertex,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: PrimitiveState {
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(DepthStencilState {
-                    format: TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(CompareFunction::LessEqual),
-                    stencil: Default::default(),
-                    bias: config.raster_bias,
-                }),
-                multisample: Default::default(),
-                fragment: Some(FragmentState {
-                    module: &fragment,
-                    entry_point: Some("main"),
-                    compilation_options: Default::default(),
-                    targets: &[],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        })?;
-        let sampler = gpu.device.create_sampler(&SamplerDescriptor {
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            address_mode_u: AddressMode::Repeat,
-            address_mode_v: AddressMode::Repeat,
-            ..Default::default()
-        });
         Ok(Self {
-            layers: (0..config.max_maps)
-                .map(|_| ShadowLayerCache::default())
-                .collect(),
-            batch_buffer: buffer(gpu, "shadow base", &[0; 16], BufferUsages::UNIFORM),
+            pass: ShadowPass::new(gpu, config.raster_bias)?,
             config,
-            bindings,
-            pipeline,
-            sampler,
-            samplers: BTreeMap::new(),
             submission,
             work: RenderWork::default(),
             released: false,
@@ -417,7 +328,7 @@ impl ShadowRenderState3D {
             },
             self.submission,
         )?;
-        next.samplers = self.samplers.clone();
+        next.pass.samplers = self.pass.samplers.clone();
         #[cfg(feature = "diagnostics")]
         {
             next.diagnostics = self.diagnostics.clone();
@@ -431,10 +342,7 @@ impl ShadowRenderState3D {
     /// Forgets the samplers of a texture and what was bound with it, so that
     /// its memory is free once nothing else holds it.
     pub fn remove_texture_sampler(&mut self, view: &TextureView) {
-        self.samplers.remove(view);
-        for layer in &mut self.layers {
-            layer.groups.retain(|key, _| key.image != *view);
-        }
+        self.pass.forget(view);
     }
     pub fn work_stats(&self) -> RenderWork {
         self.work
@@ -449,7 +357,7 @@ impl ShadowRenderState3D {
         view: &TextureView,
         sampler: &Sampler,
     ) -> GraphicsResult<()> {
-        self.samplers.insert(view.clone(), sampler.clone());
+        self.pass.samplers.insert(view.clone(), sampler.clone());
         Ok(())
     }
     pub fn create_target(&self, gpu: &Gpu) -> GraphicsResult<ShadowTarget> {
@@ -479,26 +387,8 @@ impl ShadowRenderState3D {
             if self.released || views.len() > self.config.max_maps {
                 return Err(error("released shadow renderer or map budget exceeded"));
             }
-            for v in views {
-                if v.light_index >= 4096
-                    || !v.view_projection.is_finite()
-                    || v.view_projection.to_cols_array().iter().all(|x| *x == 0.)
-                    || !v.settings.bias.is_finite()
-                    || !(0. ..=0.1).contains(&v.settings.bias)
-                    || !v.settings.normal_bias.is_finite()
-                    || v.settings.normal_bias < 0.
-                    || !v.settings.strength.is_finite()
-                    || !(0. ..=1.).contains(&v.settings.strength)
-                    || v.casters.iter().any(|c| {
-                        c.mesh.vertices.is_none()
-                            || c.mesh.indices.is_none()
-                            || !mesh::invertible_affine(c.model)
-                            || !(0. ..=1.).contains(&c.alpha_cutoff)
-                            || !(0. ..=1.).contains(&c.opacity)
-                    })
-                {
-                    return Err(error("invalid shadow matrix/light/settings/caster"));
-                }
+            if views.iter().any(|v| !v.is_valid()) {
+                return Err(error("invalid shadow matrix/light/settings/caster"));
             }
             let size = target.texture().size();
             if size.width != self.config.resolution
@@ -509,9 +399,6 @@ impl ShadowRenderState3D {
                     "shadow target does not match configured resolution/map capacity",
                 ));
             }
-            let view = target.view.clone();
-            let mut encoder = gpu.encoder("shadow maps");
-            let mut records = Vec::new();
             let mut stats = ShadowStats {
                 maps: views.len(),
                 allocated_depth_bytes: u64::from(size.width)
@@ -524,138 +411,40 @@ impl ShadowRenderState3D {
                 candidates: total,
                 ..Default::default()
             };
+            let mut gathered = Vec::new();
+            let mut records = Vec::new();
             for (layer, v) in views.iter().enumerate() {
-                let visibility =
-                    Visibility::new(self.submission.frustum_culling, v.view_projection);
-                let mut data = Vec::new();
-                let mut batches: Vec<(&Mesh, TextureView, Sampler, u32, u32)> = Vec::new();
-                let mut count = 0;
-                for c in v.casters {
-                    if !visibility.intersects(c.mesh, c.model) {
-                        work.culled += 1;
-                        continue;
-                    }
-                    data.extend(bytes(
-                        v.view_projection
-                            .to_cols_array()
-                            .iter()
-                            .chain(&c.model.to_cols_array())
-                            .copied()
-                            .chain([c.alpha_cutoff, c.opacity, c.mesh.vertex_base as f32, 0.]),
-                    ));
-                    let sampler = self
-                        .samplers
-                        .get(&c.texture_view)
-                        .unwrap_or(&self.sampler)
-                        .clone();
-                    if self.submission.instancing
-                        && let Some(b) = batches.last_mut()
-                        && b.0.shares_buffers(c.mesh)
-                        && b.1 == c.texture_view
-                        && b.2 == sampler
-                    {
-                        b.4 += 1;
-                    } else {
-                        batches.push((c.mesh, c.texture_view.clone(), sampler, count, 1));
-                    }
-                    count += 1;
-                }
-                stats.uniform_upload_bytes += data.len();
-                work.visible += count as usize;
+                let sees = Visibility::new(self.submission.frustum_culling, v.view_projection);
+                let seen = (v.casters.iter()).filter(|c| sees.intersects(c.mesh, c.model));
+                let merge = self.submission.instancing;
+                let one = self.pass.gather(v.view_projection, seen, merge);
+                work.visible += one.count();
                 if work.visible > self.config.max_casters
                     || work.visible > self.submission.max_instances
                 {
                     return Err(error("shadow caster budget exceeded"));
                 }
-                work.draws += batches.len();
-                stats.draws += batches.len();
-                if data.is_empty() {
-                    data.resize(144, 0);
-                }
-                let cache = &mut self.layers[layer];
-                if quasar_frame::grow_buffer(
-                    gpu,
-                    &mut cache.instances,
-                    "shadow instances",
-                    data.len() as u64,
-                    BufferUsages::STORAGE,
-                )? || cache.groups.len() > 4096
-                {
-                    cache.groups.clear();
-                }
-                let upload = quasar_frame::staging_buffer(gpu, &encoder, &data);
-                encoder.copy_buffer_to_buffer(
-                    &upload,
-                    0,
-                    cache.instances.as_ref().unwrap(),
-                    0,
-                    data.len() as u64,
-                );
-                let groups: Vec<_> = batches
-                    .iter()
-                    .map(|b| {
-                        let key = ShadowGroupKey {
-                            vertices: b.0.vertices.as_ref().unwrap().clone(),
-                            image: b.1.clone(),
-                            sampler: b.2.clone(),
-                        };
-                        if let Some(group) = cache.groups.get(&key) {
-                            return group.clone();
-                        }
-                        let group = gpu.device.create_bind_group(&BindGroupDescriptor {
-                            label: Some("shadow draw"),
-                            layout: &self.bindings,
-                            entries: &bind_entries([
-                                (0, BindingResource::TextureView(&b.1)),
-                                (1, b.0.vertices.as_ref().unwrap().as_entire_binding()),
-                                (2, self.batch_buffer.as_entire_binding()),
-                                (7, cache.instances.as_ref().unwrap().as_entire_binding()),
-                                (16, BindingResource::Sampler(&b.2)),
-                            ]),
-                        });
-                        cache.groups.insert(key, group.clone());
-                        group
-                    })
-                    .collect();
-                let layer_view = &target.layers[layer];
-                {
-                    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                        label: Some("shadow depth"),
-                        color_attachments: &[],
-                        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                            view: layer_view,
-                            depth_ops: Some(Operations {
-                                load: LoadOp::Clear(1.),
-                                store: StoreOp::Store,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        ..Default::default()
-                    });
-                    pass.set_pipeline(&self.pipeline);
-                    for (b, group) in batches.iter().zip(&groups) {
-                        pass.set_bind_group(0, group, &[]);
-                        pass.set_index_buffer(
-                            b.0.indices.as_ref().unwrap().slice(..),
-                            IndexFormat::Uint32,
-                        );
-                        pass.draw_indexed(0..b.0.count, 0, b.3..b.3 + b.4);
-                    }
-                }
-                let mut record = [0.; 24];
-                record[..16].copy_from_slice(&v.view_projection.to_cols_array());
-                record[16..].copy_from_slice(&[
-                    v.light_index as f32,
-                    layer as f32,
-                    v.settings.bias,
-                    v.settings.normal_bias,
-                    1. / self.config.resolution as f32,
-                    v.settings.filter.radius(),
-                    v.settings.strength,
-                    f32::from(v.settings.filter == ShadowFilter::Smooth),
-                ]);
-                records.push(record);
+                work.draws += one.draws();
+                gathered.push(one);
+                let whole = (layer, [0., 0., 1.], self.config.resolution);
+                records.push(record(
+                    v.light_index,
+                    &v.view_projection,
+                    &v.settings,
+                    whole,
+                ));
             }
+            work.culled = total - work.visible;
+            stats.draws = work.draws;
+            let to: Vec<_> = (gathered.iter().zip(&target.layers))
+                .map(|(gathered, layer)| DrawMap {
+                    gathered,
+                    depth: layer.into(),
+                    clear: true,
+                })
+                .collect();
+            let mut encoder = gpu.encoder("shadow maps");
+            stats.uniform_upload_bytes = self.pass.draw(gpu, &mut encoder, &to)?;
             work.instance_upload_bytes = stats.uniform_upload_bytes;
             self.work = work;
             #[cfg(feature = "diagnostics")]
@@ -663,21 +452,75 @@ impl ShadowRenderState3D {
             Ok(PreparedShadows {
                 commands: encoder.finish(),
                 stats,
-                binding: ShadowBinding { view, records },
+                binding: ShadowBinding {
+                    view: target.view.clone(),
+                    records,
+                },
             })
         })?
     }
     pub fn clear_bindings(&mut self, _gpu: &Gpu) -> GraphicsResult<()> {
-        self.samplers.clear();
-        for layer in &mut self.layers {
-            layer.groups.clear();
-        }
+        self.pass.clear();
         Ok(())
     }
     pub fn release(&mut self, _gpu: &Gpu) -> GraphicsResult<()> {
         self.released = true;
-        self.samplers.clear();
-        self.layers.clear();
+        self.pass.clear();
         Ok(())
+    }
+}
+
+/// What the shader reads of a map in `place`: the layer, and the left, top and
+/// size of the part of it, from 0 to 1, that is `resolution` pixels wide.
+pub(crate) fn record(
+    light: usize,
+    view_projection: &Mat4,
+    settings: &ShadowSettings,
+    (layer, area, resolution): (usize, [f32; 3], u32),
+) -> [f32; RECORD] {
+    let mut record = [0.; RECORD];
+    record[..16].copy_from_slice(&view_projection.to_cols_array());
+    record[16..24].copy_from_slice(&[
+        light as f32,
+        layer as f32,
+        settings.bias,
+        settings.normal_bias,
+        1. / resolution as f32,
+        settings.filter.radius(),
+        settings.strength,
+        f32::from(settings.filter == ShadowFilter::Smooth),
+    ]);
+    record[24..27].copy_from_slice(&area);
+    record
+}
+
+impl ShadowSettings {
+    pub(crate) fn is_valid(&self) -> bool {
+        (0. ..=0.1).contains(&self.bias)
+            && self.normal_bias.is_finite()
+            && self.normal_bias >= 0.
+            && (0. ..=1.).contains(&self.strength)
+    }
+}
+
+impl ShadowCaster<'_> {
+    pub(crate) fn is_valid(&self) -> bool {
+        self.mesh.vertices.is_some()
+            && self.mesh.indices.is_some()
+            && mesh::invertible_affine(self.model)
+            && (0. ..=1.).contains(&self.alpha_cutoff)
+            && (0. ..=1.).contains(&self.opacity)
+    }
+}
+
+pub(crate) fn is_valid_view(light: usize, view_projection: &Mat4) -> bool {
+    light < MOST_LIGHTS && view_projection.is_finite() && *view_projection != Mat4::ZERO
+}
+
+impl ShadowView<'_> {
+    fn is_valid(&self) -> bool {
+        is_valid_view(self.light_index, &self.view_projection)
+            && self.settings.is_valid()
+            && self.casters.iter().all(ShadowCaster::is_valid)
     }
 }

@@ -273,6 +273,7 @@ impl TileMaps {
                             model,
                             material: unlit(material),
                             casts_shadow: false,
+                            pose: 0,
                             closed: false,
                         };
                         self.shown.push((at, placed));

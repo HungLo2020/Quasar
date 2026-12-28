@@ -29,7 +29,12 @@ struct Light { positionKind: vec4<f32>, directionRange: vec4<f32>, colorIntensit
 // outside of the sides it fades out (w: strength).
 struct Room { inside: array<vec4<f32>, 3>, place: vec4<f32>, fade: vec4<f32> }
 struct Lights { ambient: vec4<f32>, eye: vec4<f32>, info: vec4<f32>, fog: vec4<f32>, fogRange: vec4<f32>, fogHeight: vec4<f32>, toon: vec4<f32>, clusterOrigin: vec4<f32>, clusterDims: vec4<f32>, indirect: vec4<f32>, bounce: array<vec4<f32>, 3>, roomInfo: vec4<f32>, rooms: array<Room, 8>, seen: mat4x4<f32>, lights: array<Light> }
-struct Shadow { viewProjection: mat4x4<f32>, settings: vec4<f32>, sampling: vec4<f32> }
+// `settings`: x the light, y the layer, z bias, w bias along the normal.
+// `sampling`: x size of a texel in the map, y how many the filter reaches, z
+// strength, w = 1 for the smooth filter. `place`: xy the corner of the map in
+// the layer, z its size there, w (of the record with a light's number) which
+// map is the light's first, from 1. The others follow it.
+struct Shadow { viewProjection: mat4x4<f32>, settings: vec4<f32>, sampling: vec4<f32>, place: vec4<f32> }
 struct Shadows { info: vec4<f32>, maps: array<Shadow> }
 @group(0) @binding(3) var<storage,read> lighting: Lights;
 @group(0) @binding(5) var shadow_image: texture_depth_2d_array;
@@ -104,9 +109,12 @@ fn smooth_shadow(coord:vec2<f32>,layer:i32,depth:f32)->f32 {
     return dot(k00,x.xyyx*y.yyxx)+dot(k10,x.zwwz*y.yyxx)+dot(k01,x.xyyx*y.wwzz)+dot(k11,x.zwwz*y.wwzz);
 }
 fn shadow_visibility(light_index:i32,n:vec3<f32>,position:vec3<f32>,receives:bool)->f32 {
-    if !receives {return 1.;}
-    for(var j=0;j<i32(shadows.info.x);j++) {
-        let map=shadows.maps[j];if i32(map.settings.x)!=light_index {continue;}
+    let count=i32(shadows.info.x);
+    if !receives || count==0 || light_index>=i32(arrayLength(&shadows.maps)) {return 1.;}
+    let first=i32(shadows.maps[light_index].place.w)-1;
+    if first<0 {return 1.;}
+    for(var j=first;j<count;j++) {
+        let map=shadows.maps[j];if i32(map.settings.x)!=light_index {return 1.;}
         let projected=map.viewProjection*vec4<f32>(position+n*map.settings.w,1.);
         if projected.w<=0. {continue;}
         let p=projected.xyz/projected.w;var coord=p.xy*0.5+0.5;coord.y=1.-coord.y;
@@ -114,10 +122,11 @@ fn shadow_visibility(light_index:i32,n:vec3<f32>,position:vec3<f32>,receives:boo
         // that covers the point and its filter kernel decides.
         let margin=vec2<f32>(map.sampling.x*map.sampling.y);
         if p.z<0. || p.z>1. || any(coord<margin) || any(coord>1.-margin) {continue;}
+        coord=map.place.xy+coord*map.place.z;
         if map.sampling.w>0.5 {return mix(1.,smooth_shadow(coord,i32(map.settings.y),p.z-map.settings.z),map.sampling.z);}
         var sum=0.;var weight=0.;let radius=i32(map.sampling.y);
         for(var y=-radius;y<=radius;y++) {for(var x=-radius;x<=radius;x++) {
-            let tap=coord+vec2<f32>(f32(x),f32(y))*map.sampling.x;
+            let tap=coord+vec2<f32>(f32(x),f32(y))*map.sampling.x*map.place.z;
             sum+=textureSampleCompareLevel(shadow_image,shadow_sampler,tap,i32(map.settings.y),p.z-map.settings.z);
             weight+=1.;
         }}

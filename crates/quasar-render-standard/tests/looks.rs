@@ -240,20 +240,15 @@ fn each_step_of_a_frame_is_timed_and_shown_when_asked() {
     if let Some(times) = timed.compose.gpu_steps {
         let steps = times.get().expect("read back, so it is done");
         let names: Vec<_> = steps.iter().map(|s| s.name.as_str()).collect();
-        let expected = [
-            "shadows",
-            "clear",
-            "solid: objects",
-            "post: bloom",
-            "post: colors",
-        ];
+        // The shadow maps are still those of the first frame.
+        let expected = ["clear", "solid: objects", "post: bloom", "post: colors"];
         assert_eq!(names, expected);
         let all: u64 = steps.iter().map(|s| s.nanos).sum();
         let whole = timed.report.gpu_frame_nanos.unwrap();
         assert!(0 < all && all <= whole, "{all} of {whole}");
     }
 
-    // The same steps show what they drew.
+    // The same steps show what they drew, and the shadows are drawn again.
     let pictures = shared.picture_steps("");
     assert!(plain.rgba == frame(false).rgba, "pictures change no pixels");
     let pictures = pictures.get().expect("read back, so it is done");

@@ -792,6 +792,9 @@ pub struct Light {
     /// Directional lights: how far from the camera shadows are drawn.
     /// Shorter is sharper.
     pub shadow_distance: f32,
+    /// Point and spot lights: how fine the shadows are, against 1 for others
+    /// that light as much of the picture. Less leaves more for others.
+    pub shadow_detail: f32,
 }
 
 impl Default for Light {
@@ -804,6 +807,7 @@ impl Default for Light {
             angle: 45.0,
             shadows: true,
             shadow_distance: 60.0,
+            shadow_detail: 1.0,
         }
     }
 }

@@ -959,6 +959,13 @@ impl StandardPart for VoxelWorlds {
         }
     }
 
+    fn shadow_stamp(&self, view_projection: Mat4, _view: &SceneView) -> Option<u64> {
+        let casts = |id| (self.worlds.values()).any(|w| w.shared == id && w.settings.shadows);
+        let shared = self.shared.values().filter(|s| casts(s.id));
+        let stamps = shared.map(|s| s.voxels.depth_stamp(view_projection.as_dmat4()));
+        Some(stamps.fold(0, u64::wrapping_add))
+    }
+
     fn casts_shadows(&self) -> bool {
         let there = self.shared.values().any(|s| s.voxels.chunk_count() > 0);
         there && self.worlds.values().any(|w| w.settings.shadows)

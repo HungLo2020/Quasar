@@ -316,6 +316,7 @@ impl ParticlePart {
                 model: Mat4::IDENTITY,
                 material,
                 casts_shadow: false,
+                pose: 0,
                 closed: false,
             };
             self.effects.push((at, placed));

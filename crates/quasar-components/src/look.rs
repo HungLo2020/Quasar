@@ -189,6 +189,32 @@ impl RenderScale {
     }
 }
 
+/// How fine shadows are and how much memory they take (a resource).
+///
+/// All lights share the memory. A lamp gets as much of it as it matters: one
+/// that is close and lights much of the picture has sharper shadows than one
+/// far away. If it isn't enough, shadows get coarser, and only then do the
+/// lamps that matter least go without.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShadowQuality {
+    /// The most pixels across one shadow map: a power of two from 512 to
+    /// 4096. A sun has three maps, a spot light one, a point light six.
+    pub size: u32,
+    /// The most graphics memory for all of them, in megabytes. It is only
+    /// taken when there are lights that need it.
+    pub memory: u32,
+}
+
+impl Default for ShadowQuality {
+    fn default() -> Self {
+        Self {
+            size: 2048,
+            memory: 96,
+        }
+    }
+}
+
 /// Draws the scene through a shader pack: a `pipeline.json` with its own
 /// shaders for the steps after the scene is drawn, such as sunlight, haze,
 /// glow or a drawn look. Changes to its files show at once.

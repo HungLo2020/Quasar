@@ -3,7 +3,7 @@ use crate::foliage_shapes::{PlantMesh, WHITE};
 use crate::lit_group::LitGroup;
 use crate::picture_array::{Pixels, picture_array};
 use crate::{FULL_LIGHTING_WGSL, Fog, Lighting, LitCamera3D, ShadowBinding, checked};
-use quasar_frame::{Gpu, GraphicsResult, RenderTarget, bind_entries};
+use quasar_frame::{DepthArea, Gpu, GraphicsResult, RenderTarget, bind_entries};
 use quasar_math::{Frustum, Mat4, Vec3};
 use quasar_terrain::{MAX_PLANTS, Plant};
 use std::collections::HashMap;
@@ -480,8 +480,8 @@ impl FoliageRenderer {
         };
         let (_, pipeline) = self.solid.as_ref().expect("made above");
         let groups = [&lights, &self.group(gpu, view, eye)];
-        let depth = target.depth.as_ref();
-        let commands = self.pass(gpu, &[Some(color)], depth, pipeline, groups, &seen);
+        let depth = target.depth.as_ref().map(DepthArea::from);
+        let commands = self.pass(gpu, &[Some(color)], depth.as_ref(), pipeline, groups, &seen);
         let mut stats = FoliageStats {
             draws: seen.len(),
             uploaded: self.uploaded,
@@ -494,12 +494,18 @@ impl FoliageRenderer {
         Ok(Some((commands, stats)))
     }
 
+    /// Whether [`draw_depth`](Self::draw_depth) draws anything with this
+    /// `view_projection` and `eye`.
+    pub fn casts_into(&self, view_projection: Mat4, eye: Vec3) -> bool {
+        !self.seen(view_projection, eye, true).is_empty()
+    }
+
     /// Draws only the depth of the kinds that cast shadows, as seen by a
     /// light. `eye` is where the scene is seen from.
     pub fn draw_depth(
         &mut self,
         gpu: &Gpu,
-        depth: &TextureView,
+        depth: impl Into<DepthArea>,
         view_projection: Mat4,
         eye: Vec3,
     ) -> GraphicsResult<Option<CommandBuffer>> {
@@ -525,7 +531,7 @@ impl FoliageRenderer {
         Ok(Some(self.pass(
             gpu,
             &[],
-            Some(depth),
+            Some(&depth.into()),
             pipeline,
             groups,
             &seen,
@@ -536,7 +542,7 @@ impl FoliageRenderer {
         &self,
         gpu: &Gpu,
         colors: &[Option<RenderPassColorAttachment<'_>>],
-        depth: Option<&TextureView>,
+        depth: Option<&DepthArea>,
         pipeline: &RenderPipeline,
         groups: [&BindGroup; 2],
         seen: &[(&Group, Range<u32>)],
@@ -546,8 +552,8 @@ impl FoliageRenderer {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("foliage"),
                 color_attachments: colors,
-                depth_stencil_attachment: depth.map(|view| RenderPassDepthStencilAttachment {
-                    view,
+                depth_stencil_attachment: depth.map(|to| RenderPassDepthStencilAttachment {
+                    view: &to.view,
                     depth_ops: Some(Operations {
                         load: LoadOp::Load,
                         store: StoreOp::Store,
@@ -556,6 +562,9 @@ impl FoliageRenderer {
                 }),
                 ..Default::default()
             });
+            if let Some(depth) = depth {
+                depth.limit(&mut pass);
+            }
             pass.set_pipeline(pipeline);
             for (i, group) in groups.into_iter().enumerate() {
                 pass.set_bind_group(i as u32, group, &[]);

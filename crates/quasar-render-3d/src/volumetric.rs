@@ -160,7 +160,7 @@ impl VolumetricFog {
         let shadow_records = buffer(
             gpu,
             "volumetric fog shadows",
-            &bytes([0.0f32; 28]),
+            &ShadowBinding::no_records_bytes(),
             BufferUsages::STORAGE,
         );
         let no_shadow = texture_2d(

@@ -1,10 +1,11 @@
 //! The depth-only pass, for shadow maps.
 use crate::batch::{Recorder, Runs};
 use crate::pipelines::PassKind;
-use crate::{PreparedVoxels, QuadIndices, VoxelRenderer, VoxelShading, VoxelStats};
-use quasar_frame::{Gpu, GraphicsResult, StagingBatch};
+use crate::{GridLook, PreparedVoxels, QuadIndices, VoxelRenderer, VoxelShading, VoxelStats};
+use quasar_frame::{DepthArea, Gpu, GraphicsResult, StagingBatch};
 use quasar_math::{DMat4, DVec3, Frustum};
 use quasar_voxel::Layer;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use vulkanic_gal::*;
 
 impl VoxelRenderer {
@@ -12,23 +13,56 @@ impl VoxelRenderer {
     /// render-3d [`quasar_render_3d::ShadowTarget::layer_view`]), with a world-space
     /// light `view_projection` and the frame's camera `origin`. It doesn't
     /// look at textures: cutout faces cast the shadow of the whole face.
+    ///
+    /// `clear` empties all of the texture first, also if `depth` is only an
+    /// area of it.
     pub fn prepare_depth(
         &mut self,
         gpu: &Gpu,
-        depth: &TextureView,
+        depth: impl Into<DepthArea>,
         view_projection: DMat4,
         origin: DVec3,
         clear: bool,
     ) -> GraphicsResult<PreparedVoxels> {
+        let depth = depth.into();
         self.prepare_with(gpu, |this| {
-            this.prepare_depth_inner(gpu, depth, view_projection, origin, clear)
+            this.prepare_depth_inner(gpu, &depth, view_projection, origin, clear)
         })
+    }
+
+    /// Stands for all that [`prepare_depth`](Self::prepare_depth) draws with
+    /// this `view_projection`: as long as it is the same, that looks the same.
+    /// 0 if there is nothing.
+    pub fn depth_stamp(&self, view_projection: DMat4) -> u64 {
+        let models = self.grid_matrices(DVec3::ZERO);
+        let frustum = Frustum::new(view_projection.as_mat4());
+        let mut stamp = 0u64;
+        for data in self.chunks.values() {
+            let Some((min, max)) = data.casts else {
+                continue;
+            };
+            let grid = self.instance_grid(data.instance) as usize;
+            let casts = |look: GridLook| look.casts_shadows;
+            let look = self.grid_slots[grid].and_then(|s| s.look);
+            if !look.is_none_or(casts) || !frustum.sees_box_in(&models[grid], min, max) {
+                continue;
+            }
+            let mut one = DefaultHasher::new();
+            data.version.hash(&mut one);
+            models[grid]
+                .to_cols_array()
+                .map(f32::to_bits)
+                .hash(&mut one);
+            // In any order.
+            stamp = stamp.wrapping_add(one.finish() | 1);
+        }
+        stamp
     }
 
     fn prepare_depth_inner(
         &mut self,
         gpu: &Gpu,
-        depth: &TextureView,
+        depth: &DepthArea,
         view_projection: DMat4,
         origin: DVec3,
         clear: bool,
@@ -80,7 +114,7 @@ impl VoxelRenderer {
                 label: Some("voxel depth"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                    view: depth,
+                    view: &depth.view,
                     depth_ops: Some(Operations {
                         load: if clear {
                             LoadOp::Clear(1.0)
@@ -93,6 +127,7 @@ impl VoxelRenderer {
                 }),
                 ..Default::default()
             });
+            depth.limit(&mut pass);
             let mut recorder = Recorder::new(&mut pass);
             for (run, group) in runs.runs.iter().zip(&groups) {
                 let pipeline = &self.pipelines[&(run.stream, PassKind::Depth)];

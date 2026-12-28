@@ -264,21 +264,47 @@ easiest to turn lights in the [editor](editor.md), or in code with `looking_at`.
 | `angle` | `45` | Full angle of a spot's cone, in degrees |
 | `shadows` | `true` | Whether the light casts shadows |
 | `shadow_distance` | `60` | How far from the camera a sun's shadows are drawn |
+| `shadow_detail` | `1` | How [sharp](#shadows) a lamp's shadows are, compared with others that light as much of the picture |
 
-A scene with no lights and no `Sky` gets a default sun. At most 32 lights are
+A scene with no lights and no `Sky` gets a default sun. At most 128 lights are
 drawn: suns first, then those nearest to the camera.
 
 ## Shadows
 
-Lights cast shadows unless you set `shadows` to `false`. All lights share 16
-shadow maps per frame. A sun uses three, a spotlight one and a point light six,
-so two shadowed point lights take most of the budget. Suns are served first,
-then the lights nearest to the camera.
+Lights cast shadows unless you set `shadows` to `false`. A town with a hundred
+lamps can have them all: their shadow maps share one texture, and a map is only
+drawn again when its lamp or something in its light moves.
 
-If shadows are missing or slow, turn them off on small lights first. If a sun's
-shadows look blurry, lower `shadow_distance`: the same maps then cover less
-ground. Shadow maps are 2048 pixels wide while a frame uses six or fewer, and
-1024 above that.
+![The Courtyard at night with 30 lanterns, all with shadows](assets/many-shadows.jpg)
+
+How sharp a lamp's shadows are depends on how much of the picture it lights, so
+near lamps get more pixels than distant ones. Set `shadow_detail` to change that
+for a single lamp, for example 2 for the one over the table where people play cards.
+
+`ShadowQuality` sets the limits for all lights together. It is a good choice for
+a game's graphics options:
+
+```rust
+use quasar::components::ShadowQuality;
+
+app.insert_resource(ShadowQuality { size: 1024, memory: 32 });
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `size` | `2048` | Width of the largest maps in pixels, from 512 to 4096. A sun has three of them, a spotlight one map, a point light six |
+| `memory` | `96` | Graphics memory for all maps, in MB. It is only taken when lights need it |
+
+If the memory is too small, shadows get coarser, distant ones first. Only when they
+can't get any coarser do the least important lamps lose theirs.
+
+When shadows are slow or blurry:
+
+- Shorten the `range` of lamps. Fewer things are in their light, and the same
+  pixels cover less ground.
+- Lower a sun's `shadow_distance` if its shadows look blurry.
+- Turn `shadows` off for lamps next to which everything moves all the time,
+  such as one that hangs in a crowd. A spotlight costs a sixth of a point light.
 
 ## Fog, bloom and color
 

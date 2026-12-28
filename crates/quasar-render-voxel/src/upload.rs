@@ -37,9 +37,13 @@ pub(crate) struct ChunkData {
     pub(crate) placement: ChunkPlacement,
     /// The placement's origin, counted from the middle of its region.
     corner: Vec3,
-    instance: u32,
+    pub(crate) instance: u32,
     /// Those of other [`user`](EncodedLayer::user) values.
     more_instances: Vec<u32>,
+    /// The box around all that isn't see-through, in voxels of the grid.
+    pub(crate) casts: Option<(Vec3, Vec3)>,
+    /// Another number each time that it is uploaded.
+    pub(crate) version: u64,
     allocations: Vec<(u8, PageAllocation)>,
     /// Copies of the chunk's records in the draw list, so that passes in
     /// the game's order find them with one lookup.
@@ -225,6 +229,8 @@ impl VoxelRenderer {
             corner,
             instance,
             more_instances: Vec::new(),
+            casts: None,
+            version: 0,
             allocations: Vec::new(),
             records: Vec::new(),
             classes: Vec::new(),
@@ -275,6 +281,15 @@ impl VoxelRenderer {
             r.first_cluster += first;
             self.draws.insert(*r);
         }
+        let casts = data
+            .records
+            .iter()
+            .filter(|r| r.key.layer != Layer::Translucent);
+        data.casts = casts.fold(None, |all, r| {
+            let (min, max) = all.unwrap_or((r.min, r.max));
+            Some((min.min(r.min), max.max(r.max)))
+        });
+        data.version = self.draw_version;
         data.records.sort_unstable_by_key(listed_order);
         for (first, r) in (0..).zip(&data.records) {
             let code = class_code(r.key.layer, r.key.variant);

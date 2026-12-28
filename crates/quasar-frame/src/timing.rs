@@ -186,6 +186,12 @@ impl GpuSteps {
         self.0.is_some()
     }
 
+    /// Whether this frame's steps have their picture taken. Draw what you kept
+    /// from earlier frames again then, so that it is among them.
+    pub fn takes_pictures(&self) -> bool {
+        self.pictures().is_some()
+    }
+
     /// Marks where a step begins, for [`Self::end`].
     pub fn start(&self, commands: &[CommandBuffer]) -> StepStart {
         StepStart {

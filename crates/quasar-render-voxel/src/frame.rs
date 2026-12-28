@@ -188,10 +188,9 @@ impl VoxelRenderer {
                     self.config.max_lights,
                     &options,
                 )?;
-                let shadows = shadow.map_or_else(
-                    || f32_bytes([0.0f32; 28]),
-                    |s| s.records_bytes_rebased(origin.to_array()),
-                );
+                let shadows = shadow.map_or_else(ShadowBinding::no_records_bytes, |s| {
+                    s.records_bytes_rebased(origin.to_array())
+                });
                 (lights, shadows)
             }
             // No scene lights: the header still carries fog and toon bands.
@@ -207,7 +206,7 @@ impl VoxelRenderer {
                     self.config.max_lights,
                     &options,
                 )?,
-                f32_bytes([0.0f32; 28]),
+                ShadowBinding::no_records_bytes(),
             ),
         };
         let model = shading.model.code();

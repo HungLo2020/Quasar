@@ -436,7 +436,7 @@ pub fn screenshot(app: &mut App, size: (u32, u32)) -> Result<Vec<u8>, String> {
 type FeatureFactory = Arc<dyn Fn(&Gpu, &mut Composer) -> GraphicsResult<()> + Send + Sync>;
 
 /// Most lights a frame is drawn with: sunlight, then the nearest.
-const MAX_LIGHTS: usize = 32;
+const MAX_LIGHTS: usize = 128;
 
 /// Where Quasar's `objects` part is among the [`StandardParts`]. Of what is
 /// equally far on one layer, sprites are in front of tile maps and particles
@@ -828,15 +828,15 @@ mod tests {
             position: [x, 0.0, 0.0],
             direction: [0.0, -1.0, 0.0],
         };
-        let mut lights: Vec<_> = (0..40).map(|i| at(i as f32, LightKind::Point)).collect();
+        let mut lights: Vec<_> = (0..140).map(|i| at(i as f32, LightKind::Point)).collect();
         lights.push(at(1000.0, LightKind::Directional));
         let frame = StandardFrame {
             lights,
             ..Default::default()
         };
-        let kept = lights_of(Some(&frame), Vec3::X * 39.0);
+        let kept = lights_of(Some(&frame), Vec3::X * 139.0);
         let kept: Vec<f32> = kept.iter().map(|l| l.position[0]).collect();
-        let wanted = (9..40).map(|x| x as f32).chain([1000.0]);
+        let wanted = (13..140).map(|x| x as f32).chain([1000.0]);
         assert_eq!(kept, wanted.collect::<Vec<_>>());
     }
 }
