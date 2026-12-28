@@ -238,6 +238,16 @@ A clip is converted once, when the model loads, and then costs as much as any
 other. If a name is wrong, or a bone hangs on another one than its counterpart
 does, the error says which.
 
+### How much memory clips take
+
+Clips are made smaller when a model loads: keys that the others already say are
+left out, and the rest take less room. A recorded clip of 60 bones shrinks from
+400 to about 65 KB. No bone is further off than a 2000th of the model's
+size, which is a millimetre for a person.
+
+To change that, write a `.model.json` file with `"model"` and `"clip_error"`.
+`0.002` allows four times as much, and `0` keeps the clips as they are.
+
 ### Clips that walk
 
 Some clips move the whole model along while it walks, called root motion. By
@@ -561,7 +571,8 @@ With the feature `model`, `quasar_animation::model` converts what
 - `node_local_matrices` is for models made of rigid parts without a skin.
 
 To pose a skeleton from many clips quickly, look up the bones once with
-`Skeleton::bind` and use `SkeletonClip::apply`.
+`Skeleton::bind` and use `SkeletonClip::apply`. `Skeleton::pack` (feature `math`)
+does the same, but the clip [takes less memory](#how-much-memory-clips-take).
 
 With the feature `math`, `Skeleton::change` does what `MovesBone` does. It takes
 a list of `BoneStep`s and changes a pose in that order:

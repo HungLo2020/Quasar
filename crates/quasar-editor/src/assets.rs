@@ -1,5 +1,5 @@
 //! The asset browser: files under an asset root, as the paths scenes use.
-use quasar_assets::model::MODEL_FILE;
+use quasar_assets::MODEL_FILE;
 use quasar_assets::{AssetFiles, AssetPath};
 use std::path::{Path, PathBuf};
 

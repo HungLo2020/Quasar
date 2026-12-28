@@ -1,4 +1,5 @@
 //! Renderer-neutral model data and bounded texture preparation. No scene identity or GAL.
+pub use crate::MODEL_FILE;
 use crate::{Asset, AssetError, AssetErrorKind, AssetPath};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelVertex {
@@ -339,10 +340,6 @@ pub struct Model3D {
     pub missing_images: Vec<(String, String)>,
     pub dependencies: Vec<AssetPath>,
 }
-/// How the name of a file ends that says more about a model: a JSON object
-/// whose `model` is the path of the glTF file. What else is in it is for
-/// others, such as `quasar_animation::model::ModelFile`.
-pub const MODEL_FILE: &str = ".model.json";
 
 impl Model3D {
     /// Reads the glTF model at `path`, also if it lacks some of its pictures

@@ -49,6 +49,10 @@ impl<T> Handle<T> {
     pub fn id(&self) -> AssetId {
         self.id
     }
+    /// The asset itself, if neither another handle nor a server has it.
+    pub fn into_inner(self) -> Option<T> {
+        Arc::into_inner(self.value)
+    }
     pub fn path(&self) -> &AssetPath {
         &self.path
     }

@@ -43,6 +43,8 @@ mod clip_set;
 mod error;
 #[cfg(feature = "model")]
 pub mod model;
+#[cfg(feature = "math")]
+mod pack;
 mod pose;
 #[cfg(feature = "math")]
 mod posing;

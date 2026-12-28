@@ -105,6 +105,7 @@ fn main() {
     {
         bones();
         blends();
+        packed();
     }
 }
 
@@ -189,4 +190,100 @@ fn blends() {
     }
     let each = start.elapsed().as_secs_f64() * 1e6 / f64::from(TIMES);
     println!("weights of 6 clips along 2 parameters: {each:.3} us");
+}
+
+/// Clips of a skeleton with 60 bones, as recorded 30 times a second, and
+/// packed.
+#[cfg(feature = "math")]
+fn packed() {
+    use quasar_animation::{Bone, Skeleton, Transform};
+    let bones = (0..60)
+        .map(|i| {
+            let parent = match i {
+                0 => None,
+                12 | 24 => Some(11),
+                36 | 48 => Some(0),
+                i => Some(i - 1),
+            };
+            let translation = [0.0, 0.1, 0.0];
+            let rest = Transform {
+                translation,
+                ..Transform::default()
+            };
+            Bone::new(format!("bone{i}"), parent, rest).unwrap()
+        })
+        .collect();
+    let skeleton = Skeleton::new(bones).unwrap();
+    let turn = |bone: usize, key: usize| {
+        // Two swings for every bone, at different times, and a little shaking.
+        let angle = |speed: f32| (key as f32 / 30.0 * speed + bone as f32).sin();
+        let (x, y) = (0.3 * angle(6.3), 0.05 * angle(12.6) + 0.002 * angle(40.0));
+        let turn = [x.sin(), y.sin(), 0.0, 1.0];
+        let length = turn.iter().map(|v| v * v).sum::<f32>().sqrt();
+        Value::Quat(turn.map(|v| v / length))
+    };
+    let clips: Vec<Clip> = (0..100)
+        .map(|clip| {
+            let tracks = (0..60).flat_map(|bone| {
+                let keys = 0..=90;
+                let at = |key: usize| key as f32 / 30.0;
+                let turns = keys
+                    .clone()
+                    .map(|k| Keyframe::new(at(k), turn(bone + clip, k)));
+                // Exporters write these for every bone too.
+                let still = Value::Vec3([0.0, 0.1, 0.0]);
+                let places = keys.clone().map(|k| Keyframe::new(at(k), still));
+                let sizes = keys.map(|k| Keyframe::new(at(k), Value::Vec3([1.0; 3])));
+                let track = |part: &str, keys| {
+                    Track::new(
+                        format!("bone.bone{bone}.{part}"),
+                        Interpolation::Linear,
+                        keys,
+                    )
+                };
+                [
+                    track("rotation", turns.collect()).unwrap(),
+                    track("translation", places.collect()).unwrap(),
+                    track("scale", sizes.collect()).unwrap(),
+                ]
+            });
+            Clip::new(format!("clip{clip}"), 3.0, tracks.collect(), vec![]).unwrap()
+        })
+        .collect();
+    let exact: Vec<_> = clips.iter().map(|c| skeleton.bind(c)).collect();
+    println!("100 clips of 60 bones and 3 seconds:");
+    for error in [0.0, 0.0001, Skeleton::PACKED_ERROR, 0.002] {
+        let start = Instant::now();
+        let packed: Vec<_> = clips.iter().map(|c| skeleton.pack(c, error)).collect();
+        let load = start.elapsed().as_secs_f64() * 1e3 / 100.0;
+        let bytes: usize = packed.iter().map(|c| c.bytes()).sum();
+        let mut pose = skeleton.rest_pose();
+        let start = Instant::now();
+        const ROUNDS: usize = 200;
+        for i in 0..ROUNDS {
+            for clip in &packed {
+                clip.apply(i as f32 / ROUNDS as f32 * 3.0, &mut pose);
+                black_box(&pose);
+            }
+        }
+        let sample = start.elapsed().as_secs_f64() * 1e6 / (ROUNDS * packed.len()) as f64;
+        let mut most = 0.0f32;
+        for (packed, exact) in packed.iter().zip(&exact).take(10) {
+            for step in 0..500 {
+                let time = step as f32 / 500.0 * 3.0;
+                let mut poses = [skeleton.rest_pose(), skeleton.rest_pose()];
+                packed.apply(time, &mut poses[0]);
+                exact.apply(time, &mut poses[1]);
+                let [a, b] = poses.map(|p| skeleton.places(&p));
+                for (a, b) in a.iter().zip(&b) {
+                    most = most.max(a.translation.distance(b.translation));
+                }
+            }
+        }
+        println!(
+            "  error {error}: {:.1} MB, packing {load:.2} ms a clip, a pose {sample:.2} us, furthest off {:.2} mm of 2.4 m",
+            bytes as f64 / 1e6,
+            most * 1000.0,
+        );
+    }
 }

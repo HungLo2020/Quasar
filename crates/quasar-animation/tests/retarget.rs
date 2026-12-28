@@ -1,3 +1,4 @@
+#![cfg(feature = "math")]
 //! Two figures of different build that share clips.
 use quasar_animation::{
     Bone, BoneMap, Clip, Interpolation, Keyframe, Marker, MovedBones, Retarget, Skeleton,

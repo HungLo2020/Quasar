@@ -33,7 +33,7 @@ type Matrix = [[f32; 4]; 4];
 
 /// A loaded model file.
 pub struct SceneModel {
-    data: Handle<Model3D>,
+    data: Model3D,
     /// None for a file without any nodes.
     rig: Option<ModelRig>,
     clips: Vec<SkeletonClip>,
@@ -67,8 +67,9 @@ fn eased(weight: f32) -> f32 {
 impl SceneModel {
     /// `shared` are the clips of other models, with their bones.
     fn new(
-        data: Handle<Model3D>,
+        mut data: Model3D,
         shared: &[(Handle<Model3D>, SharedClips)],
+        clip_error: f32,
     ) -> Result<Self, String> {
         let rig = match data.nodes.is_empty() {
             true => None,
@@ -82,15 +83,17 @@ impl SceneModel {
             };
             let clip = clip_from_model(&data, i)
                 .map_err(|e| format!("animation {:?}: {e}", source.name))?;
-            clips.push(rig.skeleton().bind(&clip));
+            clips.push(rig.skeleton().pack(&clip, clip_error));
         }
+        // They are in `clips` now.
+        data.animations = Vec::new();
         for (other, about) in shared {
             let failed = |e| format!("the clips from {}: {e}", about.from);
             let Some(rig) = &rig else { break };
             for clip in rig.clips_of(other, &about.map).map_err(failed)? {
                 // Its own come first.
                 if !clips.iter().any(|c| c.name() == clip.name()) {
-                    clips.push(rig.skeleton().bind(&clip));
+                    clips.push(rig.skeleton().pack(&clip, clip_error));
                 }
             }
         }
@@ -104,7 +107,8 @@ impl SceneModel {
         Ok(model)
     }
 
-    /// The model's geometry, nodes and skins.
+    /// The model's geometry, nodes and skins. Its animations are in
+    /// [`clips`](Self::clips) only.
     pub fn data(&self) -> &Model3D {
         &self.data
     }
@@ -406,6 +410,7 @@ fn load(files: &AssetFiles, path: &str) -> Result<Arc<SceneModel>, String> {
 fn read(files: &AssetFiles, path: &str) -> Result<SceneModel, String> {
     let why = |e: quasar_assets::AssetError| e.message().to_owned();
     let model = Model3D::read(files, path).map_err(why)?;
+    let model = model.into_inner().ok_or("something else holds it")?;
     let mut about = ModelFile::default();
     if path.ends_with(MODEL_FILE) {
         let text = files.read_text(path).map_err(why)?;
@@ -418,7 +423,8 @@ fn read(files: &AssetFiles, path: &str) -> Result<SceneModel, String> {
             shared,
         ))
     });
-    SceneModel::new(model, &shared.collect::<Result<Vec<_>, String>>()?)
+    let shared = shared.collect::<Result<Vec<_>, String>>()?;
+    SceneModel::new(model, &shared, about.clip_error)
 }
 
 /// Where `animation` is after it was watched for `seconds`, for a tool.

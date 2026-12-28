@@ -77,3 +77,8 @@ pub use zip_source::ZipSource;
 
 pub(crate) use loader::ErasedLoader;
 pub(crate) use source::SharedSource;
+
+/// How the name of a file ends that says more about a model: a JSON object
+/// whose `model` is the path of the glTF file. What else is in it is for
+/// others, such as `quasar_animation::model::ModelFile`.
+pub const MODEL_FILE: &str = ".model.json";

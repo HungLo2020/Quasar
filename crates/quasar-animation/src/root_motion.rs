@@ -1,4 +1,5 @@
 //! Clips that walk away: what they move the whole model by.
+use crate::skeleton::Moment;
 use crate::{Skeleton, SkeletonClip, SkeletonPose, Transform};
 use quasar_math::{Affine3A, Quat, Vec3};
 
@@ -152,12 +153,13 @@ impl SkeletonClip {
     /// Where `bone` is at `time`, in the skeleton's space.
     fn place(&self, skeleton: &Skeleton, bone: usize, time: f32) -> Affine3A {
         let mut place = Affine3A::IDENTITY;
+        let moment = Moment::new(&self.times, time);
         let above = |b: &usize| skeleton.bones()[*b].parent;
         for bone in std::iter::successors(Some(bone), above) {
             let mut local = skeleton.bones()[bone].rest;
             let first = self.tracks.partition_point(|t| t.bone < bone);
             for track in self.tracks[first..].iter().take_while(|t| t.bone == bone) {
-                track.apply(time, &mut local);
+                track.apply(moment, &mut local);
             }
             let (translation, rotation, scale) = local.to_glam();
             place = Affine3A::from_scale_rotation_translation(scale, rotation, translation) * place;

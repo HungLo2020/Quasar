@@ -128,3 +128,12 @@ fn rigid_rigs_animate_through_node_local_matrices() {
     assert_eq!(node_bone_name(&model, tip), "tip");
     let _ = Value::Float(0.0);
 }
+
+#[test]
+#[cfg(all(feature = "serde", feature = "math"))]
+fn a_model_file_says_how_exact_its_clips_are() {
+    let read = |json| serde_json::from_str::<ModelFile>(json).unwrap().clip_error;
+    let usual = quasar_animation::Skeleton::PACKED_ERROR;
+    assert_eq!(read(r#"{ "model": "hero.glb" }"#), usual);
+    assert_eq!(read(r#"{ "model": "hero.glb", "clip_error": 0 }"#), 0.0);
+}

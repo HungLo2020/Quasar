@@ -1,6 +1,9 @@
 use crate::error::finite;
+#[cfg(feature = "math")]
+use crate::pack::PackedKeys;
 use crate::{AnimationError, AnimationResult, Clip, Pose, Track, Value};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 pub const BONE_TRANSLATION_SUFFIX: &str = "translation";
 pub const BONE_ROTATION_SUFFIX: &str = "rotation";
@@ -201,6 +204,7 @@ impl Skeleton {
         SkeletonClip {
             name: clip.name().to_owned(),
             duration: clip.duration(),
+            times: [].into(),
             tracks,
         }
     }
@@ -216,7 +220,7 @@ impl Skeleton {
         Some(BoneTrack {
             bone: self.find(name)?,
             part,
-            track: track.clone(),
+            keys: Keys::Exact(track.clone()),
         })
     }
 
@@ -249,8 +253,30 @@ impl Skeleton {
     }
 }
 
+/// A time in a clip, looked up once for all of its tracks.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(feature = "math"), expect(dead_code))]
+pub(crate) struct Moment<'a> {
+    pub time: f32,
+    /// All times that packed tracks have keys at.
+    pub times: &'a [f32],
+    /// The last of them that isn't later.
+    pub index: usize,
+}
+
+impl<'a> Moment<'a> {
+    pub(crate) fn new(times: &'a [f32], time: f32) -> Self {
+        let after = times.partition_point(|t| *t <= time);
+        Self {
+            time,
+            times,
+            index: after.saturating_sub(1),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Part {
+pub(crate) enum Part {
     Translation,
     Rotation,
     Scale,
@@ -259,13 +285,25 @@ enum Part {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct BoneTrack {
     pub(crate) bone: usize,
-    part: Part,
-    track: Track,
+    pub(crate) part: Part,
+    keys: Keys,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Keys {
+    Exact(Track),
+    #[cfg(feature = "math")]
+    Packed(PackedKeys),
 }
 
 impl BoneTrack {
-    pub(crate) fn apply(&self, time: f32, bone: &mut Transform) {
-        match (self.part, self.track.sample(time)) {
+    pub(crate) fn apply(&self, moment: Moment<'_>, bone: &mut Transform) {
+        let value = match &self.keys {
+            Keys::Exact(track) => track.sample(moment.time),
+            #[cfg(feature = "math")]
+            Keys::Packed(keys) => keys.sample(moment),
+        };
+        match (self.part, value) {
             (Part::Translation, Value::Vec3(v)) => bone.translation = v,
             (Part::Rotation, Value::Quat(v)) => bone.rotation = v,
             (Part::Scale, Value::Vec3(v)) => bone.scale = v,
@@ -274,11 +312,52 @@ impl BoneTrack {
     }
 }
 
-/// A [`Clip`] for one [`Skeleton`], from [`Skeleton::bind`].
+#[cfg(feature = "math")]
+impl BoneTrack {
+    pub(crate) fn exact(&self) -> Option<&Track> {
+        match &self.keys {
+            Keys::Exact(track) => Some(track),
+            Keys::Packed(_) => None,
+        }
+    }
+
+    pub(crate) fn packed(&self) -> Option<&PackedKeys> {
+        match &self.keys {
+            Keys::Exact(_) => None,
+            Keys::Packed(keys) => Some(keys),
+        }
+    }
+
+    pub(crate) fn packed_mut(&mut self) -> Option<&mut PackedKeys> {
+        match &mut self.keys {
+            Keys::Exact(_) => None,
+            Keys::Packed(keys) => Some(keys),
+        }
+    }
+
+    /// Takes what `thin` makes of a track that isn't packed.
+    pub(crate) fn thin(&mut self, thin: impl FnOnce(&Track) -> Option<Track>) {
+        if let Some(thinned) = self.exact().and_then(thin) {
+            self.keys = Keys::Exact(thinned);
+        }
+    }
+
+    /// Takes what `pack` makes of the track, if that is something.
+    pub(crate) fn pack(&mut self, pack: impl FnOnce(&Track) -> Option<PackedKeys>) {
+        if let Some(packed) = self.exact().and_then(pack) {
+            self.keys = Keys::Packed(packed);
+        }
+    }
+}
+
+/// A [`Clip`] for one [`Skeleton`], from [`Skeleton::bind`] or, smaller, from
+/// [`Skeleton::pack`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkeletonClip {
     name: String,
     duration: f32,
+    /// Those that its packed tracks have keys at.
+    pub(crate) times: Arc<[f32]>,
     /// By bone.
     pub(crate) tracks: Vec<BoneTrack>,
 }
@@ -301,8 +380,9 @@ impl SkeletonClip {
     /// Puts the bones it moves where they are at `time`, and leaves the
     /// others. `pose` belongs to the same skeleton.
     pub fn apply(&self, time: f32, pose: &mut SkeletonPose) {
+        let moment = Moment::new(&self.times, time);
         for track in &self.tracks {
-            track.apply(time, &mut pose.bones[track.bone]);
+            track.apply(moment, &mut pose.bones[track.bone]);
         }
     }
 }

@@ -348,11 +348,31 @@ pub fn node_local_matrices(model: &Model3D, pose: &Pose) -> Vec<[[f32; 4]; 4]> {
 /// }
 /// ```
 #[cfg(all(feature = "math", feature = "serde"))]
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModelFile {
     pub model: String,
     #[serde(default)]
     pub clips: Vec<SharedClips>,
+    /// How far off a bone may be so that clips take less memory, as a share of
+    /// the model's size: see [`Skeleton::pack`]. 0 keeps them exact.
+    #[serde(default = "packed_error")]
+    pub clip_error: f32,
+}
+
+#[cfg(all(feature = "math", feature = "serde"))]
+fn packed_error() -> f32 {
+    Skeleton::PACKED_ERROR
+}
+
+#[cfg(all(feature = "math", feature = "serde"))]
+impl Default for ModelFile {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            clips: Vec::new(),
+            clip_error: packed_error(),
+        }
+    }
 }
 
 /// The clips that a [`ModelFile`] takes from another model.
