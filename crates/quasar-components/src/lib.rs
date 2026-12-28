@@ -136,8 +136,8 @@ pub use level::{InLevel, KeepsAwake, Level, LevelCommands, Levels, Resting, View
 pub use light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};
 pub use liquid::{Floats, InLiquid, LiquidTouched};
 pub use look::{
-    EdgeSmoothing, Fog, Look, LookQuality, PackValue, RenderScale, ShaderPack, ShadowQuality,
-    ToneCurve,
+    EdgeSmoothing, Fog, Look, LookQuality, MeshDetail, PackValue, RenderScale, ShaderPack,
+    ShadowQuality, ToneCurve,
 };
 pub use material::{
     BouncedLight, Lighting3d, Material, MaterialFile, ReflectionProbe, ReflectionRefresh,
@@ -295,6 +295,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<RenderScale>()
             .register_resource::<ShadowQuality>()
             .with_default::<ShadowQuality>()
+            .register_resource::<MeshDetail>()
+            .with_default::<MeshDetail>()
             .register_component::<Light>()
             .with_default::<Light>()
             .register_component::<Lighting2d>()

@@ -1,4 +1,5 @@
 //! The built-in part `foliage`: what grows on landscapes.
+use super::objects::scale_of;
 use super::pictures::Problems;
 use super::{FOLIAGE_ORDER, SceneView, StandardPart, StandardParts, Step, StepContext};
 use quasar_assets::model::ModelAlpha;
@@ -226,8 +227,16 @@ pub(super) struct FoliagePart {
     problems: Problems,
 }
 
-/// A model as a plant, with its pictures added to `pictures`.
-fn plant_of(model: &SceneModel, pictures: &mut Vec<(u32, u32, Vec<u8>)>) -> PlantMesh {
+/// A model as a plant that is seen up to `distance`, near and from afar, with
+/// its pictures added to `pictures`.
+fn plant_of(
+    model: &SceneModel,
+    distance: f32,
+    pictures: &mut Vec<(u32, u32, Vec<u8>)>,
+) -> [PlantMesh; 2] {
+    // The most that nobody sees where the second mesh begins: a pixel, 1080
+    // of them high, with a view of 60 degrees.
+    let most = distance * PlantLook::FINE / 935.0;
     let data = model.data();
     let mut layers: BTreeMap<usize, usize> = BTreeMap::new();
     let whole: Vec<(usize, Mat4)> = if data.instances.is_empty() {
@@ -249,7 +258,8 @@ fn plant_of(model: &SceneModel, pictures: &mut Vec<(u32, u32, Vec<u8>)>) -> Plan
         };
         points.push(primitive.vertices.iter().map(of).collect::<Vec<_>>());
     }
-    let parts: Vec<PlantPart<'_>> = whole
+    let mut far = Vec::with_capacity(whole.len());
+    let near: Vec<PlantPart<'_>> = whole
         .iter()
         .zip(&points)
         .map(|((p, place), points)| {
@@ -271,17 +281,27 @@ fn plant_of(model: &SceneModel, pictures: &mut Vec<(u32, u32, Vec<u8>)>) -> Plan
                 // Whatever its picture says, it has no holes.
                 color[3] = 1e6;
             }
-            PlantPart {
+            let part = PlantPart {
                 points,
                 colors: primitive.colors.as_deref(),
                 indices: &primitive.indices,
                 color,
                 picture,
                 place: *place,
-            }
+            };
+            let most = most / scale_of(*place).max(1e-6);
+            let level = primitive.levels.iter().rfind(|l| l.error <= most);
+            let indices = level.map_or(part.indices, |l| &l.indices);
+            far.push(PlantPart { indices, ..part });
+            part
         })
         .collect();
-    PlantMesh::from_parts(&parts)
+    let is_simpler = far
+        .iter()
+        .zip(&near)
+        .any(|(far, near)| far.indices.len() < near.indices.len());
+    let far = if is_simpler { far } else { Vec::new() };
+    [PlantMesh::from_parts(&near), PlantMesh::from_parts(&far)]
 }
 
 impl FoliagePart {
@@ -314,7 +334,7 @@ impl FoliagePart {
         for kind in &kinds.plants {
             let meshes = match &kind.shape {
                 PlantShape::Model(path) => match self.models.get(path) {
-                    Ok(model) => [plant_of(&model, &mut pictures), PlantMesh::default()],
+                    Ok(model) => plant_of(&model, kind.distance, &mut pictures),
                     Err(e) => {
                         one.wrong.push(format!("{path}: {e}"));
                         one.missing.push(path.clone());
@@ -442,6 +462,7 @@ impl StandardPart for FoliagePart {
                     if let Some((commands, stats)) = drawn {
                         ctx.submit(commands);
                         ctx.count(stats.draws as u64, stats.uploaded as u64);
+                        ctx.count_triangles(stats.triangles as u64);
                         sum.plants += stats.plants;
                         sum.triangles += stats.triangles;
                         sum.draws += stats.draws;

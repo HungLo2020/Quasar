@@ -114,6 +114,7 @@ pub struct ShadowView<'a> {
 pub struct ShadowStats {
     pub maps: usize,
     pub draws: usize,
+    pub triangles: usize,
     pub uniform_upload_bytes: usize,
     pub allocated_depth_bytes: u64,
 }
@@ -425,6 +426,7 @@ impl ShadowRenderState3D {
                     return Err(error("shadow caster budget exceeded"));
                 }
                 work.draws += one.draws();
+                stats.triangles += one.triangles();
                 gathered.push(one);
                 let whole = (layer, [0., 0., 1.], self.config.resolution);
                 records.push(record(

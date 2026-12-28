@@ -15,8 +15,6 @@ use vulkanic_gal::*;
 /// The bytes of a point of a mesh, and of a plant.
 const POINT: u64 = 56;
 const PLANT: u64 = 28;
-/// The part of how far a kind is seen, up to which it is drawn finely.
-const FINE: f32 = 0.22;
 
 /// A kind of plant as the renderer needs it.
 #[derive(Clone, Debug, Default)]
@@ -30,6 +28,11 @@ pub struct PlantLook {
     pub wind: f32,
     pub distance: f32,
     pub shadows: bool,
+}
+
+impl PlantLook {
+    /// The part of [`Self::distance`] up to which its first mesh is drawn.
+    pub const FINE: f32 = 0.22;
 }
 
 /// How much there is of a kind this frame.
@@ -358,7 +361,7 @@ impl FoliageRenderer {
             if !seen.sees_box(group.min, group.max) {
                 continue;
             }
-            let fine = away < far * FINE;
+            let fine = away < far * PlantLook::FINE;
             out.push((away, group, kind.indices[usize::from(!fine)].clone()));
         }
         // What is near hides what is behind it.

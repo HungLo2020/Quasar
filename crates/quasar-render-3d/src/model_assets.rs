@@ -149,6 +149,9 @@ impl Default for ModelUploadOptions {
 }
 struct Primitive {
     mesh: Mesh,
+    /// Simpler versions of it, and how far each is off.
+    levels: Vec<Mesh>,
+    errors: Vec<f32>,
     material: SurfaceMaterial,
 }
 /// Errors about anything in `m` that classic shading can't show exactly.
@@ -221,7 +224,11 @@ impl UploadedModel {
                     p.vertices
                         .len()
                         .checked_mul(48)
-                        .and_then(|n| n.checked_add(p.indices.len().checked_mul(4)?))
+                        .and_then(|n| {
+                            let levels = p.levels.iter().map(|l| l.indices.len());
+                            let indices = p.indices.len() + levels.sum::<usize>();
+                            n.checked_add(indices.checked_mul(4)?)
+                        })
                         .ok_or_else(|| error("mesh byte overflow"))?,
                 )
                 .ok_or_else(|| error("mesh byte overflow"))?;
@@ -430,7 +437,14 @@ impl UploadedModel {
                 } else {
                     MeshFacePolicy::SingleSided
                 });
-                result.primitives.push(Primitive { mesh, material });
+                let levels = p.levels.iter();
+                let levels = levels.map(|l| mesh.with_indices(gal, &l.indices));
+                result.primitives.push(Primitive {
+                    levels: levels.collect::<GraphicsResult<_>>()?,
+                    errors: p.levels.iter().map(|l| l.error).collect(),
+                    mesh,
+                    material,
+                });
             }
             Ok(())
         })();
@@ -454,6 +468,19 @@ impl UploadedModel {
             model,
             material: p.material.clone(),
         })
+    }
+    /// How far each simpler version of a primitive is off, in its own units
+    /// ([`ModelPrimitive::levels`]), for [`pick_level`].
+    pub fn level_errors(&self, index: usize) -> &[f32] {
+        self.primitives.get(index).map_or(&[], |p| &p.errors)
+    }
+    /// A version of a primitive: 0 is the whole one.
+    pub fn level(&self, index: usize, level: usize) -> Option<&Mesh> {
+        let p = self.primitives.get(index)?;
+        match level.checked_sub(1) {
+            Some(level) => p.levels.get(level),
+            None => Some(&p.mesh),
+        }
     }
     pub fn draw(&self, index: usize, root: Mat4) -> Option<SurfaceDraw3D<'_>> {
         let instance = self.instances.get(index)?;

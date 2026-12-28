@@ -232,6 +232,52 @@ Morph targets, line and point primitives, and extra UV sets are left out, with
 a warning on the console. Joints are limited to four per vertex, so export
 characters with that setting.
 
+### Detailed models far away
+
+A figure with 40,000 triangles that is as tall as your thumb looks the same with
+2,000. When a model loads, Quasar makes simpler versions of its parts, each with half
+the triangles of the one before, and draws the simplest one that nobody can tell from
+the whole model. You don't have to do anything for that.
+
+![One figure with 41,548, 5,300, 1,432 and 788 triangles. Each triangle has a shade of its own here](assets/model-levels.jpg)
+
+`MeshDetail` says how many pixels a shape may be off. The default is 1. A graphics
+option for slow computers can allow more, and 0 always draws every triangle:
+
+```rust
+use quasar::components::MeshDetail;
+
+app.insert_resource(MeshDetail(2.0));
+```
+
+- It works for characters with bones, for shadows and for plants made from models.
+- Parts with fewer than 256 triangles stay as they are.
+- Edges where two materials meet are kept, so that no gaps open there. A model cut into
+  many small materials therefore gains less.
+- Loading takes longer: 60 ms for a figure with 40,000 triangles. The simpler versions
+  together have as many triangles as the whole model, but share its points: 0.5 MB for that figure.
+- A game that draws nothing, such as a dedicated server, doesn't make them.
+
+If you have simpler models that were made by hand, name them in a
+[`.model.json` file](animation.md#clips-of-another-model), the finest first:
+
+```json
+{
+  "model": "trees/oak.glb",
+  "detail": {
+    "models": [
+      { "model": "trees/oak_far.glb", "below": 0.15 },
+      { "model": "trees/oak_card.glb", "below": 0.04 }
+    ]
+  }
+}
+```
+
+`below` is the part of the picture's height: `oak_far.glb` is drawn once the oak fills
+less than 15% of it. Clips play on it if it has clips of the same names, which it can also
+[take from the first one](animation.md#clips-of-another-model). `"automatic": false` in
+`detail` turns off the versions that Quasar makes, for a model where they look wrong.
+
 ## Lights
 
 ```json

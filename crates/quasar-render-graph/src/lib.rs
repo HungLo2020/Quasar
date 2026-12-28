@@ -227,6 +227,8 @@ pub struct FeatureContext<'f> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FeatureStats {
     pub draws: u64,
+    /// The triangles in them, as far as the feature counts them.
+    pub triangles: u64,
     pub upload_bytes: u64,
 }
 
@@ -360,6 +362,7 @@ impl ComposeReport {
             .iter()
             .fold(FeatureStats::default(), |a, f| FeatureStats {
                 draws: a.draws + f.stats.draws,
+                triangles: a.triangles + f.stats.triangles,
                 upload_bytes: a.upload_bytes + f.stats.upload_bytes,
             })
     }

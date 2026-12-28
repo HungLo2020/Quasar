@@ -2,7 +2,9 @@
 use super::bounced::{self, Sorted};
 use super::material::{self, Materials, as_light, average_light, tint_of};
 use super::pictures::{Image, Pictures, Problems};
-use super::{SceneModel, SeeThrough, StandardFrame, StandardPart, Step, StepContext};
+use super::{
+    LookFrame, MeshItem, SceneModel, SeeThrough, StandardFrame, StandardPart, Step, StepContext,
+};
 use quasar_assets::AssetFiles;
 use quasar_components::MaterialFile;
 use quasar_components::render::Shape;
@@ -12,10 +14,11 @@ use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::{
     BlendMode, BounceThing, LitMaterial, MAX_INSTANCES, MAX_SHADOW_MAPS, Material,
     MaterialConversion, Mesh as GpuMesh, MeshData, MeshFacePolicy, Moved, MovedShape, PassOptions,
-    ShadingModel, ShadowCaster, SkinnedCrowd, SkinningPass, SubmissionConfig, SurfaceDraw3D,
-    SurfaceMaterial, SurfaceRenderState3D, UploadedModel,
+    PictureScale, ShadingModel, ShadowCaster, SkinnedCrowd, SkinningPass, SubmissionConfig,
+    SurfaceDraw3D, SurfaceMaterial, SurfaceRenderState3D, UploadedModel, pick_level,
 };
-use quasar_systems::models::{self, Models};
+use quasar_systems::models::{self, Models, PoseChanges};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::Discriminant;
@@ -157,6 +160,10 @@ pub(super) struct Objects {
     library: Models,
     /// The models drawn so far.
     models: HashMap<String, Known>,
+    /// Which simpler version of a part was drawn in the last frame, and which
+    /// of the models that a model file names, if it was not the first.
+    levels: HashMap<(Entity, usize), usize>,
+    far: HashMap<Entity, usize>,
     skinning: Option<SkinningPass>,
     /// Nothing for one without any letters to see.
     texts: HashMap<String, Result<Option<Image>, String>>,
@@ -198,9 +205,73 @@ struct DrawnModel {
     sorted: HashMap<usize, Sorted>,
     /// The light that its pictures give back on average.
     lights: HashMap<usize, [f32; 3]>,
+    /// The middle and the radius of the room it takes.
+    room: (Vec3, f32),
+    /// How much larger the bones make each skinned part, by model instance.
+    skin_scales: HashMap<usize, f32>,
+}
+
+/// The longest axis of a matrix.
+pub(super) fn scale_of(m: Mat4) -> f32 {
+    let axes = [m.x_axis, m.y_axis, m.z_axis].map(|a| a.truncate().length());
+    axes.into_iter().fold(0.0, f32::max)
 }
 
 impl DrawnModel {
+    fn new(scene: Arc<SceneModel>, uploaded: UploadedModel) -> Self {
+        let bounds = scene.skin_bounds().or_else(|| uploaded.bounds());
+        let (min, max) = bounds.unwrap_or_default();
+        let (min, max) = (Vec3::from(min), Vec3::from(max));
+        let data = scene.data();
+        let mut skin_scales = HashMap::new();
+        if data.primitives.iter().any(|p| !p.levels.is_empty()) {
+            let rest = scene.pose(None);
+            for (i, instance) in data.instances.iter().enumerate() {
+                if let Some(skin) = instance.skin.and_then(|s| data.skins.get(s)) {
+                    let bones = skin.joint_matrices(&rest);
+                    let scales = bones.iter().map(|b| scale_of(Mat4::from_cols_array_2d(b)));
+                    skin_scales.insert(i, scales.fold(0.0, f32::max));
+                }
+            }
+        }
+        Self {
+            room: ((min + max) / 2.0, (max - min).length() / 2.0),
+            scene,
+            uploaded,
+            crowds: HashMap::new(),
+            sorted: HashMap::new(),
+            lights: HashMap::new(),
+            skin_scales,
+        }
+    }
+
+    /// The part `draw` as simple as nobody can tell. `level` was drawn in the
+    /// last frame, and becomes the one that it is now.
+    fn simplified(
+        &self,
+        part: &ModelDraw<'_>,
+        picture: &PictureScale,
+        most: f32,
+        level: &mut usize,
+    ) -> GpuMesh {
+        let mesh = part.draw.mesh;
+        let errors = self.uploaded.level_errors(part.primitive);
+        if errors.is_empty() {
+            *level = 0;
+            return mesh.clone();
+        }
+        let bones = self
+            .skin_scales
+            .get(&part.instance)
+            .filter(|_| part.skinned);
+        let pixels = picture.pixels_of(mesh, &part.draw.model) * bones.unwrap_or(&1.0);
+        *level = pick_level(errors, pixels, most, *level);
+        match self.uploaded.level(part.primitive, *level) {
+            Some(simple) if *level > 0 => mesh.with_triangles_of(simple),
+            _ => mesh.clone(),
+        }
+    }
+
     fn release(mut self, gpu: &Gpu) -> GraphicsResult<()> {
         for crowd in self.crowds.values_mut() {
             crowd.release(gpu)?;
@@ -212,6 +283,7 @@ impl DrawnModel {
 /// One part of a model, for an entity.
 struct ModelDraw<'a> {
     draw: SurfaceDraw3D<'a>,
+    instance: usize,
     primitive: usize,
     skinned: bool,
 }
@@ -339,6 +411,7 @@ impl DrawnModel {
             let primitive = instance.primitive;
             let whole = |draw, skinned| ModelDraw {
                 draw,
+                instance: i,
                 primitive,
                 skinned,
             };
@@ -379,6 +452,8 @@ impl Objects {
             pictures: Pictures::new(files),
             library,
             models: HashMap::new(),
+            levels: HashMap::new(),
+            far: HashMap::new(),
             skinning: None,
             texts: HashMap::new(),
             fonts: None,
@@ -455,13 +530,7 @@ impl Objects {
             uploaded
                 .bind_samplers(gpu, &mut self.surface)
                 .map_err(|e| e.to_string())?;
-            Ok(DrawnModel {
-                scene,
-                uploaded,
-                crowds: HashMap::new(),
-                sorted: HashMap::new(),
-                lights: HashMap::new(),
-            })
+            Ok(DrawnModel::new(scene, uploaded))
         });
         let problem = match &model {
             Ok(model) => model.scene.missing(),
@@ -474,6 +543,59 @@ impl Objects {
         };
         self.models.insert(path.to_owned(), known);
         Ok(())
+    }
+
+    /// Which of the models at `path` and those that its file names is right for
+    /// its size in the picture.
+    fn path_for<'p>(
+        &mut self,
+        gpu: &Gpu,
+        thing: &MeshItem,
+        path: &'p str,
+        picture: &PictureScale,
+        before: &HashMap<Entity, usize>,
+    ) -> GraphicsResult<Cow<'p, str>> {
+        /// How much larger it may get before a finer one is drawn again.
+        const SLACK: f32 = 1.1;
+        fn drawn<'m>(models: &'m HashMap<String, Known>, path: &str) -> Option<&'m DrawnModel> {
+            models.get(path)?.model.as_ref()
+        }
+        let first = drawn(&self.models, path).filter(|m| !m.scene.far().is_empty());
+        let Some(first) = first else {
+            return Ok(path.into());
+        };
+        let (scene, (middle, radius)) = (first.scene.clone(), first.room);
+        let middle = thing.world.transform_point3(middle);
+        let share = picture.share(middle, radius * scale_of(thing.world));
+        let before = before.get(&thing.entity).copied().unwrap_or(0);
+        let mut chosen = 0;
+        for (i, far) in (1..).zip(scene.far()) {
+            let below = if i <= before {
+                far.below * SLACK
+            } else {
+                far.below
+            };
+            if share < below {
+                chosen = i;
+            }
+        }
+        // All of them, so that none is missing when it is needed.
+        for far in scene.far() {
+            self.ensure_model(gpu, &far.model)?;
+            let known = self.models.get(&far.model);
+            if let Some(problem) = known.and_then(|k| k.problem.as_ref()) {
+                self.own_problems.keep(problem);
+            }
+        }
+        // One that can't be read is left out.
+        while chosen > 0 && drawn(&self.models, &scene.far()[chosen - 1].model).is_none() {
+            chosen -= 1;
+        }
+        if chosen == 0 {
+            return Ok(path.into());
+        }
+        self.far.insert(thing.entity, chosen);
+        Ok(scene.far()[chosen - 1].model.clone().into())
     }
 
     fn ensure_text(&mut self, gpu: &Gpu, text: &str) {
@@ -594,8 +716,15 @@ impl Objects {
         // What has a material, or is lit as in the world, gets pictures that
         // repeat and stay calm in the distance.
         let mut looks = Vec::with_capacity(frame.meshes.len());
+        // The model of each, which may be another one far away.
+        let mut paths: Vec<Cow<'_, str>> = Vec::with_capacity(frame.meshes.len());
         let mut shapes = HashSet::new();
+        let picture = PictureScale::new(ctx.view.steady, ctx.view.eye, ctx.target.height);
+        let detail = ctx.snapshot.get::<LookFrame>().map(|f| f.detail);
+        let detail = detail.unwrap_or_default().0;
+        let far_before = std::mem::take(&mut self.far);
         for m in &frame.meshes {
+            paths.push("".into());
             let look = match &m.material {
                 Some(material) => Some(self.materials.resolve(material)),
                 None => realistic.then(MaterialFile::default),
@@ -611,6 +740,8 @@ impl Objects {
                     if let Some(problem) = known.and_then(|k| k.problem.as_ref()) {
                         self.own_problems.keep(problem);
                     }
+                    let path = self.path_for(gpu, m, path, &picture, &far_before)?;
+                    *paths.last_mut().expect("just added") = path;
                 }
                 (shape, look) => {
                     let tiles = look.as_ref().map(|l| material::tiles(&l.material));
@@ -627,7 +758,8 @@ impl Objects {
             }
             if bounces {
                 match &m.mesh.shape {
-                    Shape::Model(path) => {
+                    Shape::Model(_) => {
+                        let path: &str = &paths[paths.len() - 1];
                         if let Some(model) =
                             self.models.get_mut(path).and_then(|k| k.model.as_mut())
                             && model.sorted.is_empty()
@@ -661,16 +793,24 @@ impl Objects {
         let mut poses: HashMap<&str, Vec<Vec<[[f32; 4]; 4]>>> = HashMap::new();
         let mut changed: HashMap<&str, Vec<bool>> = HashMap::new();
         let mut slots = Vec::with_capacity(frame.meshes.len());
-        for m in &frame.meshes {
-            let model = match &m.mesh.shape {
-                Shape::Model(path) => self.models.get(path).and_then(|k| k.model.as_ref()),
-                _ => None,
-            };
-            let (Shape::Model(path), Some(model)) = (&m.mesh.shape, model) else {
+        for (m, path) in frame.meshes.iter().zip(&paths) {
+            let path: &str = path;
+            let Some(model) = self.models.get(path).and_then(|k| k.model.as_ref()) else {
                 slots.push(0);
                 continue;
             };
+            let Shape::Model(near) = &m.mesh.shape else {
+                slots.push(0);
+                continue;
+            };
+            // What moves bones means those of the first model.
+            let is_far = near != path;
+            let none = PoseChanges::default();
+            let near = self.models.get(near).and_then(|k| k.model.as_ref());
+            let fits = !is_far || near.is_some_and(|n| n.scene.has_same_bones(&model.scene));
+            let changes = if fits { &m.changes } else { &none };
             if let Some(a) = &m.animation
+                && !(is_far && model.scene.clips().next().is_none())
                 && a.clips().all(|c| model.scene.duration(c.clip).is_none())
             {
                 self.own_problems
@@ -681,9 +821,9 @@ impl Objects {
             changed
                 .entry(path)
                 .or_default()
-                .push(!m.changes.steps.is_empty());
+                .push(!changes.steps.is_empty());
             of_model.push(if model.scene.is_posable() {
-                model.scene.changed_pose(m.animation.as_ref(), &m.changes)
+                model.scene.changed_pose(m.animation.as_ref(), changes)
             } else {
                 Vec::new()
             });
@@ -714,19 +854,27 @@ impl Objects {
         };
         let mut placed: Vec<Placed> = Vec::new();
         let last = std::mem::take(&mut self.last);
-        for ((m, slot), (look, picture)) in frame.meshes.iter().zip(&slots).zip(&looks) {
+        let levels = std::mem::take(&mut self.levels);
+        let things = frame.meshes.iter().zip(&paths).zip(&slots).zip(&looks);
+        for (((m, path), slot), (look, image)) in things {
             // What the entity's own material says, for models.
             let own = look.as_ref().filter(|_| m.material.is_some());
             let more = look.as_ref().map_or([1.0; 4], |l| l.color);
             let world = m.world;
             match &m.mesh.shape {
-                Shape::Model(path) => {
+                Shape::Model(_) => {
+                    let path: &str = path;
                     let Some(model) = self.models.get(path).and_then(|k| k.model.as_ref()) else {
                         continue;
                     };
-                    let pose = &poses[path.as_str()][*slot];
+                    let pose = &poses[path][*slot];
                     let number = pose_number(pose);
                     for (i, part) in model.draws(*slot, world, pose).into_iter().enumerate() {
+                        let mut level = levels.get(&(m.entity, i)).copied().unwrap_or(0);
+                        let mesh = model.simplified(&part, &picture, detail, &mut level);
+                        if level > 0 {
+                            self.levels.insert((m.entity, i), level);
+                        }
                         let d = part.draw;
                         let mut material = d.material;
                         // A model keeps its materials.
@@ -768,15 +916,15 @@ impl Objects {
                         let before = adds_up.then(|| {
                             let was = last.get(&(m.entity, i))?;
                             let posed = model.crowds.values().find_map(|c| c.before(&was.0));
-                            before(was, d.mesh, d.model, posed)
+                            before(was, &mesh, d.model, posed)
                         });
                         if adds_up {
-                            let now = (d.mesh.clone(), d.model);
+                            let now = (mesh.clone(), d.model);
                             self.last.insert((m.entity, i), now);
                         }
                         placed.push(Placed {
                             before: before.flatten(),
-                            mesh: d.mesh.clone(),
+                            mesh,
                             model: d.model,
                             material,
                             casts_shadow: m.mesh.shadows,
@@ -795,10 +943,10 @@ impl Objects {
                     let color: [f32; 4] = std::array::from_fn(|i| m.mesh.color[i] * more[i]);
                     let mut base = Material::textured(match look {
                         Some(_) => {
-                            let picture = self.materials.color(picture);
+                            let picture = self.materials.color(image);
                             picture.unwrap_or(&self.white.view)
                         }
-                        None => texture(picture),
+                        None => texture(image),
                     });
                     base.transparent = color[3] < 1.0;
                     base.tint = color;
@@ -835,7 +983,7 @@ impl Objects {
                             sorted,
                             world,
                             &lit,
-                            [picture.as_str(), glow].map(|p| self.materials.light(p)),
+                            [image.as_str(), glow].map(|p| self.materials.light(p)),
                             matches!(shape, Shape::Plane | Shape::Quad),
                             m.mesh.shadows,
                         ));
@@ -915,7 +1063,7 @@ fn before(
     model: Mat4,
     posed: Option<GpuMesh>,
 ) -> Option<Before> {
-    let same = posed.is_some() || was.0.is_same(mesh);
+    let same = posed.is_some() || was.0.has_same_vertices(mesh);
     (same && (posed.is_some() || was.1 != model)).then_some(Before {
         model: was.1,
         posed,
@@ -965,6 +1113,7 @@ pub(super) fn draw(
     )?;
     let stats = prepared.stats;
     ctx.count(stats.draws as u64, stats.uniform_upload_bytes as u64);
+    ctx.count_triangles(stats.triangles as u64);
     ctx.submit(prepared.commands);
     Ok(())
 }

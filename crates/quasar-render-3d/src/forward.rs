@@ -55,6 +55,7 @@ impl PassOptions {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RenderStats {
     pub draws: usize,
+    pub triangles: usize,
     pub uniform_upload_bytes: usize,
 }
 pub struct Prepared3D {
@@ -380,6 +381,9 @@ impl Core3D {
             self.work.report(&self.diagnostics);
             let stats = RenderStats {
                 draws: batches.len(),
+                triangles: (batches.iter())
+                    .map(|b| b.mesh.triangles() * b.count as usize)
+                    .sum(),
                 uniform_upload_bytes: data.len(),
             };
             let mut encoder = self.upload(gpu, &mut data, lights, shadow)?;

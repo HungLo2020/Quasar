@@ -190,7 +190,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-sim --features serde --test rng
                     cargo test --locked -p quasar-frame --features png --test image
                     cargo test --locked -p quasar-ui --features math,render2d
-                    cargo test --locked -p quasar-assets --features gltf
+                    cargo test --locked -p quasar-assets --features gltf,levels
                     cargo test --locked -p quasar-assets --features bundle --test bundle --test stream
                     cargo test --locked -p quasar-assets --features bundle-lz4 --test bundle
                     cargo test --locked -p quasar-physics

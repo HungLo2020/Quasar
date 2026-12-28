@@ -174,6 +174,11 @@ impl StepContext<'_> {
         self.stats.upload_bytes += upload_bytes;
     }
 
+    /// Adds to the triangles that the frame's report counts.
+    pub fn count_triangles(&mut self, triangles: u64) {
+        self.stats.triangles += triangles;
+    }
+
     /// The frame's lighting for `quasar-render-3d` and
     /// `quasar-render-voxel` passes.
     pub fn lighting(&self) -> Lighting<'_> {
@@ -794,6 +799,7 @@ impl RenderFeature for StandardFeature {
         let mut binding = None;
         if let Some(prepared) = prepared {
             stats.draws += prepared.stats.draws as u64;
+            stats.triangles += prepared.stats.triangles as u64;
             stats.upload_bytes += prepared.stats.uniform_upload_bytes as u64;
             binding = Some(prepared.binding);
             let maps = prepared.maps;

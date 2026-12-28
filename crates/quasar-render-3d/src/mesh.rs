@@ -144,6 +144,51 @@ impl Mesh {
             ),
         })
     }
+    /// The same mesh with other triangles, made of the same vertices: a
+    /// simpler version of it, for example.
+    pub fn with_indices(&self, gpu: &Gpu, indices: &[u32]) -> GraphicsResult<Self> {
+        let count = self.vertices.as_ref().map_or(0, |v| v.size() / 48);
+        if indices.is_empty()
+            || !indices.len().is_multiple_of(3)
+            || indices.len() > u32::MAX as usize
+            || (indices.len() as u64) * 4 > gpu.device.limits().max_buffer_size
+            || indices
+                .iter()
+                .any(|i| u64::from(*i) + u64::from(self.vertex_base) >= count)
+        {
+            return Err(error("invalid triangles for this mesh"));
+        }
+        let data: Vec<_> = indices.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let index = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+            label: Some("mesh indices"),
+            contents: &data,
+            usage: BufferUsages::INDEX,
+        });
+        Ok(Self {
+            indices: Some(index),
+            count: indices.len() as u32,
+            ..self.clone()
+        })
+    }
+    /// This mesh with the triangles of `other`, which has the same vertices or
+    /// other poses of them ([`SkinnedCrowd`]).
+    pub fn with_triangles_of(&self, other: &Mesh) -> Self {
+        Self {
+            indices: other.indices.clone(),
+            count: other.count,
+            ..self.clone()
+        }
+    }
+    /// How many triangles it has.
+    pub fn triangles(&self) -> usize {
+        self.count as usize / 3
+    }
+    /// Whether `other` is this mesh, or a version of it with other triangles.
+    pub fn has_same_vertices(&self, other: &Mesh) -> bool {
+        self.vertices.is_some()
+            && self.vertices == other.vertices
+            && self.vertex_base == other.vertex_base
+    }
     pub fn set_opaque_alpha(&mut self, value: bool) {
         self.opaque_alpha = value;
     }

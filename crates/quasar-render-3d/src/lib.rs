@@ -14,6 +14,7 @@ mod foliage;
 mod foliage_shapes;
 mod forward;
 mod indirect;
+mod levels;
 mod lighting;
 mod lit_group;
 mod look;
@@ -70,6 +71,7 @@ pub use indirect::{
     BouncedLightBinding, IndirectLight, ROOM_FACES, Room, SkyLight, Surroundings,
     SurroundingsRenderer,
 };
+pub use levels::{PictureScale, pick_level};
 pub use lighting::{
     Attenuation, ColorSpace, DEFAULT_LIT_FRAGMENT_SHADER, FULL_LIGHTING_WGSL, LIGHTING_WGSL,
     LIGHTS_BINDING, Light, Lighting, LightingOptions, LitMaterial, LitPassOptions,

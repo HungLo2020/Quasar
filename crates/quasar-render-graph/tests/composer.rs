@@ -49,6 +49,7 @@ impl RenderFeature for Clear {
         Ok(
             FeatureOutput::new(vec![encoder.finish()]).with_stats(FeatureStats {
                 draws: 0,
+                triangles: 0,
                 upload_bytes: 0,
             }),
         )
@@ -384,6 +385,7 @@ impl RenderFeature for Shared {
         pass.draw(0..3, 0..1);
         Ok(FeatureStats {
             draws: 1,
+            triangles: 0,
             upload_bytes: 0,
         })
     }

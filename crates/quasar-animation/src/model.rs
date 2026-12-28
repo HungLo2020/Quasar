@@ -357,6 +357,40 @@ pub struct ModelFile {
     /// the model's size: see [`Skeleton::pack`]. 0 keeps them exact.
     #[serde(default = "packed_error")]
     pub clip_error: f32,
+    /// How it is drawn when it is small in the picture.
+    #[serde(default)]
+    pub detail: ModelDetail,
+}
+
+/// How a model is drawn when it is small in the picture.
+#[cfg(all(feature = "math", feature = "serde"))]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ModelDetail {
+    /// Leave out triangles that nobody can see.
+    pub automatic: bool,
+    /// Simpler models made by hand, the finest first.
+    pub models: Vec<FarModel>,
+}
+
+#[cfg(all(feature = "math", feature = "serde"))]
+impl Default for ModelDetail {
+    fn default() -> Self {
+        Self {
+            automatic: true,
+            models: Vec::new(),
+        }
+    }
+}
+
+/// A model that is drawn instead of another one that is small.
+#[cfg(all(feature = "math", feature = "serde"))]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FarModel {
+    /// A glTF file, or a `.model.json`.
+    pub model: String,
+    /// The part of the picture's height from which on it is drawn, for example 0.1.
+    pub below: f32,
 }
 
 #[cfg(all(feature = "math", feature = "serde"))]
@@ -371,6 +405,7 @@ impl Default for ModelFile {
             model: String::new(),
             clips: Vec::new(),
             clip_error: packed_error(),
+            detail: ModelDetail::default(),
         }
     }
 }

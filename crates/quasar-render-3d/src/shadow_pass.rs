@@ -49,6 +49,11 @@ impl Gathered {
     pub fn draws(&self) -> usize {
         self.batches.len()
     }
+
+    pub fn triangles(&self) -> usize {
+        let of = |b: &Batch| b.index_count as usize / 3 * b.instances.len();
+        self.batches.iter().map(of).sum()
+    }
 }
 
 #[derive(PartialEq, Eq, Hash)]

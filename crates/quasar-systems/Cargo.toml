@@ -75,6 +75,7 @@ models = [
     "dep:quasar-animation",
     "dep:quasar-math",
     "quasar-assets/gltf",
+    "quasar-assets/levels",
 ]
 
 # `Content`: objects, blocks and other lists from readable files.

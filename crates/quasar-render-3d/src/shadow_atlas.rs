@@ -253,6 +253,7 @@ impl ShadowAtlas {
             tile.others = map.others;
             std::mem::swap(&mut tile.gathered, &mut seen[index]);
             stats.draws += tile.gathered.draws();
+            stats.triangles += tile.gathered.triangles();
             drawn.push(DrawnMap {
                 index,
                 depth: DepthArea {

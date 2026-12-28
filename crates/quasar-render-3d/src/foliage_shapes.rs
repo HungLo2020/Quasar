@@ -85,11 +85,28 @@ impl PlantMesh {
             let there = whole.filter(|t| t.iter().all(|i| *i < count));
             out.indices.extend(there.flatten().map(|i| first + i));
         }
+        out.drop_unused();
         let top = out.points.iter().map(|p| p.at.y).fold(0.0, f32::max);
         for p in &mut out.points {
             p.sway = (p.at.y / top.max(1e-3)).max(0.0).powi(2);
         }
         out
+    }
+
+    /// Leaves out points of no triangle: a simpler version of a model has
+    /// many.
+    fn drop_unused(&mut self) {
+        let mut new = vec![u32::MAX; self.points.len()];
+        let mut points = Vec::new();
+        for i in &mut self.indices {
+            let new = &mut new[*i as usize];
+            if *new == u32::MAX {
+                *new = points.len() as u32;
+                points.push(self.points[*i as usize]);
+            }
+            *i = *new;
+        }
+        self.points = points;
     }
 
     /// One of the built-in shapes, near and from afar. A

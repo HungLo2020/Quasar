@@ -850,7 +850,7 @@ impl RenderFeature for Stars {
             pass.set_pipeline(&self.pipeline);
             pass.draw(0..6, 0..500);
         }
-        Ok(FeatureStats { draws: 1, upload_bytes: 0 })
+        Ok(FeatureStats { draws: 1, ..Default::default() })
     }
 }
 ```

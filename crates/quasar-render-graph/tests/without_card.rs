@@ -115,6 +115,7 @@ impl RenderFeature for Icons {
         assert_eq!(frame.info().size() == (0, 0), over == 0);
         Ok(FeatureStats {
             draws: over,
+            triangles: 0,
             upload_bytes: frame.frame,
         })
     }

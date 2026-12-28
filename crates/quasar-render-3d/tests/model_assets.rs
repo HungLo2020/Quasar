@@ -22,6 +22,7 @@ fn model(color: [u8; 4], unlit: bool) -> Model3D {
             material: 0,
             skin: None,
             colors: None,
+            levels: Vec::new(),
         }],
         instances: vec![ModelInstance {
             node: 0,

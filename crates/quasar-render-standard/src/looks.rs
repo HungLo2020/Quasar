@@ -7,8 +7,8 @@
 
 use super::{SceneView, StandardPart, Step, StepContext};
 use quasar_components::{
-    EdgeSmoothing, GlobalTransform, InLevel, Lighting3d, Look, LookQuality, Origins, RenderScale,
-    ShadowQuality, ToneCurve, ViewedLevel,
+    EdgeSmoothing, GlobalTransform, InLevel, Lighting3d, Look, LookQuality, MeshDetail, Origins,
+    RenderScale, ShadowQuality, ToneCurve, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, TargetInfo};
@@ -30,6 +30,7 @@ pub struct LookFrame {
     pub edges: EdgeSmoothing,
     pub scale: RenderScale,
     pub shadows: ShadowQuality,
+    pub detail: MeshDetail,
 }
 
 /// The graphics options that a game set.
@@ -38,12 +39,13 @@ type GraphicsOptions<'w> = (
     Option<Res<'w, EdgeSmoothing>>,
     Option<Res<'w, RenderScale>>,
     Option<Res<'w, ShadowQuality>>,
+    Option<Res<'w, MeshDetail>>,
 );
 
 /// `Extract`: copies the looks into a [`LookFrame`].
 pub fn extract_looks(
     mut out: ResMut<Extracted>,
-    (quality, edges, scale, shadows): GraphicsOptions,
+    (quality, edges, scale, shadows, detail): GraphicsOptions,
     viewed: Option<Res<ViewedLevel>>,
     origins: Option<Res<Origins>>,
     looks: Query<(Entity, &Look, &GlobalTransform, &InLevel)>,
@@ -53,7 +55,11 @@ pub fn extract_looks(
     let up = origins.map_or(0.0, |o| o.of(viewed.level()).y);
     let shown = looks.iter().filter(|(.., level)| viewed.shows(Some(level)));
     let mut all: Vec<_> = shown.map(|(e, look, at, _)| (e, look, at)).collect();
-    let set = quality.is_some() || edges.is_some() || scale.is_some() || shadows.is_some();
+    let set = quality.is_some()
+        || edges.is_some()
+        || scale.is_some()
+        || shadows.is_some()
+        || detail.is_some();
     if all.is_empty() && !set {
         return;
     }
@@ -73,6 +79,7 @@ pub fn extract_looks(
         edges: edges.map_or_else(EdgeSmoothing::default, |e| *e),
         scale: scale.map_or_else(RenderScale::default, |s| *s),
         shadows: shadows.map_or_else(ShadowQuality::default, |s| *s),
+        detail: detail.map_or_else(MeshDetail::default, |d| *d),
     });
 }
 

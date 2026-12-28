@@ -542,6 +542,7 @@ impl GltfLoader {
             material,
             skin: skin_out,
             colors: colors_out,
+            levels: Vec::new(),
         });
         Ok(Some(model.primitives.len() - 1))
     }

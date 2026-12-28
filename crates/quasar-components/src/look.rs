@@ -189,6 +189,18 @@ impl RenderScale {
     }
 }
 
+/// How many pixels the shape of a model may be off when it is far away and
+/// drawn with fewer triangles (a resource). More is faster, and 0 always
+/// draws all of them.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MeshDetail(pub f32);
+
+impl Default for MeshDetail {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
 /// How fine shadows are and how much memory they take (a resource).
 ///
 /// All lights share the memory. A lamp gets as much of it as it matters: one

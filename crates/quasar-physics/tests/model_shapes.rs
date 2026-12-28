@@ -21,6 +21,7 @@ fn model() -> Model3D {
             material: 0,
             skin: None,
             colors: None,
+            levels: Vec::new(),
         }],
         instances: vec![
             ModelInstance {

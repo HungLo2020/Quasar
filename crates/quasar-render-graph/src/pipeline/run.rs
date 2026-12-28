@@ -569,6 +569,7 @@ impl PostProcess for DataPipeline {
         let commands = self.run_steps(ctx.gpu, ctx.target, ctx.steps)?;
         Ok(FeatureOutput::new(vec![commands]).with_stats(FeatureStats {
             draws: self.enabled_passes().len() as u64,
+            triangles: self.enabled_passes().len() as u64,
             upload_bytes: INPUTS_BYTES,
         }))
     }

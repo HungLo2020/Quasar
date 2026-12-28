@@ -1,5 +1,7 @@
 //! Renderer-neutral model data and bounded texture preparation. No scene identity or GAL.
 pub use crate::MODEL_FILE;
+#[cfg(feature = "levels")]
+pub use crate::model_levels::LevelOptions;
 use crate::{Asset, AssetError, AssetErrorKind, AssetPath};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelVertex {
@@ -18,6 +20,16 @@ pub struct ModelPrimitive {
     pub skin: Option<ModelSkinWeights>,
     /// Linear RGBA vertex colours (glTF `COLOR_0`), parallel to `vertices`.
     pub colors: Option<Vec<[f32; 4]>>,
+    /// The part with fewer and fewer triangles, for when it is far away. None
+    /// until [`add_levels`] makes them.
+    pub levels: Vec<ModelLevel>,
+}
+/// A part of a model with fewer triangles, made of the part's own vertices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelLevel {
+    pub indices: Vec<u32>,
+    /// How far its surface is off at most, in the units of the part.
+    pub error: f32,
 }
 /// Up to four joint influences per vertex. `joints` index the owning
 /// [`ModelSkin::joints`] list; `weights` sum to 1.
@@ -436,6 +448,7 @@ impl Asset for Model3D {
                 .map(|p| {
                     p.vertices.len() * std::mem::size_of::<ModelVertex>()
                         + p.indices.len() * 4
+                        + p.levels.iter().map(|l| l.indices.len() * 4).sum::<usize>()
                         + p.name.len()
                 })
                 .sum::<usize>()

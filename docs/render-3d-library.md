@@ -395,6 +395,36 @@ And a material conversion for the look you want:
 | `ClassicApproximation` | Converts them to `BlinnPhong` |
 | `Realistic` | Keeps them, for `ShadingModel::Realistic` |
 
+### Simpler versions far away
+
+With the `levels` feature of `quasar-assets`, `add_levels` makes simpler versions of each
+part before you upload the model. Each has half the triangles of the one before and knows
+how far its shape is off. `pick_level` finds the simplest one that nobody can tell from
+the whole part:
+
+<!-- sample: use quasar::assets::model::*; use quasar_render_3d::*; use quasar_math::*; let gpu = quasar_frame::Gpu::headless()?; let mut model = Model3D::default(); let (view_projection, eye, place) = (Mat4::IDENTITY, Vec3::ZERO, Mat4::IDENTITY); -->
+```rust
+model.add_levels(&LevelOptions::default());
+let uploaded = UploadedModel::upload(&gpu, &model, ModelUploadOptions::default())?;
+let mut last = vec![0; uploaded.instances().len()];
+
+// Every frame, with the height of the picture in pixels:
+let picture = PictureScale::new(view_projection, eye, 1080);
+let mut draws = uploaded.draws(place);
+for ((draw, part), last) in draws.iter_mut().zip(uploaded.instances()).zip(&mut last) {
+    let pixels = picture.pixels_of(draw.mesh, &draw.model);
+    // One pixel off is fine.
+    *last = pick_level(uploaded.level_errors(part.primitive), pixels, 1.0, *last);
+    if let Some(simpler) = uploaded.level(part.primitive, *last) {
+        draw.mesh = simpler;
+    }
+}
+```
+
+`last` keeps parts from changing back and forth while the camera trembles. For a
+`SkinnedMesh`, `Mesh::with_triangles_of` puts the triangles of a level on the points that
+the bones have moved.
+
 ## Animated characters
 
 `SkinnedMesh` holds a mesh with joints. Compute a pose with

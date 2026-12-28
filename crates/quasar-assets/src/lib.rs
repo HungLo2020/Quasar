@@ -46,6 +46,8 @@ mod layers;
 mod loader;
 #[cfg(feature = "model")]
 pub mod model;
+#[cfg(feature = "levels")]
+mod model_levels;
 #[cfg(feature = "voxel")]
 pub mod voxel;
 #[cfg(feature = "gltf")]

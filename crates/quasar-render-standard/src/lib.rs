@@ -506,6 +506,7 @@ impl Plugin for StandardRenderPlugin {
         app.add_plugins(quasar_systems::property_clips::PropertyClipPlugin);
         let files = app.world().resource::<AssetRoot>().0.clone();
         let models = app.world().resource::<Models>().clone();
+        models.will_be_drawn();
         app.init_resource::<Preloads>();
         let mut ahead = app.world_mut().resource_mut::<Preloads>();
         ahead.add(pictures::PICTURES, pictures::read_picture_ahead);

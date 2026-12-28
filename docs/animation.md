@@ -243,6 +243,8 @@ A clip is converted once, when the model loads, and then costs as much as any
 other. If a name is wrong, or a bone hangs on another one than its counterpart
 does, the error says which.
 
+The same file can name [simpler models for far away](rendering-3d.md#detailed-models-far-away).
+
 ### How much memory clips take
 
 Clips are made smaller when a model loads: keys that the others already say are

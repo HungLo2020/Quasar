@@ -5,9 +5,11 @@
 //!
 //! Animations move on with the ticks, also on a server that draws nothing,
 //! and are drawn between the last two like everything else that moves.
-use quasar_animation::model::{ModelFile, ModelRig, SharedClips, clip_from_model};
+use quasar_animation::model::{
+    FarModel, ModelDetail, ModelFile, ModelRig, SharedClips, clip_from_model,
+};
 use quasar_animation::{BoneStep, MotionIndex, MotionMatching, SkeletonClip, SkeletonPose};
-use quasar_assets::model::{MODEL_FILE, Model3D};
+use quasar_assets::model::{LevelOptions, MODEL_FILE, Model3D};
 use quasar_assets::{AssetCache, AssetFiles, Handle, ReadAhead, Seen};
 use quasar_components::animator::{Animator, FindClips};
 use quasar_components::multiplayer::{Mine, Replica};
@@ -23,6 +25,8 @@ use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, Mat4, Quat, Vec3};
 use quasar_runtime::{App, Clock, Extract, Plugin, PostTick};
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -43,6 +47,9 @@ pub struct SceneModel {
     skin_reach: f32,
     /// What motion matching looked at, the latest last.
     moments: Mutex<Vec<Looked>>,
+    far: Vec<FarModel>,
+    /// Stands for the names of its nodes and what they are on.
+    bones: u64,
 }
 
 /// A way to choose from a model's clips, and what came out of it.
@@ -80,6 +87,7 @@ impl SceneModel {
         mut data: Model3D,
         shared: &[(Handle<Model3D>, SharedClips)],
         clip_error: f32,
+        far: Vec<FarModel>,
     ) -> Result<Self, String> {
         let rig = match data.nodes.is_empty() {
             true => None,
@@ -107,6 +115,11 @@ impl SceneModel {
                 }
             }
         }
+        let mut bones = DefaultHasher::new();
+        for node in &data.nodes {
+            (&node.name, node.parent).hash(&mut bones);
+        }
+        let bones = bones.finish();
         let mut model = Self {
             data,
             rig,
@@ -114,6 +127,8 @@ impl SceneModel {
             skin_bounds: None,
             skin_reach: 0.0,
             moments: Mutex::default(),
+            far,
+            bones,
         };
         model.skin_reach = model.reach();
         model.skin_bounds = model.room();
@@ -124,6 +139,12 @@ impl SceneModel {
     /// [`clips`](Self::clips) only.
     pub fn data(&self) -> &Model3D {
         &self.data
+    }
+
+    /// The models that are drawn instead of it when it is small in the
+    /// picture, the finest first.
+    pub fn far(&self) -> &[FarModel] {
+        &self.far
     }
 
     /// Which picture it is drawn without, if one is missing.
@@ -179,6 +200,12 @@ impl SceneModel {
     /// Its nodes as bones; none if the file has no nodes.
     pub fn rig(&self) -> Option<&ModelRig> {
         self.rig.as_ref()
+    }
+
+    /// Whether both have the same bones, so that one can take the poses of the
+    /// other.
+    pub fn has_same_bones(&self, other: &Self) -> bool {
+        self.bones == other.bones
     }
 
     /// Lays the clips of the layers over the pose, those nearer the top of
@@ -405,10 +432,11 @@ pub struct Models {
     files: AssetFiles,
     models: Arc<Mutex<AssetCache<Arc<SceneModel>>>>,
     ahead: Arc<ReadAhead<Arc<SceneModel>>>,
+    drawn: Arc<AtomicBool>,
 }
 
-/// A model in use: its path, its files, and the model.
-type InUse = (String, Seen, Weak<SceneModel>);
+/// A model in use: its path and whether it is drawn, its files, and the model.
+type InUse = ((String, bool), Seen, Weak<SceneModel>);
 
 /// Models in use anywhere in this process, so an editor that rebuilds its
 /// preview world doesn't read them again.
@@ -421,16 +449,26 @@ impl Models {
             files,
             models: Arc::default(),
             ahead: Arc::new(ReadAhead::new(256)),
+            drawn: Arc::default(),
         }
+    }
+
+    /// Makes simpler versions of the models that are read from now on, for
+    /// when they are far away
+    /// ([`add_levels`](quasar_assets::model::Model3D::add_levels)). A renderer calls it;
+    /// a server doesn't need them.
+    pub fn will_be_drawn(&self) {
+        self.drawn.store(true, Ordering::Relaxed);
     }
 
     /// The model at `path`, or why it did not load.
     pub fn get(&self, path: &str) -> Result<Arc<SceneModel>, String> {
+        let drawn = self.drawn.load(Ordering::Relaxed);
         let mut models = self.models.lock().unwrap_or_else(PoisonError::into_inner);
         let found = models.get(&self.files, path, |files, path| {
             match self.ahead.take(files, path) {
                 Some(model) => Ok(model),
-                None => load(files, path),
+                None => load(files, path, drawn),
             }
         });
         found.content.clone()
@@ -439,35 +477,42 @@ impl Models {
     /// Reads the file ahead, on any thread, without stopping others from
     /// getting theirs.
     pub fn read(&self, path: &str) {
-        (self.ahead).read(&self.files, path, |files, path| load(files, path).ok());
+        let drawn = self.drawn.load(Ordering::Relaxed);
+        (self.ahead).read(&self.files, path, move |files, path| {
+            load(files, path, drawn).ok()
+        });
     }
 }
 
-fn load(files: &AssetFiles, path: &str) -> Result<Arc<SceneModel>, String> {
+fn load(files: &AssetFiles, path: &str, drawn: bool) -> Result<Arc<SceneModel>, String> {
     let shared = || SHARED.lock().unwrap_or_else(PoisonError::into_inner);
     shared().retain(|(.., model)| model.strong_count() > 0);
     let known = shared()
         .iter()
-        .filter(|(p, seen, _)| p == path && seen.is_current(files))
+        .filter(|((p, d), seen, _)| p == path && *d == drawn && seen.is_current(files))
         .find_map(|(_, seen, model)| Some((seen.clone(), model.upgrade()?)));
     if let Some((seen, model)) = known {
         files.note(&seen);
         return Ok(model);
     }
-    let (model, seen) = files.watch(|files| read(files, path));
+    let (model, seen) = files.watch(|files| read(files, path, drawn));
     let model = Arc::new(model?);
-    shared().push((path.to_owned(), seen, Arc::downgrade(&model)));
+    shared().push(((path.to_owned(), drawn), seen, Arc::downgrade(&model)));
     Ok(model)
 }
 
-fn read(files: &AssetFiles, path: &str) -> Result<SceneModel, String> {
+fn read(files: &AssetFiles, path: &str, drawn: bool) -> Result<SceneModel, String> {
     let why = |e: quasar_assets::AssetError| e.message().to_owned();
     let model = Model3D::read(files, path).map_err(why)?;
-    let model = model.into_inner().ok_or("something else holds it")?;
+    let mut model = model.into_inner().ok_or("something else holds it")?;
     let mut about = ModelFile::default();
     if path.ends_with(MODEL_FILE) {
         let text = files.read_text(path).map_err(why)?;
         about = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    }
+    let ModelDetail { automatic, models } = about.detail;
+    if automatic && drawn {
+        model.add_levels(&LevelOptions::default());
     }
     let shared = about.clips.into_iter().map(|shared| {
         let other = Model3D::read_clips(files, &shared.from);
@@ -477,7 +522,7 @@ fn read(files: &AssetFiles, path: &str) -> Result<SceneModel, String> {
         ))
     });
     let shared = shared.collect::<Result<Vec<_>, String>>()?;
-    SceneModel::new(model, &shared, about.clip_error)
+    SceneModel::new(model, &shared, about.clip_error, models)
 }
 
 /// The clips of a model for an [`AnimationState`].

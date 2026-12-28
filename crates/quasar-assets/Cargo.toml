@@ -9,6 +9,8 @@ publish.workspace = true
 [features]
 default = []
 model = []
+# Simpler versions of models for when they are far away.
+levels = ["model", "dep:meshopt-pure"]
 gltf = ["model", "dep:serde_json", "dep:gltf", "dep:image", "dep:base64", "dep:percent-encoding"]
 serde = ["dep:serde"]
 storage = ["dep:quasar-storage"]
@@ -38,6 +40,8 @@ notify = { version = "8.2", optional = true }
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"], optional = true }
 # Picks the decompressor for zip.
 flate2 = { version = "1", optional = true }
+# Without its feature `simd` it has no unsafe code.
+meshopt-pure = { version = "1.3", default-features = false, optional = true }
 lz4_flex = { version = "0.14", optional = true, default-features = false, features = ["safe-encode", "safe-decode", "checked-decode"] }
 
 [dev-dependencies]
@@ -60,3 +64,7 @@ required-features = ["zip"]
 [[example]]
 name = "async_benchmark"
 required-features = ["async"]
+
+[[test]]
+name = "levels"
+required-features = ["levels"]

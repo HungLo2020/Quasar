@@ -32,6 +32,7 @@ loaders, handles, dependencies and a memory budget. No features are on by defaul
 | `async` | Loading on another thread |
 | `hot-reload` | Notices changed files. Includes `async`. |
 | `model`, `gltf` | 3D model data and a glTF loader |
+| `levels` | Simpler versions of models for far away |
 | `voxel` | Loaders for block catalogs and chunks |
 | `storage` | Finds the files of an installed game |
 | `serde`, `diagnostics` | Serializable paths, logging |
