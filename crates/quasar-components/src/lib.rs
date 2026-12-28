@@ -82,6 +82,7 @@ use is_like;
 pub mod animator;
 pub mod assets;
 pub mod behaviour;
+pub mod bones;
 pub mod follow;
 pub mod hidden;
 pub mod kind;
@@ -118,6 +119,7 @@ pub use assets::{AssetRoot, Preloads};
 pub use behaviour::{
     BehaviourAppExt, BehaviourCost, BehaviourInfo, BehaviourSystems, Behaviours, Dice, Turn, Turns,
 };
+pub use bones::{BoneChange, BoneLimit, MovesBone, RootMotion, RootMoved, RootMoves};
 pub use follow::FollowCamera;
 pub use hidden::{Hidden, OutOfSight};
 pub use kind::Kind;
@@ -222,6 +224,11 @@ impl Plugin for ComponentsPlugin {
             .with_default::<AnimationEvents>()
             .register_component::<OnBone>()
             .with_default::<OnBone>()
+            .register_component::<MovesBone>()
+            .with_default::<MovesBone>()
+            .register_component::<RootMotion>()
+            .with_default::<RootMotion>()
+            .register_state::<RootMoved>()
             .register_component::<Animator>()
             .with_default::<Animator>()
             .register_component::<Sprite>()

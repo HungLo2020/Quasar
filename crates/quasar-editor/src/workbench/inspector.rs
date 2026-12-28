@@ -618,7 +618,7 @@ impl Fields<'_> {
         if component == "Terrain" {
             generator_choices(editor, id, &mut rows);
         }
-        if component == "OnBone" {
+        if ["MovesBone", "OnBone", "RootMotion"].contains(&component) {
             bone_choices(editor, id, &mut rows);
         }
         if component == "Material" && !value["file"].as_str().unwrap_or_default().is_empty() {
@@ -1126,19 +1126,26 @@ pub fn generator_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) 
     name_choices(rows, &format!("{node}:Terrain.generator"), names, "(flat)");
 }
 
-/// The bones of the model that a node is on, as what `OnBone.bone` can be.
+/// The bones of a node's model, or of the one it is in, as what `bone` can be
+/// in its `RootMotion`, `OnBone` and `MovesBone`.
 pub fn bone_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
-    let address = format!("{node}:OnBone.bone");
-    let parent = editor.scene().node(node).and_then(|n| n.parent.as_deref());
-    let parent = parent.and_then(|p| editor.scene().node(p));
-    let mesh = parent.and_then(|p| p.components.get("Mesh"));
-    let Some(model) = mesh.and_then(|m| m["shape"]["model"].as_str()) else {
-        return;
+    let above = |id: &str| editor.scene().node(id).and_then(|n| n.parent.as_deref());
+    let model = |id: &str| {
+        let mesh = editor.scene().node(id)?.components.get("Mesh")?;
+        let model = editor.assets_root().join(mesh["shape"]["model"].as_str()?);
+        Some(editor.shapes().bone_names(&model))
     };
-    let options = editor
-        .shapes()
-        .bone_names(&editor.assets_root().join(model));
-    name_choices(rows, &address, options, NOTHING);
+    let nearest = || std::iter::successors(above(node), |id| above(id)).find_map(model);
+    let of = [
+        ("RootMotion", model(node), FIRST_CLIP),
+        ("OnBone", above(node).and_then(model), NOTHING),
+        // What the model holds can be a model too.
+        ("MovesBone", nearest(), NOTHING),
+    ];
+    for (component, bones, none) in of {
+        let address = format!("{node}:{component}.bone");
+        name_choices(rows, &address, bones.unwrap_or_default(), none);
+    }
 }
 
 /// Lets the text at `address` be one of `options`, or empty, which is shown
@@ -1165,7 +1172,8 @@ fn name_choices(rows: &mut [PropertyRow], address: &str, mut options: Vec<String
 
 const NOTHING: &str = "(none)";
 
-/// What no clip name means, except in `AnimationLayers`.
+/// What no clip name means, except in `AnimationLayers`, and no bone in
+/// `RootMotion`.
 const FIRST_CLIP: &str = "(the first one)";
 
 /// The field and value that select `option` at an address, with `data` as

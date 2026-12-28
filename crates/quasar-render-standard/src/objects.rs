@@ -1,7 +1,6 @@
 //! The built-in part `objects`: meshes, models and text.
 use super::bounced::{self, Sorted};
 use super::material::{self, Materials, as_light, average_light, tint_of};
-use super::models::{self, Models};
 use super::pictures::{Image, Pictures, Problems};
 use super::{SceneModel, SeeThrough, StandardFrame, StandardPart, Step, StepContext};
 use quasar_assets::AssetFiles;
@@ -15,6 +14,7 @@ use quasar_render_3d::{
     SkinnedCrowd, SkinningPass, SubmissionConfig, SurfaceDraw3D, SurfaceMaterial,
     SurfaceRenderState3D, UploadedModel,
 };
+use quasar_systems::models::{self, Models};
 use std::collections::{HashMap, HashSet};
 use std::mem::Discriminant;
 use std::sync::Arc;
@@ -638,7 +638,7 @@ impl Objects {
             let of_model = poses.entry(path).or_default();
             slots.push(of_model.len());
             of_model.push(if model.scene.is_posable() {
-                model.scene.pose(m.animation.as_ref())
+                model.scene.changed_pose(m.animation.as_ref(), &m.changes)
             } else {
                 Vec::new()
             });

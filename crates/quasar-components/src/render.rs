@@ -264,7 +264,7 @@ impl Animation {
     }
 }
 
-/// Where an [`Animation`] is. Written by the animation system every frame.
+/// Where an [`Animation`] is. Written every tick.
 #[derive(Component, Clone, Debug, Default, PartialEq, Serialize)]
 pub struct AnimationState {
     /// The clip that plays.
@@ -290,10 +290,39 @@ pub struct AnimationState {
     /// Whether `previous` starts over at its end.
     #[serde(skip)]
     previous_loops: bool,
-    /// The last step: where it came from, whether backwards, and whether
-    /// past the end.
+    /// The last step; nothing while it stands still.
     #[serde(skip)]
-    pub(crate) came: Option<(f32, bool, bool)>,
+    pub(crate) last: Option<LastStep>,
+}
+
+/// How a clip moved on in a step.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Went {
+    from: f32,
+    /// How often it started over, less than 0 when it plays backwards.
+    rounds: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LastStep {
+    /// The clip has just been started.
+    new: bool,
+    back: bool,
+    clip: Went,
+    previous: Went,
+    /// How much [`AnimationState::weight`] grew.
+    weight: f32,
+}
+
+/// Part of the last step of an [`AnimationState`]: how one clip went on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipStep<'a> {
+    pub clip: &'a str,
+    /// The time in the clip before and after.
+    pub from: f32,
+    pub to: f32,
+    /// How often it started over on the way, less than 0 when backwards.
+    pub rounds: i32,
 }
 
 /// Keeps an entity on a bone of an animated model: a sword in a hand, a hat
@@ -390,10 +419,64 @@ impl AnimationState {
 
     /// The `markers` of its clip that the last step came past.
     pub fn passed<'a>(&self, markers: &'a [Marker]) -> Vec<&'a Marker> {
-        let Some((from, back, around)) = self.came else {
+        let Some(last) = self.last else {
             return Vec::new();
         };
-        passed(markers, from, self.time, back, around)
+        // What is at the very start counts too.
+        let from = if last.new { -1.0 } else { last.clip.from };
+        passed(markers, from, self.time, last.back, last.clip.rounds != 0)
+    }
+
+    /// How its clip went on in the last step, and the one that fades out.
+    /// Nothing if it stood still.
+    pub fn steps(&self) -> (Option<ClipStep<'_>>, Option<ClipStep<'_>>) {
+        let Some(last) = self.last else {
+            return (None, None);
+        };
+        let step = |clip, to, went: Went| ClipStep {
+            clip,
+            from: went.from,
+            to,
+            rounds: went.rounds,
+        };
+        let previous = self.previous.as_ref();
+        (
+            Some(step(&self.clip, self.time, last.clip)),
+            previous.map(|(clip, to)| step(clip, *to, last.previous)),
+        )
+    }
+
+    /// The state before a part of the last step, from 0 (all of it is done)
+    /// to 1: to draw what changes in ticks smoothly in between. `duration`
+    /// finds a clip's length.
+    pub fn before(&self, part: f32, duration: impl Fn(&str) -> Option<f32>) -> Self {
+        let mut out = self.clone();
+        out.go_back(part.clamp(0.0, 1.0), &duration);
+        out
+    }
+
+    fn go_back(&mut self, part: f32, duration: &impl Fn(&str) -> Option<f32>) {
+        for layer in &mut self.layers {
+            layer.weight -= layer.grew * part;
+            layer.state.go_back(part, duration);
+        }
+        let Some(last) = self.last.filter(|_| part > 0.0) else {
+            return;
+        };
+        let back = |time: f32, went: Went, length: f32| {
+            let way = time - went.from + went.rounds as f32 * length;
+            let time = time - way * part;
+            if went.rounds == 0 || length <= 0.0 {
+                time
+            } else {
+                time.rem_euclid(length)
+            }
+        };
+        self.time = back(self.time, last.clip, self.duration);
+        if let Some((clip, time)) = &mut self.previous {
+            *time = back(*time, last.previous, duration(clip).unwrap_or(0.0));
+            self.weight -= last.weight * part;
+        }
     }
 
     pub(crate) fn step(
@@ -403,8 +486,11 @@ impl AnimationState {
         fade: f32,
         duration: impl Fn(&str) -> Option<f32>,
     ) {
-        let mut from = self.time;
-        if self.clip != animation.clip || !self.started || self.again {
+        let new = self.clip != animation.clip || !self.started || self.again;
+        if self.weight >= 1.0 {
+            self.previous = None;
+        }
+        if new {
             let fades = self.started && fade > 0.0;
             self.previous = fades.then(|| (std::mem::take(&mut self.clip), self.time));
             self.weight = if fades { 0.0 } else { 1.0 };
@@ -413,40 +499,49 @@ impl AnimationState {
             self.time = 0.0;
             self.started = true;
             self.again = false;
-            // So that what is at the very start counts too.
-            from = -1.0;
         }
         self.looping = animation.looping;
-        self.came = None;
+        self.last = None;
         self.duration = duration(&self.clip).unwrap_or(0.0);
         if !animation.playing {
             return;
         }
         let step = seconds * animation.speed;
-        if self.duration > 0.0 {
-            let to = self.time + step;
-            let around = animation.looping && !(0.0..self.duration).contains(&to);
-            self.came = Some((from, step < 0.0, around));
-            self.time = if animation.looping {
-                (self.time + step).rem_euclid(self.duration)
-            } else {
-                (self.time + step).clamp(0.0, self.duration)
-            };
-        }
+        let go = |time: &mut f32, length: f32, looping: bool| {
+            let from = *time;
+            let to = from + step;
+            if !looping {
+                *time = to.clamp(0.0, length);
+                return Went { from, rounds: 0 };
+            }
+            *time = to.rem_euclid(length);
+            let rounds = ((to - *time) / length).round() as i32;
+            Went { from, rounds }
+        };
+        let mut last = LastStep {
+            new,
+            back: step < 0.0,
+            clip: Went::default(),
+            previous: Went::default(),
+            weight: 0.0,
+        };
         if let Some((clip, time)) = &mut self.previous {
-            self.weight += seconds / fade.max(1e-3);
             match duration(clip) {
-                Some(d) if self.weight < 1.0 && d > 0.0 => {
-                    *time = match self.previous_loops {
-                        true => (*time + step).rem_euclid(d),
-                        false => (*time + step).clamp(0.0, d),
-                    }
+                Some(d) if d > 0.0 => {
+                    let before = self.weight;
+                    self.weight = (before + seconds / fade.max(1e-3)).min(1.0);
+                    last.weight = self.weight - before;
+                    last.previous = go(time, d, self.previous_loops);
                 }
                 _ => {
                     self.weight = 1.0;
                     self.previous = None;
                 }
             }
+        }
+        if self.duration > 0.0 {
+            last.clip = go(&mut self.time, self.duration, animation.looping);
+            self.last = Some(last);
         }
     }
 }

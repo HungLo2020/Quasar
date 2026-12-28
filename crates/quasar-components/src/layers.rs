@@ -71,6 +71,9 @@ pub struct LayerState {
     pub state: AnimationState,
     /// How far it has faded in, 0 to 1.
     pub weight: f32,
+    /// How much of that the last step did.
+    #[serde(skip)]
+    pub(crate) grew: f32,
 }
 
 impl AnimationState {
@@ -96,13 +99,16 @@ impl AnimationState {
             let faded = seconds / wanted.map_or(0.2, |a| a.fade).max(1e-3);
             let Some(animation) = wanted.filter(|a| !a.clip.is_empty()) else {
                 // The next clip is a new one, also if it is the same.
-                (layer.state.again, layer.state.came) = (true, None);
+                (layer.state.again, layer.state.last) = (true, None);
+                layer.grew = -faded;
                 layer.weight -= faded;
                 return layer.weight > 0.0;
             };
             let state = &mut layer.state;
             state.step(animation, seconds, animation.fade, &duration);
-            layer.weight = (layer.weight + faded).min(1.0);
+            let before = layer.weight;
+            layer.weight = (before + faded).min(1.0);
+            layer.grew = layer.weight - before;
             let ended = match animation.speed < 0.0 {
                 true => state.duration > 0.0 && state.time <= 0.0,
                 false => state.finished(),

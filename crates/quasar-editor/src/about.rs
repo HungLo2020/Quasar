@@ -55,6 +55,10 @@ pub const COMPONENTS: &[(&str, &str)] = &[
         "what a mesh is made of: metal, roughness, bumps",
     ),
     ("Mesh", "draws a shape or a model"),
+    (
+        "MovesBone",
+        "moves a bone of the model it is in to where it is",
+    ),
     ("MovingOrigin", "keeps far away places exact"),
     ("Name", "what code and people call it"),
     ("NetworkId", "how the players' computers know it"),
@@ -64,6 +68,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("Particles", "lets out sparks, smoke or rain"),
     ("Persistent", "is saved with the world"),
     ("ReflectionProbe", "mirrors a room in what is in it"),
+    ("RootMotion", "is moved by its walking animation"),
     ("Seat", "a place to sit"),
     ("SeenByOthers", "is hidden from the player it belongs to"),
     ("ShaderPack", "draws the scene through a shader pack"),

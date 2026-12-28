@@ -64,6 +64,14 @@ navigation = ["dep:quasar-nav", "dep:quasar-math", "physics"]
 particles = ["dep:quasar-particles"]
 # `Sprite`s from a sheet, their `Animation`, and `FollowCamera`.
 sprites = ["dep:quasar-math", "dep:serde_json"]
+# Models: their `Animation`, its events, `RootMotion`, and what is on their
+# bones.
+models = [
+    "sprites",
+    "dep:quasar-animation",
+    "dep:quasar-math",
+    "quasar-assets/gltf",
+]
 
 # `Content`: objects, blocks and other lists from readable files.
 content = ["dep:quasar-config", "dep:serde", "dep:serde_json"]
@@ -96,6 +104,7 @@ quasar-ecs.workspace = true
 quasar-reflect.workspace = true
 quasar-runtime.workspace = true
 quasar-assets.workspace = true
+quasar-animation = { workspace = true, optional = true, features = ["math", "model"] }
 quasar-audio = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
 quasar-config = { workspace = true, optional = true, features = ["content", "toml"] }
@@ -201,6 +210,10 @@ required-features = ["save-tools", "tilemap", "voxel"]
 [[test]]
 name = "far"
 required-features = ["navigation", "particles", "physics-3d", "save-tools", "voxel"]
+
+[[test]]
+name = "models"
+required-features = ["models", "physics-3d"]
 
 [[test]]
 name = "multiplayer"

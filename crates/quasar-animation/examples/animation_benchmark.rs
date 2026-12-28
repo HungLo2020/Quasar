@@ -101,4 +101,57 @@ fn main() {
         start.elapsed().as_secs_f64() * 1_000.0,
         machine.current_state(layer)
     );
+    #[cfg(feature = "math")]
+    bones();
+}
+
+/// A skeleton of 60 bones with two hands that reach for something and a head
+/// that looks at it.
+#[cfg(feature = "math")]
+fn bones() {
+    use quasar_animation::{Bone, BoneChange, BoneStep, Skeleton, Transform};
+    let at = |translation| Transform {
+        translation,
+        ..Transform::default()
+    };
+    // A spine of 12, with four limbs of 12 on it.
+    let bones = (0..60)
+        .map(|i| {
+            let parent = match i {
+                0 => None,
+                12 | 24 => Some(11),
+                36 | 48 => Some(0),
+                i => Some(i - 1),
+            };
+            Bone::new(format!("bone{i}"), parent, at([0.05, 0.1, 0.0])).unwrap()
+        })
+        .collect();
+    let skeleton = Skeleton::new(bones).unwrap();
+    let reach = |bones| BoneChange::Reach {
+        bones,
+        bend: [0.0, 0.0, -1.0],
+        rotation: false,
+        limits: Default::default(),
+    };
+    let target = at([0.8, 1.3, 0.2]);
+    let look = BoneStep::new(11, BoneChange::LOOK, target);
+    let hands = [14, 26].map(|hand| BoneStep::new(hand, reach(2), target));
+    let long = BoneStep::new(23, reach(6), target);
+    let steps: [(&str, Vec<BoneStep>); 4] = [
+        ("none", vec![]),
+        ("look", vec![look.clone()]),
+        ("look and two hands", [vec![look], hands.to_vec()].concat()),
+        ("reach with 6 bones", vec![long]),
+    ];
+    for (name, steps) in steps {
+        const TIMES: u32 = 100_000;
+        let start = Instant::now();
+        for _ in 0..TIMES {
+            let mut pose = skeleton.rest_pose();
+            skeleton.change(&mut pose, black_box(&steps));
+            black_box(&pose);
+        }
+        let each = start.elapsed().as_secs_f64() * 1e6 / f64::from(TIMES);
+        println!("pose of 60 bones, steps: {name}: {each:.2} us");
+    }
 }

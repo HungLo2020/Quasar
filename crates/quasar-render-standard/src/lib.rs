@@ -1,7 +1,7 @@
 //! The standard renderer: draws the built-in
 //! components of `quasar-components` ([`Camera`], [`Mesh`], [`Sprite`],
 //! [`Light`], [`Text`] and the UI) with no game code, and moves
-//! [`Animation`]s on.
+//! [`Animation`](quasar_components::Animation)s on.
 //!
 //! [`StandardRenderPlugin`] adds an `Extract` system that copies them into
 //! a [`StandardFrame`] each frame, and a [`RenderSetup`] whose composer
@@ -28,8 +28,7 @@
 //! drawn and kept until the feature is released.
 use quasar_components::multiplayer::{Elsewhere, SeenByOthers};
 use quasar_components::render::{
-    Animation, AnimationState, Camera, Light, LightKind, Mesh, PreviewAnimations, PreviewEye,
-    Projection, Sprite, Text,
+    AnimationState, Camera, Light, LightKind, Mesh, PreviewEye, Projection, Sprite, Text,
 };
 use quasar_components::{
     BouncedLight, DrawnTransforms, GlobalTransform, InLevel, Lighting3d, Material, MotionSystems,
@@ -41,7 +40,8 @@ use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::{Attenuation, LightCookie};
 use quasar_render_graph::runtime::{Extracted, RenderGraphPlugin, RenderSetup};
 use quasar_render_graph::{CameraOverride, Composer};
-use quasar_runtime::{App, Extract, Frame, Plugin, WindowSize};
+use quasar_runtime::{App, Extract, Plugin, WindowSize};
+use quasar_systems::models::{DrawnPoses, PoseChanges};
 #[cfg(feature = "sky")]
 use quasar_systems::sky::SkyNow;
 use quasar_systems::sprites::{SHEET, SpriteSheets};
@@ -58,7 +58,6 @@ mod foliage;
 mod light2d;
 mod looks;
 mod material;
-mod models;
 mod objects;
 mod occlusion;
 mod pack;
@@ -88,13 +87,13 @@ pub use foliage::{FoliageDrawing, FoliageFrame, FoliageItem, extract_foliage};
 #[cfg(feature = "lights-2d")]
 pub use light2d::{Light2dFrame, extract_lights_2d};
 pub use looks::{LookFrame, extract_looks};
-pub use models::{Models, SceneModel};
 pub use pack::{PackFrame, extract_pack};
 #[cfg(feature = "particles")]
 pub use particles::{
     ManyParticles, ManyParticlesFrame, ParticleFrame, ParticleItem, extract_particles,
 };
 pub use probes::ProbeItem;
+pub use quasar_systems::models::{Models, SceneModel};
 #[cfg(feature = "sky")]
 pub use sky::{SkyFrame, extract_sky};
 pub use steps::{
@@ -127,8 +126,11 @@ pub struct CameraItem {
 pub struct MeshItem {
     pub mesh: Mesh,
     pub world: Mat4,
-    /// Where its animation is, for a model with an [`Animation`].
+    /// Where its animation is, for a model with an
+    /// [`Animation`](quasar_components::Animation).
     pub animation: Option<AnimationState>,
+    /// What else changes the pose of a model.
+    pub changes: PoseChanges,
     /// What it is made of.
     pub material: Option<Material>,
 }
@@ -220,17 +222,7 @@ pub fn extract_standard(
     drawn: Option<Res<DrawnTransforms>>,
     viewed: Option<Res<ViewedLevel>>,
     view: Viewpoint,
-    meshes: Query<
-        (
-            Entity,
-            &Mesh,
-            &GlobalTransform,
-            &InLevel,
-            Option<(&Animation, &AnimationState)>,
-            Option<&Material>,
-        ),
-        Shown,
-    >,
+    meshes: Query<(Entity, &Mesh, &GlobalTransform, &InLevel, Option<&Material>), Shown>,
     sprites: Query<(Entity, &Sprite, &GlobalTransform, &InLevel), Shown>,
     lights: Query<(Entity, &Light, &GlobalTransform, &InLevel), Without<OutOfSight>>,
     texts: Query<(Entity, &Text, &GlobalTransform, &InLevel), Shown>,
@@ -240,7 +232,7 @@ pub fn extract_standard(
     root: Res<AssetRoot>,
     mut sheets: ResMut<SpriteSheets>,
     #[cfg(feature = "sky")] sky: Option<Res<SkyNow>>,
-    (models, preview): (Option<Res<Models>>, Option<Res<PreviewAnimations>>),
+    poses: Option<Res<DrawnPoses>>,
 ) {
     // Only what is where the camera is.
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
@@ -258,13 +250,15 @@ pub fn extract_standard(
         meshes: meshes
             .iter()
             .filter(|(_, _, g, l, ..)| here(l) && has_size(g))
-            .map(|(e, m, g, _, animation, material)| MeshItem {
-                mesh: m.clone(),
-                world: matrix(&at(e, g)),
-                animation: animation.map(|(a, state)| {
-                    models::shown(models.as_deref(), preview.as_deref(), e, m, a, state)
-                }),
-                material: material.cloned(),
+            .map(|(e, m, g, _, material)| {
+                let pose = poses.as_ref().and_then(|p| p.get(e));
+                MeshItem {
+                    mesh: m.clone(),
+                    world: matrix(&at(e, g)),
+                    animation: pose.and_then(|p| p.animation.clone()),
+                    changes: pose.map(|p| p.changes.clone()).unwrap_or_default(),
+                    material: material.cloned(),
+                }
             })
             .collect(),
         sprites: sprites
@@ -496,9 +490,6 @@ impl Plugin for StandardRenderPlugin {
             .add_systems(
                 Extract,
                 (
-                    models::follow_bones
-                        .in_set(MotionSystems)
-                        .after(quasar_components::motion::extract_transforms),
                     extract_standard
                         .in_set(StandardSystems)
                         .after(MotionSystems)
@@ -508,12 +499,10 @@ impl Plugin for StandardRenderPlugin {
                 ),
             );
         app.add_plugins(quasar_systems::follow::FollowCameraPlugin);
-        app.add_plugins(quasar_systems::sprites::SpritePlugin);
+        app.add_plugins(quasar_systems::models::ModelPlugin);
         let files = app.world().resource::<AssetRoot>().0.clone();
-        let models = Models::new(files.clone());
-        app.insert_resource(models.clone())
-            .add_systems(Frame, models::animate)
-            .init_resource::<Preloads>();
+        let models = app.world().resource::<Models>().clone();
+        app.init_resource::<Preloads>();
         let mut ahead = app.world_mut().resource_mut::<Preloads>();
         ahead.add(pictures::PICTURES, pictures::read_picture_ahead);
         let library = models.clone();

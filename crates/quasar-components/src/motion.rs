@@ -88,6 +88,8 @@ pub struct DrawnTransforms {
     moved: HashMap<Entity, Step>,
     /// World transforms that differ from [`GlobalTransform`].
     drawn: HashMap<Entity, Affine3A>,
+    /// How much of the last tick has not been drawn yet.
+    ahead: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -118,6 +120,13 @@ impl DrawnTransforms {
     /// The world transform `entity` is drawn with; `global` is its own.
     pub fn get(&self, entity: Entity, global: &GlobalTransform) -> GlobalTransform {
         GlobalTransform(self.drawn.get(&entity).copied().unwrap_or(global.0))
+    }
+
+    /// How much of what the last tick changed is still to be drawn, from 1
+    /// (nothing is drawn yet) to 0. For things other than transforms that
+    /// change every tick.
+    pub fn ahead(&self) -> f32 {
+        self.ahead
     }
 
     /// Draws `entity` at `place` in the world this frame, and what is below
@@ -252,6 +261,7 @@ pub fn draw_transforms(world: &mut World) {
         .unwrap_or_default();
     state.drawn.clear();
     let alpha = alpha(world);
+    state.ahead = 1.0 - alpha;
     if alpha < 1.0 && !state.moved.is_empty() {
         // From the topmost moved entity down: everything below moves along.
         let mut stack: Vec<(Entity, Affine3A)> = Vec::new();

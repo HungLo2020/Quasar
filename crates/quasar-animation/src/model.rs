@@ -9,6 +9,8 @@
 //! * [`skeleton_from_model`] builds a [`Skeleton`] for one skin plus a
 //!   [`SkinBinding`] that turns a sampled [`SkeletonPose`] into the joint
 //!   palette (`world(joint) * inverse_bind`) a renderer uploads.
+//! * [`ModelRig`] is a [`Skeleton`] of all nodes of a model at once, for
+//!   models with several skins, or parts without one.
 //! * [`node_local_matrices`] evaluates a [`Pose`] for every node, for
 //!   [`Model3D::world_transforms`] on rigid rigs.
 //!
@@ -333,4 +335,103 @@ pub fn node_local_matrices(model: &Model3D, pose: &Pose) -> Vec<[[f32; 4]; 4]> {
             trs_matrix(translation, rotation, scale)
         })
         .collect()
+}
+
+/// A [`Skeleton`] of every node of a model: joints of all its skins, and parts
+/// that are moved without a skin. Its space is the model's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelRig {
+    skeleton: Skeleton,
+    /// The node of each bone, and the bone of each node.
+    nodes: Vec<usize>,
+    bones: Vec<usize>,
+    /// What the file calls each bone.
+    names: Vec<String>,
+}
+
+impl ModelRig {
+    /// Fails for a model without nodes.
+    pub fn new(model: &Model3D) -> AnimationResult<Self> {
+        let count = model.nodes.len();
+        let mut names = std::collections::HashSet::new();
+        let mut shared = std::collections::HashSet::new();
+        for node in &model.nodes {
+            if !names.insert(node.name.as_str()) {
+                shared.insert(node.name.as_str());
+            }
+        }
+        const NONE: usize = usize::MAX;
+        let mut rig = (Vec::with_capacity(count), vec![NONE; count]);
+        let mut parts = Vec::with_capacity(count);
+        for start in 0..count {
+            // Parents first. A file whose nodes go round in circles is cut
+            // open somewhere.
+            let mut line = vec![start];
+            while let Some(parent) = model.nodes[line[line.len() - 1]].parent
+                && parent < count
+                && rig.1[parent] == NONE
+                && !line.contains(&parent)
+            {
+                line.push(parent);
+            }
+            for node in line
+                .into_iter()
+                .rev()
+                .filter(|n| rig.1[*n] == NONE)
+                .collect::<Vec<_>>()
+            {
+                let known = &model.nodes[node];
+                let parent = known.parent.and_then(|p| rig.1.get(p).copied());
+                let name = bone_name(&known.name, node, shared.contains(known.name.as_str()));
+                rig.1[node] = parts.len();
+                rig.0.push(node);
+                let rest = rest(model, node).unwrap_or_default();
+                parts.push(Bone::new(name, parent.filter(|p| *p != NONE), rest)?);
+            }
+        }
+        Ok(Self {
+            skeleton: Skeleton::new(parts)?,
+            names: rig.0.iter().map(|n| model.nodes[*n].name.clone()).collect(),
+            nodes: rig.0,
+            bones: rig.1,
+        })
+    }
+
+    pub fn skeleton(&self) -> &Skeleton {
+        &self.skeleton
+    }
+
+    /// The bone with this name in the file; the first one if there are more.
+    pub fn find(&self, name: &str) -> Option<usize> {
+        let nodes = self.names.iter().zip(&self.nodes);
+        let named = nodes.enumerate().filter(|(_, (n, _))| *n == name);
+        named
+            .min_by_key(|(_, (_, node))| **node)
+            .map(|(bone, _)| bone)
+    }
+
+    /// The node of the model that `bone` is.
+    pub fn node(&self, bone: usize) -> usize {
+        self.nodes[bone]
+    }
+
+    /// The bone that `node` of the model is.
+    pub fn bone(&self, node: usize) -> usize {
+        self.bones[node]
+    }
+
+    /// Where every node of the model is in `pose`, by node: what
+    /// [`ModelSkin::joint_matrices`](quasar_assets::model::ModelSkin::joint_matrices)
+    /// takes.
+    pub fn matrices(&self, pose: &SkeletonPose) -> Vec<[[f32; 4]; 4]> {
+        let mut places: Vec<[[f32; 4]; 4]> = Vec::with_capacity(self.nodes.len());
+        for (bone, local) in self.skeleton.bones().iter().zip(pose.bones()) {
+            let local = trs_matrix(local.translation, local.rotation, local.scale);
+            places.push(match bone.parent {
+                Some(parent) => multiply_matrices(places[parent], local),
+                None => local,
+            });
+        }
+        self.bones.iter().map(|bone| places[*bone]).collect()
+    }
 }

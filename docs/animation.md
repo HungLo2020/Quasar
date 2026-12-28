@@ -86,9 +86,9 @@ seconds:
 ```
 
 Read `AnimationEvent` as for [sprites](#events). Clips on layers send theirs
-too. Models are animated by the renderer, once per frame, so a server without a
-renderer gets no events from them. Use them for sounds and effects there, and a
-timer for damage.
+too. Animations advance with the fixed tick and are drawn smoothly in between, so
+events come at the same tick in every run, also on a server that draws nothing.
+There, use the feature `models` and add `ModelPlugin` yourself.
 
 ### Holding something
 
@@ -115,6 +115,111 @@ with `DrawnTransforms::get`.
 
 In the editor, choose the bone from the list in the inspector. The handles are
 then at the bone.
+
+### Reaching, looking and other changes to bones
+
+`MovesBone` is the reverse of `OnBone`: it moves a bone to where the entity is,
+after the animation. Put it on a child of the entity with the model, and move
+that child to where the bone should go:
+
+```json
+{
+  "id": "left_grip",
+  "parent": "driver",
+  "components": {
+    "MovesBone": { "bone": "hand.L", "change": { "kind": "reach" } },
+    "Transform": { "translation": [0.3, 1.0, 0.5] }
+  }
+}
+```
+
+The `kind` of `change` says how:
+
+| `kind` | The bone |
+|---|---|
+| `place` (default) | Goes there and turns like the entity. `position: false` or `rotation: false` leaves one of them out |
+| `reach` | Gets there because the bones above it bend (inverse kinematics): a hand on a wheel, a foot on a stair |
+| `look` | Turns to look there, by at most `limit` degrees (90) |
+| `add` | Moves, turns and grows by the entity's `Transform`, on top of the animation |
+| `limit` | Bends no further than `limit` allows |
+
+`weight`, from 0 to 1, is how much of the change is made. Raise and lower it over
+a few ticks to blend the change in and out. If several entities change one model,
+those with a lower `order` go first, and each builds on the ones before. For
+example, bend the spine first, then let the hand reach.
+
+Directions, such as `forward` of `look`, are those of the whole model in its rest
+pose, where Y is up and Z is where it looks. How the axes of a bone lie doesn't
+matter.
+
+`reach` has these fields:
+
+- `bones` is how many bones bend. The default 2 is right for hands and feet. Use
+  more for a tail or a tentacle.
+- `bend` is the direction the elbow or knee points in, such as `[0, 0, 1]` for a
+  knee. Without it they bend as in the animation.
+- `rotation: true` also turns the hand like the entity.
+- `limits` says how far joints can bend, by the name of their bone.
+
+If the target is too far away, the limb is straight and points at it.
+
+A limit is a cone or a hinge, in degrees from the rest pose:
+
+```json
+"change": { "kind": "reach", "limits": {
+  "thigh.L": { "kind": "cone", "swing": 70, "twist": 20 },
+  "shin.L": { "kind": "hinge", "axis": [1, 0, 0], "range": [0, 140] }
+} }
+```
+
+A target in the world has to be converted to the model's space:
+
+```rust
+fn look_at_player(
+    player: Query<&GlobalTransform, With<Character>>,
+    models: Query<&GlobalTransform, With<Mesh>>,
+    mut eyes: Query<(&MovesBone, &mut Transform, &ChildOf)>,
+) {
+    let Ok(player) = player.single() else { return };
+    for (_, mut target, model) in &mut eyes {
+        if let Ok(model) = models.get(model.parent()) {
+            target.translation = model.0.inverse().transform_point3(player.translation());
+        }
+    }
+}
+```
+
+For feet on uneven ground, cast a ray down from each foot, and put the target
+where it hits.
+
+The entity can also be on something the model holds, for a sword with two hands:
+the sword is `OnBone` of `hand.R`, and an entity on the sword moves `hand.L`.
+
+As with `OnBone`, only the picture changes. You see the result in the editor
+while you move the target.
+
+### Clips that walk
+
+Some clips move the whole model along while it walks, called root motion. By
+default the picture walks away from its entity and jumps back when the clip
+starts over. With `RootMotion` the entity moves instead, exactly as fast as the feet:
+
+```json
+"Animation": { "clip": "Walk" },
+"RootMotion": { "moves": "character" },
+"Character": {}
+```
+
+- `moves` is what gets the movement. `transform` (the default) moves the entity through
+  everything. `character` sets `Character::walk`, so walls stop it and it falls.
+  With `nothing`, read how far to go from `RootMoved` each tick.
+- `turn` (on by default) also turns the entity when the clip turns. `height` also moves it
+  up and down.
+- `bone` is the bone that carries the model. If empty, it is the first bone that
+  the clip moves.
+
+During a crossfade the movement of both clips is mixed like their poses. Clips on
+`AnimationLayers` don't move the entity. On a server, add `ModelPlugin`.
 
 ## Sprite sheets
 
@@ -302,9 +407,36 @@ With the feature `model`, `quasar_animation::model` converts what
   markers, so you supply them.
 - `skeleton_from_model` makes the skeleton of a skin and a `SkinBinding`, whose
   `joint_matrices` are what `quasar_render_3d::SkinningPass` takes.
+- `ModelRig` is a skeleton of all nodes of a model, for models with several skins.
 - `node_local_matrices` is for models made of rigid parts without a skin.
 
-There is no inverse kinematics or motion matching.
+To pose a skeleton from many clips quickly, look up the bones once with
+`Skeleton::bind` and use `SkeletonClip::apply`.
+
+With the feature `math`, `Skeleton::change` does what `MovesBone` does. It takes
+a list of `BoneStep`s and changes a pose in that order:
+
+<!-- sample:
+use quasar_animation::{Bone, Skeleton, Transform};
+let at = |x| Transform { translation: [x, 0.0, 0.0], ..Transform::default() };
+let skeleton = Skeleton::new(vec![Bone::new("upper", None, at(0.0))?, Bone::new("lower", Some(0), at(1.0))?, Bone::new("hand", Some(1), at(1.0))?])?;
+let cup = at(1.5);
+let mut pose = skeleton.rest_pose(); -->
+```rust
+use quasar_animation::{BoneChange, BoneStep};
+
+if let Some(hand) = skeleton.find("hand") {
+    skeleton.change(&mut pose, &[BoneStep::new(hand, BoneChange::REACH, cup)]);
+}
+```
+
+Looking and reaching take a few microseconds for a skeleton of 60 bones. A long
+chain that can hardly reach its target takes up to 50.
+
+`RootMotion` finds how far a clip carries a skeleton between two times
+(`moved`) and takes that out of the pose (`stay`).
+
+There is no motion matching.
 
 ### Features
 
@@ -315,4 +447,4 @@ None are on by default.
 | `model` | Clips and skeletons from glTF models |
 | `sprite` | `Clip::to_sprite_clip` converts a step track named `sprite.frame` for `quasar-render-2d` |
 | `serde` | Save and load clips, conditions and transitions |
-| `math` | Convert bone transforms to and from `quasar-math` types |
+| `math` | Posing bones from code, root motion, and conversions to `quasar-math` types |

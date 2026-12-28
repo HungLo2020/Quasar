@@ -1,0 +1,778 @@
+//! Models in a running game: [`ModelPlugin`] reads the files that
+//! [`Mesh`]es name, plays their [`Animation`]s and sends their
+//! [`AnimationEvent`]s. The standard renderer adds it and draws the pose each
+//! one is in.
+//!
+//! Animations move on with the ticks, also on a server that draws nothing,
+//! and are drawn between the last two like everything else that moves.
+use quasar_animation::model::{ModelRig, clip_from_model};
+use quasar_animation::{BoneStep, SkeletonClip, SkeletonPose};
+use quasar_assets::model::Model3D;
+use quasar_assets::{AssetCache, AssetFiles, Handle, ReadAhead, Seen};
+use quasar_components::multiplayer::{Mine, Replica};
+use quasar_components::physics::Character;
+use quasar_components::render::{
+    Animation, AnimationState, ClipStep, Mesh, OnBone, PreviewAnimations, Shape,
+};
+use quasar_components::{
+    AnimationEvent, AnimationEvents, AnimationLayers, AssetRoot, DrawnTransforms, GlobalTransform,
+    LayerState, MotionSystems, MovesBone, RootMotion, RootMoved, RootMoves, Transform,
+};
+use quasar_ecs::prelude::*;
+use quasar_math::{Affine3A, Mat4, Quat, Vec3};
+use quasar_runtime::{App, Clock, Extract, Plugin, PostTick};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
+
+/// How long a file that did not load is left alone.
+pub const RETRY: Duration = Duration::from_secs(1);
+
+type Matrix = [[f32; 4]; 4];
+
+/// A loaded model file.
+pub struct SceneModel {
+    data: Handle<Model3D>,
+    /// None for a file without any nodes.
+    rig: Option<ModelRig>,
+    clips: Vec<SkeletonClip>,
+    /// Room the skinned parts take in the model's space, in any clip.
+    skin_bounds: Option<([f32; 3], [f32; 3])>,
+}
+
+/// What changes the pose of a model besides its clips.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PoseChanges {
+    /// Leaves out how the clips move the whole model.
+    pub stays: Option<RootMotion>,
+    /// Done after the clips, in this order.
+    pub steps: Vec<BoneStep>,
+}
+
+impl std::fmt::Debug for SceneModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SceneModel")
+            .field("clips", &self.clips().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Eases in and out.
+fn eased(weight: f32) -> f32 {
+    let weight = weight.clamp(0.0, 1.0);
+    weight * weight * (3.0 - 2.0 * weight)
+}
+
+impl SceneModel {
+    fn new(data: Handle<Model3D>) -> Result<Self, String> {
+        let rig = match data.nodes.is_empty() {
+            true => None,
+            false => Some(ModelRig::new(&data).map_err(|e| e.to_string())?),
+        };
+        let mut clips = Vec::new();
+        for (i, source) in data.animations.iter().enumerate() {
+            // Only animated morph targets, for example.
+            let Some(rig) = rig.as_ref().filter(|_| !source.channels.is_empty()) else {
+                continue;
+            };
+            let clip = clip_from_model(&data, i)
+                .map_err(|e| format!("animation {:?}: {e}", source.name))?;
+            clips.push(rig.skeleton().bind(&clip));
+        }
+        let mut model = Self {
+            data,
+            rig,
+            clips,
+            skin_bounds: None,
+        };
+        model.skin_bounds = model.room();
+        Ok(model)
+    }
+
+    /// The model's geometry, nodes and skins.
+    pub fn data(&self) -> &Model3D {
+        &self.data
+    }
+
+    /// Which picture it is drawn without, if one is missing.
+    pub fn missing(&self) -> Option<String> {
+        let (file, why) = self.data.missing_images.first()?;
+        Some(format!("needs {file}: {why}"))
+    }
+
+    /// The names and lengths in seconds of its animation clips.
+    pub fn clips(&self) -> impl Iterator<Item = (&str, f32)> {
+        self.clips.iter().map(|c| (c.name(), c.duration()))
+    }
+
+    fn find(&self, clip: &str) -> Option<&SkeletonClip> {
+        if clip.is_empty() {
+            return self.clips.first();
+        }
+        self.clips.iter().find(|c| c.name() == clip)
+    }
+
+    /// The length of `clip` (the first clip when empty).
+    pub fn duration(&self, clip: &str) -> Option<f32> {
+        self.find(clip).map(SkeletonClip::duration)
+    }
+
+    /// Whether something in it can move: bones or clips.
+    pub fn is_posable(&self) -> bool {
+        !self.data.skins.is_empty() || !self.clips.is_empty()
+    }
+
+    /// The room its skinned parts take in the model's space, in any clip.
+    pub fn skin_bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        self.skin_bounds
+    }
+
+    /// Its nodes as bones; none if the file has no nodes.
+    pub fn rig(&self) -> Option<&ModelRig> {
+        self.rig.as_ref()
+    }
+
+    /// Lays the clips of the layers over the pose, those nearer the top of
+    /// the model first.
+    fn lay_over(&self, rig: &ModelRig, pose: &mut SkeletonPose, state: &AnimationState) {
+        let skeleton = rig.skeleton();
+        let bones = state.layers.iter().filter_map(|layer| {
+            let bone = rig.find(&layer.bone)?;
+            let above = (0..skeleton.len()).filter(|b| skeleton.is_on(bone, *b));
+            Some((above.count(), bone, layer))
+        });
+        let mut bones: Vec<_> = bones.collect();
+        bones.sort_by_key(|(depth, ..)| *depth);
+        for (_, bone, layer) in bones {
+            let state = &layer.state;
+            let names = [Some(&state.clip), state.previous.as_ref().map(|p| &p.0)];
+            let clips = names.into_iter().flatten().filter_map(|c| self.find(c));
+            let mut moved: Vec<usize> = clips.flat_map(SkeletonClip::bones).collect();
+            moved.sort_unstable();
+            moved.dedup();
+            let over = self.blended(rig, state, None);
+            for b in moved.into_iter().filter(|b| skeleton.is_on(*b, bone)) {
+                let now = &mut pose.bones_mut()[b];
+                *now = now.blended(over.bones()[b], eased(layer.weight));
+            }
+        }
+    }
+
+    /// Every node's matrix in the model's space, in the pose of `state` (as
+    /// the file has it without one).
+    pub fn pose(&self, state: Option<&AnimationState>) -> Vec<Matrix> {
+        self.changed_pose(state, &PoseChanges::default())
+    }
+
+    /// The same, with changes after the clips.
+    pub fn changed_pose(
+        &self,
+        state: Option<&AnimationState>,
+        changes: &PoseChanges,
+    ) -> Vec<Matrix> {
+        let Some(rig) = &self.rig else {
+            return Vec::new();
+        };
+        let mut pose = match state {
+            Some(state) => {
+                let mut pose = self.blended(rig, state, changes.stays.as_ref());
+                self.lay_over(rig, &mut pose, state);
+                pose
+            }
+            None => rig.skeleton().rest_pose(),
+        };
+        rig.skeleton().change(&mut pose, &changes.steps);
+        rig.matrices(&pose)
+    }
+
+    /// The clip of `state`, and the one it fades from.
+    fn blended(
+        &self,
+        rig: &ModelRig,
+        state: &AnimationState,
+        stays: Option<&RootMotion>,
+    ) -> SkeletonPose {
+        let at = |clip: Option<&SkeletonClip>, time: f32| {
+            let mut pose = rig.skeleton().rest_pose();
+            let Some(clip) = clip else { return pose };
+            clip.apply(time, &mut pose);
+            if let Some(motion) = stays.and_then(|m| self.carries(rig, clip, m)) {
+                motion.stay(rig.skeleton(), clip, time, &mut pose);
+            }
+            pose
+        };
+        let pose = at(self.find(&state.clip), state.time);
+        match &state.previous {
+            Some((name, time)) if self.find(name).is_some() => {
+                at(self.find(name), *time).blend(&pose, eased(state.weight))
+            }
+            _ => pose,
+        }
+    }
+
+    /// What `clip` moves the whole model by, if it does.
+    fn carries(
+        &self,
+        rig: &ModelRig,
+        clip: &SkeletonClip,
+        motion: &RootMotion,
+    ) -> Option<quasar_animation::RootMotion> {
+        let bone = match motion.bone.is_empty() {
+            true => quasar_animation::RootMotion::find_bone(rig.skeleton(), clip)?,
+            false => rig.find(&motion.bone)?,
+        };
+        Some(quasar_animation::RootMotion {
+            bone,
+            height: motion.height,
+            turn: motion.turn,
+        })
+    }
+
+    /// How far the last step of `state` took the whole model.
+    pub fn moved(&self, state: &AnimationState, motion: &RootMotion) -> RootMoved {
+        let step = |step: Option<ClipStep<'_>>| {
+            let step = step?;
+            let (rig, clip) = (self.rig.as_ref()?, self.find(step.clip)?);
+            let motion = self.carries(rig, clip, motion)?;
+            Some(motion.moved(rig.skeleton(), clip, step.from, step.to, step.rounds))
+        };
+        let (now, previous) = state.steps();
+        let fades = previous.is_some();
+        let mut moved = step(now).unwrap_or_default();
+        if fades {
+            let previous = step(previous).unwrap_or_default();
+            moved = previous.blended(moved, eased(state.weight));
+        }
+        let (translation, rotation, _) = moved.to_glam();
+        RootMoved {
+            translation,
+            rotation,
+        }
+    }
+
+    /// Finds [`Self::skin_bounds`]: where the joints go in every clip, and
+    /// room for the skin around them.
+    fn room(&self) -> Option<([f32; 3], [f32; 3])> {
+        if self.data.skins.is_empty() {
+            return None;
+        }
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        let mut include = |p: [f32; 3]| {
+            for i in 0..3 {
+                min[i] = min[i].min(p[i]);
+                max[i] = max[i].max(p[i]);
+            }
+        };
+        // How far the skin reaches from the joint that moves it.
+        let mut reach = 0f32;
+        let rest = self.pose(None);
+        for instance in &self.data.instances {
+            let Some(skin) = instance.skin.and_then(|s| self.data.skins.get(s)) else {
+                continue;
+            };
+            let part = &self.data.primitives[instance.primitive];
+            let Some(weights) = &part.skin else { continue };
+            let palette = skin.joint_matrices(&rest);
+            for ((v, joints), w) in part
+                .vertices
+                .iter()
+                .zip(&weights.joints)
+                .zip(&weights.weights)
+            {
+                let strongest = (0..4).max_by(|a, b| w[*a].total_cmp(&w[*b])).unwrap_or(0);
+                let joint = joints[strongest] as usize;
+                let (Some(m), Some(node)) = (palette.get(joint), skin.joints.get(joint)) else {
+                    continue;
+                };
+                let p = v.position;
+                let at: [f32; 3] = std::array::from_fn(|r| {
+                    m[0][r] * p[0] + m[1][r] * p[1] + m[2][r] * p[2] + m[3][r]
+                });
+                let bone = rest[*node][3];
+                let far = (0..3).map(|i| (at[i] - bone[i]).powi(2)).sum::<f32>();
+                reach = reach.max(far.sqrt());
+            }
+        }
+        let mut joints: Vec<usize> = self
+            .data
+            .skins
+            .iter()
+            .flat_map(|s| s.joints.iter().copied())
+            .collect();
+        joints.sort_unstable();
+        joints.dedup();
+        let mut poses = vec![rest];
+        for clip in &self.clips {
+            const LOOKS: usize = 12;
+            for i in 0..=LOOKS {
+                let time = clip.duration() * i as f32 / LOOKS as f32;
+                let state = AnimationState::at(clip.name(), time);
+                poses.push(self.pose(Some(&state)));
+            }
+        }
+        for pose in &poses {
+            for j in &joints {
+                let m = pose[*j][3];
+                include([m[0], m[1], m[2]]);
+            }
+        }
+        let bounds = (min.map(|v| v - reach), max.map(|v| v + reach));
+        let all = bounds.0.iter().chain(&bounds.1);
+        all.copied().all(f32::is_finite).then_some(bounds)
+    }
+
+    /// The matrix of the node called `name` in a pose from [`Self::pose`].
+    pub fn node(&self, pose: &[Matrix], name: &str) -> Option<Matrix> {
+        pose.get(self.data.node_index(name)?).copied()
+    }
+}
+
+/// The models of the asset files, by path (a resource). Each is read when it
+/// is first needed, and again when one of its files changes.
+#[derive(Resource, Clone)]
+pub struct Models {
+    files: AssetFiles,
+    models: Arc<Mutex<AssetCache<Arc<SceneModel>>>>,
+    ahead: Arc<ReadAhead<Arc<SceneModel>>>,
+}
+
+/// A model in use: its path, its files, and the model.
+type InUse = (String, Seen, Weak<SceneModel>);
+
+/// Models in use anywhere in this process, so an editor that rebuilds its
+/// preview world doesn't read them again.
+static SHARED: Mutex<Vec<InUse>> = Mutex::new(Vec::new());
+
+impl Models {
+    /// Reads models from `files`.
+    pub fn new(files: AssetFiles) -> Self {
+        Self {
+            files,
+            models: Arc::default(),
+            ahead: Arc::new(ReadAhead::new(256)),
+        }
+    }
+
+    /// The model at `path`, or why it did not load.
+    pub fn get(&self, path: &str) -> Result<Arc<SceneModel>, String> {
+        let mut models = self.models.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = models.get(&self.files, path, |files, path| {
+            match self.ahead.take(files, path) {
+                Some(model) => Ok(model),
+                None => load(files, path),
+            }
+        });
+        found.content.clone()
+    }
+
+    /// Reads the file ahead, on any thread, without stopping others from
+    /// getting theirs.
+    pub fn read(&self, path: &str) {
+        (self.ahead).read(&self.files, path, |files, path| load(files, path).ok());
+    }
+}
+
+fn load(files: &AssetFiles, path: &str) -> Result<Arc<SceneModel>, String> {
+    let shared = || SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    shared().retain(|(.., model)| model.strong_count() > 0);
+    let known = shared()
+        .iter()
+        .filter(|(p, seen, _)| p == path && seen.is_current(files))
+        .find_map(|(_, seen, model)| Some((seen.clone(), model.upgrade()?)));
+    if let Some((seen, model)) = known {
+        files.note(&seen);
+        return Ok(model);
+    }
+    let (handle, seen) = files.watch(|files| Model3D::read(files, path));
+    let model = Arc::new(SceneModel::new(
+        handle.map_err(|e| e.message().to_owned())?,
+    )?);
+    shared().push((path.to_owned(), seen, Arc::downgrade(&model)));
+    Ok(model)
+}
+
+/// Where `animation` is after it was watched for `seconds`, for a tool.
+fn watched_for(model: &SceneModel, animation: &Animation, mut seconds: f32) -> AnimationState {
+    /// How long a clip that doesn't loop rests before it starts over.
+    const PAUSE: f32 = 0.7;
+    let length = |clip: &str| model.duration(clip);
+    let mut animation = animation.clone();
+    animation.playing = true;
+    if !animation.looping
+        && animation.speed != 0.0
+        && let Some(length) = length(&animation.clip)
+    {
+        seconds %= length / animation.speed.abs() + PAUSE;
+    }
+    let mut state = AnimationState::default();
+    state.advance(&animation, seconds, length);
+    state
+}
+
+/// Plays the [`Animation`]s of models, and puts what is [`OnBone`] in its
+/// place. The standard render plugin adds it; a server that wants their
+/// events or [`RootMotion`] adds it too.
+pub struct ModelPlugin;
+
+/// The systems that move models' animations on, in `PostTick`: before
+/// physics.
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ModelSystems;
+
+impl Plugin for ModelPlugin {
+    fn build(&self, app: &mut App) {
+        // It also chooses clips by the rules of `Animator`s.
+        app.add_plugins(crate::sprites::SpritePlugin);
+        let files = app.world().resource::<AssetRoot>().0.clone();
+        app.insert_resource(Models::new(files))
+            .init_resource::<DrawnPoses>()
+            .add_systems(
+                PostTick,
+                (animate, walk)
+                    .chain()
+                    .in_set(ModelSystems)
+                    .after(crate::animator::choose),
+            )
+            .add_systems(
+                Extract,
+                (find_poses, follow_bones)
+                    .chain()
+                    .in_set(MotionSystems)
+                    .after(quasar_components::motion::extract_transforms),
+            );
+        #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
+        app.configure_sets(
+            PostTick,
+            ModelSystems.before(crate::physics::PhysicsSystems),
+        );
+        app.configure_sets(
+            PostTick,
+            ModelSystems.before(quasar_components::propagate_transforms),
+        );
+    }
+}
+
+/// How one model is posed in this frame.
+#[derive(Clone, Debug)]
+pub struct DrawnPose {
+    pub model: Arc<SceneModel>,
+    /// Where its animation is, if it has one.
+    pub animation: Option<AnimationState>,
+    pub changes: PoseChanges,
+}
+
+impl DrawnPose {
+    /// Every node's matrix in the model's space.
+    pub fn matrices(&self) -> Vec<Matrix> {
+        (self.model).changed_pose(self.animation.as_ref(), &self.changes)
+    }
+}
+
+/// How the models that move are posed in this frame (a resource). Written in
+/// `Extract`, in [`MotionSystems`].
+#[derive(Resource, Clone, Debug, Default)]
+pub struct DrawnPoses {
+    poses: HashMap<Entity, DrawnPose>,
+}
+
+impl DrawnPoses {
+    /// The pose of `entity`, or nothing if it is drawn as its file has it.
+    pub fn get(&self, entity: Entity) -> Option<&DrawnPose> {
+        self.poses.get(&entity)
+    }
+}
+
+/// `Extract`: finds [`DrawnPoses`].
+fn find_poses(
+    world: &mut World,
+    mut models_shown: Local<Vec<(Entity, String)>>,
+    mut printed: Local<HashSet<(Entity, String)>>,
+) {
+    let mut moving = world.query::<(Entity, &MovesBone)>();
+    let mut moving: Vec<_> = (moving.iter(world))
+        .filter(|(_, m)| m.weight > 0.0)
+        .map(|(e, m)| (m.order, e))
+        .collect();
+    moving.sort_unstable();
+    // Models with an animation, and those that have something else that can
+    // pose them.
+    let mut animated = world.query_filtered::<(Entity, &Mesh), With<Animation>>();
+    models_shown.clear();
+    models_shown.extend(animated.iter(world).filter_map(model_of));
+    for (_, entity) in &moving {
+        let above = |e: &Entity| world.get::<ChildOf>(*e).map(ChildOf::parent);
+        let above = std::iter::successors(above(entity), above);
+        let models = above.filter_map(|e| model_of((e, world.get::<Mesh>(e)?)));
+        models_shown.extend(models);
+    }
+    let Some(models) = world.get_resource::<Models>() else {
+        return;
+    };
+    let preview = world.get_resource::<PreviewAnimations>();
+    let ahead = world.get_resource::<DrawnTransforms>();
+    let ahead = ahead.map_or(0.0, DrawnTransforms::ahead);
+    let mut poses: HashMap<Entity, DrawnPose> = HashMap::with_capacity(models_shown.len());
+    for (entity, path) in models_shown.drain(..) {
+        if poses.contains_key(&entity) {
+            continue;
+        }
+        let Some(model) = models.get(&path).ok().filter(|m| m.is_posable()) else {
+            continue;
+        };
+        let animation = world.get::<Animation>(entity);
+        let state = animation.zip(world.get::<AnimationState>(entity));
+        let pose = DrawnPose {
+            animation: state.map(|(a, s)| shown(&model, preview, ahead, entity, a, s)),
+            changes: PoseChanges {
+                stays: world.get::<RootMotion>(entity).cloned(),
+                steps: Vec::new(),
+            },
+            model,
+        };
+        poses.insert(entity, pose);
+    }
+    for (_, entity) in moving {
+        let Some(moves) = world.get::<MovesBone>(entity) else {
+            continue;
+        };
+        match step_of(world, &poses, entity, moves) {
+            Some((model, step)) => {
+                let pose = poses.get_mut(&model).expect("it was just there");
+                pose.changes.steps.push(step);
+            }
+            None if !moves.bone.is_empty() && printed.insert((entity, moves.bone.clone())) => {
+                eprintln!(
+                    "MovesBone: no model above it has a bone called {:?}",
+                    moves.bone
+                );
+            }
+            None => {}
+        }
+    }
+    world.insert_resource(DrawnPoses { poses });
+}
+
+fn model_of((entity, mesh): (Entity, &Mesh)) -> Option<(Entity, String)> {
+    match &mesh.shape {
+        Shape::Model(path) => Some((entity, path.clone())),
+        _ => None,
+    }
+}
+
+/// The model whose bone `entity` moves, and how.
+fn step_of(
+    world: &World,
+    poses: &HashMap<Entity, DrawnPose>,
+    entity: Entity,
+    moves: &MovesBone,
+) -> Option<(Entity, BoneStep)> {
+    let local = |e| {
+        DrawnTransforms::local(world, e)
+            .unwrap_or_default()
+            .affine()
+    };
+    let own = DrawnTransforms::local(world, entity).unwrap_or_default();
+    let mut place = own.affine();
+    let mut below = entity;
+    loop {
+        let model = world.get::<ChildOf>(below)?.parent();
+        let rig = poses.get(&model).and_then(|p| p.model.rig());
+        if let Some((rig, bone)) = rig.and_then(|r| Some((r, r.find(&moves.bone)?))) {
+            let on = world.get::<OnBone>(below);
+            let on = on.and_then(|on| rig.find(&on.bone));
+            let (_, rotation, translation) = place.to_scale_rotation_translation();
+            let target = quasar_animation::Transform::from_glam(translation, rotation, own.scale);
+            let step = BoneStep {
+                on,
+                weight: moves.weight,
+                ..BoneStep::new(bone, moves.change.clone(), target)
+            };
+            return Some((model, step));
+        }
+        place = local(model) * place;
+        below = model;
+    }
+}
+
+/// Where the animation of `entity` is as it is drawn now.
+fn shown(
+    model: &SceneModel,
+    preview: Option<&PreviewAnimations>,
+    ahead: f32,
+    entity: Entity,
+    animation: &Animation,
+    state: &AnimationState,
+) -> AnimationState {
+    if let Some(seconds) = preview.and_then(|p| p.0.get(&entity)) {
+        watched_for(model, animation, *seconds)
+    } else if state.duration > 0.0 {
+        state.before(ahead, |clip| model.duration(clip))
+    } else {
+        // Not started (an editor's scene): its first pose.
+        AnimationState::at(animation.clip.clone(), 0.0)
+    }
+}
+/// `Extract`: puts everything that is [`OnBone`] where its bone is drawn.
+/// `printed` are the ones that said what is wrong.
+fn follow_bones(world: &mut World, mut printed: Local<HashSet<(Entity, String)>>) {
+    let mut found = world.query::<(Entity, &OnBone, &ChildOf)>();
+    let depth = |mut entity: Entity| {
+        let above = |e| world.get::<ChildOf>(e).map(ChildOf::parent);
+        std::iter::from_fn(|| above(entity).inspect(|up| entity = *up)).count()
+    };
+    // Something on a bone can have bones itself.
+    let mut found: Vec<_> = (found.iter(world))
+        .map(|(e, on, of)| (depth(e), e, on.bone.clone(), of.parent()))
+        .collect();
+    found.sort_unstable();
+    let mut poses: HashMap<Entity, (Arc<SceneModel>, Vec<Matrix>)> = HashMap::new();
+    for (_, entity, bone, parent) in found {
+        if let std::collections::hash_map::Entry::Vacant(entry) = poses.entry(parent) {
+            let drawn = world
+                .get_resource::<DrawnPoses>()
+                .and_then(|p| p.get(parent));
+            if let Some(pose) = drawn {
+                entry.insert((pose.model.clone(), pose.matrices()));
+            } else {
+                let mesh = world.get::<Mesh>(parent).map(|m| (parent, m));
+                let models = world.get_resource::<Models>();
+                let model = mesh.and_then(model_of).zip(models);
+                let Some(Ok(model)) = model.map(|((_, path), models)| models.get(&path)) else {
+                    continue;
+                };
+                let pose = model.pose(None);
+                entry.insert((model, pose));
+            }
+        }
+        let (model, pose) = &poses[&parent];
+        let Some(bone) = model.node(pose, &bone) else {
+            if !bone.is_empty() && printed.insert((entity, bone.clone())) {
+                eprintln!("OnBone: the model has no bone called {bone:?}");
+            }
+            continue;
+        };
+        let (Some(global), Some(local)) = (
+            world.get::<GlobalTransform>(parent),
+            DrawnTransforms::local(world, entity),
+        ) else {
+            continue;
+        };
+        let drawn = world.get_resource::<DrawnTransforms>();
+        let parent = drawn.map_or(*global, |d| d.get(parent, global)).0;
+        let (_, turn, at) = Mat4::from_cols_array_2d(&bone).to_scale_rotation_translation();
+        let place = parent * Affine3A::from_rotation_translation(turn, at) * local.affine();
+        DrawnTransforms::place(world, entity, place);
+    }
+}
+
+/// `PostTick`: moves every [`Animation`] on.
+#[allow(clippy::type_complexity)]
+fn animate(
+    models: Res<Models>,
+    clock: Res<Clock>,
+    mut entities: Query<(
+        Entity,
+        &Mesh,
+        &Animation,
+        &mut AnimationState,
+        Option<&mut AnimationLayers>,
+        Option<&AnimationEvents>,
+    )>,
+    mut events: MessageWriter<AnimationEvent>,
+    mut printed: Local<HashSet<(Entity, String)>>,
+) {
+    let seconds = clock.step_duration().as_secs_f32();
+    let mut told = Vec::new();
+    for (entity, mesh, animation, mut state, mut layers, marks) in &mut entities {
+        let Shape::Model(path) = &mesh.shape else {
+            continue;
+        };
+        let model = match models.get(path) {
+            Ok(model) => Some(model),
+            Err(e) => {
+                if printed.insert((entity, e.clone())) {
+                    eprintln!("Animation: {path}: {e}");
+                }
+                None
+            }
+        };
+        let duration = |clip: &str| model.as_ref().and_then(|m| m.duration(clip));
+        state.advance(animation, seconds, duration);
+        if let Some(layers) = &mut layers {
+            for bone in state.advance_layers(layers, seconds, duration) {
+                layers.stop(&bone);
+            }
+        }
+        let Some(model) = &model else { continue };
+        for LayerState { bone, .. } in &state.layers {
+            if model.data.node_index(bone).is_none() && printed.insert((entity, bone.clone())) {
+                eprintln!("AnimationLayers: {path} has no bone called {bone:?}");
+            }
+        }
+        let Some(marks) = marks else { continue };
+        let first = model.clips().next().map_or("", |(name, _)| name);
+        for (clip, event) in marks.passed(&state, first) {
+            told.push(AnimationEvent {
+                entity,
+                clip: clip.to_owned(),
+                event: event.to_owned(),
+            });
+        }
+    }
+    // In an order that is the same in every run.
+    told.sort_by_key(|event| event.entity);
+    events.write_batch(told);
+}
+
+/// `PostTick`: moves everything with [`RootMotion`] by what its clips do.
+#[allow(clippy::type_complexity)]
+fn walk(
+    models: Res<Models>,
+    clock: Res<Clock>,
+    mut entities: Query<(
+        Entity,
+        &Mesh,
+        &AnimationState,
+        &RootMotion,
+        &mut RootMoved,
+        &mut Transform,
+        Option<&mut Character>,
+        // The host moves these.
+        (Has<Replica>, Has<Mine>),
+    )>,
+    places: Query<&GlobalTransform>,
+    parents: Query<&ChildOf>,
+) {
+    let seconds = clock.step_duration().as_secs_f32();
+    for (entity, mesh, state, motion, mut out, mut at, character, (replica, mine)) in &mut entities
+    {
+        let Shape::Model(path) = &mesh.shape else {
+            continue;
+        };
+        let moved = models.get(path).map(|m| m.moved(state, motion));
+        let moved = moved.unwrap_or_default();
+        out.set_if_neq(moved);
+        if motion.moves == RootMoves::Nothing || (replica && !mine) {
+            continue;
+        }
+        let way = at.rotation * (at.scale * moved.translation);
+        match (motion.moves, character) {
+            (RootMoves::Character, Some(mut character)) => {
+                // Where it walks counts in the world's directions.
+                let above = parents.get(entity).ok();
+                let above = above.and_then(|p| places.get(p.parent()).ok());
+                let way = above.map_or(way, |g| g.0.transform_vector3(way));
+                let walk = Vec3::new(way.x, 0.0, way.z) / seconds;
+                if character.walk != walk {
+                    character.walk = walk;
+                }
+            }
+            (RootMoves::Transform, _) if way != Vec3::ZERO => at.translation += way,
+            _ => {}
+        }
+        if moved.rotation != Quat::IDENTITY {
+            at.rotation = (at.rotation * moved.rotation).normalize();
+        }
+    }
+}

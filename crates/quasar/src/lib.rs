@@ -145,7 +145,11 @@ pub use vulkanic_gal as gal;
 pub mod prelude {
     #[cfg(any(feature = "render", feature = "sprites"))]
     pub use quasar_components::animator::{Animator, AnimatorClip, AnimatorState};
-    #[cfg(feature = "render")]
+    #[cfg(feature = "models")]
+    pub use quasar_components::bones::{
+        BoneChange, BoneLimit, MovesBone, RootMotion, RootMoved, RootMoves,
+    };
+    #[cfg(feature = "models")]
     pub use quasar_components::layers::{AnimationEvents, AnimationLayers};
     #[cfg(feature = "render")]
     pub use quasar_components::light2d::{BlocksLight, Light2d, LightWalls, Lighting2d};

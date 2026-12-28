@@ -1,5 +1,4 @@
 //! The built-in part `foliage`: what grows on landscapes.
-use super::models::{Models, RETRY, SceneModel};
 use super::pictures::Problems;
 use super::{FOLIAGE_ORDER, StandardPart, StandardParts, Step, StepContext};
 use quasar_assets::model::ModelAlpha;
@@ -19,6 +18,7 @@ use quasar_systems::foliage::{
     FoliageQuality, FoliageView, LoosePlant, Plant, PlantFiles, PlantId, PlantKinds, PlantShape,
     TerrainPlants,
 };
+use quasar_systems::models::{Models, RETRY, SceneModel};
 use quasar_systems::sky::{SkyNow, SkySystems};
 use quasar_systems::terrain::{TerrainLand, TerrainSystems};
 use std::collections::BTreeMap;

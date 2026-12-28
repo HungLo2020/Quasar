@@ -51,7 +51,7 @@ so use a git dependency and pin a
 |---|---|---|
 | [`quasar-physics`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-physics) | Rapier integration, characters, vehicles, voxel colliders | [Physics](physics.md) |
 | [`quasar-nav`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-nav) | A*, flow fields, navmesh paths and agent steering | [Pathfinding](nav.md) |
-| [`quasar-animation`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-animation) | Clips, blending and state machines | [Animation](animation.md) |
+| [`quasar-animation`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-animation) | Clips, blending, state machines and inverse kinematics | [Animation](animation.md) |
 | [`quasar-audio`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-audio) | Decoding, mixing, spatial audio and streaming | [Audio](audio.md) |
 | [`quasar-spatial`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-spatial) | AABBs, rays, frustums and a spatial hash | [Spatial queries](spatial.md) |
 | [`quasar-sim`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-sim) | Fixed-step simulation with journals, snapshots and replays | [Deterministic simulation](simulation.md) |

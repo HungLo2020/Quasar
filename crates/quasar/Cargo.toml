@@ -64,7 +64,7 @@ physics-2d = ["dep:quasar-physics", "quasar-physics/dynamics", "quasar-physics/e
 physics-3d = ["dep:quasar-physics", "quasar-physics/dynamics", "quasar-physics/events", "quasar-physics/dim3", "systems", "quasar-systems/physics-3d", "quasar-nav?/crowd3d"]
 # Cars and rovers.
 vehicles = ["physics-3d", "quasar-physics/vehicles", "quasar-systems/vehicles"]
-animation = ["dep:quasar-animation"]
+animation = ["dep:quasar-animation", "quasar-animation/math"]
 nav = ["dep:quasar-nav"]
 # Flowing water and lava, also in blocks with `voxel` and in tiles with
 # `tilemap`.
@@ -97,6 +97,8 @@ render-2d = ["dep:quasar-render-2d", "quasar-text-view?/render-2d"]
 render-3d = ["dep:quasar-render-3d", "dep:quasar-outdoors", "dep:quasar-particles"]
 # Sprite sheets and their animations. `render` includes it.
 sprites = ["systems", "quasar-systems/sprites"]
+# Models with their animations, without drawing them. `render` includes it.
+models = ["sprites", "quasar-systems/models"]
 # Tile maps and tile worlds.
 tilemap = ["dep:quasar-tilemap", "quasar-systems?/tilemap", "quasar-render-standard?/tilemap", "quasar-editor?/tilemap"]
 # Smoke, sparks and rain.
@@ -142,7 +144,7 @@ render-graph = ["dep:quasar-render-graph", "quasar-render-graph/runtime", "frame
 # Text components and the on-screen UI in the game window and the editor's viewport.
 # `terrain`, `sky`, `water`, `tilemap`, `particles`, `lights-2d` and
 # `voxel-world` add what they are called.
-render = ["render-graph", "dep:quasar-render-standard", "quasar-render-standard/clipboard", "quasar-render-graph/window", "components", "game-ui", "sprites", "render-3d", "window", "app"]
+render = ["render-graph", "dep:quasar-render-standard", "quasar-render-standard/clipboard", "quasar-render-graph/window", "components", "game-ui", "models", "render-3d", "window", "app"]
 # The renderers and `render_graph::passes` take SPIR-V programs.
 spirv = ["quasar-render-graph?/spirv", "quasar-render-3d?/spirv", "quasar-render-voxel?/spirv"]
 replicate = ["dep:quasar-replicate", "net"]

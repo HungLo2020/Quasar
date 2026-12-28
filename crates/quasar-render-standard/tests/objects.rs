@@ -500,33 +500,38 @@ fn what_is_on_a_bone_moves_with_it() {
 fn animations_play_loop_fade_and_finish() {
     let (mut app, e) = bar(Some(Animation::new("bend")));
     let state = |app: &App| app.world().get::<AnimationState>(e).unwrap().clone();
-    let ms = std::time::Duration::from_millis;
-    app.frame(ms(0));
+    // In ticks of 50 ms.
+    let run = |app: &mut App, ticks: u32| {
+        for _ in 0..ticks {
+            app.frame(std::time::Duration::from_millis(50));
+        }
+    };
+    run(&mut app, 1);
     let length = state(&app).duration;
-    assert!(length > 0.0);
-    app.frame(ms(250));
+    assert_eq!(length, 1.0);
+    run(&mut app, 4);
     assert!((state(&app).time - 0.25).abs() < 1e-3);
     // Paused with the game, and with its own switch.
     app.world_mut().resource_mut::<Clock>().freeze();
-    app.frame(ms(250));
+    run(&mut app, 5);
     app.world_mut().resource_mut::<Clock>().unfreeze();
     let animation = |app: &mut App, f: &dyn Fn(&mut Animation)| {
         f(&mut app.world_mut().get_mut::<Animation>(e).unwrap());
     };
     animation(&mut app, &|a| a.playing = false);
-    app.frame(ms(250));
+    run(&mut app, 5);
     assert!((state(&app).time - 0.25).abs() < 1e-3);
     animation(&mut app, &|a| a.playing = true);
-    app.frame(std::time::Duration::from_secs_f32(length));
+    run(&mut app, 20);
     assert!((state(&app).time - 0.25).abs() < 1e-3, "it loops");
     assert!(!state(&app).finished());
     // Another clip (here the first one, by its empty name) fades in.
     animation(&mut app, &|a| a.play_once(""));
-    app.frame(ms(100));
+    run(&mut app, 2);
     let s = state(&app);
     assert_eq!(s.previous.as_ref().unwrap().0, "bend");
     assert!((s.weight - 0.5).abs() < 1e-3 && (s.time - 0.1).abs() < 1e-3);
-    app.frame(ms(5000));
+    run(&mut app, 100);
     assert!(state(&app).finished() && state(&app).previous.is_none());
     app.world_mut()
         .get_mut::<AnimationState>(e)

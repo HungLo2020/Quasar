@@ -4633,6 +4633,7 @@ version = "0.2.173"
 dependencies = [
  "hound",
  "postcard",
+ "quasar-animation",
  "quasar-assets",
  "quasar-audio",
  "quasar-components",

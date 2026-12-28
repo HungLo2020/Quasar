@@ -1,5 +1,5 @@
 use crate::error::finite;
-use crate::{AnimationError, AnimationResult, Pose, Value};
+use crate::{AnimationError, AnimationResult, Clip, Pose, Track, Value};
 use std::collections::BTreeSet;
 
 pub const BONE_TRANSLATION_SUFFIX: &str = "translation";
@@ -124,6 +124,10 @@ pub struct Skeleton {
     bones: Vec<Bone>,
     /// The properties that move each bone: translation, rotation and scale.
     properties: Vec<[String; 3]>,
+    /// How each bone is turned in the rest pose, in the skeleton's space, and
+    /// which way it is long, in its own.
+    #[cfg(feature = "math")]
+    pub(crate) rest: Vec<(quasar_math::Quat, quasar_math::Vec3)>,
 }
 
 impl Skeleton {
@@ -147,7 +151,73 @@ impl Skeleton {
             .iter()
             .map(|bone| suffixes.map(|suffix| bone_property(&bone.name, suffix)))
             .collect();
-        Ok(Self { bones, properties })
+        Ok(Self {
+            #[cfg(feature = "math")]
+            rest: crate::posing::rest(&bones),
+            bones,
+            properties,
+        })
+    }
+
+    /// The bone called `name`.
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.bones.iter().position(|bone| bone.name == name)
+    }
+
+    /// The pose without any animation.
+    pub fn rest_pose(&self) -> SkeletonPose {
+        SkeletonPose {
+            bones: self.bones.iter().map(|bone| bone.rest).collect(),
+        }
+    }
+
+    /// Whether `bone` is `other`, or hangs on it.
+    pub fn is_on(&self, bone: usize, other: usize) -> bool {
+        std::iter::successors(Some(bone), |b| self.bones[*b].parent).any(|b| b == other)
+    }
+
+    /// Looks up which bones `clip` moves, to pose them without searching for
+    /// names each time.
+    ///
+    /// ```
+    /// use quasar_animation::{Bone, Clip, Interpolation, Keyframe, Skeleton, Track, Transform, Value};
+    ///
+    /// let skeleton = Skeleton::new(vec![Bone::new("lid", None, Transform::default())?])?;
+    /// let keys = vec![
+    ///     Keyframe::new(0.0, Value::Vec3([0.0; 3])),
+    ///     Keyframe::new(1.0, Value::Vec3([0.0, 2.0, 0.0])),
+    /// ];
+    /// let track = Track::new("bone.lid.translation", Interpolation::Linear, keys)?;
+    /// let clip = skeleton.bind(&Clip::new("open", 1.0, vec![track], vec![])?);
+    /// let mut pose = skeleton.rest_pose();
+    /// clip.apply(0.5, &mut pose);
+    /// assert_eq!(pose.bones()[0].translation, [0.0, 1.0, 0.0]);
+    /// # Ok::<(), quasar_animation::AnimationError>(())
+    /// ```
+    pub fn bind(&self, clip: &Clip) -> SkeletonClip {
+        let moved = clip.tracks().iter().filter_map(|t| self.moved_by(t));
+        let mut tracks: Vec<_> = moved.collect();
+        tracks.sort_by_key(|t| t.bone);
+        SkeletonClip {
+            name: clip.name().to_owned(),
+            duration: clip.duration(),
+            tracks,
+        }
+    }
+
+    fn moved_by(&self, track: &Track) -> Option<BoneTrack> {
+        let (name, part) = track.property().strip_prefix("bone.")?.rsplit_once('.')?;
+        let part = match (part, track.keyframes()[0].value) {
+            (BONE_TRANSLATION_SUFFIX, Value::Vec3(_)) => Part::Translation,
+            (BONE_ROTATION_SUFFIX, Value::Quat(_)) => Part::Rotation,
+            (BONE_SCALE_SUFFIX, Value::Vec3(_)) => Part::Scale,
+            _ => return None,
+        };
+        Some(BoneTrack {
+            bone: self.find(name)?,
+            part,
+            track: track.clone(),
+        })
     }
 
     pub fn bones(&self) -> &[Bone] {
@@ -179,14 +249,79 @@ impl Skeleton {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Translation,
+    Rotation,
+    Scale,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BoneTrack {
+    pub(crate) bone: usize,
+    part: Part,
+    track: Track,
+}
+
+impl BoneTrack {
+    pub(crate) fn apply(&self, time: f32, bone: &mut Transform) {
+        match (self.part, self.track.sample(time)) {
+            (Part::Translation, Value::Vec3(v)) => bone.translation = v,
+            (Part::Rotation, Value::Quat(v)) => bone.rotation = v,
+            (Part::Scale, Value::Vec3(v)) => bone.scale = v,
+            _ => {}
+        }
+    }
+}
+
+/// A [`Clip`] for one [`Skeleton`], from [`Skeleton::bind`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkeletonClip {
+    name: String,
+    duration: f32,
+    /// By bone.
+    pub(crate) tracks: Vec<BoneTrack>,
+}
+
+impl SkeletonClip {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn duration(&self) -> f32 {
+        self.duration
+    }
+
+    /// The bones it moves, in order and each once.
+    pub fn bones(&self) -> impl Iterator<Item = usize> {
+        let parts = self.tracks.chunk_by(|a, b| a.bone == b.bone);
+        parts.map(|tracks| tracks[0].bone)
+    }
+
+    /// Puts the bones it moves where they are at `time`, and leaves the
+    /// others. `pose` belongs to the same skeleton.
+    pub fn apply(&self, time: f32, pose: &mut SkeletonPose) {
+        for track in &self.tracks {
+            track.apply(time, &mut pose.bones[track.bone]);
+        }
+    }
+}
+
+/// Where each bone of a [`Skeleton`] is, from its parent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkeletonPose {
-    bones: Vec<Transform>,
+    pub(crate) bones: Vec<Transform>,
 }
 
 impl SkeletonPose {
     pub fn bones(&self) -> &[Transform] {
         &self.bones
+    }
+
+    /// To move single bones. To say where one goes in the skeleton's space,
+    /// use `Skeleton::change` (feature `math`).
+    pub fn bones_mut(&mut self) -> &mut [Transform] {
+        &mut self.bones
     }
 
     pub fn blend(&self, other: &Self, weight: f32) -> Self {

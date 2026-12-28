@@ -41,6 +41,10 @@ mod error;
 #[cfg(feature = "model")]
 pub mod model;
 mod pose;
+#[cfg(feature = "math")]
+mod posing;
+#[cfg(feature = "math")]
+mod root_motion;
 mod skeleton;
 #[cfg(feature = "sprite")]
 mod sprite;
@@ -52,9 +56,13 @@ pub use clip::{
 };
 pub use error::{AnimationError, AnimationResult};
 pub use pose::Pose;
+#[cfg(feature = "math")]
+pub use posing::{BoneChange, BoneLimit, BoneStep};
+#[cfg(feature = "math")]
+pub use root_motion::RootMotion;
 pub use skeleton::{
-    BONE_ROTATION_SUFFIX, BONE_SCALE_SUFFIX, BONE_TRANSLATION_SUFFIX, Bone, Skeleton, SkeletonPose,
-    Transform,
+    BONE_ROTATION_SUFFIX, BONE_SCALE_SUFFIX, BONE_TRANSLATION_SUFFIX, Bone, Skeleton, SkeletonClip,
+    SkeletonPose, Transform,
 };
 pub use state::{
     Compare, Condition, CurrentState, ParameterValue, Parameters, StateMachine, Transition,

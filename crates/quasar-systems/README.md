@@ -32,6 +32,7 @@ No feature is on by default.
 | `tilemap`, `liquid` | [`TileMapPlugin`](../../docs/tile-worlds.md) |
 | `terrain`, `sky`, `water` | [`TerrainPlugin`, `SkyPlugin`, `WaterPlugin`](../../docs/outdoor-worlds.md) |
 | `sprites` | [`SpritePlugin`](../../docs/rendering-2d.md) |
+| `models` | [`ModelPlugin`](../../docs/animation.md) |
 | `particles` | [`ParticlePlugin`](../../docs/particles.md) |
 | `sound`, `sound-device` | [`SoundPlugin`](../../docs/audio.md); `sound-device` plays on the speakers |
 | `ui` | [`UiPlugin`](../../docs/game-ui.md) |

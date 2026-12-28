@@ -7,6 +7,8 @@
 //!
 //! - `content`: `content::ContentPlugin`
 //! - `multiplayer`: `multiplayer::MultiplayerPlugin`
+//! - `models`: `models::ModelPlugin`, which the standard renderer adds by
+//!   itself
 //! - `physics-2d`, `physics-3d`: `physics::PhysicsPlugin`
 //! - `saves`: `saves::SavesPlugin`
 //! - `scenes`: `scenes::ScenesPlugin`, and [`prefabs`]
@@ -46,6 +48,8 @@ mod floats;
 pub mod foliage;
 #[cfg(any(feature = "sprites", feature = "tilemap"))]
 pub mod follow;
+#[cfg(feature = "models")]
+pub mod models;
 #[cfg(feature = "multiplayer")]
 pub mod multiplayer;
 #[cfg(all(

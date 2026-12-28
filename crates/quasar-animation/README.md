@@ -1,8 +1,8 @@
 # quasar-animation
 
 Keyframe animation for [Quasar](../../README.md): clips of named properties,
-playback with events, blending, layered state machines and skeleton poses. It
-works without the rest of the engine and draws nothing itself.
+playback with events, blending, layered state machines, skeleton poses and
+inverse kinematics. It works without the rest of the engine and draws nothing itself.
 
 ```rust
 use quasar_animation::{Clip, Interpolation, Keyframe, LoopMode, Player, Track, Value};
@@ -31,7 +31,7 @@ quasar-animation = { git = "https://github.com/HungLo2020/Quasar" }
 | `model` | no | Clips and skeletons from glTF models |
 | `sprite` | no | Convert to a `quasar-render-2d` sprite animation |
 | `serde` | no | Save and load clips and transitions |
-| `math` | no | Conversions to `quasar-math` types |
+| `math` | no | Pose bones from code, inverse kinematics, root motion, and conversions to `quasar-math` types |
 
 Run `cargo run -p quasar-animation --example skeletal_blend` for a blended
 skeleton. In the `quasar` crate, `animation` is this library. The `Animation` and
