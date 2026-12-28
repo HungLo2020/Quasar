@@ -153,7 +153,8 @@ pub enum Shape {
     Plane,
     /// A 1x1 square in the XY plane facing +Z (signs, cards).
     Quad,
-    /// A `.gltf` or `.glb` file in the asset folder.
+    /// A `.gltf` or `.glb` file in the asset folder, or a `.model.json` that
+    /// gives it the clips of other models.
     Model(String),
 }
 

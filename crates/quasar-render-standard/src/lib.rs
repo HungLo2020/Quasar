@@ -506,7 +506,9 @@ impl Plugin for StandardRenderPlugin {
         let mut ahead = app.world_mut().resource_mut::<Preloads>();
         ahead.add(pictures::PICTURES, pictures::read_picture_ahead);
         let library = models.clone();
-        ahead.add(&["glb", "gltf"], move |_, path| library.read(path));
+        ahead.add(&["glb", "gltf", "model.json"], move |_, path| {
+            library.read(path)
+        });
         let parts = StandardParts::of(app.world_mut());
         #[cfg(feature = "terrain")]
         {

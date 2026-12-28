@@ -310,3 +310,66 @@ fn a_blend_moves_the_entity_as_fast_as_its_clips_together() {
     let state = app.world().get::<AnimationState>(hero).unwrap();
     assert_eq!((state.clip.as_str(), state.mix.parts().len()), ("move", 2));
 }
+
+#[test]
+fn a_model_file_shares_the_clips_of_another_model() {
+    let folder = folder();
+    let write = |name: &str, text: &str| std::fs::write(folder.path().join(name), text).unwrap();
+    // Twice as large, with other names, and without any shape.
+    write(
+        "giant.gltf",
+        r#"{
+        "asset": {"version": "2.0"},
+        "nodes": [
+            {"name": "Pelvis", "children": [1], "translation": [0, 2, 0]},
+            {"name": "Arm", "children": [2]},
+            {"name": "Forearm", "children": [3], "translation": [2, 0, 0]},
+            {"name": "Fist", "translation": [2, 0, 0]}
+        ],
+        "buffers": [{"uri": "walker.bin", "byteLength": 68}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+            {"buffer": 0, "byteOffset": 8, "byteLength": 24}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+            {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"}
+        ],
+        "animations": [{
+            "name": "stride",
+            "samplers": [{"input": 0, "output": 1}],
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]
+        }]
+    }"#,
+    );
+    let about = |bones: &str| {
+        format!(
+            r#"{{"model": "walker.gltf", "clips": [{{"from": "giant.gltf", "bones": {{{bones}}}}}]}}"#
+        )
+    };
+    let bones = r#""hips": "Pelvis", "upper": "Arm", "lower": "Forearm", "hand": "Fist""#;
+    write("walker.model.json", &about(bones));
+    write("wrong.model.json", &about(r#""hips": "Head""#));
+    let mut app = app(&folder);
+    let models = app.world().resource::<Models>().clone();
+    let model = models.get("walker.model.json").unwrap();
+    let names: Vec<_> = model.clips().map(|c| c.0).collect();
+    assert_eq!(names, ["walk", "stride"]);
+    let wrong = models.get("wrong.model.json").unwrap_err();
+    assert!(
+        wrong.contains("giant.gltf") && wrong.contains("\"Head\""),
+        "{wrong}"
+    );
+    // The giant lowers its hips by one in a second and walks two ahead.
+    let mut hero = walker();
+    hero.0.shape = Shape::Model("walker.model.json".into());
+    hero.1 = Animation::new("stride");
+    let hero = app.world_mut().spawn((hero, RootMotion::default())).id();
+    let rate = app.world().resource::<Clock>().rate() as u32;
+    ticks(&mut app, rate / 2);
+    let at = place(&app, hero);
+    assert!(
+        (at.z - 0.5).abs() < 0.02,
+        "half as large, half as far: {at}"
+    );
+}

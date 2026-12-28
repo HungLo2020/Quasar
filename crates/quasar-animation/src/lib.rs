@@ -45,6 +45,8 @@ mod pose;
 #[cfg(feature = "math")]
 mod posing;
 #[cfg(feature = "math")]
+mod retarget;
+#[cfg(feature = "math")]
 mod root_motion;
 mod skeleton;
 #[cfg(feature = "sprite")]
@@ -60,6 +62,8 @@ pub use error::{AnimationError, AnimationResult};
 pub use pose::Pose;
 #[cfg(feature = "math")]
 pub use posing::{BoneChange, BoneLimit, BoneStep};
+#[cfg(feature = "math")]
+pub use retarget::{BoneMap, MovedBones, Retarget};
 #[cfg(feature = "math")]
 pub use root_motion::RootMotion;
 pub use skeleton::{

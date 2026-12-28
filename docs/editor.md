@@ -256,7 +256,7 @@ Drag a file into the viewport to add it to the scene:
 
 | File | Becomes |
 |---|---|
-| `.glb`, `.gltf` | A `Mesh`, with an `Animation` if the model has clips |
+| `.glb`, `.gltf`, `.model.json` | A `Mesh`, with an `Animation` if the model has clips |
 | `.png` | A `Sprite` |
 | `.sprites.json` | A `Sprite` with an `Animation` |
 | `.tilemap.json`, `.tmj` | A `TileMap` |

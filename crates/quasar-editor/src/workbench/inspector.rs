@@ -895,7 +895,7 @@ pub(super) fn file_fits(address: &str, path: &str) -> bool {
         // Only a component's may be a sheet.
         "image" => is_picture(path) || (component != name && low.ends_with(crate::assets::SHEET)),
         "texture" | "picture" => is_picture(path),
-        "model" => ends(&[".glb", ".gltf"]),
+        "model" => crate::assets::is_model(path),
         "font" => ends(&[".ttf", ".otf", ".fnt"]),
         "sound" => sound(),
         "material" => ends(&[".material.json"]),
@@ -1102,7 +1102,7 @@ pub fn clip_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
         let model = model.and_then(|m| m["shape"]["model"].as_str());
         model.or(sheet.filter(|s| s.ends_with(crate::assets::SHEET)))
     });
-    let clips = model.map(|m| editor.shapes().clip_names(&editor.assets_root().join(m)));
+    let clips = model.map(|m| editor.shapes().clip_names(editor.assets_root(), m));
     let mut clips = clips.unwrap_or_default();
     // What a blend plays is in the file; all else can name a blend too.
     let blends = format!("{node}:Animator.blends.");
@@ -1145,8 +1145,8 @@ pub fn bone_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
     let above = |id: &str| editor.scene().node(id).and_then(|n| n.parent.as_deref());
     let model = |id: &str| {
         let mesh = editor.scene().node(id)?.components.get("Mesh")?;
-        let model = editor.assets_root().join(mesh["shape"]["model"].as_str()?);
-        Some(editor.shapes().bone_names(&model))
+        let model = mesh["shape"]["model"].as_str()?;
+        Some(editor.shapes().bone_names(editor.assets_root(), model))
     };
     let nearest = || std::iter::successors(above(node), |id| above(id)).find_map(model);
     let of = [

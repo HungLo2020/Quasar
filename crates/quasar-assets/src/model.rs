@@ -339,18 +339,55 @@ pub struct Model3D {
     pub missing_images: Vec<(String, String)>,
     pub dependencies: Vec<AssetPath>,
 }
+/// How the name of a file ends that says more about a model: a JSON object
+/// whose `model` is the path of the glTF file. What else is in it is for
+/// others, such as `quasar_animation::model::ModelFile`.
+pub const MODEL_FILE: &str = ".model.json";
+
 impl Model3D {
     /// Reads the glTF model at `path`, also if it lacks some of its pictures
-    /// (see [`missing_images`](Self::missing_images)).
+    /// (see [`missing_images`](Self::missing_images)), or the one that a
+    /// [`MODEL_FILE`] names.
     #[cfg(feature = "gltf")]
     pub fn read(
         files: &crate::AssetFiles,
         path: &str,
     ) -> Result<crate::Handle<Self>, crate::AssetError> {
+        Self::read_with(files, path, crate::GltfLoader::lenient())
+    }
+
+    /// Reads only the nodes and clips of the file at `path`, which can be
+    /// without any shapes.
+    #[cfg(feature = "gltf")]
+    pub fn read_clips(
+        files: &crate::AssetFiles,
+        path: &str,
+    ) -> Result<crate::Handle<Self>, crate::AssetError> {
+        Self::read_with(files, path, crate::GltfLoader::clips())
+    }
+
+    #[cfg(feature = "gltf")]
+    fn read_with(
+        files: &crate::AssetFiles,
+        path: &str,
+        loader: crate::GltfLoader,
+    ) -> Result<crate::Handle<Self>, crate::AssetError> {
+        let mut named = None;
+        if path.ends_with(MODEL_FILE) {
+            let about = serde_json::from_str::<serde_json::Value>(&files.read_text(path)?);
+            let about = about.ok().and_then(|about| {
+                let model = about["model"].as_str()?;
+                (!model.ends_with(MODEL_FILE)).then(|| model.to_owned())
+            });
+            let wrong = "has to name a glTF file as its \"model\"";
+            named = Some(about.ok_or_else(|| {
+                crate::AssetError::new(crate::AssetErrorKind::Loader, format!("{path}: {wrong}"))
+            })?);
+        }
         let mut server = crate::AssetServer::new();
-        server.register(crate::GltfLoader::lenient());
+        server.register(loader);
         server.mount("", files.source())?;
-        server.load::<crate::GltfLoader>(path)
+        server.load::<crate::GltfLoader>(named.as_deref().unwrap_or(path))
     }
 
     /// Node index by name.

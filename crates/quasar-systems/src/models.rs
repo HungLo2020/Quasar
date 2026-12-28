@@ -5,9 +5,9 @@
 //!
 //! Animations move on with the ticks, also on a server that draws nothing,
 //! and are drawn between the last two like everything else that moves.
-use quasar_animation::model::{ModelRig, clip_from_model};
+use quasar_animation::model::{ModelFile, ModelRig, SharedClips, clip_from_model};
 use quasar_animation::{BoneStep, SkeletonClip, SkeletonPose};
-use quasar_assets::model::Model3D;
+use quasar_assets::model::{MODEL_FILE, Model3D};
 use quasar_assets::{AssetCache, AssetFiles, Handle, ReadAhead, Seen};
 use quasar_components::animator::Animator;
 use quasar_components::multiplayer::{Mine, Replica};
@@ -65,7 +65,11 @@ fn eased(weight: f32) -> f32 {
 }
 
 impl SceneModel {
-    fn new(data: Handle<Model3D>) -> Result<Self, String> {
+    /// `shared` are the clips of other models, with their bones.
+    fn new(
+        data: Handle<Model3D>,
+        shared: &[(Handle<Model3D>, SharedClips)],
+    ) -> Result<Self, String> {
         let rig = match data.nodes.is_empty() {
             true => None,
             false => Some(ModelRig::new(&data).map_err(|e| e.to_string())?),
@@ -79,6 +83,16 @@ impl SceneModel {
             let clip = clip_from_model(&data, i)
                 .map_err(|e| format!("animation {:?}: {e}", source.name))?;
             clips.push(rig.skeleton().bind(&clip));
+        }
+        for (other, about) in shared {
+            let failed = |e| format!("the clips from {}: {e}", about.from);
+            let Some(rig) = &rig else { break };
+            for clip in rig.clips_of(other, &about.map).map_err(failed)? {
+                // Its own come first.
+                if !clips.iter().any(|c| c.name() == clip.name()) {
+                    clips.push(rig.skeleton().bind(&clip));
+                }
+            }
         }
         let mut model = Self {
             data,
@@ -383,12 +397,28 @@ fn load(files: &AssetFiles, path: &str) -> Result<Arc<SceneModel>, String> {
         files.note(&seen);
         return Ok(model);
     }
-    let (handle, seen) = files.watch(|files| Model3D::read(files, path));
-    let model = Arc::new(SceneModel::new(
-        handle.map_err(|e| e.message().to_owned())?,
-    )?);
+    let (model, seen) = files.watch(|files| read(files, path));
+    let model = Arc::new(model?);
     shared().push((path.to_owned(), seen, Arc::downgrade(&model)));
     Ok(model)
+}
+
+fn read(files: &AssetFiles, path: &str) -> Result<SceneModel, String> {
+    let why = |e: quasar_assets::AssetError| e.message().to_owned();
+    let model = Model3D::read(files, path).map_err(why)?;
+    let mut about = ModelFile::default();
+    if path.ends_with(MODEL_FILE) {
+        let text = files.read_text(path).map_err(why)?;
+        about = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    }
+    let shared = about.clips.into_iter().map(|shared| {
+        let other = Model3D::read_clips(files, &shared.from);
+        Ok((
+            other.map_err(|e| format!("{}: {}", shared.from, e.message()))?,
+            shared,
+        ))
+    });
+    SceneModel::new(model, &shared.collect::<Result<Vec<_>, String>>()?)
 }
 
 /// Where `animation` is after it was watched for `seconds`, for a tool.

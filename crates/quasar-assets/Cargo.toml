@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 default = []
 model = []
-gltf = ["model", "dep:gltf", "dep:image", "dep:base64", "dep:percent-encoding"]
+gltf = ["model", "dep:serde_json", "dep:gltf", "dep:image", "dep:base64", "dep:percent-encoding"]
 serde = ["dep:serde"]
 storage = ["dep:quasar-storage"]
 diagnostics = ["dep:quasar-diagnostics"]

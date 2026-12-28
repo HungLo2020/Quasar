@@ -11,6 +11,7 @@
 //!   palette (`world(joint) * inverse_bind`) a renderer uploads.
 //! * [`ModelRig`] is a [`Skeleton`] of all nodes of a model at once, for
 //!   models with several skins, or parts without one.
+//! * [`ModelFile`] is a file that gives a model the clips of others.
 //! * [`node_local_matrices`] evaluates a [`Pose`] for every node, for
 //!   [`Model3D::world_transforms`] on rigid rigs.
 //!
@@ -337,6 +338,34 @@ pub fn node_local_matrices(model: &Model3D, pose: &Pose) -> Vec<[[f32; 4]; 4]> {
         .collect()
 }
 
+/// A readable file about a model (`.model.json`), which can be named wherever
+/// a glTF file can: the model, and other files whose clips it shares.
+///
+/// ```json
+/// {
+///   "model": "robot.glb",
+///   "clips": [{"from": "dancer.glb", "bones": {"pelvis": "Hips", "back": "Spine"}}]
+/// }
+/// ```
+#[cfg(all(feature = "math", feature = "serde"))]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ModelFile {
+    pub model: String,
+    #[serde(default)]
+    pub clips: Vec<SharedClips>,
+}
+
+/// The clips that a [`ModelFile`] takes from another model.
+#[cfg(all(feature = "math", feature = "serde"))]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SharedClips {
+    /// The glTF file with the clips. It doesn't need to have any shapes.
+    pub from: String,
+    /// Which bones of the model do what theirs do.
+    #[serde(flatten)]
+    pub map: crate::BoneMap,
+}
+
 /// A [`Skeleton`] of every node of a model: joints of all its skins, and parts
 /// that are moved without a skin. Its space is the model's.
 #[derive(Clone, Debug, PartialEq)]
@@ -399,6 +428,18 @@ impl ModelRig {
 
     pub fn skeleton(&self) -> &Skeleton {
         &self.skeleton
+    }
+
+    /// The clips of `other` for this model (see [`Retarget`](crate::Retarget)).
+    #[cfg(feature = "math")]
+    pub fn clips_of(&self, other: &Model3D, map: &crate::BoneMap) -> AnimationResult<Vec<Clip>> {
+        let from = Self::new(other)?;
+        let retarget = crate::Retarget::new(&from.skeleton, &self.skeleton, map)?;
+        let with_channels = |i: &usize| !other.animations[*i].channels.is_empty();
+        (0..other.animations.len())
+            .filter(with_channels)
+            .map(|i| retarget.clip(&clip_from_model(other, i)?))
+            .collect()
     }
 
     /// The bone with this name in the file; the first one if there are more.

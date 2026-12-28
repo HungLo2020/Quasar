@@ -104,7 +104,7 @@ quasar-ecs.workspace = true
 quasar-reflect.workspace = true
 quasar-runtime.workspace = true
 quasar-assets.workspace = true
-quasar-animation = { workspace = true, optional = true, features = ["math", "model"] }
+quasar-animation = { workspace = true, optional = true, features = ["math", "model", "serde"] }
 quasar-audio = { workspace = true, optional = true }
 quasar-input = { workspace = true, optional = true }
 quasar-config = { workspace = true, optional = true, features = ["content", "toml"] }

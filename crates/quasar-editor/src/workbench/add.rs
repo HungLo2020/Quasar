@@ -72,8 +72,8 @@ impl Choice {
             }),
             Self::File(path) if path.is_empty() => "close",
             Self::File(path) if crate::assets::is_picture(path) => "image",
+            Self::File(path) if crate::assets::is_model(path) => "cube",
             Self::File(path) => match path.rsplit('.').next() {
-                Some("glb" | "gltf") => "cube",
                 Some("ogg" | "wav" | "mp3" | "flac") => "sound",
                 Some("ttf" | "otf") => "text",
                 _ => "file",

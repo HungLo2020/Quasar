@@ -312,6 +312,7 @@ Pick a loader for how strict it should be:
 | `GltfLoader::default()` | Models without skeletons. Reports an error for anything unsupported |
 | `GltfLoader::animated()` | Skeletons and clips too |
 | `GltfLoader::lenient()` | Everything it can use. Leaves out the rest and lists it in `warnings` |
+| `GltfLoader::clips()` | Only nodes and clips, also from files without shapes |
 
 And a material conversion for the look you want:
 

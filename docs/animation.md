@@ -198,11 +198,51 @@ the sword is `OnBone` of `hand.R`, and an entity on the sword moves `hand.L`.
 As with `OnBone`, only the picture changes. You see the result in the editor
 while you move the target.
 
+### Clips of another model
+
+Characters can share clips, also if they are of different size and their bones
+have other names. Write a `.model.json` file and name it wherever you would name
+the `.glb`:
+
+```json
+{
+  "model": "characters/robot.glb",
+  "clips": [
+    {
+      "from": "characters/dancer.glb",
+      "bones": { "pelvis": "Hips", "back": "Spine", "upper.L": "LeftArm" }
+    }
+  ]
+}
+```
+
+The model now has its own clips and those of `dancer.glb`, by the same names. If
+both have a clip of the same name, its own one plays. The file with the clips
+doesn't need to have any shapes, and one character can take clips from several.
+
+`bones` has a bone of the model on the left and its counterpart on the right. You
+only need those whose names differ. If a bone has the same name as another one but
+does something else, map it to `""`.
+
+- Both models have to look the same way in their rest pose. Arms that are held
+  out in one and hang down in the other are fine.
+- `"moves"` says which bones move and not only turn: `body` (the default) down
+  to the hips, as far as the size of the model asks for, `all` for faces that
+  stretch, or `none`.
+- Feet can end up tilted if one model has high heels. List them in `"keep"`, and
+  they keep the way they lie in the rest pose.
+- How much bones grow in a clip is left out.
+
+A clip is converted once, when the model loads, and then costs as much as any
+other. If a name is wrong, or a bone hangs on another one than its counterpart
+does, the error says which.
+
 ### Clips that walk
 
 Some clips move the whole model along while it walks, called root motion. By
 default the picture walks away from its entity and jumps back when the clip
-starts over. With `RootMotion` the entity moves instead, exactly as fast as the feet:
+starts over. With `RootMotion` the entity moves instead, exactly as fast as the
+feet:
 
 ```json
 "Animation": { "clip": "Walk" },
@@ -210,11 +250,11 @@ starts over. With `RootMotion` the entity moves instead, exactly as fast as the 
 "Character": {}
 ```
 
-- `moves` is what gets the movement. `transform` (the default) moves the entity through
-  everything. `character` sets `Character::walk`, so walls stop it and it falls.
-  With `nothing`, read how far to go from `RootMoved` each tick.
-- `turn` (on by default) also turns the entity when the clip turns. `height` also moves it
-  up and down.
+- `moves` is what gets the movement. `transform` (the default) moves the entity
+  through everything. `character` sets `Character::walk`, so walls stop it and
+  it falls. With `nothing`, read how far to go from `RootMoved` each tick.
+- `turn` (on by default) also turns the entity when the clip turns. `height`
+  also moves it up and down.
 - `bone` is the bone that carries the model. If empty, it is the first bone that
   the clip moves.
 
@@ -311,7 +351,8 @@ it.
   taken until it ends.
 - A state with a negative `speed` plays its clip from the end to the start.
 - The conditions are `Always`, `Trigger`, `Bool`, `Float`, `StateTimeGreater`
-  (seconds since the state was entered), and `All` and `Any`, which take a list of conditions.
+  (seconds since the state was entered), and `All` and `Any`, which take a list
+  of conditions.
 - `Bool` is written `{ "Bool": { "parameter": "on_ground", "equals": true } }`.
   `Float` compares with `Less`, `LessOrEqual`, `Equal`, `GreaterOrEqual` or
   `Greater`.
@@ -460,6 +501,8 @@ With the feature `model`, `quasar_animation::model` converts what
 - `skeleton_from_model` makes the skeleton of a skin and a `SkinBinding`, whose
   `joint_matrices` are what `quasar_render_3d::SkinningPass` takes.
 - `ModelRig` is a skeleton of all nodes of a model, for models with several skins.
+  `clips_of` gives it the [clips of another model](#clips-of-another-model), and
+  `ModelFile` reads `.model.json` files.
 - `node_local_matrices` is for models made of rigid parts without a skin.
 
 To pose a skeleton from many clips quickly, look up the bones once with
@@ -488,6 +531,9 @@ chain that can hardly reach its target takes up to 50.
 `RootMotion` finds how far a clip carries a skeleton between two times
 (`moved`) and takes that out of the pose (`stay`).
 
+`Retarget` converts clips from one skeleton to another, with a `BoneMap` that says
+which bones belong together.
+
 There is no motion matching.
 
 ### Features
@@ -499,4 +545,4 @@ None are on by default.
 | `model` | Clips and skeletons from glTF models |
 | `sprite` | `Clip::to_sprite_clip` converts a step track named `sprite.frame` for `quasar-render-2d` |
 | `serde` | Save and load clips, conditions and transitions |
-| `math` | Posing bones from code, root motion, and conversions to `quasar-math` types |
+| `math` | Posing bones from code, root motion, clips of other skeletons, and conversions to `quasar-math` types |

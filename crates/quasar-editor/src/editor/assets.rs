@@ -16,7 +16,7 @@ impl Editor {
         match action {
             A::AssetClips { path } => {
                 let path = refs::clean_asset_path(&path)?;
-                let clips = crate::assets::clips(&self.assets_root().join(&path))
+                let clips = crate::assets::clips(self.assets_root(), &path)
                     .map_err(|e| format!("{path}: {e}"))?;
                 Ok(json!({ "path": path, "clips": clips }))
             }
@@ -83,7 +83,7 @@ impl Editor {
                 let path = refs::clean_asset_path(&path)?;
                 let kind = Placeable::of(&path).ok_or_else(|| {
                     format!(
-                        "'{path}' can't be added to a scene: only models (.glb, .gltf), pictures (.png), sprite sheets (.sprites.json), tile maps (.tmj, .tilemap.json), effects (.particles.json), materials (.material.json), sounds and scenes (.scene.json) can"
+                        "'{path}' can't be added to a scene: only models (.glb, .gltf, .model.json), pictures (.png), sprite sheets (.sprites.json), tile maps (.tmj, .tilemap.json), effects (.particles.json), materials (.material.json), sounds and scenes (.scene.json) can"
                     )
                 })?;
                 let mut plays = false;
@@ -104,7 +104,7 @@ impl Editor {
                     Placeable::Scene => None,
                     Placeable::Model => {
                         // It moves at once, with its first clip.
-                        let clips = crate::assets::clips(&self.assets_root.join(&path));
+                        let clips = crate::assets::clips(&self.assets_root, &path);
                         plays = clips.is_ok_and(|c| !c.is_empty());
                         plays &= self.schema.known("Animation");
                         // White, to show its own colours as they are.
@@ -135,7 +135,9 @@ impl Editor {
                     Placeable::Sheet => {
                         let file = self.assets_root.join(&path);
                         let (w, h) = crate::assets::shown_size(&file).unwrap_or((1, 1));
-                        if crate::assets::clips(&file).is_ok_and(|c| !c.is_empty()) {
+                        if crate::assets::clips(&self.assets_root, &path)
+                            .is_ok_and(|c| !c.is_empty())
+                        {
                             plays = self.schema.known("Animation");
                         }
                         Some(("Sprite", sprite(w, h)))

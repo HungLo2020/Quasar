@@ -42,7 +42,8 @@ type Read = Arc<dyn Fn(&AssetFiles, &str) + Send + Sync>;
 pub struct Preloads(Vec<(Vec<String>, Read)>);
 
 impl Preloads {
-    /// Adds `read` for files with one of the endings (`"png"`). It keeps
+    /// Adds `read` for files with one of the endings (`"png"`, or
+    /// `"model.json"`). It keeps
     /// what it made of a file where the game will look for it, in a
     /// [`ReadAhead`](quasar_assets::ReadAhead) for one.
     pub fn add(
@@ -55,10 +56,13 @@ impl Preloads {
     }
 
     fn of(&self, path: &str) -> impl Iterator<Item = &Read> {
-        let ending = path.rsplit_once('.').map_or("", |(_, ending)| ending);
-        let ending = ending.to_ascii_lowercase();
+        let path = path.to_ascii_lowercase();
+        let has = move |ending: &String| {
+            let name = path.strip_suffix(ending.as_str());
+            name.is_some_and(|name| name.ends_with('.'))
+        };
         let all = self.0.iter();
-        all.filter(move |(endings, _)| endings.contains(&ending))
+        all.filter(move |(endings, _)| endings.iter().any(&has))
             .map(|(_, read)| read)
     }
 

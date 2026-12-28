@@ -1,4 +1,5 @@
 //! The asset browser: files under an asset root, as the paths scenes use.
+use quasar_assets::model::MODEL_FILE;
 use quasar_assets::{AssetFiles, AssetPath};
 use std::path::{Path, PathBuf};
 
@@ -20,7 +21,7 @@ pub const SHEET: &str = ".sprites.json";
 pub enum Placeable {
     /// A scene (`.scene.json`): a prefab instance.
     Scene,
-    /// A model (`.glb`, `.gltf`): a node with a `Mesh`.
+    /// A model (`.glb`, `.gltf`, `.model.json`): a node with a `Mesh`.
     Model,
     /// A picture (`.png`): a node with a `Sprite`.
     Picture,
@@ -43,7 +44,7 @@ impl Placeable {
         let path = path.to_ascii_lowercase();
         if path.ends_with(".scene.json") {
             Some(Self::Scene)
-        } else if path.ends_with(".glb") || path.ends_with(".gltf") {
+        } else if is_model(&path) {
             Some(Self::Model)
         } else if is_picture(&path) {
             Some(Self::Picture)
@@ -75,6 +76,40 @@ pub fn is_picture(path: &str) -> bool {
     #[cfg(not(feature = "pictures"))]
     let readable = extension.eq_ignore_ascii_case("png");
     readable
+}
+
+/// Whether the file at `path` is a model, going by its extension.
+pub fn is_model(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let known = [".glb", ".gltf", MODEL_FILE];
+    known.iter().any(|k| path.ends_with(k))
+}
+
+/// The files of the model at `path` in the asset folder `root`: its shapes,
+/// which are the file itself unless it is a [`MODEL_FILE`], and others whose
+/// clips it shares.
+fn model_files(root: &Path, path: &str) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    if !path.ends_with(MODEL_FILE) {
+        return Ok((root.join(path), Vec::new()));
+    }
+    let text = std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string())?;
+    let about: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let model = about["model"].as_str().ok_or("it doesn't name a model")?;
+    let clips = about["clips"].as_array().into_iter().flatten();
+    let clips = clips.filter_map(|c| Some(root.join(c["from"].as_str()?)));
+    Ok((root.join(model), clips.collect()))
+}
+
+/// When the files behind `path` in the asset folder `root` were last changed,
+/// and how large they are.
+pub(crate) fn stamp(root: &Path, path: &str) -> Vec<Option<(std::time::SystemTime, u64)>> {
+    let about = |file: &PathBuf| {
+        let about = std::fs::metadata(file).ok()?;
+        Some((about.modified().ok()?, about.len()))
+    };
+    let (model, clips) = model_files(root, path).unwrap_or_default();
+    let files = [root.join(path), model].into_iter().chain(clips);
+    files.map(|file| about(&file)).collect()
 }
 
 /// Whether the file at `path` is a sound, going by its extension.
@@ -180,7 +215,7 @@ pub struct Clip {
     pub seconds: f64,
 }
 
-/// The triangles of the model (`.glb`, `.gltf`) at `path` in `files`, as they stand
+/// The triangles of the model at `path` in `files` (see [`is_model`]), as they stand
 /// before any animation. Only shapes are read, no pictures.
 pub fn model_triangles(files: &AssetFiles, path: &str) -> Result<Vec<[[f32; 3]; 3]>, String> {
     use crate::xform::{Xform, read_n};
@@ -188,6 +223,12 @@ pub fn model_triangles(files: &AssetFiles, path: &str) -> Result<Vec<[[f32; 3]; 
     type Matrix = [f32; 16];
     let bad = || "a broken glTF model".to_owned();
     let of = |e: quasar_assets::AssetError| e.message().to_owned();
+    let mut path = path;
+    let named: serde_json::Value;
+    if path.ends_with(MODEL_FILE) {
+        named = serde_json::from_slice(&files.read(path).map_err(of)?).map_err(|_| bad())?;
+        path = named["model"].as_str().ok_or_else(bad)?;
+    }
     let file = files.read(path).map_err(of)?;
     let model = gltf_json(&file[..])?;
     let list = |name: &str| model[name].as_array().cloned().unwrap_or_default();
@@ -470,17 +511,35 @@ pub fn make_sheet(
     Ok((file, count))
 }
 
-/// The animation clips in the model (`.glb`, `.gltf`) or sprite sheet
-/// (`.sprites.json`) at `path`, in the file's order.
-pub fn clips(path: &Path) -> Result<Vec<Clip>, String> {
+/// The animation clips in the model (see [`is_model`]) or sprite sheet
+/// (`.sprites.json`) at `path` in the asset folder `root`, in the file's
+/// order.
+pub fn clips(root: &Path, path: &str) -> Result<Vec<Clip>, String> {
     #[cfg(feature = "tools")]
-    if path.to_string_lossy().ends_with(SHEET) {
+    if path.ends_with(SHEET) {
         let clip = |(name, clip): (String, quasar_components::SpriteClip)| Clip {
             name,
             seconds: clip.duration().into(),
         };
-        return Ok(sheet(path)?.clips.into_iter().map(clip).collect());
+        return Ok(sheet(&root.join(path))?
+            .clips
+            .into_iter()
+            .map(clip)
+            .collect());
     }
+    let (model, shared) = model_files(root, path)?;
+    let mut clips = clips_in(&model)?;
+    for file in shared {
+        for clip in clips_in(&file)? {
+            if !clips.iter().any(|c| c.name == clip.name) {
+                clips.push(clip);
+            }
+        }
+    }
+    Ok(clips)
+}
+
+fn clips_in(path: &Path) -> Result<Vec<Clip>, String> {
     let model = gltf_json(std::fs::File::open(path).map_err(|e| e.to_string())?)?;
     let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
     let clip = |clip: &serde_json::Value| {
@@ -498,10 +557,11 @@ pub fn clips(path: &Path) -> Result<Vec<Clip>, String> {
     Ok(list(&model["animations"]).iter().map(clip).collect())
 }
 
-/// The names of the bones in the model file at `path`, sorted. A model
-/// without a skeleton has the names of all its nodes.
-pub fn bones(path: &Path) -> Result<Vec<String>, String> {
-    let model = gltf_json(std::fs::File::open(path).map_err(|e| e.to_string())?)?;
+/// The names of the bones in the model at `path` in the asset folder `root`,
+/// sorted. A model without a skeleton has the names of all its nodes.
+pub fn bones(root: &Path, path: &str) -> Result<Vec<String>, String> {
+    let (model, _) = model_files(root, path)?;
+    let model = gltf_json(std::fs::File::open(model).map_err(|e| e.to_string())?)?;
     let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
     let nodes = list(&model["nodes"]);
     let joints = |skin: &serde_json::Value| list(&skin["joints"]);
@@ -623,7 +683,18 @@ mod tests {
         let files = AssetFiles::folder(&root);
         let bar = "crates/quasar-assets/tests/fixtures/skinned_bar.gltf";
         let (low, high) = span(&model_triangles(&files, bar).unwrap());
-        assert_eq!(bones(&root.join(bar)).unwrap(), ["root", "tip"]);
+        assert_eq!(bones(&root, bar).unwrap(), ["root", "tip"]);
+        // A model file has the shapes and bones of its model.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::copy(root.join(bar), dir.path().join("bar.gltf")).unwrap();
+        let about = r#"{"model": "bar.gltf", "clips": [{"from": "bar.gltf"}]}"#;
+        let file = "a.model.json";
+        std::fs::write(dir.path().join(file), about).unwrap();
+        assert_eq!(Placeable::of(file), Some(Placeable::Model));
+        assert_eq!(bones(dir.path(), file).unwrap(), ["root", "tip"]);
+        assert_eq!(clips(dir.path(), file), clips(dir.path(), "bar.gltf"));
+        assert!(!clips(dir.path(), file).unwrap().is_empty());
+        assert!(model_triangles(&AssetFiles::folder(dir.path()), file).is_ok());
         assert!(high[1] - low[1] > 0.5, "{low:?} {high:?}");
         assert!(model_triangles(&files, "README.md").is_err());
     }

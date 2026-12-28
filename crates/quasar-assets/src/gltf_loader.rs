@@ -23,9 +23,20 @@ pub struct GltfLoader {
     /// A picture file that isn't there is white, and named in
     /// [`Model3D::missing_images`].
     pub lenient: bool,
+    /// Only the nodes and the animation clips, without shapes, pictures and
+    /// materials. The file doesn't need to have any.
+    pub clips_only: bool,
 }
 
 impl GltfLoader {
+    /// A loader for files whose clips belong to another model.
+    pub fn clips() -> Self {
+        Self {
+            clips_only: true,
+            ..Self::lenient()
+        }
+    }
+
     /// A loader for models as artists export them: skins and animation
     /// clips are imported, and what isn't supported is left out with a
     /// warning in [`Model3D::warnings`] (see [`GltfLoader::lenient`]).
@@ -111,6 +122,12 @@ impl GltfLoader {
                 "{} animation clips not evaluated: default-pose import explicitly enabled",
                 file.animations().len()
             ));
+        }
+        if self.clips_only {
+            self.import_nodes(&file, &[], &mut model)?;
+            self.import_animations(&file, &buffers, &mut model)?;
+            model.dependencies = c.read_dependencies();
+            return Ok(model);
         }
         self.read_images(&file, c, &buffers, &mut model)?;
         model.textures = read_textures(&file);
@@ -624,7 +641,7 @@ impl GltfLoader {
                 world: IDENTITY,
                 primitives: node
                     .mesh()
-                    .map(|mesh| meshes[mesh.index()].clone())
+                    .and_then(|mesh| meshes.get(mesh.index()).cloned())
                     .unwrap_or_default(),
                 skin: node.skin().map(|skin| skin.index()),
             });

@@ -18,6 +18,8 @@ pub enum AnimationError {
     InvalidSkeleton,
     /// Why a [`Blend`](crate::Blend) can't work.
     InvalidBlend(String),
+    /// Why the clips of one skeleton don't fit another.
+    InvalidBoneMap(String),
     Adapter(String),
 }
 
@@ -39,6 +41,7 @@ impl AnimationError {
             Self::InvalidLayer => "animation.invalid_layer",
             Self::InvalidSkeleton => "animation.invalid_skeleton",
             Self::InvalidBlend(_) => "animation.invalid_blend",
+            Self::InvalidBoneMap(_) => "animation.invalid_bone_map",
             Self::Adapter(_) => "animation.adapter",
         }
     }
@@ -74,7 +77,7 @@ impl fmt::Display for AnimationError {
             Self::InvalidSkeleton => {
                 formatter.write_str("skeleton bones need unique names and earlier parents")
             }
-            Self::InvalidBlend(why) => formatter.write_str(why),
+            Self::InvalidBlend(why) | Self::InvalidBoneMap(why) => formatter.write_str(why),
             Self::Adapter(message) => write!(formatter, "animation adapter: {message}"),
         }
     }
