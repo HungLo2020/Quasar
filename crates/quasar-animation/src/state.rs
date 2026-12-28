@@ -1,5 +1,5 @@
 use crate::error::finite;
-use crate::{AnimationError, AnimationResult, Clip, LoopMode, Playback, Player, Pose};
+use crate::{AnimationError, AnimationResult, Blend, Clip, LoopMode, Mix, Playback, Player, Pose};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -39,6 +39,15 @@ impl Parameters {
             None => {
                 self.0.insert(name.to_owned(), value);
             }
+        }
+    }
+
+    /// `name` as a number: 0 if it isn't set, and 1 if it is true.
+    pub fn number(&self, name: &str) -> f32 {
+        match self.get(name) {
+            Some(ParameterValue::Float(value)) if value.is_finite() => value,
+            Some(ParameterValue::Bool(true)) => 1.0,
+            _ => 0.0,
         }
     }
 
@@ -223,7 +232,9 @@ impl Transition {
 
 #[derive(Clone)]
 struct StateDefinition {
-    clip: Arc<Clip>,
+    /// One, or those of the blend's parts.
+    clips: Vec<Arc<Clip>>,
+    blend: Option<Arc<Blend>>,
     loop_mode: LoopMode,
     speed: f32,
 }
@@ -277,12 +288,100 @@ impl CurrentState {
     }
 }
 
+/// Plays the clip of a state, or all those of its blend in step.
+struct StatePlayer {
+    players: Vec<Player>,
+    /// The blend, what it plays now, and how fast.
+    blend: Option<(Arc<Blend>, Mix, f32)>,
+}
+
+impl StatePlayer {
+    fn new(
+        states: &BTreeMap<String, StateDefinition>,
+        name: &str,
+        parameters: &Parameters,
+    ) -> AnimationResult<Self> {
+        let state = states.get(name).ok_or(AnimationError::UnknownState)?;
+        let mix = state.blend.as_ref().map(|blend| {
+            let mix = Mix::new(blend, parameters, |clip| length(&state.clips, clip));
+            (blend.clone(), mix, state.speed)
+        });
+        let player = |clip: &Arc<Clip>| Player::new(clip.clone(), state.loop_mode);
+        let mut out = Self {
+            players: state.clips.iter().map(player).collect(),
+            blend: mix,
+        };
+        out.set_speeds()?;
+        if state.blend.is_none() {
+            out.players[0].set_speed(state.speed)?;
+        }
+        out.players.iter_mut().for_each(Player::reset);
+        Ok(out)
+    }
+
+    /// Lets the clips of a blend all take as long as a round of it.
+    fn set_speeds(&mut self) -> AnimationResult<()> {
+        let Some((_, mix, speed)) = &self.blend else {
+            return Ok(());
+        };
+        let round = mix.duration();
+        for (player, part) in self.players.iter_mut().zip(mix.parts()) {
+            player.set_speed(speed * part.speed().signum() * part.length() / round)?;
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, seconds: f32, parameters: &Parameters) -> AnimationResult<Playback> {
+        if let Some((blend, mix, _)) = &mut self.blend {
+            let players = &self.players;
+            let clips = players.iter().map(Player::clip);
+            mix.update(blend, parameters, |clip| {
+                let found = clips.clone().find(|c| c.name() == clip);
+                found.map(|c| c.duration())
+            });
+        }
+        self.set_speeds()?;
+        let main = self.blend.as_ref().and_then(|(_, mix, _)| {
+            let main = mix.main()?;
+            mix.parts().iter().position(|p| p == main)
+        });
+        let mut told = Playback::default();
+        for (i, player) in self.players.iter_mut().enumerate() {
+            let playback = player.advance(seconds)?;
+            if i == main.unwrap_or(0) {
+                told = playback;
+            }
+        }
+        Ok(told)
+    }
+
+    fn pose(&self) -> Pose {
+        let Some((_, mix, _)) = &self.blend else {
+            return self.players[0].sample();
+        };
+        let mut pose = Pose::new();
+        let mut sum = 0.0;
+        for (player, part) in self.players.iter().zip(mix.parts()) {
+            if part.weight() > 0.0 {
+                sum += part.weight();
+                pose = pose.blend(&player.sample(), part.weight() / sum);
+            }
+        }
+        pose
+    }
+}
+
+fn length(clips: &[Arc<Clip>], name: &str) -> Option<f32> {
+    let clip = clips.iter().find(|c| c.name() == name)?;
+    Some(clip.duration())
+}
+
 /// What a layer plays.
 struct Playing {
     now: CurrentState,
-    player: Player,
+    player: StatePlayer,
     /// Plays on while the state fades in.
-    before: Option<Player>,
+    before: Option<StatePlayer>,
 }
 
 struct Layer {
@@ -304,12 +403,12 @@ impl Layer {
         }
     }
 
-    fn start(&mut self, name: &str) -> AnimationResult<()> {
+    fn start(&mut self, name: &str, parameters: &Parameters) -> AnimationResult<()> {
         let mut now = CurrentState::default();
         now.enter(name, 0.0);
         self.playing = Some(Playing {
             now,
-            player: player(&self.states, name)?,
+            player: StatePlayer::new(&self.states, name, parameters)?,
             before: None,
         });
         Ok(())
@@ -318,9 +417,9 @@ impl Layer {
 
 impl Playing {
     fn pose(&self) -> Pose {
-        let pose = self.player.sample();
+        let pose = self.player.pose();
         match &self.before {
-            Some(before) => before.sample().blend(&pose, self.now.weight()),
+            Some(before) => before.pose().blend(&pose, self.now.weight()),
             None => pose,
         }
     }
@@ -366,28 +465,56 @@ impl StateMachine {
         loop_mode: LoopMode,
         speed: f32,
     ) -> AnimationResult<()> {
+        let state = StateDefinition {
+            clips: vec![clip],
+            blend: None,
+            loop_mode,
+            speed,
+        };
+        self.add(layer, name.into(), state)
+    }
+
+    /// A state that plays a mix of clips, along the parameters of the
+    /// machine. `clips` are those that `blend` names.
+    pub fn add_blend(
+        &mut self,
+        layer: usize,
+        name: impl Into<String>,
+        blend: Blend,
+        clips: &[Arc<Clip>],
+        loop_mode: LoopMode,
+        speed: f32,
+    ) -> AnimationResult<()> {
+        if let Some(why) = blend.problem() {
+            return Err(AnimationError::InvalidBlend(why));
+        }
+        let find = |name: &&str| clips.iter().find(|c| c.name() == *name).cloned();
+        let found = blend.clips().iter().map(find).collect::<Option<Vec<_>>>();
+        let missing = || AnimationError::InvalidBlend("a blend names a clip it isn't given".into());
+        let state = StateDefinition {
+            clips: found.ok_or_else(missing)?,
+            blend: Some(Arc::new(blend)),
+            loop_mode,
+            speed,
+        };
+        self.add(layer, name.into(), state)
+    }
+
+    fn add(&mut self, layer: usize, name: String, state: StateDefinition) -> AnimationResult<()> {
         let layer = self
             .layers
             .get_mut(layer)
             .ok_or(AnimationError::InvalidLayer)?;
-        finite(speed)?;
-        let name = name.into();
+        finite(state.speed)?;
         if name.is_empty() {
             return Err(AnimationError::InvalidLayer);
         }
         if layer.states.contains_key(&name) {
             return Err(AnimationError::DuplicateState);
         }
-        layer.states.insert(
-            name.clone(),
-            StateDefinition {
-                clip,
-                loop_mode,
-                speed,
-            },
-        );
+        layer.states.insert(name.clone(), state);
         if layer.playing.is_none() {
-            layer.start(&name)?;
+            layer.start(&name, &self.parameters)?;
         }
         Ok(())
     }
@@ -396,7 +523,7 @@ impl StateMachine {
         self.layers
             .get_mut(layer)
             .ok_or(AnimationError::InvalidLayer)?
-            .start(&state.into())
+            .start(&state.into(), &self.parameters)
     }
 
     pub fn add_transition(&mut self, layer: usize, transition: Transition) -> AnimationResult<()> {
@@ -478,9 +605,15 @@ impl StateMachine {
             let Some(playing) = &mut layer.playing else {
                 continue;
             };
-            merge_playback(&mut result, playing.player.advance(delta_seconds)?);
+            merge_playback(
+                &mut result,
+                playing.player.advance(delta_seconds, &self.parameters)?,
+            );
             if let Some(before) = &mut playing.before {
-                merge_playback(&mut result, before.advance(delta_seconds)?);
+                merge_playback(
+                    &mut result,
+                    before.advance(delta_seconds, &self.parameters)?,
+                );
             }
             let now = &mut playing.now;
             let next = now.advance(delta_seconds, &layer.transitions, &self.parameters);
@@ -489,8 +622,8 @@ impl StateMachine {
             }
             if let Some(next) = next {
                 now.enter(&next.to, next.duration);
-                let before =
-                    std::mem::replace(&mut playing.player, player(&layer.states, &next.to)?);
+                let player = StatePlayer::new(&layer.states, &next.to, &self.parameters)?;
+                let before = std::mem::replace(&mut playing.player, player);
                 playing.before = (next.duration > 0.0).then_some(before);
                 used.push(next);
             }
@@ -526,14 +659,6 @@ impl StateMachine {
     pub fn value(&self, property: &str) -> Option<crate::Value> {
         self.pose().get(property)
     }
-}
-
-fn player(states: &BTreeMap<String, StateDefinition>, name: &str) -> AnimationResult<Player> {
-    let state = states.get(name).ok_or(AnimationError::UnknownState)?;
-    let mut player = Player::new(state.clip.clone(), state.loop_mode);
-    player.set_speed(state.speed)?;
-    player.reset();
-    Ok(player)
 }
 
 fn merge_playback(target: &mut Playback, source: Playback) {

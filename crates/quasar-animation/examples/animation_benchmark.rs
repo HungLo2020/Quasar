@@ -102,7 +102,10 @@ fn main() {
         machine.current_state(layer)
     );
     #[cfg(feature = "math")]
-    bones();
+    {
+        bones();
+        blends();
+    }
 }
 
 /// A skeleton of 60 bones with two hands that reach for something and a head
@@ -154,4 +157,36 @@ fn bones() {
         let each = start.elapsed().as_secs_f64() * 1e6 / f64::from(TIMES);
         println!("pose of 60 bones, steps: {name}: {each:.2} us");
     }
+}
+
+/// Six clips along two parameters.
+#[cfg(feature = "math")]
+fn blends() {
+    use quasar_animation::{Blend, Mix, Parameters};
+    let names = ["Idle", "Walk", "Run", "Left", "Right", "Back"];
+    let places = [
+        [0.0, 0.0],
+        [0.0, 1.0],
+        [0.0, 3.0],
+        [-1.0, 0.0],
+        [1.0, 0.0],
+        [0.0, -1.0],
+    ];
+    let points = places.into_iter().zip(names);
+    let blend = points.fold(Blend::new(["right", "ahead"]), |b, (at, clip)| {
+        b.with(at, clip)
+    });
+    let mut parameters = Parameters::default();
+    let mut mix = Mix::default();
+    const TIMES: u32 = 1_000_000;
+    let start = Instant::now();
+    for i in 0..TIMES {
+        parameters.set("ahead", (i % 400) as f32 * 0.01 - 1.0);
+        mix.update(&blend, &parameters, |clip| {
+            names.contains(&clip).then_some(1.0)
+        });
+        black_box(&mix);
+    }
+    let each = start.elapsed().as_secs_f64() * 1e6 / f64::from(TIMES);
+    println!("weights of 6 clips along 2 parameters: {each:.3} us");
 }

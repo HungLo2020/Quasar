@@ -36,6 +36,7 @@
 //! claimed, matching `quasar-sim`'s general simulation policy. Large looped
 //! advances report skipped wrap counts instead of emitting an unbounded event
 //! stream; `PingPong` playback caps segment expansion and sets `truncated`.
+mod blend;
 mod clip;
 mod error;
 #[cfg(feature = "model")]
@@ -51,6 +52,7 @@ mod sprite;
 mod state;
 mod value;
 
+pub use blend::{Blend, BlendPoint, Mix, MixPart, Plays};
 pub use clip::{
     Clip, Interpolation, Keyframe, LoopMode, Marker, Playback, PlaybackEvent, Player, Track, passed,
 };

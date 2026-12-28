@@ -16,6 +16,8 @@ pub enum AnimationError {
     InvalidTransition,
     InvalidLayer,
     InvalidSkeleton,
+    /// Why a [`Blend`](crate::Blend) can't work.
+    InvalidBlend(String),
     Adapter(String),
 }
 
@@ -36,6 +38,7 @@ impl AnimationError {
             Self::InvalidTransition => "animation.invalid_transition",
             Self::InvalidLayer => "animation.invalid_layer",
             Self::InvalidSkeleton => "animation.invalid_skeleton",
+            Self::InvalidBlend(_) => "animation.invalid_blend",
             Self::Adapter(_) => "animation.adapter",
         }
     }
@@ -71,6 +74,7 @@ impl fmt::Display for AnimationError {
             Self::InvalidSkeleton => {
                 formatter.write_str("skeleton bones need unique names and earlier parents")
             }
+            Self::InvalidBlend(why) => formatter.write_str(why),
             Self::Adapter(message) => write!(formatter, "animation adapter: {message}"),
         }
     }

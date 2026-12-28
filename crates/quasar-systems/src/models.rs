@@ -9,6 +9,7 @@ use quasar_animation::model::{ModelRig, clip_from_model};
 use quasar_animation::{BoneStep, SkeletonClip, SkeletonPose};
 use quasar_assets::model::Model3D;
 use quasar_assets::{AssetCache, AssetFiles, Handle, ReadAhead, Seen};
+use quasar_components::animator::Animator;
 use quasar_components::multiplayer::{Mine, Replica};
 use quasar_components::physics::Character;
 use quasar_components::render::{
@@ -145,8 +146,7 @@ impl SceneModel {
         bones.sort_by_key(|(depth, ..)| *depth);
         for (_, bone, layer) in bones {
             let state = &layer.state;
-            let names = [Some(&state.clip), state.previous.as_ref().map(|p| &p.0)];
-            let clips = names.into_iter().flatten().filter_map(|c| self.find(c));
+            let clips = state.clips().filter_map(|c| self.find(c.clip));
             let mut moved: Vec<usize> = clips.flat_map(SkeletonClip::bones).collect();
             moved.sort_unstable();
             moved.dedup();
@@ -185,29 +185,30 @@ impl SceneModel {
         rig.matrices(&pose)
     }
 
-    /// The clip of `state`, and the one it fades from.
+    /// The clips of `state` together, as they fade or are blended.
     fn blended(
         &self,
         rig: &ModelRig,
         state: &AnimationState,
         stays: Option<&RootMotion>,
     ) -> SkeletonPose {
-        let at = |clip: Option<&SkeletonClip>, time: f32| {
+        let mut blended: Option<SkeletonPose> = None;
+        let mut sum = 0.0;
+        for now in state.clips() {
             let mut pose = rig.skeleton().rest_pose();
-            let Some(clip) = clip else { return pose };
-            clip.apply(time, &mut pose);
-            if let Some(motion) = stays.and_then(|m| self.carries(rig, clip, m)) {
-                motion.stay(rig.skeleton(), clip, time, &mut pose);
+            if let Some(clip) = self.find(now.clip) {
+                clip.apply(now.to, &mut pose);
+                if let Some(motion) = stays.and_then(|m| self.carries(rig, clip, m)) {
+                    motion.stay(rig.skeleton(), clip, now.to, &mut pose);
+                }
             }
-            pose
-        };
-        let pose = at(self.find(&state.clip), state.time);
-        match &state.previous {
-            Some((name, time)) if self.find(name).is_some() => {
-                at(self.find(name), *time).blend(&pose, eased(state.weight))
-            }
-            _ => pose,
+            sum += now.weight;
+            blended = Some(match blended {
+                Some(before) if sum > 0.0 => before.blend(&pose, now.weight / sum),
+                _ => pose,
+            });
         }
+        blended.unwrap_or_else(|| rig.skeleton().rest_pose())
     }
 
     /// What `clip` moves the whole model by, if it does.
@@ -230,18 +231,16 @@ impl SceneModel {
 
     /// How far the last step of `state` took the whole model.
     pub fn moved(&self, state: &AnimationState, motion: &RootMotion) -> RootMoved {
-        let step = |step: Option<ClipStep<'_>>| {
-            let step = step?;
+        let step = |step: &ClipStep<'_>| {
             let (rig, clip) = (self.rig.as_ref()?, self.find(step.clip)?);
             let motion = self.carries(rig, clip, motion)?;
             Some(motion.moved(rig.skeleton(), clip, step.from, step.to, step.rounds))
         };
-        let (now, previous) = state.steps();
-        let fades = previous.is_some();
-        let mut moved = step(now).unwrap_or_default();
-        if fades {
-            let previous = step(previous).unwrap_or_default();
-            moved = previous.blended(moved, eased(state.weight));
+        let mut moved = quasar_animation::Transform::default();
+        let mut sum = 0.0;
+        for now in state.clips().filter(|c| c.weight > 0.0) {
+            sum += now.weight;
+            moved = moved.blended(step(&now).unwrap_or_default(), now.weight / sum);
         }
         let (translation, rotation, _) = moved.to_glam();
         RootMoved {
@@ -393,7 +392,12 @@ fn load(files: &AssetFiles, path: &str) -> Result<Arc<SceneModel>, String> {
 }
 
 /// Where `animation` is after it was watched for `seconds`, for a tool.
-fn watched_for(model: &SceneModel, animation: &Animation, mut seconds: f32) -> AnimationState {
+fn watched_for(
+    model: &SceneModel,
+    animation: &Animation,
+    animator: Option<&Animator>,
+    mut seconds: f32,
+) -> AnimationState {
     /// How long a clip that doesn't loop rests before it starts over.
     const PAUSE: f32 = 0.7;
     let length = |clip: &str| model.duration(clip);
@@ -406,7 +410,7 @@ fn watched_for(model: &SceneModel, animation: &Animation, mut seconds: f32) -> A
         seconds %= length / animation.speed.abs() + PAUSE;
     }
     let mut state = AnimationState::default();
-    state.advance(&animation, seconds, length);
+    state.advance(&animation, seconds, animator, length);
     state
 }
 
@@ -509,7 +513,6 @@ fn find_poses(
     let Some(models) = world.get_resource::<Models>() else {
         return;
     };
-    let preview = world.get_resource::<PreviewAnimations>();
     let ahead = world.get_resource::<DrawnTransforms>();
     let ahead = ahead.map_or(0.0, DrawnTransforms::ahead);
     let mut poses: HashMap<Entity, DrawnPose> = HashMap::with_capacity(models_shown.len());
@@ -523,7 +526,7 @@ fn find_poses(
         let animation = world.get::<Animation>(entity);
         let state = animation.zip(world.get::<AnimationState>(entity));
         let pose = DrawnPose {
-            animation: state.map(|(a, s)| shown(&model, preview, ahead, entity, a, s)),
+            animation: state.map(|(a, s)| shown(&model, world, ahead, entity, a, s)),
             changes: PoseChanges {
                 stays: world.get::<RootMotion>(entity).cloned(),
                 steps: Vec::new(),
@@ -598,19 +601,21 @@ fn step_of(
 /// Where the animation of `entity` is as it is drawn now.
 fn shown(
     model: &SceneModel,
-    preview: Option<&PreviewAnimations>,
+    world: &World,
     ahead: f32,
     entity: Entity,
     animation: &Animation,
     state: &AnimationState,
 ) -> AnimationState {
+    let preview = world.get_resource::<PreviewAnimations>();
+    let animator = world.get::<Animator>(entity);
     if let Some(seconds) = preview.and_then(|p| p.0.get(&entity)) {
-        watched_for(model, animation, *seconds)
+        watched_for(model, animation, animator, *seconds)
     } else if state.duration > 0.0 {
-        state.before(ahead, |clip| model.duration(clip))
+        state.before(ahead)
     } else {
         // Not started (an editor's scene): its first pose.
-        AnimationState::at(animation.clip.clone(), 0.0)
+        watched_for(model, animation, animator, 0.0)
     }
 }
 /// `Extract`: puts everything that is [`OnBone`] where its bone is drawn.
@@ -678,13 +683,14 @@ fn animate(
         &mut AnimationState,
         Option<&mut AnimationLayers>,
         Option<&AnimationEvents>,
+        Option<&Animator>,
     )>,
     mut events: MessageWriter<AnimationEvent>,
     mut printed: Local<HashSet<(Entity, String)>>,
 ) {
     let seconds = clock.step_duration().as_secs_f32();
     let mut told = Vec::new();
-    for (entity, mesh, animation, mut state, mut layers, marks) in &mut entities {
+    for (entity, mesh, animation, mut state, mut layers, marks, animator) in &mut entities {
         let Shape::Model(path) = &mesh.shape else {
             continue;
         };
@@ -698,9 +704,9 @@ fn animate(
             }
         };
         let duration = |clip: &str| model.as_ref().and_then(|m| m.duration(clip));
-        state.advance(animation, seconds, duration);
+        state.advance(animation, seconds, animator, duration);
         if let Some(layers) = &mut layers {
-            for bone in state.advance_layers(layers, seconds, duration) {
+            for bone in state.advance_layers(layers, seconds, animator, duration) {
                 layers.stop(&bone);
             }
         }

@@ -1103,7 +1103,20 @@ pub fn clip_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
         model.or(sheet.filter(|s| s.ends_with(crate::assets::SHEET)))
     });
     let clips = model.map(|m| editor.shapes().clip_names(&editor.assets_root().join(m)));
-    let clips = clips.unwrap_or_default();
+    let mut clips = clips.unwrap_or_default();
+    // What a blend plays is in the file; all else can name a blend too.
+    let blends = format!("{node}:Animator.blends.");
+    let plays = |r: &&PropertyRow| r.path.starts_with(&blends) && r.path.ends_with(".plays");
+    let plays: Vec<_> = rows.iter().filter(plays).map(|r| r.path.clone()).collect();
+    for address in plays {
+        name_choices(rows, &address, clips.clone(), FIRST_CLIP);
+    }
+    let animator = editor
+        .scene()
+        .node(node)
+        .and_then(|n| n.components.get("Animator"));
+    let blends = animator.and_then(|a| a["blends"].as_object());
+    clips.extend(blends.into_iter().flat_map(|b| b.keys().cloned()));
     let own = |path: &str| {
         let field = path.strip_prefix(node)?.strip_prefix(':')?;
         let layer = field.starts_with("AnimationLayers.");

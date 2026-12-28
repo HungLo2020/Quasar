@@ -1,5 +1,6 @@
 //! Models that are animated without a renderer.
 use quasar_animation::Marker;
+use quasar_components::animator::{Animator, AnimatorClip, Blend};
 use quasar_components::physics::{Character, Collider};
 use quasar_components::{
     Animation, AnimationEvent, AnimationEvents, AnimationState, AssetRoot, BoneChange,
@@ -264,4 +265,48 @@ fn poses_are_drawn_between_ticks() {
     }
     let state = app.world().get::<AnimationState>(walker).unwrap();
     assert!(state.time < state.duration);
+}
+
+#[test]
+fn a_blend_moves_the_entity_as_fast_as_its_clips_together() {
+    let folder = folder();
+    let mut app = app(&folder);
+    let blend = Blend::new(["speed"])
+        .with_speed([0.0], "walk", 0.5)
+        .with([1.0], "walk")
+        .with([2.0], "swim"); // Not in the file.
+    let animator = Animator::default()
+        .with_blend("move", blend)
+        .with_state("moving", AnimatorClip::new("move"));
+    let marks = [("walk".into(), vec![Marker::new(0.5, "step")])];
+    let marks = AnimationEvents {
+        clips: marks.into(),
+    };
+    let hero = (walker().0, animator, marks, RootMotion::default());
+    let hero = app.world_mut().spawn(hero).id();
+    #[derive(Resource, Default)]
+    struct Heard(u32);
+    app.init_resource::<Heard>().add_systems(
+        PostTick,
+        |mut events: MessageReader<AnimationEvent>, mut heard: ResMut<Heard>| {
+            heard.0 += events.read().count() as u32;
+        },
+    );
+    let set = |app: &mut App, speed: f32| {
+        let mut hero = app.world_mut().entity_mut(hero);
+        hero.get_mut::<Animator>().unwrap().set("speed", speed);
+    };
+    let rate = app.world().resource::<Clock>().rate() as u32;
+    // Two units in two seconds, then in one, and in 1.5 with both.
+    let mut last = 0.0;
+    for (speed, seconds, way) in [(0.0, 2, 2.0), (1.0, 2, 4.0), (0.5, 3, 4.0), (5.0, 1, 2.0)] {
+        set(&mut app, speed);
+        ticks(&mut app, rate * seconds);
+        let now = place(&app, hero).z;
+        assert!((now - last - way).abs() < 0.01, "{speed}: {}", now - last);
+        last = now;
+    }
+    assert_eq!(app.world().resource::<Heard>().0, 6);
+    let state = app.world().get::<AnimationState>(hero).unwrap();
+    assert_eq!((state.clip.as_str(), state.mix.parts().len()), ("move", 2));
 }

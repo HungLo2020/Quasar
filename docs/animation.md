@@ -321,7 +321,56 @@ rules, such as an unknown state, are printed when the entity spawns. In code,
 build the same thing with `Animator::new("idle").with_state(...)
 .with_transition(...)`.
 
-An `Animator` plays one clip at a time, plus the crossfade. For a character that
+### Walking at any speed
+
+A walking clip only fits one speed; at any other the feet slide. A blend mixes
+clips by a parameter instead:
+
+```json
+"Animator": {
+  "blends": {
+    "move": { "along": ["speed"], "points": [
+      { "at": [0], "plays": "Idle" },
+      { "at": [1.5], "plays": "Walk" },
+      { "at": [5], "plays": "Run" }
+    ] }
+  },
+  "states": { "moving": { "clip": "move" } }
+}
+```
+
+At 1.5 metres a second only `Walk` plays, at 3 it is mixed with `Run`, and above
+5 only `Run` plays. A state names the blend like a clip. `Animation` and the
+layers of `AnimationLayers` can too, so an `Animator` with only blends, without
+states, also works.
+
+Use two parameters to walk in every direction:
+
+```json
+"move": { "along": ["right", "ahead"], "points": [
+  { "at": [0, 0], "plays": "Idle" },
+  { "at": [0, 1.5], "plays": "Walk" },
+  { "at": [1.5, 0], "plays": "WalkRight" },
+  { "at": [-1.5, 0], "plays": "WalkLeft" },
+  { "at": [0, -1.5], "plays": "Walk", "speed": -1 }
+] }
+```
+
+- The points can lie anywhere and in any order. The nearest ones count most.
+- All clips play in step: when one is halfway, all are. For that, let the clips
+  start with the same foot.
+- `speed` makes one clip faster or slower, or plays it backwards.
+- A point can hold another blend, in place of the clip's name after `plays`.
+- Events come from the clip that counts most, so that a step sounds once.
+- Clips that the model doesn't have are left out.
+- [`RootMotion`](#clips-that-walk) goes as fast as the mix.
+
+A blend follows its parameters at once. If they jump, for example because a
+keyboard only knows on and off, let the game move them there over some ticks.
+
+### Limits of one Animator
+
+An `Animator` plays one state at a time, plus the crossfade. For a character that
 waves while it walks, add [`AnimationLayers`](#several-clips-at-once).
 
 ## Without components
@@ -391,8 +440,11 @@ let pose = machine.pose();
 
 Where layers animate the same property, their weights decide the mix.
 
-`passed` lists the markers between two times, and `CurrentState` has only the state, its time and its crossfade, for a game that
-plays the clips itself.
+`StateMachine::add_blend` adds a state that plays a [blend](#walking-at-any-speed).
+For a game that plays the clips itself, `Mix::new` gives the weights of a `Blend`.
+
+`passed` lists the markers between two times, and `CurrentState` has only the
+state, its time and its crossfade, for a game that plays the clips itself.
 
 ### Skeletons
 

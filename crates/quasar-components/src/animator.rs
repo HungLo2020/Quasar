@@ -1,6 +1,7 @@
 //! Choosing an entity's [`Animation`] by rules.
 pub use quasar_animation::{
-    Compare, Condition, CurrentState, ParameterValue, Parameters, Transition,
+    Blend, BlendPoint, Compare, Condition, CurrentState, ParameterValue, Parameters, Plays,
+    Transition,
 };
 
 use crate::render::Animation;
@@ -45,7 +46,16 @@ pub struct Animator {
     pub states: BTreeMap<String, AnimatorClip>,
     /// The ways from one state to another. Earlier ones come first.
     pub transitions: Vec<Transition>,
-    /// What the conditions ask for.
+    /// Mixes of a model's clips along the parameters, by name: from standing
+    /// over walking to running. A state, the [`Animation`] and a layer of
+    /// [`AnimationLayers`](crate::AnimationLayers) can name one like a clip.
+    ///
+    /// ```json
+    /// "blends": {"move": {"along": ["speed"], "points": [
+    ///     {"at": [0], "plays": "Idle"}, {"at": [1.5], "plays": "Walk"}, {"at": [5], "plays": "Run"}]}}
+    /// ```
+    pub blends: BTreeMap<String, Blend>,
+    /// What the conditions and blends ask for.
     pub parameters: Parameters,
 }
 
@@ -53,7 +63,7 @@ pub struct Animator {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnimatorClip {
-    /// The clip's name in the model or sheet file.
+    /// The clip's name in the model or sheet file, or that of a blend.
     pub clip: String,
     /// How fast it plays; 2 is twice as fast.
     pub speed: f32,
@@ -121,7 +131,13 @@ impl Animator {
         self
     }
 
-    /// Tells the conditions a number, or whether something is so.
+    /// Mixes clips along the parameters, for what names `name` as its clip.
+    pub fn with_blend(mut self, name: impl Into<String>, blend: Blend) -> Self {
+        self.blends.insert(name.into(), blend);
+        self
+    }
+
+    /// Tells the conditions and blends a number, or whether something is so.
     pub fn set(&mut self, parameter: &str, value: impl Into<ParameterValue>) {
         self.parameters.set(parameter, value);
     }
@@ -136,6 +152,11 @@ impl Animator {
         let unknown = |name: &str| !self.states.contains_key(name);
         if !self.start.is_empty() && unknown(&self.start) {
             return Some(format!("there is no state {:?} to start in", self.start));
+        }
+        let mut blends = self.blends.iter();
+        let wrong = blends.find_map(|(name, b)| Some(format!("{name:?}: {}", b.problem()?)));
+        if wrong.is_some() {
+            return wrong;
         }
         self.transitions.iter().find_map(|t| {
             let ends = [Some(&t.to), t.from.as_ref()];

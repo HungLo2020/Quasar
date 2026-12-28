@@ -12,9 +12,10 @@ use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::GlobalTransform;
+use crate::animator::Animator;
 use crate::layers::LayerState;
 use crate::sprites::SpriteClip;
-use quasar_animation::{Marker, passed};
+use quasar_animation::{Marker, Mix, MixPart, passed};
 use quasar_math::Vec3;
 
 /// How a [`Camera`] projects the world.
@@ -271,8 +272,11 @@ pub struct AnimationState {
     pub clip: String,
     /// Seconds into it.
     pub time: f32,
-    /// Its length in seconds; 0 until the model is loaded.
+    /// Its length in seconds; 0 until the model is loaded. For a blend, how
+    /// long a round of its clips takes now.
     pub duration: f32,
+    /// What a blend of the [`Animator`] plays; empty for a clip.
+    pub mix: Mix,
     /// The clip that fades out, and where it is.
     pub previous: Option<(String, f32)>,
     /// How much of the pose is the new clip's, 0 to 1.
@@ -290,6 +294,10 @@ pub struct AnimationState {
     /// Whether `previous` starts over at its end.
     #[serde(skip)]
     previous_loops: bool,
+    #[serde(skip)]
+    previous_mix: Mix,
+    #[serde(skip)]
+    previous_duration: f32,
     /// The last step; nothing while it stands still.
     #[serde(skip)]
     pub(crate) last: Option<LastStep>,
@@ -303,6 +311,19 @@ struct Went {
     rounds: i32,
 }
 
+impl Went {
+    /// The time a part of the step earlier.
+    fn back(self, time: f32, length: f32, part: f32) -> f32 {
+        let way = time - self.from + self.rounds as f32 * length;
+        let time = time - way * part;
+        if self.rounds == 0 || length <= 0.0 {
+            time
+        } else {
+            time.rem_euclid(length)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LastStep {
     /// The clip has just been started.
@@ -314,12 +335,16 @@ pub(crate) struct LastStep {
     weight: f32,
 }
 
-/// Part of the last step of an [`AnimationState`]: how one clip went on.
+/// A clip that an [`AnimationState`] is made of, and how it went on in the
+/// last step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClipStep<'a> {
     pub clip: &'a str,
-    /// The time in the clip before and after.
+    /// How much of the pose it is. All together are 1.
+    pub weight: f32,
+    /// The time in the clip before the step.
     pub from: f32,
+    /// The time in it now.
     pub to: f32,
     /// How often it started over on the way, less than 0 when backwards.
     pub rounds: i32,
@@ -351,6 +376,37 @@ impl OnBone {
     }
 }
 
+/// The clips of one of the two that fade over.
+fn clips_of<'a>(
+    clip: &'a str,
+    mix: &'a Mix,
+    time: f32,
+    length: f32,
+    went: Option<Went>,
+    weight: f32,
+) -> impl Iterator<Item = ClipStep<'a>> {
+    let Went { from, rounds } = went.unwrap_or(Went {
+        from: time,
+        rounds: 0,
+    });
+    let alone = mix.is_empty().then_some(ClipStep {
+        clip,
+        weight,
+        from,
+        to: time,
+        rounds,
+    });
+    let parts = mix.parts().iter().filter(|p| p.weight() > 0.0);
+    let parts = parts.map(move |p| ClipStep {
+        clip: p.clip(),
+        weight: weight * p.weight(),
+        from: p.time(from / length),
+        to: p.time(time / length),
+        rounds: if p.speed() < 0.0 { -rounds } else { rounds },
+    });
+    alone.into_iter().chain(parts)
+}
+
 impl AnimationState {
     /// A state `time` seconds into `clip`, for drawing a chosen moment.
     pub fn at(clip: impl Into<String>, time: f32) -> Self {
@@ -374,14 +430,16 @@ impl AnimationState {
         self.started = false;
     }
 
-    /// Moves on by `seconds`. `duration` finds a clip's length.
+    /// Moves on by `seconds`. `animator` has the blends that `animation` can
+    /// name, and `duration` finds a clip's length.
     pub fn advance(
         &mut self,
         animation: &Animation,
         seconds: f32,
+        animator: Option<&Animator>,
         duration: impl Fn(&str) -> Option<f32>,
     ) {
-        self.step(animation, seconds, animation.fade, duration);
+        self.step(animation, seconds, animation.fade, animator, duration);
     }
 
     /// Moves a sprite's animation on by `seconds`, and gives the events of
@@ -394,7 +452,9 @@ impl AnimationState {
     ) -> Vec<&'a str> {
         let new = self.clip != animation.clip || !self.started;
         let before = if new { 0.0 } else { self.time };
-        self.step(animation, seconds, 0.0, |_| clip.map(SpriteClip::duration));
+        self.step(animation, seconds, 0.0, None, |_| {
+            clip.map(SpriteClip::duration)
+        });
         let Some(clip) = clip.filter(|c| animation.playing && !c.events.is_empty()) else {
             return Vec::new();
         };
@@ -424,57 +484,67 @@ impl AnimationState {
         };
         // What is at the very start counts too.
         let from = if last.new { -1.0 } else { last.clip.from };
-        passed(markers, from, self.time, last.back, last.clip.rounds != 0)
+        let around = last.clip.rounds != 0;
+        let Some(part) = self.mix.main() else {
+            return passed(markers, from, self.time, last.back, around);
+        };
+        // The markers are in the time of the clip, which can be backwards.
+        let backwards = part.speed() < 0.0;
+        let at = |time: f32| part.time(time / self.duration);
+        let from = match (last.new, backwards) {
+            (false, _) => at(from),
+            (true, false) => -1.0,
+            (true, true) => part.length() + 1.0,
+        };
+        let back = last.back != backwards;
+        passed(markers, from, at(self.time), back, around)
     }
 
-    /// How its clip went on in the last step, and the one that fades out.
-    /// Nothing if it stood still.
-    pub fn steps(&self) -> (Option<ClipStep<'_>>, Option<ClipStep<'_>>) {
-        let Some(last) = self.last else {
-            return (None, None);
+    /// The clip whose events count: its own, or the main one of a blend.
+    pub fn main_clip(&self) -> &str {
+        self.mix.main().map_or(&self.clip, MixPart::clip)
+    }
+
+    /// Every clip that the pose is made of now: those that fade out, then
+    /// its own. Blend them in this order.
+    pub fn clips(&self) -> impl Iterator<Item = ClipStep<'_>> {
+        let last = self.last;
+        let weight = self.weight.clamp(0.0, 1.0);
+        let own = match self.previous {
+            Some(_) => weight * weight * (3.0 - 2.0 * weight),
+            None => 1.0,
         };
-        let step = |clip, to, went: Went| ClipStep {
-            clip,
-            from: went.from,
-            to,
-            rounds: went.rounds,
-        };
-        let previous = self.previous.as_ref();
-        (
-            Some(step(&self.clip, self.time, last.clip)),
-            previous.map(|(clip, to)| step(clip, *to, last.previous)),
-        )
+        let previous = self.previous.as_ref().map(|(clip, time)| {
+            let went = last.map(|l| l.previous);
+            let length = self.previous_duration;
+            clips_of(clip, &self.previous_mix, *time, length, went, 1.0 - own)
+        });
+        let went = last.map(|l| l.clip);
+        let now = clips_of(&self.clip, &self.mix, self.time, self.duration, went, own);
+        previous.into_iter().flatten().chain(now)
     }
 
     /// The state before a part of the last step, from 0 (all of it is done)
-    /// to 1: to draw what changes in ticks smoothly in between. `duration`
-    /// finds a clip's length.
-    pub fn before(&self, part: f32, duration: impl Fn(&str) -> Option<f32>) -> Self {
+    /// to 1: to draw what changes in ticks smoothly in between.
+    pub fn before(&self, part: f32) -> Self {
         let mut out = self.clone();
-        out.go_back(part.clamp(0.0, 1.0), &duration);
+        out.go_back(part.clamp(0.0, 1.0));
         out
     }
 
-    fn go_back(&mut self, part: f32, duration: &impl Fn(&str) -> Option<f32>) {
+    fn go_back(&mut self, part: f32) {
         for layer in &mut self.layers {
             layer.weight -= layer.grew * part;
-            layer.state.go_back(part, duration);
+            layer.state.go_back(part);
         }
+        self.mix.go_back(part);
+        self.previous_mix.go_back(part);
         let Some(last) = self.last.filter(|_| part > 0.0) else {
             return;
         };
-        let back = |time: f32, went: Went, length: f32| {
-            let way = time - went.from + went.rounds as f32 * length;
-            let time = time - way * part;
-            if went.rounds == 0 || length <= 0.0 {
-                time
-            } else {
-                time.rem_euclid(length)
-            }
-        };
-        self.time = back(self.time, last.clip, self.duration);
-        if let Some((clip, time)) = &mut self.previous {
-            *time = back(*time, last.previous, duration(clip).unwrap_or(0.0));
+        self.time = last.clip.back(self.time, self.duration, part);
+        if let Some((_, time)) = &mut self.previous {
+            *time = last.previous.back(*time, self.previous_duration, part);
             self.weight -= last.weight * part;
         }
     }
@@ -484,8 +554,24 @@ impl AnimationState {
         animation: &Animation,
         seconds: f32,
         fade: f32,
+        animator: Option<&Animator>,
         duration: impl Fn(&str) -> Option<f32>,
     ) {
+        // How long a clip or a blend is now. In a blend that got longer or
+        // shorter, all stays at the same part of a round.
+        let find = |clip: &str, mix: &mut Mix, time: &mut f32, before: f32| {
+            let Some((animator, blend)) = animator.and_then(|a| Some((a, a.blends.get(clip)?)))
+            else {
+                mix.clear();
+                return duration(clip).unwrap_or(0.0);
+            };
+            mix.update(blend, &animator.parameters, &duration);
+            let length = mix.duration();
+            if before > 0.0 {
+                *time *= length / before;
+            }
+            length
+        };
         let new = self.clip != animation.clip || !self.started || self.again;
         if self.weight >= 1.0 {
             self.previous = None;
@@ -495,6 +581,8 @@ impl AnimationState {
             self.previous = fades.then(|| (std::mem::take(&mut self.clip), self.time));
             self.weight = if fades { 0.0 } else { 1.0 };
             self.previous_loops = self.looping;
+            self.previous_duration = std::mem::take(&mut self.duration);
+            self.previous_mix = std::mem::take(&mut self.mix);
             self.clip.clone_from(&animation.clip);
             self.time = 0.0;
             self.started = true;
@@ -502,7 +590,11 @@ impl AnimationState {
         }
         self.looping = animation.looping;
         self.last = None;
-        self.duration = duration(&self.clip).unwrap_or(0.0);
+        self.duration = find(&self.clip, &mut self.mix, &mut self.time, self.duration);
+        if let Some((clip, time)) = &mut self.previous {
+            let before = self.previous_duration;
+            self.previous_duration = find(clip, &mut self.previous_mix, time, before);
+        }
         if !animation.playing {
             return;
         }
@@ -525,18 +617,15 @@ impl AnimationState {
             previous: Went::default(),
             weight: 0.0,
         };
-        if let Some((clip, time)) = &mut self.previous {
-            match duration(clip) {
-                Some(d) if d > 0.0 => {
-                    let before = self.weight;
-                    self.weight = (before + seconds / fade.max(1e-3)).min(1.0);
-                    last.weight = self.weight - before;
-                    last.previous = go(time, d, self.previous_loops);
-                }
-                _ => {
-                    self.weight = 1.0;
-                    self.previous = None;
-                }
+        if let Some((_, time)) = &mut self.previous {
+            if self.previous_duration > 0.0 {
+                let before = self.weight;
+                self.weight = (before + seconds / fade.max(1e-3)).min(1.0);
+                last.weight = self.weight - before;
+                last.previous = go(time, self.previous_duration, self.previous_loops);
+            } else {
+                self.weight = 1.0;
+                self.previous = None;
             }
         }
         if self.duration > 0.0 {

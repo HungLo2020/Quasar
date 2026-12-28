@@ -1,5 +1,6 @@
 //! More than one clip on a model at once ([`AnimationLayers`]), and what its
 //! clips tell the game ([`AnimationEvents`]).
+use crate::animator::Animator;
 use crate::render::{Animation, AnimationState};
 use quasar_animation::Marker;
 use quasar_ecs::prelude::*;
@@ -77,12 +78,14 @@ pub struct LayerState {
 }
 
 impl AnimationState {
-    /// Moves the layers on by `seconds`. `duration` finds a clip's length.
+    /// Moves the layers on by `seconds`. `animator` has the blends they can
+    /// name, and `duration` finds a clip's length.
     /// Gives the bones whose clip played once and is over.
     pub fn advance_layers(
         &mut self,
         layers: &AnimationLayers,
         seconds: f32,
+        animator: Option<&Animator>,
         duration: impl Fn(&str) -> Option<f32>,
     ) -> Vec<String> {
         for bone in layers.layers.keys() {
@@ -105,7 +108,7 @@ impl AnimationState {
                 return layer.weight > 0.0;
             };
             let state = &mut layer.state;
-            state.step(animation, seconds, animation.fade, &duration);
+            state.step(animation, seconds, animation.fade, animator, &duration);
             let before = layer.weight;
             layer.weight = (before + faded).min(1.0);
             layer.grew = layer.weight - before;
@@ -144,10 +147,9 @@ impl AnimationEvents {
     pub fn passed<'a>(&'a self, state: &AnimationState, first: &str) -> Vec<(&'a str, &'a str)> {
         let layers = state.layers.iter().map(|l| &l.state);
         let all = std::iter::once(state).chain(layers).flat_map(|state| {
-            let name = if state.clip.is_empty() {
-                first
-            } else {
-                &state.clip
+            let name = match state.main_clip() {
+                "" => first,
+                name => name,
             };
             let marks = self.clips.get_key_value(name);
             marks.into_iter().flat_map(|(clip, markers)| {
@@ -162,6 +164,7 @@ impl AnimationEvents {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::animator::Blend;
 
     fn one_second(_: &str) -> Option<f32> {
         Some(1.0)
@@ -173,7 +176,7 @@ mod tests {
         let mut state = AnimationState::default();
         layers.play_once("neck", "Bite");
         let step = |state: &mut AnimationState, layers: &mut AnimationLayers, seconds| {
-            for bone in state.advance_layers(layers, seconds, one_second) {
+            for bone in state.advance_layers(layers, seconds, None, one_second) {
                 layers.stop(&bone);
             }
         };
@@ -206,8 +209,8 @@ mod tests {
         let mut animation = Animation::default();
         let mut names = Vec::new();
         for _ in 0..25 {
-            state.advance(&animation, 0.1, one_second);
-            for bone in state.advance_layers(&layers, 0.1, one_second) {
+            state.advance(&animation, 0.1, None, one_second);
+            for bone in state.advance_layers(&layers, 0.1, None, one_second) {
                 layers.stop(&bone);
             }
             names.extend(marks.passed(&state, "Run").iter().map(|(_, name)| *name));
@@ -215,7 +218,45 @@ mod tests {
         assert_eq!(names, ["left", "right", "left", "snap", "right", "left"]);
         // Nothing while it stands still.
         animation.playing = false;
-        state.advance(&animation, 0.1, one_second);
+        state.advance(&animation, 0.1, None, one_second);
         assert!(marks.passed(&state, "Run").is_empty());
+    }
+
+    #[test]
+    fn a_blend_stays_in_step_when_it_changes_and_tells_once() {
+        // Both start with the left foot, but one was made backwards.
+        let length = |clip: &str| match clip {
+            "Walk" => Some(1.0),
+            "Run" => Some(0.5),
+            _ => None,
+        };
+        let blend = Blend::new(["speed"])
+            .with([0.0], "Walk")
+            .with_speed([1.0], "Run", -1.0);
+        let mut animator = Animator::default().with_blend("move", blend);
+        let marks = r#"{"clips": {"Walk": [{"time": 0.25, "name": "step"}], "Run": [{"time": 0.375, "name": "step"}]}}"#;
+        let marks: AnimationEvents = serde_json::from_str(marks).unwrap();
+        let animation = Animation::new("move");
+        let mut state = AnimationState::default();
+        state.advance(&animation, 0.2, Some(&animator), length);
+        assert!(marks.passed(&state, "").is_empty());
+        animator.set("speed", 0.8);
+        state.advance(&animation, 0.0, Some(&animator), length);
+        let part = |state: &AnimationState| state.time / state.duration;
+        assert!((state.duration - 0.6).abs() < 1e-5 && (part(&state) - 0.2).abs() < 1e-5);
+        state.advance(&animation, 0.06, Some(&animator), length);
+        assert_eq!(marks.passed(&state, ""), [("Run", "step")]);
+        let clips: Vec<_> = state.clips().collect();
+        assert!((clips[0].to - 0.3).abs() < 1e-5 && (clips[1].to - 0.35).abs() < 1e-5);
+        assert!((clips.iter().map(|c| c.weight).sum::<f32>() - 1.0).abs() < 1e-5);
+        // Half a step earlier, for a picture between two ticks.
+        assert!((part(&state.before(0.5)) - 0.25).abs() < 1e-5);
+        // It fades out like a clip.
+        let next = Animation::new("Walk");
+        state.advance(&next, 0.1, Some(&animator), length);
+        assert!(state.mix.is_empty());
+        assert_eq!(state.clips().count(), 3);
+        let sum: f32 = state.clips().map(|c| c.weight).sum();
+        assert!((sum - 1.0).abs() < 1e-5);
     }
 }
