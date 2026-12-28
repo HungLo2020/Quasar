@@ -21,13 +21,19 @@ fn edged() -> Vec<u8> {
 /// Draws [`ViewPaint::Solid`] boxes: one shared cube mesh, tinted per
 /// box, depth-tested against what the game's renderer drew. Opaque boxes
 /// are instanced, [`SOLIDS_PER_PASS`] to a pass, with as many passes as the
-/// tools paint (a large voxel region shows tens of thousands).
+/// tools paint (a large voxel region shows tens of thousands). Also draws
+/// [`ViewPaint::Surface`]s.
 pub(super) struct SolidPass {
     states: Vec<quasar_render_3d::RenderState3D>,
     cube: quasar_render_3d::Mesh,
+    /// Those of the last frame.
+    surfaces: Vec<(Arc<Surface>, quasar_render_3d::Mesh)>,
     /// The face texture ([`edged`]).
     white: (vulkanic_gal::Texture, vulkanic_gal::TextureView),
 }
+
+/// Where the light on them comes from.
+const LIGHT: [f32; 3] = [0.5, 1.0, 0.3];
 
 /// Boxes one 3D pass takes (the render-3d instance budget).
 const SOLIDS_PER_PASS: usize = 4096;
@@ -37,6 +43,7 @@ impl SolidPass {
         let cube = quasar_render_3d::MeshData::cube();
         Ok(Self {
             states: Vec::new(),
+            surfaces: Vec::new(),
             cube: quasar_render_3d::Mesh::upload(gpu, &cube.vertices, &cube.indices)?,
             white: quasar_frame::rgba8_texture(gpu, "viewport solid", EDGE, EDGE, &edged())?,
         })
@@ -50,6 +57,22 @@ impl SolidPass {
         solids: &[ViewPaint],
     ) -> GraphicsResult<Vec<CommandBuffer>> {
         use quasar_render_3d::{Camera3D, Draw3D, Material, PassOptions, SubmissionConfig};
+        let camera = Camera3D {
+            view_projection: camera.view_projection(),
+            // Towards the light: above, a little to +X and +Z, so each
+            // face of a block shades differently.
+            light_direction: LIGHT,
+        };
+        self.keep_surfaces(gpu, solids)?;
+        let surfaces = self.surfaces.iter().map(|(_, mesh)| {
+            let mut material = Material::textured(&self.white.1);
+            (material.transparent, material.depth_write) = (true, false);
+            Draw3D {
+                mesh,
+                model: Mat4::IDENTITY,
+                material,
+            }
+        });
         let draws: Vec<_> = solids
             .iter()
             .filter_map(|p| match p {
@@ -71,13 +94,8 @@ impl SolidPass {
                     material,
                 }
             })
+            .chain(surfaces)
             .collect();
-        let camera = Camera3D {
-            view_projection: camera.view_projection(),
-            // Towards the light: above, a little to +X and +Z, so each
-            // face of a block shades differently.
-            light_direction: [0.5, 1.0, 0.3],
-        };
         let options = PassOptions {
             clear_color: None,
             clear_depth: false,
@@ -101,13 +119,59 @@ impl SolidPass {
             .collect()
     }
 
+    /// Uploads new surfaces, and lets go of those that are not painted any
+    /// more.
+    fn keep_surfaces(&mut self, gpu: &Gpu, paint: &[ViewPaint]) -> GraphicsResult<()> {
+        let mut known = std::mem::take(&mut self.surfaces);
+        for paint in paint {
+            let ViewPaint::Surface(surface) = paint else {
+                continue;
+            };
+            if surface.corners.is_empty() {
+                continue;
+            }
+            let old = known.iter().position(|(s, _)| Arc::ptr_eq(s, surface));
+            let mesh = match old {
+                Some(i) => known.swap_remove(i).1,
+                None => upload(gpu, surface)?,
+            };
+            self.surfaces.push((surface.clone(), mesh));
+        }
+        for (_, mut mesh) in known {
+            mesh.release(gpu)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn release(mut self, gpu: &Gpu) -> GraphicsResult<()> {
         self.cube.release(gpu)?;
+        for (_, mesh) in &mut self.surfaces {
+            mesh.release(gpu)?;
+        }
         for state in &mut self.states {
             state.release(gpu)?;
         }
         Ok(())
     }
+}
+
+fn upload(gpu: &Gpu, surface: &Surface) -> GraphicsResult<quasar_render_3d::Mesh> {
+    let normal = Vec3::from(LIGHT).normalize().to_array();
+    let corner = |(position, _): &([f32; 3], _)| quasar_render_3d::Vertex {
+        position: *position,
+        // As bright as can be, from every side.
+        normal,
+        // The middle of the face texture is white.
+        uv: [0.5; 2],
+    };
+    let vertices: Vec<_> = surface.corners.iter().map(corner).collect();
+    let colors = surface
+        .corners
+        .iter()
+        .map(|(_, c)| c.map(|v| f32::from(v) / 255.0));
+    let colors: Vec<_> = colors.collect();
+    let indices: Vec<u32> = (0..vertices.len() as u32).collect();
+    quasar_render_3d::Mesh::upload_colored(gpu, &vertices, &colors, &indices)
 }
 
 pub(super) fn rgba(c: [u8; 4]) -> Color {
@@ -218,7 +282,7 @@ impl ViewArt<'_> {
                     }
                 }
                 // Drawn on the GPU by the viewport's scene pass.
-                ViewPaint::Solid { .. } => {}
+                ViewPaint::Solid { .. } | ViewPaint::Surface(_) => {}
             }
         }
     }
@@ -311,6 +375,7 @@ pub(super) fn fade(mut paint: Vec<ViewPaint>, alpha: f32) -> Vec<ViewPaint> {
             | ViewPaint::Rect { color, .. }
             | ViewPaint::Image { tint: color, .. }
             | ViewPaint::Solid { color, .. } => color,
+            ViewPaint::Surface(_) => continue,
         };
         color[3] = (f32::from(color[3]) * alpha) as u8;
     }

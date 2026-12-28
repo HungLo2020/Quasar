@@ -427,7 +427,7 @@ impl Simulation {
 
     /// Brings the world up to date with what the game changed since the
     /// last tick.
-    fn follow(&mut self, world: &World, root: &AssetFiles, changes: &Changes) {
+    pub fn follow(&mut self, world: &World, root: &AssetFiles, changes: &Changes) {
         let mut colliders = BTreeSet::new();
         let mut joints = BTreeSet::new();
         for e in &changes.gone {

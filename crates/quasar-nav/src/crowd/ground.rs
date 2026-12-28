@@ -100,6 +100,13 @@ impl Parts {
         }
     }
 
+    /// The area of each, some of them more than once.
+    #[cfg(all(feature = "crowd3d", feature = "navmesh"))]
+    pub fn all_areas(&self) -> impl Iterator<Item = [[f32; 2]; 2]> {
+        let squares = self.0.values().flat_map(|known| known.values());
+        squares.flat_map(|parts| parts.iter().map(|part| part.area))
+    }
+
     /// Those that touch an area.
     fn within<'a>(&'a self, least: [f32; 2], most: [f32; 2]) -> Vec<&'a Part> {
         let mut found = Vec::new();

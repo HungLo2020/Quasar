@@ -1,10 +1,11 @@
 //! How long agents take to find long ways, and how long those are.
 //!
 //! ```sh
-//! cargo run --release -p quasar-nav --features crowd3d --example crowd_benchmark
+//! cargo run --release -p quasar-nav --features crowd3d,navmesh --example crowd_benchmark
 //! ```
 use quasar_jobs::JobPool;
 use quasar_math::Vec3;
+use quasar_nav::SearchOptions;
 use quasar_nav::crowd::{Abilities, Agent, Crowd, CrowdSettings, Thing};
 use quasar_physics::dim3::PhysicsWorld;
 use quasar_physics::rapier3d::prelude::*;
@@ -101,6 +102,23 @@ fn main() {
             };
             let length: f32 = way.windows(2).map(|p| p[0].distance(p[1])).sum();
             println!("  {took:.2?}: {length:.1} m, there: {reached}");
+        }
+        if size < 500.0 {
+            let began = Instant::now();
+            let half = Vec3::new(size, 10.0, size);
+            let mesh = crowd.mesh(&agent.can, Some(1), -half, half).unwrap();
+            println!(
+                "  mesh: {:.2?}, {} triangles",
+                began.elapsed(),
+                mesh.triangles().len()
+            );
+            let began = Instant::now();
+            let ends = [from, to].map(|at| mesh.nearest(at.to_array(), 1.0));
+            if let [Some(from), Some(to)] = ends {
+                let way = mesh.find_path(from, to, SearchOptions::default());
+                let corners = way.map_or(0, |way| way.len());
+                println!("  way on it: {:.2?}, {corners} corners", began.elapsed());
+            }
         }
         // A look every few ticks, and one after something was built.
         let mut look = |world: &PhysicsWorld| {

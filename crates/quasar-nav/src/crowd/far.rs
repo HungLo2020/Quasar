@@ -323,6 +323,11 @@ mod tests {
     struct Plan<F>(F);
 
     impl<F: Fn([f32; 2]) -> bool + Send + Sync> Ground for Plan<F> {
+        #[cfg(all(feature = "crowd3d", feature = "navmesh"))]
+        fn areas(&self) -> super::super::Areas {
+            super::super::Areas::new()
+        }
+
         fn tile(&self, _: &Fit, cell: f32, at: (i32, i32)) -> Tile {
             Tile::new(at, cell, |at, floors| {
                 if (self.0)(at) {

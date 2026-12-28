@@ -1,5 +1,5 @@
 //! Agents finding their way in a running game.
-use quasar_components::{ComponentsPlugin, Transform};
+use quasar_components::{ComponentsPlugin, InLevel, Transform};
 use quasar_math::{Quat, Vec3};
 use quasar_runtime::prelude::*;
 use quasar_systems::navigation::*;
@@ -254,6 +254,12 @@ fn goes_as_near_as_it_can_to_what_it_cannot_reach() {
     assert_eq!(status(&app, e), AgentStatus::Unreachable);
     let at = place(&app, e);
     assert!((at.x - 4.0).abs() < 0.4 && at.z.abs() < 0.6, "{at}");
+    // That is not yet said of the next place.
+    let mut guard = app.world_mut().get_mut::<Agent>(e).unwrap();
+    guard.go_to([-4.0, 0.0, 0.0]);
+    tick(&mut app);
+    assert_eq!(status(&app, e), AgentStatus::Searching);
+    arrive(&mut app, e, 200, |_, _| {});
     // Something to stand on that is nowhere near.
     let lost = agent(&mut app, [100.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
     (0..5).for_each(|_| tick(&mut app));
@@ -536,4 +542,47 @@ fn stays_out_of_deep_water() {
     arrive(&mut app, walker, 1500, |_, at| {
         assert!(at.y > -0.7, "it swims at {at}");
     });
+}
+
+#[test]
+fn a_level_that_never_ran_can_be_walked_and_made_into_a_mesh() {
+    let build = || {
+        let mut app = three();
+        block(&mut app, [0.0, 1.5, 0.0], [1.0, 3.0, 8.0]);
+        // A floor above, on something that is turned and moved.
+        let parent = Transform::from_xyz(10.0, 3.0, 0.0);
+        let parent = parent.with_rotation(Quat::from_rotation_y(0.5));
+        let parent = app.world_mut().spawn(parent).id();
+        let floor = Collider::cuboid(6.0, 0.5, 6.0);
+        let child = app.world_mut().spawn((floor, Transform::default())).id();
+        app.world_mut().entity_mut(parent).add_child(child);
+        app
+    };
+    let agent = Agent::default();
+    let mut still = build();
+    let known = Navigation::look_at(still.world_mut(), InLevel::MAIN).unwrap();
+    let (from, to) = ([-4.0, 0.0, 0.0], [4.0, 0.0, 0.0]);
+    let (way, there) = known.find_path(&agent, None, from, to).unwrap();
+    assert!(there && way.len() > 2, "{way:?}");
+    let mesh = |known: &Navigation| {
+        let all = known.mesh(&agent, None, Vec3::NEG_INFINITY, Vec3::INFINITY);
+        all.unwrap()
+    };
+    let made = mesh(&known);
+    assert!(made.nearest([10.0, 3.25, 0.0], 0.3).is_some());
+    assert!(made.nearest([0.0; 3], 0.5).is_none());
+    let on_mesh = made.find_path(from, to, SearchOptions::default()).unwrap();
+    assert!(on_mesh.len() > 2, "{on_mesh:?}");
+
+    let mut running = build();
+    self::agent(&mut running, from, to);
+    tick(&mut running);
+    tick(&mut running);
+    let known = running.world().resource::<Navigation>();
+    assert_eq!(mesh(known).vertices(), made.vertices());
+
+    // It is looked at anew every time.
+    block(&mut still, [10.0, 4.0, 0.0], [6.0, 2.0, 6.0]);
+    let known = Navigation::look_at(still.world_mut(), InLevel::MAIN).unwrap();
+    assert!(mesh(&known).nearest([10.0, 3.25, 0.0], 0.5).is_none());
 }

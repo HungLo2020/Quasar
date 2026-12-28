@@ -356,6 +356,15 @@ impl Plugin for TerrainPlugin {
     }
 }
 
+/// Makes every landscape and its plants in a world that doesn't run.
+#[cfg(feature = "navigation")]
+pub(crate) fn make_ready(world: &mut World) {
+    if world.contains_resource::<TerrainGenerators>() {
+        let _ = world.run_system_cached(load_terrains);
+        let _ = world.run_system_cached(foliage::grow);
+    }
+}
+
 /// Gives every [`Terrain`] its [`TerrainLand`], and saves what changed.
 /// Files that changed are read again, unless the game changed the land.
 fn load_terrains(

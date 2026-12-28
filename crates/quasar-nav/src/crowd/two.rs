@@ -23,6 +23,11 @@ fn still(a: &Pose, b: &Pose) -> bool {
 }
 
 impl Ground for Parts {
+    #[cfg(all(feature = "crowd3d", feature = "navmesh"))]
+    fn areas(&self) -> super::Areas {
+        self.all_areas().collect()
+    }
+
     fn tile(&self, fit: &Fit, cell: f32, at: (i32, i32)) -> Tile {
         let (least, most) = super::map::bounds(at, cell, fit.radius);
         let near: Vec<&Part> = self.in_area(fit, least, most).collect();

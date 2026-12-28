@@ -453,6 +453,23 @@ impl Physics {
         }
     }
 
+    /// What stands and lies in a level now, without a tick of it. It works
+    /// in a world that never ran.
+    #[cfg(feature = "navigation")]
+    pub(crate) fn still(world: &mut World, level: InLevel) -> Self {
+        let mut physics = Self::new(world.resource::<Self>().dimensions(), level);
+        let root: AssetFiles = world.resource::<AssetRoot>().0.clone();
+        // Older than anything in the world, so that all of it is new.
+        let now = world.change_tick().get();
+        let before = quasar_ecs::change_detection::Tick::new(
+            now.wrapping_sub(quasar_ecs::change_detection::MAX_CHANGE_AGE),
+        );
+        let mut changes = world.last_change_tick_scope(before, Changes::find);
+        let changes = changes.remove(&level).unwrap_or_default();
+        each!(&mut physics.simulation, s => s.follow(world, &root, &changes));
+        physics
+    }
+
     /// The physics of one [`Level`]: what is in
     /// others is not there. None for a level that is gone, or that had no
     /// tick yet.

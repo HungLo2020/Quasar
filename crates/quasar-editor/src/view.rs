@@ -95,6 +95,23 @@ pub enum ViewPaint {
         max: [f32; 3],
         color: Rgba,
     },
+    /// Triangles in world space, drawn like [`Solid`](Self::Solid) boxes but
+    /// without light. The window keeps them on the GPU as long as the same
+    /// ones are painted.
+    Surface(std::sync::Arc<Surface>),
+}
+
+/// See [`ViewPaint::Surface`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Surface {
+    /// Three for each triangle, with their colors.
+    pub corners: Vec<([f32; 3], Rgba)>,
+}
+
+impl Surface {
+    pub fn add(&mut self, triangle: [impl Into<[f32; 3]>; 3], color: Rgba) {
+        self.corners.extend(triangle.map(|at| (at.into(), color)));
+    }
 }
 
 /// How a [`ViewPaint::Image`] is mirrored: `transpose` swaps its axes

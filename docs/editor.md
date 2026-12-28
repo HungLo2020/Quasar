@@ -398,6 +398,12 @@ Double-click a sound to hear it, or drag it into the scene to add a `Sound`.
 **Listen** in the inspector plays it with the volume and pitch set there. The
 `sound` feature has to be on in the game.
 
+### Where agents can walk
+
+Select a node with an `Agent` and press **Show walkable** in the inspector: the
+viewport shows [everywhere it can go](nav.md#seeing-where-an-agent-can-walk), and
+a click shows the path there. Comes with the `navigation` feature.
+
 ### Block worlds, landscapes and content
 
 The editor has tools for other kinds of worlds:

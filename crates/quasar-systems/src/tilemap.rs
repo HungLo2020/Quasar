@@ -193,6 +193,14 @@ impl Plugin for TileMapPlugin {
     }
 }
 
+/// Reads every tile map in a world that doesn't run.
+#[cfg(feature = "navigation")]
+pub(crate) fn make_ready(world: &mut World) {
+    if world.contains_resource::<TileMapFiles>() {
+        let _ = world.run_system_cached(load_tile_maps);
+    }
+}
+
 /// Gives every [`TileMap`] its [`TileGrid`]. A file that changed is loaded
 /// again, unless the game changed the tiles.
 pub(crate) fn load_tile_maps(

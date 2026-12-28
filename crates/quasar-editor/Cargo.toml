@@ -42,7 +42,15 @@ animation = [
     "dep:quasar-systems",
     "quasar-systems/property-clips",
 ]
-domain-tools = ["tilemap", "content", "voxel", "terrain", "animation"]
+navigation = [
+    "tools",
+    "dep:quasar-systems",
+    "quasar-systems/navigation",
+    "quasar-systems/physics-3d",
+    "dep:quasar-components",
+    "dep:quasar-math",
+]
+domain-tools = ["tilemap", "content", "voxel", "terrain", "animation", "navigation"]
 # Heap use in the Memory panel and the `stats` action: the
 # `quasar-editor` binary counts its allocations
 # (`quasar_memory::CountingAllocator`); see `stats::counting_probe`.

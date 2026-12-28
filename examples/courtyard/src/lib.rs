@@ -22,11 +22,11 @@ pub struct Hero {
     pub pulling: Option<f32>,
 }
 
-/// Walks from one place to the next, and greets who comes close.
+/// Walks from one place to the next one they can get to, and greets who comes close.
 #[derive(Component, Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Guard {
-    pub round: Vec<[f32; 2]>,
+    pub round: Vec<[f32; 3]>,
     /// Which place of the round is next.
     pub next: usize,
     /// How long to stay where they are, in seconds.
@@ -67,7 +67,11 @@ impl Plugin for Courtyard {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
         app.add_plugins((ComponentsPlugin, ScenesPlugin::new(folder.join("scenes"))))
             .insert_resource(AssetRoot::folder(assets()))
-            .add_plugins((PhysicsPlugin::three_d(), StandardRenderPlugin::default()))
+            .add_plugins((
+                PhysicsPlugin::three_d(),
+                NavigationPlugin,
+                StandardRenderPlugin::default(),
+            ))
             .add_systems(Frame, look)
             .add_systems(FixedTick, (walk, patrol, pull, tumble).chain())
             .add_systems(PostTick, (stand, watch).after(PhysicsSystems));
@@ -247,6 +251,9 @@ fn walk(
 }
 
 /// `FixedTick`: the guard's round, and waving to the hero once they are close.
+/// [`Agent`] finds the way. What it wants to do only steers the clips, which do
+/// the walking.
+#[allow(clippy::type_complexity)]
 fn patrol(
     clock: Res<Clock>,
     heroes: Query<&Transform, (With<Hero>, Without<Guard>)>,
@@ -255,10 +262,12 @@ fn patrol(
         &mut Transform,
         &mut Animator,
         &mut AnimationLayers,
+        &mut Agent,
+        &AgentState,
     )>,
 ) {
     let seconds = clock.step_duration().as_secs_f32();
-    for (mut guard, mut at, mut animator, mut layers) in &mut guards {
+    for (mut guard, mut at, mut animator, mut layers, mut agent, state) in &mut guards {
         let near = heroes
             .iter()
             .map(|hero| hero.translation - at.translation)
@@ -274,23 +283,29 @@ fn patrol(
         }
         guard.greeted = false;
         guard.wait -= seconds;
-        let Some(&[x, z]) = guard.round.get(guard.next) else {
+        if guard.wait > 0.0 {
+            aim(&mut animator, Vec3::ZERO, seconds);
+            continue;
+        }
+        let Some(goal) = guard.round.get(guard.next) else {
             continue;
         };
-        let way = Vec3::new(x, at.translation.y, z) - at.translation;
-        if way.length() < 0.3 {
+        let goal = Vec3::from_array(*goal);
+        agent.go_to(goal);
+        // The gate may be shut: then as near as they get, and to the next place.
+        let done = match state.status {
+            AgentStatus::Arrived => true,
+            AgentStatus::Unreachable => state.velocity == Vec3::ZERO,
+            _ => false,
+        };
+        if done && state.goal == goal {
             guard.next = (guard.next + 1) % guard.round.len();
             guard.wait = 2.0;
         }
-        let going = guard.wait <= 0.0;
-        if going {
-            face(&mut at, way, seconds * 0.5);
+        if state.velocity != Vec3::ZERO {
+            face(&mut at, state.velocity, seconds * 0.5);
         }
-        aim(
-            &mut animator,
-            Vec3::Z * if going { 1.3 } else { 0.0 },
-            seconds,
-        );
+        aim(&mut animator, Vec3::Z * state.velocity.length(), seconds);
     }
 }
 

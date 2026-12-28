@@ -520,6 +520,21 @@ impl WorkbenchView {
         // Playing, the viewport is the game's screen: no grid, markers or
         // tool drawing over it.
         let game = editor.shows_game();
+        if self.still
+            && !game
+            && let Some(view) = bench.view(editor)
+        {
+            // What takes longer is left out of the picture.
+            let latest = Instant::now() + Duration::from_secs(20);
+            let tools = || editor.plugins().tools.iter();
+            bench.tool_paint(editor, &view);
+            while tools().any(|t| t.busy.as_ref().is_some_and(|busy| busy(editor)))
+                && Instant::now() < latest
+            {
+                std::thread::sleep(Duration::from_millis(5));
+                bench.tool_paint(editor, &view);
+            }
+        }
         // Tools' drawing: solid boxes go to the GPU scene pass, the rest
         // onto the canvas (the viewport is in the main window only).
         let (solids, tool_paint): (Vec<_>, Vec<_>) = bench
@@ -528,7 +543,7 @@ impl WorkbenchView {
             .map(|view| bench.tool_paint(editor, &view))
             .unwrap_or_default()
             .into_iter()
-            .partition(|p| matches!(p, ViewPaint::Solid { .. }));
+            .partition(|p| matches!(p, ViewPaint::Solid { .. } | ViewPaint::Surface(_)));
         if float.is_none() {
             commands.extend(self.render_scene(gpu, bench, editor, &solids));
             let loading = |l: &SceneLayer| l.renderer.as_ref().is_some_and(|r| r.is_loading());

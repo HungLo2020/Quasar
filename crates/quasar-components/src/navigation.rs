@@ -131,7 +131,7 @@ pub enum AgentStatus {
     /// It has no target, or no entity has the target's name.
     #[default]
     Idle,
-    /// It is looking for a way and has none yet.
+    /// It is looking for a way to a new target.
     Searching,
     Moving,
     Arrived,

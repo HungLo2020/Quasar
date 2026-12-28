@@ -11,6 +11,7 @@
 //! | `content` | `content::ContentPlugin` | the game's own tables (`quasar_systems::content`): lists and changes them, places kinds |
 //! | `voxel` | `voxel::VoxelPlugin` | block worlds (`VoxelWorld`) and `quasar-voxel-world` structures (`.structure.json`): place, remove, fill, sculpt, copy, stamp |
 //! | `terrain` | `terrain::TerrainPlugin` | landscapes (`Terrain`) and what grows on them (`Foliage`): sculpt, paint, cut holes, sow, clear |
+//! | `navigation` | `navigation::NavigationPlugin` | nothing: it shows where an `Agent` can walk and its ways, and writes navigation meshes |
 //! | `animation` | `timeline::TimelinePlugin` | clips that change any field over time (`.clips.json`): tracks, keys, curves and markers, shown in the viewport |
 //!
 //! Each is an ordinary [`crate::EditorPlugin`]: named actions with schemas,
@@ -29,11 +30,17 @@ pub mod content;
 pub(crate) mod fields;
 #[cfg(feature = "tools")]
 pub mod materials;
-#[cfg(any(feature = "voxel", feature = "terrain"))]
+#[cfg(feature = "navigation")]
+pub mod navigation;
+#[cfg(any(feature = "voxel", feature = "terrain", feature = "navigation"))]
+#[cfg_attr(
+    not(any(feature = "voxel", feature = "terrain")),
+    expect(dead_code, reason = "it is about files that only those change")
+)]
 pub(crate) mod nodes;
 #[cfg(feature = "tools")]
 pub mod particles;
-#[cfg(any(feature = "voxel", feature = "terrain"))]
+#[cfg(any(feature = "voxel", feature = "terrain", feature = "navigation"))]
 pub(crate) mod play;
 #[cfg(feature = "sound")]
 pub mod sounds;
@@ -79,6 +86,10 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
     editor.add_plugin(voxel::VoxelPlugin::default())?;
     #[cfg(feature = "terrain")]
     editor.add_plugin(terrain::TerrainPlugin)?;
+    #[cfg(feature = "navigation")]
+    if editor.extension::<GameApp>().is_some() && editor.schema().known("Agent") {
+        editor.add_plugin(navigation::NavigationPlugin)?;
+    }
     #[cfg(feature = "animation")]
     editor.add_plugin(timeline::TimelinePlugin)?;
     Ok(())

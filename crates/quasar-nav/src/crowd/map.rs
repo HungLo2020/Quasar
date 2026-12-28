@@ -182,6 +182,10 @@ pub(super) fn middle(column: (i32, i32), cell: f32) -> [f32; 2] {
 pub(super) trait Ground: Send + Sync {
     fn tile(&self, fit: &Fit, cell: f32, at: (i32, i32)) -> Tile;
 
+    /// The areas of all that stands there.
+    #[cfg(all(feature = "crowd3d", feature = "navmesh"))]
+    fn areas(&self) -> super::Areas;
+
     /// What is above and below a place, for a world seen from the side.
     #[cfg(feature = "crowd2d")]
     fn column(&self, fit: &Fit, x: f32) -> super::side::Column;
@@ -485,7 +489,7 @@ impl View<'_> {
 
     /// Whether a place is too deep under water: agents get out of there, but
     /// don't go in.
-    fn is_deep(&self, spot: Spot) -> bool {
+    pub fn is_deep(&self, spot: Spot) -> bool {
         self.with_tile(spot.column, |tile| tile.is_deep(spot))
     }
 
@@ -530,7 +534,17 @@ impl View<'_> {
         self.with_tile(column, |tile| tile.spots(column))
     }
 
-    fn column(&self, at: [f32; 2]) -> (i32, i32) {
+    #[cfg(all(feature = "crowd3d", feature = "navmesh"))]
+    pub fn cell(&self) -> f32 {
+        self.map.cell
+    }
+
+    #[cfg(all(feature = "crowd3d", feature = "navmesh"))]
+    pub fn rise(&self) -> f32 {
+        self.map.rise
+    }
+
+    pub fn column(&self, at: [f32; 2]) -> (i32, i32) {
         let [x, z] = at.map(|v| (v / self.map.cell).floor() as i32);
         (x, z)
     }

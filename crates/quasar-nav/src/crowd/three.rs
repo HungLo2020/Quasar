@@ -47,6 +47,14 @@ impl<K: Copy + Ord> Watch<K> {
 }
 
 impl Ground for Standing {
+    #[cfg(all(feature = "crowd3d", feature = "navmesh"))]
+    fn areas(&self) -> super::Areas {
+        let areas = self.parts.all_areas();
+        #[cfg(feature = "terrain")]
+        let areas = areas.chain(self.lands.areas());
+        areas.collect()
+    }
+
     fn tile(&self, fit: &Fit, cell: f32, at: (i32, i32)) -> Tile {
         let (least, most) = super::map::bounds(at, cell, fit.radius);
         #[cfg(feature = "terrain")]
@@ -191,7 +199,8 @@ impl<'a> Close<'a> {
                 tops.push(top);
             }
             from = top - skip;
-            if from <= aabb.mins.y {
+            // Below the top of a convex shape there is only its underside.
+            if from <= aabb.mins.y || part.shape.is_convex() {
                 break;
             }
         }
@@ -264,9 +273,8 @@ mod tests {
                 close.surfaces([at.x, at.z], 0.2, 0.7, &mut tops);
                 tops
             };
-            // The other also finds the bottom, where nobody fits.
             let (quick, slow) = (find(&quick), find(&slow));
-            assert_eq!(quick.is_empty(), slow.is_empty());
+            assert_eq!(quick.len(), slow.len());
             tops += quick.len();
             assert!(quick.iter().zip(&slow).all(|(a, b)| (a - b).abs() < 1e-3));
         }

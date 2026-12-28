@@ -95,7 +95,7 @@ impl<K: Copy + Ord> Crowd<K> {
             let order = walker.follow(&mover, &able, side.cell, &now, dt);
             let steers = mover.goal.is_some() || walker.driven;
             walker.driven = mover.goal.is_some();
-            told.push(walker.told(&mover, order, steers));
+            told.push(walker.told(&mover, side.cell, order, steers));
         }
         self.sides.retain(|key, _| used.contains(key));
     }
@@ -476,7 +476,7 @@ impl SideWalker {
         self.spent = 0.0;
     }
 
-    fn told<K: Copy>(&self, mover: &Mover<K>, order: Order, steers: bool) -> Told<K> {
+    fn told<K: Copy>(&self, mover: &Mover<K>, cell: f32, order: Order, steers: bool) -> Told<K> {
         let Some(goal) = mover.goal else {
             return Told::idle(mover.id, steers);
         };
@@ -493,6 +493,7 @@ impl SideWalker {
                 self.route.as_ref().map(|r| r.reached),
                 self.lost,
                 self.arrived,
+                goal.distance(self.goal) > cell.max(mover.at.distance(goal) * 0.1),
             ),
             goal,
             path,

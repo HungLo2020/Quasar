@@ -4,7 +4,7 @@
 //! control while the window is open, and offscreen screenshots.
 use crate::Editor;
 use crate::remote::EditorHandle;
-use crate::view::{ViewCamera, ViewPaint};
+use crate::view::{Surface, ViewCamera, ViewPaint};
 use crate::workbench::{VIEWPORT_KIND, Workbench};
 use crate::xform::Xform;
 use quasar_app::{
@@ -20,7 +20,8 @@ use quasar_ui::{
 };
 use quasar_window::{DesktopConfig, WindowConfig};
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use vulkanic_gal::CommandBuffer;
 
 mod app;

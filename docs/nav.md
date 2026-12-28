@@ -4,6 +4,8 @@ An entity with an `Agent` component walks to its target by itself. It goes
 around walls, up steps and slopes, and past other agents. There is no navigation
 mesh to bake: agents plan with the colliders that are in the scene now.
 
+![A guard comes in through an open gate. Yellow dots show the path, across the yard and up the stairs](assets/agent-path.jpg)
+
 For your own grids and graphs, flow fields or navigation meshes, use the
 `quasar-nav` library in the [second half](#without-components) of this page.
 
@@ -47,7 +49,7 @@ fn patrol(mut guards: Query<(&mut Agent, &AgentState, &Transform)>) {
 | `AgentStatus` | |
 |---|---|
 | `Idle` | No target, or no entity has the target's name |
-| `Searching` | The first search is still running |
+| `Searching` | The first search for this target is still running |
 | `Moving`, `Arrived` | On its way, or within `stop_distance` of the target |
 | `Unreachable` | There is no path. The agent goes as near as it can |
 
@@ -57,6 +59,12 @@ the agent wants to move at.
 An agent with a `Character` moves by setting `Character::walk`, and one with a
 dynamic `Body` by setting its `Velocity`. Don't set those yourself while it has
 a target. Any other agent moves its `Transform` directly.
+
+With [`RootMotion`](animation.md#clips-that-walk) the clips do the walking, and
+the agent only says where to: turn the figure towards `AgentState::velocity` and
+give the length of it to the `Animator`. The guard in the example
+[Courtyard](https://github.com/HungLo2020/Quasar/tree/main/examples/courtyard)
+does that.
 
 ### Size and abilities
 
@@ -71,6 +79,19 @@ a target. Any other agent moves its `Transform` directly.
 | `avoid` | true | Steer around other agents |
 | `jump`, `climb` | 0, 0 | Take-off and climbing speed, 2D side view only |
 | `max_drop` | 10 | Deepest fall it accepts, 2D side view only |
+
+### Seeing where an agent can walk
+
+Select a node with an `Agent` in the [editor](editor.md) and press **Show
+walkable** in the inspector, or **Walkable** in the toolbar. The viewport shows
+everywhere that agent can be, for its size and abilities, and follows every edit.
+Click a place to see the path there. This is the scene before the game runs, so
+what your code builds is missing.
+
+![The editor with the walkable ground of a yard in blue and a path up the stairs in yellow](assets/editor-walkable.jpg)
+
+`navigation.path` does the same from the command line or for an AI agent: it
+returns the corners, the length and whether the agent arrives.
 
 ### 2D games
 
@@ -127,6 +148,41 @@ background thread. It is about as long as the shortest one.
 - If `search_limit` is reached, the agent sets off with the first part of the
   path and finds the next while it walks. It can be led into a deep dead end that
   way. In open country that happens beyond some kilometres.
+
+### Navigation meshes
+
+Agents don't need a navigation mesh, but a program without the physics world may,
+such as a server or a tool. `Navigation::mesh` makes one of everywhere an agent
+can be:
+
+<!-- sample:
+use quasar::systems::navigation::Navigation;
+let app = App::new();
+let navigation = Navigation::default(); -->
+```rust
+use quasar::systems::navigation::SearchOptions;
+
+let guard = Agent { radius: 0.5, ..Default::default() };
+// All of the level. Two corners of a box make a part of it.
+let mesh = navigation.mesh(&guard, None, Vec3::NEG_INFINITY, Vec3::INFINITY);
+if let Some(mesh) = mesh {
+    let file = serde_json::to_string(&mesh)?;
+    let path = mesh.find_path([0.0; 3], [8.0, 0.0, 3.0], SearchOptions::default());
+}
+```
+
+In the editor, **Save as mesh...** in the inspector writes the same file, and so
+does the action `navigation.mesh`. For a scene that isn't running, `Navigation::look_at`
+finds out what is in it.
+
+- The mesh stays away from walls by the agent's radius, so its paths need no
+  extra room. Agents of other sizes need their own mesh.
+- It is right to within half a cell sideways and half a step in height.
+- It doesn't change with the level. Make it again, which takes 0.3 seconds for a
+  town of 100 by 100 m and 5 seconds for one of 400 by 400 m.
+- Blocks of a voxel world are only in it while the game runs, and only near what
+  moves.
+- There are none in 2D.
 
 ### Settings
 
@@ -283,7 +339,8 @@ With the feature `water`, `Crowd::set_waters` tells the crowd about the
 | `voxel` | `voxel::walkable_grid` finds the cells of a [voxel](voxel.md) volume an agent can stand on, and `sync_changes` updates them after edits. The `_with_up` versions support other directions for up, including round planets |
 | `spatial` | `Grid::set_aabb_blocked` blocks the cells under a box |
 | `physics3d` | `physics3d::CollisionGrid3` bakes a flat grid from a `CollisionWorld`, testing every cell and connection with the agent's capsule. Up to 262,144 cells; bake it again when the level changes |
-| `navmesh` | `navmesh_support::NavMesh` finds straight paths over walkable triangles. It doesn't generate them: export a mesh from Recast or your level editor. Y is up |
+| `navmesh` | `navmesh_support::NavMesh` finds straight paths over walkable triangles, from any program or from [`Crowd::mesh`](#navigation-meshes). Y is up |
+| `serde` | Writes and reads a `NavMesh` |
 | `jobs` | `spawn_grid_path` runs a grid search on a [job pool](jobs.md) |
 
 In the `quasar` crate the features `physics-2d` and `physics-3d` turn on the

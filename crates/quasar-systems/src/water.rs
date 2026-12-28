@@ -95,6 +95,14 @@ impl LevelWaters<'_> {
     }
 }
 
+/// Finds the surface of every water in a world that doesn't run.
+#[cfg(feature = "navigation")]
+pub(crate) fn make_ready(world: &mut World) {
+    if world.contains_resource::<Wind>() && world.contains_resource::<Clock>() {
+        let _ = world.run_system_cached(flow);
+    }
+}
+
 /// Moves the waves on.
 #[allow(clippy::type_complexity)]
 pub(crate) fn flow(

@@ -59,7 +59,7 @@ voxel = [
 # remote control.
 voxel-tools = ["voxel", "dep:quasar-scene", "dep:quasar-tools", "dep:serde_json"]
 # `Agent`: finds its way between the colliders. Needs one of the physics parts.
-navigation = ["dep:quasar-nav", "dep:quasar-math", "physics"]
+navigation = ["dep:quasar-nav", "quasar-nav/navmesh", "quasar-nav/serde", "dep:quasar-math", "physics"]
 # `Particles`: smoke, sparks and rain.
 particles = ["dep:quasar-particles"]
 # `Sprite`s from a sheet, their `Animation`, and `FollowCamera`.

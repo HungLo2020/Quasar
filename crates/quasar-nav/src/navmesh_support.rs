@@ -1,11 +1,10 @@
 //! Triangle navigation meshes: point location, A* over triangles and a
 //! funnel pass that pulls the corridor into a straight path.
 //!
-//! Quasar does not generate navigation meshes. Author or bake them in an
-//! external pipeline (Recast, a level editor, a brush compiler) and pass the
-//! walkable triangles to [`NavMesh::new`]. Meshes are Y-up: paths are
-//! straightened in the XZ plane and keep the heights of the mesh vertices
-//! they bend around.
+//! `Crowd::mesh` makes one from the colliders of a physics world. Walkable
+//! triangles from elsewhere (Recast, a level editor) go to [`NavMesh::new`].
+//! Meshes are Y-up: paths are straightened in the XZ plane and keep the
+//! heights of the mesh vertices they bend around.
 //!
 //! Searches use [`astar`] over the triangle adjacency graph, so
 //! they share its determinism, limits and cancellation.
@@ -13,7 +12,15 @@ use crate::{Graph, NavError, NavResult, Neighbor, SearchOptions, SearchOutcome, 
 use quasar_core::FxHashMap;
 
 /// A walkable triangle mesh with precomputed edge adjacency.
+///
+/// With the feature `serde` it can be saved and loaded, as its `vertices` and
+/// `triangles`.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "Corners", into = "Corners")
+)]
 pub struct NavMesh {
     vertices: Vec<[f32; 3]>,
     triangles: Vec<[u32; 3]>,
@@ -21,6 +28,110 @@ pub struct NavMesh {
     /// triangle on the other side.
     neighbors: Vec<[Option<u32>; 3]>,
     centroids: Vec<[f32; 3]>,
+    squares: Squares,
+}
+
+/// What a file has of a mesh.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Corners {
+    vertices: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<Corners> for NavMesh {
+    type Error = NavError;
+
+    fn try_from(from: Corners) -> NavResult<Self> {
+        Self::new(from.vertices, from.triangles)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<NavMesh> for Corners {
+    fn from(mesh: NavMesh) -> Self {
+        Self {
+            vertices: mesh.vertices,
+            triangles: mesh.triangles,
+        }
+    }
+}
+
+/// The triangles over each square of the ground, to find them by place.
+#[derive(Clone, Debug, Default)]
+struct Squares {
+    least: [f32; 2],
+    side: f32,
+    count: [usize; 2],
+    /// Where each square's triangles start; one more for the end.
+    starts: Vec<u32>,
+    triangles: Vec<u32>,
+}
+
+impl Squares {
+    fn new(vertices: &[[f32; 3]], triangles: &[[u32; 3]]) -> Self {
+        let bounds = |points: &mut dyn Iterator<Item = [f32; 3]>| {
+            let nothing = [[f32::INFINITY; 2], [f32::NEG_INFINITY; 2]];
+            points.fold(nothing, |[a, b], p| {
+                let p = [p[0], p[2]];
+                let least = [a[0].min(p[0]), a[1].min(p[1])];
+                [least, [b[0].max(p[0]), b[1].max(p[1])]]
+            })
+        };
+        let corners = |t: &[u32; 3]| t.map(|v| vertices[v as usize]);
+        let [least, most] = bounds(&mut triangles.iter().flat_map(corners));
+        let wide = [most[0] - least[0], most[1] - least[1]];
+        // About as many squares as triangles, however long and thin it is.
+        let side = (wide[0] * wide[1] / triangles.len().max(1) as f32).sqrt();
+        let side = side.max(wide[0].max(wide[1]) / 4096.0);
+        if !(side.is_finite() && side > 0.0) {
+            return Self::default();
+        }
+        let mut squares = Self {
+            least,
+            side,
+            count: wide.map(|w| (w / side) as usize + 1),
+            ..Self::default()
+        };
+        let mut lists = vec![Vec::new(); squares.count[0] * squares.count[1]];
+        for (i, triangle) in triangles.iter().enumerate() {
+            let [from, to] = bounds(&mut corners(triangle).into_iter());
+            for square in squares.touched(from, to) {
+                lists[square].push(i as u32);
+            }
+        }
+        squares.starts.push(0);
+        for list in lists {
+            squares.triangles.extend(list);
+            squares.starts.push(squares.triangles.len() as u32);
+        }
+        squares
+    }
+
+    fn touched(&self, from: [f32; 2], to: [f32; 2]) -> impl Iterator<Item = usize> + use<> {
+        let count = self.count;
+        let at = |v: f32, i: usize| {
+            let square = ((v - self.least[i]) / self.side).max(0.0) as usize;
+            square.min(count[i].saturating_sub(1))
+        };
+        let (x, z) = (at(from[0], 0)..=at(to[0], 0), at(from[1], 1)..=at(to[1], 1));
+        // Of a mesh without triangles none.
+        let all = (count[0] > 0).then_some(());
+        all.into_iter().flat_map(move |()| {
+            let x = x.clone();
+            z.clone()
+                .flat_map(move |z| x.clone().map(move |x| z * count[0] + x))
+        })
+    }
+
+    /// The triangles that may touch an area, some more than once.
+    fn near(&self, from: [f32; 2], to: [f32; 2]) -> impl Iterator<Item = u32> {
+        self.touched(from, to).flat_map(|square| {
+            let range = self.starts[square] as usize..self.starts[square + 1] as usize;
+            self.triangles[range].iter().copied()
+        })
+    }
 }
 
 impl NavMesh {
@@ -70,6 +181,7 @@ impl NavMesh {
             }
         }
         Ok(Self {
+            squares: Squares::new(&vertices, &triangles),
             vertices,
             triangles,
             neighbors,
@@ -92,17 +204,53 @@ impl NavMesh {
             return None;
         }
         let mut best: Option<(f32, u32)> = None;
-        for (index, triangle) in self.triangles.iter().enumerate() {
-            let [a, b, c] = triangle.map(|v| self.vertices[v as usize]);
+        let at = [point[0], point[2]];
+        for index in self.squares.near(at, at) {
+            let [a, b, c] = self.corners(index);
             let Some(height) = height_at(a, b, c, point) else {
                 continue;
             };
             let gap = (height - point[1]).abs();
             if best.is_none_or(|(current, _)| gap < current) {
-                best = Some((gap, index as u32));
+                best = Some((gap, index));
             }
         }
         best.map(|(_, index)| index)
+    }
+
+    /// The place on the mesh nearest to `point`, if there is one within
+    /// `reach`. For whoever may stand a little off the mesh.
+    pub fn nearest(&self, point: [f32; 3], reach: f32) -> Option<[f32; 3]> {
+        if !point.iter().chain([&reach]).all(|value| value.is_finite()) {
+            return None;
+        }
+        let at = |by: f32| [point[0] + by, point[2] + by];
+        let mut best: Option<(f32, [f32; 3])> = None;
+        for index in self.squares.near(at(-reach), at(reach)) {
+            let corners = self.corners(index);
+            let [a, b, c] = corners;
+            let mut look = |place: [f32; 3]| {
+                let far = distance(place, point);
+                if far <= reach && best.is_none_or(|(current, _)| far < current) {
+                    best = Some((far, place));
+                }
+            };
+            if let Some(height) = height_at(a, b, c, point) {
+                look([point[0], height, point[2]]);
+                continue;
+            }
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                let (x, z) = (q[0] - p[0], q[2] - p[2]);
+                let along = (point[0] - p[0]) * x + (point[2] - p[2]) * z;
+                let part = (along / (x * x + z * z)).clamp(0.0, 1.0);
+                look(std::array::from_fn(|i| p[i] + (q[i] - p[i]) * part));
+            }
+        }
+        best.map(|(_, place)| place)
+    }
+
+    fn corners(&self, triangle: u32) -> [[f32; 3]; 3] {
+        self.triangles[triangle as usize].map(|v| self.vertices[v as usize])
     }
 
     /// Triangles from the one under `from` to the one under `to`.

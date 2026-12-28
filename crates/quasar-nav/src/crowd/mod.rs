@@ -53,6 +53,10 @@ mod far;
 #[cfg(feature = "terrain")]
 mod land;
 mod map;
+#[cfg(all(feature = "crowd3d", feature = "navmesh"))]
+mod mesh;
+#[cfg(all(feature = "crowd3d", feature = "navmesh"))]
+mod outline;
 #[cfg(feature = "crowd2d")]
 mod side;
 #[cfg(all(test, feature = "crowd2d"))]
@@ -187,7 +191,7 @@ pub struct Falls {
 pub enum Status {
     /// It has no goal.
     Idle,
-    /// It is looking for a way and has none yet.
+    /// It is looking for a way, and knows of none to this goal yet.
     Searching,
     Moving,
     Arrived,
@@ -195,8 +199,10 @@ pub enum Status {
     Unreachable,
 }
 
-fn status(reached: Option<bool>, lost: bool, arrived: bool) -> Status {
+/// `elsewhere`: its goal is not the one it looked for.
+fn status(reached: Option<bool>, lost: bool, arrived: bool, elsewhere: bool) -> Status {
     match reached {
+        None | Some(false) if elsewhere => Status::Searching,
         None if lost => Status::Unreachable,
         None => Status::Searching,
         Some(false) => Status::Unreachable,
@@ -384,6 +390,62 @@ struct Mover<K> {
 }
 
 impl<K: Copy + Ord> Crowd<K> {
+    /// The map for agents like this, also when there is none now.
+    fn map_for(&self, fit: Fit) -> Option<Arc<Map>> {
+        if let Some(map) = self.maps.get(&fit.key()) {
+            return Some(map.clone());
+        }
+        let cell = cell_size(&self.settings, &fit);
+        let ground = self.ground.clone()?;
+        Some(Arc::new(Map::new(ground, fit, cell, self.flat)))
+    }
+
+    /// A navigation mesh of everywhere an agent like this can be between two
+    /// corners of a box, for use without the physics world: in a program that
+    /// has none, or in a file made ahead of time. A [`Crowd`] itself needs no
+    /// mesh. Corners at infinity make it all of the level; of ground that
+    /// never ends, only as far as the rest of the level goes.
+    ///
+    /// The mesh is where the middle of the agent can be, so it stays away from
+    /// walls by the agent's radius, to within half a
+    /// [`cell`](CrowdSettings::cell_size). Its heights are right to within
+    /// half a step. Like [`find_path`](Self::find_path), this uses the settings
+    /// of the last [`update`](Self::update) and works right now. `None`
+    /// before the first look and in 2D.
+    ///
+    /// Agents of other sizes need a mesh of their own.
+    #[cfg(all(feature = "crowd3d", feature = "navmesh"))]
+    pub fn mesh(
+        &self,
+        can: &Abilities,
+        like: Option<K>,
+        least: impl Into<Vec3>,
+        most: impl Into<Vec3>,
+    ) -> Option<crate::navmesh_support::NavMesh> {
+        let (least, most) = (least.into(), most.into());
+        if self.flat || least.is_nan() || most.is_nan() {
+            return None;
+        }
+        let (mut from, mut to) = (least.to_array(), most.to_array());
+        let areas = self.ground.as_ref()?.areas();
+        for (axis, side) in [(0, 0), (2, 1)] {
+            let ends = |i: usize| areas.iter().map(move |area| area[i][side]);
+            let known = |i: usize| ends(i).filter(|v| v.is_finite());
+            let first = known(0).reduce(f32::min).unwrap_or(0.0);
+            let last = known(1).reduce(f32::max).unwrap_or(0.0);
+            // What never ends goes on where the caller wants it to.
+            if from[axis].is_infinite() || ends(0).all(f32::is_finite) {
+                from[axis] = from[axis].max(first);
+            }
+            if to[axis].is_infinite() || ends(1).all(f32::is_finite) {
+                to[axis] = to[axis].min(last);
+            }
+        }
+        let map = self.map_for(fit(can, like.map_or([u32::MAX; 2], |k| self.layers(k))))?;
+        let (vertices, triangles) = mesh::mesh(&map.view(), from, to);
+        crate::navmesh_support::NavMesh::new(vertices, triangles).ok()
+    }
+
     /// The way an agent like this would take from one place to another: the
     /// corners from start to end, and whether it gets there or only near.
     /// `None` when it can't stand at `from`, or before the first look.
@@ -424,15 +486,7 @@ impl<K: Copy + Ord> Crowd<K> {
             let points = [route.start].into_iter().chain(corners);
             return Some((points.map(|p| p.extend(0.0)).collect(), route.reached));
         }
-        let map = match self.maps.get(&fit.key()) {
-            Some(map) => map.clone(),
-            None => Arc::new(Map::new(
-                self.ground.clone()?,
-                fit,
-                cell_size(settings, &fit),
-                self.flat,
-            )),
-        };
+        let map = self.map_for(fit)?;
         let route = map.route(from.into(), to.into(), settings.search_limit as usize)?;
         Some((route.points, route.reached))
     }
@@ -460,6 +514,12 @@ impl<K: Copy + Ord> Crowd<K> {
             self.sides.clear();
             self.side_walkers.values_mut().for_each(|w| w.shift(by));
         }
+    }
+
+    /// Settings for [`find_path`](Self::find_path) and other questions before
+    /// the first [`update`](Self::update), which brings its own.
+    pub fn set_settings(&mut self, settings: CrowdSettings) {
+        self.settings = settings;
     }
 
     /// Whether it is time to look at the physics world again, before
@@ -920,6 +980,7 @@ impl Walker {
                 self.arrived
                     && self.route.as_ref().is_none_or(|r| !r.goes_on)
                     && !self.is_left(mover, goal, cell),
+                goal.distance(self.goal) > cell.max(mover.at.distance(goal) * 0.1),
             ),
             goal,
             path: match &self.route {

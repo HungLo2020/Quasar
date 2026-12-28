@@ -15,6 +15,7 @@ const CHANGED: [&str; 3] = ["VoxelWorld", "Terrain", "Foliage"];
 pub struct PlayCopies {
     pub scene: Scene,
     /// The copies and the files they stand for.
+    #[cfg_attr(not(any(feature = "voxel", feature = "terrain")), expect(dead_code))]
     files: Vec<(String, String)>,
     dir: PathBuf,
 }
@@ -90,6 +91,7 @@ impl PlayCopies {
     }
 
     /// Names the files themselves again in a scene that the game gave back.
+    #[cfg(any(feature = "voxel", feature = "terrain"))]
     pub fn restore(&self, scene: &mut Scene) {
         each(scene, |component| {
             for (copy, file) in &self.files {

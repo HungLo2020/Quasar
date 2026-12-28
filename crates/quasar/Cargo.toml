@@ -70,7 +70,7 @@ nav = ["dep:quasar-nav"]
 # `tilemap`.
 liquid = ["dep:quasar-liquid", "quasar-voxel?/liquid", "quasar-tilemap?/liquid", "quasar-systems?/liquid", "quasar-render-standard?/liquid"]
 # The Agent component. Needs `physics-2d` or `physics-3d` too.
-navigation = ["nav", "systems", "quasar-systems/navigation"]
+navigation = ["nav", "systems", "quasar-systems/navigation", "quasar-editor?/navigation"]
 text = ["dep:quasar-text"]
 system-fonts = ["text", "quasar-text/system-fonts"]
 text-view = ["document", "text", "dep:quasar-text-view"]

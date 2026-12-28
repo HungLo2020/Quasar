@@ -17,6 +17,16 @@ pub struct Landscape {
     pub layers: [u32; 2],
 }
 
+impl Landscape {
+    fn area(&self) -> [[f32; 2]; 2] {
+        let (x, z) = (self.at.x, self.at.z);
+        match self.land.size() {
+            Some([w, d]) => [[x - w / 2.0, z - d / 2.0], [x + w / 2.0, z + d / 2.0]],
+            None => [[f32::NEG_INFINITY; 2], [f32::INFINITY; 2]],
+        }
+    }
+}
+
 /// The landscapes of a crowd, each with a number of its owner.
 #[derive(Clone, Default)]
 pub(super) struct Lands(Vec<(u64, Landscape)>);
@@ -25,13 +35,6 @@ impl Lands {
     /// Takes in a landscape, and returns the areas that are not as they were.
     /// Without `changed`, that is everything.
     pub fn put(&mut self, id: u64, land: Landscape, changed: Option<Areas>) -> Areas {
-        let all = |l: &Landscape| match l.land.size() {
-            Some([w, d]) => [
-                [l.at.x - w / 2.0, l.at.z - d / 2.0],
-                [l.at.x + w / 2.0, l.at.z + d / 2.0],
-            ],
-            None => [[f32::NEG_INFINITY; 2], [f32::INFINITY; 2]],
-        };
         let old = self.0.iter_mut().find(|(i, _)| *i == id);
         match (old, changed) {
             (Some((_, old)), Some(changed)) => {
@@ -39,16 +42,21 @@ impl Lands {
                 changed
             }
             (Some((_, old)), None) => {
-                let areas = vec![all(old), all(&land)];
+                let areas = vec![old.area(), land.area()];
                 *old = land;
                 areas
             }
             (None, _) => {
-                let areas = vec![all(&land)];
+                let areas = vec![land.area()];
                 self.0.push((id, land));
                 areas
             }
         }
+    }
+
+    #[cfg(feature = "navmesh")]
+    pub fn areas(&self) -> impl Iterator<Item = [[f32; 2]; 2]> {
+        self.0.iter().map(|(_, land)| land.area())
     }
 
     pub fn clear(&mut self) {

@@ -371,6 +371,9 @@ pub struct ViewportTool {
     /// Whether there is something it can work on. Its button is only there
     /// while there is; without this, always.
     pub useful: Option<ToolUse>,
+    /// Whether its drawing is still being worked out. A picture of the
+    /// window waits for it.
+    pub busy: Option<ToolUse>,
 }
 
 impl ViewportTool {
@@ -387,12 +390,19 @@ impl ViewportTool {
             animation: None,
             component: None,
             useful: None,
+            busy: None,
         }
     }
 
     /// See [`ViewportTool::useful`].
     pub fn useful_when(mut self, useful: impl Fn(&Editor) -> bool + Send + Sync + 'static) -> Self {
         self.useful = Some(Arc::new(useful));
+        self
+    }
+
+    /// See [`ViewportTool::busy`].
+    pub fn busy_while(mut self, busy: impl Fn(&Editor) -> bool + Send + Sync + 'static) -> Self {
+        self.busy = Some(Arc::new(busy));
         self
     }
 

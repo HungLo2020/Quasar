@@ -196,6 +196,33 @@ fn the_guard_walks_their_round_and_waves() {
     assert!(guard(&mut game).2);
 }
 
+/// The way out is there as soon as the gate is open. Until then the guard goes
+/// on to the next place, up the stairs.
+#[test]
+fn the_guard_goes_through_the_gate_once_it_is_open() {
+    for open in [false, true] {
+        let mut game = Game::new("lever");
+        if open {
+            game.play("tap KeyE");
+            game.seconds(4.0);
+        }
+        let world = game.0.world_mut();
+        let mut heroes = world.query_filtered::<&mut Transform, With<Hero>>();
+        heroes.single_mut(world).unwrap().translation = Vec3::new(7.0, 0.0, 8.0);
+        let (mut farthest, mut highest) = (0.0_f32, 0.0_f32);
+        for _ in 0..40 {
+            game.seconds(1.0);
+            let world = game.0.world_mut();
+            let mut guards = world.query_filtered::<&Transform, With<Guard>>();
+            let at = guards.single(world).unwrap().translation;
+            farthest = farthest.min(at.z);
+            highest = highest.max(at.y);
+        }
+        assert!((farthest < -12.0) == open, "{open}: {farthest}");
+        assert!(highest > 0.7, "{open}: {highest}");
+    }
+}
+
 /// The figures are seen, and neither of their models has a problem.
 #[test]
 #[ignore = "needs a GPU"]

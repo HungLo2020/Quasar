@@ -23,6 +23,8 @@ spatial = ["dep:quasar-spatial"]
 tilemap = ["dep:quasar-tilemap"]
 # Built-in triangle navigation meshes (no extra dependencies).
 navmesh = []
+# Save and load navigation meshes.
+serde = ["dep:serde"]
 voxel = ["dep:quasar-voxel", "dep:quasar-math"]
 
 [dependencies]
@@ -34,14 +36,21 @@ quasar-voxel = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-outdoors = { workspace = true, optional = true }
 quasar-terrain = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 quasar-tilemap = { path = "../quasar-tilemap", optional = true, default-features = false }
 
 [dev-dependencies]
 quasar-memory = { workspace = true, features = ["counting-alloc"] }
 proptest = "1"
+serde_json.workspace = true
 quasar-math.workspace = true
 quasar-voxel.workspace = true
 
 [[example]]
 name = "nav_benchmark"
 path = "examples/nav_benchmark.rs"
+
+[[example]]
+name = "crowd_benchmark"
+path = "examples/crowd_benchmark.rs"
+required-features = ["crowd3d", "navmesh"]

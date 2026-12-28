@@ -4367,6 +4367,8 @@ dependencies = [
  "quasar-terrain",
  "quasar-tilemap",
  "quasar-voxel",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

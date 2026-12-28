@@ -41,6 +41,8 @@
 mod lands;
 
 pub use quasar_components::navigation::*;
+#[cfg(feature = "physics-3d")]
+pub use quasar_nav::{SearchOptions, navmesh_support::NavMesh};
 
 use crate::physics::{
     Body, BodyKind, Character, CharacterState, Physics, PhysicsSettings, PhysicsSystems, Velocity,
@@ -223,6 +225,56 @@ impl Navigation {
         }
     }
 
+    /// What is known of a level as it is now, without playing it: for tools
+    /// that work on the scenes of a game. While a game runs, the resource
+    /// already knows it. `None` without the physics plugin.
+    ///
+    /// It knows what has a [`Collider`](crate::physics::Collider), tile maps,
+    /// landscapes and waters. The blocks of a voxel world are only there
+    /// while the game runs.
+    pub fn look_at(world: &mut World, level: InLevel) -> Option<Self> {
+        if !world.contains_resource::<Physics>() {
+            return None;
+        }
+        propagate_transforms(world);
+        #[cfg(feature = "tilemap")]
+        crate::tilemap::make_ready(world);
+        #[cfg(feature = "terrain")]
+        crate::terrain::make_ready(world);
+        #[cfg(feature = "water")]
+        crate::water::make_ready(world);
+        let physics = Physics::still(world, level);
+        let mut navigation = Self::default();
+        navigation.look(world, level, &physics);
+        navigation.pull = pull(world, level);
+        let step = world.get_resource::<Clock>();
+        let step = step.map_or(1.0 / 60.0, |clock| clock.step_duration().as_secs_f32());
+        let step = crate::physics::step_length(world.resource::<PhysicsSettings>(), step);
+        let settings = world.get_resource::<NavigationSettings>().copied();
+        let settings = settings.unwrap_or_default().for_crowd(step);
+        navigation.crowd.set_settings(settings);
+        Some(navigation)
+    }
+
+    /// A navigation mesh of everywhere an agent like this can be between two
+    /// corners of a box, or in all of the level with corners at infinity.
+    /// [`Agent`]s don't need one. It is for a program without the physics
+    /// world, such as a server, for your own searches, and to look at.
+    ///
+    /// `like` is as in [`find_path`](Self::find_path). See
+    /// [`Crowd::mesh`] for how exact it is and how long it takes. `None`
+    /// before the first tick and in 2D.
+    #[cfg(feature = "physics-3d")]
+    pub fn mesh(
+        &self,
+        agent: &Agent,
+        like: Option<Entity>,
+        least: impl Into<Vec3>,
+        most: impl Into<Vec3>,
+    ) -> Option<NavMesh> {
+        self.crowd.mesh(&abilities(agent), like, least, most)
+    }
+
     /// The way an agent like this would take from one place to another: the
     /// corners from start to end, and whether it gets there or only near.
     /// `None` when it can't stand at `from`, or before the first tick.
@@ -259,10 +311,11 @@ impl Navigation {
     }
 
     /// Brings the crowd up to date with the physics world.
-    fn look(&mut self, world: &mut World, level: InLevel) {
+    fn look(&mut self, world: &mut World, level: InLevel, physics: &Physics) {
+        let _ = level; // Not every feature asks for it.
         #[cfg(feature = "tilemap")]
         let dug = {
-            let flat = is_flat(world);
+            let flat = physics.is_flat();
             let now = Tiles::all(world, level);
             let known = std::mem::replace(&mut self.tiles, now);
             let now = self.tiles.iter();
@@ -273,20 +326,17 @@ impl Navigation {
         #[cfg(not(feature = "tilemap"))]
         let dug = HashMap::new();
         #[cfg(all(feature = "physics-3d", feature = "terrain"))]
-        if !is_flat(world) {
+        if !physics.is_flat() {
             self.lands.look(world, level, &mut self.crowd);
         }
         #[cfg(all(feature = "physics-3d", feature = "water"))]
-        if !is_flat(world) {
+        if !physics.is_flat() {
             let mut waters = world.query::<(Entity, &crate::water::WaterNow, &InLevel)>();
             let here = waters.iter(world).filter(|(.., own)| **own == level);
             let here = here.map(|(entity, now, _)| (entity.to_bits(), &now.surface));
             self.crowd.set_waters(here);
         }
         let world = &*world;
-        let Some(physics) = world.resource::<Physics>().level(level) else {
-            return;
-        };
         let things = Things { world, dug };
         #[cfg(feature = "physics-2d")]
         if let Some(physics) = physics.dim2() {
@@ -309,7 +359,11 @@ impl Navigation {
         dt: f32,
     ) {
         if !found.is_empty() && self.crowd.is_due(settings) {
-            self.look(world, level);
+            world.resource_scope(|world, physics: Mut<Physics>| {
+                if let Some(physics) = physics.level(level) {
+                    self.look(world, level, physics);
+                }
+            });
         }
         let agents = self.agents(world, level, found);
         for told in self.crowd.update(&agents, settings, jobs, dt) {
@@ -408,7 +462,6 @@ fn run(world: &mut World) {
     }
     let running = running_levels(world);
     world.resource_scope(|world, mut navigation: Mut<Navigation>| {
-        let two = is_flat(world);
         let step = crate::physics::step_length(world.resource::<PhysicsSettings>(), dt);
         let settings = settings.for_crowd(step);
         let navigation = &mut *navigation;
@@ -423,13 +476,18 @@ fn run(world: &mut World) {
                 _ if found.is_empty() && !navigation.others.contains_key(&level) => continue,
                 _ => navigation.others.entry(level).or_default(),
             };
-            one.pull = match two {
-                true => (-gravity_of(world, level).y).max(0.0),
-                false => 0.0,
-            };
+            one.pull = pull(world, level);
             one.tick(world, level, found, &settings, &jobs, dt);
         }
     });
+}
+
+/// How strongly agents in a 2D level are pulled down.
+fn pull(world: &World, level: InLevel) -> f32 {
+    match is_flat(world) {
+        true => (-gravity_of(world, level).y).max(0.0),
+        false => 0.0,
+    }
 }
 
 /// Moves an agent the way it can be moved. Returns what is wrong with it.
