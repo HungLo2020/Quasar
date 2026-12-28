@@ -3,6 +3,7 @@ use super::bounced::{self, Sorted};
 use super::glass::{Behind, Glass};
 use super::material::{self, Materials, as_light, average_light, tint_of};
 use super::pictures::{Image, Pictures, Problems};
+use super::rest::Still;
 use super::{
     LookFrame, MeshItem, SceneModel, SeeThrough, StandardFrame, StandardPart, Step, StepContext,
 };
@@ -78,10 +79,14 @@ fn rasterize_text(
 }
 
 /// A built-in shape and how often its picture repeats.
-type ShapeKey = (Discriminant<Shape>, [u32; 2]);
+pub(super) type ShapeKey = (Discriminant<Shape>, [u32; 2]);
 
-fn shape_key(shape: &Shape, tiles: [f32; 2]) -> ShapeKey {
+pub(super) fn shape_key(shape: &Shape, tiles: [f32; 2]) -> ShapeKey {
     (std::mem::discriminant(shape), tiles.map(f32::to_bits))
+}
+
+pub(super) fn is_flat(shape: &Shape) -> bool {
+    matches!(shape, Shape::Plane | Shape::Quad)
 }
 
 /// Makes room in a cache that is full: only what is `used` stays.
@@ -151,8 +156,10 @@ pub(super) struct Objects {
     solid: Vec<Placed>,
     /// What was solid in the last frame, by entity and part, if frames are
     /// added up.
-    last: HashMap<(Entity, usize), (GpuMesh, Mat4)>,
+    pub(super) last: HashMap<(Entity, usize), (GpuMesh, Mat4)>,
     see_through: Vec<(SeeThrough, Placed)>,
+    /// What rests, on the graphics card.
+    pub(super) still: Still,
     glass: Glass,
     shapes: HashMap<ShapeKey, GpuMesh>,
     /// The shapes that light bounces off, and what it does now.
@@ -164,7 +171,7 @@ pub(super) struct Objects {
     pictures: Pictures,
     materials: Materials,
     /// Whether models have the materials of a scene with `Lighting3d`.
-    realistic: bool,
+    pub(super) realistic: bool,
     library: Models,
     /// The models drawn so far.
     models: HashMap<String, Known>,
@@ -204,7 +211,7 @@ struct Known {
 }
 
 /// A model on the GPU.
-struct DrawnModel {
+pub(super) struct DrawnModel {
     scene: Arc<SceneModel>,
     uploaded: UploadedModel,
     /// Skinned parts, by model instance: a posed copy for each entity.
@@ -280,6 +287,33 @@ impl DrawnModel {
         }
     }
 
+    pub fn scene(&self) -> &Arc<SceneModel> {
+        &self.scene
+    }
+
+    /// How many parts are ready for light to bounce off.
+    pub fn bounces(&self) -> usize {
+        self.sorted.values().filter(|s| s.get().is_some()).count()
+    }
+
+    /// Whether it looks the same from everywhere, as long as it isn't
+    /// animated.
+    pub fn can_rest(&self) -> bool {
+        self.scene.data().skins.is_empty() && self.scene.far().is_empty()
+    }
+
+    /// The simpler versions of `part`, `most` of them, and how far they are
+    /// off.
+    pub fn levels(&self, part: &ModelDraw<'_>, most: usize) -> Vec<(GpuMesh, f32)> {
+        let errors = self.uploaded.level_errors(part.primitive);
+        let levels = (1..).zip(errors).take(most);
+        let level = |(i, error): (usize, &f32)| {
+            let simple = self.uploaded.level(part.primitive, i)?;
+            Some((part.draw.mesh.with_triangles_of(simple), *error))
+        };
+        levels.map_while(level).collect()
+    }
+
     fn release(mut self, gpu: &Gpu) -> GraphicsResult<()> {
         for crowd in self.crowds.values_mut() {
             crowd.release(gpu)?;
@@ -289,8 +323,8 @@ impl DrawnModel {
 }
 
 /// One part of a model, for an entity.
-struct ModelDraw<'a> {
-    draw: SurfaceDraw3D<'a>,
+pub(super) struct ModelDraw<'a> {
+    pub draw: SurfaceDraw3D<'a>,
     instance: usize,
     primitive: usize,
     skinned: bool,
@@ -413,7 +447,7 @@ impl DrawnModel {
 
     /// The draws of the entity in slot `slot` of the last [`Self::skin`],
     /// posed as `pose`.
-    fn draws(&self, slot: usize, root: Mat4, pose: &[[[f32; 4]; 4]]) -> Vec<ModelDraw<'_>> {
+    pub fn draws(&self, slot: usize, root: Mat4, pose: &[[[f32; 4]; 4]]) -> Vec<ModelDraw<'_>> {
         let instances = &self.scene.data().instances;
         let draw = |(i, instance): (usize, &quasar_assets::model::ModelInstance)| {
             let primitive = instance.primitive;
@@ -452,6 +486,7 @@ impl Objects {
             solid: Vec::new(),
             last: HashMap::new(),
             see_through: Vec::new(),
+            still: Still::default(),
             glass: Glass::default(),
             shapes: HashMap::new(),
             sorted_shapes: HashMap::new(),
@@ -491,7 +526,7 @@ impl Objects {
                 v.uv = [v.uv[0] * tiles[0], v.uv[1] * tiles[1]];
             }
             let mut mesh = GpuMesh::upload(gpu, &data.vertices, &data.indices)?;
-            if matches!(shape, Shape::Plane | Shape::Quad) {
+            if is_flat(shape) {
                 mesh.set_face_policy(MeshFacePolicy::DoubleSided);
             }
             self.shapes.insert(key, mesh);
@@ -552,6 +587,179 @@ impl Objects {
         };
         self.models.insert(path.to_owned(), known);
         Ok(())
+    }
+
+    /// Gets ready what `m` is drawn with. Returns its look, if it isn't that of
+    /// a mesh by itself, and the picture of its color.
+    pub(super) fn need(
+        &mut self,
+        gpu: &Gpu,
+        m: &MeshItem,
+    ) -> GraphicsResult<(Option<MaterialFile>, String)> {
+        let look = match &m.material {
+            Some(material) => Some(self.materials.resolve(material)),
+            None => self.realistic.then(MaterialFile::default),
+        };
+        let texture = match &look {
+            Some(look) if m.mesh.texture.is_empty() => look.texture.clone(),
+            _ => m.mesh.texture.clone(),
+        };
+        match &m.mesh.shape {
+            Shape::Model(path) => {
+                self.ensure_model(gpu, path)?;
+                let known = self.models.get(path);
+                if let Some(problem) = known.and_then(|k| k.problem.as_ref()) {
+                    self.own_problems.keep(problem);
+                }
+            }
+            shape => {
+                let tiles = look.as_ref().map(|l| material::tiles(&l.material));
+                self.ensure_shape(gpu, shape, tiles.unwrap_or([1.0; 2]))?;
+            }
+        }
+        if let Some(look) = &look {
+            (self.materials).load(gpu, &mut self.surface, &look.material, &texture);
+        } else if !texture.is_empty() {
+            self.pictures.need(gpu, &texture, true);
+        }
+        Ok((look, texture))
+    }
+
+    /// Gets ready what light bounces off: `shape`, or the model at `path`.
+    pub(super) fn sort(&mut self, shape: &Shape, path: &str) {
+        if matches!(shape, Shape::Model(_)) {
+            let model = self.models.get_mut(path).and_then(|k| k.model.as_mut());
+            if let Some(model) = model.filter(|m| m.sorted.is_empty()) {
+                model.sort();
+            }
+            return;
+        }
+        let sorted = self.sorted_shapes.entry(std::mem::discriminant(shape));
+        sorted.or_insert_with(|| {
+            let data = shape_data(shape).unwrap_or_default();
+            let corners = data.vertices.iter().map(|v| v.position).collect();
+            Sorted::new(corners, data.indices)
+        });
+    }
+
+    /// The picture of what has none.
+    pub(super) fn white(&self) -> &vulkanic_gal::TextureView {
+        &self.white.view
+    }
+
+    /// The model at `path` if it can be drawn.
+    pub(super) fn model(&self, path: &str) -> Option<&DrawnModel> {
+        self.models.get(path)?.model.as_ref()
+    }
+
+    /// What the part of a model with `material` is drawn with for `m`, which
+    /// has the look `look`.
+    pub(super) fn material_of_part(
+        &self,
+        m: &MeshItem,
+        look: Option<&MaterialFile>,
+        mut material: SurfaceMaterial,
+    ) -> SurfaceMaterial {
+        // A model keeps its materials.
+        if m.mesh.unlit {
+            material.lit.shading = ShadingModel::Unlit;
+        }
+        let more = look.map_or([1.0; 4], |l| l.color);
+        let tint = tint_of(&m.mesh, more, self.realistic);
+        for (c, k) in material.lit.base.tint.iter_mut().zip(tint) {
+            *c *= k;
+        }
+        if let Some(own) = look.filter(|_| m.material.is_some()) {
+            let [r, g, b, _] = material.lit.base.tint;
+            (self.materials).apply(&mut material, &own.material, [r, g, b], self.realistic);
+        }
+        material.receives_shadows = m.mesh.shadows;
+        material
+    }
+
+    /// What light does that hits `part` with `material`.
+    pub(super) fn bounce_of_part(
+        &self,
+        m: &MeshItem,
+        look: Option<&MaterialFile>,
+        model: &DrawnModel,
+        part: &ModelDraw<'_>,
+        material: &SurfaceMaterial,
+    ) -> Option<BounceThing> {
+        let sorted = model
+            .sorted
+            .get(&part.primitive)
+            .filter(|_| !part.skinned)?;
+        let [color, mut glow] = model.light(part.primitive);
+        let own = look.filter(|_| m.material.is_some());
+        if let Some(own) = own.filter(|o| !o.material.glow_map.is_empty()) {
+            glow = self.materials.light(&own.material.glow_map);
+        }
+        let two = part.draw.mesh.face_policy() != MeshFacePolicy::SingleSided;
+        let place = part.draw.model;
+        bounce(sorted, place, material, [color, glow], two, m.mesh.shadows)
+    }
+
+    /// The shape of `m` and what it is drawn with. `image` is the picture of
+    /// its color.
+    pub(super) fn shape_of(
+        &self,
+        m: &MeshItem,
+        look: Option<&MaterialFile>,
+        image: &str,
+    ) -> Option<(GpuMesh, SurfaceMaterial)> {
+        let tiles = look.map_or([1.0; 2], |l| material::tiles(&l.material));
+        let mesh = self.shapes.get(&shape_key(&m.mesh.shape, tiles))?.clone();
+        let more = look.map_or([1.0; 4], |l| l.color);
+        let color: [f32; 4] = std::array::from_fn(|i| m.mesh.color[i] * more[i]);
+        let picture = match look {
+            Some(_) => self.materials.color(image),
+            None => self.pictures.get(image, true).map(|i| &i.view),
+        };
+        let mut base = Material::textured(picture.unwrap_or(&self.white.view));
+        base.transparent = color[3] < 1.0;
+        base.depth_write = !base.transparent;
+        base.tint = color;
+        let mut material = if m.mesh.unlit {
+            unlit(base)
+        } else {
+            base.tint = color.map(|c| c.max(0.0));
+            base.tint[3] = color[3].clamp(0.0, 1.0);
+            let mut lit = LitMaterial::textured(&base.texture_view);
+            lit.base = base;
+            lit.emissive = m.mesh.emissive.map(|c| c.max(0.0));
+            if let Some(look) = look {
+                for (c, more) in lit.emissive.iter_mut().zip(look.emissive) {
+                    *c += more.max(0.0);
+                }
+            }
+            let mut material: SurfaceMaterial = lit.into();
+            material.receives_shadows = m.mesh.shadows;
+            material
+        };
+        if let Some(look) = look {
+            let [r, g, b, _] = color;
+            (self.materials).apply(&mut material, &look.material, [r, g, b], self.realistic);
+        }
+        Some((mesh, material))
+    }
+
+    /// What light does that hits the shape of `m` with `material`.
+    pub(super) fn bounce_of_shape(
+        &self,
+        m: &MeshItem,
+        look: Option<&MaterialFile>,
+        image: &str,
+        material: &SurfaceMaterial,
+    ) -> Option<BounceThing> {
+        let shape = &m.mesh.shape;
+        let sorted = self.sorted_shapes.get(&std::mem::discriminant(shape))?;
+        let mut lit = material.clone();
+        as_light(&mut lit.lit, lit.emissive_map.as_mut());
+        let glow = look.map_or("", |l| &l.material.glow_map);
+        let pictures = [image, glow].map(|p| self.materials.light(p));
+        let two = is_flat(shape);
+        bounce(sorted, m.world, &lit, pictures, two, m.mesh.shadows)
     }
 
     /// Which of the models at `path` and those that its file names is right for
@@ -723,74 +931,38 @@ impl Objects {
             self.drop_models(gpu)?;
             self.realistic = realistic;
         }
+        self.keep_still(gpu, &frame.still, bounces, adds_up)?;
+        let loose = self.still.loose.clone();
+        let meshes: Vec<&MeshItem> = (loose.iter().map(|m| &**m)).chain(&frame.meshes).collect();
         // What has a material, or is lit as in the world, gets pictures that
         // repeat and stay calm in the distance.
-        let mut looks = Vec::with_capacity(frame.meshes.len());
+        let mut looks = Vec::with_capacity(meshes.len());
         // The model of each, which may be another one far away.
-        let mut paths: Vec<Cow<'_, str>> = Vec::with_capacity(frame.meshes.len());
+        let mut paths: Vec<Cow<'_, str>> = Vec::with_capacity(meshes.len());
         let mut shapes = HashSet::new();
         let picture = PictureScale::new(ctx.view.steady, ctx.view.eye, ctx.target.height);
         let detail = ctx.snapshot.get::<LookFrame>().map(|f| f.detail);
         let detail = detail.unwrap_or_default().0;
         let far_before = std::mem::take(&mut self.far);
-        for m in &frame.meshes {
+        for m in &meshes {
             paths.push("".into());
-            let look = match &m.material {
-                Some(material) => Some(self.materials.resolve(material)),
-                None => realistic.then(MaterialFile::default),
-            };
-            let texture = match &look {
-                Some(look) if m.mesh.texture.is_empty() => look.texture.clone(),
-                _ => m.mesh.texture.clone(),
-            };
-            match (&m.mesh.shape, &look) {
-                (Shape::Model(path), _) => {
-                    self.ensure_model(gpu, path)?;
-                    let known = self.models.get(path);
-                    if let Some(problem) = known.and_then(|k| k.problem.as_ref()) {
-                        self.own_problems.keep(problem);
-                    }
+            let (look, texture) = self.need(gpu, m)?;
+            match &m.mesh.shape {
+                Shape::Model(path) => {
                     let path = self.path_for(gpu, m, path, &picture, &far_before)?;
                     *paths.last_mut().expect("just added") = path;
                 }
-                (shape, look) => {
+                shape => {
                     let tiles = look.as_ref().map(|l| material::tiles(&l.material));
-                    let tiles = tiles.unwrap_or([1.0; 2]);
-                    self.ensure_shape(gpu, shape, tiles)?;
-                    shapes.insert(shape_key(shape, tiles));
+                    shapes.insert(shape_key(shape, tiles.unwrap_or([1.0; 2])));
                 }
-            }
-            if let Some(look) = &look {
-                self.materials
-                    .load(gpu, &mut self.surface, &look.material, &texture);
-            } else if !texture.is_empty() {
-                self.pictures.need(gpu, &texture, true);
             }
             if bounces {
-                match &m.mesh.shape {
-                    Shape::Model(_) => {
-                        let path: &str = &paths[paths.len() - 1];
-                        if let Some(model) =
-                            self.models.get_mut(path).and_then(|k| k.model.as_mut())
-                            && model.sorted.is_empty()
-                        {
-                            model.sort();
-                        }
-                    }
-                    shape => {
-                        _ = self
-                            .sorted_shapes
-                            .entry(std::mem::discriminant(shape))
-                            .or_insert_with(|| {
-                                let data = shape_data(shape).unwrap_or_default();
-                                let corners = data.vertices.iter().map(|v| v.position).collect();
-                                Sorted::new(corners, data.indices)
-                            })
-                    }
-                }
+                self.sort(&m.mesh.shape, &paths[paths.len() - 1]);
             }
             looks.push((look, texture));
         }
+        self.still.add_shapes(&mut shapes);
         make_room(&mut self.shapes, |key| shapes.contains(key));
         for t in &frame.texts {
             self.ensure_text(gpu, &t.text.text);
@@ -802,8 +974,8 @@ impl Objects {
         // Poses: each entity gets a slot among those with the same model.
         let mut poses: HashMap<&str, Vec<Vec<[[f32; 4]; 4]>>> = HashMap::new();
         let mut changed: HashMap<&str, Vec<bool>> = HashMap::new();
-        let mut slots = Vec::with_capacity(frame.meshes.len());
-        for (m, path) in frame.meshes.iter().zip(&paths) {
+        let mut slots = Vec::with_capacity(meshes.len());
+        for (m, path) in meshes.iter().zip(&paths) {
             let path: &str = path;
             let Some(model) = self.models.get(path).and_then(|k| k.model.as_ref()) else {
                 slots.push(0);
@@ -857,20 +1029,12 @@ impl Objects {
             ctx.submit(encoder.finish());
         }
 
-        let texture = |path: &str| -> &vulkanic_gal::TextureView {
-            self.pictures
-                .get(path, true)
-                .map_or(&self.white.view, |i| &i.view)
-        };
         let mut placed: Vec<(i32, Placed)> = Vec::new();
         let last = std::mem::take(&mut self.last);
         let levels = std::mem::take(&mut self.levels);
-        let things = frame.meshes.iter().zip(&paths).zip(&slots).zip(&looks);
+        let things = meshes.iter().zip(&paths).zip(&slots).zip(&looks);
         for (((m, path), slot), (look, image)) in things {
-            // What the entity's own material says, for models.
-            let own = look.as_ref().filter(|_| m.material.is_some());
-            let more = look.as_ref().map_or([1.0; 4], |l| l.color);
-            let world = m.world;
+            let look = look.as_ref();
             match &m.mesh.shape {
                 Shape::Model(_) => {
                     let path: &str = path;
@@ -879,50 +1043,19 @@ impl Objects {
                     };
                     let pose = &poses[path][*slot];
                     let number = pose_number(pose);
-                    for (i, part) in model.draws(*slot, world, pose).into_iter().enumerate() {
+                    for (i, part) in model.draws(*slot, m.world, pose).into_iter().enumerate() {
                         let mut level = levels.get(&(m.entity, i)).copied().unwrap_or(0);
                         let mut mesh = model.simplified(&part, &picture, detail, &mut level);
                         if level > 0 {
                             self.levels.insert((m.entity, i), level);
                         }
+                        let material = part.draw.material.clone();
+                        let material = self.material_of_part(m, look, material);
+                        if bounces {
+                            let light = self.bounce_of_part(m, look, model, &part, &material);
+                            self.bounces.extend(light);
+                        }
                         let d = part.draw;
-                        let mut material = d.material;
-                        // A model keeps its materials.
-                        if m.mesh.unlit {
-                            material.lit.shading = ShadingModel::Unlit;
-                        }
-                        let tint = tint_of(&m.mesh, more, realistic);
-                        for (c, k) in material.lit.base.tint.iter_mut().zip(tint) {
-                            *c *= k;
-                        }
-                        if let Some(own) = own {
-                            let [r, g, b, _] = material.lit.base.tint;
-                            self.materials.apply(
-                                &mut material,
-                                &own.material,
-                                [r, g, b],
-                                realistic,
-                            );
-                        }
-                        material.receives_shadows = m.mesh.shadows;
-                        if let Some(sorted) = model.sorted.get(&part.primitive)
-                            && bounces
-                            && !part.skinned
-                        {
-                            let [color, mut glow] = model.light(part.primitive);
-                            if let Some(own) = own.filter(|o| !o.material.glow_map.is_empty()) {
-                                glow = self.materials.light(&own.material.glow_map);
-                            }
-                            let two = d.mesh.face_policy() != MeshFacePolicy::SingleSided;
-                            self.bounces.extend(bounce(
-                                sorted,
-                                d.model,
-                                &material,
-                                [color, glow],
-                                two,
-                                m.mesh.shadows,
-                            ));
-                        }
                         let before = adds_up.then(|| {
                             let was = last.get(&(m.entity, i))?;
                             let posed = model.crowds.values().find_map(|c| c.before(&was.0));
@@ -951,76 +1084,28 @@ impl Objects {
                     }
                 }
                 shape => {
-                    let tiles = look
-                        .as_ref()
-                        .map_or([1.0; 2], |l| material::tiles(&l.material));
-                    let Some(mesh) = self.shapes.get(&shape_key(shape, tiles)) else {
+                    let Some((mesh, material)) = self.shape_of(m, look, image) else {
                         continue;
                     };
-                    let color: [f32; 4] = std::array::from_fn(|i| m.mesh.color[i] * more[i]);
-                    let mut base = Material::textured(match look {
-                        Some(_) => {
-                            let picture = self.materials.color(image);
-                            picture.unwrap_or(&self.white.view)
-                        }
-                        None => texture(image),
-                    });
-                    base.transparent = color[3] < 1.0;
-                    base.depth_write = !base.transparent;
-                    base.tint = color;
-                    let mut material = if m.mesh.unlit {
-                        unlit(base)
-                    } else {
-                        base.tint = color.map(|c| c.max(0.0));
-                        base.tint[3] = color[3].clamp(0.0, 1.0);
-                        let mut lit = LitMaterial::textured(&base.texture_view);
-                        lit.base = base;
-                        lit.emissive = m.mesh.emissive.map(|c| c.max(0.0));
-                        if let Some(look) = look {
-                            for (c, more) in lit.emissive.iter_mut().zip(look.emissive) {
-                                *c += more.max(0.0);
-                            }
-                        }
-                        let mut material: SurfaceMaterial = lit.into();
-                        material.receives_shadows = m.mesh.shadows;
-                        material
-                    };
-                    if let Some(look) = look {
-                        let [r, g, b, _] = color;
-                        let to = &mut material;
-                        self.materials
-                            .apply(to, &look.material, [r, g, b], realistic);
-                    }
-                    if let Some(sorted) = self.sorted_shapes.get(&std::mem::discriminant(shape))
-                        && bounces
-                    {
-                        let mut lit = material.clone();
-                        as_light(&mut lit.lit, lit.emissive_map.as_mut());
-                        let glow = look.as_ref().map_or("", |l| &l.material.glow_map);
-                        self.bounces.extend(bounce(
-                            sorted,
-                            world,
-                            &lit,
-                            [image.as_str(), glow].map(|p| self.materials.light(p)),
-                            matches!(shape, Shape::Plane | Shape::Quad),
-                            m.mesh.shadows,
-                        ));
+                    if bounces {
+                        let light = self.bounce_of_shape(m, look, image, &material);
+                        self.bounces.extend(light);
                     }
                     let was = last.get(&(m.entity, 0));
-                    let was = was.and_then(|was| before(was, mesh, world, None));
+                    let was = was.and_then(|was| before(was, &mesh, m.world, None));
                     if adds_up {
-                        self.last.insert((m.entity, 0), (mesh.clone(), world));
+                        self.last.insert((m.entity, 0), (mesh.clone(), m.world));
                     }
                     placed.push((
                         m.mesh.layer,
                         Placed {
                             before: was,
-                            mesh: mesh.clone(),
-                            model: world,
+                            mesh,
+                            model: m.world,
                             material,
                             casts_shadow: m.mesh.shadows && !m.mesh.unlit,
                             pose: 0,
-                            closed: !matches!(shape, Shape::Plane | Shape::Quad),
+                            closed: !is_flat(shape),
                         },
                     ));
                 }
@@ -1171,12 +1256,14 @@ impl StandardPart for Objects {
                 }
                 Ok(())
             }
+            Step::Shadows => self.still.shadows(ctx),
             Step::Solid | Step::Reflections => {
                 // What a probe stands in would hide the room from it.
                 let hides = |p: &&Placed| step == Step::Reflections && p.encloses(ctx.view.eye);
                 let shown = self.solid.iter().filter(|p| !hides(p));
                 let draws: Vec<_> = shown.map(Placed::draw).collect();
-                draw(&mut self.surface, &draws, ctx)
+                draw(&mut self.surface, &draws, ctx)?;
+                self.still.draw(&mut self.surface, step, ctx)
             }
             _ => Ok(()),
         }
@@ -1190,7 +1277,15 @@ impl StandardPart for Objects {
     }
 
     fn bounces(&self) -> Vec<BounceThing> {
-        self.bounces.clone()
+        self.still.bounces().chain(&self.bounces).cloned().collect()
+    }
+
+    fn casts_shadows(&self) -> bool {
+        self.still.casts_shadows()
+    }
+
+    fn shadow_stamp(&self, view_projection: Mat4, _: &super::SceneView) -> Option<u64> {
+        Some(self.still.stamp(view_projection))
     }
 
     fn shadow_casters(&self) -> Vec<ShadowCaster<'_>> {
@@ -1244,6 +1339,7 @@ impl StandardPart for Objects {
         self.solid.clear();
         self.last.clear();
         self.see_through.clear();
+        self.still = Still::default();
         self.glass = Glass::default();
         self.bounces.clear();
         for (_, mut mesh) in self.shapes.drain() {

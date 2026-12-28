@@ -66,6 +66,9 @@ pub use foliage::{
 };
 #[cfg(feature = "terrain")]
 pub use foliage_shapes::{PlantMesh, PlantPart};
+pub use forward::scene::{
+    MAX_SCENE_LEVELS, MeshScene, SceneMesh, SceneMeshId, ScenePass, SceneShown,
+};
 use forward::{Core3D, Input};
 pub use forward::{Draw3D, Material, PassOptions, Prepared3D, RenderState3D, RenderStats};
 pub use indirect::{

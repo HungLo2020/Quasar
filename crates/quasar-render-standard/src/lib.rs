@@ -67,12 +67,14 @@ mod pack;
 mod particles;
 mod pictures;
 mod probes;
+mod rest;
 mod screen;
 mod shadows;
 #[cfg(feature = "sky")]
 mod sky;
 mod sprites;
 mod steps;
+mod still;
 mod surroundings;
 #[cfg(feature = "terrain")]
 mod terrain;
@@ -102,6 +104,7 @@ pub use steps::{
     SceneSky, SceneView, SeeThrough, ShadowMap, StandardFeature, StandardPart, StandardParts, Step,
     StepContext,
 };
+pub use still::StillMeshes;
 #[cfg(feature = "terrain")]
 pub use terrain::{TerrainDrawing, TerrainFrame, TerrainItem, extract_terrains};
 #[cfg(feature = "tilemap")]
@@ -178,7 +181,10 @@ pub struct TextItem {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StandardFrame {
     pub camera: Option<CameraItem>,
+    /// Those that move, or did a moment ago. For all of them:
+    /// [`Self::all_meshes`].
     pub meshes: Vec<MeshItem>,
+    pub still: StillMeshes,
     pub sprites: Vec<SpriteItem>,
     pub lights: Vec<LightItem>,
     pub texts: Vec<TextItem>,
@@ -188,6 +194,12 @@ pub struct StandardFrame {
     pub bounced: Option<(BouncedLight, Vec3)>,
     /// The rooms that are mirrored in what is in them.
     pub probes: Vec<ProbeItem>,
+}
+
+impl StandardFrame {
+    pub fn all_meshes(&self) -> impl Iterator<Item = &MeshItem> {
+        self.still.iter().map(|item| &**item).chain(&self.meshes)
+    }
 }
 
 fn matrix(g: &GlobalTransform) -> Mat4 {
@@ -212,6 +224,15 @@ fn order(a: &Mat4, b: &Mat4) -> std::cmp::Ordering {
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct StandardSystems;
 
+/// What a mesh is drawn from.
+type MeshParts = (
+    Entity,
+    Ref<'static, Mesh>,
+    Ref<'static, GlobalTransform>,
+    &'static InLevel,
+    Option<Ref<'static, Material>>,
+);
+
 /// Not what is hidden, or what only others see.
 type Shown = (
     Without<OutOfSight>,
@@ -225,7 +246,7 @@ pub fn extract_standard(
     drawn: Option<Res<DrawnTransforms>>,
     viewed: Option<Res<ViewedLevel>>,
     view: Viewpoint,
-    meshes: Query<(Entity, &Mesh, &GlobalTransform, &InLevel, Option<&Material>), Shown>,
+    meshes: Query<MeshParts, Shown>,
     sprites: Query<(Entity, &Sprite, &GlobalTransform, &InLevel), Shown>,
     lights: Query<(Entity, &Light, &GlobalTransform, &InLevel), Without<OutOfSight>>,
     texts: Query<(Entity, &Text, &GlobalTransform, &InLevel), Shown>,
@@ -236,6 +257,7 @@ pub fn extract_standard(
     mut sheets: ResMut<SpriteSheets>,
     #[cfg(feature = "sky")] sky: Option<Res<SkyNow>>,
     poses: Option<Res<DrawnPoses>>,
+    mut resting: Local<still::Resting>,
 ) {
     // Only what is where the camera is.
     let viewed = viewed.map_or_else(ViewedLevel::default, |v| *v);
@@ -245,26 +267,40 @@ pub fn extract_standard(
         Some(d) => d.get(e, g),
         None => *g,
     };
+    let drawn_elsewhere = drawn.iter().flat_map(|d| d.entities());
+    resting.start(drawn_elsewhere.chain(poses.iter().flat_map(|p| p.entities())));
+    let mut moving = Vec::new();
+    for (entity, mesh, place, level, material) in &meshes {
+        let found = still::Found {
+            entity,
+            mesh,
+            place,
+            material,
+        };
+        if !here(level)
+            || resting.still_rests(&found)
+            || !has_size(&found.place)
+            || resting.rests(&found)
+        {
+            continue;
+        }
+        let pose = poses.as_ref().and_then(|p| p.get(entity));
+        moving.push(MeshItem {
+            entity,
+            mesh: Mesh::clone(&found.mesh),
+            world: matrix(&at(entity, &found.place)),
+            animation: pose.and_then(|p| p.animation.clone()),
+            changes: pose.map(|p| p.changes.clone()).unwrap_or_default(),
+            material: found.material.as_deref().cloned(),
+        });
+    }
     let mut frame = StandardFrame {
         camera: view.camera().map(|c| CameraItem {
             camera: *c.camera,
             world: matrix(&c.drawn),
         }),
-        meshes: meshes
-            .iter()
-            .filter(|(_, _, g, l, ..)| here(l) && has_size(g))
-            .map(|(e, m, g, _, material)| {
-                let pose = poses.as_ref().and_then(|p| p.get(e));
-                MeshItem {
-                    entity: e,
-                    mesh: m.clone(),
-                    world: matrix(&at(e, g)),
-                    animation: pose.and_then(|p| p.animation.clone()),
-                    changes: pose.map(|p| p.changes.clone()).unwrap_or_default(),
-                    material: material.cloned(),
-                }
-            })
-            .collect(),
+        meshes: moving,
+        still: resting.end(),
         sprites: sprites
             .iter()
             .filter(|(.., l)| here(l))

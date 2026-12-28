@@ -1,15 +1,15 @@
 //! Which of a mesh's simpler versions looks the same from where the camera is.
 use crate::Mesh;
-use quasar_math::{Mat4, Vec3};
+use quasar_math::{Mat4, Vec3, Vec4};
 
 /// How large things are in a picture.
 #[derive(Clone, Copy, Debug)]
 pub struct PictureScale {
-    eye: Vec3,
+    pub(crate) eye: Vec3,
     /// Pixels of a unit, one unit away if things get smaller with distance.
-    pixels: f32,
+    pub(crate) pixels: f32,
     height: f32,
-    is_perspective: bool,
+    pub(crate) is_perspective: bool,
 }
 
 impl PictureScale {
@@ -22,6 +22,18 @@ impl PictureScale {
             height: height as f32,
             is_perspective: view_projection.row(3).truncate().length() > 1e-6,
         }
+    }
+
+    /// For a picture without a camera of its own, such as a shadow map.
+    pub fn of_map(view_projection: Mat4, height: u32) -> Self {
+        // What every line of sight goes through is nowhere in the picture.
+        let eye = view_projection.inverse() * Vec4::Z;
+        let eye = if eye.w.abs() > 1e-9 {
+            eye.truncate() / eye.w
+        } else {
+            Vec3::ZERO
+        };
+        Self::new(view_projection, eye, height)
     }
 
     /// How many pixels a unit is long at the nearest point of a sphere, also

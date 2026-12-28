@@ -654,6 +654,11 @@ impl DrawnPoses {
     pub fn get(&self, entity: Entity) -> Option<&DrawnPose> {
         self.poses.get(&entity)
     }
+
+    /// The entities with a pose of their own.
+    pub fn entities(&self) -> impl Iterator<Item = Entity> {
+        self.poses.keys().copied()
+    }
 }
 
 /// The bodies that the parts of a [`Ragdoll`] make for `model`.

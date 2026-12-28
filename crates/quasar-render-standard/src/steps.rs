@@ -776,10 +776,12 @@ impl RenderFeature for StandardFeature {
             let lighting = ctx.lighting();
             (self.bounced).update(gpu, seen, eye, lighting, changed, things)?
         };
+        // Also for a scene that isn't lit that way any more.
+        let screen = self.screen.before(ctx.snapshot, &scene);
         if let Some(indirect) = &mut indirect {
             indirect.bounced = light;
             indirect.rooms = self.probes.rooms(ctx.snapshot, view.eye);
-            indirect.screen = self.screen.before(ctx.snapshot, &scene);
+            indirect.screen = screen;
         }
         let start = steps.start(&commands);
         commands.extend(work);

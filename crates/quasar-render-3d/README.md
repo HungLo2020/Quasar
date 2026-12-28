@@ -2,7 +2,8 @@
 
 The 3D renderer of [Quasar](../../README.md), usable without the ECS. It draws
 lit meshes with shadows, normal maps, glTF models, skinned characters, fog,
-bloom, decals, outlines, GPU particles, terrain, sky and water.
+bloom, decals, outlines, GPU particles, terrain, sky and water. A `MeshScene`
+keeps a hundred thousand things on the graphics card.
 
 ```rust
 use quasar_frame::{render_offscreen, rgba8_texture, Gpu};

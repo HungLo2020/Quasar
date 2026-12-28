@@ -268,13 +268,14 @@ fn each_step_of_a_frame_is_timed_and_shown_when_asked() {
     let names: Vec<_> = drawn.iter().map(|(name, _)| *name).collect();
     let expected = [
         "shadows",
+        "shadows: objects",
         "clear",
         "solid: objects",
         "post: bloom",
         "post: colors",
     ];
     assert_eq!(names, expected);
-    let [clear, objects] = [1, 2].map(|i| drawn[i].1);
+    let [clear, objects] = [2, 3].map(|i| drawn[i].1);
     assert_eq!((clear, objects), (2, 2), "color and depth");
     let last = pictures.last().unwrap().image.as_ref().unwrap();
     assert!(

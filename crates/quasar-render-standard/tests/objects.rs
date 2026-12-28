@@ -76,7 +76,7 @@ fn extract_copies_the_components_in_a_stable_order() {
     let snapshot = extract(&mut app);
     let frame = snapshot.get::<StandardFrame>().expect("a standard frame");
     assert!(frame.camera.is_some());
-    assert_eq!(frame.meshes.len(), 1);
+    assert_eq!(frame.all_meshes().count(), 1);
     assert_eq!(frame.sprites.len(), 1);
     assert_eq!(frame.lights.len(), 1);
     assert_eq!(frame.texts.len(), 1);
@@ -108,7 +108,7 @@ fn what_has_no_size_is_left_out() {
     }
     let snapshot = extract(&mut app);
     let frame = snapshot.get::<StandardFrame>().unwrap();
-    assert_eq!(frame.meshes.len(), 1);
+    assert_eq!(frame.all_meshes().count(), 1);
 }
 
 #[test]
@@ -440,7 +440,11 @@ fn what_is_hidden_is_left_out_with_all_below_it() {
     let wheel = w.spawn((box_at(1.0), ChildOf(cart))).id();
     let count = |app: &mut App| {
         let snapshot = extract(app);
-        snapshot.get::<StandardFrame>().unwrap().meshes.len()
+        snapshot
+            .get::<StandardFrame>()
+            .unwrap()
+            .all_meshes()
+            .count()
     };
     let before = count(&mut app);
     app.world_mut().entity_mut(cart).remove::<Hidden>();
@@ -665,7 +669,7 @@ fn each_level_is_drawn_alone() {
         let looks = snapshot.get::<LookFrame>().map_or(0, |l| l.looks.len());
         let ui = app.world().resource::<quasar_systems::ui::UiScreen>();
         (
-            frame.meshes.len(),
+            frame.all_meshes().count(),
             frame.sprites.len(),
             frame.lights[0].light.kind,
             looks,

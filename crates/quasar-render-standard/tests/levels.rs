@@ -146,13 +146,16 @@ impl Stage {
         let ball = w.spawn((Transform::from_xyz(0.0, 0.0, -3.0), mesh)).id();
         let gpu = Gpu::headless().unwrap();
         let setup = app.world().resource::<RenderSetup>().clone();
-        Self {
+        let mut stage = Self {
             composer: setup.build(&gpu).unwrap(),
             app,
             gpu,
             ball,
             _folder: folder,
-        }
+        };
+        // From then on it moves in every picture. What rests is counted later.
+        stage.at(2.5);
+        stage
     }
 
     /// The picture and how many triangles it took.

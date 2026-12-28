@@ -1,6 +1,6 @@
 //! Pictures of rooms, for what mirrors in the `ReflectionProbe`s of a scene.
 use super::steps::SceneView;
-use super::{MeshItem, StandardFrame, lighting_of, shadows};
+use super::{MeshItem, StandardFrame, StillMeshes, lighting_of, shadows};
 use quasar_components::{ReflectionProbe, ReflectionRefresh};
 use quasar_ecs::prelude::Entity;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget};
@@ -61,15 +61,22 @@ struct Seen {
     item: ProbeItem,
     /// The things in and near the box, but not those with bones that move.
     meshes: Vec<MeshItem>,
+    /// How many of them rested, which come first.
+    resting: usize,
+    /// All that rested, near or not.
+    still: StillMeshes,
     lights: Vec<Light>,
     ambient: [f32; 3],
 }
 
 impl Seen {
     fn of(item: &ProbeItem, frame: &StandardFrame, lights: &[Light], ambient: [f32; 3]) -> Self {
+        let resting = frame.still.iter().map(|m| &**m);
         Self {
             item: *item,
+            resting: resting.filter(Self::is_near(item)).count(),
             meshes: Self::near(item, frame).cloned().collect(),
+            still: frame.still.clone(),
             lights: lights.to_vec(),
             ambient,
         }
@@ -84,13 +91,24 @@ impl Seen {
         ambient: [f32; 3],
     ) -> bool {
         (&self.item, &self.lights[..], self.ambient) == (item, lights, ambient)
-            && self.meshes.iter().eq(Self::near(item, frame))
+            && self.has_same_meshes(item, frame)
     }
 
-    fn near<'a>(
-        item: &'a ProbeItem,
-        frame: &'a StandardFrame,
-    ) -> impl Iterator<Item = &'a MeshItem> {
+    fn has_same_meshes(&self, item: &ProbeItem, frame: &StandardFrame) -> bool {
+        // Most frames are like the last one: only a few things move.
+        let is_near = Self::is_near(item);
+        let moving = || self.meshes.iter().skip(self.resting);
+        if self.still.is_same(&frame.still) {
+            return moving().eq(frame.meshes.iter().filter(&is_near));
+        }
+        self.meshes.iter().eq(Self::near(item, frame))
+    }
+
+    fn near<'a>(item: &ProbeItem, frame: &'a StandardFrame) -> impl Iterator<Item = &'a MeshItem> {
+        frame.all_meshes().filter(Self::is_near(item))
+    }
+
+    fn is_near(item: &ProbeItem) -> impl Fn(&&MeshItem) -> bool {
         let wide = item.place.matrix3;
         let half = 0.5
             * wide
@@ -98,12 +116,11 @@ impl Seen {
                 .length()
                 .max(wide.y_axis.length())
                 .max(wide.z_axis.length());
-        let near = move |m: &&MeshItem| {
+        move |m: &&MeshItem| {
             let world = m.world;
             let own = world.to_scale_rotation_translation().0.max_element();
             m.animation.is_none() && item.distance(world.w_axis.truncate()) <= half + own
-        };
-        frame.meshes.iter().filter(near)
+        }
     }
 }
 

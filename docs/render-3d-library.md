@@ -490,7 +490,43 @@ Culling needs the `visibility` feature. Only draws next to each other in the
 list are merged, so sort them by mesh and material. `max_instances` can be up to
 65,536, and `work_stats()` reports how many objects were culled and drawn.
 
-For thousands of plants, stones or props, use `PropRenderer`. It keeps instances
+### Things that stay on the graphics card
+
+What rests doesn't have to be sent again for every picture. Put it into a `MeshScene`:
+
+<!-- sample: use quasar_render_3d::*; use quasar_math::Mat4; let gpu = quasar_frame::Gpu::headless()?; let cube = MeshData::cube().upload(&gpu)?; let (_texture, white) = quasar_frame::rgba8_texture(&gpu, "white", 1, 1, &[255; 4])?; let mut renderer = SurfaceRenderState3D::new(&gpu, 32, 0)?; let target = quasar_frame::OffscreenTarget::new(&gpu, 64, 64)?; let camera = LitCamera3D { view_projection: Mat4::IDENTITY, position: [0.0; 3] }; -->
+```rust
+let mut scene = MeshScene::new(&gpu, PropCull::Auto)?;
+let rock = scene.insert(&SceneMesh {
+    mesh: cube.clone(),
+    levels: Vec::new(),
+    model: Mat4::IDENTITY,
+    material: LitMaterial::textured(&white).into(),
+    casts_shadows: true,
+    closed: true,
+})?;
+scene.set_model(rock, Mat4::from_rotation_y(1.0));
+
+// In every frame:
+let options = ScenePass { leave_out_hidden: true, ..ScenePass::default() };
+let prepared = renderer.prepare_scene(
+    &gpu, &target.target, camera, Lighting::default(), &mut scene, None, &options,
+)?;
+gpu.queue.submit([prepared.commands]);
+```
+
+- The graphics card finds out what the camera sees and which of the `levels` each thing
+  needs. The CPU's work doesn't grow with the number of things, only with the changes.
+- `leave_out_hidden` skips what is behind other things. It costs two passes more, so use it
+  for scenes where much is hidden.
+- `shadows` draws the scene into shadow maps. `stamp` returns the number that
+  [`AtlasMap::others`](#shadows-of-many-lights) asks for, so that a map is only drawn again if something in
+  it changed.
+- It takes solid things only. Draw what is see-through, has bones or moves in every frame with
+  `prepare`.
+- `shown` says how many things and triangles were drawn a few frames ago.
+
+For thousands of plants, stones or props with one simple shading, use `PropRenderer`. It keeps instances
 in a `PropSet` on the GPU, culls them there and picks from up to four
 levels of detail. `PropShading::output_color_space` works as described under
 [Color spaces](#color-spaces).

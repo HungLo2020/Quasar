@@ -122,6 +122,11 @@ impl DrawnTransforms {
         GlobalTransform(self.drawn.get(&entity).copied().unwrap_or(global.0))
     }
 
+    /// Those that are drawn elsewhere than their [`GlobalTransform`] says.
+    pub fn entities(&self) -> impl Iterator<Item = Entity> {
+        self.drawn.keys().copied()
+    }
+
     /// How much of what the last tick changed is still to be drawn, from 1
     /// (nothing is drawn yet) to 0. For things other than transforms that
     /// change every tick.

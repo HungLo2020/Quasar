@@ -286,6 +286,26 @@ less than 15% of it. Clips play on it if it has clips of the same names, which i
 [take from the first one](animation.md#clips-of-another-model). `"automatic": false` in
 `detail` turns off the versions that Quasar makes, for a model where they look wrong.
 
+### Thousands of things
+
+Meshes that rest stay on the graphics card. The processor works only on what changes,
+and the graphics card finds out what the camera sees, what is hidden behind other
+things, and how detailed each model has to be. You don't have to do anything for that:
+a thing begins to rest when it is new, or when it has not changed for 20 frames.
+
+| Things in the scene | Processor time for a frame before | now |
+|---|---|---|
+| 1,000 | 3.5 ms | 0.4 ms |
+| 10,000, of which 100 move | 39 ms | 1.3 ms |
+| 100,000 | didn't work | 3.7 ms |
+
+- These are drawn as before, one by one: what is see-through, models with bones, and models
+  with [far models of their own](#detailed-models-far-away).
+- Things with the same mesh and pictures are drawn at once, also in different colors.
+  A hundred thousand rocks from ten models are cheap; as many different models are not.
+- A picture still takes time for each pixel and each triangle that is shown.
+- A graphics card without compute shaders leaves the choice to the processor.
+
 ## Lights
 
 ```json

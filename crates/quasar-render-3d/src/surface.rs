@@ -225,17 +225,7 @@ impl SurfaceRenderState3D {
         shadows: Option<&ShadowBinding>,
     ) -> GraphicsResult<()> {
         if shadows.is_some_and(|s| s.records.len() > self.max_shadows)
-            || materials.iter().any(|m| {
-                !m.lit.valid()
-                    || (m.finish_map.as_ref()).is_some_and(|f| !(0. ..=1.).contains(&f.occlusion))
-                    || m.normal_map.as_ref().is_some_and(|n| {
-                        !n.strength.is_finite()
-                            || !(0. ..=8.).contains(&n.strength)
-                            || n.uv_scale
-                                .iter()
-                                .any(|x| !x.is_finite() || x.abs() < 1e-6 || x.abs() > 10000.)
-                    })
-            })
+            || !materials.iter().all(|m| is_valid(m))
         {
             return Err(error(
                 "invalid normal map/material or shadow budget exceeded",
@@ -345,4 +335,14 @@ impl SurfaceRenderState3D {
         self.core.release();
         Ok(())
     }
+}
+
+pub(crate) fn is_valid(m: &SurfaceMaterial) -> bool {
+    let scales = |n: &NormalMap| {
+        let mut scales = n.uv_scale.iter();
+        scales.all(|x| (1e-6..=10000.).contains(&x.abs()))
+    };
+    m.lit.valid()
+        && (m.finish_map.as_ref()).is_none_or(|f| (0. ..=1.).contains(&f.occlusion))
+        && (m.normal_map.as_ref()).is_none_or(|n| (0. ..=8.).contains(&n.strength) && scales(n))
 }
