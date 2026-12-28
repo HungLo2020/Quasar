@@ -39,6 +39,8 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ("chrome", r#"{"color": [0.85, 0.86, 0.88, 1], "metal": 1, "roughness": 0.05}"#),
     ("gold", r#"{"color": [1, 0.77, 0.34, 1], "metal": 1, "roughness": 0.25}"#),
     ("copper", r#"{"color": [0.95, 0.64, 0.54, 1], "metal": 1, "roughness": 0.35}"#),
+    ("glass", r#"{"roughness": 0.02, "transmission": 1}"#),
+    ("frosted glass", r#"{"roughness": 0.35, "transmission": 1}"#),
     ("glowing", r#"{"color": [0.1, 0.3, 0.4, 1], "emissive": [0.2, 1.6, 2], "roughness": 0.4}"#),
 ];
 
@@ -60,6 +62,11 @@ const FIELDS: &[(&str, &[Field])] = &[
         ("roughness", "Roughness", "0 is a mirror, 0.3 is polished, 1 is chalk"),
         ("roughness_map", "Roughness map", "a picture of how rough each place is; scales `roughness`"),
         ("occlusion_map", "Creases map", "a picture of where little light gets"),
+    ]),
+    ("Glass", &[
+        ("transmission", "Lets light through", "1 is glass, tinted by the color and frosted by `roughness`"),
+        ("thickness", "Thickness", "how far light goes through it: around 1 for a ball, 0 for a window pane"),
+        ("refraction", "Bends light", "the index of refraction: 1.33 for water, 1.5 for glass, 2.4 for diamond"),
     ]),
     ("Shape", &[
         ("normal_map", "Bumps", "a picture of bumps (a normal map)"),
@@ -133,9 +140,14 @@ fn set_fields(editor: &mut Editor, args: &Value) -> Result<Value, String> {
     let mut now = values_of(&doc.material);
     for (name, ..) in fields() {
         if let Some(value) = args.get(name) {
-            let most = if *name == "normal_strength" { 8.0 } else { 1.0 };
+            let (least, most) = match *name {
+                "normal_strength" => (0.0, 8.0),
+                "thickness" => (0.0, 1.0e4),
+                "refraction" => (1.0, 4.0),
+                _ => (0.0, 1.0),
+            };
             now[name] = match value.as_f64() {
-                Some(number) => json!(number.clamp(0.0, most)),
+                Some(number) => json!(number.clamp(least, most)),
                 None => value.clone(),
             };
         }
