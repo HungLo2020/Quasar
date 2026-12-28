@@ -191,6 +191,7 @@ fn abilities(agent: &Agent, kinds: &[String]) -> Abilities {
         climb: agent.climb,
         stop_distance: agent.stop_distance,
         avoid: agent.avoid,
+        priority: agent.priority,
         links: own.map(|(i, _)| 1 << i).sum(),
     }
 }

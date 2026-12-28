@@ -36,6 +36,17 @@ pub struct Guard {
     pub down: f32,
 }
 
+/// How many visitors come.
+const VISITORS: usize = 24;
+
+/// Goes in and out through the gate.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Visitor {
+    pub number: usize,
+    /// Where they are going.
+    pub inside: bool,
+}
+
 /// Stands on what is there: the entities called `foot_l`, `foot_r` and
 /// `hips` below it move those bones, so that both feet touch the ground.
 #[derive(Component, Clone, Debug, Serialize, Deserialize)]
@@ -73,7 +84,10 @@ impl Plugin for Courtyard {
                 StandardRenderPlugin::default(),
             ))
             .add_systems(Frame, look)
-            .add_systems(FixedTick, (walk, patrol, pull, tumble, open_gate).chain())
+            .add_systems(
+                FixedTick,
+                (walk, patrol, call_visitors, visit, pull, tumble, open_gate).chain(),
+            )
             .add_systems(PostTick, (stand, watch).after(PhysicsSystems));
         app.world_mut()
             .resource_mut::<TypeRegistry>()
@@ -309,21 +323,99 @@ fn patrol(
     }
 }
 
-/// `FixedTick`: opens the gate for a guard who waits at the link there, and lets
-/// them go on once it is open.
+/// Where a visitor stands.
+fn place_of(number: usize, inside: bool) -> Vec3 {
+    let (column, row) = (number / 2 % 4, number / 8);
+    let ahead = if inside { -3.0 } else { -14.5 };
+    let back = if inside { 1.7 } else { -1.7 };
+    Vec3::new((column as f32 - 1.5) * 1.7, 0.0, ahead + back * row as f32)
+}
+
+/// `FixedTick`: visitors go where they were sent. They look where they walk, but
+/// turn slowly, and step sideways to let others through.
+fn visit(
+    clock: Res<Clock>,
+    mut visitors: Query<(&mut Transform, &mut Animator, &AgentState), With<Visitor>>,
+) {
+    let seconds = clock.step_duration().as_secs_f32();
+    for (mut at, mut animator, state) in &mut visitors {
+        if state.velocity.length() > 0.4 {
+            face(&mut at, state.velocity, seconds * 0.3);
+        }
+        let way = at.rotation.inverse() * state.velocity;
+        aim(&mut animator, Vec3::new(-way.x, 0.0, way.z), seconds);
+    }
+}
+
+/// `FixedTick`: C calls visitors, half of them outside and half in the yard,
+/// and sends them to the other side of the gate, all at once.
+#[allow(clippy::type_complexity)]
+fn call_visitors(
+    input: Res<Input>,
+    mut commands: Commands,
+    guards: Query<(Entity, &Agent, &Children), With<Guard>>,
+    parts: Query<Entity, With<MovesBone>>,
+    mut visitors: Query<(&mut Visitor, &mut Agent), Without<Guard>>,
+) {
+    if !input.0.pressed(Key::KeyC) {
+        return;
+    }
+    for (mut visitor, mut agent) in &mut visitors {
+        visitor.inside = !visitor.inside;
+        agent.go_to(place_of(visitor.number, visitor.inside));
+    }
+    let Some((guard, agent, children)) = guards.iter().next().filter(|_| visitors.is_empty())
+    else {
+        return;
+    };
+    for number in 0..VISITORS {
+        let inside = number % 2 == 0;
+        // They look and move like the guard.
+        let mut guard = commands.entity(guard);
+        let mut visitor = guard.clone_and_spawn_with_opt_in(|parts| {
+            parts.allow::<(Mesh, Animation, Animator, AnimationLayers, RootMotion)>();
+            parts.allow::<(Character, Collider, Feet)>();
+        });
+        let mut agent = agent.clone();
+        agent.speed = 1.2 + 0.05 * (number % 5) as f32;
+        agent.priority = 1.0;
+        agent.go_to(place_of(number, !inside));
+        let at = Transform::from_translation(place_of(number, inside));
+        let inside = !inside;
+        visitor.insert((Visitor { number, inside }, agent, at));
+        let visitor = visitor.id();
+        for part in parts.iter_many(children).flatten() {
+            let mut part = commands.entity(part);
+            part.clone_and_spawn().insert(ChildOf(visitor));
+        }
+    }
+}
+
+/// `FixedTick`: opens the gate for someone who waits at the link there, and lets
+/// them go on once it is open. Then nobody needs the link until it is shut.
 fn open_gate(
-    guards: Query<(Entity, &AgentState)>,
+    walkers: Query<(Entity, &AgentState)>,
     mut gates: Query<(&mut Animation, &AnimationState), With<PropertyClips>>,
+    mut links: Query<&mut NavLink>,
     mut navigation: ResMut<Navigation>,
 ) {
-    for (guard, state) in &guards {
-        if !state.crossing.is_some_and(|on| on.waits) {
-            continue;
-        }
-        for (mut gate, now) in &mut gates {
+    for (mut gate, now) in &mut gates {
+        let open = now.clip == "open" && now.finished();
+        for (walker, state) in &walkers {
+            let Some(on) = state.crossing.filter(|on| on.waits) else {
+                continue;
+            };
             gate.play_once("open");
-            if now.clip == "open" && now.finished() {
-                navigation.cross(guard);
+            if open {
+                navigation.cross(walker);
+            }
+            if let Ok(mut link) = links.get_mut(on.link) {
+                link.enabled = !open;
+            }
+        }
+        if gate.clip == "close" {
+            for mut link in links.iter_mut().filter(|link| !link.enabled) {
+                link.enabled = true;
             }
         }
     }

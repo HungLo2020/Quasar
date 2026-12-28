@@ -255,6 +255,31 @@ pub(super) struct Route {
     pub links: Vec<Ride>,
 }
 
+impl Route {
+    /// The part from one of its points on.
+    pub fn after(&self, first: usize) -> Self {
+        let links = self.links.iter().filter(|ride| ride.at >= first);
+        Self {
+            points: self.points[first..].to_vec(),
+            links: links.map(|ride| ride.later(-(first as isize))).collect(),
+            ..*self
+        }
+    }
+
+    /// The way over this one and on over another that starts where it ends.
+    pub fn and(mut self, rest: Self) -> Self {
+        let by = self.points.len() as isize - 1;
+        self.points.extend(&rest.points[1..]);
+        self.links
+            .extend(rest.links.iter().map(|ride| ride.later(by)));
+        Self {
+            points: self.points,
+            links: self.links,
+            ..rest
+        }
+    }
+}
+
 /// A link on a [`Route`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Ride {
@@ -263,6 +288,15 @@ pub(super) struct Ride {
     pub link: u64,
     pub cost: f32,
     pub waits: bool,
+}
+
+impl Ride {
+    fn later(self, by: isize) -> Self {
+        Self {
+            at: self.at.saturating_add_signed(by),
+            ..self
+        }
+    }
 }
 
 /// A world position on the ground plane, and its height above it.
@@ -360,12 +394,6 @@ impl Map {
         self.blocks().entry(at).or_default().clone()
     }
 
-    fn known(&self, at: (i32, i32)) -> Option<Arc<Tile>> {
-        let known = self.block(at);
-        let tiles = known.tiles();
-        tiles.get(&at).map(|known| known.tile.clone())
-    }
-
     fn tile(&self, at: (i32, i32)) -> Arc<Tile> {
         let block = self.block(at);
         let now = self.searches.load(Ordering::Relaxed);
@@ -409,7 +437,6 @@ impl Map {
         View {
             map: self,
             tiles: RefCell::default(),
-            only_known: false,
         }
     }
 
@@ -548,13 +575,9 @@ impl Map {
         view.under(at).map(|spot| view.height(spot))
     }
 
-    /// Whether an agent at `from` can go straight to `to`, as far as is
-    /// known without looking at anything new.
+    /// Whether an agent at `from` can go straight to `to`.
     pub fn open(&self, from: Vec3, to: Vec3) -> bool {
-        let view = View {
-            only_known: true,
-            ..self.view()
-        };
+        let view = self.view();
         let (Some(from), (to, _)) = (view.under(from), flatten(self.flat, to)) else {
             // It is somewhere odd already.
             return true;
@@ -567,8 +590,6 @@ impl Map {
 pub(super) struct View<'a> {
     map: &'a Map,
     tiles: RefCell<FxHashMap<(i32, i32), Arc<Tile>>>,
-    /// Take tiles nobody looked at for empty.
-    only_known: bool,
 }
 
 impl View<'_> {
@@ -585,25 +606,12 @@ impl View<'_> {
     fn with_tile<R>(&self, column: (i32, i32), f: impl FnOnce(&Tile) -> R) -> R {
         let at = tile_of(column);
         let mut tiles = self.tiles.borrow_mut();
-        f(tiles.entry(at).or_insert_with(|| self.find(at)))
-    }
-
-    fn find(&self, at: (i32, i32)) -> Arc<Tile> {
-        if !self.only_known {
-            return self.map.tile(at);
-        }
-        let empty = || {
-            Arc::new(Tile {
-                starts: vec![0; (TILE * TILE + 1) as usize],
-                ..Default::default()
-            })
-        };
-        self.map.known(at).unwrap_or_else(empty)
+        f(tiles.entry(at).or_insert_with(|| self.map.tile(at)))
     }
 
     pub fn tile(&self, at: (i32, i32)) -> Arc<Tile> {
         let mut tiles = self.tiles.borrow_mut();
-        tiles.entry(at).or_insert_with(|| self.find(at)).clone()
+        tiles.entry(at).or_insert_with(|| self.map.tile(at)).clone()
     }
 
     pub fn hops(&self) -> Option<&Hops<Spot>> {

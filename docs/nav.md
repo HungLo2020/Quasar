@@ -76,7 +76,8 @@ does that.
 | `max_slope` | 45 | Steepest slope, in degrees (3D) |
 | `max_depth` | 1 | Deepest water it walks into (3D) |
 | `stop_distance` | 0.5 | Distance at which it has arrived |
-| `avoid` | true | Steer around other agents |
+| `avoid` | true | Steer around [other agents](#many-agents) |
+| `priority` | 1 | Those with more give way less, from 0.01 to 100 |
 | `links` | none | Kinds of [links](#ledges-ladders-doors-and-portals) it can take, besides those for everyone |
 | `jump`, `climb` | 0, 0 | Take-off and climbing speed, 2D side view only |
 | `max_drop` | 10 | Deepest fall it accepts, 2D side view only |
@@ -101,6 +102,31 @@ With gravity and a `Character`, the game is a side view: agents walk, fall, jump
 and climb ladders, and only plan jumps they can make. See [tile
 worlds](tile-worlds.md) for an example.
 
+### Many agents
+
+Agents walk around each other. In a crowd they keep to a queue, and where two
+crowds meet in a door, one lets the other through. Nothing has to be set up.
+
+![Two groups of visitors pass each other in an open gate](assets/nav-crowd.jpg)
+
+- `priority` says who gives way. An agent with 4 gives way a quarter as much as
+  others do, for a guard, a cart or a boss.
+- Give the player an `Agent` without a target, and others walk around them too. It
+  doesn't move them.
+- One that has arrived steps aside for others and goes back.
+- Leave at least their width between the targets of a group, or some can't get
+  through to theirs. Those with the same target stop around it, but only those
+  within `stop_distance` are `Arrived`.
+- Where it gets very tight they press on, and those without a `Character` or
+  `Body` can overlap by a quarter of their width for a moment.
+- With `avoid` off, an agent goes straight on and leaves it to the others.
+- They don't steer around each other in a 2D side view.
+
+To steer 400 agents who all meet takes 1.3 ms a tick, 3 µs for each. In a door 1.4 m
+wide, 50 agents get through in 24 seconds, and 25 from each side in 38. `cargo run
+--release -p quasar-nav --features crowd3d --example crowd_meetings` measures these
+and more.
+
 ### Changing levels
 
 When a collider or a solid tile appears or disappears, agents replan within a
@@ -111,7 +137,7 @@ while the game runs. Moving bodies don't block the path until they come to rest.
 
 - Only agents replan whose path the change touches, or who could get a shorter
   one through it. With 300 agents in a town of 400 by 400 m and something built
-  in a corner twice a second, a tick takes 1.1 ms, and 0.7 ms when nothing changes.
+  in a corner twice a second, a tick takes 0.5 ms, and 0.2 ms when nothing changes.
 - An agent that can't reach its goal looks again at once after a change nearby.
   After one far away it looks at most every 60 checks, which is 5 seconds with 60
   ticks a second.

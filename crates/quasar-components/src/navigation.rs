@@ -78,6 +78,9 @@ pub struct Agent {
     pub stop_distance: f32,
     /// Go around other agents.
     pub avoid: bool,
+    /// Who gives way when agents meet: those with less of it do, by as much as
+    /// they have less. From 0.01 to 100.
+    pub priority: f32,
     /// The [`kind`](NavLink::kind)s of links it can take. It takes those
     /// without a kind anyway.
     pub links: Vec<String>,
@@ -98,6 +101,7 @@ impl Default for Agent {
             climb: 0.0,
             stop_distance: 0.5,
             avoid: true,
+            priority: 1.0,
             links: Vec::new(),
         }
     }

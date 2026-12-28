@@ -1,5 +1,5 @@
 //! Walks around the yard, takes the stairs, and works the gate.
-use courtyard::{Guard, Hero};
+use courtyard::{Guard, Hero, Visitor};
 use quasar::components::MovesBone;
 use quasar::math::Vec3;
 use quasar::prelude::*;
@@ -228,6 +228,40 @@ fn the_guard_goes_out_through_the_gate_and_over_the_ledge() {
         assert!(ledge.x < 4.2 && ledge.z < -2.0, "{open}: {ledge}");
         assert!(highest > 0.7, "{open}: {highest}");
     }
+}
+
+/// Twelve go in and twelve go out, through the same gate at the same time.
+#[test]
+fn a_crowd_gets_through_the_gate_both_ways() {
+    let mut game = Game::new("stairs");
+    let world = game.0.world_mut();
+    // Each run goes the same.
+    world.resource_mut::<NavigationSettings>().fixed_delay = 2;
+    // Out of sight, or the guard stops to greet them in the middle of it.
+    let mut heroes = world.query_filtered::<&mut Transform, With<Hero>>();
+    heroes.single_mut(world).unwrap().translation = Vec3::new(7.0, 0.0, 8.0);
+    game.play("tap KeyC");
+    let mut there = 0;
+    for _ in 0..200 {
+        game.seconds(0.5);
+        let world = game.0.world_mut();
+        let mut visitors = world.query_filtered::<(&Transform, &AgentState), With<Visitor>>();
+        let states: Vec<_> = visitors.iter(world).collect();
+        assert_eq!(states.len(), 24);
+        for (i, (at, _)) in states.iter().enumerate() {
+            assert!(at.translation.y.abs() < 0.8, "{}", at.translation);
+            for (other, _) in &states[..i] {
+                let apart = at.translation.distance(other.translation);
+                assert!(apart > 0.55, "{apart}");
+            }
+        }
+        let arrived = |(_, state): &&(_, &AgentState)| state.status == AgentStatus::Arrived;
+        there = states.iter().filter(arrived).count();
+        if there == 24 {
+            break;
+        }
+    }
+    assert_eq!(there, 24);
 }
 
 /// The figures are seen, and neither of their models has a problem.

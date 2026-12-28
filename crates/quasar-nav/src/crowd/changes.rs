@@ -195,6 +195,9 @@ mod tests {
                 level.agent(at, to);
             }
         }
+        // Others can push it anywhere within a cell that is free: half the
+        // diagonal of a cell of half a radius.
+        let room = RADIUS * 0.64;
         for round in 0..150 {
             let (at, half) = (place(), (place() / 27.0).abs() * 2.0 + 0.3);
             let clear = |p: Vec2| ((p - at).abs() - half).max_element() > 1.5;
@@ -207,7 +210,7 @@ mod tests {
                 level.tick();
                 for i in 0..25 {
                     let at = level.at(i);
-                    assert!(free(&level, at, RADIUS * 0.8), "{round}: {i} at {at}");
+                    assert!(free(&level, at, room), "{round}: {i} at {at}");
                 }
             }
             for i in 0..25 {

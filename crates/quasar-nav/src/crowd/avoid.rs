@@ -19,29 +19,121 @@ pub(super) struct Plan {
     /// How fast it goes now.
     pub before: Vec2,
     pub avoid: bool,
+    /// Others with less of it give way more.
+    pub priority: f32,
+    /// Decides the same between those of one priority, from 0 to 1.
+    pub rank: f32,
+    /// Nothing that it is told moves it, so others have to go around it.
+    pub held: bool,
     /// Whether it has a target.
     pub active: bool,
+    /// It is at its target, or right beside it.
+    pub there: bool,
 }
 
-/// How long until two circles touch: `p` is from one to the other, `v` how
-/// fast they near each other, `r` both radii.
-fn touch(p: Vec2, v: Vec2, r: f32) -> Option<f32> {
-    let gap = p.length_squared() - r * r;
-    let nearing = p.dot(v);
-    if nearing <= 0.0 {
-        return None;
+/// How many of the others an agent heeds, the nearest ones. As many as fit
+/// around it.
+const HEEDED: usize = 6;
+
+/// How much less someone in front gives way than someone who comes from behind.
+const FIRST: f32 = 16.0;
+
+/// Which way to go comes first when two crowds meet in a narrow place, and how
+/// much, among those of the same priority. If everyone decided on their own, no
+/// side would get through.
+const RIGHT_OF_WAY: Vec2 = Vec2::new(0.88, 0.47);
+const SAME: f32 = 100.0;
+
+/// How much less one of the highest rank gives way than one of the lowest.
+const RANK: f32 = 64.0;
+
+/// What another agent asks of a velocity: to be at least this fast to that side.
+#[derive(Clone, Copy)]
+struct Side {
+    to: Vec2,
+    least: f32,
+}
+
+impl Side {
+    /// How far a velocity is on the wrong side.
+    fn miss(&self, v: Vec2) -> f32 {
+        self.least - self.to.dot(v)
     }
-    if gap <= 0.0 {
-        return Some(0.0);
+}
+
+/// How an agent has to change its velocity so that it doesn't touch another one
+/// for some time, if that one does its part. This is "optimal reciprocal
+/// collision avoidance" by van den Berg, Guy, Lin and Manocha (2011).
+fn give_way(own: &Plan, other: &Plan, dt: f32) -> Side {
+    let apart = other.at - own.at;
+    // One that stands makes way for where the other wants to go, before that one
+    // has to push.
+    let helps = other.avoid && !other.held;
+    let aside = own.there && !other.there && !other.held;
+    let coming = match other.held && other.active {
+        true => Vec2::ZERO,
+        false if aside => other.wanted,
+        false => other.before,
+    };
+    let nearing = own.before - coming;
+    let room = own.radius + other.radius;
+    let gap = apart.length_squared() - room * room;
+    // The smallest change of `nearing` that is enough.
+    let (to, change) = if gap <= 0.0 {
+        // They overlap. Get apart soon, but not with a jump.
+        let away = nearing - apart / dt;
+        let same = if own.rank < other.rank { -1.0 } else { 1.0 };
+        let to = away.try_normalize().unwrap_or(Vec2::X * same);
+        (to, room / dt - away.length())
+    } else {
+        let off = nearing - apart / AHEAD;
+        let ahead = off.dot(apart);
+        if !aside && ahead < 0.0 && ahead * ahead > room * room * off.length_squared() {
+            let to = off.try_normalize().unwrap_or(Vec2::X);
+            (to, room / AHEAD - off.length())
+        } else {
+            // Past it on the side that is nearer, and on the right when it is
+            // straight ahead.
+            let leg = gap.sqrt();
+            let left = apart.perp_dot(off) > 1e-3 * room * off.length();
+            let hand = if left { 1.0 } else { -1.0 };
+            let along = (apart * leg + apart.perp() * room * hand) / apart.length_squared();
+            let to = along.perp() * hand;
+            (to, -nearing.dot(to))
+        }
+    };
+    let share = if gap <= 0.0 && helps {
+        // Those who touch have both gone too far.
+        0.5
+    } else if helps {
+        // Who is in front goes first, so that a queue gets through a door.
+        let toward = |plan: &Plan| plan.wanted.normalize_or_zero().dot(apart);
+        let behind = (toward(own) + toward(other)) / apart.length().max(1e-3);
+        let weight = |plan: &Plan| {
+            if plan.there {
+                // It only has to get back to its place.
+                plan.priority * 0.1
+            } else if own.priority == other.priority {
+                let along = plan.wanted.normalize_or_zero().dot(RIGHT_OF_WAY);
+                RANK.powf(plan.rank - 0.5) * SAME.powf(along)
+            } else {
+                plan.priority
+            }
+        };
+        let weight_of_other = weight(other) * FIRST.powf(behind);
+        weight_of_other / (weight(own) + weight_of_other)
+    } else {
+        1.0
+    };
+    Side {
+        to,
+        least: to.dot(own.before) + change * share,
     }
-    let speed = v.length_squared();
-    let root = nearing * nearing - speed * gap;
-    (root > 0.0).then(|| (nearing - root.sqrt()) / speed)
 }
 
 /// The velocity each should take. `open` tells whether the agent can go
 /// straight to a place.
-pub(super) fn steer(plans: &[Plan], open: impl Fn(usize, Vec2) -> bool) -> Vec<Vec2> {
+pub(super) fn steer(plans: &[Plan], dt: f32, open: impl Fn(usize, Vec2) -> bool) -> Vec<Vec2> {
     let reach = plans
         .iter()
         .map(|p| p.speed * AHEAD + p.radius)
@@ -56,76 +148,95 @@ pub(super) fn steer(plans: &[Plan], open: impl Fn(usize, Vec2) -> bool) -> Vec<V
     for (i, plan) in plans.iter().enumerate() {
         cells.entry(cell(plan.at)).or_default().push(i);
     }
-    let mut near = Vec::new();
+    let mut near: Vec<(f32, usize)> = Vec::new();
+    let mut sides = Vec::new();
+    let mut ways = Vec::new();
     (0..plans.len())
         .map(|i| {
             let own = &plans[i];
-            if !own.avoid || own.wanted == Vec2::ZERO {
+            if !own.avoid || !own.active {
                 return own.wanted;
             }
             near.clear();
             let (x, y) = cell(own.at);
             for (dx, dy) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (dx, dy))) {
                 let others = cells.get(&(x + dx, y + dy)).into_iter().flatten();
-                near.extend(others.copied().filter(|j| {
+                near.extend(others.filter_map(|j| {
                     let other = &plans[*j];
-                    let room = own.radius + other.radius + (own.speed + other.speed) * AHEAD;
-                    *j != i
-                        && (own.height - other.height).abs() < own.tall.max(other.tall)
-                        && own.at.distance_squared(other.at) < room * room
+                    let room = own.radius + other.radius;
+                    let far = own.at.distance_squared(other.at);
+                    let most = room + (own.speed + other.speed) * AHEAD;
+                    let beside = (own.height - other.height).abs() < own.tall.max(other.tall);
+                    (*j != i && beside && far < most * most).then_some((far, *j))
                 }));
             }
-            pick(own, near.iter().map(|j| &plans[*j]), |to| open(i, to))
+            if near.len() > HEEDED {
+                near.select_nth_unstable_by(HEEDED, |a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                near.truncate(HEEDED);
+            }
+            sides.clear();
+            sides.extend(near.iter().map(|(_, j)| give_way(own, &plans[*j], dt)));
+            pick(own, &sides, &mut ways, dt, |to| open(i, to))
         })
         .collect()
 }
 
-fn pick<'a>(
+/// The velocity nearest to the wanted one that is right for all `sides`, or
+/// wrong by as little as possible.
+fn pick(
     own: &Plan,
-    others: impl Iterator<Item = &'a Plan> + Clone,
+    sides: &[Side],
+    ways: &mut Vec<(f32, Vec2)>,
+    dt: f32,
     open: impl Fn(Vec2) -> bool,
 ) -> Vec2 {
-    let cost = |v: Vec2| {
-        let soonest = others
-            .clone()
-            .filter_map(|other| {
-                let nearing = if other.wanted == Vec2::ZERO {
-                    v
-                } else {
-                    // It will do its half of getting out of the way.
-                    v * 2.0 - own.before - other.before
-                };
-                touch(other.at - own.at, nearing, own.radius + other.radius)
-            })
-            .fold(f32::MAX, f32::min);
-        let danger = if soonest < AHEAD {
-            (AHEAD / (soonest + 0.1)).min(15.0) * 0.4
-        } else {
-            0.0
-        };
-        danger + v.distance(own.wanted) / own.speed.max(1e-3)
-    };
-    let alone = cost(own.wanted);
-    if alone <= 0.0 {
+    let miss = |v: Vec2| sides.iter().map(|side| side.miss(v)).fold(0.0, f32::max);
+    if miss(own.wanted) <= 1e-4 {
         return own.wanted;
     }
-    let way = own.wanted.normalize_or_zero();
-    let mut best = (alone, own.wanted);
-    for i in 0..32 {
-        // To the right first, so that two who meet both step to their right.
-        let turn = (i / 2 + 1) as f32 * if i % 2 == 0 { -1.0 } else { 1.0 };
-        let angle = turn * std::f32::consts::PI / 16.0;
-        let way = Vec2::from_angle(angle).rotate(way);
-        for part in [1.0, 0.5] {
-            let v = way * own.speed * part;
-            let cost = cost(v) + 0.01 * (i % 2) as f32;
-            if cost < best.0 - 1e-4 && open(own.at + way * (own.radius + own.speed * 0.2)) {
-                best = (cost, v);
+    ways.clear();
+    let mut add = |v: Vec2| {
+        let v = v.clamp_length_max(own.speed);
+        let miss = miss(v);
+        // It rather stops than brush against someone, but where it can't help it
+        // it pushes on.
+        let cost = v.distance(own.wanted) + miss * 4.0 + miss.min(own.speed * 0.1) * 45.0;
+        ways.push((cost, v));
+    };
+    add(own.wanted);
+    add(Vec2::ZERO);
+    for (i, side) in sides.iter().enumerate() {
+        // The best is on the edge of one of them, or where two meet.
+        add(own.wanted + side.to * side.miss(own.wanted));
+        let along = side.to.perp();
+        let rest = own.speed * own.speed - side.least * side.least;
+        if rest > 0.0 {
+            add(side.to * side.least + along * rest.sqrt());
+            add(side.to * side.least - along * rest.sqrt());
+        }
+        for other in &sides[..i] {
+            let turn = side.to.perp_dot(other.to);
+            if turn.abs() > 1e-3 {
+                let v = (side.to * other.least - other.to * side.least).perp() / turn;
+                if v.length_squared() <= own.speed * own.speed {
+                    add(v);
+                }
             }
         }
     }
-    let wait = cost(Vec2::ZERO);
-    if wait < best.0 { Vec2::ZERO } else { best.1 }
+    // For when there are walls.
+    let way = own.wanted.try_normalize().unwrap_or(Vec2::X);
+    for i in 0..16 {
+        let way = Vec2::from_angle(i as f32 * std::f32::consts::PI / 8.0).rotate(way);
+        add(way * own.speed);
+        add(way * own.speed * 0.4);
+    }
+    ways.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let look = (own.radius * 0.5 / own.speed.max(1e-3)).max(dt);
+    let free = ways
+        .iter()
+        .find(|(_, v)| *v == Vec2::ZERO || open(own.at + *v * look));
+    free.map_or(Vec2::ZERO, |(_, v)| *v)
 }
 
 #[cfg(test)]
@@ -142,15 +253,20 @@ mod tests {
             wanted: Vec2::new(wanted, 0.0),
             before: Vec2::new(wanted, 0.0),
             avoid: true,
+            priority: 1.0,
+            rank: 0.5,
+            held: false,
             active: true,
+            there: wanted == 0.0,
         }
     }
 
     #[test]
     fn those_who_meet_step_to_the_same_hand() {
         let plans = [plan(0.0, 2.0), plan(3.0, -2.0)];
-        let v = steer(&plans, |_, _| true);
-        assert!(v[0].y < -0.1 && v[1].y > 0.1, "{v:?}");
+        let v = steer(&plans, 0.05, |_, _| true);
+        assert!(v[0].y < 0.0 && v[1].y > 0.0, "{v:?}");
+        assert!(v[1].y - v[0].y > 0.5, "{v:?}");
         assert!(v[0].x > 0.0 && v[1].x < 0.0, "{v:?}");
     }
 
@@ -158,13 +274,60 @@ mod tests {
     fn nobody_in_the_way_changes_nothing() {
         let mut far = plan(0.5, 2.0);
         far.height = 3.0;
-        let v = steer(&[plan(0.0, 2.0), far, plan(-40.0, 2.0)], |_, _| true);
+        let v = steer(&[plan(0.0, 2.0), far, plan(-40.0, 2.0)], 0.05, |_, _| true);
         assert!(v.iter().all(|v| *v == Vec2::new(2.0, 0.0)), "{v:?}");
     }
 
     #[test]
+    fn who_matters_less_gives_way() {
+        let mut plans = [plan(0.0, 2.0), plan(3.0, -2.0)];
+        plans[0].priority = 50.0;
+        let v = steer(&plans, 0.05, |_, _| true);
+        let aside: Vec<f32> = v.iter().map(|v| v.y.abs()).collect();
+        assert!(aside[0] < 0.05 && aside[1] > 0.3, "{v:?}");
+        // One that has to get nowhere steps out of the way.
+        let v = steer(&[plan(0.0, 2.0), plan(1.5, 0.0)], 0.05, |_, _| true);
+        assert!(v[1].length() > 0.3, "{v:?}");
+        // One that no one steers doesn't.
+        let mut still = plan(1.5, 0.0);
+        (still.active, still.held) = (false, true);
+        let v = steer(&[plan(0.0, 2.0), still], 0.05, |_, _| true);
+        assert!(v[1] == Vec2::ZERO && v[0].y.abs() > 0.3, "{v:?}");
+    }
+
+    /// Ten on each side of a door that is wide enough for one.
+    #[cfg(feature = "crowd3d")]
+    #[test]
+    fn a_crowd_gets_through_a_door_both_ways() {
+        use super::super::Status;
+        use super::super::level::{Level, RADIUS};
+        let mut level = Level::new(60.0);
+        for side in [1.0, -1.0] {
+            level.block(Vec2::new(0.0, side * 10.7), Vec2::new(0.25, 10.0));
+        }
+        for i in 0..20 {
+            let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let row = Vec2::new((i / 10) as f32, (i / 2 % 5) as f32 - 2.0) * 1.7;
+            let at = Vec2::new((4.0 + row.x) * side, row.y);
+            level.agent(at, at * Vec2::new(-1.0, 1.0));
+            level.agents[i].can.avoid = true;
+        }
+        let mut deepest = 0.0f32;
+        for _ in 0..1200 {
+            level.tick();
+            for (i, j) in (0..20).flat_map(|i| (0..i).map(move |j| (i, j))) {
+                deepest = deepest.max(2.0 * RADIUS - level.at(i).distance(level.at(j)));
+            }
+        }
+        let there = level.status.iter().filter(|s| **s == Status::Arrived);
+        assert_eq!(there.count(), 20);
+        // They press on where it is narrow, but nobody walks through anyone.
+        assert!(deepest < RADIUS * 0.6, "{deepest}");
+    }
+
+    #[test]
     fn it_waits_where_there_is_no_way_past() {
-        let v = steer(&[plan(0.0, 2.0), plan(1.05, 0.0)], |_, _| false);
+        let v = steer(&[plan(0.0, 2.0), plan(1.05, 0.0)], 0.05, |_, _| false);
         assert_eq!(v[0], Vec2::ZERO);
     }
 }

@@ -54,3 +54,8 @@ path = "examples/nav_benchmark.rs"
 name = "crowd_benchmark"
 path = "examples/crowd_benchmark.rs"
 required-features = ["crowd3d", "navmesh"]
+
+[[example]]
+name = "crowd_meetings"
+path = "examples/crowd_meetings.rs"
+required-features = ["crowd3d"]

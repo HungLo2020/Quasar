@@ -16,6 +16,7 @@ cargo run --release -p courtyard-editor          # the same yard in the editor
 | E, near the lever at the gate | open and shut the gate |
 | X | go limp, and get up again |
 | M | change between the blend and motion matching |
+| C | 24 visitors go in and out through the gate |
 
 `--from` starts at the `stairs`, the `lever` or the `guard`.
 
@@ -43,6 +44,9 @@ What to look at:
   over the ledge and through the gate. The one at the gate `waits`, so the guard
   stops there until `open_gate` has opened it. In the editor, select the guard and press
   **Show walkable**.
+* **A crowd.** C calls twelve visitors outside and twelve inside, who change
+  places. They get past each other in the gate, around the hero, who has an `Agent`
+  without a target, and make way for the guard, whose `priority` is higher.
 * **Falling.** `Ragdoll` in the scene lists the bodies of both figures. X lets
   the hero fall, also in the middle of a run or down the stairs. Run into the
   guard to throw them over.

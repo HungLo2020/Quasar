@@ -149,6 +149,9 @@ pub struct Abilities {
     pub stop_distance: f32,
     /// Go around other agents.
     pub avoid: bool,
+    /// Who gives way when agents meet: those with less of it do, by as much as
+    /// they have less. From 0.01 to 100.
+    pub priority: f32,
     /// The kinds of [`Link`]s it can take, a bit for each. It takes those
     /// without a kind anyway.
     pub links: u32,
@@ -168,6 +171,7 @@ impl Default for Abilities {
             climb: 0.0,
             stop_distance: 0.5,
             avoid: true,
+            priority: 1.0,
             links: 0,
         }
     }
@@ -321,6 +325,8 @@ pub struct Crowd<K> {
     changes: Changes,
     tick: u64,
     walkers: BTreeMap<K, Walker>,
+    /// The rank of the newest one.
+    known: f32,
     /// For agents in worlds seen from the side, by [`side::Able::key`].
     #[cfg(feature = "crowd2d")]
     sides: HashMap<side::AbleKey, Arc<side::Side>>,
@@ -350,6 +356,7 @@ impl<K> Default for Crowd<K> {
             changes: Changes::default(),
             tick: 0,
             walkers: BTreeMap::new(),
+            known: 0.0,
             #[cfg(feature = "crowd2d")]
             sides: HashMap::new(),
             #[cfg(feature = "crowd2d")]
@@ -380,6 +387,8 @@ struct Walker {
     /// It is somewhere no way leads from.
     lost: bool,
     arrived: bool,
+    /// It had arrived, and may have been pushed away since.
+    been: bool,
     /// How high its origin is above the ground.
     lift: Option<f32>,
     velocity: Vec2,
@@ -390,6 +399,13 @@ struct Walker {
     /// The kinds of links it could take when it looked for its route.
     links: u32,
     on: Option<On>,
+    /// Which of two that are in each other's way gives way more, from 0 to 1.
+    /// If all did the same, some would stand before each other forever.
+    rank: f32,
+    /// Where it was in the last tick, on the ground plane.
+    was: Option<Vec2>,
+    /// For how many seconds it has not moved though it was told to.
+    stood: f32,
 }
 
 /// An agent on a link.
@@ -757,7 +773,14 @@ impl<K: Copy + Ord> Crowd<K> {
                 return told;
             };
             let (tick, flat) = (self.tick, self.flat);
-            let walker = self.walkers.entry(mover.id).or_default();
+            let walker = self.walkers.entry(mover.id).or_insert_with(|| {
+                // Spreads them evenly.
+                self.known = (self.known + 0.618_034).fract();
+                Walker {
+                    rank: self.known,
+                    ..Default::default()
+                }
+            });
             walker.map = mover.fit.key();
             walker.take_route(mover, tick, settings, flat, dt);
             walker.look_for_route(mover, &map, tick, &self.changes, settings, jobs);
@@ -765,7 +788,7 @@ impl<K: Copy + Ord> Crowd<K> {
             maps.push(map);
         }
         let flat = self.flat;
-        let velocities = avoid::steer(&plans, |i, to| {
+        let velocities = avoid::steer(&plans, dt, |i, to| {
             let at = movers[i].at;
             maps[i].open(at, raise(flat, to.to_array(), at.y))
         });
@@ -892,7 +915,8 @@ impl Walker {
         self.lost = route.is_none();
         self.next = 1;
         // It may have been sent elsewhere since; then it looks again soon.
-        self.arrived &= goal.distance(search.goal) <= mover.can.stop_distance;
+        let same = goal.distance(search.goal) <= mover.can.stop_distance;
+        (self.arrived, self.been) = (self.arrived && same, self.been && same);
         self.route = route;
         let Some(route) = &self.route else {
             return;
@@ -934,6 +958,8 @@ impl Walker {
             // Forget everything but that it may have to be stopped.
             *self = Self {
                 driven: self.driven,
+                rank: self.rank,
+                was: self.was,
                 ..Self::default()
             };
             return;
@@ -957,6 +983,8 @@ impl Walker {
         let every = every(settings);
         let since = self.asked.map_or(u64::MAX, |asked| tick - asked);
         let moved = goal.distance(self.goal);
+        // Only pushed off its way, which is still right.
+        let mut pushed = false;
         let wanted = match &self.route {
             None => true,
             Some(route) if self.arrived && route.reached => self.is_left(mover, goal, map.cell),
@@ -973,9 +1001,10 @@ impl Walker {
                     let ends = from.copied().zip(route.points.get(self.next).copied());
                     ends.is_some_and(|(a, b)| strayed(a, b) && !map.open(mover.at, b))
                 };
-                self.news.is_due(since, every)
-                    || moved > map.cell.max(far)
-                    || (since >= every && since.is_multiple_of(every) && blocked())
+                let other = self.news.is_due(since, every) || moved > map.cell.max(far);
+                let off = !other && since >= every && since.is_multiple_of(every) && blocked();
+                pushed = off && self.news == News::None;
+                other || off
             }
         };
         // Soon enough that it need not stand and wait where its way ends.
@@ -997,7 +1026,17 @@ impl Walker {
         self.asked = Some(tick);
         let (from, most, map) = (mover.at, settings.search_limit as usize, map.clone());
         let kinds = self.links;
-        let job = jobs.spawn(move |_| Ok::<_, JobError>(map.route(from, goal, most, kinds)));
+        let rest = self.route.as_ref().filter(|_| pushed && !ends);
+        let rest = rest.map(|route| route.after(self.next));
+        // What it goes back to leads where it wanted to go then.
+        let goal = if rest.is_some() { self.goal } else { goal };
+        let job = jobs.spawn(move |_| {
+            let back = rest.and_then(|rest| {
+                let back = map.route(from, rest.points[0], most, kinds)?;
+                back.reached.then(|| back.and(rest))
+            });
+            Ok::<_, JobError>(back.or_else(|| map.route(from, goal, most, kinds)))
+        });
         if jobs.is_manual() {
             jobs.run_all();
         }
@@ -1104,6 +1143,20 @@ impl Walker {
         let flat = map.flat;
         let (at, height) = flatten(flat, mover.at);
         let at = Vec2::from_array(at);
+        // How fast it really is. What is faster than that was put somewhere else.
+        let by = self.was.map_or(Vec2::ZERO, |was| at - was);
+        let most = 10.0 * dt * mover.can.speed.abs().max(1.0);
+        let walks = by.length() <= most && dt > 0.0;
+        let walked = if walks { by / dt } else { Vec2::ZERO };
+        let told = if mover.goal.is_some() {
+            self.velocity
+        } else {
+            walked
+        };
+        // The game may let it stand though it has somewhere to go.
+        let stands = walked.length() < told.length() * 0.2 && told.length() > mover.can.speed * 0.2;
+        self.stood = if stands { self.stood + dt } else { 0.0 };
+        let held = mover.goal.is_none() || self.stood > 0.5;
         let mut plan = avoid::Plan {
             at,
             height,
@@ -1111,10 +1164,15 @@ impl Walker {
             radius: mover.fit.radius,
             speed: mover.can.speed.max(0.0),
             wanted: Vec2::ZERO,
-            before: self.velocity,
+            before: told,
             avoid: mover.can.avoid,
+            held,
+            priority: mover.can.priority.clamp(0.01, 100.0),
+            rank: self.rank,
             active: mover.goal.is_some(),
+            there: false,
         };
+        self.was = Some(at);
         if !plan.speed.is_finite() {
             plan.speed = 0.0;
         }
@@ -1127,6 +1185,23 @@ impl Walker {
         let point = |i: usize| Vec2::from_array(flatten(flat, route.points[i]).0);
         let last = route.points.len() - 1;
         let step = plan.speed * dt;
+        // Not everyone has to go over the same corner: who was pushed off the way
+        // goes on from there.
+        let round = |i: usize| {
+            i < last
+                && i > 0
+                && off_line(at, point(i - 1), point(i)) > map.cell * 0.5
+                && route
+                    .links
+                    .iter()
+                    .all(|ride| ride.at != i && ride.at + 1 != i)
+                && at.distance(point(i)) < plan.speed + plan.radius
+                && map.ground(mover.at).is_some()
+                && map.open(mover.at, route.points[i + 1])
+        };
+        if round(self.next) {
+            self.next += 1;
+        }
         let ride = loop {
             let ride = route.links.iter().find(|ride| ride.at >= self.next);
             let there = at.distance(point(self.next)) <= step.max(plan.radius * 0.25);
@@ -1166,13 +1241,17 @@ impl Walker {
             Some(_) => f32::INFINITY,
             None => left - stop.max(plan.radius * 0.02),
         };
+        self.been |= away <= 0.0;
+        plan.there = self.been && away <= plan.radius * 2.0;
         if self.arrived && away <= plan.radius * 0.5 {
             return plan;
         }
         self.arrived = away <= 0.0;
         if !self.arrived && dt > 0.0 {
             let way = (point(self.next) - at).normalize_or_zero();
-            plan.wanted = way * plan.speed.min(away.max(plan.radius * 0.02) / dt);
+            // Well into where it has to be, for those who can't take tiny steps.
+            let least = stop.min(plan.radius * 0.5).max(plan.radius * 0.02);
+            plan.wanted = way * plan.speed.min(away.max(least) / dt);
         }
         plan
     }
