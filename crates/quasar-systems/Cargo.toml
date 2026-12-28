@@ -60,6 +60,8 @@ voxel = [
 voxel-tools = ["voxel", "dep:quasar-scene", "dep:quasar-tools", "dep:serde_json"]
 # `Agent`: finds its way between the colliders. Needs one of the physics parts.
 navigation = ["dep:quasar-nav", "quasar-nav/navmesh", "quasar-nav/serde", "dep:quasar-math", "physics"]
+# `BehaviourTree`: what characters do, from files.
+behaviour-trees = ["dep:quasar-decide", "dep:serde", "dep:serde_json"]
 # `Particles`: smoke, sparks and rain.
 particles = ["dep:quasar-particles"]
 # `Sprite`s from a sheet, their `Animation`, and `FollowCamera`.
@@ -115,6 +117,7 @@ quasar-jobs = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-physics = { workspace = true, optional = true, features = ["dynamics", "events"] }
 quasar-net = { workspace = true, optional = true }
+quasar-decide = { workspace = true, optional = true }
 quasar-nav = { workspace = true, optional = true }
 quasar-outdoors = { workspace = true, optional = true }
 quasar-particles = { workspace = true, optional = true }
@@ -212,6 +215,10 @@ required-features = ["save-tools", "tilemap", "voxel"]
 [[test]]
 name = "far"
 required-features = ["navigation", "particles", "physics-3d", "save-tools", "voxel"]
+
+[[test]]
+name = "behaviour_trees"
+required-features = ["behaviour-trees"]
 
 [[test]]
 name = "property_clips"

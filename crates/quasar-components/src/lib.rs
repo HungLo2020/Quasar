@@ -9,6 +9,8 @@
 //! * [`level_order`]: the entities of each level in the order they came to it.
 //! * [`behaviour`]: small things that objects do, one entity after the
 //!   other, in an exact order.
+//! * [`behaviour_tree`]: what a character does, from a file (`BehaviourTree`),
+//!   run by `quasar-systems`.
 //! * [`motion`]: what ticks move is drawn smoothly between them.
 //! * [`multiplayer`]: what everyone in a game sees (`Shared`), and whose it
 //!   is (`EachPlayer`, `Owner`), acted on by `quasar-systems`.
@@ -82,6 +84,7 @@ use is_like;
 pub mod animator;
 pub mod assets;
 pub mod behaviour;
+pub mod behaviour_tree;
 pub mod bones;
 pub mod follow;
 pub mod hidden;
@@ -120,6 +123,7 @@ pub use assets::{AssetRoot, Preloads};
 pub use behaviour::{
     BehaviourAppExt, BehaviourCost, BehaviourInfo, BehaviourSystems, Behaviours, Dice, Turn, Turns,
 };
+pub use behaviour_tree::BehaviourTree;
 pub use bones::{
     BoneChange, BoneLimit, LimbOf, Limbs, Limp, MovesBone, Ragdoll, RagdollPart, RootMotion,
     RootMoved, RootMoves,
@@ -227,6 +231,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<AnimationLayers>()
             .register_component::<AnimationEvents>()
             .with_default::<AnimationEvents>()
+            .register_component::<BehaviourTree>()
+            .with_default::<BehaviourTree>()
             .register_component::<PropertyClips>()
             .with_default::<PropertyClips>()
             .register_component::<OnBone>()

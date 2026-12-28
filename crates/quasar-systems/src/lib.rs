@@ -31,11 +31,14 @@
 
 #[cfg(feature = "sprites")]
 pub mod animator;
+#[cfg(feature = "behaviour-trees")]
+pub mod behaviour_trees;
 #[cfg(feature = "terrain")]
 mod changes;
 #[cfg(feature = "content")]
 pub mod content;
 #[cfg(any(
+    feature = "behaviour-trees",
     feature = "particles",
     feature = "sprites",
     feature = "terrain",

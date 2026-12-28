@@ -3,8 +3,9 @@
 //! Most of it is in files: `scenes/yard.scene.json` has the yard and what the
 //! figures do with their bones, `assets/gate.clips.json` opens the gate, and
 //! `assets/figures/guard.model.json` lets the guard, who has no clips, use
-//! those of the hero. The code here turns keys into speeds, puts feet on the
-//! ground and hands on the lever, and sends the guard on their round.
+//! those of the hero, whose behaviour is in `assets/figures/guard.tree.json`.
+//! The code here turns keys into speeds, puts feet on the ground and hands on
+//! the lever.
 use quasar::components::MovesBone;
 use quasar::input::{Button, GamepadAxis, MouseButton};
 use quasar::math::{Quat, Vec3};
@@ -14,26 +15,15 @@ use quasar::systems::physics::PhysicsSystems;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+mod guard;
+pub use guard::Guard;
+
 /// Who the keys move.
 #[derive(Component, Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Hero {
     /// Seconds since the lever was taken hold of, while it is held.
     pub pulling: Option<f32>,
-}
-
-/// Walks from one place to the next one they can get to, and greets who comes close.
-#[derive(Component, Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Guard {
-    pub round: Vec<[f32; 3]>,
-    /// Which place of the round is next.
-    pub next: usize,
-    /// How long to stay where they are, in seconds.
-    pub wait: f32,
-    pub greeted: bool,
-    /// How long they stay down after someone ran into them, in seconds.
-    pub down: f32,
 }
 
 /// How many visitors come.
@@ -81,20 +71,29 @@ impl Plugin for Courtyard {
             .add_plugins((
                 PhysicsPlugin::three_d(),
                 NavigationPlugin,
+                BehaviourTreePlugin,
+                guard::GuardPlugin,
                 StandardRenderPlugin::default(),
             ))
             .add_systems(Frame, look)
             .add_systems(
                 FixedTick,
-                (walk, patrol, call_visitors, visit, pull, tumble, open_gate).chain(),
+                (
+                    walk,
+                    guard::walk,
+                    call_visitors,
+                    visit,
+                    pull,
+                    tumble,
+                    open_gate,
+                )
+                    .chain(),
             )
             .add_systems(PostTick, (stand, watch).after(PhysicsSystems));
         app.world_mut()
             .resource_mut::<TypeRegistry>()
             .register_component::<Hero>()
             .with_default::<Hero>()
-            .register_component::<Guard>()
-            .with_default::<Guard>()
             .register_component::<Feet>()
             .with_default::<Feet>();
     }
@@ -261,65 +260,6 @@ fn walk(
             }
             aim(&mut animator, Vec3::Z * way.length() * fast, seconds);
         }
-    }
-}
-
-/// `FixedTick`: the guard's round, and waving to the hero once they are close.
-/// [`Agent`] finds the way. What it wants to do only steers the clips, which do
-/// the walking.
-#[allow(clippy::type_complexity)]
-fn patrol(
-    clock: Res<Clock>,
-    heroes: Query<&Transform, (With<Hero>, Without<Guard>)>,
-    mut guards: Query<(
-        &mut Guard,
-        &mut Transform,
-        &mut Animator,
-        &mut AnimationLayers,
-        &mut Agent,
-        &AgentState,
-    )>,
-) {
-    let seconds = clock.step_duration().as_secs_f32();
-    for (mut guard, mut at, mut animator, mut layers, mut agent, state) in &mut guards {
-        let near = heroes
-            .iter()
-            .map(|hero| hero.translation - at.translation)
-            .find(|way| way.length() < 3.5);
-        if let Some(way) = near {
-            face(&mut at, way.with_y(0.0), seconds * 0.4);
-            aim(&mut animator, Vec3::ZERO, seconds);
-            if !guard.greeted {
-                guard.greeted = true;
-                layers.play_once("r_collar", "Wave");
-            }
-            continue;
-        }
-        guard.greeted = false;
-        guard.wait -= seconds;
-        if guard.wait > 0.0 {
-            aim(&mut animator, Vec3::ZERO, seconds);
-            continue;
-        }
-        let Some(goal) = guard.round.get(guard.next) else {
-            continue;
-        };
-        let goal = Vec3::from_array(*goal);
-        agent.go_to(goal);
-        // As near as they get, if something is in the way.
-        let done = match state.status {
-            AgentStatus::Arrived => true,
-            AgentStatus::Unreachable => state.velocity == Vec3::ZERO,
-            _ => false,
-        };
-        if done && state.goal == goal {
-            guard.next = (guard.next + 1) % guard.round.len();
-            guard.wait = 2.0;
-        }
-        if state.velocity != Vec3::ZERO {
-            face(&mut at, state.velocity, seconds * 0.5);
-        }
-        aim(&mut animator, Vec3::Z * state.velocity.length(), seconds);
     }
 }
 

@@ -12,6 +12,7 @@
 //! | `voxel` | `voxel::VoxelPlugin` | block worlds (`VoxelWorld`) and `quasar-voxel-world` structures (`.structure.json`): place, remove, fill, sculpt, copy, stamp |
 //! | `terrain` | `terrain::TerrainPlugin` | landscapes (`Terrain`) and what grows on them (`Foliage`): sculpt, paint, cut holes, sow, clear |
 //! | `navigation` | `navigation::NavigationPlugin` | nothing: it shows where an `Agent` can walk and its ways, and writes navigation meshes |
+//! | `behaviour-trees` | `trees::TreesPlugin` | behaviour trees (`.tree.json`): their nodes, and what everyone is doing in the running game |
 //! | `animation` | `timeline::TimelinePlugin` | clips that change any field over time (`.clips.json`): tracks, keys, curves and markers, shown in the viewport |
 //!
 //! Each is an ordinary [`crate::EditorPlugin`]: named actions with schemas,
@@ -52,6 +53,8 @@ pub mod terrain;
 pub mod tilemap;
 #[cfg(feature = "animation")]
 pub mod timeline;
+#[cfg(feature = "behaviour-trees")]
+pub mod trees;
 #[cfg(feature = "voxel")]
 pub mod voxel;
 
@@ -89,6 +92,10 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
     #[cfg(feature = "navigation")]
     if editor.extension::<GameApp>().is_some() && editor.schema().known("Agent") {
         editor.add_plugin(navigation::NavigationPlugin)?;
+    }
+    #[cfg(feature = "behaviour-trees")]
+    if editor.schema().known("BehaviourTree") {
+        editor.add_plugin(trees::TreesPlugin)?;
     }
     #[cfg(feature = "animation")]
     editor.add_plugin(timeline::TimelinePlugin)?;

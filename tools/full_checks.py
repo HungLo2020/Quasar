@@ -203,6 +203,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-animation --all-features
                     cargo test --locked -p quasar-nav
                     cargo test --locked -p quasar-nav --all-features
+                    cargo test --locked -p quasar-decide
                     cargo test --locked -p quasar-ui
                     cargo test --locked -p quasar-ui --no-default-features
                     cargo test --locked -p quasar-ui --all-features
@@ -599,7 +600,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                 "Test and lint the game systems",
                 """
                     cargo test --locked -p quasar-systems --all-features
-                    for f in physics-2d physics-3d vehicles physics-2d,navigation physics-3d,navigation tilemap tilemap,liquid physics-2d,tilemap sprites particles scenes scene-tools saves save-tools saves,voxel saves,tilemap content content-tools content,voxel content,saves multiplayer multiplayer-tools multiplayer,voxel multiplayer,tilemap multiplayer,terrain sprites sound sound-device ui voxel voxel-tools; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
+                    for f in physics-2d physics-3d vehicles physics-2d,navigation physics-3d,navigation tilemap tilemap,liquid physics-2d,tilemap sprites particles scenes scene-tools saves save-tools saves,voxel saves,tilemap content content-tools content,voxel content,saves multiplayer multiplayer-tools multiplayer,voxel multiplayer,tilemap multiplayer,terrain sprites sound sound-device ui voxel voxel-tools behaviour-trees; do cargo clippy --locked -p quasar-systems --all-targets --features $f -- -D warnings || exit 1; done
                     cargo run --locked --release -p quasar-memory --example memory_benchmark -- --quick
                     cargo run --locked --release -p quasar-world --example graph_benchmark -- --check
                     cargo run --locked --release -p quasar-components --example behaviour_benchmark -- --check
@@ -655,7 +656,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
             ),
             named(
                 "Check the umbrella crate's features one at a time",
-                "for f in core math input window app jobs sim config storage desktop-services icons pictures jpeg webp gif bmp document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation vehicles animation nav text system-fonts text-view text-view,ui,render-2d ui game-ui audio mp3 flac aac sound net http gal frame render-2d render-3d tilemap particles lights-2d terrain sky water voxel voxel-mesh voxel-bevel voxel-view render-voxel tools reflect scene components systems world voxel-world render-graph render render,terrain render,sky render,water render,tilemap render,particles render,lights-2d render,tilemap,liquid render,spirv replicate streams tls websocket editor editor-gui editor-tools memory test check check,voxel-world; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
+                "for f in core math input window app jobs sim config storage desktop-services icons pictures jpeg webp gif bmp document syntax syntax-grammars lsp terminal process assets diagnostics profile spatial physics physics-2d physics-3d physics-2d,navigation vehicles animation nav decide behaviour-trees text system-fonts text-view text-view,ui,render-2d ui game-ui audio mp3 flac aac sound net http gal frame render-2d render-3d tilemap particles lights-2d terrain sky water voxel voxel-mesh voxel-bevel voxel-view render-voxel tools reflect scene components systems world voxel-world render-graph render render,terrain render,sky render,water render,tilemap render,particles render,lights-2d render,tilemap,liquid render,spirv replicate streams tls websocket editor editor-gui editor-tools memory test check check,voxel-world; do cargo check --locked -p quasar --no-default-features --features $f || exit 1; done",
                 1.5,
             ),
             named(

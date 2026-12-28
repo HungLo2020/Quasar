@@ -406,6 +406,14 @@ a click shows the path there. A **Way across** is a
 [link](nav.md#ledges-ladders-doors-and-portals) over a gap or through a door:
 press **Set the end** and click where it leads. Comes with the `navigation` feature.
 
+### What characters do
+
+Double-click a `.tree.json` to edit a [behaviour
+tree](behaviour-trees.md#in-the-editor) in the **Behaviour** panel, with the
+actions and facts of your game. While the game plays, the panel shows what the
+selected character is doing and how its choices score. Comes with the
+`behaviour-trees` feature.
+
 ### Block worlds, landscapes and content
 
 The editor has tools for other kinds of worlds:

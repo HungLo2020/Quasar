@@ -1,0 +1,28 @@
+{"kind": "selector", "of": [
+   {"kind": "when", "if": [{"fact": "HeroDistance", "below": 3.5}], "then": {"kind": "do", "action": "Greet"}},
+   {"kind": "sequence", "of": [
+      {"kind": "utility", "sticks": 0.25, "of": [
+         {"score": [
+            {"fact": {"Unseen": {"place": "terrace"}}, "from": 0, "to": 60},
+            {"fact": {"Distance": {"place": "terrace"}}, "from": 40, "to": 0}
+          ],
+          "then": {"kind": "do", "action": {"GoTo": {"place": "terrace"}}}},
+         {"score": [
+            {"fact": {"Unseen": {"place": "outside"}}, "from": 0, "to": 60},
+            {"fact": {"Distance": {"place": "outside"}}, "from": 40, "to": 0}
+          ],
+          "then": {"kind": "do", "action": {"GoTo": {"place": "outside"}}}},
+         {"score": [
+            {"fact": {"Unseen": {"place": "garden"}}, "from": 0, "to": 60},
+            {"fact": {"Distance": {"place": "garden"}}, "from": 40, "to": 0}
+          ],
+          "then": {"kind": "do", "action": {"GoTo": {"place": "garden"}}}},
+         {"score": [
+            {"fact": {"Unseen": {"place": "corner"}}, "from": 0, "to": 60},
+            {"fact": {"Distance": {"place": "corner"}}, "from": 40, "to": 0}
+          ],
+          "then": {"kind": "do", "action": {"GoTo": {"place": "corner"}}}}
+       ]},
+      {"kind": "wait", "seconds": 2}
+    ]}
+ ]}

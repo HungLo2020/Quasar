@@ -53,6 +53,10 @@ parallel with others.
 
 All behaviours run on one thread.
 
+For a character who has to choose between many things, use a
+[behaviour tree](behaviour-trees.md). It is a file that says which of your
+actions comes first and what may interrupt it.
+
 ## Order
 
 Behaviours run in `FixedTick`, one entity at a time. An entity runs all of its

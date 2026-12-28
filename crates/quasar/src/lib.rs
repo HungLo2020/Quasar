@@ -41,6 +41,8 @@ pub use quasar_components as components;
 pub use quasar_config as config;
 #[cfg(feature = "core")]
 pub use quasar_core as core;
+#[cfg(feature = "decide")]
+pub use quasar_decide as decide;
 #[cfg(feature = "desktop-services")]
 pub use quasar_desktop as desktop_services;
 #[cfg(feature = "diagnostics")]
@@ -143,6 +145,8 @@ pub use vulkanic_gal as gal;
 /// The runtime prelude (which includes the ECS prelude), plus the tools and
 /// test harness when enabled.
 pub mod prelude {
+    #[cfg(feature = "behaviour-trees")]
+    pub use quasar_components::BehaviourTree;
     #[cfg(feature = "property-clips")]
     pub use quasar_components::PropertyClips;
     #[cfg(any(feature = "render", feature = "sprites"))]
@@ -204,6 +208,11 @@ pub mod prelude {
     #[cfg(feature = "render")]
     pub use quasar_render_standard::StandardRenderPlugin;
     pub use quasar_runtime::prelude::*;
+    #[cfg(feature = "behaviour-trees")]
+    pub use quasar_systems::behaviour_trees::{
+        Act, BehaviourTreeAppExt, BehaviourTreePlugin, BehaviourTreeState, BehaviourTrees, Fact,
+        Outcome,
+    };
     #[cfg(feature = "content")]
     pub use quasar_systems::content::{Content, ContentPlugin};
     #[cfg(feature = "terrain")]

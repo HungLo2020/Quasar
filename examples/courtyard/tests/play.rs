@@ -177,22 +177,29 @@ fn the_hand_stays_on_the_lever_that_opens_the_gate() {
 
 #[test]
 fn the_guard_walks_their_round_and_waves() {
-    let mut game = Game::new("stairs");
+    let mut game = Game::new("lever");
     let guard = |game: &mut Game| {
         let world = game.0.world_mut();
         let mut guards = world.query::<(&Guard, &Transform, &AnimationLayers)>();
         let (guard, at, layers) = guards.single(world).unwrap();
-        (guard.next, at.translation, layers.is_playing("r_collar"))
+        (
+            guard.seen.len(),
+            at.translation,
+            layers.is_playing("r_collar"),
+        )
     };
+    let stand = |game: &mut Game, at: Vec3| {
+        let world = game.0.world_mut();
+        let mut heroes = world.query_filtered::<&mut Transform, With<Hero>>();
+        heroes.single_mut(world).unwrap().translation = at;
+    };
+    stand(&mut game, Vec3::new(7.0, 0.0, 8.0));
     let before = guard(&mut game);
-    // They have the gate opened first, which takes a while.
-    game.seconds(14.0);
+    game.seconds(11.0);
     let after = guard(&mut game);
-    assert!(before.0 != after.0 && before.1.distance(after.1) > 2.0);
+    assert!(before.0 < after.0 && before.1.distance(after.1) > 2.0);
     assert!(!after.2);
-    let world = game.0.world_mut();
-    let mut heroes = world.query_filtered::<&mut Transform, With<Hero>>();
-    heroes.single_mut(world).unwrap().translation = after.1 + Vec3::Z * 2.0;
+    stand(&mut game, after.1 + Vec3::Z * 2.0);
     game.ticks(5);
     assert!(guard(&mut game).2);
 }

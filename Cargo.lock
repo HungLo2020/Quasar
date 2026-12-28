@@ -4012,6 +4012,7 @@ dependencies = [
  "quasar-components",
  "quasar-config",
  "quasar-core",
+ "quasar-decide",
  "quasar-desktop",
  "quasar-diagnostics",
  "quasar-document",
@@ -4161,6 +4162,14 @@ name = "quasar-core"
 version = "0.2.173"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "quasar-decide"
+version = "0.2.173"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4658,6 +4667,7 @@ dependencies = [
  "quasar-components",
  "quasar-config",
  "quasar-core",
+ "quasar-decide",
  "quasar-ecs",
  "quasar-input",
  "quasar-jobs",

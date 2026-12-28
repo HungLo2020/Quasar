@@ -914,6 +914,7 @@ pub(super) fn file_fits(address: &str, path: &str) -> bool {
             "Sound" => sound(),
             "Particles" => ends(&[".particles.json"]),
             "PropertyClips" => ends(&[crate::assets::CLIPS]),
+            "BehaviourTree" => ends(&[".tree.json"]),
             "Material" => ends(&[".material.json"]),
             _ => !is_picture(path) && !sound(),
         },

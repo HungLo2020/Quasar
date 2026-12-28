@@ -42,6 +42,7 @@ use std::collections::BTreeMap;
 
 mod add;
 mod assets;
+mod branches;
 mod command;
 mod copies;
 mod dialogs;
@@ -241,6 +242,8 @@ struct Parts {
     films: Vec<Film>,
     /// The timeline of a plugin's panel.
     lanes: Option<timeline::Lanes>,
+    /// The tree of a plugin's panel.
+    branches: Option<branches::Branches>,
     /// How wide the panel is that is being built, in units.
     width: f32,
 }
@@ -507,6 +510,7 @@ impl Workbench {
             Some(Drag::Rows(drag)) if drag.active() => return CursorHint::Grabbing,
             Some(
                 Drag::Keys(_)
+                | Drag::Branch(_)
                 | Drag::Rows(_)
                 | Drag::Asset { .. }
                 | Drag::Box { .. }
@@ -779,7 +783,7 @@ impl Workbench {
                 self.assets_dirty = true;
                 self.show_panel(editor, "Timeline");
             }
-            "asset.sheet" | "tilemap.new" | "particles.new" | "material.new" => {
+            "asset.sheet" | "tilemap.new" | "particles.new" | "material.new" | "tree.new" => {
                 self.assets_dirty = true;
                 // A new map is there to be painted.
                 let open = match request.action.as_str() {
@@ -1252,7 +1256,7 @@ impl Workbench {
             return;
         }
         let used = self.inspector_event(editor, event) || self.form_event(editor, event);
-        if used || self.lanes_event(editor, event) {
+        if used || self.lanes_event(editor, event) || self.branches_event(editor, event) {
             return;
         }
         let p = &self.parts;

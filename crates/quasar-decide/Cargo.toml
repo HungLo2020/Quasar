@@ -1,0 +1,18 @@
+[package]
+name = "quasar-decide"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Behaviour trees and utility scoring: what a computer-controlled character does next."
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[[example]]
+name = "decide_benchmark"
+path = "examples/decide_benchmark.rs"

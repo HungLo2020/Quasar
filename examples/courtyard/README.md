@@ -44,6 +44,12 @@ What to look at:
   over the ledge and through the gate. The one at the gate `waits`, so the guard
   stops there until `open_gate` has opened it. In the editor, select the guard and press
   **Show walkable**.
+* **What the guard does.** [guard.tree.json](assets/figures/guard.tree.json) is
+  their [behaviour tree](../../docs/behaviour-trees.md): wave to the hero if they
+  are close, and otherwise walk to one of four posts. Each post is scored by how
+  long the guard hasn't been there and how near it is.
+  [guard.rs](src/guard.rs) has what they can do and know. In the editor, select the
+  guard, press **Edit tree** and then **Play** to see the scores change.
 * **A crowd.** C calls twelve visitors outside and twelve inside, who change
   places. They get past each other in the gate, around the hero, who has an `Agent`
   without a target, and make way for the guard, whose `priority` is higher.
@@ -57,8 +63,8 @@ What is a file and what is code:
   blends, the motion matching and what moves their bones.
 * [assets](assets): the gate's clips, and the figures and paving, which
   [generate.py](assets/generate.py) makes.
-* [src/lib.rs](src/lib.rs): the keys, the feet, the lever, who falls, and the guard's
-  round.
+* [src/lib.rs](src/lib.rs): the keys, the feet, the lever and who falls.
+* [src/guard.rs](src/guard.rs): the guard's actions and facts.
 * [editor](editor): the editor for this game. It is never part of the game.
 
 ```sh
@@ -66,5 +72,6 @@ cargo test -p courtyard -p courtyard-editor
 cargo test -p courtyard -- --include-ignored     # also draws it, on a GPU
 ```
 
-Guide: [Animation](../../docs/animation.md). All examples:
+Guides: [Animation](../../docs/animation.md), [Pathfinding](../../docs/nav.md),
+[Behaviour trees](../../docs/behaviour-trees.md). All examples:
 [docs/examples.md](../../docs/examples.md).

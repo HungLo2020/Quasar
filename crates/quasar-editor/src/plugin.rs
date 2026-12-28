@@ -113,6 +113,47 @@ pub enum PanelItem {
     },
     /// Keys in rows, along the time.
     Timeline(Box<Timeline>),
+    /// Rows that lie in each other, and can be dragged to another place.
+    Tree(Box<PanelTree>),
+}
+
+/// See [`PanelItem::Tree`]. The requests get the arguments that are named with
+/// them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelTree {
+    /// From the top down, each before those that are in it.
+    pub rows: Vec<PanelTreeRow>,
+    /// A press on a row: its name as `node`.
+    pub select: ActionRequest,
+    /// The row `node` was dragged `into` another one, `before` one that is in
+    /// there or, when that is null, to the end.
+    pub shift: ActionRequest,
+}
+
+/// A row of a [`PanelTree`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelTreeRow {
+    /// What requests call it.
+    pub name: String,
+    pub label: String,
+    /// An icon of `quasar-icons`.
+    pub icon: &'static str,
+    pub depth: usize,
+    /// It is the chosen one.
+    pub on: bool,
+    /// Others can be dragged into it.
+    pub into: bool,
+    pub tone: RowTone,
+}
+
+/// The color of a [`PanelTreeRow`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowTone {
+    #[default]
+    Usual,
+    Dim,
+    Good,
+    Bad,
 }
 
 /// See [`PanelItem::Timeline`]. The requests get the arguments that are named

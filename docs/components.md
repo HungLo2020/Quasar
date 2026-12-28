@@ -84,6 +84,7 @@ defaults as JSON.
 | [Scenes and levels](whole-games.md) | `Level`, `KeepsAwake`, `Keep`, `OnlyIn`, `WorldPosition`, `MovingOrigin` |
 | [Content files](content.md) | `Kind` |
 | [Behaviours](behaviours.md) | `Turn`, `Dice` |
+| [Behaviour trees](behaviour-trees.md) | `BehaviourTree` |
 | [Multiplayer](multiplayer.md) | `Shared`, `EachPlayer`, `Owner`, `SeenByOthers` |
 
 The engine adds some more by itself, which your systems can read but shouldn't

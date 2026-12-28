@@ -368,6 +368,12 @@ impl Workbench {
         if action == "timeline.track.add" {
             form = form.with_choices("track", crate::tools::timeline::free_tracks(editor));
         }
+        #[cfg(feature = "behaviour-trees")]
+        if action == "tree.add" {
+            let mut actions = crate::tools::trees::action_names(editor);
+            actions.insert(0, String::new());
+            form = form.with_choices("action", actions);
+        }
         if action == "particles.new" {
             let flat = editor.state().camera.mode == ViewMode::TwoD;
             form.set("flat", &flat.to_string());

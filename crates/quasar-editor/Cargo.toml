@@ -50,7 +50,9 @@ navigation = [
     "dep:quasar-components",
     "dep:quasar-math",
 ]
-domain-tools = ["tilemap", "content", "voxel", "terrain", "animation", "navigation"]
+# Behaviour trees: changes their files, and shows what everyone is doing.
+behaviour-trees = ["tools", "dep:quasar-systems", "quasar-systems/behaviour-trees"]
+domain-tools = ["tilemap", "content", "voxel", "terrain", "animation", "navigation", "behaviour-trees"]
 # Heap use in the Memory panel and the `stats` action: the
 # `quasar-editor` binary counts its allocations
 # (`quasar_memory::CountingAllocator`); see `stats::counting_probe`.
@@ -171,6 +173,10 @@ required-features = ["animation", "tools"]
 [[test]]
 name = "navigation"
 required-features = ["navigation"]
+
+[[test]]
+name = "trees"
+required-features = ["behaviour-trees", "gui"]
 
 [[test]]
 name = "terrain"

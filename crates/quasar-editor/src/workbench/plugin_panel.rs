@@ -91,13 +91,14 @@ pub(super) fn plugin_items(
                 plugin_items(ui, column, items, parts, cmd, row);
             }
             PanelItem::Grid { min_width, items } => {
+                let columns = items.iter().any(|i| matches!(i, PanelItem::Column(_)));
                 let grid = add(
                     ui,
                     parent,
                     Widget::Panel {
                         layout: PanelLayout::AutoGrid {
                             min_width: *min_width,
-                            gap: 2.0,
+                            gap: if columns { 10.0 } else { 2.0 },
                         },
                         padding: Edges::ZERO,
                         clip: false,
@@ -116,6 +117,7 @@ pub(super) fn plugin_items(
                 parts.named.push((format!("button:{text}"), b));
             }
             PanelItem::Field { .. } => plugin_field(ui, parent, item, parts, row),
+            PanelItem::Tree(item) => branches::build(ui, parent, item, parts, row),
             PanelItem::Timeline(item) => {
                 let width = parts.width;
                 timeline::build(ui, parent, item, parts, cmd, width);
@@ -298,6 +300,7 @@ fn item_height(item: &PanelItem, row: f32) -> f32 {
         }
         PanelItem::Film { size, .. } => size[1],
         PanelItem::Timeline(item) => timeline::height(item),
+        PanelItem::Tree(item) => row * item.rows.len() as f32,
         PanelItem::Row(children) => children
             .iter()
             .map(|c| item_height(c, row))

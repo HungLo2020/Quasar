@@ -28,6 +28,7 @@ No feature is on by default.
 |---|---|
 | `physics-2d`, `physics-3d`, `vehicles` | [`PhysicsPlugin`](../../docs/physics.md) |
 | `navigation` | [`NavigationPlugin`](../../docs/nav.md) |
+| `behaviour-trees` | [`BehaviourTreePlugin`](../../docs/behaviour-trees.md) |
 | `voxel` | [`VoxelPlugin`](../../docs/block-worlds.md) |
 | `tilemap`, `liquid` | [`TileMapPlugin`](../../docs/tile-worlds.md) |
 | `terrain`, `sky`, `water` | [`TerrainPlugin`, `SkyPlugin`, `WaterPlugin`](../../docs/outdoor-worlds.md) |

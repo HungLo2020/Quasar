@@ -54,6 +54,7 @@ nav:
       - Scene files: scenes.md
       - Content files: content.md
       - Behaviours: behaviours.md
+      - Behaviour trees: behaviour-trees.md
       - Multiplayer: multiplayer.md
   - Graphics:
       - 3D scenes: rendering-3d.md

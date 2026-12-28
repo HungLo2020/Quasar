@@ -17,6 +17,8 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("AnimationLayers", "plays clips on parts of the model"),
     ("Animator", "chooses which animation plays, by rules"),
     ("Atmosphere", "clouds, haze, wind, rain and snow"),
+    ("BehaviourTree", "decides what it does, by a file"),
+    ("BehaviourTreeState", "how far it is in its behaviour tree"),
     ("BlocksLight", "throws shadows in 2D light"),
     ("Body", "moves and falls by physics"),
     (

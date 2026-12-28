@@ -4,6 +4,7 @@ use quasar_assets::AssetFiles;
 /// What `read` makes of the text of `path`. `what` is what the files are
 /// called when one can't be used, which is printed once.
 #[cfg(any(
+    feature = "behaviour-trees",
     feature = "particles",
     feature = "sky",
     feature = "sprites",

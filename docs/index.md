@@ -17,6 +17,7 @@ first 2D game](first-2d-game.md) if you prefer to work in the editor. The
 - [Scene files](scenes.md): the format, prefabs and validation
 - [Content files](content.md): define objects and blocks in data, and let packs change them
 - [Behaviours](behaviours.md): small reusable pieces of game logic
+- [Behaviour trees](behaviour-trees.md): what computer-controlled characters do next
 - [Multiplayer](multiplayer.md): host a game and let friends join
 
 ## Graphics
