@@ -11,6 +11,8 @@ members = [
     "examples/delve",
     "examples/terra-nova",
     "examples/sunroom",
+    "examples/courtyard",
+    "examples/courtyard/editor",
     "examples/cellar-key",
     "examples/desktop-notes",
     "examples/picture-shelf",

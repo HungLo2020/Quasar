@@ -1,0 +1,5 @@
+# The project file the editor looks for (in this folder or above).
+name = "courtyard"
+main_scene = "scenes/yard.scene.json"
+assets = "assets"
+play_watch = ["src"]

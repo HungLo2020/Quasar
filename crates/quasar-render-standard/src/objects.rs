@@ -630,10 +630,10 @@ impl Objects {
                 continue;
             };
             if let Some(a) = &m.animation
-                && model.scene.duration(&a.clip).is_none()
+                && a.clips().all(|c| model.scene.duration(c.clip).is_none())
             {
                 self.own_problems
-                    .keep(&no_clip(path, &a.clip, &model.scene));
+                    .keep(&no_clip(path, a.main_clip(), &model.scene));
             }
             let of_model = poses.entry(path).or_default();
             slots.push(of_model.len());

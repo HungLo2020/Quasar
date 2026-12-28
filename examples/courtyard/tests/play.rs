@@ -1,0 +1,160 @@
+//! Walks around the yard, takes the stairs, and works the gate.
+use courtyard::{Guard, Hero};
+use quasar::components::MovesBone;
+use quasar::math::Vec3;
+use quasar::prelude::*;
+use quasar::systems::models::DrawnPoses;
+
+struct Game(App);
+
+impl Game {
+    fn new(place: &str) -> Self {
+        let mut app = courtyard::app().unwrap();
+        app.init_resource::<VirtualInput>();
+        app.startup();
+        courtyard::go(&mut app, place).unwrap();
+        let mut game = Self(app);
+        game.ticks(5);
+        game
+    }
+
+    fn ticks(&mut self, n: u32) {
+        for _ in 0..n {
+            VirtualInput::fill(self.0.world_mut());
+            let tick = self.0.world().resource::<Clock>().step_duration();
+            self.0.frame(tick);
+        }
+    }
+
+    fn play(&mut self, command: &str) {
+        let mut input = self.0.world_mut().resource_mut::<VirtualInput>();
+        input.apply(&command.parse().unwrap());
+        self.ticks(1);
+    }
+
+    fn seconds(&mut self, seconds: f32) {
+        let tick = self.0.world().resource::<Clock>().step_duration();
+        self.ticks((seconds / tick.as_secs_f32()).round() as u32);
+    }
+
+    fn hero(&mut self) -> (Entity, Transform) {
+        let world = self.0.world_mut();
+        let mut heroes = world.query_filtered::<(Entity, &Transform), With<Hero>>();
+        let (entity, at) = heroes.single(world).unwrap();
+        (entity, *at)
+    }
+
+    /// Where a bone of the hero is drawn.
+    fn bone(&mut self, name: &str) -> Vec3 {
+        let (hero, at) = self.hero();
+        let poses = self.0.world().resource::<DrawnPoses>();
+        let pose = poses.get(hero).unwrap();
+        let [x, y, z, _] = pose.model.node(&pose.matrices(), name).unwrap()[3];
+        at.translation + at.rotation * Vec3::new(x, y, z)
+    }
+
+    fn named(&mut self, wanted: &str) -> Vec3 {
+        let world = self.0.world_mut();
+        let mut all = world.query::<(&Name, &GlobalTransform)>();
+        let found = all.iter(world).find(|(name, _)| name.as_str() == wanted);
+        found.unwrap().1.translation()
+    }
+}
+
+#[test]
+fn the_clips_carry_the_hero_as_fast_as_the_keys_ask() {
+    let mut game = Game::new("guard");
+    let world = game.0.world_mut();
+    let mut cameras = world.query::<&mut ChaseCamera>();
+    cameras.single_mut(world).unwrap().turn = Some(180.0);
+    game.play("press KeyW");
+    game.seconds(1.0);
+    let mut speeds = Vec::new();
+    for keys in ["release KeyW", "press KeyW", "press ShiftLeft"] {
+        game.play(keys);
+        game.seconds(0.7);
+        let before = game.hero().1.translation;
+        game.seconds(0.7);
+        speeds.push((game.hero().1.translation - before).length() / 0.7);
+    }
+    let close = |speed: f32, to: f32| (speed - to).abs() < 0.15 * to.max(0.5);
+    assert!(close(speeds[0], 0.0), "{speeds:?}");
+    assert!(close(speeds[1], 1.5), "{speeds:?}");
+    assert!(close(speeds[2], 4.5), "{speeds:?}");
+}
+
+#[test]
+fn feet_stand_on_the_steps_and_not_in_them() {
+    let mut game = Game::new("stairs");
+    game.seconds(1.0);
+    // The steps are 0.35 deep and 0.15 high, and end where z is 0.4.
+    let ground = |foot: Vec3| 0.15 * ((0.4 - foot.z) / 0.35).ceil().clamp(0.0, 5.0);
+    let feet = ["Foot.L", "Foot.R"].map(|bone| game.bone(bone));
+    for foot in feet {
+        let above = foot.y - ground(foot);
+        assert!((0.05..0.14).contains(&above), "{foot} is {above} above");
+    }
+}
+
+#[test]
+fn the_hand_stays_on_the_lever_that_opens_the_gate() {
+    let mut game = Game::new("lever");
+    assert!(game.named("stand").distance(game.hero().1.translation) > 0.3);
+    game.play("tap KeyE");
+    game.seconds(0.9);
+    let mut held = 0;
+    for _ in 0..90 {
+        game.ticks(1);
+        let world = game.0.world_mut();
+        let mut bones = world.query::<(&Name, &MovesBone)>();
+        let hand = bones.iter(world).find(|(name, _)| name.as_str() == "hand");
+        if hand.unwrap().1.weight == 1.0 {
+            held += 1;
+            let apart = game.bone("Hand.R").distance(game.named("grip"));
+            assert!(apart < 0.13, "{apart}");
+        }
+    }
+    assert!(held > 10, "{held}");
+    game.seconds(2.0);
+    let world = game.0.world_mut();
+    let mut gates = world.query_filtered::<(&Animation, &AnimationState), With<PropertyClips>>();
+    let (gate, state) = gates.single(world).unwrap();
+    assert!(gate.clip == "open" && state.finished());
+    let mut lights = world.query::<(&Light, &Children)>();
+    let green = |light: &Light| light.color[1] > light.color[0];
+    assert!(lights.iter(world).any(|(light, _)| green(light)));
+}
+
+#[test]
+fn the_guard_walks_their_round_and_waves() {
+    let mut game = Game::new("stairs");
+    let guard = |game: &mut Game| {
+        let world = game.0.world_mut();
+        let mut guards = world.query::<(&Guard, &Transform, &AnimationLayers)>();
+        let (guard, at, layers) = guards.single(world).unwrap();
+        (guard.next, at.translation, layers.is_playing("r_collar"))
+    };
+    let before = guard(&mut game);
+    game.seconds(8.0);
+    let after = guard(&mut game);
+    assert!(before.0 != after.0 && before.1.distance(after.1) > 2.0);
+    assert!(!after.2);
+    let world = game.0.world_mut();
+    let mut heroes = world.query_filtered::<&mut Transform, With<Hero>>();
+    heroes.single_mut(world).unwrap().translation = after.1 + Vec3::Z * 2.0;
+    game.ticks(5);
+    assert!(guard(&mut game).2);
+}
+
+/// The figures are seen, and neither of their models has a problem.
+#[test]
+#[ignore = "needs a GPU"]
+fn it_looks_like_a_yard_with_people() {
+    let mut game = Game::new("guard");
+    let size = (320, 180);
+    let rgba = quasar::render_standard::screenshot(&mut game.0, size).unwrap();
+    let pixels = rgba.as_chunks::<4>().0;
+    let shirt = |p: &&[u8; 4]| p[0] > 90 && p[0] > p[1].saturating_mul(2) && p[1] > p[2];
+    let seen = pixels.iter().filter(shirt).count();
+    assert!(seen > 100, "{seen}");
+}

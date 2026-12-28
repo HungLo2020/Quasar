@@ -8,6 +8,10 @@ it, `quasar-animation`, also works without components, as the
 
 `StandardRenderPlugin` plays animations, so there is nothing else to set up.
 
+The
+[Courtyard](https://github.com/HungLo2020/Quasar/tree/main/examples/courtyard)
+example has two figures that use most of this page.
+
 ## Playing a clip
 
 Put `Animation` next to a `Mesh` that shows a glTF model (`.glb` or `.gltf`):
@@ -191,7 +195,8 @@ fn look_at_player(
 ```
 
 For feet on uneven ground, cast a ray down from each foot, and put the target
-where it hits.
+where it hits. `stand` in the Courtyard example does that, and lowers the hips on
+stairs.
 
 The entity can also be on something the model holds, for a sword with two hands:
 the sword is `OnBone` of `hand.R`, and an entity on the sword moves `hand.L`.

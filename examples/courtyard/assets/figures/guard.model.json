@@ -1,0 +1,33 @@
+{
+  "model": "figures/guard.glb",
+  "clips": [
+    {
+      "from": "figures/hero.glb",
+      "bones": {
+        "pelvis": "Hips",
+        "back": "Spine",
+        "ribs": "Chest",
+        "neck": "Neck",
+        "skull": "Head",
+        "l_collar": "Shoulder.L",
+        "l_arm": "UpperArm.L",
+        "l_forearm": "LowerArm.L",
+        "l_palm": "Hand.L",
+        "l_fingers": "Fingers.L",
+        "l_thigh": "UpperLeg.L",
+        "l_shin": "LowerLeg.L",
+        "l_foot": "Foot.L",
+        "l_toes": "Toes.L",
+        "r_collar": "Shoulder.R",
+        "r_arm": "UpperArm.R",
+        "r_forearm": "LowerArm.R",
+        "r_palm": "Hand.R",
+        "r_fingers": "Fingers.R",
+        "r_thigh": "UpperLeg.R",
+        "r_shin": "LowerLeg.R",
+        "r_foot": "Foot.R",
+        "r_toes": "Toes.R"
+      }
+    }
+  ]
+}

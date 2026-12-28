@@ -1,0 +1,19 @@
+[package]
+name = "courtyard-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The editor for courtyard. Never part of the finished game."
+
+[[bin]]
+name = "courtyard-editor"
+path = "src/main.rs"
+
+[dependencies]
+quasar = { workspace = true, features = ["editor-gui"] }
+courtyard.path = ".."
+
+[dev-dependencies]
+serde_json.workspace = true

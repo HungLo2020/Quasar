@@ -1,17 +1,21 @@
-// Exact movement on very large boxes, shared by `dim2` and `dim3` like
+// Exact movement on boxes, shared by `dim2` and `dim3` like
 // `world.rs`.
 
 use super::rapier;
-use rapier::math::{Pose, Real, Vector};
+use rapier::math::{DIM, Pose, Real, Vector};
 use rapier::parry::query::{
     ClosestPoints, Contact, DefaultQueryDispatcher, NonlinearRigidMotion, QueryDispatcher,
-    ShapeCastHit, ShapeCastOptions, ShapeDistance, ShapeIntersection, Unsupported,
+    ShapeCastHit, ShapeCastOptions, ShapeCastStatus, ShapeDistance, ShapeIntersection, Unsupported,
 };
 use rapier::parry::shape::{Cuboid, Shape as AnyShape};
 
 /// Answers like Rapier does, but looks only at the part of a large box that a
 /// moving shape can reach. The numbers of a floor of a thousand units are too
 /// rough to say where on it something lands, which then sinks in.
+///
+/// What lands on the side of a box, and not on an edge, is worked out from the
+/// plane of that side. The search that Parry does instead misses the box now
+/// and then, finds it too far down, or stumbles over a floor it goes along.
 pub(super) struct Nearby;
 
 impl Nearby {
@@ -38,6 +42,55 @@ impl Nearby {
         let high = high.clamp(-half + room.min(half), half);
         let (middle, half) = ((low + high) * 0.5, (high - low) * 0.5);
         (half.is_finite() && half.min_element() > 0.0).then(|| (Cuboid::new(half), middle))
+    }
+
+    /// Where `other` lands on one side of `floor`, or `Some(None)` if it goes
+    /// along one or away from it. None if it can reach an edge or is inside.
+    fn on_side(
+        floor: &Cuboid,
+        pos12: &Pose,
+        way: Vector,
+        other: &dyn AnyShape,
+        options: &ShapeCastOptions,
+    ) -> Option<Option<ShapeCastHit>> {
+        let other = other.as_support_map()?;
+        let gap = options.target_distance;
+        let sides = (0..DIM).flat_map(|axis| [(axis, 1.0), (axis, -1.0)]);
+        sides.into_iter().find_map(|(axis, sign)| {
+            let half = floor.half_extents;
+            let mut normal = Vector::ZERO;
+            normal[axis] = sign;
+            let normal2 = pos12.rotation.inverse() * -normal;
+            let point = other.local_support_point(normal2);
+            let from = *pos12 * point;
+            let above = from.dot(normal) - half[axis];
+            let speed = -way.dot(normal);
+            if speed <= 0.0 {
+                // What rests there is a hair closer than the gap at times.
+                let near = if options.stop_at_penetration { 1.0 } else { 0.9 };
+                return (above > 0.0 && above >= gap * near).then_some(None);
+            }
+            let time = (above - gap).max(0.0) / speed;
+            let mut to = from + way * time;
+            let over = (0..DIM).all(|i| i == axis || to[i].abs() <= half[i]);
+            if above < 0.0 || time > options.max_time_of_impact || !over {
+                return None;
+            }
+            to[axis] = sign * half[axis];
+            Some(Some(ShapeCastHit {
+                time_of_impact: time,
+                witness1: to,
+                witness2: point,
+                normal1: normal,
+                normal2,
+                status: match above < gap {
+                    true => ShapeCastStatus::PenetratingOrWithinTargetDist,
+                    false => ShapeCastStatus::Converged,
+                },
+                subshape1: 0,
+                subshape2: 0,
+            }))
+        })
     }
 }
 
@@ -102,9 +155,11 @@ impl QueryDispatcher for Nearby {
         options: ShapeCastOptions,
     ) -> Result<Option<ShapeCastHit>, Unsupported> {
         let reach = options.max_time_of_impact;
-        let part = g1
-            .as_cuboid()
-            .and_then(|floor| Self::part(floor, pos12, way, g2, reach));
+        let floor = g1.as_cuboid();
+        if let Some(hit) = floor.and_then(|f| Self::on_side(f, pos12, way, g2, &options)) {
+            return Ok(hit);
+        }
+        let part = floor.and_then(|floor| Self::part(floor, pos12, way, g2, reach));
         let Some((part, middle)) = part else {
             return DefaultQueryDispatcher.cast_shapes(pos12, way, g1, g2, options);
         };

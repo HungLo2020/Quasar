@@ -259,3 +259,35 @@ fn a_ladder_on_a_ship_takes_it_along() {
     let apart = course.feet() - course.world.bodies[deck].translation();
     assert!(apart.x.abs() < 0.1, "{apart}");
 }
+
+/// A floor much larger than who walks on it: they neither sink in for a
+/// moment nor stumble, wherever they are and however slowly they go.
+#[test]
+fn a_huge_floor_is_as_flat_as_a_small_one() {
+    for half in [5.0, 80.0, 1000.0] {
+        for k in 0..40 {
+            let mut course = course();
+            let floor = ColliderBuilder::cuboid(half, 0.5, half).translation(Vector::Y * -0.5);
+            let old = course
+                .world
+                .colliders
+                .iter()
+                .find(|(h, _)| *h != course.player);
+            let old = old.map(|(h, _)| h).unwrap();
+            course.world.remove_collider(old);
+            course.world.insert_collider(floor, None);
+            course.walker.step_height = 0.32;
+            course.steps(20);
+            let rest = course.feet().y;
+            let turn = k as f32 * 0.7;
+            let speed = if k % 2 == 0 { 0.03 } else { 1.5 };
+            for i in 0..200 {
+                let (x, z) = ((i as f32 * 0.05).sin(), (i as f32 * 0.03 + turn).cos());
+                course.walker.walk = Vector::new(x, 0.0, z) * speed;
+                course.steps(1);
+                let y = course.feet().y;
+                assert!((y - rest).abs() < 0.012, "{half} {k} {i}: {y}, not {rest}");
+            }
+        }
+    }
+}

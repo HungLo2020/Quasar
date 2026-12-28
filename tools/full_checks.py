@@ -630,6 +630,8 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo clippy --locked -p terra-nova --all-targets -- -D warnings
                     cargo test --locked -p sunroom -- --include-ignored --test-threads=1
                     cargo clippy --locked -p sunroom --all-targets -- -D warnings
+                    cargo test --locked -p courtyard -p courtyard-editor -- --include-ignored --test-threads=1
+                    cargo clippy --locked -p courtyard -p courtyard-editor --all-targets -- -D warnings
                     cargo test --locked -p outpost -- --include-ignored --test-threads=1
                     cargo clippy --locked -p outpost --all-targets -- -D warnings
                 """,

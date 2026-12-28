@@ -1220,6 +1220,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "courtyard"
+version = "0.2.173"
+dependencies = [
+ "quasar",
+ "serde",
+]
+
+[[package]]
+name = "courtyard-editor"
+version = "0.2.173"
+dependencies = [
+ "courtyard",
+ "quasar",
+ "serde_json",
+]
+
+[[package]]
 name = "cpal"
 version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

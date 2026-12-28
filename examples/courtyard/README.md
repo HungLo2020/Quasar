@@ -1,0 +1,52 @@
+# Courtyard
+
+A walled yard with two people in it, to see how characters move in Quasar.
+
+```sh
+cargo run --release -p courtyard
+cargo run --release -p courtyard -- --from stairs --screenshot /tmp/courtyard.png
+cargo run --release -p courtyard-editor          # the same yard in the editor
+```
+
+| Key | What it does |
+|---|---|
+| W A S D, mouse | walk, look around (click to hold on to the mouse, Escape to let go) |
+| Shift | run |
+| Q, held | keep looking ahead and walk sideways or backwards |
+| E, near the lever at the gate | open and shut the gate |
+
+`--from` starts at the `stairs`, the `lever` or the `guard`.
+
+What to look at:
+
+* **Any speed.** `Animator` mixes standing, walking, running and steps to the
+  side along two numbers, `right` and `ahead`. The code only sets those.
+* **Feet that don't slide.** The clips walk by themselves, and `RootMotion`
+  moves the `Character` as far as they do.
+* **Feet on the ground.** On the stairs and the loose slabs each foot stands on
+  what is below it. `stand` in the code casts a ray for each, and `MovesBone`
+  bends the legs.
+* **A hand on the lever.** `pull` moves the target of the hand along with the
+  grip.
+* **The gate.** One clip moves the lever, both wings and the lamp:
+  [gate.clips.json](assets/gate.clips.json).
+* **The guard.** Their model has no clips and other bones.
+  [guard.model.json](assets/figures/guard.model.json) says which of them match
+  the hero's, and they walk and wave with the hero's clips.
+
+What is a file and what is code:
+
+* [scenes/yard.scene.json](scenes/yard.scene.json): the yard, the figures, their
+  blends and what moves their bones.
+* [assets](assets): the gate's clips, and the figures and paving, which
+  [generate.py](assets/generate.py) makes.
+* [src/lib.rs](src/lib.rs): the keys, the feet, the lever and the guard's round.
+* [editor](editor): the editor for this game. It is never part of the game.
+
+```sh
+cargo test -p courtyard -p courtyard-editor
+cargo test -p courtyard -- --include-ignored     # also draws it, on a GPU
+```
+
+Guide: [Animation](../../docs/animation.md). All examples:
+[docs/examples.md](../../docs/examples.md).
