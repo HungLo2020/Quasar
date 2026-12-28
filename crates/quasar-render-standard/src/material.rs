@@ -8,6 +8,7 @@ use quasar_frame::Gpu;
 use quasar_render_3d::{
     ColorSpace, EmissiveMap, FinishMap, LitMaterial, NormalMap, ShadingModel, SurfaceMaterial,
     SurfaceRenderState3D, UploadedTexture, chosen_light, classic_shine, finish_image,
+    glass_opacity,
 };
 use std::collections::HashMap;
 use vulkanic_gal::TextureView;
@@ -210,6 +211,7 @@ impl Materials {
         let finish = finish_key(m).and_then(|key| self.finishes.peek(&key));
         let metal = within(m.metal, 0.0, 0.0, 1.0);
         let roughness = within(m.roughness, 0.6, 0.0, 1.0);
+        let transmission = within(m.transmission, 0.0, 0.0, 1.0);
         let lit = &mut to.lit;
         if m.cutout > 0.0 {
             lit.alpha_cutoff = m.cutout.min(1.0);
@@ -220,6 +222,10 @@ impl Materials {
         if realistic {
             lit.shading = ShadingModel::Realistic;
             (lit.metallic, lit.roughness) = (metal, roughness);
+            if transmission > 0.0 {
+                let thickness = within(m.thickness, 0.0, 0.0, 1.0e4);
+                lit.let_through(transmission, thickness, within(m.refraction, 1.5, 1.0, 4.0));
+            }
             to.finish_map = finish.map(|f| FinishMap {
                 texture_view: f.texture.view().clone(),
                 occlusion: 1.0,
@@ -228,6 +234,10 @@ impl Materials {
             let [_, rough, metallic] = finish.map_or([1.0; 3], |f| f.mean);
             (lit.specular, lit.shininess) =
                 classic_shine(color, metal * metallic, roughness * rough);
+            if transmission > 0.0 {
+                lit.base.tint[3] *= glass_opacity(transmission, color);
+                (lit.base.transparent, lit.base.depth_write) = (true, false);
+            }
         }
         if let Some(view) = self.picture(&m.normal_map, true) {
             to.normal_map = Some(NormalMap {

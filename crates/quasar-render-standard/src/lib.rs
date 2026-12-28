@@ -55,6 +55,7 @@ mod facing;
 #[cfg(feature = "terrain")]
 mod foliage;
 mod frames;
+mod glass;
 #[cfg(feature = "lights-2d")]
 mod light2d;
 mod looks;

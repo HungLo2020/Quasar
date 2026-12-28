@@ -174,6 +174,10 @@ pub struct Mesh {
     pub unlit: bool,
     /// Whether it casts shadows and shadows fall on it.
     pub shadows: bool,
+    /// See-through things draw from far to near. One on a higher layer draws
+    /// over those on lower ones, whatever its distance. Solid things ignore
+    /// it.
+    pub layer: i32,
 }
 
 impl Default for Mesh {
@@ -185,6 +189,7 @@ impl Default for Mesh {
             emissive: [0.0; 3],
             unlit: false,
             shadows: true,
+            layer: 0,
         }
     }
 }

@@ -1,5 +1,6 @@
 //! The built-in part `objects`: meshes, models and text.
 use super::bounced::{self, Sorted};
+use super::glass::{Behind, Glass};
 use super::material::{self, Materials, as_light, average_light, tint_of};
 use super::pictures::{Image, Pictures, Problems};
 use super::{
@@ -129,6 +130,12 @@ impl Placed {
         self.closed && inside.abs().cmplt(Vec3::splat(0.5)).all()
     }
 
+    /// Whether it shows what is behind it, bent or blurred.
+    pub fn is_glass(&self) -> bool {
+        let lit = &self.material.lit;
+        lit.shading == ShadingModel::Realistic && lit.transmission > 0.0
+    }
+
     pub fn draw(&self) -> SurfaceDraw3D<'_> {
         SurfaceDraw3D {
             mesh: &self.mesh,
@@ -146,6 +153,7 @@ pub(super) struct Objects {
     /// added up.
     last: HashMap<(Entity, usize), (GpuMesh, Mat4)>,
     see_through: Vec<(SeeThrough, Placed)>,
+    glass: Glass,
     shapes: HashMap<ShapeKey, GpuMesh>,
     /// The shapes that light bounces off, and what it does now.
     sorted_shapes: HashMap<Discriminant<Shape>, Sorted>,
@@ -444,6 +452,7 @@ impl Objects {
             solid: Vec::new(),
             last: HashMap::new(),
             see_through: Vec::new(),
+            glass: Glass::default(),
             shapes: HashMap::new(),
             sorted_shapes: HashMap::new(),
             bounces: Vec::new(),
@@ -698,6 +707,7 @@ impl Objects {
         let gpu = ctx.gpu;
         self.solid.clear();
         self.see_through.clear();
+        self.glass.start();
         self.bounces.clear();
         for problems in [
             &mut self.own_problems,
@@ -852,7 +862,7 @@ impl Objects {
                 .get(path, true)
                 .map_or(&self.white.view, |i| &i.view)
         };
-        let mut placed: Vec<Placed> = Vec::new();
+        let mut placed: Vec<(i32, Placed)> = Vec::new();
         let last = std::mem::take(&mut self.last);
         let levels = std::mem::take(&mut self.levels);
         let things = frame.meshes.iter().zip(&paths).zip(&slots).zip(&looks);
@@ -871,7 +881,7 @@ impl Objects {
                     let number = pose_number(pose);
                     for (i, part) in model.draws(*slot, world, pose).into_iter().enumerate() {
                         let mut level = levels.get(&(m.entity, i)).copied().unwrap_or(0);
-                        let mesh = model.simplified(&part, &picture, detail, &mut level);
+                        let mut mesh = model.simplified(&part, &picture, detail, &mut level);
                         if level > 0 {
                             self.levels.insert((m.entity, i), level);
                         }
@@ -922,15 +932,22 @@ impl Objects {
                             let now = (mesh.clone(), d.model);
                             self.last.insert((m.entity, i), now);
                         }
-                        placed.push(Placed {
-                            before: before.flatten(),
-                            mesh,
-                            model: d.model,
-                            material,
-                            casts_shadow: m.mesh.shadows,
-                            pose: if part.skinned { number } else { 0 },
-                            closed: false,
-                        });
+                        if material.lit.base.transparent && !realistic {
+                            // Its material may have been solid before.
+                            mesh.set_opaque_alpha(false);
+                        }
+                        placed.push((
+                            m.mesh.layer,
+                            Placed {
+                                before: before.flatten(),
+                                mesh,
+                                model: d.model,
+                                material,
+                                casts_shadow: m.mesh.shadows,
+                                pose: if part.skinned { number } else { 0 },
+                                closed: false,
+                            },
+                        ));
                     }
                 }
                 shape => {
@@ -949,6 +966,7 @@ impl Objects {
                         None => texture(image),
                     });
                     base.transparent = color[3] < 1.0;
+                    base.depth_write = !base.transparent;
                     base.tint = color;
                     let mut material = if m.mesh.unlit {
                         unlit(base)
@@ -993,24 +1011,32 @@ impl Objects {
                     if adds_up {
                         self.last.insert((m.entity, 0), (mesh.clone(), world));
                     }
-                    placed.push(Placed {
-                        before: was,
-                        mesh: mesh.clone(),
-                        model: world,
-                        material,
-                        casts_shadow: m.mesh.shadows && !m.mesh.unlit,
-                        pose: 0,
-                        closed: !matches!(shape, Shape::Plane | Shape::Quad),
-                    });
+                    placed.push((
+                        m.mesh.layer,
+                        Placed {
+                            before: was,
+                            mesh: mesh.clone(),
+                            model: world,
+                            material,
+                            casts_shadow: m.mesh.shadows && !m.mesh.unlit,
+                            pose: 0,
+                            closed: !matches!(shape, Shape::Plane | Shape::Quad),
+                        },
+                    ));
                 }
             }
         }
-        for p in placed {
+        for (layer, mut p) in placed {
             if p.material.lit.base.transparent {
+                // Its far side would shine through the near one.
+                if p.closed && !p.encloses(ctx.view.eye) {
+                    p.mesh.set_face_policy(MeshFacePolicy::SingleSided);
+                }
                 let (min, max) = p.mesh.local_bounds();
                 let middle = (Vec3::from(min) + Vec3::from(max)) / 2.0;
                 let distance = ctx.view.distance(p.model.transform_point3(middle));
-                let at = SeeThrough { layer: 0, distance };
+                let at = SeeThrough { layer, distance };
+                self.glass.expect(&p, &ctx.view.view_projection);
                 self.see_through.push((at, p));
             } else {
                 self.solid.push(p);
@@ -1050,6 +1076,9 @@ impl Objects {
                 * Mat4::from_scale(Vec3::new(w, h, 1.0));
             self.see_through
                 .push(card(t.world, local, t.text.color, &image.view, i32::MAX));
+        }
+        if self.glass.is_done() {
+            self.surface.set_behind(None);
         }
         Ok(())
     }
@@ -1197,17 +1226,25 @@ impl StandardPart for Objects {
         items: &[usize],
         ctx: &mut StepContext<'_>,
     ) -> GraphicsResult<()> {
-        let draws: Vec<_> = items
-            .iter()
-            .map(|&i| self.see_through[i].1.draw())
-            .collect();
-        draw(&mut self.surface, &draws, ctx)
+        let things: Vec<&Placed> = items.iter().map(|i| &self.see_through[*i].1).collect();
+        let parts = self.glass.split(&things, &ctx.view.view_projection);
+        for (part, behind) in parts {
+            if behind == Behind::Copy {
+                self.glass.copy(ctx)?;
+            }
+            let picture = self.glass.picture().filter(|_| behind != Behind::Blend);
+            self.surface.set_behind(picture);
+            let draws: Vec<_> = things[part].iter().map(|p| p.draw()).collect();
+            draw(&mut self.surface, &draws, ctx)?;
+        }
+        Ok(())
     }
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
         self.solid.clear();
         self.last.clear();
         self.see_through.clear();
+        self.glass = Glass::default();
         self.bounces.clear();
         for (_, mut mesh) in self.shapes.drain() {
             mesh.release(gpu)?;

@@ -396,10 +396,17 @@ impl UploadedModel {
                 if realistic {
                     lit.emissive = m.emissive.map(|c| c * m.emissive_strength);
                     (lit.metallic, lit.roughness) = (m.metallic, m.roughness);
+                    if m.transmission > 0. && !m.unlit {
+                        lit.let_through(m.transmission, m.thickness, m.refraction);
+                    }
                 } else {
                     let (metallic, roughness) = average_metal(model, m);
                     let [r, g, b, _] = m.base_color;
                     (lit.specular, lit.shininess) = classic_shine([r, g, b], metallic, roughness);
+                    if m.transmission > 0. {
+                        lit.base.tint[3] *= glass_opacity(m.transmission, [r, g, b]);
+                        (lit.base.transparent, lit.base.depth_write) = (true, false);
+                    }
                 }
                 let mut material = SurfaceMaterial::from(lit);
                 let normal = m.normal_texture.filter(|_| m.normal_uv == m.base_uv);
@@ -431,7 +438,8 @@ impl UploadedModel {
                     Some(colors) => Mesh::upload_colored(gal, &vertices, colors, &p.indices)?,
                     None => Mesh::upload(gal, &vertices, &p.indices)?,
                 };
-                mesh.set_opaque_alpha(m.alpha == ModelAlpha::Opaque);
+                let seen_through = m.transmission > 0. && !realistic;
+                mesh.set_opaque_alpha(m.alpha == ModelAlpha::Opaque && !seen_through);
                 mesh.set_face_policy(if m.double_sided {
                     MeshFacePolicy::DoubleSided
                 } else {

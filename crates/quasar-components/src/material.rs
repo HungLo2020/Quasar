@@ -46,6 +46,15 @@ pub struct Material {
     /// Leaves out what is less opaque than this, from 0 to 1: 0.5 for leaves
     /// and fences.
     pub cutout: f32,
+    /// How much light goes through, from 0 to 1: 1 is glass, tinted by the
+    /// color and frosted by `roughness`. Shows its best with [`Lighting3d`].
+    pub transmission: f32,
+    /// How far light goes through it, in the units of the mesh: around 1 for
+    /// a ball of glass, 0 for a window pane, which doesn't bend it.
+    pub thickness: f32,
+    /// How much it bends light, as the index of refraction: 1.33 for water,
+    /// 1.5 for glass, 2.4 for diamond. More also mirrors more.
+    pub refraction: f32,
 }
 
 impl Default for Material {
@@ -62,6 +71,9 @@ impl Default for Material {
             glow_map: String::new(),
             tiles: [1.0; 2],
             cutout: 0.0,
+            transmission: 0.0,
+            thickness: 0.0,
+            refraction: 1.5,
         }
     }
 }
@@ -80,6 +92,16 @@ impl Material {
     pub fn rough(roughness: f32) -> Self {
         Self {
             roughness,
+            ..Self::default()
+        }
+    }
+
+    /// Glass: clear with a `roughness` of 0, frosted with more. Give it a
+    /// `thickness` if it is no thin pane.
+    pub fn glass(roughness: f32) -> Self {
+        Self {
+            roughness,
+            transmission: 1.0,
             ..Self::default()
         }
     }

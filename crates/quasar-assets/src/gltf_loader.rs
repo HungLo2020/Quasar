@@ -94,7 +94,14 @@ impl GltfLoader {
         let file =
             gltf::Gltf::from_slice(c.bytes()).map_err(|e| error(format!("invalid glTF: {e}")))?;
         for extension in file.extensions_required() {
-            if !["KHR_materials_unlit", "KHR_texture_transform"].contains(&extension) {
+            if ![
+                "KHR_materials_unlit",
+                "KHR_texture_transform",
+                "KHR_materials_transmission",
+                "KHR_materials_ior",
+            ]
+            .contains(&extension)
+            {
                 return Err(error(format!("unsupported required extension {extension}")));
             }
         }
@@ -303,9 +310,28 @@ impl GltfLoader {
             {
                 return Err(error("normal texture transforms are not supported"));
             }
+            let glass = material.transmission();
+            let volume = material.volume();
+            if glass
+                .as_ref()
+                .is_some_and(|g| g.transmission_texture().is_some())
+                || (volume.as_ref()).is_some_and(|v| v.thickness_texture().is_some())
+            {
+                let left_out = "pictures of transmission and thickness are left out";
+                model.warnings.push(left_out.into());
+            }
+            let thickness = volume.as_ref().map_or(0., |v| v.thickness_factor());
+            let mut base_color = pbr.base_color_factor();
+            // The color that light gets on its way through, all of it at once.
+            if let Some(v) = volume.filter(|_| thickness > 0. && glass.is_some()) {
+                let far = thickness / v.attenuation_distance();
+                for (c, left) in base_color.iter_mut().zip(v.attenuation_color()) {
+                    *c *= left.powf(far);
+                }
+            }
             let m = ModelMaterial {
                 name: material.name().unwrap_or("material").into(),
-                base_color: pbr.base_color_factor(),
+                base_color,
                 base_texture: base.map(|t| t.texture().index()),
                 normal_texture: normal.as_ref().map(|t| t.texture().index()),
                 normal_scale: normal.map_or(1., |t| t.scale()),
@@ -321,6 +347,10 @@ impl GltfLoader {
                 alpha_cutoff: material.alpha_cutoff().unwrap_or(0.5),
                 double_sided: material.double_sided(),
                 unlit: material.unlit(),
+                transmission: glass.as_ref().map_or(0., |g| g.transmission_factor()),
+                thickness,
+                // 0 is for things that only mirror, which isn't supported.
+                refraction: material.ior().map_or(1.5, |i| i.max(1.)),
                 base_uv,
                 normal_uv: UvTransform::default(),
                 metallic_roughness_texture: metal.map(|t| t.texture().index()),

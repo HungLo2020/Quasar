@@ -439,6 +439,14 @@ impl Default for Lighting<'_> {
         }
     }
 }
+/// How opaque glass of that color (linear) is drawn, where
+/// it is only blended with what is behind it ([`LitMaterial::transmission`]).
+///
+/// Dark glass hides more, and even clear glass a little, to be seen.
+pub fn glass_opacity(transmission: f32, color: [f32; 3]) -> f32 {
+    let clear = color.iter().sum::<f32>() / 3.;
+    1. - 0.92 * (transmission * clear).clamp(0., 1.)
+}
 /// The light of a color as it looks on a screen (sRGB). Brighter ones than a
 /// screen has keep how much brighter they are.
 pub fn chosen_light(color: [f32; 3]) -> [f32; 3] {
@@ -453,6 +461,19 @@ pub fn chosen_light(color: [f32; 3]) -> [f32; 3] {
         light * most
     })
 }
+/// The bits of a half float for a number that isn't negative.
+fn half_float(v: f32) -> u16 {
+    // The smallest one that counts, and the largest there is.
+    if v < 6.1e-5 {
+        return 0;
+    }
+    let bits = v.min(65504.).to_bits();
+    ((bits >> 13) - ((127 - 15) << 10)) as u16
+}
+/// Two half floats as the bits of one number. It is one if `a` is at most 1.
+fn two_halves(a: f32, b: f32) -> f32 {
+    f32::from_bits(u32::from(half_float(a)) << 16 | u32::from(half_float(b)))
+}
 /// Classic material parameters. Base tint, emissive and specular colors are linear.
 /// Texture decoding is explicit; alpha is never gamma-corrected.
 #[derive(Clone, Debug)]
@@ -466,8 +487,18 @@ pub struct LitMaterial {
     /// [`ShadingModel::Realistic`]: 0 is a mirror, 1 is chalk.
     pub roughness: f32,
     /// [`ShadingModel::Realistic`]: how much of light from straight ahead is
-    /// mirrored where there is no metal. Most things: 0.04.
+    /// mirrored where there is no metal. Most things: 0.04. It also says how
+    /// much light bends on its way in ([`Self::set_refraction`]).
     pub reflectance: f32,
+    /// [`ShadingModel::Realistic`]: how much of the light goes through
+    /// instead of lighting up its color, from 0 to 1. What is behind it is
+    /// then seen through that color, and blurred if it is rough. Needs
+    /// `base.transparent`, and [`SurfaceRenderState3D::set_behind`] to bend
+    /// and blur.
+    pub transmission: f32,
+    /// How far light goes through it, in units of the mesh. 0 is a thin pane,
+    /// which doesn't bend it.
+    pub thickness: f32,
     pub emissive: [f32; 3],
     pub alpha_cutoff: f32,
     pub texture_color_space: ColorSpace,
@@ -482,10 +513,34 @@ impl LitMaterial {
             metallic: 0.,
             roughness: 0.6,
             reflectance: 0.04,
+            transmission: 0.,
+            thickness: 0.,
             emissive: [0.; 3],
             alpha_cutoff: 0.,
             texture_color_space: ColorSpace::Linear,
         }
+    }
+    /// Sets how much light bends on its way in, from the index of refraction:
+    /// 1.33 for water, 1.5 for glass, 2.4 for diamond.
+    pub fn set_refraction(&mut self, index: f32) {
+        let index = index.clamp(1., 4.);
+        self.reflectance = ((index - 1.) / (index + 1.)).powi(2);
+    }
+    /// Makes it glass or the like: `transmission` and `thickness` as in the
+    /// fields, `index` as for [`Self::set_refraction`]. Its near side hides
+    /// its far side, as what is drawn is what one sees through both.
+    pub fn let_through(&mut self, transmission: f32, thickness: f32, index: f32) {
+        (self.transmission, self.thickness) = (transmission, thickness);
+        self.set_refraction(index);
+        (self.base.transparent, self.base.depth_write) = (true, true);
+    }
+    /// How it lets light through, in one number: `transmission` and
+    /// `thickness`.
+    pub(crate) fn through(&self) -> f32 {
+        if self.shading != ShadingModel::Realistic || self.transmission <= 0. {
+            return 0.;
+        }
+        two_halves(self.transmission, self.thickness)
     }
     pub(crate) fn parameters(&self) -> [f32; 12] {
         let shine = if self.shading == ShadingModel::Realistic {
@@ -519,6 +574,9 @@ impl LitMaterial {
             && part(self.metallic)
             && part(self.roughness)
             && part(self.reflectance)
+            && part(self.transmission)
+            && self.thickness.is_finite()
+            && self.thickness >= 0.
             && positive_rgb([self.base.tint[0], self.base.tint[1], self.base.tint[2]])
             && (0. ..=1.).contains(&self.base.tint[3])
             && positive_rgb(self.emissive)
@@ -547,6 +605,22 @@ pub(crate) fn positive_rgb(rgb: [f32; 3]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn glass_fits_in_two_half_floats() {
+        for (v, bits) in [
+            (0.0, 0),
+            (1e-6, 0),
+            (0.5, 0x3800),
+            (1.0, 0x3c00),
+            (3.0, 0x4200),
+        ] {
+            assert_eq!(half_float(v), bits, "{v}");
+        }
+        assert_eq!(half_float(1e9), 0x7bff);
+        assert_eq!(two_halves(1., 3.).to_bits(), 0x3c00_4200);
+        assert!(glass_opacity(1., [1.; 3]) < 0.1 && glass_opacity(1., [0.; 3]) == 1.);
+        assert_eq!(glass_opacity(0., [1.; 3]), 1.);
+    }
     #[test]
     fn light_validation_rejects_invalid_directions_ranges_and_cones() {
         assert!(

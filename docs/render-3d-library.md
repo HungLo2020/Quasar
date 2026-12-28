@@ -270,6 +270,29 @@ Give transparent objects to `prepare_transparent` after the solid ones. It sorts
 them from far to near. The blend modes are `Alpha`, `Additive` and
 `Premultiplied`. Draw into a linear target.
 
+Turn `depth_write` off in their material, or they hide what is behind them if they
+cross. Give closed meshes the face policy `SingleSided`, so that their far side doesn't
+show through the near one.
+
+### Glass
+
+`LitMaterial::let_through` makes a realistic material glass. It shows a `SceneCopy`, a
+copy of what is drawn so far with smaller levels for the blur:
+
+<!-- sample: use quasar_render_3d::*; let gpu = quasar_frame::Gpu::headless()?; let scene: SceneTarget = todo!(); let mut renderer: SurfaceRenderState3D = todo!(); let view_projection = quasar_math::Mat4::IDENTITY; -->
+```rust
+let mut copy = SceneCopy::new(&gpu)?;
+
+// Every frame, after the solid things:
+gpu.queue.submit([copy.take(&gpu, &scene.target(), &view_projection)?]);
+renderer.set_behind(copy.picture());
+// Now draw the glass, from far to near.
+```
+
+Glass shows other glass only if that was drawn before the copy. Take another one in between
+where they overlap. After `set_behind(None)`, glass is blended with what is
+behind it, without bending and blur.
+
 ## HDR, bloom and tone mapping
 
 Draw the scene into a `SceneTarget`, which stores brightness above 1, and let a

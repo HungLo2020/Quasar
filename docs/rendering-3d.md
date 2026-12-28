@@ -178,12 +178,20 @@ While the character sits on a `Seat`, what it rides isn't in the camera's way.
 | `emissive` | `[0, 0, 0]` | Light the surface gives off. Values above 1 bloom |
 | `unlit` | `false` | Draw at full color, ignoring lights |
 | `shadows` | `true` | Cast and receive shadows |
+| `layer` | `0` | Draws a transparent mesh over those on lower layers |
 
 Colors are sRGB values from 0 to 1, as in a color picker: 0.5 is the middle gray
 128. There is no conversion to do.
 
-An alpha below 1 in `color` makes a built-in shape transparent. Transparent
-shapes are sorted from far to near and cast no shadow.
+An alpha below 1 in `color` makes a built-in shape transparent. Only the side
+toward the camera is drawn, or the inside if the camera is in it. For glass that bends and blurs what is behind it, use
+a [`Material`](realistic-lighting.md#glass-and-water).
+
+Transparent things cast no shadow. They are drawn from far to near, each one as a
+whole, by the distance of its middle. Where that goes wrong, for example for a
+small thing on a large pane, set `layer`: a higher one is drawn later.
+Where two panes cross, both show, but one is on top on both sides of the crossing.
+Split one of them there if that matters.
 
 PNG textures always work. JPEG, WebP, GIF and BMP need the `jpeg`, `webp`,
 `gif` and `bmp` features.

@@ -112,11 +112,12 @@ const PLACES: &[(&str, Vec3, [f32; 2])] = &[
     ("room", Vec3::new(3.9, 1.05, 3.1), [0.72, -0.12]),
     ("floor", Vec3::new(0.6, 1.05, 3.2), [0.35, -0.42]),
     ("store", Vec3::new(8.2, 1.05, 3.2), [0.35, -0.1]),
+    ("glass", Vec3::new(-2.0, 1.05, 3.6), [-0.14, -0.14]),
     ("terrace", Vec3::new(1.5, 1.05, 10.2), [0.25, 0.0]),
 ];
 
-/// Puts the walker at one of the places `room`, `floor`, `store` and
-/// `terrace`.
+/// Puts the walker at one of the places `room`, `floor`, `store`, `glass`
+/// and `terrace`.
 pub fn go(app: &mut App, place: &str) -> Result<(), String> {
     let found = PLACES.iter().find(|(name, ..)| *name == place);
     let (_, at, [turn, up]) = found.ok_or_else(|| format!("there is no place {place:?}"))?;

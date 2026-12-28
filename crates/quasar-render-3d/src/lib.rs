@@ -33,6 +33,7 @@ mod program;
 mod props;
 mod records;
 mod rescale;
+mod scene_copy;
 mod scene_target;
 mod screen;
 mod screen_reflections;
@@ -77,6 +78,7 @@ pub use lighting::{
     LIGHTS_BINDING, Light, Lighting, LightingOptions, LitMaterial, LitPassOptions,
     SHADOW_RECORDS_BINDING, SHADOW_SAMPLER_BINDING, SHADOW_TEXTURE_BINDING, ShadingModel,
     ToonSettings, chosen_light, empty_lighting_bytes, encode_lighting, encode_lighting_with,
+    glass_opacity,
 };
 pub use lit_group::LitGroup;
 pub use look::SceneLook;
@@ -115,6 +117,7 @@ pub use records::{
     RecordStats, RecordVertices,
 };
 pub use rescale::Rescaler;
+pub use scene_copy::SceneCopy;
 pub use scene_target::{SCENE_FORMAT, SceneTarget};
 pub use screen::{EdgeSettings, GodRaySource, GodRays, ScreenEffects};
 pub use screen_reflections::{ScreenReflections, ScreenReflectionsBinding};

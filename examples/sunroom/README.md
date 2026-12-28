@@ -2,7 +2,7 @@
 
 A small house to walk through, to see what light does in Quasar: the sun through
 the open side, the sky, a lamp in each room, and what bounces between the walls.
-Polished tiles, metal, glaze, wood and plaster are in it to look at.
+Polished tiles, metal, glaze, glass, wood and plaster are in it to look at.
 
 ```sh
 cargo run --release -p sunroom
@@ -26,8 +26,8 @@ Try this: turn the lamp off and shut the shutter. The room is dark but for what
 comes through the door. Then turn bounced light off: the sky shines through the
 walls, as it does in a scene without it.
 
-`--from` looks from the `room`, the `floor`, the `store` next door or the
-`terrace`, and `--without` leaves out `bounced`, `occlusion`, `screen`, `probes`
+`--from` looks from the `room`, the `floor`, the `store` next door, the
+`terrace` or past the `glass`, and `--without` leaves out `bounced`, `occlusion`, `screen`, `probes`
 or `edges`.
 
 What is a file and what is code:

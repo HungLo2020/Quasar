@@ -1,6 +1,6 @@
 //! Opens the house in a window, or draws it to a file with
 //! `--screenshot FILE.png`: from the place `--from room`, `floor`, `store` or
-//! `terrace`, at `--hour 20`, and without the parts of the light in
+//! `terrace`, or past the `glass`, at `--hour 20`, and without the parts of the light in
 //! `--without bounced,occlusion,screen,probes,edges`.
 use quasar::prelude::*;
 

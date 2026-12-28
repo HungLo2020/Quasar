@@ -294,6 +294,12 @@ impl SurfaceRenderState3D {
         self.options.fog = fog;
         Ok(())
     }
+    /// What materials with [`LitMaterial::transmission`] show, for every later
+    /// pass: a [`SceneCopy`] of what is drawn so far. Without one they are
+    /// blended with what is behind them, and don't bend or blur it.
+    pub fn set_behind(&mut self, behind: Option<&TextureView>) {
+        self.core.set_behind(behind);
+    }
     pub fn fog(&self) -> Option<Fog> {
         self.options.fog
     }

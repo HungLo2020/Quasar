@@ -12,7 +12,7 @@
 //! themselves are told apart with [`Moved`]. What was hidden, or outside of
 //! the last picture, starts again.
 use super::*;
-use crate::screen_reflections::lens;
+use crate::scene_copy::lens;
 use quasar_math::{Mat4, Vec2};
 
 /// The most that the last frames count for against the new one.

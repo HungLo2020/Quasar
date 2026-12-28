@@ -21,7 +21,7 @@ pub struct ModelPrimitive {
     /// Linear RGBA vertex colours (glTF `COLOR_0`), parallel to `vertices`.
     pub colors: Option<Vec<[f32; 4]>>,
     /// The part with fewer and fewer triangles, for when it is far away. None
-    /// until [`add_levels`] makes them.
+    /// until [`add_levels`](Model3D::add_levels) makes them.
     pub levels: Vec<ModelLevel>,
 }
 /// A part of a model with fewer triangles, made of the part's own vertices.
@@ -269,6 +269,15 @@ pub struct ModelMaterial {
     pub alpha_cutoff: f32,
     pub double_sided: bool,
     pub unlit: bool,
+    /// How much of the light goes through it, from 0 to 1
+    /// (KHR_materials_transmission).
+    pub transmission: f32,
+    /// How far light goes through it, in units of the mesh. 0 is a thin pane
+    /// (KHR_materials_volume).
+    pub thickness: f32,
+    /// The index of refraction: how much light bends on its way in. 1.5 is
+    /// glass (KHR_materials_ior).
+    pub refraction: f32,
 }
 impl ModelMaterial {
     pub fn validate(&self) -> Result<(), AssetError> {
@@ -281,6 +290,9 @@ impl ModelMaterial {
             || !unit(self.metallic)
             || !unit(self.roughness)
             || !unit(self.alpha_cutoff)
+            || !unit(self.transmission)
+            || !(self.thickness.is_finite() && self.thickness >= 0.)
+            || !(self.refraction.is_finite() && self.refraction >= 1.)
             || !self.normal_scale.is_finite()
             || self.normal_scale < 0.
             || !self
@@ -330,6 +342,9 @@ impl Default for ModelMaterial {
             alpha_cutoff: 0.5,
             double_sided: false,
             unlit: false,
+            transmission: 0.,
+            thickness: 0.,
+            refraction: 1.5,
         }
     }
 }

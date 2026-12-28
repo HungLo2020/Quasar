@@ -74,6 +74,9 @@ a longer range costs more.
 | `glow_map` | none | Where the mesh's `emissive` color shows |
 | `tiles` | `[1, 1]` | How often textures repeat, on built-in shapes |
 | `cutout` | `0` | Pixels with alpha below this are left out, for leaves and fences |
+| `transmission` | `0` | How much light goes through: 1 for [glass](#glass-and-water) |
+| `thickness` | `0` | How far light goes through it, which bends what is behind |
+| `refraction` | `1.5` | How strongly light is bent: 1.33 for water, 1.5 for glass, 2.4 for diamond |
 | `file` | none | Read everything from a [material file](#material-files) instead |
 
 Maps multiply the numbers. When you use a `roughness_map` or a `metal_map`, set
@@ -100,6 +103,38 @@ For plain surfaces there are `Material::metal(roughness)` and
 Materials also work without `Lighting3d`, but only roughly. Surfaces then get
 highlights and no reflections, so metal looks dull. Roughness and metal maps count
 with their average value, and occlusion maps are ignored.
+
+### Glass and water
+
+`transmission` lets light through. The mesh's `color` tints it, and `roughness`
+frosts it:
+
+![Glass in the example Sunroom: a clear ball, a frosted pane and a green one](assets/glass.jpg)
+
+```rust
+let window = Material::glass(0.0);
+let frosted = Material::glass(0.4);
+let ball = Material { thickness: 1.0, ..Material::glass(0.0) };
+```
+
+`thickness` is in the units of the mesh, so 1 suits a `sphere` of any scale. Leave it
+at 0 for panes, which don't bend what is behind them. Higher `refraction` also
+means stronger reflections.
+
+glTF models bring their own glass (`KHR_materials_transmission`,
+`KHR_materials_volume` and `KHR_materials_ior`), without the images some have for
+transmission and thickness.
+
+Some limits:
+
+- Glass shows what is on the screen, so things outside the picture or hidden behind
+  something else are missing in it.
+- For one piece of glass to show another one bent or frosted, Quasar has to copy the
+  picture in between. It makes at most four copies in a frame, for the nearest
+  pieces. Those farther away that overlap are clear, without bending or blur.
+- A frame with glass costs one to four copies of the picture. A frame without
+  any costs nothing.
+- Without `Lighting3d`, glass is only see-through.
 
 ### Material files
 

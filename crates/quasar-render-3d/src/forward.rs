@@ -138,6 +138,8 @@ pub(crate) struct Core3D {
     pub(crate) around: Option<indirect::Views>,
     last_around: Option<indirect::Views>,
     nothing_around: indirect::Views,
+    /// What was drawn so far, for materials that let light through.
+    behind: Option<TextureView>,
     pub(crate) samplers: BTreeMap<TextureView, Sampler>,
     pub(crate) normal_samplers: BTreeMap<TextureView, Sampler>,
     /// For targets without a depth of their own, by size.
@@ -187,6 +189,7 @@ impl Core3D {
                 sampler_entry(21, true),
                 image_entry(22, TextureViewDimension::D2, false),
                 image_entry(23, TextureViewDimension::D2, false),
+                image_entry(29, TextureViewDimension::D2, false),
             ]);
             entries.extend(indirect::layout());
         }
@@ -286,6 +289,7 @@ impl Core3D {
             around: None,
             last_around: None,
             nothing_around: indirect::Views::nothing(gpu)?,
+            behind: None,
             samplers: BTreeMap::new(),
             normal_samplers: BTreeMap::new(),
             depths: HashMap::new(),
@@ -518,12 +522,14 @@ impl Core3D {
             if !visibility.intersects(d.mesh, d.model) {
                 continue;
             }
+            let depth_write = d.base.depth_write && self.blended(d).is_none();
+            let cull = d.mesh.face_policy == MeshFacePolicy::SingleSided;
             let key = PipelineKey {
                 format,
                 blend: d.blend.or(d.base.transparent.then_some(BlendMode::Alpha)),
-                depth_write: d.base.depth_write,
-                cull: d.mesh.face_policy == MeshFacePolicy::SingleSided,
-                mirrored: d.mesh.face_policy == MeshFacePolicy::SingleSided && mirrored(d.model),
+                depth_write,
+                cull,
+                mirrored: cull && mirrored(d.model),
                 extras,
             };
             self.pipeline(gpu, key)?;
@@ -579,6 +585,15 @@ impl Core3D {
         Ok((data, batches))
     }
 
+    /// How opaque glass is drawn that has no picture of what is behind it.
+    fn blended(&self, d: &Input<'_>) -> Option<f32> {
+        let lit = d.lit.filter(|_| self.behind.is_none())?;
+        (lit.through() > 0.).then(|| {
+            let [r, g, b, _] = lit.base.tint;
+            glass_opacity(lit.transmission, [r, g, b])
+        })
+    }
+
     /// What the shaders read of one draw, in the order of their structs.
     fn draw_values(
         &self,
@@ -597,13 +612,19 @@ impl Core3D {
         if self.lit {
             let lit = d.lit.ok_or_else(|| error("missing lit material"))?;
             values.extend(lit.parameters());
+            let blended = self.blended(d);
+            values[35] *= blended.unwrap_or(1.);
             values[46] = f32::from(d.receives_shadows)
                 + if d.mesh.face_policy == MeshFacePolicy::DoubleSided {
                     2.
                 } else {
                     0.
                 }
-                + if d.mesh.opaque_alpha { 4. } else { 0. }
+                + if d.mesh.opaque_alpha && blended.is_none() {
+                    4.
+                } else {
+                    0.
+                }
                 + if key.blend.is_none() { 8. } else { 0. };
             if lit.shading == ShadingModel::Realistic {
                 values[39] = d.finish.map_or(0., |f| f.occlusion);
@@ -626,7 +647,11 @@ impl Core3D {
                     Some(BlendMode::Additive) => 1.,
                     Some(BlendMode::Premultiplied) => 2.,
                 },
-                0.,
+                if self.behind.is_some() {
+                    lit.through()
+                } else {
+                    0.
+                },
             ]);
         } else {
             values.extend([
@@ -804,6 +829,12 @@ impl Core3D {
                     binding: 23,
                     resource: BindingResource::TextureView(&b.finish),
                 },
+                BindGroupEntry {
+                    binding: 29,
+                    resource: BindingResource::TextureView(
+                        self.behind.as_ref().unwrap_or(&self.emissive),
+                    ),
+                },
             ]);
             entries.extend(bind_entries(
                 self.around
@@ -847,6 +878,13 @@ impl Core3D {
         Ok(self.depths[&size].clone())
     }
 
+    pub(crate) fn set_behind(&mut self, behind: Option<&TextureView>) {
+        if self.behind.as_ref() != behind {
+            self.behind = behind.cloned();
+            self.groups.clear();
+        }
+    }
+
     /// Forgets a texture that is not drawn any more.
     pub(crate) fn remove_texture(&mut self, view: &TextureView) {
         self.samplers.remove(view);
@@ -865,6 +903,7 @@ impl Core3D {
         self.last_shadow = None;
         self.around = None;
         self.last_around = None;
+        self.behind = None;
         self.pipelines.clear();
         self.depths.clear();
         self.samplers.clear();

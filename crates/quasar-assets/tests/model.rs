@@ -405,3 +405,43 @@ fn a_texture_on_a_second_set_of_uvs_is_an_error_or_a_warning() {
         assert!(model.warnings.iter().any(|w| w.contains("second set")));
     }
 }
+#[test]
+fn glass_comes_from_its_extensions() {
+    let (mut document, bytes) = triangle(Some("mesh.bin"));
+    let names = [
+        "KHR_materials_transmission",
+        "KHR_materials_volume",
+        "KHR_materials_ior",
+    ];
+    document["extensionsUsed"] = names.into();
+    document["extensionsRequired"] = ["KHR_materials_transmission", "KHR_materials_ior"].into();
+    document["materials"] = serde_json::json!([
+        {
+            "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 0.5, 1], "roughnessFactor": 0.2},
+            "extensions": {
+                "KHR_materials_transmission": {"transmissionFactor": 0.75},
+                "KHR_materials_volume": {
+                    "thicknessFactor": 2.0,
+                    "attenuationDistance": 1.0,
+                    "attenuationColor": [0.5, 1, 1]
+                },
+                "KHR_materials_ior": {"ior": 1.25}
+            }
+        },
+        {}
+    ]);
+    let mut server = server(&document, bytes);
+    let model = server.load::<GltfLoader>("models/triangle.gltf").unwrap();
+    let glass = &model.materials[0];
+    assert_eq!(
+        (glass.transmission, glass.thickness, glass.refraction),
+        (0.75, 2.0, 1.25)
+    );
+    // Half of the red is left after 1, a quarter after 2.
+    assert_eq!(glass.base_color, [0.25, 1.0, 0.5, 1.0]);
+    let plain = &model.materials[1];
+    assert_eq!(
+        (plain.transmission, plain.thickness, plain.refraction),
+        (0.0, 0.0, 1.5)
+    );
+}
