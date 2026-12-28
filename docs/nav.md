@@ -103,7 +103,20 @@ worlds](tile-worlds.md) for an example.
 ### Changing levels
 
 When a collider or a solid tile appears or disappears, agents replan within a
-few ticks. Moving bodies don't block the path until they come to rest.
+few ticks. That covers doors, buildings, digging, and parts of a level that load
+while the game runs. Moving bodies don't block the path until they come to rest.
+
+![A guard walks around crates that dropped in the way](assets/nav-crates.jpg)
+
+- Only agents replan whose path the change touches, or who could get a shorter
+  one through it. With 300 agents in a town of 400 by 400 m and something built
+  in a corner twice a second, a tick takes 1.1 ms, and 0.7 ms when nothing changes.
+- An agent that can't reach its goal looks again at once after a change nearby.
+  After one far away it looks at most every 60 checks, which is 5 seconds with 60
+  ticks a second.
+- Until the new path is there, usually for one or two ticks, an agent follows the
+  old one. Physics stops a `Character` at what was just built.
+- Look less often with `every_ticks` if a level changes all the time.
 
 ### Landscapes
 

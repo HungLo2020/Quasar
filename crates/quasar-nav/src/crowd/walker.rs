@@ -15,10 +15,13 @@ pub(super) struct SideWalker {
     begun: bool,
     /// Where the target was when the route was looked for.
     goal: Vec3,
-    version: u64,
+    /// The last change of the level it knows of, and what those since it
+    /// looked for its route mean to it.
+    seen: u64,
+    news: News,
     /// What it could do then, as [`Able::key`].
     able: [u32; 13],
-    asked: Option<u64>,
+    pub(super) asked: Option<u64>,
     lost: bool,
     /// It is not where the route says, so it needs another.
     astray: bool,
@@ -91,7 +94,7 @@ impl<K: Copy + Ord> Crowd<K> {
             };
             let walker = self.side_walkers.entry(mover.id).or_default();
             walker.take_route(&mover, side, &now, self.tick, settings);
-            walker.look_for_route(&mover, side, &now, self.tick, self.version, settings, jobs);
+            walker.look_for_route(&mover, side, &now, self.tick, &self.changes, settings, jobs);
             let order = walker.follow(&mover, &able, side.cell, &now, dt);
             let steers = mover.goal.is_some() || walker.driven;
             walker.driven = mover.goal.is_some();
@@ -157,7 +160,7 @@ impl SideWalker {
         };
         let route = result.ok().flatten();
         self.goal = search.goal;
-        self.version = search.version;
+        (self.seen, self.news) = (search.version, News::None);
         self.able = side.able.key();
         self.lost = route.is_none();
         self.astray = false;
@@ -193,7 +196,7 @@ impl SideWalker {
         side: &Arc<Side>,
         now: &Now,
         tick: u64,
-        version: u64,
+        changes: &Changes,
         settings: &CrowdSettings,
         jobs: &JobPool,
     ) {
@@ -208,6 +211,12 @@ impl SideWalker {
         };
         if self.search.is_some() || !self.free(now) {
             return;
+        }
+        // Looking for what can't be reached takes longest.
+        let hopeless = self.lost || self.route.as_ref().is_some_and(|r| !r.reached);
+        if self.seen != changes.version {
+            let news = self.judge(mover, side, now, hopeless, changes);
+            (self.seen, self.news) = (changes.version, self.news.max(news));
         }
         let every = every(settings);
         let since = self.asked.map_or(u64::MAX, |asked| tick - asked);
@@ -229,12 +238,10 @@ impl SideWalker {
                 self.astray
                     || self.able != side.able.key()
                     || moved > far
-                    || (!rests && self.version != version)
+                    || (!rests && self.news.is_due(since, every))
             }
         };
-        // Looking for what can't be reached takes longest.
-        let hopeless = self.lost || self.route.as_ref().is_some_and(|r| !r.reached);
-        let wait = if hopeless && self.version == version {
+        let wait = if hopeless && self.news != News::Near {
             every * 4
         } else {
             every
@@ -254,9 +261,37 @@ impl SideWalker {
         self.search = job.ok().map(|job| Search {
             job,
             since: tick,
-            version,
+            version: changes.version,
             goal,
         });
+    }
+
+    /// What the changes that it doesn't know of mean to it.
+    fn judge(
+        &self,
+        mover: &Mover<impl Copy>,
+        side: &Side,
+        now: &Now,
+        stuck: bool,
+        changes: &Changes,
+    ) -> News {
+        let goal = self.goal.truncate();
+        let way = self.route.as_ref().map(|route| {
+            let mut from = now.feet;
+            let mut left = 0.0;
+            for leg in route.legs.iter().skip(self.next) {
+                left += from.distance(leg.to);
+                from = leg.to;
+                if let How::Jump(speed) = leg.how {
+                    // Up and down again.
+                    left += speed * speed / side.able.gravity.max(1e-3);
+                }
+            }
+            // It takes the quickest way, which can be longer than another.
+            (left + from.distance(goal)) * 1.5
+        });
+        let room = mover.fit.height + mover.fit.step + side.cell;
+        changes.news(self.seen, [now.feet, goal], way, stuck, room)
     }
 
     fn done(&mut self) {

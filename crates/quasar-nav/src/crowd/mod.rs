@@ -49,6 +49,7 @@
 //! ```
 
 mod avoid;
+mod changes;
 mod far;
 #[cfg(feature = "terrain")]
 mod land;
@@ -70,6 +71,7 @@ mod walker;
 #[cfg(feature = "water")]
 mod water;
 
+use changes::{Changes, News};
 #[cfg(feature = "terrain")]
 pub use land::Landscape;
 use map::{Fit, FitKey, Ground, Map, Route, flatten, raise};
@@ -302,8 +304,7 @@ pub struct Crowd<K> {
     reshaped: Areas,
     /// By [`Fit::key`].
     maps: HashMap<FitKey, Arc<Map>>,
-    /// Goes up when the world changes.
-    version: u64,
+    changes: Changes,
     tick: u64,
     walkers: BTreeMap<K, Walker>,
     /// For agents in worlds seen from the side, by [`side::Able::key`].
@@ -331,7 +332,7 @@ impl<K> Default for Crowd<K> {
             #[cfg(any(feature = "terrain", feature = "water"))]
             reshaped: Areas::new(),
             maps: HashMap::new(),
-            version: 0,
+            changes: Changes::default(),
             tick: 0,
             walkers: BTreeMap::new(),
             #[cfg(feature = "crowd2d")]
@@ -355,8 +356,10 @@ struct Walker {
     next: usize,
     /// Where the target was when the route was looked for.
     goal: Vec3,
-    /// The world the route was found in.
-    version: u64,
+    /// The last change of the level it knows of, and what those since it
+    /// looked for its route mean to it.
+    seen: u64,
+    news: News,
     /// When it last looked for a way.
     asked: Option<u64>,
     /// It is somewhere no way leads from.
@@ -501,7 +504,7 @@ impl<K: Copy + Ord> Crowd<K> {
         #[cfg(feature = "water")]
         self.waters.clear();
         self.maps.clear();
-        self.version += 1;
+        self.changes.forget();
         for walker in self.walkers.values_mut() {
             walker.search = None;
             walker.goal -= by;
@@ -616,7 +619,7 @@ impl<K: Copy + Ord> Crowd<K> {
             self.tiles = ground.tiles();
         }
         self.ground = Some(ground);
-        self.version += 1;
+        self.changes.add(areas.clone());
     }
 
     fn layers(&self, agent: K) -> [u32; 2] {
@@ -687,11 +690,11 @@ impl<K: Copy + Ord> Crowd<K> {
             let Some(map) = self.map(mover.fit, settings) else {
                 return told;
             };
-            let (tick, version, flat) = (self.tick, self.version, self.flat);
+            let (tick, flat) = (self.tick, self.flat);
             let walker = self.walkers.entry(mover.id).or_default();
             walker.map = mover.fit.key();
             walker.take_route(mover, tick, settings, flat, dt);
-            walker.look_for_route(mover, &map, tick, version, settings, jobs);
+            walker.look_for_route(mover, &map, tick, &self.changes, settings, jobs);
             plans.push(walker.plan(mover, flat, dt));
             maps.push(map);
         }
@@ -813,7 +816,7 @@ impl Walker {
         };
         let route = result.ok().flatten();
         self.goal = search.goal;
-        self.version = search.version;
+        (self.seen, self.news) = (search.version, News::None);
         self.lost = route.is_none();
         self.next = 1;
         // It may have been sent elsewhere since; then it looks again soon.
@@ -847,7 +850,7 @@ impl Walker {
         mover: &Mover<impl Copy>,
         map: &Arc<Map>,
         tick: u64,
-        version: u64,
+        changes: &Changes,
         settings: &CrowdSettings,
         jobs: &JobPool,
     ) {
@@ -862,6 +865,16 @@ impl Walker {
         if self.search.is_some() {
             return;
         }
+        // Looking for what can't be reached takes longest.
+        let hopeless = self.lost
+            || self
+                .route
+                .as_ref()
+                .is_some_and(|r| !r.reached && !r.goes_on);
+        if self.seen != changes.version {
+            let news = self.judge(mover, map, hopeless, changes);
+            (self.seen, self.news) = (changes.version, self.news.max(news));
+        }
         let every = every(settings);
         let since = self.asked.map_or(u64::MAX, |asked| tick - asked);
         let moved = goal.distance(self.goal);
@@ -870,10 +883,20 @@ impl Walker {
             Some(route) if self.arrived && route.reached => self.is_left(mover, goal, map.cell),
             Some(route) => {
                 let far = mover.at.distance(goal) * 0.1;
-                let corner = route.points.get(self.next);
-                self.version != version
+                // Others can push it to where something is between it and its
+                // next corner. On its way it needs no look.
+                let plane = |p: Vec3| Vec2::from_array(flatten(map.flat, p).0);
+                let strayed = |from: Vec3, to: Vec3| {
+                    off_line(plane(mover.at), plane(from), plane(to)) > map.cell * 0.5
+                };
+                let blocked = || {
+                    let from = route.points.get(self.next.saturating_sub(1));
+                    let ends = from.copied().zip(route.points.get(self.next).copied());
+                    ends.is_some_and(|(a, b)| strayed(a, b) && !map.open(mover.at, b))
+                };
+                self.news.is_due(since, every)
                     || moved > map.cell.max(far)
-                    || corner.is_some_and(|c| since >= every && !map.open(mover.at, *c))
+                    || (since >= every && since.is_multiple_of(every) && blocked())
             }
         };
         // Soon enough that it need not stand and wait where its way ends.
@@ -884,13 +907,7 @@ impl Walker {
                 && left < mover.can.speed.abs() * 0.5 + mover.fit.radius
         });
         let wanted = wanted || ends;
-        // Looking for what can't be reached takes longest.
-        let hopeless = self.lost
-            || self
-                .route
-                .as_ref()
-                .is_some_and(|r| !r.reached && !r.goes_on);
-        let wait = if hopeless && self.version == version {
+        let wait = if hopeless && self.news != News::Near {
             every * 4
         } else {
             every
@@ -908,9 +925,27 @@ impl Walker {
         self.search = job.ok().map(|job| Search {
             job,
             since: tick,
-            version,
+            version: changes.version,
             goal,
         });
+    }
+
+    /// What the changes that it doesn't know of mean to it.
+    fn judge(&self, mover: &Mover<impl Copy>, map: &Map, stuck: bool, changes: &Changes) -> News {
+        let plane = |p: Vec3| Vec2::from_array(flatten(map.flat, p).0);
+        let (at, goal) = (plane(mover.at), plane(self.goal));
+        let way = self.route.as_ref().map(|route| {
+            let mut from = at;
+            let mut left = 0.0;
+            for to in route.points.iter().skip(self.next) {
+                left += from.distance(plane(*to));
+                from = plane(*to);
+            }
+            // The rest of a very long one isn't known yet.
+            left + from.distance(goal) * if route.goes_on { 1.5 } else { 1.0 }
+        });
+        let room = mover.fit.radius + map.cell;
+        changes.news(self.seen, [at, goal], way, stuck, room)
     }
 
     /// Whether its goal went on from where the route leads, and it is not at

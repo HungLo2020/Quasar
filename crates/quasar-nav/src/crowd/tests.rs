@@ -283,3 +283,59 @@ fn what_is_planned_can_be_done() {
         "{arrived} {legs:?}"
     );
 }
+
+#[test]
+fn only_what_is_near_its_way_sends_an_agent_looking() {
+    let mut rows = vec![".".repeat(200); 30];
+    rows.push("#".repeat(200));
+    let mut world = world(&rows);
+    let mut crowd = Crowd::default();
+    let kind = Kind {
+        radius: 0.4,
+        height: 1.8,
+        speed: 5.0,
+        jump: 9.0,
+        climb: 0.0,
+    };
+    let settings = CrowdSettings {
+        fixed_delay: 1,
+        ..Default::default()
+    };
+    let jobs = JobPool::manual();
+    let mut agent = Agent {
+        id: 1,
+        at: Vec3::new(20.0, -29.1, 0.0),
+        goal: Some(Vec3::new(60.0, -30.0, 0.0)),
+        can: kind.can(),
+        falls: Some(Falls {
+            gravity: GRAVITY,
+            on_ground: true,
+            climbing: false,
+        }),
+    };
+    let mut asked = Vec::new();
+    // Nothing, far away, over its head and in its way.
+    for block in [
+        None,
+        Some([150.0, -29.5]),
+        Some([40.0, -5.0]),
+        Some([40.0, -29.5]),
+    ] {
+        if let Some([x, y]) = block {
+            let shape = ColliderBuilder::cuboid(0.5, 0.5).translation(Vector::new(x, y));
+            world.insert_collider(shape, None);
+            world.step_fixed();
+        }
+        for _ in 0..20 {
+            if crowd.is_due(&settings) {
+                crowd.look_2d(&world, &what);
+            }
+            let told = crowd.update(&[agent], &settings, &jobs, 0.05);
+            agent.at.x += told[0].velocity.x * 0.05;
+        }
+        asked.push(crowd.side_walkers[&1].asked);
+    }
+    assert_eq!(asked[0], asked[1]);
+    assert_eq!(asked[0], asked[2]);
+    assert!(asked[3] > asked[2], "{asked:?}");
+}
