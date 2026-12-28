@@ -84,6 +84,8 @@ pub const KINDS: &[Kind] = &[
     kind("Physics", "trigger", "Trigger area", "notices what is in it (Touching), and stops nothing",
         r#"{"Transform": {"translation": [0, 1, 0]},
             "Collider": {"shape": {"kind": "box", "size": [2, 2, 2]}, "trigger": true}}"#),
+    kind("Physics", "navlink", "Way across", "takes agents over a gap, down a ledge or through a door",
+        r#"{"Transform": {}, "NavLink": {}}"#),
     kind("2D", "camera2d", "2D camera", "what the player sees",
         r#"{"Transform": {"translation": [0, 0, 100]},
             "Camera": {"projection": {"kind": "orthographic", "height": 12}}}"#),

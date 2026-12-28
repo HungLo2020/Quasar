@@ -198,7 +198,12 @@ fn what_is_planned_can_be_done() {
         for (k, kind) in kinds.iter().enumerate() {
             let can = kind.can();
             let able = able(&can, fit(&can, [u32::MAX; 2]), GRAVITY, STEP);
-            let side = Side::new(ground.clone(), able, strips(ground.tiles(), &able.fit, 0.0));
+            let side = Side::new(
+                ground.clone(),
+                Arc::default(),
+                able,
+                strips(ground.tiles(), &able.fit, 0.0),
+            );
             for _ in 0..12 {
                 let mut place = || {
                     Vec2::new(
@@ -219,6 +224,7 @@ fn what_is_planned_can_be_done() {
                         How::Jump(_) => 3,
                         How::Climb => 4,
                         How::Grab => 5,
+                        How::Cross(..) => unreachable!("there are no links"),
                     }] += 1;
                 }
                 let time: f32 = route.legs.iter().map(|l| l.time).sum();
@@ -338,4 +344,76 @@ fn only_what_is_near_its_way_sends_an_agent_looking() {
     assert_eq!(asked[0], asked[1]);
     assert_eq!(asked[0], asked[2]);
     assert!(asked[3] > asked[2], "{asked:?}");
+}
+
+#[test]
+fn agents_take_links_seen_from_the_side() {
+    // Two ledges too far apart to jump.
+    let mut rows = vec![".".repeat(40); 10];
+    rows.push(format!(
+        "{}{}{}",
+        "#".repeat(12),
+        ".".repeat(16),
+        "#".repeat(12)
+    ));
+    rows.extend(vec![".".repeat(40); 20]);
+    let world = world(&rows);
+    let settings = CrowdSettings {
+        fixed_delay: 1,
+        ..Default::default()
+    };
+    let jobs = JobPool::manual();
+    let kind = Kind {
+        radius: 0.4,
+        height: 1.8,
+        speed: 5.0,
+        jump: 9.0,
+        climb: 0.0,
+    };
+    let link = Link {
+        from: Vec3::new(11.0, -10.0, 0.0),
+        to: Vec3::new(29.0, -10.0, 0.0),
+        waits: true,
+        ..Default::default()
+    };
+    let none = Link { kinds: 1, ..link };
+    for (link, gets_there) in [(link, true), (none, false)] {
+        let mut crowd = Crowd::default();
+        let mut agent = Agent {
+            id: 1,
+            at: Vec3::new(3.0, -9.1, 0.0),
+            goal: Some(Vec3::new(36.0, -10.0, 0.0)),
+            can: kind.can(),
+            falls: Some(Falls {
+                gravity: GRAVITY,
+                on_ground: true,
+                climbing: false,
+            }),
+        };
+        let (mut status, mut waited) = (Status::Idle, 0);
+        for _ in 0..400 {
+            if crowd.is_due(&settings) {
+                crowd.set_links([(5, link)]);
+                crowd.look_2d(&world, &what);
+            }
+            let told = crowd.update(&[agent], &settings, &jobs, 0.05).remove(0);
+            status = told.status;
+            agent.at.x += told.velocity.x * 0.05;
+            if let Some(on) = told.crossing {
+                assert_eq!((on.link, on.waits), (5, true));
+                assert_eq!(told.velocity, Vec3::ZERO);
+                waited += 1;
+                if waited == 20 {
+                    agent.at.x = 29.0;
+                }
+            }
+        }
+        assert_eq!(
+            status == Status::Arrived,
+            gets_there,
+            "{status:?} at {}",
+            agent.at
+        );
+        assert_eq!(waited, if gets_there { 20 } else { 0 });
+    }
 }

@@ -7,12 +7,13 @@
 //! [`Walker`](quasar_physics::dim2::Walker): a jump is
 //! played through before it becomes part of a way.
 
+use super::links::{Hops, Links};
 use super::map::{Fit, Ground};
 use crate::{Graph, Neighbor, SearchOptions, astar_toward};
 use quasar_core::FxHashMap;
 use quasar_math::Vec2;
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// From one height to another.
 pub(super) type Span = [f32; 2];
@@ -127,12 +128,17 @@ pub(super) struct Able {
     pub climb: f32,
     /// How many seconds physics moves it at a time.
     pub step: f32,
+    /// The kinds of links it can take.
+    pub links: u32,
 }
+
+/// See [`Able::key`].
+pub(super) type AbleKey = [u32; 14];
 
 impl Able {
     /// To look it up by.
-    pub fn key(&self) -> [u32; 13] {
-        let mut key = [0; 13];
+    pub fn key(&self) -> AbleKey {
+        let mut key = [0; 14];
         key[..7].copy_from_slice(&self.fit.key());
         let own = [
             self.speed,
@@ -142,7 +148,8 @@ impl Able {
             self.climb,
             self.step,
         ];
-        key[7..].copy_from_slice(&own.map(f32::to_bits));
+        key[7..13].copy_from_slice(&own.map(f32::to_bits));
+        key[13] = self.links;
         key
     }
 }
@@ -160,6 +167,8 @@ pub(super) enum How {
     Climb,
     /// Step onto a ladder and hold on.
     Grab,
+    /// Over the link with this number, and whether it waits for the game.
+    Cross(u64, bool),
 }
 
 /// A part of a way.
@@ -211,6 +220,9 @@ pub(super) struct Side {
     pub cell: f32,
     origin: f32,
     columns: Mutex<FxHashMap<i32, Arc<Column>>>,
+    links: Arc<Links>,
+    /// Found when a search first needs them.
+    hops: OnceLock<Hops<Spot>>,
 }
 
 /// The strips that fit an agent, given [`Ground::tiles`] and what was set for
@@ -232,13 +244,20 @@ pub(super) fn strips(tiles: Option<[f32; 2]>, fit: &Fit, wanted: f32) -> [f32; 2
 const FAR: usize = 256;
 
 impl Side {
-    pub fn new(ground: Arc<dyn Ground>, able: Able, [cell, origin]: [f32; 2]) -> Self {
+    pub fn new(
+        ground: Arc<dyn Ground>,
+        links: Arc<Links>,
+        able: Able,
+        [cell, origin]: [f32; 2],
+    ) -> Self {
         Self {
             ground,
             able,
             cell,
             origin,
             columns: Mutex::default(),
+            links,
+            hops: OnceLock::new(),
         }
     }
 
@@ -248,7 +267,12 @@ impl Side {
 
     /// The same for a changed world: keeps what is known of it outside of
     /// the `changed` areas (least and most).
-    pub fn renewed(&self, ground: Arc<dyn Ground>, changed: &[[[f32; 2]; 2]]) -> Self {
+    pub fn renewed(
+        &self,
+        ground: Arc<dyn Ground>,
+        links: Arc<Links>,
+        changed: &[[[f32; 2]; 2]],
+    ) -> Self {
         let room = self.able.fit.radius + self.cell;
         let known = self.columns.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = known.iter().filter(|(at, _)| {
@@ -259,7 +283,7 @@ impl Side {
         });
         Self {
             columns: Mutex::new(kept.map(|(at, c)| (*at, c.clone())).collect()),
-            ..Self::new(ground, self.able, self.strips())
+            ..Self::new(ground, links, self.able, self.strips())
         }
     }
 
@@ -281,12 +305,41 @@ impl Side {
         known().entry(at).or_insert(column).clone()
     }
 
+    /// Where the links are for this agent. `None` when there are none.
+    fn hops(&self) -> Option<&Hops<Spot>> {
+        if self.links.is_empty() {
+            return None;
+        }
+        Some(self.hops.get_or_init(|| {
+            let view = View {
+                side: self,
+                columns: RefCell::default(),
+                hops: None,
+            };
+            Hops::new(&self.links, |at| {
+                let spot = view.near(at.truncate(), 4.0)?;
+                ((spot.y() - at.y).abs() <= self.able.fit.height).then_some(spot)
+            })
+        }))
+    }
+
+    /// From where to where links are shorter than they look.
+    pub fn cuts(&self) -> impl Iterator<Item = [Vec2; 2]> {
+        self.links.cuts(self.able.links, |p| [p.x, p.y])
+    }
+
+    /// Whether there still is this link.
+    pub fn has(&self, link: u64) -> bool {
+        self.links.has(link)
+    }
+
     /// The way from one place of the feet to another. `None` when `from` is
     /// nowhere an agent can be.
     pub fn route(&self, from: Vec2, to: Vec2, hangs: bool, most: usize) -> Option<SideRoute> {
         let view = View {
             side: self,
             columns: RefCell::default(),
+            hops: self.hops(),
         };
         let start = if hangs {
             Spot {
@@ -301,11 +354,28 @@ impl Side {
         let end = goal.map_or(to, |g| Vec2::new(self.middle(g.column), g.y()));
         let able = &self.able;
         let quickest = able.jump.max(able.climb).max(able.speed).max(1e-3);
-        let left = |spot: Spot| {
-            let x = (self.middle(spot.column) - end.x).abs() / able.speed.max(1e-3);
+        let place = |s: Spot| Vec2::new(self.middle(s.column), s.y());
+        let between = |from: Vec2, to: Vec2| {
+            let x = (from.x - to.x).abs() / able.speed.max(1e-3);
             // Something has to be said for being at the right height, or it
             // would wait right under what it can't reach.
-            x + (spot.y() - end.y).abs() * 0.5 / quickest
+            x + (from.y - to.y).abs() * 0.5 / quickest
+        };
+        // As far as it goes in that time, which is what links are counted in.
+        let across = |from, to| between(from, to) * able.speed;
+        let cuts = view.hops.map_or_else(Vec::new, |hops| {
+            hops.shortcuts(
+                able.links,
+                |spot| across(place(spot), end),
+                |from, to| across(place(from), place(to)),
+            )
+        });
+        let left = |spot: Spot| {
+            let at = place(spot);
+            let ways = cuts
+                .iter()
+                .map(|(from, left)| between(at, place(*from)) + left / able.speed.max(1e-3));
+            ways.fold(between(at, end), f32::min)
         };
         let options = SearchOptions {
             // Without a goal it only looks for a place nearer than here.
@@ -313,7 +383,6 @@ impl Side {
             ..Default::default()
         };
         let found = astar_toward(&view, start, goal, left, options)?;
-        let place = |s: Spot| Vec2::new(self.middle(s.column), s.y());
         let mut legs: Vec<Leg> = Vec::new();
         let mut links = Vec::new();
         for pair in found.path.nodes.windows(2) {
@@ -363,6 +432,7 @@ impl Side {
 struct View<'a> {
     side: &'a Side,
     columns: RefCell<FxHashMap<i32, Arc<Column>>>,
+    hops: Option<&'a Hops<Spot>>,
 }
 
 fn stand(column: i32, stand: &Stand) -> Spot {
@@ -728,6 +798,13 @@ impl View<'_> {
         let tall = able.fit.height;
         let y = from.y();
         let column = self.column(from.column);
+        if let Some(hops) = self.hops {
+            out.extend(hops.at(from, able.links).map(|hop| Link {
+                to: hop.to,
+                how: How::Cross(hop.link, hop.waits),
+                time: hop.cost / able.speed.max(1e-3),
+            }));
+        }
         if able.climb > 0.0 {
             self.climb(from, out);
         }

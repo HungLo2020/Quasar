@@ -1,5 +1,6 @@
 //! Outlines in the viewport for what the game never draws: the shapes of
-//! `Collider`s, where `Joint`s are tied, the areas of `Look`s, and what
+//! `Collider`s, where `Joint`s are tied, the areas of `Look`s, where
+//! `NavLink`s lead, and what
 //! selected `Camera`s, `Light`s and `Sound`s reach.
 use crate::Editor;
 use crate::view::{Rgba, ViewCamera, ViewPaint};
@@ -22,6 +23,10 @@ pub const SHINE: Rgba = [255, 225, 130, 255];
 pub const SOUND: Rgba = [130, 220, 230, 255];
 /// The bodies of a figure that can go limp.
 pub const LIMB: Rgba = [255, 160, 90, 255];
+/// A way for agents.
+pub const WAY: Rgba = [255, 190, 70, 255];
+/// One that is switched off.
+pub const SHUT: Rgba = [170, 150, 130, 255];
 /// The area of a look.
 pub const AREA: Rgba = [130, 190, 250, 255];
 
@@ -108,6 +113,12 @@ pub fn paint(
             if area != [0.0; 3] {
                 draw(cuboid(area), AREA, x);
             }
+        }
+        if let Some(link) = node.components.get("NavLink") {
+            let open = link["enabled"].as_bool() != Some(false);
+            let flat = view.mode == crate::ViewMode::TwoD;
+            let lines = link_lines(link, x, flat);
+            draw(lines, if open { WAY } else { SHUT }, &Xform::IDENTITY);
         }
         if !selected {
             continue;
@@ -346,6 +357,50 @@ fn shine(light: &Value) -> Vec<(V3, V3)> {
     }
 }
 
+/// An arch from one end of a link to the other in the world, with an arrow at
+/// each end where agents get off.
+fn link_lines(link: &Value, x: &Xform, flat: bool) -> Vec<(V3, V3)> {
+    let from = x.apply([0.0; 3]);
+    let to = x.apply(vector(&link["to"], [2.0, 0.0, 0.0]));
+    let way = xform::sub(to, from);
+    let length = xform::dot(way, way).sqrt();
+    let up = if flat { [0.0; 3] } else { Y };
+    let at = |part: f32| {
+        let high = length * 0.8 * part * (1.0 - part);
+        xform::add(
+            xform::add(from, xform::mul(way, part)),
+            xform::mul(up, high),
+        )
+    };
+    let parts = (0..ROUND).map(|i| [i, i + 1].map(|i| at(i as f32 / ROUND as f32)));
+    let mut out: Vec<_> = parts.map(|[a, b]| (a, b)).collect();
+    // To both sides of the way, seen from above.
+    let across = match flat {
+        true => [-way[1], way[0], 0.0],
+        false => [-way[2], 0.0, way[0]],
+    };
+    let across = match xform::dot(across, across) > 1e-12 {
+        true => xform::normalize(across),
+        false => X,
+    };
+    let size = (length * 0.12).min(0.3);
+    let mut arrow = |tip: f32, before: f32| {
+        let (tip, before) = (at(tip), at(before));
+        let back = xform::mul(xform::normalize(xform::sub(before, tip)), size);
+        for side in [-0.6, 0.6] {
+            let side = xform::mul(across, size * side);
+            out.push((tip, xform::add(xform::add(tip, back), side)));
+        }
+    };
+    if length > 0.0 {
+        arrow(1.0, 0.9);
+        if link["both_ways"].as_bool() != Some(false) {
+            arrow(0.0, 0.1);
+        }
+    }
+    out
+}
+
 /// A cross where the joint is tied, and its axis, in the node's space.
 fn joint_lines(joint: &Value, x: &Xform) -> Vec<(V3, V3)> {
     let at = vector(&joint["anchor"], [0.0; 3]);
@@ -419,6 +474,27 @@ mod tests {
             None
         );
         assert_eq!(outline(json!({}), none), None);
+    }
+
+    #[test]
+    fn links_lead_from_one_end_to_the_other() {
+        let place = Xform {
+            translation: [1.0, 2.0, 3.0],
+            ..Xform::IDENTITY
+        };
+        let link = json!({"to": [4, -2, 0], "both_ways": false});
+        let lines = link_lines(&link, &place, false);
+        let far = |a: V3, b: V3| xform::dot(xform::sub(a, b), xform::sub(a, b));
+        assert!(far(lines[0].0, [1.0, 2.0, 3.0]) < 1e-6);
+        assert!(far(lines[ROUND - 1].1, [5.0, 0.0, 3.0]) < 1e-6);
+        assert_eq!(lines.len(), ROUND + 2);
+        assert_eq!(link_lines(&json!({}), &place, true).len(), ROUND + 4);
+        // Both ends in one place.
+        let none = link_lines(&json!({"to": [0, 0, 0]}), &place, false);
+        assert!(
+            none.iter()
+                .all(|(a, b)| a == b && a.iter().all(|v| v.is_finite()))
+        );
     }
 
     #[test]

@@ -41,6 +41,7 @@ const KINDS: &[(&str, &str)] = &[
     ("DayTime", "clock"),
     ("Look", "image"),
     ("Level", "home"),
+    ("NavLink", "link"),
     ("Collider", "cube"),
     ("Body", "cube"),
 ];

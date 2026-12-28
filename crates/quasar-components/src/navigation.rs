@@ -78,6 +78,9 @@ pub struct Agent {
     pub stop_distance: f32,
     /// Go around other agents.
     pub avoid: bool,
+    /// The [`kind`](NavLink::kind)s of links it can take. It takes those
+    /// without a kind anyway.
+    pub links: Vec<String>,
 }
 
 impl Default for Agent {
@@ -95,6 +98,7 @@ impl Default for Agent {
             climb: 0.0,
             stop_distance: 0.5,
             avoid: true,
+            links: Vec::new(),
         }
     }
 }
@@ -149,11 +153,130 @@ pub struct AgentState {
     pub path: Vec<Vec3>,
     /// How fast it wants to go, in world units a second.
     pub velocity: Vec3,
+    /// The link it is on.
+    pub crossing: Option<LinkCrossing>,
 }
 
 impl AgentState {
     pub(crate) fn shift(&mut self, by: Vec3) {
         self.goal -= by;
+        if let Some(on) = &mut self.crossing {
+            on.from -= by;
+            on.to -= by;
+        }
         self.path.iter_mut().for_each(|p| *p -= by);
     }
+}
+
+/// A way that [`Agent`]s would not find by themselves, from here to another
+/// place: over a gap, down from a ledge, up a ladder, through a door or a
+/// portal. It works in 2D and 3D.
+///
+/// An agent that takes it walks straight to the other end, which is enough for a
+/// ledge to step off. For everything else set [`waits`](Self::waits): then it
+/// stops at the start, [`LinkReached`] tells the game, and the game jumps,
+/// climbs or opens the door as it likes.
+///
+/// Both ends have to be on the ground, where the agent fits. Agents too large for
+/// one of them don't take it.
+///
+/// ```
+/// use quasar_components::navigation::{LinkReached, NavLink};
+/// use quasar_components::Transform;
+/// use quasar_ecs::prelude::*;
+/// use quasar_math::Vec3;
+/// let ledge = NavLink { both_ways: false, ..NavLink::to([0.0, -2.0, 1.5]) };
+/// let portal = NavLink { cost: 0.0, waits: true, ..NavLink::to([80.0, 0.0, 0.0]) };
+/// /// Agents in a portal are at its other end at once.
+/// fn step_through(on: On<LinkReached>, mut places: Query<&mut Transform>) {
+///     if let Ok(mut place) = places.get_mut(on.agent) {
+///         place.translation += on.to - on.from;
+///     }
+/// }
+/// # let mut world = World::new();
+/// # world.add_observer(step_through);
+/// # world.spawn((ledge, Transform::IDENTITY));
+/// # world.spawn((portal, Transform::IDENTITY));
+/// ```
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[require(Transform)]
+#[serde(default)]
+pub struct NavLink {
+    /// Its other end, seen from the entity, so it moves and turns with it.
+    pub to: [f32; 3],
+    /// Whether it can also be taken from there to here.
+    pub both_ways: bool,
+    /// How many times its length it counts as. One with 10 is only taken when
+    /// there is nothing much better, and 0 suits a portal.
+    pub cost: f32,
+    /// Only agents that have this among their [`links`](Agent::links) take it,
+    /// such as `"jump"`. Empty is for everyone.
+    pub kind: String,
+    /// Agents stop at its start until the game has moved them to the other end,
+    /// or lets them walk on with `Navigation::cross`.
+    pub waits: bool,
+    /// Switch it off for a locked door. Agents on their way to it look for
+    /// another way, and those who are already on it go on.
+    pub enabled: bool,
+}
+
+impl Default for NavLink {
+    fn default() -> Self {
+        Self {
+            to: [2.0, 0.0, 0.0],
+            both_ways: true,
+            cost: 1.0,
+            kind: String::new(),
+            waits: false,
+            enabled: true,
+        }
+    }
+}
+
+impl NavLink {
+    /// One to another place, as seen from the entity.
+    pub fn to(place: impl Into<Vec3>) -> Self {
+        Self {
+            to: place.into().to_array(),
+            ..Self::default()
+        }
+    }
+}
+
+/// An [`Agent`] on its way over a [`NavLink`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct LinkCrossing {
+    /// The entity with the link.
+    pub link: Entity,
+    /// Where it got on, on the ground.
+    pub from: Vec3,
+    /// Where it gets off.
+    pub to: Vec3,
+    /// It stands there and waits for the game.
+    pub waits: bool,
+}
+
+/// An [`Agent`] is at the start of a [`NavLink`] that it is going to take (an
+/// [`Event`] for observers). [`LinkLeft`] follows.
+#[derive(Event, Clone, Copy, Debug, PartialEq)]
+pub struct LinkReached {
+    pub agent: Entity,
+    /// The entity with the link.
+    pub link: Entity,
+    /// Where the agent is, on the ground.
+    pub from: Vec3,
+    /// Where it wants to get.
+    pub to: Vec3,
+}
+
+/// An [`Agent`] is not on a [`NavLink`] any more (an [`Event`] for observers).
+/// It is not sent for one that was despawned.
+#[derive(Event, Clone, Copy, Debug, PartialEq)]
+pub struct LinkLeft {
+    pub agent: Entity,
+    /// The entity with the link.
+    pub link: Entity,
+    /// Whether it got to the other end. It may also have been stopped, sent
+    /// elsewhere, or something was in its way.
+    pub crossed: bool,
 }

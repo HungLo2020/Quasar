@@ -221,8 +221,8 @@ pub mod prelude {
         any(feature = "physics-2d", feature = "physics-3d")
     ))]
     pub use quasar_systems::navigation::{
-        Agent, AgentState, AgentStatus, AgentTarget, Navigation, NavigationPlugin,
-        NavigationSettings, NavigationSystems,
+        Agent, AgentState, AgentStatus, AgentTarget, LinkCrossing, LinkLeft, LinkReached, NavLink,
+        Navigation, NavigationPlugin, NavigationSettings, NavigationSystems,
     };
     #[cfg(any(feature = "physics-2d", feature = "physics-3d"))]
     pub use quasar_systems::physics::{

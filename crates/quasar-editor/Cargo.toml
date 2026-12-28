@@ -169,6 +169,10 @@ name = "timeline"
 required-features = ["animation", "tools"]
 
 [[test]]
+name = "navigation"
+required-features = ["navigation"]
+
+[[test]]
 name = "terrain"
 required-features = ["terrain"]
 

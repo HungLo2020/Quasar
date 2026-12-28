@@ -73,7 +73,7 @@ impl Plugin for Courtyard {
                 StandardRenderPlugin::default(),
             ))
             .add_systems(Frame, look)
-            .add_systems(FixedTick, (walk, patrol, pull, tumble).chain())
+            .add_systems(FixedTick, (walk, patrol, pull, tumble, open_gate).chain())
             .add_systems(PostTick, (stand, watch).after(PhysicsSystems));
         app.world_mut()
             .resource_mut::<TypeRegistry>()
@@ -292,7 +292,7 @@ fn patrol(
         };
         let goal = Vec3::from_array(*goal);
         agent.go_to(goal);
-        // The gate may be shut: then as near as they get, and to the next place.
+        // As near as they get, if something is in the way.
         let done = match state.status {
             AgentStatus::Arrived => true,
             AgentStatus::Unreachable => state.velocity == Vec3::ZERO,
@@ -306,6 +306,26 @@ fn patrol(
             face(&mut at, state.velocity, seconds * 0.5);
         }
         aim(&mut animator, Vec3::Z * state.velocity.length(), seconds);
+    }
+}
+
+/// `FixedTick`: opens the gate for a guard who waits at the link there, and lets
+/// them go on once it is open.
+fn open_gate(
+    guards: Query<(Entity, &AgentState)>,
+    mut gates: Query<(&mut Animation, &AnimationState), With<PropertyClips>>,
+    mut navigation: ResMut<Navigation>,
+) {
+    for (guard, state) in &guards {
+        if !state.crossing.is_some_and(|on| on.waits) {
+            continue;
+        }
+        for (mut gate, now) in &mut gates {
+            gate.play_once("open");
+            if now.clip == "open" && now.finished() {
+                navigation.cross(guard);
+            }
+        }
     }
 }
 

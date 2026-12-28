@@ -6,12 +6,13 @@
 //! nothing has to know how large the level is.
 
 use super::far::{Ways, corridor};
+use super::links::{Hops, Links};
 use crate::{Graph, Neighbor, SearchOptions, astar_toward, smooth_path};
 use quasar_core::{FxHashMap, FxHashSet};
 use quasar_math::Vec3;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Columns along the side of a tile.
 pub(super) const TILE: i32 = 16;
@@ -235,6 +236,9 @@ pub(super) struct Map {
     blocks: Mutex<FxHashMap<(i32, i32), Arc<Block>>>,
     /// How many searches there were.
     searches: AtomicU64,
+    pub links: Arc<Links>,
+    /// Found when a search first needs them.
+    hops: OnceLock<Hops<Spot>>,
 }
 
 /// A way from one place to another.
@@ -247,6 +251,18 @@ pub(super) struct Route {
     /// It is the start of a way that is longer than one search: look again
     /// at its end.
     pub goes_on: bool,
+    /// The points from which a link leads to the next one.
+    pub links: Vec<Ride>,
+}
+
+/// A link on a [`Route`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Ride {
+    /// The point at which it starts.
+    pub at: usize,
+    pub link: u64,
+    pub cost: f32,
+    pub waits: bool,
 }
 
 /// A world position on the ground plane, and its height above it.
@@ -268,7 +284,13 @@ pub(super) fn raise(flat: bool, at: [f32; 2], height: f32) -> Vec3 {
 }
 
 impl Map {
-    pub fn new(ground: Arc<dyn Ground>, fit: Fit, cell: f32, flat: bool) -> Self {
+    pub fn new(
+        ground: Arc<dyn Ground>,
+        links: Arc<Links>,
+        fit: Fit,
+        cell: f32,
+        flat: bool,
+    ) -> Self {
         Self {
             ground,
             fit,
@@ -277,12 +299,19 @@ impl Map {
             rise: fit.step.max(cell * fit.slope.tan()) + 1e-3,
             blocks: Mutex::default(),
             searches: AtomicU64::new(0),
+            links,
+            hops: OnceLock::new(),
         }
     }
 
     /// The same for a changed world: keeps what is known of it outside of
     /// the `changed` areas (least and most on the ground plane).
-    pub fn renewed(&self, ground: Arc<dyn Ground>, changed: &[[[f32; 2]; 2]]) -> Self {
+    pub fn renewed(
+        &self,
+        ground: Arc<dyn Ground>,
+        links: Arc<Links>,
+        changed: &[[[f32; 2]; 2]],
+    ) -> Self {
         let room = self.fit.radius + self.cell;
         // The ways through a tile go on into those beside it.
         let wide = room + self.cell * TILE as f32;
@@ -313,6 +342,8 @@ impl Map {
             blocks: Mutex::new(self.blocks().iter().map(renew).collect()),
             searches: AtomicU64::new(self.searches.load(Ordering::Relaxed)),
             ground,
+            links,
+            hops: OnceLock::new(),
             fit: self.fit,
             cell: self.cell,
             flat: self.flat,
@@ -382,16 +413,31 @@ impl Map {
         }
     }
 
-    /// The way from one place to another. `None` when `from` is nowhere an
-    /// agent can be.
-    pub fn route(&self, from: Vec3, to: Vec3, most: usize) -> Option<Route> {
+    /// Where the links are for agents of this size. `None` when there are none.
+    pub fn hops(&self) -> Option<&Hops<Spot>> {
+        if self.links.is_empty() {
+            return None;
+        }
+        Some(self.hops.get_or_init(|| {
+            let view = self.view();
+            Hops::new(&self.links, |at| {
+                let spot = view.near(at, 4.0, false)?;
+                let off = (view.height(spot) - flatten(self.flat, at).1).abs();
+                (off <= self.fit.height).then_some(spot)
+            })
+        }))
+    }
+
+    /// The way from one place to another over links of these `kinds`. `None`
+    /// when `from` is nowhere an agent can be.
+    pub fn route(&self, from: Vec3, to: Vec3, most: usize, kinds: u32) -> Option<Route> {
         self.searches.fetch_add(1, Ordering::Relaxed);
-        let route = self.look_for_route(from, to, most);
+        let route = self.look_for_route(from, to, most, kinds);
         self.tidy();
         route
     }
 
-    fn look_for_route(&self, from: Vec3, to: Vec3, most: usize) -> Option<Route> {
+    fn look_for_route(&self, from: Vec3, to: Vec3, most: usize, kinds: u32) -> Option<Route> {
         let view = self.view();
         let start = view.near(from, 2.0, true)?;
         let goal = view.near(to, 4.0, false);
@@ -399,7 +445,14 @@ impl Map {
             Some(goal) => (middle(goal.column, self.cell), view.height(goal)),
             None => flatten(self.flat, to),
         };
-        let left = |spot: Spot| view.left(spot, end, height) * DETOUR;
+        let hops = self.hops();
+        let direct = |spot: Spot| view.left(spot, end, height) * DETOUR;
+        let across = |a: Spot, b: Spot| view.across(a, b) * DETOUR;
+        let cuts = hops.map_or_else(Vec::new, |h| h.shortcuts(kinds, direct, across));
+        let left = |spot: Spot| {
+            let ways = cuts.iter().map(|(from, left)| across(spot, *from) + left);
+            ways.fold(direct(spot), f32::min)
+        };
         // Without a goal it only looks for a place nearer than here.
         let most = if goal.is_some() { most } else { most / 8 };
         let options = SearchOptions {
@@ -409,15 +462,38 @@ impl Map {
         let places = Places {
             view: &view,
             only: None,
+            hops: hops.map(|hops| (hops, kinds)),
         };
         let found = astar_toward(&places, start, goal, left, options)?;
         let mut cut_short = !found.reached && found.path.visited > most.min(NEAR);
         let (mut nodes, mut reached) = (found.path.nodes, found.reached);
+        let mut taken = match hops {
+            Some(hops) => hops.taken(&nodes, kinds, |spot, near| places.walk(spot, near)),
+            None => Vec::new(),
+        };
         if cut_short && most > NEAR {
-            let way = corridor(&view, start, goal, left, most / GATES)?;
+            let hops = hops.map(|hops| (hops, kinds));
+            let way = corridor(&view, start, goal, left, most / GATES, hops)?;
             (nodes, reached, cut_short) = (way.nodes, way.reached, way.cut_short);
+            taken = way.hops;
         }
-        let corners = smooth_path(&nodes, |a, b| view.straight(a, b));
+        // Every part between two links on its own.
+        let mut corners = Vec::new();
+        let mut rides = Vec::new();
+        let mut first = 0;
+        for (last, hop) in &taken {
+            corners.extend(smooth_path(&nodes[first..=*last], |a, b| {
+                view.straight(a, b)
+            }));
+            rides.push(Ride {
+                at: corners.len() - 1,
+                link: hop.link,
+                cost: hop.cost,
+                waits: hop.waits,
+            });
+            first = last + 1;
+        }
+        corners.extend(smooth_path(&nodes[first..], |a, b| view.straight(a, b)));
         let mut points: Vec<Vec3> = corners
             .iter()
             .map(|s| raise(self.flat, middle(s.column, self.cell), view.height(*s)))
@@ -433,7 +509,19 @@ impl Map {
             && let (Some(goal), Some(last)) = (goal, points.last_mut())
             && let Some(exact) = own(to, goal)
         {
-            *last = exact;
+            if rides
+                .last()
+                .is_some_and(|ride| ride.at + 2 == corners.len())
+            {
+                points.push(exact);
+            } else {
+                *last = exact;
+            }
+        }
+        for (ride, (_, hop)) in rides.iter().zip(&taken) {
+            for (i, end) in (ride.at..).zip(hop.ends) {
+                points[i] = own(end, corners[i]).unwrap_or(points[i]);
+            }
         }
         if points.len() == 1 {
             // Both ends are in one column.
@@ -450,6 +538,7 @@ impl Map {
             goes_on: cut_short && !reached && goal.is_some() && nearer > self.fit.radius * 4.0,
             points,
             reached,
+            links: rides,
         })
     }
 
@@ -515,6 +604,10 @@ impl View<'_> {
     pub fn tile(&self, at: (i32, i32)) -> Arc<Tile> {
         let mut tiles = self.tiles.borrow_mut();
         tiles.entry(at).or_insert_with(|| self.find(at)).clone()
+    }
+
+    pub fn hops(&self) -> Option<&Hops<Spot>> {
+        self.map.hops()
     }
 
     /// The ways through a tile.
@@ -716,12 +809,24 @@ fn step(
 pub(super) struct Places<'a, 'm> {
     pub view: &'a View<'m>,
     pub only: Option<&'a FxHashSet<(i32, i32)>>,
+    /// The links, and the kinds of those to take.
+    pub hops: Option<(&'a Hops<Spot>, u32)>,
 }
 
 impl Graph for Places<'_, '_> {
     type Node = Spot;
 
     fn neighbors(&self, node: Spot, output: &mut Vec<Neighbor<Spot>>) {
+        self.walk(node, output);
+        if let Some((hops, kinds)) = self.hops {
+            hops.neighbors(node, kinds, output);
+        }
+    }
+}
+
+impl Places<'_, '_> {
+    /// Where one can go without links.
+    pub fn walk(&self, node: Spot, output: &mut Vec<Neighbor<Spot>>) {
         let here = (node, self.view.height(node));
         let at = tile_of(node.column);
         self.view.with_tile(node.column, |tile| {

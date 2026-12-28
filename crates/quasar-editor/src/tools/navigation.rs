@@ -6,6 +6,9 @@
 //! and waters of the scene, as in the game, and follows every edit. What the
 //! game only makes while it runs is not there.
 //!
+//! With the tool `navlink` a click puts the other end of the selected `NavLink`
+//! there.
+//!
 //! - `navigation.path {node?, from?, to}` tells the way of an agent.
 //! - `navigation.mesh {node?, file?, least?, most?}` makes a navigation mesh
 //!   for an agent and writes it into a file of the asset folder.
@@ -31,6 +34,10 @@ use std::time::Duration;
 /// The tool, and what its button says.
 const TOOL: &str = "navigation";
 const COMPONENT: &str = "Agent";
+
+/// The tool that puts the end of a link.
+const LINK_TOOL: &str = "navlink";
+const LINK: &str = "NavLink";
 
 const FLOOR: Rgba = [40, 150, 255, 75];
 const INNER: Rgba = [140, 205, 255, 130];
@@ -317,7 +324,7 @@ fn mesh(editor: &mut Editor, args: &Value) -> Result<Value, String> {
 }
 
 fn is_active(editor: &Editor) -> bool {
-    editor.state().tool.as_deref() == Some(TOOL)
+    matches!(editor.state().tool.as_deref(), Some(TOOL | LINK_TOOL))
 }
 
 fn is_busy(editor: &Editor) -> bool {
@@ -359,7 +366,9 @@ fn paint(editor: &Editor, view: &ViewCamera) -> Vec<ViewPaint> {
             color: WAY,
         }));
     }
+    let links = editor.state().tool.as_deref() == Some(LINK_TOOL);
     let says = match (&state.problem, &state.floor, &state.coming) {
+        _ if links => Some("Click where the link leads.".to_owned()),
         (Some(problem), ..) => Some(problem.clone()),
         (None, None, Some(_)) => Some(format!("Looking where '{node}' can walk...")),
         (None, None, None) => Some("Click where it is to go.".to_owned()),
@@ -373,18 +382,44 @@ fn paint(editor: &Editor, view: &ViewCamera) -> Vec<ViewPaint> {
     out
 }
 
-/// A click asks for the way there.
-fn gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
-    let node = target(editor, &Value::Null).ok()?;
+fn rounded(at: [f32; 3]) -> [f32; 3] {
+    at.map(|v| (v * 1000.0).round() / 1000.0)
+}
+
+/// Where a click is on the ground that agents walk on.
+fn clicked(editor: &Editor, input: &ToolInput) -> Option<[f32; 3]> {
     let ground = *input.ground.last()?;
     let (from, along) = *input.rays.last()?;
     let shown = editor.extension::<Shown>()?;
-    let state = lock(&shown.0);
-    let to = match &state.floor {
-        Some(floor) => floor.hit(from.into(), along.into())?.to_array(),
-        None => ground?,
-    };
-    let to = to.map(|v| (v * 1000.0).round() / 1000.0);
+    match &lock(&shown.0).floor {
+        Some(floor) => Some(floor.hit(from.into(), along.into())?.to_array()),
+        None => ground,
+    }
+}
+
+/// The selected node with a link.
+fn link(editor: &Editor) -> Option<&str> {
+    let has = |n: &&quasar_scene::Node| n.components.contains_key(LINK);
+    let selected = &editor.state().selection;
+    let mut links = editor.scene().nodes.iter().filter(has);
+    let link = links.find(|n| selected.contains(&n.id))?;
+    Some(link.id.as_str())
+}
+
+/// A click puts the end of the link there.
+fn put_end(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
+    let node = link(editor)?;
+    let place = *crate::xform::world_transforms(editor.scene()).get(node)?;
+    let to = rounded(place.inverse_point(clicked(editor, input)?));
+    let address = format!("{node}:{LINK}.to");
+    let args = json!({"op": "set_field", "address": address, "value": to});
+    Some(ActionRequest::new("edit", args))
+}
+
+/// A click asks for the way there.
+fn gesture(editor: &Editor, input: &ToolInput) -> Option<ActionRequest> {
+    let node = target(editor, &Value::Null).ok()?;
+    let to = rounded(clicked(editor, input)?);
     let args = json!({"node": node, "to": to});
     Some(ActionRequest::new("navigation.path", args))
 }
@@ -429,6 +464,16 @@ impl EditorPlugin for NavigationPlugin {
                 .busy_while(is_busy)
                 .with_animation(|e| is_busy(e).then_some(50)),
         );
+        editor.add_tool(
+            ViewportTool::new(LINK_TOOL, "Link end", put_end)
+                .useful_when(|e| link(e).is_some())
+                .with_paint(|e, view, _| paint(e, view))
+                .busy_while(is_busy)
+                .with_animation(|e| is_busy(e).then_some(50)),
+        );
+        editor.add_inspector(LINK, |editor, _, _| {
+            vec![super::nodes::tool_button(editor, LINK_TOOL, "Set the end")]
+        });
         editor.add_inspector(COMPONENT, |editor, node, _| {
             let file = format!("{node}.navmesh.json");
             let save = json!({"node": node, "file": file});

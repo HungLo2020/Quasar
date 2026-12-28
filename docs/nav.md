@@ -77,6 +77,7 @@ does that.
 | `max_depth` | 1 | Deepest water it walks into (3D) |
 | `stop_distance` | 0.5 | Distance at which it has arrived |
 | `avoid` | true | Steer around other agents |
+| `links` | none | Kinds of [links](#ledges-ladders-doors-and-portals) it can take, besides those for everyone |
 | `jump`, `climb` | 0, 0 | Take-off and climbing speed, 2D side view only |
 | `max_drop` | 10 | Deepest fall it accepts, 2D side view only |
 
@@ -117,6 +118,71 @@ while the game runs. Moving bodies don't block the path until they come to rest.
 - Until the new path is there, usually for one or two ticks, an agent follows the
   old one. Physics stops a `Character` at what was just built.
 - Look less often with `every_ticks` if a level changes all the time.
+
+### Ledges, ladders, doors and portals
+
+A `NavLink` is a way agents would not find by themselves: over a gap, down from a
+ledge, up a ladder, through a door or a portal. It starts at the entity and leads
+to `to`, seen from there. Agents take it when it is part of the shortest way, also
+between places that nothing else connects.
+
+![Two links in the editor as yellow arches: one steps off a terrace, one leads through a gate](assets/editor-links.jpg)
+
+```json
+{
+  "id": "ledge",
+  "components": {
+    "Transform": { "translation": [4.4, 0.75, -3.4] },
+    "NavLink": { "to": [-1.1, -0.75, 0], "both_ways": false }
+  }
+}
+```
+
+| `NavLink` | Default | |
+|---|---|---|
+| `to` | 2, 0, 0 | The other end. It moves and turns with the entity |
+| `both_ways` | true | Whether it also leads back |
+| `cost` | 1 | How many times its length it counts as. A high one is a last resort, 0 suits a portal |
+| `kind` | "" | Only agents with this in their `links` take it, such as `"jump"`. Empty is for all |
+| `waits` | false | Agents stop at the start until the game brings them on |
+| `enabled` | true | Off for a locked door |
+
+An agent walks straight to the other end. That is enough to step off a ledge. For
+everything else, set `waits`: the agent stops at the start, the event
+`LinkReached` tells you, and your game does the rest. Either move the agent to
+the other end yourself, with a jump, a climb or all at once:
+
+```rust
+// Agents that step into a portal are at its other end.
+fn step_through(on: On<LinkReached>, mut places: Query<&mut Transform>) {
+    if let Ok(mut place) = places.get_mut(on.agent) {
+        place.translation += on.to - on.from;
+    }
+}
+```
+
+Or open the door and let it walk on with `Navigation::cross(agent)`. The guard in
+[Courtyard](https://github.com/HungLo2020/Quasar/tree/main/examples/courtyard)
+does that at the gate. `AgentState::crossing` says which link an agent is on, and
+`LinkLeft` comes when it is off it, with `crossed` if it got to the other end.
+
+- Both ends have to be on the ground, with room for the agent. Those in the
+  event are on the ground too, so move the agent by the difference.
+- `step_through` is for every link with `waits`. Look at `on.link` if you have more
+  than portals.
+- A `Character` falls into a gap and doesn't get up a ladder by walking. Set
+  `waits` for both.
+- If a link is switched off, agents on their way to it look for another way. Those
+  already on it go on.
+- A game can have 32 kinds of links.
+- Links cost no time worth measuring, also with 100 in a level. Portals (a `cost`
+  well below 1) do when there are many: with 100 in a town of 400 by 400 m a search
+  takes about 30 ms, three times as long as with 10. After a change more agents
+  replan, since a portal can bring it closer to them.
+- [Navigation meshes](#navigation-meshes) don't contain links.
+
+In the editor, add a **Way across** and press **Set the end** in the inspector,
+then click where it leads.
 
 ### Landscapes
 
@@ -343,6 +409,10 @@ closure.
 With the feature `water`, `Crowd::set_waters` tells the crowd about the
 `WaterSurface`s of `quasar-outdoors`. Call it with all of them before each
 `look_3d`.
+
+`Crowd::set_links` does the same for the [`Link`s](#ledges-ladders-doors-and-portals).
+`crossing` in the order says when an agent is on one, and `Crowd::cross` lets it
+walk on.
 
 ### Grids from other data
 

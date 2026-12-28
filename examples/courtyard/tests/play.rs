@@ -185,7 +185,8 @@ fn the_guard_walks_their_round_and_waves() {
         (guard.next, at.translation, layers.is_playing("r_collar"))
     };
     let before = guard(&mut game);
-    game.seconds(8.0);
+    // They have the gate opened first, which takes a while.
+    game.seconds(14.0);
     let after = guard(&mut game);
     assert!(before.0 != after.0 && before.1.distance(after.1) > 2.0);
     assert!(!after.2);
@@ -196,10 +197,10 @@ fn the_guard_walks_their_round_and_waves() {
     assert!(guard(&mut game).2);
 }
 
-/// The way out is there as soon as the gate is open. Until then the guard goes
-/// on to the next place, up the stairs.
+/// They go up the stairs and step off the ledge. Whether the gate is open or not,
+/// they get out and in again.
 #[test]
-fn the_guard_goes_through_the_gate_once_it_is_open() {
+fn the_guard_goes_out_through_the_gate_and_over_the_ledge() {
     for open in [false, true] {
         let mut game = Game::new("lever");
         if open {
@@ -210,15 +211,21 @@ fn the_guard_goes_through_the_gate_once_it_is_open() {
         let mut heroes = world.query_filtered::<&mut Transform, With<Hero>>();
         heroes.single_mut(world).unwrap().translation = Vec3::new(7.0, 0.0, 8.0);
         let (mut farthest, mut highest) = (0.0_f32, 0.0_f32);
-        for _ in 0..40 {
-            game.seconds(1.0);
+        let mut ledge = None;
+        for _ in 0..200 {
+            game.seconds(0.25);
             let world = game.0.world_mut();
             let mut guards = world.query_filtered::<&Transform, With<Guard>>();
             let at = guards.single(world).unwrap().translation;
             farthest = farthest.min(at.z);
             highest = highest.max(at.y);
+            if highest > 0.7 && at.y < 0.3 {
+                ledge.get_or_insert(at);
+            }
         }
-        assert!((farthest < -12.0) == open, "{open}: {farthest}");
+        assert!(farthest < -12.0, "{open}: {farthest}");
+        let ledge = ledge.unwrap();
+        assert!(ledge.x < 4.2 && ledge.z < -2.0, "{open}: {ledge}");
         assert!(highest > 0.7, "{open}: {highest}");
     }
 }

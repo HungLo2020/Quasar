@@ -38,9 +38,10 @@ What to look at:
 * **The guard.** Their model has no clips and other bones.
   [guard.model.json](assets/figures/guard.model.json) says which of them match
   the hero's, and they walk and wave with the hero's clips.
-* **The guard's round.** Their `Agent` finds the way: up the stairs, around the
-  terrace, and out through the gate once you opened it. While it is shut they go
-  on to the next place. In the editor, select the guard and press
+* **The guard's round.** Their `Agent` finds the way: up the stairs, down over
+  the ledge of the terrace, and out through the gate. Two `NavLink`s in the scene lead
+  over the ledge and through the gate. The one at the gate `waits`, so the guard
+  stops there until `open_gate` has opened it. In the editor, select the guard and press
   **Show walkable**.
 * **Falling.** `Ragdoll` in the scene lists the bodies of both figures. X lets
   the hero fall, also in the middle of a run or down the stairs. Run into the

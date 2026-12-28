@@ -402,7 +402,9 @@ Double-click a sound to hear it, or drag it into the scene to add a `Sound`.
 
 Select a node with an `Agent` and press **Show walkable** in the inspector: the
 viewport shows [everywhere it can go](nav.md#seeing-where-an-agent-can-walk), and
-a click shows the path there. Comes with the `navigation` feature.
+a click shows the path there. A **Way across** is a
+[link](nav.md#ledges-ladders-doors-and-portals) over a gap or through a door:
+press **Set the end** and click where it leads. Comes with the `navigation` feature.
 
 ### Block worlds, landscapes and content
 

@@ -4,6 +4,7 @@
 //! between those gates. A search over them looks at a few gates where one over
 //! the places would look at hundreds.
 
+use super::links::{Hop, Hops};
 use super::map::{DETOUR, Places, Spot, TILE, Tile, View, tile_of};
 use crate::{Graph, Neighbor, SearchOptions, astar_toward};
 use quasar_core::FxHashSet;
@@ -37,6 +38,11 @@ impl Ways {
                 ways.gate(to.node);
             }
         }
+        // Links are taken from the tile they start in.
+        let ends = view.hops().into_iter().flat_map(Hops::ends);
+        let mut ends: Vec<_> = ends.filter(|end| tile_of(end.column) == at).collect();
+        ends.sort_unstable();
+        ends.into_iter().for_each(|end| _ = ways.gate(end));
         if ways.gates.len() > 1 {
             let inside = Inside::new(view, at);
             for from in &ways.gates {
@@ -166,12 +172,24 @@ struct Gates<'a, 'm> {
     goal: Option<Spot>,
     /// The gates of the goal's tile, and how far it is from each.
     last: Vec<Neighbor<Spot>>,
+    /// The links, and the kinds of those to take.
+    hops: Option<(&'a Hops<Spot>, u32)>,
 }
 
 impl Graph for Gates<'_, '_> {
     type Node = Spot;
 
     fn neighbors(&self, node: Spot, output: &mut Vec<Neighbor<Spot>>) {
+        self.walk(node, output);
+        if let Some((hops, kinds)) = self.hops {
+            hops.neighbors(node, kinds, output);
+        }
+    }
+}
+
+impl Gates<'_, '_> {
+    /// Where one can go without links.
+    fn walk(&self, node: Spot, output: &mut Vec<Neighbor<Spot>>) {
         if node == self.start {
             output.extend_from_slice(&self.first);
         }
@@ -204,6 +222,8 @@ pub(super) struct Far {
     pub reached: bool,
     /// It gave up before it got there.
     pub cut_short: bool,
+    /// The nodes from which a link leads to the next one.
+    pub hops: Vec<(usize, Hop<Spot>)>,
 }
 
 /// Looks for a way between two places, at no more than `most` gates. `left` is
@@ -214,6 +234,7 @@ pub(super) fn corridor(
     goal: Option<Spot>,
     left: impl Fn(Spot) -> f32,
     most: usize,
+    hops: Option<(&Hops<Spot>, u32)>,
 ) -> Option<Far> {
     let gates_of = |at: (i32, i32)| view.ways(at).gates.clone();
     let from = tile_of(start.column);
@@ -242,6 +263,7 @@ pub(super) fn corridor(
         first,
         goal,
         last,
+        hops,
     };
     let options = SearchOptions {
         max_visited: most,
@@ -252,10 +274,41 @@ pub(super) fn corridor(
         nodes: vec![start],
         reached: found.reached,
         cut_short: !found.reached && found.path.visited > most,
+        hops: Vec::new(),
     };
-    // The exact way in stages. Each looks twice as far as it goes, so that
+    let way = found.path.nodes;
+    let taken = match hops {
+        Some((hops, kinds)) => hops.taken(&way, kinds, |spot, near| gates.walk(spot, near)),
+        None => Vec::new(),
+    };
+    // Every part between two links on its own.
+    let mut first = 0;
+    for (last, hop) in taken {
+        exact(view, &way[first..=last], &mut far.nodes)?;
+        far.hops.push((far.nodes.len() - 1, hop));
+        far.nodes.push(hop.to);
+        first = last + 1;
+    }
+    exact(view, &way[first..], &mut far.nodes)?;
+    if !far.reached && !far.cut_short {
+        // The place nearest to the goal need not be a gate.
+        let end = *far.nodes.last()?;
+        let only = around(&[end]);
+        let places = Places {
+            view,
+            only: Some(&only),
+            hops: None,
+        };
+        let end = astar_toward(&places, end, goal, left, SearchOptions::default())?;
+        far.nodes.extend(end.path.nodes.into_iter().skip(1));
+    }
+    Some(far)
+}
+
+/// Puts the exact way along some gates after the one to the first of them.
+fn exact(view: &View, gates: &[Spot], way: &mut Vec<Spot>) -> Option<()> {
+    // In stages. Each looks twice as far as it goes, so that
     // the way does not bend for gates it need not go through.
-    let gates = found.path.nodes;
     let last = gates.len() - 1;
     let (mut from, mut before) = (0, 0);
     while from < last {
@@ -264,7 +317,7 @@ pub(super) fn corridor(
         let only = around(&gates[before..=to]);
         before = from;
         let end = gates[to];
-        let mut nodes = near(view, *far.nodes.last()?, end, &only)?;
+        let mut nodes = near(view, *way.last()?, end, &only)?;
         from = next;
         if to == last {
             from = last;
@@ -276,20 +329,9 @@ pub(super) fn corridor(
             let cut = (0..nodes.len()).min_by_key(|i| away(&nodes[*i]))?;
             nodes.truncate(cut + 1);
         }
-        far.nodes.extend(nodes.into_iter().skip(1));
+        way.extend(nodes.into_iter().skip(1));
     }
-    if !far.reached && !far.cut_short {
-        // The place nearest to the goal need not be a gate.
-        let end = *far.nodes.last()?;
-        let only = around(&[end]);
-        let places = Places {
-            view,
-            only: Some(&only),
-        };
-        let end = astar_toward(&places, end, goal, left, SearchOptions::default())?;
-        far.nodes.extend(end.path.nodes.into_iter().skip(1));
-    }
-    Some(far)
+    Some(())
 }
 
 /// The tiles some gates are in, and those that touch them.
@@ -306,6 +348,7 @@ fn near(view: &View, from: Spot, to: Spot, only: &FxHashSet<(i32, i32)>) -> Opti
     let places = Places {
         view,
         only: Some(only),
+        hops: None,
     };
     let left = |spot| view.across(spot, to) * DETOUR;
     let found = astar_toward(&places, from, Some(to), left, SearchOptions::default())?;
@@ -314,6 +357,7 @@ fn near(view: &View, from: Spot, to: Spot, only: &FxHashSet<(i32, i32)>) -> Opti
 
 #[cfg(test)]
 mod tests {
+    use super::super::links::{Link, Links};
     use super::super::map::{Fit, Ground, Map, Route};
     use super::*;
     use quasar_math::Vec3;
@@ -356,7 +400,7 @@ mod tests {
             wade: 1.0,
             layers: [u32::MAX; 2],
         };
-        Map::new(Arc::new(Plan(free)), fit, 1.0, false)
+        Map::new(Arc::new(Plan(free)), Arc::default(), fit, 1.0, false)
     }
 
     fn length(route: &Route) -> f32 {
@@ -371,6 +415,7 @@ mod tests {
         let places = Places {
             view: &view,
             only: None,
+            hops: None,
         };
         let left = |spot| view.across(spot, goal);
         let found = astar_toward(&places, start, Some(goal), left, SearchOptions::default())?;
@@ -409,7 +454,7 @@ mod tests {
         for seed in 0..12 {
             // From mazes that often have no way through to open ones.
             let map = map(rooms(seed, 52 + seed * 4));
-            let route = map.route(from, to, 1_000_000).unwrap();
+            let route = map.route(from, to, 1_000_000, 0).unwrap();
             let shortest = at_once(&map, from, to);
             assert_eq!(route.reached, shortest.is_some(), "{seed}");
             for pair in route.points.windows(2) {
@@ -425,22 +470,86 @@ mod tests {
     }
 
     #[test]
+    fn ways_over_links_are_short_too() {
+        let (mut reached, mut taken) = (0, 0);
+        for seed in 0..16u32 {
+            let mut hash = seed + 1;
+            let mut next = |most: u32| {
+                hash = hash.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (hash >> 8) % most
+            };
+            let mut place = || Vec3::new(next(60) as f32, 0.0, next(60) as f32) * 5.0 + 2.5;
+            let links = (0..80).map(|id| {
+                let (from, to) = (place(), place());
+                let link = Link {
+                    from: from.with_y(0.0),
+                    to: to.with_y(0.0),
+                    both_ways: id % 3 == 0,
+                    cost: [0.0, 0.3, 1.0, 2.0][id % 4],
+                    kinds: u32::from(id % 5 == 0),
+                    ..Default::default()
+                };
+                (id as u64, link)
+            });
+            let links: Vec<_> = links.collect();
+            let mut map = map(rooms(seed, 50 + seed * 3));
+            map.links = Arc::new(Links::new(links.iter().copied()));
+            let (from, to) = (Vec3::new(2.5, 0.0, 2.5), Vec3::new(297.5, 0.0, 292.5));
+            let route = map.route(from, to, 1_000_000, 0).unwrap();
+            let view = map.view();
+            let places = Places {
+                view: &view,
+                only: None,
+                hops: map.hops().map(|hops| (hops, 0)),
+            };
+            let start = view.near(from, 2.0, true).unwrap();
+            let goal = view.near(to, 4.0, false);
+            let found = astar_toward(&places, start, goal, |_| 0.0, SearchOptions::default());
+            let found = found.unwrap();
+            assert_eq!(route.reached, found.reached, "{seed}");
+            let mut length = length(&route);
+            for ride in &route.links {
+                let (from, to) = (route.points[ride.at], route.points[ride.at + 1]);
+                let (_, link) = links[ride.link as usize];
+                assert!([link.from, link.to] == [from, to] || link.both_ways);
+                assert!([link.from, link.to] == [from, to] || [link.to, link.from] == [from, to]);
+                assert_eq!(link.kinds, 0);
+                length += ride.cost - from.distance(to);
+            }
+            for (i, pair) in route.points.windows(2).enumerate() {
+                let ride = route.links.iter().any(|ride| ride.at == i);
+                assert!(ride || map.open(pair[0], pair[1]), "{seed}: {pair:?}");
+            }
+            if found.reached {
+                reached += 1;
+                taken += route.links.len();
+                let shortest = found.path.cost as f32;
+                assert!(length < shortest * 1.15, "{seed}: {length} {shortest}");
+            }
+        }
+        assert!(reached >= 8 && taken > 12, "{reached} {taken}");
+    }
+
+    #[test]
     fn a_door_far_away_opens_and_closes() {
         let wall = |door: bool| move |[x, z]: [f32; 2]| x.floor() != 150.0 || (door && z < 1.0);
         let inside = |[x, z]: [f32; 2]| (0.0..300.0).contains(&x) && (0.0..200.0).contains(&z);
         let field = |door| move |at: [f32; 2]| inside(at) && wall(door)(at);
         let (from, to) = (Vec3::new(5.5, 0.0, 190.5), Vec3::new(295.5, 0.0, 190.5));
         let shut = map(field(false));
-        assert!(!shut.route(from, to, 1_000_000).unwrap().reached);
+        assert!(!shut.route(from, to, 1_000_000, 0).unwrap().reached);
         let door = [[[150.0, 0.0], [151.0, 1.0]]];
-        let open = shut.renewed(Arc::new(Plan(field(true))), &door);
-        let route = open.route(from, to, 1_000_000).unwrap();
-        assert_eq!(route, map(field(true)).route(from, to, 1_000_000).unwrap());
+        let open = shut.renewed(Arc::new(Plan(field(true))), Arc::default(), &door);
+        let route = open.route(from, to, 1_000_000, 0).unwrap();
+        assert_eq!(
+            route,
+            map(field(true)).route(from, to, 1_000_000, 0).unwrap()
+        );
         assert!(route.reached);
-        let shut = open.renewed(Arc::new(Plan(field(false))), &door);
-        assert!(!shut.route(from, to, 1_000_000).unwrap().reached);
+        let shut = open.renewed(Arc::new(Plan(field(false))), Arc::default(), &door);
+        assert!(!shut.route(from, to, 1_000_000, 0).unwrap().reached);
         // Whoever still looks at the world as it was is not disturbed.
-        assert_eq!(open.route(from, to, 1_000_000).unwrap(), route);
+        assert_eq!(open.route(from, to, 1_000_000, 0).unwrap(), route);
     }
 
     #[test]
@@ -451,7 +560,7 @@ mod tests {
             for tile in 0..1024 {
                 map.view().tile((tile % 32, tile / 32 + i * 64));
             }
-            assert!(map.route(at, at + Vec3::X * 9.0, 100).unwrap().reached);
+            assert!(map.route(at, at + Vec3::X * 9.0, 100, 0).unwrap().reached);
         }
         let (least, most) = (super::super::map::KEPT / 2, super::super::map::KEPT * 5 / 4);
         assert!(

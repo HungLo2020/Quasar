@@ -61,6 +61,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ),
     ("MovingOrigin", "keeps far away places exact"),
     ("Name", "what code and people call it"),
+    ("NavLink", "a way for agents, such as a jump or a door"),
     ("NetworkId", "how the players' computers know it"),
     ("OnBone", "holds it on a bone of the model it is in"),
     ("OnlyIn", "is there only in one state of the game"),

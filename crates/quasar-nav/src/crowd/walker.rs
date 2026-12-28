@@ -1,5 +1,5 @@
 //! Agents on their way through a world seen from the side.
-use super::side::{Able, How, Leg, Side, SideRoute, strips};
+use super::side::{AbleKey, How, Leg, Side, SideRoute, strips};
 use super::*;
 
 /// What an agent in a world seen from the side is up to.
@@ -20,7 +20,7 @@ pub(super) struct SideWalker {
     seen: u64,
     news: News,
     /// What it could do then, as [`Able::key`].
-    able: [u32; 13],
+    able: AbleKey,
     pub(super) asked: Option<u64>,
     lost: bool,
     /// It is not where the route says, so it needs another.
@@ -28,6 +28,8 @@ pub(super) struct SideWalker {
     arrived: bool,
     /// It was told to move, so it has to be told to stop.
     driven: bool,
+    /// The link it is on.
+    crossing: Option<Crossing>,
     /// How often it did not get where it meant to.
     #[cfg(test)]
     pub(super) strays: u32,
@@ -77,7 +79,7 @@ impl<K: Copy + Ord> Crowd<K> {
             let key = able.key();
             used.push(key);
             let strips = strips(self.tiles, &able.fit, settings.cell_size);
-            let make = || Arc::new(Side::new(ground.clone(), able, strips));
+            let make = || Arc::new(Side::new(ground.clone(), self.links.clone(), able, strips));
             let side = self.sides.entry(key).or_insert_with(make);
             if side.strips() != strips {
                 *side = make();
@@ -95,9 +97,11 @@ impl<K: Copy + Ord> Crowd<K> {
             let walker = self.side_walkers.entry(mover.id).or_default();
             walker.take_route(&mover, side, &now, self.tick, settings);
             walker.look_for_route(&mover, side, &now, self.tick, &self.changes, settings, jobs);
-            let order = walker.follow(&mover, &able, side.cell, &now, dt);
-            let steers = mover.goal.is_some() || walker.driven;
-            walker.driven = mover.goal.is_some();
+            let order = walker.follow(&mover, side, &now, dt);
+            let waits = walker.crossing.is_some_and(|on| on.waits);
+            let active = mover.goal.is_some() && !waits;
+            let steers = active || walker.driven;
+            walker.driven = active;
             told.push(walker.told(&mover, side.cell, order, steers));
         }
         self.sides.retain(|key, _| used.contains(key));
@@ -118,6 +122,9 @@ impl SideWalker {
     pub(super) fn shift(&mut self, by: Vec3) {
         self.search = None;
         self.goal -= by;
+        if let Some(crossing) = &mut self.crossing {
+            crossing.shift(by);
+        }
         let by = by.truncate();
         if let Some(route) = &mut self.route {
             route.start -= by;
@@ -276,22 +283,36 @@ impl SideWalker {
         changes: &Changes,
     ) -> News {
         let goal = self.goal.truncate();
-        let way = self.route.as_ref().map(|route| {
-            let mut from = now.feet;
-            let mut left = 0.0;
-            for leg in route.legs.iter().skip(self.next) {
-                left += from.distance(leg.to);
-                from = leg.to;
-                if let How::Jump(speed) = leg.how {
-                    // Up and down again.
-                    left += speed * speed / side.able.gravity.max(1e-3);
-                }
-            }
+        let legs = self.route.as_ref().map_or(&[][..], |route| &route.legs);
+        let legs = legs.iter().skip(self.next);
+        let points = [now.feet].into_iter().chain(legs.clone().map(|leg| leg.to));
+        let pairs = points.clone().zip(points.clone().skip(1));
+        let mut length: f32 = pairs.map(|(a, b)| a.distance(b)).sum();
+        for leg in legs {
+            length += match leg.how {
+                // Up and down again.
+                How::Jump(speed) => speed * speed / side.able.gravity.max(1e-3),
+                How::Cross(..) => leg.time * side.able.speed - leg.from.distance(leg.to),
+                _ => 0.0,
+            };
+        }
+        if self.route.is_some() {
+            length += points.clone().last().unwrap_or(goal).distance(goal);
+        }
+        let way = Way {
             // It takes the quickest way, which can be longer than another.
-            (left + from.distance(goal)) * 1.5
-        });
-        let room = mover.fit.height + mover.fit.step + side.cell;
-        changes.news(self.seen, [now.feet, goal], way, stuck, room)
+            length: length * 1.5,
+            room: mover.fit.height + mover.fit.step + side.cell,
+            cuts: side.cuts().collect(),
+        };
+        changes.news(self.seen, [now.feet, goal], &way, stuck)
+    }
+
+    /// Goes on over the link it waits at.
+    pub(super) fn cross(&mut self) {
+        if let Some(crossing) = &mut self.crossing {
+            (crossing.waits, self.spent) = (false, 0.0);
+        }
     }
 
     fn done(&mut self) {
@@ -301,14 +322,8 @@ impl SideWalker {
     }
 
     /// What to do this tick to get on.
-    fn follow(
-        &mut self,
-        mover: &Mover<impl Copy>,
-        able: &Able,
-        cell: f32,
-        now: &Now,
-        dt: f32,
-    ) -> Order {
+    fn follow(&mut self, mover: &Mover<impl Copy>, side: &Side, now: &Now, dt: f32) -> Order {
+        let (able, cell) = (&side.able, side.cell);
         let mut order = Order::default();
         let (Some(route), Some(goal)) = (&self.route, mover.goal) else {
             return order;
@@ -357,7 +372,9 @@ impl SideWalker {
             let to_x = |x: f32| ((x - feet.x) / dt).clamp(-able.speed, able.speed);
             let away = (leg.to.x - feet.x).abs();
             let level = (feet.y - leg.to.y).abs() <= near;
-            if self.spent > leg.time * 2.0 + 1.0 && settled {
+            let waits = self.crossing.is_some_and(|on| on.waits);
+            let time = leg.time.max(leg.from.distance(leg.to) / able.speed);
+            if self.spent > time * 2.0 + 1.0 && settled && !waits {
                 // Something is in the way.
                 self.stray();
                 return Order::default();
@@ -481,6 +498,45 @@ impl SideWalker {
                     order.climb = ((target - feet.y) / dt).clamp(-able.climb, able.climb);
                     return order;
                 }
+                How::Cross(link, waits) => {
+                    if !self.begun {
+                        if !settled {
+                            return order;
+                        }
+                        self.begun = true;
+                        self.spent = 0.0;
+                        // What it finds from here would not lead over the link.
+                        self.search = None;
+                        self.crossing = Some(Crossing {
+                            link,
+                            from: leg.from.extend(0.0),
+                            to: leg.to.extend(0.0),
+                            waits,
+                        });
+                    }
+                    let waits = self.crossing.is_some_and(|on| on.waits);
+                    let near = if waits {
+                        able.fit.radius.max(cell)
+                    } else {
+                        cell
+                    };
+                    if settled && level && away <= near {
+                        self.crossing = None;
+                        self.done();
+                        continue;
+                    }
+                    if waits {
+                        let off = |p: Vec2| p.distance(feet);
+                        let shut = off(leg.from) <= able.fit.radius && !side.has(link);
+                        let most = leg.from.distance(leg.to) + 4.0 * able.fit.height;
+                        if shut || off(leg.from).min(off(leg.to)) > most {
+                            self.stray();
+                        }
+                        return Order::default();
+                    }
+                    order.walk = to_x(leg.to.x);
+                    return order;
+                }
                 How::Grab => {
                     if now.climbing && away <= cell * 0.05 {
                         self.done();
@@ -507,6 +563,7 @@ impl SideWalker {
             self.strays += 1;
         }
         self.astray = true;
+        self.crossing = None;
         self.begun = false;
         self.spent = 0.0;
     }
@@ -535,6 +592,7 @@ impl SideWalker {
             velocity: Vec3::new(order.walk, order.climb, 0.0),
             jump: order.jump,
             drop: order.drop,
+            crossing: self.crossing,
             steers,
         }
     }

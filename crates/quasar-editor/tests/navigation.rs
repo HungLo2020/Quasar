@@ -1,9 +1,10 @@
 //! Seeing where agents can walk, their ways, and saving navigation meshes.
 use quasar_components::ComponentsPlugin;
+use quasar_editor::plugin::ToolInput;
 use quasar_editor::tools::GameApp;
 use quasar_editor::tools::navigation::NavigationPlugin as NavigationTools;
 use quasar_editor::view::{ViewCamera, ViewPaint};
-use quasar_editor::{ActionRequest, Editor};
+use quasar_editor::{ActionRequest, Editor, ViewMode};
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::App;
 use quasar_scene::Scene;
@@ -119,4 +120,35 @@ fn the_tool_shows_where_an_agent_can_be() {
     act(&mut e, "edit", json!({"op": "remove_node", "id": "wall"})).unwrap();
     let after = surface(&shown(&e, &rect)).unwrap();
     assert!(after.corners.len() < before.corners.len());
+}
+
+#[test]
+fn a_click_puts_the_end_of_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = editor(dir.path());
+    let add = json!({"op": "add_node", "id": "gap"});
+    act(&mut e, "edit", add).unwrap();
+    for (component, value) in [
+        ("Transform", json!({"translation": [2.0, 0.0, 0.0]})),
+        ("NavLink", json!({"kind": "jump"})),
+    ] {
+        let set =
+            json!({"op": "set_component", "id": "gap", "component": component, "value": value});
+        act(&mut e, "edit", set).unwrap();
+    }
+    act(&mut e, "select", json!({"ids": ["gap"]})).unwrap();
+    let tool = e.plugins().tool("navlink").unwrap();
+    let from_above = ToolInput {
+        mode: ViewMode::ThreeD,
+        rays: vec![([5.0, 9.0, 3.0], [0.0, -1.0, 0.0])],
+        ground: vec![Some([5.0, 0.0, 3.0])],
+        shift: false,
+        control: false,
+        dragged: false,
+    };
+    let edit = (tool.gesture)(&e, &from_above).unwrap();
+    e.perform(edit).unwrap();
+    let node = e.scene().nodes.iter().find(|n| n.id == "gap").unwrap();
+    assert_eq!(node.components["NavLink"]["to"], json!([3.0, 0.0, 3.0]));
+    assert_eq!(node.components["NavLink"]["kind"], "jump");
 }

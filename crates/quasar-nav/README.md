@@ -24,7 +24,7 @@ No features are on by default.
 
 | Feature | |
 |---|---|
-| `crowd2d`, `crowd3d` | `Crowd`: many agents in a `quasar-physics` world, without baking |
+| `crowd2d`, `crowd3d` | `Crowd`: many agents in a `quasar-physics` world, without baking. `Link`s lead over gaps, through doors and portals |
 | `terrain` | Landscapes from `quasar-terrain` for the 3D `Crowd` |
 | `water` | The 3D `Crowd` keeps out of deep water from `quasar-outdoors` |
 | `navmesh` | Paths over a triangle mesh. With `crowd3d`, `Crowd::mesh` makes one from a physics world |

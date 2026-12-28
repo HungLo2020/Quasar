@@ -6,7 +6,7 @@
 use quasar_jobs::JobPool;
 use quasar_math::Vec3;
 use quasar_nav::SearchOptions;
-use quasar_nav::crowd::{Abilities, Agent, Crowd, CrowdSettings, Thing};
+use quasar_nav::crowd::{Abilities, Agent, Crowd, CrowdSettings, Link, Thing};
 use quasar_physics::dim3::PhysicsWorld;
 use quasar_physics::rapier3d::prelude::*;
 use std::time::Instant;
@@ -69,7 +69,8 @@ fn room(size: f32) -> PhysicsWorld {
 
 /// How long many agents take in a town where something is built or taken away
 /// in one corner all the time.
-fn changing(size: f32, count: u32) {
+/// Links of `reach` lead over the houses, and count as `cost` times that.
+fn changing(size: f32, count: u32, links: u64, reach: f32, cost: f32) {
     let mut world = town(size);
     let jobs = JobPool::manual();
     let settings = CrowdSettings::default();
@@ -91,6 +92,17 @@ fn changing(size: f32, count: u32) {
         falls: None,
     });
     let mut agents: Vec<_> = agents.collect();
+    crowd.set_links((0..links).map(|id| {
+        let from = place();
+        let to = from + (place() - from).normalize_or_zero() * reach;
+        let link = Link {
+            from,
+            to,
+            cost,
+            ..Default::default()
+        };
+        (id, link)
+    }));
     let mut built = None;
     for (what, builds) in [("nothing changes", false), ("a corner changes", true)] {
         let (mut looks, mut updates, mut longest) = Default::default();
@@ -124,7 +136,7 @@ fn changing(size: f32, count: u32) {
         }
         let each = |all: std::time::Duration| all / 300;
         println!(
-            "{count} agents, {size} m, {what}: look {:.2?}, agents {:.2?} a tick, at most {longest:.2?}",
+            "{count} agents, {size} m, {links} links, {what}: look {:.2?}, agents {:.2?} a tick, at most {longest:.2?}",
             each(looks),
             each(updates)
         );
@@ -132,7 +144,10 @@ fn changing(size: f32, count: u32) {
 }
 
 fn main() {
-    changing(400.0, 300);
+    changing(400.0, 300, 0, 0.0, 1.0);
+    changing(400.0, 300, 100, 12.0, 1.0);
+    // Portals.
+    changing(400.0, 300, 10, 200.0, 0.0);
     for (what, size, mut world) in [
         ("town", 100.0f32, town(100.0)),
         ("town", 400.0, town(400.0)),

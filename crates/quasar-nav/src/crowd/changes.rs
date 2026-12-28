@@ -30,6 +30,17 @@ impl News {
     }
 }
 
+/// The way an agent has.
+pub(super) struct Way {
+    /// How long it goes on.
+    pub length: f32,
+    /// How much of it is next to its corners.
+    pub room: f32,
+    /// From where to where the agent can take links that are shorter than they
+    /// look.
+    pub cuts: Vec<[Vec2; 2]>,
+}
+
 /// The latest changes of the level, which are numbered.
 #[derive(Default)]
 pub(super) struct Changes {
@@ -61,17 +72,9 @@ impl Changes {
         Some(self.latest.range(first..).flatten())
     }
 
-    /// What the changes after `version` mean to an agent. `way` is how long the
-    /// way that it has goes on, `stuck` whether that doesn't get it to its goal,
-    /// and `room` how much of it is next to that way.
-    pub fn news(
-        &self,
-        version: u64,
-        [at, goal]: [Vec2; 2],
-        way: Option<f32>,
-        stuck: bool,
-        room: f32,
-    ) -> News {
+    /// What the changes after `version` mean to an agent. `stuck` is whether its
+    /// way doesn't get it to its goal.
+    pub fn news(&self, version: u64, [at, goal]: [Vec2; 2], way: &Way, stuck: bool) -> News {
         if version == self.version {
             return News::None;
         }
@@ -81,15 +84,28 @@ impl Changes {
         // A way through an area is at least as long as straight there and on to
         // the goal. If that is longer than the way it has, the area doesn't
         // matter. All that its own way touches is nearer.
-        let mut most = way.unwrap_or(0.0);
+        let mut most = way.length;
         if stuck {
-            most = most.max(at.distance(goal) * 2.0 + room * 25.0);
+            most = most.max(at.distance(goal) * 2.0 + way.room * 25.0);
         }
-        let most = most + 2.0 * room;
+        let most = most + 2.0 * way.room;
         let off = |p: Vec2, [least, most]: &[[f32; 2]; 2]| {
             p.distance(p.clamp(Vec2::from_array(*least), Vec2::from_array(*most)))
         };
-        if areas.any(|area| off(at, area) + off(goal, area) <= most) {
+        // Over links it is at least as far as to the nearest one, and on from the
+        // nearest one's end.
+        let least = |far: &dyn Fn([Vec2; 2]) -> f32| {
+            let all = way.cuts.iter().map(|cut| far(*cut));
+            all.fold(f32::INFINITY, f32::min)
+        };
+        let to_link = least(&|[from, _]| at.distance(from));
+        let from_link = least(&|[_, to]| goal.distance(to));
+        let near = |area: &[[f32; 2]; 2]| {
+            let there = to_link + least(&|[_, to]| off(to, area));
+            let on = from_link + least(&|[from, _]| off(from, area));
+            off(at, area).min(there) + off(goal, area).min(on) <= most
+        };
+        if areas.any(near) {
             News::Near
         } else {
             // It may still open a way for one that has none.
@@ -100,91 +116,8 @@ impl Changes {
 
 #[cfg(all(test, feature = "crowd3d"))]
 mod tests {
+    use super::super::level::{Level, RADIUS};
     use super::super::*;
-    use quasar_physics::dim3::PhysicsWorld;
-    use quasar_physics::rapier3d::prelude::*;
-
-    const RADIUS: f32 = 0.4;
-
-    struct Level {
-        world: PhysicsWorld,
-        crowd: Crowd<u32>,
-        agents: Vec<Agent<u32>>,
-        status: Vec<Status>,
-        blocks: Vec<(ColliderHandle, [Vec2; 2])>,
-        jobs: JobPool,
-        settings: CrowdSettings,
-    }
-
-    impl Level {
-        fn new(size: f32) -> Self {
-            let mut level = Self {
-                world: PhysicsWorld::default(),
-                crowd: Crowd::default(),
-                agents: Vec::new(),
-                status: Vec::new(),
-                blocks: Vec::new(),
-                jobs: JobPool::manual(),
-                settings: CrowdSettings {
-                    fixed_delay: 1,
-                    ..Default::default()
-                },
-            };
-            let floor = ColliderBuilder::cuboid(size / 2.0, 0.5, size / 2.0);
-            let floor = floor.translation(Vector::new(0.0, -0.5, 0.0));
-            level.world.insert_collider(floor, None);
-            level
-        }
-
-        fn block(&mut self, at: Vec2, half: Vec2) {
-            let shape = ColliderBuilder::cuboid(half.x, 1.5, half.y);
-            let shape = shape.translation(Vector::new(at.x, 1.5, at.y));
-            let handle = self.world.insert_collider(shape, None);
-            self.blocks.push((handle, [at, half]));
-        }
-
-        fn remove(&mut self, index: usize) {
-            let (handle, _) = self.blocks.swap_remove(index);
-            self.world.remove_collider(handle);
-        }
-
-        fn agent(&mut self, at: Vec2, to: Vec2) {
-            self.agents.push(Agent {
-                id: self.agents.len() as u32,
-                at: Vec3::new(at.x, 0.0, at.y),
-                goal: Some(Vec3::new(to.x, 0.0, to.y)),
-                can: Abilities {
-                    radius: RADIUS,
-                    avoid: false,
-                    ..Default::default()
-                },
-                falls: None,
-            });
-            self.status.push(Status::Idle);
-        }
-
-        fn tick(&mut self) {
-            if self.crowd.is_due(&self.settings) {
-                self.crowd.look_3d(&self.world, &|_| Thing::Ground);
-            }
-            let told = self
-                .crowd
-                .update(&self.agents, &self.settings, &self.jobs, 0.05);
-            for told in told {
-                let agent = &mut self.agents[told.id as usize];
-                self.status[told.id as usize] = told.status;
-                agent.at = self.crowd.place_after(agent, told.velocity, 0.05);
-            }
-        }
-
-        fn at(&self, agent: usize) -> Vec2 {
-            Vec2::new(self.agents[agent].at.x, self.agents[agent].at.z)
-        }
-
-        fn asked(&self, agent: u32) -> Option<u64> {
-            self.crowd.walkers[&agent].asked
-        }
-    }
 
     #[test]
     fn a_change_elsewhere_leaves_agents_on_their_way() {

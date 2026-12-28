@@ -53,6 +53,9 @@ mod changes;
 mod far;
 #[cfg(feature = "terrain")]
 mod land;
+#[cfg(all(test, feature = "crowd3d"))]
+mod level;
+mod links;
 mod map;
 #[cfg(all(feature = "crowd3d", feature = "navmesh"))]
 mod mesh;
@@ -71,9 +74,11 @@ mod walker;
 #[cfg(feature = "water")]
 mod water;
 
-use changes::{Changes, News};
+use changes::{Changes, News, Way};
 #[cfg(feature = "terrain")]
 pub use land::Landscape;
+use links::Links;
+pub use links::{Crossing, Link};
 use map::{Fit, FitKey, Ground, Map, Route, flatten, raise};
 use quasar_jobs::{JobError, JobHandle, JobPool};
 use quasar_math::{Vec2, Vec3};
@@ -144,6 +149,9 @@ pub struct Abilities {
     pub stop_distance: f32,
     /// Go around other agents.
     pub avoid: bool,
+    /// The kinds of [`Link`]s it can take, a bit for each. It takes those
+    /// without a kind anyway.
+    pub links: u32,
 }
 
 impl Default for Abilities {
@@ -160,6 +168,7 @@ impl Default for Abilities {
             climb: 0.0,
             stop_distance: 0.5,
             avoid: true,
+            links: 0,
         }
     }
 }
@@ -228,6 +237,9 @@ pub struct Told<K> {
     pub jump: f32,
     /// Fall through the platform it is on.
     pub drop: bool,
+    /// The [`Link`] it is on. While that one [`waits`](Crossing::waits), the
+    /// crowd does not steer, and the game moves the agent to its end.
+    pub crossing: Option<Crossing>,
     /// Whether to do it. Without a goal, only once, to stop it.
     pub steers: bool,
 }
@@ -242,6 +254,7 @@ impl<K> Told<K> {
             velocity: Vec3::ZERO,
             jump: 0.0,
             drop: false,
+            crossing: None,
             steers,
         }
     }
@@ -302,6 +315,7 @@ pub struct Crowd<K> {
     /// Where landscapes and waters changed since the last look.
     #[cfg(any(feature = "terrain", feature = "water"))]
     reshaped: Areas,
+    links: Arc<Links>,
     /// By [`Fit::key`].
     maps: HashMap<FitKey, Arc<Map>>,
     changes: Changes,
@@ -309,7 +323,7 @@ pub struct Crowd<K> {
     walkers: BTreeMap<K, Walker>,
     /// For agents in worlds seen from the side, by [`side::Able::key`].
     #[cfg(feature = "crowd2d")]
-    sides: HashMap<[u32; 13], Arc<side::Side>>,
+    sides: HashMap<side::AbleKey, Arc<side::Side>>,
     #[cfg(feature = "crowd2d")]
     side_walkers: BTreeMap<K, walker::SideWalker>,
     flat: bool,
@@ -331,6 +345,7 @@ impl<K> Default for Crowd<K> {
             waters: Default::default(),
             #[cfg(any(feature = "terrain", feature = "water"))]
             reshaped: Areas::new(),
+            links: Arc::default(),
             maps: HashMap::new(),
             changes: Changes::default(),
             tick: 0,
@@ -372,6 +387,16 @@ struct Walker {
     map: FitKey,
     /// It was told to move, so it has to be told to stop.
     driven: bool,
+    /// The kinds of links it could take when it looked for its route.
+    links: u32,
+    on: Option<On>,
+}
+
+/// An agent on a link.
+struct On {
+    crossing: Crossing,
+    /// How long it has been walking on it.
+    spent: f32,
 }
 
 struct Search<R = Route> {
@@ -400,7 +425,8 @@ impl<K: Copy + Ord> Crowd<K> {
         }
         let cell = cell_size(&self.settings, &fit);
         let ground = self.ground.clone()?;
-        Some(Arc::new(Map::new(ground, fit, cell, self.flat)))
+        let links = self.links.clone();
+        Some(Arc::new(Map::new(ground, links, fit, cell, self.flat)))
     }
 
     /// A navigation mesh of everywhere an agent like this can be between two
@@ -480,7 +506,7 @@ impl<K: Copy + Ord> Crowd<K> {
                 None => {
                     let ground = self.ground.clone()?;
                     let strips = side::strips(self.tiles, &fit, settings.cell_size);
-                    Arc::new(side::Side::new(ground, able, strips))
+                    Arc::new(side::Side::new(ground, self.links.clone(), able, strips))
                 }
             };
             let (from, to) = (from.into().truncate(), to.into().truncate());
@@ -490,7 +516,12 @@ impl<K: Copy + Ord> Crowd<K> {
             return Some((points.map(|p| p.extend(0.0)).collect(), route.reached));
         }
         let map = self.map_for(fit)?;
-        let route = map.route(from.into(), to.into(), settings.search_limit as usize)?;
+        let route = map.route(
+            from.into(),
+            to.into(),
+            settings.search_limit as usize,
+            can.links,
+        )?;
         Some((route.points, route.reached))
     }
 
@@ -503,6 +534,7 @@ impl<K: Copy + Ord> Crowd<K> {
         self.lands.clear();
         #[cfg(feature = "water")]
         self.waters.clear();
+        self.links = Arc::default();
         self.maps.clear();
         self.changes.forget();
         for walker in self.walkers.values_mut() {
@@ -510,6 +542,9 @@ impl<K: Copy + Ord> Crowd<K> {
             walker.goal -= by;
             if let Some(route) = &mut walker.route {
                 route.points.iter_mut().for_each(|p| *p -= by);
+            }
+            if let Some(on) = &mut walker.on {
+                on.crossing.shift(by);
             }
         }
         #[cfg(feature = "crowd2d")]
@@ -605,14 +640,46 @@ impl<K: Copy + Ord> Crowd<K> {
         self.reshaped.extend(self.waters.set(waters));
     }
 
+    /// Says which [`Link`]s there are, each with a number to know it by. Meant to
+    /// be called before every look; only what is different counts as a change.
+    /// To close one, leave it out.
+    ///
+    /// An agent that is already on its way over a link stays on it. One that
+    /// still waits at its start turns away when it is gone.
+    pub fn set_links(&mut self, links: impl IntoIterator<Item = (u64, Link)>) {
+        let links = Links::new(links);
+        let flat = self.flat;
+        let areas = links.since(&self.links, |p| flatten(flat, p).0);
+        if areas.is_empty() {
+            return;
+        }
+        self.links = Arc::new(links);
+        if let Some(ground) = self.ground.clone() {
+            self.renew(ground, &areas);
+        }
+    }
+
+    /// Tells an agent that waits at the start of a [`Link`] to walk on to its
+    /// end, for example after a door has opened.
+    pub fn cross(&mut self, agent: K) {
+        #[cfg(feature = "crowd2d")]
+        if let Some(walker) = self.side_walkers.get_mut(&agent) {
+            walker.cross();
+        }
+        let walker = self.walkers.get_mut(&agent);
+        if let Some(on) = walker.and_then(|w| w.on.as_mut()) {
+            on.crossing.waits = false;
+        }
+    }
+
     /// Brings the maps up to date with the ground.
     fn renew(&mut self, ground: Arc<dyn Ground>, areas: &Areas) {
         for map in self.maps.values_mut() {
-            *map = Arc::new(map.renewed(ground.clone(), areas));
+            *map = Arc::new(map.renewed(ground.clone(), self.links.clone(), areas));
         }
         #[cfg(feature = "crowd2d")]
         for side in self.sides.values_mut() {
-            *side = Arc::new(side.renewed(ground.clone(), areas));
+            *side = Arc::new(side.renewed(ground.clone(), self.links.clone(), areas));
         }
         #[cfg(feature = "crowd2d")]
         {
@@ -636,12 +703,11 @@ impl<K: Copy + Ord> Crowd<K> {
     fn map(&mut self, fit: Fit, settings: &CrowdSettings) -> Option<Arc<Map>> {
         let ground = self.ground.as_ref()?;
         let cell = cell_size(settings, &fit);
-        let map = self
-            .maps
-            .entry(fit.key())
-            .or_insert_with(|| Arc::new(Map::new(ground.clone(), fit, cell, self.flat)));
+        let (links, flat) = (&self.links, self.flat);
+        let new = || Arc::new(Map::new(ground.clone(), links.clone(), fit, cell, flat));
+        let map = self.maps.entry(fit.key()).or_insert_with(new);
         if map.cell != cell {
-            *map = Arc::new(Map::new(ground.clone(), fit, cell, self.flat));
+            *map = new();
         }
         Some(map.clone())
     }
@@ -695,7 +761,7 @@ impl<K: Copy + Ord> Crowd<K> {
             walker.map = mover.fit.key();
             walker.take_route(mover, tick, settings, flat, dt);
             walker.look_for_route(mover, &map, tick, &self.changes, settings, jobs);
-            plans.push(walker.plan(mover, flat, dt));
+            plans.push(walker.plan(mover, &map, dt));
             maps.push(map);
         }
         let flat = self.flat;
@@ -724,6 +790,11 @@ impl<K: Copy + Ord> Crowd<K> {
         let Some(walker) = self.walkers.get_mut(&agent.id) else {
             return to;
         };
+        if let Some(on) = walker.on.as_ref().filter(|_| !self.flat) {
+            // Straight there, over whatever is below.
+            let end = on.crossing.to + Vec3::Y * walker.lift.unwrap_or(0.0);
+            return agent.at.move_towards(end, agent.can.speed.abs() * dt);
+        }
         if let Some(map) = self.maps.get(&walker.map).filter(|m| !m.flat)
             && let Some(ground) = map.ground(to)
         {
@@ -761,6 +832,7 @@ fn able(can: &Abilities, fit: Fit, gravity: f32, step: f32) -> side::Able {
         drop: or(can.max_drop, f32::MAX),
         climb: or(can.climb, 0.0),
         step,
+        links: can.links,
     }
 }
 
@@ -838,9 +910,13 @@ impl Walker {
                 self.next = i + 1;
             }
             length += a.distance(b);
-            if length > gone + mover.fit.radius * 2.0 {
+            let link = route.links.first().is_some_and(|ride| ride.at <= i + 1);
+            if link || length > gone + mover.fit.radius * 2.0 {
                 break;
             }
+        }
+        if route.links.first().is_some_and(|ride| ride.at == 0) {
+            self.next = 0;
         }
     }
 
@@ -862,7 +938,7 @@ impl Walker {
             };
             return;
         };
-        if self.search.is_some() {
+        if self.search.is_some() || self.on.is_some() {
             return;
         }
         // Looking for what can't be reached takes longest.
@@ -871,6 +947,9 @@ impl Walker {
                 .route
                 .as_ref()
                 .is_some_and(|r| !r.reached && !r.goes_on);
+        if self.links != mover.can.links {
+            (self.links, self.news) = (mover.can.links, News::Near);
+        }
         if self.seen != changes.version {
             let news = self.judge(mover, map, hopeless, changes);
             (self.seen, self.news) = (changes.version, self.news.max(news));
@@ -917,7 +996,8 @@ impl Walker {
         }
         self.asked = Some(tick);
         let (from, most, map) = (mover.at, settings.search_limit as usize, map.clone());
-        let job = jobs.spawn(move |_| Ok::<_, JobError>(map.route(from, goal, most)));
+        let kinds = self.links;
+        let job = jobs.spawn(move |_| Ok::<_, JobError>(map.route(from, goal, most, kinds)));
         if jobs.is_manual() {
             jobs.run_all();
         }
@@ -934,18 +1014,31 @@ impl Walker {
     fn judge(&self, mover: &Mover<impl Copy>, map: &Map, stuck: bool, changes: &Changes) -> News {
         let plane = |p: Vec3| Vec2::from_array(flatten(map.flat, p).0);
         let (at, goal) = (plane(mover.at), plane(self.goal));
-        let way = self.route.as_ref().map(|route| {
-            let mut from = at;
-            let mut left = 0.0;
-            for to in route.points.iter().skip(self.next) {
-                left += from.distance(plane(*to));
-                from = plane(*to);
+        let ahead = self
+            .route
+            .as_ref()
+            .map_or(&[][..], |r| &r.points[self.next..]);
+        let points = [at].into_iter().chain(ahead.iter().map(|p| plane(*p)));
+        let mut way = Way {
+            length: 0.0,
+            room: mover.fit.radius + map.cell,
+            cuts: map
+                .links
+                .cuts(mover.can.links, |p| flatten(map.flat, p).0)
+                .collect(),
+        };
+        if let Some(route) = &self.route {
+            let pairs = points.clone().zip(points.clone().skip(1));
+            way.length = pairs.map(|(a, b)| a.distance(b)).sum();
+            for ride in route.links.iter().filter(|ride| ride.at >= self.next) {
+                let [from, to] = [ride.at, ride.at + 1].map(|i| plane(route.points[i]));
+                way.length += ride.cost - from.distance(to);
             }
             // The rest of a very long one isn't known yet.
-            left + from.distance(goal) * if route.goes_on { 1.5 } else { 1.0 }
-        });
-        let room = mover.fit.radius + map.cell;
-        changes.news(self.seen, [at, goal], way, stuck, room)
+            let rest = points.last().unwrap_or(at).distance(goal);
+            way.length += rest * if route.goes_on { 1.5 } else { 1.0 };
+        }
+        changes.news(self.seen, [at, goal], &way, stuck)
     }
 
     /// Whether its goal went on from where the route leads, and it is not at
@@ -954,8 +1047,61 @@ impl Walker {
         goal.distance(self.goal) > cell && mover.at.distance(goal) > mover.can.stop_distance + cell
     }
 
+    /// Goes on over the link it is on. False when it is on none, or not any
+    /// more.
+    fn ride(
+        &mut self,
+        mover: &Mover<impl Copy>,
+        map: &Map,
+        dt: f32,
+        plan: &mut avoid::Plan,
+    ) -> bool {
+        let Some(on) = &mut self.on else {
+            return false;
+        };
+        let Crossing {
+            link,
+            from,
+            to,
+            waits,
+        } = on.crossing;
+        let plane = |p: Vec3| Vec2::from_array(flatten(map.flat, p).0);
+        let left = plane(to) - plan.at;
+        let near = if waits {
+            plan.radius
+        } else {
+            (plan.speed * dt).max(plan.radius * 0.25)
+        };
+        let level = || {
+            let ground = map.ground(mover.at);
+            map.flat || ground.is_some_and(|y| (y - to.y).abs() <= map.fit.step + 1e-3)
+        };
+        if left.length() <= near && level() {
+            self.on = None;
+            return false;
+        }
+        let begun = plane(from).distance(plan.at) > plan.radius;
+        let shut = waits && !begun && !map.links.has(link);
+        let lost = |p: Vec3| p.distance(mover.at) > from.distance(to) + 4.0 * map.fit.height;
+        on.spent += if waits { 0.0 } else { dt };
+        // Something is in the way.
+        let stuck = on.spent * plan.speed > from.distance(to) * 2.0 + plan.speed;
+        if shut || stuck || (lost(from) && lost(to)) {
+            (self.on, self.route, self.asked) = (None, None, None);
+            return true;
+        }
+        plan.avoid = false;
+        if waits {
+            plan.active = false;
+        } else if dt > 0.0 {
+            plan.wanted = left.normalize_or_zero() * plan.speed.min(left.length() / dt);
+        }
+        true
+    }
+
     /// Where it would go if it were alone.
-    fn plan(&mut self, mover: &Mover<impl Copy>, flat: bool, dt: f32) -> avoid::Plan {
+    fn plan(&mut self, mover: &Mover<impl Copy>, map: &Map, dt: f32) -> avoid::Plan {
+        let flat = map.flat;
         let (at, height) = flatten(flat, mover.at);
         let at = Vec2::from_array(at);
         let mut plan = avoid::Plan {
@@ -972,14 +1118,39 @@ impl Walker {
         if !plan.speed.is_finite() {
             plan.speed = 0.0;
         }
+        if self.ride(mover, map, dt, &mut plan) {
+            return plan;
+        }
         let Some(route) = &self.route else {
             return plan;
         };
         let point = |i: usize| Vec2::from_array(flatten(flat, route.points[i]).0);
         let last = route.points.len() - 1;
         let step = plan.speed * dt;
-        while self.next < last && at.distance(point(self.next)) <= step.max(plan.radius * 0.25) {
+        let ride = loop {
+            let ride = route.links.iter().find(|ride| ride.at >= self.next);
+            let there = at.distance(point(self.next)) <= step.max(plan.radius * 0.25);
+            if self.next == last || !there || ride.is_some_and(|ride| ride.at == self.next) {
+                break ride.map(|ride| (ride, there && ride.at == self.next));
+            }
             self.next += 1;
+        };
+        if let Some((ride, true)) = ride {
+            self.next += 1;
+            self.arrived = false;
+            // What it finds from here would not lead over the link.
+            self.search = None;
+            self.on = Some(On {
+                crossing: Crossing {
+                    link: ride.link,
+                    from: route.points[ride.at],
+                    to: route.points[ride.at + 1],
+                    waits: ride.waits,
+                },
+                spent: 0.0,
+            });
+            self.ride(mover, map, dt, &mut plan);
+            return plan;
         }
         let mut left = at.distance(point(self.next));
         for i in self.next..last {
@@ -990,8 +1161,11 @@ impl Walker {
         } else {
             0.0
         };
-        // It has not arrived while it is on the floor above.
-        let away = left - stop.max(plan.radius * 0.02);
+        // It has not arrived while it is on the floor above, or before a link.
+        let away = match ride {
+            Some(_) => f32::INFINITY,
+            None => left - stop.max(plan.radius * 0.02),
+        };
         if self.arrived && away <= plan.radius * 0.5 {
             return plan;
         }
@@ -1025,6 +1199,7 @@ impl Walker {
             velocity,
             jump: 0.0,
             drop: false,
+            crossing: self.on.as_ref().map(|on| on.crossing),
             steers,
         }
     }

@@ -131,6 +131,8 @@ impl Plugin for NavigationPlugin {
             .resource_mut::<TypeRegistry>()
             .register_component::<Agent>()
             .with_default::<Agent>()
+            .register_component::<NavLink>()
+            .with_default::<NavLink>()
             .register_state::<AgentState>()
             .register_resource::<NavigationSettings>()
             .with_default::<NavigationSettings>();
@@ -164,6 +166,8 @@ pub struct Navigation {
     tiles: HashMap<Entity, Tiles>,
     #[cfg(all(feature = "physics-3d", feature = "terrain"))]
     lands: lands::Lands,
+    /// The kinds of links, a bit for each.
+    kinds: Vec<String>,
     problems: Vec<String>,
 }
 
@@ -171,7 +175,10 @@ fn is_flat(world: &World) -> bool {
     world.resource::<Physics>().is_flat()
 }
 
-fn abilities(agent: &Agent) -> Abilities {
+/// `kinds` are those of links that there are, a bit for each.
+fn abilities(agent: &Agent, kinds: &[String]) -> Abilities {
+    let bits = kinds.iter().enumerate();
+    let own = bits.filter(|(_, kind)| agent.links.contains(kind));
     Abilities {
         speed: agent.speed,
         radius: agent.radius,
@@ -184,6 +191,7 @@ fn abilities(agent: &Agent) -> Abilities {
         climb: agent.climb,
         stop_distance: agent.stop_distance,
         avoid: agent.avoid,
+        links: own.map(|(i, _)| 1 << i).sum(),
     }
 }
 
@@ -272,7 +280,8 @@ impl Navigation {
         least: impl Into<Vec3>,
         most: impl Into<Vec3>,
     ) -> Option<NavMesh> {
-        self.crowd.mesh(&abilities(agent), like, least, most)
+        self.crowd
+            .mesh(&abilities(agent, &self.kinds), like, least, most)
     }
 
     /// The way an agent like this would take from one place to another: the
@@ -295,7 +304,60 @@ impl Navigation {
         to: impl Into<Vec3>,
     ) -> Option<(Vec<Vec3>, bool)> {
         self.crowd
-            .find_path(&abilities(agent), like, from, to, self.pull)
+            .find_path(&abilities(agent, &self.kinds), like, from, to, self.pull)
+    }
+
+    /// Lets an agent that waits at the start of a [`NavLink`] walk on to its
+    /// other end, for example once a door is open.
+    pub fn cross(&mut self, agent: Entity) {
+        self.crowd.cross(agent);
+        for level in self.others.values_mut() {
+            level.crowd.cross(agent);
+        }
+    }
+
+    /// Brings the links up to date.
+    fn link(&mut self, world: &mut World, level: InLevel) {
+        let mut found = world.query::<(Entity, &NavLink, Option<&InLevel>)>();
+        let here = found
+            .iter(world)
+            .filter(|(_, link, own)| link.enabled && own.copied().unwrap_or_default() == level);
+        let here: Vec<_> = here
+            .map(|(entity, link, _)| (entity, link.clone()))
+            .collect();
+        let mut links = Vec::with_capacity(here.len());
+        for (entity, link) in here {
+            let place = global(world, entity);
+            links.push((
+                entity.to_bits(),
+                crowd::Link {
+                    from: place.translation.into(),
+                    to: place.transform_point3(Vec3::from_array(link.to)),
+                    both_ways: link.both_ways,
+                    cost: link.cost,
+                    kinds: self.kind(&link.kind),
+                    waits: link.waits,
+                },
+            ));
+        }
+        self.crowd.set_links(links);
+    }
+
+    /// The bit of a kind of links.
+    fn kind(&mut self, name: &str) -> u32 {
+        if name.is_empty() {
+            return 0;
+        }
+        let known = self.kinds.iter().position(|kind| kind == name);
+        let i = known.unwrap_or_else(|| {
+            if self.kinds.len() == 32 {
+                self.problem("more than 32 kinds of links; the later ones act as one".into());
+                return 31;
+            }
+            self.kinds.push(name.to_owned());
+            self.kinds.len() - 1
+        });
+        1 << i
     }
 
     /// What is wrong with the setup, if anything. Each is also printed once.
@@ -312,7 +374,7 @@ impl Navigation {
 
     /// Brings the crowd up to date with the physics world.
     fn look(&mut self, world: &mut World, level: InLevel, physics: &Physics) {
-        let _ = level; // Not every feature asks for it.
+        self.link(world, level);
         #[cfg(feature = "tilemap")]
         let dug = {
             let flat = physics.is_flat();
@@ -357,7 +419,8 @@ impl Navigation {
         settings: &CrowdSettings,
         jobs: &EngineJobs,
         dt: f32,
-    ) {
+    ) -> Vec<OnLink> {
+        let mut events = Vec::new();
         if !found.is_empty() && self.crowd.is_due(settings) {
             world.resource_scope(|world, physics: Mut<Physics>| {
                 if let Some(physics) = physics.level(level) {
@@ -375,7 +438,16 @@ impl Navigation {
             {
                 self.problem(problem);
             }
+            let crossing = told.crossing.and_then(|on| {
+                Some(LinkCrossing {
+                    link: Entity::try_from_bits(on.link)?,
+                    from: on.from,
+                    to: on.to,
+                    waits: on.waits,
+                })
+            });
             if let Some(mut state) = world.get_mut::<AgentState>(told.id) {
+                OnLink::between(&state, crossing, &agents[i], &mut events);
                 state.set_if_neq(AgentState {
                     status: match told.status {
                         Status::Idle => AgentStatus::Idle,
@@ -387,9 +459,11 @@ impl Navigation {
                     goal: told.goal,
                     path: told.path,
                     velocity: told.velocity,
+                    crossing,
                 });
             }
         }
+        events
     }
 
     /// The agents of a level as they are now, sorted.
@@ -437,7 +511,7 @@ impl Navigation {
                 AgentTarget::Place { at } => Some(Vec3::from_array(*at)),
                 AgentTarget::Entity { name } => named[name].map(place),
             },
-            can: abilities(&agent),
+            can: abilities(&agent, &self.kinds),
             falls: falls(id),
         });
         agents.collect()
@@ -461,6 +535,7 @@ fn run(world: &mut World) {
         found.entry(*level).or_default().push((e, agent.clone()));
     }
     let running = running_levels(world);
+    let mut events = Vec::new();
     world.resource_scope(|world, mut navigation: Mut<Navigation>| {
         let step = crate::physics::step_length(world.resource::<PhysicsSettings>(), dt);
         let settings = settings.for_crowd(step);
@@ -477,9 +552,53 @@ fn run(world: &mut World) {
                 _ => navigation.others.entry(level).or_default(),
             };
             one.pull = pull(world, level);
-            one.tick(world, level, found, &settings, &jobs, dt);
+            events.extend(one.tick(world, level, found, &settings, &jobs, dt));
         }
     });
+    // Now that whoever hears of it can use `Navigation`.
+    for event in events {
+        match event {
+            OnLink::Reached(event) => world.trigger(event),
+            OnLink::Left(event) => world.trigger(event),
+        }
+    }
+}
+
+/// What happened to an agent on a link.
+enum OnLink {
+    Reached(LinkReached),
+    Left(LinkLeft),
+}
+
+impl OnLink {
+    fn between(
+        before: &AgentState,
+        now: Option<LinkCrossing>,
+        agent: &crowd::Agent<Entity>,
+        events: &mut Vec<Self>,
+    ) {
+        let ends = |on: LinkCrossing| (on.link, on.from, on.to);
+        if before.crossing.map(ends) == now.map(ends) {
+            return;
+        }
+        let agent_at = agent.at;
+        let agent = agent.id;
+        events.extend(before.crossing.map(|on| {
+            Self::Left(LinkLeft {
+                agent,
+                link: on.link,
+                crossed: agent_at.distance(on.to) < agent_at.distance(on.from),
+            })
+        }));
+        events.extend(now.map(|on| {
+            Self::Reached(LinkReached {
+                agent,
+                link: on.link,
+                from: on.from,
+                to: on.to,
+            })
+        }));
+    }
 }
 
 /// How strongly agents in a 2D level are pulled down.

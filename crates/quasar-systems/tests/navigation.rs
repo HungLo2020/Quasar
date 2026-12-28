@@ -586,3 +586,90 @@ fn a_level_that_never_ran_can_be_walked_and_made_into_a_mesh() {
     let known = Navigation::look_at(still.world_mut(), InLevel::MAIN).unwrap();
     assert!(mesh(&known).nearest([10.0, 3.25, 0.0], 0.5).is_none());
 }
+
+#[test]
+fn links_lead_where_no_ground_does() {
+    #[derive(Resource, Default)]
+    struct Heard(Vec<(&'static str, Entity)>);
+    let mut app = three();
+    // Another floor behind a gap, and higher.
+    block(&mut app, [45.0, 1.5, 0.0], [40.0, 1.0, 40.0]);
+    app.init_resource::<Heard>();
+    app.world_mut()
+        .add_observer(|on: On<LinkReached>, mut heard: ResMut<Heard>| {
+            heard.0.push(("reached", on.link));
+        });
+    app.world_mut()
+        .add_observer(|on: On<LinkLeft>, mut heard: ResMut<Heard>| {
+            heard
+                .0
+                .push((if on.crossed { "crossed" } else { "left" }, on.link));
+        });
+    let jump = NavLink {
+        kind: "jump".into(),
+        waits: true,
+        ..NavLink::to([8.0, 2.0, 0.0])
+    };
+    let place = Transform::from_xyz(19.0, 0.0, 0.0);
+    let link = app.world_mut().spawn((jump, place)).id();
+    let e = agent(&mut app, [10.0, 0.0, 0.0], [35.0, 2.0, 0.0]);
+    (0..120).for_each(|_| tick(&mut app));
+    assert_eq!(status(&app, e), AgentStatus::Unreachable);
+    app.world_mut().get_mut::<Agent>(e).unwrap().links = vec!["swim".into(), "jump".into()];
+    (0..120).for_each(|_| tick(&mut app));
+    let state = app.world().get::<AgentState>(e).unwrap();
+    let on = state.crossing.unwrap();
+    assert!(on.waits && on.link == link && state.status == AgentStatus::Moving);
+    assert_eq!(app.world().resource::<Heard>().0, [("reached", link)]);
+    let mut navigation = app.world_mut().resource_mut::<Navigation>();
+    navigation.cross(e);
+    let mut highest = 0.0f32;
+    arrive(&mut app, e, 200, |_, at| highest = highest.max(at.y));
+    assert!((highest - 2.0).abs() < 0.05, "{highest}");
+    assert_eq!(
+        app.world().resource::<Heard>().0,
+        [("reached", link), ("crossed", link)]
+    );
+    // Locked, there is no way back.
+    app.world_mut().get_mut::<NavLink>(link).unwrap().enabled = false;
+    app.world_mut().get_mut::<Agent>(e).unwrap().go_to([0.0; 3]);
+    (0..120).for_each(|_| tick(&mut app));
+    assert_eq!(status(&app, e), AgentStatus::Unreachable);
+}
+
+#[test]
+fn characters_step_off_a_ledge_and_only_down() {
+    let mut app = three();
+    block(&mut app, [10.0, 1.0, 0.0], [6.0, 2.0, 6.0]);
+    let ledge = NavLink {
+        both_ways: false,
+        ..NavLink::to([-1.5, -2.0, 0.0])
+    };
+    let place = Transform::from_xyz(7.4, 2.0, 0.0);
+    app.world_mut().spawn((ledge, place));
+    let e = agent(&mut app, [10.0, 2.92, 0.0], [0.0, 0.0, 0.0]);
+    app.world_mut()
+        .entity_mut(e)
+        .insert((Collider::capsule(0.4, 1.8), Character::default()));
+    arrive(&mut app, e, 300, |_, _| {});
+    assert!(place_y(&app, e) < 1.0);
+    app.world_mut()
+        .get_mut::<Agent>(e)
+        .unwrap()
+        .go_to([10.0, 2.0, 0.0]);
+    (0..100).for_each(|_| tick(&mut app));
+    assert_eq!(status(&app, e), AgentStatus::Unreachable);
+}
+
+fn place_y(app: &App, e: Entity) -> f32 {
+    place(app, e).y
+}
+
+#[test]
+fn links_come_from_scene_files() {
+    let text = r#"{"to": [0, 3, 1], "kind": "ladder", "both_ways": false, "cost": 6}"#;
+    let link: NavLink = serde_json::from_str(text).unwrap();
+    assert!(link.enabled && !link.waits);
+    let again = serde_json::from_str(&serde_json::to_string(&link).unwrap()).unwrap();
+    assert_eq!(link, again);
+}

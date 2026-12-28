@@ -137,7 +137,7 @@ pub use material::{
 };
 pub use motion::{DrawnTransforms, Motion, MotionSystems, SmoothMotion};
 pub use multiplayer::{EachPlayer, Elsewhere, Mine, Owner, PlayerId, SeenByOthers, Shared};
-pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
+pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget, NavLink};
 pub use particles::{ParticleEffect, Particles};
 pub use position::{MovingOrigin, OriginAppExt, OriginMoved, Origins, WorldPosition};
 pub use property_clips::PropertyClips;
