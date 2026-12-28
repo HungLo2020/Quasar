@@ -17,7 +17,7 @@ use quasar_components::render::{
 };
 use quasar_components::{
     AnimationEvent, AnimationEvents, AnimationLayers, AssetRoot, DrawnTransforms, GlobalTransform,
-    LayerState, MotionSystems, MovesBone, RootMotion, RootMoved, RootMoves, Transform,
+    LayerState, MotionSystems, MovesBone, Ragdoll, RootMotion, RootMoved, RootMoves, Transform,
 };
 use quasar_ecs::prelude::*;
 use quasar_math::{Affine3A, Mat4, Quat, Vec3};
@@ -39,6 +39,8 @@ pub struct SceneModel {
     clips: Vec<SkeletonClip>,
     /// Room the skinned parts take in the model's space, in any clip.
     skin_bounds: Option<([f32; 3], [f32; 3])>,
+    /// How far the skin reaches from the joints that move it.
+    skin_reach: f32,
 }
 
 /// What changes the pose of a model besides its clips.
@@ -102,7 +104,9 @@ impl SceneModel {
             rig,
             clips,
             skin_bounds: None,
+            skin_reach: 0.0,
         };
+        model.skin_reach = model.reach();
         model.skin_bounds = model.room();
         Ok(model)
     }
@@ -144,6 +148,23 @@ impl SceneModel {
     /// The room its skinned parts take in the model's space, in any clip.
     pub fn skin_bounds(&self) -> Option<([f32; 3], [f32; 3])> {
         self.skin_bounds
+    }
+
+    /// The room they take in one pose, from [`pose`](Self::pose).
+    pub fn skin_bounds_in(&self, pose: &[Matrix]) -> Option<([f32; 3], [f32; 3])> {
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for joint in self.data.skins.iter().flat_map(|s| &s.joints) {
+            let at = pose.get(*joint)?[3];
+            for i in 0..3 {
+                min[i] = min[i].min(at[i]);
+                max[i] = max[i].max(at[i]);
+            }
+        }
+        let far = self.skin_reach;
+        let bounds = (min.map(|v| v - far), max.map(|v| v + far));
+        let all = bounds.0.iter().chain(&bounds.1);
+        all.copied().all(f32::is_finite).then_some(bounds)
     }
 
     /// Its nodes as bones; none if the file has no nodes.
@@ -188,9 +209,18 @@ impl SceneModel {
         state: Option<&AnimationState>,
         changes: &PoseChanges,
     ) -> Vec<Matrix> {
-        let Some(rig) = &self.rig else {
-            return Vec::new();
-        };
+        let pose = self.bones(state, changes);
+        let matrices = |(rig, pose): (&ModelRig, _)| rig.matrices(&pose);
+        self.rig.as_ref().zip(pose).map_or_else(Vec::new, matrices)
+    }
+
+    /// The pose of its bones; none if the file has no nodes.
+    pub(crate) fn bones(
+        &self,
+        state: Option<&AnimationState>,
+        changes: &PoseChanges,
+    ) -> Option<SkeletonPose> {
+        let rig = self.rig.as_ref()?;
         let mut pose = match state {
             Some(state) => {
                 let mut pose = self.blended(rig, state, changes.stays.as_ref());
@@ -200,7 +230,7 @@ impl SceneModel {
             None => rig.skeleton().rest_pose(),
         };
         rig.skeleton().change(&mut pose, &changes.steps);
-        rig.matrices(&pose)
+        Some(pose)
     }
 
     /// The clips of `state` together, as they fade or are blended.
@@ -267,21 +297,26 @@ impl SceneModel {
         }
     }
 
-    /// Finds [`Self::skin_bounds`]: where the joints go in every clip, and
-    /// room for the skin around them.
+    /// Finds [`Self::skin_bounds`]: the room they take in every clip.
     fn room(&self) -> Option<([f32; 3], [f32; 3])> {
-        if self.data.skins.is_empty() {
-            return None;
-        }
-        let mut min = [f32::INFINITY; 3];
-        let mut max = [f32::NEG_INFINITY; 3];
-        let mut include = |p: [f32; 3]| {
-            for i in 0..3 {
-                min[i] = min[i].min(p[i]);
-                max[i] = max[i].max(p[i]);
+        const LOOKS: usize = 12;
+        let mut room = self.skin_bounds_in(&self.pose(None))?;
+        for clip in &self.clips {
+            for i in 0..=LOOKS {
+                let time = clip.duration() * i as f32 / LOOKS as f32;
+                let state = AnimationState::at(clip.name(), time);
+                let (min, max) = self.skin_bounds_in(&self.pose(Some(&state)))?;
+                for i in 0..3 {
+                    room.0[i] = room.0[i].min(min[i]);
+                    room.1[i] = room.1[i].max(max[i]);
+                }
             }
-        };
-        // How far the skin reaches from the joint that moves it.
+        }
+        Some(room)
+    }
+
+    /// How far the skin reaches from the joint that moves it.
+    fn reach(&self) -> f32 {
         let mut reach = 0f32;
         let rest = self.pose(None);
         for instance in &self.data.instances {
@@ -311,32 +346,7 @@ impl SceneModel {
                 reach = reach.max(far.sqrt());
             }
         }
-        let mut joints: Vec<usize> = self
-            .data
-            .skins
-            .iter()
-            .flat_map(|s| s.joints.iter().copied())
-            .collect();
-        joints.sort_unstable();
-        joints.dedup();
-        let mut poses = vec![rest];
-        for clip in &self.clips {
-            const LOOKS: usize = 12;
-            for i in 0..=LOOKS {
-                let time = clip.duration() * i as f32 / LOOKS as f32;
-                let state = AnimationState::at(clip.name(), time);
-                poses.push(self.pose(Some(&state)));
-            }
-        }
-        for pose in &poses {
-            for j in &joints {
-                let m = pose[*j][3];
-                include([m[0], m[1], m[2]]);
-            }
-        }
-        let bounds = (min.map(|v| v - reach), max.map(|v| v + reach));
-        let all = bounds.0.iter().chain(&bounds.1);
-        all.copied().all(f32::is_finite).then_some(bounds)
+        reach
     }
 
     /// The matrix of the node called `name` in a pose from [`Self::pose`].
@@ -486,6 +496,8 @@ impl Plugin for ModelPlugin {
             PostTick,
             ModelSystems.before(crate::physics::PhysicsSystems),
         );
+        #[cfg(feature = "physics-3d")]
+        crate::ragdolls::add(app);
         app.configure_sets(
             PostTick,
             ModelSystems.before(quasar_components::propagate_transforms),
@@ -523,6 +535,91 @@ impl DrawnPoses {
     }
 }
 
+/// The bodies that the parts of a [`Ragdoll`] make for `model`.
+pub(crate) fn bodies_of(
+    model: &SceneModel,
+    ragdoll: &Ragdoll,
+) -> Result<quasar_animation::Ragdoll, String> {
+    let rig = model.rig().ok_or("the model has no bones")?;
+    let mut parts = Vec::with_capacity(ragdoll.parts.len());
+    for part in &ragdoll.parts {
+        let bone = rig.find(&part.bone);
+        let bone = bone.ok_or_else(|| format!("the model has no bone called {:?}", part.bone))?;
+        parts.push((bone, part));
+    }
+    let bodies = quasar_animation::Ragdoll::with_bones(rig.skeleton(), &parts);
+    bodies.map_err(|e| e.to_string())
+}
+
+/// One body of a [`Ragdoll`] as a tool shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LimbShape {
+    /// Where it starts, in the model's space. It goes on along its Y.
+    pub place: quasar_animation::Transform,
+    pub radius: f32,
+    pub length: f32,
+}
+
+/// The bodies of a figure's [`Ragdoll`] in the pose that it is drawn in, for a
+/// tool. None if its parts don't fit its model.
+pub fn limb_shapes(world: &World, figure: Entity) -> Vec<LimbShape> {
+    let shapes = || {
+        let ragdoll = world.get::<Ragdoll>(figure)?;
+        let (_, path) = model_of((figure, world.get::<Mesh>(figure)?))?;
+        let model = world.get_resource::<Models>()?.get(&path).ok()?;
+        let bodies = bodies_of(&model, ragdoll).ok()?;
+        let drawn = world.get_resource::<DrawnPoses>();
+        let pose = match drawn.and_then(|d| d.get(figure)) {
+            Some(pose) => model.bones(pose.animation.as_ref(), &pose.changes)?,
+            None => model.bones(None, &PoseChanges::default())?,
+        };
+        let places = bodies.places(model.rig()?.skeleton(), &pose);
+        let shape = |(body, place): (&quasar_animation::RagdollBody, _)| LimbShape {
+            place,
+            radius: body.radius,
+            length: body.length,
+        };
+        Some(bodies.bodies().iter().zip(places).map(shape).collect())
+    };
+    shapes().unwrap_or_default()
+}
+
+/// How `entity` is posed after this tick and before it, with what
+/// [`MovesBone`]s do to it now.
+#[cfg(feature = "physics-3d")]
+pub(crate) fn poses_now(
+    world: &mut World,
+    entity: Entity,
+) -> Option<(Arc<SceneModel>, [SkeletonPose; 2])> {
+    let (_, path) = model_of((entity, world.get::<Mesh>(entity)?))?;
+    let model = world.get_resource::<Models>()?.get(&path).ok()?;
+    let mut moving = world.query::<(Entity, &MovesBone)>();
+    let mut moving: Vec<_> = (moving.iter(world))
+        .filter(|(_, m)| m.weight > 0.0)
+        .map(|(e, m)| (m.order, e))
+        .collect();
+    moving.sort_unstable();
+    let world: &World = world;
+    let rig_of = |e| (e == entity).then(|| model.rig()).flatten();
+    let local = |e| world.get::<Transform>(e).copied().unwrap_or_default();
+    let steps = moving.iter().filter_map(|(_, e)| {
+        let moves = world.get::<MovesBone>(*e)?;
+        Some(step_of(world, &rig_of, &local, *e, moves)?.1)
+    });
+    let changes = PoseChanges {
+        stays: world.get::<RootMotion>(entity).cloned(),
+        steps: steps.collect(),
+    };
+    let state = world.get::<AnimationState>(entity);
+    let state = state.filter(|s| s.duration > 0.0);
+    let before = state.map(|s| s.before(1.0));
+    let poses = [
+        model.bones(state, &changes)?,
+        model.bones(before.as_ref(), &changes)?,
+    ];
+    Some((model, poses))
+}
+
 /// `Extract`: finds [`DrawnPoses`].
 fn find_poses(
     world: &mut World,
@@ -546,6 +643,10 @@ fn find_poses(
         let models = above.filter_map(|e| model_of((e, world.get::<Mesh>(e)?)));
         models_shown.extend(models);
     }
+    #[cfg(feature = "physics-3d")]
+    let limp = crate::ragdolls::limp(world);
+    #[cfg(feature = "physics-3d")]
+    models_shown.extend(limp.iter().filter_map(|e| model_of((*e, world.get(*e)?))));
     let Some(models) = world.get_resource::<Models>() else {
         return;
     };
@@ -575,7 +676,9 @@ fn find_poses(
         let Some(moves) = world.get::<MovesBone>(entity) else {
             continue;
         };
-        match step_of(world, &poses, entity, moves) {
+        let rig_of = |e| poses.get(&e).and_then(|p| p.model.rig());
+        let local = |e| DrawnTransforms::local(world, e).unwrap_or_default();
+        match step_of(world, &rig_of, &local, entity, moves) {
             Some((model, step)) => {
                 let pose = poses.get_mut(&model).expect("it was just there");
                 pose.changes.steps.push(step);
@@ -589,6 +692,14 @@ fn find_poses(
             None => {}
         }
     }
+    // Physics has the last word.
+    #[cfg(feature = "physics-3d")]
+    for entity in limp {
+        if let Some(pose) = poses.get_mut(&entity) {
+            let steps = crate::ragdolls::steps(world, entity, ahead);
+            pose.changes.steps.extend(steps);
+        }
+    }
     world.insert_resource(DrawnPoses { poses });
 }
 
@@ -599,25 +710,21 @@ fn model_of((entity, mesh): (Entity, &Mesh)) -> Option<(Entity, String)> {
     }
 }
 
-/// The model whose bone `entity` moves, and how.
-fn step_of(
+/// The model whose bone `entity` moves, and how. `local` says where things
+/// are on their parents.
+fn step_of<'a>(
     world: &World,
-    poses: &HashMap<Entity, DrawnPose>,
+    rig_of: &dyn Fn(Entity) -> Option<&'a ModelRig>,
+    local: &dyn Fn(Entity) -> Transform,
     entity: Entity,
     moves: &MovesBone,
 ) -> Option<(Entity, BoneStep)> {
-    let local = |e| {
-        DrawnTransforms::local(world, e)
-            .unwrap_or_default()
-            .affine()
-    };
-    let own = DrawnTransforms::local(world, entity).unwrap_or_default();
+    let own = local(entity);
     let mut place = own.affine();
     let mut below = entity;
     loop {
         let model = world.get::<ChildOf>(below)?.parent();
-        let rig = poses.get(&model).and_then(|p| p.model.rig());
-        if let Some((rig, bone)) = rig.and_then(|r| Some((r, r.find(&moves.bone)?))) {
+        if let Some((rig, bone)) = rig_of(model).and_then(|r| Some((r, r.find(&moves.bone)?))) {
             let on = world.get::<OnBone>(below);
             let on = on.and_then(|on| rig.find(&on.bone));
             let (_, rotation, translation) = place.to_scale_rotation_translation();
@@ -629,7 +736,7 @@ fn step_of(
             };
             return Some((model, step));
         }
-        place = local(model) * place;
+        place = local(model).affine() * place;
         below = model;
     }
 }

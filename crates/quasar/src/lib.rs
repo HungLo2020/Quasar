@@ -149,7 +149,8 @@ pub mod prelude {
     pub use quasar_components::animator::{Animator, AnimatorClip, AnimatorState};
     #[cfg(feature = "models")]
     pub use quasar_components::bones::{
-        BoneChange, BoneLimit, MovesBone, RootMotion, RootMoved, RootMoves,
+        BoneChange, BoneLimit, LimbOf, Limbs, MovesBone, Ragdoll, RagdollPart, RootMotion,
+        RootMoved, RootMoves,
     };
     #[cfg(feature = "models")]
     pub use quasar_components::layers::{AnimationEvents, AnimationLayers};

@@ -501,6 +501,20 @@ impl SkinnedCrowd {
         }
         Ok(())
     }
+    /// The same for one slot, whose pose needs more room than the others'.
+    pub fn set_local_bounds_of(
+        &mut self,
+        index: usize,
+        min: [f32; 3],
+        max: [f32; 3],
+    ) -> GraphicsResult<()> {
+        if !min.iter().chain(&max).all(|v| v.is_finite()) || (0..3).any(|a| min[a] > max[a]) {
+            return Err(error("invalid skinned crowd bounds"));
+        }
+        let mesh = self.instances.get_mut(index);
+        mesh.ok_or_else(|| error("crowd slot out of range"))?.bounds = (min, max);
+        Ok(())
+    }
     /// Reads one slot's posed vertices back (tests and tools).
     pub fn read_vertices(&self, gpu: &Gpu, index: usize) -> GraphicsResult<Vec<Vertex>> {
         if index >= self.instances.len() {

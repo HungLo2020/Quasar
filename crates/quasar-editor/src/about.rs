@@ -69,6 +69,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("Persistent", "is saved with the world"),
     ("PropertyClips", "has clips that change its parts over time"),
     ("ReflectionProbe", "mirrors a room in what is in it"),
+    ("Ragdoll", "can go limp, moved by physics"),
     ("RootMotion", "is moved by its walking animation"),
     ("Seat", "a place to sit"),
     ("SeenByOthers", "is hidden from the player it belongs to"),

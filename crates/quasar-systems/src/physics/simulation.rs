@@ -15,7 +15,7 @@ use quasar_components::physics::{
 };
 use quasar_components::render::{Mesh, Shape, Sprite};
 use quasar_components::{GlobalTransform, InLevel, Transform};
-use quasar_components::Sitting;
+use quasar_components::{Limp, Sitting};
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
 use rapier::dynamics::{
@@ -437,8 +437,9 @@ impl Simulation {
             if !known && alive.is_none() {
                 continue;
             }
-            // Who sits is moved with the seat, and in nobody's way.
-            let sits = alive.is_some_and(|e| e.contains::<Sitting>());
+            // Who sits is moved with the seat, and who is limp with their
+            // limbs. Both are in nobody's way.
+            let sits = alive.is_some_and(|e| e.contains::<Sitting>() || e.contains::<Limp>());
             let has_body = !sits
                 && alive.is_some_and(|e| e.contains::<Body>() || e.contains::<Character>());
             if !has_body {

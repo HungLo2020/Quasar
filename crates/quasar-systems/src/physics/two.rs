@@ -37,8 +37,7 @@ fn torque(v: Vec3) -> AngVector {
 }
 
 fn pose(place: Place) -> Pose {
-    let right = place.turn * Vec3::X;
-    Pose::from_parts(vector(place.at), Rotation::new(right.y.atan2(right.x)))
+    Pose::from_parts(vector(place.at), rotation(place.turn))
 }
 
 /// The place of `pose`; `z` is kept from where it was.
@@ -63,6 +62,20 @@ fn along(axis: [f32; 3]) -> Rotation {
 }
 
 const BALL: JointAxesMask = JointAxesMask::LOCKED_REVOLUTE_AXES;
+
+/// Sets how far a ball joint swings, in degrees. Nothing twists in 2D.
+fn limit_ball(joint: &mut GenericJoint, swing: Option<f32>, _twist: Option<f32>) {
+    joint.limit_axes.remove(JointAxesMask::ANG_X);
+    if let Some(swing) = swing {
+        let most = swing.max(0.0).to_radians();
+        joint.set_limits(JointAxis::AngX, [-most, most]);
+    }
+}
+
+fn rotation(turn: Quat) -> Rotation {
+    let right = turn * Vec3::X;
+    Rotation::new(right.y.atan2(right.x))
+}
 
 fn cuboid(size: Vec3) -> SharedShape {
     SharedShape::cuboid(size.x / 2.0, size.y / 2.0)

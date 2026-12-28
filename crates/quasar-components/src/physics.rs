@@ -23,7 +23,7 @@
 //! ));
 //! ```
 use quasar_ecs::prelude::*;
-use quasar_math::Vec3;
+use quasar_math::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::Transform;
@@ -423,8 +423,20 @@ pub enum JointKind {
         #[serde(default)]
         limits: [f32; 2],
     },
-    /// Turns any way (ragdolls, chains).
-    Ball,
+    /// Turns any way (chains), or no further than its limits (the parts of a
+    /// ragdoll).
+    Ball {
+        /// The way the body is long, in its own directions.
+        #[serde(default = "up")]
+        axis: [f32; 3],
+        /// The most degrees that `axis` turns away from where it started; none
+        /// for no limit.
+        #[serde(default)]
+        swing: Option<f32>,
+        /// The most degrees that the body turns around `axis`, either way.
+        #[serde(default)]
+        twist: Option<f32>,
+    },
     /// Stays within `length` of it.
     Rope {
         #[serde(default = "one")]
@@ -471,6 +483,19 @@ pub struct Joint {
     pub motor_target: Option<f32>,
     /// Whether the two bump into each other.
     pub collide: bool,
+    /// How the body is turned on the other one where the joint's angles are 0.
+    /// Without it that is how it is turned when the joint is made. With it, a
+    /// door can start half open.
+    pub rest: Option<Quat>,
+}
+
+impl JointKind {
+    /// Turns any way.
+    pub const BALL: Self = Self::Ball {
+        axis: [0.0, 1.0, 0.0],
+        swing: None,
+        twist: None,
+    };
 }
 
 impl Default for Joint {
@@ -483,6 +508,7 @@ impl Default for Joint {
             motor_force: 0.0,
             motor_target: None,
             collide: false,
+            rest: None,
         }
     }
 }

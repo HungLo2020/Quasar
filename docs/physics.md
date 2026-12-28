@@ -219,6 +219,14 @@ fn turn(door: &mut Joint, open: bool) {
 }
 ```
 
+A `ball` turns any way. `swing` limits by how many degrees its `axis` leans, and
+`twist` how far it turns around it, as in a shoulder.
+
+Angles count from how the body is turned when the joint is made. If something
+starts bent, such as a door that is half open, set `rest` to the rotation, seen
+from the other body, that it has at 0. For figures that fall over there are
+[ragdolls](animation.md#falling-over-ragdolls).
+
 Long chains of heavy bodies sag. Raise `Body::joint_steps` on one of them; 8 to
 32 is enough for a crane arm. A lift that jumps under a load much heavier than
 itself needs the same. For cars, use [vehicles](vehicles.md) instead of
@@ -231,8 +239,9 @@ building one from joints.
   `Transform`.
 - **A character can't jump.** `on_ground` is only true if something solid is
   under it. Its collider must reach down to its feet.
-- **A collider has no effect.** Look at the output of the game: errors such as a collider whose model
-  can't be loaded are printed once and kept in `Physics::problems`.
+- **A collider has no effect.** Look at the output of the game: errors such as a
+  collider whose model can't be loaded are printed once and kept in
+  `Physics::problems`.
 
 ## Without components
 
@@ -346,15 +355,15 @@ can be any size.
 
 - Fill it with `set_chunk`, or implement `BlockSource` to read from storage you
   already have.
-- `Solid::with_friction` makes some cells slippery. `build` passes that to your colliders,
-  whose combine rule decides how it mixes with the friction of a body. With `Min` ice
-  is slippery for everything.
+- `Solid::with_friction` makes some cells slippery. `build` passes that to your
+  colliders, whose combine rule decides how it mixes with the friction of a
+  body. With `Min` ice is slippery for everything.
 - `VoxelGrid::in_world` is terrain. Call `follow` and `build` each step.
 - `VoxelGrid::on_body` is a ship. Call `set_weight` after `build` to give the
   body the mass of its blocks, and `settle` after each step.
-- In a Rapier world of your own, set `narrow_phase` to `voxel3::narrow_phase()`. The worlds of
-  `quasar-physics` have it already. Without it, large grids that touch each other cost several
-  times as much.
+- In a Rapier world of your own, set `narrow_phase` to `voxel3::narrow_phase()`.
+  The worlds of `quasar-physics` have it already. Without it, large grids that
+  touch each other cost several times as much.
 
 `move_bodies` transfers bodies to another `PhysicsWorld` with their velocity,
 colliders and joints, for games that keep a physics world per level.

@@ -57,7 +57,7 @@ fn torque(v: Vec3) -> AngVector {
 }
 
 fn pose(place: Place) -> Pose {
-    Pose::from_parts(place.at, place.turn)
+    Pose::from_parts(place.at, rotation(place.turn))
 }
 
 fn place(pose: &Pose, _z: f32) -> Place {
@@ -85,6 +85,28 @@ fn along(axis: [f32; 3]) -> Rotation {
 }
 
 const BALL: JointAxesMask = JointAxesMask::LOCKED_SPHERICAL_AXES;
+
+/// Sets how far a ball joint goes, in degrees: a cone, and around itself.
+fn limit_ball(joint: &mut GenericJoint, swing: Option<f32>, twist: Option<f32>) {
+    let around = JointAxesMask::ANG_Y | JointAxesMask::ANG_Z;
+    joint.limit_axes.remove(around | JointAxesMask::ANG_X);
+    joint.coupled_axes = JointAxesMask::empty();
+    if let Some(swing) = swing {
+        joint.coupled_axes = around;
+        // The angle is never below 0, so only the second limit counts.
+        let limits = [-1.0, swing.max(0.0).to_radians()];
+        joint.set_limits(JointAxis::AngY, limits);
+        joint.set_limits(JointAxis::AngZ, limits);
+    }
+    if let Some(twist) = twist {
+        let most = twist.max(0.0).to_radians();
+        joint.set_limits(JointAxis::AngX, [-most, most]);
+    }
+}
+
+fn rotation(turn: Quat) -> Rotation {
+    turn
+}
 
 fn cuboid(size: Vec3) -> SharedShape {
     SharedShape::cuboid(size.x / 2.0, size.y / 2.0, size.z / 2.0)

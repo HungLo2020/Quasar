@@ -158,3 +158,44 @@ fn it_looks_like_a_yard_with_people() {
     let seen = pixels.iter().filter(shirt).count();
     assert!(seen > 100, "{seen}");
 }
+
+#[test]
+fn who_is_run_into_falls_and_gets_up() {
+    let mut game = Game::new("guard");
+    let world = game.0.world_mut();
+    let mut cameras = world.query::<&mut ChaseCamera>();
+    cameras.single_mut(world).unwrap().turn = Some(-60.0);
+    game.play("press ShiftLeft");
+    game.play("press KeyW");
+    let limp = |game: &mut Game| {
+        let world = game.0.world_mut();
+        let mut guards = world.query_filtered::<(&Ragdoll, Has<Limbs>), With<Guard>>();
+        let (ragdoll, has_limbs) = guards.single(world).unwrap();
+        assert_eq!(ragdoll.limp, has_limbs);
+        has_limbs
+    };
+    let falls = (0..30).any(|_| {
+        game.ticks(1);
+        limp(&mut game)
+    });
+    assert!(falls, "nobody was thrown over");
+    game.play("release KeyW");
+    game.seconds(2.0);
+    assert!(limp(&mut game));
+    game.seconds(3.0);
+    assert!(!limp(&mut game));
+}
+
+#[test]
+fn the_hero_falls_down_the_stairs() {
+    let mut game = Game::new("stairs");
+    game.play("press KeyX");
+    game.seconds(3.0);
+    let head = game.bone("Head");
+    assert!(head.y < 0.8, "{head}");
+    game.play("release KeyX");
+    game.play("press KeyX");
+    game.seconds(1.0);
+    let (head, feet) = (game.bone("Head"), game.hero().1.translation);
+    assert!(head.y > feet.y + 1.4, "{head} above {feet}");
+}

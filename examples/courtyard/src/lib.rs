@@ -32,6 +32,8 @@ pub struct Guard {
     /// How long to stay where they are, in seconds.
     pub wait: f32,
     pub greeted: bool,
+    /// How long they stay down after someone ran into them, in seconds.
+    pub down: f32,
 }
 
 /// Stands on what is there: the entities called `foot_l`, `foot_r` and
@@ -67,7 +69,7 @@ impl Plugin for Courtyard {
             .insert_resource(AssetRoot::folder(assets()))
             .add_plugins((PhysicsPlugin::three_d(), StandardRenderPlugin::default()))
             .add_systems(Frame, look)
-            .add_systems(FixedTick, (walk, patrol, pull).chain())
+            .add_systems(FixedTick, (walk, patrol, pull, tumble).chain())
             .add_systems(PostTick, (stand, watch).after(PhysicsSystems));
         app.world_mut()
             .resource_mut::<TypeRegistry>()
@@ -139,6 +141,31 @@ fn look(
         for mut camera in &mut cameras {
             camera.look_around(left, up);
         }
+    }
+}
+
+/// `FixedTick`: X makes the hero go limp and get up again. Who runs into the
+/// guard throws them over.
+fn tumble(
+    input: Res<Input>,
+    clock: Res<Clock>,
+    mut heroes: Query<(&mut Ragdoll, &Character), With<Hero>>,
+    mut guards: Query<(&mut Guard, &mut Ragdoll, &mut CharacterState, &Touching), Without<Hero>>,
+) {
+    if input.0.pressed(Key::KeyX) {
+        for (mut ragdoll, _) in &mut heroes {
+            ragdoll.limp = !ragdoll.limp;
+        }
+    }
+    for (mut guard, mut ragdoll, mut state, touching) in &mut guards {
+        guard.down = (guard.down - clock.step_duration().as_secs_f32()).max(0.0);
+        let hit = touching.iter().filter_map(|e| heroes.get(*e).ok());
+        if let Some(hero) = hit.map(|(_, h)| h.walk).find(|v| v.length() > 3.0) {
+            guard.down = 4.0;
+            // They fall as fast as they were thrown.
+            state.carried = hero;
+        }
+        ragdoll.limp = guard.down > 0.0;
     }
 }
 

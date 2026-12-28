@@ -3,7 +3,7 @@ use super::seats::{carry, put};
 use super::{Physics, PhysicsSystems, global};
 use quasar_components::physics::{Body, Character};
 use quasar_components::vehicle::{ChaseCamera, Vehicle};
-use quasar_components::{InLevel, Sitting, propagate_transforms};
+use quasar_components::{InLevel, LimbOf, Sitting, propagate_transforms};
 use quasar_ecs::prelude::*;
 use quasar_math::{Quat, Vec3};
 use quasar_reflect::TypeRegistry;
@@ -83,6 +83,7 @@ fn chase(world: &mut World) {
         }
         let hit = world.resource::<Physics>().level(level).and_then(|p| {
             let own = |e: Entity| {
+                let e = world.get::<LimbOf>(e).map_or(e, |limb| limb.figure);
                 let mut chain = std::iter::successors(Some(e), up);
                 world.get::<Sitting>(e).is_none() && !chain.any(|e| mount.contains(&e))
             };

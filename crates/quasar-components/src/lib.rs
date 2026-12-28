@@ -120,7 +120,10 @@ pub use assets::{AssetRoot, Preloads};
 pub use behaviour::{
     BehaviourAppExt, BehaviourCost, BehaviourInfo, BehaviourSystems, Behaviours, Dice, Turn, Turns,
 };
-pub use bones::{BoneChange, BoneLimit, MovesBone, RootMotion, RootMoved, RootMoves};
+pub use bones::{
+    BoneChange, BoneLimit, LimbOf, Limbs, Limp, MovesBone, Ragdoll, RagdollPart, RootMotion,
+    RootMoved, RootMoves,
+};
 pub use follow::FollowCamera;
 pub use hidden::{Hidden, OutOfSight};
 pub use kind::Kind;
@@ -233,6 +236,8 @@ impl Plugin for ComponentsPlugin {
             .register_component::<RootMotion>()
             .with_default::<RootMotion>()
             .register_state::<RootMoved>()
+            .register_component::<Ragdoll>()
+            .with_default::<Ragdoll>()
             .register_component::<Animator>()
             .with_default::<Animator>()
             .register_component::<Sprite>()

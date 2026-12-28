@@ -312,6 +312,7 @@ pub struct Workbench {
     flat_view: std::cell::RefCell<crate::flat::FlatView>,
     /// Where bones are now, until the editor knows.
     bones: std::cell::RefCell<Option<xform::Bones>>,
+    limbs: std::cell::RefCell<crate::outlines::Limbs>,
     size_preview: Option<crate::flat::FlatSize>,
     /// The flat thing under the pointer.
     over: Option<String>,
@@ -419,6 +420,7 @@ impl Workbench {
             camera_preview: None,
             ui_preview: None,
             flat_view: Default::default(),
+            limbs: Default::default(),
             bones: Default::default(),
             size_preview: None,
             over: None,

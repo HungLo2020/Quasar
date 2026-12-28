@@ -455,6 +455,7 @@ impl WorkbenchView {
                 commands.extend(renderer.render(gpu, target.target(), &frame)?);
                 bench.set_ui_view(renderer.ui());
                 bench.set_flat_view(renderer.flat());
+                bench.set_limbs(renderer.limbs());
                 self.bones_moved = bench.set_bones(editor, renderer.bones());
             }
             if !solids.is_empty() {

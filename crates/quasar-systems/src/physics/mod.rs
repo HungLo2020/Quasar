@@ -70,7 +70,8 @@ use quasar_components::level::running_levels;
 use quasar_components::multiplayer::{Mine, Replica};
 use quasar_components::render::{Mesh, Sprite};
 use quasar_components::{
-    AssetRoot, GlobalTransform, InLevel, Level, OriginMoved, Resting, Sitting, propagate_transforms,
+    AssetRoot, GlobalTransform, InLevel, Level, Limp, OriginMoved, Resting, Sitting,
+    propagate_transforms,
 };
 use quasar_ecs::prelude::*;
 use quasar_ecs::query::Allow;
@@ -78,6 +79,8 @@ use quasar_math::{Quat, Vec3};
 use quasar_physics::same_place;
 use quasar_reflect::TypeRegistry;
 use quasar_runtime::{App, Clock, Plugin, PostTick};
+#[cfg(all(feature = "physics-3d", feature = "models"))]
+pub(crate) use seats::put;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -239,6 +242,8 @@ impl Plugin for PhysicsPlugin {
             .add_observer(|t: On<Remove<Character>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
         world.add_observer(|t: On<Remove<Collider>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
         world.add_observer(|t: On<Remove<Joint>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
+        world.add_observer(|t: On<Add<Limp>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
+        world.add_observer(|t: On<Remove<Limp>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
         world.add_observer(|t: On<Remove<ChildOf>>, mut gone: ResMut<Gone>| gone.0.push(t.entity));
         world
             .resource_mut::<TypeRegistry>()
@@ -284,7 +289,7 @@ impl Changes {
         // What another computer moves is only in the way here.
         type Moves = (
             Or<(With<Body>, With<Character>)>,
-            Without<Sitting>,
+            (Without<Sitting>, Without<Limp>),
             Or<(
                 Added<Replica>,
                 Added<Mine>,

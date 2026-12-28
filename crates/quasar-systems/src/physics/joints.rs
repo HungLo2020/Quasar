@@ -72,7 +72,7 @@ impl Simulation {
             JointKind::Fixed => GenericJoint::new(JointAxesMask::LOCKED_FIXED_AXES),
             JointKind::Hinge { .. } => GenericJoint::new(JointAxesMask::LOCKED_REVOLUTE_AXES),
             JointKind::Slider { .. } => GenericJoint::new(JointAxesMask::LOCKED_PRISMATIC_AXES),
-            JointKind::Ball => GenericJoint::new(BALL),
+            JointKind::Ball { .. } => GenericJoint::new(BALL),
         };
         match joint.joint {
             JointKind::Rope { .. } | JointKind::Spring { .. } => {
@@ -88,11 +88,16 @@ impl Simulation {
             kind => {
                 let turn = match kind {
                     JointKind::Hinge { axis, .. } if DIM == 3 => along(axis),
-                    JointKind::Slider { axis, .. } => along(axis),
+                    JointKind::Slider { axis, .. } | JointKind::Ball { axis, .. } => along(axis),
                     _ => along([1.0, 0.0, 0.0]),
                 };
                 let frame = Pose::from_parts(anchor, turn);
-                made.set_local_frame1(relative * frame);
+                // Tied where the two meet now, and turned from how they rest.
+                let mut above = relative * frame;
+                if let Some(rest) = joint.rest.filter(|r| r.is_finite() && r.length() > 0.5) {
+                    above.rotation = rotation(rest.normalize()) * turn;
+                }
+                made.set_local_frame1(above);
                 made.set_local_frame2(frame);
             }
         }
@@ -125,10 +130,11 @@ impl Simulation {
 fn same_ties(a: &Joint, b: &Joint) -> bool {
     let kind = match (a.joint, b.joint) {
         (JointKind::Hinge { axis: a, .. }, JointKind::Hinge { axis: b, .. })
-        | (JointKind::Slider { axis: a, .. }, JointKind::Slider { axis: b, .. }) => a == b,
+        | (JointKind::Slider { axis: a, .. }, JointKind::Slider { axis: b, .. })
+        | (JointKind::Ball { axis: a, .. }, JointKind::Ball { axis: b, .. }) => a == b,
         (a, b) => a == b,
     };
-    kind && a.anchor == b.anchor && a.parent_anchor == b.parent_anchor
+    kind && a.anchor == b.anchor && a.parent_anchor == b.parent_anchor && a.rest == b.rest
 }
 
 /// Sets what can change while a joint holds: limits and motor.
@@ -137,6 +143,7 @@ fn adjust(joint: &mut GenericJoint, from: &Joint) {
     let (axis, limits) = match from.joint {
         JointKind::Hinge { limits, .. } => (JointAxis::AngX, limits.map(f32::to_radians)),
         JointKind::Slider { limits, .. } => (JointAxis::LinX, limits),
+        JointKind::Ball { swing, twist, .. } => return limit_ball(joint, swing, twist),
         _ => return,
     };
     joint.limit_axes.remove(JointAxesMask::from(axis));

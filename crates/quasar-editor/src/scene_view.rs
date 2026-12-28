@@ -14,6 +14,7 @@
 //! with a [`CameraOverride`] for the editor camera.
 use crate::Editor;
 use crate::flat::{FlatKind, FlatPart, FlatSize, FlatView, around};
+use crate::outlines::{Limb, Limbs};
 use crate::ui_view::{UiMove, UiPart, UiView};
 use crate::view::ViewCamera;
 use crate::xform::{Bones, Xform};
@@ -31,6 +32,7 @@ use quasar_render_graph::runtime::{Extracted, RenderSetup};
 use quasar_render_graph::{CameraOverride, Composer};
 use quasar_runtime::{App, Extract, WindowSize};
 use quasar_scene::ecs::SceneId;
+use quasar_systems::models::{LimbShape, limb_shapes};
 use quasar_systems::ui::{UiDrawing, UiScreen};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -90,6 +92,12 @@ pub trait ViewportRenderer {
 
     /// Where the bones are that nodes follow, in the frame just rendered.
     fn bones(&self) -> Bones {
+        Default::default()
+    }
+
+    /// The bodies of selected figures that can go limp, as in the frame just
+    /// rendered.
+    fn limbs(&self) -> Limbs {
         Default::default()
     }
 
@@ -235,6 +243,7 @@ pub struct GameViewport {
     sun: Option<Entity>,
     flat: FlatView,
     bones: Bones,
+    limbs: Limbs,
     /// Why the scene could not be instantiated, if it could not.
     problem: Option<String>,
     /// What is wrong with a block world.
@@ -276,6 +285,7 @@ impl GameViewport {
             sun: None,
             flat: FlatView::default(),
             bones: Bones::new(),
+            limbs: Limbs::new(),
             problem: None,
             #[cfg(feature = "voxel")]
             world_problem: None,
@@ -732,6 +742,22 @@ impl GameViewport {
             self.land_problem = crate::tools::terrain::problem(world, &self.entities);
         }
         self.bones = Self::read_bones(world, &self.entities);
+        let selection = frame.editor.state().selection.iter();
+        let limbs = selection.filter_map(|id| {
+            let shapes = limb_shapes(world, *self.entities.get(id)?);
+            let limb = |shape: LimbShape| Limb {
+                at: Xform {
+                    translation: shape.place.translation,
+                    rotation: shape.place.rotation,
+                    scale: [1.0; 3],
+                },
+                radius: shape.radius,
+                length: shape.length,
+            };
+            let limbs: Vec<Limb> = shapes.into_iter().map(limb).collect();
+            (!limbs.is_empty()).then(|| (id.clone(), limbs))
+        });
+        self.limbs = limbs.collect();
         if frame.view.mode == crate::ViewMode::TwoD {
             self.flat = Self::read_flat(world, frame.editor);
         }
@@ -769,6 +795,7 @@ impl ViewportRenderer for GameViewport {
             self.ui = UiView::default();
             self.flat = FlatView::default();
             self.bones = Bones::new();
+            self.limbs = Limbs::new();
             let mut slot = slot.lock();
             let Some(snapshot) = slot.as_mut() else {
                 return Ok(Vec::new());
@@ -825,6 +852,10 @@ impl ViewportRenderer for GameViewport {
 
     fn bones(&self) -> Bones {
         self.bones.clone()
+    }
+
+    fn limbs(&self) -> Limbs {
+        self.limbs.clone()
     }
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {

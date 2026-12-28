@@ -74,6 +74,7 @@ gui = [
     "quasar-ui/render2d",
     "quasar-ui/viewport-gpu",
     "dep:quasar-systems",
+    "quasar-systems/models",
     "quasar-systems/ui",
     "dep:quasar-render-graph",
     "quasar-render-graph/runtime",

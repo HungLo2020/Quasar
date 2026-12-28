@@ -14,6 +14,7 @@ cargo run --release -p courtyard-editor          # the same yard in the editor
 | Shift | run |
 | Q, held | keep looking ahead and walk sideways or backwards |
 | E, near the lever at the gate | open and shut the gate |
+| X | go limp, and get up again |
 
 `--from` starts at the `stairs`, the `lever` or the `guard`.
 
@@ -34,13 +35,18 @@ What to look at:
   [guard.model.json](assets/figures/guard.model.json) says which of them match
   the hero's, and they walk and wave with the hero's clips.
 
+* **Falling.** `Ragdoll` in the scene lists the bodies of both figures. X lets
+  the hero fall, also in the middle of a run or down the stairs. Run into the
+  guard to throw them over.
+
 What is a file and what is code:
 
 * [scenes/yard.scene.json](scenes/yard.scene.json): the yard, the figures, their
   blends and what moves their bones.
 * [assets](assets): the gate's clips, and the figures and paving, which
   [generate.py](assets/generate.py) makes.
-* [src/lib.rs](src/lib.rs): the keys, the feet, the lever and the guard's round.
+* [src/lib.rs](src/lib.rs): the keys, the feet, the lever, who falls, and the guard's
+  round.
 * [editor](editor): the editor for this game. It is never part of the game.
 
 ```sh

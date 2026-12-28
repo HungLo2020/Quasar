@@ -277,6 +277,63 @@ feet:
 During a crossfade the movement of both clips is mixed like their poses. Clips on
 `AnimationLayers` don't move the entity. On a server, add `ModelPlugin`.
 
+### Falling over: ragdolls
+
+With a `Ragdoll`, physics can take over the bones of a model. List the parts of
+the body that should fall by themselves:
+
+```json
+"Ragdoll": { "parts": [
+  { "bone": "hips", "radius": 0.12 },
+  { "bone": "chest", "radius": 0.13, "limit": { "kind": "cone", "swing": 30, "twist": 25 } },
+  { "bone": "head", "radius": 0.1, "length": 0.1, "limit": { "kind": "cone", "swing": 40, "twist": 45 } },
+  { "bone": "arm.L", "radius": 0.05, "limit": { "kind": "cone", "swing": 95, "twist": 40 } },
+  { "bone": "forearm.L", "radius": 0.04, "limit": { "kind": "hinge", "axis": [0, 1, 0], "range": [-135, 0] } }
+] }
+```
+
+Each part is a capsule from its bone to the next one. `length` makes it longer
+or shorter, `radius` says how thick it is. All parts have to hang on one, such
+as the hips. Bones without a part, such as fingers, keep still on the part they
+belong to. Ten to fifteen parts are enough for a person.
+
+`limit` is how far a part bends from the rest pose of the model. A `cone` bends
+any way by up to `swing` degrees and turns by `twist`. A `hinge` turns around
+`axis`, for knees and elbows. Select the model in the editor to see the parts.
+
+Set `limp` to let it fall, and unset it to let it get up:
+
+```rust
+use quasar::prelude::*;
+
+#[derive(Component)]
+struct Health(f32);
+
+fn faint(mut all: Query<(&Health, &mut Ragdoll)>) {
+    for (health, mut ragdoll) in &mut all {
+        ragdoll.limp = health.0 <= 0.0;
+    }
+}
+```
+
+- The body goes on as fast as the figure and each bone just moved.
+- To throw someone back, set `CharacterState::carried` before they go limp, or
+  change the `Velocity` of a part afterwards.
+- While it is limp, every part is an entity with a `Body`. A ray hits the arm
+  and not only the person: `LimbOf` on what it hit names the figure and the
+  bone. `Limbs` on the figure lists all of them.
+- The figure's own `Character` or `Body` pauses and bumps into nothing. Its
+  entity follows the body, so it gets up where it fell.
+- `blend` is how many seconds getting up takes. The body goes straight to the
+  animation, so play a clip of someone getting up if you have one.
+- `mass` is what the whole body weighs. Friction, bounce and layers come from the
+  figure's `Collider`.
+- In multiplayer, send who is limp. Every computer lets the body fall by itself,
+  so arms and legs may lie differently.
+
+A falling person of 11 parts takes about 0.1 ms for each physics step, and next
+to nothing once they lie still. Ragdolls are for 3D physics.
+
 ## Sprite sheets
 
 A sprite sheet is an image with many frames and a `.sprites.json` file that says
@@ -605,6 +662,10 @@ chain that can hardly reach its target takes up to 50.
 `Retarget` converts clips from one skeleton to another, with a `BoneMap` that says
 which bones belong together.
 
+`Ragdoll` makes a list of capsules and joint limits from a skeleton and the bones
+that should fall. It knows no physics engine: `places` says where the bodies start,
+and `steps` turns where they are into steps for `Skeleton::change`.
+
 There is no motion matching.
 
 ### Features
@@ -616,4 +677,4 @@ None are on by default.
 | `model` | Clips and skeletons from glTF models |
 | `sprite` | `Clip::to_sprite_clip` converts a step track named `sprite.frame` for `quasar-render-2d` |
 | `serde` | Save and load clips, conditions and transitions |
-| `math` | Posing bones from code, root motion, clips of other skeletons, and conversions to `quasar-math` types |
+| `math` | Posing bones from code, root motion, ragdolls, clips of other skeletons, and conversions to `quasar-math` types |

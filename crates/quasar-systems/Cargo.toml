@@ -222,6 +222,10 @@ name = "models"
 required-features = ["models", "physics-3d"]
 
 [[test]]
+name = "ragdolls"
+required-features = ["models", "physics-3d"]
+
+[[test]]
 name = "multiplayer"
 required-features = ["multiplayer", "physics-3d", "tilemap", "voxel"]
 

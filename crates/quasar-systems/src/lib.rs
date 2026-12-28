@@ -65,6 +65,8 @@ pub mod physics;
 pub mod prefabs;
 #[cfg(feature = "property-clips")]
 pub mod property_clips;
+#[cfg(all(feature = "models", feature = "physics-3d"))]
+mod ragdolls;
 #[cfg(feature = "saves")]
 pub mod saves;
 #[cfg(feature = "scenes")]

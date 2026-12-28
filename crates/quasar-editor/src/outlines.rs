@@ -20,8 +20,51 @@ pub const SIGHT: Rgba = [225, 225, 235, 255];
 pub const SHINE: Rgba = [255, 225, 130, 255];
 /// How far a sound can be heard.
 pub const SOUND: Rgba = [130, 220, 230, 255];
+/// The bodies of a figure that can go limp.
+pub const LIMB: Rgba = [255, 160, 90, 255];
 /// The area of a look.
 pub const AREA: Rgba = [130, 190, 250, 255];
+
+/// A body of a `Ragdoll`: a capsule that goes along Y from its place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limb {
+    /// In the node's space.
+    pub at: Xform,
+    pub radius: f32,
+    pub length: f32,
+}
+
+/// Those of each node that has some.
+pub type Limbs = BTreeMap<String, Vec<Limb>>;
+
+/// The outlines of the bodies of selected nodes, which only a host that loads
+/// their models knows.
+pub fn limbs(
+    editor: &Editor,
+    view: &ViewCamera,
+    world: &BTreeMap<String, Xform>,
+    limbs: &Limbs,
+) -> Vec<ViewPaint> {
+    let mut out = Vec::new();
+    for id in &editor.state().selection {
+        let (Some(x), Some(limbs)) = (world.get(id), limbs.get(id)) else {
+            continue;
+        };
+        for limb in limbs {
+            let half = limb.length / 2.0;
+            let point = |p: V3| x.apply(limb.at.apply(xform::add(p, [0.0, half, 0.0])));
+            let ends = capsule(limb.radius, half).into_iter();
+            let lines = ends.filter_map(|(a, b)| view.project_segment(point(a), point(b)));
+            out.extend(lines.map(|(a, b)| ViewPaint::Line {
+                a,
+                b,
+                width: 1.5,
+                color: LIMB,
+            }));
+        }
+    }
+    out
+}
 
 const ROUND: usize = 24;
 

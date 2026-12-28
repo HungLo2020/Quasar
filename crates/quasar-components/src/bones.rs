@@ -1,11 +1,12 @@
-//! Bones that the game moves itself ([`MovesBone`]), and clips that walk
-//! away with what they move ([`RootMotion`]).
+//! Bones that the game moves itself ([`MovesBone`]), clips that walk away
+//! with what they move ([`RootMotion`]), and figures that go limp
+//! ([`Ragdoll`]).
 use crate::render::Animation;
 use crate::transform::Transform;
 use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub use quasar_animation::{BoneChange, BoneLimit};
+pub use quasar_animation::{BoneChange, BoneLimit, RagdollPart};
 
 /// Moves a bone of the model it is in, after the animation: a hand reaches
 /// for a lever, a foot stands on a stair, a head looks at someone. Put it on
@@ -112,4 +113,84 @@ pub enum RootMoves {
 pub struct RootMoved {
     pub translation: quasar_math::Vec3,
     pub rotation: quasar_math::Quat,
+}
+
+/// Lets physics move the bones of the model it is on while [`limp`](Self::limp):
+/// a ragdoll. It goes on as fast as the figure and each of its bones just
+/// moved. 3D only.
+///
+/// ```json
+/// "Ragdoll": {"parts": [
+///     {"bone": "hips", "radius": 0.12},
+///     {"bone": "thigh.L", "radius": 0.08, "limit": {"kind": "cone", "swing": 60, "twist": 20}},
+///     {"bone": "shin.L", "radius": 0.06, "limit": {"kind": "hinge", "axis": [1, 0, 0], "range": [0, 130]}}
+/// ]}
+/// ```
+///
+/// While it is limp each part is an entity with a [`Body`](crate::physics::Body)
+/// (see [`Limbs`]) that rays hit and that a changed
+/// [`Velocity`](crate::physics::Velocity) pushes. They take friction, bounce
+/// and layers from the figure's [`Collider`](crate::physics::Collider). The
+/// figure itself, or the [`Character`](crate::physics::Character) it is on,
+/// bumps into nothing and is put where its body lies, so that it can get up
+/// there.
+///
+/// In a multiplayer game every computer lets it fall by itself: the limbs may
+/// lie differently, the entity is where the host has it.
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ragdoll {
+    /// Its bodies. All hang on one, usually the hips. Bones without one keep
+    /// their pose on those that have.
+    pub parts: Vec<RagdollPart>,
+    /// Whether physics moves the bones now. The game sets it.
+    pub limp: bool,
+    /// What all parts together weigh, shared out by their size.
+    pub mass: f32,
+    /// How many seconds it takes to go over to the animation once it is not
+    /// limp any more.
+    pub blend: f32,
+}
+
+impl Default for Ragdoll {
+    fn default() -> Self {
+        Self {
+            parts: Vec::new(),
+            limp: false,
+            mass: 70.0,
+            blend: 0.4,
+        }
+    }
+}
+
+/// On the body of one part of a limp [`Ragdoll`]: whose it is.
+#[derive(Component, Clone, Debug, PartialEq, Eq)]
+#[relationship(relationship_target = Limbs)]
+pub struct LimbOf {
+    /// The entity with the [`Ragdoll`].
+    #[relationship]
+    pub figure: Entity,
+    /// The bone it moves.
+    pub bone: String,
+}
+
+/// The bodies of a limp [`Ragdoll`], on the entity that has it. They go when
+/// it is not limp any more, or despawned.
+#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
+#[relationship_target(relationship = LimbOf, linked_spawn)]
+pub struct Limbs(Vec<Entity>);
+
+impl std::ops::Deref for Limbs {
+    type Target = [Entity];
+    fn deref(&self) -> &[Entity] {
+        &self.0
+    }
+}
+
+/// On what a limp [`Ragdoll`] moves along: its own body is in nobody's way.
+/// Physics adds and removes it.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limp {
+    /// The entity with the [`Ragdoll`].
+    pub figure: Entity,
 }

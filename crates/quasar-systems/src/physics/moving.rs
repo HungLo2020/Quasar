@@ -244,8 +244,8 @@ fn put(world: &mut World, e: Entity, to: &Place) {
     }
 }
 
-/// Whether an entity, or what it is on, sits on a seat.
+/// Whether an entity, or what it is on, sits on a seat or is limp.
 fn sits(world: &World, e: Entity) -> bool {
     let mut above = std::iter::successors(Some(e), |e| world.get::<ChildOf>(*e).map(ChildOf::parent));
-    above.any(|e| world.get::<Sitting>(e).is_some())
+    above.any(|e| world.get::<Sitting>(e).is_some() || world.get::<Limp>(e).is_some())
 }

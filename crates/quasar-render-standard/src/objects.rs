@@ -202,13 +202,15 @@ struct ModelDraw<'a> {
 }
 
 impl DrawnModel {
-    /// Records the skinning for entities in the poses `poses`. Makes `encoder`
+    /// Records the skinning for entities in the poses `poses`, which more
+    /// than their clips may have `changed`. Makes `encoder`
     /// if it needs one.
     fn skin(
         &mut self,
         gpu: &Gpu,
         pass: &mut SkinningPass,
         poses: &[Vec<[[f32; 4]; 4]>],
+        changed: &[bool],
         encoder: &mut Option<CommandEncoder>,
     ) -> GraphicsResult<()> {
         let data = self.scene.data();
@@ -242,13 +244,21 @@ impl DrawnModel {
                     } else {
                         MeshFacePolicy::SingleSided
                     });
-                    if let Some((min, max)) = self.scene.skin_bounds() {
-                        crowd.set_local_bounds(min, max)?;
-                    }
                     crowd
                 }
             };
             let crowd = self.crowds.entry(i).or_insert(crowd);
+            for (slot, (pose, changed)) in poses.iter().zip(changed).enumerate() {
+                // What moves bones itself can take them out of the room that
+                // the clips need.
+                let bounds = match changed {
+                    true => self.scene.skin_bounds_in(pose),
+                    false => self.scene.skin_bounds(),
+                };
+                if let Some((min, max)) = bounds {
+                    crowd.set_local_bounds_of(slot, min, max)?;
+                }
+            }
             let palettes: Vec<Vec<Mat4>> = poses
                 .iter()
                 .map(|p| {
@@ -619,6 +629,7 @@ impl Objects {
         }
         // Poses: each entity gets a slot among those with the same model.
         let mut poses: HashMap<&str, Vec<Vec<[[f32; 4]; 4]>>> = HashMap::new();
+        let mut changed: HashMap<&str, Vec<bool>> = HashMap::new();
         let mut slots = Vec::with_capacity(frame.meshes.len());
         for m in &frame.meshes {
             let model = match &m.mesh.shape {
@@ -637,6 +648,10 @@ impl Objects {
             }
             let of_model = poses.entry(path).or_default();
             slots.push(of_model.len());
+            changed
+                .entry(path)
+                .or_default()
+                .push(!m.changes.steps.is_empty());
             of_model.push(if model.scene.is_posable() {
                 model.scene.changed_pose(m.animation.as_ref(), &m.changes)
             } else {
@@ -655,7 +670,7 @@ impl Objects {
                 self.skinning = Some(SkinningPass::new(gpu)?);
             }
             let pass = self.skinning.as_mut().expect("just made");
-            model.skin(gpu, pass, poses, &mut encoder)?;
+            model.skin(gpu, pass, poses, &changed[path], &mut encoder)?;
         }
         if let (Some(mut encoder), Some(pass)) = (encoder, &mut self.skinning) {
             pass.finish(&mut encoder);

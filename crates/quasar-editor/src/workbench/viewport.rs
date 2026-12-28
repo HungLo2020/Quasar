@@ -157,6 +157,12 @@ impl Workbench {
         new
     }
 
+    /// Tells which bodies figures have that can go limp (hosts that draw the
+    /// models).
+    pub fn set_limbs(&self, limbs: crate::outlines::Limbs) {
+        *self.limbs.borrow_mut() = limbs;
+    }
+
     /// Tells where the game's on-screen UI is (hosts that draw it).
     pub fn set_ui_view(&self, view: crate::ui_view::UiView) {
         *self.ui_view.borrow_mut() = view;
@@ -953,6 +959,8 @@ impl Workbench {
         world: &BTreeMap<String, Xform>,
     ) -> Vec<ViewPaint> {
         let mut out = crate::outlines::paint(editor, view, world);
+        let limbs = self.limbs.borrow();
+        out.extend(crate::outlines::limbs(editor, view, world, &limbs));
         let bare = self.bare(view, world);
         out.extend(Marks::new(editor, view, &bare, self.drawn.get()).paint());
         if view.mode == ViewMode::TwoD {

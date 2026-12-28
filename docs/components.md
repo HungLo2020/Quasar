@@ -70,7 +70,7 @@ defaults as JSON.
 | [3D scenes](rendering-3d.md) | `Camera`, `Mesh`, `Light`, `Text`, `Hidden`, `Look`, `ShaderPack`, `ChaseCamera` |
 | [Realistic light](realistic-lighting.md) | `Material`, `Lighting3d`, `BouncedLight`, `ReflectionProbe` |
 | [2D scenes](rendering-2d.md) | `Sprite`, `FollowCamera` |
-| [Animation](animation.md) | `Animation`, `AnimationLayers`, `AnimationEvents`, `Animator`, `OnBone`, `MovesBone`, `RootMotion`, `PropertyClips` |
+| [Animation](animation.md) | `Animation`, `AnimationLayers`, `AnimationEvents`, `Animator`, `OnBone`, `MovesBone`, `RootMotion`, `Ragdoll`, `PropertyClips` |
 | [Particles](particles.md) | `Particles` |
 | [UI](game-ui.md) | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiDrag`, `UiDrop`, `UiTip`, `UiEffect` |
 | [Audio](audio.md) | `Sound`, `SoundListener` |

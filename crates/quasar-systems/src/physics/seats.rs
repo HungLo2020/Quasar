@@ -38,7 +38,7 @@ struct Sat {
 }
 
 /// Puts an entity somewhere in the world, whatever its parent is.
-pub(super) fn put(world: &mut World, entity: Entity, at: Vec3, turn: Quat) {
+pub(crate) fn put(world: &mut World, entity: Entity, at: Vec3, turn: Quat) {
     let parent = world.get::<ChildOf>(entity).map(ChildOf::parent);
     let base = parent.map_or(Affine3A::IDENTITY, |p| global(world, p));
     let (_, above, _) = base.to_scale_rotation_translation();

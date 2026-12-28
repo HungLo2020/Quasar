@@ -673,7 +673,7 @@ fn chains_hang_together() {
                     Collider::capsule(0.1, 0.8),
                     at(0.0, -1.0, 0.0),
                     Joint {
-                        joint: JointKind::Ball,
+                        joint: JointKind::BALL,
                         anchor: [0.0, 0.5, 0.0],
                         ..Joint::default()
                     },
@@ -926,5 +926,55 @@ fn a_fall_is_the_same_at_every_speed() {
         assert!(places[19].translation.y < 3.0, "{d}");
         assert_eq!(fall(0.5), (places.clone(), time * 2), "{d}");
         assert_eq!(fall(2.0).0, places, "{d}");
+    });
+}
+
+#[test]
+fn ball_joints_stay_in_their_cone_and_can_start_bent() {
+    both(|mut app, d| {
+        let world = app.world_mut();
+        // Two rods that stand on posts, and fall over as far as they may. The
+        // second one starts bent by 20 degrees.
+        let mut rod = |x: f32, rest: f32| {
+            let post = world
+                .spawn((Collider::cuboid(0.1, 0.1, 0.1), at(x, 5.0, 0.0)))
+                .id();
+            let start = Quat::from_rotation_z(0.05 + rest.to_radians());
+            let joint = Joint {
+                joint: JointKind::Ball {
+                    axis: [0.0, 1.0, 0.0],
+                    swing: Some(50.0),
+                    twist: Some(10.0),
+                },
+                anchor: [0.0, -0.5, 0.0],
+                rest: Some(Quat::IDENTITY),
+                ..Joint::default()
+            };
+            let place = Transform {
+                translation: start * v(0.0, 0.5, 0.0),
+                rotation: start,
+                ..Transform::IDENTITY
+            };
+            let spin = Velocity {
+                angular: v(0.0, if d == "3D" { 200.0 } else { 0.0 }, 0.0),
+                ..Velocity::default()
+            };
+            let shape = Collider::cuboid(0.1, 1.0, 0.2);
+            world
+                .spawn((Body::default(), shape, joint, place, spin, ChildOf(post)))
+                .id()
+        };
+        let rods = [rod(0.0, 0.0), rod(5.0, 20.0)];
+        ticks(&mut app, 100);
+        for rod in rods {
+            let t: Transform = get(&app, rod);
+            let up = t.rotation * Vec3::Y;
+            near(up.angle_between(Vec3::Y).to_degrees(), 50.0, 1.5, d);
+            // The joint is still where it was.
+            near((t.translation - up * 0.5).length(), 0.0, 0.01, d);
+            let swing = Quat::from_rotation_arc(Vec3::Y, up);
+            let twist = (swing.inverse() * t.rotation).to_scaled_axis().y;
+            assert!(twist.to_degrees().abs() < 12.0, "{twist}");
+        }
     });
 }
