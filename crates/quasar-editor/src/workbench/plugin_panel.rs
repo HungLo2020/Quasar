@@ -1,13 +1,14 @@
 //! The panels of plugins.
 use super::*;
 
-/// A [`PanelItem::Look`] on screen.
+/// A [`PanelItem::Look`] on screen, which the host draws as the image
+/// [`LOOK_IMAGE`].
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Look {
-    pub(crate) text: String,
-    pub(crate) suffix: &'static str,
-    pub(crate) moves: bool,
-    pub(crate) size: [f32; 2],
+pub struct Look {
+    pub text: String,
+    pub suffix: &'static str,
+    pub moves: bool,
+    pub size: [f32; 2],
 }
 
 /// A [`PanelItem::Film`] on screen.
@@ -351,7 +352,7 @@ fn item_height(item: &PanelItem, row: f32) -> f32 {
 impl Workbench {
     /// The shader that a panel of the main window or of the floating one
     /// `float` shows on a ball.
-    pub(crate) fn look(&self, float: Option<u32>) -> Option<&Look> {
+    pub fn look(&self, float: Option<u32>) -> Option<&Look> {
         let parts = match float {
             None => &self.parts,
             Some(id) => &self.floats.iter().find(|f| f.id == id)?.parts,

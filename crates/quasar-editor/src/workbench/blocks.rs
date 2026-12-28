@@ -4,7 +4,7 @@ use super::*;
 use crate::plugin::{Blocks, PanelBlock};
 
 /// The custom widget that the wires are painted in, behind the blocks.
-pub(crate) const WIRES_KIND: u64 = 0x5749_5245; // "WIRE"
+pub const WIRES_KIND: u64 = 0x5749_5245; // "WIRE"
 
 /// How high the name of a block and a line in it are, as the blocks have
 /// their places without the view.
@@ -76,7 +76,7 @@ enum Under {
 }
 
 /// A line that the host paints: points of the window and a color.
-pub(crate) type Wire = (Vec<[f32; 2]>, crate::view::Rgba);
+pub type Wire = (Vec<[f32; 2]>, crate::view::Rgba);
 
 /// A curve that leaves `a` to the right and comes to `b` from the left.
 fn curve(a: [f32; 2], b: [f32; 2]) -> Vec<[f32; 2]> {
@@ -360,7 +360,7 @@ fn build_block(
 impl Workbench {
     /// The wires between the blocks of the panel, in window coordinates, for
     /// the main window or the floating one `float`.
-    pub(crate) fn wires(&self, float: Option<u32>) -> Vec<Wire> {
+    pub fn wires(&self, float: Option<u32>) -> Vec<Wire> {
         let (parts, ui) = match float {
             None => (&self.parts, &self.ui),
             Some(id) => match self.floats.iter().find(|f| f.id == id) {

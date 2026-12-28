@@ -57,7 +57,7 @@ mod plugin_panel;
 pub(crate) mod shortcuts;
 mod theme;
 mod timeline;
-pub(crate) use blocks::WIRES_KIND;
+pub use blocks::{WIRES_KIND, Wire};
 mod toolbar;
 mod tree;
 mod viewport;
@@ -80,10 +80,8 @@ pub use layout::{
 };
 pub use palette::palette_matches;
 use panels::{PanelState, build_panel};
-#[cfg(feature = "gui")]
-pub(crate) use plugin_panel::Look;
 use plugin_panel::{Film, field_request, plugin_items};
-pub use plugin_panel::{IMAGE_BASE, LOOK_IMAGE};
+pub use plugin_panel::{IMAGE_BASE, LOOK_IMAGE, Look};
 pub use shortcuts::normalize_chord;
 use shortcuts::{SHORTCUTS, strip_keys};
 pub use theme::{THEMES, editor_theme, editor_theme_named};
