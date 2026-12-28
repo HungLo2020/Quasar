@@ -275,6 +275,7 @@ const NEW_ASSETS: &[(&str, &str, &str)] = &[
         "effect.particles.json",
     ),
     ("material.new", "New material…", "new.material.json"),
+    ("timeline.new", "New clips…", "new.clips.json"),
 ];
 
 impl Workbench {

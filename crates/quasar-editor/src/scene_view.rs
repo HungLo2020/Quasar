@@ -15,6 +15,7 @@
 use crate::Editor;
 use crate::flat::{FlatKind, FlatPart, FlatSize, FlatView, around};
 use crate::outlines::{Limb, Limbs};
+use crate::posed::with_posed;
 use crate::ui_view::{UiMove, UiPart, UiView};
 use crate::view::ViewCamera;
 use crate::xform::{Bones, Xform};
@@ -34,6 +35,7 @@ use quasar_runtime::{App, Extract, WindowSize};
 use quasar_scene::ecs::SceneId;
 use quasar_systems::models::{LimbShape, limb_shapes};
 use quasar_systems::ui::{UiDrawing, UiScreen};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use vulkanic_gal::CommandBuffer;
@@ -681,8 +683,47 @@ impl GameViewport {
         }
     }
 
-    /// Runs the game's `Extract` for the editor's camera.
+    /// Runs the game's `Extract` for the editor's camera, with what clips show
+    /// now.
     fn extract(
+        &mut self,
+        target: &RenderTarget,
+        frame: &ViewportFrame<'_>,
+    ) -> quasar_render_graph::OwnedSnapshot {
+        let own = self.pose(frame.editor);
+        let snapshot = self.extract_scene(target, frame);
+        if let Some(app) = &mut self.app {
+            for (entity, component, value) in own {
+                let _ = quasar_reflect::reflect_set(app.world_mut(), entity, component, value);
+            }
+        }
+        snapshot
+    }
+
+    /// Gives components the values that clips show, and returns their own.
+    fn pose<'a>(&mut self, editor: &'a Editor) -> Vec<(Entity, &'a str, Value)> {
+        let mut own = Vec::new();
+        let Some(app) = &mut self.app else { return own };
+        let world = app.world_mut();
+        for (id, fields) in editor.posed() {
+            let Some(entity) = self.entities.get(id).copied() else {
+                continue;
+            };
+            let components = fields.keys().filter_map(|f| f.split('.').next());
+            for component in components.collect::<std::collections::BTreeSet<_>>() {
+                let Ok(value) = quasar_reflect::reflect_get(world, entity, component) else {
+                    continue;
+                };
+                let shown = with_posed(Some(fields), component, &value);
+                if quasar_reflect::reflect_set(world, entity, component, shown).is_ok() {
+                    own.push((entity, component, value));
+                }
+            }
+        }
+        own
+    }
+
+    fn extract_scene(
         &mut self,
         target: &RenderTarget,
         frame: &ViewportFrame<'_>,
@@ -696,7 +737,7 @@ impl GameViewport {
         let watched = frame.editor.animated().iter();
         let watched = watched.filter_map(|(id, since)| {
             let entity = self.entities.get(id)?;
-            Some((*entity, since.elapsed().as_secs_f32()))
+            Some((*entity, since.seconds()))
         });
         world.insert_resource(PreviewAnimations(watched.collect()));
         // The UI fits the viewport as it fits the game's window.

@@ -76,11 +76,18 @@ impl Value {
     /// Interpolates two values at `t`. Returns `None` for incompatible kinds or
     /// an invalid quaternion. `t` is clamped to `[0, 1]`.
     pub fn lerp(self, other: Self, t: f32) -> Option<Self> {
-        let t = if t.is_finite() {
-            t.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        self.mix(
+            other,
+            if t.is_finite() {
+                t.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+        )
+    }
+
+    /// The same, but also goes past the two values.
+    pub(crate) fn mix(self, other: Self, t: f32) -> Option<Self> {
         match (self, other) {
             (Self::Float(a), Self::Float(b)) => Some(Self::Float(a + (b - a) * t)),
             (Self::Vec2(a), Self::Vec2(b)) => Some(Self::Vec2([

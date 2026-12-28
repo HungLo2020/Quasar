@@ -54,6 +54,7 @@ mod panels;
 mod plugin_panel;
 pub(crate) mod shortcuts;
 mod theme;
+mod timeline;
 mod toolbar;
 mod tree;
 mod viewport;
@@ -238,6 +239,10 @@ struct Parts {
     fields: BTreeMap<String, (ActionRequest, String)>,
     /// Moving pictures of plugin panels.
     films: Vec<Film>,
+    /// The timeline of a plugin's panel.
+    lanes: Option<timeline::Lanes>,
+    /// How wide the panel is that is being built, in units.
+    width: f32,
 }
 
 impl Parts {
@@ -500,7 +505,13 @@ impl Workbench {
                 edges => return edge_cursor(edges),
             },
             Some(Drag::Rows(drag)) if drag.active() => return CursorHint::Grabbing,
-            Some(Drag::Rows(_) | Drag::Asset { .. } | Drag::Box { .. } | Drag::Band { .. })
+            Some(
+                Drag::Keys(_)
+                | Drag::Rows(_)
+                | Drag::Asset { .. }
+                | Drag::Box { .. }
+                | Drag::Band { .. },
+            )
             | None => {}
         }
         let Some(p) = self.last_pointer else {
@@ -760,6 +771,13 @@ impl Workbench {
                     0 => format!("Deleted {path}; a copy is in {to}"),
                     n => format!("Deleted {path}, which {n} places still use; a copy is in {to}"),
                 };
+            }
+            "timeline.select" if !request.args["node"].is_null() => {
+                self.show_panel(editor, "Timeline");
+            }
+            "timeline.new" => {
+                self.assets_dirty = true;
+                self.show_panel(editor, "Timeline");
             }
             "asset.sheet" | "tilemap.new" | "particles.new" | "material.new" => {
                 self.assets_dirty = true;
@@ -1085,6 +1103,9 @@ impl Workbench {
             }
         }
         self.watch_documents(editor, dt);
+        if editor.is_playing_clips() {
+            editor.pose();
+        }
         self.refresh_code_key(editor);
         self.sync_layout(editor);
         self.frame(editor, input, measure, dt);
@@ -1230,7 +1251,8 @@ impl Workbench {
             }
             return;
         }
-        if self.inspector_event(editor, event) || self.form_event(editor, event) {
+        let used = self.inspector_event(editor, event) || self.form_event(editor, event);
+        if used || self.lanes_event(editor, event) {
             return;
         }
         let p = &self.parts;
@@ -1628,6 +1650,7 @@ impl Workbench {
             );
             return;
         }
+        parts.width = content_rect.width / self.scale - pad.left - pad.right - 10.0;
         build_panel(
             ui,
             content,
@@ -1737,7 +1760,8 @@ impl Workbench {
 fn moving(editor: &Editor) -> bool {
     // One that was renamed or deleted is not watched any more.
     let there = |id: &String| id.contains('/') || editor.scene().node(id).is_some();
-    if editor.animated().keys().any(there) {
+    let plays = |p: &crate::posed::Preview| matches!(p, crate::posed::Preview::Since(_));
+    if (editor.animated().iter()).any(|(id, p)| there(id) && plays(p)) {
         return true;
     }
     let hidden = crate::view::id_set(&editor.state().hidden);

@@ -398,6 +398,9 @@ that flickers, a lift. Write the clips to a `.clips.json` file:
 }
 ```
 
+You can also make them on the editor's [timeline](editor.md#clips-on-a-timeline),
+which reads and writes the same file.
+
 Then name the file, and play its clips with `Animation` as you would those of a
 model:
 
@@ -411,7 +414,12 @@ model:
   be in a scene works, yours too.
 - A key is a time in seconds and a value: a number, two to four numbers, or `true`
   or `false`. Between keys the value goes in a straight line. With
-  `"smooth": true` it starts and stops gently, and with `"step": true` it jumps.
+  `"smooth": true` it starts and stops gently at every key, with `"cubic": true`
+  it runs through the keys in a curve, and with `"step": true` it jumps.
+- A third part of a key says how the value goes on from this key alone: `"step"`,
+  `"linear"`, `"smooth"`, or the four numbers of a curve as in CSS
+  (`cubic-bezier`). `[0.5, [0, 90, 0], [0.3, 0, 0.4, 1.6]]` swings past the next
+  key and comes back.
 - Rotations are three angles in degrees around X, Y and Z, as in the editor.
   They can go beyond 360 for a wheel. Four numbers are a quaternion.
 - A color with three numbers leaves its transparency alone.

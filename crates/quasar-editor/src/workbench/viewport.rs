@@ -65,6 +65,8 @@ pub(super) enum Drag {
         start: [f32; 2],
         active: bool,
     },
+    /// What is in a timeline.
+    Keys(timeline::KeyDrag),
     /// A row of the scene tree, and with it the selection.
     Rows(tree::RowDrag),
     /// A plugin tool gesture: pointer positions so far.
@@ -93,7 +95,7 @@ pub(super) enum Drag {
     },
 }
 
-pub(super) type WorldKey = ((u64, u64), Vec<String>, Option<String>, xform::Bones);
+pub(super) type WorldKey = ((u64, u64), Vec<String>, Option<String>, crate::posed::Poses);
 pub(super) type SharedWorld = std::sync::Arc<BTreeMap<String, Xform>>;
 
 fn apply_camera(cam: &mut CameraState, action: &EditorAction) {
@@ -363,12 +365,12 @@ impl Workbench {
             let ids = Some(vec![size.id.clone()]);
             let delta = xform::sub(size.middle, at.translation);
             let to = EditorAction::Translate { ids, delta };
-            return std::sync::Arc::new(view::preview(editor.scene(), editor.bones(), &world, &to));
+            return std::sync::Arc::new(view::preview(editor.scene(), editor.poses(), &world, &to));
         }
         match &self.preview {
             Some(action) => std::sync::Arc::new(view::preview(
                 editor.scene(),
-                editor.bones(),
+                editor.poses(),
                 &world,
                 action,
             )),
@@ -384,7 +386,7 @@ impl Workbench {
             editor.scene_key(),
             state.hidden.clone(),
             state.level.clone(),
-            editor.bones().clone(),
+            editor.poses().clone(),
         );
         let mut cache = self.world_cache.borrow_mut();
         if let Some((k, world)) = cache.as_ref()
@@ -395,7 +397,7 @@ impl Workbench {
         let scene = editor.live_scene().unwrap_or(editor.scene());
         let world = std::sync::Arc::new(view::shown(
             scene,
-            editor.bones(),
+            editor.poses(),
             &state.hidden,
             state.level.as_deref(),
         ));
@@ -481,6 +483,7 @@ impl Workbench {
                 start, additive, ..
             } => self.continue_box(editor, input.primary_down, start, p, additive),
             Drag::Rows(drag) => self.continue_rows(editor, input.primary_down, p, drag),
+            Drag::Keys(drag) => self.continue_keys(editor, input.primary_down, p, drag),
             Drag::Asset {
                 index,
                 start,

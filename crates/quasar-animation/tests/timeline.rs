@@ -99,7 +99,7 @@ fn quaternion_interpolation_takes_the_shortest_path() {
 #[test]
 fn clip_validation_rejects_invalid_inputs() {
     assert_eq!(
-        Clip::new("empty", 1.0, vec![], vec![]).unwrap_err(),
+        Clip::new("", 1.0, vec![], vec![]).unwrap_err(),
         AnimationError::EmptyClip
     );
     assert_eq!(

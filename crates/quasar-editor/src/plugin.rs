@@ -111,6 +111,92 @@ pub enum PanelItem {
         label: String,
         request: ActionRequest,
     },
+    /// Keys in rows, along the time.
+    Timeline(Box<Timeline>),
+}
+
+/// See [`PanelItem::Timeline`]. The requests get the arguments that are named
+/// with them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timeline {
+    pub rows: Vec<TimelineRow>,
+    /// Seconds that it is long.
+    pub length: f32,
+    /// The times that the rows begin and end with.
+    pub view: [f32; 2],
+    /// Where the playhead is.
+    pub clock: Clock,
+    /// Markers: their times and names.
+    pub marks: Vec<(f32, String)>,
+    /// Lines to draw under the rows, such as the numbers of the chosen row:
+    /// the values of each at equal steps from the start to the end of `view`.
+    pub graph: Vec<Vec<f32>>,
+    /// A press or a drag on the times: `time`.
+    pub seek: ActionRequest,
+    /// A press on a name (`track`, empty for none), on keys or a box around
+    /// them: `keys` as `[[row, time], ...]`, and whether to `add` them.
+    pub select: ActionRequest,
+    /// The selected keys were dragged: `by` so many seconds. It is tried out
+    /// meanwhile ([`ActionInfo::trial`](crate::ActionInfo::trial)).
+    pub shift: ActionRequest,
+    /// A double-click where there is no key: `track` and `time`.
+    pub add: ActionRequest,
+    /// A marker was dragged: `name`, the time it `was` at and the new `time`.
+    pub mark: ActionRequest,
+    /// The wheel on the times: `from` and `to`, or neither for all.
+    pub zoom: ActionRequest,
+}
+
+/// A row of a [`Timeline`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TimelineRow {
+    /// What requests call it.
+    pub name: String,
+    pub label: String,
+    /// Shown beside the label, such as the value now.
+    pub note: String,
+    /// Shows the row as one with a mistake.
+    pub wrong: bool,
+    /// It is the chosen one.
+    pub on: bool,
+    /// Its value jumps from key to key.
+    pub steps: bool,
+    /// The times of its keys, and whether they are selected.
+    pub keys: Vec<(f32, bool)>,
+}
+
+/// Where the playhead of a [`Timeline`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Clock {
+    At(f32),
+    /// It moves since then.
+    Since {
+        start: std::time::Instant,
+        speed: f32,
+        /// It starts over at the end.
+        looping: bool,
+    },
+}
+
+impl Clock {
+    /// The time now, in something that is `length` seconds long.
+    pub fn time(self, length: f32) -> f32 {
+        match self {
+            Self::At(time) => time,
+            Self::Since {
+                start,
+                speed,
+                looping,
+            } => {
+                let time = start.elapsed().as_secs_f32() * speed;
+                if looping && length > 0.0 {
+                    time.rem_euclid(length)
+                } else {
+                    time.clamp(0.0, length)
+                }
+            }
+        }
+    }
 }
 
 /// The frame of a [`PanelItem::Film`] that shows after `time` seconds.

@@ -11,7 +11,7 @@
 //! | `content` | `content::ContentPlugin` | the game's own tables (`quasar_systems::content`): lists and changes them, places kinds |
 //! | `voxel` | `voxel::VoxelPlugin` | block worlds (`VoxelWorld`) and `quasar-voxel-world` structures (`.structure.json`): place, remove, fill, sculpt, copy, stamp |
 //! | `terrain` | `terrain::TerrainPlugin` | landscapes (`Terrain`) and what grows on them (`Foliage`): sculpt, paint, cut holes, sow, clear |
-//! | `animation` | `timeline::TimelinePlugin` | `quasar-animation` clips (`.clip.json`): keys on a basic timeline |
+//! | `animation` | `timeline::TimelinePlugin` | clips that change any field over time (`.clips.json`): tracks, keys, curves and markers, shown in the viewport |
 //!
 //! Each is an ordinary [`crate::EditorPlugin`]: named actions with schemas,
 //! a document kind (so edits are undoable with the scene's history), a
@@ -25,7 +25,7 @@ use serde_json::Value;
 pub mod clips;
 #[cfg(feature = "content")]
 pub mod content;
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "animation"))]
 pub(crate) mod fields;
 #[cfg(feature = "tools")]
 pub mod materials;
@@ -218,7 +218,7 @@ pub fn doc_path(args: &Value) -> Option<&str> {
 
 /// The document an action is about; `hint` says what to open if there is
 /// none.
-#[cfg(any(feature = "tools", feature = "tilemap", feature = "animation"))]
+#[cfg(any(feature = "tools", feature = "tilemap"))]
 fn doc_for<'a, D: crate::docs::Document>(
     editor: &'a Editor,
     args: &Value,
@@ -244,7 +244,7 @@ fn whole(args: &Value, key: &str) -> Result<Option<u32>, String> {
 }
 
 /// The schema of an action with the properties `common` and `own`.
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "animation"))]
 fn schema(mut common: Value, own: Value, required: &[&str]) -> Value {
     if let (Some(all), Value::Object(own)) = (common.as_object_mut(), own) {
         all.extend(own);

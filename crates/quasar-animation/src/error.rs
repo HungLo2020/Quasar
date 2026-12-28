@@ -53,7 +53,7 @@ impl AnimationError {
 impl fmt::Display for AnimationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyClip => formatter.write_str("a clip needs at least one track or marker"),
+            Self::EmptyClip => formatter.write_str("a clip needs a name"),
             Self::EmptyTrack => formatter.write_str("a track needs at least one keyframe"),
             Self::InvalidDuration => {
                 formatter.write_str("clip duration and playback delta must be finite and >= 0")

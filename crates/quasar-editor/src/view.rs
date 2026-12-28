@@ -10,6 +10,7 @@
 //! a handle and an agent sending the same action end with the same scene.
 use crate::Editor;
 use crate::action::{EditorAction, SelectMode};
+use crate::posed::Poses;
 use crate::state::{CameraState, GizmoMode, GizmoSpace, GizmoState, ViewMode};
 use crate::xform::{self, V3, Xform};
 use quasar_scene::Scene;
@@ -397,11 +398,11 @@ fn find_level<'a>(
 /// by world transform. A `hidden` node hides what is below it too.
 pub fn shown(
     scene: &Scene,
-    bones: &xform::Bones,
+    poses: &Poses,
     hidden: &[String],
     level: Option<&str>,
 ) -> BTreeMap<String, Xform> {
-    let mut world = xform::world_transforms_on(scene, bones);
+    let mut world = xform::world_transforms_on(scene, poses);
     let index = xform::node_index(scene);
     if !levels(scene).is_empty() {
         let node = |id: &str| index.get(id).copied();
@@ -935,7 +936,7 @@ impl GizmoDrag {
 /// its nodes): what the viewport draws during a gizmo drag.
 pub fn preview(
     scene: &Scene,
-    bones: &xform::Bones,
+    poses: &Poses,
     world: &BTreeMap<String, Xform>,
     action: &EditorAction,
 ) -> BTreeMap<String, Xform> {
@@ -951,15 +952,21 @@ pub fn preview(
         let Some(node) = nodes.get(&id) else {
             continue;
         };
-        let parent = xform::parent_world_on(&nodes, bones, node);
-        let mut own = nodes.local(&id).unwrap_or_default();
+        let parent = xform::parent_world_on(&nodes, poses, node);
+        let local = |id: &str| {
+            let value = nodes
+                .get(id)
+                .and_then(|n| n.components.get(xform::TRANSFORM));
+            poses.local(id, value)
+        };
+        let mut own = local(&id);
         action.transform(&mut own, &parent);
         let mut moved = BTreeMap::from([(id.clone(), parent.then(&own))]);
         for below in nodes.below(&id) {
             let above = nodes.get(&below).and_then(|n| n.parent.as_ref());
             let above = above.and_then(|p| moved.get(p)).copied();
-            let own = nodes.local(&below).unwrap_or_default();
-            let own = bones.get(&below).map_or(own, |bone| bone.then(&own));
+            let own = local(&below);
+            let own = poses.bones.get(&below).map_or(own, |bone| bone.then(&own));
             moved.insert(below, above.unwrap_or_default().then(&own));
         }
         for (id, x) in moved {

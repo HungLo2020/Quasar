@@ -62,6 +62,7 @@ pub mod outlines;
 #[cfg(feature = "tools")]
 pub mod play;
 pub mod plugin;
+pub mod posed;
 pub mod prefs;
 pub mod project;
 pub mod recovery;

@@ -166,6 +166,9 @@ that the scene file leaves out show their defaults.
 - Click a color for the picker. **Strength** above 1 makes glowing materials
   brighter.
 - For a field that holds a file, use the folder button or drop a file from Assets.
+- A list of things with fields, such as the parts of a `Ragdoll`, shows how many
+  there are. Change that number to add or remove at the end; a new one is like the
+  last.
 - The arrow at the end of a changed field resets it to the default.
 - The link button beside the scale keeps its proportions.
 - With several nodes selected, a change applies to all that have the component.
@@ -347,6 +350,38 @@ Adding a model that has animation clips also adds an `Animation`. Choose a clip 
 the inspector and press **Preview** to see it move in the viewport. Previewing
 doesn't change the scene.
 
+### Clips on a timeline
+
+[Clips](animation.md#doors-lights-and-everything-else) change any field of a node
+over time: a door opens, a lamp flickers. To make one, give the node a
+`PropertyClips` and press **New clips…** in the inspector, or double-click a
+`.clips.json` file. **Edit clips** opens the ones it has.
+
+The Timeline panel shows the clips of the file, and a row for each field that the
+clip changes. Drag along the times to see the clip in the viewport at that moment.
+**Show** goes back to the scene as it is, which a clip never changes.
+
+To animate something, move the playhead and change it: in the viewport with the
+handles, or in the inspector. If the field has a row, it gets a key there. With
+**Record** on, every field you change gets a row and a key. **+ Track…** adds a row
+without that.
+
+- Drag keys to move them, with a box around several of them or with Shift to
+  select more. A double-click in a row adds a key.
+- Below the rows are the time and value of the selected key, and how the value goes
+  on from there: evenly, gently, with a jump, past the next key and back, or along
+  a curve of your own.
+- Click the name of a row to see its values as lines, and to choose how it goes
+  between all its keys.
+- **+ Marker…** adds a moment that your game hears of as an
+  [`AnimationEvent`](animation.md#events-in-a-clip).
+- The wheel over the times shows a shorter stretch.
+- A red row changes something that isn't there, for example after you renamed a
+  node.
+
+If the node also shows a model, its clip of the same name plays along. Undo, redo
+and saving work as for the scene.
+
 ### Particle effects
 
 **New particle effect…** in the right-click menu of Assets makes a
@@ -373,8 +408,6 @@ The editor has tools for other kinds of worlds:
   feature.
 - Browse, change and place the things you defined in [content
   files](content.md). Comes with the `content` feature.
-- Edit `.clip.json` [animation clips](animation.md) on a timeline. Needs
-  `editor-tools`.
 
 `editor-tools` is a feature of `quasar` that turns on all of these. Add it beside
 `editor-gui` in the project's `editor/Cargo.toml`.

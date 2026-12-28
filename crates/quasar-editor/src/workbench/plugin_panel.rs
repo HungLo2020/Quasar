@@ -116,6 +116,10 @@ pub(super) fn plugin_items(
                 parts.named.push((format!("button:{text}"), b));
             }
             PanelItem::Field { .. } => plugin_field(ui, parent, item, parts, row),
+            PanelItem::Timeline(item) => {
+                let width = parts.width;
+                timeline::build(ui, parent, item, parts, cmd, width);
+            }
         }
     }
 }
@@ -293,6 +297,7 @@ fn item_height(item: &PanelItem, row: f32) -> f32 {
             size[1] + 2.0 * TILE_EDGE + text
         }
         PanelItem::Film { size, .. } => size[1],
+        PanelItem::Timeline(item) => timeline::height(item),
         PanelItem::Row(children) => children
             .iter()
             .map(|c| item_height(c, row))
@@ -313,6 +318,7 @@ impl Workbench {
 
     /// Shows the frame of every moving picture that is due.
     pub(super) fn play_films(&mut self) {
+        self.move_playhead();
         let now = crate::plugin::preview_ms() as f64 / 1000.0;
         for film in &mut self.parts.films {
             let due = crate::plugin::film_frame(&film.frames, now);

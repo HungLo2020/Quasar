@@ -1,7 +1,10 @@
 //! What the files of particle effects and materials share: they say only
 //! what isn't as usual.
+#[cfg(feature = "tools")]
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value, json};
+#[cfg(feature = "tools")]
+use serde_json::Map;
+use serde_json::{Value, json};
 
 /// A number as people write it: 0.1, and not 0.10000000149011612.
 pub fn tidy(value: &Value) -> Value {
@@ -21,6 +24,7 @@ pub fn tidy(value: &Value) -> Value {
 }
 
 /// The fields of `value` that aren't as in the default.
+#[cfg(feature = "tools")]
 pub fn own_fields<T: Serialize + Default>(
     value: &T,
     names: impl Iterator<Item = &'static str>,
@@ -34,6 +38,7 @@ pub fn own_fields<T: Serialize + Default>(
 }
 
 /// [`own_fields`] as text, one field on each line, in the order of `names`.
+#[cfg(feature = "tools")]
 pub fn text_of<T: Serialize + Default>(
     value: &T,
     names: impl Iterator<Item = &'static str> + Clone,
@@ -57,6 +62,7 @@ pub fn text_of<T: Serialize + Default>(
 }
 
 /// Reads one of the `examples` (names and JSON).
+#[cfg(feature = "tools")]
 pub fn example<T: DeserializeOwned>(examples: &[(&str, &str)], name: &str) -> Result<T, String> {
     let names = || {
         let names: Vec<&str> = examples.iter().map(|(n, _)| *n).collect();

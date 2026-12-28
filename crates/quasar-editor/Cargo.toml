@@ -36,7 +36,12 @@ terrain = [
     "dep:quasar-components",
     "dep:quasar-math",
 ]
-animation = ["dep:quasar-animation", "quasar-animation/serde"]
+animation = [
+    "dep:quasar-animation",
+    "quasar-animation/serde",
+    "dep:quasar-systems",
+    "quasar-systems/property-clips",
+]
 domain-tools = ["tilemap", "content", "voxel", "terrain", "animation"]
 # Heap use in the Memory panel and the `stats` action: the
 # `quasar-editor` binary counts its allocations
@@ -49,6 +54,7 @@ pictures = ["dep:quasar-pictures", "quasar-render-2d?/pictures", "quasar-render-
 # The windowed editor and offscreen screenshots (`quasar-editor gui`,
 # `quasar-editor screenshot`).
 gui = [
+    "animation",
     "memory-stats",
     "terminal",
     "tools",
@@ -149,6 +155,10 @@ quasar-animation = { workspace = true, features = ["serde"] }
 [[test]]
 name = "remote"
 required-features = ["tools"]
+
+[[test]]
+name = "timeline"
+required-features = ["animation", "tools"]
 
 [[test]]
 name = "terrain"

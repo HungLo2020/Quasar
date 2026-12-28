@@ -2,6 +2,7 @@
 //! (`Transform` with `translation`, `rotation` as `[x, y, z, w]` and
 //! `scale`), composed through parents for the viewport, picking and
 //! gizmos. Plain `f32` math so the editor core needs no math crate.
+use crate::posed::Poses;
 use quasar_scene::{Node, Scene};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -233,16 +234,17 @@ pub type Bones = BTreeMap<String, Xform>;
 /// World transforms of every node (identity for nodes without a
 /// `Transform`), composed through parents.
 pub fn world_transforms(scene: &Scene) -> BTreeMap<String, Xform> {
-    world_transforms_on(scene, &Bones::new())
+    world_transforms_on(scene, &Poses::default())
 }
 
-/// The same with nodes on their bones, as the viewport shows them.
-pub fn world_transforms_on(scene: &Scene, bones: &Bones) -> BTreeMap<String, Xform> {
+/// The same with nodes on their bones and as clips have them, as the viewport
+/// shows them.
+pub fn world_transforms_on(scene: &Scene, poses: &Poses) -> BTreeMap<String, Xform> {
     let index = node_index(scene);
     let mut out: BTreeMap<String, Xform> = BTreeMap::new();
     fn resolve(
         index: &HashMap<&str, &Node>,
-        bones: &Bones,
+        poses: &Poses,
         id: &str,
         out: &mut BTreeMap<String, Xform>,
         depth: u32,
@@ -253,21 +255,17 @@ pub fn world_transforms_on(scene: &Scene, bones: &Bones) -> BTreeMap<String, Xfo
         let Some(node) = index.get(id) else {
             return Xform::IDENTITY;
         };
-        let own = node
-            .components
-            .get(TRANSFORM)
-            .map(Xform::from_value)
-            .unwrap_or_default();
-        let own = bones.get(id).map_or(own, |bone| bone.then(&own));
+        let own = poses.local(id, node.components.get(TRANSFORM));
+        let own = poses.bones.get(id).map_or(own, |bone| bone.then(&own));
         let world = match &node.parent {
-            Some(p) if depth < 256 => resolve(index, bones, p, out, depth + 1).then(&own),
+            Some(p) if depth < 256 => resolve(index, poses, p, out, depth + 1).then(&own),
             _ => own,
         };
         out.insert(id.to_owned(), world);
         world
     }
     for node in &scene.nodes {
-        resolve(&index, bones, &node.id, &mut out, 0);
+        resolve(&index, poses, &node.id, &mut out, 0);
     }
     out
 }
@@ -351,12 +349,12 @@ pub fn roots_of(scene: &Scene, ids: &[String]) -> Vec<String> {
 
 /// The world transform of a node's parent (identity at the top level).
 pub fn parent_world(nodes: &Finder<'_>, node: &Node) -> Xform {
-    parent_world_on(nodes, &Bones::new(), node)
+    parent_world_on(nodes, &Poses::default(), node)
 }
 
 /// The world transform of what a node's own `Transform` counts from: its
 /// bone, or its parent.
-pub fn parent_world_on(nodes: &Finder<'_>, bones: &Bones, node: &Node) -> Xform {
+pub fn parent_world_on(nodes: &Finder<'_>, poses: &Poses, node: &Node) -> Xform {
     let mut chain = Vec::new();
     let mut at = node.parent.as_deref();
     while let Some(p) = at
@@ -366,13 +364,9 @@ pub fn parent_world_on(nodes: &Finder<'_>, bones: &Bones, node: &Node) -> Xform 
         chain.push(node);
         at = node.parent.as_deref();
     }
-    let bone = |node: &Node| bones.get(&node.id).copied().unwrap_or_default();
+    let bone = |node: &Node| poses.bones.get(&node.id).copied().unwrap_or_default();
     let parent = chain.iter().rev().fold(Xform::IDENTITY, |world, node| {
-        let own = node
-            .components
-            .get(TRANSFORM)
-            .map(Xform::from_value)
-            .unwrap_or_default();
+        let own = poses.local(&node.id, node.components.get(TRANSFORM));
         world.then(&bone(node)).then(&own)
     });
     parent.then(&bone(node))

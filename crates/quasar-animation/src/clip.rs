@@ -3,13 +3,94 @@ use crate::{AnimationError, AnimationResult, Pose, Value};
 use std::ops::{Bound, RangeBounds};
 use std::sync::Arc;
 
-/// Interpolation between adjacent keyframes.
+/// How a [`Track`] gets from one key to the next. One key can have its own
+/// way, see [`Track::with_ease`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Interpolation {
+    /// The value stays until the next key.
+    Step,
+    /// In a straight line.
+    Linear,
+    /// Starts and stops gently at every key.
+    Smooth,
+    /// Runs through the keys in a curve, without stopping at them.
+    Cubic,
+}
+
+/// How the value goes on from one key to the next one ([`Track::with_ease`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
+pub enum Ease {
+    /// It stays until the next key.
     Step,
     Linear,
+    /// Starts and stops gently.
     Smooth,
+    /// A curve from `[0, 0]` to `[1, 1]` that leaves towards the point `[x1,
+    /// y1]` and arrives from `[x2, y2]`, like `cubic-bezier` in CSS. Along x
+    /// is the time, from 0 to 1. A y outside of that goes past the value and
+    /// comes back.
+    #[cfg_attr(feature = "serde", serde(untagged))]
+    Curve([f32; 4]),
+}
+
+impl Ease {
+    /// How much of the way is done after `part` of the time, both from 0 to
+    /// 1.
+    ///
+    /// ```
+    /// use quasar_animation::Ease;
+    /// assert_eq!(Ease::Smooth.at(0.5), 0.5);
+    /// assert!(Ease::Curve([0.4, 0.0, 1.0, 1.0]).at(0.5) < 0.4);
+    /// ```
+    pub fn at(self, part: f32) -> f32 {
+        match self {
+            Self::Step => {
+                if part >= 1.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Self::Linear => part,
+            Self::Smooth => part * part * (3.0 - 2.0 * part),
+            Self::Curve([x1, y1, x2, y2]) => {
+                if part <= 0.0 || part >= 1.0 {
+                    return part.clamp(0.0, 1.0);
+                }
+                let along = |a: f32, b: f32, s: f32| {
+                    let r = 1.0 - s;
+                    3.0 * r * r * s * a + 3.0 * r * s * s * b + s * s * s
+                };
+                // x only grows, so halving always finds it.
+                let (mut low, mut high) = (0.0, 1.0);
+                for _ in 0..20 {
+                    let middle = (low + high) / 2.0;
+                    if along(x1, x2, middle) < part {
+                        low = middle;
+                    } else {
+                        high = middle;
+                    }
+                }
+                along(y1, y2, (low + high) / 2.0)
+            }
+        }
+    }
+
+    fn is_valid(self) -> bool {
+        match self {
+            Self::Curve(c @ [x1, _, x2, _]) => {
+                let time = 0.0..=1.0;
+                c.iter().all(|v| v.is_finite()) && time.contains(&x1) && time.contains(&x2)
+            }
+            _ => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,6 +117,9 @@ pub struct Track {
     property: Arc<str>,
     interpolation: Interpolation,
     keyframes: Vec<Keyframe>,
+    /// How each key goes on, if one has its own way; or empty.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    eases: Vec<Option<Ease>>,
 }
 
 /// What a file says about a [`Track`], before it is checked.
@@ -45,6 +129,8 @@ struct TrackFile {
     property: String,
     interpolation: Interpolation,
     keyframes: Vec<Keyframe>,
+    #[serde(default)]
+    eases: Vec<Option<Ease>>,
 }
 
 #[cfg(feature = "serde")]
@@ -52,7 +138,13 @@ impl TryFrom<TrackFile> for Track {
     type Error = AnimationError;
 
     fn try_from(file: TrackFile) -> AnimationResult<Self> {
-        Self::new(file.property, file.interpolation, file.keyframes)
+        let mut track = Self::new(file.property, file.interpolation, file.keyframes)?;
+        for (key, ease) in file.eases.into_iter().enumerate() {
+            if let Some(ease) = ease {
+                track = track.with_ease(key, ease)?;
+            }
+        }
+        Ok(track)
     }
 }
 
@@ -94,7 +186,43 @@ impl Track {
             property,
             interpolation,
             keyframes,
+            eases: Vec::new(),
         })
+    }
+
+    /// Lets the value go on in its own way from the key with the number
+    /// `key`, counted from 0, to the next one.
+    ///
+    /// ```
+    /// use quasar_animation::{Ease, Interpolation, Keyframe, Track, Value};
+    /// let keys = [0.0, 1.0, 2.0].map(|t| Keyframe::new(t, Value::Float(t)));
+    /// let track = Track::new("x", Interpolation::Linear, keys.to_vec())?;
+    /// // Swings past 1 before it gets there.
+    /// let track = track.with_ease(0, Ease::Curve([0.3, 0.0, 0.4, 1.6]))?;
+    /// assert!(track.sample(0.8).as_f32() > Some(1.0));
+    /// assert_eq!(track.sample(1.5), Value::Float(1.5));
+    /// # Ok::<(), quasar_animation::AnimationError>(())
+    /// ```
+    pub fn with_ease(mut self, key: usize, ease: Ease) -> AnimationResult<Self> {
+        let jumps = matches!(self.keyframes[0].value, Value::Bool(_) | Value::U32(_));
+        if key >= self.keyframes.len() || !ease.is_valid() || (jumps && ease != Ease::Step) {
+            return Err(AnimationError::UnsupportedInterpolation);
+        }
+        self.eases.resize(self.keyframes.len(), None);
+        self.eases[key] = Some(ease);
+        Ok(self)
+    }
+
+    /// The own way of a key, if it has one ([`with_ease`](Self::with_ease)).
+    pub fn ease(&self, key: usize) -> Option<Ease> {
+        self.eases.get(key).copied().flatten()
+    }
+
+    /// Whether values go straight from key to key, or stay.
+    #[cfg(feature = "math")]
+    pub(crate) fn is_plain(&self) -> bool {
+        let plain = [Interpolation::Step, Interpolation::Linear];
+        self.eases.is_empty() && plain.contains(&self.interpolation)
     }
 
     pub fn property(&self) -> &str {
@@ -131,17 +259,76 @@ impl Track {
         if span <= f32::EPSILON {
             return right_key.value;
         }
-        let mut t = (time - left_key.time) / span;
-        if self.interpolation == Interpolation::Smooth {
-            t = t * t * (3.0 - 2.0 * t);
-        }
-        if self.interpolation == Interpolation::Step {
+        let t = (time - left_key.time) / span;
+        let ease = match (self.ease(left), self.interpolation) {
+            (Some(ease), _) => ease,
+            (None, Interpolation::Step) => Ease::Step,
+            (None, Interpolation::Linear) => Ease::Linear,
+            (None, Interpolation::Smooth) => Ease::Smooth,
+            (None, Interpolation::Cubic) => return self.through(left, t),
+        };
+        if ease == Ease::Step {
             return left_key.value;
         }
         left_key
             .value
-            .lerp(right_key.value, t)
+            .mix(right_key.value, ease.at(t))
             .unwrap_or(right_key.value)
+    }
+
+    /// The value after `t` of the way from the key `left` to the next one, on
+    /// a curve through the keys around them.
+    fn through(&self, left: usize, t: f32) -> Value {
+        let keys = &self.keyframes;
+        let around = [left.saturating_sub(1), left, left + 1, left + 2];
+        let [before, from, to, after] = around.map(|i| keys[i.min(keys.len() - 1)]);
+        let span = to.time - from.time;
+        // How fast it is at a key: as on the straight way past it.
+        let slope = |a: Keyframe, b: Keyframe| span / (b.time - a.time);
+        let (out, into) = (slope(before, to), slope(from, after));
+        let (t2, t3) = (t * t, t * t * t);
+        let [h0, h1, h2, h3] = [
+            2.0 * t3 - 3.0 * t2 + 1.0,
+            3.0 * t2 - 2.0 * t3,
+            t3 - 2.0 * t2 + t,
+            t3 - t2,
+        ];
+        let curve = |a: f32, b: f32, c: f32, d: f32| {
+            b * h0 + c * h1 + (c - a) * out * h2 + (d - b) * into * h3
+        };
+        let [a, b, c, d] = [before, from, to, after].map(|k| k.value);
+        match (a, b, c, d) {
+            (Value::Float(a), Value::Float(b), Value::Float(c), Value::Float(d)) => {
+                Value::Float(curve(a, b, c, d))
+            }
+            (Value::Vec2(a), Value::Vec2(b), Value::Vec2(c), Value::Vec2(d)) => {
+                Value::Vec2(std::array::from_fn(|i| curve(a[i], b[i], c[i], d[i])))
+            }
+            (Value::Vec3(a), Value::Vec3(b), Value::Vec3(c), Value::Vec3(d)) => {
+                Value::Vec3(std::array::from_fn(|i| curve(a[i], b[i], c[i], d[i])))
+            }
+            (Value::Vec4(a), Value::Vec4(b), Value::Vec4(c), Value::Vec4(d)) => {
+                Value::Vec4(std::array::from_fn(|i| curve(a[i], b[i], c[i], d[i])))
+            }
+            (Value::Quat(a), Value::Quat(b), Value::Quat(c), Value::Quat(d)) => {
+                // A rotation has two signs: those that are nearest go
+                // together.
+                let near = |q: [f32; 4], to: [f32; 4]| {
+                    let same = q.iter().zip(to).map(|(q, to)| q * to).sum::<f32>() >= 0.0;
+                    if same { q } else { q.map(|v| -v) }
+                };
+                let (a, c) = (near(a, b), near(c, b));
+                let d = near(d, c);
+                let sum: [f32; 4] = std::array::from_fn(|i| curve(a[i], b[i], c[i], d[i]));
+                let length = sum.iter().map(|v| v * v).sum::<f32>().sqrt();
+                Value::Quat(if length > 1e-6 {
+                    sum.map(|v| v / length)
+                } else {
+                    b
+                })
+            }
+            _ => b,
+        }
     }
 }
 
@@ -248,7 +435,7 @@ impl Clip {
         if duration <= 0.0 {
             return Err(AnimationError::InvalidDuration);
         }
-        if name.is_empty() || (tracks.is_empty() && markers.is_empty()) {
+        if name.is_empty() {
             return Err(AnimationError::EmptyClip);
         }
         let mut properties = std::collections::BTreeSet::new();

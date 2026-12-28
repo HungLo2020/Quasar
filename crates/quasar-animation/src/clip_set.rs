@@ -1,6 +1,8 @@
 //! Clips in a file that people can write ([`ClipSet`]).
 use crate::error::finite;
-use crate::{AnimationError, AnimationResult, Clip, Interpolation, Keyframe, Marker, Track, Value};
+use crate::{
+    AnimationError, AnimationResult, Clip, Ease, Interpolation, Keyframe, Marker, Track, Value,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -26,7 +28,14 @@ use std::collections::BTreeMap;
 /// A value is a number, `true` or `false`, or two to four numbers. Four
 /// numbers for a property whose name ends with `rotation` are a quaternion,
 /// and three are degrees around X, Y and Z, which can go round more than
-/// once. With `"step": true` a value stays until the next key.
+/// once.
+///
+/// Values go in a straight line from key to key. With `"smooth": true` they
+/// start and stop gently at every key, with `"cubic": true` they run through
+/// the keys in a curve, and with `"step": true` they stay until the next one.
+/// A third part of a key says how it goes on from this one alone: `"step"`,
+/// `"linear"`, `"smooth"` or the four numbers of an [`Ease::Curve`], as in
+/// `[0.5, [0, 90, 0], [0.3, 0, 0.4, 1.6]]`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Lines", into = "Lines")]
 pub struct ClipSet {
@@ -86,7 +95,16 @@ struct TrackLines {
     smooth: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     step: bool,
-    keys: Vec<(f32, KeyValue)>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    cubic: bool,
+    keys: Vec<KeyLine>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(untagged)]
+enum KeyLine {
+    Plain(f32, KeyValue),
+    Eased(f32, KeyValue, Ease),
 }
 
 fn is_false(value: &bool) -> bool {
@@ -109,7 +127,15 @@ fn clip(name: String, lines: ClipLines) -> AnimationResult<Clip> {
     for (property, track) in lines.tracks {
         let turns = property.ends_with("rotation");
         let mut only_steps = track.step;
-        let key = |(time, value)| {
+        let mut eases = Vec::new();
+        let mut key = |(at, line)| {
+            let (time, value) = match line {
+                KeyLine::Plain(time, value) => (time, value),
+                KeyLine::Eased(time, value, ease) => {
+                    eases.push((at, ease));
+                    (time, value)
+                }
+            };
             let value = match value {
                 KeyValue::Bool(value) => {
                     only_steps = true;
@@ -123,14 +149,19 @@ fn clip(name: String, lines: ClipLines) -> AnimationResult<Clip> {
             };
             Keyframe::new(time, value)
         };
-        let keys: Vec<Keyframe> = track.keys.into_iter().map(key).collect();
+        let keys: Vec<Keyframe> = track.keys.into_iter().enumerate().map(&mut key).collect();
         end = keys.iter().fold(end, |end, k| end.max(k.time));
-        let interpolation = match (only_steps, track.smooth) {
-            (true, _) => Interpolation::Step,
-            (false, true) => Interpolation::Smooth,
-            (false, false) => Interpolation::Linear,
+        let interpolation = match (only_steps, track.smooth, track.cubic) {
+            (true, ..) => Interpolation::Step,
+            (_, true, _) => Interpolation::Smooth,
+            (.., true) => Interpolation::Cubic,
+            _ => Interpolation::Linear,
         };
-        tracks.push(Track::new(property, interpolation, keys)?);
+        let mut track = Track::new(property, interpolation, keys)?;
+        for (key, ease) in eases {
+            track = track.with_ease(key, ease)?;
+        }
+        tracks.push(track);
     }
     end = lines.markers.iter().fold(end, |end, m| end.max(m.time));
     let duration = finite(lines.duration.unwrap_or(end))?;
@@ -157,7 +188,7 @@ impl TryFrom<Lines> for ClipSet {
 impl From<ClipSet> for Lines {
     fn from(set: ClipSet) -> Self {
         let track = |track: &Track| {
-            let key = |k: &Keyframe| {
+            let key = |(at, k): (usize, &Keyframe)| {
                 let value = match k.value {
                     Value::Bool(value) => KeyValue::Bool(value),
                     Value::Float(value) => KeyValue::Number(value),
@@ -166,13 +197,17 @@ impl From<ClipSet> for Lines {
                     Value::Vec3(value) => KeyValue::Three(value),
                     Value::Vec4(value) | Value::Quat(value) => KeyValue::Four(value),
                 };
-                (k.time, value)
+                match track.ease(at) {
+                    Some(ease) => KeyLine::Eased(k.time, value, ease),
+                    None => KeyLine::Plain(k.time, value),
+                }
             };
             let is_bool = matches!(track.keyframes()[0].value, Value::Bool(_));
             TrackLines {
                 smooth: track.interpolation() == Interpolation::Smooth,
                 step: track.interpolation() == Interpolation::Step && !is_bool,
-                keys: track.keyframes().iter().map(key).collect(),
+                cubic: track.interpolation() == Interpolation::Cubic,
+                keys: track.keyframes().iter().enumerate().map(key).collect(),
             }
         };
         let clip = |clip: Clip| {

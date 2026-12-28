@@ -653,7 +653,7 @@ fn painted_terrain_joins_as_it_does_in_the_game() {
 #[cfg(feature = "animation")]
 #[test]
 fn timeline_keys_are_added_moved_and_sampled() {
-    use quasar_editor::tools::timeline::{ClipDoc, TimelinePlugin};
+    use quasar_editor::tools::timeline::{ClipsDoc, TimelinePlugin};
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("bob.clip.json"),
@@ -674,8 +674,8 @@ fn timeline_keys_are_added_moved_and_sampled() {
         json!({"track": "visible", "time": 0.0, "value": true}),
     );
     let s = act(&mut e, "timeline.sample", json!({"time": 0.25}));
-    assert_eq!(s["y"], json!({"Float": 2.0}));
-    assert_eq!(s["visible"], json!({"Bool": true}));
+    assert_eq!(s["y"], 2);
+    assert_eq!(s["visible"], true);
     act(
         &mut e,
         "timeline.key.move",
@@ -683,9 +683,9 @@ fn timeline_keys_are_added_moved_and_sampled() {
     );
     let clip = |e: &Editor| {
         e.documents()
-            .get_as::<ClipDoc>("bob.clip.json")
+            .get_as::<ClipsDoc>("bob.clip.json")
+            .and_then(|doc| doc.set.get("bob"))
             .unwrap()
-            .clip
             .clone()
     };
     assert_eq!(clip(&e).duration(), 2.0);

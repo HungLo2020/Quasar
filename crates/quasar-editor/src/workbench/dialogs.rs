@@ -364,6 +364,10 @@ impl Workbench {
                 form = form.with_choices(key, pictures);
             }
         }
+        #[cfg(feature = "animation")]
+        if action == "timeline.track.add" {
+            form = form.with_choices("track", crate::tools::timeline::free_tracks(editor));
+        }
         if action == "particles.new" {
             let flat = editor.state().camera.mode == ViewMode::TwoD;
             form.set("flat", &flat.to_string());

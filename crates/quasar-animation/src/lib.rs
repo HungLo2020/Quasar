@@ -62,7 +62,8 @@ mod value;
 
 pub use blend::{Blend, BlendPoint, Mix, MixPart, Plays};
 pub use clip::{
-    Clip, Interpolation, Keyframe, LoopMode, Marker, Playback, PlaybackEvent, Player, Track, passed,
+    Clip, Ease, Interpolation, Keyframe, LoopMode, Marker, Playback, PlaybackEvent, Player, Track,
+    passed,
 };
 #[cfg(feature = "serde")]
 pub use clip_set::ClipSet;

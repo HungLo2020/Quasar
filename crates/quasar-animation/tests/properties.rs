@@ -74,3 +74,42 @@ proptest! {
         }
     }
 }
+
+#[cfg(feature = "serde")]
+#[test]
+fn a_key_can_go_on_in_its_own_way() {
+    use quasar_animation::{ClipSet, Ease};
+    let text = r#"{"wave":{"duration":3.0,"tracks":{
+        "a":{"cubic":true,"keys":[[0.0,0.0],[1.0,1.0],[2.0,4.0,"linear"],[3.0,0.0]]},
+        "b":{"keys":[[0.0,0.0,[0.5,0.0,1.0,1.0]],[1.0,1.0,"step"],[2.0,2.0]]},
+        "c.rotation":{"cubic":true,"keys":[[0.0,[0.0,0.0,0.0,1.0]],[1.0,[0.0,0.0,0.0,-1.0]],[2.0,[0.0,1.0,0.0,0.0]]]}}}}"#;
+    let set: ClipSet = serde_json::from_str(text).unwrap();
+    let clip = set.get("wave").unwrap();
+    let at = |name: &str, time: f32| clip.sample(time).f32(name).unwrap();
+    // It is as fast before a key as after it, and doesn't stop there.
+    let before = at("a", 1.0) - at("a", 0.99);
+    let after = at("a", 1.01) - at("a", 1.0);
+    assert!((before - after).abs() < 0.001 && (before - 0.02).abs() < 0.001);
+    assert_eq!((at("a", 1.0), at("a", 2.5)), (1.0, 2.0));
+    assert!(at("b", 0.5) < 0.3);
+    assert_eq!((at("b", 1.9), at("b", 2.0)), (1.0, 2.0));
+    // The same rotation with another sign is no turn.
+    let still = clip
+        .sample(0.2)
+        .get("c.rotation")
+        .unwrap()
+        .as_quat()
+        .unwrap();
+    assert!(still[3].abs() > 0.99, "{still:?}");
+    let again: ClipSet = serde_json::from_str(&serde_json::to_string(&set).unwrap()).unwrap();
+    assert_eq!(set, again);
+    let own = serde_json::to_string(clip).unwrap();
+    assert_eq!(&serde_json::from_str::<Clip>(&own).unwrap(), clip);
+    let track = clip.tracks()[0].clone();
+    assert!(track.clone().with_ease(9, Ease::Linear).is_err());
+    assert!(
+        track
+            .with_ease(0, Ease::Curve([2.0, 0.0, 0.0, 0.0]))
+            .is_err()
+    );
+}

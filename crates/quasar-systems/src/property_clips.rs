@@ -250,8 +250,9 @@ fn degrees(angles: [f32; 3]) -> Quat {
     Quat::from_euler(EulerRot::ZYX, z, y, x)
 }
 
-/// Puts `value` where `path` (`.a.0.b`) leads in `whole`.
-fn set_field(whole: &mut serde_json::Value, path: &str, value: Value) -> Result<(), String> {
+/// Puts `value` where `path` (`a.0.b`) leads in `whole`, a component as its
+/// JSON, the way clips do in a game. Says why if it doesn't fit there.
+pub fn set_field(whole: &mut serde_json::Value, path: &str, value: Value) -> Result<(), String> {
     use serde_json::Value as Json;
     let mut now = whole;
     for part in path.split('.').filter(|p| !p.is_empty()) {
@@ -295,6 +296,13 @@ fn set_field(whole: &mut serde_json::Value, path: &str, value: Value) -> Result<
     done.ok_or_else(|| format!("a {} doesn't fit where {now} is", value.kind()))
 }
 
+/// Whether a track that begins with `id` and a colon can mean something with
+/// this scene ID or `name`. The nearest one below the entity counts.
+pub fn is_called(id: &str, scene_id: &str, name: &str) -> bool {
+    let rest = scene_id.strip_suffix(id);
+    rest.is_some_and(|rest| rest.is_empty() || rest.ends_with('/')) || name == id
+}
+
 /// `entity`, or what is below it with the ID or name `id`.
 fn part(
     world: &World,
@@ -307,11 +315,8 @@ fn part(
     }
     let named = |e: Entity| {
         let path = world.get::<SceneId>(e).map(|s| s.0.as_str());
-        let ends = |path: &str| {
-            let rest = path.strip_suffix(id);
-            rest.is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
-        };
-        path.is_some_and(ends) || world.get::<Name>(e).is_some_and(|name| name.as_str() == id)
+        let name = world.get::<Name>(e).map(Name::as_str);
+        is_called(id, path.unwrap_or_default(), name.unwrap_or_default())
     };
     let key = (entity, id.to_owned());
     if let Some(known) = parts.get(&key).filter(|e| named(**e)) {

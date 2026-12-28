@@ -14,6 +14,7 @@ use crate::action::{ActionInfo, ActionRequest, EditorAction, SelectMode, catalog
 use crate::command::{EditCommand, EditSession};
 use crate::docs::{Document, DocumentKind, Documents, Step};
 use crate::plugin::{EditorPlugin, InspectorBuild, Panel, PanelItem, Plugins, ViewportTool};
+use crate::posed::{Keyed, Posed, Poser, Poses, Preview};
 use crate::recovery::Slot;
 use crate::refs;
 use crate::schema::Schema;
@@ -75,9 +76,12 @@ pub struct Editor {
     play_error: Option<String>,
     play_starting: bool,
     /// See [`Editor::animated`].
-    animated: BTreeMap<String, std::time::Instant>,
-    /// See [`Editor::set_bones`].
-    bones: xform::Bones,
+    animated: BTreeMap<String, Preview>,
+    /// See [`Editor::poses`].
+    poses: Poses,
+    /// See [`Editor::posed`].
+    posed: Posed,
+    poser: Option<Arc<dyn Poser>>,
     /// See [`Editor::try_out`].
     trying: bool,
     play_states: Vec<PlayStates>,
@@ -144,7 +148,9 @@ impl Editor {
             play_error: None,
             play_starting: false,
             animated: BTreeMap::new(),
-            bones: Default::default(),
+            poses: Poses::default(),
+            posed: Posed::new(),
+            poser: None,
             trying: false,
             play_states: Vec::new(),
             #[cfg(any(feature = "voxel", feature = "terrain"))]
@@ -382,21 +388,92 @@ impl Editor {
         Ok(json!({"path": path}))
     }
 
-    /// The nodes whose model moves in the viewport while the scene is edited,
-    /// and since when.
-    pub fn animated(&self) -> &BTreeMap<String, std::time::Instant> {
+    /// The nodes whose clips the viewport shows while the scene is edited, and
+    /// where they are.
+    pub fn animated(&self) -> &BTreeMap<String, Preview> {
         &self.animated
     }
 
-    /// Lets the model of `node` move in the viewport, from the start of its
-    /// clip, or rest again.
-    pub fn animate(&mut self, node: &str, play: bool) {
-        if play {
-            (self.animated).insert(node.to_owned(), std::time::Instant::now());
-        } else {
-            self.animated.remove(node);
-        }
+    /// Lets the viewport show the clip of `node`: playing, held at a time, or
+    /// with `None` as the scene has it.
+    pub fn animate(&mut self, node: &str, preview: Option<Preview>) {
+        match preview {
+            Some(preview) => self.animated.insert(node.to_owned(), preview),
+            None => self.animated.remove(node),
+        };
         self.revision += 1;
+    }
+
+    /// What clips show now instead of the values in the scene.
+    pub fn posed(&self) -> &Posed {
+        &self.posed
+    }
+
+    /// Lets `poser` say what clips show ([`Editor::posed`]).
+    pub fn set_poser(&mut self, poser: impl Poser + 'static) {
+        self.poser = Some(Arc::new(poser));
+    }
+
+    /// Whether clips play in the viewport while the scene is edited.
+    pub(crate) fn is_playing_clips(&self) -> bool {
+        let mut all = self.animated.values();
+        all.any(|p| matches!(p, Preview::Since(_)))
+    }
+
+    /// Finds out again what clips show, after a change or a while.
+    pub(crate) fn pose(&mut self) {
+        let posed = match &self.poser {
+            Some(poser) if !self.animated.is_empty() => poser.clone().posed(self),
+            _ => Posed::new(),
+        };
+        if posed != self.posed {
+            self.poses.own = crate::posed::transforms(self, &posed);
+            self.posed = posed;
+        }
+    }
+
+    /// Whether an action is only tried out ([`Editor::try_out`]).
+    #[cfg(feature = "animation")]
+    pub(crate) fn is_trying(&self) -> bool {
+        self.trying
+    }
+
+    /// Opens a document without putting it in front, and returns its path.
+    #[cfg(any(feature = "tools", feature = "animation"))]
+    pub(crate) fn open_beside(&mut self, path: &str) -> Result<String, String> {
+        self.docs.open(&self.assets_root, path, None)
+    }
+
+    /// Performs a plugin's action that changes only what is shown, without
+    /// a line in the log: many of them come from one drag.
+    pub(crate) fn run_quietly(&mut self, request: &ActionRequest) -> Result<Value, String> {
+        let handler = self.plugin_actions.get(&request.action);
+        let (_, handler) = handler.ok_or_else(|| format!("unknown action '{}'", request.action))?;
+        let done = handler.clone()(self, &request.args);
+        self.revision += 1;
+        self.pose();
+        done
+    }
+
+    /// Shows what `command` would change, for as long as a field is dragged:
+    /// a key of a clip that is held at a time, or else the scene.
+    pub(crate) fn try_edit(&mut self, command: EditCommand) -> Result<(), String> {
+        if self.docs.end_trial() {
+            self.pose();
+        }
+        let mut commands = vec![command];
+        let keyed = (self.poser.clone()).and_then(|poser| poser.keys(self, &mut commands));
+        let command = match <[EditCommand; 1]>::try_from(commands) {
+            Ok([one]) => Some(one),
+            Err(many) if many.is_empty() => None,
+            Err(many) => Some(EditCommand::Batch { commands: many }),
+        };
+        if let Some(Keyed { document, op }) = keyed {
+            self.docs.try_out(&document, &op)?;
+            self.revision += 1;
+            self.pose();
+        }
+        (self.session.try_out(command.as_ref())).map_err(|e| e.to_string())
     }
 
     /// Shows what `request` would change in a document, for as long as a
@@ -417,6 +494,7 @@ impl Editor {
         }
         if changed {
             self.revision += 1;
+            self.pose();
         }
         result
     }
@@ -552,7 +630,9 @@ impl Editor {
     pub fn perform(&mut self, request: ActionRequest) -> Result<Value, String> {
         let started = std::time::Instant::now();
         let selected = self.state.primary().map(str::to_owned);
-        self.docs.end_trial();
+        if self.docs.end_trial() {
+            self.pose();
+        }
         let _ = self.session.try_out(None);
         // Before the scene changes: what the changes are made to.
         self.scene_file();
@@ -590,6 +670,7 @@ impl Editor {
             }
             self.show_play_level();
         }
+        self.pose();
         self.stats
             .record_action(&request.action, started.elapsed().as_micros() as u64);
         let entry = LogEntry {
@@ -652,7 +733,11 @@ impl Editor {
         unused_id(base, |id| self.scene().node(id).is_some())
     }
 
-    pub(crate) fn edit(&mut self, commands: Vec<EditCommand>) -> Result<Value, String> {
+    pub(crate) fn edit(&mut self, mut commands: Vec<EditCommand>) -> Result<Value, String> {
+        let keyed = (self.poser.clone()).and_then(|poser| poser.keys(self, &mut commands));
+        if let Some(Keyed { document, op }) = keyed {
+            self.edit_document(Some(&document), &op)?;
+        }
         let command = match <[EditCommand; 1]>::try_from(commands) {
             Ok([one]) => one,
             Err(many) if many.is_empty() => {
@@ -679,8 +764,8 @@ impl Editor {
         for id in roots {
             let node = nodes.get(&id).expect("checked");
             let base = node.components.get(TRANSFORM).cloned();
-            let mut x = base.as_ref().map(Xform::from_value).unwrap_or_default();
-            let parent = xform::parent_world_on(&nodes, &self.bones, node);
+            let mut x = self.poses.local(&id, base.as_ref());
+            let parent = xform::parent_world_on(&nodes, &self.poses, node);
             f(self, &id, &mut x, &parent)?;
             let value = x.write(base.as_ref());
             commands.push(EditCommand::SetComponent {
@@ -694,14 +779,19 @@ impl Editor {
 
     /// Where the bones are that nodes with an `OnBone` follow.
     pub fn bones(&self) -> &xform::Bones {
-        &self.bones
+        &self.poses.bones
+    }
+
+    /// Where bones and clips have the nodes of the scene.
+    pub fn poses(&self) -> &Poses {
+        &self.poses
     }
 
     /// Tells where those bones are (hosts that draw the models), so that
     /// handles are at them and moving a node counts from there.
     pub fn set_bones(&mut self, bones: xform::Bones) {
-        if self.bones != bones {
-            self.bones = bones;
+        if self.poses.bones != bones {
+            self.poses.bones = bones;
             self.revision += 1;
         }
     }
@@ -949,7 +1039,7 @@ impl Editor {
                 })
             }
             A::NodeDrop { ids } => {
-                let world = xform::world_transforms_on(self.scene(), &self.bones);
+                let world = xform::world_transforms_on(self.scene(), &self.poses);
                 self.transform_edit(ids, |editor, id, x, parent| {
                     let down = crate::marks::above_ground(editor, &world, id)?;
                     let delta = [0.0, -down, 0.0];

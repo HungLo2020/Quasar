@@ -1066,6 +1066,47 @@ fn names_and_switches_are_edited_in_place() {
 }
 
 #[test]
+fn what_is_in_a_list_has_its_own_fields() {
+    use quasar_editor::choices;
+    use quasar_editor::workbench::{property_request, property_rows};
+    use quasar_ui::property::PropertyValue;
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = art_editor(dir.path());
+    let new = r#"node.create id=n components={"Ragdoll":{}}"#;
+    e.perform(ActionRequest::parse_command(new).unwrap())
+        .unwrap();
+    let set = |e: &mut Editor, path: &str, value: PropertyValue| {
+        let request = property_request(e, path, &value).expect(path);
+        e.perform(request).unwrap();
+    };
+    let count = |n: f64| PropertyValue::Number {
+        value: n,
+        speed: 1.0,
+        integer: true,
+    };
+    set(&mut e, "n:Ragdoll.parts#count", count(1.0));
+    set(
+        &mut e,
+        "n:Ragdoll.parts.0.bone",
+        PropertyValue::Text("hips".into()),
+    );
+    // One more is like the last.
+    set(&mut e, "n:Ragdoll.parts#count", count(2.0));
+    set(&mut e, "n:Ragdoll.parts.1.radius", count(2.0));
+    let parts = e.scene().get("n:Ragdoll.parts").unwrap();
+    assert_eq!(parts[1]["bone"], "hips");
+    assert_ne!(parts[0]["radius"], 2);
+    assert_eq!(parts[1]["radius"], 2);
+    let value = &e.scene().node("n").unwrap().components["Ragdoll"];
+    let value = choices::complete(e.schema(), "Ragdoll", value);
+    let rows = property_rows(e.schema(), "n", "Ragdoll", &value);
+    let has = |path: &str| rows.iter().any(|r| r.path == path);
+    assert!(has("n:Ragdoll.parts#count") && has("n:Ragdoll.parts.1.bone"));
+    set(&mut e, "n:Ragdoll.parts#count", count(0.0));
+    assert_eq!(e.scene().get("n:Ragdoll.parts"), Some(&json!([])));
+}
+
+#[test]
 fn opening_a_scene_never_silently_drops_changes() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

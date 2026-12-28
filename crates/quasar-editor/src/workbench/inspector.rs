@@ -170,8 +170,8 @@ impl Workbench {
         };
         if last {
             self.perform_action(editor, EditorAction::Edit(command));
-        } else if let Err(e) = editor.session_mut().try_out(Some(&command)) {
-            self.status = e.to_string();
+        } else if let Err(e) = editor.try_edit(command) {
+            self.status = e;
             self.generation += 1;
         }
     }
@@ -258,6 +258,7 @@ impl Workbench {
     /// written one has replaced it already.
     pub(super) fn settle_property(&mut self, editor: &mut Editor) {
         let held = self.picking.as_ref().is_some_and(|p| p.held)
+            || matches!(self.drag, Some(Drag::Keys(_)))
             || self.parts.grids.iter().any(PropertyGrid::is_dragging);
         if !held && editor.session().is_trying() {
             let _ = editor.session_mut().try_out(None);
@@ -610,6 +611,16 @@ impl Fields<'_> {
             }
             _ => value,
         };
+        // What a clip shows in the viewport, shows here.
+        let posed;
+        let shown = editor.posed().get(id);
+        let value = match shown.filter(|_| !self.live && component != "Animation") {
+            Some(shown) => {
+                posed = crate::posed::with_posed(Some(shown), component, value);
+                &posed
+            }
+            None => value,
+        };
         let mut rows = property_rows(editor.schema(), id, component, value);
         if ["Animation", "AnimationLayers", "Animator"].contains(&component) {
             clip_choices(editor, id, &mut rows);
@@ -618,7 +629,7 @@ impl Fields<'_> {
         if component == "Terrain" {
             generator_choices(editor, id, &mut rows);
         }
-        if ["MovesBone", "OnBone", "RootMotion"].contains(&component) {
+        if ["MovesBone", "OnBone", "Ragdoll", "RootMotion"].contains(&component) {
             bone_choices(editor, id, &mut rows);
         }
         if component == "Material" && !value["file"].as_str().unwrap_or_default().is_empty() {
@@ -936,6 +947,9 @@ pub fn property_rows(
         options: Options<'a>,
         /// Whether the field at a path takes a list of names.
         names: &'a dyn Fn(&str) -> bool,
+        /// Whether it takes a list of things with fields that all can be left
+        /// out.
+        things: &'a dyn Fn(&str) -> bool,
         order: Order,
         component: &'a str,
     }
@@ -1005,7 +1019,7 @@ pub fn property_rows(
                     o["$asset"].as_str().unwrap_or_default().to_owned(),
                 ));
             }
-            Value::Array(a) if (2..=4).contains(&a.len()) && a.iter().all(Value::is_number) => {
+            Value::Array(a) if (1..=4).contains(&a.len()) && a.iter().all(Value::is_number) => {
                 push(PropertyValue::Numbers {
                     values: a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect(),
                     speed: 0.05,
@@ -1034,6 +1048,25 @@ pub fn property_rows(
                 r.depth = depth;
                 out.push(r);
             }
+            // A list of things with fields: how many, and then each.
+            Value::Array(a) if is_list(a) || a.is_empty() && (fields.things)(field) => {
+                let mut r = PropertyRow::new(
+                    format!("{path}#count"),
+                    label,
+                    PropertyValue::Number {
+                        value: a.len() as f64,
+                        speed: 0.05,
+                        integer: true,
+                    },
+                );
+                r.depth = depth;
+                r.about = Some("how many there are; one more is like the last".into());
+                out.push(r);
+                for (i, item) in a.iter().enumerate() {
+                    let at = format!("{path}.{i}");
+                    walk(fields, at, &(i + 1).to_string(), item, depth + 1, out);
+                }
+            }
             Value::Object(o) if !o.is_empty() && depth < 6 => {
                 push(PropertyValue::ReadOnly(String::new()));
                 for (k, v) in fields.order.of(o, field) {
@@ -1050,9 +1083,13 @@ pub fn property_rows(
     let names = |path: &str| {
         choices::with(value, path, json!([""])).is_some_and(|v| schema.check(component, &v).is_ok())
     };
+    let things = |path: &str| {
+        choices::with(value, path, json!([{}])).is_some_and(|v| schema.check(component, &v).is_ok())
+    };
     let fields = Fields {
         options: &options,
         names: &names,
+        things: &things,
         order: Order::new(schema.field_order(component, value)),
         component,
     };
@@ -1144,7 +1181,7 @@ pub fn generator_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) 
 }
 
 /// The bones of a node's model, or of the one it is in, as what `bone` can be
-/// in its `RootMotion`, `OnBone` and `MovesBone`.
+/// in its `RootMotion`, `OnBone`, `MovesBone` and the parts of its `Ragdoll`.
 pub fn bone_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
     let above = |id: &str| editor.scene().node(id).and_then(|n| n.parent.as_deref());
     let model = |id: &str| {
@@ -1153,6 +1190,15 @@ pub fn bone_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
         Some(editor.shapes().bone_names(editor.assets_root(), model))
     };
     let nearest = || std::iter::successors(above(node), |id| above(id)).find_map(model);
+    let parts = format!("{node}:Ragdoll.parts.");
+    let part = |r: &&PropertyRow| r.path.starts_with(&parts) && r.path.ends_with(".bone");
+    let parts: Vec<_> = rows.iter().filter(part).map(|r| r.path.clone()).collect();
+    if !parts.is_empty() {
+        let bones = model(node).unwrap_or_default();
+        for address in parts {
+            name_choices(rows, &address, bones.clone(), NOTHING);
+        }
+    }
     let of = [
         ("RootMotion", model(node), FIRST_CLIP),
         ("OnBone", above(node).and_then(model), NOTHING),
@@ -1186,6 +1232,15 @@ fn name_choices(rows: &mut [PropertyRow], address: &str, mut options: Vec<String
     row.path = format!("{address}#name");
     row.value = PropertyValue::Choice { options, selected };
 }
+
+/// Whether the inspector shows a list as so many things, each with its fields.
+fn is_list(all: &[Value]) -> bool {
+    let has_fields = |v: &Value| v.as_object().is_some_and(|o| !o.is_empty());
+    (1..=MOST).contains(&all.len()) && all.iter().all(has_fields)
+}
+
+/// How long a list the inspector shows; a longer one is for the file.
+const MOST: usize = 64;
 
 const NOTHING: &str = "(none)";
 
@@ -1257,6 +1312,45 @@ pub fn property_request(
 }
 
 fn property_command(editor: &Editor, path: &str, value: &PropertyValue) -> Option<EditCommand> {
+    let command = field_command(editor, path, value)?;
+    let EditCommand::SetField { address, value } = &command else {
+        return Some(command);
+    };
+    // Something in a list: the scene may leave the list out, so it is written
+    // whole.
+    Some(whole_list(editor, address, value).unwrap_or(command))
+}
+
+fn whole_list(editor: &Editor, address: &str, value: &Value) -> Option<EditCommand> {
+    let (id, path) = address.split_once(':')?;
+    let (component, field) = path.split_once('.')?;
+    let parts: Vec<&str> = field.split('.').collect();
+    let first = parts.iter().position(|p| p.parse::<usize>().is_ok())?;
+    let (list, inside) = (parts[..first].join("."), parts[first..].join("."));
+    let now = &component_of(editor, id, component)?;
+    let full = choices::complete(editor.schema(), component, now);
+    let list_now = choices::at(&full, &list).filter(|l| l.is_array())?;
+    Some(EditCommand::SetField {
+        address: format!("{id}:{component}.{list}"),
+        value: choices::with(list_now, &inside, value.clone())?,
+    })
+}
+
+fn field_command(editor: &Editor, path: &str, value: &PropertyValue) -> Option<EditCommand> {
+    if let (Some(address), PropertyValue::Number { value, .. }) =
+        (path.strip_suffix("#count"), value)
+    {
+        let (id, field) = address.split_once(':')?;
+        let (component, field) = field.split_once('.')?;
+        let now = &component_of(editor, id, component)?;
+        let full = choices::complete(editor.schema(), component, now);
+        let mut list = choices::at(&full, field)?.as_array()?.clone();
+        let more = list.last().cloned().unwrap_or(json!({}));
+        list.resize(value.round().clamp(0.0, MOST as f64) as usize, more);
+        let address = address.to_owned();
+        let value = json!(list);
+        return Some(EditCommand::SetField { address, value });
+    }
     if let (Some(address), PropertyValue::Text(names)) = (path.strip_suffix("#list"), value) {
         let names: Vec<&str> = names
             .split(',')
@@ -1265,20 +1359,6 @@ fn property_command(editor: &Editor, path: &str, value: &PropertyValue) -> Optio
             .collect();
         let address = address.to_owned();
         let value = json!(names);
-        return Some(EditCommand::SetField { address, value });
-    }
-    // One of a list of switches: the scene may leave the list out, so it
-    // is written whole.
-    if let PropertyValue::Bool(on) = value
-        && let Some((list, index)) = path.rsplit_once('.')
-        && index.parse::<usize>().is_ok()
-        && let Some((id, field)) = list.split_once(':')
-        && let Some((component, field)) = field.split_once('.')
-    {
-        let now = &component_of(editor, id, component)?;
-        let full = choices::complete(editor.schema(), component, now);
-        let value = choices::with(choices::at(&full, field)?, index, json!(on))?;
-        let address = list.to_owned();
         return Some(EditCommand::SetField { address, value });
     }
     if let (Some(address), PropertyValue::Choice { options, selected }) =

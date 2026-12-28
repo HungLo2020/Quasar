@@ -85,7 +85,7 @@ impl PackedKeys {
     fn new(times: &[f32], track: &Track, error: f32) -> Option<Self> {
         let keys = track.keyframes();
         let step = track.interpolation() == Interpolation::Step;
-        if track.interpolation() == Interpolation::Smooth && keys.len() > 1 {
+        if !track.is_plain() && keys.len() > 1 {
             return None;
         }
         let mut room = [[0.0; 3]; 2];
@@ -188,7 +188,7 @@ fn needed(
 
 /// `track` with fewer keys, where [`PackedKeys`] are not exact enough.
 fn thinned(track: &Track, error: f32) -> Option<Track> {
-    if track.interpolation() == Interpolation::Smooth {
+    if !track.is_plain() {
         return None;
     }
     let keys = track.keyframes();
