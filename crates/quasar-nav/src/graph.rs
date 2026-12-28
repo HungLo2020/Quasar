@@ -482,12 +482,26 @@ pub fn smooth_path<N: Copy>(path: &[N], line_of_sight: impl Fn(N, N) -> bool) ->
     result.push(path[0]);
     let mut index = 0usize;
     while index + 1 < path.len() {
-        let mut furthest = index + 1;
-        for candidate in index + 2..path.len() {
-            if line_of_sight(path[index], path[candidate]) {
+        // Twice as far each time while it is in sight, then in between.
+        let sees = |candidate: usize| line_of_sight(path[index], path[candidate]);
+        let (mut furthest, mut hidden) = (index + 1, path.len());
+        let mut ahead = 2;
+        while furthest + 1 < hidden {
+            let candidate = (index + ahead).min(hidden - 1);
+            if sees(candidate) {
+                furthest = candidate;
+                ahead *= 2;
+            } else {
+                hidden = candidate;
+                break;
+            }
+        }
+        while furthest + 1 < hidden {
+            let candidate = furthest.midpoint(hidden);
+            if sees(candidate) {
                 furthest = candidate;
             } else {
-                break;
+                hidden = candidate;
             }
         }
         result.push(path[furthest]);

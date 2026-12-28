@@ -5,15 +5,32 @@
 //! at in tiles of [`TILE`] by [`TILE`] when a search first gets there, so
 //! nothing has to know how large the level is.
 
+use super::far::{Ways, corridor};
 use crate::{Graph, Neighbor, SearchOptions, astar_toward, smooth_path};
-use quasar_core::FxHashMap;
+use quasar_core::{FxHashMap, FxHashSet};
 use quasar_math::Vec3;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Columns along the side of a tile.
 pub(super) const TILE: i32 = 16;
+
+/// Tiles along the side of a [`Block`].
+const BLOCK: i32 = 16;
+
+/// How many tiles of a map are kept, about: 40 MB of them.
+pub(super) const KEPT: usize = 16384;
+
+/// How many places a search looks at before it goes from tile to tile.
+const NEAR: usize = 2000;
+
+/// How much longer than over open ground ways are taken to be. A little more
+/// finds one close to the shortest several times sooner.
+pub(super) const DETOUR: f32 = 1.1;
+
+/// How many places looking at a gate counts for.
+const GATES: usize = 4;
 
 /// How much of an agent's radius has to fit, so that rounding does not close
 /// a gap that is just wide enough.
@@ -115,12 +132,46 @@ impl Tile {
         &self.floors[self.range(column)]
     }
 
-    fn is_deep(&self, column: (i32, i32), floor: usize) -> bool {
-        !self.deep.is_empty() && self.deep[self.range(column).start + floor]
+    /// How many places there are.
+    pub fn len(&self) -> usize {
+        self.floors.len()
+    }
+
+    /// Which of the places in this tile it is.
+    pub fn index(&self, spot: Spot) -> usize {
+        self.range(spot.column).start + usize::from(spot.floor)
+    }
+
+    pub fn height(&self, spot: Spot) -> f32 {
+        self.floors[self.index(spot)]
+    }
+
+    pub fn spots(&self, column: (i32, i32)) -> impl Iterator<Item = Spot> + use<> {
+        let floors = self.range(column).len() as u8;
+        (0..floors).map(move |floor| Spot { column, floor })
+    }
+
+    fn is_deep(&self, spot: Spot) -> bool {
+        !self.deep.is_empty() && self.deep[self.index(spot)]
+    }
+
+    /// The floor in a column nearest to `height`, if it is no more than
+    /// `rise` away.
+    fn beside(&self, column: (i32, i32), height: f32, rise: f32) -> Option<(Spot, f32)> {
+        let floors = self.floors(column).iter().enumerate();
+        let (floor, to) =
+            floors.min_by(|a, b| (a.1 - height).abs().total_cmp(&(b.1 - height).abs()))?;
+        let floor = floor as u8;
+        ((to - height).abs() <= rise).then_some((Spot { column, floor }, *to))
     }
 }
 
-fn middle(column: (i32, i32), cell: f32) -> [f32; 2] {
+/// The tile a column is in.
+pub(super) fn tile_of(column: (i32, i32)) -> (i32, i32) {
+    (column.0.div_euclid(TILE), column.1.div_euclid(TILE))
+}
+
+pub(super) fn middle(column: (i32, i32), cell: f32) -> [f32; 2] {
     [
         (column.0 as f32 + 0.5) * cell,
         (column.1 as f32 + 0.5) * cell,
@@ -143,8 +194,30 @@ pub(super) trait Ground: Send + Sync {
 /// A floor in a column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct Spot {
-    column: (i32, i32),
-    floor: u8,
+    pub column: (i32, i32),
+    pub floor: u8,
+}
+
+/// What is known of a tile.
+#[derive(Clone)]
+struct Known {
+    tile: Arc<Tile>,
+    ways: Option<Arc<Ways>>,
+}
+
+/// The known tiles of one part of the world. Maps from before and after a
+/// change share those in which nothing changed.
+#[derive(Default)]
+struct Block {
+    tiles: Mutex<FxHashMap<(i32, i32), Known>>,
+    /// The last search that came by.
+    used: AtomicU64,
+}
+
+impl Block {
+    fn tiles(&self) -> std::sync::MutexGuard<'_, FxHashMap<(i32, i32), Known>> {
+        self.tiles.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// The places an agent of one size can be.
@@ -153,7 +226,11 @@ pub(super) struct Map {
     pub fit: Fit,
     pub cell: f32,
     pub flat: bool,
-    tiles: Mutex<HashMap<(i32, i32), Arc<Tile>>>,
+    /// How much higher or lower the next column can be.
+    rise: f32,
+    blocks: Mutex<FxHashMap<(i32, i32), Arc<Block>>>,
+    /// How many searches there were.
+    searches: AtomicU64,
 }
 
 /// A way from one place to another.
@@ -193,7 +270,9 @@ impl Map {
             fit,
             cell,
             flat,
-            tiles: Mutex::default(),
+            rise: fit.step.max(cell * fit.slope.tan()) + 1e-3,
+            blocks: Mutex::default(),
+            searches: AtomicU64::new(0),
         }
     }
 
@@ -201,33 +280,97 @@ impl Map {
     /// the `changed` areas (least and most on the ground plane).
     pub fn renewed(&self, ground: Arc<dyn Ground>, changed: &[[[f32; 2]; 2]]) -> Self {
         let room = self.fit.radius + self.cell;
-        let known = self.tiles.lock().unwrap_or_else(PoisonError::into_inner);
-        let kept = known.iter().filter(|(at, _)| {
-            let (least, most) = bounds(**at, self.cell, room);
-            !changed
-                .iter()
-                .any(|[a, b]| (0..2).all(|i| a[i] <= most[i] && b[i] >= least[i]))
-        });
+        // The ways through a tile go on into those beside it.
+        let wide = room + self.cell * TILE as f32;
+        let touched = |(least, most): ([f32; 2], [f32; 2])| {
+            let mut areas = changed.iter();
+            areas.any(|[a, b]| (0..2).all(|i| a[i] <= most[i] && b[i] >= least[i]))
+        };
+        let size = self.cell * (TILE * BLOCK) as f32;
+        let renew = |(at, block): (&(i32, i32), &Arc<Block>)| {
+            let least = [at.0 as f32 * size - wide, at.1 as f32 * size - wide];
+            if !touched((least, least.map(|v| v + size + 2.0 * wide))) {
+                return (*at, block.clone());
+            }
+            let mut tiles = block.tiles().clone();
+            tiles.retain(|at, known| {
+                if touched(bounds(*at, self.cell, wide)) {
+                    known.ways = None;
+                }
+                !touched(bounds(*at, self.cell, room))
+            });
+            let block = Block {
+                tiles: Mutex::new(tiles),
+                used: AtomicU64::new(block.used.load(Ordering::Relaxed)),
+            };
+            (*at, Arc::new(block))
+        };
         Self {
-            tiles: Mutex::new(kept.map(|(at, tile)| (*at, tile.clone())).collect()),
+            blocks: Mutex::new(self.blocks().iter().map(renew).collect()),
+            searches: AtomicU64::new(self.searches.load(Ordering::Relaxed)),
             ground,
             fit: self.fit,
             cell: self.cell,
             flat: self.flat,
+            rise: self.rise,
         }
+    }
+
+    fn blocks(&self) -> std::sync::MutexGuard<'_, FxHashMap<(i32, i32), Arc<Block>>> {
+        self.blocks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn block(&self, tile: (i32, i32)) -> Arc<Block> {
+        let at = (tile.0.div_euclid(BLOCK), tile.1.div_euclid(BLOCK));
+        self.blocks().entry(at).or_default().clone()
+    }
+
+    fn known(&self, at: (i32, i32)) -> Option<Arc<Tile>> {
+        let known = self.block(at);
+        let tiles = known.tiles();
+        tiles.get(&at).map(|known| known.tile.clone())
     }
 
     fn tile(&self, at: (i32, i32)) -> Arc<Tile> {
-        let known = || self.tiles.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tile) = known().get(&at) {
-            return tile.clone();
+        let block = self.block(at);
+        let now = self.searches.load(Ordering::Relaxed);
+        block.used.store(now, Ordering::Relaxed);
+        if let Some(known) = block.tiles().get(&at) {
+            return known.tile.clone();
         }
         // Without the lock: two searches may both do it, with one outcome.
         let tile = Arc::new(self.ground.tile(&self.fit, self.cell, at));
-        known().entry(at).or_insert(tile).clone()
+        let known = Known { tile, ways: None };
+        block.tiles().entry(at).or_insert(known).tile.clone()
     }
 
-    fn view(&self) -> View<'_> {
+    pub fn known_tiles(&self) -> usize {
+        let blocks = self.blocks();
+        blocks.values().map(|block| block.tiles().len()).sum()
+    }
+
+    /// Forgets the parts of the world nobody came by for the longest time,
+    /// when it knows too much.
+    fn tidy(&self) {
+        let mut tiles = self.known_tiles();
+        if tiles <= KEPT {
+            return;
+        }
+        let mut blocks = self.blocks();
+        let used = |block: &Arc<Block>| block.used.load(Ordering::Relaxed);
+        let mut oldest: Vec<_> = blocks.iter().map(|(at, b)| (used(b), *at)).collect();
+        oldest.sort_unstable();
+        // Not what the last search used, however much that is.
+        let now = self.searches.load(Ordering::Relaxed);
+        for (_, at) in oldest.into_iter().filter(|(used, _)| *used < now) {
+            if tiles <= KEPT {
+                break;
+            }
+            tiles -= blocks.remove(&at).map_or(0, |block| block.tiles().len());
+        }
+    }
+
+    pub(super) fn view(&self) -> View<'_> {
         View {
             map: self,
             tiles: RefCell::default(),
@@ -238,28 +381,39 @@ impl Map {
     /// The way from one place to another. `None` when `from` is nowhere an
     /// agent can be.
     pub fn route(&self, from: Vec3, to: Vec3, most: usize) -> Option<Route> {
+        self.searches.fetch_add(1, Ordering::Relaxed);
+        let route = self.look_for_route(from, to, most);
+        self.tidy();
+        route
+    }
+
+    fn look_for_route(&self, from: Vec3, to: Vec3, most: usize) -> Option<Route> {
         let view = self.view();
         let start = view.near(from, 2.0, true)?;
         let goal = view.near(to, 4.0, false);
-        // The shortest way over a grid, when nothing is in between; a little
-        // more finds a way close to the shortest several times sooner.
         let (end, height) = match goal {
             Some(goal) => (middle(goal.column, self.cell), view.height(goal)),
             None => flatten(self.flat, to),
         };
-        let left = |spot: Spot| {
-            let at = middle(spot.column, self.cell);
-            let (x, z) = ((at[0] - end[0]).abs(), (at[1] - end[1]).abs());
-            let across = x.max(z) + (std::f32::consts::SQRT_2 - 1.0) * x.min(z);
-            across.hypot(view.height(spot) - height) * 1.1
-        };
+        let left = |spot: Spot| view.left(spot, end, height) * DETOUR;
+        // Without a goal it only looks for a place nearer than here.
+        let most = if goal.is_some() { most } else { most / 8 };
         let options = SearchOptions {
-            // Without a goal it only looks for a place nearer than here.
-            max_visited: if goal.is_some() { most } else { most / 8 },
+            max_visited: most.min(NEAR),
             ..Default::default()
         };
-        let found = astar_toward(&view, start, goal, left, options)?;
-        let corners = smooth_path(&found.path.nodes, |a, b| view.straight(a, b));
+        let places = Places {
+            view: &view,
+            only: None,
+        };
+        let found = astar_toward(&places, start, goal, left, options)?;
+        let mut cut_short = !found.reached && found.path.visited > most.min(NEAR);
+        let (mut nodes, mut reached) = (found.path.nodes, found.reached);
+        if cut_short && most > NEAR {
+            let way = corridor(&view, start, goal, left, most / GATES)?;
+            (nodes, reached, cut_short) = (way.nodes, way.reached, way.cut_short);
+        }
+        let corners = smooth_path(&nodes, |a, b| view.straight(a, b));
         let mut points: Vec<Vec3> = corners
             .iter()
             .map(|s| raise(self.flat, middle(s.column, self.cell), view.height(*s)))
@@ -271,7 +425,7 @@ impl Map {
         if let Some(exact) = own(from, start) {
             points[0] = exact;
         }
-        if found.reached
+        if reached
             && let (Some(goal), Some(last)) = (goal, points.last_mut())
             && let Some(exact) = own(to, goal)
         {
@@ -279,7 +433,7 @@ impl Map {
         }
         if points.len() == 1 {
             // Both ends are in one column.
-            let only = if found.reached {
+            let only = if reached {
                 goal.and_then(|g| own(to, g)).unwrap_or(points[0])
             } else {
                 points[0]
@@ -287,14 +441,11 @@ impl Map {
             points.push(only);
         }
         // Only when it brought the agent nearer, so that this comes to an end.
-        let nearer = left(start) - found.path.nodes.last().map_or(0.0, |end| left(*end));
+        let nearer = left(start) - nodes.last().map_or(0.0, |end| left(*end));
         Some(Route {
-            goes_on: !found.reached
-                && goal.is_some()
-                && found.path.visited >= most
-                && nearer > self.fit.radius * 4.0,
+            goes_on: cut_short && !reached && goal.is_some() && nearer > self.fit.radius * 4.0,
             points,
-            reached: found.reached,
+            reached,
         })
     }
 
@@ -320,7 +471,7 @@ impl Map {
 }
 
 /// A look at a map that remembers the tiles it saw.
-struct View<'a> {
+pub(super) struct View<'a> {
     map: &'a Map,
     tiles: RefCell<FxHashMap<(i32, i32), Arc<Tile>>>,
     /// Take tiles nobody looked at for empty.
@@ -335,30 +486,48 @@ impl View<'_> {
     /// Whether a place is too deep under water: agents get out of there, but
     /// don't go in.
     fn is_deep(&self, spot: Spot) -> bool {
-        self.with_tile(spot.column, |tile| {
-            tile.is_deep(spot.column, usize::from(spot.floor))
-        })
+        self.with_tile(spot.column, |tile| tile.is_deep(spot))
     }
 
     fn with_tile<R>(&self, column: (i32, i32), f: impl FnOnce(&Tile) -> R) -> R {
-        let at = (column.0.div_euclid(TILE), column.1.div_euclid(TILE));
+        let at = tile_of(column);
         let mut tiles = self.tiles.borrow_mut();
-        let tile = tiles.entry(at).or_insert_with(|| {
-            if self.only_known {
-                let known = self.map.tiles.lock();
-                let known = known.unwrap_or_else(PoisonError::into_inner);
-                known.get(&at).cloned().unwrap_or_else(|| {
-                    Arc::new(Tile {
-                        starts: vec![0; (TILE * TILE + 1) as usize],
-                        floors: Vec::new(),
-                        deep: Vec::new(),
-                    })
-                })
-            } else {
-                self.map.tile(at)
+        f(tiles.entry(at).or_insert_with(|| self.find(at)))
+    }
+
+    fn find(&self, at: (i32, i32)) -> Arc<Tile> {
+        if !self.only_known {
+            return self.map.tile(at);
+        }
+        let empty = || {
+            Arc::new(Tile {
+                starts: vec![0; (TILE * TILE + 1) as usize],
+                ..Default::default()
+            })
+        };
+        self.map.known(at).unwrap_or_else(empty)
+    }
+
+    pub fn tile(&self, at: (i32, i32)) -> Arc<Tile> {
+        let mut tiles = self.tiles.borrow_mut();
+        tiles.entry(at).or_insert_with(|| self.find(at)).clone()
+    }
+
+    /// The ways through a tile.
+    pub fn ways(&self, at: (i32, i32)) -> Arc<Ways> {
+        let block = self.map.block(at);
+        let known = block.tiles().get(&at).and_then(|known| known.ways.clone());
+        known.unwrap_or_else(|| {
+            let ways = Arc::new(Ways::new(self, at));
+            if let Some(known) = block.tiles().get_mut(&at) {
+                known.ways = Some(ways.clone());
             }
-        });
-        f(tile)
+            ways
+        })
+    }
+
+    pub fn spots(&self, column: (i32, i32)) -> impl Iterator<Item = Spot> + use<> {
+        self.with_tile(column, |tile| tile.spots(column))
     }
 
     fn column(&self, at: [f32; 2]) -> (i32, i32) {
@@ -366,7 +535,7 @@ impl View<'_> {
         (x, z)
     }
 
-    fn height(&self, spot: Spot) -> f32 {
+    pub fn height(&self, spot: Spot) -> f32 {
         self.with(spot.column, |floors| floors[usize::from(spot.floor)])
     }
 
@@ -389,7 +558,7 @@ impl View<'_> {
 
     /// The place to stand nearest to `at`, up to `reach` times the agent's
     /// radius away. Under deep water only if `deep`.
-    fn near(&self, at: Vec3, reach: f32, deep: bool) -> Option<Spot> {
+    pub fn near(&self, at: Vec3, reach: f32, deep: bool) -> Option<Spot> {
         let fits = |spot: &Spot| deep || !self.is_deep(*spot);
         if let Some(spot) = self.under(at).filter(fits) {
             return Some(spot);
@@ -414,41 +583,58 @@ impl View<'_> {
         best.map(|(_, spot)| spot)
     }
 
-    /// The floor in the column beside a spot that can be walked to.
-    fn beside(&self, column: (i32, i32), height: f32) -> Option<(Spot, f32)> {
-        let fit = &self.map.fit;
-        let rise = fit.step.max(self.map.cell * fit.slope.tan()) + 1e-3;
-        self.with(column, |floors| {
-            let (floor, to) = floors
-                .iter()
-                .enumerate()
-                .min_by(|a, b| (a.1 - height).abs().total_cmp(&(b.1 - height).abs()))?;
-            ((to - height).abs() <= rise).then_some((
-                Spot {
-                    column,
-                    floor: floor as u8,
-                },
-                *to,
-            ))
-        })
+    /// One step to a column that touches this one, not cutting corners.
+    pub fn step(&self, from: (Spot, f32), dx: i32, dz: i32) -> Option<(Spot, f32)> {
+        let rise = self.map.rise;
+        let beside = |column, height| {
+            self.with_tile(column, |tile: &Tile| tile.beside(column, height, rise))
+        };
+        step(beside, |spot| self.is_deep(spot), from, dx, dz)
     }
 
-    /// One step to a column that touches this one, not cutting corners.
-    fn step(&self, from: (Spot, f32), dx: i32, dz: i32) -> Option<(Spot, f32)> {
-        let (x, z) = from.0.column;
-        let to = if dx != 0 && dz != 0 {
-            let a = self.beside((x + dx, z), from.1)?;
-            let b = self.beside((x, z + dz), from.1)?;
-            let to = self.beside((x + dx, z + dz), a.1)?;
-            let other = self.beside((x + dx, z + dz), b.1)?;
-            if to.0 != other.0 {
-                return None;
+    /// Like [`step`](Self::step), with how far it is instead of the height.
+    pub fn go(&self, from: (Spot, f32), dx: i32, dz: i32) -> Option<(Spot, f32)> {
+        let (to, height) = self.step(from, dx, dz)?;
+        Some((to, self.length(dx, dz, height - from.1)))
+    }
+
+    /// How far it is over the grid with nothing in between.
+    fn left(&self, spot: Spot, end: [f32; 2], height: f32) -> f32 {
+        let at = middle(spot.column, self.map.cell);
+        let (x, z) = ((at[0] - end[0]).abs(), (at[1] - end[1]).abs());
+        let across = x.max(z) + (std::f32::consts::SQRT_2 - 1.0) * x.min(z);
+        across.hypot(self.height(spot) - height)
+    }
+
+    /// The same between two places.
+    pub fn across(&self, from: Spot, to: Spot) -> f32 {
+        self.left(from, middle(to.column, self.map.cell), self.height(to))
+    }
+
+    fn length(&self, dx: i32, dz: i32, up: f32) -> f32 {
+        let across = self.map.cell * self.map.cell * (dx * dx + dz * dz) as f32;
+        (across + up * up).sqrt()
+    }
+
+    /// The steps from a place in a tile that stay in it.
+    pub fn steps_in(
+        &self,
+        tile: &Tile,
+        at: (i32, i32),
+        from: (Spot, f32),
+        output: &mut Vec<Neighbor<Spot>>,
+    ) {
+        let rise = self.map.rise;
+        for (dx, dz) in AROUND {
+            let to = (from.0.column.0 + dx, from.0.column.1 + dz);
+            if tile_of(to) != at {
+                continue;
             }
-            to
-        } else {
-            self.beside((x + dx, z + dz), from.1)?
-        };
-        (!self.is_deep(to.0) || self.is_deep(from.0)).then_some(to)
+            let beside = |column, height| tile.beside(column, height, rise);
+            if let Some((to, height)) = step(beside, |spot| tile.is_deep(spot), from, dx, dz) {
+                output.push(Neighbor::new(to, self.length(dx, dz, height - from.1)));
+            }
+        }
     }
 
     /// Goes straight to a column, and returns the floor it ends on.
@@ -458,9 +644,10 @@ impl View<'_> {
         let mut at = (from, self.height(from));
         let steps = dx.abs().max(dz.abs()) * 2;
         for i in 1..=steps {
+            // Rounded.
             let part = |d: i32| {
-                let v = d as f32 * i as f32 / steps as f32;
-                (v + 0.5).floor() as i32
+                let twice = 2 * i64::from(d) * i64::from(i) + i64::from(steps);
+                twice.div_euclid(2 * i64::from(steps)) as i32
             };
             let next = (start.0 + part(dx), start.1 + part(dz));
             let now = at.0.column;
@@ -476,25 +663,68 @@ impl View<'_> {
     }
 }
 
-impl Graph for View<'_> {
+/// The columns around one.
+const AROUND: [(i32, i32); 8] = [
+    (-1, 0),
+    (1, 0),
+    (0, -1),
+    (0, 1),
+    (-1, -1),
+    (1, -1),
+    (-1, 1),
+    (1, 1),
+];
+
+fn step(
+    beside: impl Fn((i32, i32), f32) -> Option<(Spot, f32)>,
+    deep: impl Fn(Spot) -> bool,
+    from: (Spot, f32),
+    dx: i32,
+    dz: i32,
+) -> Option<(Spot, f32)> {
+    let (x, z) = from.0.column;
+    let to = if dx != 0 && dz != 0 {
+        let a = beside((x + dx, z), from.1)?;
+        let b = beside((x, z + dz), from.1)?;
+        let to = beside((x + dx, z + dz), a.1)?;
+        let other = beside((x + dx, z + dz), b.1)?;
+        if to.0 != other.0 {
+            return None;
+        }
+        to
+    } else {
+        beside((x + dx, z + dz), from.1)?
+    };
+    (!deep(to.0) || deep(from.0)).then_some(to)
+}
+
+/// Every place, or `only` those in some tiles.
+pub(super) struct Places<'a, 'm> {
+    pub view: &'a View<'m>,
+    pub only: Option<&'a FxHashSet<(i32, i32)>>,
+}
+
+impl Graph for Places<'_, '_> {
     type Node = Spot;
 
     fn neighbors(&self, node: Spot, output: &mut Vec<Neighbor<Spot>>) {
-        let here = (node, self.height(node));
-        for (dx, dz) in [
-            (-1, 0),
-            (1, 0),
-            (0, -1),
-            (0, 1),
-            (-1, -1),
-            (1, -1),
-            (-1, 1),
-            (1, 1),
-        ] {
-            if let Some((to, height)) = self.step(here, dx, dz) {
-                let across = self.map.cell * self.map.cell * (dx * dx + dz * dz) as f32;
-                let up = height - here.1;
-                output.push(Neighbor::new(to, (across + up * up).sqrt()));
+        let here = (node, self.view.height(node));
+        let at = tile_of(node.column);
+        self.view.with_tile(node.column, |tile| {
+            self.view.steps_in(tile, at, here, output);
+        });
+        let (x, z) = node.column;
+        let inside = |v: i32| (1..TILE - 1).contains(&v.rem_euclid(TILE));
+        if inside(x) && inside(z) {
+            return;
+        }
+        for (dx, dz) in AROUND {
+            let to = tile_of((x + dx, z + dz));
+            if to == at || self.only.is_some_and(|only| !only.contains(&to)) {
+                continue;
+            }
+            if let Some((to, cost)) = self.view.go(here, dx, dz) {
+                output.push(Neighbor::new(to, cost));
             }
         }
     }

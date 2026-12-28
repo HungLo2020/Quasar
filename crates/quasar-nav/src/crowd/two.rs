@@ -47,9 +47,10 @@ impl Ground for Parts {
         let wide = [x - half, x + half];
         let feet = [x - half * 0.1, x + half * 0.1];
         let mut column = Column::default();
-        for part in &self.0 {
+        let (least, most) = ([wide[0], f32::MIN], [wide[1], f32::MAX]);
+        for part in self.within(least, most) {
             let within = |[a, b]: [f32; 2]| part.area[0][0] <= b && part.area[1][0] >= a;
-            if !within(wide) || (part.kind != Kind::Ladder && !fit.meets(part.layers)) {
+            if part.kind != Kind::Ladder && !fit.meets(part.layers) {
                 continue;
             }
             match part.kind {
@@ -75,7 +76,7 @@ impl Ground for Parts {
     }
 
     fn tiles(&self) -> Option<[f32; 2]> {
-        self.0
+        self.within([f32::MIN; 2], [f32::MAX; 2])
             .iter()
             .filter(|p| p.pose.rotation.angle().abs() < 1e-3)
             .filter_map(|p| Some([p.shape.as_voxels()?.voxel_size().x, p.pose.translation.x]))

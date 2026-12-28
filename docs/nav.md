@@ -95,8 +95,6 @@ setup is needed.
 - `max_slope` decides what is too steep. Give a `Character` a `max_slope` a few
   degrees above it.
 - Only plants with a `trunk` block the way.
-- A very long path is found in parts: the agent sets off with the first and
-  finds the next while it walks. It can be led into a deep dead end that way.
 - Without `Terrain::solid`, agents don't see the ground. Without
   `Foliage::solid`, they don't see the trunks.
 
@@ -113,6 +111,23 @@ out of it.
 - Waves don't count. When the water rises or sinks, agents replan.
 - `Water::depth` is where the water ends, so a cave below it stays dry.
 
+### Very large levels
+
+A long path is first planned over squares of 16 by 16 cells and then cell by
+cell inside the squares it crosses. In a town of 1 by 1 km with 16,000 houses, a
+path from corner to corner takes 40 ms, and 120 ms the first time, on a
+background thread. It is about as long as the shortest one.
+
+- What was seen of the level is remembered, up to about 40 MB for each size of
+  agent. After that it is forgotten where nobody went for the longest time.
+- After a change, only the squares it touched are looked at again.
+- Agents of the same `radius`, `height`, `step_height`, `max_slope`, `max_depth`
+  and collision layers share what they know. Many different sizes cost memory
+  and time.
+- If `search_limit` is reached, the agent sets off with the first part of the
+  path and finds the next while it walks. It can be led into a deep dead end that
+  way. In open country that happens beyond some kilometres.
+
 ### Settings
 
 `Navigation::find_path` answers immediately, for example to check whether a place
@@ -126,7 +141,7 @@ The `NavigationSettings` resource controls accuracy and cost:
 |---|---|---|
 | `cell_size` | 0 | Precision. 0 is half the agent's radius. Smaller finds narrower gaps and is slower |
 | `every_ticks` | 5 | Ticks between checks for changes, and between searches of one agent |
-| `search_limit` | 200000 | Places one search may visit before it settles for the nearest one it found |
+| `search_limit` | 200000 | How much one search may look at before it settles for the nearest place it found |
 | `fixed_delay` | 0 | Use a path exactly this many ticks after its search started |
 
 Searches run on background threads, so the tick in which a path is ready can
@@ -277,6 +292,6 @@ and rivers. For the others, depend on `quasar-nav` directly.
 
 ## Limits
 
-Grids are held in memory as a whole. There is no hierarchical search for very
-large worlds, so split them up or use agents, which only look at the part of the
-level their path crosses.
+A `Grid` is held in memory as a whole and searched cell by cell. For very large
+worlds use agents, which only look at the part of the level their path crosses
+and [plan long paths in two steps](#very-large-levels).

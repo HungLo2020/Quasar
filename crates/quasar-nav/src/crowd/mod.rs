@@ -49,6 +49,7 @@
 //! ```
 
 mod avoid;
+mod far;
 #[cfg(feature = "terrain")]
 mod land;
 mod map;
