@@ -27,6 +27,13 @@ pub(crate) struct Node {
 }
 
 impl Node {
+    pub fn around(&self) -> Around {
+        Around {
+            min: self.min.into(),
+            max: self.max.into(),
+        }
+    }
+
     pub fn write(&self, shift: u32, out: &mut Vec<u8>) {
         for (corner, number) in [(self.min, self.first + shift), (self.max, self.count)] {
             out.extend(corner.into_iter().flat_map(f32::to_ne_bytes));
@@ -63,7 +70,7 @@ impl Around {
     }
 
     /// Half its surface: how likely a ray hits it.
-    fn area(&self) -> f32 {
+    pub fn area(&self) -> f32 {
         let size = (self.max - self.min).max(Vec3::ZERO);
         size.x * size.y + size.y * size.z + size.z * size.x
     }

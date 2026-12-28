@@ -472,6 +472,22 @@ With `ShadingModel::Realistic` and an HDR target, these add what the
 Set `decode_colors: true` in `Lighting`, so that sRGB material colors become
 linear, and pass the results in `Lighting::indirect` as an `IndirectLight`.
 
+`BouncedLightRenderer::update` does a little work each frame for the points of a
+`BounceGrid`, and none while nothing changes. `wider` puts up to three larger grids
+around the first. In a large scene, leave out what makes no difference with
+`grid.minds(&thing)`:
+
+<!-- sample: use quasar_render_3d::*; use quasar_math::Vec3; let gpu = quasar_frame::Gpu::headless()?; let mut bounced = BouncedLightRenderer::new(&gpu)?; let eye = Vec3::ZERO; let mut things: Vec<BounceThing> = Vec::new(); let around = SurroundingsRenderer::new(&gpu, 0)?; let sky = IndirectLight { surroundings: around.surroundings().clone(), sky: 1.0, reflections: 1.0, bounced: None, rooms: Vec::new(), screen: None, ambient_alpha: false }; let lighting = Lighting { indirect: Some(&sky), ..Default::default() }; -->
+```rust
+let grid = BounceGrid { middle: eye, spacing: 2.0, dims: [24, 10, 24], wider: 2 };
+things.retain(|thing| grid.minds(thing));
+let scene = BounceScene { things: &things, lighting, around_changed: false, points: 1536 };
+if let Some(work) = bounced.update(&gpu, &grid, &scene)? {
+    gpu.queue.submit([work]);
+}
+let light = bounced.binding(1.0); // for IndirectLight::bounced
+```
+
 ## Drawing many objects
 
 Turn on instancing to merge draws that share a mesh and textures, and frustum

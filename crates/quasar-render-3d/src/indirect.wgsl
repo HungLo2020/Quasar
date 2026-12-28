@@ -22,14 +22,11 @@ fn surroundings_mirrored(dir:vec3<f32>,layer:i32,roughness:f32)->vec3<f32> {
 }
 fn sky_light(n:vec3<f32>)->vec3<f32> {return surroundings_level(n,0,5).rgb;}
 
-// Light that bounced to `position`, and how sure that is.
-fn bounced(position:vec3<f32>,n:vec3<f32>,view:vec3<f32>)->vec4<f32> {
-    let origin=lighting.bounce[0].xyz;let spacing=lighting.bounce[0].w;
-    let dims=vec3<i32>(lighting.bounce[1].xyz);let turn=vec3<i32>(lighting.bounce[2].xyz);
-    let across=(position-origin)/spacing;
-    let edge=min(across,vec3<f32>(dims-1)-across);
-    let sure=smoothstep(0.,1.,min(edge.x,min(edge.y,edge.z))+0.5)*lighting.bounce[1].w;
-    if sure<=0. {return vec4<f32>(0.);}
+// Light that bounced to `position` as the points of one level know it, and
+// whether they know any.
+fn bounced_in(level:i32,position:vec3<f32>,n:vec3<f32>,view:vec3<f32>)->vec4<f32> {
+    let origin=lighting.bounce[1+level*2].xyz;let spacing=lighting.bounce[1+level*2].w;
+    let dims=vec3<i32>(lighting.bounce[0].xyz);let turn=vec3<i32>(lighting.bounce[2+level*2].xyz);
     let place=position+(n*0.7+view*0.3)*spacing*0.25;
     let at=clamp((place-origin)/spacing,vec3<f32>(0.),vec3<f32>(dims)-1.001);
     let first=vec3<i32>(at);let part=at-vec3<f32>(first);
@@ -40,7 +37,7 @@ fn bounced(position:vec3<f32>,n:vec3<f32>,view:vec3<f32>)->vec4<f32> {
         let step=vec3<i32>(i&1,(i>>1u)&1,(i>>2u)&1);
         let cell=first+step;
         let slot=(cell+turn)%dims;
-        let corner=vec2<f32>(f32(slot.x+slot.y*dims.x),f32(slot.z));
+        let corner=vec2<f32>(f32(slot.x+slot.y*dims.x),f32(slot.z+level*dims.z));
         let probe=origin+vec3<f32>(cell)*spacing;
         let near=mix(1.-part,part,vec3<f32>(step));
         var weight=near.x*near.y*near.z;
@@ -48,21 +45,42 @@ fn bounced(position:vec3<f32>,n:vec3<f32>,view:vec3<f32>)->vec4<f32> {
         let facing=dot(safe_normal(probe-position),n)*0.5+0.5;
         weight*=facing*facing+0.05;
         // Nor does one behind a wall.
-        let to=place-probe;let far=length(to);
+        let to=(place-probe)/spacing;let far=length(to);
         let seen=textureSampleLevel(bounced_distance,surroundings_sampler,(corner*16.+octa_at(to/max(far,1e-4),16.))/distance_size,0.).xy;
         if far>seen.x {
-            let spread=max(abs(seen.y-seen.x*seen.x),spacing*spacing*0.0004);
+            let spread=max(abs(seen.y-seen.x*seen.x),0.0004);
             let past=far-seen.x;let chance=spread/(spread+past*past);
-            weight*=max(chance*chance*chance,0.0005);
+            weight*=max(pow(chance,5.),0.00005);
         }
         let light=textureSampleLevel(bounced_light,surroundings_sampler,(corner*8.+octa_at(n,8.))/light_size,0.);
         // One inside of something knows nothing.
         weight*=light.a;
         sum+=sqrt(max(light.rgb,vec3<f32>(0.)))*weight;total+=weight;
     }
-    if total<=1e-6 {return vec4<f32>(0.);}
+    if total<=1e-10 {return vec4<f32>(0.);}
     let mean=sum/total;
-    return vec4<f32>(mean*mean,sure);
+    return vec4<f32>(mean*mean,1.);
+}
+// How many steps inside the points of a level `position` is.
+fn bounced_edge(level:i32,position:vec3<f32>)->f32 {
+    let across=(position-lighting.bounce[1+level*2].xyz)/lighting.bounce[1+level*2].w;
+    let edge=min(across,lighting.bounce[0].xyz-1.-across);
+    return min(edge.x,min(edge.y,edge.z));
+}
+fn bounced_levels()->i32 {return i32(lighting.bounce[2].w);}
+// Light that bounced to `position`, and how sure that is. Where the points
+// close by end, those further apart go on.
+fn bounced(position:vec3<f32>,n:vec3<f32>,view:vec3<f32>)->vec4<f32> {
+    var sum=vec3<f32>(0.);var left=1.;
+    for(var level=0;level<bounced_levels();level++) {
+        let part=smoothstep(0.,1.,bounced_edge(level,position)+0.5);
+        if part<=0. {continue;}
+        let here=bounced_in(level,position,n,view);
+        sum+=here.rgb*here.a*part*left;left*=1.-here.a*part;
+        if left<0.004 {break;}
+    }
+    if left>=1. {return vec4<f32>(0.);}
+    return vec4<f32>(sum/(1.-left),(1.-left)*lighting.bounce[0].w);
 }
 
 // What the rooms `position` is in show in the direction `dir`: color and how
@@ -172,7 +190,7 @@ fn light_around(base:vec3<f32>,n:vec3<f32>,geometric_normal:vec3<f32>,position:v
     }
     let sky=sky_light(n)*lighting.indirect.y;
     var soft=sky;var outside=1.;
-    if lighting.bounce[1].w>0. {
+    if lighting.bounce[0].w>0. {
         let here=bounced(position,n,view);
         soft=mix(sky,here.rgb,here.a);
         // Where little sky light arrives, the sky is not mirrored either.

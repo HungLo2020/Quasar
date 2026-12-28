@@ -207,6 +207,10 @@ pub struct BouncedLight {
     /// building. All zero is what is around the camera: 24 points wide and 10
     /// high.
     pub area: [f32; 3],
+    /// How many wider grids lie around it, from 0 to 3. Each has as many
+    /// points, three times as far apart, so that light also bounces further
+    /// away, in less detail. Each needs about as much memory as the first.
+    pub wider: u32,
 }
 
 impl Default for BouncedLight {
@@ -215,6 +219,7 @@ impl Default for BouncedLight {
             strength: 1.0,
             spacing: 2.0,
             area: [0.0; 3],
+            wider: 0,
         }
     }
 }

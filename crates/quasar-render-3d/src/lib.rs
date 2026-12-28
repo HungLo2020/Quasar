@@ -1,6 +1,7 @@
 //! Caller-owned mesh rendering using upstream wgpu types through VulkanicGAL.
 mod bindings;
 mod bounce_mesh;
+mod bounce_scene;
 mod bounced;
 mod camera;
 mod clusters;
@@ -52,7 +53,7 @@ mod volumetric;
 mod water;
 use bindings::{buffer, bytes, image_entry, sampler_entry, shadow_sampler, storage_entry};
 pub use bounce_mesh::BounceMesh;
-pub use bounced::{BounceGrid, BounceScene, BounceThing, BouncedLightRenderer};
+pub use bounced::{BOUNCE_STEP, BounceGrid, BounceScene, BounceThing, BouncedLightRenderer};
 use camera::inverse;
 pub use camera::{Camera3D, LitCamera3D};
 pub use clusters::{LightClusters, LightGrid, cluster_lights};
@@ -72,8 +73,8 @@ pub use forward::scene::{
 use forward::{Core3D, Input};
 pub use forward::{Draw3D, Material, PassOptions, Prepared3D, RenderState3D, RenderStats};
 pub use indirect::{
-    BouncedLightBinding, IndirectLight, ROOM_FACES, Room, SkyLight, Surroundings,
-    SurroundingsRenderer,
+    BounceLevel, BouncedLightBinding, IndirectLight, MAX_BOUNCE_LEVELS, ROOM_FACES, Room, SkyLight,
+    Surroundings, SurroundingsRenderer,
 };
 pub use levels::{PictureScale, pick_level};
 pub use lighting::{

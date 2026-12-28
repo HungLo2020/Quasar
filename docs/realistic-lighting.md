@@ -185,20 +185,45 @@ moving lights and opening doors work without baking.
 | `strength` | `1` | From 0, only the even light of the sky, to 1, only bounced light |
 | `spacing` | `2` | Distance between grid points |
 | `area` | `[0, 0, 0]` | Size of the grid's box around the entity. Zero makes the grid follow the camera |
+| `wider` | `0` | Wider grids around the first one, up to 3, for large scenes |
 
 To choose `spacing`, measure your rooms and walls. A room needs at least three
-points across, and a wall must be thicker than a tenth of the spacing or light
-leaks through it. The grid holds up to 16,384 points; a larger `area` gets a
-wider spacing to fit.
+points across, and a wall should be thicker than a tenth of the spacing. Through
+one half as thick, about 0.2% of the light leaks, which shows only beside a very
+bright room. The grid holds up to 16,384 points; a larger `area` gets a wider
+spacing to fit.
+
+### Large scenes
+
+Around the camera, the grid is 24 points wide: 48 units with the default spacing.
+Outside it there is only the even light of the sky, also inside buildings. `wider`
+adds grids with as many points three times as far apart, one around the other. With
+`"wider": 2` light bounces up to 216 units away.
+
+Far away the light has less detail, and things smaller than a quarter of the spacing
+there don't count, unless they glow. Rooms still need three points across, so a small
+closed room only gets dark once the camera comes closer. Each grid takes about 23 MB
+of graphics memory. A frame costs the same with or without them, but it takes more
+frames until all of the light is found.
+
+### Lamps and things that glow
+
+Up to 256 lights count, the closest ones first. Where many shine on one spot, a few
+stand in for all of them, so more lamps hardly cost more. Things whose material
+glows give off light too, also small ones such as a bulb. The 64 brightest get rays
+of their own, which keeps their light even.
+
+### Changes
+
+Only part of the grid is updated each frame. Points close to a change come first,
+and points with nothing near them last. In a scene with one building, the light of a
+lamp is 90% there after 76 frames. When nothing changes, updating stops.
 
 Limits:
 
 - Meshes, unskinned models, terrain and emissive surfaces reflect light.
   Characters, plants and water receive it but don't reflect it. Block worlds
   take no part; they have [lighting of their own](block-worlds.md).
-- Changes take a moment to spread, because only part of the grid is updated
-  each frame. When nothing changes, updating stops.
-- At most 64 lights are counted.
 - The graphics device must support compute shaders.
 
 ## Reflections

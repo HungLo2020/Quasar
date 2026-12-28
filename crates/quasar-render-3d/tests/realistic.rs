@@ -392,6 +392,7 @@ fn light_bounces() {
         middle: Vec3::ZERO,
         spacing: 1.0,
         dims: [8, 8, 8],
+        wider: 0,
     };
     let cube = BounceMesh::from_data(&MeshData::cuboid([0.5; 3]));
     let wall = |at: Vec3, size: Vec3, color: [f32; 3]| BounceThing {

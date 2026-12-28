@@ -28,7 +28,7 @@ struct Light { positionKind: vec4<f32>, directionRange: vec4<f32>, colorIntensit
 // (-1 to 1), where the picture was taken (w: its layer), and one over how far
 // outside of the sides it fades out (w: strength).
 struct Room { inside: array<vec4<f32>, 3>, place: vec4<f32>, fade: vec4<f32> }
-struct Lights { ambient: vec4<f32>, eye: vec4<f32>, info: vec4<f32>, fog: vec4<f32>, fogRange: vec4<f32>, fogHeight: vec4<f32>, toon: vec4<f32>, clusterOrigin: vec4<f32>, clusterDims: vec4<f32>, indirect: vec4<f32>, bounce: array<vec4<f32>, 3>, roomInfo: vec4<f32>, rooms: array<Room, 8>, seen: mat4x4<f32>, lights: array<Light> }
+struct Lights { ambient: vec4<f32>, eye: vec4<f32>, info: vec4<f32>, fog: vec4<f32>, fogRange: vec4<f32>, fogHeight: vec4<f32>, toon: vec4<f32>, clusterOrigin: vec4<f32>, clusterDims: vec4<f32>, indirect: vec4<f32>, bounce: array<vec4<f32>, 9>, roomInfo: vec4<f32>, rooms: array<Room, 8>, seen: mat4x4<f32>, lights: array<Light> }
 // `settings`: x the light, y the layer, z bias, w bias along the normal.
 // `sampling`: x size of a texel in the map, y how many the filter reaches, z
 // strength, w = 1 for the smooth filter. `place`: xy the corner of the map in

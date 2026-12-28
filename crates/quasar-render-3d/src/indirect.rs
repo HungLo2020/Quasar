@@ -9,10 +9,14 @@ use quasar_math::{Affine3A, Vec3};
 const SIZE: u32 = 256;
 /// How many times it is made rougher, and once as matte surfaces get it.
 const LEVELS: u32 = 6;
+/// Most levels of points in a [`BouncedLightBinding`].
+pub const MAX_BOUNCE_LEVELS: usize = 4;
 /// Most [`Room`]s in a pass.
 const MAX_ROOMS: usize = 8;
+/// What it knows of all points together, and of each level of them.
+const BOUNCE_FLOATS: usize = 4 + MAX_BOUNCE_LEVELS * 8;
 /// What [`header`] writes.
-pub(crate) const HEADER_FLOATS: usize = 4 + 12 + 4 + MAX_ROOMS * 20 + 16;
+pub(crate) const HEADER_FLOATS: usize = 4 + BOUNCE_FLOATS + 4 + MAX_ROOMS * 20 + 16;
 /// Most places a reflection looks at on the screen.
 const MAX_STEPS: u32 = 64;
 pub(crate) const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
@@ -38,14 +42,23 @@ pub struct Room {
 pub struct BouncedLightBinding {
     pub light: TextureView,
     pub distance: TextureView,
+    /// How many points each level has along each axis.
+    pub dims: [u32; 3],
+    /// The points close by, then those further apart, below them in the
+    /// pictures. At most [`MAX_BOUNCE_LEVELS`].
+    pub levels: Vec<BounceLevel>,
+    /// How much of it is used, from 0 to 1.
+    pub strength: f32,
+}
+
+/// Where the points of one level of a [`BouncedLightBinding`] are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BounceLevel {
     /// Where the first point is, and how far apart they are.
     pub origin: Vec3,
     pub spacing: f32,
-    pub dims: [u32; 3],
     /// Which slot of the pictures the first point has.
     pub turn: [u32; 3],
-    /// How much of it is used, from 0 to 1.
-    pub strength: f32,
 }
 
 /// The pictures a [`SurroundingsRenderer`] makes. Clones share them.
@@ -91,15 +104,23 @@ pub(crate) fn header(indirect: Option<&IndirectLight>) -> [f32; HEADER_FLOATS] {
     ];
     match &light.bounced {
         Some(b) => {
-            values.extend(b.origin.to_array());
-            values.push(b.spacing);
+            let levels = &b.levels[..b.levels.len().min(MAX_BOUNCE_LEVELS)];
             values.extend(b.dims.map(|d| d as f32));
-            values.push(b.strength.clamp(0.0, 1.0));
-            values.extend(b.turn.map(|d| d as f32));
-            values.push(0.0);
+            values.push(if levels.is_empty() {
+                0.0
+            } else {
+                b.strength.clamp(0.0, 1.0)
+            });
+            for level in levels {
+                values.extend(level.origin.to_array());
+                values.push(level.spacing);
+                values.extend(level.turn.map(|d| d as f32));
+                values.push(levels.len() as f32);
+            }
         }
-        None => values.extend([0.0; 12]),
+        None => values.push(0.0),
     }
+    values.resize(4 + BOUNCE_FLOATS, 0.0);
     let rooms: Vec<_> = light
         .rooms
         .iter()

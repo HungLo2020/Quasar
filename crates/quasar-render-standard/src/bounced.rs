@@ -6,7 +6,7 @@ use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Affine3A, Mat4, Vec3};
 use quasar_render_3d::{
     BounceGrid, BounceMesh, BounceScene, BounceThing, BouncedLightBinding, BouncedLightRenderer,
-    Lighting,
+    Lighting, MAX_BOUNCE_LEVELS,
 };
 use quasar_render_graph::RenderSnapshot;
 use std::sync::{Arc, OnceLock};
@@ -56,12 +56,14 @@ pub(super) fn wanted<'a>(snapshot: &'a RenderSnapshot<'_>) -> Option<&'a (Bounce
 fn grid(light: &BouncedLight, place: Vec3, eye: Vec3) -> BounceGrid {
     let sound = |v: f32, other: f32| if v.is_finite() && v > 0.0 { v } else { other };
     let mut spacing = sound(light.spacing, 2.0).max(0.05);
+    let wider = light.wider.min(MAX_BOUNCE_LEVELS as u32 - 1);
     let area = light.area.map(|a| sound(a, 0.0));
     if area == [0.0; 3] {
         return BounceGrid {
             middle: eye,
             spacing,
             dims: AROUND,
+            wider,
         };
     }
     loop {
@@ -74,6 +76,7 @@ fn grid(light: &BouncedLight, place: Vec3, eye: Vec3) -> BounceGrid {
                 middle: place,
                 spacing,
                 dims,
+                wider,
             };
         }
         // Further apart, so that they fill it.
@@ -102,10 +105,8 @@ impl Bounced {
             return Ok((None, None));
         };
         let grid = grid(light, *place, eye);
-        // What is far away neither lights the points nor shades them.
-        let size = Vec3::from_array(grid.dims.map(|d| d as f32)) * grid.spacing;
         let mut things = things();
-        things.retain(|t| near(t, grid.middle, size * 1.5));
+        things.retain(|t| grid.minds(t));
         let quality = snapshot.get::<LookFrame>().map(|f| f.quality);
         let scene = BounceScene {
             things: &things,
@@ -134,19 +135,6 @@ impl Bounced {
     }
 }
 
-/// Whether any of `thing` may be within `half` of `middle`.
-fn near(thing: &BounceThing, middle: Vec3, half: Vec3) -> bool {
-    let (min, max) = thing.mesh.bounds();
-    let (min, max) = (Vec3::from(min), Vec3::from(max));
-    let at = thing.place.transform_point3((min + max) * 0.5);
-    let m = thing.place.matrix3;
-    let own = (max - min) * 0.5;
-    let reach = Vec3::from(m.x_axis.abs()) * own.x
-        + Vec3::from(m.y_axis.abs()) * own.y
-        + Vec3::from(m.z_axis.abs()) * own.z;
-    ((at - middle).abs() - reach).cmple(half).all()
-}
-
 /// A matrix of a scene as a place.
 pub(super) fn place(matrix: Mat4) -> Affine3A {
     Affine3A::from_mat4(matrix)
@@ -165,7 +153,15 @@ mod tests {
             ..Default::default()
         };
         let camera = grid(&light([0.0; 3], 2.0), at, Vec3::Y);
-        assert_eq!((camera.middle, camera.dims), (Vec3::Y, AROUND));
+        assert_eq!(
+            (camera.middle, camera.dims, camera.wider),
+            (Vec3::Y, AROUND, 0)
+        );
+        let wide = BouncedLight {
+            wider: 9,
+            ..Default::default()
+        };
+        assert_eq!(grid(&wide, at, Vec3::Y).wider, 3);
         for (area, spacing) in [
             ([8.0, 3.0, 8.0], 1.0),
             ([400.0, 50.0, 400.0], 1.0),
@@ -181,23 +177,5 @@ mod tests {
                 assert!(area.is_nan() || wide >= area, "{grid:?} in {area}");
             }
         }
-    }
-
-    #[test]
-    fn only_what_is_near_counts() {
-        let cube = quasar_render_3d::MeshData::cuboid([0.5; 3]);
-        let thing = |x: f32, size: f32| BounceThing {
-            mesh: BounceMesh::from_data(&cube),
-            place: Affine3A::from_translation(Vec3::X * x)
-                * Affine3A::from_scale(Vec3::splat(size)),
-            color: [1.0; 3],
-            glow: [0.0; 3],
-            double_sided: false,
-            shadows: true,
-        };
-        let half = Vec3::splat(10.0);
-        assert!(near(&thing(10.4, 1.0), Vec3::ZERO, half));
-        assert!(!near(&thing(10.6, 1.0), Vec3::ZERO, half));
-        assert!(near(&thing(100.0, 190.0), Vec3::ZERO, half));
     }
 }
