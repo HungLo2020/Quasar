@@ -1,6 +1,6 @@
 //! Distance and height fog.
 use super::lighting::positive_rgb;
-use quasar_outdoors::SkyNow;
+use quasar_outdoors::{SkyNow, Sunward};
 
 /// Fog shared by meshes and voxels: distance fog towards the eye, optional
 /// exponential height fog, and optional light scattering. Colours are
@@ -25,6 +25,9 @@ use quasar_outdoors::SkyNow;
 pub struct Fog {
     /// Linear RGB.
     pub color: [f32; 3],
+    /// Another colour toward the sun: far things fade into the sky that is
+    /// behind them.
+    pub sunward: Option<Sunward>,
     pub start: f32,
     pub end: f32,
     pub height: Option<HeightFog>,
@@ -46,6 +49,7 @@ impl Fog {
     pub const fn distance(color: [f32; 3], start: f32, end: f32) -> Self {
         Self {
             color,
+            sunward: None,
             start,
             end,
             height: None,
@@ -57,6 +61,7 @@ impl Fog {
     pub const fn height(color: [f32; 3], height: HeightFog) -> Self {
         Self {
             color,
+            sunward: None,
             start: 0.,
             end: f32::INFINITY,
             height: Some(height),
@@ -66,6 +71,11 @@ impl Fog {
     }
     pub const fn with_height(mut self, height: HeightFog) -> Self {
         self.height = Some(height);
+        self
+    }
+    /// Another colour toward the sun.
+    pub const fn with_sunward(mut self, sunward: Sunward) -> Self {
+        self.sunward = Some(sunward);
         self
     }
     /// Light scattering strength (1 = physically plausible).
@@ -95,7 +105,11 @@ impl Fog {
                 && h.falloff.is_finite()
                 && h.falloff >= 0.
         });
+        let sunward_ok = self.sunward.is_none_or(|s| {
+            positive_rgb(s.color) && s.direction.is_finite() && s.sharpness.is_finite()
+        });
         positive_rgb(self.color)
+            && sunward_ok
             && self.start.is_finite()
             && !self.end.is_nan()
             && self.start >= 0.
@@ -112,6 +126,7 @@ impl Fog {
     pub fn haze(sky: &SkyNow) -> Option<Self> {
         (sky.sight > 0.0).then_some(Self {
             color: sky.haze,
+            sunward: sky.sunward,
             start: sky.sight * 0.02,
             end: sky.sight,
             height: None,

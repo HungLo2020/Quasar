@@ -21,6 +21,7 @@
 //! assert!(post.validate().is_ok());
 //! ```
 use super::*;
+use quasar_outdoors::Sunward;
 
 /// See the module docs.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,6 +125,27 @@ fn mix_fog(a: Option<Fog>, b: Option<Fog>, t: f32) -> Option<Fog> {
         }),
         (None, None) => None,
     };
+    let sunward = match (a.sunward, b.sunward) {
+        (None, None) => None,
+        (x, y) => {
+            let of = |own: Option<Sunward>, other: Option<Sunward>, color| {
+                // Without one, it has its one color in every direction.
+                let same = Sunward {
+                    color,
+                    direction: quasar_math::Vec3::X,
+                    sharpness: 1.,
+                };
+                own.or(other.map(|s| Sunward { color, ..s }))
+                    .unwrap_or(same)
+            };
+            let (x, y) = (of(x, y, a.color), of(y, x, b.color));
+            Some(Sunward {
+                color: mix3(x.color, y.color, t),
+                direction: x.direction.lerp(y.direction, t).normalize_or(y.direction),
+                sharpness: mix(x.sharpness, y.sharpness, t),
+            })
+        }
+    };
     // Fog that is only high has no end: its distance fog comes from afar.
     let (from, to) = match (a.end.is_finite(), b.end.is_finite()) {
         (true, false) => (a, distant(b)),
@@ -138,6 +160,7 @@ fn mix_fog(a: Option<Fog>, b: Option<Fog>, t: f32) -> Option<Fog> {
     };
     Some(Fog {
         color: mix3(a.color, b.color, t),
+        sunward,
         start: if end > start { start } else { end - 1. },
         end,
         height,

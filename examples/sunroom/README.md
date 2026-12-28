@@ -34,7 +34,7 @@ What is a file and what is code:
 
 * [scenes/house.scene.json](scenes/house.scene.json): the house and all of its
   light. `Lighting3d` and `BouncedLight` are at the top, and the two
-  `ReflectionProbe`s after the lamps.
+  `ReflectionProbe`s after the lamps. The `Sky` has the colors of real `air`.
 * [assets/materials](assets/materials): what things are made of. The pictures
   come from [assets/generate.py](assets/generate.py).
 * [src/lib.rs](src/lib.rs): walking, the lamps, the shutter and the keys above.

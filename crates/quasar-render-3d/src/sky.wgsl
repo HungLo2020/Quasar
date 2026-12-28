@@ -12,7 +12,14 @@ struct Sky {
     cloud_dark: vec4<f32>,   // w: number of bodies
     light: vec4<f32>,      // toward the light; w: 1 if there is a picture, plus 2 to decode
     drifted: vec4<f32>,    // clouds x, z; turn; brightness of the picture
+    sunward: vec4<f32>,    // haze toward the sun; w: sharpness, 0 is none
+    ahead: vec4<f32>,      // toward the sun, flat
+    air: vec4<f32>,        // dip of the horizon; how much dust sends ahead; grey; w: light left, 0 is no air
+    sun: vec4<f32>,        // toward the sun
     bodies: array<SkyBody, 6>,
+    // Light that air and dust scatter, 16 directions around and 32 up, as
+    // `quasar_outdoors::AirView` has it. Six numbers in each.
+    scattered: array<vec4<u32>, 512>,
 }
 
 // A color as it looks on a screen, as light if that is asked for. Brighter
@@ -49,11 +56,59 @@ fn sky_billows(start: vec2<f32>, steps: i32) -> f32 {
     return sum / (1.0 - part * 2.0);
 }
 
+// Light as a color for a screen: `on_screen` in quasar-outdoors.
+fn sky_encoded(light: vec3<f32>) -> vec3<f32> {
+    let most = max(max(light.r, light.g), max(light.b, 1e-6));
+    let shown = select(most, 1.0 - 0.5 * exp(1.0 - most * 2.0), most > 0.5);
+    let c = max(light, vec3<f32>(0.0)) * (shown / most);
+    return mix(c * 12.92, 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, step(vec3<f32>(0.0031308), c));
+}
+struct SkyScattered { air: vec3<f32>, dust: vec3<f32> }
+fn sky_scattered_at(up: i32, around: i32) -> SkyScattered {
+    let v = sky.scattered[up * 16 + around];
+    let a = unpack2x16float(v.x); let b = unpack2x16float(v.y); let c = unpack2x16float(v.z);
+    return SkyScattered(vec3<f32>(a, b.x), vec3<f32>(b.y, c));
+}
+// The light that air scatters toward the eye, as `AirView::color`.
+fn sky_scattered(dir: vec3<f32>) -> vec3<f32> {
+    let above = asin(clamp(dir.y, -1.0, 1.0)) + sky.air.x;
+    var up: f32; var i: i32;
+    if above >= 0.0 {
+        up = 8.0 + sqrt(min(above / (1.5707963 + sky.air.x), 1.0)) * 23.0;
+        i = clamp(i32(up), 8, 30);
+    } else {
+        up = 7.0 - sqrt(min(-above / (1.5707963 - sky.air.x), 1.0)) * 7.0;
+        i = clamp(i32(up), 0, 6);
+    }
+    let flat_dir = dir.xz / max(length(dir.xz), 1e-6);
+    let flat_sun = sky.sun.xz / max(length(sky.sun.xz), 1e-6);
+    let around = acos(clamp(dot(flat_dir, flat_sun), -1.0, 1.0)) / 3.14159265 * 15.0;
+    let k = min(i32(around), 14);
+    let u = around - f32(k); let v = up - f32(i);
+    let a = sky_scattered_at(i, k); let b = sky_scattered_at(i, k + 1);
+    let c = sky_scattered_at(i + 1, k); let d = sky_scattered_at(i + 1, k + 1);
+    let air = mix(mix(a.air, b.air, u), mix(c.air, d.air, u), v);
+    let dust = mix(mix(a.dust, b.dust, u), mix(c.dust, d.dust, u), v);
+    let g = sky.air.y;
+    let toward = dot(dir, sky.sun.xyz);
+    let part = max(1.0 + g * g - 2.0 * g * toward, 1e-4);
+    let ahead = 3.0 * (1.0 - g * g) * (1.0 + toward * toward) / (25.1327412 * (2.0 + g * g) * part * sqrt(part));
+    return air + dust * ahead;
+}
+
 // The air alone, with the shine around the sun.
 fn sky_air(dir: vec3<f32>) -> vec3<f32> {
     let up = max(dir.y, 0.0);
     var color = mix(sky.horizon.rgb, sky.top.rgb, 1.0 - exp(-up * 3.6));
-    for (var i = 0; i < i32(sky.cloud_dark.w); i++) {
+    var first = 0;
+    if sky.air.w > 0.0 {
+        // The sun shines by itself in it.
+        first = 1;
+        let shown = sky_encoded(sky_scattered(dir));
+        let grey = dot(shown, vec3<f32>(0.3, 0.6, 0.1)) * sky.air.w;
+        color += mix(shown, grey * vec3<f32>(0.95, 1.0, 1.07), sky.air.z);
+    }
+    for (var i = first; i < i32(sky.cloud_dark.w); i++) {
         let b = sky.bodies[i];
         let toward = max(dot(dir, b.direction.xyz), 0.0);
         let near = pow(toward, 6.0) * 0.12 * (1.0 - up) + pow(toward, 48.0) * 0.2 + pow(toward, 600.0) * 0.45;
@@ -83,8 +138,14 @@ fn sky_clouds(dir: vec3<f32>, behind: vec3<f32>, steps: i32) -> vec3<f32> {
 
 fn sky_covered(color: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     // The haze that hides what is far lies along the horizon, too.
-    let low = exp(-max(dir.y, 0.0) * mix(16.0, 1.2, sky.haze.w));
-    return mix(color, sky.haze.rgb, clamp(low * mix(0.85, 1.0, sky.haze.w), 0.0, 1.0));
+    var low = exp(-max(dir.y, 0.0) * mix(16.0, 1.2, sky.haze.w));
+    // Air has haze of its own; this only hides the edge of the land.
+    if sky.air.w > 0.0 { low = exp(-abs(dir.y + sin(sky.air.x)) * mix(16.0, 1.2, sky.haze.w)); }
+    var haze = sky.haze.rgb;
+    if sky.sunward.w > 0.0 {
+        haze = mix(haze, sky.sunward.rgb, pow(max(dot(dir, sky.ahead.xyz), 0.0), sky.sunward.w));
+    }
+    return mix(color, haze, clamp(low * mix(0.85, 1.0, sky.haze.w), 0.0, 1.0));
 }
 
 // Without what is small: for reflections.

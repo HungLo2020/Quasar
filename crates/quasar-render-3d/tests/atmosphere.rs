@@ -750,6 +750,146 @@ fn a_sky_picture_keeps_its_colors() {
     }
 }
 
+/// A sky with the colors of air in every direction, as light: what is drawn is
+/// what [`AirNow`] says, and far away things in its haze are not seen.
+#[test]
+#[ignore = "requires Vulkan"]
+fn the_air_is_drawn_as_it_is_calculated() {
+    use quasar_outdoors::{Air, AirNow, Sky, SkyBody, SkyNow};
+    let gpu = Gpu::headless().unwrap();
+    let mut sky = SkyRenderer::new(&gpu).unwrap();
+    let kept = Sky {
+        air: Some(Air::default()),
+        // Neither the disc of the sun nor what else is in a sky.
+        bodies: vec![SkyBody {
+            size: 0.0,
+            ..SkyBody::default()
+        }],
+        clouds: 0.0,
+        ..Sky::default()
+    };
+    let screen = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    for (hour, turn) in [(12.0, 0.4), (17.5, -1.57), (17.5, 0.3), (17.5, 1.57)] {
+        let now = SkyNow::at(&kept, hour, None);
+        let look = SkyScene::new(&now, None, false);
+        let target = OffscreenTarget::new(&gpu, SIZE, SIZE).unwrap();
+        let ahead = Vec3::new(f32::sin(turn), 0.35, -f32::cos(turn)).normalize();
+        let view = quasar_math::look_to(Vec3::ZERO, ahead, Vec3::Y).unwrap();
+        let view = quasar_math::perspective(1.2, 1.0, 0.1, 100.0).unwrap() * view;
+        let mut surfaces = SurfaceRenderState3D::new(&gpu, 1, 0).unwrap();
+        let image = target.render(&gpu, |gpu, target| {
+            let clear = surfaces.prepare(
+                gpu,
+                target,
+                front_camera(),
+                Lighting::default(),
+                &[],
+                None,
+                PassOptions::default(),
+            )?;
+            let drawn = sky.draw(gpu, target, view, Vec3::ZERO, &look)?;
+            Ok(vec![clear.commands, drawn])
+        });
+        let image = image.unwrap();
+        let air: &AirNow = now.scattered.as_ref().unwrap();
+        for (x, y) in [(5, 5), (40, 12), (SIZE - 9, 20), (SIZE / 2, SIZE / 2)] {
+            let on = |v: u32| (v as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let toward = view
+                .inverse()
+                .project_point3(Vec3::new(on(x), -on(y), 0.5))
+                .normalize();
+            let light = air.color(toward);
+            let most = light.iter().fold(0.0f32, |a, b| a.max(*b));
+            let shown = if most > 0.5 {
+                1.0 - 0.5 * (1.0 - most * 2.0).exp()
+            } else {
+                most
+            };
+            let drawn = pixel(&image.rgba, x, y);
+            for i in 0..3 {
+                let wanted = screen(light[i] * shown / most) * 255.0;
+                let off = (f32::from(drawn[i]) - wanted).abs();
+                assert!(
+                    off < 4.0,
+                    "{hour} {turn} {x} {y}: {drawn:?} {wanted} at {i}"
+                );
+            }
+        }
+    }
+}
+
+/// Something so far away that haze hides it has the color of the sky behind
+/// it, toward a low sun and away from it.
+#[test]
+#[ignore = "requires Vulkan"]
+fn far_away_things_turn_into_the_sky_behind_them() {
+    use quasar_outdoors::{Air, Sky, SkyBody, SkyNow};
+    let mut bench = Bench::new();
+    let mut sky = SkyRenderer::new(&bench.gpu).unwrap();
+    let wall = square(&bench.gpu, [0., 0., -90.], 200., [0., 0., 1.]);
+    let wall = SurfaceDraw3D {
+        mesh: &wall,
+        model: Mat4::IDENTITY,
+        material: bench.material(ShadingModel::Unlit, [0., 1., 0.]),
+    };
+    let camera = front_camera();
+    let mut seen = Vec::new();
+    for turn in [90.0, 0.0, -90.0] {
+        let now = SkyNow::at(
+            &Sky {
+                air: Some(Air::default()),
+                haze: 40.0,
+                bodies: vec![SkyBody {
+                    size: 0.0,
+                    ..SkyBody::default()
+                }],
+                turn,
+                ..Sky::default()
+            },
+            17.6,
+            None,
+        );
+        let fog = Fog::haze(&now).unwrap();
+        bench.surfaces.set_fog(Some(fog)).unwrap();
+        let look = SkyScene::new(&now, Some(&fog), false);
+        let mut draw = |draws: &[SurfaceDraw3D<'_>]| {
+            let target = OffscreenTarget::new(&bench.gpu, SIZE, SIZE).unwrap();
+            let image = target.render(&bench.gpu, |gpu, target| {
+                let things = bench.surfaces.prepare(
+                    gpu,
+                    target,
+                    camera,
+                    Lighting::default(),
+                    draws,
+                    None,
+                    PassOptions::default(),
+                )?;
+                let eye = Vec3::from(camera.position);
+                let behind = sky.draw(gpu, target, camera.view_projection, eye, &look)?;
+                Ok(vec![things.commands, behind])
+            });
+            // Right above the horizon, from left to right.
+            let rgba = image.unwrap().rgba;
+            [4, SIZE / 2, SIZE - 5].map(|x| pixel(&rgba, x, SIZE / 2 - 1))
+        };
+        let (hidden, behind) = (draw(std::slice::from_ref(&wall)), draw(&[]));
+        for (a, b) in hidden.iter().zip(behind) {
+            let close = (0..3).all(|i| a[i].abs_diff(b[i]) <= 6);
+            assert!(close, "{turn}: {hidden:?} {behind:?}");
+        }
+        seen.push(behind[1]);
+    }
+    seen.sort();
+    assert!(seen[2][2].abs_diff(seen[0][2]) > 30, "{seen:?}");
+}
+
 #[test]
 #[ignore = "requires Vulkan"]
 fn too_many_rooms_are_an_error() {

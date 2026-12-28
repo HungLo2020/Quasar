@@ -28,7 +28,7 @@ struct Light { positionKind: vec4<f32>, directionRange: vec4<f32>, colorIntensit
 // (-1 to 1), where the picture was taken (w: its layer), and one over how far
 // outside of the sides it fades out (w: strength).
 struct Room { inside: array<vec4<f32>, 3>, place: vec4<f32>, fade: vec4<f32> }
-struct Lights { ambient: vec4<f32>, eye: vec4<f32>, info: vec4<f32>, fog: vec4<f32>, fogRange: vec4<f32>, fogHeight: vec4<f32>, toon: vec4<f32>, clusterOrigin: vec4<f32>, clusterDims: vec4<f32>, indirect: vec4<f32>, bounce: array<vec4<f32>, 9>, roomInfo: vec4<f32>, rooms: array<Room, 8>, seen: mat4x4<f32>, lights: array<Light> }
+struct Lights { ambient: vec4<f32>, eye: vec4<f32>, info: vec4<f32>, fog: vec4<f32>, fogRange: vec4<f32>, fogHeight: vec4<f32>, fogSunward: vec4<f32>, fogAhead: vec4<f32>, toon: vec4<f32>, clusterOrigin: vec4<f32>, clusterDims: vec4<f32>, indirect: vec4<f32>, bounce: array<vec4<f32>, 9>, roomInfo: vec4<f32>, rooms: array<Room, 8>, seen: mat4x4<f32>, lights: array<Light> }
 // `settings`: x the light, y the layer, z bias, w bias along the normal.
 // `sampling`: x size of a texel in the map, y how many the filter reaches, z
 // strength, w = 1 for the smooth filter. `place`: xy the corner of the map in
@@ -331,6 +331,13 @@ fn scatter_light(i:i32,position:vec3<f32>,dither:f32,optical_depth:f32)->vec3<f3
     }
     return radiance*phase*sum/6.*(t1-t0);
 }
+// The colour of distance and height fog at `position`: another one toward the
+// sun, where there is one.
+fn fog_color(position:vec3<f32>)->vec3<f32> {
+    if lighting.fogSunward.w<=0. {return lighting.fog.rgb;}
+    let toward=dot(safe_normal(position-lighting.eye.xyz),lighting.fogAhead.xyz);
+    return mix(lighting.fog.rgb,lighting.fogSunward.rgb,pow(max(toward,0.),lighting.fogSunward.w));
+}
 // Fog over a lit colour (linear, before any sRGB encode).
 fn apply_fog(color:vec3<f32>,position:vec3<f32>)->vec3<f32> {return blended_fog(color,position,1.);}
 // `apply_fog` for a colour that is blended with what is behind it: only the
@@ -339,7 +346,7 @@ fn apply_fog(color:vec3<f32>,position:vec3<f32>)->vec3<f32> {return blended_fog(
 fn blended_fog(color:vec3<f32>,position:vec3<f32>,own:f32)->vec3<f32> {
     if lighting.fog.a<0.5 {return color;}
     let f=fog_amount(position);ambient_share*=1.-f;
-    var result=color*(1.-f)+lighting.fog.rgb*f*own;
+    var result=color*(1.-f)+fog_color(position)*f*own;
     let scattering=lighting.fogHeight.w;
     if scattering>0. && f>1e-4 && own>0. {
         let dither=fract(sin(dot(position,vec3<f32>(12.9898,78.233,37.719)))*43758.547);

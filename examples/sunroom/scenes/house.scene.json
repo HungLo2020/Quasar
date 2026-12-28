@@ -24,7 +24,7 @@
     {
       "id": "sky",
       "components": {
-        "Sky": {"bodies": [{"tilt": 58}, {"color": [0.75, 0.82, 1], "light": 0.28, "size": 2, "glow": 0.15, "behind": 12, "phase": 0.8}], "shadow_distance": 45},
+        "Sky": {"air": {}, "bodies": [{"tilt": 58}, {"color": [0.75, 0.82, 1], "light": 0.28, "size": 2, "glow": 0.15, "behind": 12, "phase": 0.8}], "shadow_distance": 45},
         "DayTime": {"hour": 14.5, "day_length": 0}
       }
     },

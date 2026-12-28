@@ -52,6 +52,8 @@ pub const KINDS: &[Kind] = &[
             "Light": {"kind": "spot"}}"#),
     kind("Lights and sky", "sky", "Sky", "a sky with clouds",
         r#"{"Transform": {}, "Sky": {}}"#),
+    kind("Lights and sky", "real-sky", "Realistic sky", "a sky with the colors that sunlight gets in the air: change the hour for a sunset",
+        r#"{"Transform": {}, "Sky": {"air": {}}, "DayTime": {"hour": 9, "day_length": 0}}"#),
     kind("Lights and sky", "lighting", "Realistic light", "makes metal, reflections and light look real in the whole scene",
         r#"{"Transform": {}, "Lighting3d": {}}"#),
     kind("Lights and sky", "reflection-probe", "Reflection probe", "mirrors a room in the smooth things in it, with realistic light",

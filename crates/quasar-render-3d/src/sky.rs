@@ -2,7 +2,7 @@
 use super::*;
 use quasar_frame::rgba8_texture;
 use quasar_math::{Mat4, Vec3};
-use quasar_outdoors::{BodyNow, MAX_BODIES, SkyNow};
+use quasar_outdoors::{AIR_AROUND, AIR_UP, AirNow, BodyNow, MAX_BODIES, SkyNow, Sunward};
 
 /// The WGSL functions that give a sky's color in any direction, for shaders
 /// that reflect it: `sky_soft(direction, cloud_steps)`. Bind
@@ -18,6 +18,12 @@ pub struct SkyScene {
     /// The color along the horizon, and how far up it reaches, 0 to 1.
     pub haze: [f32; 3],
     pub covered: f32,
+    /// The color along the horizon toward the sun, if it is another one.
+    pub sunward: Option<Sunward>,
+    /// Where the color of the sky comes from, in place of `top` and `horizon`,
+    /// which then are only what is there at night. The sun is the first of
+    /// `bodies`.
+    pub scattered: Option<AirNow>,
     pub bodies: Vec<BodyNow>,
     /// How bright the stars are, and how far they have turned.
     pub stars: f32,
@@ -43,9 +49,15 @@ impl SkyScene {
     /// `decode_colors` is for a target that holds light.
     pub fn new(now: &SkyNow, fog: Option<&Fog>, decode_colors: bool) -> Self {
         let fog = fog.filter(|f| f.end.is_finite());
+        let [top, horizon] = match &now.scattered {
+            Some(air) => air.night,
+            None => [now.top, now.horizon],
+        };
         Self {
-            top: now.top,
-            horizon: now.horizon,
+            top,
+            horizon,
+            sunward: fog.map_or(now.sunward, |f| f.sunward),
+            scattered: now.scattered.clone(),
             haze: fog.map_or(now.horizon, |f| f.color),
             // Thick fog hides also what is above.
             covered: fog.map_or(0.0, |f| (250.0 / f.end.max(1.0)).powf(1.3).clamp(0.0, 1.0)),
@@ -63,7 +75,7 @@ impl SkyScene {
     }
 
     /// How large [`Self::bytes`] are.
-    pub const SIZE: u64 = 16 * (7 + 3 * MAX_BODIES as u64);
+    pub const SIZE: u64 = 16 * (11 + 3 * MAX_BODIES + AIR_AROUND * AIR_UP) as u64;
 
     /// The uniform that [`SKY_WGSL`] reads.
     pub fn bytes(&self, picture: bool) -> Vec<u8> {
@@ -86,16 +98,53 @@ impl SkyScene {
                 self.picture_light,
             ],
         ];
+        let sunward = self.sunward;
+        all.push(with(
+            sunward.map_or([0.0; 3], |s| s.color),
+            sunward.map_or(0.0, |s| s.sharpness),
+        ));
+        all.push(with(
+            sunward.map_or([0.0; 3], |s| s.direction.to_array()),
+            0.0,
+        ));
+        let air = self.scattered.as_ref();
+        all.push(air.map_or([0.0; 4], |a| {
+            [a.view.dip, a.view.forward, a.grey, a.bright.max(1e-3)]
+        }));
+        all.push(air.map_or([0.0; 4], |a| with(a.sun.to_array(), 0.0)));
         for b in self.bodies.iter().take(count) {
             all.push(with(b.direction.to_array(), b.radius.cos()));
             all.push(with(b.color, b.glow));
             all.push([b.radius, b.phase, b.clear, 0.0]);
         }
-        all.resize(Self::SIZE as usize / 16, [0.0; 4]);
-        all.as_flattened()
-            .iter()
+        all.resize(11 + 3 * MAX_BODIES, [0.0; 4]);
+        let mut data: Vec<u8> = (all.as_flattened().iter())
             .flat_map(|v| v.to_ne_bytes())
-            .collect()
+            .collect();
+        if let Some(air) = air {
+            for [thin, dust] in &air.view.table {
+                let [r, g, b] = [0, 1, 2].map(|i| thin[i] * air.light[i]);
+                let [x, y, z] = [0, 1, 2].map(|i| dust[i] * air.light[i]);
+                let halves = [r, g, b, x, y, z, 0.0, 0.0];
+                data.extend(halves.iter().flat_map(|v| half(*v).to_ne_bytes()));
+            }
+        }
+        data.resize(Self::SIZE as usize, 0);
+        data
+    }
+}
+
+/// A number that isn't negative in half as many bits.
+fn half(value: f32) -> u16 {
+    // The exponent counts from another number; what is too small is nothing,
+    // and what is too large the largest there is.
+    let bits = value.clamp(0.0, 65504.0).to_bits();
+    let small = (bits >> 13).saturating_sub((127 - 15) << 10);
+    if small < 1 << 10 {
+        // Even steps down to nothing.
+        (value.max(0.0) * 16_777_216.0) as u16
+    } else {
+        small as u16
     }
 }
 

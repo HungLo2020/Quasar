@@ -123,6 +123,7 @@ fn scene_look(look: &Look, quality: LookQuality) -> SceneLook {
     SceneLook {
         ambient: rgb(look.ambient),
         fog: (distance || height.is_some()).then(|| Fog {
+            sunward: None,
             color: rgb(fog.color),
             start,
             end: if distance {

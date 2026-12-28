@@ -89,7 +89,7 @@ pub fn encode_lighting(
 }
 
 /// Floats in the lights header before the light array.
-const LIGHT_HEADER_FLOATS: usize = 36 + crate::indirect::HEADER_FLOATS;
+const LIGHT_HEADER_FLOATS: usize = 44 + crate::indirect::HEADER_FLOATS;
 
 /// [`encode_lighting`] with explicit fog and clustering options.
 pub fn encode_lighting_with(
@@ -124,6 +124,8 @@ pub fn encode_lighting_with(
         }
     };
     let fog_color = light(fog.map_or([0.; 3], |f| f.color));
+    let ahead = fog.and_then(|f| f.sunward);
+    let sunward = light(ahead.map_or([0.; 3], |s| s.color));
     let ambient = light(lighting.ambient);
     let mut values = Vec::with_capacity(LIGHT_HEADER_FLOATS + 16 * (lighting.lights.len() + 1));
     values.extend([
@@ -160,6 +162,14 @@ pub fn encode_lighting_with(
         height.map_or(0., |h| h.density),
         height.map_or(0., |h| h.falloff),
         fog.map_or(0., |f| f.scattering),
+        sunward[0],
+        sunward[1],
+        sunward[2],
+        ahead.map_or(0., |s| s.sharpness),
+        ahead.map_or(0., |s| s.direction.x),
+        ahead.map_or(0., |s| s.direction.y),
+        ahead.map_or(0., |s| s.direction.z),
+        0.,
         options.toon.bands as f32,
         options.toon.softness,
         options.toon.rim,

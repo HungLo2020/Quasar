@@ -15,10 +15,12 @@
 //! let sea = WaterSurface::new(&Water::sea(), Vec3::ZERO, [4.0, 0.0], 10.0);
 //! assert!(sea.depth(Vec3::new(3.0, -5.0, 0.0)) > 4.0);
 //! ```
+pub mod air;
 pub mod atmosphere;
 pub mod sky;
 pub mod water;
 
+pub use air::{AIR_AROUND, AIR_UP, Air, AirNow, AirView, air_view};
 pub use atmosphere::Atmosphere;
-pub use sky::{BodyNow, MAX_BODIES, Sky, SkyBody, SkyColors, SkyLight, SkyNow};
+pub use sky::{BodyNow, MAX_BODIES, Sky, SkyBody, SkyColors, SkyLight, SkyNow, Sunward};
 pub use water::{RiverPoint, Soaked, Water, WaterSurface};

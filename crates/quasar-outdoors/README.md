@@ -17,6 +17,8 @@ println!("{} units under water", surface.depth(Vec3::new(3.0, -1.0, 5.0)));
 
 - `Sky` and `SkyNow`: colors, sun and moons, stars, clouds and lighting at an
   hour of the day.
+- `Air`: colors of a sky from how a planet's air scatters sunlight, for `Sky::air` or, with
+  `air_view`, on their own.
 - `Atmosphere`: extra clouds, haze, wind, rain, snow, dust and lightning at one
   moment.
 - `Water` and `WaterSurface`: seas, lakes and rivers with waves, and the depth,

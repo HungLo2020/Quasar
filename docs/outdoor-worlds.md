@@ -190,12 +190,49 @@ and `ambient` are ignored.
 | Field | |
 |---|---|
 | `day`, `sunset`, `night` | Colors at the `top` and the `horizon`, and the `ambient` light. Leave out what should stay as it is |
+| `air` | [Colors as real air gives them](#colors-of-real-air), in place of `day` and `sunset` |
 | `bodies` | Up to 6 [suns and moons](#suns-and-moons); the first one also sets day and night. Default: a sun and a moon |
 | `stars`, `clouds`, `cloud_color` | Amounts from 0 to 1, and the color of clouds |
 | `picture` | Panorama, twice as wide as high, that replaces the drawn sky |
 | `haze` | Distance at which the horizon color hides everything (default `5000`, `0` is off) |
 | `turn` | Rotation in degrees; at 0 the sun rises at +X |
 | `shadows`, `shadow_distance` | Shadows, and how far from the camera they reach (default `150`; shorter is sharper) |
+
+#### Colors of real air
+
+With `air`, a sky gets its colors from how the air of a planet scatters sunlight. Noon is
+blue, a low sun turns red and lights everything in that color, and far away hills are
+brighter toward the sun. `{}` is the air of the earth. In the editor, add "Realistic sky".
+
+```json
+"Sky": { "air": {} }
+```
+
+![The same bay at noon, before sunset, and with the sky of an altitude of 12 km](assets/real-sky.jpg)
+
+| Field | Default | |
+|---|---|---|
+| `dust` | `0.004` | Dust and mist: `0.001` is clear mountain air, `0.05` a hot hazy day |
+| `altitude` | `0` | How far above sea level the scene is, in km. The sky gets darker, and black near `100` |
+| `brightness` | `2` | How bright the sky is next to the sun. `1` is as measured, `2` as in photos |
+| `adapt` | `0.35` | How far eyes get used to dusk: `0` is as dark as it is, `1` as bright as noon |
+| `scatter` | `[0.0058, 0.0136, 0.0331]` | Red, green and blue that the air scatters. The strongest colors the day, the others the sunset |
+| `ozone` | `[0.00065, 0.0019, 0.00009]` | Colors that are swallowed high up |
+| `height`, `dust_height` | `8`, `1.2` | How far up, in km, a third of the air and of the dust is left |
+| `dust_forward`, `dust_dark` | `0.8`, `0.00044` | How narrow the ring around the sun is, and how much light dust swallows |
+| `radius`, `thickness` | `6360`, `100` | The planet and its air, in km |
+| `ground` | `[0.3, 0.3, 0.3]` | The color of the planet, which shines back into its air |
+
+On another planet, the day can be yellow and the sunset blue:
+
+```json
+"Sky": { "air": { "scatter": [0.02, 0.013, 0.006], "ozone": [0, 0, 0], "dust": 0.01 } }
+```
+
+`night`, `bodies`, clouds, `haze` and `Atmosphere` work as in other skies. The sun's
+`light` is how bright it is before it gets into the air. If you change these fields while a
+game runs, the next frame takes about 30 ms longer; time that passes and `altitude` cost
+2 to 3 ms now and then.
 
 #### Suns and moons
 
@@ -407,6 +444,22 @@ let evening = SkyNow::at(&Sky::default(), 18.5, Some(&rain));
 let sea = Water::sea();
 let surface = WaterSurface::new(&sea, Vec3::ZERO, rain.wind, seconds);
 let depth = surface.depth(boat);
+```
+
+With `Sky::air`, `SkyNow::scattered` tells the color in any direction, and `sunward` what
+haze looks like toward the sun. `air_view` calculates these colors for a renderer of your own:
+
+<!-- sample: use quasar_outdoors::{Sky, SkyNow}; -->
+```rust
+use quasar_outdoors::{Air, air_view};
+
+let sky = Sky { air: Some(Air::default()), ..Sky::default() };
+let dusk = SkyNow::at(&sky, 17.7, None);
+let west = dusk.scattered.map(|air| air.color(Vec3::new(-1.0, 0.1, 0.0).normalize()));
+
+// The sun 5 degrees high, for a sun whose light is 1.
+let view = air_view(&Air::default(), 5f32.to_radians().sin());
+let light_left = view.sun;
 ```
 
 `WaterSurface::soak` tells how much of a box is under water. To draw the results with `quasar-render-3d`,

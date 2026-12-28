@@ -1200,6 +1200,7 @@ pub(super) fn draw(
     {
         // Fog hides light; it doesn't add its own to it.
         fog.color = [0.0; 3];
+        fog.sunward = None;
         fog.scattering = 0.0;
     }
     surface.set_fog(fog)?;

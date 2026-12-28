@@ -1,4 +1,5 @@
 //! What a sky looks like at any hour, with anything in the air.
+use crate::air::{Air, AirNow, air_view, on_screen};
 use crate::atmosphere::Atmosphere;
 use quasar_math::Vec3;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -97,6 +98,9 @@ pub struct Sky {
     pub sunset: SkyColors,
     #[serde(deserialize_with = "read_night")]
     pub night: SkyColors,
+    /// Colors as sunlight gets them in the air of a planet, in place of `day`
+    /// and `sunset`. Of `night`, the glow of a night sky stays.
+    pub air: Option<Air>,
     /// The sun first: day and night come from where it is.
     pub bodies: Vec<SkyBody>,
     /// How many stars are seen at night, from 0 to 1.
@@ -136,6 +140,7 @@ impl Default for Sky {
                 horizon: [0.018, 0.027, 0.06],
                 ambient: [0.07, 0.09, 0.16],
             },
+            air: None,
             bodies: vec![
                 SkyBody::default(),
                 SkyBody {
@@ -196,6 +201,17 @@ pub struct SkyLight {
     pub intensity: f32,
 }
 
+/// How haze looks toward the sun.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sunward {
+    pub color: [f32; 3],
+    /// Toward the sun, straight ahead.
+    pub direction: Vec3,
+    /// How fast it turns into the other color away from there: the power of
+    /// the cosine.
+    pub sharpness: f32,
+}
+
 /// The sky in one moment: everything needed to draw it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SkyNow {
@@ -208,6 +224,10 @@ pub struct SkyNow {
     /// never.
     pub haze: [f32; 3],
     pub sight: f32,
+    /// The color of far away things toward the sun, where that differs.
+    pub sunward: Option<Sunward>,
+    /// Where the colors come from, if the sky has an [`Air`].
+    pub scattered: Option<AirNow>,
     pub bodies: Vec<BodyNow>,
     /// What lights the scene, if anything does.
     pub light: Option<SkyLight>,
@@ -268,8 +288,9 @@ impl SkyNow {
             let (a, b, c) = (of(&sky.day), of(&sky.sunset), of(&sky.night));
             std::array::from_fn(|i| a[i] * day + b[i] * sunset + c[i] * night)
         };
-        let (top, horizon) = (blend(|c| c.top), blend(|c| c.horizon));
-        let ambient = blend(|c| c.ambient);
+        let mut top = blend(|c| c.top);
+        let mut horizon = blend(|c| c.horizon);
+        let mut ambient = blend(|c| c.ambient);
         let clouds = (sky.clouds + w.clouds).clamp(0.0, 1.0);
         let gloom = w.gloom.clamp(0.0, 1.0);
         // Under a closed sky everything is greyer and darker.
@@ -278,27 +299,96 @@ impl SkyNow {
             let light = brightness(c) * (1.0 - gloom * less);
             mix3(c, [light * 0.95, light, light * 1.07], closed * 0.85)
         };
+        let mut scattered = None;
+        let mut sunward = None;
+        if let (Some(air), Some(sun), Some(&at)) = (&sky.air, sky.bodies.first(), places.first()) {
+            let view = air_view(air, at.y);
+            // Something white in the sun is as bright as the sun's `light`,
+            // and gets that from half of all around.
+            let much = sun.light.max(0.0) * std::f32::consts::PI * air.brightness.max(0.0);
+            let now = AirNow {
+                sun: at,
+                light: sun.color.map(|c| c.max(0.0) * much * view.adapted),
+                night: [sky.night.top, sky.night.horizon].map(|c| grey(c.map(|c| c * night), 0.6)),
+                grey: closed * 0.85,
+                bright: 1.0 - gloom * 0.6,
+                view,
+            };
+            let with = |light: [f32; 3], other: [f32; 3]| -> [f32; 3] {
+                let light = on_screen(light);
+                std::array::from_fn(|i| light[i] + other[i] * night)
+            };
+            let ahead = Vec3::new(at.x, 0.0, at.z).normalize_or(Vec3::X);
+            // Beside a low sun, not in it, or the glare would be everywhere.
+            let low = |around: f32| {
+                let up = 0.05f32.max(-now.view.dip.sin() + 0.05);
+                let side = Vec3::new(-ahead.z, 0.0, ahead.x);
+                now.color(
+                    (ahead * around.cos() + side * around.sin())
+                        .with_y(up)
+                        .normalize(),
+                )
+            };
+            let [toward, half, away] = [0.12, 0.8, 2.4].map(low);
+            let share = |c: [f32; 3]| (brightness(c) - brightness(away)).max(0.0);
+            let sharpness =
+                (share(half) / share(toward).max(1e-6)).max(1e-6).ln() / 0.8f32.cos().ln();
+            top = with(now.color(Vec3::Y), sky.night.top);
+            horizon = with(away, sky.night.horizon);
+            ambient = with(
+                std::array::from_fn(|i| now.view.ambient[i] * now.light[i]),
+                sky.night.ambient,
+            );
+            sunward = Some(Sunward {
+                color: with(toward, sky.night.horizon),
+                direction: ahead,
+                sharpness: sharpness.clamp(1.0, 32.0),
+            });
+            scattered = Some(now);
+        }
         let (top, horizon) = (grey(top, 0.6), grey(horizon, 0.6));
-        let full = brightness(sky.day.horizon).max(1e-3);
+        let full = match &scattered {
+            // Its noon.
+            Some(_) => 0.8,
+            None => brightness(sky.day.horizon).max(1e-3),
+        };
         let light_now = brightness(horizon) / full;
-        let mut haze = mix3(
-            horizon,
-            [0, 1, 2].map(|i| w.haze[i] * light_now.min(1.0)),
-            w.haze[3].clamp(0.0, 1.0),
-        );
+        let hidden = |color| {
+            let of_air = [0, 1, 2].map(|i| w.haze[i] * light_now.min(1.0));
+            mix3(color, of_air, w.haze[3].clamp(0.0, 1.0))
+        };
+        let mut haze = hidden(horizon);
         let thick = |d: f32| if d > 0.0 { 1.0 / d } else { 0.0 };
         let hazy = thick(sky.haze) + thick(w.sight);
         let flash = w.flash.clamp(0.0, 1.0);
         let bright = flash * flash * 0.8;
         let mut ambient = grey(ambient, 0.3).map(|c| c + bright * 0.6);
         haze = haze.map(|c| c + bright * 0.5);
+        if let Some(sunward) = &mut sunward {
+            sunward.color = hidden(grey(sunward.color, 0.6)).map(|c| c + bright * 0.5);
+        }
         for c in &mut ambient {
             *c = c.max(0.0);
         }
         let mut light = None;
         let mut dark = 1.0;
-        for (body, at) in sky.bodies.iter().zip(&places) {
+        for (i, (body, at)) in sky.bodies.iter().zip(&places).enumerate() {
             if body.light <= 0.0 {
+                continue;
+            }
+            // The air colors and hides the sun by itself.
+            if let (0, Some(now)) = (i, &scattered) {
+                let through = now.view.sun;
+                let most = through.iter().fold(0.0f32, |a, b| a.max(*b));
+                let intensity = body.light * most * now.view.adapted * w.sun.max(0.0);
+                dark *= smooth(0.0, -0.14, at.y);
+                if intensity > 1e-3 {
+                    light = Some(SkyLight {
+                        direction: -*at,
+                        color: std::array::from_fn(|i| body.color[i] * through[i] / most),
+                        intensity,
+                    });
+                }
                 continue;
             }
             // Gone when it touches the horizon, so that nothing jumps when
@@ -315,9 +405,17 @@ impl SkyNow {
             }
         }
         let through = (1.0 - closed * (0.35 + 0.6 * gloom)).clamp(0.0, 1.0);
-        let bodies = sky.bodies.iter().zip(&places).map(|(body, at)| BodyNow {
+        // The sun in the color that is left of its light.
+        let sun = scattered.as_ref().map(|now: &AirNow| {
+            let left = now.view.sun.map(|c| (c * now.view.adapted).min(1.0));
+            on_screen(left)
+        });
+        let bodies = (sky.bodies.iter().zip(&places).enumerate()).map(|(i, (body, at))| BodyNow {
             direction: *at,
-            color: body.color,
+            color: match sun {
+                Some(sun) if i == 0 => std::array::from_fn(|i| body.color[i] * sun[i]),
+                _ => body.color,
+            },
             radius: (body.size.clamp(0.0, 90.0) / 2.0).to_radians(),
             glow: body.glow.max(0.0) * smooth(-0.2, 0.05, at.y),
             phase: body.phase.clamp(0.0, 1.0),
@@ -340,6 +438,8 @@ impl SkyNow {
             ambient,
             haze,
             sight: if hazy > 0.0 { 1.0 / hazy } else { 0.0 },
+            sunward,
+            scattered,
             bodies: bodies.collect(),
             light,
             shadows: sky.shadows,
@@ -377,9 +477,40 @@ mod tests {
 
     #[test]
     fn a_whole_day_has_no_jumps() {
-        let sky = Sky::default();
+        no_jumps(&Sky::default(), 0.04);
+    }
+
+    #[test]
+    fn nor_has_one_with_the_colors_of_air() {
+        let sky = Sky {
+            air: Some(Air::default()),
+            ..Sky::default()
+        };
+        no_jumps(&sky, 0.045);
+        let noon = SkyNow::at(&sky, 12.0, None);
+        let dusk = SkyNow::at(&sky, 17.8, None);
+        let night = SkyNow::at(&sky, 0.0, None);
+        let red = |c: [f32; 3]| c[0] / c[2];
+        assert!(red(noon.top) < 0.7 && red(dusk.sunward.unwrap().color) > 1.5);
+        // The sun's light is as red.
+        assert!(red(dusk.light.unwrap().color) > 2.0);
+        // At night only its own glow is left.
+        let own = SkyNow::at(&Sky::default(), 0.0, None);
+        let same = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 0.005);
+        assert!(same(night.top, own.top) && same(night.ambient, own.ambient));
+    }
+
+    #[test]
+    fn air_is_left_out_of_files_that_have_none() {
+        let sky: Sky = serde_json::from_str(r#"{"air": {"dust": 0.02}}"#).unwrap();
+        let air = sky.air.unwrap();
+        assert_eq!((air.dust, air.height), (0.02, Air::default().height));
+        assert_eq!(serde_json::from_str::<Sky>("{}").unwrap().air, None);
+    }
+
+    fn no_jumps(sky: &Sky, most: f32) {
         let of = |hour: f32| {
-            let now = SkyNow::at(&sky, hour, None);
+            let now = SkyNow::at(sky, hour, None);
             let light = now
                 .light
                 .map_or(Vec3::ZERO, |l| Vec3::from(l.color) * l.intensity);
@@ -390,18 +521,21 @@ mod tests {
                 Vec3::from(now.haze),
                 light,
                 Vec3::new(now.stars, now.daylight, 0.0),
+                now.sunward.map_or(Vec3::ZERO, |s| s.color.into()),
             ]
         };
         let mut before = of(0.0);
         for i in 1..=2400 {
             let next = of(i as f32 / 100.0);
-            for (a, b) in before.iter().zip(next) {
-                assert!((*a - b).length() < 0.04, "at {}: {a} {b}", i as f32 / 100.0);
+            for (k, (a, b)) in before.iter().zip(next).enumerate() {
+                // The sun itself rises within minutes.
+                let most = if k == 4 { most * 6.0 } else { most };
+                assert!((*a - b).length() < most, "at {}: {a} {b}", i as f32 / 100.0);
             }
             before = next;
         }
-        let noon = SkyNow::at(&sky, 12.0, None);
-        let midnight = SkyNow::at(&sky, 0.0, None);
+        let noon = SkyNow::at(sky, 12.0, None);
+        let midnight = SkyNow::at(sky, 0.0, None);
         let light = |s: &SkyNow| s.light.unwrap().intensity;
         assert!(light(&noon) > 1.3 && light(&midnight) < 0.3);
         assert!(noon.stars == 0.0 && midnight.stars > 0.5);

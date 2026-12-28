@@ -25,6 +25,7 @@ impl Fog {
                 let own = water.deep[i] * 1.6 + water.color[i] * 0.03;
                 own * light[i] * dim
             }),
+            sunward: None,
             start: 0.0,
             end: clear,
             height: None,
