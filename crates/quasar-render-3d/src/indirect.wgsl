@@ -44,13 +44,14 @@ fn bounced_in(level:i32,position:vec3<f32>,n:vec3<f32>,view:vec3<f32>)->vec4<f32
         // One behind the surface knows little about its light.
         let facing=dot(safe_normal(probe-position),n)*0.5+0.5;
         weight*=facing*facing+0.05;
-        // Nor does one behind a wall.
+        // Nor does one behind a wall. Far away points can miss a room, and
+        // then all of them together look better than the one that sees most.
         let to=(place-probe)/spacing;let far=length(to);
         let seen=textureSampleLevel(bounced_distance,surroundings_sampler,(corner*16.+octa_at(to/max(far,1e-4),16.))/distance_size,0.).xy;
         if far>seen.x {
             let spread=max(abs(seen.y-seen.x*seen.x),0.0004);
             let past=far-seen.x;let chance=spread/(spread+past*past);
-            weight*=max(pow(chance,5.),0.00005);
+            weight*=max(pow(chance,5.),select(0.005,0.00005,level==0));
         }
         let light=textureSampleLevel(bounced_light,surroundings_sampler,(corner*8.+octa_at(n,8.))/light_size,0.);
         // One inside of something knows nothing.

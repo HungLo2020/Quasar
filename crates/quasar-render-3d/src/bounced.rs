@@ -10,7 +10,7 @@ use quasar_math::{Affine3A, IVec3, Mat3, Mat4, Quat, Vec3};
 const FOUND: u64 = 72;
 /// How much further apart the points of each level are than those of the one
 /// before ([`BounceGrid::wider`]).
-pub const BOUNCE_STEP: u32 = 3;
+pub const BOUNCE_STEP: u32 = 2;
 /// How often a point looks after the first looks are over ([`EARLY`]) before
 /// it rests, while nothing changes.
 const LATE: u32 = 22;
@@ -877,9 +877,9 @@ mod tests {
         assert!(close.minds(&cube(100.0, 190.0)));
         // Further away only what is large enough for points so far apart, or
         // glows.
-        assert!(wide.minds(&cube(30.0, 1.0)) && !wide.minds(&cube(30.0, 0.5)));
-        assert!(wide.minds(&cube(12.0, 0.1)) && !wide.minds(&cube(40.0, 1.0)));
-        let mut lamp = cube(30.0, 0.5);
+        assert!(wide.minds(&cube(20.0, 1.0)) && !wide.minds(&cube(20.0, 0.4)));
+        assert!(wide.minds(&cube(12.0, 0.1)) && !wide.minds(&cube(30.0, 1.0)));
+        let mut lamp = cube(20.0, 0.4);
         lamp.glow = [1.0; 3];
         assert!(wide.minds(&lamp));
     }

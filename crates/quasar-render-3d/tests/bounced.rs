@@ -364,14 +364,14 @@ fn light_bounces_far_away() {
     let long = |at, size| slab(&cube, at, size, gray);
     let hall = Place {
         things: vec![
-            long([0.0, -0.5, 0.0], [31.0, 1.0, 14.0]),
-            long([0.0, 8.5, 0.0], [31.0, 1.0, 14.0]),
-            long([0.0, 4.0, -6.5], [31.0, 10.0, 1.0]),
-            long([0.0, 4.0, 6.5], [31.0, 10.0, 1.0]),
-            long([-15.5, 4.0, 0.0], [1.0, 10.0, 14.0]),
-            long([15.5, 4.0, 0.0], [1.0, 10.0, 14.0]),
+            long([0.0, -0.5, 0.0], [25.0, 1.0, 14.0]),
+            long([0.0, 8.5, 0.0], [25.0, 1.0, 14.0]),
+            long([0.0, 4.0, -6.5], [25.0, 10.0, 1.0]),
+            long([0.0, 4.0, 6.5], [25.0, 10.0, 1.0]),
+            long([-12.0, 4.0, 0.0], [1.0, 10.0, 14.0]),
+            long([12.0, 4.0, 0.0], [1.0, 10.0, 14.0]),
         ],
-        lights: (-3..4)
+        lights: (-2..3)
             .map(|i| lamp([i as f32 * 4.0, 4.0, 0.0], 3.0))
             .collect(),
     };
@@ -379,11 +379,11 @@ fn light_bounces_far_away() {
     let mut along = |wider: u32, place: &Place| {
         let grid = BounceGrid {
             wider,
-            ..around(Vec3::Y * 4.0, [11, 11, 11])
+            ..around(Vec3::Y * 4.0, [13, 11, 11])
         };
         let mut light = BouncedLightRenderer::new(&lab.gpu).unwrap();
         lab.rest(&mut light, &grid, place);
-        let along = [0.0, 6.0, 12.0].map(|x| {
+        let along = [0.0, 6.0, 9.0].map(|x| {
             let from = [Vec3::new(x, 3.0, 0.0), Vec3::NEG_Y];
             lab.on(&light, &place.things[0], from, [1.9; 2])[0]
         });

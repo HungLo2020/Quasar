@@ -992,10 +992,12 @@ pub fn property_rows(
                 return;
             }
         }
+        // Part of a picture, unlike the size of a box.
+        let rect = key == "area" && value.as_array().is_some_and(|a| a.len() == 4);
         let mut push = |v: PropertyValue| {
             let mut r = PropertyRow::new(path.clone(), label.clone(), v);
             r.depth = depth;
-            r.letters = matches!(key, "area").then(|| "xywh".to_owned());
+            r.letters = rect.then(|| "xywh".to_owned());
             out.push(r);
         };
         match value {

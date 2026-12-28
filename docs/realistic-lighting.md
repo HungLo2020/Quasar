@@ -197,8 +197,8 @@ spacing to fit.
 
 Around the camera, the grid is 24 points wide: 48 units with the default spacing.
 Outside it there is only the even light of the sky, also inside buildings. `wider`
-adds grids with as many points three times as far apart, one around the other. With
-`"wider": 2` light bounces up to 216 units away.
+adds grids with as many points twice as far apart, one around the other. With
+`"wider": 2` light bounces up to 96 units away in every direction.
 
 Far away the light has less detail, and things smaller than a quarter of the spacing
 there don't count, unless they glow. Rooms still need three points across, so a small

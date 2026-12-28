@@ -208,7 +208,7 @@ pub struct BouncedLight {
     /// high.
     pub area: [f32; 3],
     /// How many wider grids lie around it, from 0 to 3. Each has as many
-    /// points, three times as far apart, so that light also bounces further
+    /// points, twice as far apart, so that light also bounces further
     /// away, in less detail. Each needs about as much memory as the first.
     pub wider: u32,
 }

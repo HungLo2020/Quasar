@@ -1240,6 +1240,19 @@ fn a_games_fields_are_not_taken_for_the_engines() {
     assert_eq!(shows("Tower"), ["Model", "Tint"]);
 }
 
+/// Part of a picture has a width and a height; the size of a box is x, y and z.
+#[test]
+fn areas_say_what_their_numbers_are() {
+    let value = json!({"area": [0.0, 0.0, 8.0, 8.0], "inside": {"area": [4.0, 3.0, 4.0]}});
+    let rows =
+        quasar_editor::workbench::property_rows(&quasar_editor::OpenSchema, "n", "C", &value);
+    let letters: Vec<_> = (rows.into_iter())
+        .filter(|r| r.label == "Area")
+        .map(|r| r.letters)
+        .collect();
+    assert_eq!(letters, [Some("xywh".to_owned()), None]);
+}
+
 /// A form does what the menu does: the assets it moves show at once.
 #[test]
 fn an_asset_renamed_in_a_form_shows_at_once() {
