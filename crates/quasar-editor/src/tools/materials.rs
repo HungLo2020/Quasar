@@ -75,7 +75,7 @@ const FIELDS: &[(&str, &[Field])] = &[
         ("cutout", "Cut out", "leaves out what is less opaque than this: 0.5 for leaves and fences"),
     ]),
     ("Shader", &[
-        ("shader", "Shader", "a shader of your own (.wgsl) that changes how it looks in each place"),
+        ("shader", "Shader", "a shader of your own (.wgsl, or a graph: .shader.json) that changes how it looks in each place"),
         ("parameters", "Settings", "settings and pictures of the shader, by name; null takes one back to what it usually is"),
     ]),
 ];

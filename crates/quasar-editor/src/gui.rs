@@ -27,6 +27,7 @@ use vulkanic_gal::CommandBuffer;
 mod app;
 mod art;
 mod input;
+mod look;
 mod shot;
 mod view;
 pub use app::{GuiError, WindowOptions, run};

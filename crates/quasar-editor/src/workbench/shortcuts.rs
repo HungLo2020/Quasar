@@ -203,6 +203,9 @@ impl Workbench {
             self.run(editor, Command::Maximize);
             return;
         }
+        if !typing && self.blocks_chord(editor, &chord) {
+            return;
+        }
         let own = match chord.as_str() {
             "f2" => Some(Command::Rename),
             "ctrl+c" => Some(Command::Copy),

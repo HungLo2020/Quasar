@@ -60,6 +60,7 @@ nav:
       - 3D scenes: rendering-3d.md
       - Realistic materials and light: realistic-lighting.md
       - Shaders for materials: material-shaders.md
+      - Material graphs: material-graphs.md
       - 2D scenes: rendering-2d.md
       - Particles: particles.md
       - The renderer: render-graph.md

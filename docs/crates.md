@@ -38,6 +38,7 @@ so use a git dependency and pin a
 | [`quasar-frame`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-frame) | GPU setup, window surfaces, offscreen rendering and GPU timing | [3D renderer library](render-3d-library.md) |
 | [`quasar-render-2d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-2d) | Batched sprites, shapes, text, palettes and 2D lights | [2D scenes](rendering-2d.md) |
 | [`quasar-render-3d`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-render-3d) | Meshes, PBR materials, lights, shadows, particles and post-processing | [3D renderer library](render-3d-library.md) |
+| [`quasar-shader-graph`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-shader-graph) | Shaders for materials made of nodes, as WGSL | [Material graphs](material-graphs.md) |
 | [`quasar-particles`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-particles) | Particle effect definitions and simulation | [Particles](particles.md) |
 | [`quasar-text`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text) | Fonts, text shaping, layout and glyph atlases | [Text](text.md) |
 | [`quasar-ui`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ui) | Retained UI: layout, widgets, focus, themes, docking, localization | [UI library](ui.md) |

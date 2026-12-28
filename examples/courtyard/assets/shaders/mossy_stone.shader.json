@@ -1,0 +1,29 @@
+{
+  "parameters": {
+    "moss": 1,
+    "moss_color": [0.3, 0.4, 0.14],
+    "reaches": 1.6
+  },
+  "nodes": {
+    "amount": {"kind": "multiply", "inputs": {"a": "damp", "b": "parameters.moss"}, "at": [570, 0]},
+    "bumps": {"kind": "bumps", "inputs": {"height": "fluff"}, "at": [1330, 0]},
+    "color": {"kind": "mix", "inputs": {"a": "material.color", "b": "shade", "share": "patches.share"}, "at": [1330, 75]},
+    "damp": {"kind": "maximum", "inputs": {"a": "foot", "b": "top"}, "at": [380, 0]},
+    "fluff": {"kind": "multiply", "inputs": {"a": "grain", "b": "thick"}, "at": [1140, 0]},
+    "foot": {"kind": "one_minus", "inputs": {"value": "height"}, "at": [190, 0]},
+    "grain": {"kind": "layered_noise", "inputs": {"at": "in.position", "scale": 28}, "at": [760, 0]},
+    "green": {"kind": "color", "inputs": {"color": "parameters.moss_color"}, "at": [950, 0]},
+    "height": {"kind": "divide", "inputs": {"a": "in.position.y", "b": "parameters.reaches"}, "at": [0, 0]},
+    "light": {"kind": "add", "inputs": {"a": "grain", "b": 0.4}, "at": [950, 58]},
+    "patches": {"kind": "shaders/patches.shader.json", "inputs": {"amount": "amount", "size": 2.2}, "at": [760, 75]},
+    "rough": {"kind": "mix", "inputs": {"a": "material.roughness", "b": 1, "share": "patches.share"}, "at": [1330, 167]},
+    "shade": {"kind": "multiply", "inputs": {"a": "green", "b": "light"}, "at": [1140, 75]},
+    "thick": {"kind": "multiply", "inputs": {"a": "patches.share", "b": 0.03}, "at": [950, 133]},
+    "top": {"kind": "smooth_step", "inputs": {"high": 0.9, "low": 0.5, "value": "in.normal.y"}, "at": [190, 58]}
+  },
+  "surface": {
+    "color": "color",
+    "normal": "bumps",
+    "roughness": "rough"
+  }
+}

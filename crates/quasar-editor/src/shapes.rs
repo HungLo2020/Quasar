@@ -183,7 +183,7 @@ impl Shapes {
         names(&self.clips, (root, path), read)
     }
 
-    /// The shader of materials at `path`, or what is wrong with it.
+    /// The shader of materials at `path`, WGSL or a graph, or what is wrong with it.
     #[cfg(feature = "gui")]
     pub fn shader(
         &self,
@@ -192,7 +192,8 @@ impl Shapes {
     ) -> Result<quasar_render_3d::MaterialShader, String> {
         let mut all = self.shaders.lock().unwrap_or_else(|e| e.into_inner());
         let found = all.get(files, path, |files, path| {
-            let text = files.read_text(path).map_err(|e| e.message().to_owned())?;
+            let mut read = |path: &str| files.read_text(path).map_err(|e| e.message().to_owned());
+            let text = quasar_shader_graph::source_of(path, &mut read)?;
             quasar_render_3d::MaterialShader::new(&text).map_err(|e| e.to_string())
         });
         found.content.clone()

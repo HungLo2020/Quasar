@@ -42,6 +42,7 @@ use std::collections::BTreeMap;
 
 mod add;
 mod assets;
+mod blocks;
 mod branches;
 mod command;
 mod copies;
@@ -56,6 +57,7 @@ mod plugin_panel;
 pub(crate) mod shortcuts;
 mod theme;
 mod timeline;
+pub(crate) use blocks::WIRES_KIND;
 mod toolbar;
 mod tree;
 mod viewport;
@@ -78,8 +80,10 @@ pub use layout::{
 };
 pub use palette::palette_matches;
 use panels::{PanelState, build_panel};
-pub use plugin_panel::IMAGE_BASE;
+#[cfg(feature = "gui")]
+pub(crate) use plugin_panel::Look;
 use plugin_panel::{Film, field_request, plugin_items};
+pub use plugin_panel::{IMAGE_BASE, LOOK_IMAGE};
 pub use shortcuts::normalize_chord;
 use shortcuts::{SHORTCUTS, strip_keys};
 pub use theme::{THEMES, editor_theme, editor_theme_named};
@@ -242,10 +246,16 @@ struct Parts {
     films: Vec<Film>,
     /// The timeline of a plugin's panel.
     lanes: Option<timeline::Lanes>,
+    /// The blocks of a plugin's panel.
+    board: Option<blocks::Board>,
+    /// The ball with a shader in a plugin's panel.
+    look: Option<plugin_panel::Look>,
     /// The tree of a plugin's panel.
     branches: Option<branches::Branches>,
     /// How wide the panel is that is being built, in units.
     width: f32,
+    /// How high it is.
+    height: f32,
 }
 
 impl Parts {
@@ -277,6 +287,9 @@ pub struct Workbench {
     revealed: Vec<String>,
     /// The mouse button is down, or came up in this frame.
     pressed: bool,
+    /// Blocks in a plugin's panel are what was pressed last: keys such as
+    /// Delete are about them.
+    at_blocks: bool,
     /// The node whose new name is being typed.
     renaming: Option<String>,
     /// The list of things to add, while it is open.
@@ -400,6 +413,7 @@ impl Workbench {
             tree_scroll: 0,
             revealed: Vec::new(),
             pressed: false,
+            at_blocks: false,
             renaming: None,
             adding: None,
             form: None,
@@ -510,6 +524,7 @@ impl Workbench {
             Some(Drag::Rows(drag)) if drag.active() => return CursorHint::Grabbing,
             Some(
                 Drag::Keys(_)
+                | Drag::Blocks(_)
                 | Drag::Branch(_)
                 | Drag::Rows(_)
                 | Drag::Asset { .. }
@@ -1040,6 +1055,9 @@ impl Workbench {
         {
             film.shown.hash(&mut h);
         }
+        let floats = self.floats.iter().map(|f| &f.parts);
+        let looks = std::iter::once(&self.parts).chain(floats);
+        let look_moves = looks.filter_map(|p| p.look.as_ref()).any(|l| l.moves);
         // Animated tool drawing (such as animated tiles) changes with time.
         let now = crate::plugin::preview_ms();
         // So do particles and sprites, which play in the scene that is being edited.
@@ -1049,7 +1067,7 @@ impl Workbench {
             _ => moving(editor),
         };
         self.moves.set(Some((revision, moves)));
-        if moves {
+        if moves || look_moves {
             (now / 33).hash(&mut h);
         }
         for tool in &editor.plugins().tools {
@@ -1151,6 +1169,11 @@ impl Workbench {
             input
         };
         self.pressed = input.primary_down || input.primary_released;
+        let presses = [input.secondary.pressed, input.middle.pressed];
+        if input.primary_pressed || presses.contains(&true) {
+            // Until the event for it says otherwise.
+            self.at_blocks = false;
+        }
         let field = self.ui.focused();
         let frame = self
             .ui
@@ -1257,6 +1280,9 @@ impl Workbench {
         }
         let used = self.inspector_event(editor, event) || self.form_event(editor, event);
         if used || self.lanes_event(editor, event) || self.branches_event(editor, event) {
+            return;
+        }
+        if self.blocks_event(editor, event) {
             return;
         }
         let p = &self.parts;
@@ -1657,6 +1683,7 @@ impl Workbench {
             return;
         }
         parts.width = content_rect.width / self.scale - pad.left - pad.right - 10.0;
+        parts.height = content_rect.height / self.scale - pad.top - pad.bottom;
         build_panel(
             ui,
             content,

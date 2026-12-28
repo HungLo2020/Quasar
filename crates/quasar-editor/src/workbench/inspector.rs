@@ -273,7 +273,7 @@ impl Workbench {
     /// written one has replaced it already.
     pub(super) fn settle_property(&mut self, editor: &mut Editor) {
         let held = self.picking.as_ref().is_some_and(|p| p.held)
-            || matches!(self.drag, Some(Drag::Keys(_)))
+            || matches!(self.drag, Some(Drag::Keys(_) | Drag::Blocks(_)))
             || self.parts.grids.iter().any(PropertyGrid::is_dragging);
         if !held && editor.session().is_trying() {
             let _ = editor.session_mut().try_out(None);
@@ -933,7 +933,7 @@ pub(super) fn file_fits(address: &str, path: &str) -> bool {
     let sound = || ends(&[".ogg", ".wav", ".mp3", ".flac"]);
     match name {
         _ if field.contains("parameters.") && known => is_picture(path),
-        "shader" if known => ends(&[".wgsl"]),
+        "shader" if known => ends(&[".wgsl", ".shader.json"]),
         // Only a component's may be a sheet.
         "image" => is_picture(path) || (component != name && low.ends_with(crate::assets::SHEET)),
         "texture" | "picture" => is_picture(path),

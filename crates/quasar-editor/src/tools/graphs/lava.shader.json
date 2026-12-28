@@ -1,0 +1,21 @@
+{
+  "parameters": {
+    "glow_color": [1, 0.3, 0.03],
+    "size": 2.5,
+    "speed": 0.15
+  },
+  "nodes": {
+    "cracks": {"kind": "smooth_step", "inputs": {"high": 0.56, "low": 0.46, "value": "stone"}, "at": [570, 0]},
+    "drift": {"kind": "multiply", "inputs": {"a": "in.time", "b": "parameters.speed"}, "at": [0, 0]},
+    "glow": {"kind": "multiply", "inputs": {"a": "hot", "b": "strong"}, "at": [950, 40]},
+    "hot": {"kind": "color", "inputs": {"color": "parameters.glow_color"}, "at": [760, 140]},
+    "place": {"kind": "add", "inputs": {"a": "in.own_position", "b": "drift"}, "at": [190, 0]},
+    "stone": {"kind": "layered_noise", "inputs": {"at": "place", "scale": "parameters.size"}, "at": [380, 0]},
+    "strong": {"kind": "multiply", "inputs": {"a": "cracks", "b": 2.5}, "at": [760, 0]}
+  },
+  "surface": {
+    "color": [0.02, 0.015, 0.01],
+    "glow": "glow",
+    "roughness": 0.9
+  }
+}

@@ -121,11 +121,14 @@ impl Editor {
                     }
                     Placeable::Sound => Some(("Sound", json!({"file": path}))),
                     Placeable::Particles => Some(("Particles", json!({"file": path}))),
-                    Placeable::Material => {
+                    Placeable::Material | Placeable::Shader => {
                         if !self.schema.known("Material") {
                             return Err(format!("this game has no Material for '{path}'"));
                         }
-                        material = Some(json!({"file": path}));
+                        material = Some(match kind {
+                            Placeable::Shader => json!({"shader": path}),
+                            _ => json!({"file": path}),
+                        });
                         // White, to show the material as it is.
                         Some((
                             "Mesh",

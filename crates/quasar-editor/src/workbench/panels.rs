@@ -20,7 +20,7 @@ pub(super) struct PanelState<'a> {
 
 /// A column that fills `parent` and scrolls. It keeps its place while the UI
 /// is rebuilt with the same `key`.
-fn scroll_panel(ui: &mut Ui, parent: NodeId, key: &str) -> NodeId {
+pub(super) fn scroll_panel(ui: &mut Ui, parent: NodeId, key: &str) -> NodeId {
     let panel = Widget::Panel {
         layout: PanelLayout::Stack {
             direction: StackDirection::Vertical,
@@ -81,6 +81,12 @@ pub(super) fn build_panel(
         _ => match editor.plugins().panel(panel) {
             Some(p) => {
                 let items = (p.build)(editor);
+                // Blocks take the height that there is, so nothing scrolls.
+                let fills = |item: &PanelItem| matches!(item, PanelItem::Blocks { .. });
+                if items.iter().any(fills) {
+                    plugin_items(ui, content, &items, parts, cmd, row);
+                    return;
+                }
                 // Plugin panels (a tile palette...) can be taller than
                 // their dock: they scroll.
                 let scroll = scroll_panel(ui, content, &format!("scroll:{panel}"));

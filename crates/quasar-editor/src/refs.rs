@@ -8,7 +8,7 @@
 //! component's words are never taken for a path. Paths are relative to the asset root, with `/`
 //! separators. Renaming a folder renames every path under it.
 //!
-//! Sprite sheets, materials, particle effects and model files ([`NAMING`])
+//! Sprite sheets, materials, material graphs, particle effects and model files ([`NAMING`])
 //! name others the same way. Other files that name assets, such as tile maps and a game's
 //! own data, are not looked at.
 use crate::command::EditCommand;
@@ -188,11 +188,12 @@ pub fn rename_commands(scene: &Scene, from: &str, to: &str) -> Vec<EditCommand> 
 
 /// The ends of the asset files, besides scenes, whose references are found
 /// and renamed.
-pub const NAMING: [&str; 4] = [
+pub const NAMING: [&str; 5] = [
     ".sprites.json",
     ".material.json",
     ".particles.json",
     ".model.json",
+    ".shader.json",
 ];
 
 /// Every reference to `asset` in the text of an asset file ([`NAMING`]).

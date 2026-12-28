@@ -204,6 +204,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-nav
                     cargo test --locked -p quasar-nav --all-features
                     cargo test --locked -p quasar-decide
+                    cargo test --locked -p quasar-shader-graph
                     cargo test --locked -p quasar-ui
                     cargo test --locked -p quasar-ui --no-default-features
                     cargo test --locked -p quasar-ui --all-features

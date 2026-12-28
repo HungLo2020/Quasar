@@ -54,6 +54,8 @@ pub struct ViewportFrame<'a> {
     pub ui: Option<&'a UiMove>,
     /// What a drag that sizes a sprite makes of it so far.
     pub size: Option<&'a FlatSize>,
+    /// The seconds of game time to show, for something that moves by itself.
+    pub time: Option<f64>,
     /// It is for a picture: wait for everything that is still loading.
     pub wait: bool,
 }
@@ -733,6 +735,12 @@ impl GameViewport {
             return Default::default();
         };
         let world = app.world_mut();
+        if let (Some(time), Some(mut clock)) = (
+            frame.time,
+            world.get_resource_mut::<quasar_runtime::Clock>(),
+        ) {
+            clock.set_elapsed(std::time::Duration::from_secs_f64(time.max(0.0)));
+        }
         Self::write_globals(world, frame.world, frame.editor.bones());
         let watched = frame.editor.animated().iter();
         let watched = watched.filter_map(|(id, since)| {

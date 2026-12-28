@@ -1,0 +1,12 @@
+{
+  "parameters": {
+    "color": [0.8, 0.3, 0.15]
+  },
+  "nodes": {
+    "paint": {"kind": "color", "inputs": {"color": "parameters.color"}, "at": [0, 0]}
+  },
+  "surface": {
+    "color": "paint",
+    "roughness": 0.5
+  }
+}

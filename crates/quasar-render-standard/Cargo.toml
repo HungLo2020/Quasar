@@ -50,6 +50,7 @@ quasar-render-3d = { workspace = true, features = ["model-assets", "visibility"]
 quasar-render-graph = { workspace = true, features = ["runtime"] }
 quasar-render-voxel = { workspace = true, optional = true }
 quasar-runtime.workspace = true
+quasar-shader-graph.workspace = true
 quasar-systems = { workspace = true, features = ["models", "property-clips", "sprites", "ui"] }
 quasar-text.workspace = true
 quasar-tilemap = { path = "../quasar-tilemap", default-features = false, optional = true }

@@ -43,6 +43,9 @@ world.spawn((
 ));
 ```
 
+To put a shader together from blocks instead of writing it, use a
+[material graph](material-graphs.md).
+
 Shaders also work in [material files](realistic-lighting.md#material-files) and on
 models. The running game reads a shader again within a second of a change.
 

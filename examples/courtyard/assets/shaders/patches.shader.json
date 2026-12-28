@@ -1,0 +1,15 @@
+{
+  "inputs": {
+    "amount": 0.5,
+    "size": 2
+  },
+  "nodes": {
+    "edge": {"kind": "mix", "inputs": {"a": 0.8, "b": 0.2, "share": "inputs.amount"}, "at": [0, 0]},
+    "inside": {"kind": "add", "inputs": {"a": "edge", "b": 0.12}, "at": [190, 0]},
+    "share": {"kind": "smooth_step", "inputs": {"high": "inside", "low": "edge", "value": "spots"}, "at": [380, 0]},
+    "spots": {"kind": "layered_noise", "inputs": {"at": "in.position", "scale": "inputs.size"}, "at": [190, 75]}
+  },
+  "outputs": {
+    "share": "share"
+  }
+}

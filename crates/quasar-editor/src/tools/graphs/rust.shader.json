@@ -1,0 +1,26 @@
+{
+  "parameters": {
+    "amount": 0.5,
+    "metal_color": [0.62, 0.63, 0.65],
+    "rust_color": [0.5, 0.22, 0.08]
+  },
+  "nodes": {
+    "bare": {"kind": "color", "inputs": {"color": "parameters.metal_color"}, "at": [380, 0]},
+    "bumps": {"kind": "bumps", "inputs": {"height": "height"}, "at": [570, 320]},
+    "color": {"kind": "mix", "inputs": {"a": "bare", "b": "rusty", "share": "where"}, "at": [570, 0]},
+    "edge": {"kind": "one_minus", "inputs": {"value": "parameters.amount"}, "at": [0, 160]},
+    "height": {"kind": "multiply", "inputs": {"a": "where", "b": 0.01}, "at": [380, 320]},
+    "inside": {"kind": "add", "inputs": {"a": "edge", "b": 0.08}, "at": [0, 240]},
+    "metal": {"kind": "one_minus", "inputs": {"value": "where"}, "at": [570, 100]},
+    "rough": {"kind": "mix", "inputs": {"a": 0.3, "b": 0.95, "share": "where"}, "at": [570, 190]},
+    "rusty": {"kind": "color", "inputs": {"color": "parameters.rust_color"}, "at": [380, 80]},
+    "spots": {"kind": "layered_noise", "inputs": {"scale": 3}, "at": [0, 0]},
+    "where": {"kind": "smooth_step", "inputs": {"high": "inside", "low": "edge", "value": "spots"}, "at": [190, 60]}
+  },
+  "surface": {
+    "color": "color",
+    "metal": "metal",
+    "normal": "bumps",
+    "roughness": "rough"
+  }
+}

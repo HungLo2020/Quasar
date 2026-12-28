@@ -67,6 +67,8 @@ pub(super) enum Drag {
     },
     /// What is in a timeline.
     Keys(timeline::KeyDrag),
+    /// Blocks of a plugin's panel, and their wires.
+    Blocks(blocks::BlockDrag),
     /// A row of a tree in a plugin's panel.
     Branch(branches::BranchDrag),
     /// A row of the scene tree, and with it the selection.
@@ -486,6 +488,7 @@ impl Workbench {
             } => self.continue_box(editor, input.primary_down, start, p, additive),
             Drag::Rows(drag) => self.continue_rows(editor, input.primary_down, p, drag),
             Drag::Keys(drag) => self.continue_keys(editor, input.primary_down, p, drag),
+            Drag::Blocks(drag) => self.continue_blocks(editor, input, p, drag),
             Drag::Branch(drag) => self.continue_branch(editor, input.primary_down, p, drag),
             Drag::Asset {
                 index,

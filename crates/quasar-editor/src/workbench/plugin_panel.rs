@@ -1,6 +1,15 @@
 //! The panels of plugins.
 use super::*;
 
+/// A [`PanelItem::Look`] on screen.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Look {
+    pub(crate) text: String,
+    pub(crate) suffix: &'static str,
+    pub(crate) moves: bool,
+    pub(crate) size: [f32; 2],
+}
+
 /// A [`PanelItem::Film`] on screen.
 pub(super) struct Film {
     pub(super) node: NodeId,
@@ -121,6 +130,33 @@ pub(super) fn plugin_items(
             PanelItem::Timeline(item) => {
                 let width = parts.width;
                 timeline::build(ui, parent, item, parts, cmd, width);
+            }
+            PanelItem::Blocks { blocks, beside } => {
+                let beside = &mut |ui: &mut Ui, at: NodeId, parts: &mut Parts| {
+                    plugin_items(ui, at, beside, parts, cmd, row);
+                };
+                blocks::build(ui, parent, blocks, parts, row, beside);
+            }
+            PanelItem::Look {
+                text,
+                suffix,
+                moves,
+                size,
+            } => {
+                let image = Widget::Image {
+                    image: LOOK_IMAGE,
+                    source: None,
+                    size: Vec2::new(size[0], size[1]),
+                    tint: Color::WHITE,
+                };
+                let node = add(ui, parent, image, fixed(size[0], size[1]));
+                parts.named.push(("look".into(), node));
+                parts.look = Some(Look {
+                    text: text.clone(),
+                    suffix,
+                    moves: *moves,
+                    size: *size,
+                });
             }
         }
     }
@@ -276,6 +312,9 @@ pub(super) fn field_request(
     Some(request)
 }
 
+/// The image that a [`PanelItem::Look`] shows.
+pub const LOOK_IMAGE: u64 = 0x4c4f_4f4b; // "LOOK"
+
 /// Image IDs of plugin panel pictures start here.
 pub const IMAGE_BASE: u64 = 0x494d_0000_0000; // "IM"
 
@@ -298,7 +337,7 @@ fn item_height(item: &PanelItem, row: f32) -> f32 {
             };
             size[1] + 2.0 * TILE_EDGE + text
         }
-        PanelItem::Film { size, .. } => size[1],
+        PanelItem::Film { size, .. } | PanelItem::Look { size, .. } => size[1],
         PanelItem::Timeline(item) => timeline::height(item),
         PanelItem::Tree(item) => row * item.rows.len() as f32,
         PanelItem::Row(children) => children
@@ -310,6 +349,16 @@ fn item_height(item: &PanelItem, row: f32) -> f32 {
 }
 
 impl Workbench {
+    /// The shader that a panel of the main window or of the floating one
+    /// `float` shows on a ball.
+    pub(crate) fn look(&self, float: Option<u32>) -> Option<&Look> {
+        let parts = match float {
+            None => &self.parts,
+            Some(id) => &self.floats.iter().find(|f| f.id == id)?.parts,
+        };
+        parts.look.as_ref()
+    }
+
     /// Image IDs and files of the pictures plugin panels show.
     pub fn images(&self) -> Vec<(u64, std::path::PathBuf)> {
         let mut out = self.parts.images.clone();

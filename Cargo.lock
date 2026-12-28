@@ -4050,6 +4050,7 @@ dependencies = [
  "quasar-replicate",
  "quasar-runtime",
  "quasar-scene",
+ "quasar-shader-graph",
  "quasar-sim",
  "quasar-spatial",
  "quasar-storage",
@@ -4260,6 +4261,7 @@ dependencies = [
  "quasar-render-standard",
  "quasar-runtime",
  "quasar-scene",
+ "quasar-shader-graph",
  "quasar-storage",
  "quasar-syntax",
  "quasar-systems",
@@ -4549,6 +4551,7 @@ dependencies = [
  "quasar-render-graph",
  "quasar-render-voxel",
  "quasar-runtime",
+ "quasar-shader-graph",
  "quasar-systems",
  "quasar-text",
  "quasar-tilemap",
@@ -4614,6 +4617,14 @@ dependencies = [
  "quasar-reflect",
  "quasar-runtime",
  "quasar-tools",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "quasar-shader-graph"
+version = "0.2.173"
+dependencies = [
  "serde",
  "serde_json",
 ]

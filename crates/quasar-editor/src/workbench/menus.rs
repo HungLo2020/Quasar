@@ -276,6 +276,7 @@ const NEW_ASSETS: &[(&str, &str, &str)] = &[
     ),
     ("material.new", "New material…", "new.material.json"),
     ("shader.new", "New shader…", "new.wgsl"),
+    ("graph.new", "New material graph…", "new.shader.json"),
     ("timeline.new", "New clips…", "new.clips.json"),
     ("tree.new", "New behaviour tree…", "new.tree.json"),
 ];

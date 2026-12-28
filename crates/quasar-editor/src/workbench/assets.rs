@@ -69,18 +69,28 @@ pub(super) fn asset_items(browser: &AssetBrowser, folder: &str) -> Vec<AssetItem
     folders
 }
 
-/// The edit that makes `id` of the material `file`: if that is a material,
-/// and the node is a mesh.
+/// The edit that makes `id` of the material `file`: if that is a material
+/// or a shader, and the node is a mesh.
 fn made_of(editor: &Editor, id: &str, file: &str) -> Option<EditorAction> {
     let node = editor.scene().node(id)?;
-    let fits = Placeable::of(file) == Some(Placeable::Material);
-    (fits && node.components.contains_key("Mesh")).then(|| {
-        EditorAction::Edit(EditCommand::SetComponent {
+    node.components.get("Mesh")?;
+    let edit = match Placeable::of(file)? {
+        // The rest of the material stays.
+        Placeable::Shader if node.components.contains_key("Material") => EditCommand::SetField {
+            address: format!("{id}:Material.shader"),
+            value: json!(file),
+        },
+        kind => EditCommand::SetComponent {
             id: id.to_owned(),
             component: "Material".into(),
-            value: json!({ "file": file }),
-        })
-    })
+            value: match kind {
+                Placeable::Material => json!({ "file": file }),
+                Placeable::Shader => json!({ "shader": file }),
+                _ => return None,
+            },
+        },
+    };
+    Some(EditorAction::Edit(edit))
 }
 
 /// How large the tile of an asset is.

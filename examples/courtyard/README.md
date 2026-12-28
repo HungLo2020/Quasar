@@ -61,6 +61,10 @@ What to look at:
   and draws the pattern on it; the two banners only have other parameters.
   [embers.wgsl](assets/shaders/embers.wgsl) makes a plain ball glow. In the editor,
   select `banner_west` and press **Edit shader**.
+* **Moss.** [mossy_stone.shader.json](assets/shaders/mossy_stone.shader.json) is a
+  [material graph](../../docs/material-graphs.md): moss grows at the foot of the walls
+  and on what faces up. Double-click it in Assets to see its blocks. One of them is
+  another graph, [patches.shader.json](assets/shaders/patches.shader.json).
 
 What is a file and what is code:
 
@@ -79,5 +83,6 @@ cargo test -p courtyard -- --include-ignored     # also draws it, on a GPU
 
 Guides: [Animation](../../docs/animation.md), [Pathfinding](../../docs/nav.md),
 [Behaviour trees](../../docs/behaviour-trees.md),
-[Shaders for materials](../../docs/material-shaders.md). All examples:
+[Shaders for materials](../../docs/material-shaders.md),
+[Material graphs](../../docs/material-graphs.md). All examples:
 [docs/examples.md](../../docs/examples.md).

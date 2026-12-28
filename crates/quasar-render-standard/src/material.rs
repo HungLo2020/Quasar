@@ -225,7 +225,8 @@ impl Materials {
             return;
         }
         let found = self.shaders.get(&self.root, &m.shader, |files, path| {
-            let text = files.read_text(path).map_err(|e| e.message().to_owned())?;
+            let mut read = |path: &str| files.read_text(path).map_err(|e| e.message().to_owned());
+            let text = quasar_shader_graph::source_of(path, &mut read)?;
             let shader = MaterialShader::new(&text).map_err(|e| e.to_string())?;
             shader.compile(gpu).map_err(|e| e.to_string())
         });

@@ -148,7 +148,7 @@ impl Lanes {
     }
 }
 
-fn with(request: &ActionRequest, args: Value) -> ActionRequest {
+pub(super) fn with(request: &ActionRequest, args: Value) -> ActionRequest {
     let mut request = request.clone();
     if let (Some(all), Value::Object(args)) = (request.args.as_object_mut(), args) {
         all.extend(args);
@@ -156,7 +156,7 @@ fn with(request: &ActionRequest, args: Value) -> ActionRequest {
     request
 }
 
-fn place(x: f32, y: f32, w: f32, h: f32) -> LayoutItem {
+pub(super) fn place(x: f32, y: f32, w: f32, h: f32) -> LayoutItem {
     fixed(w, h).with_offset(Vec2::new(x, y))
 }
 

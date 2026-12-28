@@ -39,6 +39,9 @@ pub enum Placeable {
     Particles,
     /// A material (`.material.json`): a ball with a `Material`.
     Material,
+    /// A shader (`.wgsl`, `.shader.json`): a ball with a `Material` that uses
+    /// it.
+    Shader,
 }
 
 impl Placeable {
@@ -61,6 +64,8 @@ impl Placeable {
             Some(Self::Sound)
         } else if path.ends_with(".material.json") {
             Some(Self::Material)
+        } else if path.ends_with(".wgsl") || path.ends_with(".shader.json") {
+            Some(Self::Shader)
         } else {
             None
         }

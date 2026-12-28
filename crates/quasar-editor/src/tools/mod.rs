@@ -8,6 +8,7 @@
 //! | `tools` | `particles::ParticlesPlugin` | particle effects (`.particles.json`): what they look like and how they move |
 //! | `tools` | `materials::MaterialsPlugin` | materials that many things share (`.material.json`): color, metal, roughness, bumps, glow |
 //! | `gui` | `shaders::ShadersPlugin` | shaders for materials (`.wgsl`): new ones from examples, and what is wrong with one |
+//! | `gui` | `graphs::GraphsPlugin` | material graphs (`.shader.json`): shaders for materials made of blocks and wires |
 //! | `tools` | `clips::ClipsPlugin` | watching the animations of models while editing |
 //! | `content` | `content::ContentPlugin` | the game's own tables (`quasar_systems::content`): lists and changes them, places kinds |
 //! | `voxel` | `voxel::VoxelPlugin` | block worlds (`VoxelWorld`) and `quasar-voxel-world` structures (`.structure.json`): place, remove, fill, sculpt, copy, stamp |
@@ -30,6 +31,8 @@ pub mod clips;
 pub mod content;
 #[cfg(any(feature = "tools", feature = "animation"))]
 pub(crate) mod fields;
+#[cfg(feature = "gui")]
+pub mod graphs;
 #[cfg(feature = "tools")]
 pub mod materials;
 #[cfg(feature = "navigation")]
@@ -81,6 +84,8 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
         editor.add_plugin(materials::MaterialsPlugin)?;
         #[cfg(feature = "gui")]
         editor.add_plugin(shaders::ShadersPlugin)?;
+        #[cfg(feature = "gui")]
+        editor.add_plugin(graphs::GraphsPlugin)?;
     }
     #[cfg(feature = "sound")]
     editor.add_plugin(sounds::SoundsPlugin)?;

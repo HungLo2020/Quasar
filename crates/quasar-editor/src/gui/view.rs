@@ -126,6 +126,7 @@ pub struct WorkbenchView {
     thumbs: BTreeMap<u64, Option<quasar_render_2d::TextureId>>,
     /// Pictures of models, prefabs and other things made for the panel.
     pictures: crate::asset_pictures::AssetPictures,
+    look: super::look::LookPicture,
     /// Full-size image files (viewport images and panel pictures).
     images: ImageFiles,
     icons: Icons,
@@ -194,6 +195,7 @@ impl WorkbenchView {
             scene: None,
             thumbs: BTreeMap::new(),
             pictures: Default::default(),
+            look: Default::default(),
             images: ImageFiles::default(),
             icons: Icons::default(),
             labels,
@@ -298,19 +300,22 @@ impl WorkbenchView {
             true => bench.drawn_thumbnails(),
             false => Vec::new(),
         };
-        (self.pictures.draw(&mut host, editor, &wanted)).unwrap_or_default()
+        let mut commands = (self.pictures.draw(&mut host, editor, &wanted)).unwrap_or_default();
+        commands.extend((self.look.draw(&mut host, editor, bench.look(float))).unwrap_or_default());
+        commands
     }
 
     /// Lets the Assets panel show models and other things, drawn by the
     /// game's renderer: for a floating window, which has no viewport.
     /// [`Self::set_content`] does it too.
     pub fn set_pictures(&mut self, factory: Option<crate::scene_view::RendererFactory>) {
+        self.look.set_factory(factory.clone());
         self.pictures.set_factory(factory);
     }
 
     /// Whether pictures for the Assets panel are still being drawn.
     pub fn draws_pictures(&self) -> bool {
-        self.pictures.is_working()
+        self.pictures.is_working() || self.look.is_loading()
     }
 
     pub fn set_painter(&mut self, painter: Option<Box<dyn ViewportPainter>>) {
@@ -442,6 +447,7 @@ impl WorkbenchView {
                 world: &world,
                 ui: bench.ui_preview(),
                 size: bench.size_preview(),
+                time: None,
                 wait: self.still,
             };
             // Without a game renderer the target only holds the solids,
@@ -548,7 +554,7 @@ impl WorkbenchView {
             commands.extend(self.render_scene(gpu, bench, editor, &solids));
             let loading = |l: &SceneLayer| l.renderer.as_ref().is_some_and(|r| r.is_loading());
             bench.set_loading(
-                self.pictures.is_working()
+                self.draws_pictures()
                     || self.bones_moved
                     || self.scene.as_ref().is_some_and(loading),
             );
@@ -635,7 +641,16 @@ impl WorkbenchView {
             icons: &mut self.icons,
             text: self.labels.as_mut(),
         };
+        let wires = bench.wires(float);
         self.ui.draw_with(&mut canvas, ui, |canvas, command| {
+            if let PaintCommand::Custom { kind, .. } = command
+                && *kind == crate::workbench::WIRES_KIND
+            {
+                for (points, color) in &wires {
+                    canvas.polyline(points, 2.0, rgba(*color));
+                }
+                return;
+            }
             if let PaintCommand::Custom { kind, .. } = command
                 && (*kind == crate::code_panel::CODE_KIND || *kind == crate::code_panel::TERM_KIND)
             {
@@ -750,6 +765,7 @@ impl WorkbenchView {
     /// Frees the game renderer's GPU resources (before the device goes).
     pub fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
         (self.pictures).release(gpu, &mut self.state, &mut self.textures)?;
+        (self.look).release(gpu, &mut self.state, &mut self.textures)?;
         self.release_scene(gpu)
     }
 }

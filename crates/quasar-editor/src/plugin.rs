@@ -115,6 +115,91 @@ pub enum PanelItem {
     Timeline(Box<Timeline>),
     /// Rows that lie in each other, and can be dragged to another place.
     Tree(Box<PanelTree>),
+    /// Blocks with wires between them. It fills the panel's height, and
+    /// `beside` stands right of it.
+    Blocks {
+        blocks: Box<Blocks>,
+        beside: Vec<PanelItem>,
+    },
+    /// A ball with a shader, drawn by the game's renderer.
+    Look {
+        /// The shader, which needn't be a file. While it is empty, the one
+        /// before stays.
+        text: String,
+        /// What the text is: `.wgsl` or `.shader.json`.
+        suffix: &'static str,
+        /// It changes with the time.
+        moves: bool,
+        size: [f32; 2],
+    },
+}
+
+/// See [`PanelItem::Blocks`]. The requests get the arguments that are named
+/// with them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Blocks {
+    pub blocks: Vec<PanelBlock>,
+    pub wires: Vec<BlockWire>,
+    /// The place in the upper left corner, and how large everything is.
+    /// `None` shows all blocks.
+    pub view: Option<([f32; 2], f32)>,
+    /// A press on a block or on none, or a box around some: `nodes` with their
+    /// names, and whether to `add` them.
+    pub select: ActionRequest,
+    /// The selected blocks were dragged: `by` so much. It is tried out
+    /// meanwhile ([`ActionInfo::trial`](crate::ActionInfo::trial)).
+    pub shift: ActionRequest,
+    /// A wire was dragged `from` an output (`block` or `block.part`) to the
+    /// `input` of a `node`. `off` is the `node.input` that it was taken from.
+    pub link: ActionRequest,
+    /// A wire was taken off an `input` of a `node` and let go.
+    pub unlink: ActionRequest,
+    /// What a double-click opens a form for. When a wire is let go where there
+    /// is no block, with where it comes `from`.
+    pub add: ActionRequest,
+    /// The view was moved, to `at` and `zoom`; or `place` is where the next
+    /// block goes.
+    pub look: ActionRequest,
+    /// The Delete key.
+    pub remove: ActionRequest,
+    /// Ctrl+D.
+    pub duplicate: ActionRequest,
+}
+
+/// A block of [`Blocks`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PanelBlock {
+    /// What requests call it.
+    pub name: String,
+    pub title: String,
+    pub color: crate::view::Rgba,
+    pub at: [f32; 2],
+    pub size: [f32; 2],
+    pub on: bool,
+    /// Shows it as one with a mistake.
+    pub wrong: bool,
+    /// It can be dragged.
+    pub moves: bool,
+    pub inputs: Vec<BlockPort>,
+    pub outputs: Vec<BlockPort>,
+}
+
+/// An input or an output of a [`PanelBlock`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BlockPort {
+    /// What requests call it. The only output of a block may have none.
+    pub name: String,
+    pub label: String,
+    /// Shown beside the label, such as the value that is there.
+    pub note: String,
+    pub color: crate::view::Rgba,
+}
+
+/// A line from an output to an input: the names of the blocks and their ports.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockWire {
+    pub from: (String, String),
+    pub to: (String, String),
 }
 
 /// See [`PanelItem::Tree`]. The requests get the arguments that are named with

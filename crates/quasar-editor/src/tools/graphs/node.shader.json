@@ -1,0 +1,14 @@
+{
+  "inputs": {
+    "amount": 0.5,
+    "size": 4
+  },
+  "nodes": {
+    "edge": {"kind": "one_minus", "inputs": {"value": "inputs.amount"}, "at": [0, 100]},
+    "spots": {"kind": "layered_noise", "inputs": {"scale": "inputs.size"}, "at": [0, 0]},
+    "where": {"kind": "step", "inputs": {"edge": "edge", "value": "spots"}, "at": [190, 0]}
+  },
+  "outputs": {
+    "spots": "where"
+  }
+}

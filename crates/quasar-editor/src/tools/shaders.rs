@@ -90,10 +90,14 @@ pub fn about(editor: &Editor, path: &str) -> Vec<PanelItem> {
         }
         items.push(PanelItem::text(format!("{path}: {problem}")));
     }
-    items.push(PanelItem::button(
-        "Edit shader",
-        ActionRequest::new("code.open", args),
-    ));
+    let (label, open) = match path.ends_with(super::graphs::SUFFIX) {
+        true => (
+            "Edit graph",
+            ActionRequest::new("doc.open", json!({ "path": path })),
+        ),
+        false => ("Edit shader", ActionRequest::new("code.open", args)),
+    };
+    items.push(PanelItem::button(label, open));
     items
 }
 
@@ -107,20 +111,31 @@ pub fn file_of(editor: &Editor, path: &str) -> String {
 }
 
 fn new_shader(editor: &mut Editor, args: &Value) -> Result<Value, String> {
+    new_file(editor, args, EXAMPLES, SUFFIX)
+}
+
+/// Writes the shader `path`, which ends with `suffix`, from one of the
+/// `examples` (`like`), for the material of a `node` if it is given.
+pub(super) fn new_file(
+    editor: &mut Editor,
+    args: &Value,
+    examples: &[(&str, &str)],
+    suffix: &str,
+) -> Result<Value, String> {
     let text = |key: &str| args.get(key).and_then(Value::as_str);
     let path = text("path").ok_or("give the 'path' of the new shader")?;
     let mut path = crate::docs::clean_path(path)?;
-    if !path.ends_with(SUFFIX) {
-        path += SUFFIX;
+    if !path.ends_with(suffix) {
+        path += suffix;
     }
     let file = editor.assets_root().join(&path);
     if file.exists() {
         return Err(format!("{path} is there already"));
     }
     let like = text("like").filter(|l| !l.is_empty()).unwrap_or("plain");
-    let known = EXAMPLES.iter().find(|(name, _)| *name == like);
+    let known = examples.iter().find(|(name, _)| *name == like);
     let (_, source) = known.ok_or_else(|| {
-        let names: Vec<_> = EXAMPLES.iter().map(|(name, _)| *name).collect();
+        let names: Vec<_> = examples.iter().map(|(name, _)| *name).collect();
         format!("no example '{like}': there are {}", names.join(", "))
     })?;
     let mut edits = Vec::new();

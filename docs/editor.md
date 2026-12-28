@@ -346,7 +346,9 @@ inspector hides them.
 
 **New shader…** makes a [shader for materials](material-shaders.md). Name it in the
 `shader` field of a material, and its parameters appear below. The viewport follows
-while you edit the shader in the Code panel.
+while you edit the shader in the Code panel. **New material graph…** makes one from
+blocks and wires in the [Graph panel](material-graphs.md) instead. Drop either on an
+object to use it.
 
 ### Animations of models
 

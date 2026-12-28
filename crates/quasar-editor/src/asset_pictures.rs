@@ -24,9 +24,9 @@ use vulkanic_gal::CommandBuffer;
 /// How large a picture is in the Assets panel.
 pub const SIZE: (f32, f32) = (76.0, 64.0);
 /// Behind what is in the picture, for a renderer that leaves it open.
-const BACKGROUND: [u8; 4] = [41, 46, 56, 255];
+pub(crate) const BACKGROUND: [u8; 4] = [41, 46, 56, 255];
 /// The node of the asset, and the space around it.
-const NODE: &str = "it";
+pub(crate) const NODE: &str = "it";
 const ROOM: f32 = 1.08;
 /// After so many frames a picture stays as it is, loaded or not.
 const MOST_FRAMES: u32 = 600;
@@ -42,6 +42,7 @@ pub fn is_drawn(path: &str) -> bool {
             Placeable::Model
                 | Placeable::Scene
                 | Placeable::Material
+                | Placeable::Shader
                 | Placeable::Sheet
                 | Placeable::TileMap
         )
@@ -203,7 +204,7 @@ impl AssetPictures {
                 }
                 None => changed(),
             };
-            let Some((camera, at)) = self.pose(editor, path) else {
+            let Some((camera, at)) = pose(&mut self.studio, editor, path, SIZE) else {
                 // It keeps the name of its kind.
                 host.ui.remove_texture(*id);
                 let picture = Picture {
@@ -244,88 +245,6 @@ impl AssetPictures {
         Ok(None)
     }
 
-    /// Puts the asset at `path` in the studio. Gives the camera to look at
-    /// it with, and where it stands (`None` if only the renderer knows how
-    /// large it is). `None` for what has nothing to see.
-    fn pose(&mut self, editor: &Editor, path: &str) -> Option<(CameraState, Option<Xform>)> {
-        let kind = Placeable::of(path)?;
-        let assets = editor.assets();
-        let mut flat = matches!(kind, Placeable::Sheet | Placeable::TileMap);
-        if kind == Placeable::Scene {
-            flat = prefab_is_flat(assets, path)?;
-        }
-        let studio = match &mut self.studio {
-            Some(studio) => studio,
-            none => {
-                let schema = editor.schema().clone();
-                none.insert(
-                    Editor::new(Scene::new("asset pictures"), schema, editor.assets_root()).ok()?,
-                )
-            }
-        };
-        let mut perform = |action: &str, args| studio.perform(ActionRequest::new(action, args));
-        for node in [NODE, "camera", "light", "fill", "sky", "lighting"] {
-            let _ = perform("node.delete", json!({"ids": [node]}));
-        }
-        // A place of its own, for `Job::at` to stand in for.
-        let args = json!({"path": path, "id": NODE, "at": [0, 0, 0]});
-        perform("asset.instance", args).ok()?;
-        // Its own parts of the scene; a game without one does without it.
-        let mut put = |id: &str, component: &str, value, turn: [f32; 4]| {
-            for command in [
-                json!({"op": "add_node", "id": id}),
-                json!({"op": "set_component", "id": id, "component": "Transform",
-                    "value": {"rotation": turn}}),
-                json!({"op": "set_component", "id": id, "component": component,
-                    "value": value}),
-            ] {
-                let _ = perform("edit", command);
-            }
-        };
-        // Only for its background and the light in the shadows.
-        let camera = json!({"clear_color": [0.16, 0.18, 0.22, 1.0], "ambient": [0.42, 0.43, 0.46]});
-        put("camera", "Camera", camera, [0.0, 0.0, 0.0, 1.0]);
-        if !flat {
-            // From the left, and a weak one so that the other side is not
-            // all dark.
-            put("light", "Light", json!({}), [-0.430, -0.135, -0.065, 0.890]);
-            let fill = json!({"intensity": 0.4, "shadows": false});
-            put("fill", "Light", fill, [-0.058, 0.809, 0.081, 0.579]);
-        }
-        // Something for metal to mirror.
-        if kind == Placeable::Material {
-            for node in ["sky", "lighting"] {
-                let _ = perform("node.add", json!({"kind": node, "id": node}));
-            }
-        }
-        let mode = if flat {
-            ViewMode::TwoD
-        } else {
-            ViewMode::ThreeD
-        };
-        let camera = CameraState {
-            mode,
-            fov: 0.5,
-            pitch: 0.4,
-            height: 2.0,
-            ..CameraState::default()
-        };
-        let node = studio.scene().node(NODE)?;
-        let parts = studio.shapes().of(assets, node, &Xform::IDENTITY);
-        match crate::shapes::bounds(&parts) {
-            Some(bounds) => {
-                let at = fitted(bounds, flat)?;
-                let corners = parts
-                    .iter()
-                    .flat_map(|p| p.corners())
-                    .map(|c| at.apply(c))
-                    .collect::<Vec<_>>();
-                Some((framed(camera, &corners), Some(at)))
-            }
-            None => flat.then_some((camera, None)),
-        }
-    }
-
     /// Draws the picture that is being made, once.
     fn go_on(&mut self, host: &mut Host<'_>) -> GraphicsResult<Vec<CommandBuffer>> {
         let (Some(job), Some(renderer), Some(studio)) =
@@ -343,6 +262,7 @@ impl AssetPictures {
             world: &world,
             ui: None,
             size: None,
+            time: None,
             wait: host.wait,
         };
         let target = job.target.target();
@@ -358,7 +278,7 @@ impl AssetPictures {
             match measured(&renderer.flat()) {
                 Some((at, corners)) => {
                     job.at = at;
-                    job.camera = framed(job.camera, &corners);
+                    job.camera = framed(job.camera, &corners, SIZE);
                     return Ok(commands);
                 }
                 None => seen = false,
@@ -383,6 +303,93 @@ impl AssetPictures {
             old.release(host.state, host.textures)?;
         }
         Ok(commands)
+    }
+}
+
+/// Puts the asset at `path` in the studio, for a picture of this size. Gives
+/// the camera to look at it with, and where it stands (`None` if only the renderer knows how
+/// large it is). `None` for what has nothing to see.
+pub(crate) fn pose(
+    studio: &mut Option<Editor>,
+    editor: &Editor,
+    path: &str,
+    size: (f32, f32),
+) -> Option<(CameraState, Option<Xform>)> {
+    let kind = Placeable::of(path)?;
+    let assets = editor.assets();
+    let mut flat = matches!(kind, Placeable::Sheet | Placeable::TileMap);
+    if kind == Placeable::Scene {
+        flat = prefab_is_flat(assets, path)?;
+    }
+    let studio = match studio {
+        Some(studio) => studio,
+        none => {
+            let schema = editor.schema().clone();
+            none.insert(
+                Editor::new(Scene::new("asset pictures"), schema, editor.assets_root()).ok()?,
+            )
+        }
+    };
+    let mut perform = |action: &str, args| studio.perform(ActionRequest::new(action, args));
+    for node in [NODE, "camera", "light", "fill", "sky", "lighting"] {
+        let _ = perform("node.delete", json!({"ids": [node]}));
+    }
+    // A place of its own, for `Job::at` to stand in for.
+    let args = json!({"path": path, "id": NODE, "at": [0, 0, 0]});
+    perform("asset.instance", args).ok()?;
+    // Its own parts of the scene; a game without one does without it.
+    let mut put = |id: &str, component: &str, value, turn: [f32; 4]| {
+        for command in [
+            json!({"op": "add_node", "id": id}),
+            json!({"op": "set_component", "id": id, "component": "Transform",
+                "value": {"rotation": turn}}),
+            json!({"op": "set_component", "id": id, "component": component,
+                "value": value}),
+        ] {
+            let _ = perform("edit", command);
+        }
+    };
+    // Only for its background and the light in the shadows.
+    let camera = json!({"clear_color": [0.16, 0.18, 0.22, 1.0], "ambient": [0.42, 0.43, 0.46]});
+    put("camera", "Camera", camera, [0.0, 0.0, 0.0, 1.0]);
+    if !flat {
+        // From the left, and a weak one so that the other side is not
+        // all dark.
+        put("light", "Light", json!({}), [-0.430, -0.135, -0.065, 0.890]);
+        let fill = json!({"intensity": 0.4, "shadows": false});
+        put("fill", "Light", fill, [-0.058, 0.809, 0.081, 0.579]);
+    }
+    // Something for metal to mirror.
+    if matches!(kind, Placeable::Material | Placeable::Shader) {
+        for node in ["sky", "lighting"] {
+            let _ = perform("node.add", json!({"kind": node, "id": node}));
+        }
+    }
+    let mode = if flat {
+        ViewMode::TwoD
+    } else {
+        ViewMode::ThreeD
+    };
+    let camera = CameraState {
+        mode,
+        fov: 0.5,
+        pitch: 0.4,
+        height: 2.0,
+        ..CameraState::default()
+    };
+    let node = studio.scene().node(NODE)?;
+    let parts = studio.shapes().of(assets, node, &Xform::IDENTITY);
+    match crate::shapes::bounds(&parts) {
+        Some(bounds) => {
+            let at = fitted(bounds, flat)?;
+            let corners = parts
+                .iter()
+                .flat_map(|p| p.corners())
+                .map(|c| at.apply(c))
+                .collect::<Vec<_>>();
+            Some((framed(camera, &corners, size), Some(at)))
+        }
+        None => flat.then_some((camera, None)),
     }
 }
 
@@ -421,15 +428,15 @@ fn fitted((low, high): ([f32; 3], [f32; 3]), flat: bool) -> Option<Xform> {
 }
 
 /// `camera` so near that `corners` just fit.
-fn framed(mut camera: CameraState, corners: &[[f32; 3]]) -> CameraState {
-    let rect = Rect::new(0.0, 0.0, SIZE.0, SIZE.1);
+fn framed(mut camera: CameraState, corners: &[[f32; 3]], size: (f32, f32)) -> CameraState {
+    let rect = Rect::new(0.0, 0.0, size.0, size.1);
     // Nearer, the front grows faster than the back: a few rounds.
     for _ in 0..6 {
         let view = ViewCamera::new(&camera, rect);
         let part = corners.iter().filter_map(|c| view.project(*c));
         let part = part.map(|[x, y]| {
-            let x = (x / SIZE.0 - 0.5).abs() * 2.0;
-            x.max((y / SIZE.1 - 0.5).abs() * 2.0)
+            let x = (x / size.0 - 0.5).abs() * 2.0;
+            x.max((y / size.1 - 0.5).abs() * 2.0)
         });
         let filled = part.fold(0.0, f32::max) * ROOM;
         if filled > 0.0 {
@@ -472,7 +479,7 @@ mod tests {
                     mode,
                     ..CameraState::default()
                 };
-                let camera = framed(camera, &corners);
+                let camera = framed(camera, &corners, SIZE);
                 let view = ViewCamera::new(&camera, Rect::new(0.0, 0.0, SIZE.0, SIZE.1));
                 let filled = (corners.iter())
                     .map(|c| view.project(*c).expect("in front"))

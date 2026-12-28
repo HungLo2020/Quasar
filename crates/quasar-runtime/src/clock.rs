@@ -177,6 +177,11 @@ impl Clock {
         self.sim_time
     }
 
+    /// Goes on from this simulated time, as when a saved game is loaded.
+    pub fn set_elapsed(&mut self, elapsed: Duration) {
+        self.sim_time = elapsed;
+    }
+
     /// Fraction into the next tick, for interpolated rendering.
     pub fn interpolation(&self) -> f64 {
         self.interpolation

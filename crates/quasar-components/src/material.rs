@@ -56,7 +56,7 @@ pub struct Material {
     /// How much it bends light, as the index of refraction: 1.33 for water,
     /// 1.5 for glass, 2.4 for diamond. More also mirrors more.
     pub refraction: f32,
-    /// A shader of your own (`.wgsl` in the asset folder) that changes all of
+    /// A shader of your own (`.wgsl`, or a graph, `.shader.json`) that changes all of
     /// the above in each place, or moves its corners: a flag, lava, a shield.
     /// See the guide on shaders for materials.
     pub shader: String,
@@ -152,7 +152,7 @@ impl Material {
         }
     }
 
-    /// A shader of your own, a `.wgsl` in the asset folder.
+    /// A shader of your own, a `.wgsl` or a graph (`.shader.json`).
     pub fn shader(path: impl Into<String>) -> Self {
         Self {
             shader: path.into(),

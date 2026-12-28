@@ -1,0 +1,24 @@
+{
+  "parameters": {
+    "color": [0.7, 0.1, 0.1],
+    "speed": 0.5,
+    "sway": 0.1
+  },
+  "nodes": {
+    "far": {"kind": "multiply", "inputs": {"a": "waves", "b": "parameters.sway"}, "at": [570, 0]},
+    "moved": {"kind": "add", "inputs": {"a": "in.own_position", "b": "out"}, "at": [950, 0]},
+    "out": {"kind": "multiply", "inputs": {"a": "in.own_normal", "b": "far"}, "at": [760, 0]},
+    "paint": {"kind": "color", "inputs": {"color": "parameters.color"}, "at": [760, 120]},
+    "phase": {"kind": "subtract", "inputs": {"a": "in.own_position.x", "b": "run"}, "at": [190, 0]},
+    "run": {"kind": "multiply", "inputs": {"a": "in.time", "b": "parameters.speed"}, "at": [0, 0]},
+    "waves": {"kind": "wave", "inputs": {"value": "phase"}, "at": [380, 0]}
+  },
+  "surface": {
+    "color": "paint",
+    "roughness": 0.9
+  },
+  "shape": {
+    "position": "moved"
+  },
+  "reach": 0.5
+}

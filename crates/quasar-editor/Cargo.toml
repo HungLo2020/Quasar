@@ -95,6 +95,7 @@ gui = [
     "dep:quasar-render-graph",
     "quasar-render-graph/runtime",
     "dep:quasar-render-3d",
+    "dep:quasar-shader-graph",
     "dep:quasar-components",
     "dep:quasar-math",
 ]
@@ -133,6 +134,7 @@ quasar-render-2d = { workspace = true, optional = true, features = ["gpu", "vulk
 vulkanic-gal = { workspace = true, optional = true, features = ["vulkan"] }
 quasar-render-graph = { workspace = true, optional = true }
 quasar-render-3d = { workspace = true, optional = true, features = ["native"] }
+quasar-shader-graph = { workspace = true, optional = true }
 quasar-components = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
 quasar-tilemap = { workspace = true, optional = true }
@@ -177,6 +179,10 @@ required-features = ["navigation"]
 [[test]]
 name = "trees"
 required-features = ["behaviour-trees", "gui"]
+
+[[test]]
+name = "graphs"
+required-features = ["gui"]
 
 [[test]]
 name = "terrain"
