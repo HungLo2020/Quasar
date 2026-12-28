@@ -61,26 +61,76 @@ impl Game {
     }
 }
 
+/// Both the blend and motion matching, which M changes between.
 #[test]
 fn the_clips_carry_the_hero_as_fast_as_the_keys_ask() {
+    for matching in [false, true] {
+        let mut game = Game::new("guard");
+        let world = game.0.world_mut();
+        let mut cameras = world.query::<&mut ChaseCamera>();
+        cameras.single_mut(world).unwrap().turn = Some(180.0);
+        if matching {
+            game.play("tap KeyM");
+        }
+        game.play("press KeyW");
+        game.seconds(1.0);
+        let mut speeds = Vec::new();
+        for keys in ["release KeyW", "press KeyW", "press ShiftLeft"] {
+            game.play(keys);
+            game.seconds(0.9);
+            let before = game.hero().1.translation;
+            game.seconds(0.7);
+            speeds.push((game.hero().1.translation - before) / 0.7);
+        }
+        // Away from the camera, which looks towards +Z.
+        let close = |speed: Vec3, to: f32| speed.distance(Vec3::Z * to) < 0.15 * to.max(0.5);
+        assert!(close(speeds[0], 0.0), "{matching}: {speeds:?}");
+        assert!(close(speeds[1], 1.5), "{matching}: {speeds:?}");
+        assert!(close(speeds[2], 4.5), "{matching}: {speeds:?}");
+    }
+}
+
+/// How fast feet slide on the ground in a turn, and where the hero looks after
+/// it.
+fn turn(matching: bool) -> (f32, Vec3) {
     let mut game = Game::new("guard");
     let world = game.0.world_mut();
     let mut cameras = world.query::<&mut ChaseCamera>();
     cameras.single_mut(world).unwrap().turn = Some(180.0);
-    game.play("press KeyW");
-    game.seconds(1.0);
-    let mut speeds = Vec::new();
-    for keys in ["release KeyW", "press KeyW", "press ShiftLeft"] {
-        game.play(keys);
-        game.seconds(0.7);
-        let before = game.hero().1.translation;
-        game.seconds(0.7);
-        speeds.push((game.hero().1.translation - before).length() / 0.7);
+    if matching {
+        game.play("tap KeyM");
     }
-    let close = |speed: f32, to: f32| (speed - to).abs() < 0.15 * to.max(0.5);
-    assert!(close(speeds[0], 0.0), "{speeds:?}");
-    assert!(close(speeds[1], 1.5), "{speeds:?}");
-    assert!(close(speeds[2], 4.5), "{speeds:?}");
+    game.play("press KeyW");
+    game.seconds(2.0);
+    game.play("release KeyW");
+    game.play("press KeyD");
+    let tick = game.0.world().resource::<Clock>().step_duration();
+    let tick = tick.as_secs_f32();
+    let mut slid = Vec::new();
+    let mut before: Option<[Vec3; 2]> = None;
+    for _ in 0..(1.5 / tick) as u32 {
+        game.ticks(1);
+        let feet = ["Foot.L", "Foot.R"].map(|bone| game.bone(bone));
+        for (foot, before) in feet.iter().zip(before.unwrap_or(feet)) {
+            if foot.y.max(before.y) < 0.105 {
+                slid.push((*foot - before).with_y(0.0).length() / tick);
+            }
+        }
+        before = Some(feet);
+    }
+    let mean = slid.iter().sum::<f32>() / slid.len() as f32;
+    (mean, game.hero().1.rotation * Vec3::Z)
+}
+
+#[test]
+fn feet_slide_less_with_motion_matching() {
+    let (blended, one) = turn(false);
+    let (matched, other) = turn(true);
+    assert!(matched < blended * 0.8, "{matched} and {blended} m/s");
+    // To the right of the camera.
+    for ahead in [one, other] {
+        assert!(ahead.distance(Vec3::NEG_X) < 0.15, "{ahead}");
+    }
 }
 
 #[test]

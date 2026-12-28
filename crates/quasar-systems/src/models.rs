@@ -6,10 +6,10 @@
 //! Animations move on with the ticks, also on a server that draws nothing,
 //! and are drawn between the last two like everything else that moves.
 use quasar_animation::model::{ModelFile, ModelRig, SharedClips, clip_from_model};
-use quasar_animation::{BoneStep, SkeletonClip, SkeletonPose};
+use quasar_animation::{BoneStep, MotionIndex, MotionMatching, SkeletonClip, SkeletonPose};
 use quasar_assets::model::{MODEL_FILE, Model3D};
 use quasar_assets::{AssetCache, AssetFiles, Handle, ReadAhead, Seen};
-use quasar_components::animator::Animator;
+use quasar_components::animator::{Animator, FindClips};
 use quasar_components::multiplayer::{Mine, Replica};
 use quasar_components::physics::Character;
 use quasar_components::render::{
@@ -41,7 +41,15 @@ pub struct SceneModel {
     skin_bounds: Option<([f32; 3], [f32; 3])>,
     /// How far the skin reaches from the joints that move it.
     skin_reach: f32,
+    /// What motion matching looked at, the latest last.
+    moments: Mutex<Vec<Looked>>,
 }
+
+/// A way to choose from a model's clips, and what came out of it.
+type Looked = (
+    (MotionMatching, RootMotion),
+    Result<Arc<MotionIndex>, String>,
+);
 
 /// What changes the pose of a model besides its clips.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -105,6 +113,7 @@ impl SceneModel {
             clips,
             skin_bounds: None,
             skin_reach: 0.0,
+            moments: Mutex::default(),
         };
         model.skin_reach = model.reach();
         model.skin_bounds = model.room();
@@ -257,6 +266,40 @@ impl SceneModel {
             });
         }
         blended.unwrap_or_else(|| rig.skeleton().rest_pose())
+    }
+
+    /// Every moment of the clips that `how` names, for motion matching.
+    /// `motion` says what carries the model along in them. It looks at them
+    /// once, which takes a moment for minutes of clips.
+    pub fn moments(
+        &self,
+        how: &MotionMatching,
+        motion: &RootMotion,
+    ) -> Result<Arc<MotionIndex>, String> {
+        /// A tool that changes a number makes many of them.
+        const KEPT: usize = 8;
+        let mut known = self.moments.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, found)) = known.iter().find(|((h, m), _)| h == how && m == motion) {
+            return found.clone();
+        }
+        let found = self.look_at(how, motion).map(Arc::new);
+        if known.len() >= KEPT {
+            known.drain(..1);
+        }
+        known.push(((how.clone(), motion.clone()), found.clone()));
+        found
+    }
+
+    fn look_at(&self, how: &MotionMatching, motion: &RootMotion) -> Result<MotionIndex, String> {
+        let rig = self.rig.as_ref().ok_or("the model has no bones")?;
+        let find = |name: &String| {
+            let clip = self.clips.iter().find(|c| c.name() == name);
+            clip.ok_or_else(|| format!("the model has no clip called {name:?}"))
+        };
+        let clips = how.clips.iter().map(find).collect::<Result<Vec<_>, _>>()?;
+        let carries = clips.iter().find_map(|c| self.carries(rig, c, motion));
+        let carries = carries.ok_or("no bone carries the model along in its clips")?;
+        MotionIndex::new(rig.skeleton(), &clips, carries, how).map_err(|e| e.to_string())
     }
 
     /// What `clip` moves the whole model by, if it does.
@@ -437,26 +480,59 @@ fn read(files: &AssetFiles, path: &str) -> Result<SceneModel, String> {
     SceneModel::new(model, &shared, about.clip_error)
 }
 
+/// The clips of a model for an [`AnimationState`].
+#[derive(Clone, Copy)]
+struct ClipsOf<'a> {
+    model: Option<&'a SceneModel>,
+    motion: Option<&'a RootMotion>,
+}
+
+impl ClipsOf<'_> {
+    fn look(&self, how: &MotionMatching) -> Option<Result<Arc<MotionIndex>, String>> {
+        let without = || "motion matching needs a RootMotion beside its Animation".to_owned();
+        let motion = self.motion.ok_or_else(without);
+        self.model.map(|model| model.moments(how, motion?))
+    }
+}
+
+impl FindClips for ClipsOf<'_> {
+    fn length(&self, clip: &str) -> Option<f32> {
+        self.model?.duration(clip)
+    }
+
+    fn moments(&self, how: &MotionMatching) -> Option<Arc<MotionIndex>> {
+        self.look(how)?.ok()
+    }
+}
+
 /// Where `animation` is after it was watched for `seconds`, for a tool.
 fn watched_for(
-    model: &SceneModel,
+    clips: ClipsOf<'_>,
     animation: &Animation,
     animator: Option<&Animator>,
     mut seconds: f32,
 ) -> AnimationState {
     /// How long a clip that doesn't loop rests before it starts over.
     const PAUSE: f32 = 0.7;
-    let length = |clip: &str| model.duration(clip);
+    /// How long motion matching is shown before it starts over, and in which
+    /// steps.
+    const SHOWN: (f32, f32) = (10.0, 1.0 / 30.0);
     let mut animation = animation.clone();
     animation.playing = true;
-    if !animation.looping
+    let mut state = AnimationState::default();
+    if animator.is_some_and(|a| a.matching(&animation.clip).is_some()) {
+        seconds %= SHOWN.0;
+        while seconds > SHOWN.1 {
+            state.advance(&animation, SHOWN.1, animator, clips);
+            seconds -= SHOWN.1;
+        }
+    } else if !animation.looping
         && animation.speed != 0.0
-        && let Some(length) = length(&animation.clip)
+        && let Some(length) = clips.length(&animation.clip)
     {
         seconds %= length / animation.speed.abs() + PAUSE;
     }
-    let mut state = AnimationState::default();
-    state.advance(&animation, seconds, animator, length);
+    state.advance(&animation, seconds, animator, clips);
     state
 }
 
@@ -752,13 +828,17 @@ fn shown(
 ) -> AnimationState {
     let preview = world.get_resource::<PreviewAnimations>();
     let animator = world.get::<Animator>(entity);
+    let clips = ClipsOf {
+        model: Some(model),
+        motion: world.get(entity),
+    };
     if let Some(seconds) = preview.and_then(|p| p.0.get(&entity)) {
-        watched_for(model, animation, animator, *seconds)
+        watched_for(clips, animation, animator, *seconds)
     } else if state.duration > 0.0 {
         state.before(ahead)
     } else {
         // Not started (an editor's scene): its first pose.
-        watched_for(model, animation, animator, 0.0)
+        watched_for(clips, animation, animator, 0.0)
     }
 }
 /// `Extract`: puts everything that is [`OnBone`] where its bone is drawn.
@@ -826,14 +906,15 @@ fn animate(
         &mut AnimationState,
         Option<&mut AnimationLayers>,
         Option<&AnimationEvents>,
-        Option<&Animator>,
+        (Option<&Animator>, Option<&RootMotion>),
     )>,
     mut events: MessageWriter<AnimationEvent>,
     mut printed: Local<HashSet<(Entity, String)>>,
 ) {
     let seconds = clock.step_duration().as_secs_f32();
     let mut told = Vec::new();
-    for (entity, mesh, animation, mut state, mut layers, marks, animator) in &mut entities {
+    for (entity, mesh, animation, mut state, mut layers, marks, (animator, motion)) in &mut entities
+    {
         let Shape::Model(path) = &mesh.shape else {
             continue;
         };
@@ -846,10 +927,13 @@ fn animate(
                 None
             }
         };
-        let duration = |clip: &str| model.as_ref().and_then(|m| m.duration(clip));
-        state.advance(animation, seconds, animator, duration);
+        let clips = ClipsOf {
+            model: model.as_deref(),
+            motion,
+        };
+        state.advance(animation, seconds, animator, clips);
         if let Some(layers) = &mut layers {
-            for bone in state.advance_layers(layers, seconds, animator, duration) {
+            for bone in state.advance_layers(layers, seconds, animator, clips) {
                 layers.stop(&bone);
             }
         }
@@ -858,6 +942,13 @@ fn animate(
             if model.data.node_index(bone).is_none() && printed.insert((entity, bone.clone())) {
                 eprintln!("AnimationLayers: {path} has no bone called {bone:?}");
             }
+        }
+        let how = animator.and_then(|a| a.matching(&state.clip));
+        if let Some(how) = how.filter(|_| state.matched.is_empty())
+            && let Some(Err(e)) = clips.look(how)
+            && printed.insert((entity, e.clone()))
+        {
+            eprintln!("Animator: {path}: {:?}: {e}", state.clip);
         }
         let Some(marks) = marks else { continue };
         let first = model.clips().next().map_or("", |(name, _)| name);

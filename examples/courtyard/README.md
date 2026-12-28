@@ -15,6 +15,7 @@ cargo run --release -p courtyard-editor          # the same yard in the editor
 | Q, held | keep looking ahead and walk sideways or backwards |
 | E, near the lever at the gate | open and shut the gate |
 | X | go limp, and get up again |
+| M | change between the blend and motion matching |
 
 `--from` starts at the `stairs`, the `lever` or the `guard`.
 
@@ -22,6 +23,9 @@ What to look at:
 
 * **Any speed.** `Animator` mixes standing, walking, running and steps to the
   side along two numbers, `right` and `ahead`. The code only sets those.
+* **Motion matching.** After M, the hero goes from moment to moment of three long
+  clips that also have every start, stop and turn. Watch the feet when you turn
+  around: with the blend they slide more.
 * **Feet that don't slide.** The clips walk by themselves, and `RootMotion`
   moves the `Character` as far as they do.
 * **Feet on the ground.** On the stairs and the loose slabs each foot stands on
@@ -34,7 +38,6 @@ What to look at:
 * **The guard.** Their model has no clips and other bones.
   [guard.model.json](assets/figures/guard.model.json) says which of them match
   the hero's, and they walk and wave with the hero's clips.
-
 * **Falling.** `Ragdoll` in the scene lists the bodies of both figures. X lets
   the hero fall, also in the middle of a run or down the stairs. Run into the
   guard to throw them over.
@@ -42,7 +45,7 @@ What to look at:
 What is a file and what is code:
 
 * [scenes/yard.scene.json](scenes/yard.scene.json): the yard, the figures, their
-  blends and what moves their bones.
+  blends, the motion matching and what moves their bones.
 * [assets](assets): the gate's clips, and the figures and paving, which
   [generate.py](assets/generate.py) makes.
 * [src/lib.rs](src/lib.rs): the keys, the feet, the lever, who falls, and the guard's

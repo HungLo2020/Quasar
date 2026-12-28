@@ -1,13 +1,14 @@
 //! Choosing an entity's [`Animation`] by rules.
 pub use quasar_animation::{
-    Blend, BlendPoint, Compare, Condition, CurrentState, ParameterValue, Parameters, Plays,
-    Transition,
+    Blend, BlendPoint, Compare, Condition, CurrentState, MotionIndex, MotionMatching,
+    ParameterValue, Parameters, Plays, Transition, WantedMotion,
 };
 
 use crate::render::Animation;
 use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Chooses which clip the [`Animation`] beside it plays: states, and rules
 /// that lead from one to another. The game only says what is going on.
@@ -55,6 +56,14 @@ pub struct Animator {
     ///     {"at": [0], "plays": "Idle"}, {"at": [1.5], "plays": "Walk"}, {"at": [5], "plays": "Run"}]}}
     /// ```
     pub blends: BTreeMap<String, Blend>,
+    /// Motion matching, by name: goes from moment to moment of a model's
+    /// clips, to where it fits best to what the parameters ask for. Named like
+    /// a blend. It needs a [`RootMotion`](crate::RootMotion) beside it.
+    ///
+    /// ```json
+    /// "matches": {"move": {"clips": ["Idle", "Walks", "Runs"], "bones": ["Foot.L", "Foot.R"]}}
+    /// ```
+    pub matches: BTreeMap<String, MotionMatching>,
     /// What the conditions and blends ask for.
     pub parameters: Parameters,
 }
@@ -137,6 +146,19 @@ impl Animator {
         self
     }
 
+    /// Chooses moments of clips, for what names `name` as its clip.
+    pub fn with_matching(mut self, name: impl Into<String>, matching: MotionMatching) -> Self {
+        self.matches.insert(name.into(), matching);
+        self
+    }
+
+    /// The motion matching called `name`, if there is no blend with that name.
+    pub fn matching(&self, name: &str) -> Option<&MotionMatching> {
+        self.matches
+            .get(name)
+            .filter(|_| !self.blends.contains_key(name))
+    }
+
     /// Tells the conditions and blends a number, or whether something is so.
     pub fn set(&mut self, parameter: &str, value: impl Into<ParameterValue>) {
         self.parameters.set(parameter, value);
@@ -155,8 +177,10 @@ impl Animator {
         }
         let mut blends = self.blends.iter();
         let wrong = blends.find_map(|(name, b)| Some(format!("{name:?}: {}", b.problem()?)));
-        if wrong.is_some() {
-            return wrong;
+        let mut matches = self.matches.iter();
+        let unfit = || matches.find_map(|(name, m)| Some(format!("{name:?}: {}", m.problem()?)));
+        if let Some(wrong) = wrong.or_else(unfit) {
+            return Some(wrong);
         }
         self.transitions.iter().find_map(|t| {
             let ends = [Some(&t.to), t.from.as_ref()];
@@ -167,6 +191,27 @@ impl Animator {
             (!t.condition.is_valid())
                 .then(|| format!("the condition of the transition to {:?} can't be met", t.to))
         })
+    }
+}
+
+/// Finds the clips of a model for an
+/// [`AnimationState`](crate::render::AnimationState). A function that gives
+/// their lengths is enough for all but motion matching.
+pub trait FindClips {
+    /// How long a clip is in seconds, if it is there.
+    fn length(&self, clip: &str) -> Option<f32>;
+
+    /// Every moment of the clips that `how` names. Without it, the first of
+    /// them plays.
+    fn moments(&self, how: &MotionMatching) -> Option<Arc<MotionIndex>> {
+        let _ = how;
+        None
+    }
+}
+
+impl<F: Fn(&str) -> Option<f32>> FindClips for F {
+    fn length(&self, clip: &str) -> Option<f32> {
+        self(clip)
     }
 }
 

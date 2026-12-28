@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Makes the two figures: `hero.glb` with its clips, and `guard.glb`, who is
 built differently, whose bones have other names, and who has no clips at all.
-Also draws the paving.
+`takes.glb` has long clips for motion matching. Also draws the paving.
 Needs numpy and Pillow.
 
     python3 assets/generate.py
@@ -32,7 +32,9 @@ def build(height=1.0, wide=1.0, thick=1.0, belly=0.0, arms_down=0.0, head=1.0):
     def joint(name, parent, x, y, z):
         joints[name] = (parent, np.array([x * wide, y, z]) * height)
 
-    joint("Hips", None, 0, 0.98, 0)
+    # On the ground, and goes where the whole figure goes.
+    joint("Root", None, 0, 0, 0)
+    joint("Hips", "Root", 0, 0.98, 0)
     joint("Spine", "Hips", 0, 1.10, 0)
     joint("Chest", "Spine", 0, 1.27, 0)
     joint("Neck", "Chest", 0, 1.49, -0.01)
@@ -275,6 +277,7 @@ class Figure:
         self.joints = joints
         self.turned = {name: np.eye(3) for name in joints}
         self.hips = joints["Hips"][1].copy()
+        self.root = np.zeros(3)
 
     def body(self, hips, spine, chest, head):
         self.turned["Hips"] = hips
@@ -287,7 +290,7 @@ class Figure:
 
     def at(self, name):
         parent, place = self.joints[name]
-        if parent is None:
+        if name == "Hips":
             return self.hips
         return self.at(parent) + self.turned[parent] @ (place - self.joints[parent][1])
 
@@ -382,7 +385,8 @@ def gait(joints, seconds, velocity, planted, lift, bob, low, lean, swing, elbow,
             back = np.cos(2 * np.pi * (phase + (0.0 if side == "L" else 0.5)))
             figure.arm(side, 1.33 - 0.06 * speed / 4, -swing * back * max(fast, 0.35) + 0.05,
                        elbow - 0.25 * swing * back, turn=0.15)
-        figure.hips = figure.hips + velocity * phase * seconds
+        figure.root = velocity * phase * seconds
+        figure.hips = figure.hips + figure.root
         out.append(figure)
     return out
 
@@ -439,6 +443,198 @@ def clips(joints):
     }
 
 
+# Long takes, for motion matching: everything between standing, walking and
+# running, and every turn.
+
+
+class Path:
+    """Where someone goes. Each part takes some seconds and says how fast to
+    go ahead and to the left, and by how many degrees to turn left."""
+
+    STEPS = 4 * RATE
+
+    def __init__(self, parts):
+        wanted, turns = [], []
+        for seconds, ahead, left, turn in parts:
+            steps = round(seconds * self.STEPS)
+            wanted += [[left, ahead]] * steps
+            t = (np.arange(steps) + 0.5) / steps
+            turns += list(np.radians(turn) * 6 * t * (1 - t) / steps)
+        self.seconds = len(wanted) / self.STEPS
+        self.heading = np.cumsum(turns)
+        # Speeds up and slows down softly.
+        speed, now = np.zeros(2), []
+        for to in np.array(wanted, float):
+            off = to - speed
+            most = 7.0 / self.STEPS
+            speed = speed + off * min(1.0, most / max(np.linalg.norm(off), 1e-9))
+            now.append(speed)
+        soft = np.hanning(0.25 * self.STEPS + 2)[1:-1]
+        pad = len(soft)
+        now = np.pad(np.array(now), [(pad, pad), (0, 0)], mode="edge")
+        now = np.stack([np.convolve(now[:, i], soft / soft.sum(), "same") for i in (0, 1)], 1)[pad:-pad]
+        self.speed = now
+        s, c = np.sin(self.heading), np.cos(self.heading)
+        world = np.stack([now[:, 0] * c + now[:, 1] * s, now[:, 1] * c - now[:, 0] * s], 1)
+        self.place = np.cumsum(world, 0) / self.STEPS
+        turning = np.abs(np.gradient(self.heading)) * self.STEPS
+        busy = np.linalg.norm(now, axis=1) + np.minimum(turning * 0.25, 0.8)
+        # Steps begin a little before the body moves.
+        self.busy = np.array([busy[max(i - 12, 0):i + 24].max() for i in range(len(busy))])
+
+    def at(self, values, time):
+        """`values` at a time in seconds."""
+        x = np.clip(time * self.STEPS, 0, len(values) - 1)
+        i = min(int(x), len(values) - 2)
+        return values[i] + (values[i + 1] - values[i]) * (x - i)
+
+    def stands(self):
+        """When each foot is on the ground: from and to, by side."""
+        phase, out = 0.0, {side: [[0.0, None]] for side in SIDES}
+        down = {side: True for side in SIDES}
+        for i, busy in enumerate(self.busy):
+            planted = np.interp(busy, [0, 0.5, 1.5, 4.5], [0.72, 0.70, 0.60, 0.34])
+            if busy < 0.08 and all(down.values()):
+                continue
+            around = np.interp(busy, [0, 0.5, 1.5, 4.5], [0.85, 0.95, 1.0, 0.7])
+            phase += 1 / (around * self.STEPS)
+            for side, late in (("L", 0.1), ("R", 0.6)):
+                now = (phase + late) % 1.0 < planted
+                if now != down[side]:
+                    down[side] = now
+                    if now:
+                        out[side].append([i / self.STEPS, None])
+                    else:
+                        out[side][-1][1] = i / self.STEPS
+        for all_of in out.values():
+            if all_of[-1][1] is None:
+                all_of[-1][1] = self.seconds
+        return out
+
+    def spot(self, start, end):
+        """The time when the body is right above a foot that stands there."""
+        if end - start < 1.0:
+            return (start + end) / 2
+        a, b = int(start * self.STEPS), int(end * self.STEPS)
+        speed = np.linalg.norm(self.speed[a:b], axis=1)
+        still = np.flatnonzero(speed < speed.min() + 0.02)
+        return (a + still[len(still) // 2]) / self.STEPS
+
+
+def turned_by(angle):
+    return around(UP, angle)
+
+
+def take(joints, parts):
+    path = Path(parts)
+    stands = path.stands()
+    spots = {}
+    for side, times in stands.items():
+        spots[side] = []
+        for start, end in times:
+            middle = path.spot(start, end)
+            x, z = path.at(path.place, middle)
+            spots[side].append((np.array([x, 0, z]), path.at(path.heading, middle)))
+    out = []
+    beat = 0.0
+    for f in range(int(path.seconds * RATE) + 1):
+        time = min(f / RATE, path.seconds - 1e-3)
+        left, ahead = path.at(path.speed, time)
+        speed = np.hypot(left, ahead)
+        heading = path.at(path.heading, time)
+        x, z = path.at(path.place, time)
+        body = turned_by(heading)
+        side_on = min(abs(left) / max(speed, 0.3), 1.0)
+        by = lambda idle, walk, run: np.interp(speed, [0, 1.5, 4.5], [idle, walk, run])
+        roll = np.clip(ahead / 1.2, -0.3, 1.0)
+        lift = by(0.05, 0.07, 0.20)
+        legs, forward = {}, {}
+        for side, s in SIDES.items():
+            times = stands[side]
+            i = max(k for k, (start, _) in enumerate(times) if start <= time)
+            start, end = times[i]
+            place, yaw = spots[side][i]
+            up, pitch = 0.0, 0.0
+            if time <= end or i + 1 == len(times):
+                if start > 0:
+                    pitch = -0.35 * roll * (1 - ease((time - start) / 0.09))
+                if end < path.seconds and time > end - 0.26:
+                    pitch = 0.8 * roll * ease(1 - (end - time) / 0.26)
+            else:
+                q = (time - end) / (times[i + 1][0] - end)
+                to, then = spots[side][i + 1]
+                place, yaw = place + (to - place) * ease(q), yaw + (then - yaw) * ease(q)
+                up = lift * np.sin(np.pi * q ** 0.8) ** 1.3
+                pitch = roll * (0.8 * (1 - ease(q / 0.55)) - 0.35 * ease((q - 0.45) / 0.55))
+            legs[side] = (place, yaw, up, pitch, s)
+            forward[side] = (body.T @ (place - [x, 0, z]))[2]
+        figure = Figure(joints)
+        figure.root, figure.turned["Root"] = np.array([x, 0, z]), body
+        apart = forward["L"] - forward["R"]
+        breath = 2 * np.pi * time / 4
+        still = 1 - min(speed / 0.8, 1.0)
+        # Up over a foot, and down between two of them.
+        bob = by(0.0, 0.03, 0.04) * (0.5 - min(abs(apart) / by(0.5, 0.75, 1.1), 1.0))
+        sway = 0.012 * np.sin(breath + 1) * still
+        figure.hips = np.array([x, joints["Hips"][1][1] - by(0.004, 0.035, 0.085) - 0.02 * side_on + bob, z])
+        figure.hips += body @ [sway, 0.0015 * np.sin(breath) * still, 0]
+        turn = np.clip(-0.22 * apart, -0.25, 0.25) * (1 - side_on)
+        lean = by(0.03, 0.05, 0.24) * np.clip(ahead / max(speed, 0.3), -0.5, 1.0) + 0.02 * still
+        # Into the curve.
+        turning = (path.at(path.heading, time + 0.05) - path.at(path.heading, time - 0.05)) / 0.1
+        into = np.clip(-turning * speed * 0.035, -0.2, 0.2)
+        ahead_of = path.at(path.heading, time + 0.25) - heading
+        figure.body(body @ turned_by(turn) @ around(AHEAD, into * 0.5) @ around([1, 0, 0], lean * 0.4),
+                    body @ turned_by(-turn * 0.2) @ around(AHEAD, into * 0.8) @ around([1, 0, 0], lean * 0.7),
+                    body @ turned_by(-turn * 1.2) @ around(AHEAD, into) @ around([1, 0, 0], lean),
+                    body @ turned_by(np.clip(ahead_of, -0.6, 0.6)) @ around([1, 0, 0], lean * 0.25))
+        for side, (place, yaw, up, pitch, s) in legs.items():
+            ankle, toes = joints[f"Foot.{side}"][1], joints[f"Toes.{side}"][1]
+            foot = around([1, 0, 0], pitch)
+            wide = (0.115 * still + (1 - still) * by(0.1, 0.09, 0.06)) + 0.04 * side_on
+            wide = max(wide, 0.06)
+            ball = np.array([0.1 * s, toes[1], toes[2]])
+            heel = np.array([0.1 * s, 0.0, ankle[2] - 0.05])
+            pivot = ball if pitch > 0 else heel
+            flat = np.array([0.1 * s, ankle[1], ankle[2]])
+            on = turned_by(yaw)
+            at = place + on @ (pivot + foot @ (flat - pivot)) + UP * up
+            out_by = turned_by(0.1 * s)
+            bent = around([1, 0, 0], min(pitch, 0) if up < 0.001 else pitch * 0.5)
+            knee = turned_by((yaw + heading) / 2) @ (AHEAD + np.array([0.15 * s, 0, 0]))
+            figure.leg(side, at, on @ out_by @ foot, on @ out_by @ bent, knee)
+            swing = np.clip(-forward[side] / 0.38, -1.2, 1.2) * by(0.0, 0.42, 0.75) * max(1 - side_on, 0.35)
+            figure.arm(side, by(1.36, 1.31, 1.27) - 0.015 * np.sin(breath) * still, swing + 0.03,
+                       by(0.28, 0.35, 1.45) + 0.25 * swing, turn=0.12)
+        out.append(figure)
+    return out
+
+
+def takes(joints):
+    """Every way to go on from every other one, to both sides."""
+    walk, run, side = 1.5, 4.5, 1.4
+    walking, running, sideways = [(1.5, 0, 0, 0)], [(1.0, 0, 0, 0)], [(1.0, 0, 0, 0)]
+    for s in (1, -1):
+        walking += [(2.2, walk, 0, 0), (1.6, 0, 0, 0)]
+        for degrees, seconds in ((45, 0.7), (90, 0.9), (135, 1.0), (180, 1.1)):
+            walking += [(1.5, walk, 0, 0), (seconds, walk, 0, s * degrees)]
+        walking += [(1.2, walk, 0, 0), (1.3, 0, 0, 0)]
+        for degrees, seconds in ((90, 0.8), (180, 1.1)):
+            # Turns while they set out, and on the spot.
+            walking += [(seconds, walk, 0, s * degrees), (1.2, walk, 0, 0), (1.3, 0, 0, 0),
+                        (seconds + 0.2, 0, 0, -s * degrees), (0.9, 0, 0, 0)]
+        running += [(1.8, run, 0, 0), (1.5, 0, 0, 0), (1.5, walk, 0, 0), (1.6, run, 0, 0), (1.5, walk, 0, 0)]
+        for degrees, seconds in ((45, 0.6), (90, 0.8), (180, 1.1)):
+            running += [(1.2, run, 0, 0), (seconds, run, 0, s * degrees)]
+        running += [(1.0, run, 0, 0), (1.3, 0, 0, 0), (0.8, run, 0, s * 90), (1.0, run, 0, 0), (1.3, 0, 0, 0),
+                    (1.0, run, 0, s * 180), (1.0, run, 0, 0), (1.3, 0, 0, 0)]
+        sideways += [(1.8, 0, s * side, 0), (1.3, 0, 0, 0), (1.5, side, s * side * 0.5, 0), (1.5, 0, s * side, 0),
+                     (1.5, -side, 0, 0), (1.5, 0, s * side, 0), (1.5, side, 0, 0), (1.3, 0, 0, 0),
+                     (1.8, -side, 0, 0), (1.3, 0, 0, 0), (1.5, 0, s * side, 0), (1.5, 0, -s * side, 0),
+                     (1.5, side * 0.7, s * side * 0.7, 0), (1.5, -side * 0.7, -s * side * 0.7, 0), (1.3, 0, 0, 0)]
+    return {"Walking": take(joints, walking), "Running": take(joints, running), "Sideways": take(joints, sideways)}
+
+
 # The file.
 
 
@@ -485,6 +681,68 @@ def eyes(joints, height, head):
     return np.array(points), np.array(normals), np.array(faces)
 
 
+def animate(file, joints, moving):
+    """Puts the clips `moving` into the file."""
+    order = list(joints)
+    animations = []
+    for clip, moments in moving.items():
+        times = file.add((np.arange(len(moments)) / RATE).astype("<f4"), "SCALAR")
+        samplers, channels = [], []
+
+        def track(joint, path, values, kind):
+            samplers.append({"input": times, "output": file.add(values.astype("<f4"), kind)})
+            channels.append({"sampler": len(samplers) - 1,
+                             "target": {"node": order.index(joint), "path": path}})
+
+        track("Root", "translation", np.array([m.root for m in moments]), "VEC3")
+        hips = [m.turned["Root"].T @ (m.hips - m.root) for m in moments]
+        track("Hips", "translation", np.array(hips), "VEC3")
+        for joint in order:
+            parent = joints[joint][0]
+            turns = []
+            for moment in moments:
+                above = moment.turned[parent] if parent else np.eye(3)
+                turn = quaternion(above.T @ moment.turned[joint])
+                turns.append(-turn if turns and turn @ turns[-1] < 0 else turn)
+            track(joint, "rotation", np.array(turns), "VEC4")
+        animations.append({"name": clip, "samplers": samplers, "channels": channels})
+    return animations
+
+
+def bones(joints, named=lambda joint: joint):
+    order, nodes = list(joints), []
+    for joint in order:
+        parent, place = joints[joint]
+        rest = place - (joints[parent][1] if parent else 0)
+        below = [order.index(j) for j in order if joints[j][0] == joint]
+        node = {"name": named(joint), "translation": np.round(rest, 5).tolist()}
+        if below:
+            node["children"] = below
+        nodes.append(node)
+    return nodes
+
+
+def save(name, model, file):
+    model = {"asset": {"version": "2.0", "generator": "Quasar's courtyard example"}, **model,
+             "bufferViews": file.views, "accessors": file.accessors, "buffers": [{"byteLength": len(file.data)}]}
+    text = json.dumps(model, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    data = file.data + b"\0" * (-len(file.data) % 4)
+    whole = struct.pack("<4sII", b"glTF", 2, 28 + len(text) + len(data))
+    whole += struct.pack("<I4s", len(text), b"JSON") + text
+    whole += struct.pack("<I4s", len(data), b"BIN\0") + data
+    (HERE / f"{name}.glb").write_bytes(whole)
+    print(f"{name}: {len(whole) // 1024} KB")
+
+
+def write_takes(name):
+    """Only bones and what they do: `hero.model.json` gives it to the hero."""
+    joints, _ = build()
+    file = File()
+    animations = animate(file, joints, takes(joints))
+    save(name, {"scene": 0, "scenes": [{"nodes": [0]}], "nodes": bones(joints), "animations": animations}, file)
+
+
 def write(name, colors, names=None, moving=True, height=1.0, head=1.0, **more):
     joints, shapes = build(height=height, head=head, **more)
     named = lambda joint: (names or {}).get(joint, joint)
@@ -515,44 +773,16 @@ def write(name, colors, names=None, moving=True, height=1.0, head=1.0, **more):
             "material": material,
         })
         file.accessors[primitives[-1]["attributes"]["WEIGHTS_0"]]["normalized"] = True
-    nodes = []
-    for joint in order:
-        parent, place = joints[joint]
-        rest = place - (joints[parent][1] if parent else 0)
-        below = [order.index(j) for j in order if joints[j][0] == joint]
-        node = {"name": named(joint), "translation": np.round(rest, 5).tolist()}
-        if below:
-            node["children"] = below
-        nodes.append(node)
+    nodes = bones(joints, named)
     inverse = np.tile(np.eye(4), [len(order), 1, 1])
     inverse[:, 3, :3] = [-joints[j][1] for j in order]
     skin = {"joints": list(range(len(order))), "skeleton": 0,
             "inverseBindMatrices": file.add(inverse.astype("<f4"), "MAT4")}
     nodes.append({"name": name, "mesh": 0, "skin": 0})
-    animations = []
-    for clip, moments in (clips(joints) if moving else {}).items():
-        times = file.add((np.arange(len(moments)) / RATE).astype("<f4"), "SCALAR")
-        samplers, channels = [], []
-
-        def track(joint, path, values, kind):
-            samplers.append({"input": times, "output": file.add(values.astype("<f4"), kind)})
-            channels.append({"sampler": len(samplers) - 1,
-                             "target": {"node": order.index(joint), "path": path}})
-
-        track("Hips", "translation", np.array([m.hips for m in moments]), "VEC3")
-        for joint in order:
-            parent = joints[joint][0]
-            turns = []
-            for moment in moments:
-                above = moment.turned[parent] if parent else np.eye(3)
-                turn = quaternion(above.T @ moment.turned[joint])
-                turns.append(-turn if turns and turn @ turns[-1] < 0 else turn)
-            track(joint, "rotation", np.array(turns), "VEC4")
-        animations.append({"name": clip, "samplers": samplers, "channels": channels})
+    animations = animate(file, joints, clips(joints) if moving else {})
     picture = file.view(ramp(colors))
     matter = {"metallicFactor": 0.0, "roughnessFactor": 0.75}
     model = {
-        "asset": {"version": "2.0", "generator": "Quasar's courtyard example"},
         "scene": 0, "scenes": [{"nodes": [0, len(nodes) - 1]}], "nodes": nodes,
         "meshes": [{"name": name, "primitives": primitives}], "skins": [skin],
         "materials": [
@@ -563,19 +793,10 @@ def write(name, colors, names=None, moving=True, height=1.0, head=1.0, **more):
         "textures": [{"source": 0, "sampler": 0}],
         "samplers": [{"magFilter": 9728, "minFilter": 9729, "wrapS": 33071, "wrapT": 33071}],
         "images": [{"bufferView": picture, "mimeType": "image/png"}],
-        "bufferViews": file.views, "accessors": file.accessors,
-        "buffers": [{"byteLength": len(file.data)}],
     }
     if animations:
         model["animations"] = animations
-    text = json.dumps(model, separators=(",", ":")).encode()
-    text += b" " * (-len(text) % 4)
-    data = file.data + b"\0" * (-len(file.data) % 4)
-    whole = struct.pack("<4sII", b"glTF", 2, 28 + len(text) + len(data))
-    whole += struct.pack("<I4s", len(text), b"JSON") + text
-    whole += struct.pack("<I4s", len(data), b"BIN\0") + data
-    (HERE / f"{name}.glb").write_bytes(whole)
-    print(f"{name}: {len(points)} corners, {len(faces)} triangles, {len(whole) // 1024} KB")
+    save(name, model, file)
 
 
 def paving(size=256):
@@ -606,7 +827,7 @@ def paving(size=256):
         Image.fromarray(values.astype(np.uint8)).save(ASSETS / "materials" / f"{name}.png", optimize=True)
 
 
-GUARD_BONES = {"Hips": "pelvis", "Spine": "back", "Chest": "ribs", "Neck": "neck", "Head": "skull"}
+GUARD_BONES = {"Root": "root", "Hips": "pelvis", "Spine": "back", "Chest": "ribs", "Neck": "neck", "Head": "skull"}
 for _side in SIDES:
     for _bone, _other in {
         "Shoulder": "collar", "UpperArm": "arm", "LowerArm": "forearm", "Hand": "palm",
@@ -617,6 +838,7 @@ for _side in SIDES:
 if __name__ == "__main__":
     HERE.mkdir(parents=True, exist_ok=True)
     paving()
+    write_takes("takes")
     write("hero", [(46, 40, 38), (92, 62, 44), (52, 66, 96), (60, 44, 34),
                    (196, 88, 52), (226, 172, 134), (74, 46, 30)])
     write("guard", [(24, 24, 26), (44, 44, 50), (70, 74, 70), (120, 96, 44),

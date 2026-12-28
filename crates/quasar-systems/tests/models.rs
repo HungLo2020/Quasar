@@ -1,6 +1,6 @@
 //! Models that are animated without a renderer.
 use quasar_animation::Marker;
-use quasar_components::animator::{Animator, AnimatorClip, Blend};
+use quasar_components::animator::{Animator, AnimatorClip, Blend, MotionMatching};
 use quasar_components::physics::{Character, Collider};
 use quasar_components::{
     Animation, AnimationEvent, AnimationEvents, AnimationState, AssetRoot, BoneChange,
@@ -309,6 +309,62 @@ fn a_blend_moves_the_entity_as_fast_as_its_clips_together() {
     assert_eq!(app.world().resource::<Heard>().0, 6);
     let state = app.world().get::<AnimationState>(hero).unwrap();
     assert_eq!((state.clip.as_str(), state.mix.parts().len()), ("move", 2));
+}
+
+#[test]
+fn motion_matching_plays_or_falls_back_to_a_clip() {
+    let folder = folder();
+    let mut app = app(&folder);
+    let marks = [("walk".into(), vec![Marker::new(0.5, "step")])];
+    let marks = AnimationEvents {
+        clips: marks.into(),
+    };
+    let spawn = |app: &mut App, bone: &str| {
+        let how = MotionMatching::new(["walk"], [bone]);
+        let mut animator = Animator::default().with_matching("go", how);
+        animator.set("ahead", 2.0);
+        let (mesh, _) = walker();
+        let figure = (mesh, Animation::new("go"), animator, marks.clone());
+        app.world_mut().spawn((figure, RootMotion::default())).id()
+    };
+    let matches = spawn(&mut app, "hand");
+    let without_bone = spawn(&mut app, "hoof");
+    let still = spawn(&mut app, "hand");
+    app.world_mut().entity_mut(still).remove::<RootMotion>();
+    #[derive(Resource, Default)]
+    struct Heard(Vec<Entity>);
+    app.init_resource::<Heard>().add_systems(
+        PostTick,
+        |mut events: MessageReader<AnimationEvent>, mut heard: ResMut<Heard>| {
+            heard.0.extend(events.read().map(|e| e.entity));
+        },
+    );
+    let rate = app.world().resource::<Clock>().rate() as u32;
+    ticks(&mut app, rate * 13 / 5);
+    // All walk; two of them with the clip as it is.
+    for (figure, matched) in [(matches, true), (without_bone, false), (still, false)] {
+        let state = app.world().get::<AnimationState>(figure).unwrap();
+        assert_eq!(state.matched.is_empty(), !matched);
+        assert_eq!((state.clip.as_str(), state.main_clip()), ("go", "walk"));
+        assert!((state.time - 0.6).abs() < 0.01, "{}", state.time);
+        let heard = &app.world().resource::<Heard>().0;
+        assert_eq!(heard.iter().filter(|e| **e == figure).count(), 3);
+        let way = if figure == still { 0.0 } else { 5.2 };
+        assert!((place(&app, figure).z - way).abs() < 0.01);
+    }
+    // It fades out like a clip.
+    app.world_mut()
+        .get_mut::<Animation>(matches)
+        .unwrap()
+        .play("walk");
+    ticks(&mut app, 1);
+    let state = app.world().get::<AnimationState>(matches).unwrap();
+    let parts: Vec<_> = state.clips().map(|c| (c.clip, c.weight)).collect();
+    assert!(parts.len() == 2 && parts[0].1 > parts[1].1, "{parts:?}");
+    assert!((parts[0].1 + parts[1].1 - 1.0).abs() < 1e-5);
+    ticks(&mut app, rate);
+    let state = app.world().get::<AnimationState>(matches).unwrap();
+    assert!(state.matched.is_empty() && state.clips().count() == 1);
 }
 
 #[test]

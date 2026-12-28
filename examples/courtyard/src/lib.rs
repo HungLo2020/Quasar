@@ -195,7 +195,7 @@ fn walk(
     input: Res<Input>,
     clock: Res<Clock>,
     cameras: Query<&ChaseCamera>,
-    mut heroes: Query<(&Hero, &mut Transform, &mut Animator)>,
+    mut heroes: Query<(&Hero, &mut Transform, &mut Animator, &mut Animation)>,
 ) {
     let input = &input.0;
     let seconds = clock.step_duration().as_secs_f32();
@@ -205,7 +205,14 @@ fn walk(
     let turn = cameras.iter().next().and_then(|c| c.turn).unwrap_or(0.0);
     let view = Quat::from_rotation_y(turn.to_radians());
     let way = view * Vec3::new(side, 0.0, -ahead).clamp_length_max(1.0);
-    for (hero, mut at, mut animator) in &mut heroes {
+    for (hero, mut at, mut animator, mut animation) in &mut heroes {
+        // The same with one of the scene's mixes of clips, or with motion
+        // matching.
+        let matching = animation.clip == "match";
+        if input.pressed(Key::KeyM) {
+            animation.play(if matching { "move" } else { "match" });
+        }
+        animator.set("turn", 0.0);
         if hero.pulling.is_some() {
             // See `pull`.
         } else if input.held(Key::KeyQ) {
@@ -215,6 +222,22 @@ fn walk(
             aim(&mut animator, Vec3::new(-way.x, 0.0, way.z), seconds);
         } else {
             let fast = if input.held(Key::ShiftLeft) { 4.5 } else { 1.5 };
+            if matching {
+                // The clips turn too, but not to every direction there is.
+                if way != Vec3::ZERO {
+                    face(&mut at, way, seconds * 0.1);
+                }
+                let way = at.rotation.inverse() * way * fast;
+                let turn = if way == Vec3::ZERO {
+                    0.0
+                } else {
+                    way.x.atan2(way.z)
+                };
+                animator.set("right", -way.x);
+                animator.set("ahead", way.z);
+                animator.set("turn", turn.to_degrees());
+                continue;
+            }
             if way != Vec3::ZERO {
                 face(&mut at, way, seconds);
             }

@@ -1,0 +1,6 @@
+{
+  "model": "figures/hero.glb",
+  "clips": [
+    { "from": "figures/takes.glb" }
+  ]
+}

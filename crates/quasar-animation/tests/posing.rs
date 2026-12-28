@@ -383,9 +383,12 @@ fn many_small_steps_go_as_far_as_the_clip() {
 }
 
 #[test]
-fn the_pose_stays_where_the_clip_starts() {
+fn what_is_taken_out_of_the_pose_is_what_the_model_moves_by() {
     let (skeleton, clip, real) = walk();
     let motion = RootMotion::new(1);
+    let rest = place(&skeleton, &skeleton.rest_pose(), 1);
+    let own = turn(&skeleton, &skeleton.rest_pose(), 1);
+    // The clip starts somewhere else, and turned.
     let (start, first) = real(0.0);
     for i in 0..=10 {
         let time = i as f32 / 10.0;
@@ -393,13 +396,22 @@ fn the_pose_stays_where_the_clip_starts() {
         clip.apply(time, &mut pose);
         motion.stay(&skeleton, &clip, time, &mut pose);
         let hips = place(&skeleton, &pose, 1);
-        assert!((hips.x - start.x).abs() < 1e-3 && (hips.z - start.z).abs() < 1e-3);
-        assert!(
-            (hips.y - real(time).0.y).abs() < 2e-2,
-            "it still goes up and down"
-        );
-        let own = turn(&skeleton, &skeleton.rest_pose(), 1);
+        assert!((hips.x - rest.x).abs() < 1e-3 && (hips.z - rest.z).abs() < 1e-3);
+        let up = real(time).0.y;
+        assert!((hips.y - up).abs() < 2e-2, "it still goes up and down");
         let turned = turn(&skeleton, &pose, 1) * own.inverse();
-        assert!(turned.angle_between(first) < 2e-3);
+        assert!(turned.angle_between(Quat::IDENTITY) < 2e-3);
+        // Together they are the clip, seen from where it starts.
+        let moved = motion.moved(&skeleton, &clip, 0.0, time, 0);
+        let (by, turned) = (
+            Vec3::from(moved.translation),
+            Quat::from_array(moved.rotation),
+        );
+        let seen = first * (by + turned * hips - rest) + start;
+        let (at, _) = real(time);
+        assert!(
+            (seen.x - at.x).abs() < 1e-2 && (seen.z - at.z).abs() < 1e-2,
+            "{seen} {at}"
+        );
     }
 }

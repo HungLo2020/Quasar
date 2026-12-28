@@ -22,6 +22,8 @@ pub enum AnimationError {
     InvalidBoneMap(String),
     /// Why the parts of a [`Ragdoll`](crate::Ragdoll) don't fit a skeleton.
     InvalidRagdoll(String),
+    /// Why [`MotionMatching`](crate::MotionMatching) can't work.
+    InvalidMatching(String),
     Adapter(String),
 }
 
@@ -45,6 +47,7 @@ impl AnimationError {
             Self::InvalidBlend(_) => "animation.invalid_blend",
             Self::InvalidBoneMap(_) => "animation.invalid_bone_map",
             Self::InvalidRagdoll(_) => "animation.invalid_ragdoll",
+            Self::InvalidMatching(_) => "animation.invalid_matching",
             Self::Adapter(_) => "animation.adapter",
         }
     }
@@ -80,7 +83,9 @@ impl fmt::Display for AnimationError {
             Self::InvalidSkeleton => {
                 formatter.write_str("skeleton bones need unique names and earlier parents")
             }
-            Self::InvalidBlend(why) | Self::InvalidBoneMap(why) => formatter.write_str(why),
+            Self::InvalidBlend(why) | Self::InvalidBoneMap(why) | Self::InvalidMatching(why) => {
+                formatter.write_str(why)
+            }
             Self::InvalidRagdoll(why) => write!(formatter, "invalid ragdoll: {why}"),
             Self::Adapter(message) => write!(formatter, "animation adapter: {message}"),
         }

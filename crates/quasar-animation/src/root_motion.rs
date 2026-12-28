@@ -76,6 +76,24 @@ impl RootMotion {
         to: f32,
         rounds: i32,
     ) -> Transform {
+        let moved = self.way(skeleton, clip, from, to, rounds);
+        let (_, turn, by) = moved.to_scale_rotation_translation();
+        Transform {
+            translation: by.to_array(),
+            rotation: turn.normalize().to_array(),
+            ..Transform::default()
+        }
+    }
+
+    /// [`moved`](Self::moved), for more to be done with it.
+    pub(crate) fn way(
+        &self,
+        skeleton: &Skeleton,
+        clip: &SkeletonClip,
+        from: f32,
+        to: f32,
+        rounds: i32,
+    ) -> Affine3A {
         let ground = |time| self.ground(skeleton, clip, time);
         let mut moved = ground(from).inverse();
         if rounds != 0 {
@@ -96,16 +114,11 @@ impl RootMotion {
                     * enter;
             }
         }
-        let (_, turn, by) = (moved * ground(to)).to_scale_rotation_translation();
-        Transform {
-            translation: by.to_array(),
-            rotation: turn.normalize().to_array(),
-            ..Transform::default()
-        }
+        moved * ground(to)
     }
 
-    /// Puts the model back where the clip starts, in the `pose` that `clip`
-    /// has at `time`.
+    /// Puts the model back where it is without any clip, in the `pose` that
+    /// `clip` has at `time`.
     pub fn stay(
         &self,
         skeleton: &Skeleton,
@@ -113,7 +126,7 @@ impl RootMotion {
         time: f32,
         pose: &mut SkeletonPose,
     ) {
-        let back = self.ground(skeleton, clip, 0.0) * self.ground(skeleton, clip, time).inverse();
+        let back = self.ground(skeleton, clip, time).inverse();
         let above = match skeleton.bones()[self.bone].parent {
             Some(parent) => clip.place(skeleton, parent, time),
             None => Affine3A::IDENTITY,
@@ -128,13 +141,10 @@ impl RootMotion {
         }
     }
 
-    /// Where on the ground the clip has the model.
-    fn ground(&self, skeleton: &Skeleton, clip: &SkeletonClip, time: f32) -> Affine3A {
+    /// Where on the ground the clip has the model, from where it is without
+    /// any clip.
+    pub(crate) fn ground(&self, skeleton: &Skeleton, clip: &SkeletonClip, time: f32) -> Affine3A {
         let place = clip.place(skeleton, self.bone, time);
-        let mut at: Vec3 = place.translation.into();
-        if !self.height {
-            at.y = 0.0;
-        }
         let mut turn = Quat::IDENTITY;
         if self.turn {
             let (_, now, _) = place.to_scale_rotation_translation();
@@ -145,13 +155,28 @@ impl RootMotion {
                 turn = around.normalize();
             }
         }
+        let mut at = Vec3::from(place.translation) - turn * skeleton.rest_place(self.bone);
+        if !self.height {
+            at.y = 0.0;
+        }
         Affine3A::from_rotation_translation(turn, at)
+    }
+}
+
+impl Skeleton {
+    /// Where `bone` is without any clip, in the skeleton's space.
+    pub(crate) fn rest_place(&self, bone: usize) -> Vec3 {
+        let above = |b: &usize| self.bones()[*b].parent;
+        std::iter::successors(Some(bone), above).fold(Vec3::ZERO, |at, bone| {
+            let (translation, rotation, scale) = self.bones()[bone].rest.to_glam();
+            translation + rotation * (scale * at)
+        })
     }
 }
 
 impl SkeletonClip {
     /// Where `bone` is at `time`, in the skeleton's space.
-    fn place(&self, skeleton: &Skeleton, bone: usize, time: f32) -> Affine3A {
+    pub(crate) fn place(&self, skeleton: &Skeleton, bone: usize, time: f32) -> Affine3A {
         let mut place = Affine3A::IDENTITY;
         let moment = Moment::new(&self.times, time);
         let above = |b: &usize| skeleton.bones()[*b].parent;

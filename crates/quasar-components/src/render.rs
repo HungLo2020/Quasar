@@ -12,10 +12,10 @@ use quasar_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::GlobalTransform;
-use crate::animator::Animator;
+use crate::animator::{Animator, FindClips};
 use crate::layers::LayerState;
 use crate::sprites::SpriteClip;
-use quasar_animation::{Marker, Mix, MixPart, passed};
+use quasar_animation::{Blend, Marker, Matched, Mix, MixPart, passed};
 use quasar_math::Vec3;
 
 /// How a [`Camera`] projects the world.
@@ -278,6 +278,9 @@ pub struct AnimationState {
     pub duration: f32,
     /// What a blend of the [`Animator`] plays; empty for a clip.
     pub mix: Mix,
+    /// What motion matching of the [`Animator`] plays, or empty. The time and
+    /// the duration are then those of the clip it is in now.
+    pub matched: Matched,
     /// The clip that fades out, and where it is.
     pub previous: Option<(String, f32)>,
     /// How much of the pose is the new clip's, 0 to 1.
@@ -297,6 +300,8 @@ pub struct AnimationState {
     previous_loops: bool,
     #[serde(skip)]
     previous_mix: Mix,
+    #[serde(skip)]
+    previous_matched: Matched,
     #[serde(skip)]
     previous_duration: f32,
     /// The last step; nothing while it stands still.
@@ -380,7 +385,7 @@ impl OnBone {
 /// The clips of one of the two that fade over.
 fn clips_of<'a>(
     clip: &'a str,
-    mix: &'a Mix,
+    (mix, matched): (&'a Mix, &'a Matched),
     time: f32,
     length: f32,
     went: Option<Went>,
@@ -390,7 +395,7 @@ fn clips_of<'a>(
         from: time,
         rounds: 0,
     });
-    let alone = mix.is_empty().then_some(ClipStep {
+    let alone = (mix.is_empty() && matched.is_empty()).then_some(ClipStep {
         clip,
         weight,
         from,
@@ -405,7 +410,14 @@ fn clips_of<'a>(
         to: p.time(time / length),
         rounds: if p.speed() < 0.0 { -rounds } else { rounds },
     });
-    alone.into_iter().chain(parts)
+    let moments = matched.parts().map(move |(p, share)| ClipStep {
+        clip: p.clip(),
+        weight: weight * share,
+        from: p.from(),
+        to: p.time(),
+        rounds: p.rounds(),
+    });
+    alone.into_iter().chain(parts).chain(moments)
 }
 
 impl AnimationState {
@@ -432,15 +444,15 @@ impl AnimationState {
     }
 
     /// Moves on by `seconds`. `animator` has the blends that `animation` can
-    /// name, and `duration` finds a clip's length.
+    /// name, and `clips` finds a clip's length.
     pub fn advance(
         &mut self,
         animation: &Animation,
         seconds: f32,
         animator: Option<&Animator>,
-        duration: impl Fn(&str) -> Option<f32>,
+        clips: impl FindClips,
     ) {
-        self.step(animation, seconds, animation.fade, animator, duration);
+        self.step(animation, seconds, animation.fade, animator, &clips);
     }
 
     /// Moves a sprite's animation on by `seconds`, and gives the events of
@@ -453,9 +465,8 @@ impl AnimationState {
     ) -> Vec<&'a str> {
         let new = self.clip != animation.clip || !self.started;
         let before = if new { 0.0 } else { self.time };
-        self.step(animation, seconds, 0.0, None, |_| {
-            clip.map(SpriteClip::duration)
-        });
+        let length = |_: &str| clip.map(SpriteClip::duration);
+        self.step(animation, seconds, 0.0, None, &length);
         let Some(clip) = clip.filter(|c| animation.playing && !c.events.is_empty()) else {
             return Vec::new();
         };
@@ -483,6 +494,9 @@ impl AnimationState {
         let Some(last) = self.last else {
             return Vec::new();
         };
+        if !self.matched.is_empty() {
+            return self.matched.passed(markers);
+        }
         // What is at the very start counts too.
         let from = if last.new { -1.0 } else { last.clip.from };
         let around = last.clip.rounds != 0;
@@ -501,9 +515,13 @@ impl AnimationState {
         passed(markers, from, at(self.time), back, around)
     }
 
-    /// The clip whose events count: its own, or the main one of a blend.
+    /// The clip whose events count: its own, the main one of a blend, or the
+    /// one that motion matching is in.
     pub fn main_clip(&self) -> &str {
-        self.mix.main().map_or(&self.clip, MixPart::clip)
+        match self.matched.now() {
+            Some(now) => now.clip(),
+            None => self.mix.main().map_or(&self.clip, MixPart::clip),
+        }
     }
 
     /// Every clip that the pose is made of now: those that fade out, then
@@ -518,10 +536,18 @@ impl AnimationState {
         let previous = self.previous.as_ref().map(|(clip, time)| {
             let went = last.map(|l| l.previous);
             let length = self.previous_duration;
-            clips_of(clip, &self.previous_mix, *time, length, went, 1.0 - own)
+            let plays = (&self.previous_mix, &self.previous_matched);
+            clips_of(clip, plays, *time, length, went, 1.0 - own)
         });
         let went = last.map(|l| l.clip);
-        let now = clips_of(&self.clip, &self.mix, self.time, self.duration, went, own);
+        let now = clips_of(
+            &self.clip,
+            (&self.mix, &self.matched),
+            self.time,
+            self.duration,
+            went,
+            own,
+        );
         previous.into_iter().flatten().chain(now)
     }
 
@@ -540,6 +566,8 @@ impl AnimationState {
         }
         self.mix.go_back(part);
         self.previous_mix.go_back(part);
+        self.matched.go_back(part);
+        self.previous_matched.go_back(part);
         let Some(last) = self.last.filter(|_| part > 0.0) else {
             return;
         };
@@ -550,13 +578,20 @@ impl AnimationState {
         }
     }
 
+    /// Stands still in this step.
+    pub(crate) fn rest(&mut self) {
+        self.last = None;
+        self.matched.rest();
+        self.previous_matched.rest();
+    }
+
     pub(crate) fn step(
         &mut self,
         animation: &Animation,
         seconds: f32,
         fade: f32,
         animator: Option<&Animator>,
-        duration: impl Fn(&str) -> Option<f32>,
+        clips: &impl FindClips,
     ) {
         // How long a clip or a blend is now. In a blend that got longer or
         // shorter, all stays at the same part of a round.
@@ -564,9 +599,9 @@ impl AnimationState {
             let Some((animator, blend)) = animator.and_then(|a| Some((a, a.blends.get(clip)?)))
             else {
                 mix.clear();
-                return duration(clip).unwrap_or(0.0);
+                return clips.length(clip).unwrap_or(0.0);
             };
-            mix.update(blend, &animator.parameters, &duration);
+            mix.update(blend, &animator.parameters, |clip| clips.length(clip));
             let length = mix.duration();
             if before > 0.0 {
                 *time *= length / before;
@@ -584,6 +619,7 @@ impl AnimationState {
             self.previous_loops = self.looping;
             self.previous_duration = std::mem::take(&mut self.duration);
             self.previous_mix = std::mem::take(&mut self.mix);
+            self.previous_matched = std::mem::take(&mut self.matched);
             self.clip.clone_from(&animation.clip);
             self.time = 0.0;
             self.started = true;
@@ -591,8 +627,42 @@ impl AnimationState {
         }
         self.looping = animation.looping;
         self.last = None;
-        self.duration = find(&self.clip, &mut self.mix, &mut self.time, self.duration);
-        if let Some((clip, time)) = &mut self.previous {
+        let how = animator.and_then(|a| Some((a.matching(&self.clip)?, &a.parameters)));
+        let moments = how.and_then(|(how, _)| clips.moments(how));
+        if let Some((how, parameters)) = how {
+            self.mix.clear();
+            if let Some(moments) = &moments {
+                let seconds = match animation.playing {
+                    true => seconds * animation.speed,
+                    false => 0.0,
+                };
+                if animation.playing || self.matched.is_empty() {
+                    let wanted = how.wanted(parameters);
+                    self.matched.advance(seconds, moments, wanted);
+                } else {
+                    self.matched.rest();
+                }
+            } else {
+                // The first clip that is there.
+                self.matched.clear();
+                let first = how.clips.iter().find(|c| clips.length(c).is_some());
+                let alone = first.map(|c| Blend::default().with([], c.as_str()));
+                let length = |clip: &str| clips.length(clip);
+                (self.mix).update(&alone.unwrap_or_default(), parameters, length);
+                self.duration = self.mix.duration();
+            }
+        } else {
+            self.matched.clear();
+            self.duration = find(&self.clip, &mut self.mix, &mut self.time, self.duration);
+        }
+        if self.previous_matched.now().is_some() {
+            if animation.playing {
+                let seconds = seconds * animation.speed;
+                self.previous_matched.go_on(seconds, animation.fade);
+            } else {
+                self.previous_matched.rest();
+            }
+        } else if let Some((clip, time)) = &mut self.previous {
             let before = self.previous_duration;
             self.previous_duration = find(clip, &mut self.previous_mix, time, before);
         }
@@ -629,7 +699,14 @@ impl AnimationState {
                 self.previous = None;
             }
         }
-        if self.duration > 0.0 {
+        if let Some(now) = self.matched.now() {
+            (self.time, self.duration) = (now.time(), now.length());
+            last.clip = Went {
+                from: now.from(),
+                rounds: now.rounds(),
+            };
+            self.last = Some(last);
+        } else if self.duration > 0.0 {
             last.clip = go(&mut self.time, self.duration, animation.looping);
             self.last = Some(last);
         }

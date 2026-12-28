@@ -41,6 +41,8 @@ mod clip;
 #[cfg(feature = "serde")]
 mod clip_set;
 mod error;
+#[cfg(feature = "math")]
+mod matching;
 #[cfg(feature = "model")]
 pub mod model;
 #[cfg(feature = "math")]
@@ -68,6 +70,8 @@ pub use clip::{
 #[cfg(feature = "serde")]
 pub use clip_set::ClipSet;
 pub use error::{AnimationError, AnimationResult};
+#[cfg(feature = "math")]
+pub use matching::{Matched, MatchedPart, MotionIndex, MotionMatching, WantedMotion};
 pub use pose::Pose;
 #[cfg(feature = "math")]
 pub use posing::{BoneChange, BoneLimit, BoneStep};

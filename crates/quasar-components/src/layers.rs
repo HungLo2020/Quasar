@@ -1,6 +1,6 @@
 //! More than one clip on a model at once ([`AnimationLayers`]), and what its
 //! clips tell the game ([`AnimationEvents`]).
-use crate::animator::Animator;
+use crate::animator::{Animator, FindClips};
 use crate::render::{Animation, AnimationState};
 use quasar_animation::Marker;
 use quasar_ecs::prelude::*;
@@ -79,14 +79,14 @@ pub struct LayerState {
 
 impl AnimationState {
     /// Moves the layers on by `seconds`. `animator` has the blends they can
-    /// name, and `duration` finds a clip's length.
+    /// name, and `clips` finds a clip's length.
     /// Gives the bones whose clip played once and is over.
     pub fn advance_layers(
         &mut self,
         layers: &AnimationLayers,
         seconds: f32,
         animator: Option<&Animator>,
-        duration: impl Fn(&str) -> Option<f32>,
+        clips: impl FindClips,
     ) -> Vec<String> {
         for bone in layers.layers.keys() {
             if layers.is_playing(bone) && !self.layers.iter().any(|l| l.bone == *bone) {
@@ -102,13 +102,14 @@ impl AnimationState {
             let faded = seconds / wanted.map_or(0.2, |a| a.fade).max(1e-3);
             let Some(animation) = wanted.filter(|a| !a.clip.is_empty()) else {
                 // The next clip is a new one, also if it is the same.
-                (layer.state.again, layer.state.last) = (true, None);
+                layer.state.again = true;
+                layer.state.rest();
                 layer.grew = -faded;
                 layer.weight -= faded;
                 return layer.weight > 0.0;
             };
             let state = &mut layer.state;
-            state.step(animation, seconds, animation.fade, animator, &duration);
+            state.step(animation, seconds, animation.fade, animator, &clips);
             let before = layer.weight;
             layer.weight = (before + faded).min(1.0);
             layer.grew = layer.weight - before;

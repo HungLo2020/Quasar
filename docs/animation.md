@@ -541,6 +541,75 @@ Use two parameters to walk in every direction:
 A blend follows its parameters at once. If they jump, for example because a
 keyboard only knows on and off, let the game move them there over some ticks.
 
+### Motion matching
+
+A blend mixes a few short clips. Motion matching takes long ones instead, of
+someone who sets out, stops, turns and changes speed, and goes from moment to
+moment of them. Ten times a second it looks for the moment where the figure is
+posed most like now, and that then goes most like it should:
+
+```json
+"Animator": {
+  "matches": {
+    "move": { "clips": ["Walking", "Running", "Sideways"], "bones": ["Foot.L", "Foot.R"] }
+  }
+},
+"Animation": { "clip": "move" },
+"RootMotion": { "moves": "character" }
+```
+
+`bones` are the ones that must not jump: mostly the feet. The clips have to carry
+the figure along, and the entity needs [`RootMotion`](#clips-that-walk).
+
+Say each tick where the figure should go, in its own directions. The parameters
+have the names of the blend above, so that you can change from one to the other
+by its name:
+
+<!-- sample:
+use quasar::prelude::*;
+#[derive(Component)] struct Hero { wanted: quasar::math::Vec3 } -->
+```rust
+fn steer(mut heroes: Query<(&Hero, &Transform, &mut Animator)>) {
+    for (hero, at, mut animator) in &mut heroes {
+        // Metres a second. +Z is ahead, and +X to the left.
+        let way = at.rotation.inverse() * hero.wanted;
+        animator.set("right", -way.x);
+        animator.set("ahead", way.z);
+        // Degrees to the left.
+        animator.set("turn", way.x.atan2(way.z).to_degrees());
+    }
+}
+```
+
+| Field | Default | What it does |
+|---|---|---|
+| `right`, `ahead`, `turn` | the same names | the parameters to ask |
+| `looks` | `[0.2, 0.4, 0.6]` | how many seconds ahead to compare where a clip goes |
+| `obeys` | 1 | more goes where it should sooner, less looks smoother |
+| `reacts` | 0.15 | in how many seconds the figure should be half as far from how it should go |
+| `every` | 0.1 | seconds from one search to the next |
+| `fade` | 0.2 | seconds to fade over to another moment |
+
+What to use when:
+
+- A blend needs five short clips and goes at any speed in any direction. While it
+  turns or changes speed, the feet slide a little.
+- Motion matching needs minutes of clips, and can only do what is in them. A
+  figure that should go at a speed that no clip has goes at the nearest. In the
+  [Courtyard](https://github.com/HungLo2020/Quasar/tree/main/examples/courtyard)
+  example feet slide a third less than with its blend; M changes between the two.
+- A search through two and a half minutes of clips takes about 9 microseconds, and
+  through 25 minutes about 60. That is for each figure, ten times a second. The
+  table of all moments takes 200 KB for a minute and is made when the first figure
+  needs it, which takes 12 milliseconds a minute.
+
+Clips work best with a bone on the ground that only carries the figure along,
+above the hips. If the hips do that, how they sway counts as where the figure
+goes. A clip that ends in the pose it starts in goes on from its start.
+
+If a clip or bone is missing, that is printed once, and the first clip of the list
+plays on its own.
+
 ### Limits of one Animator
 
 An `Animator` plays one state at a time, plus the crossfade. For a character that
@@ -674,7 +743,27 @@ which bones belong together.
 that should fall. It knows no physics engine: `places` says where the bodies start,
 and `steps` turns where they are into steps for `Skeleton::change`.
 
-There is no motion matching.
+`MotionIndex` is the table that [motion matching](#motion-matching) looks in, and
+`Matched` plays what it finds:
+
+<!-- sample:
+use quasar_animation::*;
+use quasar_math::Vec3;
+let skeleton = Skeleton::new(vec![Bone::new("root", None, Transform::default())?])?;
+let walk = skeleton.bind(&Clip::new("walk", 1.0, vec![], vec![])?);
+let mut pose = skeleton.rest_pose();
+let seconds = 1.0 / 60.0; -->
+```rust
+let how = MotionMatching::new(["walk"], ["root"]);
+let index = MotionIndex::new(&skeleton, &[&walk], RootMotion::new(0), &how)?;
+let mut matched = Matched::default();
+
+// Each tick:
+matched.advance(seconds, &index, WantedMotion { velocity: Vec3::Z * 1.5, turn: 0.0 });
+for (part, weight) in matched.parts() {
+    println!("{} at {}: {weight}", part.clip(), part.time());
+}
+```
 
 ### Features
 

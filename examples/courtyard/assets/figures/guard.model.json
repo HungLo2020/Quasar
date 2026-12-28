@@ -4,6 +4,7 @@
     {
       "from": "figures/hero.glb",
       "bones": {
+        "root": "Root",
         "pelvis": "Hips",
         "back": "Spine",
         "ribs": "Chest",
