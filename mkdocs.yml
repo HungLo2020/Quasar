@@ -91,6 +91,7 @@ nav:
       - Input: input.md
       - Windows: windows.md
       - Assets: asset-management.md
+      - Cooking assets: cooking.md
       - Settings: configuration.md
       - Console and remote control: tools.md
       - Background jobs: jobs.md

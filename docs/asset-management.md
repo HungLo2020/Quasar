@@ -35,6 +35,9 @@ app.insert_resource(AssetRoot(AssetFiles::new(Arc::new(packed))));
 
 It leaves out links, encrypted files and files with unsafe names, and lists them in
 `skipped()`. [Bundles](#bundles) are an alternative for very large files.
+`AssetFiles::open("game.zip")` takes a folder, a zip file or a bundle, whichever is there.
+
+To make the files load faster too, [cook them](cooking.md) first.
 
 ## Resource packs and mods
 
@@ -217,7 +220,8 @@ in a folder with their sizes and checksums, and `check-manifest` compares a fold
 it, for a launcher or an update check.
 
 In the game, `BundleSource::new(Bundle::open("game.qbundle")?)` is a source like
-`ZipSource`. `Bundle::read_range` reads part of a file.
+`ZipSource`. [`quasar-cook`](cooking.md) makes bundles of prepared files.
+`Bundle::read_range` reads part of a file.
 
 ## Streaming
 

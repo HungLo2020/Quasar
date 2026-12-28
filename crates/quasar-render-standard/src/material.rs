@@ -1,5 +1,5 @@
 //! What meshes are made of: reads [`Material`]s and their pictures.
-use super::pictures::{Problems, read_picture};
+use super::pictures::{Problems, read_image};
 use quasar_assets::model::{MipColor, ModelImage, ModelSampler};
 use quasar_assets::{AssetCache, AssetFiles};
 use quasar_components::render::Mesh;
@@ -71,10 +71,11 @@ fn upload(
     surface
         .set_texture_sampler(gpu, texture.view(), texture.sampler(), bumps)
         .map_err(|e| e.to_string())?;
+    let sample = image.sample();
     Ok(Picture {
         texture,
-        mean: average(&image.rgba, |c| c),
-        light: average(&image.rgba, chosen_light),
+        mean: average(&sample, |c| c),
+        light: average(&sample, chosen_light),
     })
 }
 
@@ -418,14 +419,6 @@ fn finish_key(m: &Material) -> Option<String> {
     let maps = [&m.occlusion_map, &m.roughness_map, &m.metal_map];
     let any = maps.iter().any(|path| !path.is_empty());
     any.then(|| maps.map(String::as_str).join("\n"))
-}
-
-fn read_image(files: &AssetFiles, path: &str) -> Result<ModelImage, String> {
-    read_picture(files, path).map(|(width, height, rgba)| ModelImage {
-        width,
-        height,
-        rgba,
-    })
 }
 
 /// How often the pictures of a material repeat, as numbers that make sense.

@@ -43,6 +43,8 @@ fn material_normal(n:vec3<f32>,uv:vec2<f32>,position:vec3<f32>,draw:InstanceData
     tangent=safe_normal(tangent-n*dot(n,tangent));if dot(tangent,tangent)<0.1 {return n;}
     let handedness=select(1.,-1.,dot(cross(n,tangent),bitangent)<0.);
     var sampled=textureSample(normal_image,normal_sampler,mapped_uv).xyz*2.-1.;
+    // Bumps packed as two numbers: the third follows from them.
+    if sampled.z<-0.99 {sampled.z=sqrt(max(1.-dot(sampled.xy,sampled.xy),0.));}
     sampled=vec3<f32>(sampled.xy*draw.normalMap.z,sampled.z);sampled.y*=draw.normalMap.w;
     return safe_normal(tangent*sampled.x+cross(n,tangent)*handedness*sampled.y+n*sampled.z);
 }

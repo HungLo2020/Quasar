@@ -49,6 +49,7 @@ quasar-animation = { path = "crates/quasar-animation", default-features = false 
 quasar-ui = { path = "crates/quasar-ui", default-features = false }
 quasar-text = { path = "crates/quasar-text", default-features = false }
 quasar-decide = { path = "crates/quasar-decide" }
+quasar-cook = { path = "crates/quasar-cook" }
 quasar-shader-graph = { path = "crates/quasar-shader-graph" }
 quasar-nav = { path = "crates/quasar-nav", default-features = false }
 quasar-liquid = { path = "crates/quasar-liquid" }

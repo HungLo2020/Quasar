@@ -1,22 +1,32 @@
 //! Pictures of the asset files, on their way to the GPU.
+use quasar_assets::model::{ModelImage, ModelPixels};
 use quasar_assets::{AssetCache, AssetFiles, ReadAhead};
 use quasar_frame::{Gpu, GraphicsResult};
+use quasar_pictures::PackedPicture;
 use quasar_render_graph::pipeline::{Picture, decode_picture};
 use std::ops::Deref;
 
 /// Pictures that a scene on its way will need.
-static AHEAD: ReadAhead<Picture> = ReadAhead::new(256);
+static AHEAD: ReadAhead<ModelImage> = ReadAhead::new(256);
+
+/// The most memory that a packed picture may take.
+const MOST: usize = 1024 * 1024 * 1024;
 
 /// The endings of what [`read_picture`] reads.
 pub(super) const PICTURES: &[&str] = if cfg!(feature = "pictures") {
-    &["png", "jpg", "jpeg", "webp", "gif", "bmp"]
+    &["png", "jpg", "jpeg", "webp", "gif", "bmp", "ktx2"]
 } else {
-    &["png"]
+    &["png", "ktx2"]
 };
 
-fn read(files: &AssetFiles, path: &str) -> Result<Picture, String> {
+fn read(files: &AssetFiles, path: &str) -> Result<ModelImage, String> {
     let bytes = files.read(path).map_err(|e| e.message().to_owned())?;
-    decode_picture(&bytes)
+    if PackedPicture::is(&bytes) {
+        let packed = PackedPicture::read(&bytes, MOST).map_err(|e| e.to_string())?;
+        return Ok(packed.into());
+    }
+    let (width, height, rgba) = decode_picture(&bytes)?;
+    Ok(ModelImage::new(width, height, rgba))
 }
 
 /// Reads a picture that [`read_picture`] will be asked for.
@@ -24,12 +34,22 @@ pub(super) fn read_picture_ahead(files: &AssetFiles, path: &str) {
     AHEAD.read(files, path, |files, path| read(files, path).ok());
 }
 
-/// Reads a picture as RGBA8.
-pub(super) fn read_picture(files: &AssetFiles, path: &str) -> Result<Picture, String> {
+/// Reads a picture as it is, packed or not.
+pub(super) fn read_image(files: &AssetFiles, path: &str) -> Result<ModelImage, String> {
     match AHEAD.take(files, path) {
         Some(picture) => Ok(picture),
         None => read(files, path),
     }
+}
+
+/// Reads a picture as RGBA8.
+pub(super) fn read_picture(files: &AssetFiles, path: &str) -> Result<Picture, String> {
+    let image = read_image(files, path)?;
+    let rgba = match image.pixels {
+        ModelPixels::Rgba(rgba) => rgba,
+        ModelPixels::Packed(packed) => packed.unpack(0).rgba,
+    };
+    Ok((image.width, image.height, rgba))
 }
 
 /// A texture on the GPU.

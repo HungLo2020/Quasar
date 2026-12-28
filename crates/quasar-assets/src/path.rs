@@ -93,6 +93,11 @@ impl AssetPath {
         }
         Ok(Self(input.to_owned()))
     }
+    /// Whether the path fits `pattern`, in which `*` is any part of a name, `?`
+    /// one character and `**` any number of folders.
+    pub fn matches(&self, pattern: &str) -> bool {
+        crate::layers::matches(pattern, &self.0)
+    }
     /// Resolve a file-relative dependency, normalizing dot segments without escaping the virtual root.
     pub fn resolve_relative(&self, relative: &str) -> Result<Self, AssetError> {
         if relative.starts_with('/') || relative.contains(['\\', ':', '?', '#']) {

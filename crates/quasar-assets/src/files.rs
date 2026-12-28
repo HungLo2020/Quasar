@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, HashMap, btree_map::Entry},
     fmt,
     hash::{DefaultHasher, Hash, Hasher},
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, PoisonError, RwLock,
@@ -91,6 +92,34 @@ impl AssetFiles {
             open: OnceLock::new(),
         });
         Self(Arc::new(RwLock::new(Now::new(source, id))))
+    }
+
+    /// The files at `path`: a folder, a [bundle](crate::bundle::Bundle) with the
+    /// feature `bundle`, or a zip file with the feature `zip`.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, AssetError> {
+        let path = path.as_ref();
+        if path.is_dir() {
+            return Ok(Self::folder(path));
+        }
+        let wrong = |e: std::io::Error| {
+            AssetError::new(AssetErrorKind::Io, format!("open {}: {e}", path.display()))
+        };
+        let mut start = [0; 2];
+        std::fs::File::open(path)
+            .and_then(|mut file| file.read_exact(&mut start))
+            .map_err(wrong)?;
+        #[cfg(feature = "zip")]
+        if start == *b"PK" {
+            return Ok(Self::new(Arc::new(crate::ZipSource::open(path)?)));
+        }
+        #[cfg(feature = "bundle")]
+        if start != *b"PK" {
+            let bundle = crate::bundle::BundleSource::new(crate::bundle::Bundle::open(path)?);
+            return Ok(Self::new(Arc::new(bundle)));
+        }
+        Err(wrong(std::io::Error::other(
+            "no kind of file that can be read here",
+        )))
     }
 
     /// Reads everything from `source` from now on, also for all clones.

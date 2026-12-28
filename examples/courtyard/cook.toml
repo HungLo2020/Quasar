@@ -1,0 +1,13 @@
+# How `quasar-cook` prepares the yard's assets for the finished game:
+# https://hunglo2020.github.io/Quasar/cooking/
+
+# What makes the pictures and figures.
+[[rule]]
+files = "generate.py"
+leave_out = true
+
+# A shader moves the corners of the cloth. Versions with fewer would hang
+# differently.
+[[rule]]
+files = "figures/banner.glb"
+model = { levels = false }

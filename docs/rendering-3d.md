@@ -193,7 +193,8 @@ small thing on a large pane, set `layer`: a higher one is drawn later.
 Where two panes cross, both show, but one is on top on both sides of the crossing.
 Split one of them there if that matters.
 
-PNG textures always work. JPEG, WebP, GIF and BMP need the `jpeg`, `webp`,
+PNG textures always work, and so do KTX2 files with BC1, BC3, BC4, BC5 or BC7, which
+[cooking](cooking.md) makes of your PNGs. JPEG, WebP, GIF and BMP need the `jpeg`, `webp`,
 `gif` and `bmp` features.
 
 To give a surface metal, roughness or a normal map, add a

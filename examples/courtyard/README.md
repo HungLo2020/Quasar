@@ -66,6 +66,16 @@ What to look at:
   and on what faces up. Double-click it in Assets to see its blocks. One of them is
   another graph, [patches.shader.json](assets/shaders/patches.shader.json).
 
+* **Cooked files.** `quasar-cook` [prepares](../../docs/cooking.md) the figures, paving and
+  shaders as [cook.toml](cook.toml) says. The yard looks the same and is there sooner:
+
+  ```sh
+  cargo run --release -p quasar-cook -- --project examples/courtyard
+  cargo run --release -p courtyard -- --assets examples/courtyard/cooked
+  ```
+
+  In the editor, open the **Cooking** panel.
+
 What is a file and what is code:
 
 * [scenes/yard.scene.json](scenes/yard.scene.json): the yard, the figures, their
@@ -84,5 +94,6 @@ cargo test -p courtyard -- --include-ignored     # also draws it, on a GPU
 Guides: [Animation](../../docs/animation.md), [Pathfinding](../../docs/nav.md),
 [Behaviour trees](../../docs/behaviour-trees.md),
 [Shaders for materials](../../docs/material-shaders.md),
-[Material graphs](../../docs/material-graphs.md). All examples:
+[Material graphs](../../docs/material-graphs.md),
+[Cooking assets](../../docs/cooking.md). All examples:
 [docs/examples.md](../../docs/examples.md).

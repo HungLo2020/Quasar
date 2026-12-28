@@ -429,7 +429,7 @@ impl DrawnModel {
                 };
                 self.lights
                     .entry(picture)
-                    .or_insert_with(|| average_light(&image.rgba));
+                    .or_insert_with(|| average_light(&image.sample()));
             }
         }
     }

@@ -25,7 +25,7 @@ noop = ["frame", "quasar-frame/noop"]
 # 2D and 3D; a game that needs one builds faster with `physics-2d` or
 # `physics-3d`.
 # Everything (renderers with their default native backends).
-full = ["core", "check", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "jpeg", "webp", "gif", "bmp", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "zip", "diagnostics", "profile", "spatial", "physics", "vehicles", "animation", "nav", "navigation", "decide", "behaviour-trees", "shader-graph", "text", "text-view", "ui", "game-ui", "audio", "mp3", "flac", "aac", "sound", "net", "http", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "particles", "lights-2d", "terrain", "sky", "water", "liquid", "voxel", "voxel-mesh", "voxel-bevel", "voxel-view", "render-voxel", "tools", "reflect", "scene", "saves", "multiplayer", "components", "content", "systems", "world", "voxel-world", "render-graph", "render", "spirv", "replicate", "streams", "tls", "websocket", "editor", "editor-gui", "editor-tools", "memory", "test"]
+full = ["core", "check", "math", "input", "window", "app", "jobs", "sim", "config", "storage", "desktop-services", "icons", "pictures", "jpeg", "webp", "gif", "bmp", "document", "syntax", "syntax-grammars", "lsp", "terminal", "process", "assets", "zip", "bundle", "diagnostics", "profile", "spatial", "physics", "vehicles", "animation", "nav", "navigation", "decide", "behaviour-trees", "shader-graph", "text", "text-view", "ui", "game-ui", "audio", "mp3", "flac", "aac", "sound", "net", "http", "gal", "frame", "png", "render-2d", "render-3d", "tilemap", "particles", "lights-2d", "terrain", "sky", "water", "liquid", "voxel", "voxel-mesh", "voxel-bevel", "voxel-view", "render-voxel", "tools", "reflect", "scene", "saves", "multiplayer", "components", "content", "systems", "world", "voxel-world", "render-graph", "render", "spirv", "replicate", "streams", "tls", "websocket", "editor", "editor-gui", "editor-tools", "memory", "test"]
 core = ["dep:quasar-core"]
 math = ["dep:quasar-math", "quasar-ui?/math"]
 input = ["dep:quasar-input"]
@@ -54,7 +54,12 @@ lsp = ["dep:quasar-lsp"]
 terminal = ["dep:quasar-terminal"]
 process = ["dep:quasar-process"]
 assets = ["dep:quasar-assets"]
+# Prepares assets for the finished game: a tool, never part of the game. It
+# needs Rust 1.98.
+cook = ["assets", "dep:quasar-cook", "quasar-editor?/cook"]
 # Zip files as asset files, for a game in one file and for packs.
+# Packed files of assets, such as `quasar-cook` makes.
+bundle = ["assets", "quasar-assets/bundle-lz4"]
 zip = ["assets", "quasar-assets/zip"]
 diagnostics = ["dep:quasar-diagnostics"]
 profile = ["dep:quasar-profile"]
@@ -226,6 +231,7 @@ quasar-render-graph = { path = "../quasar-render-graph", optional = true }
 quasar-replicate = { path = "../quasar-replicate", optional = true }
 quasar-systems = { path = "../quasar-systems", optional = true }
 quasar-editor = { path = "../quasar-editor", optional = true }
+quasar-cook = { path = "../quasar-cook", optional = true }
 quasar-memory = { path = "../quasar-memory", optional = true }
 quasar-voxel-world = { path = "../quasar-voxel-world", optional = true }
 quasar-test = { path = "../quasar-test", optional = true }

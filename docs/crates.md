@@ -43,7 +43,7 @@ so use a git dependency and pin a
 | [`quasar-text`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text) | Fonts, text shaping, layout and glyph atlases | [Text](text.md) |
 | [`quasar-ui`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ui) | Retained UI: layout, widgets, focus, themes, docking, localization | [UI library](ui.md) |
 | [`quasar-icons`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-icons) | SVG icons rendered at any size | [Desktop programs](desktop-programs.md) |
-| [`quasar-pictures`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-pictures) | Loads and downsizes many images in the background | [Desktop programs](desktop-programs.md) |
+| [`quasar-pictures`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-pictures) | Loads and downsizes many images in the background, and reads packed textures | [Desktop programs](desktop-programs.md) |
 | [`quasar-profile`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-profile) | CPU and GPU frame timing | [Profiling](profiling.md) |
 
 ## Simulation and gameplay
@@ -87,6 +87,7 @@ so use a git dependency and pin a
 | [`quasar-window`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-window) | Windows, fullscreen, cursor and DPI | [Windows](windows.md) |
 | [`quasar-input`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-input) | Keyboard, mouse and gamepads, with rebindable actions | [Input](input.md) |
 | [`quasar-assets`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-assets) | Asset loading, packs, hot reload, glTF | [Assets](asset-management.md) |
+| [`quasar-cook`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-cook) | Tool that prepares the assets of a finished game | [Cooking assets](cooking.md) |
 | [`quasar-config`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-config) | Settings from files, environment and command line, and content tables | [Settings](configuration.md) |
 | [`quasar-storage`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-storage) | Game and user folders, atomic saving, save slots | [Settings](configuration.md) |
 | [`quasar-jobs`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-jobs) | Worker pool with priorities, dependencies and cancellation | [Background jobs](jobs.md) |

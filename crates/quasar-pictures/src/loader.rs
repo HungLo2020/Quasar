@@ -1,4 +1,4 @@
-use crate::{Fit, Pixels, decode, shrink};
+use crate::{Fit, PictureError, Pixels, decode, shrink};
 use quasar_jobs::{JobContext, JobError, JobHandle, JobPool, JobPoolConfig};
 use std::collections::HashMap;
 use std::fmt;
@@ -39,22 +39,6 @@ impl Default for PictureConfig {
         }
     }
 }
-
-/// Why a picture could not be loaded.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PictureError(String);
-
-impl PictureError {
-    pub fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
-    }
-}
-impl fmt::Display for PictureError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl std::error::Error for PictureError {}
 
 /// A loaded picture.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

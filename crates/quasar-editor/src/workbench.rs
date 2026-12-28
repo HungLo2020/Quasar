@@ -1446,6 +1446,8 @@ impl Workbench {
         (level, locked, document, tool, theme, shortcuts).hash(&mut h);
         // What a panel shows of a file may be on its way.
         quasar_assets::drafts::changes().hash(&mut h);
+        #[cfg(feature = "cook")]
+        crate::tools::cooking::changes().hash(&mut h);
         let mode = PlayState { tick: 0, ..*play };
         as_text(&(gizmo, mode, tools)).hash(&mut h);
         if play.mode != PlayMode::Stopped {

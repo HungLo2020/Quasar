@@ -420,6 +420,11 @@ actions and facts of your game. While the game plays, the panel shows what the
 selected character is doing and how its choices score. Comes with the
 `behaviour-trees` feature.
 
+### Preparing the assets
+
+The **Cooking** panel [prepares the assets](cooking.md#in-the-editor) for the finished
+game, and lists mistakes in shaders, models and materials. Comes with the `cook` feature.
+
 ### Block worlds, landscapes and content
 
 The editor has tools for other kinds of worlds:
@@ -524,6 +529,9 @@ reloaded, or you are asked first if you have unsaved changes to them.
 File > Build finished game, or `cargo editor build`, makes a release build in
 `dist/` with the scenes and assets beside the program. The folder runs from
 anywhere and doesn't contain the editor. Copy or zip it to share the game.
+
+In a project with a `cook.toml` the assets are [cooked](cooking.md), so that they load
+faster. The project's editor needs the feature `cook` for that.
 
 Without the editor:
 

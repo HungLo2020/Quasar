@@ -219,10 +219,12 @@ impl ShaderGraph {
 }
 
 /// The WGSL of a material's shader at `path`: of a graph what it is compiled
-/// to, and of any other file its text. `read` gives the text of a file.
+/// to, and of any other file its text, as of a graph's file that holds WGSL
+/// already. `read` gives the text of a file.
 pub fn source_of(path: &str, read: &mut ReadGraph<'_>) -> Result<String, String> {
     let text = read(path)?;
-    if !path.ends_with(SUFFIX) {
+    // A graph that was compiled before the game shipped keeps its name.
+    if !path.ends_with(SUFFIX) || !text.trim_start().starts_with('{') {
         return Ok(text);
     }
     let shader = ShaderGraph::parse(&text)?.compile(read);

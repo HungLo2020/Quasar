@@ -25,8 +25,14 @@ pictures.end_frame();
 quasar-pictures = { git = "https://github.com/HungLo2020/Quasar" }
 ```
 
+`PackedPicture` (feature `packed`) is a picture that graphics cards read as it is, in
+BC1, BC3, BC4, BC5 or BC7, with its smaller copies. It reads and writes KTX2 files, and
+unpacks them for cards that can't read them. [`quasar-cook`](../quasar-cook/README.md)
+makes them.
+
 PNG and JPEG always work. The features `webp`, `gif` and `bmp` add those formats; of
 an animation, the first frame is used. In the `quasar` crate, use the `pictures`
 feature, which also shows these pictures in `quasar-ui`'s `Image` widgets.
 
-Guide: [Desktop programs](../../docs/desktop-programs.md#pictures-from-files)
+Guides: [Desktop programs](../../docs/desktop-programs.md#pictures-from-files),
+[Cooking assets](../../docs/cooking.md)

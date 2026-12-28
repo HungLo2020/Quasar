@@ -2,6 +2,7 @@
 use crate::{AssetError, AssetErrorKind, AssetLoader, LoadContext, model::*};
 use base64::Engine;
 use gltf::accessor::{DataType, Dimensions};
+use quasar_pictures::PackedPicture;
 use std::io::Cursor;
 #[derive(Clone, Debug, Default)]
 pub struct GltfLoader {
@@ -61,6 +62,11 @@ fn error(message: impl Into<String>) -> AssetError {
 fn budget(message: &str) -> AssetError {
     AssetError::new(AssetErrorKind::Budget, message)
 }
+fn static_only() -> AssetError {
+    error(
+        "this static-model loader does not support skins or animation clips; set import_animation",
+    )
+}
 impl AssetLoader for GltfLoader {
     type Asset = Model3D;
     fn max_source_bytes(&self) -> usize {
@@ -79,6 +85,26 @@ impl AssetLoader for GltfLoader {
     }
 }
 impl GltfLoader {
+    /// Reads a file that [`Model3D::pack`] made, as if it were the glTF file
+    /// that it came from.
+    fn unpack(&self, file: &[u8]) -> Result<Model3D, AssetError> {
+        if self.scene.is_some() {
+            return Err(error("a packed model has only its default scene"));
+        }
+        let mut model = Model3D::unpack(file, &self.limits, self.clips_only)?;
+        if !self.clips_only && model.primitives.is_empty() {
+            return Err(error("model has no triangle geometry"));
+        }
+        if self.import_animation {
+            return Ok(model);
+        }
+        let clips = std::mem::take(&mut model.animations).len();
+        if !model.skins.is_empty() || (clips > 0 && !self.allow_animation_default_pose) {
+            return Err(static_only());
+        }
+        Ok(model)
+    }
+
     fn decode(&self, c: &LoadContext<'_>) -> Result<Model3D, AssetError> {
         let l = self.limits;
         if c.bytes().len() > l.max_source_bytes {
@@ -90,6 +116,9 @@ impl GltfLoader {
             || l.max_image_dimension == 0
         {
             return Err(budget("model limits must be positive"));
+        }
+        if Model3D::is_packed(c.bytes()) {
+            return self.unpack(c.bytes());
         }
         let file =
             gltf::Gltf::from_slice(c.bytes()).map_err(|e| error(format!("invalid glTF: {e}")))?;
@@ -116,9 +145,7 @@ impl GltfLoader {
             && (file.skins().len() != 0
                 || (file.animations().len() != 0 && !self.allow_animation_default_pose))
         {
-            return Err(error(
-                "this static-model loader does not support skins or animation clips; set import_animation",
-            ));
+            return Err(static_only());
         }
         check_graph(&file, l.max_depth)?;
         let buffers = read_buffers(&file, c, l.max_total_buffer_bytes)?;
@@ -198,11 +225,7 @@ impl GltfLoader {
                             let file = e.path().map(ToString::to_string);
                             let missing = (file.unwrap_or_default(), e.message().to_owned());
                             model.missing_images.push(missing);
-                            model.images.push(ModelImage {
-                                width: 1,
-                                height: 1,
-                                rgba: vec![255; 4],
-                            });
+                            model.images.push(ModelImage::new(1, 1, vec![255; 4]));
                             continue;
                         }
                         Err(e) => return Err(e),
@@ -212,6 +235,16 @@ impl GltfLoader {
                     [view.offset()..view.offset() + view.length()]
                     .to_vec(),
             };
+            if PackedPicture::is(&bytes) {
+                let most = l.max_decoded_image_bytes.saturating_sub(image_bytes);
+                let packed = PackedPicture::read(&bytes, most).map_err(|e| error(e.to_string()))?;
+                if packed.width().max(packed.height()) > l.max_image_dimension {
+                    return Err(budget("a picture is larger than the limit"));
+                }
+                image_bytes += packed.bytes();
+                model.images.push(packed.into());
+                continue;
+            }
             let mut reader = image::ImageReader::new(Cursor::new(bytes))
                 .with_guessed_format()
                 .map_err(|e| error(e.to_string()))?;
@@ -219,7 +252,7 @@ impl GltfLoader {
                 reader.format(),
                 Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)
             ) {
-                return Err(error("model images must be PNG or JPEG"));
+                return Err(error("model images must be PNG, JPEG or KTX2"));
             }
             let mut limits = image::Limits::default();
             limits.max_image_width = Some(l.max_image_dimension);
@@ -242,11 +275,9 @@ impl GltfLoader {
             let decoded = image::DynamicImage::from_decoder(decoder)
                 .map_err(|e| error(e.to_string()))?
                 .into_rgba8();
-            model.images.push(ModelImage {
-                width,
-                height,
-                rgba: decoded.into_raw(),
-            });
+            model
+                .images
+                .push(ModelImage::new(width, height, decoded.into_raw()));
         }
         Ok(())
     }

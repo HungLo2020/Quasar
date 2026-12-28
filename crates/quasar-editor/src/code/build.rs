@@ -20,9 +20,9 @@ pub struct CargoCheck {
     what: &'static str,
 }
 
-/// What the thread that waits for cargo shares with the editor.
+/// What the thread of a build shares with the editor.
 #[derive(Clone, Default)]
-struct Cargo(Arc<Mutex<CargoState>>);
+pub struct Cargo(Arc<Mutex<CargoState>>);
 
 #[derive(Default)]
 struct CargoState {
@@ -35,6 +35,16 @@ struct CargoState {
 impl Cargo {
     fn state(&self) -> std::sync::MutexGuard<'_, CargoState> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Shows what is being done now.
+    pub fn tell(&self, line: String) {
+        self.state().line = Some(line);
+    }
+
+    /// Whether it should end.
+    pub fn is_stopped(&self) -> bool {
+        self.state().stopped
     }
 
     fn stop(&self) {
@@ -122,10 +132,10 @@ impl CargoCheck {
     }
 
     /// Starts [`build_game`] in the background.
-    pub fn start_game(project: crate::Project, out: PathBuf) -> Self {
+    pub fn start_game(project: crate::Project, out: PathBuf, assets: Option<MakeAssets>) -> Self {
         Self::spawn(
             "building the finished game",
-            move |cargo| match build_game_with(&project, &out, cargo) {
+            move |cargo| match build_game_with(&project, &out, assets.as_ref(), cargo) {
                 Ok(built) => (Vec::new(), built.summary()),
                 Err(BuildError { message, problems }) => {
                     (problems, format!("build game: {message}"))
@@ -134,7 +144,7 @@ impl CargoCheck {
         )
     }
 
-    fn spawn(
+    pub(crate) fn spawn(
         what: &'static str,
         work: impl FnOnce(&Cargo) -> (Vec<Problem>, String) + Send + 'static,
     ) -> Self {
@@ -242,22 +252,41 @@ impl From<String> for BuildError {
     }
 }
 
+/// Makes the assets of a finished game in the folder of the game, if they
+/// aren't only copied: how many files, and their bytes.
+pub type MakeAssets =
+    Arc<dyn Fn(&crate::Project, &Path, &Cargo) -> Result<(usize, u64), BuildError> + Send + Sync>;
+
 /// Builds the game in release mode and puts it in `out` with the files it
 /// needs: the program, the asset folder and the main scene's folder, laid
 /// out as in the project. The folder can be moved or copied anywhere.
 ///
 /// It is `cargo build --release` plus a copy, so a project can do the same
 /// without the editor. Files already in `out` are replaced, never deleted.
-pub fn build_game(project: &crate::Project, out: &Path) -> Result<BuiltGame, BuildError> {
-    build_game_with(project, out, &Cargo::default())
+/// In a project with a `cook.toml`, `assets` makes the assets.
+pub fn build_game(
+    project: &crate::Project,
+    out: &Path,
+    assets: Option<&MakeAssets>,
+) -> Result<BuiltGame, BuildError> {
+    build_game_with(project, out, assets, &Cargo::default())
 }
 
 fn build_game_with(
     project: &crate::Project,
     out: &Path,
+    make_assets: Option<&MakeAssets>,
     cargo: &Cargo,
 ) -> Result<BuiltGame, BuildError> {
     let root = project.root.as_path();
+    let make_assets = match (root.join("cook.toml").exists(), make_assets) {
+        (false, _) => None,
+        (true, Some(make)) => Some(make),
+        (true, None) => {
+            let why = "the project has a cook.toml, but this editor can't cook: give it Quasar's feature `cook`";
+            return Err(why.to_owned().into());
+        }
+    };
     // The whole folder of scenes, also when the first one is deeper in it,
     // but never a folder of code.
     let above = project.main_scene.ancestors().skip(1);
@@ -339,7 +368,10 @@ fn build_game_with(
         built.programs.push(to);
     }
     for folder in folders {
-        let (files, bytes) = copy_folder(&root.join(folder), &target.join(folder))?;
+        let (files, bytes) = match make_assets {
+            Some(make) if folder == assets => make(project, &target, cargo)?,
+            _ => copy_folder(&root.join(folder), &target.join(folder))?,
+        };
         built.files += files;
         built.bytes += bytes;
     }
@@ -502,7 +534,7 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
     editor.register_action(
         ActionInfo::new(
             "build.game",
-            "Builds the finished game (cargo build --release) into a folder that runs anywhere: the program with its assets and scenes. Runs in the background; wait=true waits and returns the folder and programs",
+            "Builds the finished game (cargo build --release) into a folder that runs anywhere: the program with its assets and scenes. In a project with a cook.toml the assets are cooked. Runs in the background; wait=true waits and returns the folder and programs",
             json!({"type": "object", "properties": {
                 "out": {"type": "string", "description": "the folder, from the project root (default dist)"},
                 "wait": {"type": "boolean"}
@@ -511,15 +543,17 @@ pub(super) fn install(editor: &mut Editor) -> Result<(), String> {
             let root = editor.project_root().ok_or("the editor is not in a project")?;
             let project = crate::Project::load(root)?;
             let out = root.join(args["out"].as_str().unwrap_or("dist"));
+            let assets = editor.extension::<MakeAssets>().cloned();
             let ws: &mut CodeWorkspace = workspace(editor);
             ws.save_all()?;
             ws.built = Some(out.clone());
             if args["wait"].as_bool().unwrap_or(false) {
-                let built = build_game(&project, &out).map_err(|e| e.message)?;
+                let built = build_game(&project, &out, assets.as_ref());
+                let built = built.map_err(|e| e.message)?;
                 ws.build_status = built.summary();
                 return Ok(json!({"dir": built.dir, "programs": built.programs, "files": built.files}));
             }
-            ws.build = Some(CargoCheck::start_game(project, out));
+            ws.build = Some(CargoCheck::start_game(project, out, assets));
             ws.build_status = "building the finished game...".into();
             ws.touch();
             Ok(Value::Null)
@@ -588,7 +622,7 @@ mod tests {
             );
             std::fs::write(dir.path().join("quasar.toml"), toml).unwrap();
             let project = crate::Project::load(dir.path()).unwrap();
-            let refused = build_game(&project, &dir.path().join("dist")).unwrap_err();
+            let refused = build_game(&project, &dir.path().join("dist"), None).unwrap_err();
             assert!(refused.message.contains("quasar.toml"), "{refused:?}");
         }
     }

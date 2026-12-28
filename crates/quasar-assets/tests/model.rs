@@ -223,37 +223,25 @@ fn authored_assets_and_explicit_default_pose_policy_load() {
 }
 #[test]
 fn color_and_normal_mips_have_explicit_semantics_and_budgets() {
-    let image = ModelImage {
-        width: 2,
-        height: 1,
-        rgba: vec![0, 0, 0, 255, 255, 255, 255, 255],
-    };
+    let image = ModelImage::new(2, 1, vec![0, 0, 0, 255, 255, 255, 255, 255]);
     assert_eq!(
-        image.mip_chain(MipColor::Linear, true, 12).unwrap()[1].rgba,
+        image.mip_chain(MipColor::Linear, true, 12).unwrap()[1].rgba()[..],
         [128, 128, 128, 255]
     );
-    assert!((187..=189).contains(&image.mip_chain(MipColor::Srgb, true, 12).unwrap()[1].rgba[0]));
+    assert!((187..=189).contains(&image.mip_chain(MipColor::Srgb, true, 12).unwrap()[1].rgba()[0]));
     assert!(image.mip_chain(MipColor::Srgb, true, 11).is_err());
-    let image = ModelImage {
-        width: 2,
-        height: 1,
-        rgba: vec![255, 128, 128, 255, 128, 255, 128, 255],
-    };
+    let image = ModelImage::new(2, 1, vec![255, 128, 128, 255, 128, 255, 128, 255]);
     let levels = image.mip_chain(MipColor::Normal, true, 12).unwrap();
-    let v = &levels[1].rgba;
+    let v = &levels[1].rgba();
     let length = v[..3]
         .iter()
         .map(|n| (*n as f32 / 255. * 2. - 1.).powi(2))
         .sum::<f32>()
         .sqrt();
     assert!((length - 1.).abs() < 0.02);
-    let odd = ModelImage {
-        width: 3,
-        height: 1,
-        rgba: vec![0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255],
-    };
+    let odd = ModelImage::new(3, 1, vec![0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
     assert_eq!(
-        odd.mip_chain(MipColor::Linear, true, 16).unwrap()[1].rgba,
+        odd.mip_chain(MipColor::Linear, true, 16).unwrap()[1].rgba()[..],
         [85, 85, 85, 255]
     );
 }
@@ -307,8 +295,8 @@ fn image_dependency_reload_preserves_old_handles() {
     std::fs::write(dir.path().join("palette.png"), png(&[0, 255, 0, 255])).unwrap();
     server.invalidate("palette.png", true).unwrap();
     let new = server.load::<GltfLoader>("model.gltf").unwrap();
-    assert_eq!(old.images[0].rgba, [255, 0, 0, 255]);
-    assert_eq!(new.images[0].rgba, [0, 255, 0, 255]);
+    assert_eq!(old.images[0].rgba()[..], [255, 0, 0, 255]);
+    assert_eq!(new.images[0].rgba()[..], [0, 255, 0, 255]);
     assert!(new.revision() > old.revision());
 }
 

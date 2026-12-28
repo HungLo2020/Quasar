@@ -108,6 +108,7 @@ fn each_level_has_half_the_triangles_and_tells_how_far_it_is_off() {
     model.add_levels(&LevelOptions::default());
     assert_eq!(first, model.primitives[0].levels, "made once");
     model.primitives[0].levels.clear();
+    model.has_levels = false;
     model.add_levels(&LevelOptions::default());
     assert_eq!(first, model.primitives[0].levels, "always the same");
 }
@@ -125,6 +126,7 @@ fn small_parts_get_none_and_limits_are_kept() {
     exact.add_levels(&options);
     assert_eq!(exact.primitives[0].levels.len(), 2);
     exact.primitives[0].levels.clear();
+    exact.has_levels = false;
     let most_error = 0.002;
     exact.add_levels(&LevelOptions {
         most_error,

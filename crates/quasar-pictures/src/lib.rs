@@ -21,10 +21,22 @@
 //! # Ok::<(), quasar_jobs::JobError>(())
 //! ```
 #![forbid(unsafe_code)]
+#[cfg(feature = "files")]
 mod decode;
+#[cfg(feature = "files")]
 mod loader;
+#[cfg(feature = "packed")]
+mod packed;
+mod pixels;
+#[cfg(feature = "files")]
 mod shrink;
 
-pub use decode::{Pixels, can_read, decode, size};
-pub use loader::{Picture, PictureConfig, PictureError, PictureLoader, PictureState, PictureStats};
+#[cfg(feature = "files")]
+pub use decode::{can_read, decode, size};
+#[cfg(feature = "files")]
+pub use loader::{Picture, PictureConfig, PictureLoader, PictureState, PictureStats};
+#[cfg(feature = "packed")]
+pub use packed::{PackedFormat, PackedPicture};
+pub use pixels::{PictureError, Pixels};
+#[cfg(feature = "files")]
 pub use shrink::{Fit, shrink};

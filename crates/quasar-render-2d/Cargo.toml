@@ -18,7 +18,7 @@ png = ["dep:png"]
 assets = ["dep:quasar-assets", "png"]
 # `Image::load` and `ImageLoader` also read what `quasar-pictures` reads: JPEG,
 # and WebP, GIF and BMP with its features.
-pictures = ["png", "dep:quasar-pictures"]
+pictures = ["png", "dep:quasar-pictures", "quasar-pictures/packed"]
 text = ["dep:quasar-text", "gpu"]
 # Light and darkness: lamps, shadows, and daylight that falls into caves.
 lights = ["dep:quasar-math", "gpu"]

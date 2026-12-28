@@ -1,5 +1,7 @@
 //! Opens the yard in a window, or draws it to a file with
 //! `--screenshot FILE.png`, seen from `--from stairs`, `lever` or `guard`.
+//! `--assets cooked` reads what `quasar-cook` made.
+use quasar::assets::AssetFiles;
 use quasar::prelude::*;
 
 fn main() {
@@ -19,6 +21,10 @@ fn run() -> Result<i32, String> {
         args.get(at + 1).map(String::as_str)
     };
     let mut app = courtyard::app()?;
+    if let Some(path) = value("--assets") {
+        let files = AssetFiles::open(path).map_err(|e| e.to_string())?;
+        app.world().resource::<AssetRoot>().set(files.source());
+    }
     app.startup();
     if let Some(place) = value("--from") {
         courtyard::go(&mut app, place)?;

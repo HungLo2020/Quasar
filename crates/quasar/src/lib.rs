@@ -39,6 +39,8 @@ pub use quasar_audio as audio;
 pub use quasar_components as components;
 #[cfg(feature = "config")]
 pub use quasar_config as config;
+#[cfg(feature = "cook")]
+pub use quasar_cook as cook;
 #[cfg(feature = "core")]
 pub use quasar_core as core;
 #[cfg(feature = "decide")]

@@ -11,7 +11,7 @@ description = "Quasar's frame composer: ordered render features from any rendere
 default = []
 runtime = ["dep:quasar-ecs", "dep:quasar-runtime"]
 # Pictures can be more than PNG: what `quasar-pictures` reads.
-pictures = ["dep:quasar-pictures"]
+pictures = ["dep:quasar-pictures", "quasar-pictures/packed"]
 # `passes` takes SPIR-V programs.
 spirv = ["vulkanic-gal/spirv", "quasar-frame/spirv"]
 # Composes into the window of `quasar_runtime::run_windowed`.

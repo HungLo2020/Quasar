@@ -48,6 +48,8 @@ mod loader;
 pub mod model;
 #[cfg(feature = "levels")]
 mod model_levels;
+#[cfg(feature = "packed-models")]
+mod model_packed;
 #[cfg(feature = "voxel")]
 pub mod voxel;
 #[cfg(feature = "gltf")]

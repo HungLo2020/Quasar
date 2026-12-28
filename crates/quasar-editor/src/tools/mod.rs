@@ -15,6 +15,7 @@
 //! | `terrain` | `terrain::TerrainPlugin` | landscapes (`Terrain`) and what grows on them (`Foliage`): sculpt, paint, cut holes, sow, clear |
 //! | `navigation` | `navigation::NavigationPlugin` | nothing: it shows where an `Agent` can walk and its ways, and writes navigation meshes |
 //! | `behaviour-trees` | `trees::TreesPlugin` | behaviour trees (`.tree.json`): their nodes, and what everyone is doing in the running game |
+//! | `cook` | `cooking::CookingPlugin` | nothing: it prepares the assets for the finished game, and shows what became of them |
 //! | `animation` | `timeline::TimelinePlugin` | clips that change any field over time (`.clips.json`): tracks, keys, curves and markers, shown in the viewport |
 //!
 //! Each is an ordinary [`crate::EditorPlugin`]: named actions with schemas,
@@ -29,6 +30,8 @@ use serde_json::Value;
 pub mod clips;
 #[cfg(feature = "content")]
 pub mod content;
+#[cfg(feature = "cook")]
+pub mod cooking;
 #[cfg(any(feature = "tools", feature = "animation"))]
 pub(crate) mod fields;
 #[cfg(feature = "gui")]
@@ -109,6 +112,8 @@ pub fn install(editor: &mut Editor) -> Result<(), String> {
     }
     #[cfg(feature = "animation")]
     editor.add_plugin(timeline::TimelinePlugin)?;
+    #[cfg(feature = "cook")]
+    editor.add_plugin(cooking::CookingPlugin)?;
     Ok(())
 }
 

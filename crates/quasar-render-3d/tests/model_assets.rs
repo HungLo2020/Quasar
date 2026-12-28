@@ -37,11 +37,7 @@ fn model(color: [u8; 4], unlit: bool) -> Model3D {
             unlit,
             ..ModelMaterial::default()
         }],
-        images: vec![ModelImage {
-            width: 1,
-            height: 1,
-            rgba: color.to_vec(),
-        }],
+        images: vec![ModelImage::new(1, 1, color.to_vec())],
         textures: vec![ModelTexture {
             image: 0,
             sampler: ModelSampler::default(),
@@ -100,7 +96,7 @@ fn uploaded_generations_keep_pending_commands_alive_and_reject_invalid_replaceme
     bad.primitives[0].material = 99;
     assert!(UploadedModel::upload(&gal, &bad, ModelUploadOptions::default()).is_err());
     let mut data = data;
-    data.images[0].rgba = vec![0, 255, 0, 255];
+    data.images[0] = ModelImage::new(1, 1, vec![0, 255, 0, 255]);
     let mut new = UploadedModel::upload(&gal, &data, ModelUploadOptions::default()).unwrap();
     new.bind_samplers(&gal, &mut renderer).unwrap();
     let new_commands = renderer
@@ -136,19 +132,14 @@ fn uploaded_generations_keep_pending_commands_alive_and_reject_invalid_replaceme
 fn uploaded_mips_and_sampler_overrides_preserve_linear_color_energy() {
     let gal = gal();
     let mut data = model([255; 4], true);
-    data.images[0] = ModelImage {
-        width: 8,
-        height: 8,
-        rgba: (0..64)
-            .flat_map(|i| {
-                if (i % 8 + i / 8) % 2 == 0 {
-                    [0, 0, 0, 255]
-                } else {
-                    [255; 4]
-                }
-            })
-            .collect(),
-    };
+    let checks = (0..64).flat_map(|i| {
+        if (i % 8 + i / 8) % 2 == 0 {
+            [0, 0, 0, 255]
+        } else {
+            [255; 4]
+        }
+    });
+    data.images[0] = ModelImage::new(8, 8, checks.collect());
     data.textures[0].sampler.mip = Some(TextureFilter::Nearest);
     let mut uploaded = UploadedModel::upload(&gal, &data, ModelUploadOptions::default()).unwrap();
     let mut renderer = SurfaceRenderState3D::new(&gal, 0, 0).unwrap();
@@ -281,6 +272,55 @@ fn face_policies_and_mirrored_transforms_match_authored_materials() {
     gal.wait().unwrap();
 }
 
+/// A card reads whole blocks as they are. The rest is unpacked for it.
+#[test]
+#[ignore = "requires GPU"]
+fn packed_pictures_have_the_colors_of_their_blocks() {
+    use quasar_pictures::{PackedFormat, PackedPicture};
+    // What is drawn has linear numbers.
+    let linear = |c: u8| ((f32::from(c) / 255.0 + 0.055) / 1.055).powf(2.4) * 255.0;
+    // One color all over: twice the same end, and 0 for each pixel.
+    let orange = 0xfc00u16.to_le_bytes();
+    let bc1 = [&orange[..], &orange, &[0; 4]].concat();
+    let number = |n: u8| [n, n, 0, 0, 0, 0, 0, 0];
+    let bc3 = [&number(255)[..], &bc1].concat();
+    let bc5 = [number(200), number(90)].concat();
+    let gal = gal();
+    for (format, block, wants) in [
+        (PackedFormat::Bc1, bc1, [255, 130, 0]),
+        (PackedFormat::Bc3, bc3, [255, 130, 0]),
+        (PackedFormat::Bc4, number(200).to_vec(), [200, 0, 0]),
+        (PackedFormat::Bc5, bc5, [200, 90, 0]),
+    ] {
+        for side in [8u32, 6] {
+            let blocks = |side: u32| block.repeat((side.div_ceil(4) * side.div_ceil(4)) as usize);
+            let levels = vec![blocks(side), blocks(side / 2)];
+            let picture = PackedPicture::new((side, side), format, true, levels).unwrap();
+            let mut data = model([0; 4], true);
+            data.images = vec![picture.into()];
+            let uploaded = UploadedModel::upload(&gal, &data, ModelUploadOptions::default());
+            let uploaded = uploaded.unwrap();
+            let mut renderer = SurfaceRenderState3D::new(&gal, 0, 0).unwrap();
+            uploaded.bind_samplers(&gal, &mut renderer).unwrap();
+            let draws = uploaded.draws(Mat4::IDENTITY);
+            let image = OffscreenTarget::new(&gal, 64, 64)
+                .unwrap()
+                .render(&gal, |gal, target| {
+                    let (light, options) = (Lighting::default(), PassOptions::default());
+                    let pass =
+                        renderer.prepare(gal, target, camera(), light, &draws, None, options);
+                    Ok(vec![pass?.commands])
+                });
+            let seen = center(&image.unwrap().rgba);
+            let near =
+                (seen.iter().zip(wants)).all(|(a, b)| (f32::from(*a) - linear(b)).abs() < 3.0);
+            assert!(near, "{format:?} {side}: {seen:?} instead of {wants:?}");
+            renderer.release(&gal).unwrap();
+        }
+    }
+    gal.wait().unwrap();
+}
+
 #[test]
 #[ignore = "requires GPU"]
 fn emissive_maps_glow_per_texel() {
@@ -289,17 +329,13 @@ fn emissive_maps_glow_per_texel() {
     // A dark material whose emissive map lights only the left half red.
     // (The map shares the base texture's sampler, so keep each half two
     // texels wide and sample inside it.)
-    data.images.push(ModelImage {
-        width: 4,
-        height: 1,
-        rgba: [
-            [255, 0, 0, 255],
-            [255, 0, 0, 255],
-            [0, 0, 0, 255],
-            [0, 0, 0, 255],
-        ]
-        .concat(),
-    });
+    let colors = [
+        [255, 0, 0, 255],
+        [255, 0, 0, 255],
+        [0, 0, 0, 255],
+        [0, 0, 0, 255],
+    ];
+    data.images.push(ModelImage::new(4, 1, colors.concat()));
     data.textures.push(ModelTexture {
         image: 1,
         sampler: ModelSampler {
@@ -361,16 +397,9 @@ fn realistic_models_keep_their_maps() {
     material.occlusion_texture = Some(2);
     material.occlusion_strength = 0.5;
     // Another size than the other map's.
-    data.images.push(ModelImage {
-        width: 2,
-        height: 2,
-        rgba: [9, 200, 30, 255].repeat(4),
-    });
-    data.images.push(ModelImage {
-        width: 1,
-        height: 1,
-        rgba: vec![0, 7, 7, 255],
-    });
+    data.images
+        .push(ModelImage::new(2, 2, [9, 200, 30, 255].repeat(4)));
+    data.images.push(ModelImage::new(1, 1, vec![0, 7, 7, 255]));
     let map = |image| ModelTexture {
         image,
         sampler: ModelSampler::default(),
@@ -413,5 +442,5 @@ fn realistic_models_keep_their_maps() {
     assert!((g - 102).abs() < 6 && g == b, "{r} {g} {b}");
     assert!((r - g - 51).abs() < 3, "{r} {g} {b}");
     let layered = finish_image(None, Some(&data.images[1]), None).unwrap();
-    assert_eq!(layered.rgba[..4], [255, 200, 255, 255]);
+    assert_eq!(layered.rgba()[..4], [255, 200, 255, 255]);
 }

@@ -163,6 +163,7 @@ impl Gpu {
             | Features::INDIRECT_FIRST_INSTANCE
             | Features::MULTI_DRAW_INDIRECT_COUNT
             | Features::PIPELINE_CACHE
+            | Features::TEXTURE_COMPRESSION_BC
             | options.features;
         let optional = optional - Features::all_experimental_mask();
         let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor {

@@ -16,7 +16,7 @@ native = ["vulkanic-gal/vulkan", "vulkanic-gal/metal", "vulkanic-gal/dx12", "vul
 # GLSL and SPIR-V game programs (ProgramSource).
 glsl = ["vulkanic-gal/glsl"]
 spirv = ["vulkanic-gal/spirv", "quasar-frame/spirv"]
-model-assets = ["dep:quasar-assets"]
+model-assets = ["dep:quasar-assets", "dep:quasar-pictures"]
 visibility = ["dep:quasar-spatial"]
 # Landscapes from `quasar-terrain`.
 terrain = ["dep:quasar-terrain"]
@@ -29,6 +29,7 @@ quasar-math.workspace = true
 quasar-outdoors.workspace = true
 quasar-particles.workspace = true
 quasar-assets = { workspace = true, optional = true, features = ["model"] }
+quasar-pictures = { path = "../quasar-pictures", default-features = false, features = ["packed"], optional = true }
 vulkanic-gal = { workspace = true }
 quasar-terrain = { workspace = true, optional = true }
 quasar-spatial = { workspace = true, optional = true }

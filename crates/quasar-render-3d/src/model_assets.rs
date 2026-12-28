@@ -1,8 +1,10 @@
 //! Models from `quasar-assets` on the GPU.
 use super::*;
+pub use quasar_assets::model::finish_image;
 use quasar_assets::model::*;
 use quasar_frame::{TextureDesc, TextureRegion, write_texels};
 use quasar_math::{Mat4, Vec3};
+use quasar_pictures::{PackedFormat, PackedPicture};
 pub struct UploadedTexture {
     texture: Texture,
     view: TextureView,
@@ -18,17 +20,23 @@ impl UploadedTexture {
         color: MipColor,
         max_bytes: usize,
     ) -> GraphicsResult<Self> {
-        let levels = image
-            .mip_chain(color, sampler.mip.is_some(), max_bytes)
-            .map_err(error)?;
-        let size = (image.width, image.height);
-        let texture = TextureDesc::new("model texture", TextureFormat::Rgba8Unorm, size)
-            .levels(levels.len() as u32)
-            .create(&gpu.device)?;
-        for (mip, level) in (0..).zip(&levels) {
-            let region = TextureRegion::level(&texture, mip);
-            write_texels(gpu, &texture, &region, &level.rgba)?;
-        }
+        let plain = TextureFormat::Rgba8Unorm;
+        let (texture, bytes) = match &image.pixels {
+            ModelPixels::Rgba(_) => {
+                let levels = image.mip_chain(color, sampler.mip.is_some(), max_bytes);
+                let levels = levels.map_err(error)?;
+                let levels: Vec<_> = levels.iter().map(ModelImage::rgba).collect();
+                upload_levels(gpu, plain, &levels, image, max_bytes)?
+            }
+            ModelPixels::Packed(packed) => match card_format(gpu, packed) {
+                Some(format) => upload_levels(gpu, format, packed.levels(), image, max_bytes)?,
+                None => {
+                    let levels = 0..packed.levels().len();
+                    let levels: Vec<_> = levels.map(|n| packed.unpack(n).rgba).collect();
+                    upload_levels(gpu, plain, &levels, image, max_bytes)?
+                }
+            },
+        };
         let filter = |f| match f {
             TextureFilter::Nearest => FilterMode::Nearest,
             TextureFilter::Linear => FilterMode::Linear,
@@ -60,10 +68,10 @@ impl UploadedTexture {
         });
         Ok(Self {
             view: texture.create_view(&Default::default()),
+            mip_levels: texture.mip_level_count(),
             texture,
             sampler: made,
-            upload_bytes: levels.iter().map(|l| l.rgba.len()).sum(),
-            mip_levels: levels.len() as u32,
+            upload_bytes: bytes,
         })
     }
     pub fn view(&self) -> &TextureView {
@@ -79,6 +87,45 @@ impl UploadedTexture {
         Ok(())
     }
 }
+/// The format in which this card reads the picture as it is, if it can. Colors
+/// are decoded in the shader, so the format says nothing about them.
+fn card_format(gpu: &Gpu, packed: &PackedPicture) -> Option<TextureFormat> {
+    let format = match packed.format() {
+        PackedFormat::Rgba8 => return Some(TextureFormat::Rgba8Unorm),
+        PackedFormat::Bc1 => TextureFormat::Bc1RgbaUnorm,
+        PackedFormat::Bc3 => TextureFormat::Bc3RgbaUnorm,
+        PackedFormat::Bc4 => TextureFormat::Bc4RUnorm,
+        PackedFormat::Bc5 => TextureFormat::Bc5RgUnorm,
+        PackedFormat::Bc7 => TextureFormat::Bc7RgbaUnorm,
+    };
+    // wgpu takes only whole blocks for the full size.
+    let whole = packed.width() % 4 == 0 && packed.height() % 4 == 0;
+    let can = gpu
+        .device
+        .features()
+        .contains(Features::TEXTURE_COMPRESSION_BC);
+    (whole && can).then_some(format)
+}
+fn upload_levels(
+    gpu: &Gpu,
+    format: TextureFormat,
+    levels: &[impl AsRef<[u8]>],
+    image: &ModelImage,
+    max_bytes: usize,
+) -> GraphicsResult<(Texture, usize)> {
+    let bytes = levels.iter().map(|l| l.as_ref().len()).sum();
+    if bytes > max_bytes {
+        return Err(error("model texture budget exceeded"));
+    }
+    let texture = TextureDesc::new("model texture", format, (image.width, image.height))
+        .levels(levels.len() as u32)
+        .create(&gpu.device)?;
+    for (mip, level) in (0..).zip(levels) {
+        let region = TextureRegion::level(&texture, mip);
+        write_texels(gpu, &texture, &region, level.as_ref())?;
+    }
+    Ok((texture, bytes))
+}
 /// How glTF's metallic/roughness materials are drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaterialConversion {
@@ -92,37 +139,6 @@ pub enum MaterialConversion {
     /// (`Lighting::decode_colors`). Maps placed differently from the base
     /// texture are left out.
     Realistic,
-}
-/// One picture for a [`FinishMap`] out of pictures of how open places are
-/// (its red is used), how rough (green) and how metallic (blue). Gray
-/// pictures work for each, as do ones that hold several. `None` without any.
-pub fn finish_image(
-    occlusion: Option<&ModelImage>,
-    roughness: Option<&ModelImage>,
-    metal: Option<&ModelImage>,
-) -> Option<ModelImage> {
-    let from = [occlusion, roughness, metal]
-        .map(|i| i.filter(|i| i.rgba.len() >= i.width as usize * i.height as usize * 4));
-    let width = from.iter().flatten().map(|i| i.width).max()?;
-    let height = from.iter().flatten().map(|i| i.height).max()?;
-    let mut rgba = vec![255; width as usize * height as usize * 4];
-    for (c, image) in from.iter().enumerate() {
-        let Some(image) = image else { continue };
-        let row = |y: u32| (y * image.height / height * image.width) as usize;
-        for y in 0..height {
-            let row = row(y);
-            let line = &mut rgba[(y * width) as usize * 4..][..width as usize * 4];
-            for (x, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let x = x * image.width as usize / width as usize;
-                pixel[c] = image.rgba[(row + x) * 4 + c];
-            }
-        }
-    }
-    Some(ModelImage {
-        width,
-        height,
-        rgba,
-    })
 }
 /// The nearest classic shading to a realistic material: the color and the
 /// strength of its highlight.
@@ -187,11 +203,11 @@ fn average_metal(model: &Model3D, m: &ModelMaterial) -> (f32, f32) {
         .metallic_roughness_texture
         .and_then(|t| model.textures.get(t))
         .and_then(|t| model.images.get(t.image));
-    let Some(image) = image.filter(|i| i.rgba.len() >= 4) else {
+    let Some(sample) = image.map(ModelImage::sample).filter(|s| s.len() >= 4) else {
         return (m.metallic, m.roughness);
     };
     // A sparse sample is plenty for an average.
-    let pixels = image.rgba.as_chunks::<4>().0;
+    let pixels = sample.as_chunks::<4>().0;
     let step = (pixels.len() / 4096).max(1);
     let (mut blue, mut green, mut n) = (0u64, 0u64, 0u64);
     for p in pixels.iter().step_by(step) {
@@ -350,11 +366,7 @@ impl UploadedModel {
             }
             let white = UploadedTexture::upload(
                 gal,
-                &ModelImage {
-                    width: 1,
-                    height: 1,
-                    rgba: vec![255; 4],
-                },
+                &ModelImage::new(1, 1, vec![255; 4]),
                 // Other maps of a material without a picture go by it.
                 ModelSampler::default(),
                 MipColor::Linear,

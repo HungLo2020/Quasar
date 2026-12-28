@@ -64,6 +64,7 @@ first 2D game](first-2d-game.md) if you prefer to work in the editor. The
 - [Input](input.md): keyboard, mouse, gamepads, rebinding
 - [Windows](windows.md)
 - [Assets](asset-management.md): loading, packs, hot reload
+- [Cooking assets](cooking.md): making them load fast in the finished game
 - [Settings](configuration.md): config files, environment and command line
 - [Console and remote control](tools.md)
 - [Background jobs](jobs.md), [memory tools](memory.md),

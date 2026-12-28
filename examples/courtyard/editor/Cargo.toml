@@ -12,7 +12,7 @@ name = "courtyard-editor"
 path = "src/main.rs"
 
 [dependencies]
-quasar = { workspace = true, features = ["editor-gui"] }
+quasar = { workspace = true, features = ["editor-gui", "cook"] }
 courtyard.path = ".."
 
 [dev-dependencies]

@@ -41,14 +41,14 @@ fn place(position: [f32; 3]) -> [u32; 3] {
 }
 
 impl Model3D {
-    /// Makes [`ModelPrimitive::levels`] for the parts that have none. The same
+    /// Makes [`ModelPrimitive::levels`] for the parts that have none, once. The same
     /// model always gets the same ones. Where two parts touch, their edges
     /// stay as they are, so that no gaps open between them.
     pub fn add_levels(&mut self, options: &LevelOptions) {
         let wants = |p: &ModelPrimitive| {
             p.levels.is_empty() && p.indices.len() / 3 >= options.least_triangles
         };
-        if !self.primitives.iter().any(wants) {
+        if std::mem::replace(&mut self.has_levels, true) || !self.primitives.iter().any(wants) {
             return;
         }
         let touching = self.touching();

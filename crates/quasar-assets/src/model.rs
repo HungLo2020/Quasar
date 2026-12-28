@@ -2,7 +2,11 @@
 pub use crate::MODEL_FILE;
 #[cfg(feature = "levels")]
 pub use crate::model_levels::LevelOptions;
+#[cfg(feature = "packed-models")]
+pub use crate::model_packed::OptimizeOptions;
 use crate::{Asset, AssetError, AssetErrorKind, AssetPath};
+use quasar_pictures::PackedPicture;
+use std::borrow::Cow;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelVertex {
     pub position: [f32; 3],
@@ -39,6 +43,10 @@ pub struct ModelSkinWeights {
     pub weights: Vec<[f32; 4]>,
 }
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "packed-models",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct ModelInstance {
     pub node: usize,
     pub name: String,
@@ -52,6 +60,10 @@ pub struct ModelInstance {
 /// One glTF node: the full authored hierarchy, including nodes without
 /// meshes (pivots, joints, attachment points).
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "packed-models",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct ModelNode {
     /// Authored name, or `node<index>` when unnamed.
     pub name: String,
@@ -109,6 +121,10 @@ pub fn multiply_matrices(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
 }
 /// A glTF skin: joints and their inverse bind matrices.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "packed-models",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct ModelSkin {
     pub name: String,
     /// Node indices; vertex joint indices refer to positions in this list.
@@ -140,6 +156,10 @@ pub(crate) const IDENTITY: [[f32; 4]; 4] = [
 ];
 /// Animated node property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "packed-models",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum ModelChannelTarget {
     Translation,
     Rotation,
@@ -147,6 +167,10 @@ pub enum ModelChannelTarget {
 }
 /// Keyframe interpolation as authored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "packed-models",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum ModelInterpolation {
     Step,
     Linear,
@@ -173,17 +197,29 @@ pub struct ModelAnimation {
     pub duration: f32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "packed-models",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum TextureFilter {
     Nearest,
     Linear,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "packed-models",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum TextureWrap {
     Clamp,
     Repeat,
     Mirror,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "packed-models",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct ModelSampler {
     pub min: TextureFilter,
     pub mag: TextureFilter,
@@ -202,24 +238,90 @@ impl Default for ModelSampler {
         }
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModelImage {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub pixels: ModelPixels,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModelPixels {
+    /// Straight-alpha RGBA, 4 bytes a pixel, top row first.
+    Rgba(Vec<u8>),
+    /// As a graphics card reads it, with its smaller copies.
+    Packed(PackedPicture),
+}
+impl From<PackedPicture> for ModelImage {
+    fn from(packed: PackedPicture) -> Self {
+        Self {
+            width: packed.width(),
+            height: packed.height(),
+            pixels: ModelPixels::Packed(packed),
+        }
+    }
+}
+impl ModelImage {
+    /// `rgba` is 4 bytes a pixel, top row first.
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            pixels: ModelPixels::Rgba(rgba),
+        }
+    }
+    /// Its pixels as RGBA, unpacked if they are packed.
+    pub fn rgba(&self) -> Cow<'_, [u8]> {
+        match &self.pixels {
+            ModelPixels::Rgba(rgba) => Cow::Borrowed(rgba),
+            ModelPixels::Packed(packed) => Cow::Owned(packed.unpack(0).rgba),
+        }
+    }
+    /// Some of its colors as RGBA, enough for an average: those of a smaller
+    /// copy if there is one.
+    pub fn sample(&self) -> Cow<'_, [u8]> {
+        let ModelPixels::Packed(packed) = &self.pixels else {
+            return self.rgba();
+        };
+        let is_small = |level: &usize| {
+            let (width, height) = packed.level_size(*level);
+            width.max(height) <= 64
+        };
+        let last = packed.levels().len() - 1;
+        let level = (0..last).find(is_small).unwrap_or(last);
+        Cow::Owned(packed.unpack(level).rgba)
+    }
+    /// The memory its pixels take.
+    pub fn bytes(&self) -> usize {
+        match &self.pixels {
+            ModelPixels::Rgba(rgba) => rgba.len(),
+            ModelPixels::Packed(packed) => packed.bytes(),
+        }
+    }
 }
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "packed-models",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct ModelTexture {
     pub image: usize,
     pub sampler: ModelSampler,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "packed-models",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum ModelAlpha {
     Opaque,
     Mask,
     Blend,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(
+    feature = "packed-models",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct UvTransform {
     pub offset: [f32; 2],
     pub scale: [f32; 2],
@@ -244,6 +346,10 @@ impl UvTransform {
     }
 }
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "packed-models",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct ModelMaterial {
     pub base_uv: UvTransform,
     pub normal_uv: UvTransform,
@@ -366,6 +472,8 @@ pub struct Model3D {
     /// white.
     pub missing_images: Vec<(String, String)>,
     pub dependencies: Vec<AssetPath>,
+    /// Its parts have the [`levels`](ModelPrimitive::levels) that they get.
+    pub has_levels: bool,
 }
 
 impl Model3D {
@@ -456,7 +564,7 @@ impl Asset for Model3D {
         self.dependencies.clone()
     }
     fn memory_size(&self) -> usize {
-        self.images.iter().map(|i| i.rgba.len()).sum::<usize>()
+        self.images.iter().map(ModelImage::bytes).sum::<usize>()
             + self
                 .primitives
                 .iter()
@@ -541,7 +649,8 @@ impl ModelImage {
             .checked_mul(self.height as usize)
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| AssetError::new(AssetErrorKind::Budget, "image size overflow"))?;
-        if self.width == 0 || self.height == 0 || len != self.rgba.len() {
+        let whole = self.rgba();
+        if self.width == 0 || self.height == 0 || len != whole.len() {
             return Err(AssetError::new(
                 AssetErrorKind::Loader,
                 "invalid RGBA image",
@@ -553,12 +662,13 @@ impl ModelImage {
                 "mipmap budget exceeded",
             ));
         }
-        let mut levels = vec![self.clone()];
+        let mut levels: Vec<(u32, u32, Cow<'_, [u8]>)> = vec![(self.width, self.height, whole)];
         let mut used = len;
-        while generate && (levels.last().unwrap().width > 1 || levels.last().unwrap().height > 1) {
-            let prev = levels.last().unwrap();
-            let width = (prev.width / 2).max(1);
-            let height = (prev.height / 2).max(1);
+        while let (true, Some((wide, high, from))) = (generate, levels.last())
+            && (*wide > 1 || *high > 1)
+        {
+            let width = (wide / 2).max(1);
+            let height = (high / 2).max(1);
             let bytes = width as usize * height as usize * 4;
             used = used
                 .checked_add(bytes)
@@ -575,12 +685,10 @@ impl ModelImage {
                     // Include every source texel for odd dimensions rather than dropping the final row/column.
                     let mut sum = [0f32; 4];
                     let mut count = 0.;
-                    for sy in y * prev.height / height..(y + 1) * prev.height / height {
-                        for sx in x * prev.width / width..(x + 1) * prev.width / width {
+                    for sy in y * high / height..(y + 1) * high / height {
+                        for sx in x * wide / width..(x + 1) * wide / width {
                             for (c, out) in sum.iter_mut().enumerate() {
-                                let value = prev.rgba[((sy * prev.width + sx) * 4) as usize + c]
-                                    as f32
-                                    / 255.;
+                                let value = from[((sy * wide + sx) * 4) as usize + c] as f32 / 255.;
                                 *out += if c < 3 {
                                     match color {
                                         MipColor::Srgb => decode(value),
@@ -621,14 +729,53 @@ impl ModelImage {
                     }
                 }
             }
-            levels.push(Self {
-                width,
-                height,
-                rgba,
-            });
+            levels.push((width, height, Cow::Owned(rgba)));
         }
-        Ok(levels)
+        let made = levels
+            .into_iter()
+            .map(|(w, h, rgba)| Self::new(w, h, rgba.into_owned()));
+        Ok(made.collect())
     }
+}
+/// One picture for a renderer out of pictures of how open places are (its red
+/// is used), how rough (green) and how metallic (blue). Gray
+/// pictures work for each, as do ones that hold several. `None` without any.
+pub fn finish_image(
+    occlusion: Option<&ModelImage>,
+    roughness: Option<&ModelImage>,
+    metal: Option<&ModelImage>,
+) -> Option<ModelImage> {
+    // One picture for all three is what a card may read as it is.
+    if let (Some(all), Some(b), Some(c)) = (occlusion, roughness, metal)
+        && std::ptr::eq(all, b)
+        && std::ptr::eq(all, c)
+        && matches!(all.pixels, ModelPixels::Packed(_))
+    {
+        return Some(all.clone());
+    }
+    let from = [occlusion, roughness, metal].map(|image| {
+        let image = image?;
+        let rgba = image.rgba();
+        (rgba.len() >= image.width as usize * image.height as usize * 4).then_some((image, rgba))
+    });
+    let width = from.iter().flatten().map(|(i, _)| i.width).max()?;
+    let height = from.iter().flatten().map(|(i, _)| i.height).max()?;
+    let mut rgba = vec![255; width as usize * height as usize * 4];
+    for (c, image) in from.iter().enumerate() {
+        let Some((image, pixels)) = image else {
+            continue;
+        };
+        let row = |y: u32| (y * image.height / height * image.width) as usize;
+        for y in 0..height {
+            let row = row(y);
+            let line = &mut rgba[(y * width) as usize * 4..][..width as usize * 4];
+            for (x, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = x * image.width as usize / width as usize;
+                pixel[c] = pixels[(row + x) * 4 + c];
+            }
+        }
+    }
+    Some(ModelImage::new(width, height, rgba))
 }
 fn decode(x: f32) -> f32 {
     if x <= 0.04045 {

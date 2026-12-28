@@ -285,6 +285,38 @@ fn it_looks_like_a_yard_with_people() {
 }
 
 #[test]
+#[ignore = "needs a GPU"]
+fn it_looks_the_same_from_cooked_files() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = concat!(env!("CARGO_MANIFEST_DIR"));
+    let mut settings = quasar_cook::CookSettings::load(project).unwrap();
+    settings.output = folder.path().join("yard.qbundle");
+    settings.cache = folder.path().join("cache");
+    let report = quasar_cook::Cooker::new().cook(&settings, &Default::default());
+    let report = report.unwrap();
+    assert!(report.failed().next().is_none(), "{:?}", report.files);
+
+    let draw = |cooked: bool| {
+        let mut app = courtyard::app().unwrap();
+        if cooked {
+            let files = quasar::assets::AssetFiles::open(&settings.output).unwrap();
+            app.world().resource::<AssetRoot>().set(files.source());
+        }
+        app.startup();
+        // As if everything had been there from the start: it is read beside
+        // the game, and people start to move once they are there.
+        let rgba = quasar::render_standard::screenshot(&mut app, (480, 270));
+        rgba.unwrap()
+    };
+    let (raw, cooked) = (draw(false), draw(true));
+    let apart = raw.iter().zip(&cooked).map(|(a, b)| a.abs_diff(*b));
+    let sum: u64 = apart.map(u64::from).sum();
+    let mean = sum as f64 / raw.len() as f64;
+    assert!(mean > 0.0, "it drew the same files");
+    assert!(mean < 1.0, "{mean}");
+}
+
+#[test]
 fn who_is_run_into_falls_and_gets_up() {
     let mut game = Game::new("guard");
     let world = game.0.world_mut();

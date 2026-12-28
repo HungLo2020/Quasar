@@ -97,6 +97,10 @@ pub struct Context {
     /// kinds of voxel terrain).
     #[cfg(feature = "tools")]
     pub game: Option<crate::play::AppFactory>,
+    /// Prepares the assets of the finished game with the game's own
+    /// processors too. Without it there are only those of Quasar.
+    #[cfg(feature = "cook")]
+    pub cooker: Option<std::sync::Arc<quasar_cook::Cooker>>,
     /// Extra setup for every editor this context makes.
     pub setup: Option<EditorSetup>,
     /// Draws the game's content in the window's viewport (2D, on top).
@@ -383,6 +387,10 @@ impl Context {
             editor.set_extension(kinds);
             editor.set_extension(crate::tools::GameApp(game.clone()));
         }
+        #[cfg(feature = "cook")]
+        if let Some(cooker) = &self.cooker {
+            editor.set_extension(crate::tools::cooking::GameCooker(cooker.clone()));
+        }
         crate::tools::install(&mut editor)?;
         crate::code::install(&mut editor)?;
         crate::reload::install(&mut editor)?;
@@ -604,7 +612,16 @@ impl Context {
                     .clone()
                     .unwrap_or_else(|| project.root.join("dist"));
                 eprintln!("building the finished game (cargo build --release)...");
-                let built = crate::code::build::build_game(project, &out).map_err(|e| e.message)?;
+                let editor = self.editor_with(&args, Scene::new("build"), None)?;
+                let assets = editor.extension::<crate::code::build::MakeAssets>();
+                let built = crate::code::build::build_game(project, &out, assets);
+                let built = built.map_err(|e| {
+                    let lines = e.problems.iter();
+                    let lines =
+                        lines.map(|p| format!("{}: {}", p.path.display(), p.diagnostic.message));
+                    let all: Vec<_> = std::iter::once(e.message).chain(lines).collect();
+                    all.join("\n")
+                })?;
                 println!("{}", built.summary());
             }
             "bench" => {

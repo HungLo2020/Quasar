@@ -8,8 +8,10 @@ publish.workspace = true
 description = "Two people in a yard: walking at any speed, feet on stairs, a hand on a lever, a gate that opens, and a guard who moves with another figure's clips"
 
 [dependencies]
-quasar = { path = "../../crates/quasar", default-features = false, features = ["desktop", "multi_threaded", "core", "components", "math", "scene", "input", "vehicles", "navigation", "behaviour-trees", "sky", "game-ui", "render", "png", "vulkan"] }
+quasar = { path = "../../crates/quasar", default-features = false, features = ["desktop", "multi_threaded", "core", "components", "math", "scene", "input", "vehicles", "navigation", "behaviour-trees", "sky", "game-ui", "bundle", "render", "png", "vulkan"] }
 serde.workspace = true
 
 [dev-dependencies]
+quasar-cook.workspace = true
+tempfile.workspace = true
 quasar = { path = "../../crates/quasar", default-features = false, features = ["test"] }

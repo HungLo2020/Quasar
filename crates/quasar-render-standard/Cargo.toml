@@ -40,6 +40,7 @@ saves = ["quasar-systems/saves", "quasar-frame/png"]
 [dependencies]
 quasar-animation = { workspace = true, features = ["model"] }
 quasar-assets = { workspace = true, features = ["gltf"] }
+quasar-pictures = { path = "../quasar-pictures", default-features = false, features = ["packed"] }
 quasar-components.workspace = true
 quasar-ecs.workspace = true
 quasar-frame.workspace = true

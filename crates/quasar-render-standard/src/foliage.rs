@@ -272,7 +272,7 @@ fn plant_of(
             let picture = image.and_then(|image| {
                 let there = data.images.get(image)?;
                 Some(*layers.entry(image).or_insert_with(|| {
-                    pictures.push((there.width, there.height, there.rgba.clone()));
+                    pictures.push((there.width, there.height, there.rgba().into_owned()));
                     pictures.len() - 1
                 }))
             });

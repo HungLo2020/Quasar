@@ -33,9 +33,10 @@ loaders, handles, dependencies and a memory budget. No features are on by defaul
 | `hot-reload` | Notices changed files. Includes `async`. |
 | `model`, `gltf` | 3D model data and a glTF loader |
 | `levels` | Simpler versions of models for far away |
+| `packed-models` | Models as files that load faster than glTF. Part of `gltf`. |
 | `voxel` | Loaders for block catalogs and chunks |
 | `storage` | Finds the files of an installed game |
 | `serde`, `diagnostics` | Serializable paths, logging |
 
-Guides: [Assets](../../docs/asset-management.md),
+Guides: [Assets](../../docs/asset-management.md), [Cooking assets](../../docs/cooking.md),
 [3D models](../../docs/render-3d-library.md)

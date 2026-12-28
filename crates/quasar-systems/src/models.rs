@@ -511,7 +511,9 @@ fn read(files: &AssetFiles, path: &str, drawn: bool) -> Result<SceneModel, Strin
         about = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     }
     let ModelDetail { automatic, models } = about.detail;
-    if automatic && drawn {
+    if !automatic {
+        model.primitives.iter_mut().for_each(|p| p.levels.clear());
+    } else if drawn {
         model.add_levels(&LevelOptions::default());
     }
     let shared = about.clips.into_iter().map(|shared| {

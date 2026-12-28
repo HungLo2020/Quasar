@@ -73,7 +73,7 @@ impl fmt::Debug for Layer {
 }
 
 /// Whether `path` matches `pattern`, folder by folder.
-fn matches(pattern: &str, path: &str) -> bool {
+pub(crate) fn matches(pattern: &str, path: &str) -> bool {
     let pattern: Vec<&str> = pattern.split('/').collect();
     let path: Vec<&str> = path.split('/').collect();
     wildcard(

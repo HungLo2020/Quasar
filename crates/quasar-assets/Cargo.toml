@@ -8,10 +8,12 @@ publish.workspace = true
 
 [features]
 default = []
-model = []
+model = ["dep:quasar-pictures"]
 # Simpler versions of models for when they are far away.
 levels = ["model", "dep:meshopt-pure"]
-gltf = ["model", "dep:serde_json", "dep:gltf", "dep:image", "dep:base64", "dep:percent-encoding"]
+# Models as files that load faster than glTF, and getting them ready for that.
+packed-models = ["levels", "dep:postcard", "dep:serde"]
+gltf = ["packed-models", "dep:serde_json", "dep:gltf", "dep:image", "dep:base64", "dep:percent-encoding"]
 serde = ["dep:serde"]
 storage = ["dep:quasar-storage"]
 diagnostics = ["dep:quasar-diagnostics"]
@@ -28,6 +30,7 @@ voxel = ["dep:quasar-voxel", "quasar-voxel/serde", "dep:quasar-math", "dep:serde
 [dependencies]
 quasar-voxel = { workspace = true, optional = true }
 quasar-math = { workspace = true, optional = true }
+quasar-pictures = { path = "../quasar-pictures", default-features = false, features = ["packed"], optional = true }
 serde_json = { workspace = true, optional = true }
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extensions", "KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_materials_ior", "KHR_materials_transmission", "KHR_materials_volume", "KHR_texture_transform"], optional = true }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
@@ -41,12 +44,14 @@ zip = { version = "9.10", default-features = false, features = ["deflate-flate2"
 # Picks the decompressor for zip.
 flate2 = { version = "1", optional = true }
 # Without its feature `simd` it has no unsafe code.
+postcard = { workspace = true, optional = true }
 meshopt-pure = { version = "1.3", default-features = false, optional = true }
 lz4_flex = { version = "0.14", optional = true, default-features = false, features = ["safe-encode", "safe-decode", "checked-decode"] }
 
 [dev-dependencies]
 serde_json.workspace = true
 tempfile.workspace = true
+meshopt-pure = { version = "1.3", default-features = false }
 
 [[bin]]
 name = "quasar-bundle"
@@ -68,3 +73,7 @@ required-features = ["async"]
 [[test]]
 name = "levels"
 required-features = ["levels"]
+
+[[test]]
+name = "packed_models"
+required-features = ["gltf"]

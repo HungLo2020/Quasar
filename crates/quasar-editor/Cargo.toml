@@ -52,6 +52,9 @@ navigation = [
 ]
 # Behaviour trees: changes their files, and shows what everyone is doing.
 behaviour-trees = ["tools", "dep:quasar-systems", "quasar-systems/behaviour-trees"]
+# Prepares assets for the finished game (quasar-cook), when a project has a
+# `cook.toml`.
+cook = ["tools", "dep:quasar-cook"]
 domain-tools = ["tilemap", "content", "voxel", "terrain", "animation", "navigation", "behaviour-trees"]
 # Heap use in the Memory panel and the `stats` action: the
 # `quasar-editor` binary counts its allocations
@@ -101,6 +104,7 @@ gui = [
 ]
 
 [dependencies]
+quasar-cook = { workspace = true, optional = true }
 quasar-pictures = { workspace = true, optional = true }
 quasar-process.workspace = true
 quasar-storage.workspace = true
