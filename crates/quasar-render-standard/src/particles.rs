@@ -311,6 +311,7 @@ impl ParticlePart {
                 distance: ctx.view.distance(item.at.into()),
             };
             let placed = Placed {
+                before: None,
                 mesh,
                 model: Mat4::IDENTITY,
                 material,

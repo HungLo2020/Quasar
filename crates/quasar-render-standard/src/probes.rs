@@ -333,6 +333,7 @@ impl Probes {
         Ok(Some(Side {
             view: SceneView {
                 view_projection: lens * looking,
+                steady: lens * looking,
                 eye,
                 forward,
                 ..*view

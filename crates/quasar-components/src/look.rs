@@ -152,6 +152,41 @@ pub enum EdgeSmoothing {
     On,
     /// Never, for pixel art and the slowest computers.
     Off,
+    /// In every scene, by adding up several frames that are each drawn a
+    /// fraction of a pixel off. Also what is thinner than a pixel, such as
+    /// leaves and wires in the distance, stops to shimmer. Costs more than
+    /// `On`, and things get a little softer while they move.
+    Temporal,
+}
+
+/// How large the scene is drawn against the window it is shown in (a
+/// resource): 1, the default, is pixel for pixel. Half the size, 0.5, has a
+/// quarter of the pixels, for slow graphics cards. The UI is always as fine as
+/// the window.
+///
+/// With [`EdgeSmoothing::Temporal`] the frames add up to the full size, which
+/// looks much better than one that is enlarged. Above 1 the edges get
+/// smoother, at a high price.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RenderScale(pub f32);
+
+impl Default for RenderScale {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
+impl RenderScale {
+    /// The scale that is used: from 0.25 to 2, and 1 for a number that is
+    /// none.
+    pub fn of(self) -> f32 {
+        if self.0.is_finite() {
+            self.0.clamp(0.25, 2.0)
+        } else {
+            1.0
+        }
+    }
 }
 
 /// Draws the scene through a shader pack: a `pipeline.json` with its own

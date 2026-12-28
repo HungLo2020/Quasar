@@ -1,4 +1,4 @@
-//! Depth-driven screen effects over a [`SceneTarget`]: ink edges for toon
+//! Depth-driven screen effects over a scene: ink edges for toon
 //! looks and radial god rays.
 //!
 //! Both read only the scene depth and blend into the scene colour, so they
@@ -221,12 +221,15 @@ impl ScreenEffects {
     fn record(
         &mut self,
         gpu: &Gpu,
-        scene: &SceneTarget,
+        scene: &RenderTarget,
         entry: &'static str,
         slot: u64,
         params: Vec<f32>,
     ) -> GraphicsResult<CommandBuffer> {
-        let format = scene.target().format;
+        let format = scene.format;
+        let Some(depth) = &scene.depth else {
+            return Err(error("screen effects need a depth to read"));
+        };
         checked(gpu, || {
             self.pipeline(gpu, entry, format);
             let mut encoder = gpu.encoder(entry);
@@ -238,7 +241,7 @@ impl ScreenEffects {
                 label: Some(entry),
                 layout: &self.layout,
                 entries: &bind_entries([
-                    (0, BindingResource::TextureView(scene.depth_view())),
+                    (0, BindingResource::TextureView(depth)),
                     (
                         1,
                         BindingResource::Buffer(BufferBinding {
@@ -250,7 +253,7 @@ impl ScreenEffects {
                 ]),
             });
             let colors = [Some(RenderPassColorAttachment {
-                view: &scene.target().color,
+                view: &scene.color,
                 depth_slice: None,
                 resolve_target: None,
                 ops: Operations {
@@ -275,7 +278,7 @@ impl ScreenEffects {
     pub fn prepare_edges(
         &mut self,
         gpu: &Gpu,
-        scene: &SceneTarget,
+        scene: &RenderTarget,
         camera: LitCamera3D,
         settings: &EdgeSettings,
     ) -> GraphicsResult<CommandBuffer> {
@@ -308,7 +311,7 @@ impl ScreenEffects {
     pub fn prepare_god_rays(
         &mut self,
         gpu: &Gpu,
-        scene: &SceneTarget,
+        scene: &RenderTarget,
         camera: LitCamera3D,
         rays: &GodRays,
     ) -> GraphicsResult<CommandBuffer> {

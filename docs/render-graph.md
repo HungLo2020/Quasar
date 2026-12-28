@@ -117,7 +117,7 @@ command buffers works in place of `renderer`; hand them to `ctx.submit`.
 | `gpu` | Device and queue |
 | `target` | Color and depth to draw into |
 | `output` | Where the finished frame goes, for `Post` |
-| `view` | Camera matrices, position, background and ambient light |
+| `view` | Camera matrices, position, background and ambient light. With [`EdgeSmoothing::Temporal`](rendering-3d.md#smooth-edges), each frame is drawn a fraction of a pixel off. `steady` is the matrix without that |
 | `lights`, `shadows` | The scene's lights and their shadow maps |
 | `snapshot` | [Values from your game](#passing-data-from-the-game) |
 | `look()`, `fog()` | The [`Look`](rendering-3d.md) and fog at the camera |
@@ -134,6 +134,9 @@ The trait has more methods, which you implement only when needed:
   among all other transparent objects.
 - `scene_target` makes the frame draw into a texture of yours, which you then
   process into `ctx.output` during `Post`.
+- `moved` lists what moved by itself since the last frame, so that
+  [`EdgeSmoothing::Temporal`](rendering-3d.md#smooth-edges) can follow it.
+  Do the work for it only when `ctx.adds_up()` is true.
 - `sky` supplies a sky for reflections, and `bounces` the surfaces that
   [bounced light](realistic-lighting.md) reflects from.
 

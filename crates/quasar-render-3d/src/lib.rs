@@ -31,6 +31,7 @@ mod primitives;
 mod program;
 mod props;
 mod records;
+mod rescale;
 mod scene_target;
 mod screen;
 mod screen_reflections;
@@ -39,6 +40,7 @@ mod skinning;
 mod sky;
 mod submission;
 mod surface;
+mod temporal;
 #[cfg(feature = "terrain")]
 mod terrain;
 mod transparent;
@@ -108,6 +110,7 @@ pub use records::{
     PassDepth, RecordBatch, RecordDraw, RecordPass, RecordProgram, RecordProgramId, RecordRenderer,
     RecordStats, RecordVertices,
 };
+pub use rescale::Rescaler;
 pub use scene_target::{SCENE_FORMAT, SceneTarget};
 pub use screen::{EdgeSettings, GodRaySource, GodRays, ScreenEffects};
 pub use screen_reflections::{ScreenReflections, ScreenReflectionsBinding};
@@ -126,6 +129,7 @@ pub use surface::{
     DEFAULT_SURFACE_FRAGMENT_SHADER, EmissiveMap, FinishMap, NormalMap, SurfaceDraw3D,
     SurfaceMaterial, SurfaceRenderState3D,
 };
+pub use temporal::{Moved, MovedShape, Temporal, TemporalFrame};
 #[cfg(feature = "terrain")]
 pub use terrain::{TerrainRenderer, TerrainScene, TerrainStats};
 pub use transparent::{BlendMode, SurfaceTransparentDraw3D, sort_back_to_front};

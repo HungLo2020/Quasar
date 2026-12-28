@@ -6,12 +6,13 @@ use super::{SceneModel, SeeThrough, StandardFrame, StandardPart, Step, StepConte
 use quasar_assets::AssetFiles;
 use quasar_components::MaterialFile;
 use quasar_components::render::Shape;
+use quasar_ecs::prelude::Entity;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::{
     BlendMode, BounceThing, LitMaterial, MAX_INSTANCES, Material, MaterialConversion,
-    Mesh as GpuMesh, MeshData, MeshFacePolicy, PassOptions, ShadingModel, ShadowCaster,
-    SkinnedCrowd, SkinningPass, SubmissionConfig, SurfaceDraw3D, SurfaceMaterial,
+    Mesh as GpuMesh, MeshData, MeshFacePolicy, Moved, MovedShape, PassOptions, ShadingModel,
+    ShadowCaster, SkinnedCrowd, SkinningPass, SubmissionConfig, SurfaceDraw3D, SurfaceMaterial,
     SurfaceRenderState3D, UploadedModel,
 };
 use quasar_systems::models::{self, Models};
@@ -105,6 +106,14 @@ pub(super) struct Placed {
     pub casts_shadow: bool,
     /// A ball or the like that nobody sees from inside.
     pub closed: bool,
+    /// Where it was in the last frame, if somewhere else or in another pose.
+    pub before: Option<Before>,
+}
+
+/// Where something was in the last frame, and in which pose.
+pub(super) struct Before {
+    model: Mat4,
+    posed: Option<GpuMesh>,
 }
 
 impl Placed {
@@ -127,6 +136,9 @@ impl Placed {
 pub(super) struct Objects {
     surface: SurfaceRenderState3D,
     solid: Vec<Placed>,
+    /// What was solid in the last frame, by entity and part, if frames are
+    /// added up.
+    last: HashMap<(Entity, usize), (GpuMesh, Mat4)>,
     see_through: Vec<(SeeThrough, Placed)>,
     shapes: HashMap<ShapeKey, GpuMesh>,
     /// The shapes that light bounces off, and what it does now.
@@ -211,6 +223,7 @@ impl DrawnModel {
         pass: &mut SkinningPass,
         poses: &[Vec<[[f32; 4]; 4]>],
         changed: &[bool],
+        keep_before: bool,
         encoder: &mut Option<CommandEncoder>,
     ) -> GraphicsResult<()> {
         let data = self.scene.data();
@@ -269,6 +282,9 @@ impl DrawnModel {
                 })
                 .collect();
             let palettes: Vec<&[Mat4]> = palettes.iter().map(Vec::as_slice).collect();
+            if keep_before {
+                crowd.keep_before(gpu);
+            }
             let encoder = encoder.get_or_insert_with(|| gpu.encoder("skinned models"));
             pass.record_crowd(gpu, encoder, crowd, &palettes)?;
         }
@@ -350,6 +366,7 @@ impl Objects {
             realistic: false,
             surface: surface(gpu)?,
             solid: Vec::new(),
+            last: HashMap::new(),
             see_through: Vec::new(),
             shapes: HashMap::new(),
             sorted_shapes: HashMap::new(),
@@ -556,6 +573,7 @@ impl Objects {
             problems.sweep();
         }
         let bounces = ctx.bounces();
+        let adds_up = ctx.adds_up();
         let realistic = ctx.realistic().is_some();
         if realistic != self.realistic {
             self.drop_models(gpu)?;
@@ -670,7 +688,7 @@ impl Objects {
                 self.skinning = Some(SkinningPass::new(gpu)?);
             }
             let pass = self.skinning.as_mut().expect("just made");
-            model.skin(gpu, pass, poses, &changed[path], &mut encoder)?;
+            model.skin(gpu, pass, poses, &changed[path], adds_up, &mut encoder)?;
         }
         if let (Some(mut encoder), Some(pass)) = (encoder, &mut self.skinning) {
             pass.finish(&mut encoder);
@@ -683,6 +701,7 @@ impl Objects {
                 .map_or(&self.white.view, |i| &i.view)
         };
         let mut placed: Vec<Placed> = Vec::new();
+        let last = std::mem::take(&mut self.last);
         for ((m, slot), (look, picture)) in frame.meshes.iter().zip(&slots).zip(&looks) {
             // What the entity's own material says, for models.
             let own = look.as_ref().filter(|_| m.material.is_some());
@@ -694,7 +713,7 @@ impl Objects {
                         continue;
                     };
                     let pose = &poses[path.as_str()][*slot];
-                    for part in model.draws(*slot, world, pose) {
+                    for (i, part) in model.draws(*slot, world, pose).into_iter().enumerate() {
                         let d = part.draw;
                         let mut material = d.material;
                         // A model keeps its materials.
@@ -733,7 +752,17 @@ impl Objects {
                                 m.mesh.shadows,
                             ));
                         }
+                        let before = adds_up.then(|| {
+                            let was = last.get(&(m.entity, i))?;
+                            let posed = model.crowds.values().find_map(|c| c.before(&was.0));
+                            before(was, d.mesh, d.model, posed)
+                        });
+                        if adds_up {
+                            let now = (d.mesh.clone(), d.model);
+                            self.last.insert((m.entity, i), now);
+                        }
                         placed.push(Placed {
+                            before: before.flatten(),
                             mesh: d.mesh.clone(),
                             model: d.model,
                             material,
@@ -797,7 +826,13 @@ impl Objects {
                             m.mesh.shadows,
                         ));
                     }
+                    let was = last.get(&(m.entity, 0));
+                    let was = was.and_then(|was| before(was, mesh, world, None));
+                    if adds_up {
+                        self.last.insert((m.entity, 0), (mesh.clone(), world));
+                    }
                     placed.push(Placed {
+                        before: was,
                         mesh: mesh.clone(),
                         model: world,
                         material,
@@ -826,6 +861,7 @@ impl Objects {
                 distance: ctx.view.distance(world.w_axis.truncate()),
             };
             let placed = Placed {
+                before: None,
                 mesh: self.card.clone(),
                 model: (world * local),
                 material: unlit(Material {
@@ -853,6 +889,21 @@ impl Objects {
         }
         Ok(())
     }
+}
+
+/// Where a thing was that `was` there in the last frame, unless it is still
+/// the same. `posed` is its last pose if it has bones.
+fn before(
+    was: &(GpuMesh, Mat4),
+    mesh: &GpuMesh,
+    model: Mat4,
+    posed: Option<GpuMesh>,
+) -> Option<Before> {
+    let same = posed.is_some() || was.0.is_same(mesh);
+    (same && (posed.is_some() || was.1 != model)).then_some(Before {
+        model: was.1,
+        posed,
+    })
 }
 
 /// Draws `draws` over what is in the frame's target. They are all light
@@ -953,6 +1004,21 @@ impl StandardPart for Objects {
         casters.map(|p| p.draw().shadow_caster()).collect()
     }
 
+    fn moved(&self) -> Vec<Moved<'_>> {
+        let moved = self.solid.iter().filter_map(|p| {
+            let before = p.before.as_ref()?;
+            Some(Moved {
+                shape: MovedShape::Mesh {
+                    mesh: &p.mesh,
+                    posed: before.posed.as_ref(),
+                },
+                model: p.model,
+                before: before.model,
+            })
+        });
+        moved.collect()
+    }
+
     fn see_through(&self, _view: &super::SceneView) -> Vec<SeeThrough> {
         self.see_through.iter().map(|(at, _)| *at).collect()
     }
@@ -971,6 +1037,7 @@ impl StandardPart for Objects {
 
     fn release(&mut self, gpu: &Gpu) -> GraphicsResult<()> {
         self.solid.clear();
+        self.last.clear();
         self.see_through.clear();
         self.bounces.clear();
         for (_, mut mesh) in self.shapes.drain() {

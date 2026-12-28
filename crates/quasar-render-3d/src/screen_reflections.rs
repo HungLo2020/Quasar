@@ -38,7 +38,7 @@ struct Kept {
 
 /// How to turn a depth into a distance along the view: `y / (depth - x)`.
 /// `None` for a view without perspective.
-fn lens(view_projection: &Mat4) -> Option<[f32; 2]> {
+pub(crate) fn lens(view_projection: &Mat4) -> Option<[f32; 2]> {
     let (z, w) = (view_projection.row(2), view_projection.row(3));
     let long = w.truncate().length_squared();
     let x = z.truncate().dot(w.truncate()) / long;

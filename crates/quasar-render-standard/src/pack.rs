@@ -48,6 +48,11 @@ pub fn extract_pack(
     }
 }
 
+/// Whether the scene is drawn through a pack.
+pub(super) fn is_drawn(snapshot: &RenderSnapshot<'_>) -> bool {
+    snapshot.get::<PackFrame>().is_some()
+}
+
 struct Loaded {
     /// The pack's settings it has.
     set: ShaderPack,

@@ -162,6 +162,7 @@ impl StandardPart for Sprites {
             let mut mesh = GpuMesh::upload(ctx.gpu, &vertices, &indices)?;
             mesh.set_face_policy(MeshFacePolicy::DoubleSided);
             self.meshes.push(Placed {
+                before: None,
                 mesh,
                 model: (Mat4::IDENTITY),
                 material: unlit(Material {

@@ -360,17 +360,58 @@ app.insert_resource(LookQuality::Medium);
 
 ## Smooth edges
 
-The `EdgeSmoothing` resource removes jagged edges with one pass over the
-picture, before the UI is drawn. By default (`Auto`) it runs only in scenes
-with [`Lighting3d`](realistic-lighting.md). Set it to `On` or `Off` to decide
-yourself:
+The `EdgeSmoothing` resource removes jagged edges before the UI is drawn:
+
+| Value | Effect |
+|---|---|
+| `Auto` (default) | `On` in scenes with [`Lighting3d`](realistic-lighting.md), otherwise `Off` |
+| `Off` | Nothing. For pixel art |
+| `On` | One pass over the finished picture. Cheap, but wires, leaves and grass still shimmer |
+| `Temporal` | Adds up the last frames, each drawn a fraction of a pixel off. Thin and distant things come out whole and calm |
 
 ```rust
-app.insert_resource(EdgeSmoothing::On);
+app.insert_resource(EdgeSmoothing::Temporal);
 ```
 
-It can't recover details thinner than a pixel, so distant wires and fences
-still shimmer. Leave it off for pixel art.
+![The same grass with no smoothing, with On and with Temporal](assets/smooth-edges.png)
+
+`Temporal` follows models, their bones, and moving block grids as they move.
+What it can't follow it draws from fewer frames, which looks a little softer:
+
+- Transparent things, particles and sprites have no motion of their own. Fast
+  ones can leave a faint trail.
+- Grass and leaves that sway in the wind count as standing still.
+- After the camera jumps, the first frames are as jagged as without it.
+
+It costs one pass over the picture, memory for two more pictures of the
+window's size, and a second, cheap drawing of what moves by itself. A picture
+for a [saved game](render-graph.md#taking-screenshots) is a single frame, so it
+gets `On` instead. [Shader packs](render-graph.md#shader-packs) do their own
+smoothing, so they ignore it.
+
+## Render scale
+
+Most of the time that a 3D scene takes on the graphics card goes to its
+pixels. `RenderScale` draws the scene with fewer of them and enlarges it to
+the window. The UI is still drawn at full size, so text stays sharp:
+
+```rust
+app.insert_resource(EdgeSmoothing::Temporal)
+    .insert_resource(RenderScale(0.67));
+```
+
+The number is for each side: at `0.5` the scene has a quarter of the pixels.
+It can go from `0.25` to `2.0`. Above `1.0` the scene gets more pixels than
+the window shows, which is slow and the best smoothing there is.
+
+Use it together with `EdgeSmoothing::Temporal`. Below `1.0`, that finds the
+missing details in the last frames, and a scene that stands still looks nearly
+as it does at full size. With the other settings, the picture is only enlarged:
+
+![Half the pixels per side, with On and with Temporal](assets/render-scale.png)
+
+Both are resources, so a settings screen can change them while the game runs.
+[Shader packs](render-graph.md#shader-packs) ignore the scale.
 
 ## Text in the world
 

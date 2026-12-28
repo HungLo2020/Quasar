@@ -48,6 +48,7 @@ Only steps that did something are listed:
 | `shadows` | Drawing meshes into shadow maps |
 | `solid: objects`, `after solid: ambient occlusion`, ... | One [part of the renderer](render-graph.md) in one step, including your own parts |
 | `post: bloom`, `post: colors`, `post: smooth edges` | The scene's [`Look`](rendering-3d.md) |
+| `post: fit to the window` | [`EdgeSmoothing::Temporal` and `RenderScale`](rendering-3d.md#smooth-edges) |
 | `post: NAME` | A pass of a shader pack |
 | `surroundings`, `bounced light`, `reflections`, `screen reflections` | [Realistic lighting](realistic-lighting.md) |
 | Any other name | A feature you added to the composer |

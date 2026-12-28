@@ -208,6 +208,7 @@ nearest probes are used; where boxes overlap, the smaller one wins.
   ([shadow limits](rendering-3d.md)).
 - Set `screen_reflections` or `occlusion` to `0`, or raise `BouncedLight`'s
   `spacing`.
+- Draw fewer pixels with [`RenderScale`](rendering-3d.md#render-scale).
 - Offer `LookQuality` as a graphics option. `Medium` makes ambient occlusion,
   screen reflections and bounced light cheaper, and `Low` turns them off.
 

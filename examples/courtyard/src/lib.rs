@@ -68,6 +68,7 @@ impl Plugin for Courtyard {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
         app.add_plugins((ComponentsPlugin, ScenesPlugin::new(folder.join("scenes"))))
             .insert_resource(AssetRoot::folder(assets()))
+            .insert_resource(EdgeSmoothing::Temporal)
             .add_plugins((
                 PhysicsPlugin::three_d(),
                 NavigationPlugin,

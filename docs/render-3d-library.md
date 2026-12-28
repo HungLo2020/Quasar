@@ -251,6 +251,36 @@ the scene target with the window. `SceneLook` stores fog, light and color
 settings together and blends between two sets with `lerp`, for example when a
 player enters a cave.
 
+## Frames that add up, and other sizes
+
+`Temporal` adds up frames that are each drawn a fraction of a pixel off, for
+calm edges on wires and leaves. The scene may be smaller than the output, which
+then still gets most of the details:
+
+<!-- sample: use quasar_render_3d::*; let gpu = quasar_frame::Gpu::headless()?; let output: quasar_frame::RenderTarget = todo!(); let view_projection = quasar_math::Mat4::IDENTITY; -->
+```rust
+let scene = SceneTarget::new(&gpu, 960, 540)?;
+let mut temporal = Temporal::new(&gpu)?;
+
+// Every frame, draw into `scene.target()` with this view:
+let drawn_with = temporal.view(view_projection, (960, 540), (1920, 1080));
+// Then add the frame to the last ones:
+let commands = temporal.prepare(&gpu, &TemporalFrame {
+    scene: scene.target(),
+    view_projection,
+    moved: &[],
+    light: true,
+    output: &output,
+})?;
+```
+
+The camera is taken care of. List meshes that move by themselves in `moved`,
+with their matrix of the last frame; for a `SkinnedCrowd`, `keep_before` and
+`before` give the last pose. Set `light` to `false` for a scene that is already
+in display colors. After a cut to another place, call `forget`.
+
+`Rescaler` only enlarges or shrinks a picture, without other frames.
+
 ## Fog and effects
 
 `set_fog` on a renderer fogs everything it draws:

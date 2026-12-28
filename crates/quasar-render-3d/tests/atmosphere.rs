@@ -463,7 +463,7 @@ fn edges_ink_silhouettes_depth_steps_and_creases() {
     let rgba = bench.render_with(camera, &draws, |gpu, scene| {
         vec![
             effects
-                .prepare_edges(gpu, scene, camera, &settings)
+                .prepare_edges(gpu, scene.target(), camera, &settings)
                 .unwrap(),
         ]
     });
@@ -484,7 +484,7 @@ fn edges_ink_silhouettes_depth_steps_and_creases() {
         effects
             .prepare_edges(
                 &bench.gpu,
-                &bench.scene,
+                bench.scene.target(),
                 camera,
                 &EdgeSettings {
                     width: 0.,
@@ -516,7 +516,11 @@ fn god_rays_stream_from_open_sky_past_silhouettes() {
     };
     let plain = bench.render_with(camera, &draws, |_, _| Vec::new());
     let lit = bench.render_with(camera, &draws, |gpu, scene| {
-        vec![effects.prepare_god_rays(gpu, scene, camera, &rays).unwrap()]
+        vec![
+            effects
+                .prepare_god_rays(gpu, scene.target(), camera, &rays)
+                .unwrap(),
+        ]
     });
     let below_edge = pixel(&lit, SIZE / 2, SIZE / 2 + 4);
     let sky = pixel(&lit, SIZE / 2, 4);
@@ -534,7 +538,7 @@ fn god_rays_stream_from_open_sky_past_silhouettes() {
     let none = bench.render_with(camera, &draws, |gpu, scene| {
         vec![
             effects
-                .prepare_god_rays(gpu, scene, camera, &behind)
+                .prepare_god_rays(gpu, scene.target(), camera, &behind)
                 .unwrap(),
         ]
     });
@@ -765,7 +769,12 @@ fn screen_effects_work_with_the_strictest_offsets() {
         source: GodRaySource::Position([0., 6., -10.]),
         ..GodRays::default()
     };
-    let rays = effects.prepare_god_rays(&gpu, &scene, front_camera(), &rays);
-    let edges = effects.prepare_edges(&gpu, &scene, front_camera(), &EdgeSettings::default());
+    let rays = effects.prepare_god_rays(&gpu, scene.target(), front_camera(), &rays);
+    let edges = effects.prepare_edges(
+        &gpu,
+        scene.target(),
+        front_camera(),
+        &EdgeSettings::default(),
+    );
     gpu.queue.submit([rays.unwrap(), edges.unwrap()]);
 }

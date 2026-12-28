@@ -75,6 +75,8 @@ impl Plugin for TerraNova {
                 WeatherKinds::read(&assets().join("weather.json")).expect("the weather"),
             )
             .add_plugins((ValuesPlugin, WeatherPlugin))
+            // Grass shimmers with anything less.
+            .insert_resource(EdgeSmoothing::Temporal)
             .add_systems(Frame, (look, ride, drive, walk, act, hurry, tell).chain())
             .add_systems(FixedTick, (enliven, spin))
             .add_systems(TickEnd, arrive);

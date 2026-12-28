@@ -7,8 +7,8 @@
 
 use super::{SceneView, StandardPart, Step, StepContext};
 use quasar_components::{
-    EdgeSmoothing, GlobalTransform, InLevel, Lighting3d, Look, LookQuality, Origins, ToneCurve,
-    ViewedLevel,
+    EdgeSmoothing, GlobalTransform, InLevel, Lighting3d, Look, LookQuality, Origins, RenderScale,
+    ToneCurve, ViewedLevel,
 };
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult, RenderTarget, TargetInfo};
@@ -28,6 +28,7 @@ pub struct LookFrame {
     pub looks: Vec<(Look, Affine3A)>,
     pub quality: LookQuality,
     pub edges: EdgeSmoothing,
+    pub scale: RenderScale,
 }
 
 /// `Extract`: copies the looks into a [`LookFrame`].
@@ -35,6 +36,7 @@ pub fn extract_looks(
     mut out: ResMut<Extracted>,
     quality: Option<Res<LookQuality>>,
     edges: Option<Res<EdgeSmoothing>>,
+    scale: Option<Res<RenderScale>>,
     viewed: Option<Res<ViewedLevel>>,
     origins: Option<Res<Origins>>,
     looks: Query<(Entity, &Look, &GlobalTransform, &InLevel)>,
@@ -44,7 +46,7 @@ pub fn extract_looks(
     let up = origins.map_or(0.0, |o| o.of(viewed.level()).y);
     let shown = looks.iter().filter(|(.., level)| viewed.shows(Some(level)));
     let mut all: Vec<_> = shown.map(|(e, look, at, _)| (e, look, at)).collect();
-    if all.is_empty() && quality.is_none() && edges.is_none() {
+    if all.is_empty() && quality.is_none() && edges.is_none() && scale.is_none() {
         return;
     }
     // Areas cover the look for everywhere; among equals the first counts.
@@ -61,6 +63,7 @@ pub fn extract_looks(
             .collect(),
         quality: quality.map_or_else(LookQuality::default, |q| *q),
         edges: edges.map_or_else(EdgeSmoothing::default, |e| *e),
+        scale: scale.map_or_else(RenderScale::default, |s| *s),
     });
 }
 
@@ -235,13 +238,15 @@ impl StepContext<'_> {
     }
 }
 
-/// Whether the edges in the picture are smoothed.
+/// Whether the edges in the finished picture are smoothed.
 fn smooths(snapshot: &RenderSnapshot<'_>) -> bool {
     let edges = snapshot.get::<LookFrame>().map(|f| f.edges);
     match edges.unwrap_or_default() {
         EdgeSmoothing::Auto => super::lighting_of(snapshot).is_some(),
         EdgeSmoothing::On => true,
         EdgeSmoothing::Off => false,
+        // It has done it before this, if it could.
+        EdgeSmoothing::Temporal => !super::frames::wanted(snapshot),
     }
 }
 
@@ -338,7 +343,7 @@ impl StandardPart for Looks {
                     color: [r, g, b, a],
                     ..*edges
                 };
-                ctx.submit(effects.prepare_edges(ctx.gpu, scene, camera, &edges)?);
+                ctx.submit(effects.prepare_edges(ctx.gpu, ctx.target, camera, &edges)?);
             }
             let sun = ctx.lights.iter().find_map(|l| match l {
                 Light::Directional {
@@ -355,7 +360,7 @@ impl StandardPart for Looks {
                     intensity: rays.intensity * intensity,
                     ..rays
                 };
-                ctx.submit(effects.prepare_god_rays(ctx.gpu, scene, camera, &rays)?);
+                ctx.submit(effects.prepare_god_rays(ctx.gpu, ctx.target, camera, &rays)?);
             }
             return Ok(());
         }

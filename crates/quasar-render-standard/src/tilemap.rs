@@ -268,6 +268,7 @@ impl TileMaps {
                             ..Material::textured(&picture.unwrap_or(&self.white).view)
                         };
                         let placed = Placed {
+                            before: None,
                             mesh: part.mesh.clone(),
                             model,
                             material: unlit(material),

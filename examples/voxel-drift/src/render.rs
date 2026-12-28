@@ -427,7 +427,8 @@ impl Graphics {
         if let Some(edges) = look.edges {
             frame.push(
                 Stage::Effects,
-                self.screen.prepare_edges(gal, scene, lit_camera, &edges)?,
+                self.screen
+                    .prepare_edges(gal, scene.target(), lit_camera, &edges)?,
             )?;
         }
         // Sunlight streaming past the rock into open space.
@@ -435,7 +436,7 @@ impl Graphics {
             frame.push(
                 Stage::Effects,
                 self.screen
-                    .prepare_god_rays(gal, scene, lit_camera, &rays)?,
+                    .prepare_god_rays(gal, scene.target(), lit_camera, &rays)?,
             )?;
         }
         frame.push(

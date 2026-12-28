@@ -40,7 +40,7 @@ What is a file and what is code:
 * [assets/weather.json](assets/weather.json): the kinds of weather.
   [src/weather.rs](src/weather.rs) picks one after the other and blends between them.
 * [src/land.rs](src/land.rs): the shape of the hills, basins and craters.
-* [src/lib.rs](src/lib.rs): walking, driving, flying, digging, machines and rafts.
+* [src/lib.rs](src/lib.rs): `EdgeSmoothing::Temporal` for calm grass, walking, driving, flying, digging, machines and rafts.
 
 ```sh
 cargo test -p terra-nova                      # plays it, saves it and loads it

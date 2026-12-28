@@ -6,6 +6,7 @@ use quasar_components::{DrawnTransforms, GlobalTransform, InLevel, OutOfSight, V
 use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GraphicsResult};
 use quasar_math::{Affine3A, DMat4, DVec3, IVec3, Mat4, Vec3};
+use quasar_render_3d::{Moved, MovedShape};
 use quasar_render_graph::runtime::Extracted;
 use quasar_render_voxel::{
     ChunkKey, ChunkPlacement, CullMode, FarStats, FarTerrain, GridLook, LightReach, MaterialDef,
@@ -249,6 +250,10 @@ struct Drawn {
     reader: MeshReader,
     settings: VoxelWorld,
     world: Mat4,
+    /// Where it was in the last frame, if somewhere else.
+    before: Option<Mat4>,
+    /// How many chunks of each height are here.
+    heights: BTreeMap<i32, usize>,
     graph: VisibilityGraph,
     /// What the camera may see, unless it is outside of the loaded chunks.
     visible: Option<BTreeSet<[i32; 3]>>,
@@ -638,7 +643,9 @@ impl Drawn {
             reader: running.feed.subscribe(),
             feed: running.feed.clone(),
             settings: item.settings.clone(),
-            world: Mat4::IDENTITY,
+            world: item.world,
+            before: None,
+            heights: BTreeMap::new(),
             graph: VisibilityGraph::new(),
             visible: None,
         }
@@ -675,6 +682,7 @@ impl Drawn {
         stats: &mut VoxelDrawStats,
         world: Mat4,
     ) -> GraphicsResult<()> {
+        self.before = Some(self.world).filter(|before| *before != world);
         self.world = world;
         self.put(voxels, self.grid);
         for (chunk, update) in self.reader.take() {
@@ -684,6 +692,7 @@ impl Drawn {
                     if self.graph.get(chunk).is_none() {
                         let here = self.columns.entry((chunk.x, chunk.z)).or_default();
                         *here += 1;
+                        *self.heights.entry(chunk.y).or_default() += 1;
                         self.changes += u64::from(*here == self.layers);
                     }
                     self.graph.set(chunk, connectivity);
@@ -708,6 +717,12 @@ impl Drawn {
                         *here -= 1;
                         if *here == 0 {
                             self.columns.remove(&column);
+                        }
+                        if let Some(here) = self.heights.get_mut(&chunk.y) {
+                            *here -= 1;
+                            if *here == 0 {
+                                self.heights.remove(&chunk.y);
+                            }
                         }
                     }
                     self.graph.remove(chunk);
@@ -748,6 +763,28 @@ impl Drawn {
         let visible = self.visible.as_ref();
         stats.visible_chunks += visible.map_or(self.graph.len(), BTreeSet::len);
         Ok(())
+    }
+
+    /// All that moved with it since the last frame.
+    fn moved(&self) -> Option<Moved<'_>> {
+        let before = self.before?;
+        let low = |all: &mut dyn Iterator<Item = i32>| all.reduce(i32::min);
+        let high = |all: &mut dyn Iterator<Item = i32>| all.reduce(i32::max);
+        let (xs, zs) = (
+            || self.columns.keys().map(|c| c.0),
+            || self.columns.keys().map(|c| c.1),
+        );
+        let ys = || self.heights.keys().copied();
+        let min = IVec3::new(low(&mut xs())?, low(&mut ys())?, low(&mut zs())?);
+        let max = IVec3::new(high(&mut xs())?, high(&mut ys())?, high(&mut zs())?) + 1;
+        Some(Moved {
+            shape: MovedShape::Box {
+                min: (min * EDGE).as_vec3().into(),
+                max: (max * EDGE).as_vec3().into(),
+            },
+            model: self.world,
+            before,
+        })
     }
 
     /// Follows the ground beyond the loaded chunks.
@@ -858,6 +895,10 @@ impl StandardPart for VoxelWorlds {
 
     fn problems(&self) -> &[String] {
         &self.problems
+    }
+
+    fn moved(&self) -> Vec<Moved<'_>> {
+        self.worlds.values().filter_map(Drawn::moved).collect()
     }
 
     fn is_loading(&self) -> bool {

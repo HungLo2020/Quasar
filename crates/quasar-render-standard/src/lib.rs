@@ -54,6 +54,7 @@ mod clipboard;
 mod facing;
 #[cfg(feature = "terrain")]
 mod foliage;
+mod frames;
 #[cfg(feature = "lights-2d")]
 mod light2d;
 mod looks;
@@ -124,6 +125,7 @@ pub struct CameraItem {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshItem {
+    pub entity: Entity,
     pub mesh: Mesh,
     pub world: Mat4,
     /// Where its animation is, for a model with an
@@ -253,6 +255,7 @@ pub fn extract_standard(
             .map(|(e, m, g, _, material)| {
                 let pose = poses.as_ref().and_then(|p| p.get(e));
                 MeshItem {
+                    entity: e,
                     mesh: m.clone(),
                     world: matrix(&at(e, g)),
                     animation: pose.and_then(|p| p.animation.clone()),
@@ -697,6 +700,7 @@ fn camera_view(
         let inv = c.view.inverse();
         return SceneView {
             view_projection: c.view_projection(),
+            steady: c.view_projection(),
             eye: c.eye,
             clear,
             ambient,
@@ -706,8 +710,10 @@ fn camera_view(
     if let Some(item) = frame.and_then(|f| f.camera) {
         let world = item.world;
         let view = world.inverse();
+        let view_projection = projection(item.camera.projection, aspect) * view;
         return SceneView {
-            view_projection: projection(item.camera.projection, aspect) * view,
+            view_projection,
+            steady: view_projection,
             eye: world.w_axis.truncate(),
             clear,
             ambient,
@@ -724,8 +730,10 @@ fn camera_view(
         Vec3::new(0.0, 1.0, 0.0),
     )
     .unwrap_or(Mat4::IDENTITY);
+    let view_projection = projection(Projection::default(), aspect) * view;
     SceneView {
-        view_projection: projection(Projection::default(), aspect) * view,
+        view_projection,
+        steady: view_projection,
         eye,
         clear,
         ambient,

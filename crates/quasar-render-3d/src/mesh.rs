@@ -158,6 +158,12 @@ impl Mesh {
     pub fn local_bounds(&self) -> ([f32; 3], [f32; 3]) {
         self.bounds
     }
+    /// Whether `other` is a clone of it.
+    pub fn is_same(&self, other: &Mesh) -> bool {
+        self.vertices.is_some()
+            && self.shares_buffers(other)
+            && self.vertex_base == other.vertex_base
+    }
     /// Whether two meshes draw the same geometry buffers, so their draws can
     /// share one instanced draw call.
     pub(crate) fn shares_buffers(&self, other: &Mesh) -> bool {

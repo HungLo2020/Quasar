@@ -8,6 +8,7 @@
 //!
 //! Parts are registered in [`StandardParts`], which is also how a game
 //! replaces one of Quasar's parts or turns it off.
+use super::frames::{self, Frames};
 use super::probes::{Probes, ROOMS};
 use super::screen::Screen;
 use super::surroundings::Around;
@@ -18,7 +19,7 @@ use quasar_ecs::prelude::*;
 use quasar_frame::{Gpu, GpuSteps, GraphicsResult, RenderTarget, TargetInfo};
 use quasar_math::{Mat4, Vec3};
 use quasar_render_3d::{
-    AmbientOcclusion, BounceThing, ColorSpace, IndirectLight, Light, Lighting, LitCamera3D,
+    AmbientOcclusion, BounceThing, ColorSpace, IndirectLight, Light, Lighting, LitCamera3D, Moved,
     ShadowBinding, ShadowCaster, SkyScene, chosen_light,
 };
 use quasar_render_graph::{FeatureStats, FrameRecorder, RenderFeature, RenderSnapshot};
@@ -81,6 +82,10 @@ impl Step {
 pub struct SceneView {
     /// World to clip space, depth 0 to 1.
     pub view_projection: Mat4,
+    /// The same without the fraction of a pixel that each frame is moved by
+    /// with `EdgeSmoothing::Temporal`: for what must stay the same from frame
+    /// to frame.
+    pub steady: Mat4,
     /// Where the camera is.
     pub eye: Vec3,
     /// Where it looks, as a unit vector.
@@ -193,6 +198,12 @@ impl StepContext<'_> {
         bounced::wanted(self.snapshot).is_some()
     }
 
+    /// Whether frames are added up, so that it matters what moved
+    /// ([`StandardPart::moved`]).
+    pub fn adds_up(&self) -> bool {
+        frames::wanted(self.snapshot)
+    }
+
     /// A color that someone chose, as the target needs it.
     pub fn light(&self, color: [f32; 3]) -> [f32; 3] {
         match self.realistic() {
@@ -274,6 +285,14 @@ pub trait StandardPart: Any {
         Vec::new()
     }
 
+    /// The solid things of this part that moved by themselves since the last
+    /// frame, for `EdgeSmoothing::Temporal`. Without it they get softer while
+    /// they move. Called after everything is drawn;
+    /// [`StepContext::adds_up`] tells in [`Step::Prepare`] whether it will be.
+    fn moved(&self) -> Vec<Moved<'_>> {
+        Vec::new()
+    }
+
     /// The see-through things to draw this frame, in any order.
     fn see_through(&self, view: &SceneView) -> Vec<SeeThrough> {
         let _ = view;
@@ -295,7 +314,9 @@ pub trait StandardPart: Any {
     /// A target of this part's own for the frame to be drawn into, such as
     /// an HDR one. The part then draws it into [`StepContext::output`] in
     /// [`Step::Post`]. `output` is what the frame would be drawn into
-    /// otherwise; a target without a depth shares that one's.
+    /// otherwise; a target without a depth shares that one's. In
+    /// [`Step::Post`] the depth may be of another size than the color, with a
+    /// `RenderScale`.
     fn scene_target(
         &mut self,
         gpu: &Gpu,
@@ -460,6 +481,7 @@ pub struct StandardFeature {
     bounced: bounced::Bounced,
     probes: Probes,
     screen: Screen,
+    frames: Frames,
     /// For targets that come without a depth.
     depth: Option<vulkanic_gal::Texture>,
     problems: Vec<String>,
@@ -476,6 +498,7 @@ impl StandardFeature {
             bounced: Default::default(),
             probes: Default::default(),
             screen: Default::default(),
+            frames: Default::default(),
             depth: None,
             problems: Vec::new(),
         }
@@ -604,6 +627,7 @@ impl RenderFeature for StandardFeature {
             || self.bounced.is_loading()
             || self.probes.is_loading()
             || self.screen.loading
+            || self.frames.is_settling()
     }
 
     fn record(&mut self, ctx: &mut FrameRecorder<'_>) -> GraphicsResult<FeatureStats> {
@@ -618,7 +642,7 @@ impl RenderFeature for StandardFeature {
             .collect();
         let frame = ctx.snapshot.get::<StandardFrame>();
         let aspect = window.width as f32 / window.height.max(1) as f32;
-        let view = super::view_of(ctx.snapshot, frame, aspect);
+        let mut view = super::view_of(ctx.snapshot, frame, aspect);
         let items = super::lights_of(frame, view.eye);
         let lights: Vec<Light> = {
             let realistic = lighting_of(ctx.snapshot).is_some();
@@ -639,6 +663,11 @@ impl RenderFeature for StandardFeature {
                 targets.push(Some(target));
             }
         }
+        // What is drawn in another size, or added to the last frames, goes to
+        // the innermost of them before the first post step.
+        let inner = (self.frames).target(gpu, ctx.snapshot, &output, &mut view)?;
+        let fits = inner.is_some();
+        targets.extend(inner.map(Some));
         if targets.len() == 1 {
             targets[0] = own_target(ctx, &window)?;
         }
@@ -883,6 +912,31 @@ impl RenderFeature for StandardFeature {
             )?;
         }
         let mut current = targets.len() - 1;
+        if fits {
+            let outer = current - 1;
+            if outer == 0 {
+                ctx.push(commands.drain(..));
+                targets[0] = own_target(ctx, &window)?;
+            }
+            if let Some(output) = &mut targets[outer] {
+                let moved: Vec<Moved<'_>> = parts.iter().flat_map(|p| p.moved()).collect();
+                let start = steps.start(&commands);
+                steps.set_target(Some(output));
+                let loading = loading
+                    || self.bounced.is_loading()
+                    || self.probes.is_loading()
+                    || self.screen.loading;
+                let work =
+                    (self.frames).finish(gpu, output, &view, &moved, lit.is_some(), loading)?;
+                commands.extend(work);
+                steps.end(start, &mut commands, "fit to the window");
+                if outer > 0 {
+                    // Theirs was never drawn to.
+                    output.depth.clone_from(&scene.depth);
+                }
+            }
+            current = outer;
+        }
         for (part, nested) in parts.iter_mut().zip(nested) {
             let (target, output) = match nested {
                 Some(at) => (at, at - 1),
@@ -919,6 +973,7 @@ impl RenderFeature for StandardFeature {
             map.release(gpu)?;
         }
         self.probes.release(gpu)?;
+        self.frames = Frames::default();
         self.shadows.release(gpu)
     }
 }

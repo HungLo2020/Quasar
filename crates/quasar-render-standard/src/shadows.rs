@@ -128,7 +128,7 @@ fn local(light: usize, l: &LightItem, direction: Vec3, angle: f32, size: f32) ->
 /// edges stay still while the camera moves.
 fn cascades(light: usize, l: &LightItem, view: &SceneView, size: f32, out: &mut Vec<Map>) {
     let eye = view.eye;
-    let inverse = view.view_projection.inverse();
+    let inverse = view.steady.inverse();
     let corner = |x: f32, y: f32, z: f32| {
         let p = inverse * Vec4::new(x, y, z, 1.0);
         p.truncate() / p.w
@@ -342,8 +342,10 @@ mod tests {
     use quasar_components::render::Light;
 
     fn view(eye: Vec3, forward: Vec3) -> SceneView {
+        let view_projection = perspective(1.0, 1.5, 0.1, 500.0) * look_to(eye, forward, Vec3::Y);
         SceneView {
-            view_projection: perspective(1.0, 1.5, 0.1, 500.0) * look_to(eye, forward, Vec3::Y),
+            view_projection,
+            steady: view_projection,
             eye,
             clear: [0.0; 4],
             ambient: [0.3; 3],

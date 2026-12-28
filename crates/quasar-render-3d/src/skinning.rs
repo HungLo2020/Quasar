@@ -354,6 +354,8 @@ fn dispatch_size(threads: u32) -> (u32, u32) {
 pub struct SkinnedCrowd {
     instances: Vec<Mesh>,
     output: Buffer,
+    /// The poses before the last ones, once wanted.
+    before: Option<Buffer>,
     bind_pose: Buffer,
     influences: Buffer,
     palette: Buffer,
@@ -438,6 +440,7 @@ impl SkinnedCrowd {
         Ok(Self {
             instances,
             output,
+            before: None,
             bind_pose: template.bind_pose.clone(),
             influences: template.influences.clone(),
             palette,
@@ -471,6 +474,29 @@ impl SkinnedCrowd {
     /// The posed mesh of slot `index`.
     pub fn instance(&self, index: usize) -> &Mesh {
         &self.instances[index]
+    }
+    /// Also keeps the pose before the last one from now on, for
+    /// [`Self::before`]. Takes the memory of its vertices once more.
+    pub fn keep_before(&mut self, gpu: &Gpu) {
+        self.before.get_or_insert_with(|| {
+            gpu.device.create_buffer(&BufferDescriptor {
+                label: Some("skinned crowd vertices before"),
+                size: self.output.size(),
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        });
+    }
+    /// What `mesh`, one of its slots, looked like before it was last posed.
+    /// `None` for the mesh of another crowd, and without
+    /// [`Self::keep_before`].
+    pub fn before(&self, mesh: &Mesh) -> Option<Mesh> {
+        let own = mesh.vertices.as_ref() == Some(&self.output);
+        let vertices = self.before.clone().filter(|_| own)?;
+        Some(Mesh {
+            vertices: Some(vertices),
+            ..mesh.clone()
+        })
     }
     /// Every slot, in order.
     pub fn instances(&self) -> &[Mesh] {
@@ -531,6 +557,7 @@ impl SkinnedCrowd {
     /// is posed from go when it is dropped.
     pub fn release(&mut self, _gpu: &Gpu) -> GraphicsResult<()> {
         self.group = None;
+        self.before = None;
         self.instances.clear();
         Ok(())
     }
@@ -788,6 +815,9 @@ impl SkinningPass {
                 ]),
             }));
         }
+        if let Some(before) = &crowd.before {
+            encoder.copy_buffer_to_buffer(&crowd.output, 0, before, 0, before.size());
+        }
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("skinned crowd"),
             timestamp_writes: None,
@@ -842,6 +872,41 @@ impl SkinningPass {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires Vulkan"]
+    fn a_crowd_remembers_its_last_poses() {
+        let gpu = Gpu::headless().unwrap();
+        let vertices = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].map(|position| Vertex {
+            position,
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0; 2],
+        });
+        let bones = [SkinInfluence::single(0); 3];
+        let mut crowd =
+            SkinnedCrowd::upload(&gpu, &vertices, None, &bones, &[0, 1, 2], 1, 2).unwrap();
+        assert!(crowd.before(crowd.instance(0)).is_none());
+        crowd.keep_before(&gpu);
+        let mut pass = SkinningPass::new(&gpu).unwrap();
+        let mut pose = |crowd: &mut SkinnedCrowd, x: f32| {
+            let places = [0.0, 10.0].map(|y| [Mat4::from_translation(Vec3::new(x, y, 0.0))]);
+            let places: Vec<&[Mat4]> = places.iter().map(|p| &p[..]).collect();
+            let work = pass.prepare_crowds(&gpu, &mut [(crowd, &places)]).unwrap();
+            gpu.queue.submit([work]);
+        };
+        pose(&mut crowd, 1.0);
+        pose(&mut crowd, 2.0);
+        let first = |mesh: &Mesh| {
+            let from = u64::from(mesh.vertex_base) * 48;
+            let vertices = mesh.vertices.as_ref().unwrap();
+            read_buffer_vertices(&gpu, vertices, from, 48).unwrap()[0].position
+        };
+        let before = crowd.before(crowd.instance(1)).unwrap();
+        assert_eq!(first(crowd.instance(1)), [2.0, 10.0, 0.0]);
+        assert_eq!(first(&before), [1.0, 10.0, 0.0]);
+        let other = Mesh::upload(&gpu, &vertices, &[0, 1, 2]).unwrap();
+        assert!(crowd.before(&other).is_none());
+    }
 
     #[test]
     #[ignore = "requires Vulkan"]
