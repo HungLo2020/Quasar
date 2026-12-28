@@ -1,9 +1,10 @@
 # Animation
 
-The `Animation` component plays a clip from a 3D model or a sprite sheet, and
-`Animator` chooses the clip with a state machine. To animate anything else, or
-to blend several clips on one skeleton, use the `quasar-animation` library in
-the [second half](#without-components) of this page.
+The `Animation` component plays a clip from a 3D model, a sprite sheet or a
+[file of your own](#doors-lights-and-everything-else) that changes other
+components. `Animator` chooses the clip with a state machine. The library behind
+it, `quasar-animation`, also works without components, as the
+[second half](#without-components) of this page explains.
 
 `StandardRenderPlugin` plays animations, so there is nothing else to set up.
 
@@ -307,6 +308,57 @@ Sprite animations advance with the fixed tick, so events also work on a server
 that draws nothing. There, use the feature `sprites` and add `SpritePlugin`
 yourself.
 
+## Doors, lights and everything else
+
+`PropertyClips` plays clips that change any component: a door that opens, a lamp
+that flickers, a lift. Write the clips to a `.clips.json` file:
+
+```json
+{
+  "open": {
+    "tracks": {
+      "Transform.rotation": { "smooth": true, "keys": [[0, [0, 0, 0]], [1.5, [0, 110, 0]]] },
+      "lamp:Light.intensity": { "keys": [[0, 0], [0.5, 3]] },
+      "lamp:Light.shadows": { "keys": [[0, false], [0.5, true]] }
+    },
+    "markers": [{ "time": 0.1, "name": "creak" }]
+  }
+}
+```
+
+Then name the file, and play its clips with `Animation` as you would those of a
+model:
+
+```json
+"PropertyClips": { "file": "door.clips.json" },
+"Animation": { "clip": "open", "looping": false }
+```
+
+- A track is called `Component.field`. Put an ID and a colon in front to change an
+  entity below this one, such as `lamp:Light.intensity`. Every component that can
+  be in a scene works, yours too.
+- A key is a time in seconds and a value: a number, two to four numbers, or `true`
+  or `false`. Between keys the value goes in a straight line. With
+  `"smooth": true` it starts and stops gently, and with `"step": true` it jumps.
+- Rotations are three angles in degrees around X, Y and Z, as in the editor.
+  They can go beyond 360 for a wheel. Four numbers are a quaternion.
+- A color with three numbers leaves its transparency alone.
+- `duration` is the time of the last key unless you give one.
+- `markers` send an `AnimationEvent`, as [in sprites](#events).
+
+`Animator`, crossfades and [blends](#walking-at-any-speed) work too. A value that
+only one of the clips has isn't mixed.
+
+Values change with the fixed tick, before physics, so a `Body` of the kind
+`kinematic` pushes what is in its way. Once a clip that doesn't loop is over, or
+while `playing` is off, it leaves the values alone and your code can change them.
+
+If the entity also shows a model or a sprite sheet, a clip plays along with the
+one of the same name there, for example to make a sword glow during `Attack`.
+
+A track that doesn't fit is reported once, and the others still play. On a server
+without a renderer, use the feature `property-clips` and add `PropertyClipPlugin`.
+
 ## Choosing clips with a state machine
 
 When a character has more than a few clips, put `Animator` next to its
@@ -483,6 +535,9 @@ Where layers animate the same property, their weights decide the mix.
 
 `StateMachine::add_blend` adds a state that plays a [blend](#walking-at-any-speed).
 For a game that plays the clips itself, `Mix::new` gives the weights of a `Blend`.
+
+`ClipSet` reads and writes clips as a [`.clips.json`
+file](#doors-lights-and-everything-else) (feature `serde`).
 
 `passed` lists the markers between two times, and `CurrentState` has only the
 state, its time and its crossfade, for a game that plays the clips itself.

@@ -67,6 +67,7 @@ pub const COMPONENTS: &[(&str, &str)] = &[
     ("Owner", "the player who steers it"),
     ("Particles", "lets out sparks, smoke or rain"),
     ("Persistent", "is saved with the world"),
+    ("PropertyClips", "has clips that change its parts over time"),
     ("ReflectionProbe", "mirrors a room in what is in it"),
     ("RootMotion", "is moved by its walking animation"),
     ("Seat", "a place to sit"),

@@ -99,6 +99,7 @@ pub mod navigation;
 pub mod particles;
 pub mod physics;
 pub mod position;
+pub mod property_clips;
 pub mod render;
 pub mod save;
 pub mod seat;
@@ -136,6 +137,7 @@ pub use multiplayer::{EachPlayer, Elsewhere, Mine, Owner, PlayerId, SeenByOthers
 pub use navigation::{Agent, AgentState, AgentStatus, AgentTarget};
 pub use particles::{ParticleEffect, Particles};
 pub use position::{MovingOrigin, OriginAppExt, OriginMoved, Origins, WorldPosition};
+pub use property_clips::PropertyClips;
 pub use render::{
     Animation, AnimationState, Camera, Light, LightKind, Mesh, OnBone, PreviewAnimations,
     PreviewEye, Projection, Shape, Sprite, Text,
@@ -222,6 +224,8 @@ impl Plugin for ComponentsPlugin {
             .with_default::<AnimationLayers>()
             .register_component::<AnimationEvents>()
             .with_default::<AnimationEvents>()
+            .register_component::<PropertyClips>()
+            .with_default::<PropertyClips>()
             .register_component::<OnBone>()
             .with_default::<OnBone>()
             .register_component::<MovesBone>()

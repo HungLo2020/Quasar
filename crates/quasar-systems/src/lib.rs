@@ -63,6 +63,8 @@ pub mod particles;
 pub mod physics;
 #[cfg(feature = "scenes")]
 pub mod prefabs;
+#[cfg(feature = "property-clips")]
+pub mod property_clips;
 #[cfg(feature = "saves")]
 pub mod saves;
 #[cfg(feature = "scenes")]

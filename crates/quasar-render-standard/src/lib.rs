@@ -500,6 +500,7 @@ impl Plugin for StandardRenderPlugin {
             );
         app.add_plugins(quasar_systems::follow::FollowCameraPlugin);
         app.add_plugins(quasar_systems::models::ModelPlugin);
+        app.add_plugins(quasar_systems::property_clips::PropertyClipPlugin);
         let files = app.world().resource::<AssetRoot>().0.clone();
         let models = app.world().resource::<Models>().clone();
         app.init_resource::<Preloads>();

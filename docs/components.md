@@ -32,7 +32,7 @@ app.add_plugins((
 | Feature | Adds | Plugin |
 |---|---|---|
 | `render` | `Camera`, `Mesh`, `Light`, `Sprite`, `Text`, `Animation`, `Look`, realistic light and the UI | `StandardRenderPlugin` |
-| `sprites`, `models` | Animations of sprites and 3D models on a server | with `render` |
+| `sprites`, `models`, `property-clips` | Animations of sprites, 3D models and other components on a server | with `render` |
 | `physics-2d`, `physics-3d` | Bodies, colliders, characters, joints, seats, and a chase camera in 3D | `PhysicsPlugin` |
 | `vehicles` | Cars and tanks (3D) | `PhysicsPlugin` |
 | `navigation` | Pathfinding agents. Needs a physics feature | `NavigationPlugin` |
@@ -53,7 +53,8 @@ app.add_plugins((
 "With `render`" means that `StandardRenderPlugin` adds the plugin for you. A
 dedicated server has no renderer, so it adds the plugin itself: `TerrainPlugin`,
 `SkyPlugin`, `WaterPlugin`, `TileMapPlugin`, `VoxelPlugin`, and `UiPlugin`,
-`SpritePlugin` or `ModelPlugin` if its scenes contain UI or animations.
+`SpritePlugin`, `ModelPlugin` or `PropertyClipPlugin` if its scenes contain UI or
+animations.
 
 If a scene uses terrain, sky, water, tile maps, particles or 2D lighting and the
 game was built without that feature, the renderer prints which one is missing.
@@ -69,7 +70,7 @@ defaults as JSON.
 | [3D scenes](rendering-3d.md) | `Camera`, `Mesh`, `Light`, `Text`, `Hidden`, `Look`, `ShaderPack`, `ChaseCamera` |
 | [Realistic light](realistic-lighting.md) | `Material`, `Lighting3d`, `BouncedLight`, `ReflectionProbe` |
 | [2D scenes](rendering-2d.md) | `Sprite`, `FollowCamera` |
-| [Animation](animation.md) | `Animation`, `AnimationLayers`, `AnimationEvents`, `Animator`, `OnBone`, `MovesBone`, `RootMotion` |
+| [Animation](animation.md) | `Animation`, `AnimationLayers`, `AnimationEvents`, `Animator`, `OnBone`, `MovesBone`, `RootMotion`, `PropertyClips` |
 | [Particles](particles.md) | `Particles` |
 | [UI](game-ui.md) | `UiPlace`, `UiPanel`, `UiLabel`, `UiButton`, `UiPicture`, `UiBar`, `UiSlider`, `UiToggle`, `UiTextBox`, `UiChoice`, `UiDrag`, `UiDrop`, `UiTip`, `UiEffect` |
 | [Audio](audio.md) | `Sound`, `SoundListener` |

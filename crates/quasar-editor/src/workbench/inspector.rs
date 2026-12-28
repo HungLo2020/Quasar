@@ -902,6 +902,7 @@ pub(super) fn file_fits(address: &str, path: &str) -> bool {
         "file" => match component {
             "Sound" => sound(),
             "Particles" => ends(&[".particles.json"]),
+            "PropertyClips" => ends(&[crate::assets::CLIPS]),
             "Material" => ends(&[".material.json"]),
             _ => !is_picture(path) && !sound(),
         },
@@ -1100,7 +1101,10 @@ pub fn clip_choices(editor: &Editor, node: &str, rows: &mut [PropertyRow]) {
         let sheet = n.components.get("Sprite").and_then(|s| s["image"].as_str());
         let model = n.components.get("Mesh");
         let model = model.and_then(|m| m["shape"]["model"].as_str());
-        model.or(sheet.filter(|s| s.ends_with(crate::assets::SHEET)))
+        let clips = n.components.get("PropertyClips");
+        let clips = clips.and_then(|c| c["file"].as_str());
+        let sheet = sheet.filter(|s| s.ends_with(crate::assets::SHEET));
+        model.or(sheet).or(clips.filter(|c| !c.is_empty()))
     });
     let clips = model.map(|m| editor.shapes().clip_names(editor.assets_root(), m));
     let mut clips = clips.unwrap_or_default();

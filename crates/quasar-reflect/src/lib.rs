@@ -581,6 +581,25 @@ pub fn reflect_set(
     write(world, Some(entity), path, value)
 }
 
+/// Changes a registered component of `entity` in one go: `change` gets its
+/// value, which is written back unless it gives an error.
+pub fn reflect_change(
+    world: &mut World,
+    entity: Entity,
+    name: &str,
+    change: impl FnOnce(&mut Value) -> Result<(), String>,
+) -> Result<(), ReflectError> {
+    let reg = registration(world, name)?;
+    if reg.kind != Kind::Component {
+        return Err(ReflectError::WrongKind(name.to_owned()));
+    }
+    let mut value = (reg.get)(world, Some(entity))
+        .ok_or_else(|| ReflectError::Missing(name.to_owned()))?
+        .map_err(ReflectError::Invalid)?;
+    change(&mut value).map_err(ReflectError::Invalid)?;
+    (reg.set)(world, Some(entity), value).map_err(ReflectError::Invalid)
+}
+
 /// Removes a registered component from `entity`; `false` if it had none.
 pub fn reflect_remove(world: &mut World, entity: Entity, name: &str) -> Result<bool, ReflectError> {
     let reg = registration(world, name)?;

@@ -143,6 +143,8 @@ pub use vulkanic_gal as gal;
 /// The runtime prelude (which includes the ECS prelude), plus the tools and
 /// test harness when enabled.
 pub mod prelude {
+    #[cfg(feature = "property-clips")]
+    pub use quasar_components::PropertyClips;
     #[cfg(any(feature = "render", feature = "sprites"))]
     pub use quasar_components::animator::{Animator, AnimatorClip, AnimatorState};
     #[cfg(feature = "models")]

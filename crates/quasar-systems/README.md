@@ -33,6 +33,7 @@ No feature is on by default.
 | `terrain`, `sky`, `water` | [`TerrainPlugin`, `SkyPlugin`, `WaterPlugin`](../../docs/outdoor-worlds.md) |
 | `sprites` | [`SpritePlugin`](../../docs/rendering-2d.md) |
 | `models` | [`ModelPlugin`](../../docs/animation.md) |
+| `property-clips` | [`PropertyClipPlugin`](../../docs/animation.md#doors-lights-and-everything-else) |
 | `particles` | [`ParticlePlugin`](../../docs/particles.md) |
 | `sound`, `sound-device` | [`SoundPlugin`](../../docs/audio.md); `sound-device` plays on the speakers |
 | `ui` | [`UiPlugin`](../../docs/game-ui.md) |

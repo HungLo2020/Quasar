@@ -38,6 +38,8 @@
 //! stream; `PingPong` playback caps segment expansion and sets `truncated`.
 mod blend;
 mod clip;
+#[cfg(feature = "serde")]
+mod clip_set;
 mod error;
 #[cfg(feature = "model")]
 pub mod model;
@@ -58,6 +60,8 @@ pub use blend::{Blend, BlendPoint, Mix, MixPart, Plays};
 pub use clip::{
     Clip, Interpolation, Keyframe, LoopMode, Marker, Playback, PlaybackEvent, Player, Track, passed,
 };
+#[cfg(feature = "serde")]
+pub use clip_set::ClipSet;
 pub use error::{AnimationError, AnimationResult};
 pub use pose::Pose;
 #[cfg(feature = "math")]

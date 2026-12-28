@@ -64,6 +64,8 @@ navigation = ["dep:quasar-nav", "dep:quasar-math", "physics"]
 particles = ["dep:quasar-particles"]
 # `Sprite`s from a sheet, their `Animation`, and `FollowCamera`.
 sprites = ["dep:quasar-math", "dep:serde_json"]
+# `PropertyClips`: clips that change any component.
+property-clips = ["sprites", "dep:quasar-animation", "dep:quasar-scene"]
 # Models: their `Animation`, its events, `RootMotion`, and what is on their
 # bones.
 models = [
@@ -210,6 +212,10 @@ required-features = ["save-tools", "tilemap", "voxel"]
 [[test]]
 name = "far"
 required-features = ["navigation", "particles", "physics-3d", "save-tools", "voxel"]
+
+[[test]]
+name = "property_clips"
+required-features = ["property-clips", "models"]
 
 [[test]]
 name = "models"

@@ -16,6 +16,9 @@ pub struct AssetEntry {
 /// How the name of a sprite sheet file ends.
 pub const SHEET: &str = ".sprites.json";
 
+/// How the name of a file with clips for `PropertyClips` ends.
+pub const CLIPS: &str = ".clips.json";
+
 /// What an asset becomes when it is added to a scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placeable {
@@ -511,8 +514,8 @@ pub fn make_sheet(
     Ok((file, count))
 }
 
-/// The animation clips in the model (see [`is_model`]) or sprite sheet
-/// (`.sprites.json`) at `path` in the asset folder `root`, in the file's
+/// The animation clips in the model (see [`is_model`]), sprite sheet
+/// (`.sprites.json`) or file of clips (`.clips.json`) at `path` in the asset folder `root`, in the file's
 /// order.
 pub fn clips(root: &Path, path: &str) -> Result<Vec<Clip>, String> {
     #[cfg(feature = "tools")]
@@ -526,6 +529,22 @@ pub fn clips(root: &Path, path: &str) -> Result<Vec<Clip>, String> {
             .into_iter()
             .map(clip)
             .collect());
+    }
+    if path.ends_with(CLIPS) {
+        let text = std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string())?;
+        let set = serde_json::from_str::<serde_json::Map<_, _>>(&text);
+        let set = set.map_err(|e| format!("not a file of clips: {e}"))?;
+        let clip = |(name, clip): (String, serde_json::Value)| {
+            let tracks = clip["tracks"].as_object().into_iter().flatten();
+            let last =
+                |(_, track): (_, &serde_json::Value)| track["keys"].as_array()?.last()?[0].as_f64();
+            let end = tracks.filter_map(last).fold(0.0, f64::max);
+            Clip {
+                name,
+                seconds: clip["duration"].as_f64().unwrap_or(end),
+            }
+        };
+        return Ok(set.into_iter().map(clip).collect());
     }
     let (model, shared) = model_files(root, path)?;
     let mut clips = clips_in(&model)?;
@@ -686,6 +705,12 @@ mod tests {
         assert_eq!(bones(&root, bar).unwrap(), ["root", "tip"]);
         // A model file has the shapes and bones of its model.
         let dir = tempfile::tempdir().unwrap();
+        let door = r#"{"open": {"tracks": {"Light.range": {"keys": [[0, 1], [2, 5]]}}},
+            "shut": {"duration": 0.5, "tracks": {}}}"#;
+        std::fs::write(dir.path().join("door.clips.json"), door).unwrap();
+        let door = clips(dir.path(), "door.clips.json").unwrap();
+        let door: Vec<_> = door.iter().map(|c| (c.name.as_str(), c.seconds)).collect();
+        assert_eq!(door, [("open", 2.0), ("shut", 0.5)]);
         std::fs::copy(root.join(bar), dir.path().join("bar.gltf")).unwrap();
         let about = r#"{"model": "bar.gltf", "clips": [{"from": "bar.gltf"}]}"#;
         let file = "a.model.json";
