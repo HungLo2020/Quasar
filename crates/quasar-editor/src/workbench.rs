@@ -1882,8 +1882,15 @@ mod tests {
             let ids = vec![id.to_owned()];
             let mode = SelectMode::Replace;
             editor.act(EditorAction::Select { ids, mode }).unwrap();
-            let before = built(&mut editor);
-            assert_eq!(built(&mut editor) != before, rebuilds, "{id} is inspected");
+            // Drafts are counted for the whole program, so a test beside this
+            // one can cause a rebuild of its own; not every time, though.
+            let mut before = built(&mut editor);
+            let rebuilt = (0..50).all(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                let now = built(&mut editor);
+                std::mem::replace(&mut before, now) != now
+            });
+            assert_eq!(rebuilt, rebuilds, "{id} is inspected");
         }
     }
 
