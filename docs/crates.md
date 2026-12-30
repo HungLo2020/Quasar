@@ -106,5 +106,9 @@ so use a git dependency and pin a
 | [`quasar-lsp`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-lsp) | Language server client | [Text editors and terminals](text-editors.md) |
 | [`quasar-terminal`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-terminal) | Terminal emulator | [Text editors and terminals](text-editors.md) |
 
-`quasar-workspace-checks` only holds tests for rules that apply to the whole
-workspace; see [Architecture](architecture.md#rules-for-code).
+## Repository checks
+
+[`quasar-workspace-checks`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-workspace-checks)
+only holds tests for rules that apply to the whole workspace. It has no
+dependencies, and no game crate depends on it. See
+[Architecture](architecture.md#rules-for-code).

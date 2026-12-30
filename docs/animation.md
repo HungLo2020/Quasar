@@ -8,6 +8,14 @@ it, `quasar-animation`, also works without components, as the
 
 `StandardRenderPlugin` plays animations, so there is nothing else to set up.
 
+| What you want to animate | Where to start |
+| --- | --- |
+| A 3D model and its skeleton | [Playing a clip](#playing-a-clip) |
+| Sprites | [Sprite sheets](#sprite-sheets) |
+| A light, door or other component property | [Doors, lights and everything else](#doors-lights-and-everything-else) |
+| Which clip plays, and when | [Choosing clips with a state machine](#choosing-clips-with-a-state-machine) |
+| Your own animation runtime | [Without components](#without-components) |
+
 The
 [Courtyard](https://github.com/HungLo2020/Quasar/tree/main/examples/courtyard)
 example has two figures that use most of this page.

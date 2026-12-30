@@ -15,16 +15,18 @@ To learn it by making something, follow [Your first 2D game](first-2d-game.md).
 
 ## Installing
 
-You need Rust 1.95 or newer; [Getting started](getting-started.md) lists the
-system libraries for Linux. Then:
+Install the [project tool](getting-started.md#install-the-project-tool),
+using the [platform and toolchain requirements](getting-started.md#platforms-and-toolchains).
+The editor without asset cooking declares Rust 1.95 as its minimum; the
+`cook` feature raises that requirement to Rust 1.98.
 
 ```sh
 cargo install --locked --git https://github.com/HungLo2020/Quasar --features gui quasar-editor
 ```
 
 This installs `quasar-editor`, which creates and opens projects. Keep
-`--locked`, so that you build with the dependency versions Quasar was tested
-with.
+`--locked`, so that you build with the dependency versions in Quasar's
+lockfile. Select a release tag when reproducing a particular engine version.
 
 ## Creating a project
 

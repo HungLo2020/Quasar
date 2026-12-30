@@ -30,7 +30,10 @@ cargo install --git https://github.com/HungLo2020/Quasar quasar-cook
 quasar-cook --project my-game
 ```
 
-It needs Rust 1.98. The files go from `assets` to `cooked`, which you keep out of git.
+The cooker needs Rust 1.98 or newer, unlike the game's normal asset-loading
+libraries. It is a development tool; using cooked files in a game does not
+require linking the cooker. See [Platforms and toolchains](getting-started.md#platforms-and-toolchains).
+The files go from `assets` to `cooked`, which you keep out of git.
 The second time only what changed is made again; the results of before are in
 `.quasar/cook`, which you can delete at any time.
 

@@ -1,7 +1,10 @@
 # Tools
 
-Python scripts that check, measure and release Quasar. They need only
-Python 3 and the Rust toolchain; run them from the repository root.
+Python scripts that check, measure and release Quasar. Run them from the
+repository root. Some checks also require the system libraries, display or GPU
+setup described in [Checks and releases](../docs/releasing.md); use the
+[full-workspace Rust toolchain](../docs/getting-started.md#platforms-and-toolchains)
+for workspace checks.
 
 ## Checks and releases
 

@@ -6,8 +6,29 @@ the editor, or want a 2D game, start with [Your first 2D game](first-2d-game.md)
 
 ## Install
 
-You need Rust 1.95 or newer. On Debian and Ubuntu, also install the libraries
-that windows, sound and gamepads need:
+### Platforms and toolchains
+
+| What you are building | Rust version |
+| --- | --- |
+| Game libraries and the editor without asset cooking | Declared minimum 1.95 |
+| The asset cooker, or an editor with cooking enabled | 1.98 or newer |
+| Every package in the Quasar workspace | 1.98 or newer, because it includes the cooker |
+
+The manifests are the source of these minimum versions. CI uses the stable
+Rust toolchain; the documented minimum is not a separate tested CI matrix.
+
+| Platform | Verification |
+| --- | --- |
+| Linux x86-64 | Main runtime test platform, with automated window, GPU, test and example runs |
+| Windows and macOS | CI compile checks; runtime and hardware behavior are not established by these checks |
+| Other target architectures | Project goals, not a tested support guarantee |
+
+See [Checks and releases](releasing.md) for the actual validation matrix and
+[Cooking assets](cooking.md) for the separate cooking tool.
+
+### Linux system libraries
+
+On Debian and Ubuntu, install the libraries that windows, sound and gamepads need:
 
 ```sh
 sudo apt install build-essential pkg-config libasound2-dev libudev-dev \
@@ -18,11 +39,17 @@ The game also needs a graphics driver with Vulkan. In a virtual machine or on a
 server without a graphics card, install Mesa's software driver with `sudo apt
 install mesa-vulkan-drivers`.
 
+### Install the project tool
+
 Then install the project tool, which is also the editor:
 
 ```sh
 cargo install --locked --git https://github.com/HungLo2020/Quasar --features gui quasar-editor
 ```
+
+This command follows the current source. To reproduce a specific release, add
+`--tag vX.Y.Z` with a published [release tag](https://github.com/HungLo2020/Quasar/releases),
+and use that version for the game as described in [Crates](crates.md).
 
 ## Create a project
 

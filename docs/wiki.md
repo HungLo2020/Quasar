@@ -31,13 +31,23 @@ shows how.
 - **[Changelog](changelog/CHANGELOG.md)** entries go under `## Unreleased` in
   the newest month's page: one or two sentences on what a game can now do or
   what was fixed, plus what to change for a breaking change.
-- **Issues and commits** hold everything about how the work was done: audits,
-  test results, benchmark runs, acceptance criteria. None of that goes in the
-  docs.
+- **Issues and commits** hold the work history: audits, test logs, benchmark
+  runs and acceptance criteria. Put durable conclusions in the relevant guide,
+  not the run-by-run history. A guide can include a measured comparison when
+  it helps a reader choose, with its workload and measurement limitations.
 
 Every page must be linked from [the home page](index.md), or from the index of
-its folder, and listed under `nav` in `mkdocs.yml`. Inside `docs/`, use relative
-links. For source code and examples, link to GitHub with the full URL.
+its folder, and listed under `nav` in `mkdocs.yml` unless the configuration
+intentionally excludes it (such as monthly changelog pages reached from their
+index). Inside `docs/`, use relative links. For source code and examples, link
+to GitHub with the full URL.
+
+When reorganizing a guide, preserve existing paths and heading anchors where
+possible; update incoming links with any move. A long reference can have a
+short task-oriented section index rather than repeating the same material in
+several guides. Keep platform and toolchain requirements in
+[Getting started](getting-started.md#platforms-and-toolchains) and link back to
+that section from specialized guides.
 
 ## Style
 

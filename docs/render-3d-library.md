@@ -4,6 +4,16 @@
 ECS or the standard renderer. Use it when you have your own scene structure, or
 when you want to choose the passes of a frame yourself. If you use components,
 [3D rendering](rendering-3d.md) covers the same features with less code.
+For a custom pass inside the standard renderer rather than a renderer of your
+own, see [The renderer](render-graph.md).
+
+| Task | Sections |
+| --- | --- |
+| Set up a device and renderer | [A first picture](#a-first-picture), [The graphics device](#the-graphics-device), [Choosing a renderer](#choosing-a-renderer) |
+| Draw a lit scene | [Meshes](#meshes), [Lights](#lights), [Materials](#materials), [Shadows](#shadows) |
+| Draw models and characters | [Loading models](#loading-models), [Animated characters](#animated-characters) |
+| Choose effects and image quality | [Transparency](#transparency), [HDR, bloom and tone mapping](#hdr-bloom-and-tone-mapping), [Fog and effects](#fog-and-effects) |
+| Optimize or extend drawing | [Drawing many objects](#drawing-many-objects), [Your own shaders](#your-own-shaders), [Features](#features) |
 
 ```toml
 [dependencies]

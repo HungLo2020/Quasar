@@ -8,6 +8,16 @@ New here? Make a small game with [Getting started](getting-started.md), or [Your
 first 2D game](first-2d-game.md) if you prefer to work in the editor. The
 [examples](examples.md) are complete games to read and run.
 
+**Choose a route:**
+
+| Your goal | Start here |
+| --- | --- |
+| Make a game with the engine | [Game components](components.md), then [Apps and schedules](runtime.md) |
+| Port a game with its own rules or data | [Replacing engine parts](exact-games.md), then [Architecture](architecture.md) |
+| Look up a standalone library | [Crates](crates.md) |
+| Make a desktop application | [Desktop programs](desktop-programs.md) and the [UI library](ui.md) |
+| Build, test or contribute to Quasar itself | [Platforms and toolchains](getting-started.md#platforms-and-toolchains), [Checks and releases](releasing.md), [Writing documentation](wiki.md) |
+
 ## Making a game
 
 - [Game components](components.md): what you can put on an entity, and how to turn it on

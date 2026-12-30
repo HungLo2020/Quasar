@@ -15,10 +15,10 @@ does can also be done in code or in a text file.
 - **[Examples](docs/examples.md)**: what each one shows
 - **[Changelog](docs/changelog/CHANGELOG.md)**
 
-> **Status:** Quasar is pre-1.0 and changes quickly; most releases break
-> something, and the changelog says what to change. Only Linux on x86-64 is
-> tested. The code builds on winit and wgpu, which support Windows and macOS,
-> but nobody has checked Quasar there yet.
+> **Status:** Quasar is pre-1.0 and changes quickly; the changelog explains
+> breaking changes. Linux x86-64 is the main runtime test platform. CI also
+> compile-checks Windows and macOS; that is not equivalent to runtime, graphics
+> or device testing on those platforms. See [supported development setups](docs/getting-started.md#platforms-and-toolchains).
 
 ## What's in it
 
@@ -44,7 +44,10 @@ The [crate list](docs/crates.md) says what each one does.
 
 ## Quick start
 
-You need Rust 1.95 or newer. On Debian and Ubuntu, install these first:
+The game libraries declare Rust 1.95 as their minimum. Use Rust 1.98 or
+newer for the entire workspace, including the optional asset cooker. See
+[platforms and toolchains](docs/getting-started.md#platforms-and-toolchains).
+On Debian and Ubuntu, install these first:
 
 ```sh
 sudo apt install build-essential pkg-config libasound2-dev libudev-dev \
@@ -93,6 +96,8 @@ impl Plugin for MyGame {
 ```
 
 ## Working on Quasar
+
+Use the full-workspace toolchain (Rust 1.98 or newer) for these checks.
 
 ```sh
 cargo test --workspace

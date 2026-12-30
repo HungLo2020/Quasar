@@ -10,6 +10,10 @@ and publishes once all of its checks have passed.
 | Full checks (`full-checks.yml`) | Every step of `tools/full_checks.py`, then the release job |
 | Wiki Pages (`wiki-pages.yml`) | Builds and publishes this site when its sources change |
 
+The entire workspace includes the asset cooker, whose declared minimum is
+Rust 1.98. Both workflows use the stable toolchain. Platform compile checks
+are not runtime tests; see [platforms and toolchains](getting-started.md#platforms-and-toolchains).
+
 Check has no graphics device. Mark a test that needs one with
 `#[ignore = "requires a Vulkan-capable graphics device"]`, and make sure that a step of
 Full checks runs it.

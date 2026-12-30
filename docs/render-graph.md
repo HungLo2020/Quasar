@@ -7,7 +7,17 @@ the picture, reuse SPIR-V shaders you already have, or compose frames without
 the ECS.
 
 If you only want fog, bloom or color changes, use a
-[`Look`](rendering-3d.md) instead.
+[`Look`](rendering-3d.md#fog-bloom-and-color) instead.
+
+Use the guide that matches your task:
+
+| Task | Read |
+| --- | --- |
+| Configure cameras, models, lights and effects | [3D scenes](rendering-3d.md) |
+| Draw with the library, without ECS components | [3D rendering library](render-3d-library.md) |
+| Add a pass to the standard renderer | [Adding your own drawing](#adding-your-own-drawing) |
+| Run an existing shader pack or SPIR-V program | [Shader packs](#shader-packs), [Using existing shaders and SPIR-V](#using-existing-shaders-and-spir-v) |
+| Own the whole frame and submission sequence | [Composing frames yourself](#composing-frames-yourself) |
 
 ## How a frame is drawn
 

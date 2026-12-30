@@ -5,6 +5,17 @@ on the game they are a folder. A released game can read the same files from a zi
 with resource packs and mods on top. Nothing else in the game changes. The code is in the
 `quasar-assets` crate, and most of it works without components.
 
+Asset loading and asset cooking are separate operations. This page covers
+how a running game finds, reads, replaces and caches files. For preparing
+models, textures and shaders before shipping, see [Cooking assets](cooking.md).
+
+| Need | Read |
+| --- | --- |
+| An ordinary asset folder or one packed file | [Where the files are](#where-the-files-are), [Shipping one packed file](#shipping-one-packed-file) |
+| Override assets with a resource pack | [Resource packs and mods](#resource-packs-and-mods) |
+| Load custom data or keep assets cached | [Reading your own files](#reading-your-own-files), [Loaders and handles](#loaders-and-handles) |
+| Handle very large asset sets | [Bundles](#bundles), [Streaming](#streaming) |
+
 ## Where the files are
 
 The `AssetRoot` resource says where all parts of Quasar read files. Without it, that is
