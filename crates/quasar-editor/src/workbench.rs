@@ -321,6 +321,11 @@ pub struct Workbench {
     thumbs: BTreeMap<String, u64>,
     parts: Parts,
     built: Option<BuildKey>,
+    #[cfg(test)]
+    build_count: usize,
+    // Tests of scene invalidation must not observe unrelated work in parallel tests.
+    #[cfg(test)]
+    fixed_asset_revision: Option<u64>,
     generation: u64,
     rect: Rect,
     scale: f32,
@@ -432,6 +437,10 @@ impl Workbench {
             moves: Default::default(),
             parts: Parts::default(),
             built: None,
+            #[cfg(test)]
+            build_count: 0,
+            #[cfg(test)]
+            fixed_asset_revision: None,
             generation: 0,
             rect: Rect::new(0.0, 0.0, 1600.0, 960.0),
             scale: 1.0,
@@ -1445,9 +1454,17 @@ impl Workbench {
         (scene_path, selection, filter, asset_folder, hidden, hide_ui).hash(&mut h);
         (level, locked, document, tool, theme, shortcuts).hash(&mut h);
         // What a panel shows of a file may be on its way.
-        quasar_assets::drafts::changes().hash(&mut h);
+        let draft_revision = quasar_assets::drafts::changes();
+        #[cfg(test)]
+        let draft_revision = self.fixed_asset_revision.unwrap_or(draft_revision);
+        draft_revision.hash(&mut h);
         #[cfg(feature = "cook")]
-        crate::tools::cooking::changes().hash(&mut h);
+        {
+            let cooking_revision = crate::tools::cooking::changes();
+            #[cfg(test)]
+            let cooking_revision = self.fixed_asset_revision.unwrap_or(cooking_revision);
+            cooking_revision.hash(&mut h);
+        }
         let mode = PlayState { tick: 0, ..*play };
         as_text(&(gizmo, mode, tools)).hash(&mut h);
         if play.mode != PlayMode::Stopped {
@@ -1513,6 +1530,10 @@ impl Workbench {
         let old_parts = std::mem::take(&mut self.parts);
         let in_popup = old_parts.add_input.or(old_parts.rename_node).is_some();
         let old = self.build(editor, measure, rename);
+        #[cfg(test)]
+        {
+            self.build_count += 1;
+        }
         self.built = Some(key);
         let scrolled = self.ui.carry_scroll(&old);
         self.ui.layout(self.rect, self.scale, Edges::ZERO, measure);
@@ -1871,26 +1892,29 @@ mod tests {
         let mut editor = Editor::new(scene, std::sync::Arc::new(crate::OpenSchema), ".").unwrap();
         editor.set_play_host(Some(Box::new(Moving(Scene::new("s"), 0))));
         editor.act(EditorAction::Play { process: false }).unwrap();
-        let mut bench = Workbench::default();
-        let mut built = |editor: &mut Editor| {
-            editor.advance(0.1).unwrap();
-            let screen = Rect::new(0.0, 0.0, 1600.0, 960.0);
-            bench.prepare(editor, screen, 1.0, &quasar_ui::MonospaceMeasure);
-            bench.built
+        let mut bench = Workbench {
+            fixed_asset_revision: Some(0),
+            ..Default::default()
         };
-        for (id, rebuilds) in [("b", false), ("a", true)] {
+        let screen = Rect::new(0.0, 0.0, 1600.0, 960.0);
+        for (id, rebuilds) in [("b", 0), ("a", 1)] {
             let ids = vec![id.to_owned()];
             let mode = SelectMode::Replace;
             editor.act(EditorAction::Select { ids, mode }).unwrap();
-            // Drafts are counted for the whole program, so a test beside this
-            // one can cause a rebuild of its own; not every time, though.
-            let mut before = built(&mut editor);
-            let rebuilt = (0..50).all(|_| {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-                let now = built(&mut editor);
-                std::mem::replace(&mut before, now) != now
-            });
-            assert_eq!(rebuilt, rebuilds, "{id} is inspected");
+            // Settle the panels after the selection changes. Count actual
+            // builds, not changes to the cached key (which can stay equal
+            // even if a regression rebuilds the panels anyway).
+            bench.prepare(&editor, screen, 1.0, &quasar_ui::MonospaceMeasure);
+            for tick in 1..=8 {
+                let before = bench.build_count;
+                editor.advance(0.1).unwrap();
+                bench.prepare(&editor, screen, 1.0, &quasar_ui::MonospaceMeasure);
+                assert_eq!(
+                    bench.build_count - before,
+                    rebuilds,
+                    "{id} inspected, tick {tick}"
+                );
+            }
         }
     }
 
