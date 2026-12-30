@@ -171,7 +171,9 @@ that the scene file leaves out show their defaults.
   last.
 - The arrow at the end of a changed field resets it to the default.
 - The link button beside the scale keeps its proportions.
-- With several nodes selected, a change applies to all that have the component.
+- With several nodes selected, a field in which they differ shows "—". A change
+  applies to all that have the component, and dragging a label adds the same amount
+  to each.
   Moving one of them on Y moves all on Y and leaves X and Z alone.
 
 **Add component** lists what the node doesn't have yet, your game's components

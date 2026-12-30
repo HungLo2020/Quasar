@@ -2,8 +2,8 @@
 use super::*;
 
 pub(super) struct PanelState<'a> {
-    pub(super) tree: &'a mut TreeState,
-    pub(super) tree_rows: &'a mut Vec<TreeRow>,
+    pub(super) tree: &'a mut Tree<String>,
+    pub(super) tree_rows: &'a mut Vec<tree::TreeRow>,
     pub(super) tree_scroll: usize,
     pub(super) revealed: &'a mut Vec<String>,
     pub(super) folded: &'a std::collections::BTreeSet<String>,
@@ -137,27 +137,24 @@ fn scene_panel(
         text_input(&state.filter, "Filter nodes…"),
         line,
     ));
-    let items: Vec<TreeItem> = editor
-        .scene()
-        .nodes
-        .iter()
-        .map(|n| {
-            let label = if n.name.is_empty() || n.name == n.id {
-                n.id.clone()
-            } else {
-                format!("{} ({})", n.name, n.id)
-            };
-            TreeItem::new(n.id.clone(), n.parent.as_deref(), label)
-        })
-        .collect();
-    s.tree.filter = state.filter.clone();
+    let items = editor.scene().nodes.iter().map(|n| {
+        let label = if n.name.is_empty() || n.name == n.id {
+            n.id.clone()
+        } else {
+            format!("{} ({})", n.name, n.id)
+        };
+        TreeItem::new(n.id.clone(), n.parent.clone(), label)
+    });
+    s.tree.sync(items);
+    s.tree.set_search(&state.filter);
     if *s.revealed != state.selection {
-        s.tree
-            .reveal_all(&items, state.selection.iter().map(String::as_str));
+        for id in &state.selection {
+            s.tree.reveal(id);
+        }
     }
     let news = *s.revealed != state.selection;
     s.revealed.clone_from(&state.selection);
-    *s.tree_rows = s.tree.rows(&items);
+    *s.tree_rows = tree::rows(s.tree);
     let (text, looks) = tree::looks(editor, s.tree_rows, ui.theme());
     let selected = state
         .primary()

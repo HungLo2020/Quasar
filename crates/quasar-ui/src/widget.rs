@@ -1099,6 +1099,20 @@ pub enum Widget {
         body: Option<NodeId>,
         action: Option<ActionId>,
     },
+    /// The handle between two panes, as [`crate::split::SplitPanes`] adds
+    /// them. The arrows send [`UiEvent::Changed`] with where it should go,
+    /// Enter [`UiEvent::Activated`], and Delete or Backspace
+    /// [`UiEvent::Reset`]; it does not move by itself.
+    Splitter {
+        label: UiText,
+        /// [`StackDirection::Horizontal`] between panes side by side.
+        direction: StackDirection,
+        /// The size of the pane before it, in logical units.
+        value: f32,
+        min: f32,
+        max: f32,
+        step: f32,
+    },
     /// How much is done. `max` 0 means that nobody knows the total: part of
     /// the bar then moves to and fro ([`crate::Ui::next_change`] says when a
     /// program that sleeps should draw again).
@@ -1204,6 +1218,7 @@ impl Widget {
                 | Self::TextArea { .. }
                 | Self::NumberInput { .. }
                 | Self::Section { .. }
+                | Self::Splitter { .. }
                 | Self::List { .. }
                 | Self::Binding { .. }
                 | Self::VirtualList { .. }
@@ -1306,6 +1321,12 @@ pub enum UiEvent {
         id: NodeId,
         text: String,
     },
+    /// The person let go of a [`Widget::Slider`], or changed it with a key: a
+    /// program that writes a file or an undo step for each change does so
+    /// now, and not at every [`UiEvent::Changed`] of a drag.
+    Settled {
+        id: NodeId,
+    },
     FocusChanged(Option<NodeId>),
     RebindRequested {
         id: NodeId,
@@ -1367,8 +1388,21 @@ pub enum UiEvent {
     HoverLeave {
         id: NodeId,
     },
-    /// A focused [`Widget::Custom`] was activated from the keyboard.
+    /// A key for a focused list with rows of widgets
+    /// ([`crate::data_list::DataList`]).
+    RowKey {
+        id: NodeId,
+        key: crate::RowKey,
+        modifiers: Modifiers,
+    },
+    /// A focused [`Widget::Custom`] or [`Widget::Splitter`] was activated from
+    /// the keyboard, or a [`Widget::Button`] without an action was pressed in
+    /// any way.
     Activated {
+        id: NodeId,
+    },
+    /// Delete or Backspace on a focused [`Widget::Splitter`].
+    Reset {
         id: NodeId,
     },
     /// A screen reader selected text in a cell with

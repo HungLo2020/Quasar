@@ -4871,10 +4871,12 @@ dependencies = [
  "quasar-icons",
  "quasar-input",
  "quasar-math",
+ "quasar-memory",
  "quasar-pictures",
  "quasar-render-2d",
  "quasar-text",
  "serde",
+ "serde_json",
  "tempfile",
  "vulkanic-gal",
 ]
@@ -7723,6 +7725,24 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+]
+
+[[package]]
+name = "workshop"
+version = "0.2.174"
+dependencies = [
+ "quasar-app",
+ "quasar-frame",
+ "quasar-icons",
+ "quasar-input",
+ "quasar-render-2d",
+ "quasar-storage",
+ "quasar-text",
+ "quasar-ui",
+ "quasar-window",
+ "serde",
+ "tempfile",
+ "vulkanic-gal",
 ]
 
 [[package]]

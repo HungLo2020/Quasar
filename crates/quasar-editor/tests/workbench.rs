@@ -1994,6 +1994,55 @@ fn dragging_a_number_shows_at_once_and_is_one_step() {
 }
 
 #[test]
+fn fields_of_several_nodes_show_where_they_differ() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = boxes(dir.path());
+    let places = |p: &Person| {
+        ["one", "two"].map(|id| {
+            let place = p.editor.scene().get(&format!("{id}:Transform.translation"));
+            place.unwrap()[0].as_f64().unwrap()
+        })
+    };
+    p.editor
+        .perform(ActionRequest::new("select", json!({"ids": ["two", "one"]})))
+        .unwrap();
+    p.frame(UiInput::default());
+    let shown = |p: &Person, name: &str| {
+        let tree = p.bench.ui().access_tree();
+        let field = tree
+            .nodes
+            .values()
+            .find(|node| node.name == name && node.role == quasar_ui::AccessRole::TextInput);
+        field.unwrap().value.clone().unwrap()
+    };
+    assert_eq!(shown(&p, "Translation x"), "");
+    assert_eq!(shown(&p, "Translation y"), "0");
+
+    // Dragging moves them together.
+    let from = p.at("handle:one:Transform.translation@0");
+    p.press(from, PointerButton::Primary);
+    let held = ButtonState {
+        down: true,
+        pressed: false,
+        released: false,
+    };
+    for x in [20.0, 40.0] {
+        let input = UiInput {
+            pointer: Some(from + Vec2::new(x, 0.0)),
+            ..UiInput::default()
+        };
+        p.frame(input.with_button(PointerButton::Primary, held));
+    }
+    p.release(from + Vec2::new(40.0, 0.0), PointerButton::Primary);
+    assert_eq!(places(&p), [3.0, 7.0]);
+
+    // What is typed goes to both, also what the first had already.
+    p.type_into("field:one:Transform.translation", "3");
+    assert_eq!(places(&p), [3.0, 3.0]);
+    assert_eq!(shown(&p, "Translation x"), "3");
+}
+
+#[test]
 fn colours_and_files_are_chosen_and_reset() {
     let dir = tempfile::tempdir().unwrap();
     let mut p = boxes(dir.path());

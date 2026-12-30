@@ -187,14 +187,16 @@ impl LayoutPass<'_> {
             parent_clip: clip,
             layer: node.layer,
         });
-        if let Widget::VirtualList {
-            rows, row_height, ..
-        } = &node.widget
-        {
-            self.content_sizes.insert(
-                id,
-                Vec2::new(rect.width, *rows as f32 * row_height * self.scale),
-            );
+        if matches!(node.widget, Widget::VirtualList { .. }) {
+            let all = self.ui.virtual_height(node);
+            self.content_sizes.insert(id, Vec2::new(rect.width, all));
+            let bar = self.ui.row_bar_width(node, rect);
+            for (slot, row) in self.ui.placed_rows(node, rect) {
+                let indent = slot.indent * self.scale;
+                let width = (row.width - indent - bar).max(0.0);
+                let row = Rect::new(row.x + indent, row.y, width, row.height);
+                self.layout_node(slot.node, row, own_clip);
+            }
         }
         let content_clip = if crate::paint_scope::clips_children(&node.widget) {
             own_clip
@@ -784,7 +786,7 @@ impl LayoutPass<'_> {
                         .x;
                 Vec2::new(width + font * 2.0, self.ui.theme.row_height * self.scale)
             }
-            Widget::Spacer => Vec2::ZERO,
+            Widget::Spacer | Widget::Splitter { .. } => Vec2::ZERO,
             Widget::Custom { size, .. } => *size * self.scale,
             Widget::VirtualList {
                 rows, row_height, ..

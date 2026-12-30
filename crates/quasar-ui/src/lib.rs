@@ -43,12 +43,15 @@
 //! # Ok::<(), quasar_ui::UiError>(())
 //! ```
 pub mod access;
+pub mod browser;
 pub mod console;
+pub mod data_list;
 pub mod dock;
 mod drag;
 mod events;
 mod focus;
 mod icon;
+pub mod inspector;
 mod interact;
 mod layout;
 mod line;
@@ -65,11 +68,15 @@ mod picture;
 mod pointer;
 pub mod property;
 mod rebuild;
+mod row_slots;
 mod scroll_bar;
+pub mod search;
 mod section;
 mod select;
+pub mod selection;
 mod shorten;
 mod slider;
+pub mod split;
 mod sprite;
 mod text_area;
 mod theme;
@@ -82,7 +89,7 @@ pub mod viewport_target;
 mod widget;
 
 pub use access::{
-    AccessNode, AccessRange, AccessRequest, AccessRole, AccessTextArea, AccessTextPlace,
+    AccessNode, AccessRange, AccessRequest, AccessRole, AccessRow, AccessTextArea, AccessTextPlace,
     AccessTextRun, AccessTree, AccessUpdate,
 };
 pub use drag::DRAG_THRESHOLD;
@@ -107,6 +114,7 @@ pub use pointer::{
     ActiveTooltip, ButtonState, Clipboard, CursorHint, DoubleClick, DragPayload, DragState,
     DropTarget, FnClipboard, MemoryClipboard, Modifiers, PointerButton, Tooltip, TooltipPlacement,
 };
+pub use row_slots::RowKey;
 pub use scroll_bar::{ScrollBar, ScrollBarPlace, ShownScrollBar};
 pub use shorten::{shorten_lines, shorten_text};
 pub use slider::{SliderKeys, SliderOptions};

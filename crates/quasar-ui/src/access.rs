@@ -43,12 +43,19 @@ pub enum AccessRole {
     TextInput,
     /// A text box of several lines.
     TextArea,
+    /// The handle between two panes.
+    Splitter,
     /// A number with step buttons.
     SpinButton,
     PasswordInput,
     ProgressIndicator,
     Image,
     List,
+    /// A [`crate::tree::TreeList`].
+    Tree,
+    /// A row of a list or a tree made of widgets
+    /// ([`crate::data_list::DataList`]).
+    Row,
     /// A cell the game draws ([`crate::Widget::Custom`]).
     Custom,
 }
@@ -66,11 +73,14 @@ impl AccessRole {
             Self::TabList => "tablist",
             Self::TextInput => "textbox",
             Self::TextArea => "textarea",
+            Self::Splitter => "splitter",
             Self::SpinButton => "spinbutton",
             Self::PasswordInput => "password",
             Self::ProgressIndicator => "progress",
             Self::Image => "image",
             Self::List => "list",
+            Self::Tree => "tree",
+            Self::Row => "row",
             Self::Custom => "custom",
         }
     }
@@ -105,16 +115,32 @@ pub struct AccessNode {
     pub focused: bool,
     pub disabled: bool,
     pub checked: Option<bool>,
+    /// It stands for several values that differ ([`crate::Ui::set_mixed`]).
+    pub mixed: bool,
     /// Whether a section is open.
     pub expanded: Option<bool>,
     pub range: Option<AccessRange>,
     /// The choices of a combo box, tab list or list.
     pub options: Vec<String>,
     pub selected: Option<usize>,
+    /// Where a row is in its list.
+    pub row: Option<AccessRow>,
+    /// The row that the keys are on, of a list made of widgets.
+    pub active: Option<NodeId>,
     /// A text field's caret and selection anchor (character indices).
     pub caret: Option<(usize, usize)>,
     /// The rows of a text cell ([`crate::Ui::set_access_text`]).
     pub text: Option<std::sync::Arc<AccessTextArea>>,
+}
+
+/// Where a row is in its list, most of which may not exist as nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccessRow {
+    pub index: usize,
+    pub count: usize,
+    /// How deep it is in a tree, from 0.
+    pub level: Option<usize>,
+    pub selected: bool,
 }
 
 /// Text a [`crate::Widget::Custom`] cell shows, for screen readers: what a
@@ -166,7 +192,11 @@ impl AccessNode {
     pub fn clickable(&self) -> bool {
         matches!(
             self.role,
-            AccessRole::Button | AccessRole::CheckBox | AccessRole::ComboBox | AccessRole::TabList
+            AccessRole::Button
+                | AccessRole::CheckBox
+                | AccessRole::ComboBox
+                | AccessRole::TabList
+                | AccessRole::Row
         ) && !self.disabled
     }
 
@@ -175,6 +205,7 @@ impl AccessNode {
         matches!(
             self.role,
             AccessRole::Slider
+                | AccessRole::Splitter
                 | AccessRole::CheckBox
                 | AccessRole::ComboBox
                 | AccessRole::TabList
@@ -272,6 +303,12 @@ impl AccessTree {
             }
             if n.disabled {
                 states.push("disabled");
+            }
+            if n.row.is_some_and(|row| row.selected) {
+                states.push("selected");
+            }
+            if n.mixed {
+                states.push("mixed");
             }
             match n.checked {
                 Some(true) => states.push("checked"),
@@ -426,6 +463,21 @@ impl crate::Ui {
         tree
     }
 
+    /// The text of the labels under `id`.
+    fn words_in(&self, id: NodeId, out: &mut Vec<String>) {
+        let Some(node) = self.nodes.get(&id) else {
+            return;
+        };
+        match &node.widget {
+            Widget::Label { text, .. } => out.push(self.resolve_text(text).to_owned()),
+            Widget::RichText { spans, .. } => out.push(self.rich_text(spans)),
+            _ => {}
+        }
+        for child in &node.children {
+            self.words_in(*child, out);
+        }
+    }
+
     /// Adds `id` (or, for a plain panel, its children) to `tree`; pushes
     /// what it added onto `out`.
     fn access_node(
@@ -457,14 +509,39 @@ impl crate::Ui {
             focused: self.focus == Some(id),
             disabled: !node.enabled,
             checked: None,
+            mixed: node.mixed,
             expanded: None,
             range: None,
             options: Vec::new(),
             selected: None,
+            row: None,
+            active: None,
             caret: None,
             text: None,
         };
+        let slot = self.slot_of(id);
         match &node.widget {
+            Widget::Panel { .. } if slot.is_some() => {
+                a.role = AccessRole::Row;
+                if named.is_none() {
+                    let mut words = Vec::new();
+                    self.words_in(id, &mut words);
+                    a.name = words.join(" ");
+                }
+                if let Some((list, slot)) = slot {
+                    let rows = match self.nodes[&list].widget {
+                        Widget::VirtualList { rows, .. } => rows,
+                        _ => 0,
+                    };
+                    a.expanded = slot.open;
+                    a.row = Some(AccessRow {
+                        index: slot.row,
+                        count: rows,
+                        level: slot.level,
+                        selected: slot.selected,
+                    });
+                }
+            }
             Widget::Panel { scrollable, .. } => {
                 if !(node.modal || *scrollable || named.is_some()) {
                     for c in &node.children {
@@ -512,7 +589,7 @@ impl crate::Ui {
             Widget::Checkbox { label, checked, .. } => {
                 a.role = AccessRole::CheckBox;
                 a.name = t(label);
-                a.checked = Some(*checked);
+                a.checked = (!node.mixed).then_some(*checked);
             }
             Widget::Select {
                 label,
@@ -524,8 +601,8 @@ impl crate::Ui {
                 a.name = t(label);
                 a.expanded = Some(self.select_open == Some(id));
                 a.options = options.iter().map(t).collect();
-                a.selected = Some(*selected);
-                a.value = a.options.get(*selected).cloned();
+                a.selected = (!node.mixed).then_some(*selected);
+                a.value = a.selected.and_then(|i| a.options.get(i).cloned());
             }
             Widget::Tabs { tabs, selected, .. } => {
                 a.role = AccessRole::TabList;
@@ -602,6 +679,23 @@ impl crate::Ui {
                     });
                 }
             }
+            Widget::Splitter {
+                label,
+                value,
+                min,
+                max,
+                step,
+                ..
+            } => {
+                a.role = AccessRole::Splitter;
+                a.name = t(label);
+                a.range = Some(AccessRange {
+                    value: *value,
+                    min: *min,
+                    max: *max,
+                    step: *step,
+                });
+            }
             Widget::Image { .. } => a.role = AccessRole::Image,
             Widget::List {
                 items, selected, ..
@@ -627,6 +721,12 @@ impl crate::Ui {
             Widget::VirtualList { rows, selected, .. } => {
                 a.role = AccessRole::List;
                 a.selected = *selected;
+                let slots = node.slots.as_ref();
+                if slots.is_some_and(|slots| slots.folds) {
+                    a.role = AccessRole::Tree;
+                }
+                let slot = slots.and_then(|s| s.slots.iter().find(|s| s.cursor));
+                a.active = slot.map(|slot| slot.node);
                 a.value = selected.map(|s| format!("row {} of {rows}", s + 1));
             }
         }
@@ -683,11 +783,14 @@ mod kit {
             AccessRole::TabList => Role::TabList,
             AccessRole::TextInput => Role::TextInput,
             AccessRole::TextArea => Role::MultilineTextInput,
+            AccessRole::Splitter => Role::Splitter,
             AccessRole::SpinButton => Role::SpinButton,
             AccessRole::PasswordInput => Role::PasswordInput,
             AccessRole::ProgressIndicator => Role::ProgressIndicator,
             AccessRole::Image => Role::Image,
             AccessRole::List => Role::List,
+            AccessRole::Tree => Role::Tree,
+            AccessRole::Row => Role::ListBoxOption,
             AccessRole::Custom => Role::GenericContainer,
         }
     }
@@ -711,6 +814,9 @@ mod kit {
         if a.offscreen {
             n.set_hidden();
         }
+        if a.mixed && a.role == AccessRole::CheckBox {
+            n.set_toggled(Toggled::Mixed);
+        }
         if let Some(c) = a.checked {
             n.set_toggled(if c { Toggled::True } else { Toggled::False });
         }
@@ -725,6 +831,21 @@ mod kit {
                 n.set_numeric_value_step(f64::from(r.step));
             }
         }
+        if let Some(row) = a.row {
+            n.set_position_in_set(row.index);
+            n.set_size_of_set(row.count);
+            n.set_selected(row.selected);
+            if let Some(level) = row.level {
+                n.set_level(level + 1);
+                n.set_role(Role::TreeItem);
+            }
+        }
+        if a.role == AccessRole::List && !a.children.is_empty() {
+            n.set_role(Role::ListBox);
+        }
+        if let Some(row) = a.active {
+            n.set_active_descendant(KitId(row.0));
+        }
         if a.focusable {
             n.add_action(Action::Focus);
         }
@@ -736,7 +857,12 @@ mod kit {
         } else if a.editable() {
             n.add_action(Action::SetValue);
         }
-        if matches!(a.role, AccessRole::Slider | AccessRole::SpinButton) && !a.disabled {
+        let steps = [
+            AccessRole::Slider,
+            AccessRole::SpinButton,
+            AccessRole::Splitter,
+        ];
+        if steps.contains(&a.role) && !a.disabled {
             n.add_action(Action::Increment);
             n.add_action(Action::Decrement);
         }
@@ -931,7 +1057,9 @@ mod kit {
                     let value = match request.data.as_ref()? {
                         accesskit::ActionData::Value(v) => match node.role {
                             AccessRole::CheckBox => UiValue::Bool(matches!(&**v, "true" | "1")),
-                            AccessRole::Slider => UiValue::Float(v.parse().ok()?),
+                            AccessRole::Slider | AccessRole::Splitter => {
+                                UiValue::Float(v.parse().ok()?)
+                            }
                             AccessRole::ComboBox | AccessRole::TabList | AccessRole::List => {
                                 match node.options.iter().position(|o| **o == **v) {
                                     Some(i) => UiValue::UInt(i as u32),

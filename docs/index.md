@@ -36,6 +36,7 @@ first 2D game](first-2d-game.md) if you prefer to work in the editor. The
 
 - [Game UI](game-ui.md): menus and HUDs made of components
 - [UI library](ui.md): building UI in code with `quasar-ui`
+- [Lists, trees and inspectors](ui-data.md): showing and editing a program's own data
 - [Audio](audio.md)
 
 ## Worlds

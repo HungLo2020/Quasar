@@ -6,11 +6,11 @@ use crate::widget::{LayoutEntry, Paint, RichKind, Widget};
 use crate::{TextMeasure, Ui, UiNode};
 
 /// A node to paint, and what to paint it with.
-struct Painted<'a> {
-    node: &'a UiNode,
-    entry: &'a LayoutEntry,
-    measure: &'a dyn TextMeasure,
-    paint: &'a Paint,
+pub(crate) struct Painted<'a> {
+    pub(crate) node: &'a UiNode,
+    pub(crate) entry: &'a LayoutEntry,
+    pub(crate) measure: &'a dyn TextMeasure,
+    pub(crate) paint: &'a Paint,
 }
 
 impl Ui {
@@ -43,6 +43,7 @@ impl Ui {
             Widget::NumberInput { .. } => self.paint_number(at, out),
             Widget::TextArea { .. } => self.paint_area(at, out),
             Widget::Section { .. } => self.paint_section(at, out),
+            Widget::Splitter { .. } => self.paint_splitter(at, out),
             Widget::Progress { .. } => self.paint_progress(at, out),
             Widget::Image { .. } => self.paint_image(at, out),
             Widget::List { .. } => self.paint_rows(at, out),
@@ -54,7 +55,7 @@ impl Ui {
         }
     }
 
-    fn paint_outline(&self, rect: Rect, color: Color, out: &mut Vec<PaintCommand>) {
+    pub(crate) fn paint_outline(&self, rect: Rect, color: Color, out: &mut Vec<PaintCommand>) {
         out.push(PaintCommand::Border {
             rect,
             width: self.theme.focus_width * self.scale,
@@ -303,7 +304,7 @@ impl Ui {
         let rect = entry.rect;
         let box_size = (entry.rect.height - 4.0 * scale).max(8.0);
         let box_rect = Rect::new(entry.rect.x, entry.rect.y + 2.0 * scale, box_size, box_size);
-        let checked_sprite = if *checked {
+        let checked_sprite = if *checked && !node.mixed {
             self.sprite_for(node, &sprites.checkbox_checked)
                 .filter(|_| node.sprites.is_none())
         } else {
@@ -323,7 +324,7 @@ impl Ui {
                 rect: box_rect,
                 color: paint.track,
             });
-            if *checked {
+            if *checked && !node.mixed {
                 out.push(PaintCommand::Rect {
                     rect: Rect::new(
                         box_rect.x + 3.0 * scale,
@@ -334,6 +335,17 @@ impl Ui {
                     color: paint.fill,
                 });
             }
+        }
+        if node.mixed {
+            out.push(PaintCommand::Rect {
+                rect: Rect::new(
+                    box_rect.x + 3.0 * scale,
+                    box_rect.center().y - scale,
+                    box_size - 6.0 * scale,
+                    2.0 * scale,
+                ),
+                color: paint.fill,
+            });
         }
         let look = (TextStyle::Body, font);
         let x = box_rect.x + box_rect.width + 6.0 * scale;
@@ -375,11 +387,13 @@ impl Ui {
         let rect = entry.rect;
         let sprite = self.select_sprite(node);
         self.paint_button_box(out, node, rect, paint, sprite);
+        let top = line_top(measure, rect, TextStyle::Body, font);
+        let label = self.resolve_text(label);
         self.text(
             out,
             rect.x + padding,
-            rect.y + padding,
-            self.resolve_text(label),
+            top,
+            label,
             font,
             TextStyle::Body,
             paint.text,
@@ -399,14 +413,22 @@ impl Ui {
             });
         }
         if let Some(option) = options.get(*selected) {
-            let text = self.resolve_text(option);
+            let text = if node.mixed {
+                "—"
+            } else {
+                self.resolve_text(option)
+            };
+            // At the right of its label, or in the label's place.
+            let left = if label.is_empty() {
+                padding
+            } else {
+                let width = measure.measure_style(text, TextStyle::Body, font).x;
+                rect.width - width - padding - chevron
+            };
             self.text(
                 out,
-                rect.x + rect.width
-                    - measure.measure_style(text, TextStyle::Body, font).x
-                    - padding
-                    - chevron,
-                rect.y + padding,
+                rect.x + left,
+                top,
                 text,
                 font,
                 TextStyle::Body,
@@ -886,6 +908,10 @@ impl Ui {
                 color: theme.panel,
             }),
         }
+        if node.slots.is_some() {
+            self.paint_row_slots(at, out);
+            return;
+        }
         let row = row_height * scale;
         let hovered_row = self
             .last_pointer
@@ -1176,7 +1202,13 @@ impl Ui {
 }
 
 /// A small triangle: pointing down when `open`, right otherwise.
-fn arrow(out: &mut Vec<PaintCommand>, center: Vec2, open: bool, scale: f32, color: Color) {
+pub(crate) fn arrow(
+    out: &mut Vec<PaintCommand>,
+    center: Vec2,
+    open: bool,
+    scale: f32,
+    color: Color,
+) {
     let step = 1.0 * scale;
     for index in 0..5 {
         let along = (index as f32 - 2.5) * step;

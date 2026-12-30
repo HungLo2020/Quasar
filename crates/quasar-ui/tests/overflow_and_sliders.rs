@@ -238,7 +238,7 @@ fn arrows_change_a_slider_only_while_it_is_edited() {
         id: ids[0],
         value: UiValue::Float(55.0),
     };
-    assert_eq!(frame.events, [changed]);
+    assert_eq!(frame.events, [changed, UiEvent::Settled { id: ids[0] }]);
 
     // Space ends it, and so does moving on.
     let space = UiInput {

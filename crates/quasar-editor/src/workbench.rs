@@ -30,8 +30,8 @@ use quasar_input::Key;
 use quasar_ui::CursorHint;
 use quasar_ui::dock::{DockArea, DockAreaEvent, DockAxis, DockFrame, DockLayout, DockNode};
 use quasar_ui::menu::{ContextMenu, Menu, MenuBar, MenuEvent, MenuItem};
-use quasar_ui::property::{PropertyAsk, PropertyGrid, PropertyRow, PropertyValue};
-use quasar_ui::tree::{TreeItem, TreeRow, TreeState};
+use quasar_ui::property::{PropertyAsk, PropertyChange, PropertyGrid, PropertyRow, PropertyValue};
+use quasar_ui::tree::{Tree, TreeItem};
 use quasar_ui::{
     ActionId, Color, Edges, Layer, LayoutItem, Length, NodeId, NodeStyle, PanelLayout,
     PointerButton, Rect, StackDirection, TextMeasure, TextStyle, Theme, Ui, UiEvent, UiInput,
@@ -278,8 +278,8 @@ pub struct Workbench {
     /// The floating window that the open menu or list is in, if it isn't
     /// the main one.
     popup_in: Option<u32>,
-    tree: TreeState,
-    tree_rows: Vec<TreeRow>,
+    tree: Tree<String>,
+    tree_rows: Vec<tree::TreeRow>,
     tree_scroll: usize,
     /// The selection that the tree was last unfolded to show.
     revealed: Vec<String>,
@@ -406,7 +406,7 @@ impl Workbench {
             menubar: MenuBar::default(),
             context: None,
             popup_in: None,
-            tree: TreeState::default(),
+            tree: Tree::new(),
             tree_rows: Vec::new(),
             tree_scroll: 0,
             revealed: Vec::new(),

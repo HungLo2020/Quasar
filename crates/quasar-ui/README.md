@@ -1,7 +1,8 @@
 # quasar-ui
 
 The UI library of [Quasar](../../README.md): layout, widgets, focus for keyboard and
-gamepad, text editing, themes, docking and translation. You can draw it with
+gamepad, text editing, themes, docking, translation, and
+lists, trees and inspectors for large amounts of data. You can draw it with
 `quasar-render-2d` or with your own renderer.
 
 ```rust
@@ -40,4 +41,5 @@ No features are on by default:
 Games made with components usually use the `Ui` components of the `quasar` crate, which
 are built on this library.
 
-Guides: [UI library](../../docs/ui.md), [Game UI](../../docs/game-ui.md)
+Guides: [UI library](../../docs/ui.md), [Lists, trees and
+inspectors](../../docs/ui-data.md), [Game UI](../../docs/game-ui.md)

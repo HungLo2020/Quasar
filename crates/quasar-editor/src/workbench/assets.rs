@@ -430,7 +430,8 @@ impl Workbench {
             && matches!(value, PropertyValue::Asset(_))
             && inspector::file_fits(&address, &item.path)
         {
-            self.change_property(editor, &address, &PropertyValue::Asset(item.path), true);
+            let file = PropertyValue::Asset(item.path);
+            self.change_property(editor, &PropertyChange::new(address, file, true));
             return;
         }
         let edit = Some(()).filter(|()| !self.parts.fields.contains_key(&address));

@@ -69,6 +69,7 @@ nav:
   - UI and audio:
       - Game UI: game-ui.md
       - UI library: ui.md
+      - Lists, trees and inspectors: ui-data.md
       - Audio: audio.md
   - Worlds:
       - Block worlds: block-worlds.md

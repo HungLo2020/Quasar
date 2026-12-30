@@ -165,13 +165,7 @@ impl Ui {
                 let rows = list_visible_rows(rect.height, self.theme().row_height * scale);
                 (items.len() as f32, rows as f32, *scroll as f32)
             }
-            Widget::VirtualList {
-                rows, row_height, ..
-            } => (
-                *rows as f32 * row_height * scale,
-                rect.height,
-                node.scroll.y,
-            ),
+            Widget::VirtualList { .. } => (self.virtual_height(node), rect.height, node.scroll.y),
             _ => return None,
         };
         let end = all - seen;

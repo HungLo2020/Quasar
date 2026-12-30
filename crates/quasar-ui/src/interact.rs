@@ -298,6 +298,7 @@ impl Ui {
         let modifiers = input.active_modifiers();
         let pointer = input.pointer.filter(|pointer| pointer.finite());
         let target = pointer.and_then(|pointer| self.pointer_target_at(pointer));
+        let target = target.map(|id| self.pressed_through(id));
         if target != self.pointer_hover {
             if let Some(old) = self.pointer_hover
                 && self.reports_pointer(old)

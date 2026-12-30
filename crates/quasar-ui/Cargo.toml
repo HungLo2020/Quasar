@@ -44,9 +44,11 @@ serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 accesskit.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 quasar-icons.workspace = true
+quasar-memory = { workspace = true, features = ["counting-alloc"] }
 quasar-pictures.workspace = true
 quasar-frame = { workspace = true, features = ["vulkan"] }
 quasar-render-2d = { workspace = true, features = ["gpu", "vulkan"] }

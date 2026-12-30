@@ -239,7 +239,7 @@ pub(crate) fn clips_children(widget: &Widget) -> bool {
     matches!(
         widget,
         Widget::Panel { clip, scrollable, .. } if *clip || *scrollable
-    )
+    ) || matches!(widget, Widget::VirtualList { .. })
 }
 
 /// Follows the transforms and masks around the nodes of a layout, which come

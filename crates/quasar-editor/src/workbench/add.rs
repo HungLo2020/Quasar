@@ -3,6 +3,7 @@
 use super::*;
 use crate::about::about;
 use crate::kinds::{self, Kind};
+use quasar_ui::search::Search;
 use quasar_ui::{Icon, ListRow};
 
 /// The list while it is open.
@@ -23,7 +24,7 @@ enum What {
     Component,
     /// The files that fit an inspector field.
     File {
-        row: PropertyRow,
+        row: Box<PropertyRow>,
         files: Vec<String>,
     },
 }
@@ -82,21 +83,10 @@ impl Choice {
     }
 }
 
-/// How well `name` fits what is typed: at its start, in it, or not.
-fn fit(name: &str, typed: &str) -> Option<u8> {
-    let name = name.to_ascii_lowercase();
-    let mut words = typed.split_whitespace();
-    if name.starts_with(typed) {
-        Some(0)
-    } else {
-        words.all(|w| name.contains(w)).then_some(1)
-    }
-}
-
 impl Adding {
     fn choices(&self, editor: &Editor) -> Vec<Choice> {
-        let typed = self.text.trim().to_ascii_lowercase();
-        let mut found: Vec<(u8, Choice)> = match &self.what {
+        let typed = Search::new(&self.text);
+        let mut found: Vec<(u32, Choice)> = match &self.what {
             What::Node { .. } => {
                 let mut kinds = kinds::matching(editor.schema().as_ref(), &self.text);
                 // What is made for the view that is open comes first.
@@ -107,7 +97,7 @@ impl Adding {
                     kinds.sort_by_key(|k| rank(k).unwrap_or(order.len()));
                 } else if flat {
                     // Of two characters, the one for this view.
-                    let here = |k: &Kind| k.group == "2D" && fit(k.name, &typed).is_some();
+                    let here = |k: &Kind| k.group == "2D" && typed.matches(k.name);
                     kinds.sort_by_key(|k| !here(k));
                 } else if !typed.is_empty() {
                     kinds.sort_by_key(|k| k.group == "2D");
@@ -122,7 +112,7 @@ impl Adding {
                 all.filter(|name| !has(name))
                     .filter_map(|name| {
                         let about = about(&name);
-                        let fit = fit(&name, &typed).or_else(|| Some(2 + fit(about?, &typed)?))?;
+                        let fit = typed.best(std::iter::once(&*name).chain(about))?;
                         Some((fit, Choice::Component(name, about)))
                     })
                     .collect()
@@ -130,7 +120,7 @@ impl Adding {
             What::File { files, .. } => (files.iter())
                 .filter_map(|path| {
                     let name = path.rsplit('/').next().unwrap_or(path);
-                    let fit = fit(name, &typed).or_else(|| Some(2 + fit(path, &typed)?))?;
+                    let fit = typed.best([name, path])?;
                     Some((fit, Choice::File(path.clone())))
                 })
                 .collect(),
@@ -214,7 +204,7 @@ impl Workbench {
             return;
         }
         self.open_list(What::File {
-            row: row.clone(),
+            row: Box::new(row.clone()),
             files,
         });
     }
@@ -272,7 +262,8 @@ impl Workbench {
             }
             (What::File { row, .. }, Choice::File(path)) => {
                 if self.parts.fields.contains_key(&row.path) {
-                    self.change_property(editor, &row.path, &PropertyValue::Asset(path), true);
+                    let file = PropertyValue::Asset(path);
+                    self.change_property(editor, &PropertyChange::new(row.path, file, true));
                     return;
                 }
                 let Some(edit) = inspector::file_edit(editor, &row, &path) else {

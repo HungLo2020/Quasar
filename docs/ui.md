@@ -146,9 +146,9 @@ whole pixels at scale `n`.
 | `Panel` | Arranges other widgets | |
 | `Label` | Text. Use `Widget::label`, `wrapped_label`, or `shortened_label` to end long text in "…" | |
 | `RichText` | [Mixed styles, key caps and pictures](#rich-text) | |
-| `Button` | | `Pressed(ActionId)` |
+| `Button` | | `Pressed(ActionId)`, or `Activated` without an action |
 | `Checkbox` | | `Changed`, a `Bool` |
-| `Slider` | A number in a range | `Changed`, a `Float` |
+| `Slider` | A number in a range | `Changed`, a `Float`; `Settled` when let go |
 | `NumberInput` | A number to type or step | `Changed`, a `Number` |
 | `Select` | One of several options, in a drop-down | `Changed`, a `UInt` |
 | `Tabs` | One of several, in a row | `Changed`, a `UInt` |
@@ -163,7 +163,8 @@ whole pixels at scale `n`.
 | `Custom` | A space that you draw into, such as a map or a model preview | Pointer events |
 | `Spacer` | Empty space | |
 
-There is no table widget.
+For lists whose rows hold widgets, and for trees, inspectors and resizable panes, see
+[Lists, trees and inspectors](ui-data.md). There is no table widget.
 
 `Ui::add_child` returns a `NodeId`. Use it to read and change the widget later: for
 example `set_text`, `set_enabled`, `set_visible` or `number`. `Changed` events
@@ -288,16 +289,15 @@ the `Clipboard` of [`quasar-window`](windows.md) to `set_clipboard`, wrapped in 
 `apply` with each frame's `UiInput` and it returns what changed. Builders set the
 maximum length, what separates words and what happens to pasted line breaks.
 
-## Trees, menus and property lists
+## Menus, pickers and views
 
-These modules build common tool interfaces out of the widgets above:
+These modules build common tool interfaces out of the widgets above. For lists, trees,
+inspectors and resizable panes, see [their own page](ui-data.md).
 
 | Module | Provides |
 |---|---|
-| [`tree`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/src/tree.rs) | Rows of a tree that opens, closes and filters, for a `VirtualList` |
 | [`menu`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/src/menu.rs) | Menu bars and context menus with shortcuts and check marks |
 | [`ColorPicker`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/src/color_picker.rs) | A color square with hue and opacity bars and a hex field |
-| [`property`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/src/property.rs) | An inspector: numbers, vectors, colors, choices and files to edit |
 | [`viewport`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/src/viewport.rs) | Mouse input for a 2D or 3D view inside a panel. `viewport_target` (feature `viewport-gpu`) gives your renderer the texture to draw it to |
 
 ## Docking

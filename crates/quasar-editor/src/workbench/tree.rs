@@ -32,6 +32,31 @@ struct Landing {
     before: Option<String>,
 }
 
+/// A row of the tree as it is shown.
+#[derive(Clone, Debug)]
+pub(super) struct TreeRow {
+    pub(super) id: String,
+    label: String,
+    depth: usize,
+    has_children: bool,
+    open: bool,
+    matched: bool,
+}
+
+pub(super) fn rows(tree: &Tree<String>) -> Vec<TreeRow> {
+    let row = |place| {
+        tree.row(place).map(|row| TreeRow {
+            id: row.id.clone(),
+            label: row.label.to_owned(),
+            depth: row.depth,
+            has_children: row.has_children,
+            open: row.open,
+            matched: row.matched,
+        })
+    };
+    (0..tree.shown().len()).filter_map(row).collect()
+}
+
 /// The tree's rows: their text and their looks.
 pub(super) fn looks(
     editor: &Editor,
@@ -54,7 +79,7 @@ pub(super) fn looks(
         let icon = nodes.get(r.id.as_str()).map(|n| crate::marks::icon(n));
         ListRow {
             indent: r.depth as f32 * INDENT,
-            open: r.has_children.then_some(r.expanded),
+            open: r.has_children.then_some(r.open),
             icon: icon.map(|name| Icon::new(name).sized(ICON)),
             selected: selection.contains(r.id.as_str()),
             color: (hidden || !r.matched).then_some(theme.dim_text),
@@ -92,7 +117,7 @@ impl Workbench {
         let selected = editor.state().selection.contains(&row.id);
         match button {
             PointerButton::Primary if part == ListRowPart::Arrow => {
-                self.tree.toggle(&row.id);
+                self.tree.set_open(&row.id, !row.open);
                 self.generation += 1;
             }
             PointerButton::Primary if matches!(part, ListRowPart::End(_)) => {
@@ -167,7 +192,7 @@ impl Workbench {
             TreeDrop::Into => (Some(row.id.clone()), None),
             TreeDrop::Before => (parent, Some(row.id.clone())),
             // Under an open node comes its first child.
-            TreeDrop::After if row.expanded => (Some(row.id.clone()), next.map(|r| r.id.clone())),
+            TreeDrop::After if row.open => (Some(row.id.clone()), next.map(|r| r.id.clone())),
             TreeDrop::After => {
                 let mut below = self.tree_rows[index + 1..].iter();
                 let next = below.find(|r| r.depth <= row.depth);

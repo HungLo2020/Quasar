@@ -187,6 +187,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo test --locked -p quasar-ui --features pictures --test pictures
                     cargo test --locked -p picture-shelf --no-default-features
                     cargo test --locked -p desktop-notes --no-default-features
+                    cargo test --locked -p workshop --no-default-features
                     cargo test --locked -p quasar-sim --features serde --test rng
                     cargo test --locked -p quasar-frame --features png --test image
                     cargo test --locked -p quasar-ui --features math,render2d
@@ -232,6 +233,7 @@ SECTIONS: list[tuple[str, list[Step]]] = [
                     cargo clippy --locked -p quasar-syntax --all-targets --all-features -- -D warnings
                     cargo clippy --locked -p picture-shelf --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p desktop-notes --all-targets --no-default-features -- -D warnings
+                    cargo clippy --locked -p workshop --all-targets --no-default-features -- -D warnings
                     cargo clippy --locked -p quasar-icons --all-targets -- -D warnings
                     cargo clippy --locked -p quasar-assets --all-targets --features bundle-lz4 -- -D warnings
                     cargo check --locked -p quasar-window --features diagnostics

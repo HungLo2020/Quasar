@@ -79,7 +79,14 @@ fn through_prefab(editor: &Editor, command: EditCommand) -> EditCommand {
 /// `command` for every selected node that has the component, when several
 /// nodes are selected. Of a few numbers only those that changed are written,
 /// so moving nodes up leaves them where they are sideways.
-fn for_selection(editor: &Editor, command: EditCommand) -> EditCommand {
+///
+/// Of several numbers only the one that `change` says goes to the others, and
+/// dragging one adds as much to each.
+fn for_selection(
+    editor: &Editor,
+    command: EditCommand,
+    change: Option<(&PropertyRow, &PropertyChange)>,
+) -> EditCommand {
     let EditCommand::SetField { address, value } = &command else {
         return command;
     };
@@ -99,25 +106,19 @@ fn for_selection(editor: &Editor, command: EditCommand) -> EditCommand {
         let full = choices::complete(editor.schema(), component, value);
         choices::at(&full, field).cloned()
     };
-    let old = now(id).map(choices::tidy);
     let mut commands = Vec::new();
     for other in others {
         let node = nodes.get(other);
         if node.is_none_or(|n| !n.components.contains_key(component)) {
             continue;
         }
-        let value = match (&old, value, now(other).map(choices::tidy)) {
-            (Some(Value::Array(old)), Value::Array(new), Some(Value::Array(theirs)))
-                if field != "rotation" && old.len() == new.len() && new.len() == theirs.len() =>
-            {
-                let each = old.iter().zip(new).zip(theirs);
-                Value::Array(
-                    each.map(|((old, new), theirs)| if old == new { theirs } else { new.clone() })
-                        .collect(),
-                )
-            }
-            _ => value.clone(),
-        };
+        let theirs = now(other).map(choices::tidy);
+        let own = (change.zip(theirs)).and_then(|((row, change), theirs)| {
+            // A rotation is written in other numbers than it is shown in.
+            let numbers = field != "rotation";
+            numbers.then(|| changed_numbers(row, change, value, &theirs))?
+        });
+        let value = own.unwrap_or_else(|| value.clone());
         commands.push(EditCommand::SetField {
             address: format!("{other}:{path}"),
             value,
@@ -141,32 +142,161 @@ fn for_selection(editor: &Editor, command: EditCommand) -> EditCommand {
     }
 }
 
-/// The edit that puts `value` in the inspector field at `path`, for every
-/// selected node.
-fn property_edit(editor: &Editor, path: &str, value: &PropertyValue) -> Option<EditCommand> {
-    let mut command = property_command(editor, path, value)?;
+/// What `change` makes of `theirs`, if that, and the `new` value of the node
+/// it was made in, are as many numbers as it shows.
+fn changed_numbers(
+    row: &PropertyRow,
+    change: &PropertyChange,
+    new: &Value,
+    theirs: &Value,
+) -> Option<Value> {
+    let numbers = |value: &Value| -> Option<Vec<f64>> {
+        match value {
+            Value::Array(all) => all.iter().map(Value::as_f64).collect(),
+            _ => Some(vec![value.as_f64()?]),
+        }
+    };
+    let before = numbers(theirs)?;
+    if new.is_array() != theirs.is_array() || numbers(new)?.len() != before.len() {
+        return None;
+    }
+    let whole = |v: &Value| v.is_i64() || v.is_u64();
+    let ints = theirs
+        .as_array()
+        .map_or(whole(theirs), |all| all.iter().all(whole));
+    let json = |v: f64| {
+        if ints {
+            json!(v.round() as i64)
+        } else {
+            json!(v)
+        }
+    };
+    match &change.value {
+        PropertyValue::Number { speed, integer, .. } => {
+            let (value, speed, integer) = (before[0], *speed, *integer);
+            let before = PropertyValue::Number {
+                value,
+                speed,
+                integer,
+            };
+            match row.changed(change, &before) {
+                PropertyValue::Number { value, .. } => Some(json(value)),
+                _ => None,
+            }
+        }
+        PropertyValue::Numbers { speed, color, .. } => {
+            let before = PropertyValue::Numbers {
+                values: before,
+                speed: *speed,
+                color: *color,
+            };
+            match row.changed(change, &before) {
+                PropertyValue::Numbers { values, .. } => {
+                    Some(values.into_iter().map(json).collect())
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Marks what the other selected nodes have another value for. `value` is the
+/// component with all its fields.
+fn mark_mixed(editor: &Editor, id: &str, component: &str, value: &Value, rows: &mut [PropertyRow]) {
+    let selection = &editor.state().selection;
+    if selection.len() < 2 {
+        return;
+    }
+    let nodes = xform::Finder::new(editor.scene(), selection.len());
+    let own = nodes
+        .get(id)
+        .and_then(|node| node.components.get(component));
+    // Most of them are often alike.
+    let mut others: Vec<&Value> = Vec::new();
+    for other in selection.iter().filter(|other| *other != id) {
+        let theirs = nodes
+            .get(other)
+            .and_then(|node| node.components.get(component));
+        if let Some(theirs) = theirs
+            && Some(theirs) != own
+            && others.last() != Some(&theirs)
+        {
+            others.push(theirs);
+        }
+    }
+    for theirs in others {
+        let theirs = choices::complete(editor.schema(), component, theirs);
+        for row in rows.iter_mut() {
+            let address = row.path.split('#').next().unwrap_or_default();
+            let field = address.split_once(':').map_or("", |(_, field)| field);
+            let field = field.split_once('.').map_or("", |(_, field)| field);
+            let (Some(own), Some(theirs)) =
+                (choices::at(value, field), choices::at(&theirs, field))
+            else {
+                row.mixed = vec![true; row.mixed.len().max(1)];
+                continue;
+            };
+            let numbers = match (&row.value, own, theirs) {
+                (
+                    PropertyValue::Numbers { values, .. },
+                    Value::Array(own),
+                    Value::Array(theirs),
+                ) if own.len() == values.len() && theirs.len() == values.len() => {
+                    Some((own, theirs))
+                }
+                _ => None,
+            };
+            if let Some((own, theirs)) = numbers {
+                row.mixed.resize(own.len(), false);
+                for ((own, theirs), mixed) in own.iter().zip(theirs).zip(&mut row.mixed) {
+                    *mixed |= !choices::same(own, theirs);
+                }
+                continue;
+            }
+            let same = match &row.value {
+                PropertyValue::Choice { options, .. } => {
+                    let option = |value| choices::selected(options, value).map(|(at, _)| at);
+                    option(own) == option(theirs)
+                }
+                // A heading: what is under it says what differs.
+                PropertyValue::ReadOnly(text) if text.is_empty() => true,
+                _ => choices::same(own, theirs),
+            };
+            let count = match &row.value {
+                PropertyValue::Numbers { values, .. } => values.len(),
+                _ => 1,
+            };
+            row.mixed.resize(count, false);
+            row.mixed.iter_mut().for_each(|mixed| *mixed |= !same);
+        }
+    }
+}
+
+/// The edit that `change` of an inspector field is, for every selected node.
+fn property_edit(
+    editor: &Editor,
+    row: &PropertyRow,
+    change: &PropertyChange,
+) -> Option<EditCommand> {
+    let mut command = property_command(editor, &change.path, &change.value)?;
     if let EditCommand::SetField { value, .. } = &mut command {
         *value = choices::tidy(value.take());
     }
-    Some(for_selection(editor, command))
+    Some(for_selection(editor, command, Some((row, change))))
 }
 
 /// The edit that puts the file at `path` in the inspector field `row`.
 pub(super) fn file_edit(editor: &Editor, row: &PropertyRow, path: &str) -> Option<EditCommand> {
     let (address, value) = asset_edit(editor, &row.path, &row.value, path)?;
     let command = EditCommand::SetField { address, value };
-    Some(for_selection(editor, command))
+    Some(for_selection(editor, command, None))
 }
 
 impl Workbench {
-    /// Shows `value` in the field at `path`, or writes it when it is `last`.
-    pub(super) fn change_property(
-        &mut self,
-        editor: &mut Editor,
-        path: &str,
-        value: &PropertyValue,
-        last: bool,
-    ) {
+    /// Shows a changed value, or writes it when it is the last one.
+    pub(super) fn change_property(&mut self, editor: &mut Editor, change: &PropertyChange) {
+        let (path, value, last) = (change.path.as_str(), &change.value, change.commit);
         // A field of a plugin's panel asks for its action.
         if let Some((request, key)) = self.parts.fields.get(path) {
             let Some(request) = field_request(request, key, value) else {
@@ -180,7 +310,14 @@ impl Workbench {
             self.generation += 1;
             return;
         }
-        let Some(command) = property_edit(editor, path, value) else {
+        // What is dragged is counted from where it began.
+        if editor.session().is_trying() {
+            let _ = editor.session_mut().try_out(None);
+        }
+        let rows = self.parts.grids.iter().flat_map(PropertyGrid::rows);
+        let row = rows.into_iter().find(|row| row.path == path).cloned();
+        let row = row.unwrap_or_else(|| PropertyRow::new(path, "", value.clone()));
+        let Some(command) = property_edit(editor, &row, change) else {
             return;
         };
         if last {
@@ -207,7 +344,7 @@ impl Workbench {
                         color: true,
                     };
                     let path = picking.path.clone();
-                    self.change_property(editor, &path, &value, last);
+                    self.change_property(editor, &PropertyChange::new(path, value, last));
                 }
                 Err(e) => self.status = e,
             }
@@ -257,7 +394,7 @@ impl Workbench {
         for i in 0..self.parts.grids.len() {
             if let Some(change) = self.parts.grids[i].handle(event) {
                 match change {
-                    Ok(c) => self.change_property(editor, &c.path, &c.value, c.commit),
+                    Ok(change) => self.change_property(editor, &change),
                     Err(e) => {
                         self.status = e;
                         self.generation += 1;
@@ -308,7 +445,8 @@ impl Workbench {
             changed_from(editor, component, &full, path)
         })();
         if let Some(value) = default {
-            let command = for_selection(editor, EditCommand::SetField { address, value });
+            let command = EditCommand::SetField { address, value };
+            let command = for_selection(editor, command, None);
             self.perform_action(editor, EditorAction::Edit(command));
         }
     }
@@ -677,6 +815,9 @@ impl Fields<'_> {
             } else {
                 !self.live && changed_from(editor, component, value, &row.path).is_some()
             };
+        }
+        if !inside && !self.live {
+            mark_mixed(editor, id, component, value, &mut rows);
         }
         if let Ok(grid) = PropertyGrid::build(self.ui, self.content, rows, self.label_width, row) {
             self.parts.grids.push(grid);
@@ -1442,7 +1583,7 @@ fn field_command(editor: &Editor, path: &str, value: &PropertyValue) -> Option<E
                 json!(values)
             }
         }
-        PropertyValue::ReadOnly(_) => return None,
+        PropertyValue::ReadOnly(_) | PropertyValue::Custom(_) => return None,
     };
     Some(EditCommand::SetField {
         address: address.to_owned(),

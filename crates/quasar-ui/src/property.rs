@@ -11,6 +11,11 @@
 //! a tenth of that with Shift. Colours have a swatch, files a button to
 //! choose one, and changed rows a button to take the change back:
 //! [`PropertyGrid::asked`] says when one is pressed.
+//!
+//! A row can stand for several values that differ
+//! ([`PropertyRow::mixed`]), have limits, be switched off and say what is
+//! wrong with it. [`crate::inspector::Inspector`] builds on these rows:
+//! sections, search, several objects at once, checks and undo.
 use crate::math::{Edges, Vec2};
 use crate::widget::*;
 use crate::{Align, Color, PointerButton, TextStyle, Tooltip, Ui, UiResult};
@@ -40,6 +45,73 @@ pub enum PropertyValue {
     Asset(String),
     /// Shown, not editable (nested data, null).
     ReadOnly(String),
+    /// Written as text, with an editor that the program builds in
+    /// [`PropertyGrid::custom_node`].
+    Custom(String),
+}
+
+impl PropertyValue {
+    pub fn number(value: f64) -> Self {
+        Self::Number {
+            value,
+            speed: 0.1,
+            integer: false,
+        }
+    }
+
+    pub fn whole(value: i64) -> Self {
+        Self::Number {
+            value: value as f64,
+            speed: 0.1,
+            integer: true,
+        }
+    }
+
+    pub fn numbers(values: impl Into<Vec<f64>>) -> Self {
+        Self::Numbers {
+            values: values.into(),
+            speed: 0.1,
+            color: false,
+        }
+    }
+
+    /// Red, green, blue and maybe how opaque it is, from 0 to 1.
+    pub fn color(values: impl Into<Vec<f64>>) -> Self {
+        Self::Numbers {
+            values: values.into(),
+            speed: 0.01,
+            color: true,
+        }
+    }
+
+    pub fn choice(options: impl IntoIterator<Item = impl Into<String>>, selected: usize) -> Self {
+        Self::Choice {
+            options: options.into_iter().map(Into::into).collect(),
+            selected,
+        }
+    }
+
+    /// Whether both take the same editor: of one kind, with as many numbers
+    /// and the same options.
+    pub fn same_kind(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Number { integer: a, .. }, Self::Number { integer: b, .. }) => a == b,
+            (Self::Choice { options: a, .. }, Self::Choice { options: b, .. }) => a == b,
+            (
+                Self::Numbers {
+                    values: a,
+                    color: ca,
+                    ..
+                },
+                Self::Numbers {
+                    values: b,
+                    color: cb,
+                    ..
+                },
+            ) => a.len() == b.len() && ca == cb,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
 }
 
 /// A row: a path the host knows the value by, a label and the value.
@@ -65,6 +137,18 @@ pub struct PropertyRow {
     /// has a button for that ([`PropertyAsk::Link`]). With `Some(true)`
     /// changing one changes the others as much.
     pub linked: Option<bool>,
+    /// For each number of several, or for the one value: it stands for
+    /// values that differ, so the field shows none of them. Empty is no.
+    pub mixed: Vec<bool>,
+    /// Can be changed.
+    pub enabled: bool,
+    /// The least and the most that a number may be; either can be infinite.
+    /// One number with both has a slider too.
+    pub range: Option<(f64, f64)>,
+    /// Numbers are counted in these from the least of the range, or from 0.
+    pub step: Option<f64>,
+    /// What is wrong with it, shown below.
+    pub problem: Option<String>,
 }
 
 impl PropertyRow {
@@ -79,13 +163,77 @@ impl PropertyRow {
             letters: None,
             about: None,
             linked: None,
+            mixed: Vec::new(),
+            enabled: true,
+            range: None,
+            step: None,
+            problem: None,
         }
+    }
+
+    fn is_mixed(&self, index: usize) -> bool {
+        self.mixed.get(index) == Some(&true)
+    }
+
+    /// `number` within the range and on a step.
+    pub fn limited(&self, number: f64) -> f64 {
+        let (least, most) = self.range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+        let mut number = number;
+        if let Some(step) = self.step.filter(|step| *step > 0.0) {
+            let from = if least.is_finite() { least } else { 0.0 };
+            number = rounded(from + ((number - from) / step).round() * step, step);
+        }
+        number.min(most).max(least)
+    }
+
+    /// What `change` of this row makes of `before`, the value that another
+    /// object had for it when the change began: only the number that was
+    /// changed gets a new value, and dragging adds as much to each.
+    pub fn changed(&self, change: &PropertyChange, before: &PropertyValue) -> PropertyValue {
+        let Some(index) = change.index else {
+            let mut all = change.value.clone();
+            match &mut all {
+                PropertyValue::Number { value, .. } => *value = self.limited(*value),
+                PropertyValue::Numbers { values, .. } => {
+                    (values.iter_mut()).for_each(|value| *value = self.limited(*value));
+                }
+                _ => {}
+            }
+            return all;
+        };
+        let from = match before {
+            PropertyValue::Number { value, .. } => [*value, 0.0, 0.0, 0.0],
+            PropertyValue::Numbers { values, .. } => first_four(values),
+            _ => return change.value.clone(),
+        };
+        let new = match &change.value {
+            PropertyValue::Number { value, .. } => *value,
+            PropertyValue::Numbers { values, .. } => match values.get(index) {
+                Some(value) => *value,
+                None => return before.clone(),
+            },
+            _ => return change.value.clone(),
+        };
+        let old = match before {
+            PropertyValue::Numbers { values, .. } => values.get(index).copied().unwrap_or(0.0),
+            _ => from[0],
+        };
+        let new = match change.by {
+            Some(by) => rounded(old + by, by),
+            None => new,
+        };
+        let row = Self {
+            value: before.clone(),
+            ..self.clone()
+        };
+        row.with_numbers(&from, index, new)
     }
 
     /// Its value with the number at `index` set to `number`, and with the
     /// others changed as much when it is [linked](Self::linked). `from` are
     /// the numbers that the proportions are taken from.
     fn with_numbers(&self, from: &[f64; 4], index: usize, number: f64) -> PropertyValue {
+        let number = self.limited(number);
         let mut out = with_number(&self.value, index, number);
         if let PropertyValue::Numbers { values, speed, .. } = &mut out
             && self.linked == Some(true)
@@ -93,7 +241,7 @@ impl PropertyRow {
         {
             for (i, (value, from)) in values.iter_mut().zip(from).enumerate() {
                 if i != index {
-                    *value = rounded(from * number / old, *speed);
+                    *value = self.limited(rounded(from * number / old, *speed));
                 }
             }
         }
@@ -123,15 +271,32 @@ pub enum PropertyAsk {
     Link,
 }
 
-/// A row's new value. For [`PropertyValue::Numbers`], `index` names the
-/// element that changed and `value` holds the whole new list.
+/// A row's new value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PropertyChange {
     pub path: String,
     pub value: PropertyValue,
     /// Whether the change is final (Enter, toggle, choice, drag release) or
-    /// a live preview during a drag.
+    /// a live preview during a drag. A drag that Escape ends gives the old
+    /// value as a last preview.
     pub commit: bool,
+    /// Which number was changed; `value` has the others too.
+    pub index: Option<usize>,
+    /// How much a drag added to it.
+    pub by: Option<f64>,
+}
+
+impl PropertyChange {
+    /// A whole new value, such as from a colour picker.
+    pub fn new(path: impl Into<String>, value: PropertyValue, commit: bool) -> Self {
+        Self {
+            path: path.into(),
+            value,
+            commit,
+            index: None,
+            by: None,
+        }
+    }
 }
 
 /// `Widget::Custom` kind of number drag handles.
@@ -144,7 +309,8 @@ enum Editor {
     Text(NodeId),
     Choice(NodeId),
     Numbers(Vec<NodeId>),
-    None,
+    Shown(NodeId),
+    Custom(NodeId),
 }
 
 /// See the module docs.
@@ -152,12 +318,20 @@ enum Editor {
 pub struct PropertyGrid {
     rows: Vec<Row>,
     dragging: Option<Dragging>,
+    /// The row whose slider is held, or was moved by a key, and its value.
+    sliding: Option<(usize, f64)>,
+    /// What the held row was.
+    before: Option<PropertyValue>,
 }
 
 #[derive(Clone, Debug)]
 struct Row {
     row: PropertyRow,
     editor: Editor,
+    slider: Option<NodeId>,
+    /// In the place of the button that takes the change back.
+    pad: NodeId,
+    problem: NodeId,
     /// The drag handles, one for each number.
     handles: Vec<NodeId>,
     buttons: Vec<(PropertyAsk, NodeId)>,
@@ -177,6 +351,8 @@ struct Dragging {
 
 /// Width of a letter before a number field, in logical units.
 const LETTER: f32 = 9.0;
+/// Width of the number beside a slider, in logical units.
+const SLID: f32 = 64.0;
 /// Width of a row's buttons, in logical units.
 const BUTTON: f32 = 18.0;
 
@@ -232,6 +408,7 @@ fn drag_handle(
         scrollable: false,
     };
     let cell = ui.add_child(parent, cell, item)?;
+    ui.set_style(cell, Some(NodeStyle::transparent()))?;
     let fill = LayoutItem::size(Length::Fill, Length::Fill);
     let label = ui.add_child(cell, label, fill)?;
     let handle = Widget::Custom {
@@ -269,7 +446,6 @@ fn row_button(
         ..WidgetColors::default()
     };
     ui.set_colors(button, Some(flat))?;
-    ui.set_pointer_events(button, true)?;
     Ok(button)
 }
 
@@ -279,6 +455,356 @@ fn letter_color(letter: char, theme: &crate::Theme) -> Color {
         'y' => Color::rgb(130, 200, 95),
         'z' => Color::rgb(95, 155, 245),
         _ => theme.dim_text,
+    }
+}
+
+impl PropertyRow {
+    /// The ends of its slider.
+    fn slides(&self) -> Option<(f32, f32)> {
+        let (least, most) = self.range?;
+        let one = matches!(self.value, PropertyValue::Number { .. });
+        (one && least.is_finite() && most.is_finite() && least < most)
+            .then_some((least as f32, most as f32))
+    }
+
+    /// The number at `index` as its field shows it.
+    fn shown_number(&self, index: usize) -> Option<String> {
+        let text = match &self.value {
+            PropertyValue::Number { value, integer, .. } => number_text(*value, *integer),
+            PropertyValue::Numbers { values, .. } => number_text(*values.get(index)?, false),
+            _ => return None,
+        };
+        Some(if self.is_mixed(index) {
+            String::new()
+        } else {
+            text
+        })
+    }
+}
+
+/// Puts `text` in a field, unless the person is typing there.
+fn show_text(ui: &mut Ui, id: NodeId, new: &str, mixed: bool) -> UiResult<()> {
+    ui.set_text(id, UiText::literal(if mixed { "—" } else { "" }))?;
+    let node = ui.node_mut(id)?;
+    let same = matches!(&node.widget, Widget::TextInput { text, .. } if text == new);
+    if !node.edited && !same {
+        ui.set_field_text(id, new)?;
+    }
+    Ok(())
+}
+
+impl Row {
+    /// Whether this row can show `new` as it is built.
+    fn fits(&self, new: &PropertyRow) -> bool {
+        let old = &self.row;
+        old.path == new.path
+            && old.label == new.label
+            && old.value.same_kind(&new.value)
+            && old.depth == new.depth
+            && old.file == new.file
+            && old.letters == new.letters
+            && old.about == new.about
+            && old.linked == new.linked
+            && old.range == new.range
+            && old.step == new.step
+    }
+
+    /// Puts what the row holds in its nodes.
+    fn show(&self, ui: &mut Ui) -> UiResult<()> {
+        let row = &self.row;
+        let mut nodes = self.handles.clone();
+        nodes.extend(self.slider);
+        match (&self.editor, &row.value) {
+            (Editor::Number(id), PropertyValue::Number { value, .. }) => {
+                let text = row.shown_number(0).unwrap_or_default();
+                show_text(ui, *id, &text, row.is_mixed(0))?;
+                if let Some(slider) = self.slider {
+                    ui.set_value(slider, *value as f32)?;
+                }
+                nodes.push(*id);
+            }
+            (Editor::Numbers(ids), PropertyValue::Numbers { values, color, .. }) => {
+                for (i, id) in ids.iter().enumerate() {
+                    let text = row.shown_number(i).unwrap_or_default();
+                    show_text(ui, *id, &text, row.is_mixed(i))?;
+                }
+                nodes.extend(ids);
+                let swatch = self
+                    .buttons
+                    .iter()
+                    .find(|(ask, _)| *ask == PropertyAsk::Color);
+                if let (true, Some((_, swatch))) = (*color, swatch) {
+                    let seen: Vec<f32> = values.iter().map(|v| *v as f32).collect();
+                    let mut style = NodeStyle::filled(crate::color_picker::shown(&seen));
+                    if row.mixed.contains(&true) {
+                        style = NodeStyle::transparent();
+                    }
+                    style.radius = 3.0;
+                    let edge = ui.theme().dim_text;
+                    ui.set_style(*swatch, Some(style.with_border(1.0, edge)))?;
+                }
+            }
+            (Editor::Bool(id), PropertyValue::Bool(on)) => {
+                ui.set_checked(*id, *on)?;
+                ui.set_mixed(*id, row.is_mixed(0))?;
+                nodes.push(*id);
+            }
+            (Editor::Choice(id), PropertyValue::Choice { options, selected }) => {
+                if !options.is_empty() {
+                    ui.set_selected(*id, *selected)?;
+                }
+                ui.set_mixed(*id, row.is_mixed(0))?;
+                nodes.push(*id);
+            }
+            (Editor::Text(id), PropertyValue::Text(text) | PropertyValue::Asset(text)) => {
+                let mixed = row.is_mixed(0);
+                show_text(ui, *id, if mixed { "" } else { text }, mixed)?;
+                nodes.push(*id);
+            }
+            (Editor::Shown(id), PropertyValue::ReadOnly(text)) => {
+                let text = if row.is_mixed(0) { "—" } else { text };
+                ui.set_text(*id, UiText::literal(text))?;
+            }
+            _ => {}
+        }
+        for (ask, button) in &self.buttons {
+            nodes.push(*button);
+            if *ask == PropertyAsk::Reset {
+                ui.set_visible(*button, row.modified)?;
+                ui.set_visible(self.pad, !row.modified)?;
+            }
+        }
+        for id in nodes {
+            ui.set_enabled(id, row.enabled)?;
+        }
+        let problem = row.problem.as_deref().unwrap_or_default();
+        ui.set_text(self.problem, UiText::literal(problem))?;
+        ui.set_visible(self.problem, row.problem.is_some())?;
+        Ok(())
+    }
+
+    /// Adds a row under `parent`.
+    fn build(
+        ui: &mut Ui,
+        parent: NodeId,
+        row: PropertyRow,
+        label_width: f32,
+        row_height: f32,
+    ) -> UiResult<Self> {
+        let line = ui.add_child(
+            parent,
+            Widget::Panel {
+                layout: PanelLayout::Stack {
+                    direction: StackDirection::Horizontal,
+                    gap: 3.0,
+                },
+                padding: Edges::ZERO,
+                clip: true,
+                scrollable: false,
+            },
+            LayoutItem::size(Length::Fill, Length::Fixed(row_height)),
+        )?;
+        ui.set_style(line, Some(NodeStyle::transparent()))?;
+        let indent = 10.0 * row.depth as f32;
+        let mut label_item = LayoutItem::size(
+            Length::Fixed(label_width - indent),
+            Length::Fixed(row_height),
+        );
+        label_item.margin = Edges {
+            left: indent,
+            ..Edges::ZERO
+        };
+        let mut handles = Vec::new();
+        let mut buttons = Vec::new();
+        let label = Widget::label(UiText::literal(row.label.clone()), TextStyle::Small);
+        let label = if matches!(row.value, PropertyValue::Number { .. }) {
+            let (cell, handle) = drag_handle(
+                ui,
+                line,
+                label,
+                label_item,
+                label_width - indent,
+                row_height,
+            )?;
+            handles.push(handle);
+            cell
+        } else {
+            ui.add_child(line, label, label_item)?
+        };
+        if let Some(about) = &row.about {
+            let over = handles.first().copied().unwrap_or(label);
+            ui.set_tooltip(over, Some(Tooltip::text(about.as_str())))?;
+        }
+        let fill = LayoutItem::size(Length::Fill, Length::Fixed(row_height));
+        let mut slider = None;
+        let editor = match &row.value {
+            PropertyValue::Number { value, integer, .. } => {
+                let mut item = fill;
+                if let Some((least, most)) = row.slides() {
+                    let range = Widget::Slider {
+                        label: UiText::literal(""),
+                        value: least,
+                        min: least,
+                        max: most,
+                        step: row.step.unwrap_or(f64::from(u8::from(*integer))) as f32,
+                        action: None,
+                    };
+                    let range = ui.add_child(line, range, fill)?;
+                    // The field beside it has the number.
+                    let options = crate::SliderOptions {
+                        centered: true,
+                        ..Default::default()
+                    };
+                    ui.set_slider(range, options)?;
+                    slider = Some(range);
+                    item = LayoutItem::size(Length::Fixed(SLID), Length::Fixed(row_height));
+                }
+                let field = text_input(number_text(*value, *integer));
+                let field = ui.add_child(line, field, item)?;
+                ui.set_select_on_focus(field, true)?;
+                Editor::Number(field)
+            }
+            PropertyValue::Bool(b) => Editor::Bool(ui.add_child(
+                line,
+                Widget::Checkbox {
+                    label: UiText::literal(""),
+                    checked: *b,
+                    action: None,
+                },
+                fill,
+            )?),
+            PropertyValue::Text(t) | PropertyValue::Asset(t) => {
+                Editor::Text(ui.add_child(line, text_input(t.clone()), fill)?)
+            }
+            PropertyValue::Choice { options, selected } => Editor::Choice(ui.add_child(
+                line,
+                Widget::Select {
+                    label: UiText::literal(""),
+                    options: options.iter().map(UiText::literal).collect(),
+                    selected: *selected,
+                    action: None,
+                },
+                fill,
+            )?),
+            PropertyValue::Numbers { values, color, .. } => {
+                if *color && (3..=4).contains(&values.len()) {
+                    let seen: Vec<f32> = values.iter().map(|v| *v as f32).collect();
+                    let swatch = row_button(ui, line, "", "", row_height)?;
+                    let mut style = NodeStyle::filled(crate::color_picker::shown(&seen));
+                    style.radius = 3.0;
+                    let edge = ui.theme().dim_text;
+                    ui.set_style(swatch, Some(style.with_border(1.0, edge)))?;
+                    ui.set_tooltip(swatch, hint("property.color", "Choose a colour"))?;
+                    buttons.push((PropertyAsk::Color, swatch));
+                }
+                let mut ids = Vec::new();
+                for (i, v) in values.iter().enumerate() {
+                    if let Some(letter) = row.letter(i) {
+                        let text = UiText::literal(letter.to_string());
+                        let label = Widget::label(text, TextStyle::Small);
+                        let item =
+                            LayoutItem::size(Length::Fixed(LETTER), Length::Fixed(row_height));
+                        let (cell, handle) =
+                            drag_handle(ui, line, label, item, LETTER, row_height)?;
+                        ui.set_text_color(cell, Some(letter_color(letter, ui.theme())))?;
+                        handles.push(handle);
+                    }
+                    let field = text_input(number_text(*v, false));
+                    let field = ui.add_child(line, field, fill)?;
+                    ui.set_select_on_focus(field, true)?;
+                    ids.push(field);
+                }
+                Editor::Numbers(ids)
+            }
+            PropertyValue::ReadOnly(t) => Editor::Shown(ui.add_child(
+                line,
+                Widget::label(UiText::literal(t.clone()), TextStyle::Small),
+                fill,
+            )?),
+            PropertyValue::Custom(_) => {
+                let room = Widget::Panel {
+                    layout: PanelLayout::Stack {
+                        direction: StackDirection::Horizontal,
+                        gap: 3.0,
+                    },
+                    padding: Edges::ZERO,
+                    clip: true,
+                    scrollable: false,
+                };
+                Editor::Custom(ui.add_child(line, room, fill)?)
+            }
+        };
+        if row.file {
+            let button = row_button(ui, line, "folder", "…", row_height)?;
+            ui.set_tooltip(button, hint("property.file", "Choose a file"))?;
+            buttons.push((PropertyAsk::File, button));
+        }
+        if let Some(linked) = row.linked {
+            let (icon, about) = match linked {
+                true => {
+                    let about = "Keeps its proportions: click to change one number alone";
+                    ("link", hint("property.linked", about))
+                }
+                false => {
+                    let about = "Click to keep its proportions";
+                    ("unlink", hint("property.unlinked", about))
+                }
+            };
+            let button = row_button(ui, line, icon, "=", row_height)?;
+            ui.set_tooltip(button, about)?;
+            buttons.push((PropertyAsk::Link, button));
+        }
+        let button = row_button(ui, line, "undo", "↺", row_height)?;
+        ui.set_tooltip(button, hint("property.reset", "Reset"))?;
+        buttons.push((PropertyAsk::Reset, button));
+        // The fields keep their width when the button appears.
+        let item = LayoutItem::size(Length::Fixed(BUTTON), Length::Fixed(row_height));
+        let pad = ui.add_child(line, Widget::Spacer, item)?;
+        let problem = Widget::wrapped_label(UiText::literal(""), TextStyle::Small, None);
+        let mut item = LayoutItem::size(Length::Fill, Length::Auto);
+        item.margin.left = label_width + 3.0;
+        let problem = ui.add_child(parent, problem, item)?;
+        ui.set_text_color(problem, Some(ui.theme().danger))?;
+        // Keys, so an edit under way survives a rebuild
+        // ([`Ui::carry_from`]).
+        let keyed = |suffix: String| Some(format!("field:{}{suffix}", row.path));
+        match &editor {
+            Editor::Number(n) | Editor::Bool(n) | Editor::Text(n) | Editor::Choice(n) => {
+                ui.set_key(*n, keyed(String::new()))?;
+                ui.set_access_name(*n, Some(row.label.clone()))?;
+            }
+            Editor::Numbers(ids) => {
+                for (i, n) in ids.iter().enumerate() {
+                    ui.set_key(*n, keyed(format!("[{i}]")))?;
+                    let name = match row.letter(i) {
+                        Some(letter) => format!("{} {letter}", row.label),
+                        None => format!("{} {}", row.label, i + 1),
+                    };
+                    ui.set_access_name(*n, Some(name))?;
+                }
+            }
+            Editor::Shown(_) | Editor::Custom(_) => {}
+        }
+        if let Some(slider) = slider {
+            ui.set_key(slider, keyed("#slider".into()))?;
+        }
+        for (i, handle) in handles.iter().enumerate() {
+            ui.set_key(*handle, keyed(format!("#handle{i}")))?;
+        }
+        for (ask, button) in &buttons {
+            ui.set_key(*button, keyed(format!("#{ask:?}")))?;
+        }
+        let out = Self {
+            row,
+            editor,
+            slider,
+            pad,
+            problem,
+            handles,
+            buttons,
+        };
+        out.show(ui)?;
+        Ok(out)
     }
 }
 
@@ -294,175 +820,25 @@ impl PropertyGrid {
     ) -> UiResult<Self> {
         let mut out = Self::default();
         for row in rows {
-            let line = ui.add_child(
-                parent,
-                Widget::Panel {
-                    layout: PanelLayout::Stack {
-                        direction: StackDirection::Horizontal,
-                        gap: 3.0,
-                    },
-                    padding: Edges::ZERO,
-                    clip: true,
-                    scrollable: false,
-                },
-                LayoutItem::size(Length::Fill, Length::Fixed(row_height)),
-            )?;
-            let indent = 10.0 * row.depth as f32;
-            let mut label_item = LayoutItem::size(
-                Length::Fixed(label_width - indent),
-                Length::Fixed(row_height),
-            );
-            label_item.margin = Edges {
-                left: indent,
-                ..Edges::ZERO
-            };
-            let mut handles = Vec::new();
-            let mut buttons = Vec::new();
-            let label = Widget::label(UiText::literal(row.label.clone()), TextStyle::Small);
-            let label = if matches!(row.value, PropertyValue::Number { .. }) {
-                let (cell, handle) = drag_handle(
-                    ui,
-                    line,
-                    label,
-                    label_item,
-                    label_width - indent,
-                    row_height,
-                )?;
-                handles.push(handle);
-                cell
-            } else {
-                ui.add_child(line, label, label_item)?
-            };
-            if let Some(about) = &row.about {
-                let over = handles.first().copied().unwrap_or(label);
-                ui.set_tooltip(over, Some(Tooltip::text(about.as_str())))?;
-            }
-            let fill = LayoutItem::size(Length::Fill, Length::Fixed(row_height));
-            let editor = match &row.value {
-                PropertyValue::Number { value, integer, .. } => {
-                    let field = text_input(number_text(*value, *integer));
-                    let field = ui.add_child(line, field, fill)?;
-                    ui.set_select_on_focus(field, true)?;
-                    Editor::Number(field)
-                }
-                PropertyValue::Bool(b) => Editor::Bool(ui.add_child(
-                    line,
-                    Widget::Checkbox {
-                        label: UiText::literal(""),
-                        checked: *b,
-                        action: None,
-                    },
-                    fill,
-                )?),
-                PropertyValue::Text(t) | PropertyValue::Asset(t) => {
-                    Editor::Text(ui.add_child(line, text_input(t.clone()), fill)?)
-                }
-                PropertyValue::Choice { options, selected } => Editor::Choice(ui.add_child(
-                    line,
-                    Widget::Select {
-                        label: UiText::literal(""),
-                        options: options.iter().map(UiText::literal).collect(),
-                        selected: *selected,
-                        action: None,
-                    },
-                    fill,
-                )?),
-                PropertyValue::Numbers { values, color, .. } => {
-                    if *color && (3..=4).contains(&values.len()) {
-                        let seen: Vec<f32> = values.iter().map(|v| *v as f32).collect();
-                        let swatch = row_button(ui, line, "", "", row_height)?;
-                        let mut style = NodeStyle::filled(crate::color_picker::shown(&seen));
-                        style.radius = 3.0;
-                        let edge = ui.theme().dim_text;
-                        ui.set_style(swatch, Some(style.with_border(1.0, edge)))?;
-                        ui.set_tooltip(swatch, hint("property.color", "Choose a colour"))?;
-                        buttons.push((PropertyAsk::Color, swatch));
-                    }
-                    let mut ids = Vec::new();
-                    for (i, v) in values.iter().enumerate() {
-                        if let Some(letter) = row.letter(i) {
-                            let text = UiText::literal(letter.to_string());
-                            let label = Widget::label(text, TextStyle::Small);
-                            let item =
-                                LayoutItem::size(Length::Fixed(LETTER), Length::Fixed(row_height));
-                            let (cell, handle) =
-                                drag_handle(ui, line, label, item, LETTER, row_height)?;
-                            ui.set_text_color(cell, Some(letter_color(letter, ui.theme())))?;
-                            handles.push(handle);
-                        }
-                        let field = text_input(number_text(*v, false));
-                        let field = ui.add_child(line, field, fill)?;
-                        ui.set_select_on_focus(field, true)?;
-                        ids.push(field);
-                    }
-                    Editor::Numbers(ids)
-                }
-                PropertyValue::ReadOnly(t) => {
-                    ui.add_child(
-                        line,
-                        Widget::label(UiText::literal(t.clone()), TextStyle::Small),
-                        fill,
-                    )?;
-                    Editor::None
-                }
-            };
-            if row.file {
-                let button = row_button(ui, line, "folder", "…", row_height)?;
-                ui.set_tooltip(button, hint("property.file", "Choose a file"))?;
-                buttons.push((PropertyAsk::File, button));
-            }
-            if let Some(linked) = row.linked {
-                let (icon, about) = match linked {
-                    true => {
-                        let about = "Keeps its proportions: click to change one number alone";
-                        ("link", hint("property.linked", about))
-                    }
-                    false => {
-                        let about = "Click to keep its proportions";
-                        ("unlink", hint("property.unlinked", about))
-                    }
-                };
-                let button = row_button(ui, line, icon, "=", row_height)?;
-                ui.set_tooltip(button, about)?;
-                buttons.push((PropertyAsk::Link, button));
-            }
-            if row.modified {
-                let button = row_button(ui, line, "undo", "↺", row_height)?;
-                ui.set_tooltip(button, hint("property.reset", "Reset"))?;
-                buttons.push((PropertyAsk::Reset, button));
-            } else {
-                // The fields keep their width when a button appears.
-                let item = LayoutItem::size(Length::Fixed(BUTTON), Length::Fixed(row_height));
-                ui.add_child(line, Widget::Spacer, item)?;
-            }
-            // Keys, so an edit under way survives a rebuild
-            // ([`Ui::carry_from`]).
-            let keyed = |suffix: String| Some(format!("field:{}{suffix}", row.path));
-            match &editor {
-                Editor::Number(n) | Editor::Bool(n) | Editor::Text(n) | Editor::Choice(n) => {
-                    ui.set_key(*n, keyed(String::new()))?;
-                }
-                Editor::Numbers(ids) => {
-                    for (i, n) in ids.iter().enumerate() {
-                        ui.set_key(*n, keyed(format!("[{i}]")))?;
-                    }
-                }
-                Editor::None => {}
-            }
-            for (i, handle) in handles.iter().enumerate() {
-                ui.set_key(*handle, keyed(format!("#handle{i}")))?;
-            }
-            for (ask, button) in &buttons {
-                ui.set_key(*button, keyed(format!("#{ask:?}")))?;
-            }
-            out.rows.push(Row {
-                row,
-                editor,
-                handles,
-                buttons,
-            });
+            let row = Row::build(ui, parent, row, label_width, row_height)?;
+            out.rows.push(row);
         }
         Ok(out)
+    }
+
+    /// Shows other values in the same rows, without building them again.
+    /// Returns false, and changes nothing, if these are other rows, or have
+    /// other editors. What the person is typing stays.
+    pub fn update(&mut self, ui: &mut Ui, rows: &[PropertyRow]) -> UiResult<bool> {
+        let same = self.rows.len() == rows.len();
+        if !same || !self.rows.iter().zip(rows).all(|(old, new)| old.fits(new)) {
+            return Ok(false);
+        }
+        for (old, new) in self.rows.iter_mut().zip(rows) {
+            old.row.clone_from(new);
+            old.show(ui)?;
+        }
+        Ok(true)
     }
 
     fn row(&self, path: &str) -> Option<&Row> {
@@ -471,28 +847,31 @@ impl PropertyGrid {
 
     /// Whether `id` is one of this grid's text or number fields.
     pub fn owns_text(&self, id: NodeId) -> bool {
-        self.rows.iter().any(|r| match &r.editor {
-            Editor::Number(n) | Editor::Text(n) => *n == id,
-            Editor::Numbers(ids) => ids.contains(&id),
-            _ => false,
-        })
+        self.row_of_text(id).is_some()
     }
 
     /// Continues a handle drag under way in `old`, the grid this one was
     /// rebuilt from.
     pub fn carry_from(&mut self, old: &Self) {
-        let Some(drag) = old.dragging else {
-            return;
+        let here = |row: usize| {
+            let path = &old.rows[row].row.path;
+            self.rows.iter().position(|r| r.row.path == *path)
         };
-        let path = &old.rows[drag.row].row.path;
-        if let Some(row) = self.rows.iter().position(|r| r.row.path == *path) {
-            self.dragging = Some(Dragging { row, ..drag });
+        let dragging = old.dragging.and_then(|drag| {
+            let row = here(drag.row)?;
+            Some(Dragging { row, ..drag })
+        });
+        let sliding = (old.sliding).and_then(|(row, value)| Some((here(row)?, value)));
+        self.dragging = dragging.or(self.dragging);
+        self.sliding = sliding.or(self.sliding);
+        if self.is_dragging() {
+            self.before.clone_from(&old.before);
         }
     }
 
-    /// Whether a handle is held.
+    /// Whether a handle or a slider is held.
     pub fn is_dragging(&self) -> bool {
-        self.dragging.is_some()
+        self.dragging.is_some() || self.sliding.is_some()
     }
 
     /// The editor node of the row at `path` (the first field for vectors).
@@ -500,8 +879,32 @@ impl PropertyGrid {
         match &self.row(path)?.editor {
             Editor::Number(n) | Editor::Bool(n) | Editor::Text(n) | Editor::Choice(n) => Some(*n),
             Editor::Numbers(ids) => ids.first().copied(),
-            Editor::None => None,
+            Editor::Shown(_) | Editor::Custom(_) => None,
         }
+    }
+
+    /// Where the program builds the editor of a [`PropertyValue::Custom`].
+    pub fn custom_node(&self, path: &str) -> Option<NodeId> {
+        match &self.row(path)?.editor {
+            Editor::Custom(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    /// The slider of a number with a range.
+    pub fn slider_node(&self, path: &str) -> Option<NodeId> {
+        self.row(path)?.slider
+    }
+
+    /// The row whose text or number field `id` is.
+    pub fn row_of_text(&self, id: NodeId) -> Option<&PropertyRow> {
+        let mut rows = self.rows.iter();
+        let row = rows.find(|r| match &r.editor {
+            Editor::Number(n) | Editor::Text(n) => *n == id,
+            Editor::Numbers(ids) => ids.contains(&id),
+            _ => false,
+        })?;
+        Some(&row.row)
     }
 
     /// The `index`th field of a vector row.
@@ -519,7 +922,11 @@ impl PropertyGrid {
 
     /// The button of the row at `path` that asks for `ask`.
     pub fn button_node(&self, path: &str, ask: PropertyAsk) -> Option<NodeId> {
-        let mut buttons = self.row(path)?.buttons.iter();
+        let row = self.row(path)?;
+        if ask == PropertyAsk::Reset && !row.row.modified {
+            return None;
+        }
+        let mut buttons = row.buttons.iter();
         buttons.find(|(a, _)| *a == ask).map(|(_, id)| *id)
     }
 
@@ -530,13 +937,7 @@ impl PropertyGrid {
 
     /// The row whose button `event` presses, and what the button asks for.
     pub fn asked(&self, event: &UiEvent) -> Option<(&PropertyRow, PropertyAsk)> {
-        let UiEvent::PointerReleased {
-            id,
-            button: PointerButton::Primary,
-            inside: true,
-            ..
-        } = event
-        else {
+        let UiEvent::Activated { id } = event else {
             return None;
         };
         self.rows.iter().find_map(|r| {
@@ -549,11 +950,7 @@ impl PropertyGrid {
     /// numbers return `Err` with the text, and a number that was not edited
     /// `None`: its field does not show all of its digits.
     pub fn handle(&mut self, event: &UiEvent) -> Option<Result<PropertyChange, String>> {
-        let change = |path: &str, value: PropertyValue, commit: bool| PropertyChange {
-            path: path.to_owned(),
-            value,
-            commit,
-        };
+        let change = |path: &str, value, commit| PropertyChange::new(path, value, commit);
         match event {
             UiEvent::Submitted { id, text } => self.rows.iter().find_map(|r| {
                 let index = match &r.editor {
@@ -561,16 +958,9 @@ impl PropertyGrid {
                     Editor::Numbers(ids) => ids.iter().position(|n| n == id)?,
                     _ => return None,
                 };
-                let shown = match &r.row.value {
-                    PropertyValue::Number { value, integer, .. } => {
-                        Some(number_text(*value, *integer))
-                    }
-                    PropertyValue::Numbers { values, .. } => {
-                        values.get(index).map(|v| number_text(*v, false))
-                    }
-                    _ => None,
-                };
-                if shown.is_some_and(|shown| shown == text.trim()) {
+                let shown = r.row.shown_number(index);
+                let untouched = r.row.is_mixed(index) && text.trim().is_empty();
+                if untouched || shown.is_some_and(|shown| shown == text.trim()) {
                     return None;
                 }
                 let value = match &r.row.value {
@@ -578,10 +968,55 @@ impl PropertyGrid {
                     PropertyValue::Asset(_) => Ok(PropertyValue::Asset(text.clone())),
                     PropertyValue::Numbers { values, .. } => parse_number(text)
                         .map(|v| r.row.with_numbers(&first_four(values), index, v)),
-                    value => parse_number(text).map(|v| with_number(value, index, v)),
+                    _ => parse_number(text).map(|v| r.row.with_numbers(&[0.0; 4], index, v)),
                 };
-                Some(value.map(|value| change(&r.row.path, value, true)))
+                Some(value.map(|value| {
+                    PropertyChange {
+                        index: matches!(
+                            value,
+                            PropertyValue::Number { .. } | PropertyValue::Numbers { .. }
+                        )
+                        .then_some(index),
+                        ..change(&r.row.path, value, true)
+                    }
+                }))
             }),
+            UiEvent::Changed {
+                id,
+                value: UiValue::Float(to),
+            } => {
+                let row = self.rows.iter().position(|r| r.slider == Some(*id))?;
+                let r = &self.rows[row];
+                // As it is written, without the noise of the shorter number.
+                let to = r.row.limited(rounded(f64::from(*to), 1e-4));
+                if self.sliding.is_none() {
+                    self.before = Some(r.row.value.clone());
+                }
+                self.sliding = Some((row, to));
+                let value = r.row.with_numbers(&[0.0; 4], 0, to);
+                Some(Ok(PropertyChange {
+                    index: Some(0),
+                    ..change(&r.row.path, value, false)
+                }))
+            }
+            UiEvent::Settled { id } => {
+                let (row, to) = self.sliding.take()?;
+                let r = &self.rows[row];
+                if r.slider != Some(*id) {
+                    return None;
+                }
+                let value = r.row.with_numbers(&[0.0; 4], 0, to);
+                Some(Ok(PropertyChange {
+                    index: Some(0),
+                    ..change(&r.row.path, value, true)
+                }))
+            }
+            UiEvent::Cancelled => {
+                let sliding = self.sliding.take().map(|(row, _)| row);
+                let dragging = self.dragging.take().map(|drag| drag.row);
+                let r = &self.rows[sliding.or(dragging)?];
+                Some(Ok(change(&r.row.path, self.before.take()?, false)))
+            }
             UiEvent::Changed { id, value } => self.rows.iter().find_map(|r| {
                 let value = match (&r.editor, &r.row.value, value) {
                     (Editor::Bool(n), PropertyValue::Bool(_), UiValue::Bool(b)) if n == id => {
@@ -618,6 +1053,7 @@ impl PropertyGrid {
                     PropertyValue::Numbers { values, .. } => first_four(values),
                     _ => [0.0; 4],
                 };
+                self.before = Some(self.rows[row].row.value.clone());
                 self.dragging = Some(Dragging {
                     row,
                     element,
@@ -661,9 +1097,14 @@ impl PropertyGrid {
                     _ => return None,
                 };
                 let speed = if modifiers.shift { speed * 0.1 } else { speed };
-                let value = rounded(drag.value + dx * speed, speed);
+                let by = dx * speed;
+                let value = rounded(drag.value + by, speed);
                 let value = r.row.with_numbers(&drag.from, drag.element, value);
-                Some(Ok(change(&r.row.path, value, commit)))
+                Some(Ok(PropertyChange {
+                    index: Some(drag.element),
+                    by: Some(rounded(by, speed)),
+                    ..change(&r.row.path, value, commit)
+                }))
             }
             _ => None,
         }

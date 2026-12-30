@@ -6,6 +6,7 @@ members = [
     "examples/voxel-blocks",
     "examples/voxel-blocks/editor",
     "examples/voxel-drift",
+    "examples/workshop",
     "examples/island-chase",
     "examples/outpost",
     "examples/delve",

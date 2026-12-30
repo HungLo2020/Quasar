@@ -35,6 +35,7 @@ These use some of Quasar's crates and keep their own data.
 |---|---|
 | [Desktop Notes](https://github.com/HungLo2020/Quasar/tree/main/examples/desktop-notes) | Menus, file pickers, the system theme and fonts, and a window that uses no CPU while idle ([guide](desktop-programs.md)) |
 | [Picture Shelf](https://github.com/HungLo2020/Quasar/tree/main/examples/picture-shelf) | A thousand pictures loaded while you scroll, and a long job that can be cancelled ([guide](desktop-programs.md#pictures-from-files)) |
+| [Workshop](https://github.com/HungLo2020/Quasar/tree/main/examples/workshop) | A catalog of 12,000 parts, a tree, an inspector for several things at once, undo, and panes the user resizes ([guide](ui-data.md)) |
 
 ## The editor
 

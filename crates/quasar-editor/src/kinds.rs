@@ -7,6 +7,7 @@
 use crate::schema::Schema;
 use crate::xform::TRANSFORM;
 use quasar_scene::Node;
+use quasar_ui::search::Search;
 use serde_json::{Map, Value, json};
 
 /// A thing that can be added to a scene.
@@ -207,25 +208,19 @@ pub fn find(id: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.id == id)
 }
 
-/// The kinds for a project whose name, heading or description has `text` in
-/// it, the ones that start with it first.
+/// The kinds for a project with every word of `text` in the name, the heading
+/// or the description, the ones that start with it first.
 pub fn matching(schema: &dyn Schema, text: &str) -> Vec<&'static Kind> {
-    let text = text.trim().to_lowercase();
-    let score = |kind: &Kind| {
-        let name = kind.name.to_lowercase();
-        if name.starts_with(&text) || kind.id.starts_with(&text) {
-            Some(0)
-        } else if name.contains(&text) {
-            Some(1)
-        } else {
-            let more = [kind.group, kind.about];
-            let any = more.iter().any(|t| t.to_lowercase().contains(&text));
-            any.then_some(2)
-        }
-    };
+    let search = Search::new(text);
     let fitting = KINDS.iter().filter(|kind| kind.fits(schema));
-    let mut found: Vec<(u8, &Kind)> = fitting.filter_map(|k| Some((score(k)?, k))).collect();
-    found.sort_by_key(|(score, _)| *score);
+    let mut found: Vec<(u32, &Kind)> = fitting
+        .filter_map(|kind| {
+            let id = search.rank(kind.id).filter(|rank| *rank == 0);
+            let words = [kind.name, kind.group, kind.about];
+            Some((id.map(u32::from).or_else(|| search.best(words))?, kind))
+        })
+        .collect();
+    found.sort_by_key(|(rank, _)| *rank);
     found.into_iter().map(|(_, kind)| kind).collect()
 }
 

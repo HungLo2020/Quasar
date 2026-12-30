@@ -54,6 +54,8 @@ pub struct UiNode {
     /// Latest IME preedit for a focused text field.
     pub preedit: String,
     pub preedit_cursor: usize,
+    /// It stands for several values that differ ([`Ui::set_mixed`]).
+    pub mixed: bool,
     /// The person changed this text field and has not submitted it.
     pub edited: bool,
     /// Optional per-node background/border/radius override. `None` keeps the
@@ -96,6 +98,8 @@ pub struct UiNode {
     pub icon: Option<crate::Icon>,
     /// The looks of a list's rows ([`Ui::set_list_rows`]).
     pub(crate) rows: Option<crate::list_rows::ListRows>,
+    /// The rows of widgets in a virtual list.
+    pub(crate) slots: Option<Box<crate::row_slots::RowSlots>>,
     /// The file a [`Widget::Image`] shows ([`Ui::set_picture`]).
     pub picture: Option<crate::Picture>,
     pub(crate) picture_progress: crate::PictureProgress,
@@ -134,6 +138,7 @@ impl UiNode {
             caret_epoch: 0.0,
             preedit: String::new(),
             preedit_cursor: 0,
+            mixed: false,
             edited: false,
             style: None,
             colors: None,
@@ -152,6 +157,7 @@ impl UiNode {
             text_size: None,
             icon: None,
             rows: None,
+            slots: None,
             picture: None,
             picture_progress: Default::default(),
             needs: None,
@@ -382,6 +388,11 @@ impl Ui {
         &self.layout
     }
 
+    /// Where the last layout put a node, in physical pixels.
+    pub fn rect(&self, id: NodeId) -> Option<Rect> {
+        self.entry_rect(id)
+    }
+
     /// Where the focused text field is, in physical pixels; `None` when no
     /// field has the focus. An input method's window belongs beside it
     /// (`quasar-window`'s `GameWindow::set_ime_area`).
@@ -449,6 +460,7 @@ impl Ui {
                 | Widget::Progress { label, .. }
                 | Widget::NumberInput { label, .. }
                 | Widget::Section { title: label, .. }
+                | Widget::Splitter { label, .. }
                 | Widget::Binding { label, .. } => check(label),
                 Widget::Select { label, options, .. } => {
                     check(label);
@@ -859,6 +871,16 @@ impl Ui {
             None => input,
         };
 
+        let rest;
+        let left = self.row_keys(input, &mut frame);
+        let input = match left.or_else(|| self.splitter_keys(input, &mut frame)) {
+            Some(left) => {
+                rest = left;
+                &rest
+            }
+            None => input,
+        };
+
         self.keys(input, &mut frame);
         self.type_text(input, focus_before, measure, &mut frame);
         self.sync_number_edit(&mut frame);
@@ -1101,7 +1123,9 @@ impl Ui {
                 self.activate(id, frame);
             }
             self.pointer_capture = None;
-            self.slider_drag = None;
+            if let Some(id) = self.slider_drag.take() {
+                frame.events.push(UiEvent::Settled { id });
+            }
             self.text_drag = None;
             for node in self.nodes.values_mut() {
                 node.state.pressed = false;
@@ -1238,6 +1262,9 @@ impl Ui {
         }
 
         if input.cancel {
+            // Before the focus goes, so that nobody takes the text for done.
+            frame.events.push(UiEvent::Cancelled);
+            self.slider_drag = None;
             if let Some(id) = self.focus
                 && self
                     .nodes
@@ -1250,7 +1277,6 @@ impl Ui {
             }
             frame.consumed = true;
             frame.consumed_keyboard = true;
-            frame.events.push(UiEvent::Cancelled);
         }
     }
 
@@ -1466,11 +1492,15 @@ impl Ui {
         if self.text_drag.is_some() {
             return crate::CursorHint::Text;
         }
-        match pointer
-            .and_then(|p| self.interactive_at(p))
+        let over = || pointer.and_then(|p| self.interactive_at(p));
+        match (self.held_splitter().or_else(over))
             .and_then(|id| self.nodes.get(&id))
             .map(|n| &n.widget)
         {
+            Some(Widget::Splitter { direction, .. }) => match direction {
+                StackDirection::Horizontal => crate::CursorHint::ResizeHorizontal,
+                StackDirection::Vertical => crate::CursorHint::ResizeVertical,
+            },
             Some(Widget::TextInput { .. } | Widget::TextArea { .. }) => crate::CursorHint::Text,
             Some(Widget::NumberInput { .. })
                 if pointer.is_some_and(|pointer| self.over_number_text(pointer)) =>

@@ -670,10 +670,10 @@ impl AssetBrowser {
 
     /// Assets whose path contains `filter` (case-insensitive).
     pub fn filtered(&self, filter: &str) -> Vec<&AssetEntry> {
-        let filter = filter.to_lowercase();
+        let filter = quasar_ui::search::Search::new(filter);
         self.entries
             .iter()
-            .filter(|e| e.path.to_lowercase().contains(&filter))
+            .filter(|e| filter.matches(&e.path))
             .collect()
     }
 }

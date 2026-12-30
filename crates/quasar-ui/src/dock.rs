@@ -26,6 +26,7 @@
 //! movable, closable and maximizable panels by calling `build`, `finish`,
 //! `event` and `pointer` once a frame (see its docs).
 use crate::math::{Rect, Vec2};
+use crate::split::{PaneLimits, pane_edge, pane_sizes};
 
 mod area;
 pub use area::{DockArea, DockAreaEvent, DockCursor, DockStyle, TAB_SCROLL_BUTTON};
@@ -693,9 +694,12 @@ impl DockLayout {
             DockAxis::Vertical => (pointer.y, s.span.y, s.span.height),
         };
         let usable = (len - metrics.splitter).max(1.0);
-        let lo = (metrics.min_size / usable).min(0.5);
-        let ratio = ((pos - start - metrics.splitter / 2.0) / usable).clamp(lo, 1.0 - lo);
-        self.set_ratio(&s.path.clone(), ratio)
+        let side = PaneLimits {
+            min: metrics.min_size,
+            ..PaneLimits::share(1.0)
+        };
+        let edge = pane_edge(&side, &side, usable, pos - start - metrics.splitter / 2.0);
+        self.set_ratio(&s.path.clone(), edge / usable)
     }
 
     /// Shows `panel` in its stack (in the tree or a float).
@@ -916,6 +920,12 @@ impl DockLayout {
     }
 }
 
+/// How much of `room` the first of two gets.
+fn shared(ratio: f32, room: f32) -> f32 {
+    let both = [PaneLimits::share(ratio), PaneLimits::share(1.0 - ratio)];
+    pane_sizes(&both, room)[0]
+}
+
 fn arrange(
     node: &DockNode,
     rect: Rect,
@@ -934,7 +944,7 @@ fn arrange(
             let (a, handle, b) = match axis {
                 DockAxis::Horizontal => {
                     let usable = (rect.width - m.splitter).max(0.0);
-                    let w = (usable * ratio).round();
+                    let w = shared(*ratio, usable);
                     (
                         Rect::new(rect.x, rect.y, w, rect.height),
                         Rect::new(rect.x + w, rect.y, m.splitter, rect.height),
@@ -943,7 +953,7 @@ fn arrange(
                 }
                 DockAxis::Vertical => {
                     let usable = (rect.height - m.splitter).max(0.0);
-                    let h = (usable * ratio).round();
+                    let h = shared(*ratio, usable);
                     (
                         Rect::new(rect.x, rect.y, rect.width, h),
                         Rect::new(rect.x, rect.y + h, rect.width, m.splitter),

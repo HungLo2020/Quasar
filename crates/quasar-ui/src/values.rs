@@ -33,6 +33,35 @@ impl Ui {
         Ok(())
     }
 
+    /// Puts `new` in a [`Widget::TextInput`] or [`Widget::TextArea`], with the
+    /// cursor at its end. ([`set_text`](Self::set_text) sets what an empty
+    /// one shows.)
+    pub fn set_field_text(&mut self, id: NodeId, new: &str) -> UiResult<()> {
+        let node = self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?;
+        let (Widget::TextInput {
+            text,
+            cursor,
+            anchor,
+            max_len,
+            ..
+        }
+        | Widget::TextArea {
+            text,
+            cursor,
+            anchor,
+            max_len,
+            ..
+        }) = &mut node.widget
+        else {
+            return Err(UiError::InvalidValue);
+        };
+        *text = new.chars().take(*max_len).collect();
+        *cursor = text.chars().count();
+        *anchor = *cursor;
+        node.text_scroll = 0.0;
+        Ok(())
+    }
+
     pub fn set_value(&mut self, id: NodeId, value: f32) -> UiResult<f32> {
         let node = self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?;
         match &mut node.widget {
@@ -79,10 +108,23 @@ impl Ui {
         }
     }
 
+    /// Shows a checkbox or a choice as standing for several values that
+    /// differ, until the person or the program gives it one.
+    pub fn set_mixed(&mut self, id: NodeId, mixed: bool) -> UiResult<()> {
+        let node = self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?;
+        if !matches!(node.widget, Widget::Checkbox { .. } | Widget::Select { .. }) {
+            return Err(UiError::InvalidValue);
+        }
+        node.mixed = mixed;
+        Ok(())
+    }
+
     pub fn set_checked(&mut self, id: NodeId, checked: bool) -> UiResult<()> {
-        match &mut self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?.widget {
+        let node = self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?;
+        match &mut node.widget {
             Widget::Checkbox { checked: value, .. } => {
                 *value = checked;
+                node.mixed = false;
                 Ok(())
             }
             _ => Err(UiError::InvalidValue),
@@ -106,6 +148,7 @@ impl Ui {
                     return Err(UiError::InvalidValue);
                 }
                 *value = selected.min(options.len() - 1);
+                node.mixed = false;
                 Ok(())
             }
             Widget::List {
@@ -204,7 +247,8 @@ impl Ui {
                 self.press_area(id, pointer, shift, double, measure);
             }
             Some(Widget::VirtualList { selected, .. }) => {
-                if let Some(row) = self.virtual_row_at(id, pointer)
+                if self.nodes[&id].slots.is_none()
+                    && let Some(row) = self.virtual_row_at(id, pointer)
                     && *selected != Some(row)
                 {
                     if let Some(node) = self.nodes.get_mut(&id)
@@ -231,6 +275,19 @@ impl Ui {
             return;
         };
         if !node.visible || !node.enabled {
+            return;
+        }
+        if let Some((list, slot)) = self.slot_of(id) {
+            // A row stands for a place in its list.
+            let row = slot.row;
+            if self.modal_allows(list) {
+                self.set_focus_internal(Some(list), frame);
+                frame.events.push(UiEvent::RowKey {
+                    id: list,
+                    key: crate::RowKey::Click(row),
+                    modifiers: crate::Modifiers::NONE,
+                });
+            }
             return;
         }
         let focusable = self.takes_focus(node);
@@ -266,6 +323,13 @@ impl Ui {
             (Widget::Slider { .. }, _) => {
                 if let Some(new) = value.as_f32() {
                     self.slide_to(id, new, true, frame);
+                }
+                return;
+            }
+            (Widget::Splitter { min, max, .. }, _) => {
+                if let Some(new) = value.as_f32() {
+                    let value = UiValue::Float(new.clamp(*min, max.max(*min)));
+                    frame.events.push(UiEvent::Changed { id, value });
                 }
                 return;
             }
@@ -370,10 +434,11 @@ impl Ui {
             Some(Widget::Checkbox {
                 checked, action, ..
             }) => {
-                let checked = !checked;
+                let mut checked = !checked;
                 if let Some(node) = self.nodes.get_mut(&id)
                     && let Widget::Checkbox { checked: value, .. } = &mut node.widget
                 {
+                    checked |= std::mem::take(&mut node.mixed);
                     *value = checked;
                 }
                 frame.events.push(UiEvent::Changed {
@@ -415,7 +480,11 @@ impl Ui {
                 frame.events.push(UiEvent::RebindRequested { id, action });
                 frame.capturing = true;
             }
-            Some(Widget::Custom { .. }) => frame.events.push(UiEvent::Activated { id }),
+            Some(
+                Widget::Custom { .. }
+                | Widget::Splitter { .. }
+                | Widget::Button { action: None, .. },
+            ) => frame.events.push(UiEvent::Activated { id }),
             Some(Widget::VirtualList {
                 action: Some(action),
                 selected: Some(_),
@@ -428,6 +497,18 @@ impl Ui {
     pub(crate) fn adjust_selection(&mut self, id: NodeId, direction: i32, frame: &mut UiFrame) {
         match self.nodes.get(&id).map(|node| &node.widget) {
             Some(Widget::NumberInput { .. }) => return self.step_number(id, direction, frame),
+            Some(Widget::Splitter {
+                value,
+                min,
+                max,
+                step,
+                ..
+            }) => {
+                let to = (value + step * direction as f32).clamp(*min, max.max(*min));
+                let value = UiValue::Float(to);
+                frame.events.push(UiEvent::Changed { id, value });
+                return;
+            }
             Some(Widget::Section { .. }) => return self.change_section(id, direction > 0, frame),
             _ => {}
         }
@@ -493,6 +574,7 @@ impl Ui {
             value: UiValue::UInt(index as u32),
         });
         frame.events.extend(action.map(UiEvent::Pressed));
+        self.nodes.get_mut(&id).expect("just found").mixed = false;
     }
 
     /// How far an arrow key moves a slider.
@@ -534,6 +616,9 @@ impl Ui {
             value: UiValue::Float(next),
         });
         frame.events.extend(action.map(UiEvent::Pressed));
+        if self.slider_drag != Some(id) {
+            frame.events.push(UiEvent::Settled { id });
+        }
     }
 
     pub(crate) fn drag_slider(&mut self, id: NodeId, pointer: Vec2, frame: &mut UiFrame) {

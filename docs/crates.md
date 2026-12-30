@@ -41,7 +41,7 @@ so use a git dependency and pin a
 | [`quasar-shader-graph`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-shader-graph) | Shaders for materials made of nodes, as WGSL | [Material graphs](material-graphs.md) |
 | [`quasar-particles`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-particles) | Particle effect definitions and simulation | [Particles](particles.md) |
 | [`quasar-text`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-text) | Fonts, text shaping, layout and glyph atlases | [Text](text.md) |
-| [`quasar-ui`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ui) | Retained UI: layout, widgets, focus, themes, docking, localization | [UI library](ui.md) |
+| [`quasar-ui`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-ui) | Retained UI: layout, widgets, focus, themes, docking, localization, lists, trees and inspectors | [UI library](ui.md), [Lists and trees](ui-data.md) |
 | [`quasar-icons`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-icons) | SVG icons rendered at any size | [Desktop programs](desktop-programs.md) |
 | [`quasar-pictures`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-pictures) | Loads and downsizes many images in the background, and reads packed textures | [Desktop programs](desktop-programs.md) |
 | [`quasar-profile`](https://github.com/HungLo2020/Quasar/tree/main/crates/quasar-profile) | CPU and GPU frame timing | [Profiling](profiling.md) |

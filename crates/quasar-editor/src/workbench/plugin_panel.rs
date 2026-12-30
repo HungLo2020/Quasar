@@ -300,7 +300,7 @@ pub(super) fn field_request(
         PropertyValue::Text(text) | PropertyValue::Asset(text) => json!(text),
         PropertyValue::Choice { options, selected } => json!(options.get(*selected)?),
         PropertyValue::Numbers { values, .. } => json!(values),
-        PropertyValue::ReadOnly(_) => return None,
+        PropertyValue::ReadOnly(_) | PropertyValue::Custom(_) => return None,
     };
     let mut request = request.clone();
     if !request.args.is_object() {
