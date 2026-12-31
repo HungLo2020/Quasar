@@ -926,6 +926,78 @@ fn dropped_files_are_seen_until_taken() {
     assert!(input.dropped_files().is_empty());
 }
 
+#[test]
+fn pending_file_drops_keep_order_and_are_consumed_across_frame_copies() {
+    use std::path::PathBuf;
+
+    let mut input = InputState::default();
+    input.cursor_moved(10.0, 20.0);
+    input.hover_file("/first");
+    input.hover_file("/second");
+    input.drop_file("/first");
+    input.drop_file("/second");
+    let earlier = input.frame(1);
+    // The runner has captured the first drop for a later tick.
+    input.consume_edges();
+
+    input.cursor_moved(30.0, 40.0);
+    input.hover_file("/third");
+    input.drop_file("/third");
+    input.hover_file("/still-hovered");
+    input.key(Key::KeyW, true);
+    let mut frame = input.frame(2);
+    frame.prepend_transient(&earlier);
+
+    let expected = [
+        FileDrop {
+            paths: ["/first", "/second"].map(PathBuf::from).to_vec(),
+            position: Some((10.0, 20.0)),
+        },
+        FileDrop {
+            paths: vec![PathBuf::from("/third")],
+            position: Some((30.0, 40.0)),
+        },
+    ];
+    assert_eq!(frame.dropped_files(), &expected);
+    assert_eq!(frame.hovered_files(), &[PathBuf::from("/still-hovered")]);
+
+    // A separate UI consumer takes the drops. Propagating its consumption
+    // must remove them from the original frame and native state, but leave
+    // the current drag hover, pointer and unrelated keyboard edge alone.
+    let mut ui = frame.clone();
+    assert_eq!(ui.take_dropped_files(), expected);
+    assert!(ui.take_dropped_files().is_empty());
+    frame.consume_as(&ui);
+    assert!(frame.dropped_files().is_empty());
+    assert!(frame.consumed().dropped_files);
+    assert!(frame.pressed(Key::KeyW));
+    assert!(frame.held(Key::KeyW));
+    assert_eq!(frame.cursor_physical(), Some((30.0, 40.0)));
+    frame.apply_consumption(&mut input);
+
+    // Reuse the same snapshot for a later frame: no stale drop or stale
+    // consumption, but the unrelated input and hover are still there.
+    input.capture_frame(&mut frame, 3);
+    assert!(frame.dropped_files().is_empty());
+    assert!(!frame.consumed().dropped_files);
+    assert_eq!(frame.hovered_files(), &[PathBuf::from("/still-hovered")]);
+    assert!(frame.pressed(Key::KeyW));
+    assert!(frame.held(Key::KeyW));
+
+    input.consume_edges();
+    input.drop_file("/still-hovered");
+    input.capture_frame(&mut frame, 4);
+    assert_eq!(
+        frame.take_dropped_files(),
+        [FileDrop {
+            paths: vec![PathBuf::from("/still-hovered")],
+            position: Some((30.0, 40.0)),
+        }]
+    );
+    assert!(!frame.pressed(Key::KeyW));
+    assert!(frame.held(Key::KeyW));
+}
+
 /// A snapshot that is used again copies only what changed. It must not differ
 /// from a new one, whatever was done to it or to the state before.
 #[test]
