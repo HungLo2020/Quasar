@@ -4,7 +4,6 @@ use quasar_assets::{
 };
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 struct Dir(PathBuf);
 impl Dir {
@@ -37,33 +36,6 @@ fn whole(files: &AssetFiles, path: &str) -> Result<String, String> {
         }
     }
     Ok(out)
-}
-
-#[test]
-fn everything_a_file_was_made_of_counts() {
-    let dir = Dir::new("counts");
-    dir.write("a.txt", "one @sub/b.txt");
-    let files = AssetFiles::folder(&*dir.0);
-    let mut cache = AssetCache::default();
-    let first = cache.get(&files, "a.txt", whole);
-    assert!(first.is_new && first.content.is_err());
-    let revision = first.revision;
-    // It is not looked at all the time.
-    dir.write("sub/b.txt", "two");
-    assert!(!cache.get(&files, "a.txt", whole).is_new);
-    std::thread::sleep(Duration::from_millis(1010));
-    let found = cache.get(&files, "a.txt", whole);
-    assert_eq!(found.content.as_deref(), Ok("onetwo"));
-    assert_ne!(found.revision, revision);
-    dir.write("sub/b.txt", "three");
-    std::thread::sleep(Duration::from_millis(1010));
-    assert_eq!(
-        cache.get(&files, "a.txt", whole).content.as_deref(),
-        Ok("onethree")
-    );
-    // Nothing changed, nothing is read.
-    std::thread::sleep(Duration::from_millis(1010));
-    assert!(!cache.get(&files, "a.txt", whole).is_new);
 }
 
 #[test]

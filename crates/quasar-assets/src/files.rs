@@ -482,16 +482,31 @@ impl<T> AssetCache<T> {
         path: &str,
         read: impl FnOnce(&AssetFiles, &str) -> Result<T, String>,
     ) -> Cached<'_, T> {
-        let drafts = drafts::changes();
+        self.get_with_clock(files, path, read, drafts::changes(), Instant::now)
+    }
+
+    // Supply the clock and draft generation privately so tests can exercise
+    // the exact recheck boundary without sleeping or racing another draft test.
+    // Production still samples the clock where the cache did before.
+    fn get_with_clock(
+        &mut self,
+        files: &AssetFiles,
+        path: &str,
+        read: impl FnOnce(&AssetFiles, &str) -> Result<T, String>,
+        drafts: u64,
+        now: impl Fn() -> Instant,
+    ) -> Cached<'_, T> {
         let is_new = match self.entries.get_mut(path) {
             None => true,
             Some(e) if e.seen.id != files.id() => true,
             Some(e) => {
                 let sure = !self.rechecks && e.content.is_ok();
-                if e.drafts == drafts && (sure || e.looked.elapsed() < RECHECK) {
+                if e.drafts == drafts
+                    && (sure || now().saturating_duration_since(e.looked) < RECHECK)
+                {
                     false
                 } else {
-                    (e.looked, e.drafts) = (Instant::now(), drafts);
+                    (e.looked, e.drafts) = (now(), drafts);
                     !e.seen.is_current(files)
                 }
             }
@@ -502,7 +517,7 @@ impl<T> AssetCache<T> {
             let entry = Made {
                 content,
                 seen,
-                looked: Instant::now(),
+                looked: now(),
                 drafts,
                 revision: self.revision,
             };
@@ -608,5 +623,76 @@ impl<T> ReadAhead<T> {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Ahead<T>>> {
         self.files.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The text of a file with that of the files it names.
+    fn whole(files: &AssetFiles, path: &str) -> Result<String, String> {
+        let text = files.read_text(path).map_err(|e| e.to_string())?;
+        let mut out = String::new();
+        for word in text.split(' ') {
+            match word.strip_prefix('@') {
+                Some(other) => out += &whole(files, other)?,
+                None => out += word,
+            }
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn everything_a_file_was_made_of_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one @sub/b.txt").unwrap();
+        let files = AssetFiles::folder(dir.path());
+        let mut cache = AssetCache::default();
+        let start = Instant::now();
+        let at = |ms| move || start + Duration::from_millis(ms);
+        // Unrelated drafts elsewhere in this test process must not affect the
+        // file-recheck interval being exercised.
+        let drafts = drafts::changes();
+
+        let first = cache.get_with_clock(&files, "a.txt", whole, drafts, at(0));
+        assert!(first.is_new && first.content.is_err());
+        let revision = first.revision;
+
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let dependency = dir.path().join("sub/b.txt");
+        std::fs::write(&dependency, "two").unwrap();
+        let cached = cache.get_with_clock(&files, "a.txt", whole, drafts, at(999));
+        assert!(!cached.is_new && cached.content.is_err());
+        assert_eq!(cached.revision, revision);
+        let found = cache.get_with_clock(&files, "a.txt", whole, drafts, at(1000));
+        assert!(found.is_new);
+        assert_eq!(found.content.as_deref(), Ok("onetwo"));
+        assert_ne!(found.revision, revision);
+        let revision = found.revision;
+
+        // A second edit is invisible until the next recheck, then rebuilt.
+        std::fs::write(&dependency, "three").unwrap();
+        let cached = cache.get_with_clock(&files, "a.txt", whole, drafts, at(1999));
+        assert!(!cached.is_new);
+        assert_eq!(cached.content.as_deref(), Ok("onetwo"));
+        assert_eq!(cached.revision, revision);
+        let edited = cache.get_with_clock(&files, "a.txt", whole, drafts, at(2000));
+        assert!(edited.is_new);
+        assert_eq!(edited.content.as_deref(), Ok("onethree"));
+        assert_ne!(edited.revision, revision);
+        let revision = edited.revision;
+
+        // On the next recheck an unchanged dependency must not rebuild.
+        let unchanged = cache.get_with_clock(
+            &files,
+            "a.txt",
+            |_, _| panic!("unchanged asset rebuilt"),
+            drafts,
+            at(3000),
+        );
+        assert!(!unchanged.is_new);
+        assert_eq!(unchanged.content.as_deref(), Ok("onethree"));
+        assert_eq!(unchanged.revision, revision);
     }
 }
