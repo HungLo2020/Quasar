@@ -1,6 +1,7 @@
 //! Finding and replacing in documents of any size, without copying them.
 use crate::document::Edit;
 use regex_cursor::engines::meta::Regex;
+use regex_cursor::regex_automata::{Anchored, util::captures::Captures};
 use ropey::Rope;
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -141,27 +142,58 @@ impl Search {
         let mut edits = Vec::new();
         let mut size = 0;
         for found in regex.captures_iter(regex_cursor::Input::new(text).range(range)) {
-            let Some(m) = found.get_match().filter(|m| m.start() < m.end()) else {
+            let Some(edit) = self.edit_of(text, &found, replacement) else {
                 continue;
             };
-            let new = if self.regex {
-                fill_groups(replacement, |name| {
-                    let group = match name.parse::<usize>() {
-                        Ok(n) => found.get_group(n),
-                        Err(_) => found.get_group_by_name(name),
-                    }?;
-                    Some(text.byte_slice(group.start..group.end).to_string())
-                })
-            } else {
-                replacement.to_owned()
-            };
-            size += new.len();
+            size += edit.text.len();
             if size > MAX_REPLACEMENT {
                 return Err(SearchError::TooLarge);
             }
-            edits.push(Edit::new(m.start()..m.end(), new));
+            edits.push(edit);
         }
         Ok(edits)
+    }
+
+    /// The edit replacing the match that is exactly `range`, or `None` when
+    /// that isn't one. Only looks there, however long the text is, so it
+    /// takes any match that [`find_next`](Self::find_next) returned.
+    pub fn replacement(
+        &self,
+        text: &Rope,
+        range: Range<usize>,
+        replacement: &str,
+    ) -> Result<Option<Edit>, SearchError> {
+        if self.query.is_empty() || range.is_empty() || range.end > text.len_bytes() {
+            return Ok(None);
+        }
+        let regex = self.compile()?;
+        // To the end of the text: what follows can decide how far it goes.
+        let mut input = regex_cursor::Input::new(text).range(range.start..text.len_bytes());
+        input.set_anchored(Anchored::Yes);
+        let edit = (regex.captures_iter(input).next())
+            .filter(|found| found.get_match().is_some_and(|m| m.range() == range))
+            .and_then(|found| self.edit_of(text, &found, replacement));
+        match edit {
+            Some(edit) if edit.text.len() > MAX_REPLACEMENT => Err(SearchError::TooLarge),
+            edit => Ok(edit),
+        }
+    }
+
+    /// `None` for an empty match.
+    fn edit_of(&self, text: &Rope, found: &Captures, replacement: &str) -> Option<Edit> {
+        let m = found.get_match().filter(|m| m.start() < m.end())?;
+        let new = if self.regex {
+            fill_groups(replacement, |name| {
+                let group = match name.parse::<usize>() {
+                    Ok(n) => found.get_group(n),
+                    Err(_) => found.get_group_by_name(name),
+                }?;
+                Some(text.byte_slice(group.start..group.end).to_string())
+            })
+        } else {
+            replacement.to_owned()
+        };
+        Some(Edit::new(m.start()..m.end(), new))
     }
 }
 

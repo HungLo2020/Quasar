@@ -76,7 +76,8 @@ println!("{} {}", nearby.wait()?, paths.wait()?);
 ```
 
 - `try_take` returns the result once it is there, and never waits. `wait` and
-  `wait_timeout` block, so don't call them in a frame.
+  `wait_timeout` block, so don't call them in a frame. Several threads may wait on one
+  handle, but only one of them gets the result.
 - Jobs with a higher priority start first. Among equals, the one submitted first does.
 - A job starts after all of its dependencies have finished. If one fails or is canceled, it
   fails too. Dependencies only order the jobs; pass data between them through an `Arc`.

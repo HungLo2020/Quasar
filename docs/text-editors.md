@@ -52,6 +52,8 @@ To keep something in step with the text, remember `Document::version()`.
 moves an old position, such as a bookmark, to where it is now.
 
 `Search` finds and replaces plain text, whole words and regular expressions.
+`TextEditor::replace_one` replaces the selected match, and `replace_all` all of them in
+one undo step, unless that would insert more than 16 MiB.
 `expand_snippet` expands snippets such as `for ${1:x} in $2`.
 
 ## Showing the text

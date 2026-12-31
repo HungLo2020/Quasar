@@ -1,5 +1,6 @@
 //! The folder or bundle that ships.
 use crate::cache::{Output, write};
+use crate::source::hash;
 use quasar_assets::AssetPath;
 use quasar_assets::bundle::{Bundle, BundleOptions, BundleWriter, Compression};
 use serde::{Deserialize, Serialize};
@@ -93,18 +94,42 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
-    pub fn new(output: &Path, bundle: bool, old: Option<&Manifest>, new: &Manifest) -> Self {
+    /// With `verify`, the content of the files that should be fine is read on
+    /// so many threads. Without, only their length is looked at.
+    pub fn new(
+        output: &Path,
+        bundle: bool,
+        old: Option<&Manifest>,
+        new: &Manifest,
+        verify: Option<usize>,
+    ) -> Self {
         let none = BTreeMap::new();
         let before = old.map_or(&none, |m| &m.files);
-        let whole = bundle && old != Some(new);
         let is_there = |path: &str, file: &ManifestFile| {
             before.get(path).is_some_and(|b| b.sum == file.sum)
                 && (bundle || fs::metadata(output.join(path)).is_ok_and(|a| a.len() == file.bytes))
         };
-        let write = (new.files.iter()).filter(|(path, file)| whole || !is_there(path, file));
+        let opened = verify
+            .filter(|_| bundle)
+            .and_then(|_| Bundle::open(output).ok());
+        let is_whole = |path: &str, file: &ManifestFile| {
+            let content = match &opened {
+                Some(bundle) => (AssetPath::parse(path).ok()).and_then(|p| bundle.read(&p).ok()),
+                None => fs::read(output.join(path)).ok(),
+            };
+            content.is_some_and(|content| hash(&content) == file.sum)
+        };
+        let all: Vec<_> = new.files.iter().collect();
+        let threads = verify.unwrap_or(1);
+        let fine = crate::at_once(&all, threads, |_, (path, file)| {
+            is_there(path, file) && (verify.is_none() || is_whole(path, file))
+        });
+        // A bundle is written as a whole.
+        let whole = bundle && (old != Some(new) || fine.contains(&false));
+        let write = all.iter().zip(fine).filter(|(_, fine)| whole || !fine);
         let remove = before.keys().filter(|path| !new.files.contains_key(*path));
         Self {
-            write: write.map(|(path, _)| path.clone()).collect(),
+            write: write.map(|((path, _), _)| (*path).clone()).collect(),
             remove: remove.cloned().collect(),
         }
     }

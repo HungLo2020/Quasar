@@ -39,10 +39,11 @@ fn shortest_costs(edges: &Edges) -> [[f64; N]; N] {
     for from in 0..N {
         costs[from][from] = 0.0;
         for to in 0..N {
-            if let Some(cost) = edges[from][to] {
-                if cost.is_finite() && cost >= 0.0 {
-                    costs[from][to] = costs[from][to].min(f64::from(cost));
-                }
+            if let Some(cost) = edges[from][to]
+                && cost.is_finite()
+                && cost >= 0.0
+            {
+                costs[from][to] = costs[from][to].min(f64::from(cost));
             }
         }
     }

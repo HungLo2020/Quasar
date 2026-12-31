@@ -20,8 +20,12 @@ pub type OnFile<'a> = &'a (dyn Fn(usize, usize, &str) + Sync);
 pub struct CookOptions<'a> {
     /// The most files at once. 0 is one for each processor of the computer.
     pub threads: usize,
-    /// Make everything again.
+    /// Make everything again, and write what of the output isn't the same.
     pub rebuild: bool,
+    /// Read the whole output, to find files that something else has changed.
+    /// Otherwise only those are found that are missing or have another
+    /// length. `rebuild` does it, too.
+    pub verify: bool,
     /// Ship files with mistakes as they are, instead of making no output.
     pub lenient: bool,
     /// Only find out what there is to do.
@@ -72,6 +76,9 @@ pub struct CookReport {
     pub written: Vec<String>,
     /// Files of the output that went.
     pub removed: Vec<String>,
+    /// Whether [`MANIFEST`](crate::MANIFEST) in the output changed, or would in
+    /// a dry run. It can be the only thing: the same files for another target.
+    pub list_written: bool,
     pub took: Duration,
 }
 
@@ -89,6 +96,7 @@ impl CookReport {
             && self.failed().next().is_none()
             && self.written.is_empty()
             && self.removed.is_empty()
+            && !self.list_written
     }
     /// The bytes of the sources, and of what ships.
     pub fn bytes(&self) -> (u64, u64) {
@@ -329,18 +337,22 @@ impl Cooker {
         }
 
         let old = Manifest::read(&output);
-        let changes = Changes::new(&output, settings.is_bundle(), old.as_ref(), &manifest);
+        let verify = (options.verify || options.rebuild).then_some(threads);
+        let bundle = settings.is_bundle();
+        let changes = Changes::new(&output, bundle, old.as_ref(), &manifest, verify);
         let clashes = (report.failed()).any(|f| !options.lenient || f.outputs.is_empty());
+        let has_new_list = old.as_ref() != Some(&manifest);
         if options.dry_run {
             let more = report.written.clone();
             let gone = changes.remove.iter().filter(|p| !more.contains(p));
             report.removed = gone.cloned().collect();
             report.written.extend(changes.write);
             report.written.sort();
+            report.list_written = has_new_list;
             report.took = start.elapsed();
             return Ok(report);
         }
-        if !clashes && !options.only_check && (!changes.is_empty() || old.is_none()) {
+        if !clashes && !options.only_check && (!changes.is_empty() || has_new_list) {
             let content = |path: &str| match from.get(path) {
                 Some(Place::Source) => files.read(path).map_err(|e| e.to_string()),
                 Some(Place::Cache) => {
@@ -365,6 +377,7 @@ impl Cooker {
                 )?;
             }
             (report.written, report.removed) = (changes.write, changes.remove);
+            report.list_written = has_new_list;
         }
         let prefix = format!("{}:", settings.target.name());
         let known = hashes.known();

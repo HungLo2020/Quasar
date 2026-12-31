@@ -614,6 +614,79 @@ fn waiting_for_an_exhausted_handle_is_not_a_deadlock() {
     assert_eq!(handle.try_take().map(Result::unwrap), Some(1));
     assert!(handle.try_take().is_none());
     assert!(handle.wait_timeout(Duration::from_millis(1)).is_none());
+    assert!(handle.wait().is_err());
+}
+
+/// The job stays queued until every short wait has answered, so an answer
+/// that needs the job never comes.
+#[test]
+fn a_short_wait_ends_while_another_thread_waits_for_the_same_job() {
+    for cancel in [false, true] {
+        let pool = JobPool::manual();
+        let handle = pool.spawn(|_| infallible(7_u8)).unwrap();
+        let (tell, answers) = mpsc::channel();
+        let (early, long) = thread::scope(|scope| {
+            let long: Vec<_> = (0..2)
+                .map(|_| {
+                    let handle = &handle;
+                    scope.spawn(move || handle.wait())
+                })
+                .collect();
+            // Long enough for both to be waiting; the test holds either way.
+            thread::sleep(Duration::from_millis(50));
+            for timeout in [0, 1, 20] {
+                let (handle, tell) = (&handle, tell.clone());
+                scope.spawn(move || {
+                    let answer = handle.wait_timeout(Duration::from_millis(timeout));
+                    tell.send(answer.is_none()).unwrap();
+                });
+            }
+            let early: Vec<_> = (0..3)
+                .map(|_| answers.recv_timeout(Duration::from_secs(10)))
+                .collect();
+            if cancel {
+                handle.cancel();
+            } else {
+                pool.run_all();
+            }
+            let long: Vec<_> = long.into_iter().map(|t| t.join().unwrap()).collect();
+            (early, long)
+        });
+        assert_eq!(early, [Ok(true); 3], "a short wait waited for the job");
+        // One of the two gets the result, the other one learns that.
+        let kinds = |kind| {
+            let is = |r: &&Result<u8, JobError>| r.as_ref().is_err_and(|e| e.kind() == kind);
+            long.iter().filter(is).count()
+        };
+        let got = long.iter().filter(|r| matches!(r, Ok(7))).count();
+        assert_eq!(got, usize::from(!cancel));
+        assert_eq!(kinds(JobErrorKind::Cancelled), usize::from(cancel));
+        assert_eq!(kinds(JobErrorKind::Internal), 1);
+        let text = |r: &Result<u8, JobError>| r.as_ref().map_err(ToString::to_string).err();
+        assert!(
+            long.iter()
+                .filter_map(text)
+                .any(|e| e.contains("already been taken")),
+            "{long:?}"
+        );
+        assert!(handle.wait_timeout(Duration::MAX).is_none());
+    }
+}
+
+#[test]
+fn a_waiter_with_time_left_gets_the_result() {
+    let pool = JobPool::manual();
+    let handle = pool.spawn(|_| infallible(7_u8)).unwrap();
+    thread::scope(|scope| {
+        let waits = [Duration::from_secs(60), Duration::MAX].map(|time| {
+            let handle = &handle;
+            scope.spawn(move || handle.wait_timeout(time))
+        });
+        pool.run_all();
+        let got = waits.map(|wait| wait.join().unwrap());
+        assert_eq!(got.iter().filter(|r| matches!(r, Some(Ok(7)))).count(), 1);
+        assert_eq!(got.iter().filter(|r| r.is_none()).count(), 1);
+    });
 }
 
 #[cfg(feature = "diagnostics")]

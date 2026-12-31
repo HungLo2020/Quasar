@@ -147,7 +147,7 @@ environment over the file, and the file over the defaults. Values set with
 
 - Files are TOML or JSON, chosen by their ending. A table `[server]` with `port = 7777`
   becomes the key `server.port`. `load_file` fails if the file is missing, and
-  `load_file_if_exists` doesn't.
+  `load_file_if_exists` doesn't. A file with a mistake in it changes no setting.
 - `config.deserialize::<T>()` fills a struct. Lists are kept as text in a `Config`; for a
   file with lists or nested records, read it directly with `load_file_typed::<T>(path)`.
 - With the `storage` feature of `quasar-config`, `save_file_typed(path, &value)` writes a

@@ -152,6 +152,38 @@ fn a_change_to_one_is_applied_to_all_or_unpacked() {
     assert_eq!(lids, [json!(4.0)]);
 }
 
+/// Someone made a list in the prefab shorter: what a scene set in it is not
+/// thrown away without a word.
+#[test]
+fn a_change_that_no_longer_fits_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = editor(dir.path());
+    run(&mut e, "prefab.save", json!({"id": "crate"}));
+    let set = |key: &str| json!({"op": "set_override", "id": "crate", "key": key, "value": 4.0});
+    let past = refused(&mut e, "edit", set("lid:Transform.translation.7"));
+    assert!(past.contains("lid:Transform.translation.7"), "{past}");
+    let key = "lid:Transform.translation.2";
+    run(&mut e, "edit", set(key));
+    run(&mut e, "scene.save", json!({}));
+    let file = dir.path().join("prefabs/crate.scene.json");
+    let mut prefab =
+        quasar_scene::Scene::from_text(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(prefab.set("lid:Transform.translation", json!([0.0, 1.0])));
+    let changed = prefab.to_text();
+    std::fs::write(&file, &changed).unwrap();
+    for action in ["prefab.unpack", "prefab.apply"] {
+        let ids = match action {
+            "prefab.apply" => json!({"id": "crate"}),
+            _ => json!({"ids": ["crate"]}),
+        };
+        let why = refused(&mut e, action, ids);
+        assert!(why.contains("don't fit") && why.contains(key), "{why}");
+        let instance = e.scene().node("crate").unwrap().instance.clone();
+        assert_eq!(instance.unwrap().overrides[key], json!(4.0));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), changed);
+    }
+}
+
 #[test]
 fn a_prefab_is_opened_and_closed_again() {
     let dir = tempfile::tempdir().unwrap();

@@ -254,6 +254,114 @@ fn mistakes_leave_the_output_as_it_was() {
     assert_eq!(report.failed().count(), 1);
 }
 
+/// The same files for another target, or by another version of a processor:
+/// only the list of the output says so.
+#[test]
+fn a_list_that_changes_alone_is_written() {
+    struct Copy<const V: u32>;
+    impl<const V: u32> Processor for Copy<V> {
+        type Settings = ShoutSettings;
+        const NAME: &'static str = "copy";
+        const VERSION: u32 = V;
+        fn takes(&self, path: &AssetPath) -> bool {
+            path.as_str().ends_with(".dat")
+        }
+        fn process(&self, job: &mut Job<'_>, _: &ShoutSettings) -> Result<(), String> {
+            job.put(job.text()?.to_owned());
+            Ok(())
+        }
+    }
+    let one = Cooker::empty().with(Copy::<1>);
+    let two = Cooker::empty().with(Copy::<2>);
+    for files in [&[][..], &[("assets/raw.bin", "raw"), ("assets/a.dat", "a")]] {
+        for output in ["cooked", "game.qbundle"] {
+            let project = project(files);
+            let mut settings = CookSettings::new(project.path());
+            settings.output = output.into();
+            let list = |settings: &CookSettings| {
+                Manifest::read(&project.path().join(&settings.output)).unwrap()
+            };
+            let dry = CookOptions {
+                dry_run: true,
+                ..Default::default()
+            };
+            let now = CookOptions::default();
+            assert!(
+                !one.cook(&settings, &dry).unwrap().is_current(),
+                "nothing there"
+            );
+            one.cook(&settings, &now).unwrap();
+            assert!(one.cook(&settings, &dry).unwrap().is_current());
+
+            let mut other = settings.clone();
+            other.target = Target::Any;
+            for (cooker, settings) in [(&one, &other), (&two, &other)] {
+                let before = list(settings);
+                let mut fresh = settings.clone();
+                fresh.output = "fresh".into();
+                fs::remove_dir_all(project.path().join("fresh")).ok();
+                cooker.cook(&fresh, &now).unwrap();
+                let wanted = list(&fresh);
+                if wanted == before {
+                    assert!(files.is_empty(), "nothing is made by a processor");
+                    continue;
+                }
+                let report = cooker.cook(settings, &dry).unwrap();
+                assert!(report.list_written && !report.is_current());
+                assert!(before == list(settings), "it only looks");
+                let report = cooker.cook(settings, &now).unwrap();
+                assert!(report.list_written);
+                // A bundle is one file, so all of it is written.
+                let written = if output == "cooked" { 0 } else { files.len() };
+                assert_eq!(report.written.len(), written);
+                assert!(wanted == list(settings));
+                assert!(cooker.cook(settings, &dry).unwrap().is_current());
+            }
+        }
+    }
+}
+
+/// Something wrote over files of the output, without changing their length.
+#[test]
+fn damage_of_the_same_length_is_found_when_asked() {
+    // `a.txt` is made by a processor, `b.bin` is copied.
+    let project = project(&[("assets/a.txt", "one"), ("assets/b.bin", "two")]);
+    cook(&project);
+    let folder = project.path().join("cooked");
+    let good = all(&folder);
+    let run = |flag: &str| {
+        let project = project.path().display().to_string();
+        let args = ["--quiet", "--project", &project, flag];
+        quasar_cook::cli(&cooker(), args.map(str::to_owned).into_iter())
+            == std::process::ExitCode::SUCCESS
+    };
+    let cache = || all(&project.path().join(".quasar/cook/made"));
+    for flag in ["--verify", "--rebuild"] {
+        for (damaged, content) in [("a.txt", "XXX"), ("b.bin", "XXX"), ("a.txt", "longer")] {
+            assert!(run("--check"), "nothing is wrong yet");
+            put(&project, &format!("cooked/{damaged}"), content);
+            let (bad, made) = (all(&folder), cache());
+            assert!(!run("--check"), "{damaged}");
+            assert!(bad == all(&folder) && made == cache(), "it only looks");
+            assert!(run(flag));
+            assert!(good == all(&folder), "{flag} {damaged}");
+        }
+    }
+    fs::remove_file(folder.join("b.bin")).unwrap();
+    assert!(!run("--check"));
+    assert_eq!(cook(&project).written, ["b.bin"]);
+    // Only the damaged file is written.
+    put(&project, "cooked/a.txt", "XXX");
+    assert!(cook(&project).written.is_empty(), "the quick look");
+    let verify = CookOptions {
+        verify: true,
+        ..Default::default()
+    };
+    assert_eq!(cook_with(&project, &verify).unwrap().written, ["a.txt"]);
+    assert!(cook_with(&project, &verify).unwrap().written.is_empty());
+    assert!(good == all(&folder));
+}
+
 #[test]
 fn damage_and_interruptions_heal() {
     let project = project(&[("assets/a.txt", "one"), ("assets/b.txt", "two")]);
@@ -363,5 +471,18 @@ fn a_bundle_has_the_same_files_as_the_folder() {
     cook(&project);
     put(&project, "assets/a.txt", "one");
     cook(&project);
+    assert!(before == fs::read(project.path().join("game.qbundle")).unwrap());
+
+    // Damaged, it is made again as a whole when asked to look.
+    let mut damaged = before.clone();
+    let at = damaged.windows(3).position(|w| w == b"ONE").unwrap();
+    damaged[at] = b'X';
+    put(&project, "game.qbundle", &damaged);
+    assert!(cook(&project).written.is_empty());
+    let verify = CookOptions {
+        verify: true,
+        ..Default::default()
+    };
+    assert!(!cook_with(&project, &verify).unwrap().written.is_empty());
     assert!(before == fs::read(project.path().join("game.qbundle")).unwrap());
 }

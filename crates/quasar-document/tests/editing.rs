@@ -230,6 +230,86 @@ fn finding_and_replacing() {
     assert_eq!(text(&e), "turn spin SPIN spinner");
 }
 
+fn find_regex(pattern: &str, replace: &str) -> FindState {
+    FindState {
+        search: Search {
+            regex: true,
+            ..Search::new(pattern)
+        },
+        replace: replace.into(),
+    }
+}
+
+#[test]
+fn replacing_one_match_does_not_depend_on_how_many_there_are() {
+    // All of them together would insert more than 16 MiB from 16,385 on.
+    for (count, groups) in [(16_384, false), (16_385, false), (16_385, true)] {
+        let source = "a ".repeat(count);
+        let find = match groups {
+            true => find_regex("(a)", &format!("${{1}}{}", "x".repeat(1023))),
+            false => FindState {
+                search: Search::new("a"),
+                replace: "x".repeat(1024),
+            },
+        };
+        let new = match groups {
+            true => format!("a{}", "x".repeat(1023)),
+            false => find.replace.clone(),
+        };
+        let mut e = editor(&source);
+        e.find(&find.search, false);
+        assert!(e.replace_one(&find));
+        assert_eq!(text(&e), format!("{new}{}", &source[1..]));
+        assert_eq!(e.primary().range(), 1025..1026);
+        e.run(TextCommand::Undo);
+        assert_eq!(text(&e), source);
+        // Replacing all still has its limit, and changes nothing past it.
+        let all = e.replace_all(&find);
+        assert_eq!(all, if count == 16_384 { count } else { 0 });
+        assert_eq!(text(&e) == source, count > 16_384);
+    }
+}
+
+#[test]
+fn only_a_selected_match_is_replaced() {
+    let cases = [
+        // pattern, replacement, text, selection, result
+        (
+            r"^(\w+) (\w+)$",
+            "$2 $1",
+            "one two\nthree four",
+            8..18,
+            "one two\nfour three",
+        ),
+        (r"\bcat\b", "dog", "concat cat", 3..6, "concat cat"),
+        (r"\bcat\b", "dog", "concat cat", 7..10, "concat dog"),
+        (r"é+", "e", "caféé", 3..7, "cafe"),
+        (r"é+", "e", "caféé", 3..5, "caféé"),
+        (r"a*", "b", "xaa", 0..0, "xaa"),
+        (r"a*", "b", "xaa", 1..3, "xb"),
+        (r"a(?-u:$)", "b", "a a", 0..1, "a a"),
+    ];
+    for (pattern, replace, before, range, after) in cases {
+        let mut e = editor(before);
+        e.set_selections(vec![Selection::of(range.clone())]);
+        let replaced = e.replace_one(&find_regex(pattern, replace));
+        assert_eq!(text(&e), after, "{pattern} at {range:?}");
+        assert_eq!(replaced, before != after, "{pattern} at {range:?}");
+    }
+}
+
+#[test]
+fn a_match_that_cannot_be_replaced_stays_selected() {
+    let mut e = editor("a a");
+    let find = FindState {
+        search: Search::new("a"),
+        replace: "x".repeat(16 * 1024 * 1024 + 1),
+    };
+    e.find(&find.search, false);
+    assert!(!e.replace_one(&find));
+    assert_eq!((e.primary().range(), text(&e)), (0..1, "a a".to_owned()));
+}
+
 #[test]
 fn commands_are_plain_json() {
     let json = r#"[{"op":"go_to_line","line":2},{"op":"type","text":"x"},

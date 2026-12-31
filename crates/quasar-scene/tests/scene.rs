@@ -261,10 +261,125 @@ fn nested_prefab_overrides_reach_through_instances() {
     // Written into the scene that is instanced, they are the same.
     let mut stack = a.scenes["stack.scene.json"].clone();
     let overrides = &root.node("pile").unwrap().instance.as_ref().unwrap();
-    stack.apply_overrides(&overrides.overrides);
+    stack.apply_overrides(&overrides.overrides).unwrap();
     let nodes = stack.flatten(&a).unwrap();
     let inside = nodes.iter().find(|n| n.path == "bottom/box").unwrap();
     assert_eq!(&inside.components["Health"], health);
+}
+
+/// A level with one crate, whose lid is at [0, 1, 0], and these overrides.
+fn one_crate(overrides: &[(&str, serde_json::Value)]) -> Scene {
+    let place = |mut n: NodeBuilder| {
+        n = n.instance("prefabs/crate.scene.json");
+        for (key, value) in overrides {
+            n = n.override_value(key, value.clone());
+        }
+        n
+    };
+    Scene::builder("root").node("one", place).build()
+}
+
+fn bad(node: &str, key: &str) -> Problem {
+    Problem::BadOverride {
+        node: node.into(),
+        key: key.into(),
+    }
+}
+
+fn problems<T: std::fmt::Debug>(result: Result<T, SceneError>) -> Vec<Problem> {
+    match result {
+        Err(SceneError::Invalid(problems)) => problems,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn overrides_that_cannot_be_written_are_problems() {
+    let a = assets();
+    for field in ["7", "x", "-1", "1.x"] {
+        let key = format!("lid:Transform.translation.{field}");
+        let scene = one_crate(&[(&key, json!(99)), ("lid:Transform.scale", json!(2))]);
+        let expected = [bad("one", &key)];
+        assert_eq!(problems(scene.validate(&a)), expected);
+        assert_eq!(problems(scene.flatten(&a)), expected);
+        // Written into the prefab: all of them or none.
+        let mut prefab = crate_prefab();
+        let all = &scene.nodes[0].instance.as_ref().unwrap().overrides;
+        let failed = problems(prefab.apply_overrides(all));
+        assert_eq!(failed, [bad("lid", &key)]);
+        assert_eq!(prefab, crate_prefab());
+    }
+    let mut prefab = crate_prefab();
+    let nowhere = [("gone:Health".to_owned(), json!(1))].into();
+    let failed = problems(prefab.apply_overrides(&nowhere));
+    assert_eq!(failed, [bad("gone", "gone:Health")]);
+}
+
+#[test]
+fn an_override_may_change_the_shape_that_others_write_to() {
+    let a = assets();
+    let lid = |scene: &Scene| {
+        scene.validate(&a).unwrap();
+        let nodes = scene.flatten(&a).unwrap();
+        let lid = nodes.into_iter().find(|n| n.path == "one/lid").unwrap();
+        lid.components["Transform"].clone()
+    };
+    let scene = one_crate(&[
+        ("lid:Transform.translation.1", json!(99)),
+        ("lid:Transform.new.key", json!("made")),
+    ]);
+    let made = json!({"translation": [0, 99, 0], "new": {"key": "made"}});
+    assert_eq!(lid(&scene), made);
+    let scene = one_crate(&[
+        ("lid:Transform", json!({"translation": {"x": 1}})),
+        ("lid:Transform.translation.up.y", json!(2)),
+    ]);
+    let made = json!({"translation": {"x": 1, "up": {"y": 2}}});
+    assert_eq!(lid(&scene), made);
+    // And the other way around: what was a list is a number now.
+    let scene = one_crate(&[
+        ("lid:Transform", json!({"translation": 5})),
+        ("lid:Transform.translation.1", json!(2)),
+    ]);
+    let key = "lid:Transform.translation.1";
+    assert_eq!(problems(scene.validate(&a)), [bad("one", key)]);
+}
+
+#[test]
+fn problems_of_nested_overrides_name_the_scene_that_has_them() {
+    let mut a = assets();
+    let seven = "lid:Transform.translation.7";
+    let mut stack = one_crate(&[(seven, json!(1))]);
+    a.scenes.insert("stack.scene.json".into(), stack.clone());
+    let root = |overrides: &[(&str, serde_json::Value)]| {
+        let mut scene = one_crate(overrides);
+        scene.nodes[0].id = "pile".into();
+        scene.nodes[0].instance.as_mut().unwrap().scene = "stack.scene.json".into();
+        scene
+    };
+    // The one inside is at fault, unless the outer scene writes over it.
+    assert_eq!(problems(root(&[]).validate(&a)), [bad("pile/one", seven)]);
+    let whole = json!({"translation": [3, 3, 3]});
+    let scene = root(&[("one/lid:Transform", whole.clone())]);
+    scene.validate(&a).unwrap();
+    let nodes = scene.flatten(&a).unwrap();
+    let find = |nodes: &[FlatNode], path: &str| {
+        let node = nodes.iter().find(|n| n.path == path).unwrap();
+        node.components["Transform"].clone()
+    };
+    assert_eq!(find(&nodes, "pile/one/lid"), whole);
+    // Unpacked, it is the same.
+    let own = &scene.nodes[0].instance.as_ref().unwrap().overrides;
+    stack.apply_overrides(own).unwrap();
+    let nodes = stack.flatten(&a).unwrap();
+    assert_eq!(find(&nodes, "one/lid"), whole);
+
+    a.scenes.insert("stack.scene.json".into(), one_crate(&[]));
+    let key = format!("one/{seven}");
+    assert_eq!(
+        problems(root(&[(&key, json!(1))]).flatten(&a)),
+        [bad("pile", &key)]
+    );
 }
 
 #[test]

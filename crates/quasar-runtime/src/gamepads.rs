@@ -91,9 +91,7 @@ mod native {
 
         /// Plays the vibration the frame's systems asked for.
         pub(crate) fn vibrate(&mut self, world: &mut World) {
-            if let Some((id, vibration)) = self.pads.vibration(world) {
-                self.native.vibrate(id, vibration);
-            }
+            (self.pads).vibrate(world, |id, vibration| self.native.vibrate(id, vibration));
         }
     }
 
@@ -109,6 +107,9 @@ mod native {
         latest: Option<GamepadId>,
         /// The player's hands are on it, and the window has focus.
         in_use: bool,
+        /// The controller that was last made to vibrate, which is not always
+        /// `latest`. It may have ended by itself.
+        shaking: Option<GamepadId>,
     }
 
     impl Pads {
@@ -164,13 +165,33 @@ mod native {
             self.latest = last.or_else(|| self.hub.devices().iter().next().map(|info| info.id));
         }
 
-        /// The vibration asked for, and the controller to play it on.
-        fn vibration(&self, world: &mut World) -> Option<(GamepadId, Vibration)> {
-            let vibration = world.resource_mut::<Gamepads>().take_vibration()?;
+        /// Plays the vibration asked for with `play`, which says whether the
+        /// controller can. At most one controller vibrates.
+        fn vibrate(
+            &mut self,
+            world: &mut World,
+            mut play: impl FnMut(GamepadId, Vibration) -> bool,
+        ) {
+            // An unplugged one has stopped, and may come back as the same.
+            let connected = |id: &GamepadId| self.hub.devices().iter().any(|info| info.id == *id);
+            self.shaking = self.shaking.filter(connected);
+            let Some(vibration) = world.resource_mut::<Gamepads>().take_vibration() else {
+                return;
+            };
             // One that runs can always be ended.
-            (self.in_use || vibration == Vibration::STOP)
-                .then_some(self.latest)?
-                .map(|id| (id, vibration))
+            if vibration == Vibration::STOP {
+                if let Some(id) = self.shaking.take() {
+                    play(id, Vibration::STOP);
+                }
+                return;
+            }
+            let Some(id) = self.latest.filter(|_| self.in_use) else {
+                return;
+            };
+            if let Some(other) = self.shaking.take().filter(|other| *other != id) {
+                play(other, Vibration::STOP);
+            }
+            self.shaking = play(id, vibration).then_some(id);
         }
     }
 
@@ -226,10 +247,40 @@ mod native {
                 self.pads.seat(world);
                 self.pads.merge(world);
                 world.resource_mut::<Gamepads>().vibrate(SHAKE);
-                let (id, vibration) = self.pads.vibration(world)?;
-                assert_eq!(vibration, SHAKE);
-                assert_eq!(world.resource_mut::<Gamepads>().take_vibration(), None);
+                let played = self.vibrate(None);
+                assert_eq!(self.gamepads().take_vibration(), None);
+                let id = played.last()?.0;
+                assert_eq!(played.last(), Some(&(id, SHAKE)));
                 Some(id)
+            }
+
+            fn gamepads(&mut self) -> Mut<'_, Gamepads> {
+                self.app.world_mut().resource_mut::<Gamepads>()
+            }
+
+            /// What the controllers are told; `broken` can't vibrate.
+            fn vibrate(&mut self, broken: Option<GamepadId>) -> Vec<(GamepadId, Vibration)> {
+                let mut played = Vec::new();
+                self.pads.vibrate(self.app.world_mut(), |id, vibration| {
+                    played.push((id, vibration));
+                    Some(id) != broken
+                });
+                played
+            }
+
+            fn stop(&mut self) -> Vec<(GamepadId, Vibration)> {
+                self.gamepads().vibrate(Vibration::STOP);
+                self.vibrate(None)
+            }
+
+            /// One frame in which no system asks for anything.
+            fn quiet_frame(&mut self) {
+                let world = self.app.world_mut();
+                world.resource_mut::<Input>().0.capture(&self.window, 0);
+                self.window.consume_edges();
+                self.pads.seat(world);
+                self.pads.merge(world);
+                assert_eq!(self.vibrate(None), []);
             }
 
             fn input(&self) -> &FrameInput {
@@ -271,6 +322,53 @@ mod native {
         }
 
         #[test]
+        fn only_the_controller_that_vibrates_is_stopped() {
+            let mut game = Game::new();
+            let (one, two) = (game.plug_in("one"), game.plug_in("two"));
+            let stop = |id| (id, Vibration::STOP);
+            let press = |game: &mut Game, id| {
+                game.pads.hub.button(id, GamepadButton::South, false);
+                game.pads.hub.button(id, GamepadButton::South, true);
+            };
+            press(&mut game, one);
+            assert_eq!(game.frame(), Some(one));
+            press(&mut game, two);
+            game.quiet_frame();
+            assert_eq!(game.stop(), [stop(one)]);
+
+            // A new one elsewhere ends the old one first.
+            press(&mut game, one);
+            assert_eq!(game.frame(), Some(one));
+            press(&mut game, two);
+            game.quiet_frame();
+            game.gamepads().vibrate(SHAKE);
+            assert_eq!(game.vibrate(None), [stop(one), (two, SHAKE)]);
+            assert_eq!(game.stop(), [stop(two)]);
+
+            // Also where the new one can't vibrate.
+            press(&mut game, one);
+            assert_eq!(game.frame(), Some(one));
+            press(&mut game, two);
+            game.quiet_frame();
+            game.gamepads().vibrate(SHAKE);
+            assert_eq!(game.vibrate(Some(two)), [stop(one), (two, SHAKE)]);
+            assert_eq!(game.stop(), []);
+        }
+
+        #[test]
+        fn an_unplugged_controller_is_forgotten() {
+            let mut game = Game::new();
+            let (one, two) = (game.plug_in("one"), game.plug_in("two"));
+            game.pads.hub.button(one, GamepadButton::South, true);
+            assert_eq!(game.frame(), Some(one));
+            game.pads.hub.disconnect(one);
+            game.quiet_frame();
+            let again = game.plug_in("one");
+            game.quiet_frame();
+            assert_eq!(game.stop(), [], "neither {again:?} nor {two:?} vibrates");
+        }
+
+        #[test]
         fn it_is_still_while_the_player_uses_the_keyboard_or_another_window() {
             let mut game = Game::new();
             let pad = game.plug_in("pad");
@@ -283,12 +381,8 @@ mod native {
             game.window.key(Key::KeyW, true);
             assert_eq!(game.frame(), None);
             assert!(game.input().active_device_changed());
-            game.app
-                .world_mut()
-                .resource_mut::<Gamepads>()
-                .vibrate(Vibration::STOP);
-            let stop = game.pads.vibration(game.app.world_mut());
-            assert_eq!(stop, Some((pad, Vibration::STOP)));
+            assert_eq!(game.stop(), [(pad, Vibration::STOP)]);
+            assert_eq!(game.stop(), [], "it is still already");
 
             game.pads.hub.button(pad, GamepadButton::South, true);
             assert_eq!(game.frame(), Some(pad));

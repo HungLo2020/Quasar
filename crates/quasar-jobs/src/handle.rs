@@ -1,27 +1,17 @@
 use crate::{
     JobError, JobId, JobStatus,
+    ending::{EndingReceiver, Found},
     progress::Control,
-    state::{Ending, Inner},
+    state::Inner,
 };
-use std::{
-    fmt,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, RecvTimeoutError, TryRecvError},
-    },
-    time::Duration,
-};
+use std::{fmt, sync::Arc, time::Duration};
 
 /// Handle for one submitted job. Dropping the handle does not cancel the job.
 pub struct JobHandle<T> {
     pub(crate) inner: Arc<Inner>,
     pub(crate) id: JobId,
-    // Behind a lock so handles are `Sync` (shareable, storable in ECS
-    // resources); only one waiter receives at a time anyway.
-    pub(crate) receiver: Mutex<Receiver<Ending>>,
+    pub(crate) ending: EndingReceiver,
     pub(crate) control: Arc<Control>,
-    pub(crate) taken: AtomicBool,
     pub(crate) _result: std::marker::PhantomData<fn() -> T>,
 }
 impl<T> JobHandle<T> {
@@ -68,18 +58,12 @@ impl<T: Send + 'static> JobHandle<T> {
     }
     /// Blocks until the result is there, whichever thread this is.
     pub(crate) fn receive(&self) -> Result<T, JobError> {
-        if self.taken.load(Ordering::Acquire) {
-            return Err(JobError::internal("job result has already been taken"));
-        }
-        let ending = self
-            .receiver
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .recv()
-            .map_err(|_| JobError::internal("job completion channel disconnected"))?;
-        self.take(ending)
+        self.take(None)
+            .unwrap_or_else(|| Err(JobError::internal("job result has already been taken")))
     }
-    /// Waits at most `timeout`. `None` means the job is still running.
+    /// Waits at most `timeout`, also when other threads wait on the same
+    /// handle. `None` means that the job is still running, or that another
+    /// call has taken its result: only one gets it.
     /// A job of the same pool receives an immediate `NestedBlocking` error
     /// rather than blocking.
     pub fn wait_timeout(&self, timeout: Duration) -> Option<Result<T, JobError>> {
@@ -90,47 +74,28 @@ impl<T: Send + 'static> JobHandle<T> {
                 ))
             }));
         }
-        if self.taken.load(Ordering::Acquire) {
-            return None;
-        }
-        let receiver = self
-            .receiver
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        match receiver.recv_timeout(timeout) {
-            Ok(ending) => Some(self.take(ending)),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => Some(Err(JobError::internal(
-                "job completion channel disconnected",
-            ))),
-        }
-    }
-    fn take(&self, (status, outcome): Ending) -> Result<T, JobError> {
-        self.taken.store(true, Ordering::Release);
-        // The pool sets this only after sending; whoever has the result must
-        // not see a job that still runs.
-        self.control.set_status(status);
-        outcome?
-            .downcast::<T>()
-            .map(|value| *value)
-            .map_err(|_| JobError::internal("job result type mismatch"))
+        self.take(Some(timeout))
     }
     /// Non-blocking completion check.
     pub fn try_take(&self) -> Option<Result<T, JobError>> {
-        if self.taken.load(Ordering::Acquire) {
-            return None;
-        }
-        // Another thread is waiting on this handle: it will take the result.
-        let Ok(receiver) = self.receiver.try_lock() else {
-            return None;
+        self.take(Some(Duration::ZERO))
+    }
+    /// `None` when the time is over or the result was taken before.
+    fn take(&self, timeout: Option<Duration>) -> Option<Result<T, JobError>> {
+        let (status, outcome) = match self.ending.take(timeout) {
+            Found::Ending(ending) => ending,
+            Found::Pending | Found::Taken => return None,
+            Found::Lost => return Some(Err(JobError::internal("job ended without a result"))),
         };
-        match receiver.try_recv() {
-            Ok(ending) => Some(self.take(ending)),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err(JobError::internal(
-                "job completion channel disconnected",
-            ))),
-        }
+        // The pool sets this only after sending; whoever has the result must
+        // not see a job that still runs.
+        self.control.set_status(status);
+        Some(outcome.and_then(|value| {
+            value
+                .downcast::<T>()
+                .map(|value| *value)
+                .map_err(|_| JobError::internal("job result type mismatch"))
+        }))
     }
 }
 impl<T> fmt::Debug for JobHandle<T> {

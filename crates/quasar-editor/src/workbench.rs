@@ -1916,6 +1916,15 @@ mod tests {
                 );
             }
         }
+        // A file that changed may show in a panel: that is one rebuild.
+        editor.act(EditorAction::Stop { keep: false }).unwrap();
+        bench.prepare(&editor, screen, 1.0, &quasar_ui::MonospaceMeasure);
+        for (revision, rebuilds) in [(0, 0), (1, 1), (1, 0), (2, 1)] {
+            bench.fixed_asset_revision = Some(revision);
+            let before = bench.build_count;
+            bench.prepare(&editor, screen, 1.0, &quasar_ui::MonospaceMeasure);
+            assert_eq!(bench.build_count - before, rebuilds, "draft {revision}");
+        }
     }
 
     /// The window has no powers of its own: every menu item that changes

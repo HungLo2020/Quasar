@@ -501,6 +501,27 @@ impl Config {
         }
         Ok(applied)
     }
+    /// Collects the settings of a file apart, and adds them once all are fine.
+    #[cfg(any(feature = "json", feature = "toml"))]
+    fn load_all(
+        &mut self,
+        flatten: impl FnOnce(&mut Sink<'_>) -> Result<(), ConfigError>,
+    ) -> Result<usize, ConfigError> {
+        let mut file = Self::new();
+        let mut applied = 0;
+        flatten(&mut |key, value| {
+            file.set(key, value, Source::File)?;
+            applied += 1;
+            Ok(())
+        })?;
+        for (key, entry) in file.values {
+            self.put(key, entry)?;
+        }
+        Ok(applied)
+    }
+    /// Loads a JSON document; nested objects are flattened into dotted keys.
+    /// When anything in it is wrong, nothing is loaded and every setting stays
+    /// as it was. That goes for all `load_` functions.
     #[cfg(feature = "json")]
     pub fn load_json_str(&mut self, text: &str) -> Result<usize, ConfigError> {
         let value: serde_json::Value = serde_json::from_str(text)
@@ -511,13 +532,7 @@ impl Config {
                 "configuration root must be a JSON object",
             ));
         };
-        let mut applied = 0;
-        flatten_json("", &serde_json::Value::Object(object), &mut |key, value| {
-            self.set(key, value, Source::File)?;
-            applied += 1;
-            Ok(())
-        })?;
-        Ok(applied)
+        self.load_all(|sink| flatten_json("", &serde_json::Value::Object(object), sink))
     }
     #[cfg(feature = "json")]
     pub fn load_json_file(&mut self, path: impl AsRef<Path>) -> Result<usize, ConfigError> {
@@ -555,13 +570,7 @@ impl Config {
                 "configuration root must be a TOML table",
             ));
         };
-        let mut applied = 0;
-        flatten_toml("", &toml::Value::Table(table), &mut |key, value| {
-            self.set(key, value, Source::File)?;
-            applied += 1;
-            Ok(())
-        })?;
-        Ok(applied)
+        self.load_all(|sink| flatten_toml("", &toml::Value::Table(table), sink))
     }
     #[cfg(feature = "toml")]
     pub fn load_toml_file(&mut self, path: impl AsRef<Path>) -> Result<usize, ConfigError> {
@@ -721,11 +730,7 @@ impl Migration {
 }
 
 #[cfg(feature = "toml")]
-fn flatten_toml(
-    prefix: &str,
-    value: &toml::Value,
-    sink: &mut impl FnMut(&str, ConfigValue) -> Result<(), ConfigError>,
-) -> Result<(), ConfigError> {
+fn flatten_toml(prefix: &str, value: &toml::Value, sink: &mut Sink<'_>) -> Result<(), ConfigError> {
     match value {
         toml::Value::Table(table) => {
             for (key, value) in table {
@@ -751,11 +756,14 @@ fn flatten_toml(
         .at(prefix, Some(Source::File))),
     }
 }
+/// Receives each setting of a file.
+#[cfg(any(feature = "json", feature = "toml"))]
+type Sink<'a> = dyn FnMut(&str, ConfigValue) -> Result<(), ConfigError> + 'a;
 #[cfg(feature = "json")]
 fn flatten_json(
     prefix: &str,
     value: &serde_json::Value,
-    sink: &mut impl FnMut(&str, ConfigValue) -> Result<(), ConfigError>,
+    sink: &mut Sink<'_>,
 ) -> Result<(), ConfigError> {
     match value {
         serde_json::Value::Object(object) => {

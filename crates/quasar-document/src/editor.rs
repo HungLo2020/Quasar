@@ -422,12 +422,13 @@ impl TextEditor {
 
     /// Makes one edit for each cursor, in the cursors' order, and puts each
     /// cursor where its edit says.
-    fn put(&mut self, typed: Vec<Typed>, kind: EditKind) {
+    /// Returns whether it did.
+    fn put(&mut self, typed: Vec<Typed>, kind: EditKind) -> bool {
         let typed = join_overlaps(typed);
         let edits: Vec<Edit> = typed.iter().map(|t| t.edit.clone()).collect();
         // Refused only when the text would pass 1 GiB: nothing changes.
         let Ok(placed) = self.document.apply(&edits, &self.selections, kind) else {
-            return;
+            return false;
         };
         self.selections = typed
             .iter()
@@ -442,6 +443,7 @@ impl TextEditor {
             .collect();
         merge_selections(&mut self.selections);
         self.document.set_selections_after(&self.selections);
+        true
     }
 
     /// Makes edits that are not at the cursors, which stay with their text.
@@ -957,19 +959,23 @@ impl TextEditor {
     }
 
     /// Replaces the selected match and selects the next one. When no match
-    /// is selected, only selects the next. Returns whether it replaced.
+    /// is selected, only selects the next. Returns whether it replaced. A
+    /// match whose replacement is too large (over 16 MiB) stays selected.
     pub fn replace_one(&mut self, find: &FindState) -> bool {
         let r = self.primary().range();
-        let edits = find
-            .search
-            .replacements(self.document.rope(), 0..self.document.len(), &find.replace)
-            .unwrap_or_default();
-        let edit = edits.into_iter().find(|e| e.range == r);
+        let rope = self.document.rope();
+        let Ok(edit) = find.search.replacement(rope, r, &find.replace) else {
+            return false;
+        };
         let replaced = edit.is_some();
         if let Some(edit) = edit {
-            self.selections = vec![self.primary()];
+            let one = vec![self.primary()];
+            let before = std::mem::replace(&mut self.selections, one);
             let typed = Typed::plain(edit.range, &edit.text);
-            self.put(vec![typed], EditKind::Other);
+            if !self.put(vec![typed], EditKind::Other) {
+                self.selections = before;
+                return false;
+            }
         }
         self.find(&find.search, false);
         replaced

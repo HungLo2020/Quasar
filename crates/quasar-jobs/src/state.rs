@@ -3,7 +3,7 @@ use quasar_diagnostics::{Diagnostics, Field, Level};
 
 use crate::{
     JobContext, JobError, JobErrorKind, JobId, JobMetrics, JobPoolConfig, JobPriority, JobStatus,
-    progress::Control,
+    ending::EndingSender, progress::Control,
 };
 use std::{
     any::Any,
@@ -11,7 +11,7 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, VecDeque},
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, Condvar, Mutex, MutexGuard, mpsc::SyncSender},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
     thread,
 };
 
@@ -342,14 +342,14 @@ pub(crate) struct Job {
     pub(crate) status: JobStatus,
     pub(crate) control: Arc<Control>,
     pub(crate) task: Option<Task>,
-    pub(crate) completion: SyncSender<Ending>,
+    pub(crate) completion: EndingSender,
 }
 
 /// A job that has ended, with what is left to do about it.
 struct Ended {
     /// Still here if the job never ran.
     task: Option<Task>,
-    completion: SyncSender<Ending>,
+    completion: EndingSender,
     outcome: ErasedOutcome,
     status: JobStatus,
     control: Arc<Control>,

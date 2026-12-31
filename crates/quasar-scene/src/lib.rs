@@ -173,7 +173,9 @@ pub enum Problem {
     },
     /// Prefabs include each other.
     InstanceCycle(Vec<String>),
-    /// An override names no node or component of the instance.
+    /// An override names no node or component of the instance, or a place in
+    /// the component that can't be written: past the end of a list, or inside
+    /// a number or text.
     BadOverride { node: AuthoringId, key: String },
     /// A component name is not known to the caller (see
     /// [`Scene::validate_with`]).
@@ -618,6 +620,7 @@ impl Scene {
             }
         }
         for node in &self.nodes {
+            let before = problems.len();
             for (name, value) in &node.components {
                 if !known(name) {
                     problems.push(Problem::UnknownComponent {
@@ -667,6 +670,13 @@ impl Scene {
                     });
                 }
             }
+            // Whether the rest of a key can be written depends on all levels
+            // together: an outer one may have changed the component's shape.
+            if stack.is_empty() && problems.len() == before && writes_fields(instance, prefabs) {
+                let own = Overrides::of(instance);
+                let _ =
+                    prefab.flatten_into(prefabs, &node.id, None, &own, &mut Vec::new(), problems);
+            }
         }
     }
 
@@ -676,8 +686,14 @@ impl Scene {
         let prefabs = Prefabs::new(assets);
         self.validate_from(&prefabs, &|_| true)?;
         let mut out = Vec::new();
-        self.flatten_into(&prefabs, "", None, &BTreeMap::new(), &mut out)?;
-        Ok(out)
+        let none = Overrides::default();
+        let mut problems = Vec::new();
+        self.flatten_into(&prefabs, "", None, &none, &mut out, &mut problems)?;
+        if problems.is_empty() {
+            Ok(out)
+        } else {
+            Err(SceneError::Invalid(problems))
+        }
     }
 
     fn flatten_into(
@@ -685,8 +701,9 @@ impl Scene {
         prefabs: &Prefabs,
         prefix: &str,
         root_parent: Option<&str>,
-        overrides: &BTreeMap<String, Value>,
+        overrides: &Overrides,
         out: &mut Vec<FlatNode>,
+        problems: &mut Vec<Problem>,
     ) -> Result<(), SceneError> {
         let path = |id: &str| {
             if prefix.is_empty() {
@@ -708,11 +725,12 @@ impl Scene {
             // Overrides from enclosing instances, addressed relative to this
             // document: `id:Component.path`, or deeper `inner/id:...` (handled
             // when the inner instance is expanded).
-            for (key, value) in overrides {
+            for (key, (value, up)) in &overrides.0 {
                 if let Some((target, field)) = key.split_once(':')
                     && target == node.id
+                    && !apply_override(&mut flat.components, field, value.clone())
                 {
-                    apply_override(&mut flat.components, field, value.clone());
+                    problems.push(bad_override(prefix, key, *up));
                 }
             }
             let own_path = flat.path.clone();
@@ -721,14 +739,14 @@ impl Scene {
                 let prefab = prefabs.scene(&instance.scene)?;
                 // Overrides for this instance: its own, then the enclosing
                 // ones addressed through it (outer wins).
-                let mut inner = instance.overrides.clone();
+                let mut inner = Overrides::of(instance);
                 let through = format!("{}/", node.id);
-                for (key, value) in overrides {
+                for (key, (value, up)) in &overrides.0 {
                     if let Some(rest) = key.strip_prefix(&through) {
-                        inner.insert(rest.to_owned(), value.clone());
+                        override_over(&mut inner.0, rest.to_owned(), (value.clone(), up + 1));
                     }
                 }
-                prefab.flatten_into(prefabs, &own_path, Some(&own_path), &inner, out)?;
+                prefab.flatten_into(prefabs, &own_path, Some(&own_path), &inner, out, problems)?;
             }
         }
         Ok(())
@@ -737,29 +755,29 @@ impl Scene {
     /// Writes the overrides an instance of this scene has into the scene
     /// itself: what a node of it is after the instance is unpacked. Those
     /// for a scene inside this one go to that instance.
-    pub fn apply_overrides(&mut self, overrides: &BTreeMap<String, Value>) {
+    ///
+    /// Fails with a [`Problem::BadOverride`] for each one that has no place
+    /// here, and then changes nothing.
+    pub fn apply_overrides(
+        &mut self,
+        overrides: &BTreeMap<String, Value>,
+    ) -> Result<(), SceneError> {
+        let mut nodes = self.nodes.clone();
+        let mut problems = Vec::new();
         for (key, value) in overrides {
-            let Some((target, field)) = key.split_once(':') else {
-                continue;
-            };
-            let (head, rest) = match target.split_once('/') {
-                Some((head, rest)) => (head, Some(rest)),
-                None => (target, None),
-            };
-            let Some(node) = self.nodes.iter_mut().find(|n| n.id == head) else {
-                continue;
-            };
-            match (rest, &mut node.instance) {
-                (None, _) => {
-                    apply_override(&mut node.components, field, value.clone());
-                }
-                (Some(rest), Some(inner)) => {
-                    let key = format!("{rest}:{field}");
-                    inner.overrides.insert(key, value.clone());
-                }
-                (Some(_), None) => {}
+            if !write_override(&mut nodes, key, value) {
+                let target = key.split_once(':').map_or("", |(target, _)| target);
+                problems.push(Problem::BadOverride {
+                    node: target.to_owned(),
+                    key: key.clone(),
+                });
             }
         }
+        if !problems.is_empty() {
+            return Err(SceneError::Invalid(problems));
+        }
+        self.nodes = nodes;
+        Ok(())
     }
 
     /// Nodes with parents before children, otherwise in document order.
@@ -813,6 +831,85 @@ fn apply_override(components: &mut BTreeMap<String, Value>, field: &str, new: Va
     }
     *value = new;
     true
+}
+
+/// Overrides on their way to the nodes they change. With each value, how many
+/// instances further out it was written.
+#[derive(Default)]
+struct Overrides(BTreeMap<String, (Value, usize)>);
+
+impl Overrides {
+    fn of(instance: &Instance) -> Self {
+        let own = instance.overrides.iter();
+        Self(own.map(|(k, v)| (k.clone(), (v.clone(), 0))).collect())
+    }
+}
+
+/// Puts an outer scene's override over those of an instance: it also replaces
+/// the ones inside the value it sets.
+fn override_over<T>(inner: &mut BTreeMap<String, T>, key: String, value: T) {
+    let inside = format!("{key}.");
+    let below = inner.range(inside.clone()..).map(|(k, _)| k);
+    let below: Vec<String> = below
+        .take_while(|k| k.starts_with(&inside))
+        .cloned()
+        .collect();
+    for key in below {
+        inner.remove(&key);
+    }
+    inner.insert(key, value);
+}
+
+/// Names the instance that wrote the override: `up` further out than the one
+/// at `path`.
+fn bad_override(path: &str, key: &str, up: usize) -> Problem {
+    let (mut node, mut key) = (path, key.to_owned());
+    for _ in 0..up {
+        let Some((outer, name)) = node.rsplit_once('/') else {
+            break;
+        };
+        key = format!("{name}/{key}");
+        node = outer;
+    }
+    Problem::BadOverride {
+        node: node.to_owned(),
+        key,
+    }
+}
+
+/// Whether an override here or in a prefab inside writes a part of a
+/// component. Only those can fail where the component exists.
+fn writes_fields(instance: &Instance, prefabs: &Prefabs) -> bool {
+    let field = |key: &String| key.split_once(':').is_some_and(|(_, f)| f.contains('.'));
+    instance.overrides.keys().any(field)
+        || prefabs.scene(&instance.scene).is_ok_and(|prefab| {
+            let mut inside = prefab.nodes.iter().filter_map(|n| n.instance.as_ref());
+            inside.any(|instance| writes_fields(instance, prefabs))
+        })
+}
+
+/// Writes one override of an instance into the nodes of its scene, or into
+/// the instance there that it goes through.
+fn write_override(nodes: &mut [Node], key: &str, value: &Value) -> bool {
+    let Some((target, field)) = key.split_once(':') else {
+        return false;
+    };
+    let (head, rest) = match target.split_once('/') {
+        Some((head, rest)) => (head, Some(rest)),
+        None => (target, None),
+    };
+    let Some(node) = nodes.iter_mut().find(|n| n.id == head) else {
+        return false;
+    };
+    match (rest, &mut node.instance) {
+        (None, _) => apply_override(&mut node.components, field, value.clone()),
+        (Some(rest), Some(inner)) => {
+            let key = format!("{rest}:{field}");
+            override_over(&mut inner.overrides, key, value.clone());
+            true
+        }
+        (Some(_), None) => false,
+    }
 }
 
 /// Whether `child/path:Component.field` names a node (and an existing

@@ -216,9 +216,10 @@ fn hurt(mut gamepads: ResMut<Gamepads>) {
 ```
 
 The strength is from 0 to 1. `Vibration` has separate `strong` (deep rumble) and
-`weak` (fine buzz) motors, and `Vibration::STOP` ends it. A new vibration replaces the
-current one. Nothing happens while the player uses the keyboard or another window, so
-you don't have to check. Use `can_vibrate` to decide whether to show the setting.
+`weak` (fine buzz) motors, and `Vibration::STOP` ends it, also when the player has
+picked up another controller since. A new vibration replaces the current one. Nothing
+happens while the player uses the keyboard or another window, so you don't have to
+check. Use `can_vibrate` to decide whether to show the setting.
 
 Vibration works on Linux and Windows. macOS doesn't support it. The editor's play mode
 doesn't read controllers; run the game itself to test them.

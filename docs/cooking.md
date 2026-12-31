@@ -41,10 +41,16 @@ The second time only what changed is made again; the results of before are in
 |---|---|
 | `quasar-cook` | make the output |
 | `quasar-cook --validate` | only look for mistakes |
-| `quasar-cook --check` | fail unless the output is up to date, and change nothing |
+| `quasar-cook --check` | fail unless the output is up to date and undamaged, and change nothing |
+| `quasar-cook --verify` | also find and repair output files that something else changed |
+| `quasar-cook --rebuild` | make everything again, and repair the output |
 | `quasar-cook --dry-run` | say what would be made, written and removed |
 | `quasar-cook why figures/hero.glb` | say what is done with a file, and which rule says so |
 | `quasar-cook clean` | delete the results of before |
+
+To stay quick, cooking again only looks at which files of the output are there and how
+long they are. `--check`, `--verify` and `--rebuild` read them all, so they also find
+a file with other content of the same length.
 
 If a file has a mistake, the output stays as it was and the exit code is 1.
 `--lenient` ships such files as they are instead. `quasar-cook --help` lists the rest.

@@ -65,7 +65,10 @@ prefab become children of the node that has the `instance`.
 `overrides` changes values in this copy only. A key has the form
 `node:Component.field`. To reach into a prefab inside the prefab, put the path
 in front: `inner/node:Component.field`. The component must already exist in the
-prefab. If both levels override the same value, the outer scene wins.
+prefab. Fields and objects on the way that aren't there yet are made, but a list
+doesn't grow: `box:Transform.translation.7` is a mistake, and the scene doesn't load.
+If both levels override the same value, or the outer one a value around it, the outer
+scene wins.
 
 ### Placing a prefab from code
 
@@ -95,7 +98,7 @@ example with `SceneReady::node("crate-1/box")`.
 
 `Scene::validate` reports every problem in a scene at once: duplicate IDs,
 missing parents, cycles, prefabs that can't be loaded and overrides without a
-target. It also checks that files exist where a component of yours stores a
+target, or with one that can't be written. It also checks that files exist where a component of yours stores a
 reference as `{ "$asset": "path" }`. The built-in components store plain paths,
 which are not checked.
 

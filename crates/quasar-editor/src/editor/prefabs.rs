@@ -137,7 +137,7 @@ impl Editor {
                 for id in &ids {
                     let instance = self.prefab_of(id)?;
                     let mut scene = self.prefab_scene(&instance.scene)?;
-                    scene.apply_overrides(&instance.overrides);
+                    Self::write_changes(&mut scene, id, instance)?;
                     for key in instance.overrides.keys() {
                         commands.push(EditCommand::SetOverride {
                             id: id.clone(),
@@ -160,7 +160,7 @@ impl Editor {
                 let id = self.one(id)?;
                 let instance = self.prefab_of(&id)?.clone();
                 let mut scene = self.prefab_scene(&instance.scene)?;
-                scene.apply_overrides(&instance.overrides);
+                Self::write_changes(&mut scene, &id, &instance)?;
                 let clear = instance
                     .overrides
                     .keys()
@@ -179,6 +179,18 @@ impl Editor {
             }
             _ => unreachable!("only prefab actions come here"),
         }
+    }
+
+    /// Writes what the node `id` changes in its prefab into `scene`, a copy of
+    /// that. Fails when one of the changes has no place there: it would be
+    /// lost.
+    fn write_changes(
+        scene: &mut Scene,
+        id: &str,
+        instance: &quasar_scene::Instance,
+    ) -> Result<(), String> {
+        let written = scene.apply_overrides(&instance.overrides);
+        written.map_err(|e| format!("'{id}' has changes that don't fit its prefab: {e}"))
     }
 
     fn save_if_changed(&mut self) -> Result<(), String> {

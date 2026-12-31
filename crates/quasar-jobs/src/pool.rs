@@ -4,6 +4,7 @@ use quasar_diagnostics::{Diagnostics, Field};
 use crate::{
     JobContext, JobDependency, JobError, JobHandle, JobId, JobPriority, JobStatus,
     background::lower_this_thread,
+    ending,
     progress::Control,
     state::{Inner, Job, State, Task, worker_loop},
 };
@@ -13,8 +14,7 @@ use std::{
     error::Error,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc::sync_channel,
+        atomic::{AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
 };
@@ -238,7 +238,7 @@ impl JobPool {
         E: Error + Send + Sync + 'static,
         F: FnOnce(&JobContext) -> Result<T, E> + Send + 'static,
     {
-        let (sender, receiver) = sync_channel(1);
+        let (sender, ending) = ending::pair();
         let wrapped: Task = Box::new(move |context| {
             task(context)
                 .map(|value| Box::new(value) as Box<dyn Any + Send>)
@@ -329,9 +329,8 @@ impl JobPool {
         Ok(JobHandle {
             inner: Arc::clone(&self.inner),
             id,
-            receiver: Mutex::new(receiver),
+            ending,
             control,
-            taken: AtomicBool::new(false),
             _result: std::marker::PhantomData,
         })
     }

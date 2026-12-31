@@ -14,9 +14,10 @@ quasar-cook clean          remove the cache; the output stays
   --output PATH    a folder, or a file that ends in .qbundle
   --jobs N         the most files at once (default: one for each processor)
   --rebuild        make everything again
+  --verify         read the whole output, and repair files that something changed
   --dry-run        only say what would be done
   --validate       only look for mistakes, and leave the output as it is
-  --check          fail unless the output is up to date, and change nothing
+  --check          fail unless the output is up to date and undamaged; change nothing
   --lenient        ship files with mistakes as they are
   --notes          also list what is worth knowing about each file
   --quiet          print only problems";
@@ -80,7 +81,11 @@ fn run(cooker: &Cooker, mut args: impl Iterator<Item = String>) -> Result<bool, 
             }
             "--rebuild" => options.rebuild = true,
             "--dry-run" => options.dry_run = true,
-            "--check" => (check, options.dry_run) = (true, true),
+            "--verify" => options.verify = true,
+            "--check" => {
+                check = true;
+                (options.dry_run, options.verify) = (true, true);
+            }
             "--validate" => options.only_check = true,
             "--lenient" => options.lenient = true,
             "--notes" => notes = true,
@@ -160,6 +165,9 @@ fn print(report: &CookReport, options: &CookOptions<'_>, notes: bool, quiet: boo
             .removed
             .iter()
             .for_each(|path| println!("  would remove {path}"));
+        if report.list_written {
+            println!("  would write {}", crate::MANIFEST);
+        }
     } else if options.only_check || (failed && !options.lenient) {
         eprintln!("the output stays as it was");
     } else {

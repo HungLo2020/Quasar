@@ -89,6 +89,75 @@ fn malformed_json_and_files_are_non_destructive() {
     );
 }
 
+/// The mistake comes after values that are fine, at the top and deeper down.
+#[cfg(all(feature = "json", feature = "toml"))]
+#[test]
+fn a_file_with_a_mistake_changes_nothing() {
+    let mut config = Config::new();
+    config.set_default("a", 1_u32).unwrap();
+    config.load_json_str(r#"{"b": {"c": "file"}}"#).unwrap();
+    config.set_cli("d", 3_u32).unwrap();
+    config.set_programmatic("e", 4_u32).unwrap();
+    let all = |config: &Config| -> Vec<(String, ConfigValue, Source)> {
+        let entries = config.entries();
+        entries
+            .map(|(k, v, s)| (k.to_owned(), v.clone(), s))
+            .collect()
+    };
+    let before = all(&config);
+    let directory = tempfile::tempdir().unwrap();
+    for (format, text, kind) in [
+        (
+            FileFormat::Json,
+            r#"{"a": 2, "z": null}"#,
+            ConfigErrorKind::Json,
+        ),
+        (
+            FileFormat::Json,
+            r#"{"a": 2, "b": {"c": "new", "z": [], "y": {"x": null}}}"#,
+            ConfigErrorKind::Json,
+        ),
+        (
+            FileFormat::Json,
+            r#"{"a": 2, " ": 1}"#,
+            ConfigErrorKind::InvalidKey,
+        ),
+        (FileFormat::Json, r#"{"a": 2,"#, ConfigErrorKind::Json),
+        (
+            FileFormat::Toml,
+            "a = 2\nz = nan\n",
+            ConfigErrorKind::Validation,
+        ),
+        (
+            FileFormat::Toml,
+            "a = 2\n[b]\nc = \"new\"\nz = inf\n",
+            ConfigErrorKind::Validation,
+        ),
+        (FileFormat::Toml, "a = 2\nz = \n", ConfigErrorKind::Toml),
+    ] {
+        let error = config.load_str(text, format).unwrap_err();
+        assert_eq!(error.kind(), kind, "{text}");
+        let end = if format == FileFormat::Toml {
+            "toml"
+        } else {
+            "json"
+        };
+        let path = directory.path().join(format!("settings.{end}"));
+        fs::write(&path, text).unwrap();
+        assert!(config.load_file(&path).is_err());
+        assert!(config.load_file_if_exists(&path).is_err());
+        assert_eq!(all(&config), before, "{text}");
+    }
+    // A good one still goes over the defaults and earlier files only.
+    let text = "a = 2\nd = 9\ne = 9\nnew = true\n[b]\nc = \"later\"\n";
+    assert_eq!(config.load_toml_str(text).unwrap(), 5);
+    assert_eq!(config.get_u64("a").unwrap(), 2);
+    assert_eq!(config.get_string("b.c").unwrap(), "later");
+    assert_eq!(config.get_u64("d").unwrap(), 3);
+    assert_eq!(config.get_u64("e").unwrap(), 4);
+    assert_eq!(config.provenance("new"), Some(Source::File));
+}
+
 #[cfg(feature = "json")]
 #[test]
 fn json_file_and_environment_mapping_apply() {
