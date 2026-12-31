@@ -296,9 +296,16 @@ inspectors and resizable panes, see [their own page](ui-data.md).
 
 | Module | Provides |
 |---|---|
-| [`menu`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/src/menu.rs) | Menu bars and context menus with shortcuts and check marks |
+| [`menu`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/src/menu.rs) | Menu bars and context menus with shortcut labels and check marks |
 | [`ColorPicker`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/src/color_picker.rs) | A color square with hue and opacity bars and a hex field |
 | [`viewport`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/src/viewport.rs) | Mouse input for a 2D or 3D view inside a panel. `viewport_target` (feature `viewport-gpu`) gives your renderer the texture to draw it to |
+
+A menu item's `shortcut("Ctrl+S")` is a **label**, not a key binding. Handle
+`MenuEvent::Chosen(command)` to execute the host's command; for keyboard input,
+use [named actions or chords](input.md#actions) and dispatch the same command in
+your application. Respect input consumed by focused text fields and modal UI,
+and keep the shortcut label in sync when bindings change. The editor has its
+own command routing in `quasar-editor/src/workbench/shortcuts.rs`.
 
 ## Docking
 
