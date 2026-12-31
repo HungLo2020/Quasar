@@ -26,6 +26,9 @@ pub struct ModelSettings {
     /// The most that the surface of a level may be off, as a share of the
     /// part's size.
     pub most_error: f32,
+    /// Keep only the clips and what they move, also when the file has shapes:
+    /// for clips that other models play.
+    pub clips_only: bool,
     /// How its own pictures are packed.
     pub packing: Packing,
     pub effort: Effort,
@@ -40,6 +43,7 @@ impl Default for ModelSettings {
             most_levels: levels.most,
             least_triangles: levels.least_triangles,
             most_error: levels.most_error,
+            clips_only: false,
             packing: Packing::Auto,
             effort: Effort::Balanced,
         }
@@ -54,7 +58,7 @@ pub struct Models;
 impl Processor for Models {
     type Settings = ModelSettings;
     const NAME: &'static str = "model";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     fn takes(&self, path: &AssetPath) -> bool {
         let path = path.as_str().to_ascii_lowercase();
@@ -68,23 +72,20 @@ impl Processor for Models {
             return Ok(());
         }
         let wrong = |e: quasar_assets::AssetError| e.message().to_owned();
-        let read = Model3D::read(job.files(), path);
-        let mut model = match read {
-            Ok(model) => model.into_inner().ok_or("something else holds it")?,
-            // One that has only clips for other models.
-            Err(e) => match Model3D::read_clips(job.files(), path) {
-                Ok(clips) if !clips.animations.is_empty() => {
-                    clips.into_inner().ok_or("something else holds it")?
-                }
-                _ => return Err(wrong(e)),
-            },
+        let loader = GltfLoader {
+            shapes_optional: true,
+            clips_only: settings.clips_only,
+            ..GltfLoader::lenient()
         };
+        let read = Model3D::read_with(job.files(), path, loader).map_err(wrong)?;
+        let mut model = read.into_inner().ok_or("something else holds it")?;
+        if settings.clips_only && model.animations.is_empty() {
+            return Err("has no clips, and its rule says `clips_only`".into());
+        }
         for (file, why) in &model.missing_images {
             job.note(format!("the picture {file} is missing: {why}"));
         }
-        let is_known = |w: &&String| !w.starts_with("PBR data is retained");
-        let warnings: Vec<_> = model.warnings.iter().filter(is_known).cloned().collect();
-        warnings.into_iter().for_each(|w| job.note(w));
+        model.left_out().for_each(|what| job.note(what));
         for file in model.dependencies.clone() {
             if file.as_str().ends_with(".bin") {
                 job.absorb(file.to_string());

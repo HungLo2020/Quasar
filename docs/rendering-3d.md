@@ -237,8 +237,9 @@ changing clips, fading, state machines and putting things in a character's hand.
 glTF models face +Z, while Quasar's forward direction is -Z. If a character
 walks backwards, put the model on a child entity turned by 180° around Y.
 
-Morph targets, line and point primitives, and extra UV sets are left out, with
-a warning on the console. Joints are limited to four per vertex, so export
+Morph targets, line and point primitives, extra UV sets and
+[extensions that Quasar doesn't read](render-3d-library.md#extensions-of-gltf) are left
+out, with a warning on the console. Joints are limited to four per vertex, so export
 characters with that setting.
 
 ### Detailed models far away

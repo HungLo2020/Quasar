@@ -27,7 +27,25 @@ pub struct GltfLoader {
     /// Only the nodes and the animation clips, without shapes, pictures and
     /// materials. The file doesn't need to have any.
     pub clips_only: bool,
+    /// Also take a file that only has clips for other models, as
+    /// [`clips_only`](Self::clips_only) reads it. That is one with clips and
+    /// without a node that has a mesh; with a mesh, broken or not, it has to
+    /// load as a model.
+    pub shapes_optional: bool,
 }
+
+/// The extensions of glTF that are read. Where only a part of one is,
+/// `left_out` says so, and a file that requires it doesn't load.
+const READ: [&str; 5] = [
+    "KHR_materials_emissive_strength",
+    "KHR_materials_ior",
+    "KHR_materials_transmission",
+    "KHR_materials_unlit",
+    "KHR_texture_transform",
+];
+/// Read, but light loses its color on the way through a thing only roughly as
+/// the extension wants it, so a file can't require it.
+const ROUGHLY_READ: [&str; 1] = ["KHR_materials_volume"];
 
 impl GltfLoader {
     /// A loader for files whose clips belong to another model.
@@ -92,7 +110,8 @@ impl GltfLoader {
             return Err(error("a packed model has only its default scene"));
         }
         let mut model = Model3D::unpack(file, &self.limits, self.clips_only)?;
-        if !self.clips_only && model.primitives.is_empty() {
+        let other_clips = self.shapes_optional && !model.animations.is_empty();
+        if !self.clips_only && !other_clips && model.primitives.is_empty() {
             return Err(error("model has no triangle geometry"));
         }
         if self.import_animation {
@@ -123,14 +142,7 @@ impl GltfLoader {
         let file =
             gltf::Gltf::from_slice(c.bytes()).map_err(|e| error(format!("invalid glTF: {e}")))?;
         for extension in file.extensions_required() {
-            if ![
-                "KHR_materials_unlit",
-                "KHR_texture_transform",
-                "KHR_materials_transmission",
-                "KHR_materials_ior",
-            ]
-            .contains(&extension)
-            {
+            if !READ.contains(&extension) {
                 return Err(error(format!("unsupported required extension {extension}")));
             }
         }
@@ -157,12 +169,15 @@ impl GltfLoader {
                 file.animations().len()
             ));
         }
-        if self.clips_only {
+        let has_shapes = file.nodes().any(|node| node.mesh().is_some());
+        let other_clips = self.shapes_optional && !has_shapes && file.animations().len() != 0;
+        if self.clips_only || other_clips {
             self.import_nodes(&file, &[], &mut model)?;
             self.import_animations(&file, &buffers, &mut model)?;
             model.dependencies = c.read_dependencies();
             return Ok(model);
         }
+        name_unread_extensions(&file, &mut model);
         self.read_images(&file, c, &buffers, &mut model)?;
         model.textures = read_textures(&file);
         self.read_materials(&file, &mut model)?;
@@ -190,10 +205,12 @@ impl GltfLoader {
             self.import_animations(&file, &buffers, &mut model)?;
         }
         model.dependencies = c.read_dependencies();
-        model.warnings.push(
-            "PBR data is retained; classic rendering requires an explicit approximation policy"
-                .into(),
-        );
+        // Many materials may have the same one.
+        let mut said = std::collections::BTreeSet::new();
+        model
+            .warnings
+            .retain(|warning| said.insert(warning.clone()));
+        model.warnings.push(KEEPS_PBR.into());
         Ok(model)
     }
 }
@@ -203,6 +220,99 @@ impl GltfLoader {
 struct Used {
     vertices: usize,
     indices: usize,
+}
+
+/// Warns of the extensions that a file uses and that aren't read. glTF
+/// allows to go on without them.
+fn name_unread_extensions(file: &gltf::Gltf, model: &mut Model3D) {
+    for extension in file.extensions_used() {
+        if READ.contains(&extension) || ROUGHLY_READ.contains(&extension) {
+            continue;
+        }
+        let uses = |m: &gltf::Material<'_>| m.extension_value(extension).is_some();
+        let users = file.materials().filter(uses);
+        let users: Vec<_> = users
+            .map(|m| m.name().unwrap_or("material").to_owned())
+            .collect();
+        let of = match users.len() {
+            0 => String::new(),
+            1..=3 => format!(" of {}", users.join(", ")),
+            count => format!(" of {} and {} more", users[..3].join(", "), count - 3),
+        };
+        let warning = format!("the extension {extension}{of} is not supported and left out");
+        model.warnings.push(warning);
+    }
+}
+
+/// Says `what` becomes of something in `extension`: a warning, or an error when
+/// the file requires the extension.
+fn left_out(
+    file: &gltf::Gltf,
+    model: &mut Model3D,
+    extension: &str,
+    what: &str,
+) -> Result<(), AssetError> {
+    if file.extensions_required().any(|e| e == extension) {
+        return Err(error(format!("the file requires {extension}, but {what}")));
+    }
+    model.warnings.push(what.into());
+    Ok(())
+}
+
+const TRANSFORM: &str = "KHR_texture_transform";
+
+/// The placement of a normal or occlusion texture, which `gltf` doesn't read.
+fn raw_transform(value: Option<&serde_json::Value>) -> Result<UvTransform, AssetError> {
+    #[derive(serde::Deserialize)]
+    #[serde(default, rename_all = "camelCase")]
+    struct Raw {
+        offset: [f32; 2],
+        rotation: f32,
+        scale: [f32; 2],
+        tex_coord: u32,
+    }
+    impl Default for Raw {
+        fn default() -> Self {
+            let UvTransform {
+                offset,
+                scale,
+                rotation,
+            } = UvTransform::default();
+            Self {
+                offset,
+                rotation,
+                scale,
+                tex_coord: 0,
+            }
+        }
+    }
+    let raw = value.cloned().map(serde_json::from_value::<Raw>);
+    let raw = raw
+        .transpose()
+        .map_err(|e| error(format!("{TRANSFORM}: {e}")))?;
+    let raw = raw.unwrap_or_default();
+    if raw.tex_coord != 0 {
+        return Err(error("texture transform requires TEXCOORD_0"));
+    }
+    Ok(UvTransform {
+        offset: raw.offset,
+        scale: raw.scale,
+        rotation: raw.rotation,
+    })
+}
+
+fn transform(t: Option<gltf::texture::TextureTransform<'_>>) -> Result<UvTransform, AssetError> {
+    let Some(t) = t else {
+        return Ok(UvTransform::default());
+    };
+    if t.tex_coord().is_some_and(|set| set != 0) {
+        return Err(error("texture transform requires TEXCOORD_0"));
+    }
+    Ok(UvTransform {
+        offset: t.offset(),
+        scale: t.scale(),
+        rotation: t.rotation(),
+    })
 }
 
 impl GltfLoader {
@@ -309,47 +419,46 @@ impl GltfLoader {
             let emissive = emissive.filter(|t| t.tex_coord() == 0);
             let occlusion = occlusion.filter(|t| t.tex_coord() == 0);
             let metal = metal.filter(|t| t.tex_coord() == 0);
-            let base_uv = if let Some(t) = base.as_ref().and_then(|t| t.texture_transform()) {
-                if t.tex_coord().is_some_and(|set| set != 0) {
-                    return Err(error("texture transform requires TEXCOORD_0"));
-                }
-                UvTransform {
-                    offset: t.offset(),
-                    scale: t.scale(),
-                    rotation: t.rotation(),
-                }
-            } else {
-                UvTransform::default()
-            };
-            let emissive_uv = if let Some(t) = emissive.as_ref().and_then(|t| t.texture_transform())
-            {
-                if t.tex_coord().is_some_and(|set| set != 0) {
-                    return Err(error("texture transform requires TEXCOORD_0"));
-                }
-                UvTransform {
-                    offset: t.offset(),
-                    scale: t.scale(),
-                    rotation: t.rotation(),
-                }
-            } else {
-                UvTransform::default()
-            };
-            if normal
-                .as_ref()
-                .is_some_and(|t| t.extension_value("KHR_texture_transform").is_some())
-                && !self.lenient
-            {
-                return Err(error("normal texture transforms are not supported"));
+            let base_uv = base.as_ref().map(|t| transform(t.texture_transform()));
+            let metal_uv = metal.as_ref().map(|t| transform(t.texture_transform()));
+            let emissive_uv = emissive.as_ref().map(|t| transform(t.texture_transform()));
+            let normal_uv = (normal.as_ref()).map(|t| raw_transform(t.extension_value(TRANSFORM)));
+            let occlusion_uv =
+                (occlusion.as_ref()).map(|t| raw_transform(t.extension_value(TRANSFORM)));
+            let uvs = [base_uv, normal_uv, metal_uv, occlusion_uv, emissive_uv];
+            let [base_uv, normal_uv, metal_uv, occlusion_uv, emissive_uv] =
+                uvs.map(Option::transpose);
+            let (normal_uv, metal_uv, occlusion_uv) = (normal_uv?, metal_uv?, occlusion_uv?);
+            let emissive_uv = emissive_uv?;
+            // A surface has one placement for all of its textures.
+            let others = [normal_uv, metal_uv, occlusion_uv];
+            let mut all = [base_uv?].into_iter().chain(others).chain([emissive_uv]);
+            let base_uv = all.clone().flatten().next().unwrap_or_default();
+            if !self.lenient && others.iter().flatten().any(|uv| *uv != base_uv) {
+                return Err(error(
+                    "the textures of a material have to be placed like its color texture",
+                ));
+            }
+            if all.any(|uv| uv.is_some_and(|uv| uv != base_uv)) {
+                let what = "all textures of a material are placed like its color texture";
+                left_out(file, model, TRANSFORM, what)?;
             }
             let glass = material.transmission();
             let volume = material.volume();
-            if glass
-                .as_ref()
-                .is_some_and(|g| g.transmission_texture().is_some())
-                || (volume.as_ref()).is_some_and(|v| v.thickness_texture().is_some())
-            {
-                let left_out = "pictures of transmission and thickness are left out";
-                model.warnings.push(left_out.into());
+            let has_picture =
+                |g: &gltf::material::Transmission<'_>| g.transmission_texture().is_some();
+            if glass.as_ref().is_some_and(has_picture) {
+                let what = "pictures of transmission are left out";
+                left_out(file, model, "KHR_materials_transmission", what)?;
+            }
+            if (volume.as_ref()).is_some_and(|v| v.thickness_texture().is_some()) {
+                let what = "pictures of thickness are left out";
+                left_out(file, model, "KHR_materials_volume", what)?;
+            }
+            // 0 is for things that only mirror.
+            if material.ior().is_some_and(|ior| ior < 1.) {
+                let what = "indices of refraction below 1 are read as 1";
+                left_out(file, model, "KHR_materials_ior", what)?;
             }
             let thickness = volume.as_ref().map_or(0., |v| v.thickness_factor());
             let mut base_color = pbr.base_color_factor();
@@ -380,13 +489,12 @@ impl GltfLoader {
                 unlit: material.unlit(),
                 transmission: glass.as_ref().map_or(0., |g| g.transmission_factor()),
                 thickness,
-                // 0 is for things that only mirror, which isn't supported.
                 refraction: material.ior().map_or(1.5, |i| i.max(1.)),
                 base_uv,
-                normal_uv: UvTransform::default(),
+                normal_uv: base_uv,
                 metallic_roughness_texture: metal.map(|t| t.texture().index()),
                 emissive_texture: emissive.map(|t| t.texture().index()),
-                emissive_uv,
+                emissive_uv: emissive_uv.unwrap_or_default(),
                 occlusion_strength: occlusion.as_ref().map_or(1., |t| t.strength()),
                 occlusion_texture: occlusion.map(|t| t.texture().index()),
             };

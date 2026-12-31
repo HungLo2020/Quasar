@@ -476,6 +476,10 @@ pub struct Model3D {
     pub has_levels: bool,
 }
 
+/// In the warnings of every glTF model with shapes.
+pub(crate) const KEEPS_PBR: &str =
+    "PBR data is retained; classic rendering requires an explicit approximation policy";
+
 impl Model3D {
     /// Reads the glTF model at `path`, also if it lacks some of its pictures
     /// (see [`missing_images`](Self::missing_images)), or the one that a
@@ -498,8 +502,9 @@ impl Model3D {
         Self::read_with(files, path, crate::GltfLoader::clips())
     }
 
+    /// [`read`](Self::read) with a loader of your own.
     #[cfg(feature = "gltf")]
-    fn read_with(
+    pub fn read_with(
         files: &crate::AssetFiles,
         path: &str,
         loader: crate::GltfLoader,
@@ -520,6 +525,14 @@ impl Model3D {
         server.register(loader);
         server.mount("", files.source())?;
         server.load::<crate::GltfLoader>(named.as_deref().unwrap_or(path))
+    }
+
+    /// What its file has and the model does without:
+    /// [`warnings`](Self::warnings) that say something about this file, and not
+    /// the reminder about realistic materials that every model has.
+    pub fn left_out(&self) -> impl Iterator<Item = &str> {
+        let warnings = self.warnings.iter().map(String::as_str);
+        warnings.filter(|warning| *warning != KEEPS_PBR)
     }
 
     /// Node index by name.

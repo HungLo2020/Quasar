@@ -422,6 +422,23 @@ Pick a loader for how strict it should be:
 | `GltfLoader::lenient()` | Everything it can use. Leaves out the rest and lists it in `warnings` |
 | `GltfLoader::clips()` | Only nodes and clips, also from files without shapes |
 
+With `shapes_optional`, a loader for models also takes a file that has clips and no mesh.
+
+#### Extensions of glTF
+
+| Extension | |
+|---|---|
+| `KHR_materials_unlit`, `KHR_materials_emissive_strength` | Read |
+| `KHR_materials_transmission`, `KHR_materials_ior` | Read, without a picture for the transmission, and from an index of 1 |
+| `KHR_texture_transform` | Read, if all textures of a material are placed the same way |
+| `KHR_materials_volume` | Thickness without a picture. The color that light gets inside is a tint of the whole surface |
+| All others | Not read |
+
+A file can use any extension; what isn't read is left out. `model.left_out()` lists it, with
+the materials it belongs to, and so do `quasar-cook --notes` and the console of a game. But a
+file can also *require* an extension, and then it only loads if everything it uses of
+it is read. That is why a file can't require `KHR_materials_volume`.
+
 And a material conversion for the look you want:
 
 | `MaterialConversion` | Result |

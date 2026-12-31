@@ -317,3 +317,99 @@ fn shaders_with_mistakes_do_not_ship() {
         "{all:?}"
     );
 }
+
+/// A triangle that moves, and its buffer. Its last corner is `last`.
+fn moving_triangle(last: u16) -> (serde_json::Value, Vec<u8>) {
+    let mut bin = Vec::new();
+    let floats = |values: &[f32]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    bin.extend(floats(&[0., 0., 0., 1., 0., 0., 0., 1., 0.]));
+    for index in [0u16, 1, last, 0] {
+        bin.extend(index.to_le_bytes());
+    }
+    bin.extend(floats(&[0., 1.]));
+    bin.extend(floats(&[0., 0., 0., 0., 0., 1.]));
+    let document = serde_json::json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "part", "mesh": 0}],
+        "extensionsUsed": ["KHR_materials_specular"],
+        "materials": [{"name": "Tin", "extensions": {"KHR_materials_specular": {}}}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}],
+        "animations": [{"name": "Slide", "samplers": [{"input": 2, "output": 3}],
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5126, "count": 2, "type": "SCALAR",
+                "min": [0], "max": [1]},
+            {"bufferView": 3, "componentType": 5126, "count": 2, "type": "VEC3"}],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 6},
+            {"buffer": 0, "byteOffset": 44, "byteLength": 8}, {"buffer": 0, "byteOffset": 52, "byteLength": 24}],
+        "buffers": [{"byteLength": 76, "uri": "part.bin"}]
+    });
+    (document, bin)
+}
+
+#[test]
+fn a_broken_model_with_clips_is_no_file_of_clips() {
+    let project = Project::new();
+    let (mut document, bin) = moving_triangle(2);
+    project.put("assets/part.gltf", document.to_string());
+    project.put("assets/part.bin", bin);
+    let report = project.cook();
+    assert_eq!(report.failed().count(), 0, "{:?}", report.files);
+    // The report names what the model has and the engine doesn't.
+    let model = report.files.iter().find(|f| !f.notes.is_empty()).unwrap();
+    let notes = &model.notes;
+    let unread = "the extension KHR_materials_specular of Tin is not supported and left out";
+    assert!(notes.iter().any(|n| n == unread), "{notes:?}");
+    let read = || {
+        let files = AssetFiles::folder(project.path("cooked"));
+        Model3D::read(&files, "part.gltf").map(|m| (triangles(&m), m.animations.len()))
+    };
+    assert_eq!(read().unwrap(), (1, 1));
+
+    // The corner 9 doesn't exist: the good one stays.
+    project.put("assets/part.bin", moving_triangle(9).1);
+    let report = project.cook();
+    let failed: Vec<_> = report.failed().collect();
+    assert_eq!(failed.len(), 1);
+    let error = failed[0].error.as_deref().unwrap();
+    assert!(error.contains("invalid positions or indices"), "{error}");
+    assert_eq!(read().unwrap(), (1, 1));
+
+    // Who wants only the clips can say so.
+    project.put(
+        "cook.toml",
+        "[[rule]]\nfiles = \"*.gltf\"\nmodel = { clips_only = true }\n",
+    );
+    let report = project.cook();
+    assert_eq!(report.failed().count(), 0, "{:?}", report.files);
+    assert!(read().is_err());
+    let files = AssetFiles::folder(project.path("cooked"));
+    let clips = Model3D::read_clips(&files, "part.gltf").unwrap();
+    assert_eq!(clips.animations[0].name, "Slide");
+
+    // Without a mesh it has nothing but clips.
+    fs::remove_file(project.path("cook.toml")).unwrap();
+    for key in ["meshes", "materials", "extensionsUsed"] {
+        document.as_object_mut().unwrap().remove(key);
+    }
+    document["nodes"][0].as_object_mut().unwrap().remove("mesh");
+    project.put("assets/part.gltf", document.to_string());
+    let report = project.cook();
+    assert_eq!(report.failed().count(), 0, "{:?}", report.files);
+    let files = AssetFiles::folder(project.path("cooked"));
+    assert_eq!(
+        Model3D::read_clips(&files, "part.gltf")
+            .unwrap()
+            .animations
+            .len(),
+        1
+    );
+}

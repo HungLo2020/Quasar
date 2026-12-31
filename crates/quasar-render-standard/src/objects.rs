@@ -557,6 +557,11 @@ impl Objects {
                 old.release(gpu)?;
             }
         }
+        if let Ok(scene) = &found {
+            for what in scene.data().left_out() {
+                eprintln!("model: {path}: {what}");
+            }
+        }
         let model = found.and_then(|scene| {
             let uploaded = UploadedModel::upload(
                 gpu,

@@ -148,9 +148,12 @@ The files are KTX2, which other tools open too, under their old names.
 | `levels` | make simpler versions for far away | `true` |
 | `most_levels`, `least_triangles`, `most_error` | how many, from which size, and how far off | 6, 256, 0.1 |
 | `position_error` | how far a corner may move to save space | 0 |
+| `clips_only` | keep only the clips, for files whose shapes nobody needs | `false` |
 | `packing`, `effort` | for the model's own pictures, as above | |
 
-A `.glb` or `.gltf` becomes one file with its pictures and buffers in it. There is no
+A `.glb` or `.gltf` becomes one file with its pictures and buffers in it. One that has
+clips and no mesh keeps its clips. With `--notes`, the cooker also lists what a model has and
+[Quasar doesn't read](render-3d-library.md#extensions-of-gltf). There is no
 setting for size and direction: the model has to be the same raw and cooked, so
 set those in the program that exports it. A cooked file only works with the version
 of Quasar that made it, or one that still reads its format. Otherwise the game says so

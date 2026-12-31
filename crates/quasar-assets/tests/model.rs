@@ -433,3 +433,145 @@ fn glass_comes_from_its_extensions() {
         (0.0, 0.0, 1.5)
     );
 }
+const MODEL: &str = "models/triangle.gltf";
+
+fn strict_and_lenient(document: &serde_json::Value, bytes: &[u8]) -> [Result<Model3D, String>; 2] {
+    [GltfLoader::default(), GltfLoader::lenient()].map(|loader| {
+        let mut server = server(document, bytes.to_vec());
+        server.register(loader);
+        let model = server.load::<GltfLoader>(MODEL);
+        let model = model.map_err(|e| e.message().to_owned())?;
+        drop(server); // it holds the model too
+        Ok(model.into_inner().unwrap())
+    })
+}
+
+fn warnings(model: &Model3D) -> Vec<&str> {
+    model.left_out().collect()
+}
+
+#[test]
+fn extensions_that_are_not_read_are_named() {
+    let (mut document, bytes) = triangle(Some("mesh.bin"));
+    let plain = strict_and_lenient(&document, &bytes);
+    assert!(plain.iter().flatten().all(|m| warnings(m).is_empty()));
+
+    let specular = "KHR_materials_specular";
+    document["extensionsUsed"] = serde_json::json!([specular, "ACME_notes"]);
+    let shiny = |name: &str| serde_json::json!({"name": name, "extensions": {specular: {"specularFactor": 0.4}}});
+    document["materials"] = serde_json::json!([shiny("Wood"), {"name": "Plain"}, shiny("Iron")]);
+    for model in strict_and_lenient(&document, &bytes) {
+        let model = model.unwrap();
+        let wanted = [
+            "the extension KHR_materials_specular of Wood, Iron is not supported and left out",
+            "the extension ACME_notes is not supported and left out",
+        ];
+        assert_eq!(warnings(&model), wanted);
+        // A packed model says the same.
+        let packed = model.pack().unwrap();
+        let again = Model3D::unpack(&packed, &ModelLimits::default(), false).unwrap();
+        assert_eq!(warnings(&again), wanted);
+    }
+    for name in [specular, "ACME_notes", "KHR_materials_volume"] {
+        document["extensionsRequired"] = serde_json::json!([name]);
+        for model in strict_and_lenient(&document, &bytes) {
+            assert!(model.unwrap_err().contains(name));
+        }
+    }
+}
+
+#[test]
+fn an_extension_that_is_read_may_be_required() {
+    let (mut document, bytes) = triangle(Some("mesh.bin"));
+    let name = "KHR_materials_emissive_strength";
+    document["extensionsUsed"] = serde_json::json!([name]);
+    document["materials"] = serde_json::json!([
+        {"emissiveFactor": [1, 0, 0], "extensions": {name: {"emissiveStrength": 3.0}}}
+    ]);
+    for required in [serde_json::json!([]), serde_json::json!([name])] {
+        document["extensionsRequired"] = required;
+        for model in strict_and_lenient(&document, &bytes) {
+            let model = model.unwrap();
+            assert_eq!(model.materials[0].emissive_strength, 3.0);
+            assert!(warnings(&model).is_empty());
+        }
+    }
+}
+
+/// A material with every texture, each with its own placement.
+fn placed(document: &mut serde_json::Value, scales: [f32; 5]) {
+    use base64::Engine;
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([9; 4]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let png = base64::engine::general_purpose::STANDARD.encode(png);
+    document["images"] = serde_json::json!([{"uri": format!("data:image/png;base64,{png}")}]);
+    document["textures"] = serde_json::json!([{"source": 0}]);
+    let [color, metal, normal, occlusion, glow] = scales.map(|scale| {
+        serde_json::json!({"index": 0, "extensions": {
+            "KHR_texture_transform": {"scale": [scale, scale]}}})
+    });
+    document["extensionsUsed"] = serde_json::json!(["KHR_texture_transform"]);
+    document["materials"] = serde_json::json!([{
+        "pbrMetallicRoughness": {"baseColorTexture": color, "metallicRoughnessTexture": metal},
+        "normalTexture": normal, "occlusionTexture": occlusion, "emissiveTexture": glow
+    }]);
+}
+
+#[test]
+fn textures_of_a_material_share_their_placement() {
+    let (mut document, bytes) = triangle(Some("mesh.bin"));
+    // The triangle has no texture coordinates, which only a lenient load takes.
+    let load = |document: &serde_json::Value| {
+        let [_, lenient] = strict_and_lenient(document, &bytes);
+        lenient
+    };
+    placed(&mut document, [2.0; 5]);
+    document["extensionsRequired"] = serde_json::json!(["KHR_texture_transform"]);
+    let model = load(&document).unwrap();
+    let material = &model.materials[0];
+    for uv in [material.base_uv, material.normal_uv, material.emissive_uv] {
+        assert_eq!(uv.scale, [2.0; 2]);
+    }
+    assert!(warnings(&model).is_empty());
+
+    for other in 1..5 {
+        let mut scales = [2.0; 5];
+        scales[other] = 3.0;
+        placed(&mut document, scales);
+        let error = load(&document).unwrap_err();
+        assert!(error.contains("requires KHR_texture_transform"), "{error}");
+        document["extensionsRequired"] = serde_json::json!([]);
+        let model = load(&document).unwrap();
+        assert_eq!(warnings(&model).len(), 1, "{other}");
+        document["extensionsRequired"] = serde_json::json!(["KHR_texture_transform"]);
+        let [strict, _] = strict_and_lenient(&document, &bytes);
+        assert!(strict.is_err());
+    }
+}
+
+#[test]
+fn a_part_of_an_extension_that_is_left_out_cannot_be_required() {
+    let (mut document, bytes) = triangle(Some("mesh.bin"));
+    placed(&mut document, [1.0; 5]);
+    let picture = serde_json::json!({"index": 0});
+    for (name, values) in [
+        (
+            "KHR_materials_transmission",
+            serde_json::json!({"transmissionTexture": picture}),
+        ),
+        ("KHR_materials_ior", serde_json::json!({"ior": 0.0})),
+    ] {
+        document["extensionsUsed"] = serde_json::json!([name]);
+        document["materials"] = serde_json::json!([{"extensions": {name: values}}]);
+        document["extensionsRequired"] = serde_json::json!([]);
+        for model in strict_and_lenient(&document, &bytes) {
+            assert_eq!(warnings(&model.unwrap()).len(), 1, "{name}");
+        }
+        document["extensionsRequired"] = serde_json::json!([name]);
+        for model in strict_and_lenient(&document, &bytes) {
+            assert!(model.unwrap_err().contains(name));
+        }
+    }
+}
