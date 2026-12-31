@@ -415,3 +415,65 @@ fn what_is_taken_out_of_the_pose_is_what_the_model_moves_by() {
         );
     }
 }
+
+#[test]
+fn turning_root_motion_composes_in_the_current_heading() {
+    let skeleton =
+        Skeleton::new(vec![Bone::new("hips", None, Transform::default()).unwrap()]).unwrap();
+    let quarter_turn = std::f32::consts::FRAC_1_SQRT_2;
+    let tracks = vec![
+        Track::new(
+            "bone.hips.translation",
+            Interpolation::Linear,
+            vec![
+                Keyframe::new(0.0, Value::Vec3([0.0; 3])),
+                Keyframe::new(1.0, Value::Vec3([2.0, 3.0, 0.0])),
+            ],
+        )
+        .unwrap(),
+        Track::new(
+            "bone.hips.rotation",
+            Interpolation::Linear,
+            vec![
+                Keyframe::new(0.0, Value::Quat([0.0, 0.0, 0.0, 1.0])),
+                Keyframe::new(1.0, Value::Quat([0.0, quarter_turn, 0.0, quarter_turn])),
+            ],
+        )
+        .unwrap(),
+    ];
+    let clip = skeleton.bind(&Clip::new("turning walk", 1.0, tracks, vec![]).unwrap());
+
+    // A right-handed +90 degree turn about Y maps +X to -Z. After
+    // the first round, two more units along local +X go along world -Z.
+    // The inverse step likewise rotates the negated displacement.
+    let cases = [
+        (0, false, true, Vec3::ZERO, Vec3::X),
+        (1, false, true, Vec3::new(2.0, 0.0, 0.0), Vec3::NEG_Z),
+        (2, false, true, Vec3::new(2.0, 0.0, -2.0), Vec3::NEG_X),
+        (-1, false, true, Vec3::new(0.0, 0.0, -2.0), Vec3::Z),
+        (2, true, true, Vec3::new(2.0, 6.0, -2.0), Vec3::NEG_X),
+        (2, false, false, Vec3::new(4.0, 0.0, 0.0), Vec3::X),
+    ];
+    for (rounds, height, turn, expected_at, expected_heading) in cases {
+        let motion = RootMotion {
+            bone: 0,
+            height,
+            turn,
+        };
+        let moved = motion.moved(&skeleton, &clip, 0.0, 0.0, rounds);
+        let translation = Vec3::from_array(moved.translation);
+        let rotation = Quat::from_array(moved.rotation);
+        let heading = rotation * Vec3::X;
+        let up = rotation * Vec3::Y;
+        let context = format!("rounds {rounds}, height {height}, turn {turn}");
+        assert!(
+            translation.distance(expected_at) < 1e-4,
+            "{context}: translation {translation}, expected {expected_at}"
+        );
+        assert!(
+            heading.distance(expected_heading) < 1e-4,
+            "{context}: heading {heading}, expected {expected_heading}"
+        );
+        assert!(up.distance(Vec3::Y) < 1e-4, "{context}: up {up}");
+    }
+}
