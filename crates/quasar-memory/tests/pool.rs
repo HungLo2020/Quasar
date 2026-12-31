@@ -158,3 +158,92 @@ fn vec_pools_reuse_buffers_across_threads_and_drop_spikes() {
     pool.trim();
     assert_eq!(pool.stats().idle, 0);
 }
+
+#[test]
+fn vec_pool_reuses_shared_buffers_only_after_the_last_reader_drops() {
+    use std::sync::Arc;
+
+    let pool = VecPool::<u8>::new(2, 64);
+    let mut first = pool.take();
+    first.extend([1, 2, 3, 4]);
+    let allocation = first.as_ptr();
+    let shared = Arc::new(first);
+    let reader = Arc::clone(&shared);
+    drop(shared);
+
+    // Simulate preparing the next frame while an earlier frame still reads
+    // its packed bytes. The first allocation is not idle yet.
+    let mut second = pool.take();
+    second.extend([5, 6, 7, 8]);
+    assert_eq!(reader.as_slice(), &[1, 2, 3, 4]);
+    assert_ne!(second.as_ptr(), allocation);
+    assert_eq!((pool.stats().created, pool.stats().idle), (2, 0));
+
+    drop(reader);
+    assert_eq!(pool.stats().idle, 1);
+    let reused = pool.take();
+    assert!(reused.is_empty());
+    assert_eq!(reused.as_ptr(), allocation);
+    assert_eq!(second.as_slice(), &[5, 6, 7, 8]);
+    assert_eq!((pool.stats().reused, pool.stats().created), (1, 2));
+}
+
+#[test]
+fn vec_pool_enforces_capacity_and_idle_limits_independently() {
+    let buffer = Vec::<u8>::with_capacity(16);
+    let capacity = buffer.capacity();
+    let pool = VecPool::<u8>::new(1, capacity);
+    let mut exact = pool.take();
+    *exact = buffer;
+    let allocation = exact.as_ptr();
+    let mut second = pool.take();
+    second.push(1);
+    assert!(second.capacity() <= capacity);
+    let mut oversized = pool.take();
+    oversized.reserve_exact(capacity + 1);
+
+    // The oversized loan is discarded even while the idle pool is empty.
+    drop(oversized);
+    assert_eq!((pool.stats().discarded, pool.stats().idle), (1, 0));
+    // An allocation exactly at the capacity limit is retained.
+    drop(exact);
+    assert_eq!((pool.stats().discarded, pool.stats().idle), (1, 1));
+    // A small allocation cannot exceed the idle count limit.
+    drop(second);
+    assert_eq!((pool.stats().discarded, pool.stats().idle), (2, 1));
+
+    let reused = pool.take();
+    assert_eq!(reused.capacity(), capacity);
+    assert_eq!(reused.as_ptr(), allocation);
+    assert_eq!((pool.stats().created, pool.stats().reused), (3, 1));
+}
+
+#[test]
+fn vec_pool_transfer_and_trim_leave_active_buffers_owned_by_callers() {
+    let pool = VecPool::<u8>::new(2, 64);
+    let mut loan = pool.take();
+    loan.extend([1, 2, 3]);
+    let allocation = loan.as_ptr();
+    let owned = loan.into_inner();
+    assert_eq!(owned, [1, 2, 3]);
+    assert_eq!(owned.as_ptr(), allocation);
+    assert_eq!(pool.stats().idle, 0);
+
+    let mut active = pool.take();
+    active.extend([4, 5, 6]);
+    let mut idle = pool.take();
+    idle.push(7);
+    drop(idle);
+    assert_eq!(pool.stats().idle, 1);
+    pool.trim();
+    assert_eq!(pool.stats().idle, 0);
+    assert_eq!(active.as_slice(), &[4, 5, 6]);
+    assert_eq!(owned, [1, 2, 3]);
+
+    drop(active);
+    assert_eq!(pool.stats().idle, 1);
+    let reused = pool.take();
+    assert!(reused.is_empty());
+    assert_eq!(pool.stats().reused, 1);
+    assert_eq!(owned, [1, 2, 3]);
+}
