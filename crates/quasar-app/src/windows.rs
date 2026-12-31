@@ -9,8 +9,9 @@
 //! a per-frame snapshot like the main one) and its events reach
 //! [`crate::DesktopApplication::secondary_window_event`]. A window opens at
 //! the start of the next frame ([`crate::DesktopApplication::window_opened`]
-//! is where to create its surface); closing it, by
-//! [`crate::AppContext::close_window`] or the person closing it, calls
+//! is where to create its surface). When the person closes it, the application
+//! may keep it open ([`crate::DesktopApplication::window_close_requested`]).
+//! Closing it, also by [`crate::AppContext::close_window`], calls
 //! [`crate::DesktopApplication::window_closing`] first so the application
 //! can release the surface. Closing the main window still ends the
 //! application.

@@ -9,8 +9,8 @@ use quasar_input::{Binding, Bindings, Key};
 use quasar_render_2d::{self as r2d, Canvas, DisplayOptions, LoadOp, RenderState2D, Textures};
 use quasar_text::{FontStack, SystemFonts};
 use quasar_ui::{
-    CursorHint, Rect, ShapedTextMeasure, TextRenderer, UiBindings, UiRenderer, UiTextStyles,
-    from_frame_input,
+    Command, Commands, CursorHint, Rect, ShapedTextMeasure, TextRenderer, UiBindings, UiRenderer,
+    UiTextStyles, from_frame_input,
 };
 use quasar_window::winit::event::WindowEvent;
 use quasar_window::{CursorShape, GameWindow, WindowConfig};
@@ -116,6 +116,7 @@ pub fn screenshot(app: &mut App, size: (u32, u32), scale: f32, file: &Path) -> R
 
 struct Window {
     app: App,
+    commands: Commands,
     /// Where the vehicle and the panes are kept.
     file: PathBuf,
     graphics: Option<(Gpu, FrameSurface, View, ShapedTextMeasure)>,
@@ -137,17 +138,15 @@ impl Window {
         let (Some((.., measure)), Some(window)) = (&self.graphics, context.window) else {
             return Ok(Flow::Continue);
         };
-        let command = context.input.modifiers().is_command();
-        for (key, act) in [(Key::KeyZ, "undo"), (Key::KeyY, "redo")] {
-            if command && context.input.pressed(key) {
-                self.app.act(act);
-            }
-        }
         let input = from_frame_input(context.input, &UiBindings::default());
         let room = Rect::new(0.0, 0.0, context.size.0 as f32, context.size.1 as f32);
         let scale = context.scale_factor as f32;
         let seconds = context.elapsed.as_secs_f32();
-        self.app.update(&input, room, scale, measure, seconds)?;
+        let frame = self.app.update(&input, room, scale, measure, seconds)?;
+        // A text box undoes its own typing first.
+        for command in self.commands.pressed(context.input, &frame, &[]) {
+            self.app.act(&command);
+        }
         window.set_cursor_shape(match self.app.ui().cursor_at(input.pointer) {
             CursorHint::Pointer => CursorShape::Pointer,
             CursorHint::Text => CursorShape::Text,
@@ -264,6 +263,10 @@ pub fn run(app: App, file: PathBuf) -> Result<(), Error> {
     };
     let window = Window {
         app,
+        commands: Commands::new([
+            Command::new("undo").key("Ctrl+Z"),
+            Command::new("redo").key("Ctrl+Y").key("Ctrl+Shift+Z"),
+        ]),
         file,
         graphics: None,
     };

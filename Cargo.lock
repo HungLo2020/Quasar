@@ -4812,6 +4812,8 @@ dependencies = [
  "fontconfig-parser",
  "proptest",
  "serde",
+ "unicode-bidi",
+ "unicode-linebreak",
  "unicode-script",
  "unicode-segmentation",
 ]

@@ -1496,6 +1496,10 @@ pub struct UiInput {
     pub copy: bool,
     pub cut: bool,
     pub paste: bool,
+    /// Undo and redo (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y) in the focused text
+    /// field.
+    pub undo: bool,
+    pub redo: bool,
     pub page_up: bool,
     pub page_down: bool,
     /// Requests from assistive technology this frame (see
@@ -1568,6 +1572,19 @@ pub struct UiFrame {
     pub modifiers: Modifiers,
 }
 
+/// Where the lines of a [`Widget::TextArea`] may break.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WrapRules {
+    /// After spaces, and between any two code points of a word that is wider
+    /// than the box.
+    #[default]
+    Spaces,
+    /// By the rules of Unicode for all languages, and never inside a
+    /// character made of several code points. Needs the feature `text`;
+    /// without it this is [`Self::Spaces`].
+    Unicode,
+}
+
 pub trait TextMeasure {
     /// Returns the physical text extent for a physical font size.
     fn measure(&self, text: &str, size: f32) -> Vec2;
@@ -1603,6 +1620,28 @@ pub trait TextMeasure {
     /// Next editing boundary (grapheme cluster where supported).
     fn next_boundary(&self, text: &str, index: usize) -> usize {
         (index + 1).min(text.chars().count())
+    }
+
+    /// How the lines of a [`Widget::TextArea`] break. A measure that shapes
+    /// text answers [`WrapRules::Unicode`].
+    fn wrap_rules(&self) -> WrapRules {
+        WrapRules::Spaces
+    }
+
+    /// The parts of one line that hold the characters `start..end`, each as
+    /// its left edge and width. Text that mixes writing directions can have
+    /// several.
+    fn selection_spans(
+        &self,
+        text: &str,
+        style: TextStyle,
+        size: f32,
+        start: usize,
+        end: usize,
+    ) -> Vec<(f32, f32)> {
+        let x_of = |index| crate::line::line_caret_x(self, text, style, size, index);
+        let (from, to) = (x_of(start), x_of(end));
+        vec![(from, to - from)]
     }
 
     /// Breaks `text` into lines no wider than `max_width` (physical units).

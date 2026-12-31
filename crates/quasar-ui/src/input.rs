@@ -60,13 +60,15 @@ impl UiBindings {
 /// edges are visible to UI and fixed simulation, and UI consumption can be
 /// routed explicitly through `FrameInput`. Editing keys (Backspace, Delete,
 /// arrows, Home/End, PageUp/PageDown) follow OS key repeat; Ctrl+A, Ctrl+C,
-/// Ctrl+X and Ctrl+V become select-all, copy, cut and paste.
+/// Ctrl+X and Ctrl+V become select-all, copy, cut and paste, and Ctrl+Z,
+/// Ctrl+Shift+Z and Ctrl+Y undo and redo. Cmd does the same as Ctrl. The
+/// letters are the ones the keyboard layout types.
 pub fn from_frame_input(input: &FrameInput, bindings: &UiBindings) -> UiInput {
     build(
         &|name| input.action(name).pressed,
         &|key| input.pressed(key),
         &|key| input.pressed_or_repeated(key),
-        &|key, repeats| command_key(input.events(), key, repeats),
+        input.events(),
         &|button| {
             (
                 input.mouse_held(button),
@@ -93,7 +95,7 @@ pub fn from_input_state(input: &InputState, bindings: &UiBindings) -> UiInput {
         &|name| input.action(name).pressed,
         &|key| input.pressed(key),
         &|key| input.pressed_or_repeated(key),
-        &|key, repeats| command_key(input.events(), key, repeats),
+        input.events(),
         &|button| {
             (
                 input.mouse_held(button),
@@ -121,14 +123,38 @@ pub fn modifiers(modifiers: quasar_input::Modifiers) -> crate::Modifiers {
     }
 }
 
-/// Whether `key` was pressed with Ctrl or Cmd held at that moment (both may
-/// be up again by the end of the frame).
-fn command_key(events: &[InputEvent], key: Key, repeats: bool) -> bool {
-    events.iter().any(|e| {
-        matches!(e, InputEvent::Key { key: Some(k), state, modifiers, .. }
-            if *k == key
-                && (modifiers.control || modifiers.super_key)
-                && (*state == KeyState::Pressed || repeats && *state == KeyState::Repeat))
+/// The commands given in `events`, with the modifiers held at each press
+/// (they may be up again by the end of the frame).
+fn commands(events: &[InputEvent]) -> impl Iterator<Item = (UiKey, bool)> + '_ {
+    events.iter().filter_map(|event| {
+        let InputEvent::Key {
+            state: state @ (KeyState::Pressed | KeyState::Repeat),
+            modifiers,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        let key = command_key(event.shortcut_key()?, *modifiers)?;
+        Some((key, *state == KeyState::Repeat))
+    })
+}
+
+/// The command that Ctrl or Cmd with a letter gives. Ctrl+Alt is AltGr, which
+/// types.
+fn command_key(key: Key, modifiers: quasar_input::Modifiers) -> Option<UiKey> {
+    if !modifiers.is_command() {
+        return None;
+    }
+    Some(match key {
+        Key::KeyA => UiKey::SelectAll,
+        Key::KeyC => UiKey::Copy,
+        Key::KeyX => UiKey::Cut,
+        Key::KeyV => UiKey::Paste,
+        Key::KeyZ if modifiers.shift => UiKey::Redo,
+        Key::KeyZ => UiKey::Undo,
+        Key::KeyY => UiKey::Redo,
+        _ => return None,
     })
 }
 
@@ -137,7 +163,7 @@ fn build(
     action: &dyn Fn(&str) -> bool,
     pressed: &dyn Fn(Key) -> bool,
     repeating: &dyn Fn(Key) -> bool,
-    command: &dyn Fn(Key, bool) -> bool,
+    events: &[InputEvent],
     mouse: &dyn Fn(MouseButton) -> (bool, bool, bool),
     mods: quasar_input::Modifiers,
     cursor: Option<(f64, f64)>,
@@ -156,14 +182,10 @@ fn build(
         }
     };
     let primary = button(MouseButton::Left);
+    let commands: Vec<(UiKey, bool)> = commands(events).collect();
     let command = |key, repeats: bool| {
-        let now = mods.control || mods.super_key;
-        let down = if repeats {
-            repeating(key)
-        } else {
-            pressed(key)
-        };
-        now && down || command(key, repeats)
+        let given = |(command, repeat): &(UiKey, bool)| *command == key && (repeats || !repeat);
+        commands.iter().any(given)
     };
     UiInput {
         pointer: cursor.map(|(x, y)| crate::Vec2::new(x as f32, y as f32)),
@@ -187,15 +209,17 @@ fn build(
         shift: mods.shift,
         preedit: preedit.to_owned(),
         preedit_cursor,
-        select_all: command(Key::KeyA, false),
+        select_all: command(UiKey::SelectAll, false),
         secondary: button(MouseButton::Right),
         middle: button(MouseButton::Middle),
         back: button(MouseButton::Back),
         forward: button(MouseButton::Forward),
         modifiers: modifiers(mods),
-        copy: command(Key::KeyC, false),
-        cut: command(Key::KeyX, false),
-        paste: command(Key::KeyV, true),
+        copy: command(UiKey::Copy, false),
+        cut: command(UiKey::Cut, false),
+        paste: command(UiKey::Paste, true),
+        undo: command(UiKey::Undo, true),
+        redo: command(UiKey::Redo, true),
         page_up: repeating(Key::PageUp),
         page_down: repeating(Key::PageDown),
         access: Vec::new(),
@@ -208,7 +232,7 @@ fn build(
 ///
 /// Editing and navigation keys are read from the physical keys (arrows,
 /// Tab, Enter, Escape, Backspace, Delete, Home, End, Page Up/Down and
-/// Ctrl/Cmd+A/C/X/V). UI actions pressed through other bindings (for
+/// Ctrl/Cmd+A/C/X/V/Z/Y). UI actions pressed through other bindings (for
 /// example a gamepad's `ui_activate`) come first, as long as no key event
 /// in the frame already produced them.
 pub fn events_from_frame_input(input: &FrameInput, bindings: &UiBindings) -> Vec<UiInputEvent> {
@@ -231,9 +255,12 @@ pub fn events_from_input_state(input: &InputState, bindings: &UiBindings) -> Vec
     )
 }
 
-/// The UI key a physical key press means, if any.
+/// The UI key a key press means, if any. For letters, pass the key of
+/// [`InputEvent::shortcut_key`], which follows the keyboard layout.
 pub fn ui_key(key: Key, modifiers: quasar_input::Modifiers) -> Option<UiKey> {
-    let command = modifiers.control || modifiers.super_key;
+    if let Some(command) = command_key(key, modifiers) {
+        return Some(command);
+    }
     Some(match key {
         Key::ArrowUp => UiKey::Up,
         Key::ArrowDown => UiKey::Down,
@@ -249,10 +276,6 @@ pub fn ui_key(key: Key, modifiers: quasar_input::Modifiers) -> Option<UiKey> {
         Key::End => UiKey::End,
         Key::PageUp => UiKey::PageUp,
         Key::PageDown => UiKey::PageDown,
-        Key::KeyA if command => UiKey::SelectAll,
-        Key::KeyC if command => UiKey::Copy,
-        Key::KeyX if command => UiKey::Cut,
-        Key::KeyV if command => UiKey::Paste,
         _ => return None,
     })
 }
@@ -278,12 +301,12 @@ fn events(
     for event in stream {
         match event {
             InputEvent::Key {
-                key,
                 state: KeyState::Pressed | KeyState::Repeat,
                 text,
                 modifiers: key_mods,
+                ..
             } => {
-                if let Some(ui) = key.and_then(|key| ui_key(key, *key_mods)) {
+                if let Some(ui) = (event.shortcut_key()).and_then(|key| ui_key(key, *key_mods)) {
                     out.push(UiInputEvent::Key {
                         key: ui,
                         modifiers: modifiers(*key_mods),
@@ -437,5 +460,51 @@ mod command_tests {
         input.key_event(Some(Key::AltRight), KeyState::Pressed, None);
         input.key_event(Some(Key::KeyQ), KeyState::Pressed, Some("@"));
         assert_eq!(from_input_state(&input, &UiBindings::default()).text, "@");
+    }
+
+    /// What Ctrl, Cmd or AltGr with `key`, typing `text`, gives as a snapshot
+    /// and as an event.
+    fn given(held: &[Key], key: Key, text: &str) -> (Vec<UiKey>, String) {
+        let mut input = InputState::default();
+        for key in held {
+            input.key_event(Some(*key), KeyState::Pressed, None);
+        }
+        input.key_event(Some(key), KeyState::Pressed, Some(text));
+        let ui = from_input_state(&input, &UiBindings::default());
+        let pairs = [
+            (ui.undo, UiKey::Undo),
+            (ui.redo, UiKey::Redo),
+            (ui.copy, UiKey::Copy),
+            (ui.select_all, UiKey::SelectAll),
+        ];
+        let commands: Vec<UiKey> = pairs.iter().filter(|p| p.0).map(|p| p.1).collect();
+        let events = events_from_input_state(&input, &UiBindings::default());
+        let keys = events.iter().filter_map(|event| match event {
+            UiInputEvent::Key { key, .. } => Some(*key),
+            _ => None,
+        });
+        assert_eq!(keys.collect::<Vec<_>>(), commands);
+        (commands, ui.text)
+    }
+
+    #[test]
+    fn undo_and_redo_follow_the_layout_on_every_platform() {
+        for command in [Key::ControlLeft, Key::SuperLeft] {
+            let shift = [command, Key::ShiftLeft];
+            let undo = |key, text| given(&[command], key, text).0;
+            assert_eq!(undo(Key::KeyZ, "z"), [UiKey::Undo]);
+            assert_eq!(undo(Key::KeyY, "y"), [UiKey::Redo]);
+            assert_eq!(given(&shift, Key::KeyZ, "Z").0, [UiKey::Redo]);
+            // German: Y and Z change places.
+            assert_eq!(undo(Key::KeyY, "z"), [UiKey::Undo]);
+            assert_eq!(undo(Key::KeyZ, "y"), [UiKey::Redo]);
+            // French: A is where Q is.
+            assert_eq!(undo(Key::KeyQ, "a"), [UiKey::SelectAll]);
+            // Russian types no Latin letters.
+            assert_eq!(undo(Key::KeyC, "с"), [UiKey::Copy]);
+        }
+        // Polish: AltGr with C types a letter and copies nothing.
+        let alt_gr = [Key::ControlLeft, Key::AltRight];
+        assert_eq!(given(&alt_gr, Key::KeyC, "ć"), (vec![], "ć".to_owned()));
     }
 }

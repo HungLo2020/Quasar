@@ -207,6 +207,13 @@ impl Ui {
             .filter_map(|n| Some((n.id, same(n.id)?)))
             .collect();
 
+        let histories: Vec<(NodeId, NodeId)> = old
+            .nodes
+            .values()
+            .filter(|n| !n.history.is_empty())
+            .filter_map(|n| Some((n.id, same(n.id)?)))
+            .collect();
+
         for (from, to) in states {
             let from = &old.nodes[&from];
             let node = self.nodes.get_mut(&to).expect("just found");
@@ -218,6 +225,19 @@ impl Ui {
                 old_text.clone_into(text);
                 (*cursor, *anchor) = (old_cursor, old_anchor);
                 node.edited = true;
+            }
+        }
+        // What can be undone stays with a field whose text is the same.
+        for (from, to) in histories {
+            let node = self.nodes.get_mut(&to).expect("just found");
+            let same_text = matches!(
+                (typed_text(&old.nodes[&from].widget), typed_text(&node.widget)),
+                (Some((old, ..)), Some((new, ..))) if old == new
+            );
+            // What was typed while a password was shown must not stay.
+            let secret = matches!(node.widget, Widget::TextInput { password: true, .. });
+            if same_text && !secret {
+                node.history.take_over(&old.nodes[&from].history);
             }
         }
         // The caret stays put in a focused field whose text is the same.
@@ -270,7 +290,7 @@ impl Ui {
 
 /// The text a [`Widget::TextInput`] or [`Widget::TextArea`] holds, with its
 /// cursor and anchor.
-fn typed_text(widget: &Widget) -> Option<(&String, usize, usize)> {
+pub(crate) fn typed_text(widget: &Widget) -> Option<(&String, usize, usize)> {
     match widget {
         Widget::TextInput {
             text,
@@ -288,7 +308,7 @@ fn typed_text(widget: &Widget) -> Option<(&String, usize, usize)> {
     }
 }
 
-fn typed_text_mut(widget: &mut Widget) -> Option<(&mut String, &mut usize, &mut usize)> {
+pub(crate) fn typed_text_mut(widget: &mut Widget) -> Option<(&mut String, &mut usize, &mut usize)> {
     match widget {
         Widget::TextInput {
             text,

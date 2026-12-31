@@ -115,7 +115,7 @@ fn shortcuts_are_configurable_and_checked() {
         ("ctrl+j", "no.such.action"),
         ("ctrl+", "undo"),
         ("ctrl+spcae", "undo"),
-        ("ctrl+f13", "undo"),
+        ("ctrl+f99", "undo"),
     ] {
         let refused = p.editor.act(EditorAction::ShortcutSet {
             chord: chord.into(),

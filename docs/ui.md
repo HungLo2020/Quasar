@@ -204,8 +204,8 @@ Hovering a button also focuses it, so that a menu never highlights two. For desk
 programs, where hover and focus are separate, use
 `set_hover_policy(HoverPolicy::Independent)`.
 
-A root added with `modal: true` blocks everything behind it, for dialogs. Remove it
-to close it. Escape sends `Cancelled`; what that closes is up to you.
+For a dialog, add a root with `modal: true` and call `set_modal(Some(root))`: the
+focus stays inside, and nothing behind it reacts. Remove the root to close it. Escape sends `Cancelled`; what that closes is up to you.
 
 ### Rebuilding the tree
 
@@ -282,12 +282,52 @@ Copy and paste work inside the program from the start. For the system clipboard,
 the `Clipboard` of [`quasar-window`](windows.md) to `set_clipboard`, wrapped in an
 `FnClipboard`.
 
-`TextArea` has no undo and no syntax highlighting. For code or long documents, see
+The lines of a `TextArea` break where the language allows it: after spaces and hyphens,
+between the characters of Chinese and Japanese, but never at a nonbreaking space or
+before a closing bracket. A word wider than the box breaks between characters, and an
+accent or a family emoji stays whole. A single character wider than the box is cut off
+at its edge. This needs shaped fonts (`ShapedTextMeasure`); with a bitmap font, lines
+break at spaces only. In text that mixes Arabic or Hebrew with English, each line keeps
+the direction of its paragraph.
+
+`TextArea` has no syntax highlighting. For code or long documents, see
 [Text editors and terminals](text-editors.md).
 
 `LineEditor` is the same editing without a widget, for text you draw yourself. Call
 `apply` with each frame's `UiInput` and it returns what changed. Builders set the
 maximum length, what separates words and what happens to pasted line breaks.
+
+### Undo and redo
+
+Every text field takes back its own edits with Ctrl+Z, and does them again with
+Ctrl+Shift+Z or Ctrl+Y. On a Mac it is Cmd. The letters are the ones the keyboard
+layout types, so this also works on German and French keyboards.
+
+Typing goes back word by word. A paste, a cut and a deleted selection are one step
+each, and the selection comes back with them. For a menu, use `undo_text`,
+`redo_text`, `can_undo_text` and `can_redo_text`:
+
+```rust
+use quasar_ui::{HistoryLimits, NodeId, Ui, UiResult};
+
+fn undo_clicked(ui: &mut Ui, notes: NodeId) {
+    if ui.can_undo_text(notes) {
+        ui.undo_text(notes);
+    }
+}
+
+fn remember_more(ui: &mut Ui, notes: NodeId) -> UiResult<()> {
+    ui.set_text_history(notes, HistoryLimits { steps: 1000, bytes: 1 << 20 })
+}
+```
+
+- A field remembers 200 steps and 256 KiB of changed text. The oldest steps go first.
+- Password fields remember nothing. For a `LineEditor` that holds a secret, pass
+  `HistoryLimits::NONE` to `with_history`.
+- When your program sets another text, the steps before it are gone. A UI that is
+  [built anew](#rebuilding-the-tree) keeps them for a field whose text is the same.
+- A focused field takes the keys, even with nothing left to undo. Your program's own
+  undo should run only for keys that the UI did not consume.
 
 ## Menus, pickers and views
 
@@ -300,12 +340,58 @@ inspectors and resizable panes, see [their own page](ui-data.md).
 | [`ColorPicker`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/src/color_picker.rs) | A color square with hue and opacity bars and a hex field |
 | [`viewport`](https://github.com/HungLo2020/Quasar/blob/main/crates/quasar-ui/src/viewport.rs) | Mouse input for a 2D or 3D view inside a panel. `viewport_target` (feature `viewport-gpu`) gives your renderer the texture to draw it to |
 
-A menu item's `shortcut("Ctrl+S")` is a **label**, not a key binding. Handle
-`MenuEvent::Chosen(command)` to execute the host's command; for keyboard input,
-use [named actions or chords](input.md#actions) and dispatch the same command in
-your application. Respect input consumed by focused text fields and modal UI,
-and keep the shortcut label in sync when bindings change. The editor has its
-own command routing in `quasar-editor/src/workbench/shortcuts.rs`.
+A menu item names a command, and choosing it gives `MenuEvent::Chosen(command)`. Its
+`shortcut` is only the text at the right; `Commands` makes the keys work.
+
+### Keyboard shortcuts
+
+`Commands` (feature `input`) lists the commands of a program with their keys. It puts
+the keys into the menus and turns key presses into the same command names that the
+menus give:
+
+<!-- sample: use quasar_ui::{*, menu::{Menu, MenuItem}}; let has_note = true;
+let (mut ui, keyboard) = (Ui::new(Theme::modern()), quasar_input::InputState::default().frame(0));
+let area = Rect::new(0.0, 0.0, 1280.0, 720.0); fn act(command: &str) {} -->
+```rust
+use quasar_input::KeyLayout;
+
+let mut commands = Commands::new([
+    Command::new("save").key("Ctrl+S"),
+    Command::new("redo").key("Ctrl+Shift+Z").key("Ctrl+Y"),
+    Command::new("note.delete").key("Delete").only_in("notes"),
+]);
+
+// Before you build the menus:
+let mut menus = [Menu::new("File", vec![MenuItem::new("Save", "save")])];
+commands.enable("note.delete", has_note);
+commands.fill(&mut menus, &KeyLayout::new());
+
+// Each frame, once for each window with that window's input:
+let input = from_frame_input(&keyboard, &UiBindings::default());
+let frame = ui.update(&input, area, 1.0, Edges::ZERO, &MonospaceMeasure, 0.016);
+for command in commands.pressed(&keyboard, &frame, &["notes"]) {
+    act(&command); // what MenuEvent::Chosen calls too
+}
+```
+
+- **Exact keys.** Ctrl+Shift+S doesn't also give the command of Ctrl+S. Ctrl stands
+  for Cmd too, a letter is the one the key types, and a Mac shows `⌘S`.
+- **The interface goes first.** While a text field has the focus, letters are typed
+  and Ctrl+C and Ctrl+Z belong to the field; Ctrl+S still works. Nothing happens while
+  a word is composed with an input method.
+- **Dialogs and menus** stop all commands except those with `in_dialogs()`.
+- **Places.** The last argument of `pressed` names the parts of the window that are
+  active, the innermost first. A command with `only_in` works only there, and goes
+  before one with the same keys that works everywhere.
+- **Disabled commands** are gray in the menu, and their keys do nothing.
+- **Held keys** give a command once. `repeats()` gives it again and again.
+
+To let people choose keys, change `shortcuts` of a command, look for `conflicts()`,
+and save `shortcuts()`, a table of names and texts such as `"Ctrl+S"`.
+`set_shortcuts` takes it back; commands that are not in the file keep their keys.
+
+For the controls of a game, which are held or come from a controller, use
+[actions](input.md#actions) instead.
 
 ## Docking
 

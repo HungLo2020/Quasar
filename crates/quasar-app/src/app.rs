@@ -326,8 +326,20 @@ pub trait DesktopApplication: Application {
         Ok(())
     }
 
-    /// A secondary window is about to close (asked for, closed by the
-    /// person, or the application suspending): release its surface here.
+    /// The person asked to close a secondary window. Return `Ok(false)` to
+    /// keep it open, for example to ask about unsaved work first, and close it
+    /// later with [`AppContext::close_window`]. Only the person closing the
+    /// window asks: `close_window`, a suspend and the end of the program don't.
+    fn window_close_requested(
+        &mut self,
+        _context: &mut AppContext<'_>,
+        _key: crate::WindowKey,
+    ) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+
+    /// A secondary window closes now, whatever the reason: release its surface
+    /// here. This can't be refused; see [`Self::window_close_requested`].
     fn window_closing(
         &mut self,
         _context: &mut AppContext<'_>,
@@ -410,6 +422,13 @@ impl<A: DesktopApplication + ?Sized> DesktopApplication for &mut A {
         key: crate::WindowKey,
     ) -> Result<(), Self::Error> {
         (**self).window_opened(context, key)
+    }
+    fn window_close_requested(
+        &mut self,
+        context: &mut AppContext<'_>,
+        key: crate::WindowKey,
+    ) -> Result<bool, Self::Error> {
+        (**self).window_close_requested(context, key)
     }
     fn window_closing(
         &mut self,

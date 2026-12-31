@@ -1,88 +1,16 @@
 //! Shortcuts, and who gets the keys.
 use super::*;
+use quasar_input::Shortcut;
 
-/// The keys shortcuts can use, with their names in a chord: letters, digits,
-/// `num0` to `num9` on the number pad, `f1` to `f12`, `up`, `space`, `/` and
-/// so on.
-pub(crate) fn chord_keys() -> &'static [(Key, String)] {
-    const NAMED: &[(Key, &str)] = &[
-        (Key::Delete, "delete"),
-        (Key::Escape, "escape"),
-        (Key::Home, "home"),
-        (Key::End, "end"),
-        (Key::PageUp, "pageup"),
-        (Key::PageDown, "pagedown"),
-        (Key::Insert, "insert"),
-        (Key::Backspace, "backspace"),
-        (Key::Enter, "enter"),
-        (Key::Tab, "tab"),
-        (Key::Space, "space"),
-        (Key::ArrowUp, "up"),
-        (Key::ArrowDown, "down"),
-        (Key::ArrowLeft, "left"),
-        (Key::ArrowRight, "right"),
-        (Key::Minus, "-"),
-        (Key::Equal, "="),
-        (Key::Comma, ","),
-        (Key::Period, "."),
-        (Key::Slash, "/"),
-        (Key::Backslash, "\\"),
-        (Key::Semicolon, ";"),
-        (Key::Quote, "'"),
-        (Key::Backquote, "`"),
-        (Key::BracketLeft, "["),
-        (Key::BracketRight, "]"),
-    ];
-    static KEYS: std::sync::OnceLock<Vec<(Key, String)>> = std::sync::OnceLock::new();
-    KEYS.get_or_init(|| {
-        let letters = ('A'..='Z').map(|c| (format!("Key{c}"), c.to_ascii_lowercase().to_string()));
-        let digits = (0..=9).map(|d| (format!("Digit{d}"), d.to_string()));
-        let pad = (0..=9).map(|d| (format!("Numpad{d}"), format!("num{d}")));
-        let functions = (1..=12).map(|f| (format!("F{f}"), format!("f{f}")));
-        let all = letters.chain(digits).chain(pad).chain(functions);
-        let named = NAMED.iter().map(|(key, name)| (*key, (*name).to_owned()));
-        all.filter_map(|(code, name)| Some((Key::from_name(&code)?, name)))
-            .chain(named)
-            .collect()
-    })
+/// A chord in the form the editor compares: a [`Shortcut`] in lower case
+/// (`Shift+Ctrl+B` is `ctrl+shift+b`). Refuses keys that don't exist.
+pub fn normalize_chord(chord: &str) -> Result<String, String> {
+    let shortcut: Shortcut = chord.parse().map_err(|e| format!("{e}"))?;
+    Ok(chord_of(shortcut))
 }
 
-/// A chord in the form shortcuts use: lower case, modifiers first in the
-/// order ctrl, alt, shift (`Shift+Ctrl+B` is `ctrl+shift+b`). Refuses keys
-/// that no shortcut can use.
-pub fn normalize_chord(chord: &str) -> Result<String, String> {
-    let parts: Vec<String> = chord
-        .split('+')
-        .map(|p| p.trim().to_ascii_lowercase())
-        .collect();
-    let (key, mods) = parts.split_last().ok_or("empty chord")?;
-    if key.is_empty() {
-        return Err(format!("'{chord}' has no key"));
-    }
-    if !chord_keys().iter().any(|(_, name)| name == key) {
-        return Err(format!(
-            "no key '{key}' in '{chord}': a key is a letter, a digit, num0 to num9, f1 to f12, \
-             a sign such as / or one of delete, escape, home, end, pageup, pagedown, insert, \
-             backspace, enter, tab, space, up, down, left, right"
-        ));
-    }
-    let mut out = Vec::new();
-    for m in ["ctrl", "alt", "shift"] {
-        if mods
-            .iter()
-            .any(|x| x == m || (m == "ctrl" && x == "control"))
-        {
-            out.push(m.to_owned());
-        }
-    }
-    if let Some(bad) = mods
-        .iter()
-        .find(|x| !["ctrl", "control", "alt", "shift"].contains(&x.as_str()))
-    {
-        return Err(format!("unknown modifier '{bad}' in '{chord}'"));
-    }
-    out.push(key.clone());
-    Ok(out.join("+"))
+pub(crate) fn chord_of(shortcut: Shortcut) -> String {
+    shortcut.to_string().to_ascii_lowercase()
 }
 
 /// The keys of the editor for Help > Keyboard shortcuts, by what they are
@@ -121,6 +49,8 @@ pub(super) fn strip_keys(input: &mut UiInput) {
     input.copy = false;
     input.cut = false;
     input.paste = false;
+    input.undo = false;
+    input.redo = false;
     input.page_up = false;
     input.page_down = false;
 }
@@ -216,6 +146,10 @@ impl Workbench {
             }),
             _ => None,
         };
+        if self.field_undoes() && matches!(chord.as_str(), "ctrl+z" | "ctrl+shift+z" | "ctrl+y") {
+            // The field took its own typing back.
+            return;
+        }
         if let Some(command) = own.filter(|_| !typing)
             && !editor.state().shortcuts.contains_key(&chord)
         {

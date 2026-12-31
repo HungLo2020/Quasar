@@ -19,6 +19,7 @@ mod files;
 mod frame;
 mod gamepad;
 mod key;
+mod shortcut;
 pub use bindings::{Binding, BindingConflict, BindingError, Bindings};
 pub use command::{InputCommand, InputCommandError};
 pub use device::{
@@ -37,6 +38,7 @@ pub use gamepad::{
 };
 pub use key::Key;
 use serde::{Deserialize, Serialize};
+pub use shortcut::{Shortcut, ShortcutError};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 

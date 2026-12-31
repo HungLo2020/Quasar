@@ -50,6 +50,7 @@ pub mod dock;
 mod drag;
 mod events;
 mod focus;
+mod history;
 mod icon;
 pub mod inspector;
 mod interact;
@@ -97,6 +98,7 @@ pub use events::{UiInputEvent, UiKey};
 pub use focus::{
     DirectionalNavigator, FocusAnchor, FocusDirection, FocusNavigation, FocusNavigator,
 };
+pub use history::HistoryLimits;
 pub use icon::{Icon, IconImage};
 pub use line::{
     CharFilter, DOUBLE_CLICK_SECONDS, LineEdit, LineEditor, LineRules, PastePolicy, WordModifier,
@@ -125,7 +127,7 @@ pub use widget::{
     ActionId, Align, Anchor, Border, Gradient, LabelWrap, Layer, LayoutEntry, LayoutItem, Length,
     MonospaceMeasure, NodeId, NodeStyle, PanelLayout, RichSpan, StackDirection, TextLook,
     TextMeasure, UiEvent, UiFrame, UiInput, UiText, UiValue, Widget, WidgetColors, WidgetState,
-    rounded_border_spans, rounded_rect_spans, wrap_greedy,
+    WrapRules, rounded_border_spans, rounded_rect_spans, wrap_greedy,
 };
 
 pub mod color_picker;
@@ -136,6 +138,10 @@ pub use color_picker::ColorPicker;
 pub use controls::{AXIS_CAPTURE_THRESHOLD, ControlEntry, ControlsOutcome, ControlsScreen};
 #[cfg(feature = "controls-file")]
 pub use controls::{load_bindings, save_bindings};
+#[cfg(feature = "input")]
+mod commands;
+#[cfg(feature = "input")]
+pub use commands::{Command, CommandConflict, Commands};
 #[cfg(feature = "input")]
 mod input;
 #[cfg(feature = "input")]

@@ -547,7 +547,11 @@ fn entry_quad(
             size[1],
         ]
         .map(|v| v / density),
-        color: if entry.color { [255; 4] } else { color },
+        // An emoji has its own colors but fades with the text.
+        color: match entry.color {
+            true => [255, 255, 255, color[3]],
+            false => color,
+        },
     }
 }
 
@@ -555,6 +559,25 @@ fn entry_quad(
 mod tests {
     use super::*;
     use crate::{FontStack, TextStyle};
+
+    #[test]
+    fn emoji_keep_their_colors_and_fade_with_the_text() {
+        let quad = |color| {
+            let entry = AtlasEntry {
+                page: 0,
+                x: 0,
+                y: 0,
+                width: 8,
+                height: 8,
+                left: 0,
+                top: 0,
+                color,
+            };
+            entry_quad(&entry, [0.0; 2], 1.0, [10, 20, 30, 40]).color
+        };
+        assert_eq!(quad(true), [255, 255, 255, 40]);
+        assert_eq!(quad(false), [10, 20, 30, 40]);
+    }
 
     #[test]
     fn glyphs_that_never_get_into_the_atlas_are_tried_once() {

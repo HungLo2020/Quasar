@@ -390,6 +390,45 @@ fn inspector_edits_are_field_actions() {
     assert_eq!(last.args["op"], "set_field");
 }
 
+/// The window hands Ctrl+Z to the widgets and to the workbench: only one of
+/// them may act on it.
+#[test]
+fn undo_takes_back_typing_first_and_then_changes_to_the_scene() {
+    let undo = |p: &mut Person| {
+        p.frame(UiInput {
+            undo: true,
+            ..UiInput::default()
+        });
+        p.key("ctrl+z");
+    };
+    let mut p = Person::new();
+    p.add_node("lamp", None);
+    let field = "lamp:Transform.translation";
+    let part = "field:lamp:Transform.translation";
+    p.type_into(part, "4");
+    p.type_into(part, "5");
+    assert_eq!(p.editor.scene().get(field), Some(&json!([5.0, 0.0, 0.0])));
+
+    p.click(part);
+    let before = p.performed.len();
+    p.frame(UiInput {
+        text: "77".into(),
+        ..UiInput::default()
+    });
+    undo(&mut p);
+    assert!(p.performed[before..].iter().all(|r| r.action != "undo"));
+    assert_eq!(p.editor.scene().get(field), Some(&json!([5.0, 0.0, 0.0])));
+
+    // Submitted: the scene's turn, once for each press.
+    p.frame(UiInput {
+        activate: true,
+        ..UiInput::default()
+    });
+    undo(&mut p);
+    assert_eq!(p.editor.scene().get(field), Some(&json!([4.0, 0.0, 0.0])));
+    assert_eq!(p.performed.last().unwrap().action, "undo");
+}
+
 #[test]
 fn agents_set_the_layout_the_window_shows() {
     let mut p = Person::new();

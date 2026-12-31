@@ -40,6 +40,8 @@ pub enum UiKey {
     Copy,
     Cut,
     Paste,
+    Undo,
+    Redo,
 }
 
 /// One input event, in the order it arrived.
@@ -169,6 +171,8 @@ fn set_key(input: &mut UiInput, key: UiKey) {
         UiKey::Copy => input.copy = true,
         UiKey::Cut => input.cut = true,
         UiKey::Paste => input.paste = true,
+        UiKey::Undo => input.undo = true,
+        UiKey::Redo => input.redo = true,
     }
 }
 

@@ -542,19 +542,22 @@ impl Ui {
             |index: usize| crate::line::line_caret_x(measure, &shown, TextStyle::Body, font, index);
         let cursor_index = (*cursor).min(count);
         let anchor_index = (*anchor).min(count);
-        let selected = (cursor_index != anchor_index && node.state.focus_t > 0.01).then(|| {
-            let from = x_of(cursor_index.min(anchor_index));
-            let to = x_of(cursor_index.max(anchor_index));
-            Rect::new(origin.x + from, inner.y, to - from, inner.height)
-        });
+        let mut selected = Vec::new();
+        if cursor_index != anchor_index && node.state.focus_t > 0.01 {
+            let from = cursor_index.min(anchor_index);
+            let to = cursor_index.max(anchor_index);
+            let spans = measure.selection_spans(&shown, TextStyle::Body, font, from, to);
+            let place = |(x, width)| Rect::new(origin.x + x, inner.y, width, inner.height);
+            selected.extend(spans.into_iter().map(place));
+        }
         let over = theme.text_selection.over_text;
         out.push(PaintCommand::PushClip(inner.intersection(entry.clip)));
-        if let Some(selected) = selected.filter(|_| !over) {
-            self.paint_selection(selected, out);
+        for selected in selected.iter().filter(|_| !over) {
+            self.paint_selection(*selected, out);
         }
         self.text(out, origin.x, origin.y, value, font, TextStyle::Body, color);
-        if let Some(selected) = selected.filter(|_| over) {
-            self.paint_selection(selected, out);
+        for selected in selected.iter().filter(|_| over) {
+            self.paint_selection(*selected, out);
         }
         let caret_offset = x_of(cursor_index);
         let caret = Rect::new(origin.x + caret_offset, inner.y, 1.0, inner.height);
@@ -1125,35 +1128,36 @@ impl Ui {
         let selected = (*cursor.min(anchor), *cursor.max(anchor));
         for row in self.area_rows(node, entry.rect) {
             let (start, end) = row.range;
-            let mut marked = None;
+            let mut marked = Vec::new();
             if focused && selected.0 <= end && selected.1 > start && selected.0 != selected.1 {
-                let x_of = |index: usize| {
-                    let at = index.clamp(start, end) - start;
-                    crate::line::line_caret_x(measure, row.text, TextStyle::Body, size, at)
-                };
-                let from = x_of(selected.0);
-                let mut to = x_of(selected.1);
+                let at = |index: usize| index.clamp(start, end) - start + row.lead;
+                let (from, to) = (at(selected.0), at(selected.1));
+                marked = measure.selection_spans(&row.text, TextStyle::Body, size, from, to);
                 if selected.1 > end {
                     // The line break is selected too.
-                    to += size * 0.3;
+                    match marked.last_mut() {
+                        Some((_, width)) => *width += size * 0.3,
+                        None => marked.push((0.0, size * 0.3)),
+                    }
                 }
-                let height = node.area.line_height;
-                marked = Some(Rect::new(inner.x + from, row.top, to - from, height));
             }
-            if let Some(marked) = marked.filter(|_| !over) {
-                self.paint_selection(marked, out);
+            let height = node.area.line_height;
+            let place = |(x, width)| Rect::new(inner.x + x, row.top, width, height);
+            let marked: Vec<Rect> = marked.into_iter().map(place).collect();
+            for marked in marked.iter().filter(|_| !over) {
+                self.paint_selection(*marked, out);
             }
             self.text(
                 out,
                 inner.x,
                 row.top,
-                row.text,
+                &row.text,
                 size,
                 TextStyle::Body,
                 paint.text,
             );
-            if let Some(marked) = marked.filter(|_| over) {
-                self.paint_selection(marked, out);
+            for marked in marked.iter().filter(|_| over) {
+                self.paint_selection(*marked, out);
             }
         }
         if node.state.focus_t > 0.5

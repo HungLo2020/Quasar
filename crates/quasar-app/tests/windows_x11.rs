@@ -1,4 +1,4 @@
-//! Secondary windows on a real X server (#43). Run under `xvfb-run` with
+//! Secondary windows on a real X server. Run under `xvfb-run` with
 //! `QUASAR_X11_TESTS=1`; without it the test reports a skip so ordinary
 //! headless `cargo test` stays green.
 
@@ -10,55 +10,108 @@ mod x11 {
     };
     use quasar_window::WindowConfig;
     use std::time::Duration;
+    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask};
+    use x11rb::wrapper::ConnectionExt as _;
 
     #[derive(Default)]
     struct App {
-        key: Option<WindowKey>,
+        keys: Vec<WindowKey>,
+        /// Whether the person may close windows.
+        may_close: bool,
+        step: usize,
         log: Vec<String>,
+    }
+
+    /// Clicks the close button of a window, as a window manager says it.
+    fn click_close(window: &quasar_window::GameWindow) {
+        let id = u32::try_from(u64::from(window.native().id())).unwrap();
+        let (x11, _) = x11rb::connect(None).unwrap();
+        let atom = |name: &[u8]| {
+            let cookie = x11.intern_atom(false, name).unwrap();
+            cookie.reply().unwrap().atom
+        };
+        let data = [atom(b"WM_DELETE_WINDOW"), 0, 0, 0, 0];
+        let event = ClientMessageEvent::new(32, id, atom(b"WM_PROTOCOLS"), data);
+        x11.send_event(false, id, EventMask::NO_EVENT, event)
+            .unwrap();
+        x11.sync().unwrap();
+    }
+
+    impl App {
+        fn open(&mut self, context: &AppContext<'_>, title: &str) {
+            let config = WindowConfig {
+                title: title.into(),
+                application_id: "quasar-app-test-palette".into(),
+                size: (200, 150),
+                ..WindowConfig::default()
+            };
+            self.keys.push(context.open_window(config).unwrap());
+        }
     }
 
     impl Application for App {
         type Error = std::convert::Infallible;
 
         fn frame_update(&mut self, context: &mut AppContext<'_>) -> Result<Flow, Self::Error> {
-            match context.frame {
-                2 => {
-                    self.key = context.open_window(WindowConfig {
-                        title: "Palette".into(),
-                        application_id: "quasar-app-test-palette".into(),
-                        size: (200, 150),
-                        ..WindowConfig::default()
-                    });
-                }
-                8 => {
-                    let key = self.key.unwrap();
-                    let window = context.secondary_window(key).expect("open by now");
+            assert!(context.frame < 5000, "stuck after {:?}", self.log);
+            // Each step begins when the one before it has had its effect.
+            let ready = match self.step {
+                0 => true,
+                step => self.log.len() >= [0, 1, 2, 4, 5, 7][step],
+            };
+            if !ready {
+                return Ok(Flow::Continue);
+            }
+            self.step += 1;
+            let first = self.keys.first().copied();
+            let window = first.and_then(|key| context.secondary_window(key));
+            match self.step - 1 {
+                0 => self.open(context, "Palette"),
+                1 => {
+                    let window = window.expect("open by now");
                     assert_ne!(window.native().id(), context.window.unwrap().native().id());
-                    assert!(context.window_input(key).is_some());
+                    assert!(context.window_input(first.unwrap()).is_some());
                     assert_eq!(context.secondary_windows().count(), 1);
                     // Accessibility builds give every window a screen reader bridge.
                     #[cfg(feature = "accesskit")]
                     assert!(!window.screen_reader().is_active());
-                    context.close_window(key);
-                    self.log.push("close asked".into());
+                    click_close(window);
                 }
-                12 => {
-                    assert!(context.secondary_window(self.key.unwrap()).is_none());
+                2 => {
+                    // Refused: the same window with the same key goes on.
+                    let window = window.expect("kept open");
+                    assert!(context.window_input(first.unwrap()).is_some());
+                    self.may_close = true;
+                    click_close(window);
+                }
+                3 => {
+                    assert!(window.is_none());
                     assert_eq!(context.secondary_windows().count(), 0);
-                    return Ok(Flow::Exit);
+                    // The rest closes without asking.
+                    self.may_close = false;
+                    self.open(context, "Second");
                 }
-                _ => {}
+                4 => {
+                    context.close_window(self.keys[1]);
+                    self.open(context, "Third");
+                }
+                _ => return Ok(Flow::Exit),
             }
             Ok(Flow::Continue)
         }
 
         fn shutdown(&mut self, _: &mut AppContext<'_>) -> Result<(), Self::Error> {
-            assert_eq!(
-                self.log,
-                ["opened 1", "close asked", "closing 1"],
-                "hooks ran in order"
-            );
-            self.log.push("shutdown".into());
+            let wanted = [
+                "opened 1",
+                "asked 1",
+                "asked 1",
+                "closing 1",
+                "opened 2",
+                "closing 2",
+                "opened 3",
+                "closing 3",
+            ];
+            assert_eq!(self.log, wanted, "hooks ran in order");
             Ok(())
         }
     }
@@ -72,6 +125,16 @@ mod x11 {
             assert!(context.secondary_window(key).is_some());
             self.log.push(format!("opened {}", key.index()));
             Ok(())
+        }
+
+        fn window_close_requested(
+            &mut self,
+            context: &mut AppContext<'_>,
+            key: WindowKey,
+        ) -> Result<bool, Self::Error> {
+            assert!(context.secondary_window(key).is_some());
+            self.log.push(format!("asked {}", key.index()));
+            Ok(self.may_close)
         }
 
         fn window_closing(

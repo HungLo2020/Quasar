@@ -13,13 +13,11 @@ desktop = [
     "dep:quasar-app",
     "dep:quasar-frame",
     "dep:quasar-icons",
-    "dep:quasar-input",
     "dep:quasar-render-2d",
     "dep:quasar-text",
     "dep:quasar-window",
     "dep:vulkanic-gal",
     "quasar-ui/icons",
-    "quasar-ui/input",
     "quasar-ui/text-render2d",
 ]
 
@@ -28,11 +26,11 @@ quasar-app = { workspace = true, features = ["desktop"], optional = true }
 quasar-desktop.workspace = true
 quasar-frame = { workspace = true, features = ["native", "png"], optional = true }
 quasar-icons = { workspace = true, optional = true }
-quasar-input = { workspace = true, optional = true }
+quasar-input.workspace = true
 quasar-render-2d = { workspace = true, features = ["gpu", "native"], optional = true }
 quasar-storage.workspace = true
 quasar-text = { workspace = true, features = ["system-fonts"], optional = true }
-quasar-ui.workspace = true
+quasar-ui = { workspace = true, features = ["input"] }
 quasar-window = { workspace = true, features = ["clipboard", "serde"], optional = true }
 serde.workspace = true
 vulkanic-gal = { workspace = true, optional = true }

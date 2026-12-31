@@ -106,6 +106,8 @@ pub struct UiNode {
     /// The size its contents need, in logical units, instead of what the
     /// widget works out ([`Ui::set_content_size`]).
     pub needs: Option<Vec2>,
+    /// What can be undone in a text field.
+    pub(crate) history: crate::history::TextHistory,
     /// The wrapped lines of a [`Widget::TextArea`].
     pub(crate) area: crate::text_area::AreaLines,
 }
@@ -136,6 +138,7 @@ impl UiNode {
             text_filter: None,
             select_on_focus: false,
             caret_epoch: 0.0,
+            history: Default::default(),
             preedit: String::new(),
             preedit_cursor: 0,
             mixed: false,
@@ -365,6 +368,75 @@ impl Ui {
             (Some(period), Some(age)) => crate::caret_blink_visible(age, period),
             _ => true,
         }
+    }
+
+    /// How much can be undone in text field `id`. It starts with
+    /// [`HistoryLimits::DEFAULT`](crate::HistoryLimits::DEFAULT); a password
+    /// field never remembers anything.
+    pub fn set_text_history(
+        &mut self,
+        id: NodeId,
+        limits: crate::HistoryLimits,
+    ) -> crate::UiResult<()> {
+        self.node_mut(id)?.history.set_limits(limits);
+        Ok(())
+    }
+
+    /// Takes the newest edit in text field `id` back, as Ctrl+Z does while it
+    /// has the focus. Returns whether there was one. Like other calls that
+    /// set values, it sends no event.
+    pub fn undo_text(&mut self, id: NodeId) -> bool {
+        self.step_history(id, crate::history::TextHistory::undo)
+    }
+
+    /// Does the edit taken back last in text field `id` again.
+    pub fn redo_text(&mut self, id: NodeId) -> bool {
+        self.step_history(id, crate::history::TextHistory::redo)
+    }
+
+    /// Whether text field `id` has an edit to take back.
+    pub fn can_undo_text(&self, id: NodeId) -> bool {
+        self.field_history(id)
+            .is_some_and(|(history, text)| history.can_undo(text))
+    }
+
+    /// Whether text field `id` has an edit to do again.
+    pub fn can_redo_text(&self, id: NodeId) -> bool {
+        self.field_history(id)
+            .is_some_and(|(history, text)| history.can_redo(text))
+    }
+
+    fn field_history(&self, id: NodeId) -> Option<(&crate::history::TextHistory, &str)> {
+        let node = self.nodes.get(&id)?;
+        if let Some(edit) = self.number_edit.as_ref().filter(|edit| edit.id == id) {
+            return Some(edit.line.history());
+        }
+        let (text, ..) = crate::rebuild::typed_text(&node.widget)?;
+        Some((&node.history, text))
+    }
+
+    fn step_history(
+        &mut self,
+        id: NodeId,
+        step: fn(&mut crate::history::TextHistory, &mut String) -> Option<(usize, usize)>,
+    ) -> bool {
+        if let Some(edit) = self.number_edit.as_mut().filter(|edit| edit.id == id) {
+            return edit.line.step_history(step);
+        }
+        let time = self.time;
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return false;
+        };
+        let Some((text, cursor, anchor)) = crate::rebuild::typed_text_mut(&mut node.widget) else {
+            return false;
+        };
+        let Some(carets) = step(&mut node.history, text) else {
+            return false;
+        };
+        (*cursor, *anchor) = carets;
+        node.caret_epoch = time;
+        node.edited = true;
+        true
     }
 
     pub fn theme(&self) -> &Theme {
@@ -848,8 +920,10 @@ impl Ui {
         self.primary_button(input, hit, measure, &mut frame);
         self.drag_and_drop(input, &mut frame);
 
+        // A menu lets the focus stay where it was, so it is not `self.modal`.
+        let is_modal = |id: &NodeId| self.nodes[id].modal && self.nodes[id].visible;
+        frame.modal = self.modal.is_some() || self.roots.iter().any(is_modal);
         if self.modal.is_some() {
-            frame.modal = true;
             frame.consumed_keyboard = true;
         }
 
@@ -1093,8 +1167,8 @@ impl Ui {
             match self.nodes.get(&id).map(|node| &node.widget) {
                 Some(Widget::NumberInput { .. }) => self.drag_number(id, pointer, measure),
                 Some(Widget::TextArea { .. }) => {
-                    if let Some(index) = self.area_index_at(id, pointer, measure) {
-                        self.move_area_caret(id, index, true);
+                    if let Some((index, row)) = self.area_index_at(id, pointer, measure) {
+                        self.move_area_caret(id, index, row, true);
                         self.show_area_caret(id);
                     }
                 }
@@ -1325,6 +1399,8 @@ impl Ui {
                     || input.copy
                     || input.cut
                     || input.paste
+                    || input.undo
+                    || input.redo
                     || !input.text.is_empty()
                     || input.backspace
                     || input.delete
@@ -1354,6 +1430,8 @@ impl Ui {
             || input.copy
             || input.cut
             || input.paste
+            || input.undo
+            || input.redo
             || !input.text.is_empty()
             || input.backspace
             || input.delete
@@ -1380,6 +1458,8 @@ impl Ui {
             copy: false,
             cut: false,
             paste: false,
+            undo: false,
+            redo: false,
             text: String::new(),
             backspace: false,
             delete: false,
@@ -1671,7 +1751,11 @@ impl Ui {
             input,
             measure,
             Some((clipboard.as_mut(), *password)),
+            &mut node.history,
         );
+        if *password {
+            node.history.clear();
+        }
         if changed || before != (*cursor, *anchor) {
             node.caret_epoch = self.time;
         }

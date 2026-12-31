@@ -17,6 +17,7 @@
 //! assert!(layout.width() > 0.0);
 //! assert!(!layout.glyphs().is_empty());
 //! ```
+mod breaks;
 mod error;
 mod font;
 mod layout;
@@ -25,6 +26,7 @@ mod style;
 #[cfg(feature = "system-fonts")]
 mod system;
 
+pub use breaks::{grapheme_starts, line_breaks, reads_rtl};
 pub use error::{TextError, TextResult};
 pub use font::{FontData, FontFace, FontStack, TextEngine};
 pub use layout::{

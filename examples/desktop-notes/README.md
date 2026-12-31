@@ -28,12 +28,14 @@ one folder; without it notes and settings go in the usual per-user folders.
 - One window: starting it again with a file opens the file in the window that is
   already there and brings it forward.
 - Icons on buttons, menu items and labels, and a window icon from an SVG.
-- Menus, a list with shortened titles, a multi-line text box, a number box, a
+- Menus whose shortcuts work (`Commands`), and undo from the menu and the keyboard.
+- A note in a window of its own, which asks whether to save when it is closed.
+- A list with shortened titles, a multi-line text box, a number box, a
   section that opens and closes, and a start page whose cards reflow.
 - Standard folders and a remembered window size.
 
 `src/notes.rs` keeps the files, `src/app.rs` is the whole program without a
-window, and `src/window.rs` is everything that needs one. The guide is
+window, `src/apart.rs` a note in its own window, and `src/window.rs` is everything that needs one. The guide is
 [docs/desktop-programs.md](../../docs/desktop-programs.md).
 
 ## Controls
@@ -41,6 +43,8 @@ window, and `src/window.rs` is everything that needs one. The guide is
 | Input | Action |
 |---|---|
 | `Ctrl+N`, `Ctrl+O`, `Ctrl+S`, `Ctrl+Q` | New, open a file, save all, save and quit |
+| `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y` | Undo, redo |
+| `Ctrl+Shift+W` | Open the note in its own window; there `Ctrl+S` saves and `Ctrl+W` closes |
 | `Tab`, arrows, `Enter` | Move between buttons and press them |
 
 ## Tests and measurements

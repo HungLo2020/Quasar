@@ -40,7 +40,7 @@ program without a window, and `src/window.rs` is everything that needs one. The 
 | Drag a piece | Move it, with everything on it |
 | Drag a field's label or letter | Change a number; `Escape` puts it back |
 | Drag a handle, or arrows on it | Resize the panes; `Enter` folds, `Delete` resets |
-| `Ctrl+Z`, `Ctrl+Y` | Undo, redo |
+| `Ctrl+Z`, `Ctrl+Y` | Undo, redo; in a text box first what was typed there |
 
 ## Tests
 

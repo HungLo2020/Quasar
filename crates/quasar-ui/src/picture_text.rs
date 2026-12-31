@@ -271,6 +271,14 @@ impl TextMeasure for PictureText {
         Some(font.caret_x(text, size, false, index))
     }
 
+    #[cfg(feature = "text")]
+    fn wrap_rules(&self) -> crate::WrapRules {
+        match &self.shaped {
+            Some(shaped) => shaped.wrap_rules(),
+            None => crate::WrapRules::Spaces,
+        }
+    }
+
     // Characters made of several code points move as one, as shaped fonts say.
     #[cfg(feature = "text")]
     fn previous_boundary(&self, text: &str, index: usize) -> usize {

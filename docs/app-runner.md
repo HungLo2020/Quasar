@@ -179,11 +179,20 @@ and returns its `WindowKey`.
   from `context.secondary_window(key)`.
 - `context.window_input(key)` is its input for the frame. It uses the main window's
   bindings.
+- `window_close_requested(context, key)` is called when the person closes it. Return
+  `false` to keep it open, for example to ask about unsaved work, and call
+  `context.close_window(key)` after the answer.
 - `window_closing(context, key)` is called before it closes, whether by
-  `context.close_window(key)`, by the player or at exit. Release its surface there.
+  `context.close_window(key)`, by the person or because the program ends. Release its
+  surface there. This can't be refused, and only the person closing the window asks
+  first, so save what matters before the program ends.
 
 Secondary windows share the main window's frames. Draw them in the same `render`.
-Closing the main window ends the program.
+Closing the main window ends the program. In
+[Desktop Notes](https://github.com/HungLo2020/Quasar/tree/main/examples/desktop-notes)
+a note in its own window asks whether to save it:
+
+![A note in a window of its own, with a dialog that asks whether to save it](assets/note-window.png)
 
 ## Running without a window
 

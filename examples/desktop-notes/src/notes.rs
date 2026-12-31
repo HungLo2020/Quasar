@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Note {
+    /// Stays the same while the program runs; its place in the list doesn't.
+    pub id: u64,
     pub text: String,
     /// Its file; `None` until it is saved the first time.
     pub file: Option<PathBuf>,
@@ -13,15 +15,21 @@ pub struct Note {
 impl Note {
     /// The first line with something in it.
     pub fn title(&self) -> &str {
-        let mut lines = self.text.lines().map(str::trim);
-        lines.find(|line| !line.is_empty()).unwrap_or("Empty note")
+        title(&self.text)
     }
+}
+
+/// The first line of `text` with something in it.
+pub fn title(text: &str) -> &str {
+    let mut lines = text.lines().map(str::trim);
+    lines.find(|line| !line.is_empty()).unwrap_or("Empty note")
 }
 
 #[derive(Debug, Default)]
 pub struct Notes {
     folder: PathBuf,
     pub list: Vec<Note>,
+    next_id: u64,
 }
 
 impl Notes {
@@ -38,22 +46,31 @@ impl Notes {
         };
         files.retain(|file| file.extension().is_some_and(|ext| ext == "txt"));
         files.sort();
-        let list = files
+        let list: Vec<Note> = files
             .into_iter()
-            .map(|file| {
+            .enumerate()
+            .map(|(index, file)| {
                 Ok(Note {
+                    id: index as u64,
                     text: std::fs::read_to_string(&file)?,
                     file: Some(file),
                     changed: false,
                 })
             })
             .collect::<io::Result<_>>()?;
-        Ok(Self { folder, list })
+        Ok(Self {
+            folder,
+            next_id: list.len() as u64,
+            list,
+        })
     }
 
     /// Adds a note and returns its index.
     pub fn add(&mut self, text: impl Into<String>) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
         self.list.push(Note {
+            id,
             text: text.into(),
             file: None,
             changed: true,
@@ -70,16 +87,20 @@ impl Notes {
     pub fn save(&mut self) -> io::Result<usize> {
         let mut saved = 0;
         for note in self.list.iter_mut().filter(|note| note.changed) {
-            let file = match &note.file {
-                Some(file) => file.clone(),
-                None => free_name(&self.folder),
-            };
-            quasar_storage::write_atomic(&file, note.text.as_bytes())?;
-            note.file = Some(file);
-            note.changed = false;
+            write(&self.folder, note)?;
             saved += 1;
         }
         Ok(saved)
+    }
+
+    /// Gives a note new text and writes it.
+    pub fn save_text(&mut self, id: u64, text: &str) -> io::Result<()> {
+        if let Some(note) = self.list.iter_mut().find(|note| note.id == id) {
+            text.clone_into(&mut note.text);
+            note.changed = true;
+            write(&self.folder, note)?;
+        }
+        Ok(())
     }
 
     /// Removes a note and its file.
@@ -92,6 +113,17 @@ impl Notes {
         }
         Ok(())
     }
+}
+
+fn write(folder: &Path, note: &mut Note) -> io::Result<()> {
+    let file = match &note.file {
+        Some(file) => file.clone(),
+        None => free_name(folder),
+    };
+    quasar_storage::write_atomic(&file, note.text.as_bytes())?;
+    note.file = Some(file);
+    note.changed = false;
+    Ok(())
 }
 
 fn free_name(folder: &Path) -> PathBuf {

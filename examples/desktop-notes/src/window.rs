@@ -1,6 +1,7 @@
 //! The program's window, and its picture without one.
+use crate::apart::NoteWindow;
 use crate::app::App;
-use quasar_app::{AppConfig, AppContext, Application, DesktopApplication, Flow};
+use quasar_app::{AppConfig, AppContext, Application, DesktopApplication, Flow, WindowKey};
 use quasar_desktop::{Appearance, AppearanceWatch, SingleInstance};
 use quasar_frame::{
     CompletionPolicy, FrameSurface, Gpu, GraphicsResult, OffscreenTarget, RenderTarget,
@@ -10,8 +11,8 @@ use quasar_input::{Binding, Bindings, Key};
 use quasar_render_2d::{Canvas, Color, DisplayOptions, LoadOp, RenderState2D, Textures};
 use quasar_text::{FontStack, SystemFonts};
 use quasar_ui::{
-    CursorHint, PaintCommand, Rect, ShapedTextMeasure, TextRenderer, UiBindings, UiRenderer,
-    UiTextStyles, from_frame_input,
+    CursorHint, PaintCommand, Rect, ShapedTextMeasure, TextRenderer, Ui, UiBindings, UiInput,
+    UiRenderer, UiTextStyles, from_frame_input,
 };
 use quasar_window::clipboard::Clipboard;
 use quasar_window::winit::event::WindowEvent;
@@ -95,9 +96,8 @@ impl View {
         &mut self,
         gpu: &Gpu,
         target: &RenderTarget,
-        app: &App,
+        ui: &Ui,
     ) -> GraphicsResult<Vec<vulkanic_gal::CommandBuffer>> {
-        let ui = app.ui();
         self.ui
             .prepare_text(&mut self.state, gpu, &mut self.textures, ui)?;
         self.ui.prepare_icons(
@@ -137,7 +137,7 @@ pub fn screenshot(
     app.update(&Default::default(), viewport, scale, &measure, 0.0);
     let mut view = View::new(&gpu, text)?;
     let target = OffscreenTarget::new(&gpu, size.0, size.1)?;
-    let report = target.render(&gpu, |gpu, target| view.draw(gpu, target, app))?;
+    let report = target.render(&gpu, |gpu, target| view.draw(gpu, target, app.ui()))?;
     quasar_frame::Image::new(size.0, size.1, report.rgba)?.write_png(file)?;
     Ok(())
 }
@@ -241,6 +241,14 @@ pub struct Options {
     pub measure: Option<f32>,
 }
 
+/// The window of a single note.
+struct Apart {
+    key: WindowKey,
+    note: u64,
+    graphics: Option<(FrameSurface, View)>,
+    shown: Vec<PaintCommand>,
+}
+
 struct Window {
     app: App,
     watch: Option<AppearanceWatch>,
@@ -248,6 +256,7 @@ struct Window {
     graphics: Option<(Gpu, FrameSurface, View)>,
     /// The picture on screen.
     shown: Vec<PaintCommand>,
+    apart: Vec<Apart>,
     placement: PathBuf,
     settings: PathBuf,
     instance: Option<SingleInstance>,
@@ -298,6 +307,75 @@ impl Window {
         self.app.set_appearance(look);
     }
 
+    /// Opens a window for each note that needs one, and runs their frames.
+    fn note_windows(&mut self, context: &mut AppContext<'_>, measure: &ShapedTextMeasure) {
+        for window in &mut self.app.apart {
+            if self.apart.iter().any(|open| open.note == window.note) {
+                continue;
+            }
+            let config = WindowConfig {
+                title: window.title().to_owned(),
+                application_id: "quasar-desktop-notes".into(),
+                size: (520, 420),
+                minimum_size: (380, 240),
+                ..WindowConfig::default()
+            };
+            let Some(key) = context.open_window(config) else {
+                continue;
+            };
+            let clipboard = SystemClipboard(Clipboard::new());
+            window.ui_mut().set_clipboard(Box::new(clipboard));
+            self.apart.push(Apart {
+                key,
+                note: window.note,
+                graphics: None,
+                shown: Vec::new(),
+            });
+        }
+        let theme = self.app.theme();
+        let look = (&theme, self.app.settings.text_size as f32);
+        let seconds = context.elapsed.as_secs_f32();
+        for open in &mut self.apart {
+            let (Some(native), Some(keyboard)) = (
+                context.secondary_window(open.key),
+                context.window_input(open.key),
+            ) else {
+                continue;
+            };
+            let Some(note) = note_window(&mut self.app, open.note) else {
+                continue;
+            };
+            let input = from_frame_input(keyboard, &UiBindings::default());
+            let size = native.inner_size();
+            let room = Rect::new(0.0, 0.0, size.width as f32, size.height as f32);
+            let scale = native.native().scale_factor() as f32;
+            let title = note.title().to_owned();
+            let frame = note.update(&input, look, room, scale, measure, seconds);
+            for command in note.keys().pressed(keyboard, &frame, &[]) {
+                note.act(&command);
+            }
+            if self.app.answer_window(open.note) {
+                context.close_window(open.key);
+            }
+            let Some(note) = note_window(&mut self.app, open.note) else {
+                continue;
+            };
+            note.refresh(look, room, scale, measure);
+            if note.title() != title {
+                native.native().set_title(note.title());
+            }
+            native.set_cursor_shape(cursor(note.ui(), &input));
+            let picture = note.ui().paint_list(measure);
+            if picture != open.shown {
+                open.shown = picture;
+                context.request_redraw();
+            }
+            if let Some(seconds) = note.ui().next_change() {
+                context.wake_after(next_frame(seconds));
+            }
+        }
+    }
+
     fn remember(&self, window: &GameWindow) -> Result<(), Error> {
         quasar_storage::write_json(&self.placement, &window.placement())?;
         quasar_storage::write_json(&self.settings, &self.app.settings)?;
@@ -305,6 +383,7 @@ impl Window {
     }
 
     fn close(&mut self) -> Result<(), Error> {
+        self.apart.clear();
         if let Some((gpu, surface, view)) = self.graphics.take() {
             gpu.wait()?;
             drop((view, surface));
@@ -340,27 +419,19 @@ impl Application for Window {
             self.app.import(&drop.paths);
         }
         self.app.hover_files(context.input.hovered_files().len());
-        for (key, command) in [
-            (Key::KeyN, "new"),
-            (Key::KeyO, "open"),
-            (Key::KeyS, "save"),
-            (Key::KeyQ, "quit"),
-        ] {
-            if context.input.modifiers().is_command() && context.input.pressed(key) {
-                self.app.act(command);
-            }
-        }
         let input = from_frame_input(context.input, &UiBindings::default());
         let viewport = Rect::new(0.0, 0.0, context.size.0 as f32, context.size.1 as f32);
         let scale = context.scale_factor as f32;
         // All of the time slept, or the caret would blink too slowly.
         let seconds = context.elapsed.as_secs_f32();
-        self.app.update(&input, viewport, scale, &measure, seconds);
-        window.set_cursor_shape(match self.app.ui().cursor_at(input.pointer) {
-            CursorHint::Pointer => CursorShape::Pointer,
-            CursorHint::Text => CursorShape::Text,
-            _ => CursorShape::Default,
-        });
+        let frame = (self.app).update(&input, viewport, scale, &measure, seconds);
+        // The interface has had its keys; the rest may be commands.
+        for command in self.app.keys().pressed(context.input, &frame, &[]) {
+            self.app.act(&command);
+        }
+        self.note_windows(context, &measure);
+        self.app.refresh(viewport, scale, &measure);
+        window.set_cursor_shape(cursor(self.app.ui(), &input));
         // Draw only a picture that differs, then sleep until the next one.
         let picture = self.app.ui().paint_list(&measure);
         if picture != self.shown {
@@ -368,7 +439,7 @@ impl Application for Window {
             context.request_redraw();
         }
         if let Some(seconds) = self.app.ui().next_change() {
-            context.wake_after(Duration::from_secs_f32(seconds.max(1.0 / 60.0)));
+            context.wake_after(next_frame(seconds));
         }
         let measured = self
             .measuring
@@ -385,10 +456,20 @@ impl Application for Window {
         let Some((gpu, surface, view)) = &mut self.graphics else {
             return Ok(Flow::Continue);
         };
-        let app = &self.app;
+        let ui = self.app.ui();
         surface.render(gpu, CompletionPolicy::Poll, |gpu, target| {
-            view.draw(gpu, target, app)
+            view.draw(gpu, target, ui)
         })?;
+        for open in &mut self.apart {
+            let mut notes = self.app.apart.iter();
+            if let Some((surface, view)) = &mut open.graphics
+                && let Some(note) = notes.find(|note| note.note == open.note)
+            {
+                surface.render(gpu, CompletionPolicy::Poll, |gpu, target| {
+                    view.draw(gpu, target, note.ui())
+                })?;
+            }
+        }
         self.pictures += 1;
         if self.pictures == 1
             && let Some(measuring) = &self.measuring
@@ -431,6 +512,67 @@ impl DesktopApplication for Window {
         Ok(())
     }
 
+    fn window_opened(&mut self, context: &mut AppContext<'_>, key: WindowKey) -> Result<(), Error> {
+        let open = self.apart.iter_mut().find(|open| open.key == key);
+        if let (Some(open), Some(window), Some((gpu, ..))) =
+            (open, context.secondary_window(key), &self.graphics)
+        {
+            let size = window.inner_size();
+            let native = window.shared_native();
+            let surface = FrameSurface::for_window_on(gpu, native, size.width, size.height)?;
+            let look = self.watch.as_ref().map(AppearanceWatch::now);
+            let (_, text) = text(&look.unwrap_or_default())?;
+            open.graphics = Some((surface, View::new(gpu, text)?));
+        }
+        Ok(())
+    }
+
+    /// Asks in the window first when its text is not saved.
+    fn window_close_requested(
+        &mut self,
+        _: &mut AppContext<'_>,
+        key: WindowKey,
+    ) -> Result<bool, Error> {
+        let open = self.apart.iter().find(|open| open.key == key);
+        let note = open.and_then(|open| note_window(&mut self.app, open.note));
+        Ok(note.is_none_or(NoteWindow::close))
+    }
+
+    fn window_closing(&mut self, _: &mut AppContext<'_>, key: WindowKey) -> Result<(), Error> {
+        if let Some(index) = self.apart.iter().position(|open| open.key == key) {
+            let open = self.apart.remove(index);
+            if let Some((gpu, ..)) = &self.graphics {
+                gpu.wait()?;
+            }
+            self.app.window_closed(open.note);
+        }
+        Ok(())
+    }
+
+    fn secondary_window_event(
+        &mut self,
+        context: &mut AppContext<'_>,
+        key: WindowKey,
+        event: &WindowEvent,
+    ) -> Result<(), Error> {
+        let resized = matches!(
+            event,
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
+        );
+        let open = self.apart.iter_mut().find(|open| open.key == key);
+        if let (true, Some(open), Some(window), Some((gpu, ..))) =
+            (resized, open, context.secondary_window(key), &self.graphics)
+            && let Some((surface, view)) = &mut open.graphics
+        {
+            let size = window.inner_size();
+            surface.finish(gpu)?;
+            view.state.release_targets(gpu)?;
+            surface.resize(size.width, size.height);
+            open.shown.clear();
+        }
+        Ok(())
+    }
+
     fn window_event(
         &mut self,
         context: &mut AppContext<'_>,
@@ -464,6 +606,22 @@ impl DesktopApplication for Window {
         }
         Ok(())
     }
+}
+
+fn note_window(app: &mut App, note: u64) -> Option<&mut NoteWindow> {
+    app.apart.iter_mut().find(|window| window.note == note)
+}
+
+fn cursor(ui: &Ui, input: &UiInput) -> CursorShape {
+    match ui.cursor_at(input.pointer) {
+        CursorHint::Pointer => CursorShape::Pointer,
+        CursorHint::Text => CursorShape::Text,
+        _ => CursorShape::Default,
+    }
+}
+
+fn next_frame(seconds: f32) -> Duration {
+    Duration::from_secs_f32(seconds.max(1.0 / 60.0))
 }
 
 struct SystemClipboard(Clipboard);
@@ -506,6 +664,7 @@ pub fn run(mut app: App, options: Options) -> Result<(), Error> {
         measure: None,
         graphics: None,
         shown: Vec::new(),
+        apart: Vec::new(),
         placement: options.placement,
         settings: options.settings,
         instance: options.instance,

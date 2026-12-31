@@ -26,7 +26,6 @@ use crate::widgets::{
 };
 use crate::xform::{self, Xform};
 use crate::{AssetBrowser, EditCommand, Editor, Placeable, PlayStates};
-use quasar_input::Key;
 use quasar_ui::CursorHint;
 use quasar_ui::dock::{DockArea, DockAreaEvent, DockAxis, DockFrame, DockLayout, DockNode};
 use quasar_ui::menu::{ContextMenu, Menu, MenuBar, MenuEvent, MenuItem};
@@ -834,6 +833,14 @@ impl Workbench {
             .is_some_and(|n| matches!(n.widget, Widget::TextInput { .. }))
     }
 
+    /// Whether undo and redo act on what is being typed in the focused field.
+    /// Once that is submitted they act on the scene.
+    fn field_undoes(&self) -> bool {
+        let field = self.ui.focused().filter(|_| self.ui_field_focused());
+        let node = field.and_then(|id| self.ui.node(id));
+        node.is_some_and(|node| node.edited)
+    }
+
     fn code_pointer(&mut self, editor: &mut Editor, events: &[UiEvent]) {
         let before = self.code.focus;
         self.code.pointer(editor, &self.ui, events);
@@ -1171,6 +1178,13 @@ impl Workbench {
             let mut i = input.clone();
             strip_keys(&mut i);
             sanitized = i;
+            &sanitized
+        } else if (input.undo || input.redo) && !self.field_undoes() {
+            sanitized = UiInput {
+                undo: false,
+                redo: false,
+                ..input.clone()
+            };
             &sanitized
         } else {
             input

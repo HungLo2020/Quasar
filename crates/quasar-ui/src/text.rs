@@ -188,7 +188,7 @@ impl TextMeasure for ShapedTextMeasure {
 
     fn caret_index(&self, text: &str, style: TextStyle, size: f32, x: f32) -> Option<usize> {
         let layout = self.layout_or_empty(text, style, size)?;
-        Some(layout.hit(x, 1.0).min(layout.char_count()))
+        Some(layout.caret_near(x))
     }
 
     fn caret_x(&self, text: &str, style: TextStyle, size: f32, index: usize) -> Option<f32> {
@@ -210,6 +210,22 @@ impl TextMeasure for ShapedTextMeasure {
                 || (index + 1).min(text.chars().count()),
                 |layout| layout.next_boundary(index),
             )
+    }
+
+    fn wrap_rules(&self) -> crate::WrapRules {
+        crate::WrapRules::Unicode
+    }
+
+    fn selection_spans(
+        &self,
+        text: &str,
+        style: TextStyle,
+        size: f32,
+        start: usize,
+        end: usize,
+    ) -> Vec<(f32, f32)> {
+        self.layout_or_empty(text, style, size)
+            .map_or_else(Vec::new, |layout| layout.selection_spans(start, end))
     }
 
     fn wrap_lines(&self, text: &str, style: TextStyle, size: f32, max_width: f32) -> Vec<String> {

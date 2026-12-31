@@ -164,6 +164,25 @@ impl InputEvent {
         )
     }
 
+    /// The key a shortcut means by this press: the one named after the letter
+    /// it types. On a German keyboard the key labelled Z is
+    /// [`Key::KeyY`], and Ctrl with it is still Ctrl+Z. Keys that type no
+    /// Latin letter keep their physical name, so Ctrl+C also works on a
+    /// Russian keyboard. `None` for other events.
+    pub fn shortcut_key(&self) -> Option<Key> {
+        let Self::Key { key, text, .. } = self else {
+            return None;
+        };
+        let mut typed = text.iter().flat_map(|text| text.chars());
+        let letter = match (typed.next(), typed.next()) {
+            (Some(letter), None) if letter.is_ascii_alphabetic() => {
+                Key::from_name(&format!("Key{}", letter.to_ascii_uppercase()))
+            }
+            _ => None,
+        };
+        letter.or(*key)
+    }
+
     /// Whether this event belongs to the pointer (buttons, motion, wheel).
     pub fn is_pointer(&self) -> bool {
         matches!(

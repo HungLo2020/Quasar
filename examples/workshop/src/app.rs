@@ -540,7 +540,7 @@ impl App {
         scale: f32,
         measure: &dyn TextMeasure,
         seconds: f32,
-    ) -> UiResult<()> {
+    ) -> UiResult<UiFrame> {
         let frame = (self.ui).update(input, window, scale, Edges::ZERO, measure, seconds);
         for event in &frame.events {
             self.event(event);
@@ -587,7 +587,7 @@ impl App {
             }
             self.ui.layout(window, scale, Edges::ZERO, measure);
         }
-        Ok(())
+        Ok(frame)
     }
 
     /// The vehicle from above, in its pane: the program draws it over the

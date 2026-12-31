@@ -145,7 +145,7 @@ let ui: &mut quasar_ui::Ui = todo!(); let save_button: quasar_ui::NodeId = todo!
 ui.set_icon(save_button, Some(Icon::new("save")))?;
 ui.set_icon(play_button, Some(Icon::new("play").sized(24.0)))?;
 ui.set_access_name(play_button, Some("Play".into()))?; // for screen readers
-let open = MenuItem::new("Open…", "open").icon("open").shortcut("Ctrl+O");
+let open = MenuItem::new("Open…", "open").icon("open");
 ```
 
 An icon takes the color of the text beside it. `Icon::tinted` sets another one; use
@@ -172,6 +172,9 @@ config.icon = Some(WindowIcon::from_rgba(picture.size, picture.size, picture.rgb
 `Ui::set_list_rows` gives the rows of a list an icon, an indent and an arrow to fold
 them, for trees of files or layers. `Ui::list_row_at` says which part of a row is
 under the pointer, and `Ui::set_list_drop` marks where a dragged row will land.
+
+Keyboard shortcuts for the commands of a menu are in the
+[UI guide](ui.md#keyboard-shortcuts).
 
 ## Pictures from files
 

@@ -1,11 +1,13 @@
 //! The program without its window: state, commands and interface.
+use crate::apart::{NoteWindow, Wish};
 use crate::notes::Notes;
 use quasar_desktop::{Appearance, Pick, PickKind, PickRequest, Picker};
+use quasar_input::KeyLayout;
 use quasar_ui::menu::{Menu, MenuBar, MenuEvent, MenuItem};
 use quasar_ui::{
-    ActionId, Anchor, Color, Edges, Icon, Layer, LayoutItem, Length, NodeId, NodeStyle,
-    PanelLayout, Rect, StackDirection, TextMeasure, TextStyle, Theme, Tooltip, Ui, UiEvent,
-    UiInput, UiResult, UiText, UiValue, Vec2, Widget, WidgetColors,
+    ActionId, Anchor, Color, Command, Commands, Edges, Icon, Layer, LayoutItem, Length, NodeId,
+    NodeStyle, PanelLayout, Rect, StackDirection, TextMeasure, TextStyle, Theme, Tooltip, Ui,
+    UiEvent, UiFrame, UiInput, UiResult, UiText, UiValue, Vec2, Widget, WidgetColors,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -80,7 +82,11 @@ pub struct App {
     /// The interface no longer shows the state.
     stale: bool,
     /// Commands of the buttons in the interface; the action is the index.
-    commands: Vec<String>,
+    buttons: Vec<String>,
+    /// The keys of the commands, for the menus and for pressing them.
+    keys: Commands,
+    /// Notes in windows of their own.
+    pub apart: Vec<NoteWindow>,
     editor: Option<NodeId>,
     text_size: Option<NodeId>,
     look: Option<NodeId>,
@@ -106,7 +112,17 @@ impl App {
             menu: MenuBar::default(),
             to_editor: true,
             stale: true,
-            commands: Vec::new(),
+            buttons: Vec::new(),
+            keys: Commands::new([
+                Command::new("new").key("Ctrl+N"),
+                Command::new("open").key("Ctrl+O"),
+                Command::new("save").key("Ctrl+S"),
+                Command::new("quit").key("Ctrl+Q"),
+                Command::new("window").key("Ctrl+Shift+W"),
+                Command::new("undo").key("Ctrl+Z"),
+                Command::new("redo").key("Ctrl+Shift+Z").key("Ctrl+Y"),
+            ]),
+            apart: Vec::new(),
             editor: None,
             text_size: None,
             look: None,
@@ -119,6 +135,9 @@ impl App {
     }
     pub fn ui_mut(&mut self) -> &mut Ui {
         &mut self.ui
+    }
+    pub fn keys(&self) -> &Commands {
+        &self.keys
     }
     pub fn set_wake(&mut self, wake: impl Fn() + Send + Sync + 'static) {
         self.wake = Arc::new(wake);
@@ -148,6 +167,9 @@ impl App {
             ("start", _) => self.selected = None,
             // Adds to the open note; `\n` breaks the line.
             ("write", _) => {
+                if self.is_apart() {
+                    return false;
+                }
                 let Some(note) = self.selected.and_then(|i| self.notes.list.get_mut(i)) else {
                     return false;
                 };
@@ -155,8 +177,30 @@ impl App {
                 note.changed = true;
             }
             ("save", _) => self.save(),
+            ("undo" | "redo", _) => {
+                let Some(editor) = self.editor else {
+                    return true;
+                };
+                let done = match name {
+                    "undo" => self.ui.undo_text(editor),
+                    _ => self.ui.redo_text(editor),
+                };
+                let field = self.ui.node(editor).map(|node| &node.widget);
+                if done && let Some(Widget::TextArea { text, .. }) = field {
+                    self.take_text(editor, text.clone());
+                }
+                self.to_editor = true;
+            }
+            ("window", _) => {
+                let note = self.selected.and_then(|i| self.notes.list.get(i));
+                if let Some(note) = note
+                    && !self.is_apart()
+                {
+                    self.apart.push(NoteWindow::new(note));
+                }
+            }
             ("delete", _) => {
-                let Some(index) = self.selected else {
+                let Some(index) = self.selected.filter(|_| !self.is_apart()) else {
                     return true;
                 };
                 match self.notes.delete(index) {
@@ -196,6 +240,9 @@ impl App {
             ("size", Some(size)) => self.settings.text_size = (size as f64).clamp(8.0, 40.0),
             ("settings", _) => self.settings.settings_open = !self.settings.settings_open,
             ("quit", _) => {
+                for window in std::mem::take(&mut self.apart) {
+                    self.take_back(&window);
+                }
                 self.save();
                 self.quit = true;
             }
@@ -233,6 +280,54 @@ impl App {
             self.hovering = count;
             self.stale = true;
         }
+    }
+
+    /// Whether the open note is in a window of its own.
+    fn is_apart(&self) -> bool {
+        let note = self.selected.and_then(|i| self.notes.list.get(i));
+        note.is_some_and(|note| self.apart.iter().any(|window| window.note == note.id))
+    }
+
+    /// Puts the text of a note's own window into the note, not yet saved.
+    fn take_back(&mut self, window: &NoteWindow) {
+        let mut notes = self.notes.list.iter_mut();
+        if let Some(note) = notes.find(|note| note.id == window.note)
+            && window.changed
+        {
+            note.text.clone_from(&window.text);
+            note.changed = true;
+        }
+    }
+
+    /// Does what a note's own window asked for. Returns whether the window
+    /// closes; it stays when its text could not be saved.
+    pub fn answer_window(&mut self, note: u64) -> bool {
+        let Some(window) = self.apart.iter_mut().find(|window| window.note == note) else {
+            return false;
+        };
+        let Some(wish) = window.take_wish() else {
+            return false;
+        };
+        self.stale = true;
+        if wish == Wish::Close {
+            window.changed = false;
+            return true;
+        }
+        let saved = self.notes.save_text(note, &window.text);
+        let worked = saved.is_ok();
+        window.saved(saved.map_err(|error| error.to_string()));
+        worked && wish == Wish::SaveAndClose
+    }
+
+    /// A note's own window has closed. When nobody was asked, because the
+    /// program ends, the note gets the text.
+    pub fn window_closed(&mut self, note: u64) {
+        let windows = self.apart.iter().position(|window| window.note == note);
+        if let Some(index) = windows {
+            let window = self.apart.remove(index);
+            self.take_back(&window);
+        }
+        self.stale = true;
     }
 
     fn save(&mut self) {
@@ -296,11 +391,9 @@ impl App {
         scale: f32,
         measure: &dyn TextMeasure,
         seconds: f32,
-    ) {
+    ) -> UiFrame {
         self.answer();
-        if self.stale {
-            self.rebuild(viewport, scale, measure);
-        }
+        self.refresh(viewport, scale, measure);
         let frame = self
             .ui
             .update(input, viewport, scale, Edges::ZERO, measure, seconds);
@@ -308,8 +401,25 @@ impl App {
             self.event(event);
         }
         // Show at once what the events changed.
+        self.refresh(viewport, scale, measure);
+        frame
+    }
+
+    /// Shows what commands have changed.
+    pub fn refresh(&mut self, viewport: Rect, scale: f32, measure: &dyn TextMeasure) {
         if self.stale {
             self.rebuild(viewport, scale, measure);
+        }
+    }
+
+    /// The open note has this text now.
+    fn take_text(&mut self, editor: NodeId, text: String) {
+        if let Some(note) = self.selected.and_then(|i| self.notes.list.get_mut(i)) {
+            note.text = text;
+            note.changed = true;
+            // The note has the text now, so a rebuild may show it.
+            self.ui.set_edited(editor, false);
+            self.stale = true;
         }
     }
 
@@ -327,19 +437,13 @@ impl App {
         }
         match event {
             UiEvent::Pressed(ActionId(index)) => {
-                if let Some(command) = self.commands.get(*index as usize).cloned() {
+                if let Some(command) = self.buttons.get(*index as usize).cloned() {
                     self.act(&command);
                     self.to_editor = true;
                 }
             }
             UiEvent::TextChanged { id, text } if Some(*id) == self.editor => {
-                if let Some(note) = self.selected.and_then(|i| self.notes.list.get_mut(i)) {
-                    note.text.clone_from(text);
-                    note.changed = true;
-                    // The note has the text now, so a rebuild may show it.
-                    self.ui.set_edited(*id, false);
-                    self.stale = true;
-                }
+                self.take_text(*id, text.clone());
             }
             UiEvent::Changed { id, value } => {
                 if Some(*id) == self.text_size
@@ -378,7 +482,7 @@ impl App {
 
     fn rebuild(&mut self, viewport: Rect, scale: f32, measure: &dyn TextMeasure) {
         self.stale = false;
-        self.commands.clear();
+        self.buttons.clear();
         let theme = self.theme();
         let old = std::mem::replace(&mut self.ui, Ui::new(theme.clone()));
         let built = self.build(&theme, &old, measure);
@@ -416,6 +520,13 @@ impl App {
         self.build_side(body, theme)?;
         self.editor = None;
         match self.selected.filter(|i| *i < self.notes.list.len()) {
+            Some(_) if self.is_apart() => {
+                let text = UiText::literal("This note is open in its own window.");
+                let label = Widget::label(text, TextStyle::Dim);
+                let mut item = LayoutItem::fill();
+                item.margin = Edges::all(20.0);
+                self.ui.add_child(body, label, item)?;
+            }
             Some(index) => self.build_editor(body, index)?,
             None => self.build_start(body)?,
         }
@@ -460,41 +571,49 @@ impl App {
     }
 
     fn action(&mut self, command: impl Into<String>) -> Option<ActionId> {
-        self.commands.push(command.into());
-        Some(ActionId::new(self.commands.len() as u64 - 1))
+        self.buttons.push(command.into());
+        Some(ActionId::new(self.buttons.len() as u64 - 1))
     }
 
     fn build_menu(&mut self, root: NodeId, old: &Ui, measure: &dyn TextMeasure) -> UiResult<()> {
-        let open = self.selected.is_some();
+        let open = self.selected.is_some() && !self.is_apart();
         let look = self.settings.look;
+        // The new interface has no text field yet, so ask the old one.
+        let field = self.editor_key().and_then(|key| old.node_with_key(&key));
+        for (command, works) in [
+            ("undo", field.is_some_and(|id| old.can_undo_text(id))),
+            ("redo", field.is_some_and(|id| old.can_redo_text(id))),
+            ("window", open),
+        ] {
+            self.keys.enable(command, works);
+        }
         self.menu.menus = vec![
             Menu::new(
                 "File",
                 vec![
-                    MenuItem::new("New note", "new")
-                        .icon("file-new")
-                        .shortcut("Ctrl+N"),
-                    MenuItem::new("Open a file…", "open")
-                        .icon("open")
-                        .shortcut("Ctrl+O"),
-                    MenuItem::new("Save all", "save")
-                        .icon("save")
-                        .shortcut("Ctrl+S"),
+                    MenuItem::new("New note", "new").icon("file-new"),
+                    MenuItem::new("Open a file…", "open").icon("open"),
+                    MenuItem::new("Save all", "save").icon("save"),
                     MenuItem::new("Save a copy…", "export").enabled(open),
                     MenuItem::new("Delete note", "delete")
                         .icon("delete")
                         .enabled(open)
                         .separated(),
-                    MenuItem::new("Quit", "quit")
-                        .icon("close")
-                        .shortcut("Ctrl+Q")
-                        .separated(),
+                    MenuItem::new("Quit", "quit").icon("close").separated(),
+                ],
+            ),
+            Menu::new(
+                "Edit",
+                vec![
+                    MenuItem::new("Undo", "undo").icon("undo"),
+                    MenuItem::new("Redo", "redo").icon("redo"),
                 ],
             ),
             Menu::new(
                 "View",
                 vec![
                     MenuItem::new("Start page", "start").icon("home"),
+                    MenuItem::new("Note in its own window", "window"),
                     MenuItem::new("Like the desktop", "look desktop")
                         .checked(look == Look::Desktop)
                         .separated(),
@@ -503,6 +622,7 @@ impl App {
                 ],
             ),
         ];
+        self.keys.fill(&mut self.menu.menus, &KeyLayout::new());
         let theme = self.ui.theme().clone();
         let bar = self.panel(
             root,
@@ -530,7 +650,7 @@ impl App {
             LayoutItem::size(Length::Fill, Length::fixed(48.0)),
             Some(theme.panel),
         )?;
-        let open = self.selected.is_some();
+        let open = self.selected.is_some() && !self.is_apart();
         for (text, icon, command, enabled) in [
             ("New", "file-new", "new", true),
             ("Open", "open", "open", true),
@@ -684,12 +804,18 @@ impl App {
         let mut item = LayoutItem::fill();
         item.margin = Edges::all(10.0);
         let editor = self.ui.add_child(body, area, item)?;
-        self.ui.set_key(editor, Some(format!("editor {index}")))?;
+        self.ui.set_key(editor, self.editor_key())?;
         self.ui
             .set_text_size(editor, Some(self.settings.text_size as f32))?;
         self.ui.set_access_name(editor, Some("Note".into()))?;
         self.editor = Some(editor);
         Ok(())
+    }
+
+    /// The key of the text field of the open note.
+    fn editor_key(&self) -> Option<String> {
+        let note = self.selected.and_then(|i| self.notes.list.get(i))?;
+        Some(format!("editor {}", note.id))
     }
 
     fn build_start(&mut self, body: NodeId) -> UiResult<()> {
@@ -733,7 +859,14 @@ fn name(file: &Path) -> std::borrow::Cow<'_, str> {
     file.file_name().unwrap_or_default().to_string_lossy()
 }
 
-fn stack(direction: StackDirection, gap: f32, padding: f32) -> Widget {
+pub(crate) fn button(text: &str, action: ActionId) -> Widget {
+    Widget::Button {
+        text: UiText::literal(text),
+        action: Some(action),
+    }
+}
+
+pub(crate) fn stack(direction: StackDirection, gap: f32, padding: f32) -> Widget {
     Widget::Panel {
         layout: PanelLayout::Stack { direction, gap },
         padding: Edges::all(padding),

@@ -35,7 +35,7 @@ impl Ui {
 
     /// Puts `new` in a [`Widget::TextInput`] or [`Widget::TextArea`], with the
     /// cursor at its end. ([`set_text`](Self::set_text) sets what an empty
-    /// one shows.)
+    /// one shows.) Other text than before forgets what could be undone in it.
     pub fn set_field_text(&mut self, id: NodeId, new: &str) -> UiResult<()> {
         let node = self.nodes.get_mut(&id).ok_or(UiError::UnknownNode)?;
         let (Widget::TextInput {
@@ -55,7 +55,11 @@ impl Ui {
         else {
             return Err(UiError::InvalidValue);
         };
-        *text = new.chars().take(*max_len).collect();
+        let new: String = new.chars().take(*max_len).collect();
+        if *text != new {
+            node.history.clear();
+        }
+        *text = new;
         *cursor = text.chars().count();
         *anchor = *cursor;
         node.text_scroll = 0.0;
@@ -399,9 +403,11 @@ impl Ui {
                 UiValue::Text(new),
             ) => {
                 let new: String = new.chars().take(*max_len).collect();
-                *text = new.clone();
-                *cursor = text.chars().count();
-                *anchor = *cursor;
+                let end = new.chars().count();
+                let all = 0..text.len();
+                let whole = crate::history::EditKind::Whole;
+                (node.history).replace(text, all, &new, whole, (*cursor, *anchor), (end, end));
+                (*cursor, *anchor) = (end, end);
                 node.caret_epoch = time;
                 node.edited = true;
                 frame.events.push(UiEvent::TextChanged { id, text: new });
@@ -469,6 +475,9 @@ impl Ui {
             }) => frame.events.push(UiEvent::Pressed(action)),
             Some(Widget::TextInput { text, action, .. }) => {
                 self.set_edited(id, false);
+                if let Some(node) = self.nodes.get_mut(&id) {
+                    node.history.seal();
+                }
                 frame.events.push(UiEvent::Submitted { id, text });
                 if let Some(action) = action {
                     frame.events.push(UiEvent::Pressed(action));

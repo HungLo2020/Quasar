@@ -2,7 +2,7 @@
 use quasar_components::ui::UiAlign;
 use quasar_render_2d::PictureFont;
 use quasar_text::{FontData, FontStack, SharedLayout, TextAlign, TextEngine, TextWrap};
-use quasar_ui::{TextMeasure, TextStyle, Vec2};
+use quasar_ui::{TextMeasure, TextStyle, Vec2, WrapRules};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// DejaVu Sans, which Quasar draws text in unless a game brings its own font
@@ -202,11 +202,31 @@ impl TextMeasure for Measure {
             return Some(own.font.caret_index(text, size, false, x));
         }
         let layout = self.layout(text, size, None)?;
-        Some(layout.hit(x, 1.0).min(layout.char_count()))
+        Some(layout.caret_near(x))
     }
 
     fn caret_x(&self, text: &str, _: TextStyle, size: f32, index: usize) -> Option<f32> {
         Some(self.caret(text, size, index))
+    }
+
+    fn wrap_rules(&self) -> WrapRules {
+        WrapRules::Unicode
+    }
+
+    fn selection_spans(
+        &self,
+        text: &str,
+        _: TextStyle,
+        size: f32,
+        start: usize,
+        end: usize,
+    ) -> Vec<(f32, f32)> {
+        if self.font.pictures(text).is_some() {
+            let (from, to) = (self.caret(text, size, start), self.caret(text, size, end));
+            return vec![(from, to - from)];
+        }
+        self.layout(text, size, None)
+            .map_or_else(Vec::new, |layout| layout.selection_spans(start, end))
     }
 
     fn previous_boundary(&self, text: &str, index: usize) -> usize {

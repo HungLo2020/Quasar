@@ -98,6 +98,10 @@ check the spelling if one does nothing.
 For a mouse button, write `Binding::Button { button: Button::Mouse(MouseButton::Left) }`.
 Mouse movement and the wheel can't be bound to actions.
 
+For the shortcuts of a program's menus, such as Ctrl+Shift+S, use
+[`Commands`](ui.md#keyboard-shortcuts): an action also fires while more keys are held
+than it names, a shortcut doesn't.
+
 ## Changing and saving controls
 
 `Bindings` serializes with serde. In JSON, one action looks like this:

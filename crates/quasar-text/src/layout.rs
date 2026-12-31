@@ -334,6 +334,40 @@ impl TextLayout {
         rects
     }
 
+    /// The parts of a text of one line that hold a character range, each as
+    /// its left edge and width. A range in text that mixes writing directions
+    /// can have several.
+    pub fn selection_spans(&self, anchor: usize, cursor: usize) -> Vec<(f32, f32)> {
+        if self.has_rtl() {
+            let rects = self.selection_rects(anchor, cursor).into_iter();
+            return rects.map(|rect| (rect.x, rect.width)).collect();
+        }
+        let range = self.ordered_selection(anchor, cursor);
+        let (from, to) = (self.caret(range.start).x, self.caret(range.end).x);
+        vec![(from, to - from)]
+    }
+
+    /// The character index whose caret is nearest to `x`, in a text of one
+    /// line. [`Self::hit`] finds the letter at `x`; where one writing
+    /// direction meets the other, its caret can show at another place.
+    pub fn caret_near(&self, x: f32) -> usize {
+        let count = self.char_count();
+        if !self.has_rtl() {
+            return self.hit(x, 1.0).min(count);
+        }
+        // An invisible sign that only sets the direction is no place.
+        let marked = self.text.starts_with(['\u{200e}', '\u{200f}']);
+        let starts = crate::grapheme_starts(&self.text).skip(usize::from(marked));
+        let indices = starts.map(|at| self.byte_to_char(at)).chain([count]);
+        let distance = |index: &usize| (self.caret(*index).x - x).abs();
+        let nearest = indices.min_by(|a, b| distance(a).total_cmp(&distance(b)));
+        nearest.unwrap_or(count)
+    }
+
+    fn has_rtl(&self) -> bool {
+        self.glyphs.iter().any(|glyph| glyph.rtl)
+    }
+
     /// Previous grapheme-cluster boundary, in character indices.
     pub fn previous_boundary(&self, char_index: usize) -> usize {
         let byte = self.char_to_byte(char_index);

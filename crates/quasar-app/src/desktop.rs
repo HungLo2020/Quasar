@@ -366,10 +366,19 @@ impl<A: DesktopApplication> Runner<A> {
             self.fail_application(event_loop, error);
             return;
         }
-        if update.close_requested
-            && let Err(error) = self.close_secondary(key)
-        {
-            self.fail_application(event_loop, error);
+        if update.close_requested {
+            let timing = self.timing(0, None);
+            let close = self.with_context(timing, AppPhase::Frame, |app, context| {
+                app.window_close_requested(context, key)
+            });
+            let closed = match close {
+                Ok(true) => self.close_secondary(key),
+                Ok(false) => Ok(()),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = closed {
+                self.fail_application(event_loop, error);
+            }
         }
     }
 }

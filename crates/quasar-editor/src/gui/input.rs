@@ -144,37 +144,17 @@ pub(super) fn fly_keys(input: &quasar_input::FrameInput) -> crate::workbench::Fl
 /// Keyboard chords for [`Workbench::shortcut`] pressed this frame, as
 /// [`crate::workbench::normalize_chord`] writes them (`ctrl+alt+shift+k`).
 pub(super) fn chords(input: &quasar_input::FrameInput) -> Vec<String> {
-    use quasar_input::{InputEvent, KeyState};
-    let keys = crate::workbench::shortcuts::chord_keys();
+    use quasar_input::{InputEvent, KeyState, Shortcut};
     // The modifiers each key was pressed with: on a slow frame both may be
     // up again by now.
-    input
-        .events()
-        .iter()
-        .filter_map(|event| {
-            let InputEvent::Key {
-                key: Some(key),
-                state: KeyState::Pressed,
-                modifiers: m,
-                ..
-            } = event
-            else {
-                return None;
-            };
-            let (_, name) = keys.iter().find(|(k, _)| k == key)?;
-            let mut chord = String::new();
-            if m.control || m.super_key {
-                chord.push_str("ctrl+");
-            }
-            if m.alt {
-                chord.push_str("alt+");
-            }
-            if m.shift {
-                chord.push_str("shift+");
-            }
-            chord.push_str(name);
-            Some(chord)
-        })
+    let first = |event: &&InputEvent| {
+        let pressed = KeyState::Pressed;
+        matches!(event, InputEvent::Key { state, .. } if *state == pressed)
+    };
+    let presses = input.events().iter().filter(first);
+    presses
+        .filter_map(Shortcut::of_event)
+        .map(crate::workbench::shortcuts::chord_of)
         .collect()
 }
 

@@ -105,12 +105,12 @@ pub fn from_frame_input(input: &quasar_input::FrameInput) -> Vec<KeyPress> {
     for e in input.events() {
         match e {
             InputEvent::Key {
-                key,
                 state: KeyState::Pressed | KeyState::Repeat,
                 text,
                 modifiers,
+                ..
             } => {
-                let name = key.and_then(|k| key_name(k.name()));
+                let name = e.shortcut_key().and_then(|k| key_name(k.name()));
                 let Some(name) = name.or_else(|| {
                     // A key Quasar does not name that typed text.
                     text.as_ref()

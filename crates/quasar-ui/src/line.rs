@@ -6,7 +6,7 @@
 //! [`LineEditor`] offers the same editing as a value the game owns: feed it
 //! the frame's [`UiInput`] and it applies typing, IME commits, cursor
 //! movement (by grapheme where the measure supports it), Home/End,
-//! selection with Shift, select-all, Backspace and Delete. Caret and
+//! selection with Shift, select-all, Backspace, Delete, undo and redo. Caret and
 //! selection positions come from the [`TextMeasure`], so they are exact for
 //! shaped, proportional fonts.
 //!
@@ -20,7 +20,8 @@
 //! assert_eq!(line.text(), "spawn drone");
 //! assert!(line.apply(&UiInput { activate: true, ..UiInput::default() }, &MonospaceMeasure).submitted);
 //! ```
-use crate::{Clipboard, TextMeasure, TextStyle, UiInput};
+use crate::history::{EditKind, TextHistory};
+use crate::{Clipboard, HistoryLimits, TextMeasure, TextStyle, UiInput};
 
 /// What one [`LineEditor::apply`] call did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,11 +57,13 @@ pub struct LineEditor {
     revision: u64,
     /// The last pointer press `(time, index)`, for double-click.
     last_press: Option<(f64, usize)>,
+    history: TextHistory,
 }
 
 impl PartialEq for LineEditor {
     /// Compares text, cursor, selection, limit and scroll (not the filter
-    /// or click history).
+    /// or click history
+    /// and what can be undone).
     fn eq(&self, other: &Self) -> bool {
         (
             &self.text,
@@ -93,7 +96,43 @@ impl LineEditor {
             scroll: 0.0,
             revision: 0,
             last_press: None,
+            history: TextHistory::default(),
         }
+    }
+    /// How much can be undone. Use [`HistoryLimits::NONE`] for a password.
+    pub fn with_history(mut self, limits: HistoryLimits) -> Self {
+        self.history.set_limits(limits);
+        self
+    }
+    /// Takes the newest edit back, with the cursor and selection from before
+    /// it. Returns whether there was one. [`Self::apply`] does this for
+    /// [`UiInput::undo`]; text set with [`Self::set_text`] can't be undone.
+    pub fn undo(&mut self) -> bool {
+        self.step_history(TextHistory::undo)
+    }
+    /// Does the edit taken back last again.
+    pub fn redo(&mut self) -> bool {
+        self.step_history(TextHistory::redo)
+    }
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo(&self.text)
+    }
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo(&self.text)
+    }
+    pub(crate) fn history(&self) -> (&TextHistory, &str) {
+        (&self.history, &self.text)
+    }
+    pub(crate) fn step_history(
+        &mut self,
+        step: fn(&mut TextHistory, &mut String) -> Option<(usize, usize)>,
+    ) -> bool {
+        let carets = step(&mut self.history, &mut self.text);
+        if let Some(carets) = carets {
+            (self.cursor, self.anchor) = carets;
+            self.revision += 1;
+        }
+        carets.is_some()
     }
     /// Accepts only typed or pasted characters for which `filter` returns
     /// true (for example [`filter_digits`]).
@@ -221,9 +260,14 @@ impl LineEditor {
         let (start, end) = self.selection();
         &self.text[byte_index(&self.text, start)..byte_index(&self.text, end)]
     }
-    /// Replaces the text and puts the cursor at its end.
+    /// Replaces the text and puts the cursor at its end. Other text than
+    /// before forgets what could be undone.
     pub fn set_text(&mut self, text: impl Into<String>) {
-        self.text = text.into();
+        let text = text.into();
+        if text != self.text {
+            self.history.clear();
+        }
+        self.text = text;
         self.cursor = self.text.chars().count();
         self.anchor = self.cursor;
         self.revision += 1;
@@ -240,6 +284,7 @@ impl LineEditor {
     /// Takes the text out, leaving the editor empty (for "submit").
     pub fn take(&mut self) -> String {
         let text = std::mem::take(&mut self.text);
+        self.history.clear();
         self.cursor = 0;
         self.anchor = 0;
         self.revision += 1;
@@ -280,7 +325,11 @@ impl LineEditor {
             input,
             measure,
             clipboard.map(|clipboard| (clipboard, false)),
+            &mut self.history,
         );
+        if input.activate {
+            self.history.seal();
+        }
         let moved = changed || before != (self.cursor, self.anchor);
         if moved {
             self.revision += 1;
@@ -300,7 +349,9 @@ impl LineEditor {
     pub fn caret_x(&self, measure: &dyn TextMeasure, style: TextStyle, size: f32) -> f32 {
         line_caret_x(measure, &self.text, style, size, self.cursor)
     }
-    /// Selection span `(x, width)` in physical units, if any.
+    /// Selection span `(x, width)` in physical units, if any. In text that
+    /// mixes writing directions the selection can have several parts, which
+    /// [`TextMeasure::selection_spans`] gives; this one reaches over them all.
     pub fn selection_x(
         &self,
         measure: &dyn TextMeasure,
@@ -309,9 +360,11 @@ impl LineEditor {
     ) -> Option<(f32, f32)> {
         let (start, end) = self.selection();
         (start != end).then(|| {
-            let a = line_caret_x(measure, &self.text, style, size, start);
-            let b = line_caret_x(measure, &self.text, style, size, end);
-            (a, b - a)
+            let spans = measure.selection_spans(&self.text, style, size, start, end);
+            let left = spans.iter().map(|(x, _)| *x).reduce(f32::min);
+            let right = spans.iter().map(|(x, width)| x + width).reduce(f32::max);
+            let left = left.unwrap_or(0.0);
+            (left, right.unwrap_or(left) - left)
         })
     }
     /// Cursor index nearest to `x` (physical units from the text start),
@@ -364,8 +417,8 @@ pub(crate) fn shown_text(text: &str, password: bool) -> std::borrow::Cow<'_, str
 }
 
 /// The caret's x in one line of text, for a position at most its length.
-pub(crate) fn line_caret_x(
-    measure: &dyn TextMeasure,
+pub(crate) fn line_caret_x<M: TextMeasure + ?Sized>(
+    measure: &M,
     text: &str,
     style: TextStyle,
     size: f32,
@@ -582,8 +635,21 @@ pub(crate) fn edit_line(
     input: &UiInput,
     measure: &dyn TextMeasure,
     clipboard: Option<(&mut dyn Clipboard, bool)>,
+    history: &mut TextHistory,
 ) -> bool {
     let mut changed = false;
+    if input.undo
+        && let Some(carets) = history.undo(text)
+    {
+        (*cursor_field, *anchor_field) = carets;
+        changed = true;
+    }
+    if input.redo
+        && let Some(carets) = history.redo(text)
+    {
+        (*cursor_field, *anchor_field) = carets;
+        changed = true;
+    }
     let mut char_len = text.chars().count();
     let mut cursor = (*cursor_field).min(char_len);
     let mut anchor = (*anchor_field).min(char_len);
@@ -604,7 +670,14 @@ pub(crate) fn edit_line(
             clipboard.set(selected);
             if input.cut {
                 let (start_byte, end_byte) = (byte_index(text, start), byte_index(text, end));
-                text.replace_range(start_byte..end_byte, "");
+                history.replace(
+                    text,
+                    start_byte..end_byte,
+                    "",
+                    EditKind::Whole,
+                    (cursor, anchor),
+                    (start, start),
+                );
                 cursor = start;
                 anchor = start;
                 char_len = text.chars().count();
@@ -659,6 +732,11 @@ pub(crate) fn edit_line(
         }
     }
     if input.backspace || input.delete {
+        let kind = if cursor != anchor || word {
+            EditKind::Whole
+        } else {
+            EditKind::Erasing
+        };
         let (start, end) = if cursor != anchor {
             (cursor.min(anchor), cursor.max(anchor))
         } else if input.backspace && cursor > 0 {
@@ -681,12 +759,24 @@ pub(crate) fn edit_line(
         if start != end {
             let start_byte = byte_index(text, start);
             let end_byte = byte_index(text, end);
-            text.replace_range(start_byte..end_byte, "");
+            history.replace(
+                text,
+                start_byte..end_byte,
+                "",
+                kind,
+                (cursor, anchor),
+                (start, start),
+            );
             cursor = start;
             anchor = start;
             changed = true;
         }
     }
+    let kind = if pasted.is_empty() {
+        EditKind::Typing
+    } else {
+        EditKind::Whole
+    };
     let typed = if pasted.is_empty() {
         input.text.as_str()
     } else {
@@ -712,9 +802,16 @@ pub(crate) fn edit_line(
             .take(room)
             .collect();
         if !filtered.is_empty() {
-            text.replace_range(start_byte..end_byte, &filtered);
-            cursor = start + filtered.chars().count();
-            anchor = cursor;
+            let after = start + filtered.chars().count();
+            history.replace(
+                text,
+                start_byte..end_byte,
+                &filtered,
+                kind,
+                (cursor, anchor),
+                (after, after),
+            );
+            (cursor, anchor) = (after, after);
             changed = true;
         }
     }
