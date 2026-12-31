@@ -154,6 +154,99 @@ fn golden_images_pass_fail_and_write_diffs() {
 }
 
 #[test]
+fn image_diff_counts_pixels_at_strict_channel_and_fraction_boundaries() {
+    // Four pixels: unchanged, exactly within tolerance, alpha-only mismatch,
+    // and multiple channels outside tolerance (still one differing pixel).
+    let expected = RgbaImage::new(2, 2, [20, 40, 60, 80].repeat(4));
+    let actual = RgbaImage::new(
+        2,
+        2,
+        vec![
+            20, 40, 60, 80, 22, 38, 60, 80, 20, 40, 60, 83, 17, 44, 60, 80,
+        ],
+    );
+    let tolerance = Tolerance {
+        channel: 2,
+        max_differing: 0.5,
+    };
+    let (diff, map) = ImageDiff::compare(&expected, &actual, tolerance);
+    assert_eq!((diff.differing, diff.total, diff.max_channel), (2, 4, 4));
+    assert!(!diff.size_mismatch);
+    assert!(diff.passes(tolerance));
+    assert!(!diff.passes(Tolerance {
+        max_differing: 0.49,
+        ..tolerance
+    }));
+    assert_eq!(
+        diff.first_differing,
+        [
+            PixelDiff {
+                x: 0,
+                y: 1,
+                expected: [20, 40, 60, 80],
+                actual: [20, 40, 60, 83],
+            },
+            PixelDiff {
+                x: 1,
+                y: 1,
+                expected: [20, 40, 60, 80],
+                actual: [17, 44, 60, 80],
+            },
+        ]
+    );
+    assert_eq!(
+        map,
+        RgbaImage::new(
+            2,
+            2,
+            vec![
+                5, 10, 15, 255, 5, 9, 15, 255, 255, 0, 255, 255, 255, 0, 255, 255
+            ],
+        )
+    );
+    let (exact, _) = ImageDiff::compare(&expected, &actual, Tolerance::EXACT);
+    assert_eq!((exact.differing, exact.total, exact.max_channel), (3, 4, 4));
+    assert!(!exact.passes(Tolerance::EXACT));
+
+    // Max channel delta is reported even when no pixel exceeds tolerance.
+    let (within, _) = ImageDiff::compare(
+        &expected,
+        &actual,
+        Tolerance {
+            channel: 4,
+            max_differing: 0.0,
+        },
+    );
+    assert_eq!((within.differing, within.max_channel), (0, 4));
+    assert!(within.first_differing.is_empty());
+}
+
+#[test]
+fn image_diff_rejects_equal_byte_counts_with_different_dimensions() {
+    let pixels = [20, 40, 60, 80].repeat(6);
+    let expected = RgbaImage::new(2, 3, pixels.clone());
+    let actual = RgbaImage::new(3, 2, pixels);
+    let tolerance = Tolerance {
+        channel: u8::MAX,
+        max_differing: 1.0,
+    };
+    let (diff, map) = ImageDiff::compare(&expected, &actual, tolerance);
+    assert!(diff.size_mismatch);
+    assert!(!diff.passes(tolerance));
+    assert_eq!((diff.differing, diff.total), (0, 0));
+    assert!(diff.first_differing.is_empty());
+    assert_eq!(map, actual);
+}
+
+#[test]
+fn rgba_image_constructor_rejects_short_and_long_buffers() {
+    for len in [15, 17] {
+        let result = std::panic::catch_unwind(|| RgbaImage::new(2, 2, vec![0; len]));
+        assert!(result.is_err(), "accepted {len} bytes for a 2x2 RGBA image");
+    }
+}
+
+#[test]
 fn a_plain_verifier_compares_at_the_call_site() {
     use quasar_test::{Authority, Verifier, VerifySettings};
     let mut verify = Verifier::new(VerifySettings {
