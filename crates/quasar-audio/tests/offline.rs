@@ -178,20 +178,70 @@ fn scheduling_starts_on_the_exact_frame() {
 
 #[test]
 fn pitch_and_speed_change_the_source_step() {
+    // Values stay below clipping, are distinct at every source frame, and
+    // are exactly representable in f32, even at the half-frame positions.
+    for (rate, pitch, speed, expected) in [
+        (48_000, 2.0, 1.0, &[1.0, 3.0, 5.0, 7.0][..]),
+        (48_000, 1.0, 2.0, &[1.0, 3.0, 5.0, 7.0][..]),
+        (
+            48_000,
+            2.0,
+            0.5,
+            &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0][..],
+        ),
+        (24_000, 2.0, 1.5, &[1.0, 2.5, 4.0, 5.5, 7.0, 8.0][..]),
+    ] {
+        let mut mixer = Mixer::new(config(2)).unwrap();
+        let clip = mono((1..=8).map(|value| value as f32 / 16.0), rate);
+        let handle = mixer
+            .play(
+                clip,
+                PlaybackConfig {
+                    pitch,
+                    speed,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let context = format!("rate={rate}, pitch={pitch}, speed={speed}");
+        let before_finish = expected.len() - 1;
+        let mut pcm = mixer.render(before_finish).unwrap();
+        assert_eq!(handle.status(), VoiceStatus::Playing, "{context}");
+        pcm.extend(mixer.render(1).unwrap());
+        assert_eq!(handle.status(), VoiceStatus::Finished, "{context}");
+
+        let stereo: Vec<_> = expected
+            .iter()
+            .flat_map(|value| [value / 16.0; 2])
+            .collect();
+        assert_eq!(pcm, stereo, "{context}");
+        assert_eq!(mixer.render(2).unwrap(), [0.0; 4], "{context}");
+    }
+}
+
+#[test]
+fn changing_pitch_and_speed_keeps_the_playback_position() {
     let mut mixer = Mixer::new(config(2)).unwrap();
-    let clip = mono((0..100).map(|value| value as f32), 48_000);
-    let handle = mixer
-        .play(
-            clip,
-            PlaybackConfig {
-                pitch: 2.0,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    let pcm = mixer.render(50).unwrap();
-    assert!(pcm.iter().any(|sample| *sample != 0.0));
+    let clip = mono((1..=8).map(|value| value as f32 / 16.0), 48_000);
+    let handle = mixer.play(clip, PlaybackConfig::default()).unwrap();
+
+    assert_eq!(
+        mixer.render(2).unwrap(),
+        [1.0, 1.0, 2.0, 2.0].map(|v| v / 16.0)
+    );
+    mixer.set_voice_pitch(&handle, 2.0).unwrap();
+    assert_eq!(
+        mixer.render(2).unwrap(),
+        [3.0, 3.0, 5.0, 5.0].map(|v| v / 16.0)
+    );
+    assert_eq!(handle.status(), VoiceStatus::Playing);
+    mixer.set_voice_speed(&handle, 0.5).unwrap();
+    assert_eq!(
+        mixer.render(2).unwrap(),
+        [7.0, 7.0, 8.0, 8.0].map(|v| v / 16.0)
+    );
     assert_eq!(handle.status(), VoiceStatus::Finished);
+    assert_eq!(mixer.render(1).unwrap(), [0.0; 2]);
 }
 
 #[test]
