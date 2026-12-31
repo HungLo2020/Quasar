@@ -114,22 +114,29 @@ fn dropping_it_saves_what_waits() {
     }
 }
 
-/// A tick that saves all the time must not keep `finish` waiting forever.
+/// Exercise the public finish API with a producer that has actually
+/// submitted work. Its finite workload also lets a broken cutoff test
+/// terminate rather than waiting for a stop signal that cannot be sent.
 #[test]
-fn finish_waits_only_for_what_was_asked_before() {
+fn finish_can_run_while_saves_are_submitted() {
     let dir = tempfile::tempdir().unwrap();
     let saver = FileSaver::new().unwrap();
     let file = dir.path().join("busy");
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let (started, ready) = std::sync::mpsc::sync_channel(0);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                saver.save(&file, b"again".to_vec(), SaveOptions::default());
+            saver.save(&file, 0u32.to_le_bytes().to_vec(), SaveOptions::default());
+            started.send(()).unwrap();
+            for n in 1..=500u32 {
+                saver.save(&file, n.to_le_bytes().to_vec(), SaveOptions::default());
             }
         });
+        ready.recv().unwrap();
         for _ in 0..20 {
-            saver.finish(dir.path());
+            assert_eq!(saver.finish(dir.path()), NONE);
         }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
     });
+    assert_eq!(saver.finish(dir.path()), NONE);
+    assert!(!saver.is_saving(dir.path()));
+    assert_eq!(fs::read(&file).unwrap(), 500u32.to_le_bytes());
 }

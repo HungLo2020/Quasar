@@ -279,3 +279,75 @@ fn run(shared: &Shared) {
         shared.done.notify_all();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finish_cutoff_counts_waiting_and_inflight_saves() {
+        let folder = Path::new("world");
+        let first = folder.join("region/a");
+        let second = folder.join("region/b");
+        let other = PathBuf::from("world-other/c");
+        let later = folder.join("region/d");
+        let save = |value| Save {
+            bytes: vec![value],
+            options: SaveOptions::default(),
+            turn: 0,
+        };
+
+        let mut state = State::default();
+        state.queue(first.clone(), save(1));
+        state.queue(second.clone(), save(2));
+        state.queue(other.clone(), save(3));
+        // The same snapshot that finish takes before waiting.
+        let end = state.turn;
+        assert_eq!(end, 3);
+        assert!(state.busy(folder, end));
+        assert!(state.busy(Path::new("world/region"), end));
+        assert!(!state.busy(Path::new("unrelated"), end));
+
+        // The first work now belongs to the writer, not the waiting map.
+        assert_eq!(state.turns.pop_front(), Some(first.clone()));
+        state.saving = Some((
+            first.clone(),
+            Arc::new(state.waiting.remove(&first).unwrap()),
+        ));
+        assert!(state.busy(&first, end));
+
+        // New work must not extend the cutoff. But replacing a waiting
+        // pre-cutoff write keeps its original place and must still be waited for.
+        state.queue(later.clone(), save(4));
+        state.queue(second.clone(), save(5));
+        assert_eq!(state.turn, end + 1);
+        assert_eq!(state.waiting[&later].turn, end);
+        assert_eq!(state.waiting[&second].turn, 1);
+        assert_eq!(state.newest(&second), Some(&vec![5]));
+        assert!(state.busy(&second, end));
+        assert!(!state.busy(&later, end));
+        assert!(state.busy(&later, u64::MAX));
+
+        // Finishing the in-flight write is not enough: the replaced waiting
+        // file still counts. Move it to the worker, then complete it.
+        state.saving = None;
+        assert!(state.busy(folder, end));
+        assert_eq!(state.turns.pop_front(), Some(second.clone()));
+        state.saving = Some((
+            second.clone(),
+            Arc::new(state.waiting.remove(&second).unwrap()),
+        ));
+        assert!(state.busy(folder, end));
+        state.saving = None;
+
+        // One old write in a sibling folder and one new write in this
+        // folder are still queued, but neither holds up this finish.
+        assert!(!state.busy(folder, end));
+        assert!(state.busy(folder, u64::MAX));
+        assert!(state.busy(Path::new(""), end));
+        assert_eq!(state.turns.pop_front(), Some(other.clone()));
+        state.waiting.remove(&other).unwrap();
+        assert!(!state.busy(Path::new(""), end));
+        assert!(state.busy(Path::new(""), u64::MAX));
+    }
+}
