@@ -248,8 +248,12 @@ impl<N: Ord> Ord for Open<N> {
     }
 }
 
-/// A* with caller-defined heuristic. Invalid/negative heuristic values are
-/// treated as zero. Negative or non-finite edge costs are skipped.
+/// A* with caller-defined heuristic. For optimality the heuristic must be
+/// consistent: zero at the goal and `h(u) <= cost(u, v) + h(v)` for every edge
+/// from `u` to `v`. Closed nodes are not reopened, so merely not overestimating
+/// is insufficient. Use [`dijkstra`] or a zero heuristic when unsure.
+/// Invalid/negative heuristic values are treated as zero. Negative or
+/// non-finite edge costs are skipped; zero-cost edges are valid.
 pub fn astar<G, F>(
     graph: &G,
     start: G::Node,

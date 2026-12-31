@@ -362,9 +362,17 @@ let rooms = Rooms { doors: vec![vec![(1, 4.0)], vec![(0, 4.0), (2, 2.0)], vec![]
 let path = astar(&rooms, 0, 2, |_room| 0.0, SearchOptions::default()).path();
 ```
 
-The closure estimates the remaining cost. It must not overestimate; 0 is always
-valid. `astar_toward` returns a path to the nearest reachable node when there is
-none to the goal.
+The closure estimates the remaining cost. For an optimal path, use a consistent
+heuristic: the estimate at the goal is zero, and the estimate at any node is no
+greater than the cost of an outgoing edge plus the estimate at its destination.
+Just never overestimating the remaining cost is not enough, because the search
+does not reopen closed nodes. If you aren't sure, use 0 or `dijkstra`, especially
+with low-cost links such as portals. Negative or non-finite edges are ignored;
+zero-cost edges are valid. Invalid (negative or non-finite) estimates are
+treated as zero.
+
+`astar_toward` uses the same search and returns a path to the nearest reachable
+node by its heuristic when there is none to the goal.
 
 ### Many agents with one goal
 
