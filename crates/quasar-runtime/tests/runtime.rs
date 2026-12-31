@@ -560,6 +560,129 @@ fn ticks_consume_input_for_the_rest_of_the_frame() {
     assert_eq!((p.ticks, p.tick_presses, p.frame_presses), (1, 0, 1));
 }
 
+/// File drops are one-frame input, just like presses, but carry ordered paths
+/// and positions. Exercise the actual app schedules rather than just copying
+/// snapshots: a fixed tick may consume input before the frame systems see it.
+#[test]
+fn pending_file_drops_reach_only_the_first_tick_and_respect_consumption() {
+    use quasar_input::{FileDrop, InputState, Key};
+    use std::path::PathBuf;
+
+    #[derive(Debug, PartialEq)]
+    struct Seen {
+        drops: Vec<FileDrop>,
+        hovered: Vec<PathBuf>,
+        held: bool,
+        pressed: bool,
+    }
+
+    #[derive(Resource, Default)]
+    struct Observations {
+        ticks: Vec<Seen>,
+        frames: Vec<Seen>,
+    }
+
+    let observe = |input: &Input| Seen {
+        drops: input.0.dropped_files().to_vec(),
+        hovered: input.0.hovered_files().to_vec(),
+        held: input.0.held(Key::KeyD),
+        pressed: input.0.pressed(Key::KeyD),
+    };
+    let drop_at = |path: &str, position| FileDrop {
+        paths: vec![PathBuf::from(path)],
+        position: Some(position),
+    };
+    let first = drop_at("first", (10.0, 20.0));
+    let second = drop_at("second", (30.0, 40.0));
+    let third = drop_at("third", (50.0, 60.0));
+
+    for consume in [false, true] {
+        let mut app = App::new();
+        app.init_resource::<Observations>()
+            .add_systems(
+                FixedTick,
+                move |mut input: ResMut<Input>, mut seen: ResMut<Observations>| {
+                    let observation = observe(&input);
+                    if consume && !observation.drops.is_empty() {
+                        assert_eq!(input.0.take_dropped_files(), observation.drops);
+                    }
+                    seen.ticks.push(observation);
+                },
+            )
+            .add_systems(
+                Frame,
+                move |input: Res<Input>, mut seen: ResMut<Observations>| {
+                    seen.frames.push(observe(&input));
+                },
+            );
+
+        let mut state = InputState::default();
+        let next_frame = |app: &mut App, state: &mut InputState, elapsed| {
+            let frame = app.world().resource::<FrameTime>().frame + 1;
+            app.world_mut().resource_mut::<Input>().0 = state.frame(frame);
+            app.frame(Duration::from_millis(elapsed));
+            state.consume_edges();
+        };
+
+        state.cursor_moved(10.0, 20.0);
+        state.drop_file("first");
+        next_frame(&mut app, &mut state, 10);
+        state.cursor_moved(30.0, 40.0);
+        state.drop_file("second");
+        next_frame(&mut app, &mut state, 10);
+        assert!(app.world().resource::<Observations>().ticks.is_empty());
+
+        state.cursor_moved(50.0, 60.0);
+        state.drop_file("third");
+        state.hover_file("hovered");
+        state.key(Key::KeyD, true);
+        next_frame(&mut app, &mut state, 130); // three due ticks
+        next_frame(&mut app, &mut state, 50); // one later tick
+
+        let seen = app.world().resource::<Observations>();
+        let observation = |drops, hovered, held, pressed| Seen {
+            drops,
+            hovered: if hovered {
+                vec![PathBuf::from("hovered")]
+            } else {
+                vec![]
+            },
+            held,
+            pressed,
+        };
+        assert_eq!(
+            seen.ticks,
+            [
+                observation(
+                    vec![first.clone(), second.clone(), third.clone()],
+                    true,
+                    true,
+                    true
+                ),
+                observation(vec![], true, true, false),
+                observation(vec![], true, true, false),
+                observation(vec![], true, true, false),
+            ],
+            "consume={consume}: pending drops must be delivered once, in order",
+        );
+        assert_eq!(
+            seen.frames,
+            [
+                observation(vec![first.clone()], false, false, false),
+                observation(vec![second.clone()], false, false, false),
+                observation(
+                    if consume { vec![] } else { vec![third.clone()] },
+                    true,
+                    true,
+                    true
+                ),
+                observation(vec![], true, true, false),
+            ],
+            "consume={consume}: frame systems see only their own unconsumed input",
+        );
+    }
+}
+
 #[test]
 fn every_app_has_input() {
     let mut app = App::new();
